@@ -1102,6 +1102,28 @@ impl Server {
         step_pits(&self.ctx, seconds);
     }
 
+    /// Runs what grows on by `seconds`, in twenty steps, through the tick's
+    /// own growth step -- the same soil, the same writes, the same
+    /// broadcast -- so a scenario sees a bush fill, or mown turf grow back,
+    /// the way every player connected sees it. `advance_pits`'s argument: a
+    /// day of growing is not a thing a test waits for.
+    pub fn advance_growth(&self, seconds: f32) {
+        for step in 0..=20 {
+            let dt = if step == 0 { 0.0 } else { seconds / 20.0 };
+            let weather = self.ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather();
+            let changes = {
+                let fires = self.ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
+                let mut growth = self.ctx.growth.lock().unwrap_or_else(|e| e.into_inner());
+                let soil = WorldSoil { world: &self.ctx.world, fires: &fires, world_days: self.ctx.clock.world_days(), weather };
+                growth.step(&*self.ctx.world, &soil, dt, simulation::DEFAULT_TICK_BUDGET)
+            };
+            for change in &changes {
+                growth_step(&self.ctx, (change.global_x, change.global_y, change.global_z), change.block_id);
+            }
+            broadcast_changes(&self.ctx, changes);
+        }
+    }
+
     /// Pushes a rack to the end of its cure.
     ///
     /// The same door the test world uses to arrive with a nearly
@@ -6567,6 +6589,16 @@ pub(crate) fn use_block(
         return;
     }
 
+    // **Feed into a pot** -- ash, a handful of leaves, withered stalks --
+    // aimed at the pot or at what grows in it (`logic::garden::feed_pot`).
+    // Before the picking below: a hand holding ash out to a berry bush in a
+    // pot is feeding it, and it used to pick the berries. Before the field's
+    // ash as well, which asks only about tilled earth and says nothing to a
+    // pot.
+    if logic::garden::feed_pot(ctx, handle, at, block, held) {
+        return;
+    }
+
     // **Apples, picked off the tree by hand.** Up here with the other
     // gestures that need nothing in hand, because an empty hand is exactly
     // what somebody reaching into a tree has.
@@ -7284,6 +7316,12 @@ fn finish_pick(
     count: u32,
     left: primitive_shared::types::BlockId,
 ) {
+    // **A bush in a pot gives what its earth makes of it**
+    // (`logic::garden::pot_yield`): a berry more out of a fed pot, one fewer
+    // out of a burnt one. The dose it costs is spent once the pick has gone
+    // into the pack, below -- a full pack puts the berries back and costs the
+    // pot nothing.
+    let count = logic::garden::pot_yield(ctx, at, count);
     if !ctx.world.set_block(at.0, at.1, at.2, left) {
         return;
     }
@@ -7309,6 +7347,7 @@ fn finish_pick(
     // what starts it filling again.
     notify_mechanics(ctx, at.0, at.1, at.2);
     broadcast_block(ctx, at, left);
+    logic::garden::spend_pot(ctx, at);
     send_inventory(handle);
     refresh_carried_weight(handle);
 }
@@ -8604,7 +8643,12 @@ pub(crate) fn manure_the_furrow_under(ctx: &Arc<Context>, at: (i32, i32, i32)) {
     let Some(ground) = ctx.world.cached_block(below.0, below.1, below.2) else {
         return;
     };
-    let Some(field) = primitive_shared::wildfire::dressed(ground) else {
+    // ...or into a pot it was lying on: two doses of feed
+    // (`garden::dose`), the richest a pot is given -- and the one a pot
+    // stood in a pen for a few days earns.
+    let Some(field) = primitive_shared::wildfire::dressed(ground).or_else(|| {
+        primitive_shared::garden::fed(ground, primitive_shared::garden::dose(primitive_shared::types::BLOCK_DUNG)?)
+    }) else {
         return;
     };
     if !ctx.world.set_block(below.0, below.1, below.2, field) {
@@ -9593,6 +9637,19 @@ pub(crate) fn spawn_block_drop(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i
     let Some(drop) = primitive_shared::types::block_drop(broken) else {
         return; // water and air leave nothing behind
     };
+    // **A harvest out of a pot is what the pot's earth makes of it**
+    // (`logic::garden::pot_yield`), and the dose it cost is taken out of the
+    // pot here -- before the items are locked, because taking the dose writes
+    // the pot and tells the mechanics, and nothing else here holds the items
+    // while it does that.
+    let count = u32::from(primitive_shared::types::block_drop_count(broken));
+    let count = if primitive_shared::garden::is_harvest(broken) {
+        let potted = logic::garden::pot_yield(ctx, at, count);
+        logic::garden::spend_pot(ctx, at);
+        potted
+    } else {
+        count
+    };
     let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
 
     // **Where a field comes from -- and it is not this.** Seed used to
@@ -9658,7 +9715,7 @@ pub(crate) fn spawn_block_drop(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i
     }
     items.spawn(
         drop,
-        u32::from(primitive_shared::types::block_drop_count(broken)),
+        count,
         primitive_shared::geometry::wide(centre),
         (0.0, 0.0, 0.0),
         None,

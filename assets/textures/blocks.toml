@@ -1304,3 +1304,9 @@ beaver_dam = "terrain/beaver_dam.png"
 # from a bed in a house. See `types::BLOCK_HAY`.
 hay = "plants/hay.png"
 haystack = "plants/haystack.png"
+
+# A pot carried with its plant: the planter's clay and earth with a sprig in
+# it, recoloured out of the planter and the flower. What it holds is in the
+# stack's word, so one picture does for every plant. See
+# `types::BLOCK_POTTED_PLANT`.
+potted_plant = "pottery/potted_plant.png"

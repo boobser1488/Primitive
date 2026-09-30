@@ -2598,6 +2598,14 @@ fn tooltip(
             {
                 lines.push((quality_line(band, language), quality_ink(band)));
             }
+            // ...and what a carried pot holds, which one picture draws for
+            // every plant: the plant, and how fed its earth is -- the two
+            // things a player choosing which pot to take on a trip, or which
+            // to feed, has to be able to read without putting it down.
+            if let Some(line) = inventory.slots().get(slot).copied().flatten().and_then(|stack| potted_line(&stack, language))
+            {
+                lines.push((line, TOOLTIP_INK));
+            }
             lines
         }
         // A recipe cell shows what it makes; the tooltip is where what
@@ -2615,6 +2623,20 @@ fn tooltip(
 
     p.note(cursor, &lines, note_bounds());
 
+}
+
+/// The line under a pot carried with its plant: "bilberry, rich earth".
+/// `None` for anything else.
+pub(crate) fn potted_line(stack: &primitive_shared::inventory::Stack, language: Language) -> Option<String> {
+    use crate::ui::lang::Msg;
+    let (plant, level) = primitive_shared::garden::potted_contents(stack)?;
+    let earth = match level {
+        0 => Msg::PotEarthPlain,
+        1 => Msg::PotEarthFed,
+        _ if primitive_shared::garden::is_overfed(level) => Msg::PotEarthBurnt,
+        _ => Msg::PotEarthRich,
+    };
+    Some(format!("{}, {}", crate::ui::names::block(plant, language), language.text(earth)))
 }
 
 /// The word under an item saying how well it was made.

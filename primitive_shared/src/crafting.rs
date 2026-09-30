@@ -461,7 +461,13 @@ pub const RECIPES: &[Recipe] = &[
         // is what stops it being a loop that prints dirt.
         name: "grass tuft",
         inputs: &[(BLOCK_FIBER, 3)],
-        output: (BLOCK_TALL_GRASS, 1),
+        // **Rooted, and so it wilts** (`garden::ROOTED_FRESH`): a tuft that
+        // is to be planted has to be one a player can plant, and only a
+        // plant with its root goes into the ground now. It is the one tuft
+        // that comes out of a recipe, and it is on the same clock as the one
+        // dug out of a meadow -- twisted at home and carried a day, it is
+        // dead stalks.
+        output: (BLOCK_TALL_GRASS | crate::garden::ROOTED_FRESH, 1),
         station: Station::Hands,
         returns: &[],
         failure: 0.0,

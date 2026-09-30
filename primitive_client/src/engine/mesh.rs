@@ -3182,13 +3182,24 @@ pub fn build_mesh(
                 };
 
                 // **The turf's own blades** (`engine::meadow`): on a turf
-                // with nothing over it but air or a plant, in a chunk inside
-                // the player's blade line. Asked of every block, answered by
-                // one compare for all but turf -- and the cube is still drawn
+                // with nothing over it but air, in a chunk inside the
+                // player's blade line. Asked of every block, answered by one
+                // compare for all but turf -- and the cube is still drawn
                 // below, the blades are as well as it, not instead.
+                //
+                // **Air, and not "air or a plant"**, which it was: the
+                // blades grew *inside* every flower, bush and tuft, a green
+                // fuzz through the stems of a berry bush and round the foot
+                // of a pot's plant -- "трава растёт внутри других растений".
+                // A cell with something standing in it has that thing and no
+                // lawn. The cells beside a tall plant or a bush grow thinner
+                // (`Turf::shaded`), for the shade and the roots it takes.
                 if blades && crate::engine::meadow::may_grow_on(id) {
                     let over = cache.block_near(cell, y, 0, 1, 0);
-                    if over == BLOCK_AIR || (is_cross(over) && !primitive_shared::types::stands_in_water(over)) {
+                    if over == BLOCK_AIR {
+                        let shaded = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                            .into_iter()
+                            .any(|(dx, dz)| crate::engine::meadow::shades_the_turf(cache.block_near(cell, y, dx, 1, dz)));
                         let [temperature, humidity] = sampled_climate();
                         let under = cache.block_near(cell, y, 0, -1, 0);
                         let drop = primitive_shared::types::stand_drop(
@@ -3203,6 +3214,7 @@ pub fn build_mesh(
                                 ground: id,
                                 light: cache.light_near(cell, y, 0, 1, 0),
                                 tint: pack_tint(cooled_by_altitude(temperature, y + 1), humidity),
+                                shaded,
                             },
                             cache.meadow,
                             blade_pictures,
@@ -5792,66 +5804,27 @@ fn cross_drop(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> f32 {
 /// overlay drew the *bounding box* of a tuft, so hitting a blade put a
 /// metre cube of cracks in the air around it.
 ///
-/// The jitter comes from the cell, so a tuft is in the same place every
-/// time the chunk is remeshed -- and now, in the same place the cracks
-/// on it are.
+/// **Where the plant stands is not decided here** but in
+/// `plant_spot::spot`, which the aim box on both sides of the socket reads
+/// as well (`geometry::block_box_for_aim`). The mesher used to hash a small
+/// jitter of its own and the aim box had to be the whole cell to be sure of
+/// covering it; a plant that now wanders a sixth of a block and turns any
+/// way would have been clicked from the empty grass beside it. One function,
+/// three readers: this, the cracks, and the crosshair.
 ///
 /// **A stem of kelp is one ribbon from the floor to its top**, and is the one
 /// cross that stacks. Its cells took their wander and their height from the
 /// cell like a tuft's, so each length of stem stood up to a tenth of a cell
 /// aside from the one under it and stopped up to a sixth short of the one
 /// over it: "ламинарии не связаны текстурой по вертикали", a stem drawn as a
-/// pile of offset slips with water between them. Kelp takes its wander from
-/// its column and fills its cell, so the planes of one stem are one pair of
-/// planes cut at the cell floors, and the picture -- drawn to tile down its
-/// height -- runs through the cuts.
+/// pile of offset slips with water between them. Kelp takes its spot from
+/// its column and fills its cell (`plant_spot::spot`), so the planes of one
+/// stem are one pair of planes cut at the cell floors, and the picture --
+/// drawn to tile down its height -- runs through the cuts.
 pub(crate) fn cross_planes(cell: [i32; 3], at: [f32; 3], block: BlockId) -> [[[f32; 3]; 4]; 2] {
-    /// How far in from the cell's edges the planes sit.
-    const INSET: f32 = 0.08;
-    /// Plants stop short of the ceiling; a tuft of grass filling the
-    /// whole cell looks like a hedge.
-    const HEIGHT: f32 = 0.94;
-    /// How far a tuft may wander from the middle of its cell.
-    const JITTER: f32 = 0.07;
-    /// ...and how much of its height it may gain or lose.
-    const HEIGHT_JITTER: f32 = 0.12;
-
-    use primitive_shared::types::{block_kind, is_plant_shoot, is_plant_top, is_tall_plant, BLOCK_KELP, BLOCK_KELP_TOP};
-    let kelp = matches!(block_kind(block), BLOCK_KELP | BLOCK_KELP_TOP);
-    // **A tall plant's two halves are one plant**, so they wander from the
-    // middle of the column together, as a stem of kelp does: hashed per cell,
-    // the upper half stood a jitter's width off its own stalk and the seam
-    // between them was a step in every stem.
-    let tall = is_tall_plant(block);
-    let noise = if kelp || tall { cell_hash(cell[0], 0, cell[2]) } else { cell_hash(cell[0], cell[1], cell[2]) };
-    let signed = |shift: u32| (((noise >> shift) & 0xFF) as f32 / 255.0) * 2.0 - 1.0;
-    let offset_x = signed(0) * JITTER;
-    let offset_z = signed(8) * JITTER;
-    // Clamped to the cell. The jitter can add an eighth to a height of
-    // 0.94, which is 1.05 -- a tall tuft grew *through* the block above
-    // it, and the box you aim at cannot follow it there without
-    // becoming clickable from inside that block.
-    //
-    // The lower half of a tall plant runs to its ceiling, where its upper
-    // half starts -- stopped short, the stalk had a band of daylight through
-    // it at the seam. A shoot is the lower half's picture at a little over
-    // half height: something coming up, not a plant with its top cut off.
-    let height = if kelp || (tall && !is_plant_top(block) && !is_plant_shoot(block)) {
-        1.0
-    } else if is_plant_shoot(block) {
-        0.55
-    } else {
-        (HEIGHT * (1.0 + signed(16) * HEIGHT_JITTER)).min(1.0)
-    };
-
-    let (lo, hi) = (INSET, 1.0 - INSET);
-    [((lo, lo), (hi, hi)), ((lo, hi), (hi, lo))].map(|(a, b)| {
-        [(a.0, 0.0, a.1), (b.0, 0.0, b.1), (b.0, height, b.1), (a.0, height, a.1)].map(
-            |(x, y, z)| {
-                [at[0] + x + offset_x, at[1] + y, at[2] + z + offset_z]
-            },
-        )
-    })
+    primitive_shared::plant_spot::spot(cell, block)
+        .planes()
+        .map(|plane| plane.map(|[x, y, z]| [at[0] + x, at[1] + y, at[2] + z]))
 }
 
 /// **The shape of a stone lying on the ground**, as four corners.
@@ -5889,12 +5862,12 @@ pub(crate) fn flat_quad(at: [f32; 3], block: BlockId) -> [[f32; 3]; 4] {
 /// per corner: there is nothing here for ambient occlusion to darken,
 /// and a blade of grass shaded like a wall reads as a mistake.
 ///
-/// Each tuft is nudged off the centre of its cell by a hash of where it
-/// stands. Without it a field is a lattice -- every blade on the same
-/// grid, at the same height, and the regularity is obvious from any
+/// Each tuft stands at a spot and a turn hashed from where it is
+/// (`plant_spot`). Without it a field is a lattice -- every blade on the
+/// same grid, at the same angle, and the regularity is obvious from any
 /// distance where you can see more than a dozen of them at once. The
-/// offset is bounded by the inset, so a shifted tuft still cannot reach
-/// into the neighbouring cell.
+/// wander is bounded by what the turn leaves of the cell, so a shifted
+/// tuft still cannot reach into the neighbouring cell.
 /// How far up the cell the flame reaches, and how far in from its walls.
 ///
 /// It starts at the top of the stones -- a quarter of the cell, see
@@ -14926,6 +14899,66 @@ mod plant_tests {
         // ...and a snapshot nobody told draws none: what every other test
         // and photograph of a mesh was taken with.
         assert_eq!(mesh_of(&lawn()).sprite_end, mesh_of(&lawn()).leaf_end);
+    }
+
+    #[test]
+    fn no_blade_grows_in_a_cell_something_stands_in_or_on_mown_turf_and_fewer_beside_a_bush() {
+        // "Трава растёт внутри других растений": a flower in every fourth
+        // cell of one row, a mown strip across the lawn, and a berry bush
+        // with the lawn round it. The meadow's blades (the sprites carrying
+        // the cover bit) stay out of the flowers' cells and off the strip.
+        use crate::engine::meadow::Density;
+        use primitive_shared::types::{BLOCK_BERRY_BUSH, BLOCK_FLOWER, BLOCK_GRASS};
+        let mown = primitive_shared::garden::mown(BLOCK_GRASS).unwrap();
+        let flower_at = |x: i32, z: i32| z == 2 && x % 4 == 1;
+        let lawn = |bush: bool| {
+            cache_of(move |x, y, z| match (x, y, z) {
+                (_, 0, 6) => mown,
+                (_, 0, _) => BLOCK_GRASS,
+                (x, 1, z) if flower_at(x, z) => BLOCK_FLOWER,
+                (10, 1, 12) if bush => BLOCK_BERRY_BUSH,
+                _ => BLOCK_AIR,
+            })
+        };
+        let blades = |bush: bool| {
+            let mut cache = lawn(bush);
+            cache.grow_blades(Density::Lush);
+            let out = mesh_of(&cache);
+            out.indices[out.leaf_end as usize..out.sprite_end as usize]
+                .iter()
+                .map(|&i| out.vertices[i as usize])
+                .filter(|v| v.uv & crate::engine::sway::COVER_BIT != 0)
+                .collect::<Vec<Vertex>>()
+        };
+        let all = blades(false);
+        assert!(!all.is_empty(), "the lawn grew no blades at all");
+        for v in &all {
+            let (cx, cz) = (v.position[0].floor() as i32, v.position[2].floor() as i32);
+            // A blade's corner may sit exactly on the far wall of its cell.
+            let inside = |c: i32, p: f32| p > c as f32 + 1e-3 && p < c as f32 + 1.0 - 1e-3;
+            assert!(
+                !(flower_at(cx, cz) && inside(cx, v.position[0]) && inside(cz, v.position[2])),
+                "a blade grows inside the flower at ({cx}, {cz}): {:?}",
+                v.position
+            );
+            assert!(!(inside(6, v.position[2]) && cz == 6), "a blade grows on the mown strip: {:?}", v.position);
+        }
+        // Round the bush: its own cell bare, its four neighbours thinner.
+        let near = |vs: &[Vertex]| {
+            vs.iter()
+                .filter(|v| {
+                    let (x, z) = (v.position[0], v.position[2]);
+                    (9.0..12.0).contains(&x) && (11.0..14.0).contains(&z)
+                })
+                .count()
+        };
+        let with_bush = blades(true);
+        assert!(
+            near(&with_bush) * 10 < near(&all) * 7,
+            "the lawn round a bush was not thinner: {} blades against {}",
+            near(&with_bush),
+            near(&all)
+        );
     }
 
     #[test]

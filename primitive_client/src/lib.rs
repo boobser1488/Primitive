@@ -2555,7 +2555,16 @@ fn run(
                         // `touch::Touch::is_mining` -- and the button
                         // path stays because `Emits::Mine` is still a
                         // thing an arrangement may carry.
+                        // ...and the careful dig's button, which is shown
+                        // only with the crosshair on something it digs up
+                        // whole, and counts only then (`Touch::is_uprooting`).
+                        let here = aimed_block_to_mine(&chunks, &camera).is_some_and(|((x, y, z), block)| {
+                            primitive_shared::garden::uproots(block, chunks.block_at(x, y + 1, z).unwrap_or(BLOCK_AIR))
+                        });
+                        touch.set_uproot_here(here);
+                        input.uprooting = touch.is_uprooting();
                         let mining = touch.is_mining(Instant::now())
+                            || input.uprooting
                             || touch.held_slots().any(|slot| {
                                 matches!(touch_layout.buttons[slot].emits, settings::Emits::Mine)
                             });
@@ -2958,6 +2967,7 @@ fn run(
                         &death,
                         &body,
                         &input,
+                        input.action_down(&settings.keybinds, crate::ui::keybinds::Action::Sprint) || input.uprooting,
                         &inventory,
                         &player,
                         &mut remote_players,
@@ -8183,6 +8193,12 @@ fn tends(block: BlockId, held: BlockId) -> bool {
     use primitive_shared::wildfire::{dressed, fuel, is_standing_torch, Fuel};
     let standing_trunk =
         fuel(block) == Some(Fuel::Log) && block_axis(block) == Axis::Y && block_kind(block) != BLOCK_STRIPPED_LOG;
+    // **Feed at a pot is tending it** (`garden::dose`): ash, a handful of
+    // leaves, withered stalks. Asked first, because ash at a pot would
+    // otherwise be ash laid on its side as a coating.
+    if primitive_shared::garden::dose(held).is_some() && block_kind(block) == primitive_shared::types::BLOCK_PLANTER {
+        return true;
+    }
     match block_kind(held) {
         _ if is_knife(held) => standing_trunk,
         BLOCK_ASH => dressed(block).is_some() || primitive_shared::wildfire::is_dressed(block),

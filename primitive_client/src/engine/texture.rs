@@ -492,6 +492,12 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // drawn *with*, around the tufts that are blocks.
     "plants/turf_blades.png",
     "plants/turf_blades_dry.png",
+    // **Mown turf's top** (`garden::MOWN`): the grass top cut to stubble,
+    // the earth showing in patches. A face of the turf and not a block of its
+    // own -- mown turf is the turf with one bit set -- so it is picked by
+    // `layer_for_face` off the id and has no row in `blocks.toml`. Last
+    // before the interface's run, for the blades' reason.
+    "terrain/mown_turf_top.png",
     // **The interface's own pictures**, in `ui::widgets::Piece` order,
     // and that order is the whole of the lookup: the skin is one base
     // layer plus a piece number, so a picture inserted in the middle of
@@ -606,18 +612,21 @@ pub const EXTRA_FLAME: usize = 2;
 /// fourteen.
 pub const EXTRA_STRETCHED_HIDE: usize = 8;
 /// A skin laced in a frame and cured: what a hide frame's slab wears once it has
-/// dried. Before the turf's two blades, which are the last entries before the
-/// interface's own run.
+/// dried. Before the turf's two blades and mown turf's top, which are the last
+/// entries before the interface's own run.
 ///
 /// **Derived from where that run starts, not from the end of the list.**
 /// It was `EXTRA_TEXTURES.len() - 1` while the cured skin happened to be
 /// last, and the first picture appended after it would have dressed every
 /// hide frame in a panel -- a build that compiles, a test suite that
 /// passes, and a drying rack wearing a button.
-pub const EXTRA_STRETCHED_LEATHER: usize = EXTRA_UI_SKIN - 3;
+pub const EXTRA_STRETCHED_LEATHER: usize = EXTRA_UI_SKIN - 4;
 /// The turf's low blades, green and dry. See `engine::meadow`.
-pub const EXTRA_TURF_BLADES: usize = EXTRA_UI_SKIN - 2;
-pub const EXTRA_TURF_BLADES_DRY: usize = EXTRA_UI_SKIN - 1;
+pub const EXTRA_TURF_BLADES: usize = EXTRA_UI_SKIN - 3;
+pub const EXTRA_TURF_BLADES_DRY: usize = EXTRA_UI_SKIN - 2;
+/// Mown turf's top: stubble (`garden::MOWN`), worn by a turf's top face in
+/// place of the grass while the mown bit is set.
+pub const EXTRA_MOWN_TURF: usize = EXTRA_UI_SKIN - 1;
 
 /// The cut edge of the meadow's turf, and the dry turf's after it: the two
 /// entries before the cured skin. See `FaceLayers::turf_edge`.
@@ -970,6 +979,14 @@ impl FaceLayers {
             )
         }) {
             return self.extra(index);
+        }
+        // **Mown turf wears stubble on top** (`garden::MOWN`): the one face of
+        // the one block whose picture is decided by a bit of its variant, and
+        // decided here so the mesher, the cracks and the held block all agree.
+        if face == 0 && primitive_shared::garden::is_mown(block_id) {
+            if let Some(&layer) = self.extra.get(EXTRA_MOWN_TURF) {
+                return layer;
+            }
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id || face >= FACES {
@@ -2322,6 +2339,12 @@ impl TextureManager {
             )
         }) {
             return self.extra_layers.get(index).copied().unwrap_or(0);
+        }
+        // Mown turf's stubble, as `FaceLayers::layer_for_face` has it.
+        if face == 0 && primitive_shared::garden::is_mown(block_id) {
+            if let Some(&layer) = self.extra_layers.get(EXTRA_MOWN_TURF) {
+                return layer;
+            }
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id || face >= FACES {
@@ -3690,6 +3713,7 @@ mod tests {
         assert_eq!(EXTRA_TEXTURES[EXTRA_STRETCHED_LEATHER], "hide/stretched_leather.png");
         assert_eq!(EXTRA_TEXTURES[EXTRA_TURF_BLADES], "plants/turf_blades.png");
         assert_eq!(EXTRA_TEXTURES[EXTRA_TURF_BLADES_DRY], "plants/turf_blades_dry.png");
+        assert_eq!(EXTRA_TEXTURES[EXTRA_MOWN_TURF], "terrain/mown_turf_top.png");
 
         // ...and the arithmetic the mesher uses agrees with all of it.
         let layers = FaceLayers::numbered_for_test();

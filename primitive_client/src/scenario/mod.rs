@@ -1045,6 +1045,7 @@ impl Scenario {
             &self.death,
             &self.body,
             &self.input,
+            self.input.action_down(&self.settings.keybinds, Action::Sprint) || self.input.uprooting,
             &self.inventory,
             &self.player,
             &mut self.remote,

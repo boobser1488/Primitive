@@ -19,6 +19,7 @@
 //! | `anticheat` | whether a client's claimed movement is possible       |
 //! | `commands`  | the console and chat commands                         |
 //! | `rot`       | food going off, in packs, chests and on the ground    |
+//! | `garden`    | the mow's handful, a plant dug up whole, a pot fed    |
 //! | `carrion`   | a kill nobody butchered, going the same way           |
 //! | `pits`      | pit kilns and charcoal pits: contents and the hour    |
 //! | `wildfire`  | wood catching from a fire, smoke in a room, soot, torches |
@@ -51,6 +52,7 @@ pub mod falling;
 pub mod felling;
 pub mod fire;
 pub mod fishing;
+pub mod garden;
 pub mod growth;
 pub mod items;
 pub mod lightning;

@@ -70,6 +70,14 @@
 //! ([`Rot::holds_changing`]): a chest of seasoned wood and fired pots costs
 //! no weather.
 //!
+//! **...and a plant dug up with its root wilts** (`garden::wilted`) on the
+//! same walk and the same terms: its stage is in its id, it goes on in a
+//! pack, a chest or lying in the grass, and after the last it is withered
+//! stalks. The sun and the heat hurry it; the cool, the frost, the rain and
+//! damp country slow it, in `garden`'s own bands -- rain is the one thing
+//! here that keeps something rather than stopping it, because a clod in a
+//! shower is being watered.
+//!
 //! **Neither is the food's cellar rule.** Cold keeps meat; it does not keep
 //! a pot wet or a log green, so [`Rot::cured`] is handed the world's own
 //! step, not the one [`Keeping::clock`] slowed.
@@ -254,6 +262,20 @@ impl Rot {
             || wood::is_green(block)
             || primitive_shared::wet::is_wet(block)
             || primitive_shared::ferment::is_working(block)
+            || primitive_shared::garden::is_rooted(block)
+    }
+
+    /// What the weather here is to a plant dug up with its root
+    /// (`garden::WiltAir`): the air, whether the sun is on it, whether rain
+    /// or water is, and whether the country is damp -- the racks' own line
+    /// for damp (`drying::damp_share`).
+    pub fn wilt_air(ambient: &Ambient) -> primitive_shared::garden::WiltAir {
+        primitive_shared::garden::WiltAir {
+            temperature_c: ambient.temperature_c,
+            sun: ambient.sun_c > 0.0,
+            wet: ambient.getting_wet,
+            damp: crate::logic::drying::damp_share(ambient.humidity) < 0.75,
+        }
     }
 
     /// What one step of the world's clock, number `step`, makes of a stack
@@ -279,6 +301,14 @@ impl Rot {
         // opposite of what it says for meat: a cheese *ripens* there.
         if primitive_shared::ferment::is_working(block) {
             return primitive_shared::ferment::worked(block, step, ambient.temperature_c);
+        }
+        // **A plant out of the ground wilts, rain or no rain** -- the rain
+        // only slows it (`garden::wilt_pace`) -- and so before the rain's
+        // early return, which would have kept a clod alive in every shower.
+        // On the world's own step: the cold's slowing is `garden`'s to say,
+        // in its own bands, not the cellar's halving meant for meat.
+        if primitive_shared::garden::is_rooted(block) {
+            return primitive_shared::garden::wilted(block, step, Self::wilt_air(ambient));
         }
         if ambient.getting_wet {
             return block;
@@ -1055,5 +1085,40 @@ mod tests {
         let mut broken = Rot::new();
         assert!(!broken.due(0.05, 0.0));
         assert!(!broken.due(0.05, f32::NAN));
+    }
+
+    #[test]
+    fn a_plant_dug_up_whole_wilts_to_dead_stalks_in_a_pack_faster_in_the_sun_and_slower_in_the_rain() {
+        use primitive_shared::garden::{is_rooted, rooted, wilt_stage};
+        use primitive_shared::types::{BLOCK_BERRY_BUSH, BLOCK_WITHERED_CROP};
+        // How many steps of the clock a bush dug up whole lasts in a pack.
+        let lasts = |ambient: Ambient| {
+            let mut pack = Inventory::new();
+            pack.put_in_slot(4, Stack::new(rooted(BLOCK_BERRY_BUSH).unwrap(), 2));
+            for step in 1..200u64 {
+                Rot::cure_inventory(&mut pack, step, &ambient);
+                assert_eq!(pack.count_in(4), 2, "the bushes moved or went missing");
+                let now = pack.block_in(4).expect("the bushes");
+                if now == BLOCK_WITHERED_CROP {
+                    return step;
+                }
+                assert!(is_rooted(now), "a dug-up bush became {now:#x}");
+            }
+            panic!("a bush out of the ground never died");
+        };
+        let shade = lasts(mild());
+        let sun = lasts(Ambient { sun_c: 6.0, ..mild() });
+        let rain = lasts(Ambient { getting_wet: true, ..mild() });
+        let frost = lasts(freezing());
+        assert!(sun < shade, "the sun did not hurry it: {sun} against {shade}");
+        assert!(rain > shade, "the rain did not keep it: {rain} against {shade}");
+        assert!(frost > shade, "the cold did not keep it: {frost} against {shade}");
+        // Under two days in the shade, as `garden` promises.
+        assert!(shade <= u64::from(ROT_STEPS_PER_DAY) * 2, "a bush lasted {shade} steps in the shade");
+        // ...and a step in, it has wilted a stage and is still a plant.
+        let mut pack = Inventory::new();
+        pack.put_in_slot(0, Stack::new(rooted(BLOCK_BERRY_BUSH).unwrap(), 1));
+        Rot::cure_inventory(&mut pack, 1, &mild());
+        assert_eq!(wilt_stage(pack.block_in(0).unwrap()), 2);
     }
 }

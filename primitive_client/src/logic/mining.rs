@@ -100,6 +100,14 @@ pub struct Mining {
     /// The box the outline and the cracks go on, and the cell it was fitted
     /// to, when the world round the target decides it. See `fit_outline`.
     outline: Option<((i32, i32, i32), Corners)>,
+    /// Whether the dig under way lifts the thing whole (`garden::uproots`),
+    /// and whether the caller wants the next one to. See `set_careful`.
+    careful: bool,
+    careful_wanted: bool,
+    /// A careful dig just started, not yet told to the server.
+    uproot_begun: Option<(i32, i32, i32)>,
+    /// Whether the last dig to finish was a careful one.
+    finished_carefully: bool,
 }
 
 impl Mining {
@@ -175,9 +183,17 @@ impl Mining {
         // Aiming somewhere new starts over -- but still makes this
         // frame's progress, so holding the button never wastes the frame
         // the aim settled on.
-        if minable != self.target {
+        // ...and so does letting go of the sprint key half way through a
+        // careful dig, or taking hold of it half way through a plain one:
+        // the two are different digs with different ends, and a bar that
+        // carried over would finish one as the other.
+        if minable != self.target || self.careful != self.careful_wanted {
             self.target = minable;
             self.progress = 0.0;
+            self.careful = self.careful_wanted;
+            if self.careful {
+                self.uproot_begun = minable.map(|(cell, _)| cell);
+            }
         }
 
         // `?` would do, and would read as "this is a lookup". It is
@@ -202,6 +218,10 @@ impl Mining {
         let Some(seconds) = primitive_shared::dig::swing_seconds_made(block, tool, quality) else {
             return None;
         };
+        // **A careful dig is the same swing, `UPROOT_FACTOR` times over**
+        // (`garden`): the time the server holds the finish to, from the start
+        // it was told (`logic::garden::uproot` there).
+        let seconds = if self.careful { seconds * primitive_shared::garden::UPROOT_FACTOR } else { seconds };
 
         self.progress += dt / seconds.max(0.01);
         if self.progress < 1.0 {
@@ -209,8 +229,30 @@ impl Mining {
         }
         // Finished. Clear immediately so a held button does not send a
         // second break for the same cell before the server answers.
+        self.finished_carefully = self.careful;
         self.reset();
         Some(cell)
+    }
+
+    /// Whether the next swing is a careful one: the sprint key held at a
+    /// plant that can be dug up whole, or a pot with a plant in it
+    /// (`garden::uproots`). Said every frame before [`Mining::update`], by
+    /// the caller that can see the cell over the target -- a pot is dug up
+    /// whole only with something growing in it.
+    pub fn set_careful(&mut self, careful: bool) {
+        self.careful_wanted = careful;
+    }
+
+    /// The cell a careful dig has just started on, once: what the server is
+    /// told so it can hold the finish to the time (`ClientMessage::Uproot`).
+    pub fn take_uproot_begun(&mut self) -> Option<(i32, i32, i32)> {
+        self.uproot_begun.take()
+    }
+
+    /// Whether the dig [`Mining::update`] last finished was a careful one,
+    /// and so is sent as an `Uproot` and not as a break.
+    pub fn finished_carefully(&self) -> bool {
+        self.finished_carefully
     }
 
     /// Which stage of cracks the damage has reached, if any.

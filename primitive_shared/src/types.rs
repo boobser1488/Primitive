@@ -2672,6 +2672,22 @@ pub fn prop_box(id: BlockId) -> ([f32; 3], [f32; 3]) {
 /// pot really holds (`grows_in_a_pot`).
 pub const BLOCK_PLANTER: BlockId = 760;
 
+/// **A pot with a plant in it, carried**: `BLOCK_PLANTER` and what stood in
+/// it, dug up together with the sprint key (`garden::uproots`). Never a block
+/// in the world -- put down, it is the pot again and the plant over it -- and
+/// what it holds rides in the stack's word, as a jug's goods do
+/// (`garden::potted_contents`): the plant's id, and how fed the pot's earth
+/// is.
+///
+/// **Why a pot travels and a clod does not**: a plant dug up with its root
+/// wilts on the rot clock (`garden::wilted`), and one in its pot is in its
+/// earth. Three kilos of fired clay is what keeping it alive on a walk costs.
+///
+/// Rejected: a pot of each plant, one id apiece. Twenty-odd kinds for one
+/// thing, each needing a picture and a row, where the jug already showed
+/// that a vessel's contents belong in the stack.
+pub const BLOCK_POTTED_PLANT: BlockId = 810;
+
 /// Does this plant grow in a pot of earth (`BLOCK_PLANTER`)?
 ///
 /// The small ones: the two wild berries and the berry bush, the herbs and
@@ -2693,6 +2709,11 @@ pub fn grows_in_a_pot(plant: BlockId) -> bool {
             | BLOCK_STRAWBERRY
             | BLOCK_STRAWBERRY_BARE
             | BLOCK_BERRY_BUSH
+            // ...and the same bush picked: a pot a berry bush was picked in
+            // holds the bare bush the pick leaves (`block_residue`), and a pot
+            // that refused it would drop the bush the first time anything
+            // beside it moved.
+            | BLOCK_BARE_BUSH
             | BLOCK_FERN
             | BLOCK_SEEDS
             | BLOCK_WHEAT
@@ -5415,6 +5436,8 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     // Winter feed. See `BLOCK_HAY`.
     (BLOCK_HAY, "hay"),
     (BLOCK_HAYSTACK, "haystack"),
+    // A pot carried with its plant. See `BLOCK_POTTED_PLANT` and `garden`.
+    (BLOCK_POTTED_PLANT, "potted_plant"),
 ];
 
 /// What a player is allowed to put into the world: the client hotbar
@@ -5767,6 +5790,9 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     BLOCK_SALT_PAN,
     // The winter's feed, built by the pen. See `BLOCK_HAYSTACK`.
     BLOCK_HAYSTACK,
+    // A pot carried with its plant, put down as the pot and the plant.
+    // See `BLOCK_POTTED_PLANT`.
+    BLOCK_POTTED_PLANT,
 ];
 
 // ---- what a block id carries besides its kind ----
@@ -9404,6 +9430,23 @@ pub fn is_known_block(id: BlockId) -> bool {
     if kind == BLOCK_PALM_FRONDS {
         return id == BLOCK_PALM_FRONDS || id == BLOCK_PALM_FRONDS_PICKED;
     }
+    // **The garden's three states** (`garden`): turf mown, a plant dug up
+    // with its root, and a pot's earth fed. Each spends the variant on one
+    // thing and is held to it here rather than waved through by
+    // `may_carry_variant` -- the server writes every one of them, into the
+    // world and into packs, and a client is free to invent the rest. Whole
+    // turf may carry the mown bit and nothing else (a lip was asked above,
+    // with the bite); a pot any of its eight fertilities; a transplantable
+    // plant its seven stages out of the ground or none.
+    if kind == BLOCK_GRASS {
+        return id & VARIANT_MASK & !crate::garden::MOWN == 0;
+    }
+    if kind == BLOCK_PLANTER {
+        return true;
+    }
+    if crate::garden::transplantable(kind) {
+        return true;
+    }
     // Everything else: the variant field may only carry bits on the ids
     // that have a use for one. Bits anywhere else came off a socket
     // wrong, or off a save from a build that used them differently.
@@ -9421,7 +9464,11 @@ pub fn is_known_block(id: BlockId) -> bool {
 /// Anti-cheat helper: may a client ask to *place* this block?
 #[inline]
 pub fn is_placeable(id: BlockId) -> bool {
-    crate::blocks::definition(id).placeable
+    // **...and a plant dug up with its root**, whatever its row says
+    // (`garden::is_rooted`). A berry bush is not something a palette hands
+    // out -- its row says no -- but one lifted whole out of a hedge is a
+    // thing to plant, and the anti-cheat asks this of every placement.
+    crate::blocks::definition(id).placeable || crate::garden::is_rooted(id)
 }
 
 /// How long breaking this block takes, in seconds, bare-handed.

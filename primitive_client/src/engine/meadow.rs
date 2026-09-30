@@ -39,6 +39,16 @@
 //! straw-coloured blades; bare sand, gravel and stone grow none, and the dry
 //! country's sandy soil a few dry ones.
 //!
+//! ## Where it does not grow at all
+//!
+//! **In a cell something else stands in**, and **on mown turf**. The mesher
+//! used to lay blades over turf with "air or a plant" over it, so every
+//! flower, bush and tuft had a lawn growing through its stems -- "трава
+//! растёт внутри других растений". Only air now; and a cell beside a tall
+//! plant or a bush grows two fifths of its share ([`SHADED_SHARE`]). Mown
+//! turf (`garden::MOWN`) is the server's: a player's mow, or the root ball
+//! of a tuft pulled out of it, and it grows none until the turf grows back.
+//!
 //! ## Where it stops
 //!
 //! The mesher lays blades in chunks within `Density::mesh_line`; **the
@@ -144,6 +154,13 @@ pub fn meshes_blades_at(distance_chunks: f32, density: Density, current: bool) -
 /// something was dug or trodden, and a lawn on it would say otherwise.
 fn grows(ground: BlockId) -> Option<(bool, f32)> {
     use primitive_shared::ground::as_common;
+    // **Mown turf grows none** (`garden::MOWN`): stubble until the server
+    // says it has grown back. The one thing a player can do to the blades,
+    // and the thing that makes them the server's meadow and not only a
+    // picture -- see `garden`'s note on "трава не ломается".
+    if primitive_shared::garden::is_mown(ground) {
+        return None;
+    }
     match as_common(ground) {
         types::BLOCK_GRASS => Some((true, 1.0)),
         types::BLOCK_DRY_TURF => Some((false, 0.8)),
@@ -184,6 +201,33 @@ pub(crate) struct Turf {
     pub light: u8,
     /// The climate's green for this column (`mesh::pack_tint`).
     pub tint: u32,
+    /// Whether a tall plant or a bush stands beside the cell over the turf
+    /// ([`shades_the_turf`]), which grows it [`SHADED_SHARE`] of a lawn.
+    pub shaded: bool,
+}
+
+/// What share of its blades a turf beside a tall plant or a bush grows.
+///
+/// **Thinner, not bare.** A fireweed or a berry bush is a clump the meadow
+/// runs up to; bare ground round every one would be a ring nobody sees in a
+/// real field, and the whole lawn beside it would be the lattice again.
+/// Two fifths is a meadow thinning into the foot of something taller.
+pub const SHADED_SHARE: f32 = 0.4;
+
+/// Does this, standing beside a turf, thin the blades on it? A tall plant
+/// (both its cells are one stalk), a bush, a young tree's wood, a cactus --
+/// what stands over a meadow and takes its light and its water.
+pub(crate) fn shades_the_turf(id: BlockId) -> bool {
+    use primitive_shared::types::{
+        block_kind, is_branch, is_tall_plant, BLOCK_BARE_BUSH, BLOCK_BERRY_BUSH, BLOCK_CACTUS, BLOCK_ROSEHIP_BARE,
+        BLOCK_ROSEHIP_BUSH,
+    };
+    is_tall_plant(id)
+        || is_branch(id)
+        || matches!(
+            block_kind(id),
+            BLOCK_BERRY_BUSH | BLOCK_BARE_BUSH | BLOCK_ROSEHIP_BUSH | BLOCK_ROSEHIP_BARE | BLOCK_CACTUS
+        )
 }
 
 /// The two pictures, green and straw.
@@ -213,7 +257,8 @@ pub(crate) fn grow(turf: &Turf, density: Density, pictures: Blades, vertices: &m
         return;
     };
     let sky = turf.light & 0x0F;
-    let wanted = density.clumps() * share * open(sky);
+    let shade = if turf.shaded { SHADED_SHARE } else { 1.0 };
+    let wanted = density.clumps() * share * open(sky) * shade;
     if wanted <= 0.0 {
         return;
     }
@@ -264,7 +309,7 @@ mod tests {
         let (mut vertices, mut sprites) = (Vec::new(), Vec::new());
         for x in 0..16 {
             for z in 0..16 {
-                let turf = Turf { cell: [x, 40, z], top: [x as f32, 41.0, z as f32], ground, light: sky, tint: 7 };
+                let turf = Turf { cell: [x, 40, z], top: [x as f32, 41.0, z as f32], ground, light: sky, tint: 7, shaded: false };
                 grow(&turf, density, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
             }
         }
@@ -304,6 +349,36 @@ mod tests {
     }
 
     #[test]
+    fn mown_turf_grows_no_blades_and_turf_beside_a_bush_grows_fewer() {
+        let mown = primitive_shared::garden::mown(types::BLOCK_GRASS).unwrap();
+        assert_eq!(clumps(Density::Lush, mown, 15), 0, "blades grew on mown turf");
+        let lip = primitive_shared::garden::mown(primitive_shared::dig::lowered(types::BLOCK_GRASS, 2)).unwrap();
+        assert_eq!(clumps(Density::Lush, lip, 15), 0, "blades grew on a mown lip");
+        let (mut open, mut shaded) = (0, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                for (shade, count) in [(false, &mut open), (true, &mut shaded)] {
+                    let (mut vertices, mut sprites) = (Vec::new(), Vec::new());
+                    let turf = Turf {
+                        cell: [x, 40, z],
+                        top: [x as f32, 41.0, z as f32],
+                        ground: types::BLOCK_GRASS,
+                        light: 15,
+                        tint: 7,
+                        shaded: shade,
+                    };
+                    grow(&turf, Density::Thick, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
+                    *count += sprites.len();
+                }
+            }
+        }
+        assert!(shaded * 2 < open, "turf beside a bush grew {shaded} against {open} in the open");
+        assert!(shaded > 0, "turf beside a bush grew nothing at all");
+        assert!(shades_the_turf(types::BLOCK_BERRY_BUSH) && shades_the_turf(types::BLOCK_FIREWEED));
+        assert!(!shades_the_turf(types::BLOCK_FLOWER) && !shades_the_turf(types::BLOCK_AIR));
+    }
+
+    #[test]
     fn every_blade_stands_inside_its_own_cell() {
         for x in -20..20 {
             for z in -20..20 {
@@ -314,6 +389,7 @@ mod tests {
                     ground: types::BLOCK_GRASS,
                     light: 15,
                     tint: 7,
+                    shaded: false,
                 };
                 grow(&turf, Density::Lush, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
                 for v in &vertices {

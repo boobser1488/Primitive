@@ -1079,6 +1079,15 @@ pub enum Msg {
     FishingCaughtSmall,
     /// ...and a big one's.
     FishingCaughtBig,
+    // ---- the garden (`garden`) ----
+    /// Under a pot carried with its plant: how fed its earth is, after the
+    /// plant's name. Plain, fed, rich, and burnt with too much.
+    PotEarthPlain,
+    PotEarthFed,
+    PotEarthRich,
+    PotEarthBurnt,
+    /// The careful dig's button on the glass. See `settings::Emits::Uproot`.
+    ThumbUproot,
 }
 
 /// One line of interface text, in every language at once.
@@ -1979,6 +1988,18 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::FishingBaitTaken,     en: "too late: the bait is gone", simple: "too late - the fish ate the bait", ru: "поздно: наживку объели", pl: "za późno: przynęta zjedzona" },
     Line { msg: Msg::FishingCaughtSmall,   en: "small catch", simple: "a small fish", ru: "мелкий улов", pl: "mały połów" },
     Line { msg: Msg::FishingCaughtBig,     en: "big catch", simple: "a big fish", ru: "крупный улов", pl: "duży połów" },
+    // The garden: a pot's earth, and what the server says about planting and
+    // feeding. See `garden`.
+    Line { msg: Msg::PotEarthPlain, en: "plain earth", simple: "plain soil", ru: "простая земля", pl: "zwykła ziemia" },
+    Line { msg: Msg::PotEarthFed,   en: "fed earth", simple: "soil with some feed", ru: "подкормленная земля", pl: "nawieziona ziemia" },
+    Line { msg: Msg::PotEarthRich,  en: "rich earth", simple: "well fed soil", ru: "жирная земля", pl: "żyzna ziemia" },
+    Line { msg: Msg::PotEarthBurnt, en: "overfed earth", simple: "too much feed in the soil", ru: "перекормленная земля", pl: "przenawożona ziemia" },
+    Line { msg: Msg::ThumbUproot, en: "DIG UP", simple: "DIG UP", ru: "ВЫКОПАТЬ", pl: "WYKOP" },
+    Line { msg: Msg::Notice(Notice::NoRootToPlant), en: "a cut plant has no root: hold sprint while you dig to lift one whole", simple: "it has no roots - hold sprint while digging to take the plant with its roots", ru: "у сорванного растения нет корня: чтобы выкопать целиком, копайте с зажатым бегом", pl: "zerwana roślina nie ma korzenia: kop z wciśniętym biegiem, by wykopać ją w całości" },
+    Line { msg: Msg::Notice(Notice::PotFed), en: "the earth in the pot is fed: what grows in it will grow faster", simple: "the pot soil is fed - the plant grows faster now", ru: "земля в горшке подкормлена: растение пойдёт быстрее", pl: "ziemia w doniczce nawieziona: roślina będzie rosła szybciej" },
+    Line { msg: Msg::Notice(Notice::PotOverfed), en: "too much: the earth in the pot is burnt, and will grow slower and poorer until a harvest or two takes it down", simple: "too much feed - the plant will grow slower and give less until you pick it once or twice", ru: "перебор: земля в горшке перекормлена, растение будет хиреть, пока урожай-другой её не истощит", pl: "za dużo: ziemia w doniczce przenawożona, roślina będzie marniała, aż plon lub dwa ją wyczerpią" },
+    Line { msg: Msg::Notice(Notice::PotTakesNoMore), en: "the earth in the pot will take no more", simple: "the pot cannot take any more feed", ru: "земля в горшке больше не примет", pl: "ziemia w doniczce więcej nie przyjmie" },
+    Line { msg: Msg::Notice(Notice::PotNeedsRoom), en: "the plant needs the space over the pot", simple: "there is no room above the pot for the plant", ru: "растению нужно место над горшком", pl: "roślina potrzebuje miejsca nad doniczką" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

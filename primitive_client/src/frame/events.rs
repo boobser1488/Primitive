@@ -479,6 +479,10 @@ pub fn touch_to_event(
             // itself inside `touch`, and there is nothing
             // downstream to tell. See `settings::Emits::More`.
             settings::Emits::More => return None,
+            // ...and the careful dig is a level, like mining with a held
+            // thumb, and is polled with it (`Touch::is_uprooting`) rather
+            // than sent as an edge.
+            settings::Emits::Uproot => return None,
             settings::Emits::Mine => platform::Event::MouseButton {
                 button: MouseButton::Left,
                 pressed,

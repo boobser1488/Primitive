@@ -712,6 +712,23 @@ pub enum Emits {
     /// It is the price of the wheel: one `Emits` the game's own event
     /// path ignores. See `platform::touch::Touch::wheel_is_open`.
     More,
+    /// **A careful dig, held** (`garden::uproots`): the mouse's left button
+    /// with the sprint key down, as one thumb -- the plant comes up whole,
+    /// root and clod, in three times the swing.
+    ///
+    /// **The one button on the glass that is there only when it means
+    /// something**, and the note above on why there is no such button still
+    /// holds for everything it was written about: this one sends nothing a
+    /// keyboard does not. Its press is exactly the state a player holding
+    /// sprint and the left button makes, which is what `breaking` and the
+    /// careful flag in `InputState` already carry. What is new is *when it
+    /// is drawn*: only with the crosshair on something that can be dug up
+    /// whole (`platform::touch::Layout::for_size_in`). Drawn always, it would
+    /// be a fifth of the thumb's corner spent on a gesture wanted in a
+    /// garden; hidden always, a phone could not dig a plant up at all -- the
+    /// sprint button is under the other thumb, and a careful dig is held for
+    /// three seconds with the one that aims.
+    Uproot,
 }
 
 impl Emits {
@@ -752,6 +769,7 @@ impl Emits {
             // a desktop player knows. See [`Emits::label`] on why a
             // picture was not an option.
             Emits::Key(Key::ShiftLeft) => "SHIFT",
+            Emits::Uproot => "DIG UP",
             // Three dots, because that is what the gesture is: there
             // is more here, and it is not worth a button each. The
             // font has a full stop and no ellipsis glyph -- see
@@ -782,6 +800,7 @@ impl Emits {
             Emits::Key(Key::Space) => Msg::ThumbJump,
             Emits::Key(Key::KeyI) => Msg::ThumbPack,
             Emits::Key(Key::KeyM) => Msg::ThumbMap,
+            Emits::Uproot => Msg::ThumbUproot,
             _ => return self.label(),
         };
         language.text(msg)
@@ -1115,6 +1134,28 @@ impl Default for TouchLayout {
                 in_wheel: false,
                 radius: MOD_BUTTON,
             },
+            // ## Dig up, held -- and drawn only at a plant that can be
+            //
+            // **Beside JUMP, toward the middle, under the aiming thumb**,
+            // because that is the thumb that holds a dig: a careful dig is
+            // the swing held three times as long, at the thing in the
+            // crosshair, and the finger that aims is the finger that holds
+            // it. The left thumb's corner already has the modifier, and a
+            // careful dig asked of two thumbs at once is a dig a player
+            // walking up to a bush cannot make.
+            //
+            // It is off the glass whenever the crosshair is on anything
+            // else (`touch::Layout::for_size_in`), so the band beside JUMP
+            // is the world's for all the game but the garden. A full-sized
+            // button: it is held for seconds, and a thumb that slips off a
+            // small one starts the dig over.
+            Spot {
+                emits: Emits::Uproot,
+                corner: Corner::BottomRight,
+                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
+                in_wheel: false,
+                radius: BUTTON,
+            },
         ];
 
         let mut buttons = [Placement::default(); Self::BUTTONS];
@@ -1154,7 +1195,7 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 8;
+    pub const BUTTONS: usize = 9;
 
     /// Whether two arrangements are the same one.
     ///
@@ -2545,7 +2586,7 @@ mod tests {
         assert_eq!(Emits::Key(Key::KeyI).label_in(Language::English), Emits::Key(Key::KeyI).label());
         assert_eq!(Emits::Key(Key::ShiftLeft).label_in(Language::Russian), "SHIFT");
         for language in Language::ALL.iter().copied() {
-            for emits in [Emits::Mine, Emits::Place, Emits::More]
+            for emits in [Emits::Mine, Emits::Place, Emits::More, Emits::Uproot]
                 .into_iter()
                 .chain([Key::Escape, Key::Enter, Key::Space, Key::KeyI, Key::KeyM, Key::ShiftLeft].map(Emits::Key))
             {

@@ -736,6 +736,64 @@ async fn read_loop(
                     }
                 }
 
+                // **A plant goes into the ground only with its root on**
+                // (`garden::plantable`). Asked of what is in the *hand*, not of
+                // the id asked for: a client holding a cut flower could name a
+                // rooted one, and the stage bits are the one thing it may not
+                // invent. Before anything is spent.
+                if block_id != BLOCK_AIR && primitive_shared::garden::transplantable(block_id) {
+                    let rooted = {
+                        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.inventory.block_in(state.selected_slot).is_some_and(primitive_shared::garden::is_rooted)
+                    };
+                    if !rooted {
+                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NoRootToPlant });
+                        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+                            handle.send(ServerMessage::BlockUpdate(BlockChange {
+                                global_x,
+                                global_y,
+                                global_z,
+                                block_id: actual,
+                            }));
+                        }
+                        continue;
+                    }
+                }
+
+                // **A pot carried with its plant is put down as the pot and
+                // the plant over it** (`BLOCK_POTTED_PLANT`), so the plant
+                // needs the cell over the pot: free, and nobody's head in it.
+                // Asked of the stack in the hand, whose word says what grows
+                // in it; before anything is spent, for the bed's reason.
+                let potted = (block_id != BLOCK_AIR
+                    && primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_POTTED_PLANT)
+                    .then(|| {
+                        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state
+                            .inventory
+                            .slots()
+                            .get(state.selected_slot)
+                            .copied()
+                            .flatten()
+                            .and_then(|stack| primitive_shared::garden::potted_contents(&stack))
+                    });
+                if let Some(Some((plant, _))) = potted {
+                    let over = (global_x, global_y + 1, global_z);
+                    let free = ctx
+                        .world
+                        .cached_block(over.0, over.1, over.2)
+                        .is_some_and(|b| primitive_shared::types::layer_placement(b, plant).is_some());
+                    let occupied = ctx.registry.player_occupying_block(over.0, over.1, over.2, plant).is_some()
+                        || ctx
+                            .registry
+                            .player_occupying_block(global_x, global_y, global_z, primitive_shared::types::BLOCK_PLANTER)
+                            .is_some();
+                    if !free || occupied {
+                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PotNeedsRoom });
+                        continue;
+                    }
+                }
+
                 // **A bed takes two cells**, and the second has to pass
                 // every test the first just did: somewhere to go, ground
                 // under it, and nobody standing in it. Asked before the
@@ -1011,10 +1069,27 @@ async fn read_loop(
                 // here rather than inside `set_block`, because every
                 // other caller of that -- the falling sand, the water,
                 // the fires going out -- means exactly what it says.
+                // ...and two more that are put down as something else: a plant
+                // dug up with its root goes into the ground as the plain plant,
+                // its wilting clock stopped (`garden::planted`), and a pot
+                // carried with its plant goes down as the pot, at the earth's
+                // own fertility, with the plant written over it below.
+                let pot_holds = potted
+                    .is_some()
+                    .then(|| {
+                        primitive_shared::garden::potted_contents(&primitive_shared::inventory::Stack::worn(
+                            primitive_shared::types::BLOCK_POTTED_PLANT,
+                            1,
+                            spent_damage,
+                        ))
+                    })
+                    .flatten();
                 let written = if block_id == BLOCK_AIR {
                     primitive_shared::types::block_residue(was.unwrap_or(BLOCK_AIR))
+                } else if potted.is_some() {
+                    primitive_shared::garden::pot_at(pot_holds.map_or(0, |(_, level)| level))
                 } else {
-                    block_id
+                    primitive_shared::garden::planted(block_id)
                 };
                 // **A ruin chest nobody has opened is filled before the
                 // cell changes**, or it would spill nothing: once the
@@ -1050,6 +1125,18 @@ async fn read_loop(
                 // jug in it.
                 if block_id != BLOCK_AIR && primitive_shared::types::opens_as_vessel(written) {
                     crate::set_down_vessel(&ctx, (global_x, global_y, global_z), spent_damage);
+                }
+                // The plant a carried pot held, over the pot, checked free
+                // above. After the write, for the jug's reason.
+                if let Some((plant, _)) = pot_holds {
+                    let over = (global_x, global_y + 1, global_z);
+                    if ctx.world.set_block(over.0, over.1, over.2, plant) {
+                        crate::broadcast_block(&ctx, over, plant);
+                        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                        sim.on_block_changed(over.0, over.1, over.2);
+                        drop(sim);
+                        crate::notify_mechanics(&ctx, over.0, over.1, over.2);
+                    }
                 }
                 // A stall put down is the placer's. After the write, for the
                 // jug's reason: a refused placement owns nothing.
@@ -1156,6 +1243,12 @@ async fn read_loop(
                                 broken,
                                 (global_x, global_y, global_z),
                             );
+                        }
+                        // ...and a tuft pulled takes the grass round it: the
+                        // turf it stood in is mown (`logic::garden::mow_under`),
+                        // or the meadow's blades would fill the hole it left.
+                        if crate::logic::garden::is_a_tuft(broken) {
+                            crate::logic::garden::mow_under(&ctx, (global_x, global_y, global_z));
                         }
                         // ...and the other half of a bed goes with it,
                         // giving nothing: the half broken gave the bed.
@@ -1766,6 +1859,13 @@ async fn read_loop(
                     .then(|| std::time::Instant::now() + super::players::DIGGING_LAPSES_AFTER);
             }
 
+            // A plant, or a pot with its plant, dug up whole: the start is
+            // remembered and the finish judged against it. See
+            // `logic::garden::uproot`.
+            ClientMessage::Uproot { global_x, global_y, global_z, finish } => {
+                crate::logic::garden::uproot(&ctx, &handle, (global_x, global_y, global_z), finish);
+            }
+
             ClientMessage::Eat { slot } => {
                 crate::eat_from_slot(&ctx, &handle, slot as usize);
             }
@@ -2022,6 +2122,8 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::Respawn => false,
         ClientMessage::SetBlock { .. }
         | ClientMessage::Dig { .. }
+        // ...and nobody on the ground digs a bush up by its roots.
+        | ClientMessage::Uproot { .. }
         | ClientMessage::Build { .. }
         | ClientMessage::PileLog { .. }
         | ClientMessage::SetDown { .. }
@@ -2195,6 +2297,14 @@ fn dig_one_slice(
     // it would pop out of rock still standing in it. Asked of the cell as it
     // was, so the sod peeled off turf is nothing and the first quarter of a
     // soil is a handful of it.
+    // **...and the grass mown off a turf is a handful of cut grass to a
+    // knife** (`garden::mowing_yield`), and nothing to a hand. The knife pays
+    // a swing of wear for it, as it pays for every tuft it cuts -- a mow is
+    // the one slice that gives something to an edge, and one that wore
+    // nothing would be a fibre press that never went blunt.
+    if primitive_shared::garden::mown(target) == Some(next) {
+        crate::logic::garden::mowed_by(ctx, handle, (global_x, global_y, global_z), face, held);
+    }
     if let Some(handful) = primitive_shared::build::slice_handful(target) {
         let out = (
             global_x as f32 + 0.5 + f32::from(face.0) * 0.7,

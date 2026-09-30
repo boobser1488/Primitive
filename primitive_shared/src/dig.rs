@@ -267,7 +267,14 @@ pub fn bite(id: BlockId) -> Option<(Side, u8)> {
     if id & DUG == 0 {
         return None;
     }
-    let side = Side::from_code((id & VARIANT_MASK) >> VARIANT_SHIFT)?;
+    // **A mown lip is still a lip** (`garden::MOWN`): the mown bit is the
+    // variant's third, which the one side a lip is bitten from never uses,
+    // and it is taken off before the side is read. Without this every lip
+    // a player mowed would have read as a face nobody names, and
+    // `is_known_block` would have called the meadow on every slope invented.
+    let code = (id & VARIANT_MASK) >> VARIANT_SHIFT;
+    let code = if block_kind(id) == BLOCK_GRASS { code & !(crate::garden::MOWN >> VARIANT_SHIFT) } else { code };
+    let side = Side::from_code(code)?;
     // **The turf's one bite is its lip** ([`is_turf_lip`]): lowered from the
     // top and from nowhere else. A spade never cuts one (`next_bite` lifts
     // the sod first), so a turf bitten from a side is an id nobody writes,
@@ -371,6 +378,16 @@ pub fn next_bite(block: BlockId, side: Side) -> Option<BlockId> {
     // the sod: the first swing leaves the earth under it, whole, and the
     // earth then comes away a quarter at a time like any other soil. Nothing
     // drops for the sod -- the blade of grass is not a thing to carry.
+    //
+    // **...and before the sod, the grass on it** (`garden::MOWN`). The first
+    // swing at a meadow is a mow now: the blades come off, the turf stays,
+    // and a knife gathers what it cut. It used to be the sod, which is what
+    // "почему-то трава не ломается" was -- a player swinging at the grass
+    // took up the ground under it, and a player who only wanted the grass
+    // gone had no way to take the grass alone. See `garden`'s module note.
+    if let Some(cut) = crate::garden::mown(block) {
+        return Some(cut);
+    }
     if block_kind(block) == BLOCK_GRASS {
         // ...and off a lip the same: the earth left under the sod is the
         // lip's own height, not a whole block grown back out of it.
@@ -500,6 +517,14 @@ pub fn settled(id: BlockId) -> BlockId {
 #[inline]
 pub fn swing_seconds(block: BlockId, tool: Option<BlockId>) -> Option<f32> {
     let whole = crate::types::break_seconds_with(block, tool)?;
+    // **The mow is a tuft's time, not the turf's** (`garden::mow_seconds`):
+    // what comes off is the grass, and grass is a quarter of a second by
+    // hand. It is a swing more than the turf used to take -- the one dig in
+    // this module that is not the same total it always was, and on purpose:
+    // the grass was never taken off before, so there is no old price for it.
+    if crate::garden::mown(block).is_some() {
+        return crate::garden::mow_seconds(tool);
+    }
     if digs_in_slices(block) {
         Some(whole / f32::from(SLICES))
     } else {
@@ -579,10 +604,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_swing_at_turf_lifts_the_grass_and_the_earth_under_it_comes_away_in_quarters() {
+    fn the_first_swing_at_turf_mows_it_the_second_lifts_the_sod_and_the_earth_comes_away_in_quarters() {
         use crate::types::{BLOCK_DIRT, BLOCK_GRASS};
-        let peeled = next_bite(BLOCK_GRASS, Side::PosY).expect("turf came away whole");
-        assert_eq!(peeled, BLOCK_DIRT, "the first swing left something other than the earth under the grass");
+        let cut = next_bite(BLOCK_GRASS, Side::PosY).expect("turf came away whole");
+        assert!(crate::garden::is_mown(cut), "the first swing at a meadow did not take the grass off it");
+        assert!(
+            swing_seconds(BLOCK_GRASS, None).unwrap() < swing_seconds(cut, None).unwrap(),
+            "mowing took as long as lifting the sod"
+        );
+        let peeled = next_bite(cut, Side::PosY).expect("mown turf came away whole");
+        assert_eq!(peeled, BLOCK_DIRT, "the second swing left something other than the earth under the grass");
+        // ...and a mown lip lifts to the earth of the lip's own height.
+        for quarters in 1..SLICES {
+            let lip = crate::garden::mown(lowered(BLOCK_GRASS, quarters)).unwrap();
+            assert_eq!(next_bite(lip, Side::PosY), Some(lowered(BLOCK_DIRT, quarters)), "a mown lip of {quarters} lifted wrong");
+        }
         let mut block = peeled;
         let mut swings = 0;
         while let Some(next) = next_bite(block, Side::PosY) {
@@ -624,7 +660,7 @@ mod tests {
         for quarters in 1..SLICES {
             let top = f32::from(quarters) / f32::from(SLICES);
             let turf = lowered(BLOCK_GRASS, quarters);
-            let earth = next_bite(turf, Side::PosY).expect("the sod comes off a lip");
+            let earth = next_bite(turf, Side::PosY).and_then(|cut| next_bite(cut, Side::PosY)).expect("the sod comes off a lip");
             for ground in [turf, earth, lowered(BLOCK_STONE, quarters)] {
                 assert_eq!(coating_rests_at(ground), Some(top), "a coating on {ground:#x} does not rest on its top");
                 for coating in [BLOCK_SNOW_COVER, BLOCK_ASH] {
@@ -666,11 +702,11 @@ mod tests {
     }
 
     #[test]
-    fn the_first_swing_at_a_turf_lip_lifts_the_sod_and_leaves_earth_as_high_as_the_lip() {
+    fn the_swing_after_the_mow_at_a_turf_lip_lifts_the_sod_and_leaves_earth_as_high_as_the_lip() {
         use crate::types::{collision_height, BLOCK_DIRT, BLOCK_GRASS};
         for quarters in 1..SLICES {
             let lip = lowered(BLOCK_GRASS, quarters);
-            let earth = next_bite(lip, Side::NegX).expect("the sod came away with the earth under it");
+            let earth = next_bite(lip, Side::NegX).and_then(|cut| next_bite(cut, Side::NegX)).expect("the sod came away with the earth under it");
             assert_eq!(block_kind(earth), BLOCK_DIRT, "the lip did not lose its grass to the spade");
             assert_eq!(collision_height(earth), collision_height(lip), "lifting the sod changed the height of the ground");
             assert!(!is_turf_lip(earth));

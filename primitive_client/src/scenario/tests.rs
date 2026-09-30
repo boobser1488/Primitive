@@ -1031,7 +1031,7 @@ fn a_dull_axe_is_honed_sharp_at_the_honing_stone_for_less_than_the_whetstone_tak
 }
 
 #[test]
-fn turf_peels_to_earth_and_the_earth_comes_away_in_quarters() {
+fn turf_is_mown_then_peels_to_earth_and_the_earth_comes_away_in_quarters() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     let cell = (x0 + 1, GROUND, z);
@@ -1057,7 +1057,9 @@ fn turf_peels_to_earth_and_the_earth_comes_away_in_quarters() {
     s.input.breaking = false;
     let names: Vec<String> = seen.iter().map(|&b| format!("{} {b:#x}", t::block_name(b))).collect();
     assert_eq!(seen.last(), Some(&t::BLOCK_AIR), "the dig never finished: {names:?}");
-    assert_eq!(seen.get(1).map(|&b| t::block_kind(b)), Some(t::BLOCK_DIRT), "the first swing did not peel the turf: {names:?}");
+    // The grass first (`garden::MOWN`), then the sod, then the earth.
+    assert!(seen.get(1).is_some_and(|&b| primitive_shared::garden::is_mown(b)), "the first swing did not mow the turf: {names:?}");
+    assert_eq!(seen.get(2).map(|&b| t::block_kind(b)), Some(t::BLOCK_DIRT), "the second swing did not peel the turf: {names:?}");
     let bites = seen.iter().filter(|&&b| primitive_shared::dig::is_dug(b)).count();
     assert!(bites >= 2, "the earth came away whole rather than a slice at a time: {names:?}");
     // The floor sinks as it goes: every drawn top at or below the last.
@@ -5349,4 +5351,427 @@ fn the_woods_and_the_waters_five_stand_for_their_picture() {
     let middle = DVec3::new(x0 as f64 + 13.5, GROUND as f64 + 1.1, z as f64 + 1.5);
     photograph(&mut s, middle + DVec3::new(-6.5, 1.6, 1.0), middle, "animals/the_five");
     assert!(s.entities.len() >= 5, "only {} of the five were ever seen", s.entities.len());
+}
+
+// ---------------------------------------------------------------- the garden
+
+/// The point to look at to aim at the plant standing in `cell`: where it is
+/// drawn (`plant_spot`), a third of the way up.
+fn plant_point(cell: (i32, i32, i32), plant: t::BlockId) -> DVec3 {
+    let spot = primitive_shared::plant_spot::spot([cell.0, cell.1, cell.2], plant);
+    DVec3::new(
+        f64::from(cell.0) + f64::from(spot.middle[0]),
+        f64::from(cell.1) + f64::from(spot.height) * 0.35,
+        f64::from(cell.2) + f64::from(spot.middle[1]),
+    )
+}
+
+/// The first rooted plant in the pack, if any (`garden::is_rooted`).
+fn rooted_in_pack(s: &Scenario) -> Option<t::BlockId> {
+    s.inventory.slots().iter().flatten().map(|stack| stack.block).find(|&b| primitive_shared::garden::is_rooted(b))
+}
+
+/// Selects the hotbar square holding exactly `block` -- stage and all, where
+/// `Scenario::select` takes the first of its kind: a rooted flower and a cut
+/// one are the same kind, and planting the wrong one is refused.
+fn select_exactly(s: &mut Scenario, block: t::BlockId) {
+    let slot = (0..crate::logic::inventory::HOTBAR_SLOTS)
+        .find(|&i| s.inventory.block_in(i) == Some(block))
+        .unwrap_or_else(|| panic!("{block:#x} is not on the hotbar"));
+    s.input.hotbar_slot = slot;
+    s.net.send(ClientMessage::SelectSlot { slot: slot as u8 });
+    s.frames(3);
+}
+
+/// Holds the swing on whatever is aimed at until `cell` holds something else,
+/// and says how many frames that took.
+fn swing_until_it_changes(s: &mut Scenario, cell: (i32, i32, i32), seconds: f32) -> Option<u32> {
+    let was = s.block(cell);
+    s.input.breaking = true;
+    let mut frames = None;
+    for frame in 1..=(seconds / FRAME) as u32 {
+        s.frame();
+        if s.block(cell) != was {
+            frames = Some(frame);
+            break;
+        }
+    }
+    s.input.breaking = false;
+    s.frames(2);
+    frames
+}
+
+#[test]
+fn a_meadow_mown_with_a_knife_gives_cut_grass_and_grows_back_and_a_bare_hand_only_tears_it() {
+    // "Почему-то трава не ломается": the first swing at a meadow takes the
+    // grass off it and leaves the turf, a knife gathers what it cut, a hand
+    // gathers nothing, and the server grows it back.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let cut = (x0 + 2, g, z);
+    let torn = (x0 + 2, g, z + 1);
+    for cell in [cut, torn] {
+        s.server().place_block(cell.0, cell.1, cell.2, t::BLOCK_GRASS);
+        s.server().place_block(cell.0, cell.1 + 1, cell.2, t::BLOCK_AIR);
+    }
+    // A patch of tufts and flowers beside it, for the picture of where plants
+    // stand in their cells now (`plant_spot`): no two on the same spot.
+    let mut patch = Vec::new();
+    for dx in 4..9 {
+        for dz in -2..3 {
+            let plant = if (dx + dz) % 3 == 0 { t::BLOCK_FLOWER } else { t::BLOCK_TALL_GRASS };
+            s.server().place_block(x0 + dx, g, z + dz, t::BLOCK_GRASS);
+            s.server().place_block(x0 + dx, g + 1, z + dz, plant);
+            patch.push((x0 + dx, g + 1, z + dz));
+        }
+    }
+    s.stand_at(feet_on(x0 + 1, z));
+    assert!(s.until(5.0, |s| s.block(cut) == Some(t::BLOCK_GRASS)), "the meadow never arrived");
+    assert!(s.until(5.0, |s| patch.iter().all(|&c| s.block(c).is_some_and(t::is_cross))), "the patch never arrived");
+    let middle = DVec3::new(f64::from(x0) + 6.5, f64::from(g) + 1.0, f64::from(z) + 0.5);
+    photograph(&mut s, middle + DVec3::new(-3.5, 2.2, 0.8), middle, "garden/plants_off_the_grid");
+    s.shot("garden/meadow_before_the_mow");
+
+    s.give(t::BLOCK_FLINT_KNIFE, 1);
+    s.select(t::BLOCK_FLINT_KNIFE);
+    s.look_at_face(cut, (0, 1, 0));
+    assert!(swing_until_it_changes(&mut s, cut, 5.0).is_some(), "the knife never took the grass off");
+    let mown = s.block(cut).unwrap();
+    assert!(primitive_shared::garden::is_mown(mown), "the first swing left {mown:#x}, not mown turf");
+    assert!(
+        s.until(4.0, |s| s.inventory.count(t::BLOCK_FIBER) > 0 || !s.server().items_of(t::BLOCK_FIBER).is_empty()),
+        "a knife mowed a meadow and nothing was gathered"
+    );
+    s.shot("garden/meadow_after_the_mow");
+
+    // A bare hand: the grass comes off, and nothing with it.
+    let fibre_before = s.server().items_of(t::BLOCK_FIBER).len() as u32 + s.inventory.count(t::BLOCK_FIBER);
+    s.input.hotbar_slot = (0..crate::logic::inventory::HOTBAR_SLOTS).find(|&i| s.inventory.block_in(i).is_none()).expect("an empty hand");
+    s.net.send(ClientMessage::SelectSlot { slot: s.input.hotbar_slot as u8 });
+    s.frames(3);
+    s.look_at_face(torn, (0, 1, 0));
+    assert!(swing_until_it_changes(&mut s, torn, 5.0).is_some(), "a hand never tore the grass off");
+    assert!(primitive_shared::garden::is_mown(s.block(torn).unwrap()), "a hand's swing did not leave mown turf");
+    s.seconds(1.0);
+    let fibre_after = s.server().items_of(t::BLOCK_FIBER).len() as u32 + s.inventory.count(t::BLOCK_FIBER);
+    assert_eq!(fibre_after, fibre_before, "a bare hand gathered cut grass");
+
+    // ...and it grows back, on the server, where everybody sees it.
+    s.server().advance_growth(primitive_shared::garden::MOWN_REGROW_SECONDS * 1.4);
+    assert!(
+        s.until(3.0, |s| s.block(cut) == Some(t::BLOCK_GRASS) && s.block(torn) == Some(t::BLOCK_GRASS)),
+        "the mown meadow never grew back: {:?} {:?}",
+        s.block(cut),
+        s.block(torn)
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn a_flower_dug_up_with_sprint_takes_three_times_as_long_comes_up_rooted_and_wilts_in_the_pack() {
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let picked = (x0 + 2, g + 1, z);
+    let dug = (x0 + 2, g + 1, z + 1);
+    for cell in [picked, dug] {
+        s.server().place_block(cell.0, cell.1 - 1, cell.2, t::BLOCK_GRASS);
+        s.server().place_block(cell.0, cell.1, cell.2, t::BLOCK_FLOWER);
+    }
+    s.stand_at(feet_on(x0 + 1, z));
+    assert!(s.until(5.0, |s| s.block(dug) == Some(t::BLOCK_FLOWER)), "the flowers never arrived");
+
+    // Picked the ordinary way: the flower, cut.
+    s.look_at(plant_point(picked, t::BLOCK_FLOWER));
+    assert_eq!(s.aimed().map(|(c, _)| c), Some(picked), "the crosshair is not on the flower it is drawn on");
+    let plain = swing_until_it_changes(&mut s, picked, 5.0).expect("the flower was never picked");
+
+    // Dug up, sprint held: three times the swing, and it comes up whole.
+    s.look_at(plant_point(dug, t::BLOCK_FLOWER));
+    assert_eq!(s.aimed().map(|(c, _)| c), Some(dug), "the crosshair is not on the flower it is drawn on");
+    s.hold(Action::Sprint);
+    let careful = swing_until_it_changes(&mut s, dug, 10.0).expect("the flower was never dug up");
+    s.release(Action::Sprint);
+    let ratio = careful as f32 / plain as f32;
+    assert!((2.5..3.6).contains(&ratio), "a careful dig took {careful} frames against {plain}: {ratio} times");
+    assert!(s.until(3.0, |s| rooted_in_pack(s).is_some()), "the dug-up flower never reached the pack");
+    let rooted = rooted_in_pack(&s).unwrap();
+    assert_eq!(t::block_kind(rooted), t::BLOCK_FLOWER);
+    assert!(
+        primitive_shared::garden::is_mown(s.block((dug.0, dug.1 - 1, dug.2)).unwrap()),
+        "the clod came out of the turf and left it unmarked"
+    );
+
+    // Planted, it is the flower again, its clock stopped.
+    let bed = (x0 + 2, g, z + 2);
+    s.server().place_block(bed.0, bed.1, bed.2, t::BLOCK_GRASS);
+    s.server().place_block(bed.0, bed.1 + 1, bed.2, t::BLOCK_AIR);
+    s.frames(10);
+    select_exactly(&mut s, rooted);
+    s.look_at_face(bed, (0, 1, 0));
+    s.use_aimed();
+    let above = (bed.0, bed.1 + 1, bed.2);
+    assert!(s.until(3.0, |s| s.block(above) == Some(t::BLOCK_FLOWER)), "the rooted flower did not go in: {:?}, aimed {:?}, heard {:?}", s.block(above), s.aimed(), s.heard.iter().filter(|m| matches!(m, ServerMessage::Notice { .. })).collect::<Vec<_>>());
+
+    // A cut flower has no root, and says so.
+    if s.until(3.0, |s| s.inventory.count(t::BLOCK_FLOWER) > 0) {
+        select_exactly(&mut s, t::BLOCK_FLOWER);
+        let other = (x0 + 3, g, z + 2);
+        s.server().place_block(other.0, other.1, other.2, t::BLOCK_GRASS);
+        s.server().place_block(other.0, other.1 + 1, other.2, t::BLOCK_AIR);
+        s.frames(10);
+        s.look_at_face(other, (0, 1, 0));
+        s.use_aimed();
+        assert!(
+            s.until(3.0, |s| s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::NoRootToPlant }))),
+            "a cut flower was not refused with its reason"
+        );
+        assert_eq!(s.block((other.0, other.1 + 1, other.2)), Some(t::BLOCK_AIR), "a cut flower took root");
+    }
+
+    // Out of the ground, it wilts: a day and more in a warm pack is dead stalks.
+    s.give(rooted, 1);
+    s.server().work_pack(u64::from(primitive_shared::food::ROT_STEPS_PER_DAY) * 3, 20.0);
+    assert!(
+        s.until(3.0, |s| rooted_in_pack(s).is_none() && s.inventory.count(t::BLOCK_WITHERED_CROP) > 0),
+        "a flower three days out of the ground was still alive"
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn a_pot_is_planted_fed_overfed_dug_up_whole_and_put_down_again_with_its_plant_and_its_earth() {
+    use primitive_shared::garden::{fertility, potted_contents, rooted};
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let pot = (x0 + 2, g + 1, z);
+    s.server().place_block(pot.0, pot.1 - 1, pot.2, t::BLOCK_GRASS);
+    s.server().place_block(pot.0, pot.1, pot.2, t::BLOCK_PLANTER);
+    s.server().place_block(pot.0, pot.1 + 1, pot.2, t::BLOCK_AIR);
+    s.stand_at(feet_on(x0, z));
+    assert!(s.until(5.0, |s| s.block(pot) == Some(t::BLOCK_PLANTER)), "the pot never arrived");
+
+    // Planted with a bush dug up whole.
+    let bush = rooted(t::BLOCK_BERRY_BUSH).unwrap();
+    s.give(bush, 1);
+    s.select(bush);
+    s.look_at_face(pot, (0, 1, 0));
+    s.use_aimed();
+    let over = (pot.0, pot.1 + 1, pot.2);
+    assert!(s.until(3.0, |s| s.block(over) == Some(t::BLOCK_BERRY_BUSH)), "the bush did not go into the pot");
+
+    // Fed with ash, once and then too often.
+    s.give(t::BLOCK_ASH, 3);
+    s.select(t::BLOCK_ASH);
+    s.look_at_face(pot, (-1, 0, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.block(pot).map(fertility) == Some(1)), "ash did not feed the pot");
+    assert!(s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::PotFed })), "feeding the pot said nothing");
+    for level in 2..=3 {
+        s.use_aimed();
+        assert!(s.until(3.0, |s| s.block(pot).map(fertility) == Some(level)), "the pot did not take dose {level}");
+    }
+    assert!(s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::PotOverfed })), "an overfed pot was not called one");
+    s.shot("garden/a_bush_in_a_pot");
+
+    // Dug up whole, sprint held: the pot and its bush, and its earth as fed.
+    s.hold(Action::Sprint);
+    s.look_at_face(pot, (-1, 0, 0));
+    assert!(swing_until_it_changes(&mut s, pot, 20.0).is_some(), "the pot was never lifted");
+    s.release(Action::Sprint);
+    assert_eq!(s.block(over), Some(t::BLOCK_AIR), "the bush was left behind when the pot came up");
+    let carried = |s: &Scenario| {
+        s.inventory
+            .slots()
+            .iter()
+            .flatten()
+            .find(|stack| t::block_kind(stack.block) == t::BLOCK_POTTED_PLANT)
+            .and_then(potted_contents)
+    };
+    assert!(s.until(3.0, |s| carried(s).is_some()), "the pot never reached the pack");
+    assert_eq!(carried(&s), Some((t::BLOCK_BERRY_BUSH, 3)), "the pot came up without its bush or its earth");
+
+    // Put down somewhere else: the pot, as fed, and the bush over it.
+    let floor = (x0 + 2, g, z + 2);
+    s.server().place_block(floor.0, floor.1, floor.2, t::BLOCK_GRASS);
+    s.server().place_block(floor.0, floor.1 + 1, floor.2, t::BLOCK_AIR);
+    s.server().place_block(floor.0, floor.1 + 2, floor.2, t::BLOCK_AIR);
+    s.frames(10);
+    s.select(t::BLOCK_POTTED_PLANT);
+    s.look_at_face(floor, (0, 1, 0));
+    s.use_aimed();
+    let down = (floor.0, floor.1 + 1, floor.2);
+    assert!(
+        s.until(3.0, |s| s.block(down).map(fertility) == Some(3)
+            && s.block(down).map(t::block_kind) == Some(t::BLOCK_PLANTER)
+            && s.block((down.0, down.1 + 1, down.2)) == Some(t::BLOCK_BERRY_BUSH)),
+        "the pot was not put down with its bush and its earth: {:?} {:?}",
+        s.block(down),
+        s.block((down.0, down.1 + 1, down.2))
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn on_glass_the_dig_up_button_is_there_only_at_a_plant_is_pressed_where_it_is_drawn_and_lifts_it_whole() {
+    use crate::platform::touch::{Hit, Touch};
+    use crate::platform::{Size, TouchPhase};
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let fern = (x0 + 2, g + 1, z);
+    s.server().place_block(fern.0, fern.1 - 1, fern.2, t::BLOCK_GRASS);
+    s.server().place_block(fern.0, fern.1, fern.2, t::BLOCK_FERN);
+    s.stand_at(feet_on(x0 + 1, z));
+    assert!(s.until(5.0, |s| s.block(fern) == Some(t::BLOCK_FERN)), "the fern never arrived");
+
+    let phone = Size { width: 2712, height: 1220 };
+    let mut touch = Touch::default();
+    let arrangement = crate::settings::TouchLayout::default();
+    let slot = (0..crate::settings::TouchLayout::BUTTONS)
+        .find(|&i| arrangement.buttons[i].emits == crate::settings::Emits::Uproot)
+        .expect("the arrangement has no dig-up button");
+    // The glass, as the frame keeps it: laid out, and told what is aimed at.
+    let glass = |s: &Scenario, touch: &mut Touch| {
+        touch.resize(phone, arrangement, 1.0);
+        let here = crate::aimed_block_to_mine(&s.chunks, &s.camera).is_some_and(|((x, y, z), block)| {
+            primitive_shared::garden::uproots(block, s.chunks.block_at(x, y + 1, z).unwrap_or(t::BLOCK_AIR))
+        });
+        touch.set_uproot_here(here);
+    };
+
+    // Looking at the bare field: no button.
+    s.look_at_face((x0 + 4, g, z + 3), (0, 1, 0));
+    glass(&s, &mut touch);
+    assert!(!touch.layout().buttons[slot].shown, "the dig-up button stood on the glass with nothing to dig up");
+
+    // At the fern: the button, pressed where it is drawn.
+    s.look_at(plant_point(fern, t::BLOCK_FERN));
+    glass(&s, &mut touch);
+    let button = touch.layout().buttons[slot];
+    assert!(button.shown, "the dig-up button did not come at a plant");
+    assert!(button.half.0 * 2.0 >= 1220.0 * crate::ui::widgets::FINGER_SIDE, "the dig-up button is narrower than a finger");
+    let hit = touch.handle(7, TouchPhase::Started, button.centre.0, button.centre.1, std::time::Instant::now());
+    assert_eq!(hit, Hit::Pressed(slot), "a thumb on the drawn button pressed something else");
+
+    // Held, it digs the fern up whole: the frame's own polling, a frame at a time.
+    let mut lifted = false;
+    for _ in 0..(8.0 / FRAME) as usize {
+        glass(&s, &mut touch);
+        s.input.uprooting = touch.is_uprooting();
+        s.input.breaking = s.input.uprooting;
+        s.frame();
+        if s.block(fern) != Some(t::BLOCK_FERN) {
+            lifted = true;
+            break;
+        }
+    }
+    touch.handle(7, TouchPhase::Ended, button.centre.0, button.centre.1, std::time::Instant::now());
+    s.input.uprooting = false;
+    s.input.breaking = false;
+    assert!(lifted, "a thumb held on the dig-up button never lifted the fern");
+    assert!(s.until(3.0, |s| rooted_in_pack(s).is_some_and(|b| t::block_kind(b) == t::BLOCK_FERN)), "the fern did not come up with its root");
+    // ...and with the fern gone, the button is gone, and the held thumb dug
+    // nothing after it: the turf under it is only mown by the clod.
+    glass(&s, &mut touch);
+    assert!(!touch.layout().buttons[slot].shown, "the dig-up button stayed after the plant was gone");
+    assert_eq!(s.block((fern.0, fern.1 - 1, fern.2)).map(t::block_kind), Some(t::BLOCK_GRASS), "the held button went on into the turf");
+    no_corrections(&s);
+}
+
+#[test]
+fn two_players_see_the_same_mown_turf_the_same_dug_up_plant_and_the_same_pot_growing() {
+    use primitive_shared::garden::potted_contents;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let turf = (x0 + 2, g, z);
+    let flower = (x0 + 2, g + 1, z + 1);
+    let pot = (x0 + 3, g + 1, z - 1);
+    host.server().place_block(turf.0, turf.1, turf.2, t::BLOCK_GRASS);
+    host.server().place_block(turf.0, turf.1 + 1, turf.2, t::BLOCK_AIR);
+    host.server().place_block(flower.0, flower.1 - 1, flower.2, t::BLOCK_GRASS);
+    host.server().place_block(flower.0, flower.1, flower.2, t::BLOCK_FLOWER);
+    host.server().place_block(pot.0, pot.1 - 1, pot.2, t::BLOCK_GRASS);
+    host.server().place_block(pot.0, pot.1, pot.2, t::BLOCK_PLANTER);
+    host.server().place_block(pot.0, pot.1 + 1, pot.2, t::BLOCK_BARE_BUSH);
+    host.stand_at(feet_on(x0 + 1, z));
+    friend.stand_at(feet_on(x0 + 5, z + 2));
+    assert!(
+        host.until_both(&mut friend, 8.0, |h, f| h.block(flower) == Some(t::BLOCK_FLOWER) && f.block(flower) == Some(t::BLOCK_FLOWER)),
+        "the garden never reached both players"
+    );
+
+    // The host mows: the friend sees stubble.
+    host.look_at_face(turf, (0, 1, 0));
+    host.input.breaking = true;
+    let mown = host.until_both(&mut friend, 5.0, |h, _| h.block(turf).is_some_and(primitive_shared::garden::is_mown));
+    host.input.breaking = false;
+    assert!(mown, "the host never mowed the turf");
+    assert!(
+        host.until_both(&mut friend, 3.0, |_, f| f.block(turf).is_some_and(primitive_shared::garden::is_mown)),
+        "the friend never saw the mown turf: {:?}",
+        friend.block(turf)
+    );
+
+    // The host digs the flower up whole: the friend sees it gone.
+    host.look_at(plant_point(flower, t::BLOCK_FLOWER));
+    host.hold(Action::Sprint);
+    host.input.breaking = true;
+    let up = host.until_both(&mut friend, 8.0, |h, _| h.block(flower) == Some(t::BLOCK_AIR));
+    host.input.breaking = false;
+    host.release(Action::Sprint);
+    assert!(up, "the host never dug the flower up");
+    assert!(host.until_both(&mut friend, 3.0, |_, f| f.block(flower) == Some(t::BLOCK_AIR)), "the friend still sees the flower");
+    assert!(host.until_both(&mut friend, 3.0, |h, _| rooted_in_pack(h).is_some()), "the flower did not reach the host's pack");
+
+    // The host lifts the pot with its picked bush and puts it down by the
+    // friend: the friend sees the pot and the bush, and both see it fill.
+    host.look_at_face(pot, (-1, 0, 0));
+    host.hold(Action::Sprint);
+    host.input.breaking = true;
+    let lifted = host.until_both(&mut friend, 15.0, |h, _| h.block(pot) == Some(t::BLOCK_AIR));
+    host.input.breaking = false;
+    host.release(Action::Sprint);
+    assert!(lifted, "the host never lifted the pot");
+    let carried = |h: &Scenario| {
+        h.inventory.slots().iter().flatten().find(|stack| t::block_kind(stack.block) == t::BLOCK_POTTED_PLANT).and_then(potted_contents)
+    };
+    assert!(host.until_both(&mut friend, 3.0, |h, _| carried(h).is_some()), "the pot never reached the host's pack");
+    let floor = (x0 + 3, g, z + 3);
+    host.server().place_block(floor.0, floor.1, floor.2, t::BLOCK_GRASS);
+    host.server().place_block(floor.0, floor.1 + 1, floor.2, t::BLOCK_AIR);
+    host.server().place_block(floor.0, floor.1 + 2, floor.2, t::BLOCK_AIR);
+    host.until_both(&mut friend, 0.3, |_, _| false);
+    host.select(t::BLOCK_POTTED_PLANT);
+    host.look_at_face(floor, (0, 1, 0));
+    host.use_aimed();
+    let (down, bush) = ((floor.0, floor.1 + 1, floor.2), (floor.0, floor.1 + 2, floor.2));
+    assert!(
+        host.until_both(&mut friend, 3.0, |h, f| {
+            [h, f].iter().all(|p| p.block(down).map(t::block_kind) == Some(t::BLOCK_PLANTER) && p.block(bush) == Some(t::BLOCK_BARE_BUSH))
+        }),
+        "the pot put down by one was not the pot the other saw: host {:?} {:?}, friend {:?} {:?}",
+        host.block(down),
+        host.block(bush),
+        friend.block(down),
+        friend.block(bush)
+    );
+    host.server().advance_growth(3600.0 * 2.0);
+    assert!(
+        host.until_both(&mut friend, 3.0, |h, f| h.block(bush) == Some(t::BLOCK_BERRY_BUSH) && f.block(bush) == Some(t::BLOCK_BERRY_BUSH)),
+        "the potted bush did not fill for both: host {:?}, friend {:?}",
+        host.block(bush),
+        friend.block(bush)
+    );
+    no_corrections(&host);
+    no_corrections(&friend);
 }

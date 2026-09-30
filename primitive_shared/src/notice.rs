@@ -272,6 +272,23 @@ pub enum Notice {
     TooColdToSleep,
     /// The other end: past `body::SCALDING`.
     TooHotToSleep,
+    // ---- appended: the garden (`garden`) ----
+    /// **A cut plant has no root.** Refused when a flower, a herb or a bush's
+    /// brushwood picked the ordinary way is put in the ground: only one dug
+    /// up whole with the sprint key held takes (`garden::plantable`). Said,
+    /// because otherwise the careful dig is a thing nobody finds.
+    NoRootToPlant,
+    /// News: feed went into a pot's earth and it is richer for it.
+    PotFed,
+    /// News: feed went into a pot's earth and it is too much -- burnt,
+    /// slower and poorer until a harvest or two has taken it down
+    /// (`garden::OVERFED`).
+    PotOverfed,
+    /// Refused: the pot's earth holds all it can (`garden::MOST_FERTILITY`).
+    PotTakesNoMore,
+    /// Refused: a pot carried with its plant is put down only where the
+    /// plant has the cell over the pot to stand in.
+    PotNeedsRoom,
 }
 
 impl Notice {
@@ -432,6 +449,11 @@ impl Notice {
         Notice::WokenByWolves,
         Notice::TooColdToSleep,
         Notice::TooHotToSleep,
+        Notice::NoRootToPlant,
+        Notice::PotFed,
+        Notice::PotOverfed,
+        Notice::PotTakesNoMore,
+        Notice::PotNeedsRoom,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -484,6 +506,9 @@ impl Notice {
                 | Notice::SoilDry
                 // Nothing refused: something came.
                 | Notice::WokenByWolves
+                // Nothing refused: the feed went in, and this is what it did.
+                | Notice::PotFed
+                | Notice::PotOverfed
         )
     }
 }
@@ -555,7 +580,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::TooHotToSleep as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::PotNeedsRoom as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

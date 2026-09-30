@@ -212,6 +212,7 @@ fn rules_label(block: BlockId) -> Option<&'static str> {
         .or_else(|| primitive_shared::clay::label(block))
         .or_else(|| primitive_shared::wood::seasoning_label(block))
         .or_else(|| primitive_shared::ferment::label(block))
+        .or_else(|| primitive_shared::garden::label(block))
 }
 
 /// The tooltip's first line for a stack: name, condition, count, weight.
@@ -472,6 +473,14 @@ const CONDITIONS: &[Name] = &[
     Name { id: "fresh", en: "fresh", simple: "just made", ru: "свежий", pl: "świeży" },
     Name { id: "working", en: "working", simple: "ripening", ru: "зреет", pl: "dojrzewa" },
     Name { id: "nearly done", en: "nearly done", simple: "almost ready", ru: "почти готов", pl: "prawie gotowy" },
+    // A plant dug up whole, by how far it has wilted out of the ground
+    // (`garden::label`). Neuter in Russian ("растение" is what every plant
+    // is out of the ground), and said without a noun so it fits a flower as
+    // well as a bush.
+    Name { id: "rooted, fresh", en: "with its root, fresh", simple: "dug up with roots, fresh", ru: "с корнем, свежее", pl: "z korzeniem, świeża" },
+    Name { id: "rooted, wilting", en: "with its root, wilting", simple: "dug up with roots, drooping", ru: "с корнем, подвядает", pl: "z korzeniem, więdnie" },
+    Name { id: "rooted, withering", en: "with its root, withering", simple: "dug up with roots, drying out", ru: "с корнем, вянет", pl: "z korzeniem, usycha" },
+    Name { id: "rooted, nearly dead", en: "with its root, nearly dead", simple: "dug up with roots, almost dead", ru: "с корнем, почти засохло", pl: "z korzeniem, prawie uschła" },
 ];
 
 /// Every block and item, in `ALL_BLOCK_IDS`'s order so a new row has an
@@ -1006,6 +1015,8 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "carcass_beaver", en: "Beaver carcass", simple: "Dead beaver", ru: "Тушка бобра", pl: "Tuszka bobra" },
     Name { id: "frog", en: "Frog", simple: "Frog (fish bait)", ru: "Лягушка", pl: "Żaba" },
     Name { id: "beaver_dam", en: "Beaver dam", simple: "Sticks and mud in a stream", ru: "Бобровая плотина", pl: "Tama bobrów" },
+    // A pot carried with its plant. See `types::BLOCK_POTTED_PLANT`.
+    Name { id: "potted_plant", en: "Potted plant", simple: "Plant in a pot", ru: "Растение в горшке", pl: "Roślina w doniczce" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
@@ -1528,6 +1539,13 @@ mod tests {
             if primitive_shared::clay::is_raw_pottery(block) {
                 use primitive_shared::clay::{with_dryness, Dryness};
                 stacks.extend([Dryness::Wet, Dryness::LeatherHard, Dryness::BoneDry].map(|d| with_dryness(block, d)));
+            }
+            // ...and a plant dug up whole, at every stage of wilting.
+            if primitive_shared::garden::transplantable(block) {
+                let kind = primitive_shared::types::block_kind(block);
+                stacks.extend((primitive_shared::garden::FIRST_STAGE..=primitive_shared::garden::LAST_STAGE).map(|stage| {
+                    kind | (primitive_shared::types::BlockId::from(stage) << primitive_shared::types::VARIANT_SHIFT)
+                }));
             }
             if primitive_shared::wood::is_log(block) {
                 let mut log = primitive_shared::wood::green(block);

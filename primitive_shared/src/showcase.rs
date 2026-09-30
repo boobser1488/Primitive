@@ -1173,6 +1173,18 @@ fn gallery(c: &mut Canvas, (x, z): (i32, i32)) {
         // `ground_for`. A seed on cobble and a mushroom on turf are
         // both blocks with nothing holding them up, and the first thing
         // to touch the cell under one would knock it out of the world.
+        // **A carried pot is shown as it is put down**: the pot, and a flower
+        // standing in it. It is never a block itself (`BLOCK_POTTED_PLANT`),
+        // and laid as one it would be an item drawn as a cube -- the black
+        // block in the shelter that
+        // `nothing_the_generator_lays_in_the_world_is_a_thing_that_exists_only_in_a_pack`
+        // is for.
+        if id == crate::types::BLOCK_POTTED_PLANT {
+            c.set(bx, GROUND_Y, bz, ground_for(crate::types::BLOCK_PLANTER));
+            c.set(bx, GROUND_Y + 1, bz, crate::garden::pot_at(1));
+            c.set(bx, GROUND_Y + 2, bz, crate::types::BLOCK_FLOWER);
+            continue;
+        }
         c.set(bx, GROUND_Y, bz, ground_for(id));
         c.set(bx, GROUND_Y + 1, bz, id);
         // A bed is shown whole: its head in the gap between two rows, which
@@ -1188,7 +1200,10 @@ fn gallery(c: &mut Canvas, (x, z): (i32, i32)) {
 /// rocks, rubble, soils, grasses and two woods' blocks would have run the one
 /// gallery's rows out of its plot and under the next one's water.
 fn in_ground_gallery(id: BlockId) -> bool {
-    crate::types::block_kind(id) >= 512
+    // ...all but the carried pot, whose number is past 512 and which is no
+    // part of the ground: it stands with the pots, as a pot and its plant
+    // (`gallery`).
+    crate::types::block_kind(id) >= 512 && id != crate::types::BLOCK_POTTED_PLANT
 }
 
 /// The ground's gallery: the same rows, wider, in a plot of their own.

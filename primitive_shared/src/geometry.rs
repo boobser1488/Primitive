@@ -949,6 +949,37 @@ pub fn block_box_for_aim(
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         return Some(([x + 0.2, y, z + 0.2], [x + 0.8, y + 0.125, z + 0.8]));
     }
+    // **A plant is aimed at where it is drawn** (`plant_spot`): the box
+    // round its two planes, wherever in its cell they stand and whichever
+    // way they are turned. It was the whole cell less a hundredth -- "the
+    // tallest and widest a tuft may come out" -- while the mesher's jitter
+    // was a fourteenth of a block; with a plant that wanders a sixth and
+    // turns any way, the whole cell is a click on the bare grass beside a
+    // flower that pulls the flower up.
+    //
+    // Never narrower than `AIMABLE_PLANT` across, kept in the cell: a small
+    // plant turned square to the grid is two thirds of a block wide, and a
+    // box the width of its stem would be the pebble's problem again.
+    //
+    // **Plants only** -- what a knife or a hand gathers (`Work::Plant`).
+    // Every other cross that reaches this far keeps the whole cell below:
+    // it is drawn by the same planes, and a box bigger than a drawing is a
+    // click a hair early, where a box smaller than it is a click that goes
+    // through the thing into the ground behind.
+    if is_cross(block) && crate::blocks::definition(block).work == crate::blocks::Work::Plant {
+        const AIMABLE_PLANT: f32 = 0.5;
+        let spot = crate::plant_spot::spot([bx, by, bz], block);
+        let (mut min, mut max) = spot.bounds();
+        for axis in [0, 2] {
+            if max[axis] - min[axis] < AIMABLE_PLANT {
+                let middle = (min[axis] + max[axis]) * 0.5;
+                min[axis] = (middle - AIMABLE_PLANT * 0.5).clamp(0.0, 1.0 - AIMABLE_PLANT);
+                max[axis] = min[axis] + AIMABLE_PLANT;
+            }
+        }
+        let (x, y, z) = (bx as f32, by as f32, bz as f32);
+        return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
+    }
     let (inset, height) = if is_flat(block) {
         // A stone lying on the ground. Thin, but not infinitely thin --
         // a zero-height box can only be hit by a ray exactly level with
@@ -962,13 +993,8 @@ pub fn block_box_for_aim(
         // *under* a pebble is then a question the geometry can answer.
         (crate::types::flat_inset(block), crate::types::flat_lift(block) + 0.08)
     } else if is_cross(block) {
-        // Two crossed planes that wander a little inside their cell and
-        // vary in height (see the mesher's `cross_block`: an inset of
-        // 0.08, a jitter of 0.07, and a height of 0.94 that may gain an
-        // eighth of itself). The box is drawn around the *tallest and
-        // widest* a tuft may come out, not around the average one --
-        // aiming at the top of a blade and hitting nothing is exactly
-        // the complaint this box exists to answer.
+        // Any other cross: the whole cell, a hair in -- the tallest and
+        // widest the planes may come out (`plant_spot`).
         (0.01, 1.0)
     } else {
         (0.0, block_height(block))
@@ -1803,11 +1829,12 @@ mod tests {
         // will hit.
         let (min, max) = block_target_box(BLOCK_TALL_GRASS, 0, 0, 0).unwrap();
         assert!(min[0] > 0.0 && max[0] < 1.0, "a tuft filled its whole cell");
-        // As tall as the tallest a tuft is drawn, and no taller: a box
-        // that stops short of the blade cannot be clicked at the top,
-        // and one that runs past the cell would be clickable from the
-        // block above.
-        assert_eq!(max[1], 1.0, "a tuft is drawn up to the cell it stands in");
+        // As tall as this tuft is drawn, and no taller: a box that stops
+        // short of the blade cannot be clicked at the top, and one that
+        // runs past the cell would be clickable from the block above.
+        let drawn = crate::plant_spot::spot([0, 0, 0], BLOCK_TALL_GRASS);
+        assert_eq!(max[1], drawn.height, "a tuft is aimed at as tall as it is drawn");
+        assert!(max[1] <= 1.0, "a tuft is aimed at above the cell it stands in");
         // A stone lying on the ground is thin, but not so thin that
         // only a ray exactly level with it can hit it.
         let (min, max) = block_target_box(BLOCK_PEBBLE, 0, 0, 0).unwrap();
@@ -2145,5 +2172,56 @@ mod tests {
         if let Some(d) = ray_hits_player(flush, (0.0, 0.0, 1.0), target(), 10.0) {
             assert!(d.is_finite());
         }
+    }
+
+    #[test]
+    fn a_plant_is_aimed_at_where_it_is_drawn_and_nowhere_outside_its_cell() {
+        // "то, во что целится игрок, совпадает с тем, что нарисовано": the
+        // box the crosshair stops at holds every corner of the two planes
+        // the mesher draws (`plant_spot`), stays inside the cell, and does
+        // not take in the far side of a cell the plant has wandered away from.
+        use crate::types::{BLOCK_BERRY_BUSH, BLOCK_FERN, BLOCK_FLOWER, BLOCK_TALL_GRASS};
+        let mut missed_the_far_side = 0;
+        let mut cells = 0;
+        for x in -12..12 {
+            for z in -12..12 {
+                for plant in [BLOCK_TALL_GRASS, BLOCK_FLOWER, BLOCK_BERRY_BUSH, BLOCK_FERN] {
+                    let (min, max) = block_target_box(plant, x, 40, z).unwrap();
+                    let spot = crate::plant_spot::spot([x, 40, z], plant);
+                    for plane in spot.planes() {
+                        for corner in plane {
+                            let world = [x as f32 + corner[0], 40.0 + corner[1], z as f32 + corner[2]];
+                            for axis in 0..3 {
+                                assert!(
+                                    world[axis] >= min[axis] - 1e-4 && world[axis] <= max[axis] + 1e-4,
+                                    "{} at ({x}, {z}) is drawn at {world:?}, outside the box aimed at {min:?}..{max:?}",
+                                    crate::types::block_name(plant)
+                                );
+                            }
+                        }
+                    }
+                    assert!(
+                        min[0] >= x as f32 && max[0] <= x as f32 + 1.0 && min[2] >= z as f32 && max[2] <= z as f32 + 1.0,
+                        "the box of a plant at ({x}, {z}) leaves its cell: {min:?}..{max:?}"
+                    );
+                    // A ray straight down through the corner of the cell
+                    // furthest from where the plant stands.
+                    let far = [
+                        if spot.middle[0] < 0.5 { x as f32 + 0.97 } else { x as f32 + 0.03 },
+                        41.5,
+                        if spot.middle[1] < 0.5 { z as f32 + 0.97 } else { z as f32 + 0.03 },
+                    ];
+                    cells += 1;
+                    if ray_hits_box(far, [0.0, -1.0, 0.0], min, max, 3.0).is_none() {
+                        missed_the_far_side += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            missed_the_far_side * 10 > cells * 9,
+            "a click in the empty corner away from a plant took it {} times in {cells}",
+            cells - missed_the_far_side
+        );
     }
 }

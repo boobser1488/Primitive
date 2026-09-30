@@ -62,6 +62,10 @@ pub fn step(
     death: &death::DeathScreen,
     body: &crate::ui::hud::BodyGauges,
     input: &input::InputState,
+    // Whether the sprint key is held: at a plant, a careful dig (`garden`).
+    // Handed in rather than read off `input`, which does not know the
+    // bindings.
+    careful_key: bool,
     inventory: &Inventory,
     player: &Player,
     remote_players: &mut RemotePlayers,
@@ -195,6 +199,19 @@ pub fn step(
     // ...and a broken arm digs at half, on the same terms:
     // the swing is slower, the block is not softer. See
     // `injury::BROKEN_ARM_STRENGTH`.
+    // **The sprint key held at a plant digs it up whole** (`garden`): three
+    // times the swing, and the plant comes up with its root instead of its
+    // harvest -- or a pot comes up with the plant in it. Asked here, where
+    // the cell over the target can be seen: a pot is lifted whole only with
+    // something growing in it, and an empty one is broken as it always was.
+    let careful = careful_key
+        && aim.is_some_and(|((x, y, z), block)| {
+            primitive_shared::garden::uproots(
+                block,
+                chunks.block_at(x, y + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR),
+            )
+        });
+    mining.set_careful(careful);
     let dug = mining.update(
         aim,
         can_mine && input.breaking,
@@ -202,6 +219,12 @@ pub fn step(
         held_tool,
         tool_quality,
     );
+    // ...and the server is told the moment a careful dig starts, because the
+    // server is what holds its finish to the time (`ClientMessage::Uproot`).
+    if let Some(cell) = mining.take_uproot_begun() {
+        net.send(ClientMessage::Uproot { global_x: cell.0, global_y: cell.1, global_z: cell.2, finish: false });
+        debug_stats.network_messages_out_this_second += 1;
+    }
     // The outline and the cracks go where the target is in
     // the world -- a leaning palm where it leans. See
     // `Mining::fit_outline`.
@@ -221,10 +244,16 @@ pub fn step(
         // comes away in quarters is four swings of a
         // quarter of the bill, which adds up to the bill it
         // always was. See `dig::swing_seconds`.
+        // ...and a careful dig is billed for every second of it.
+        let careful_done = mining.finished_carefully();
         if let Some(seconds) = aim.and_then(|(_, block)| {
             primitive_shared::dig::swing_seconds_made(block, held_tool, tool_quality)
         }) {
-            stamina.spend_dig(seconds);
+            stamina.spend_dig(if careful_done { seconds * primitive_shared::garden::UPROOT_FACTOR } else { seconds });
+        }
+        if careful_done {
+            net.send(ClientMessage::Uproot { global_x: cell.0, global_y: cell.1, global_z: cell.2, finish: true });
+            debug_stats.network_messages_out_this_second += 1;
         }
         // **A slice or a break, and the block decides
         // which.** Everything that happens when a block
@@ -245,7 +274,9 @@ pub fn step(
             }
             _ => false,
         };
-        if sliced {
+        if careful_done {
+            // Sent above: the plant comes up whole, and nothing is broken.
+        } else if sliced {
             request_dig(chunks, cell, face.unwrap_or((0, 1, 0)), net, debug_stats);
         } else {
             request_break(chunks, cell, net, debug_stats);

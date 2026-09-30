@@ -5830,11 +5830,15 @@ mod tests {
         for scale in [1.0, 1.5, 2.5] {
             let menu = arranging();
             let editor = menu.placed_controls(scale);
-            let in_play = crate::platform::touch::Layout::for_size(
+            // The game with the crosshair on a plant: the one moment the
+            // dig-up button is on the glass (`Layout::for_size_in`), and the
+            // editor shows it always, where the game will put it then.
+            let in_play = crate::platform::touch::Layout::for_size_in(
                 crate::platform::Size { width: phone().0, height: phone().1 },
                 crate::settings::TouchLayout::default(),
                 scale,
                 false,
+                true,
             );
             for slot in 0..crate::settings::TouchLayout::BUTTONS {
                 assert_eq!(

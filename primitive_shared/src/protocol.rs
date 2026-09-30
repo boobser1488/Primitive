@@ -595,7 +595,14 @@ pub type PlayerId = u64;
 ///   the rod to bow by) and two new phase bytes (the tremble and the take),
 ///   `ServerMessage::Caught` grew the fish's `size`, and
 ///   `ServerMessage::FishRise` was appended.
-pub const PROTOCOL_VERSION: u32 = 58;
+///
+/// v59 is the garden: `ClientMessage::Uproot` appended (a plant dug up with
+/// its root, a pot with its plant), five notices appended to `Notice`, and
+/// block 810 (`types::BLOCK_POTTED_PLANT`). A bump rather than "58 still",
+/// because 58 is what 1.5.2 shipped speaking, and a 1.5.2 server handed an
+/// `Uproot` would read a variant it has never heard of and drop the client
+/// with a plant half out of the ground.
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// What kind of container a screen is showing.
 ///
@@ -2185,6 +2192,26 @@ pub enum ClientMessage {
         jug: u8,
         to: u8,
         count: u16,
+    },
+    /// **Dig this up whole** (`garden::uproots`): a plant with its root, or a
+    /// pot with its plant. Sent twice -- when the careful dig starts
+    /// (`finish: false`) and when the bar fills (`finish: true`).
+    ///
+    /// **Two sends, because the server keeps the time.** A careful dig is
+    /// `garden::UPROOT_FACTOR` times the ordinary one, and that is the whole
+    /// of its price: a client that could say "done" on the first frame would
+    /// lift every plant it wanted at a plain break's speed. So the start is
+    /// told, the server remembers when, and a finish that comes before the
+    /// time is up is refused and the plant put back on the client's screen.
+    ///
+    /// Rejected: a flag on `SetBlock`. The break path is four hundred lines
+    /// of drops, wear and collapse that none of this does, and a flag through
+    /// it would be one more branch in each of them.
+    Uproot {
+        global_x: i32,
+        global_y: i32,
+        global_z: i32,
+        finish: bool,
     },
 }
 

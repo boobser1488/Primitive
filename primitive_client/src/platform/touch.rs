@@ -108,6 +108,12 @@ pub struct Layout {
     /// drawing and the hit-testing both read the answer from here, so
     /// they cannot disagree about it. See [`Layout::for_size`].
     wheel_open: bool,
+    /// Whether the crosshair was on something that can be dug up whole
+    /// when these numbers were worked out, which is what puts the careful
+    /// dig's button on the glass (`settings::Emits::Uproot`). Part of the
+    /// layout for the wheel's reason: the drawing and the hit-testing read
+    /// the same answer from here.
+    uproot_here: bool,
 }
 
 /// One control's box on the glass, in pixels.
@@ -694,14 +700,32 @@ impl Layout {
         ui_scale: f32,
         wheel_open: bool,
     ) -> Self {
+        Self::for_size_in(size, arrangement, ui_scale, wheel_open, false)
+    }
 
-
-        let (w, h) = (size.width as f32, size.height as f32);
-        let short = w.min(h);
-
-        let _ = (w, h, short);
+    /// [`Layout::for_size`], and whether the crosshair is on something
+    /// that can be dug up whole.
+    ///
+    /// **The careful dig's button is on the glass only then**
+    /// (`settings::Emits::Uproot`), and it is taken off here, first, as a
+    /// button the player switched off would be: not drawn, not pressed,
+    /// and no obstacle to anything else -- the same one flag, so the three
+    /// cannot disagree. First, so that the lift and the wheel, which are
+    /// rules about what is standing where, see it as not standing at all.
+    pub fn for_size_in(
+        size: Size,
+        arrangement: crate::settings::TouchLayout,
+        ui_scale: f32,
+        wheel_open: bool,
+        uproot_here: bool,
+    ) -> Self {
         let mut buttons: [Placed; crate::settings::TouchLayout::BUTTONS] =
             std::array::from_fn(|index| place_one(&arrangement.buttons[index], size));
+        if !uproot_here {
+            for button in buttons.iter_mut().filter(|b| matches!(b.emits, crate::settings::Emits::Uproot)) {
+                button.shown = false;
+            }
+        }
         let stick = place_one(&arrangement.stick, size);
 
         // Before the lift, because the lift is a rule about where a
@@ -729,6 +753,7 @@ impl Layout {
             buttons,
             arrangement,
             wheel_open,
+            uproot_here,
         }
     }
 
@@ -761,12 +786,16 @@ impl Layout {
     /// game will put it, and every one of them can be dragged. The
     /// three inside the wheel travel with the `...` that holds them,
     /// which is the only place they have ever been.
+    ///
+    /// **...and the careful dig's button is on it**, which the game shows
+    /// only at a plant (`for_size_in`): a button the editor did not draw
+    /// would be a button nobody could move.
     pub fn for_arranging(
         size: Size,
         arrangement: crate::settings::TouchLayout,
         ui_scale: f32,
     ) -> Self {
-        Self::for_size(size, arrangement, ui_scale, false)
+        Self::for_size_in(size, arrangement, ui_scale, false, true)
     }
 
     /// Which slot opens the wheel, if the player has one.
@@ -1408,6 +1437,10 @@ pub struct Touch {
     /// the layout is what the drawing and the hit-testing read, and it
     /// is written from here.
     wheel_open: bool,
+    /// Whether the crosshair is on something that can be dug up whole, as
+    /// the game last said (`set_uproot_here`). Owned here for the wheel's
+    /// reason; the layout's copy is what is drawn and pressed.
+    uproot_here: bool,
 }
 
 
@@ -1433,10 +1466,48 @@ impl Touch {
             || !self.layout.arrangement.same_as(&arrangement)
             || scale_changed
             || self.layout.wheel_open != self.wheel_open
+            || self.layout.uproot_here != self.uproot_here
         {
             self.ui_scale = ui_scale;
-            self.layout = Layout::for_size(size, arrangement, ui_scale, self.wheel_open);
+            self.layout = Layout::for_size_in(size, arrangement, ui_scale, self.wheel_open, self.uproot_here);
         }
+    }
+
+    /// Tells the glass whether the crosshair is on something that can be
+    /// dug up whole, and re-lays the controls at once if that changed --
+    /// the careful dig's button comes and goes with it
+    /// (`settings::Emits::Uproot`). At once for `set_wheel`'s reason: a
+    /// button drawn a frame late is a first tap that lands on the world.
+    ///
+    /// **A thumb already on the button keeps it** while it is taken off:
+    /// the finger is tracked to the slot it went down on (`held`), and its
+    /// lift still releases it. What stops the held button digging on at
+    /// whatever the crosshair moves to next is the caller, which counts it
+    /// only while this is true (`Touch::is_uprooting`).
+    pub fn set_uproot_here(&mut self, here: bool) {
+        if self.uproot_here == here {
+            return;
+        }
+        self.uproot_here = here;
+        self.layout = Layout::for_size_in(
+            self.layout.size,
+            self.layout.arrangement,
+            self.ui_scale,
+            self.wheel_open,
+            here,
+        );
+    }
+
+    /// Whether a thumb is holding the careful dig's button **and** the
+    /// crosshair is on something it digs up. Both, because the button
+    /// outlives the plant: the moment the plant comes up the crosshair is
+    /// on the turf under it, and a held button that went on counting would
+    /// mow the turf and then dig the earth out from under the next plant.
+    pub fn is_uprooting(&self) -> bool {
+        self.uproot_here
+            && self
+                .held_slots()
+                .any(|slot| matches!(self.layout.buttons.get(slot).map(|b| b.emits), Some(crate::settings::Emits::Uproot)))
     }
 
     /// Opens or closes the wheel, and re-lays the controls at once.
@@ -1452,11 +1523,12 @@ impl Touch {
             return;
         }
         self.wheel_open = open;
-        self.layout = Layout::for_size(
+        self.layout = Layout::for_size_in(
             self.layout.size,
             self.layout.arrangement,
             self.ui_scale,
             open,
+            self.uproot_here,
         );
     }
 
@@ -2103,7 +2175,8 @@ mod tests {
                 // holds it is a shift nobody can use. It is the one
                 // mid-stride control on the left, above the stick --
                 // see the spot in `settings::TouchLayout::default`.
-                Emits::Key(Key::Space) | Emits::Key(Key::KeyI) | Emits::Key(Key::ShiftLeft) => assert!(
+                // ...and the careful dig, held by the thumb that aims.
+                Emits::Key(Key::Space) | Emits::Key(Key::KeyI) | Emits::Key(Key::ShiftLeft) | Emits::Uproot => assert!(
                     top >= h * 0.45,
                     "{:?} reaches {top} up a {h}-tall screen and is meant to be under a thumb",
                     button.emits,
@@ -3133,5 +3206,58 @@ mod tests {
             }
         }
     }
-}
 
+    #[test]
+    fn the_dig_up_button_is_on_the_glass_only_at_a_plant_crowds_nothing_and_is_pressed_where_it_is_drawn() {
+        use crate::settings::{Emits, TouchLayout};
+        let arrangement = TouchLayout::default();
+        let slot = (0..TouchLayout::BUTTONS)
+            .find(|&i| arrangement.buttons[i].emits == Emits::Uproot)
+            .expect("the arrangement ships no dig-up button");
+        for (w, h) in [(2712, 1220), (2400, 1080), (1080, 2400), (1280, 720), (2960, 1440)] {
+            let size = Size::new(w, h);
+            let short = w.min(h) as f32;
+            for scale in [1.0f32, 1.5, 2.0] {
+                let away = Layout::for_size_in(size, arrangement, scale, false, false);
+                assert!(!away.buttons[slot].shown, "{w}x{h} at {scale}: the dig-up button stood there with nothing to dig");
+                let here = Layout::for_size_in(size, arrangement, scale, false, true);
+                let button = here.buttons[slot];
+                assert!(button.shown, "{w}x{h} at {scale}: the dig-up button did not come at a plant");
+                assert!(
+                    button.half.0 * 2.0 >= short * crate::ui::widgets::FINGER_SIDE,
+                    "{w}x{h} at {scale}: the dig-up button is narrower than a finger"
+                );
+                for (other, placed) in here.buttons.iter().enumerate() {
+                    if other != slot && placed.shown {
+                        assert!(
+                            !crowds(&button, placed, short),
+                            "{w}x{h} at {scale}: the dig-up button crowds {:?}",
+                            placed.emits
+                        );
+                    }
+                }
+                assert!(!crowds(&button, &here.stick, short), "{w}x{h} at {scale}: the dig-up button crowds the stick");
+                // Pressed where it is drawn: its middle, and each edge a hair in.
+                let (cx, cy) = button.centre;
+                let (hx, hy) = button.half;
+                for (x, y) in [(cx, cy), (cx - hx + 1.0, cy), (cx + hx - 1.0, cy), (cx, cy - hy + 1.0), (cx, cy + hy - 1.0)] {
+                    assert_eq!(here.button_at(x, y), Some(slot), "{w}x{h} at {scale}: a thumb at ({x}, {y}) on the drawn button missed it");
+                }
+            }
+        }
+        // ...and the glass follows what is aimed at, at once.
+        let mut touch = Touch::default();
+        touch.resize(phone(), arrangement, 1.0);
+        assert!(!touch.layout().buttons[slot].shown);
+        touch.set_uproot_here(true);
+        assert!(touch.layout().buttons[slot].shown, "the button did not come the frame the plant was aimed at");
+        let (cx, cy) = touch.layout().buttons[slot].centre;
+        assert_eq!(touch.handle(3, TouchPhase::Started, cx, cy, std::time::Instant::now()), Hit::Pressed(slot));
+        assert!(touch.is_uprooting());
+        // The plant comes up: the button goes, and the held thumb stops counting.
+        touch.set_uproot_here(false);
+        assert!(!touch.layout().buttons[slot].shown, "the button stayed with nothing to dig");
+        assert!(!touch.is_uprooting(), "a held thumb went on digging after the plant was gone");
+        assert_eq!(touch.handle(3, TouchPhase::Ended, cx, cy, std::time::Instant::now()), Hit::Released(slot));
+    }
+}

@@ -315,7 +315,7 @@ mod tests {
             let quarters = x.rem_euclid(4) as u8;
             let lip = dig::lowered(BLOCK_GRASS, quarters);
             if z.rem_euclid(5) == 0 {
-                dig::next_bite(lip, Side::PosY).expect("the sod comes off a lip")
+                dig::next_bite(lip, Side::PosY).and_then(|cut| dig::next_bite(cut, Side::PosY)).expect("the sod comes off a lip")
             } else {
                 lip
             }

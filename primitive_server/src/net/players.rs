@@ -300,6 +300,11 @@ pub struct PlayerRuntime {
     /// said. A moment rather than a flag, so it lapses on its own -- see
     /// `DIGGING_LAPSES_AFTER`.
     pub digging_until: Option<Instant>,
+    /// The cell this player began digging up whole, and when
+    /// (`ClientMessage::Uproot`). The finish is refused before
+    /// `garden::uproot_seconds` has passed since this, which is the whole of
+    /// what a careful dig costs -- see `logic::garden::uproot`.
+    pub uprooting: Option<((i32, i32, i32), Instant)>,
 }
 
 /// How long a `ClientMessage::Digging` holds without being said again.
@@ -430,6 +435,7 @@ impl PlayerHandle {
                 swimming: false,
                 gesture: primitive_shared::protocol::Gesture::default(),
                 digging_until: None,
+                uprooting: None,
             }),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),

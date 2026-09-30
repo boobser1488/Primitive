@@ -266,8 +266,17 @@ impl Stack {
 
     /// How much of this tool is left, 0..1. One for anything that does
     /// not wear out.
+    ///
+    /// **...and how much of its life out of the ground a plant dug up whole
+    /// has left** (`garden::life_left`), which is the same question asked of
+    /// a different clock: the bar under the icon is how a player sees across
+    /// a pack which of the bushes they carried has a day in it and which an
+    /// hour. Full for one just out of the ground, so the bar appears at the
+    /// first stage of wilting and not before, as a tool's does at its first
+    /// swing.
     pub fn condition(&self) -> f32 {
         match self.life() {
+            None if crate::garden::is_rooted(self.block) => crate::garden::life_left(self.block),
             None => 1.0,
             Some(total) => 1.0 - (self.wear() as f32 / total.max(1) as f32).clamp(0.0, 1.0),
         }
@@ -821,6 +830,20 @@ impl Inventory {
                         {
                             match jug_contents(stack) {
                                 Some((block, count)) => filled_jug(block, count).wear(),
+                                None => 0,
+                            }
+                        }
+                        // ...and a pot carried with its plant, whose plant and
+                        // earth are in the same word for the jug's reason
+                        // (`garden::potted_contents`). A word that names
+                        // nothing a pot grows comes back as a pot of plain
+                        // earth holding air, which `potted_contents` reads as
+                        // nothing -- put down, it is an empty pot.
+                        None if crate::types::block_kind(stack.block)
+                            == crate::types::BLOCK_POTTED_PLANT =>
+                        {
+                            match crate::garden::potted_contents(stack) {
+                                Some((plant, level)) => crate::garden::potted_word(plant, level),
                                 None => 0,
                             }
                         }

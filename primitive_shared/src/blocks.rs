@@ -12600,6 +12600,20 @@ pub const BLOCKS: &[BlockDef] = &[
         placeable: true,
         ..STAKE_ROW
     },
+    // **A pot carried with its plant** (`types::BLOCK_POTTED_PLANT`): an item,
+    // one to a slot because what is in it is in the stack's word, as a jug's
+    // goods are. Placeable, and never placed as itself -- the server writes
+    // the pot and the plant over it (`garden::potted_contents`). The pot's
+    // weight and a little for the plant and its earth.
+    BlockDef {
+        id: BLOCK_POTTED_PLANT,
+        name: "potted_plant",
+        drop: Some(BLOCK_PLANTER),
+        weight: 3.2,
+        stack: 1,
+        placeable: true,
+        ..ITEM_ROW
+    },
     // **A pit prop**: a post of timber half a cell across. A cube by its row,
     // so it holds a roof and a body walks into it, and drawn and collided as
     // the post it is (`geometry::block_box`, `mesh::prop_block`).

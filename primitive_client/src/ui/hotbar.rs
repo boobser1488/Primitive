@@ -406,6 +406,14 @@ pub fn icon_tint(block: primitive_shared::types::BlockId, slot: [f32; 4]) -> [f3
     if primitive_shared::wood::is_green(block) {
         return [slot[0] * 0.82, slot[1] * 0.92, slot[2] * 0.78, slot[3]];
     }
+    // **A plant out of the ground yellows as it wilts** (`garden::life_left`),
+    // on top of the bar under it: the bar says how long, the colour says it
+    // at a glance across a hotbar, where a bush that has an hour left looks
+    // like one going brown and not like one freshly dug.
+    if primitive_shared::garden::is_rooted(block) {
+        let gone = 1.0 - primitive_shared::garden::life_left(block);
+        return [slot[0] * (1.0 - 0.10 * gone), slot[1] * (1.0 - 0.35 * gone), slot[2] * (1.0 - 0.55 * gone), slot[3]];
+    }
     if let Some(head) = primitive_shared::types::spear_tint(block) {
         return [
             slot[0] * head[0],

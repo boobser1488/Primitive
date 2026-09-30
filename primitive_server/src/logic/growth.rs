@@ -102,6 +102,12 @@
 //!   under open sky, with room round it, and it goes on the young tree's
 //!   clock like any sapling the world planted.
 //! - **Bare earth greens over** where turf touches it in the open.
+//! - **Mown turf grows back** (`garden::MOWN`), on a clock of its own like
+//!   the fallow's, and only in warm air.
+//!
+//! **A pot is its own earth** (`garden`): anything growing in one grows at
+//! the pace its feed gives it, faster fed and slower overfed, whatever the
+//! valley the pot stands in.
 //!
 //! What none of them may do is the rule the young tree already keeps: grow
 //! into a player's things. They fill air and nothing else, and they refuse a
@@ -713,6 +719,11 @@ pub struct Growth {
     /// after a restart and starts it over, which costs a player at most one
     /// fallow's wait -- and the flag itself is in the block, which is saved.
     resting: HashMap<Cell, f32>,
+    /// Mown turf -> seconds until it has grown back
+    /// (`garden::MOWN_REGROW_SECONDS`). Its own map for the fallow's reason,
+    /// and not saved for it either: the bit is in the block, and the sample
+    /// finds a mown cell again after a restart and starts its wait over.
+    mown: HashMap<Cell, f32>,
     rng: Rng,
 }
 
@@ -730,6 +741,7 @@ impl Growth {
             watching: Vec::new(),
             young: HashMap::new(),
             resting: HashMap::new(),
+            mown: HashMap::new(),
             rng: Rng::from_clock(),
         }
     }
@@ -787,6 +799,7 @@ impl Growth {
 
         let mut grown = self.grow_young_trees(world, dt);
         grown.extend(self.rest_furrows(world, dt));
+        grown.extend(self.regrow_turf(world, soil, dt));
         grown.extend(sown);
         if self.ripening.is_empty() {
             return grown;
@@ -957,6 +970,44 @@ impl Growth {
             .collect()
     }
 
+    /// Runs the mown turf's clock: a mown turf whose wait is up grows back,
+    /// **in warm air and under open air only** -- the same warmth the wild's
+    /// sowing asks ([`GREEN_UP_C`]), and nothing laid over it but air or a
+    /// plant. A turf due in the cold waits another look and asks again, so a
+    /// meadow cut in the autumn is stubble until the spring; one with a
+    /// floor laid over it comes off the clock, and the sample finds it again
+    /// if the floor goes.
+    fn regrow_turf(&mut self, world: &dyn BlockWorld, soil: &dyn Soil, dt: f32) -> Vec<BlockChange> {
+        let mut due = Vec::new();
+        self.mown.retain(|&at, left| {
+            *left -= dt;
+            if *left > 0.0 {
+                return true;
+            }
+            due.push(at);
+            false
+        });
+        let mut grown = Vec::new();
+        for (x, y, z) in due {
+            let Some(here) = world.block(x, y, z) else { continue };
+            if !primitive_shared::garden::is_mown(here) {
+                continue;
+            }
+            let Some(over) = world.block(x, y + 1, z) else { continue };
+            if !(over == BLOCK_AIR || is_cross(over)) {
+                continue;
+            }
+            if !warm_enough(soil, (x, y + 1, z)) {
+                self.mown.insert((x, y, z), LOOK_SECONDS * 4.0);
+                continue;
+            }
+            let back = primitive_shared::garden::regrown(here);
+            world.set(x, y, z, back);
+            grown.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: back });
+        }
+        grown
+    }
+
     fn grow_young_trees(&mut self, world: &dyn BlockWorld, dt: f32) -> Vec<BlockChange> {
         let mut ready = Vec::new();
         self.young.retain(|&at, left| {
@@ -1013,6 +1064,16 @@ impl Growth {
         // doubled the queue for the one edit in thousands that is a reaping.
         let furrow = if block == BLOCK_AIR { (at.0, at.1 - 1, at.2) } else { at };
         let ground = if furrow == at { Some(block) } else { world.block(furrow.0, furrow.1, furrow.2) };
+        // **Mown turf goes on its own clock** and grows back (`garden`): the
+        // cell itself, or the turf under an empty cell -- a tuft pulled is an
+        // edit to the cell over the turf, and the mow it left is under it.
+        if ground.is_some_and(primitive_shared::garden::is_mown) {
+            if !self.mown.contains_key(&furrow) {
+                let jitter = self.rng.range(1.0 - REGROW_JITTER, 1.0 + REGROW_JITTER);
+                self.mown.insert(furrow, primitive_shared::garden::MOWN_REGROW_SECONDS * jitter);
+            }
+            return;
+        }
         if ground.is_some_and(primitive_shared::wildfire::is_tired) {
             if !self.resting.contains_key(&furrow)
                 && world.block(furrow.0, furrow.1 + 1, furrow.2) == Some(BLOCK_AIR)
@@ -1061,7 +1122,18 @@ impl Growth {
         // The water and the air are *not* read here, unlike the soil,
         // because unlike the soil they change under a field that is
         // already growing -- see `look`.
-        let soil_factor = if crop {
+        // **A pot is its own earth** (`garden`): what grows in one grows at
+        // the pace its feed gives it -- faster fed, slower overfed -- and not
+        // at the pace of the valley the pot happens to stand in, which is a
+        // hut's floor's business and not the plant's. Everything in a pot,
+        // the bush as well as the crop: a pot fed for its berries is the
+        // point of feeding it.
+        let pot = world
+            .block(at.0, at.1 - 1, at.2)
+            .filter(|&under| block_kind(under) == primitive_shared::types::BLOCK_PLANTER);
+        let soil_factor = if let Some(pot) = pot {
+            primitive_shared::garden::growth_factor(primitive_shared::garden::fertility(pot))
+        } else if crop {
             // ...and whether ash was dug into it, read when the deadline is
             // set for the soil's reason. See `wildfire::ASH_DRESSING_FACTOR`.
             let dressed = world
@@ -3077,5 +3149,66 @@ mod tests {
         }
         growth.step(&world, &EvenSoil, 0.05, 64);
         assert_eq!(growth.ripening(), 1);
+    }
+
+    /// How long, in steps of a hundredth of the bush's wait, a picked bush
+    /// standing in `ground` takes to fill.
+    fn steps_to_fill(ground: BlockId) -> usize {
+        let world = TestWorld::default();
+        world.put(AT.0, AT.1 - 1, AT.2, ground);
+        world.put(AT.0, AT.1, AT.2, BLOCK_BARE_BUSH);
+        let mut growth = Growth::seeded(810);
+        growth.on_block_changed(AT.0, AT.1, AT.2);
+        for step in 0..1000 {
+            growth.step(&world, &EvenSoil, REGROW_SECONDS / 100.0, 64);
+            if world.get(AT.0, AT.1, AT.2) == BLOCK_BERRY_BUSH {
+                return step;
+            }
+        }
+        panic!("a bush in {ground:#x} never filled");
+    }
+
+    #[test]
+    fn a_bush_in_a_fed_pot_fills_sooner_and_one_in_an_overfed_pot_later_than_in_plain_earth() {
+        use primitive_shared::garden::{pot_at, OVERFED};
+        let plain = steps_to_fill(pot_at(0));
+        let fed = steps_to_fill(pot_at(2));
+        let overfed = steps_to_fill(pot_at(OVERFED));
+        assert!(fed < plain, "feeding the pot did not hurry the bush: {fed} against {plain}");
+        assert!(overfed > plain, "an overfed pot did not slow the bush: {overfed} against {plain}");
+        // ...and a pot of plain earth is plain earth: the wild bush's pace.
+        let wild = steps_to_fill(BLOCK_GRASS);
+        assert_eq!(plain, wild, "a plain pot was not the ground's pace");
+    }
+
+    #[test]
+    fn mown_turf_grows_back_in_warm_air_and_waits_out_the_cold() {
+        use primitive_shared::garden::{is_mown, mown, MOWN_REGROW_SECONDS};
+        let world = TestWorld::default();
+        let turf = (AT.0, AT.1 - 1, AT.2);
+        world.put(turf.0, turf.1, turf.2, mown(BLOCK_GRASS).unwrap());
+        let air = Air::at(-2.0);
+        let mut growth = Growth::seeded(811);
+        growth.on_block_changed(turf.0, turf.1, turf.2);
+        growth.step(&world, &air, 0.0, 64);
+        for _ in 0..40 {
+            growth.step(&world, &air, MOWN_REGROW_SECONDS * 0.05, 64);
+        }
+        assert!(is_mown(world.get(turf.0, turf.1, turf.2)), "a meadow mown in the frost grew back in it");
+        air.0.set(15.0);
+        for _ in 0..40 {
+            growth.step(&world, &air, MOWN_REGROW_SECONDS * 0.05, 64);
+        }
+        assert_eq!(world.get(turf.0, turf.1, turf.2), BLOCK_GRASS, "a mown meadow never grew back in warm air");
+        // ...and not before its wait is up.
+        let early = TestWorld::default();
+        early.put(turf.0, turf.1, turf.2, mown(BLOCK_GRASS).unwrap());
+        let mut growth = Growth::seeded(812);
+        growth.on_block_changed(turf.0, turf.1, turf.2);
+        growth.step(&early, &EvenSoil, 0.0, 64);
+        for _ in 0..10 {
+            growth.step(&early, &EvenSoil, MOWN_REGROW_SECONDS * 0.05, 64);
+        }
+        assert!(is_mown(early.get(turf.0, turf.1, turf.2)), "a mown meadow grew back in half its wait");
     }
 }

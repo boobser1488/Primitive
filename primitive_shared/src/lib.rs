@@ -27,6 +27,8 @@
 //! | `crafting`  | the recipe table, read by the menu and by the server |
 //! | `fluid`     | how deep water is, and where it will flow when it can |
 //! | `geometry`  | intersection tests both sides need to agree about    |
+//! | `plant_spot` | where in its cell a plant stands, for the mesher and the aim |
+//! | `garden`    | mown turf, a plant dug up with its root, a pot fed and overfed |
 //! | `dig`       | a rock taken apart a slice at a time: the bite, and where it is kept |
 //! | `load`      | what carrying a heavy pack costs                     |
 //! | `combat`    | what a punch reaches, costs and is allowed to do     |
@@ -59,6 +61,7 @@ pub mod equipment;
 pub mod ferment;
 pub mod fishing;
 pub mod fluid;
+pub mod garden;
 pub mod food;
 pub mod geometry;
 pub mod ground;
@@ -80,6 +83,7 @@ pub mod net;
 pub mod packed;
 pub mod palm;
 pub mod pit;
+pub mod plant_spot;
 pub mod pitfall;
 /// The ladder from bare hands to steel, walked and totalled. Test-only: it is
 /// a measurement of the recipe table, not a part of the game.
