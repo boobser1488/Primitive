@@ -127,6 +127,8 @@ pub struct Arms {
     fresh: bool,
     /// ...and one the shield took.
     fresh_block: bool,
+    /// The draw button is down on a bow with no arrow, and has been said so.
+    empty_press: bool,
 }
 
 impl Arms {
@@ -361,6 +363,16 @@ impl Arms {
     /// what shakes it on screen (`hand::Hand::shield_struck`).
     pub fn take_fresh_block(&mut self) -> bool {
         std::mem::take(&mut self.fresh_block)
+    }
+
+    /// Whether this is a fresh press of the draw on an empty quiver (`down`)
+    /// that has not been told yet; `down` false resets it for the next press.
+    pub fn take_empty_press(&mut self, down: bool) -> bool {
+        if !down {
+            self.empty_press = false;
+            return false;
+        }
+        !std::mem::replace(&mut self.empty_press, true)
     }
 
     /// What the arms leave of the walk: a ringing head, a shield held up,

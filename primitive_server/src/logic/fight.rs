@@ -868,6 +868,31 @@ mod field_tests {
     }
 
     #[test]
+    fn a_poisoned_arrow_is_clean_after_three_hits_that_land() {
+        let ctx = a_field();
+        let (archer, archer_rx) = someone(&ctx, 1, 2.5, 8.5, 0.0);
+        std::mem::forget(archer_rx);
+        let (target, target_rx) = someone(&ctx, 2, 10.5, 8.5, std::f32::consts::PI);
+        std::mem::forget(target_rx);
+        hold(&archer, BLOCK_BOW);
+        // One arrow, shot three times: picked back up off the ground between
+        // shots, the way a player walks out and gets it.
+        let mut arrow = primitive_shared::arms::with_doses(BLOCK_FLINT_ARROW, primitive_shared::arms::POISON_DOSES);
+        let mut doses = Vec::new();
+        for _ in 0..3 {
+            archer.state.lock().unwrap().inventory.put_in_slot(5, Stack::new(arrow, 1));
+            ctx.items.lock().unwrap().clear_near((10.5, 20.0, 8.5), 50.0);
+            shoot(&ctx, &archer, look_at(&archer, &target, 1.1, 0.0));
+            let lying: Vec<BlockId> = ctx.items.lock().unwrap().iter().map(|i| i.block).filter(|&b| primitive_shared::arms::is_arrow(b)).collect();
+            // A broken arrow ends the test's arrow, not the rule.
+            let Some(&back) = lying.first() else { return };
+            doses.push(primitive_shared::arms::arrow_doses(back));
+            arrow = back;
+        }
+        assert_eq!(doses, vec![2, 1, 0], "the paste was not spent a dose a hit");
+    }
+
+    #[test]
     fn an_arrow_in_a_deers_leg_lames_it_and_one_in_its_flank_bleeds_it() {
         use primitive_shared::animals::Species;
         let ctx = a_field();

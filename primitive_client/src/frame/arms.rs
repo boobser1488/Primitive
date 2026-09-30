@@ -47,6 +47,7 @@ pub fn step(
     strikes: &mut hand::Strikes,
     hand: &mut hand::Hand,
     arms: &mut Arms,
+    notice: &mut Option<(String, Instant)>,
     debug_stats: &mut DebugStats,
 ) {
     let held = inventory.block_in(input.hotbar_slot);
@@ -68,6 +69,14 @@ pub fn step(
     // would refuse.
     if arms.take_fresh_blow() {
         strikes.interrupt();
+    }
+    // **A bow with nothing to put on the string says so**, once a press,
+    // in the player's language: a draw that did nothing and said nothing
+    // reads as a button that is broken.
+    if wants.draw && wants.bow.is_some() && wants.arrow.is_none() && arms.take_empty_press(true) {
+        *notice = Some((settings.language.text(crate::ui::lang::Msg::NoArrows).to_string(), now));
+    } else if !wants.draw {
+        arms.take_empty_press(false);
     }
     let power = arms.draw_power();
     let sway_before = arms.sway();

@@ -1073,6 +1073,7 @@ impl Scenario {
             &mut self.strikes,
             &mut self.hand,
             &mut self.arms,
+            &mut self.notice,
             &mut self.debug,
         );
     }

@@ -342,6 +342,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wolf_goes_round_a_raised_shield_and_a_boar_does_not() {
+        use primitive_shared::animals::Species;
+        let mut animals = Animals::new();
+        let wolf = animals.spawn(Species::Wolf, (0.5, 40.0, 0.5)).expect("a wolf");
+        let boar = animals.spawn(Species::Boar, (0.5, 40.0, 0.5)).expect("a boar");
+        let at = (3.5, 40.0, 0.5);
+        let of = |id| animals.animals.iter().find(|a| a.id == id).expect("spawned");
+        // Facing the wolf with the shield up: it turns aside, not in.
+        let heading = circles_the_guard(of(wolf), &[(1, std::f32::consts::PI)], 1, at).expect("the wolf bit into a shield");
+        let straight_in = 0.0f32;
+        assert!((heading - straight_in).abs() > 0.3, "the wolf's way round was straight at the shield");
+        // Back turned, or no shield: it comes on.
+        assert!(circles_the_guard(of(wolf), &[(1, 0.0)], 1, at).is_none(), "a wolf circled a back");
+        assert!(circles_the_guard(of(wolf), &[], 1, at).is_none());
+        // A boar charges the shield (and knocks its holder down; see `fight`).
+        assert!(circles_the_guard(of(boar), &[(1, std::f32::consts::PI)], 1, at).is_none());
+    }
+
+    #[test]
     fn a_foreleg_struck_slows_the_blows() {
         let mut wounds = Wounds::default();
         wounds.take(Part::RightArm, 30.0);

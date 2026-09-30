@@ -2975,6 +2975,7 @@ fn run(
                         &mut strikes,
                         &mut hand,
                         &mut arms,
+                        &mut notice,
                         &mut debug_stats,
                     );
                     // The glass carries SHIELD and BOW only while there is
@@ -3309,6 +3310,7 @@ fn run(
                         &stamina,
                         &sleep,
                         &rod_hold,
+                        arms.draw_power(),
                         fishing_float,
                         &touch,
                         &journal,

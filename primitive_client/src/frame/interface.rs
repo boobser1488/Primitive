@@ -80,6 +80,8 @@ pub fn build(
     stamina: &stamina::Stamina,
     sleep: &logic::posture::Sleep,
     rod_hold: &logic::fishing::Hold,
+    // How far the bow is drawn, if it is: drawn on the rod's gauge.
+    bow_draw: Option<f32>,
     fishing_float: Option<logic::fishing::Float>,
     touch: &platform::touch::Touch,
     journal: &ui::journal::Journal,
@@ -280,7 +282,12 @@ pub fn build(
         // the body, and for the sail's reason: it is being
         // read exactly when nothing is wrong, so it must not
         // fade with them. See `hud::line_gauge`.
-        if rod_hold.charge().is_some()
+        // **...and the bow being drawn, on the same gauge**: a string drawn
+        // back is a rod wound back, the same question -- how hard will this
+        // go -- asked of the same place on the screen, so a player who has
+        // learnt one has learnt the other.
+        let charge = rod_hold.charge().or(bow_draw);
+        if charge.is_some()
             || fishing_float.is_some_and(|float| float.phase == logic::fishing::Phase::Fighting)
         {
             let from = ui_vertices.len();
@@ -290,7 +297,7 @@ pub fn build(
             );
             hud::line_gauge(
                 &mut painter,
-                rod_hold.charge(),
+                charge,
                 fishing_float
                     .filter(|float| float.phase == logic::fishing::Phase::Fighting)
                     .map(|float| float.strain),
