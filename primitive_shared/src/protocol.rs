@@ -3368,6 +3368,9 @@ mod tests {
             bare.limp,
             bare.limp_left,
             bare.gesture,
+            // ...and so is `arms`, the shield up and the string drawn: a
+            // byte of body language of its own, on the limp's terms.
+            bare.arms,
         ))
         .unwrap();
         let with = bincode::serialized_size(&bare).unwrap();

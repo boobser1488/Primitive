@@ -2196,6 +2196,24 @@ fn push_quad(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+/// Smoothstep of 0..1, for an ease that starts and ends at rest.
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Two poses blended, column by column: close enough to a proper blend of
+/// rotations for the quarter turn a bow comes up through, and the shear it
+/// leaves in the middle of the move lasts a tenth of a second.
+fn lerp_mat(a: Mat4, b: Mat4, t: f32) -> Mat4 {
+    Mat4::from_cols(
+        a.x_axis.lerp(b.x_axis, t),
+        a.y_axis.lerp(b.y_axis, t),
+        a.z_axis.lerp(b.z_axis, t),
+        a.w_axis.lerp(b.w_axis, t),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3648,22 +3666,4 @@ mod tests {
         let stone = primitive_shared::types::BLOCK_STONE;
         assert_eq!(hand.pose(stone), Hand::new().pose(stone), "a stone in hand bowed to a fish");
     }
-}
-
-/// Smoothstep of 0..1, for an ease that starts and ends at rest.
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Two poses blended, column by column: close enough to a proper blend of
-/// rotations for the quarter turn a bow comes up through, and the shear it
-/// leaves in the middle of the move lasts a tenth of a second.
-fn lerp_mat(a: Mat4, b: Mat4, t: f32) -> Mat4 {
-    Mat4::from_cols(
-        a.x_axis.lerp(b.x_axis, t),
-        a.y_axis.lerp(b.y_axis, t),
-        a.z_axis.lerp(b.z_axis, t),
-        a.w_axis.lerp(b.w_axis, t),
-    )
 }

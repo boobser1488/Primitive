@@ -956,7 +956,7 @@ impl Server {
 
     /// Every arrow in the world, as the server has it: where its point is,
     /// which way it is going, and whether it has stopped.
-    pub fn arrows(&self) -> Vec<((f64, f64, f64), [f32; 3], bool)> {
+    pub fn arrows(&self) -> Vec<ArrowSeen> {
         self.ctx
             .arrows
             .lock()
@@ -5663,6 +5663,10 @@ pub(crate) fn strike_player(
 ) -> survival::Outcome {
     strike_player_aimed(ctx, victim, damage, cause, blow, logic::fight::Aimed::default()).outcome
 }
+
+/// One arrow as a scenario sees it: where its point is, which way it is
+/// going, and whether it has stopped. See `Server::arrows`.
+pub type ArrowSeen = ((f64, f64, f64), [f32; 3], bool);
 
 /// What `strike_player_aimed` did, beyond the health.
 #[derive(Debug, Clone)]
@@ -15093,6 +15097,10 @@ pub(crate) fn respawn_player(ctx: &Arc<Context>, handle: &Arc<players::PlayerHan
         state.sleeping_in = None;
         state.asleep_since = None;
         state.sitting_on = None;
+        // ...and the fight is over: a shield that was up when the body fell
+        // is not up on the one that got up, and the client, which forgets its
+        // arms on a respawn, has nothing to lower it with.
+        state.fight = logic::fight::Fighter::default();
         // The anti-cheat has to be told, or the jump from the death site
         // to the spawn point looks exactly like the teleport hack it
         // exists to catch.

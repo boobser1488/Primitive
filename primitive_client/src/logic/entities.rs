@@ -2357,6 +2357,47 @@ fn append_cube(
     }
 }
 
+/// How long an arrow is drawn, point to fletching, in blocks.
+const ARROW_LENGTH: f32 = 0.85;
+
+/// An arrow's picture laid along `velocity` with its point at `at`.
+///
+/// The picture is drawn on the diagonal, fletching bottom left and point top
+/// right, like every haft in the pack: a quarter-turn's half about the
+/// picture's own normal lays it along +x, and a frame whose x is the flight
+/// carries it there. The plate is stood on edge (its face to the side), so an
+/// arrow seen from behind the archer is a line and one seen from the side is
+/// the whole shaft -- which is what an arrow is.
+#[allow(clippy::too_many_arguments)]
+fn append_arrow(
+    model: &crate::engine::item_model::ItemModel,
+    at: DVec3,
+    velocity: Vec3,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    block: BlockId,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let forward = velocity.try_normalize().unwrap_or(Vec3::X);
+    let side = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(forward);
+    let frame = glam::Mat4::from_cols(forward.extend(0.0), up.extend(0.0), side.extend(0.0), glam::Vec4::W);
+    // The picture's diagonal is about 1.3 of its side; the point sits a
+    // texel in from the top-right corner.
+    let tip = 0.44 * std::f32::consts::SQRT_2;
+    let scale = ARROW_LENGTH / (2.0 * tip);
+    let (sky, block_light) = sampled_light(at, light);
+    let transform = glam::Mat4::from_translation((at - origin.as_dvec3()).as_vec3())
+        * frame
+        * glam::Mat4::from_scale(Vec3::splat(scale))
+        * glam::Mat4::from_translation(Vec3::new(-tip, 0.0, 0.0))
+        * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
+    let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
+}
+
 #[cfg(test)]
 mod tests {
     /// **The twitch, stated as a property.** The glide used to start when a
@@ -3888,45 +3929,4 @@ mod tests {
             median(&mut heard)
         );
     }
-}
-
-/// How long an arrow is drawn, point to fletching, in blocks.
-const ARROW_LENGTH: f32 = 0.85;
-
-/// An arrow's picture laid along `velocity` with its point at `at`.
-///
-/// The picture is drawn on the diagonal, fletching bottom left and point top
-/// right, like every haft in the pack: a quarter-turn's half about the
-/// picture's own normal lays it along +x, and a frame whose x is the flight
-/// carries it there. The plate is stood on edge (its face to the side), so an
-/// arrow seen from behind the archer is a line and one seen from the side is
-/// the whole shaft -- which is what an arrow is.
-#[allow(clippy::too_many_arguments)]
-fn append_arrow(
-    model: &crate::engine::item_model::ItemModel,
-    at: DVec3,
-    velocity: Vec3,
-    origin: Vec3,
-    layers: &FaceLayers,
-    light: &primitive_shared::lighting::LightMap,
-    block: BlockId,
-    item_vertices: &mut Vec<ItemVertex>,
-    item_indices: &mut Vec<u32>,
-) {
-    let forward = velocity.try_normalize().unwrap_or(Vec3::X);
-    let side = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
-    let up = side.cross(forward);
-    let frame = glam::Mat4::from_cols(forward.extend(0.0), up.extend(0.0), side.extend(0.0), glam::Vec4::W);
-    // The picture's diagonal is about 1.3 of its side; the point sits a
-    // texel in from the top-right corner.
-    let tip = 0.44 * std::f32::consts::SQRT_2;
-    let scale = ARROW_LENGTH / (2.0 * tip);
-    let (sky, block_light) = sampled_light(at, light);
-    let transform = glam::Mat4::from_translation((at - origin.as_dvec3()).as_vec3())
-        * frame
-        * glam::Mat4::from_scale(Vec3::splat(scale))
-        * glam::Mat4::from_translation(Vec3::new(-tip, 0.0, 0.0))
-        * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
-    let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
-    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
 }
