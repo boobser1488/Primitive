@@ -85,11 +85,19 @@ pub enum Action {
     /// thing the pause menu would need three clicks for is what the request
     /// ("скрытие и открытие hud на tab") was for.
     ToggleHud,
+    /// **The shield in the belt, held up** for as long as the key is down.
+    ///
+    /// A key of its own and not the use button, because the use button is
+    /// the other hand's: a spear or a knife stays in the right hand while
+    /// the left raises the shield (`fight::shield_in_belt`). With the
+    /// shield itself selected the use button raises it too. V, because it
+    /// is under the left hand beside the movement keys and nothing had it.
+    Guard,
 }
 
 impl Action {
     /// Every action, in the order the controls screen lists them.
-    pub const ALL: [Action; 18] = [
+    pub const ALL: [Action; 19] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -108,6 +116,7 @@ impl Action {
         Action::Recipes,
         Action::Give,
         Action::ToggleHud,
+        Action::Guard,
     ];
 
     /// What the controls screen calls this action, in the language the
@@ -138,6 +147,7 @@ impl Action {
             Action::Recipes => Msg::RecipesTab,
             Action::Give => Msg::GiveTab,
             Action::ToggleHud => Msg::ToggleHud,
+            Action::Guard => Msg::Guard,
         }
     }
 
@@ -162,6 +172,7 @@ impl Action {
             Action::Recipes => "recipes",
             Action::Give => "give",
             Action::ToggleHud => "toggle_hud",
+            Action::Guard => "guard",
         }
     }
 
@@ -194,6 +205,7 @@ impl Action {
             // and the letter nothing else on the board wanted.
             Action::Give => KeyCode::KeyG,
             Action::ToggleHud => KeyCode::Tab,
+            Action::Guard => KeyCode::KeyV,
         }
     }
 }

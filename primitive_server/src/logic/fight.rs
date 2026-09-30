@@ -217,9 +217,14 @@ impl Fighter {
         })
     }
 
-    /// `PlayerState::arms`.
-    pub fn arms_byte(&self, now: Instant) -> u8 {
-        primitive_shared::protocol::Arms { guard: self.is_guarding(), draw: self.drawn(now) }.to_wire()
+    /// `PlayerState::arms`, with the shield that is up.
+    pub fn arms_byte(&self, now: Instant, shield: Option<BlockId>) -> u8 {
+        primitive_shared::protocol::Arms {
+            guard: self.is_guarding(),
+            shield_index: shield.and_then(arms::shield_index).unwrap_or(0),
+            draw: self.drawn(now),
+        }
+        .to_wire()
     }
 }
 

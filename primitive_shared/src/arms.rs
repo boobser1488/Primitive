@@ -429,6 +429,14 @@ pub fn is_shield(id: BlockId) -> bool {
     shield(id).is_some()
 }
 
+/// The three shields, in the order the wire counts them (`protocol::Arms`).
+pub const SHIELDS: [BlockId; 3] = [BLOCK_WOODEN_SHIELD, BLOCK_HIDE_SHIELD, BLOCK_BOUND_SHIELD];
+
+/// Where a shield is in [`SHIELDS`].
+pub fn shield_index(id: BlockId) -> Option<u8> {
+    SHIELDS.iter().position(|&s| s == block_kind(id)).map(|i| i as u8)
+}
+
 /// How long a shield arm that has been knocked aside stays down, in
 /// seconds.
 ///

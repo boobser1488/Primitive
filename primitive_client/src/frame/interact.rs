@@ -165,6 +165,13 @@ pub fn right_click_on_the_world(
     }) {
         return;
     }
+    // **...and so does a bow or a shield**, on the rod's terms: the draw is a
+    // hold and the loose a release, the guard a hold, all read off the
+    // button's state once a frame (`frame::arms`). A press here would open
+    // the chest the arrow was pointed past.
+    if held.is_some_and(|held| primitive_shared::arms::is_bow(held) || primitive_shared::arms::is_shield(held)) {
+        return;
+    }
     // **Fishing: what is said instead of a reach into an
     // empty trap**, in the player's language, from the
     // survey the server makes too -- and never sent. See

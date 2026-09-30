@@ -712,6 +712,19 @@ pub enum Emits {
     /// It is the price of the wheel: one `Emits` the game's own event
     /// path ignores. See `platform::touch::Touch::wheel_is_open`.
     More,
+    /// **The shield, held up for as long as the thumb is on it.** Not a key:
+    /// on a keyboard the shield is V (`keybinds::Action::Guard`), and a
+    /// button that emitted V would stop raising the shield the day the
+    /// player moved it -- which is fine for a key the player chose and wrong
+    /// for a button that exists *because* of the shield. Read by the arms as
+    /// a level (`frame::arms::Thumbs`), and **on the glass only while there
+    /// is a shield in the belt** (`touch::Touch::set_holding`).
+    Guard,
+    /// **The bow: held draws, lifted looses**, aimed where the camera looks,
+    /// and a thumb that slides while it holds turns the camera -- so one
+    /// finger draws, aims and shoots. On the glass only while a bow is in
+    /// the hand.
+    Draw,
 }
 
 impl Emits {
@@ -757,6 +770,8 @@ impl Emits {
             // font has a full stop and no ellipsis glyph -- see
             // `texture::GLYPHS` -- so it is three of them.
             Emits::More => "...",
+            Emits::Guard => "SHIELD",
+            Emits::Draw => "BOW",
             Emits::Key(key) => crate::ui::keybinds::key_name(key),
         }
     }
@@ -782,6 +797,8 @@ impl Emits {
             Emits::Key(Key::Space) => Msg::ThumbJump,
             Emits::Key(Key::KeyI) => Msg::ThumbPack,
             Emits::Key(Key::KeyM) => Msg::ThumbMap,
+            Emits::Guard => Msg::ThumbGuard,
+            Emits::Draw => Msg::ThumbDraw,
             _ => return self.label(),
         };
         language.text(msg)

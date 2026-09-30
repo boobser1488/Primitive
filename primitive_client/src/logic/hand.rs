@@ -547,11 +547,11 @@ pub(crate) fn impact_at(held: Option<BlockId>) -> f32 {
 /// swing, inside a frame of network jitter, and a delay nobody can see is
 /// a queue somebody has to maintain.
 pub fn impact_seconds(held: Option<BlockId>) -> f32 {
-    if held.is_some_and(primitive_shared::types::is_weapon) {
-        blow_seconds(held) * LUNGE_HIT
-    } else {
-        0.0
-    }
+    // The server's own number (`combat::windup_seconds`), which for a spear
+    // is this hand's thrust to its peak and for a club the top of the swing
+    // coming down: the landing is when the server judges an interruption
+    // from, and the two have to be the same moment.
+    primitive_shared::combat::windup_seconds(held)
 }
 
 /// When the player may strike, and when a strike already started lands.
@@ -574,6 +574,12 @@ pub struct Strikes {
     started: Option<Instant>,
     /// A thrust on its way out: when it lands, and what was in the hand.
     landing: Option<(Instant, Option<BlockId>)>,
+    /// How hurt the worse arm is, 0..1, as the server last said: what slows
+    /// the rate (`combat::swing_seconds_hurt`). Set by the frame, not
+    /// passed to `frame`, so every caller of that keeps its shape.
+    arm: f32,
+    /// What was in the hand for the blow under way, for `swinging`.
+    swung_with: Option<BlockId>,
 }
 
 /// What one frame of [`Strikes`] decided.
@@ -590,6 +596,35 @@ impl Strikes {
     /// under the crosshair even with the button let go.
     pub fn due(&self, now: Instant) -> bool {
         self.landing.is_some_and(|(at, _)| now >= at)
+    }
+
+    /// How hurt the worse arm is (`injury::Injuries::arm_hurt`).
+    pub fn set_arm(&mut self, arm_hurt: f32) {
+        self.arm = if arm_hurt.is_finite() { arm_hurt.clamp(0.0, 1.0) } else { 0.0 };
+    }
+
+    /// Whether a blow started less than its own length ago: the arm is
+    /// still going, and the shield waits for it (`fight::Fighter::raise`).
+    pub fn swinging(&self, now: Instant) -> bool {
+        self.started.is_some_and(|at| {
+            now.saturating_duration_since(at).as_secs_f32()
+                < primitive_shared::combat::swing_seconds_hurt(self.swung_with, self.arm)
+        })
+    }
+
+    /// **A blow on this body loses the wind-up under way.** The thrust that
+    /// was on its way out lands nothing and sends nothing: the server would
+    /// refuse it (`fight::Fighter::lands`), and the arm is seen to falter
+    /// rather than to finish a blow that was not struck. The rate still
+    /// counts from when it began -- a lost blow is a blow's worth of time.
+    pub fn interrupt(&mut self) {
+        self.landing = None;
+    }
+
+    /// Whether a blow with a wind-up began this frame and the server is to
+    /// be told (`ClientMessage::WindUp`).
+    pub fn winding(&self, beat: Beat, held: Option<BlockId>) -> bool {
+        beat.starts && !beat.lands && impact_seconds(held) > 0.0
     }
 
     /// One frame. `wanted` is whether the button is held with somebody
@@ -609,10 +644,11 @@ impl Strikes {
         }
         let ready = self.started.is_none_or(|last| {
             now.saturating_duration_since(last).as_secs_f32()
-                >= primitive_shared::combat::swing_seconds(held)
+                >= primitive_shared::combat::swing_seconds_hurt(held, self.arm)
         });
         if wanted && ready && self.landing.is_none() && !beat.lands {
             self.started = Some(now);
+            self.swung_with = held;
             beat.starts = true;
             let delay = impact_seconds(held);
             if delay > 0.0 {
@@ -690,7 +726,38 @@ pub struct Hand {
     /// The heft of a blow whose head arrived this frame, waiting to be
     /// taken -- see [`Hand::take_landed`].
     landed: Option<f32>,
+    /// The bow: how far the string is drawn (eased), and the snap of a shot
+    /// under way. See [`Hand::set_arms`].
+    draw: f32,
+    loose_for: Option<f32>,
+    /// The shield in the other hand, raised: which one, and how far up
+    /// (eased), and a blow on it under way.
+    shield: Option<BlockId>,
+    guard: f32,
+    shield_hit: Option<f32>,
 }
+
+/// How long a shot's snap forward lasts, in seconds.
+const LOOSE_SECONDS: f32 = 0.25;
+/// How long a blow on the shield shakes it, in seconds.
+const SHIELD_HIT_SECONDS: f32 = 0.3;
+/// How fast the bow comes up to the eye and the shield up in front, a
+/// second: a raise takes about a fifth of a second.
+const ARMS_FOLLOW_PER_SEC: f32 = 12.0;
+
+/// Where a raised shield is held, in view space: in front and to the left,
+/// low enough to see over, big enough to be the thing between the eye and
+/// the boar. The shield is the item's own picture given thickness
+/// (`item_model`), turned square to the eye.
+const SHIELD_RAISED: Vec3 = Vec3::new(-0.28, -0.22, -0.62);
+/// ...and where it starts from, below the frame.
+const SHIELD_LOWERED: Vec3 = Vec3::new(-0.42, -0.95, -0.55);
+const SHIELD_SCALE: f32 = 0.62;
+
+/// A drawn bow, in view space: the stave upright in the middle, a little
+/// left of the crosshair so the arrow on its right runs under it.
+const BOW_DRAWN: Vec3 = Vec3::new(-0.05, -0.12, -0.72);
+const BOW_SCALE: f32 = 0.95;
 
 /// **A rod drawn back while the cast is wound up, and whipped forward when
 /// it is let go.** The throw used to be a bar under the crosshair and nothing
@@ -825,6 +892,52 @@ impl Hand {
         if self.swing.is_none() {
             self.swing = Some(Blow::of(held));
         }
+    }
+
+    /// The bow and the shield, once a frame: how far the string is drawn
+    /// (`None` at rest) and which shield is held up, if one is. Eased here,
+    /// so the arms come up rather than appear.
+    pub fn set_arms(&mut self, draw: Option<f32>, shield: Option<BlockId>, dt: f32) {
+        let k = 1.0 - (-ARMS_FOLLOW_PER_SEC * dt.clamp(0.0, 0.1)).exp();
+        let wanted_draw = draw.unwrap_or(0.0).clamp(0.0, 1.0);
+        // Up to the eye at once on the first frame of a draw, and the string
+        // back with the draw itself: the stave coming up is the ease, the
+        // pull is the number.
+        self.draw += (wanted_draw - self.draw) * if draw.is_some() { 1.0 } else { k };
+        if shield.is_some() {
+            self.shield = shield;
+        }
+        let wanted_guard = if shield.is_some() { 1.0 } else { 0.0 };
+        self.guard += (wanted_guard - self.guard) * k;
+        if self.guard < 0.01 && shield.is_none() {
+            self.shield = None;
+        }
+        if let Some(t) = self.loose_for.as_mut() {
+            *t += dt;
+        }
+        self.loose_for = self.loose_for.filter(|t| *t < LOOSE_SECONDS);
+        if let Some(t) = self.shield_hit.as_mut() {
+            *t += dt;
+        }
+        self.shield_hit = self.shield_hit.filter(|t| *t < SHIELD_HIT_SECONDS);
+    }
+
+    /// The string let go: the bow snaps forward in the hand.
+    pub fn loose(&mut self) {
+        self.loose_for = Some(0.0);
+        self.draw = 0.0;
+    }
+
+    /// A blow taken on the shield: it shakes.
+    pub fn shield_struck(&mut self) {
+        self.shield_hit = Some(0.0);
+    }
+
+    /// How far the bow is up at the eye, 0..1: drawn, or still coming down
+    /// from a shot.
+    fn bow_up(&self) -> f32 {
+        let after = self.loose_for.map_or(0.0, |t| 1.0 - t / LOOSE_SECONDS);
+        self.draw.max(after).clamp(0.0, 1.0)
     }
 
     /// Acts out a one-off the server has confirmed: a block set down, a
@@ -1144,6 +1257,10 @@ impl Hand {
         if !shown {
             return;
         }
+        // **The shield in the other hand, raised**, before what is in this
+        // one -- and whatever this one holds, an empty hand included: a
+        // shield held up in front of a fist is still a shield held up.
+        self.build_shield(layers, models, light, vertices, indices);
         // **An empty hand is not drawn at all.**
         //
         // A bare forearm has nothing on it: no texture, no silhouette
@@ -1244,7 +1361,14 @@ impl Hand {
             // a different transform -- which is the whole reason
             // `append_transformed` exists.
             Some(model) => {
-                let transform = held_transform(group, block, model);
+                // **A bow at the eye is a bow held upright**, drawn: turned
+                // from the tool's slant to stand straight in front of the
+                // crosshair, and pulled towards the eye with the string.
+                let transform = if primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0 {
+                    self.bow_transform(group, block, model)
+                } else {
+                    held_transform(group, block, model)
+                };
                 let layer = layers
                     .layer_for_item(block)
                     .unwrap_or_else(|| layers.layer_for_face(block, 0));
@@ -1365,6 +1489,57 @@ impl Hand {
                     * Mat4::from_scale(Vec3::splat(BLOCK_SCALE));
                 append_box(vertices, indices, transform, Some((block, layers)), tint, light);
             }
+        }
+    }
+
+    /// A bow at the eye: the stave upright, blended from the carried pose by
+    /// how far it is up, drawn back towards the eye by the pull and snapped
+    /// forward by a shot.
+    fn bow_transform(&self, group: Mat4, block: BlockId, model: &crate::engine::item_model::ItemModel) -> Mat4 {
+        let up = self.bow_up();
+        let carried = held_transform(group, block, model);
+        // The picture is drawn on the diagonal, grip at the middle: a
+        // quarter turn about the view axis stands it upright.
+        let pull = self.draw * 0.12;
+        let snap = self.loose_for.map_or(0.0, |t| (1.0 - t / LOOSE_SECONDS) * 0.06);
+        let drawn = Mat4::from_translation(BOW_DRAWN + Vec3::new(0.0, 0.0, pull - snap))
+            * Mat4::from_rotation_y(0.18)
+            * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4)
+            * Mat4::from_scale(Vec3::splat(BOW_SCALE));
+        lerp_mat(carried, drawn, smooth(up))
+    }
+
+    /// The raised shield, if one is up or coming down.
+    fn build_shield(
+        &self,
+        layers: &FaceLayers,
+        models: Option<&TextureManager>,
+        light: (u8, u8),
+        vertices: &mut Vec<HandVertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        let (Some(block), Some(models)) = (self.shield, models) else { return };
+        if self.guard <= 0.01 {
+            return;
+        }
+        let Some(model) = models.item_model(block) else { return };
+        let shake = self.shield_hit.map_or(Vec3::ZERO, |t| {
+            let left = 1.0 - t / SHIELD_HIT_SECONDS;
+            Vec3::new((t * 70.0).sin() * 0.02 * left, 0.03 * left, 0.05 * left)
+        });
+        let at = SHIELD_LOWERED.lerp(SHIELD_RAISED, smooth(self.guard)) + shake + self.bob_offset();
+        let transform = Mat4::from_translation(at)
+            * Mat4::from_rotation_y(0.25)
+            * Mat4::from_scale(Vec3::splat(SHIELD_SCALE));
+        let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+        let tint = crate::ui::hotbar::icon_tint(block, [1.0; 4]);
+        let mut scratch: Vec<ItemVertex> = Vec::with_capacity(model.quads.len() * 4);
+        let mut scratch_indices: Vec<u32> = Vec::new();
+        model.append_transformed(&mut scratch, &mut scratch_indices, transform, layer, light.0, light.1);
+        for quad in scratch.chunks_exact(4) {
+            let corners = std::array::from_fn(|k| Vec3::from_array(quad[k].position));
+            let uv = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
+            push_quad(vertices, indices, corners, uv, layer, tint, light);
         }
     }
 
@@ -3473,4 +3648,22 @@ mod tests {
         let stone = primitive_shared::types::BLOCK_STONE;
         assert_eq!(hand.pose(stone), Hand::new().pose(stone), "a stone in hand bowed to a fish");
     }
+}
+
+/// Smoothstep of 0..1, for an ease that starts and ends at rest.
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Two poses blended, column by column: close enough to a proper blend of
+/// rotations for the quarter turn a bow comes up through, and the shear it
+/// leaves in the middle of the move lasts a tenth of a second.
+fn lerp_mat(a: Mat4, b: Mat4, t: f32) -> Mat4 {
+    Mat4::from_cols(
+        a.x_axis.lerp(b.x_axis, t),
+        a.y_axis.lerp(b.y_axis, t),
+        a.z_axis.lerp(b.z_axis, t),
+        a.w_axis.lerp(b.w_axis, t),
+    )
 }

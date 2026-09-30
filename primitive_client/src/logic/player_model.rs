@@ -582,6 +582,14 @@ pub struct Pose {
     /// The limp is on the left leg rather than the right. Off the wire too
     /// (`protocol::PlayerState::limp_left`); see `limp_side`.
     pub limp_left: bool,
+    /// A shield held up in the left hand, eased 0..1, and which one (see
+    /// `protocol::Arms`). Off the wire: `PlayerState::arms`.
+    pub guard: f32,
+    pub shield: Option<BlockId>,
+    /// A bow drawn, 0..1: both arms up level, the string at the cheek.
+    pub draw: f32,
+    /// A blow just taken: where, and 0..1 of the way through the flinch.
+    pub flinch: Option<(primitive_shared::injury::Part, f32)>,
 }
 
 impl Default for Pose {
@@ -598,6 +606,10 @@ impl Default for Pose {
             posture: Posture::Standing,
             limp: 0.0,
             limp_left: false,
+            guard: 0.0,
+            shield: None,
+            draw: 0.0,
+            flinch: None,
         }
     }
 }
@@ -642,7 +654,21 @@ pub enum Arm {
     /// drawn back to pointing down the line, fast, and home. Starts where
     /// [`Arm::Wind`] at full ends, because that is where the arm is.
     Cast(f32),
+    /// The string let go, 0..1 over [`LOOSE_SECONDS`]: the drawing hand
+    /// flies back past the cheek and the bow arm comes down. See
+    /// `protocol::Action::Loose`.
+    Loose(f32),
 }
+
+/// How long another archer's shot is on screen, in seconds: the drawing hand
+/// thrown back and the bow lowered.
+pub const LOOSE_SECONDS: f32 = 0.35;
+
+/// Where a raised shield holds the left arm, in radians forward: up in front
+/// of the chest, the forearm across it.
+const GUARD_ARM: f32 = 1.35;
+/// Where a drawn bow holds both arms: level, pointing down the arrow.
+const DRAW_ARM: f32 = 1.5;
 
 /// Where the arm is at a full wind-up, in radians forward: up past the top
 /// of the head and a little behind it, the rod laid back over the shoulder.
@@ -985,7 +1011,7 @@ pub fn joint_angle(joint: Joint, pose: &Pose) -> f32 {
     }
     match joint {
         Joint::Fixed => 0.0,
-        Joint::Head => (pose.pitch + head_tilt(pose)).clamp(-1.4, 1.4),
+        Joint::Head => (pose.pitch + head_tilt(pose) + flinched(pose, Joint::Head)).clamp(-1.4, 1.4),
         // In the air the legs split and the arms come up, which is the
         // one pose that reads as "not standing on anything" from any
         // angle. The split is uneven on purpose: a symmetric one is a
@@ -1011,9 +1037,37 @@ pub fn joint_angle(joint: Joint, pose: &Pose) -> f32 {
         // nobody can say why.
         Joint::ArmRight => {
             let base = -stride + REST_LEAN * idle + breath + held_lift(pose);
-            base + arm_angle(pose, base)
+            let arm = base + arm_angle(pose, base);
+            // A drawn bow takes the drawing arm up level with the other.
+            arm + (DRAW_ARM - arm) * pose.draw.clamp(0.0, 1.0) + flinched(pose, Joint::ArmRight)
         }
-        Joint::ArmLeft => stride + REST_LEAN * idle - breath,
+        Joint::ArmLeft => {
+            let arm = stride + REST_LEAN * idle - breath;
+            // The shield arm up in front of the chest, the bow arm out
+            // straight -- whichever the arms are doing.
+            let raised = arm + (GUARD_ARM - arm) * pose.guard.clamp(0.0, 1.0);
+            raised + (DRAW_ARM - raised) * pose.draw.clamp(0.0, 1.0) + flinched(pose, Joint::ArmLeft)
+        }
+    }
+}
+
+/// What a blow just taken does to a joint, in radians: the struck part
+/// jerked away from the blow and back, over the flinch.
+///
+/// **Where it went, visibly**: a head snapped back, an arm knocked down, a
+/// leg buckling. The struck player's own screen jolts the view the same way
+/// (`logic::arms`); everybody else sees it here, which is how a hunter
+/// watching a friend's fight knows the club found the head.
+fn flinched(pose: &Pose, joint: Joint) -> f32 {
+    use primitive_shared::injury::Part;
+    let Some((part, t)) = pose.flinch else { return 0.0 };
+    let k = (std::f32::consts::PI * t.clamp(0.0, 1.0)).sin();
+    match (part, joint) {
+        (Part::Head, Joint::Head) => -0.5 * k,
+        (Part::RightArm, Joint::ArmRight) | (Part::LeftArm, Joint::ArmLeft) => -0.7 * k,
+        (Part::RightLeg, Joint::LegRight) | (Part::LeftLeg, Joint::LegLeft) => -0.45 * k,
+        (Part::Torso, Joint::ArmRight | Joint::ArmLeft) => 0.25 * k,
+        _ => 0.0,
     }
 }
 
@@ -1049,6 +1103,8 @@ fn arm_angle(pose: &Pose, base: f32) -> f32 {
         // whatever the walk was doing with the arm.
         Some(Arm::Wind(raised)) => raised.clamp(0.0, 1.0) * (ROD_BACK - base),
         Some(Arm::Cast(t)) => cast_angle(t, base),
+        // The drawing hand thrown back off the string and brought home.
+        Some(Arm::Loose(t)) => (DRAW_ARM - base) * (1.0 - smoothstep(t.clamp(0.0, 1.0))),
     }
 }
 
@@ -1927,6 +1983,48 @@ pub fn append_held(
         }
     }
 }
+
+/// A shield held up in the left hand, if one is (`Pose::guard`).
+///
+/// **The picture, square to the front and in front of the chest**, at the
+/// left fist as the guard lifts the arm: a board a player can see coming at
+/// them, which is what decides whether they go round it. Sized by its drawn
+/// box to about half a body, the size a shield is.
+#[allow(clippy::too_many_arguments)]
+pub fn append_shield(
+    pose: &Pose,
+    feet: glam::DVec3,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    models: Option<&crate::engine::texture::TextureManager>,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let (Some(block), Some(models)) = (pose.shield, models) else { return };
+    if pose.guard <= 0.05 || matches!(pose.posture, Posture::Lying | Posture::Fallen | Posture::Crawling) {
+        return;
+    }
+    let Some(model) = models.item_model(block) else { return };
+    let arm = &PARTS[ARM_LEFT];
+    let fist = Vec3::new(arm.at[0], arm.at[1] - arm.size[1] * 0.5 + FIST, arm.at[2]);
+    let hand = place(pose, feet.as_vec3(), arm.joint, arm.pivot, fist);
+    let lit = crate::logic::entities::sampled_light(hand.as_dvec3(), light);
+    let [width, height] = model.silhouette();
+    let (low, high) = model.drawn_box();
+    let middle = Vec3::new((low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5, 0.0);
+    // Its face to the front: the body's frame turns the model's front (-Z)
+    // onto the facing, so a plate in the XY plane already faces out.
+    let transform = body_frame(pose, hand - origin)
+        * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.18) * pose.guard.clamp(0.0, 1.0))
+        * Mat4::from_scale(Vec3::splat(SHIELD_ACROSS / width.max(height).max(1.0 / 16.0)))
+        * Mat4::from_translation(-middle);
+    let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, lit.0, lit.1);
+}
+
+/// How wide a shield is drawn on another player, in blocks.
+const SHIELD_ACROSS: f32 = 0.7;
 
 // ---- a body on the ground ----
 //

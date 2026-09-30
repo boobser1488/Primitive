@@ -71,6 +71,7 @@
 //! acquiring and presenting. Those are not frame phases; they are what a
 //! frame is hosted by.
 
+pub mod arms;
 pub mod body;
 pub mod effects;
 pub mod events;

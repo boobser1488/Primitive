@@ -1079,6 +1079,15 @@ pub enum Msg {
     FishingCaughtSmall,
     /// ...and a big one's.
     FishingCaughtBig,
+    // ---- the arms: the shield and the bow ----
+    /// The controls screen's name for the shield key.
+    Guard,
+    /// The shield's button on the glass.
+    ThumbGuard,
+    /// The bow's button on the glass.
+    ThumbDraw,
+    /// A bow drawn with no arrow in the pack.
+    NoArrows,
 }
 
 /// One line of interface text, in every language at once.
@@ -1979,6 +1988,11 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::FishingBaitTaken,     en: "too late: the bait is gone", simple: "too late - the fish ate the bait", ru: "поздно: наживку объели", pl: "za późno: przynęta zjedzona" },
     Line { msg: Msg::FishingCaughtSmall,   en: "small catch", simple: "a small fish", ru: "мелкий улов", pl: "mały połów" },
     Line { msg: Msg::FishingCaughtBig,     en: "big catch", simple: "a big fish", ru: "крупный улов", pl: "duży połów" },
+    // The arms. See `arms` and `frame::arms`.
+    Line { msg: Msg::Guard,        en: "RAISE SHIELD", simple: "HOLD UP THE SHIELD", ru: "ПОДНЯТЬ ЩИТ", pl: "PODNIEŚ TARCZĘ" },
+    Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
+    Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
+    Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

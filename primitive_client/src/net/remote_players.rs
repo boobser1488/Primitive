@@ -343,6 +343,7 @@ fn gesture_seconds(
         Action::Eat => EAT_SECONDS,
         Action::Drink => DRINK_SECONDS,
         Action::Cast => crate::logic::hand::ROD_WHIP_SECONDS,
+        Action::Loose => crate::logic::player_model::LOOSE_SECONDS,
         Action::Nothing => 0.0,
     }
 }
@@ -428,6 +429,15 @@ pub struct RemotePlayer {
     pub limp: f32,
     /// ...and on which leg: see `protocol::PlayerState::limp_left`.
     pub limp_left: bool,
+    /// What their arms are doing with a shield or a bow, as the last
+    /// snapshot said (`protocol::Arms`), and the same eased for drawing --
+    /// a shield comes up over a fifth of a second on their screen, and it
+    /// should on this one.
+    pub arms: primitive_shared::protocol::Arms,
+    pub guard: f32,
+    pub draw: f32,
+    /// A blow just taken: where, and seconds since. See `RemotePlayers::flinch`.
+    pub flinch: Option<(primitive_shared::injury::Part, f32)>,
     /// The snapshots still to be drawn, oldest first, and the one just behind
     /// the moment being drawn. Empty for a posed figure, which stands where it
     /// was put.
@@ -492,6 +502,7 @@ impl RemotePlayer {
                 Action::Eat => Some(Arm::Eat(phase)),
                 Action::Drink => Some(Arm::Drink(phase)),
                 Action::Cast => Some(Arm::Cast(phase)),
+                Action::Loose => Some(Arm::Loose(phase)),
                 Action::Nothing => None,
             };
         }
@@ -521,6 +532,17 @@ impl RemotePlayer {
         let step = DIG_RAISE_PER_SEC * dt;
         self.dig_raise += (wanted - self.dig_raise).clamp(-step, step);
         self.dug_for = if self.dig_raise > 0.0 { self.dug_for + dt } else { 0.0 };
+        // The shield up and the string drawn, eased as they are on their own
+        // screen (`hand::Hand::set_arms`): up in a fifth of a second, the
+        // draw following the wire's own number.
+        let k = 1.0 - (-12.0 * dt.clamp(0.0, 0.1)).exp();
+        let guard = if self.arms.guard { 1.0 } else { 0.0 };
+        self.guard += (guard - self.guard) * k;
+        self.draw += (self.arms.draw - self.draw) * k;
+        if let Some((part, age)) = self.flinch {
+            let age = age + dt;
+            self.flinch = (age < crate::logic::arms::FLINCH_SECONDS).then_some((part, age));
+        }
     }
 
     /// What the model needs to know, out of what the network knows.
@@ -545,6 +567,10 @@ impl RemotePlayer {
             outfit: self.outfit,
             limp: self.limp,
             limp_left: self.limp_left,
+            guard: self.guard,
+            shield: self.arms.shield(),
+            draw: self.draw,
+            flinch: self.flinch.map(|(part, age)| (part, age / crate::logic::arms::FLINCH_SECONDS)),
         }
     }
 }
@@ -740,6 +766,7 @@ impl RemotePlayers {
                 p.posture = state.posture;
                 p.limp = f32::from(state.limp) / 255.0;
                 p.limp_left = state.limp_left;
+                p.arms = primitive_shared::protocol::Arms::from_wire(state.arms);
                 // A new one-off, from its beginning. Not on the first snapshot
                 // of somebody (the branch below): a count already standing
                 // when they came into view is a blow struck before anybody
@@ -774,6 +801,10 @@ impl RemotePlayers {
                         dig_raise: 0.0,
                         limp: f32::from(state.limp) / 255.0,
                         limp_left: state.limp_left,
+                        arms: primitive_shared::protocol::Arms::from_wire(state.arms),
+                        guard: 0.0,
+                        draw: 0.0,
+                        flinch: None,
                         samples: VecDeque::from([Sample {
                             tick,
                             at: target,
@@ -907,6 +938,10 @@ impl RemotePlayers {
                 // snapshot says, and a photograph has no snapshot.
                 limp: 0.0,
                 limp_left: false,
+                arms: primitive_shared::protocol::Arms::default(),
+                guard: 0.0,
+                draw: 0.0,
+                flinch: None,
                 // Fixed, like everything else about a posed figure: a
                 // breath advancing with the frame clock would put the
                 // shoulders somewhere different in every photograph.
@@ -1008,6 +1043,15 @@ impl RemotePlayers {
                 .map(|distance| (id, distance))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Somebody was struck (`ServerMessage::Flinch`): their figure jerks the
+    /// part away. A blow the shield took rocks the shield arm instead.
+    pub fn flinch(&mut self, id: PlayerId, part: primitive_shared::injury::Part, blocked: bool) {
+        if let Some(player) = self.players.get_mut(&id) {
+            let part = if blocked { primitive_shared::injury::Part::LeftArm } else { part };
+            player.flinch = Some((part, 0.0));
+        }
     }
 
     /// Whether nobody is drawn at all -- which is what lets the frame build
@@ -1171,6 +1215,17 @@ pub fn build_held_items_into(
             item_vertices,
             item_indices,
         );
+        // ...and a shield held up in the other hand.
+        crate::logic::player_model::append_shield(
+            &player.pose(),
+            player.interpolated_pos,
+            origin,
+            layers,
+            light,
+            models,
+            item_vertices,
+            item_indices,
+        );
     }
 }
 
@@ -1225,6 +1280,7 @@ mod tests {
             gesture: primitive_shared::protocol::Gesture::default(),
             limp: 0,
             limp_left: false,
+            arms: 0,
         }
     }
 

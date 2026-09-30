@@ -949,10 +949,17 @@ pub struct PlayerState {
 }
 
 /// The reading of [`PlayerState::arms`].
+///
+/// **Which shield rides in the same byte**: a shield is up or a bow is
+/// drawn, never both (the shield arm is the bow arm), so with the top bit
+/// set the low seven are which of `arms::SHIELDS` it is rather than a draw --
+/// what lets another screen draw the bound shield bound and the wooden one
+/// wooden, for no byte more.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Arms {
-    /// A shield held up in front.
+    /// A shield held up in front, and which (`arms::SHIELDS`).
     pub guard: bool,
+    pub shield_index: u8,
     /// How far a bow is drawn, 0..1.
     pub draw: f32,
 }
@@ -961,14 +968,25 @@ impl Arms {
     const GUARD: u8 = 0x80;
 
     pub fn to_wire(self) -> u8 {
+        if self.guard {
+            return Self::GUARD | self.shield_index.min(0x7F);
+        }
         let draw = if self.draw.is_finite() { (self.draw.clamp(0.0, 1.0) * 100.0).round() as u8 } else { 0 };
-        draw.min(100) | if self.guard { Self::GUARD } else { 0 }
+        draw.min(100)
     }
 
     /// A byte off the wire. A draw past a hundred is a full draw, the one
     /// reading that cannot draw a string past the archer's ear.
     pub fn from_wire(byte: u8) -> Arms {
-        Arms { guard: byte & Self::GUARD != 0, draw: f32::from((byte & 0x7F).min(100)) / 100.0 }
+        if byte & Self::GUARD != 0 {
+            return Arms { guard: true, shield_index: byte & 0x7F, draw: 0.0 };
+        }
+        Arms { guard: false, shield_index: 0, draw: f32::from(byte.min(100)) / 100.0 }
+    }
+
+    /// The shield held up, if one is.
+    pub fn shield(self) -> Option<BlockId> {
+        self.guard.then(|| crate::arms::SHIELDS.get(usize::from(self.shield_index)).copied()).flatten()
     }
 }
 

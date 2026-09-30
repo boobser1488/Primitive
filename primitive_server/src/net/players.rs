@@ -573,7 +573,10 @@ impl PlayerHandle {
             limp: (state.vitals.limp().clamp(0.0, 1.0) * 255.0) as u8,
             // ...and which leg, so the figure favours the one that is broken.
             limp_left: state.vitals.limp_left(),
-            arms: state.fight.arms_byte(std::time::Instant::now()),
+            arms: state.fight.arms_byte(
+                std::time::Instant::now(),
+                crate::logic::fight::shield_in_belt(&state.inventory).map(|(_, shield)| shield),
+            ),
         }
     }
 

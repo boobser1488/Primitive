@@ -1153,6 +1153,7 @@ fn what_a_player_holds_and_how_a_body_lies() {
             gesture: Gesture::default(),
             limp: 0,
             limp_left: false,
+            arms: 0,
         };
         let mut players = RemotePlayers::default();
         players.set_tick_rate(20.0);
@@ -1658,6 +1659,7 @@ fn what_the_chest_the_stake_and_the_rod_look_like() {
         gesture: Gesture::default(),
         limp: 0,
         limp_left: false,
+        arms: 0,
     };
     let mut players = RemotePlayers::default();
     players.set_tick_rate(20.0);

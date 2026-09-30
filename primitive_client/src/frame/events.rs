@@ -479,6 +479,10 @@ pub fn touch_to_event(
             // itself inside `touch`, and there is nothing
             // downstream to tell. See `settings::Emits::More`.
             settings::Emits::More => return None,
+            // **The shield and the bow are levels the arms read off the glass
+            // themselves** (`frame::arms::Thumbs`), not keys or clicks: they
+            // have nothing to send down this path.
+            settings::Emits::Guard | settings::Emits::Draw => return None,
             settings::Emits::Mine => platform::Event::MouseButton {
                 button: MouseButton::Left,
                 pressed,

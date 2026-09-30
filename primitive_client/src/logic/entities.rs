@@ -632,6 +632,17 @@ pub struct Entities {
     /// drawn a round trip behind it would be a horse sliding out from under
     /// the camera at every gallop.
     ridden: Option<(EntityId, DVec3, f32)>,
+    /// Animals just struck, for their flinch: where, and when. See `flinch`.
+    flinches: HashMap<EntityId, (primitive_shared::injury::Part, Instant)>,
+    /// This player's own arrows in the air, flown here ahead of the server
+    /// (`logic::arms`): drawn instead of the server's copies of them while
+    /// they fly. See `set_own_arrows`.
+    own_arrows: Vec<(DVec3, Vec3, BlockId)>,
+    /// Whose flying arrows the server's snapshots are not to be drawn for,
+    /// while that player's own are in the air: this client's.
+    own_shooter: Option<primitive_shared::protocol::PlayerId>,
+    /// Arrows already heard going past, so each whistles once.
+    whistled: std::collections::HashSet<EntityId>,
     /// The horse this client rides, ahead of the server (`horseback`).
     ///
     /// **Here for the rower's reason** (`steering` above): the handler that
@@ -642,6 +653,48 @@ pub struct Entities {
 }
 
 impl Entities {
+    /// An animal was struck (`ServerMessage::Flinch`): it jerks from where.
+    pub fn flinch(&mut self, id: EntityId, part: primitive_shared::injury::Part) {
+        self.flinches.insert(id, (part, self.now.unwrap_or_else(Instant::now)));
+    }
+
+    /// This player's own arrows, flown ahead of the server, for this frame's
+    /// drawing -- and who they belong to, so the server's copies of them are
+    /// not drawn beside them while they fly.
+    pub fn set_own_arrows(&mut self, arms: &crate::logic::arms::Arms, me: primitive_shared::protocol::PlayerId) {
+        self.own_arrows.clear();
+        for predicted in &arms.flights {
+            let v = predicted.flight.velocity;
+            let at = predicted.flight.at;
+            self.own_arrows.push((DVec3::new(at.0, at.1, at.2), Vec3::new(v.0, v.1, v.2), predicted.block));
+        }
+        self.own_shooter = arms.has_flights().then_some(me);
+    }
+
+    /// The arrows in the air near `ear` that have not whistled yet: one sound
+    /// each, the first time one is seen within a few blocks of the listener.
+    pub fn arrows_passing(&mut self, ear: DVec3) -> Vec<DVec3> {
+        let mut passing = Vec::new();
+        for (id, entity) in &self.entities {
+            if let EntityKind::Arrow { stuck: false, .. } = entity.kind {
+                let at = entity.current;
+                if at.distance_squared(ear) < 8.0 * 8.0 && self.whistled.insert(*id) {
+                    passing.push(at);
+                }
+            }
+        }
+        let live: std::collections::HashSet<EntityId> = self.entities.keys().copied().collect();
+        self.whistled.retain(|id| live.contains(id));
+        passing
+    }
+
+    /// How far into its flinch an animal is, 0..1, and where it was struck.
+    fn flinch_of(&self, id: EntityId, now: Instant) -> Option<(primitive_shared::injury::Part, f32)> {
+        let (part, at) = *self.flinches.get(&id)?;
+        let t = now.saturating_duration_since(at).as_secs_f32() / crate::logic::arms::FLINCH_SECONDS;
+        (t < 1.0).then_some((part, t))
+    }
+
     /// Seconds since the first frame of this session.
     fn age(&self, now: Instant) -> f32 {
         match self.started {
@@ -1544,6 +1597,13 @@ impl Entities {
         // dropped barrels does not allocate per barrel per frame.
         let mut model: (Vec<Vertex>, Vec<u32>) = (Vec::new(), Vec::new());
 
+        // This player's own arrows, from their own flight (`set_own_arrows`).
+        for &(at, velocity, block) in &self.own_arrows {
+            if let Some(arrow) = models.and_then(|m| m.item_model(block)) {
+                append_arrow(arrow, at, velocity, origin, layers, light, block, item_vertices, item_indices);
+            }
+        }
+
         for (id, entity) in self.entities.iter() {
             match entity.kind {
                 EntityKind::FallingBlock { block } => {
@@ -1734,6 +1794,29 @@ impl Entities {
                     } else {
                         (centre, predicted.map_or_else(|| entity.drawn_yaw(now), |(_, _, yaw)| yaw))
                     };
+                    // **The flinch, where it was struck**: a head blow jerks
+                    // the head side of the body round, a leg blow buckles it
+                    // down, a blow on the body knocks it sideways. Moved
+                    // here, as a whole, rather than in the model's joints:
+                    // the models are being rebuilt voxel by voxel, and a
+                    // jolt of the whole body reads at thirty blocks where a
+                    // twitch of a leg would not.
+                    let (centre, yaw) = match self.flinch_of(*id, now) {
+                        Some((part, t)) => {
+                            use primitive_shared::injury::Part;
+                            let k = (std::f32::consts::PI * t).sin();
+                            let (sin, cos) = yaw.sin_cos();
+                            let side = DVec3::new(f64::from(-sin), 0.0, f64::from(cos));
+                            match part {
+                                Part::Head => (centre, yaw + 0.25 * k),
+                                Part::LeftLeg | Part::RightLeg | Part::LeftArm | Part::RightArm => {
+                                    (centre - DVec3::Y * f64::from(0.08 * k), yaw)
+                                }
+                                Part::Torso => (centre + side * f64::from(0.07 * k), yaw),
+                            }
+                        }
+                        None => (centre, yaw),
+                    };
                     crate::logic::animal_model::build(
                         species,
                         (centre - origin.as_dvec3()).as_vec3(),
@@ -1780,6 +1863,21 @@ impl Entities {
                         vertices,
                         indices,
                     );
+                }
+                // **An arrow, pointing the way it flies** -- or flew, stuck
+                // in something: the picture given thickness, laid along its
+                // velocity with the point at the entity's position. This
+                // player's own flying arrows are drawn from their own flight
+                // below instead, while it lasts.
+                EntityKind::Arrow { block, velocity, stuck, shooter } => {
+                    if !stuck && Some(shooter) == self.own_shooter {
+                        continue;
+                    }
+                    if let Some(model) = models.and_then(|m| m.item_model(block)) {
+                        let at = entity.drawn(now);
+                        let v = Vec3::from_array(velocity);
+                        append_arrow(model, at, v, origin, layers, light, block, item_vertices, item_indices);
+                    }
                 }
                 EntityKind::Item { block, .. } => {
                     // The server's position is the item's *centre*, so
@@ -3790,4 +3888,45 @@ mod tests {
             median(&mut heard)
         );
     }
+}
+
+/// How long an arrow is drawn, point to fletching, in blocks.
+const ARROW_LENGTH: f32 = 0.85;
+
+/// An arrow's picture laid along `velocity` with its point at `at`.
+///
+/// The picture is drawn on the diagonal, fletching bottom left and point top
+/// right, like every haft in the pack: a quarter-turn's half about the
+/// picture's own normal lays it along +x, and a frame whose x is the flight
+/// carries it there. The plate is stood on edge (its face to the side), so an
+/// arrow seen from behind the archer is a line and one seen from the side is
+/// the whole shaft -- which is what an arrow is.
+#[allow(clippy::too_many_arguments)]
+fn append_arrow(
+    model: &crate::engine::item_model::ItemModel,
+    at: DVec3,
+    velocity: Vec3,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    block: BlockId,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let forward = velocity.try_normalize().unwrap_or(Vec3::X);
+    let side = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(forward);
+    let frame = glam::Mat4::from_cols(forward.extend(0.0), up.extend(0.0), side.extend(0.0), glam::Vec4::W);
+    // The picture's diagonal is about 1.3 of its side; the point sits a
+    // texel in from the top-right corner.
+    let tip = 0.44 * std::f32::consts::SQRT_2;
+    let scale = ARROW_LENGTH / (2.0 * tip);
+    let (sky, block_light) = sampled_light(at, light);
+    let transform = glam::Mat4::from_translation((at - origin.as_dvec3()).as_vec3())
+        * frame
+        * glam::Mat4::from_scale(Vec3::splat(scale))
+        * glam::Mat4::from_translation(Vec3::new(-tip, 0.0, 0.0))
+        * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
+    let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
 }
