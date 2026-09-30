@@ -87,7 +87,12 @@ fn distance_to_quad(point: Vec3, quad: &[Vertex]) -> f32 {
 /// more than seven sixteenths from what is drawn** -- in every facing.
 ///
 /// The first half is every point of every face of the model (over the
-/// ground) inside some cell's collider, give or take half a sixteenth: a
+/// ground) inside some cell's collider, give or take a sixteenth and a half
+/// -- half a sixteenth was the slack before the model was laid on the texel
+/// grid (`logic::voxel_grid`), and a box turned half a right angle whose
+/// written edges each moved up to half a texel to land on the grid, and then
+/// a texel along to keep its faces out of its neighbours' planes, moves its
+/// corners by up to a texel and a half: a
 /// course of leaves that stood out of the table would be thatch a player
 /// walks into and through. The second is every face of every collider box
 /// that is not buried in another -- the surfaces a body actually meets --
@@ -99,7 +104,7 @@ fn distance_to_quad(point: Vec3, quad: &[Vertex]) -> f32 {
 /// to, so a model edited without them goes red here and nowhere else.
 #[test]
 fn a_lean_to_is_drawn_where_it_is_walked_into_whichever_way_it_faces() {
-    const SLACK: f32 = 0.5 * T;
+    const SLACK: f32 = 1.5 * T;
     const REACH: f32 = 7.0 * T;
     for facing in FACINGS {
         let model = drawn(facing);

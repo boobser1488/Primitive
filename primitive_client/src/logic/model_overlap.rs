@@ -132,7 +132,7 @@ fn fights(name: &str, faces: &[Face]) -> Vec<String> {
 /// blocks drawn as models in the world and in the hand, in each state that
 /// changes their shape, a raft in each rigging, and every animal standing,
 /// fallen at each stage and as bones.
-fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
+pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
     use primitive_shared::animals::Species;
     use primitive_shared::raft::{Body, Wind};
     let layers = FaceLayers::empty_for_test();

@@ -793,7 +793,10 @@ impl Species {
             Species::Cod => 0.5,
             Species::Trout => 0.3,
             Species::Pike => 0.36,
-            Species::Herring => 0.2,
+            // A texel wider than a fifth of a block: three texels of body and
+            // a texel of fin each side, which is the narrowest a fish can be
+            // drawn in voxels with a mouth in the middle of its face.
+            Species::Herring => 0.22,
             Species::Rat => 0.16,
             // Standing, wings folded: the collider is the bird on the sand.
             // Spread, it is three times that, and nothing up there collides
@@ -900,10 +903,10 @@ impl Species {
         //
         // (across, up, along), in blocks, from the animal's own middle.
         match self {
-            Species::Hare => (0.13, 0.38, 0.44),
-            Species::Deer => (0.31, 0.97, 1.00),
-            Species::Boar => (0.41, 0.53, 1.06),
-            Species::Wolf => (0.22, 0.50, 1.09),
+            Species::Hare => (0.25, 0.5, 0.5),
+            Species::Deer => (0.25, 1.0, 1.1875),
+            Species::Boar => (0.375, 0.5, 1.0625),
+            Species::Wolf => (0.1875, 0.6375, 1.125),
             // Half an inch taller than it was, and the fleece is why.
             // The sheep's legs used to show less of themselves than
             // they were wide -- a bump rather than a limb -- and what
@@ -918,66 +921,66 @@ impl Species {
             // from underneath than it was; nothing else changes, and
             // `the_shared_hit_box_is_the_model_that_is_drawn` is what
             // makes the two numbers stay one number.
-            Species::Sheep => (0.38, 0.53, 0.81),
+            Species::Sheep => (0.3125, 0.475, 0.75),
             // Half of `width`, `height` and `length` -- the box
             // is the model, and the model is the animal. A bear
             // is the biggest box in the world and the easiest
             // thing to hit; what makes it dangerous is that
             // hitting it is not the problem.
-            Species::Bear => (0.48, 0.65, 1.15),
-            Species::Fowl => (0.15, 0.25, 0.23),
+            Species::Bear => (0.4375, 0.6625, 1.1875),
+            Species::Fowl => (0.1562, 0.3125, 0.5),
             // Measured off `animal_model::{ZEBRA, ANTELOPE, LION}` like the
             // rest. The zebra's reach up is its ears on a raised head; the
             // lion's across is the mane, which is wider than the body it
             // grows on -- and a mane is what a spear aimed at a lion's
             // head lands in.
-            Species::Zebra => (0.28, 0.95, 1.14),
-            Species::Antelope => (0.17, 0.74, 0.75),
+            Species::Zebra => (0.25, 0.95, 1.1875),
+            Species::Antelope => (0.1875, 0.65, 0.875),
             // ...and the lion's reach along it is its muzzle now, not its
             // tail: the tail used to stand straight out behind like a broom
             // handle and now hangs off the rump, so the longest thing about
             // a lion is the end that bites.
-            Species::Lion => (0.31, 0.55, 0.97),
+            Species::Lion => (0.3125, 0.55, 1.0),
             // Measured off `animal_model::{FISH, COD}`: across is the
             // pectoral fins, up is the dorsal fin, along is the mouth.
-            Species::Fish => (0.15, 0.175, 0.375),
-            Species::Cod => (0.28, 0.375, 0.81),
+            Species::Fish => (0.1562, 0.1625, 0.375),
+            Species::Cod => (0.2812, 0.325, 0.8125),
             // Measured off the models, as every row here is: see
             // `animal_model::the_shared_hit_box_is_the_model_that_is_drawn`.
-            Species::Trout => (0.1725, 0.21, 0.5063),
-            Species::Pike => (0.2, 0.2313, 0.8625),
-            Species::Herring => (0.12, 0.1575, 0.3113),
+            Species::Trout => (0.1562, 0.18, 0.5),
+            Species::Pike => (0.1562, 0.225, 0.875),
+            Species::Herring => (0.1562, 0.13, 0.3125),
             // Low and long: the tail is most of the "along", which is
             // why the hit box is longer than the body and has to be --
             // a tail you can see and cannot hit is the bug
             // `the_shared_hit_box_is_the_model_that_is_drawn` exists for.
-            Species::Rat => (0.094, 0.10, 0.31),
+            Species::Rat => (0.0938, 0.14, 0.5),
             // Measured off `animal_model::GULL` standing -- the folded wing,
             // not the spread one: a blow lands on a bird on the ground.
-            Species::Gull => (0.175, 0.225, 0.41),
+            Species::Gull => (0.1562, 0.3375, 0.625),
             // Measured off `animals/horse.bbmodel` like the rest: up is the
             // ears, a block and nine tenths off the ground; along is the muzzle
             // held out in front, which is further from the middle than the
             // tail is because the middle is where the saddle is, behind the
             // withers (`model_notes`, the horse).
-            Species::Horse => (0.3, 1.09, 1.44),
+            Species::Horse => (0.25, 1.075, 1.4375),
             // Measured off `animals/monkey.bbmodel`: across is the elbows,
             // up is the crown of the head, and **along is the tail**, which
             // is half again the body and reaches further behind the middle
             // than the muzzle does in front of it. A tail you can see and
             // cannot hit is what this test exists for.
-            Species::Monkey => (0.1688, 0.3563, 0.55),
+            Species::Monkey => (0.1875, 0.39, 0.5625),
             // Measured off `animals/crab.bbmodel`: across is the claws held
             // out, which is the whole silhouette of a crab and therefore the
             // whole of what a hand comes down on.
-            Species::Crab => (0.2875, 0.1688, 0.1688),
+            Species::Crab => (0.3125, 0.17, 0.25),
             // Measured off `animals/{fox,elk,beaver,duck,frog}.bbmodel`, as every
             // row here is: see `animal_model::the_shared_hit_box_is_the_model_that_is_drawn`.
-            Species::Fox => (0.125, 0.525, 0.8125),
-            Species::Elk => (0.375, 1.2375, 1.8125),
-            Species::Beaver => (0.1875, 0.2, 0.7188),
-            Species::Duck => (0.1531, 0.3275, 0.4875),
-            Species::Frog => (0.1625, 0.09, 0.275),
+            Species::Fox => (0.125, 0.5375, 0.8125),
+            Species::Elk => (0.5, 1.25, 1.8125),
+            Species::Beaver => (0.1875, 0.2375, 0.75),
+            Species::Duck => (0.1562, 0.415, 0.5625),
+            Species::Frog => (0.1875, 0.16, 0.375),
         }
     }
 
