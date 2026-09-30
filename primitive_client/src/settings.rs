@@ -1132,6 +1132,34 @@ impl Default for TouchLayout {
                 in_wheel: false,
                 radius: MOD_BUTTON,
             },
+            // ## The shield and the bow: beside the thumb that fights
+            //
+            // **On the glass only while there is something to raise or to
+            // draw** (`touch::Touch::set_holding`): a shield in the belt puts
+            // SHIELD up, a bow in the hand puts BOW up, and without them the
+            // glass is as it was. Beside JUMP and PACK rather than on the
+            // left, because both *aim* -- a thumb on them turns the camera as
+            // it holds (`touch::aims`) -- and aiming is the right thumb's
+            // work: the left keeps the stick, so a player can back away from
+            // a wolf with the shield up, or stand and draw with the other.
+            // In the column beside JUMP's, BOW level with it and SHIELD
+            // level with PACK, at the spacing the column already keeps. Not
+            // a column further in: on a phone held upright that is the
+            // stick's ring (`no_two_controls_are_drawn_on_top_of_one_another`).
+            Spot {
+                emits: Emits::Draw,
+                corner: Corner::BottomRight,
+                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
+                in_wheel: false,
+                radius: BUTTON,
+            },
+            Spot {
+                emits: Emits::Guard,
+                corner: Corner::BottomRight,
+                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON + GAP),
+                in_wheel: false,
+                radius: BUTTON,
+            },
         ];
 
         let mut buttons = [Placement::default(); Self::BUTTONS];
@@ -1171,7 +1199,7 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 8;
+    pub const BUTTONS: usize = 10;
 
     /// Whether two arrangements are the same one.
     ///
