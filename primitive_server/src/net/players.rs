@@ -296,6 +296,10 @@ pub struct PlayerRuntime {
     /// times, for the snapshot (`protocol::Gesture`). Its `digging` is not
     /// kept here: that is `digging_until`, read when a snapshot is taken.
     pub gesture: primitive_shared::protocol::Gesture,
+    /// A shield held up, a blow wound up, a bow drawn, a head that is
+    /// ringing: the fighting half of the body, over seconds and never
+    /// saved. See `logic::fight`.
+    pub fight: crate::logic::fight::Fighter,
     /// Until when this player is swinging at a block, as their client last
     /// said. A moment rather than a flag, so it lapses on its own -- see
     /// `DIGGING_LAPSES_AFTER`.
@@ -430,6 +434,7 @@ impl PlayerHandle {
                 swimming: false,
                 gesture: primitive_shared::protocol::Gesture::default(),
                 digging_until: None,
+                fight: crate::logic::fight::Fighter::default(),
             }),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -568,6 +573,7 @@ impl PlayerHandle {
             limp: (state.vitals.limp().clamp(0.0, 1.0) * 255.0) as u8,
             // ...and which leg, so the figure favours the one that is broken.
             limp_left: state.vitals.limp_left(),
+            arms: state.fight.arms_byte(std::time::Instant::now()),
         }
     }
 
@@ -1124,6 +1130,7 @@ mod interest_grid_tests {
                 gesture: primitive_shared::protocol::Gesture::default(),
                 limp: 0,
                 limp_left: false,
+                arms: 0,
             },
         )
     }
@@ -1359,6 +1366,7 @@ mod tests {
                 gesture: primitive_shared::protocol::Gesture::default(),
                 limp: 0,
                 limp_left: false,
+                arms: 0,
             },
         )
     }

@@ -247,6 +247,9 @@ use crate::logic::falling::BlockWorld;
 
 mod woods;
 pub use woods::Edit;
+// Where it was struck, and what that does to it. See `wounds`.
+mod wounds;
+pub use wounds::{Pose, Wounds};
 use primitive_shared::horse;
 use primitive_shared::husbandry;
 use primitive_shared::youth;
@@ -2294,6 +2297,9 @@ pub struct Animal {
     /// animal runs anyway, so a poisoned animal costs one subtract a
     /// tick and an unpoisoned one costs one compare.
     poison_for: f32,
+    /// Where it has been struck, and what that is still doing: a lame leg,
+    /// a stunned head, a bleeding flank. See `wounds`.
+    wounds: wounds::Wounds,
     /// Seconds left of a gull's dive at the water. Only a species that
     /// `soars` is ever given any; `walk` reads it to aim the altitude spring
     /// at the top of the sea instead of `SOAR_HEIGHT` over it.
@@ -2845,6 +2851,9 @@ pub struct Blow {
     pub victim: primitive_shared::protocol::PlayerId,
     pub damage: f32,
     pub species: Species,
+    /// Where the animal was when it struck: what a raised shield is asked
+    /// about (`fight::shield_takes`).
+    pub from: (f32, f32, f32),
 }
 
 /// What happened to an animal that was struck.
@@ -2919,6 +2928,9 @@ pub struct Animals {
     /// What the tick loop last said about each player -- facing, working,
     /// posture, health. See `PlayerSign` and `player_signs`.
     signs: Vec<PlayerSign>,
+    /// Who has a shield up, and which way they face. See
+    /// `wounds::circles_the_guard`.
+    guards: Vec<(PlayerId, f32)>,
     /// Every player's movement, for their gait. See `Track` and `GAIT_WINDOW`.
     tracks: Vec<Track>,
     /// The wind, as (x, z) scaled by its strength -- `raft::Wind::vector`.
@@ -3040,6 +3052,7 @@ impl Animals {
             season: primitive_shared::season::Season::Spring,
             fire_bearers: Vec::new(),
             signs: Vec::new(),
+            guards: Vec::new(),
             tracks: Vec::new(),
             wind: (0.0, 0.0),
             parked: Vec::new(),
@@ -3611,6 +3624,7 @@ impl Animals {
             // Nothing on it yet: an animal is poisoned by a spear, and
             // a spawned one has not met a hunter.
             poison_for: 0.0,
+            wounds: wounds::Wounds::default(),
             next_thought: self.rng.range(0.0, THINK_INTERVAL),
             target: None,
             hurt_for: 0.0,
@@ -3856,7 +3870,7 @@ impl Animals {
             if hazard > 0.0 || animal.health <= 0.0 {
                 hazards.push((animal.id, hazard));
             }
-            if let Some(blow) = gore(animal, players, dt) {
+            if let Some(blow) = gore(animal, players, &self.guards, dt) {
                 blows.push(blow);
             }
             if let Some(bite) = bite(animal, &seen[index]) {
@@ -6152,6 +6166,7 @@ fn think(
     animal.angry_for = (animal.angry_for - dt).max(0.0);
     animal.next_thought -= dt;
     woods::tick(animal, dt);
+    wounds::tick(animal, dt);
 
     // **What the fly agaric is still doing.** A poisoned point does
     // its damage twice: the thrust, and then a few seconds of this.
@@ -9614,6 +9629,8 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
     // Getting up, asleep in a den, or woken and not yet awake. See
     // `woods::pace`.
     wanted *= woods::pace(animal);
+    // ...and its wounds: a lame leg, a stunned head. See `wounds::pace`.
+    wanted *= wounds::pace(animal);
     // ...and this animal's own pace, so a herd is several animals
     // rather than one animal drawn four times. See `Animal::pace`.
     wanted *= animal.pace;
@@ -11196,10 +11213,12 @@ fn lie_still(body: &mut Animal, world: &dyn BlockWorld, dt: f32) {
 fn gore(
     animal: &mut Animal,
     players: &[(primitive_shared::protocol::PlayerId, (f32, f32, f32))],
+    guards: &[(PlayerId, f32)],
     dt: f32,
 ) -> Option<Blow> {
     animal.gore_cooldown = (animal.gore_cooldown - dt).max(0.0);
-    if !animal.fights() || animal.gore_cooldown > 0.0 {
+    // A stunned animal strikes nobody. See `wounds`.
+    if !animal.fights() || animal.gore_cooldown > 0.0 || wounds::dazed(animal) {
         return None;
     }
     let target = animal.target?;
@@ -11226,11 +11245,22 @@ fn gore(
     if ahead < GORE_ARC {
         return None;
     }
-    animal.gore_cooldown = GORE_INTERVAL;
+    // **Not into the face of a raised shield**, for the animals that go
+    // round: it turns to circle to the open side and bites when it is
+    // there. See `wounds::circles_the_guard`.
+    if let Some(heading) = wounds::circles_the_guard(animal, guards, target, *at) {
+        animal.wants_yaw = heading;
+        animal.mind = Mind::Chase;
+        animal.next_thought = animal.next_thought.min(0.35);
+        return None;
+    }
+    // ...and a foreleg that has been struck is slower to strike again.
+    animal.gore_cooldown = GORE_INTERVAL * wounds::strike_interval(animal);
     Some(Blow {
         victim: target,
         damage: animal.species.damage() * youth::strength(animal.growth),
         species: animal.species,
+        from: animal.at(),
     })
 }
 

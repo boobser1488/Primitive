@@ -65,6 +65,17 @@ pub const REACH_TOLERANCE: f32 = 1.5;
 /// toadstools on it.
 pub const POISON_SECONDS: f32 = 5.0;
 
+/// How long fly agaric in a wound makes a *person* ill, in seconds: the
+/// sickness a bad pond gives (`body::SICKNESS_PER_SECOND`), felt at once,
+/// through `Vitals::envenom`.
+///
+/// **Forty**: two points of health, and forty seconds in which nothing
+/// mends -- which on a person in a fight is what the paste is for. It is
+/// longer than an animal's five (`POISON_SECONDS`) because the rate is a
+/// stomach's, a twentieth of a point a second, where an animal's is a
+/// wound's; the two are the same paste measured in two bodies.
+pub const PERSON_POISON_SECONDS: f32 = 40.0;
+
 /// Damage from one bare-handed hit.
 ///
 /// Fourteen swings to kill someone at full health, which is a fight
