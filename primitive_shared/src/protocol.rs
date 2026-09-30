@@ -934,6 +934,42 @@ pub struct PlayerState {
     /// broken is still the hurt player's own business, and "the left leg is
     /// the bad one" is a thing anybody watching can see.
     pub limp_left: bool,
+    /// **What their arms are doing with a shield or a bow**: the top bit is
+    /// a shield held up, the low seven how far a bow is drawn, 0 to 100.
+    /// See [`Arms`] for the reading.
+    ///
+    /// **One byte on every player, and not a `Gesture` action**, because
+    /// both are *states* that last -- a shield is up for as long as it is
+    /// held and a draw grows for a second and is held for five -- and a
+    /// gesture is a thing that happens once. Another screen draws the
+    /// shield raised in front of the figure and the string drawn to its
+    /// cheek from this (`player_model`), and the shot itself is the
+    /// once-only [`Action::Loose`]. Appended on fifty-eight.
+    pub arms: u8,
+}
+
+/// The reading of [`PlayerState::arms`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Arms {
+    /// A shield held up in front.
+    pub guard: bool,
+    /// How far a bow is drawn, 0..1.
+    pub draw: f32,
+}
+
+impl Arms {
+    const GUARD: u8 = 0x80;
+
+    pub fn to_wire(self) -> u8 {
+        let draw = if self.draw.is_finite() { (self.draw.clamp(0.0, 1.0) * 100.0).round() as u8 } else { 0 };
+        draw.min(100) | if self.guard { Self::GUARD } else { 0 }
+    }
+
+    /// A byte off the wire. A draw past a hundred is a full draw, the one
+    /// reading that cannot draw a string past the archer's ear.
+    pub fn from_wire(byte: u8) -> Arms {
+        Arms { guard: byte & Self::GUARD != 0, draw: f32::from((byte & 0x7F).min(100)) / 100.0 }
+    }
 }
 
 /// How a player's body is arranged: on their feet, on a seat, or lying
@@ -1100,6 +1136,9 @@ pub enum Action {
     /// back. Appended, so it rides fifty-seven's bump: an older client reads
     /// the byte as nothing, which is a cast with no arm, what it drew before.
     Cast,
+    /// An arrow loosed: the string let go off a draw. The draw before it
+    /// rides [`PlayerState::arms`]. Appended on fifty-eight.
+    Loose,
 }
 
 impl From<u8> for Action {
@@ -1110,6 +1149,7 @@ impl From<u8> for Action {
             3 => Action::Eat,
             4 => Action::Drink,
             5 => Action::Cast,
+            6 => Action::Loose,
             _ => Action::Nothing,
         }
     }
@@ -1161,6 +1201,8 @@ pub enum EntitySource {
     /// above was written for: without a source of its own, raft number one
     /// and falling block number one would be one row on the client.
     Raft = 4,
+    /// An arrow, in the air or stuck in something. See `archery`.
+    Arrow = 5,
 }
 
 /// How many low bits of an [`EntityId`] belong to the source's own
@@ -1191,6 +1233,7 @@ pub fn entity_source(id: EntityId) -> Option<EntitySource> {
         2 => Some(EntitySource::Item),
         3 => Some(EntitySource::Animal),
         4 => Some(EntitySource::Raft),
+        5 => Some(EntitySource::Arrow),
         _ => None,
     }
 }
@@ -1406,6 +1449,29 @@ pub enum EntityKind {
         sail_angle: f32,
         stroke: f32,
         hurt: f32,
+    },
+    /// **An arrow**: in the air, stuck in the ground or a tree, or stuck in
+    /// an animal. `block` is which arrow (its head and its paste), and
+    /// `velocity` which way it is going -- or, stuck, which way it was going
+    /// when it stopped, which is the way the shaft points out of the wood.
+    ///
+    /// **The velocity is sent, and the client flies it**, on `Raft`'s
+    /// argument and a stronger one: an arrow crosses two blocks between two
+    /// snapshots, and a straight line between samples twenty times a second
+    /// is a polygon, not an arc. Every client runs the same flight
+    /// (`archery::Flight`) from what it was told and is corrected by the
+    /// next snapshot; the one that loosed it has been flying its own since
+    /// the fingers opened. `shooter` is so that client can recognise its own
+    /// arrow when the server's copy arrives and let the server's take over.
+    ///
+    /// `stuck` in an animal is the animal's id: the arrow is drawn where the
+    /// snapshot puts it, which the server keeps on the animal as it moves.
+    /// Appended on fifty-eight.
+    Arrow {
+        block: BlockId,
+        velocity: [f32; 3],
+        stuck: bool,
+        shooter: PlayerId,
     },
 }
 
@@ -2185,6 +2251,49 @@ pub enum ClientMessage {
         jug: u8,
         to: u8,
         count: u16,
+    },
+    /// `Attack` with **where the eye was looking** when the blow landed, as
+    /// a direction (it need not be normalised).
+    ///
+    /// **A direction and never a point or a part.** The server casts it from
+    /// its own copy of the striker's eye at its own copy of the target and
+    /// names the part itself (`hit::person_part_along`); a client can aim
+    /// where it likes -- aiming is what a client is for -- and cannot claim a
+    /// head the ray does not reach. `Attack` without it still works and
+    /// lands where a roll puts it, which is what every blow did before.
+    /// Appended on fifty-eight, as are the five after it.
+    AttackAimed {
+        target: PlayerId,
+        aim: [f32; 3],
+    },
+    /// ...and aimed at an animal or a raft: `AttackEntity` with the look.
+    AttackEntityAimed {
+        target: EntityId,
+        aim: [f32; 3],
+    },
+    /// "A slow blow has started": a spear drawn back, a club raised
+    /// (`combat::windup_seconds`). What the server times an interruption
+    /// against: a blow that lands on this player after this and before the
+    /// blow does costs them the blow (`fight`). Sent only for a blow that has
+    /// a wind-up; a fist lands on the click and has nothing to interrupt.
+    WindUp,
+    /// The shield in the belt raised, or lowered. The server checks there is
+    /// one and that the arm is free to raise it (`fight::Fighter::raise`).
+    Guard {
+        up: bool,
+    },
+    /// The bow in the hand drawn (true), or let down without a shot (false).
+    ///
+    /// **The server keeps the clock**: how hard the arrow flies is how long
+    /// *it* saw the string drawn (`arms::draw_power`), not a number the
+    /// client sends, so a client cannot claim a full draw on a tap.
+    Draw {
+        drawing: bool,
+    },
+    /// Let go: an arrow from the pack along `aim`, off the draw begun with
+    /// `Draw`.
+    Loose {
+        aim: [f32; 3],
     },
 }
 
@@ -2982,6 +3091,54 @@ pub enum ServerMessage {
         z: f32,
         leap: bool,
     },
+    /// **What a blow just did to you**, beyond the health it took (which is
+    /// `Health`) and the wounds (which is `Injuries`): where it landed, and
+    /// what that does to the next few seconds.
+    ///
+    /// * `part` -- `injury::Part::index`, for the flash on the mannequin and
+    ///   the jolt of the view: a blow on the head knocks it sideways.
+    /// * `blocked` -- the shield took it. The thud, and the arm shaking.
+    /// * `dazed` -- seconds of a blow on the head (`combat::DAZED_SECONDS`):
+    ///   no swing, no shield, no draw, and a slower walk. The client applies
+    ///   it to its own prediction, the limp's way, and the server refuses
+    ///   what it refuses for the same span.
+    /// * `guard_down` -- seconds the shield arm was knocked aside for
+    ///   (`arms::KNOCKED_SECONDS`).
+    /// * `shove` -- blocks a second added to the body: a boar's charge taken
+    ///   on a shield (`fight::BOAR_SHOVE`). The client adds it to its velocity;
+    ///   the anti-cheat's burst allowance is what lets it through.
+    /// * `disarmed` -- what was in the hand was knocked out of it.
+    ///
+    /// Appended on fifty-eight, as are the two after it.
+    Struck {
+        part: u8,
+        blocked: bool,
+        dazed: f32,
+        guard_down: f32,
+        shove: [f32; 3],
+        disarmed: bool,
+    },
+    /// Somebody near was struck, for the flinch: a player (`player`) or an
+    /// animal (`entity`) jerks the struck part away, and a raised shield
+    /// rocks. Broadcast to everybody near, the struck included, because a
+    /// flinch is how anyone watching sees where the blow went.
+    Flinch {
+        player: Option<PlayerId>,
+        entity: Option<EntityId>,
+        part: u8,
+        blocked: bool,
+    },
+    /// An arrow went into something here, for the sound of it: into wood
+    /// (`0`), into earth or stone (`1`), into flesh (`2`), onto a shield
+    /// (`3`), or broke (`4`). A stuck arrow's entity says where it is; this
+    /// says what it sounded like, which the client cannot know without
+    /// looking up a block that may be in a chunk it has not got.
+    ArrowStruck {
+        x: f32,
+        y: f32,
+        z: f32,
+        into: u8,
+    },
 }
 
 /// Trims/sanitises a username before it's shown to other players or
@@ -3078,6 +3235,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture: Gesture::default(),
+                arms: 0,
             }],
         };
         let bytes = bincode::serialize(&msg).unwrap();
@@ -3124,6 +3282,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture: Gesture::default(),
+                arms: 0,
             }],
         };
         let bytes = bincode::serialize(&message).unwrap();
@@ -3174,6 +3333,7 @@ mod tests {
             limp: 0,
             limp_left: false,
             gesture: Gesture::default(),
+            arms: 0,
         };
         let without = bincode::serialized_size(&(
             bare.id,
@@ -3226,6 +3386,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture,
+                arms: 0,
             }],
         };
         let ServerMessage::Snapshot { states, .. } =

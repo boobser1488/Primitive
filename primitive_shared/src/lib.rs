@@ -41,6 +41,8 @@
 //! | `minigame`  | the anvil's blows and the wheel's pulls: timing, and what a run is worth |
 
 pub mod animals;
+pub mod archery;
+pub mod arms;
 pub mod bees;
 pub mod build;
 pub mod clay;
@@ -63,6 +65,7 @@ pub mod food;
 pub mod geometry;
 pub mod ground;
 pub mod haunt;
+pub mod hit;
 pub mod husbandry;
 pub mod hearth;
 pub mod horse;

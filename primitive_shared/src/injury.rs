@@ -388,6 +388,15 @@ pub const BREAKS_BRUISED: f32 = 3.5;
 /// ...and this heavy breaks a limb outright, bruised or not. A bear.
 pub const BREAKS_OUTRIGHT: f32 = 8.0;
 
+/// How much deeper the same edge cuts the trunk than a limb. See
+/// `Injuries::take_blow_on`.
+pub const TORSO_CUTS: f32 = 1.5;
+
+/// What a leg struck as badly as it gets walks at, unbroken. Three
+/// quarters: a limp, and not a crawl -- the break is the crawl
+/// (`body::FRACTURE_SPEED`).
+pub const HURT_LEG_SPEED: f32 = 0.75;
+
 // ---- fractures ----
 
 /// How much a broken arm leaves of a swing.
@@ -657,10 +666,25 @@ impl Injuries {
         if !damage.is_finite() || damage <= 0.0 {
             return None;
         }
-        let part = blow.reach().pick(roll);
+        self.take_blow_on(blow, damage, blow.reach().pick(roll))
+    }
+
+    /// The same blow, landing where it was aimed rather than where a roll
+    /// put it (`hit`): a person's blow, and an arrow.
+    ///
+    /// **The trunk bleeds worse.** A cut in the body is a cut into the
+    /// thing that holds the blood, and a cut there goes [`TORSO_CUTS`]
+    /// deeper than the same edge on a forearm -- which is what "a blow to
+    /// the body is bleeding" means in play: the bandage is for the
+    /// chest first.
+    pub fn take_blow_on(&mut self, blow: Blow, damage: f32, part: Part) -> Option<Part> {
+        if !damage.is_finite() || damage <= 0.0 {
+            return None;
+        }
         let was_bruised = self.wound(part, Kind::Bruise).severity >= BRUISE_BREAKS_AT;
         if blow.cuts() {
-            self.inflict(part, Kind::Cut, damage / CUT_FULL_DAMAGE);
+            let deeper = if part == Part::Torso { TORSO_CUTS } else { 1.0 };
+            self.inflict(part, Kind::Cut, damage * deeper / CUT_FULL_DAMAGE);
         }
         if blow.bruises() {
             let breaks = damage >= BREAKS_OUTRIGHT || (was_bruised && damage >= BREAKS_BRUISED);
@@ -805,12 +829,44 @@ impl Injuries {
     }
 
     /// What the legs leave of a walk. See `body::FRACTURE_SPEED`.
+    ///
+    /// **A struck leg limps as well as a broken one**, less: a leg cut or
+    /// bruised as badly as it gets walks at [`HURT_LEG_SPEED`], and the
+    /// limp fades as the wound does. It used to be the break or nothing,
+    /// so a boar's tusk in the thigh was a number off a bar and the
+    /// player ran home on it; now the leg is the reason not to.
     pub fn speed_factor(&self) -> f32 {
         if self.leg_broken() {
             crate::body::FRACTURE_SPEED
         } else {
-            1.0
+            1.0 - (1.0 - HURT_LEG_SPEED) * self.leg_hurt()
         }
+    }
+
+    /// How hurt the worse leg is, 0..1: its cut and its bruise together,
+    /// and a break is all of it.
+    pub fn leg_hurt(&self) -> f32 {
+        self.limb_hurt([Part::LeftLeg, Part::RightLeg])
+    }
+
+    /// How hurt the worse arm is, 0..1, on the same terms: what slows the
+    /// swing (`combat::swing_seconds_hurt`).
+    pub fn arm_hurt(&self) -> f32 {
+        self.limb_hurt([Part::LeftArm, Part::RightArm])
+    }
+
+    fn limb_hurt(&self, limbs: [Part; 2]) -> f32 {
+        limbs
+            .iter()
+            .map(|&limb| {
+                let state = self.part(limb);
+                if state.fracture.is_open() {
+                    1.0
+                } else {
+                    (state.cut.severity + state.bruise.severity).clamp(0.0, 1.0)
+                }
+            })
+            .fold(0.0, f32::max)
     }
 
     /// Whether the legs will take a sprint.
@@ -1127,6 +1183,47 @@ mod tests {
         assert_eq!(injuries.strength_factor(), 1.0, "a leg weakened an arm");
         injuries.inflict(Part::RightArm, Kind::Fracture, 1.0);
         assert_eq!(injuries.strength_factor(), BROKEN_ARM_STRENGTH);
+    }
+
+    #[test]
+    fn a_struck_leg_limps_less_than_a_broken_one_and_the_limp_fades_with_the_wound() {
+        let mut injuries = Injuries::default();
+        injuries.take_blow_on(Blow::Blunt, 3.0, Part::RightLeg);
+        let limping = injuries.speed_factor();
+        assert!(limping < 1.0, "a bruised thigh ran at full pace");
+        assert!(limping > crate::body::FRACTURE_SPEED, "a bruise limped like a break");
+        for _ in 0..600 {
+            injuries.step(1.0, false);
+        }
+        assert_eq!(injuries.speed_factor(), 1.0, "the limp outlasted the bruise");
+    }
+
+    #[test]
+    fn a_struck_arm_is_a_slower_arm_and_a_broken_one_is_the_slowest() {
+        let mut injuries = Injuries::default();
+        assert_eq!(injuries.arm_hurt(), 0.0);
+        injuries.take_blow_on(Blow::Edge, 2.0, Part::RightArm);
+        let cut = injuries.arm_hurt();
+        assert!(cut > 0.0 && cut < 1.0);
+        injuries.inflict(Part::LeftArm, Kind::Fracture, 1.0);
+        assert_eq!(injuries.arm_hurt(), 1.0);
+        assert_eq!(injuries.leg_hurt(), 0.0, "an arm hurt a leg");
+    }
+
+    #[test]
+    fn the_same_edge_bleeds_the_trunk_harder_than_an_arm() {
+        let (mut body, mut arm) = (Injuries::default(), Injuries::default());
+        body.take_blow_on(Blow::Edge, 2.0, Part::Torso);
+        arm.take_blow_on(Blow::Edge, 2.0, Part::LeftArm);
+        assert!(body.bleeding_per_second() > arm.bleeding_per_second());
+    }
+
+    #[test]
+    fn an_aimed_blow_lands_where_it_was_aimed_and_nowhere_a_roll_would_put_it() {
+        // A boar's reach never lands on a head; an aimed blow does.
+        let mut injuries = Injuries::default();
+        assert_eq!(injuries.take_blow_on(Blow::Tusk, 2.0, Part::Head), Some(Part::Head));
+        assert!(injuries.wound(Part::Head, Kind::Bruise).is_open());
     }
 
     #[test]

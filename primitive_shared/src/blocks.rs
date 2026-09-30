@@ -12926,6 +12926,31 @@ pub const BLOCKS: &[BlockDef] = &[
         weight: 0.25,
         ..ITEM_ROW
     },
+    // ---- the arms (`arms`) ----
+    //
+    // **A bow wears a point a shot and a shield a point a blow it turned**,
+    // on the terms a spear wears a point a thrust: `durability` is how many
+    // of the thing's own uses it has in it. A simple bow is a season of
+    // hunting; a bound shield is a war. The heads and the arrows are
+    // stacked -- an arrow is ammunition and a quiver is a handful of them --
+    // and neither has a life of its own: an arrow breaks outright or not at
+    // all (`arms::Head::breaks`).
+    BlockDef { id: crate::arms::BLOCK_BOW, name: "bow", drop: None, weight: 0.6, stack: ONE, durability: Some(120), ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_COMPOSITE_BOW, name: "composite_bow", drop: None, weight: 0.8, stack: ONE, durability: Some(220), ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_FLINT_ARROWHEAD, name: "flint_arrowhead", drop: None, weight: 0.02, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_BONE_ARROWHEAD, name: "bone_arrowhead", drop: None, weight: 0.02, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_COPPER_ARROWHEAD, name: "copper_arrowhead", drop: None, weight: 0.03, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_BRONZE_ARROWHEAD, name: "bronze_arrowhead", drop: None, weight: 0.03, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_IRON_ARROWHEAD, name: "iron_arrowhead", drop: None, weight: 0.03, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_FLINT_ARROW, name: "flint_arrow", drop: None, weight: 0.05, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_BONE_ARROW, name: "bone_arrow", drop: None, weight: 0.05, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_COPPER_ARROW, name: "copper_arrow", drop: None, weight: 0.06, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_BRONZE_ARROW, name: "bronze_arrow", drop: None, weight: 0.06, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_IRON_ARROW, name: "iron_arrow", drop: None, weight: 0.06, stack: 16, ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_WOODEN_SHIELD, name: "wooden_shield", drop: None, weight: 2.2, stack: ONE, durability: Some(60), ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_HIDE_SHIELD, name: "hide_shield", drop: None, weight: 2.6, stack: ONE, durability: Some(120), ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_BOUND_SHIELD, name: "bound_shield", drop: None, weight: 3.4, stack: ONE, durability: Some(240), ..ITEM_ROW },
+    BlockDef { id: crate::arms::BLOCK_CLUB, name: "club", drop: None, weight: 1.6, stack: ONE, durability: Some(90), ..ITEM_ROW },
 ];
 
 /// What every carried thing among the ten old answers is written against: an

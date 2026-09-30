@@ -660,11 +660,45 @@ impl Equipment {
     /// something actually stopped -- so being rained on and starving are
     /// free, and a fight is not.
     pub fn take_a_blow(&mut self) -> Vec<(crate::equipment::Slot, Wear)> {
+        self.wear_where(|_| true)
+    }
+
+    /// Points of a blow landing on `part` that what is worn there stops.
+    ///
+    /// **What covers the part, and only that** (`equipment::covering`): a
+    /// cap turns a blow on the head and nothing on the shins, and a bare
+    /// head in an iron cuirass is a bare head. The expected-value sum in
+    /// `worn()` is still what an unaimed blow meets -- an animal's, a fall
+    /// through a roof -- and this is what an aimed one meets.
+    pub fn protection_on(&self, part: crate::injury::Part) -> f32 {
+        crate::equipment::covering(part)
+            .iter()
+            .filter_map(|&(slot, share)| {
+                let stack = self.worn.get(slot.index()).copied().flatten()?;
+                let garment = crate::equipment::garment(stack.block)?;
+                Some(garment.protection * crate::quality::protection_scale(stack.quality()) * share)
+            })
+            .sum::<f32>()
+            + 0.0
+    }
+
+    /// Charges what covers `part` for stopping a blow there, and says what
+    /// broke. The same bill `take_a_blow` sends to the whole set, sent to
+    /// the pieces the blow actually met.
+    pub fn take_a_blow_on(&mut self, part: crate::injury::Part) -> Vec<(crate::equipment::Slot, Wear)> {
+        let covering = crate::equipment::covering(part);
+        self.wear_where(|slot| covering.iter().any(|&(s, _)| s == slot))
+    }
+
+    fn wear_where(&mut self, wanted: impl Fn(crate::equipment::Slot) -> bool) -> Vec<(crate::equipment::Slot, Wear)> {
         let mut broken = Vec::new();
         for index in 0..self.worn.len() {
             let Some(slot) = crate::equipment::Slot::from_index(index) else {
                 continue;
             };
+            if !wanted(slot) {
+                continue;
+            }
             let Some(stack) = self.worn[index].as_mut() else {
                 continue;
             };
@@ -1875,6 +1909,22 @@ pub fn quick_move_between(from: &mut Inventory, from_slot: usize, to: &mut Inven
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn armour_turns_a_blow_only_where_it_is_worn() {
+        use crate::injury::Part;
+        let mut equipment = Equipment::new();
+        equipment.wear(Stack::new(crate::types::BLOCK_BRONZE_HELM, 1));
+        let head = equipment.protection_on(Part::Head);
+        assert!(head > 0.0, "a helm turned nothing on the head");
+        assert_eq!(equipment.protection_on(Part::Torso), 0.0, "a helm covered the chest");
+        assert_eq!(equipment.protection_on(Part::LeftLeg), 0.0, "a helm covered a leg");
+        // ...and only the piece that was struck wears.
+        equipment.wear(Stack::new(crate::types::BLOCK_BRONZE_CUIRASS, 1));
+        let worn = equipment.take_a_blow_on(Part::Head);
+        assert_eq!(worn.len(), 1, "a blow on the head wore the cuirass");
+        assert_eq!(worn[0].0, crate::equipment::Slot::Head);
+    }
     use crate::types::{BLOCK_DIRT, BLOCK_STONE};
 
     #[test]

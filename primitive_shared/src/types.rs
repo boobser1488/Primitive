@@ -2141,6 +2141,16 @@ pub const BLOCK_BLUEBELL: BlockId = 800;
 /// near the surface.
 pub const BLOCK_BUTTERCUP: BlockId = 801;
 
+// **The arms: the bow, the arrow, the shield and the club** -- sixteen ids
+// from 870, kept beside the numbers that make them what they are in `arms`
+// and named here as every block is. See `arms` for why a fight needed them.
+pub use crate::arms::{
+    BLOCK_BONE_ARROW, BLOCK_BONE_ARROWHEAD, BLOCK_BOUND_SHIELD, BLOCK_BOW, BLOCK_BRONZE_ARROW,
+    BLOCK_BRONZE_ARROWHEAD, BLOCK_CLUB, BLOCK_COMPOSITE_BOW, BLOCK_COPPER_ARROW, BLOCK_COPPER_ARROWHEAD,
+    BLOCK_FLINT_ARROW, BLOCK_FLINT_ARROWHEAD, BLOCK_HIDE_SHIELD, BLOCK_IRON_ARROW, BLOCK_IRON_ARROWHEAD,
+    BLOCK_WOODEN_SHIELD,
+};
+
 /// Every flower, the first and the four that came after it.
 ///
 /// **Asked by name wherever a rule means "a flower"** -- what a butterfly
@@ -5415,6 +5425,23 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     // Winter feed. See `BLOCK_HAY`.
     (BLOCK_HAY, "hay"),
     (BLOCK_HAYSTACK, "haystack"),
+    // The arms. See `arms`.
+    (BLOCK_BOW, "bow"),
+    (BLOCK_COMPOSITE_BOW, "composite_bow"),
+    (BLOCK_FLINT_ARROWHEAD, "flint_arrowhead"),
+    (BLOCK_BONE_ARROWHEAD, "bone_arrowhead"),
+    (BLOCK_COPPER_ARROWHEAD, "copper_arrowhead"),
+    (BLOCK_BRONZE_ARROWHEAD, "bronze_arrowhead"),
+    (BLOCK_IRON_ARROWHEAD, "iron_arrowhead"),
+    (BLOCK_FLINT_ARROW, "flint_arrow"),
+    (BLOCK_BONE_ARROW, "bone_arrow"),
+    (BLOCK_COPPER_ARROW, "copper_arrow"),
+    (BLOCK_BRONZE_ARROW, "bronze_arrow"),
+    (BLOCK_IRON_ARROW, "iron_arrow"),
+    (BLOCK_WOODEN_SHIELD, "wooden_shield"),
+    (BLOCK_HIDE_SHIELD, "hide_shield"),
+    (BLOCK_BOUND_SHIELD, "bound_shield"),
+    (BLOCK_CLUB, "club"),
 ];
 
 /// What a player is allowed to put into the world: the client hotbar
@@ -6760,6 +6787,10 @@ fn may_carry_variant(kind: BlockId) -> bool {
         // would be an id the anti-cheat calls invented, and the pack
         // holding it would not load.
         || is_weapon(kind)
+        // ...and an arrow, whose variant is **how many doses of fly agaric
+        // are left on it** (`arms::arrow_doses`). `is_known_block` holds it
+        // to the three a smearing gives.
+        || crate::arms::carries_doses(kind)
         || is_loose(kind)
         || is_liquid(kind)
         || is_carcass(kind)
@@ -9352,6 +9383,12 @@ pub fn is_known_block(id: BlockId) -> bool {
     }
     if kind == BLOCK_FISH_TRAP {
         return trap_catch(id) <= crate::fishing::TRAP_HOLDS;
+    }
+    // ...and an arrow on its doses of paste, which stop at three: the
+    // server writes a spent dose into a pack and onto the ground on every
+    // hit, and a fourth is a claim.
+    if crate::arms::carries_doses(kind) {
+        return crate::arms::is_known_arrow(id);
     }
     // ...and raw pottery spends it on how dry it is (`clay::Dryness`),
     // three stages; a fourth is a claim.

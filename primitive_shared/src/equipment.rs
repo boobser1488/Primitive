@@ -528,6 +528,39 @@ impl Worn {
     }
 }
 
+/// Which slots cover a part of the body, and how much of a blow on that
+/// part each of them meets.
+///
+/// **A head is the cap, a trunk and the arms are the tunic, a leg is
+/// three quarters the leggings and a quarter the boots.** Sleeves are the
+/// tunic's -- every chest garment in the table is cut with them -- and the
+/// legs share the boots because a blow on a leg is on the foot about as
+/// often as a boot is of a leg. The back carries a pack and covers
+/// nothing.
+///
+/// Read by `inventory::Equipment::protection_on`, which is what an aimed
+/// blow meets; see `hit` for where the part comes from.
+pub fn covering(part: crate::injury::Part) -> &'static [(Slot, f32)] {
+    use crate::injury::Part;
+    match part {
+        Part::Head => &[(Slot::Head, 1.0)],
+        Part::Torso | Part::LeftArm | Part::RightArm => &[(Slot::Chest, 1.0)],
+        Part::LeftLeg | Part::RightLeg => &[(Slot::Legs, 0.75), (Slot::Feet, 0.25)],
+    }
+}
+
+/// What gets through `protection` of a blow of `damage`: the subtraction
+/// `Worn::through` does, for a protection that is one part's rather than
+/// the set's -- with the same floor, so no single piece makes anybody
+/// immune either.
+pub fn through_protection(protection: f32, damage: f32) -> f32 {
+    if damage <= 0.0 || !damage.is_finite() {
+        return 0.0;
+    }
+    let protection = if protection.is_finite() { protection.max(0.0) } else { 0.0 };
+    (damage - protection).max(damage * MIN_DAMAGE_THROUGH)
+}
+
 /// The share of any blow that gets past any armour.
 ///
 /// A tenth. Enough that a fight is always a fight; small enough that a
