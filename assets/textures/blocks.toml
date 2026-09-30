@@ -1304,3 +1304,28 @@ beaver_dam = "terrain/beaver_dam.png"
 # from a bed in a house. See `types::BLOCK_HAY`.
 hay = "plants/hay.png"
 haystack = "plants/haystack.png"
+
+# ---- the arms (`primitive_shared::arms`) ----
+#
+# **A picture for every material, and no tints**: an arrow's head and a
+# loose head drawn in flint, bone, copper, bronze and iron by one script
+# (the scratchpad's `draw_arms.py`) with the head's palette swapped and the
+# shaft, the binding and the fletching left alone. Drawn on the diagonal,
+# point top right, like every haft in the pack -- which is what lets an
+# arrow in the world be laid along its flight (`entities::append_arrow`).
+bow = "arms/bow.png"
+composite_bow = "arms/composite_bow.png"
+flint_arrowhead = "arms/flint_arrowhead.png"
+bone_arrowhead = "arms/bone_arrowhead.png"
+copper_arrowhead = "arms/copper_arrowhead.png"
+bronze_arrowhead = "arms/bronze_arrowhead.png"
+iron_arrowhead = "arms/iron_arrowhead.png"
+flint_arrow = "arms/flint_arrow.png"
+bone_arrow = "arms/bone_arrow.png"
+copper_arrow = "arms/copper_arrow.png"
+bronze_arrow = "arms/bronze_arrow.png"
+iron_arrow = "arms/iron_arrow.png"
+wooden_shield = "arms/wooden_shield.png"
+hide_shield = "arms/hide_shield.png"
+bound_shield = "arms/bound_shield.png"
+club = "arms/club.png"

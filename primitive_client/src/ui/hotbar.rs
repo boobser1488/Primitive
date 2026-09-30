@@ -376,6 +376,15 @@ pub fn icon_tint(block: primitive_shared::types::BlockId, slot: [f32; 4]) -> [f3
     if primitive_shared::types::is_poisoned(block) {
         return [slot[0] * 0.55, slot[1] * 0.95, slot[2] * 0.45, slot[3]];
     }
+    // ...and an arrow with paste on it, on the spear's terms: green, and
+    // paler as the doses run out (`arms::arrow_doses`), so a quiver of
+    // arrows pulled out of three deer says which ones have one hit left.
+    let doses = primitive_shared::arms::arrow_doses(block);
+    if doses > 0 {
+        let k = f32::from(doses) / f32::from(primitive_shared::arms::POISON_DOSES);
+        let (r, b) = (1.0 - 0.45 * k, 1.0 - 0.55 * k);
+        return [slot[0] * r, slot[1] * (1.0 - 0.05 * k), slot[2] * b, slot[3]];
+    }
     // **A steeled iron tool is faintly blue**, the colour a quenched edge
     // takes in the fire -- and the only way to tell it from a wrought one of
     // the same shape at a glance. The hardening lives in a variant bit

@@ -61,10 +61,11 @@ pub const BLOCK_COPPER_ARROWHEAD: BlockId = 874;
 pub const BLOCK_BRONZE_ARROWHEAD: BlockId = 875;
 pub const BLOCK_IRON_ARROWHEAD: BlockId = 876;
 
-// ...and the five arrows made from them. One picture between the five and
-// one between the five heads, told apart by colour (`arrow_tint`), on the
-// garments' terms: at hotbar size the difference between two arrows *is*
-// the colour of three texels at the tip.
+// ...and the five arrows made from them. **A picture each, and no tint**:
+// one drawing with the head's palette swapped, so the shaft and the
+// fletching are the same wood and the same feather on all five, and the
+// head is the material it is -- rather than the spears' multiply over the
+// whole picture, which turns an iron spear's haft blue.
 pub const BLOCK_FLINT_ARROW: BlockId = 877;
 pub const BLOCK_BONE_ARROW: BlockId = 878;
 pub const BLOCK_COPPER_ARROW: BlockId = 879;
@@ -373,22 +374,6 @@ pub fn carries_doses(kind: BlockId) -> bool {
 #[inline]
 pub fn is_known_arrow(id: BlockId) -> bool {
     is_arrow(id) && (id & VARIANT_MASK) >> VARIANT_SHIFT <= BlockId::from(POISON_DOSES)
-}
-
-/// What colour to draw an arrow's (or an arrowhead's) icon.
-///
-/// Five share one picture, and the difference is the head -- the same
-/// multiply the spears use (`types::spear_tint`), and `None` for flint,
-/// which is what the picture was drawn as.
-pub fn arrow_tint(id: BlockId) -> Option<[f32; 3]> {
-    let head = arrow_head(id).or_else(|| Head::ALL.into_iter().find(|h| h.arrowhead() == block_kind(id)))?;
-    match head {
-        Head::Flint => None,
-        Head::Bone => Some([0.95, 0.90, 0.78]),
-        Head::Copper => Some([0.92, 0.60, 0.40]),
-        Head::Bronze => Some([0.90, 0.72, 0.38]),
-        Head::Iron => Some([0.72, 0.76, 0.82]),
-    }
 }
 
 // ---- shields ----
