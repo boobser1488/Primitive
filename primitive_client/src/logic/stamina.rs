@@ -139,6 +139,9 @@ pub struct Stamina {
     /// what a sprint costs, so a cold camp is a slower rest rather than a
     /// shorter run.
     recovery_scale: f32,
+    /// Whether the arms were held up this frame -- a shield raised, a bow at
+    /// full draw -- which the next `update` reads and clears. See `strain`.
+    straining: bool,
 }
 
 impl Default for Stamina {
@@ -154,6 +157,7 @@ impl Stamina {
             exhausted: false,
             climb_rest: 0.0,
             recovery_scale: 1.0,
+            straining: false,
         }
     }
 
@@ -260,6 +264,37 @@ impl Stamina {
         }
     }
 
+    /// Bills `per_second` of a hold for `dt` -- a shield kept up, a bow kept
+    /// at full draw -- and stops the breath coming back while it lasts.
+    ///
+    /// **The stop is the cost, more than the bill.** A shield costs half a
+    /// second of sprint a second, which is less than a resting body gets
+    /// back; billed alone, holding one up while standing would cost
+    /// nothing at all, and "holding it up is tiring" would be a sentence
+    /// in a changelog. So a body holding something up does not recover, and
+    /// the tank runs down at the hold's own rate for as long as it is held.
+    pub fn strain(&mut self, per_second: f32, dt: f32) {
+        if !per_second.is_finite() || per_second <= 0.0 || !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        self.straining = true;
+        self.current = (self.current - per_second * dt).max(0.0);
+        if self.current <= 0.0 {
+            self.exhausted = true;
+        }
+    }
+
+    /// Bills a lump of effort all at once -- a blow taken on a shield.
+    pub fn spend(&mut self, amount: f32) {
+        if amount.is_nan() || amount <= 0.0 {
+            return;
+        }
+        self.current = (self.current - amount).max(0.0);
+        if self.current <= 0.0 {
+            self.exhausted = true;
+        }
+    }
+
     /// How fast this player digs, as a multiplier on progress.
     pub fn dig_rate(&self) -> f32 {
         if self.exhausted {
@@ -288,6 +323,8 @@ impl Stamina {
 
         if sprinting {
             self.current -= (SPRINT_DRAIN + SPRINT_LOAD_DRAIN * load) * dt;
+        } else if std::mem::take(&mut self.straining) {
+            // Arms held up: nothing comes back this frame. See `strain`.
         } else {
             // A load costs something even at rest, but never more than
             // the recovery -- otherwise a heavily laden player can never
@@ -313,6 +350,25 @@ impl Stamina {
 
 #[cfg(test)]
 mod tests {
+    // --- holding things up ---
+
+    #[test]
+    fn holding_a_shield_up_runs_the_tank_down_even_standing_still() {
+        let mut stamina = Stamina::new();
+        let full = stamina.current();
+        for _ in 0..600 {
+            stamina.strain(0.5, 1.0 / 60.0);
+            stamina.update(1.0 / 60.0, 0.0, false);
+        }
+        assert!(stamina.current() < full - 4.0, "ten seconds behind a shield cost {}", full - stamina.current());
+        // ...and let go, it comes back.
+        let held = stamina.current();
+        for _ in 0..120 {
+            stamina.update(1.0 / 60.0, 0.0, false);
+        }
+        assert!(stamina.current() > held);
+    }
+
     // --- climbing ---
 
     #[test]

@@ -65,7 +65,7 @@ use std::sync::Arc;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use glam::Vec3;
 
-pub use bank::{Bank, Sfx};
+pub use bank::{Bank, Impact, Material, Sfx};
 pub use music::Mood;
 pub use soundscape::Soundscape;
 

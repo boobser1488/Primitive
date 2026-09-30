@@ -61,6 +61,7 @@ pub fn step(
     trimming: Option<primitive_shared::protocol::EntityId>,
     death: &death::DeathScreen,
     body: &crate::ui::hud::BodyGauges,
+    arms: &logic::arms::Arms,
     input: &input::InputState,
     // Whether the sprint key is held: at a plant, a careful dig (`garden`).
     // Handed in rather than read off `input`, which does not know the
@@ -124,7 +125,15 @@ pub fn step(
     // button was let go, so the button is not the only
     // reason to cast the ray any more.
     let held_now = inventory.block_in(input.hotbar_slot);
-    let under_crosshair = if can_mine && (input.breaking || strikes.due(now)) {
+    // **A raised shield, a drawn bow or a ringing head strikes nobody.** The
+    // server refuses all three (`fight::Fighter::lands`); asked here first,
+    // so no blow starts on screen that the server would not take -- and the
+    // swing at a block behind somebody is not let through either, because
+    // the shield arm is the arm the block would have been dug with.
+    let can_strike = can_mine && !arms.is_guarding() && arms.draw_power().is_none() && !arms.is_dazed(now);
+    // ...and a hurt arm swings slower, at the rate the server holds it to.
+    strikes.set_arm(body.injuries.arm_hurt());
+    let under_crosshair = if can_strike && (input.breaking || strikes.due(now)) {
         player_under_crosshair(remote_players, chunks, camera, held_now)
             .map(Aimed::Player)
             .or_else(|| {
@@ -144,9 +153,15 @@ pub fn step(
     // off the line while the spear was drawn is a miss,
     // and a miss sends nothing.
     let beat = strikes.frame(now, struck, held_now);
+    // A slow blow's wind-up is told as it starts, so the server can time an
+    // interruption against it. See `ClientMessage::WindUp`.
+    if strikes.winding(beat, held_now) {
+        net.send(ClientMessage::WindUp);
+        debug_stats.network_messages_out_this_second += 1;
+    }
     if beat.lands {
         if let Some(target) = under_crosshair {
-            send_blow(target, net, debug_stats);
+            send_blow(target, camera.forward(), net, debug_stats);
             soundscape.on_strike(audio, true);
         }
     }

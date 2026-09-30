@@ -65,6 +65,17 @@ pub const REACH_TOLERANCE: f32 = 1.5;
 /// toadstools on it.
 pub const POISON_SECONDS: f32 = 5.0;
 
+/// How long fly agaric in a wound makes a *person* ill, in seconds: the
+/// sickness a bad pond gives (`body::SICKNESS_PER_SECOND`), felt at once,
+/// through `Vitals::envenom`.
+///
+/// **Forty**: two points of health, and forty seconds in which nothing
+/// mends -- which on a person in a fight is what the paste is for. It is
+/// longer than an animal's five (`POISON_SECONDS`) because the rate is a
+/// stomach's, a twentieth of a point a second, where an animal's is a
+/// wound's; the two are the same paste measured in two bodies.
+pub const PERSON_POISON_SECONDS: f32 = 40.0;
+
 /// Damage from one bare-handed hit.
 ///
 /// Fourteen swings to kill someone at full health, which is a fight
@@ -118,6 +129,9 @@ pub fn swing_seconds(held: Option<BlockId>) -> f32 {
     };
     if is_weapon(held) {
         return SPEAR_COOLDOWN_SECS;
+    }
+    if crate::arms::is_club(held) {
+        return CLUB_COOLDOWN_SECS;
     }
     match block_kind(held) {
         crate::types::BLOCK_FLINT_KNIFE
@@ -197,10 +211,160 @@ pub const SPEAR_COOLDOWN_SECS: f32 = 1.0;
 pub const KNIFE_COOLDOWN_SECS: f32 = 0.4;
 /// An axe: heavier than a fist and not built for this.
 pub const AXE_COOLDOWN_SECS: f32 = 0.85;
+/// A club: the slowest thing a hand swings, and the heaviest.
+///
+/// **Slower than the spear**, and that is the whole of its price: it
+/// hits a person harder than anything else (`person_damage`) and it is
+/// the one blow that knocks a raised shield aside (`knocks_guard`), and a
+/// weapon that did both at a spear's pace would be the only weapon.
+pub const CLUB_COOLDOWN_SECS: f32 = 1.15;
 /// Two metres of haft, and the reason to carry one.
 pub const SPEAR_REACH: f32 = 6.0;
 /// An arm and a short blade.
 pub const KNIFE_REACH: f32 = 3.6;
+
+/// Where in its own swing a blow with this in hand lands, as a share of
+/// the swing: the **wind-up** is everything before it.
+///
+/// A spear's is the point furthest out (`hand::LUNGE_HIT` on the client,
+/// which is this number); a club's is the top of the swing coming down.
+/// Everything else -- a fist, a knife, a tool -- lands on the click: its
+/// wind-up is inside a frame of network jitter and there is nothing to
+/// interrupt.
+pub const WINDUP_SHARE: f32 = 0.42;
+
+/// How long after the click a blow with this in hand lands, in seconds.
+///
+/// **This is the window in which a blow can be lost.** A striker hit
+/// while winding up loses the blow -- the server refuses a landing whose
+/// wind-up began before a blow on the striker did (`fight` on the server),
+/// and the client drops it first so the arm is seen to falter. That is
+/// what a slow weapon costs beyond its rate: the longer the wind-up, the
+/// longer the man with the knife has to get in first.
+pub fn windup_seconds(held: Option<BlockId>) -> f32 {
+    match held {
+        Some(id) if crate::types::is_weapon(id) || crate::arms::is_club(id) => {
+            swing_seconds(held) * WINDUP_SHARE
+        }
+        _ => 0.0,
+    }
+}
+
+/// How much longer every swing takes with a hurt arm, at the worst.
+///
+/// **Half again, for an arm cut or bruised as badly as it gets**, and a
+/// broken one counts as that. A limb that has been struck is a limb that
+/// is slower to come up, and a player can see it on the mannequin before
+/// they feel it in the rhythm -- which is what makes "fight on with that
+/// arm" a question.
+pub const HURT_ARM_SLOWS: f32 = 0.5;
+
+/// A swing's length with this in hand and an arm hurt `arm_hurt` (0..1,
+/// `injury::Injuries::arm_hurt`).
+///
+/// **The rate the server refuses faster than**, as well as the rate the
+/// client swings at, so the two agree: a client that ignored its own
+/// bruised arm would be refused, not believed.
+pub fn swing_seconds_hurt(held: Option<BlockId>, arm_hurt: f32) -> f32 {
+    let hurt = if arm_hurt.is_finite() { arm_hurt.clamp(0.0, 1.0) } else { 0.0 };
+    swing_seconds(held) * (1.0 + HURT_ARM_SLOWS * hurt)
+}
+
+/// What a person's blow with this in hand takes off another person,
+/// before the armour and before where it landed.
+///
+/// **Heavier weapons hit harder, and slower** -- the other half of
+/// `swing_seconds`. It used to be one number for everything, a punch, so
+/// a spear against a person was a fist with reach and the knife's speed
+/// was its only virtue. Now the price of a slow weapon buys something:
+///
+/// | in hand | a blow | swing | per second |
+/// |---|---|---|---|
+/// | fist, anything | 1.5 | 0.6 s | 2.5 |
+/// | knife | 1.9 | 0.4 s | 4.8 |
+/// | axe | 2.6 | 0.85 s | 3.1 |
+/// | spear | 3.0 | 1.0 s | 3.0 |
+/// | club | 3.6 | 1.15 s | 3.1 |
+///
+/// The knife still wins a brawl measured in blows a second, which is what
+/// it is for; the heavy weapons win the blow that decides it -- a head
+/// struck with a club is five and a half points, over a quarter of a body
+/// -- and the fight measured in *openings*, which is where a shield and a
+/// wind-up make it a different fight.
+pub fn person_damage(held: Option<BlockId>) -> f32 {
+    use crate::types::{block_kind, is_weapon};
+    let Some(id) = held else { return MELEE_DAMAGE };
+    if is_weapon(id) {
+        return 3.0;
+    }
+    if crate::arms::is_club(id) {
+        return 3.6;
+    }
+    match block_kind(id) {
+        crate::types::BLOCK_FLINT_KNIFE
+        | crate::types::BLOCK_COPPER_KNIFE
+        | crate::types::BLOCK_BRONZE_KNIFE
+        | crate::types::BLOCK_IRON_KNIFE => 1.9,
+        crate::types::BLOCK_STONE_AXE
+        | crate::types::BLOCK_COPPER_AXE
+        | crate::types::BLOCK_BRONZE_AXE
+        | crate::types::BLOCK_IRON_AXE => 2.6,
+        _ => MELEE_DAMAGE,
+    }
+}
+
+/// What a blow on the head is worth against the same blow on the body.
+///
+/// **Half again**, for a person and for an animal alike, and it is the
+/// reason to aim: the head is the smallest thing on a body to hit.
+pub const HEAD_TAKES: f32 = 1.5;
+/// ...and on a limb: a little less than the trunk, because an arm or a
+/// leg is mostly not where the life is. What a limb costs is not health;
+/// it is the limp and the slower arm (`injury`).
+pub const LIMB_TAKES: f32 = 0.8;
+
+/// What a blow of `damage` is worth where it landed.
+pub fn on_part(part: crate::injury::Part, damage: f32) -> f32 {
+    use crate::injury::Part;
+    match part {
+        Part::Head => damage * HEAD_TAKES,
+        Part::Torso => damage,
+        Part::LeftArm | Part::RightArm | Part::LeftLeg | Part::RightLeg => damage * LIMB_TAKES,
+    }
+}
+
+/// How long a blow on the head leaves a person dazed, in seconds.
+///
+/// **A second, and only for a blow that got through with some weight** --
+/// see `DAZES_FROM`. While dazed a person cannot swing, raise a shield or
+/// draw a bow, and walks at [`DAZED_SPEED`]: long enough for the blow
+/// after to land, which is what makes a head the target worth aiming at,
+/// and short enough that one blow is not a lost fight.
+pub const DAZED_SECONDS: f32 = 1.0;
+/// ...what a dazed person walks at.
+pub const DAZED_SPEED: f32 = 0.6;
+/// A blow on the head lighter than this, through the armour, only hurts.
+/// A punch dazes nobody who is wearing a cap; a club does.
+pub const DAZES_FROM: f32 = 1.2;
+
+/// A blow this heavy on the weapon arm, through the armour, knocks what
+/// is in the hand out of it.
+///
+/// **The right arm**, the one the model holds things in, and a blow of a
+/// spear's or a club's weight: a punch on the forearm does not disarm
+/// anybody. The thing falls where the person is standing, and it is
+/// theirs to pick up if they get the chance -- which is the decision.
+pub const DISARMS_FROM: f32 = 2.2;
+
+/// Whether a blow knocks a raised shield aside, whatever the shield.
+///
+/// **A club always does**, and that is the club's reason to exist; so
+/// does anything heavier than the shield was made to hold
+/// (`arms::Shield::holds`) -- a bear's paw, an elk's hoof. Everything else
+/// is turned.
+pub fn knocks_guard(held: Option<BlockId>, damage: f32, shield: crate::arms::Shield) -> bool {
+    held.is_some_and(crate::arms::is_club) || damage >= shield.holds
+}
 
 /// Whether one player is close enough to another to have hit them.
 ///

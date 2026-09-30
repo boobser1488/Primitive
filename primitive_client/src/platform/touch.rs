@@ -1441,11 +1441,74 @@ pub struct Touch {
     /// the game last said (`set_uproot_here`). Owned here for the wheel's
     /// reason; the layout's copy is what is drawn and pressed.
     uproot_here: bool,
+    /// What the hands hold that has a button of its own: a shield in the
+    /// belt, a bow in the hand. See [`Touch::set_holding`].
+    holding: Holding,
+    /// The fingers holding an aiming button, and where each last was. See
+    /// [`aims`].
+    aiming: Vec<(TouchId, (f32, f32))>,
 }
 
+/// What the game says is in the hands, for the buttons that only mean
+/// something with it there.
+///
+/// **Two booleans handed down, and not the pack.** This layer is not
+/// supposed to know what a shield is (see `platform` in CLAUDE.md); the game
+/// says "there is one" and this layer hides the button that raises it when
+/// there is not -- so the glass carries SHIELD while a shield is in the belt
+/// and BOW while a bow is in the hand, and is clear of both the rest of the
+/// time. A phone screen is mostly thumb already, and a button for a thing the
+/// player is not holding is a piece of the world they cannot see past for
+/// nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Holding {
+    pub shield: bool,
+    pub bow: bool,
+}
 
+/// Whether a button is on the glass for what the hands hold: every button is,
+/// except the shield's without a shield and the bow's without a bow.
+fn wanted_for(emits: crate::settings::Emits, holding: Holding) -> bool {
+    match emits {
+        crate::settings::Emits::Guard => holding.shield,
+        crate::settings::Emits::Draw => holding.bow,
+        _ => true,
+    }
+}
+
+/// Takes off the glass what the hands do not hold. After everything else,
+/// because it is a rule about what is shown and every other rule is about
+/// where.
+fn gate(layout: &mut Layout, holding: Holding) {
+    for button in layout.buttons.iter_mut() {
+        if !wanted_for(button.emits, holding) {
+            button.shown = false;
+        }
+    }
+}
+
+/// Whether a thumb on this button also aims: the bow's and the shield's. A
+/// finger that slides while it holds one turns the camera, as a finger in
+/// the look area does -- so one thumb draws, aims and looses, and one holds
+/// the shield up and turns it to the wolf -- and sliding off the button does
+/// not let it go.
+fn aims(emits: crate::settings::Emits) -> bool {
+    matches!(emits, crate::settings::Emits::Guard | crate::settings::Emits::Draw)
+}
 
 impl Touch {
+    /// Tells the glass what the hands hold, and puts on or takes off the
+    /// buttons that go with it. Cheap when nothing changed, which is every
+    /// frame but the one the bow comes out.
+    pub fn set_holding(&mut self, holding: Holding) {
+        if self.holding == holding {
+            return;
+        }
+        self.holding = holding;
+        self.layout = Layout::for_size(self.layout.size, self.layout.arrangement, self.ui_scale, self.wheel_open);
+        gate(&mut self.layout, holding);
+    }
+
     /// Tells the controls how big the screen is.
     ///
     /// Cheap, and called every frame rather than on resize only: a
@@ -1470,6 +1533,7 @@ impl Touch {
         {
             self.ui_scale = ui_scale;
             self.layout = Layout::for_size_in(size, arrangement, ui_scale, self.wheel_open, self.uproot_here);
+            gate(&mut self.layout, self.holding);
         }
     }
 
@@ -1530,6 +1594,7 @@ impl Touch {
             open,
             self.uproot_here,
         );
+        gate(&mut self.layout, self.holding);
     }
 
     pub fn layout(&self) -> &Layout {
@@ -1579,6 +1644,9 @@ impl Touch {
         // the mine button must mine rather than turn the camera.
         if let Some(slot) = self.layout.button_at(x, y) {
             self.held.push((id, slot));
+            if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits)) {
+                self.aiming.push((id, (x, y)));
+            }
             // The hub opens and closes on the *press* rather than on
             // the lift, because everything else on this glass happens
             // when the thumb lands and a wheel that waited would be the
@@ -1671,6 +1739,20 @@ impl Touch {
         // the world until they pressed the button again and let go of
         // it properly.
         if let Some(index) = self.held.iter().position(|(held, _)| *held == id) {
+            // **A thumb on the bow or the shield aims as it holds** (`aims`):
+            // its movement turns the camera, and it stays held off the
+            // button's edge -- the draw is not dropped by the aim.
+            let slot = self.held[index].1;
+            if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits)) {
+                if let Some(at) = self.aiming.iter_mut().find(|(finger, _)| *finger == id) {
+                    self.look_delta.0 += x - at.1 .0;
+                    self.look_delta.1 += y - at.1 .1;
+                    at.1 = (x, y);
+                } else {
+                    self.aiming.push((id, (x, y)));
+                }
+                return Hit::Nothing;
+            }
             if self.layout.button_at(x, y).is_none() {
                 let (_, slot) = self.held.swap_remove(index);
                 return Hit::Released(slot);
@@ -1699,6 +1781,7 @@ impl Touch {
             .find(|(held, _)| *held == id)
             .map(|(_, slot)| *slot);
         self.held.retain(|(held, _)| *held != id);
+        self.aiming.retain(|(finger, _)| *finger != id);
         // A member has been chosen, so the wheel has done its job. Closed
         // on the lift rather than on the press for the reason `down`
         // gives: the button has to still be there, and still be drawn
@@ -2175,8 +2258,15 @@ mod tests {
                 // holds it is a shift nobody can use. It is the one
                 // mid-stride control on the left, above the stick --
                 // see the spot in `settings::TouchLayout::default`.
-                // ...and the careful dig, held by the thumb that aims.
-                Emits::Key(Key::Space) | Emits::Key(Key::KeyI) | Emits::Key(Key::ShiftLeft) | Emits::Uproot => assert!(
+                // ...and the careful dig, held by the thumb that aims, and the
+                // shield and the bow, which are the fight: held while backing
+                // off a wolf and while standing to draw.
+                Emits::Key(Key::Space)
+                | Emits::Key(Key::KeyI)
+                | Emits::Key(Key::ShiftLeft)
+                | Emits::Uproot
+                | Emits::Guard
+                | Emits::Draw => assert!(
                     top >= h * 0.45,
                     "{:?} reaches {top} up a {h}-tall screen and is meant to be under a thumb",
                     button.emits,
@@ -2545,6 +2635,75 @@ mod tests {
         let mut touch = Touch::default();
         touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.5);
         touch
+    }
+
+    /// The slot a button that sends `emits` is in, in the shipped arrangement.
+    fn slot_of(emits: crate::settings::Emits) -> Slot {
+        crate::settings::TouchLayout::default()
+            .buttons
+            .iter()
+            .position(|b| b.emits == emits)
+            .expect("the arrangement ships the button")
+    }
+
+    #[test]
+    fn the_shield_and_bow_buttons_are_on_the_glass_only_with_a_shield_and_a_bow() {
+        use crate::settings::Emits;
+        let (guard, draw) = (slot_of(Emits::Guard), slot_of(Emits::Draw));
+        let mut touch = controls();
+        touch.set_holding(Holding::default());
+        assert!(!touch.layout().buttons[guard].shown, "SHIELD on the glass with no shield");
+        assert!(!touch.layout().buttons[draw].shown, "BOW on the glass with no bow");
+        touch.set_holding(Holding { shield: true, bow: false });
+        assert!(touch.layout().buttons[guard].shown, "a shield in the belt and no SHIELD");
+        assert!(!touch.layout().buttons[draw].shown);
+        touch.set_holding(Holding { shield: false, bow: true });
+        assert!(!touch.layout().buttons[guard].shown);
+        assert!(touch.layout().buttons[draw].shown, "a bow in the hand and no BOW");
+        // ...and a resize -- which is every frame -- keeps the rule.
+        touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.5);
+        assert!(!touch.layout().buttons[guard].shown, "a resize put SHIELD back without a shield");
+        // A button that is not shown is not pressed either.
+        let at = touch.layout().buttons[guard].centre;
+        touch.set_holding(Holding::default());
+        assert_ne!(touch.handle(1, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(guard));
+    }
+
+    #[test]
+    fn the_shield_and_the_bow_are_pressed_where_they_are_drawn() {
+        use crate::settings::Emits;
+        let mut touch = controls();
+        touch.set_holding(Holding { shield: true, bow: true });
+        for emits in [Emits::Guard, Emits::Draw] {
+            let slot = slot_of(emits);
+            let button = touch.layout().buttons[slot];
+            assert!(button.shown);
+            let r = crate::ui::widgets::FINGER * 1080.0 * 0.5;
+            assert!(button.half.0 >= r && button.half.1 >= r, "{emits:?} is smaller than a finger: {:?}", button.half);
+            assert_eq!(touch.handle(1, TouchPhase::Started, button.centre.0, button.centre.1, moment(0)), Hit::Pressed(slot));
+            assert!(touch.is_held(slot));
+            assert_eq!(touch.handle(1, TouchPhase::Ended, button.centre.0, button.centre.1, moment(100)), Hit::Released(slot));
+            assert!(!touch.is_held(slot));
+        }
+    }
+
+    #[test]
+    fn a_thumb_holding_the_bow_aims_as_it_holds_and_does_not_let_go_off_the_edge() {
+        use crate::settings::Emits;
+        let slot = slot_of(Emits::Draw);
+        let mut touch = controls();
+        touch.set_holding(Holding { shield: false, bow: true });
+        let at = touch.layout().buttons[slot].centre;
+        assert_eq!(touch.handle(3, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
+        let _ = touch.take_look_delta();
+        // Slid well off the button, to the left and up: the draw holds, and
+        // the camera turns by the slide.
+        assert_eq!(touch.handle(3, TouchPhase::Moved, at.0 - 300.0, at.1 - 120.0, moment(200)), Hit::Nothing);
+        assert!(touch.is_held(slot), "sliding off the bow let the string go");
+        let (dx, dy) = touch.take_look_delta();
+        assert!((dx + 300.0).abs() < 1.0 && (dy + 120.0).abs() < 1.0, "the aim moved {dx},{dy}");
+        // Lifted, wherever it is: the shot.
+        assert_eq!(touch.handle(3, TouchPhase::Ended, at.0 - 300.0, at.1 - 120.0, moment(400)), Hit::Released(slot));
     }
 
     #[test]

@@ -735,6 +735,24 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("ui/rule.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rule.png"))),
     ("ui/rail_on.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rail_on.png"))),
     ("ui/rail_off.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rail_off.png"))),
+    // The arms: bows, arrows and their heads in five materials, the three
+    // shields and the club. See `primitive_shared::arms`.
+    ("arms/flint_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/flint_arrow.png"))),
+    ("arms/bone_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bone_arrow.png"))),
+    ("arms/copper_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/copper_arrow.png"))),
+    ("arms/bronze_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bronze_arrow.png"))),
+    ("arms/iron_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/iron_arrow.png"))),
+    ("arms/flint_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/flint_arrowhead.png"))),
+    ("arms/bone_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bone_arrowhead.png"))),
+    ("arms/copper_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/copper_arrowhead.png"))),
+    ("arms/bronze_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bronze_arrowhead.png"))),
+    ("arms/iron_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/iron_arrowhead.png"))),
+    ("arms/bow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bow.png"))),
+    ("arms/composite_bow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/composite_bow.png"))),
+    ("arms/wooden_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/wooden_shield.png"))),
+    ("arms/hide_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/hide_shield.png"))),
+    ("arms/bound_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bound_shield.png"))),
+    ("arms/club.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/club.png"))),
 ];
 
 /// The built-in copy of one texture, if there is one.

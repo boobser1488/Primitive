@@ -39,6 +39,7 @@ pub mod animals;
 #[cfg(feature = "mods")]
 pub(crate) mod api_impl;
 pub mod anticheat;
+pub mod arrows;
 pub mod carrion;
 pub mod chunkgen;
 pub mod climate;
@@ -50,6 +51,7 @@ pub mod walls;
 pub mod containers;
 pub mod falling;
 pub mod felling;
+pub mod fight;
 pub mod fire;
 pub mod fishing;
 pub mod garden;

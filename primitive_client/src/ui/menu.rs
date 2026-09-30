@@ -5705,6 +5705,43 @@ mod tests {
         widgets::cursor_to_ui((px.0 as f64, px.1 as f64), phone(), 1.0)
     }
 
+    /// **SHIELD and BOW are arranged like everything else**: in the editor
+    /// they are on the glass whether or not anything is in the hands (the
+    /// editor shows what the game can show), a thumb carries them, and
+    /// where they were put comes back out of the settings file.
+    #[test]
+    fn the_shield_and_bow_buttons_move_in_the_editor_and_their_place_is_saved() {
+        use crate::platform::{TouchId, TouchPhase};
+        use crate::settings::Emits;
+        const THUMB: TouchId = 11;
+        let scale = 1.5;
+        for emits in [Emits::Draw, Emits::Guard] {
+            let mut menu = arranging();
+            let before = menu.placed_controls(scale);
+            let slot = before.buttons.iter().position(|b| b.emits == emits).expect("the button is in the editor");
+            assert!(before.buttons[slot].shown, "{emits:?} is not on the editor's glass");
+            let from = before.buttons[slot].centre;
+            let to = (phone().0 as f32 * 0.60, phone().1 as f32 * 0.55);
+            assert!(menu.arranging_touch(THUMB, TouchPhase::Started, on_glass(from), scale));
+            assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(to), scale));
+            menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(to), scale);
+            let moved = menu.placed_controls(scale).buttons[slot].centre;
+            assert!((moved.0 - to.0).abs() < 3.0 && (moved.1 - to.1).abs() < 3.0, "{emits:?} is at {moved:?}, dragged to {to:?}");
+            // ...and through the file and back, it is where it was put.
+            let saved = toml::to_string(&menu.arrangement()).expect("the arrangement writes");
+            let loaded: crate::settings::TouchLayout = toml::from_str(&saved).expect("and reads back");
+            let again = crate::platform::touch::Layout::for_size(
+                crate::platform::Size { width: phone().0, height: phone().1 },
+                loaded,
+                scale,
+                false,
+            );
+            let back = again.buttons[slot].centre;
+            assert!((back.0 - to.0).abs() < 3.0 && (back.1 - to.1).abs() < 3.0, "{emits:?} came back at {back:?}");
+            assert_eq!(again.buttons[slot].emits, emits, "the file forgot what the button does");
+        }
+    }
+
     /// A thumb drags a control and it goes with the thumb.
     ///
     /// **The player's report, in one test.** The editor was driven by
@@ -6069,7 +6106,12 @@ mod tests {
             .iter()
             .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
             .expect("JUMP");
-        let to = (phone().0 as f32 * 0.80, phone().1 as f32 * 0.70);
+        // Up the right-hand side, clear of everything that ships there --
+        // JUMP's own column is below, and since the shield and the bow the
+        // column beside it is spoken for too, so a drop at seventy per cent
+        // down landed on SHIELD and was pushed off it, which is a test of
+        // the push and not of the turn.
+        let to = (phone().0 as f32 * 0.82, phone().1 as f32 * 0.38);
         assert!(menu.arranging_touch(
             THUMB,
             TouchPhase::Started,
@@ -7428,7 +7470,10 @@ mod tests {
         // hundred vertices fewer, and every one of the twelve a
         // full-height row rather than the strip the squeeze left. The
         // shape and the colour move with them.
-        ("controls", 1884, 14124537724609837711, 8649509288934718163),
+        // ...and RAISE SHIELD (`keybinds::Action::Guard`, V), one more row
+        // below the fold: the count is the window's, and the scrollbar's
+        // thumb shortens, which moves the shape.
+        ("controls", 1884, 3019811330946457750, 8649509288934718163),
         // Shape only: BACK is the middle third of the panel (`columns`).
         ("credits", 648, 4653236891393317696, 3024564837030182243),
         // Shape only, as the credits.

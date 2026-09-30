@@ -1017,6 +1017,23 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "beaver_dam", en: "Beaver dam", simple: "Sticks and mud in a stream", ru: "Бобровая плотина", pl: "Tama bobrów" },
     // A pot carried with its plant. See `types::BLOCK_POTTED_PLANT`.
     Name { id: "potted_plant", en: "Potted plant", simple: "Plant in a pot", ru: "Растение в горшке", pl: "Roślina w doniczce" },
+    // The arms. See `primitive_shared::arms`.
+    Name { id: "bow", en: "Bow", simple: "Bow", ru: "Лук", pl: "Łuk" },
+    Name { id: "composite_bow", en: "Composite bow", simple: "Strong bow", ru: "Составной лук", pl: "Łuk kompozytowy" },
+    Name { id: "flint_arrowhead", en: "Flint arrowhead", simple: "Stone arrow tip", ru: "Кремнёвый наконечник", pl: "Grot krzemienny" },
+    Name { id: "bone_arrowhead", en: "Bone arrowhead", simple: "Bone arrow tip", ru: "Костяной наконечник", pl: "Grot kościany" },
+    Name { id: "copper_arrowhead", en: "Copper arrowhead", simple: "Copper arrow tip", ru: "Медный наконечник", pl: "Grot miedziany" },
+    Name { id: "bronze_arrowhead", en: "Bronze arrowhead", simple: "Bronze arrow tip", ru: "Бронзовый наконечник", pl: "Grot brązowy" },
+    Name { id: "iron_arrowhead", en: "Iron arrowhead", simple: "Iron arrow tip", ru: "Железный наконечник", pl: "Grot żelazny" },
+    Name { id: "flint_arrow", en: "Flint arrow", simple: "Stone-tipped arrow", ru: "Стрела с кремнём", pl: "Strzała z krzemieniem" },
+    Name { id: "bone_arrow", en: "Bone arrow", simple: "Bone-tipped arrow", ru: "Стрела с костью", pl: "Strzała z kością" },
+    Name { id: "copper_arrow", en: "Copper arrow", simple: "Copper-tipped arrow", ru: "Стрела с медью", pl: "Strzała z miedzią" },
+    Name { id: "bronze_arrow", en: "Bronze arrow", simple: "Bronze-tipped arrow", ru: "Стрела с бронзой", pl: "Strzała z brązem" },
+    Name { id: "iron_arrow", en: "Iron arrow", simple: "Iron-tipped arrow", ru: "Стрела с железом", pl: "Strzała z żelazem" },
+    Name { id: "wooden_shield", en: "Wooden shield", simple: "Wood shield", ru: "Деревянный щит", pl: "Tarcza drewniana" },
+    Name { id: "hide_shield", en: "Hide shield", simple: "Leather shield", ru: "Щит, обтянутый кожей", pl: "Tarcza obciągnięta skórą" },
+    Name { id: "bound_shield", en: "Bound shield", simple: "Metal-rimmed shield", ru: "Окованный щит", pl: "Tarcza okuta" },
+    Name { id: "club", en: "Club", simple: "Heavy stick", ru: "Дубина", pl: "Maczuga" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
@@ -1307,6 +1324,28 @@ pub const RECIPES: &[Name] = &[
     Name { id: "cane rod", en: "Cane rod", simple: "Fishing rod from reed cane", ru: "Удочка из тростника", pl: "Wędka z trzciny" },
     // Winter feed. See `types::BLOCK_HAYSTACK`.
     Name { id: "haystack", en: "Haystack", simple: "Pile of hay", ru: "Стог сена", pl: "Stóg siana" },
+    // The arms. See `primitive_shared::arms`.
+    Name { id: "bow", en: "Bow", simple: "Bow from sticks", ru: "Лук", pl: "Łuk" },
+    Name { id: "composite bow", en: "Composite bow", simple: "Strong bow", ru: "Составной лук", pl: "Łuk kompozytowy" },
+    Name { id: "flint points", en: "Flint points", simple: "Stone arrow tips", ru: "Кремнёвые наконечники", pl: "Groty krzemienne" },
+    Name { id: "bone points", en: "Bone points", simple: "Bone arrow tips", ru: "Костяные наконечники", pl: "Groty kościane" },
+    Name { id: "copper points", en: "Copper points", simple: "Copper arrow tips", ru: "Медные наконечники", pl: "Groty miedziane" },
+    Name { id: "bronze points", en: "Bronze points", simple: "Bronze arrow tips", ru: "Бронзовые наконечники", pl: "Groty brązowe" },
+    Name { id: "iron points", en: "Iron points", simple: "Iron arrow tips", ru: "Железные наконечники", pl: "Groty żelazne" },
+    Name { id: "flint arrows", en: "Flint arrows", simple: "Stone-tipped arrows", ru: "Стрелы с кремнём", pl: "Strzały z krzemieniem" },
+    Name { id: "bone arrows", en: "Bone arrows", simple: "Bone-tipped arrows", ru: "Стрелы с костью", pl: "Strzały z kością" },
+    Name { id: "copper arrows", en: "Copper arrows", simple: "Copper-tipped arrows", ru: "Стрелы с медью", pl: "Strzały z miedzią" },
+    Name { id: "bronze arrows", en: "Bronze arrows", simple: "Bronze-tipped arrows", ru: "Стрелы с бронзой", pl: "Strzały z brązem" },
+    Name { id: "iron arrows", en: "Iron arrows", simple: "Iron-tipped arrows", ru: "Стрелы с железом", pl: "Strzały z żelazem" },
+    Name { id: "venom flint", en: "Poison flint arrow", simple: "Poison on a stone arrow", ru: "Отравить кремнёвую стрелу", pl: "Zatruj strzałę z krzemieniem" },
+    Name { id: "venom bone", en: "Poison bone arrow", simple: "Poison on a bone arrow", ru: "Отравить костяную стрелу", pl: "Zatruj strzałę z kością" },
+    Name { id: "venom copper", en: "Poison copper arrow", simple: "Poison on a copper arrow", ru: "Отравить медную стрелу", pl: "Zatruj strzałę z miedzią" },
+    Name { id: "venom bronze", en: "Poison bronze arrow", simple: "Poison on a bronze arrow", ru: "Отравить бронзовую стрелу", pl: "Zatruj strzałę z brązem" },
+    Name { id: "venom iron", en: "Poison iron arrow", simple: "Poison on an iron arrow", ru: "Отравить железную стрелу", pl: "Zatruj strzałę z żelazem" },
+    Name { id: "wooden shield", en: "Wooden shield", simple: "Wood shield", ru: "Деревянный щит", pl: "Tarcza drewniana" },
+    Name { id: "hide shield", en: "Hide shield", simple: "Leather shield", ru: "Щит, обтянутый кожей", pl: "Tarcza obciągnięta skórą" },
+    Name { id: "bound shield", en: "Bound shield", simple: "Metal-rimmed shield", ru: "Окованный щит", pl: "Tarcza okuta" },
+    Name { id: "club", en: "Club", simple: "Heavy stick", ru: "Дубина", pl: "Maczuga" },
 ];
 
 #[cfg(test)]

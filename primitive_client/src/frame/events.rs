@@ -483,6 +483,10 @@ pub fn touch_to_event(
             // thumb, and is polled with it (`Touch::is_uprooting`) rather
             // than sent as an edge.
             settings::Emits::Uproot => return None,
+            // **The shield and the bow are levels the arms read off the glass
+            // themselves** (`frame::arms::Thumbs`), not keys or clicks: they
+            // have nothing to send down this path.
+            settings::Emits::Guard | settings::Emits::Draw => return None,
             settings::Emits::Mine => platform::Event::MouseButton {
                 button: MouseButton::Left,
                 pressed,

@@ -255,6 +255,8 @@ pub struct Context {
     /// them, three gestures and a blow act on them, the entity snapshot and
     /// the save both ask for them. See `logic::rafts`.
     pub rafts: std::sync::Mutex<rafts::Rafts>,
+    /// Arrows in the air and stuck in things. See `logic::arrows`.
+    pub arrows: std::sync::Mutex<logic::arrows::Arrows>,
     /// The weather, for the whole world. See `logic::weather`.
     pub sky: std::sync::Mutex<weather::Sky>,
     /// The clock on the next bolt. Its own field beside the sky rather
@@ -938,6 +940,50 @@ impl Server {
     /// born one is.
     pub fn animal_gives_birth(&self, mother: primitive_shared::protocol::EntityId) -> Option<primitive_shared::protocol::EntityId> {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).bear_young(mother)
+    }
+
+    /// Where a living animal is for a blow or an arrow, for a scenario aiming
+    /// at its legs (`animals::Pose`).
+    pub fn animal_pose(&self, id: primitive_shared::protocol::EntityId) -> Option<logic::animals::Pose> {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).pose(id)
+    }
+
+    /// What has been done to a living animal's body, for a scenario that
+    /// lamed it (`animals::Wounds`).
+    pub fn animal_wounds(&self, id: primitive_shared::protocol::EntityId) -> Option<logic::animals::Wounds> {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).wounds(id)
+    }
+
+    /// Every arrow in the world, as the server has it: where its point is,
+    /// which way it is going, and whether it has stopped.
+    pub fn arrows(&self) -> Vec<ArrowSeen> {
+        self.ctx
+            .arrows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .states()
+            .into_iter()
+            .filter_map(|state| match state.kind {
+                primitive_shared::protocol::EntityKind::Arrow { velocity, stuck, .. } => {
+                    Some(((state.x, state.y, state.z), velocity, stuck))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The sky's weather now, for a client-side flight that has to feel the
+    /// wind the server's does (`raft::wind`).
+    pub fn weather(&self) -> primitive_shared::weather::Weather {
+        self.ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather()
+    }
+
+    /// How long the player called `name` is still ill, for a scenario about
+    /// a poisoned point.
+    pub fn sick_for_of(&self, name: &str) -> Option<f32> {
+        let handle = self.named(name)?;
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        Some(state.vitals.sick_for())
     }
 
     /// Where every animal of `species` is, for a scenario counting wolves.
@@ -1890,6 +1936,7 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         fishing: std::sync::Mutex::new(fishing),
         animals: std::sync::Mutex::new(herd),
         rafts: std::sync::Mutex::new(rafts),
+        arrows: std::sync::Mutex::new(logic::arrows::Arrows::new()),
         sky: std::sync::Mutex::new(weather::Sky::new()),
         storm: std::sync::Mutex::new(lightning::Storm::new()),
         chests: std::sync::Mutex::new(chests),
@@ -2712,6 +2759,9 @@ async fn tick_loop(ctx: Arc<Context>) {
         // notice -- facing, working, jumping, sitting, bleeding -- for the
         // same reason and under the same lock: see `animals::PlayerSign`.
         let mut player_signs: Vec<logic::animals::PlayerSign> = Vec::new();
+        // ...and who has a shield up and which way, for the wolves that go
+        // round it (`animals::wounds::circles_the_guard`).
+        let mut guards: Vec<(PlayerId, f32)> = Vec::new();
         // ...and the state each would cook in, for whatever comes off a
         // fire they are standing at (`smelting::cook_at`). Read here,
         // under the player's own lock, because the hearths are stepped
@@ -2746,6 +2796,9 @@ async fn tick_loop(ctx: Arc<Context>) {
                     held: state.inventory.block_in(state.selected_slot),
                     reek: state.equipment.reek(),
                 });
+                if state.fight.is_guarding() {
+                    guards.push((h.id, state.yaw));
+                }
                 // At the hearth, which is the station, with the hands a
                 // cook uses: see `quality::Maker::craft` for why no tool
                 // is `1.0` here.
@@ -3046,6 +3099,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                 animals.meat_lying(meat);
                 animals.carrying_fire(std::mem::take(&mut fire_bearers));
                 animals.player_signs(std::mem::take(&mut player_signs));
+                animals.guards(std::mem::take(&mut guards));
                 animals.feel_wind(wind);
                 animals.rain(raining);
                 // The calendar the young grow by and the spring they are
@@ -3201,7 +3255,15 @@ async fn tick_loop(ctx: Arc<Context>) {
                     Species::Elk => Blow::Crush,
                     Species::Fox | Species::Beaver | Species::Duck | Species::Frog => Blow::Blunt,
                 };
-                let outcome = strike_player(&ctx, &victim, blow.damage, how, wound);
+                // **From where the animal stood**, so a raised shield can be
+                // asked about it; and a boar's charge, taken on a shield,
+                // throws its holder back (`fight::BOAR_SHOVE`). The part is
+                // still the teeth's roll.
+                let aimed = logic::fight::Aimed {
+                    shoves: blow.species == Species::Boar,
+                    ..logic::fight::Aimed::from(primitive_shared::geometry::wide(blow.from))
+                };
+                let outcome = strike_player_aimed(&ctx, &victim, blow.damage, how, wound, aimed).outcome;
                 if !matches!(outcome, survival::Outcome::Unchanged) {
                     report_vitals(&ctx, &victim, outcome);
                 }
@@ -3225,6 +3287,13 @@ async fn tick_loop(ctx: Arc<Context>) {
             }
         }
 
+        // --- arrows ---
+        //
+        // After the animals, so an arrow meets a deer where it now is, and
+        // before the snapshots, so what is sent is where the arrows are.
+        // See `logic::fight::tick_arrows`.
+        logic::fight::tick_arrows(&ctx, &handles, tick_duration.as_secs_f32());
+
         // Falling blocks, dropped items and animals, bucketed the same
         // way the players are: built once per tick, queried once per
         // player, so the cost is what is actually near people rather
@@ -3234,6 +3303,7 @@ async fn tick_loop(ctx: Arc<Context>) {
             let items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
             let animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
             let rafts = ctx.rafts.lock().unwrap_or_else(|e| e.into_inner());
+            let arrows = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner());
             let states: Vec<primitive_shared::protocol::EntityState> = sim
                 .entities()
                 .iter()
@@ -3241,6 +3311,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                 .chain(items.states())
                 .chain(animals.states())
                 .chain(rafts.states())
+                .chain(arrows.states())
                 .collect();
             players::EntityGrid::build(states, radius)
         };
@@ -5612,59 +5683,160 @@ pub(crate) fn strike_player(
     cause: &str,
     blow: primitive_shared::injury::Blow,
 ) -> survival::Outcome {
-    // **Asked before the blow lands, with the number that will actually
-    // land.** A mod deciding whether somebody may be hurt needs to see
-    // what it would cost after the armour, not the raw swing -- a rule
-    // like "never take more than half their health" is unwriteable
-    // against a number the cuirass has not been subtracted from yet.
-    //
-    // Cheap enough to do before the dead check: `player_hurt` returns
-    // immediately when nothing subscribed.
-    let landing = {
-        let state = victim.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.vitals.is_dead() {
-            return survival::Outcome::Unchanged;
-        }
-        state.equipment.worn().through(damage)
-    };
-    if !player_hurt(ctx, victim.id, landing, cause) {
-        return survival::Outcome::Unchanged;
-    }
+    strike_player_aimed(ctx, victim, damage, cause, blow, logic::fight::Aimed::default()).outcome
+}
 
-    let (outcome, broke, bled) = {
+/// One arrow as a scenario sees it: where its point is, which way it is
+/// going, and whether it has stopped. See `Server::arrows`.
+pub type ArrowSeen = ((f64, f64, f64), [f32; 3], bool);
+
+/// What `strike_player_aimed` did, beyond the health.
+#[derive(Debug, Clone)]
+pub(crate) struct Landing {
+    pub outcome: survival::Outcome,
+    /// The shield took it.
+    pub blocked: bool,
+}
+
+/// `strike_player`, knowing where the blow came from and, for an aimed
+/// one, where it lands (`logic::fight::Aimed`).
+///
+/// **The one door is still one door.** Every blow on a player comes in
+/// here, the unaimed ones through `strike_player`, and the order of what
+/// happens to it is the same for all of them:
+///
+/// 1. **The shield**, if it is up and the blow came from in front of it
+///    (`fight::shield_takes`): it turns its share, and what is left lands
+///    on the shield arm as a bruise. A club or a blow heavier than the
+///    shield knocks the arm aside; a boar knocks its holder down.
+/// 2. **Where it lands**: the part it was aimed at, or a roll by the blow's
+///    reach (`Vitals::roll_part`) -- an animal's teeth go where they go. An
+///    aimed blow is worth what its part is worth (`combat::on_part`); a
+///    rolled one is an animal's, whose damage is already the average over
+///    where it lands, and is not weighted twice.
+/// 3. **The armour on that part, and only that part**
+///    (`Equipment::protection_on`): a cap turns a blow on the head and
+///    nothing on the shins. Only the pieces there wear.
+/// 4. **What it does to the next seconds**: a head struck hard is dazed
+///    (`combat::DAZED_SECONDS`); a weapon arm struck hard drops what it holds
+///    (`combat::DISARMS_FROM`); any blow that gets through interrupts a
+///    wind-up (`fight::Fighter::lands`) and spoils a draw.
+///
+/// The mod hook is asked with the number that will actually land, after
+/// the shield and the armour, for the reason it always was.
+pub(crate) fn strike_player_aimed(
+    ctx: &Arc<Context>,
+    victim: &Arc<players::PlayerHandle>,
+    damage: f32,
+    cause: &str,
+    blow: primitive_shared::injury::Blow,
+    aimed: logic::fight::Aimed,
+) -> Landing {
+    use primitive_shared::combat;
+    use primitive_shared::injury::Part;
+    let unchanged = Landing { outcome: survival::Outcome::Unchanged, blocked: false };
+    let now = Instant::now();
+    // **The plan, read under the lock and changed nothing.** A mod deciding
+    // whether somebody may be hurt needs to see what it would cost after the
+    // shield and the armour; everything is worked out first and applied
+    // after the hook says yes.
+    let (part, blocked, before_armour, through) = {
         let mut state = victim.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.vitals.is_dead() {
-            return survival::Outcome::Unchanged;
+            return unchanged;
         }
-        let worn = state.equipment.worn();
-        let through = worn.through(damage);
-        let stopped = damage - through > 1e-4;
+        let guarding = if state.fight.is_guarding() { logic::fight::shield_in_belt(&state.inventory) } else { None };
+        let blocked = logic::fight::shield_takes(guarding, state.position, state.yaw, &aimed, damage);
+        let part = match (blocked, aimed.part) {
+            (Some(_), _) => Part::LeftArm,
+            (None, Some(part)) => part,
+            (None, None) => state.vitals.roll_part(blow),
+        };
+        let before_armour = match (blocked, aimed.part) {
+            (Some(taken), _) => taken.through,
+            (None, Some(part)) => combat::on_part(part, damage),
+            (None, None) => damage,
+        };
+        let protection = state.equipment.protection_on(part);
+        let through = primitive_shared::equipment::through_protection(protection, before_armour);
+        (part, blocked, before_armour, through)
+    };
+    if !player_hurt(ctx, victim.id, through, cause) {
+        return unchanged;
+    }
+
+    let (mut dazed, mut guard_down, mut shove) = (0.0f32, 0.0f32, [0.0f32; 3]);
+    let (outcome, broke, bled, shield_wear, disarm, at) = {
+        let mut state = victim.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.vitals.is_dead() {
+            return unchanged;
+        }
+        let stopped = before_armour - through > 1e-4;
         let broke = if stopped {
-            let worn_out = state.equipment.take_a_blow();
+            let worn_out = state.equipment.take_a_blow_on(part);
             if !worn_out.is_empty() {
                 state.equipment_dirty = true;
             }
             worn_out
                 .into_iter()
-                .filter(|(_, wear)| {
-                    matches!(wear, primitive_shared::inventory::Wear::Broke)
-                })
+                .filter(|(_, wear)| matches!(wear, primitive_shared::inventory::Wear::Broke))
                 .map(|(slot, _)| slot)
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
+        // **The shield wears a point for every blow it turns**, as a bow does
+        // a shot and a spear a thrust: `durability` is how many blows it has
+        // in it.
+        let shield_wear = blocked.map(|taken| {
+            let wear = state.inventory.wear_tool(taken.slot);
+            state.inventory_dirty |= !matches!(wear, primitive_shared::inventory::Wear::None);
+            wear
+        });
         // The wound before the damage, so a blow that kills still leaves
         // one -- the order of cause and effect should not depend on who
-        // survived it.
-        state.vitals.take_blow(blow, through);
+        // survived it. What a shield let through is a knock on the arm
+        // behind it: a bruise, whatever the edge was.
+        let wound = if blocked.is_some() { primitive_shared::injury::Blow::Blunt } else { blow };
+        state.vitals.take_blow_on(wound, through, part);
+        let mut disarm = None;
+        match blocked {
+            Some(taken) => {
+                if taken.knocked {
+                    state.fight.knock_guard(now, primitive_shared::arms::KNOCKED_SECONDS);
+                    guard_down = primitive_shared::arms::KNOCKED_SECONDS;
+                }
+                if let Some(v) = taken.shove {
+                    state.fight.daze(now, logic::fight::BOAR_DAZE);
+                    dazed = logic::fight::BOAR_DAZE;
+                    shove = [v.0, v.1, v.2];
+                }
+            }
+            None if through > 0.0 => {
+                state.fight.hurt(now);
+                if part == Part::Head && through >= combat::DAZES_FROM {
+                    state.fight.daze(now, combat::DAZED_SECONDS);
+                    dazed = combat::DAZED_SECONDS;
+                }
+                // **The weapon hand is the right one**, and only an aimed
+                // blow reaches for it: a wolf's bite on the forearm is a
+                // bite, and a player losing their spear to one would be a
+                // player losing it to the dice.
+                let holding = state.inventory.block_in(state.selected_slot).is_some();
+                if part == Part::RightArm && aimed.part.is_some() && through >= combat::DISARMS_FROM && holding {
+                    disarm = Some(state.selected_slot);
+                }
+            }
+            None => {}
+        }
         // **Blood for a blow that got through, and only here.** This is the
         // one door every blow comes in by (see above), which makes it the one
         // place a spray can be sent from without a damage-over-time path ever
-        // being able to send one. A blow the armour stopped entirely shows
-        // nothing: it did not reach skin.
-        let bled = (through > 0.0).then(|| (chest_of(primitive_shared::geometry::narrow(state.position)), blow.drops()));
-        (state.vitals.hurt(through, cause), broke, bled)
+        // being able to send one. A blow the armour or a shield stopped
+        // entirely shows nothing: it did not reach skin.
+        let bled = (through > 0.0 && blocked.is_none())
+            .then(|| (chest_of(primitive_shared::geometry::narrow(state.position)), blow.drops()));
+        (state.vitals.hurt(through, cause), broke, bled, shield_wear, disarm, state.position)
     };
     // With the victim's lock let go: telling everybody near takes each of
     // their locks in turn, the victim's among them.
@@ -5684,13 +5856,40 @@ pub(crate) fn strike_player(
             },
         });
     }
+    match shield_wear {
+        Some(primitive_shared::inventory::Wear::Broke) => {
+            send_inventory(victim);
+            victim.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::ToolBroke });
+        }
+        Some(primitive_shared::inventory::Wear::Worn) => send_inventory(victim),
+        _ => {}
+    }
+    victim.send(ServerMessage::Struck {
+        part: part.index() as u8,
+        blocked: blocked.is_some(),
+        dazed,
+        guard_down,
+        shove,
+        disarmed: disarm.is_some(),
+    });
+    logic::fight::broadcast_near(
+        ctx,
+        at,
+        ServerMessage::Flinch { player: Some(victim.id), entity: None, part: part.index() as u8, blocked: blocked.is_some() },
+    );
+    // **Knocked out of the hand, onto the ground at the feet**: the drop a
+    // player makes with their own key, so it is theirs to pick up and every
+    // mod that watches drops sees it.
+    if let Some(slot) = disarm {
+        drop_from_slot(ctx, victim, slot, true);
+    }
     // The worn set changed, so the client has to be told: it draws the
     // equipment screen from this and works out its own speed from it.
     send_equipment(victim);
     // ...and the weight, because a piece that broke is a piece nobody is
     // carrying any more -- and weight is what a fall costs.
     refresh_carried_weight(victim);
-    outcome
+    Landing { outcome, blocked: blocked.is_some() }
 }
 
 /// Puts health back and says so.
@@ -8955,6 +9154,7 @@ pub(crate) fn attack_animal(
     ctx: &Arc<Context>,
     handle: &Arc<players::PlayerHandle>,
     target: primitive_shared::protocol::EntityId,
+    aim: Option<[f32; 3]>,
 ) {
     use primitive_shared::combat;
 
@@ -8969,15 +9169,23 @@ pub(crate) fn attack_animal(
         // rather less often, so the refusal here has to ask what is in
         // the hand -- read before the check rather than after it, which
         // is the whole of the change. See `combat::swing_seconds`.
+        // ...and what a struck arm leaves of it (`combat::swing_seconds_hurt`).
         let held = state.inventory.block_in(state.selected_slot);
+        let arm = state.vitals.arm_hurt();
         let ready = state.last_swing.is_none_or(|last| {
             now.saturating_duration_since(last).as_secs_f32()
-                >= combat::swing_seconds(held) - combat::COOLDOWN_SLACK_SECS
+                >= combat::swing_seconds_hurt(held, arm) - combat::COOLDOWN_SLACK_SECS
         });
         if !ready {
             return;
         }
         state.last_swing = Some(now);
+        // **A wind-up struck before it lands is a blow lost**, and a dazed
+        // head strikes nothing: the swing's time is spent either way. See
+        // `fight::Fighter::lands`.
+        if state.fight.lands(now, held).is_err() {
+            return;
+        }
         // Seen by everybody near, hit or miss: the arm moved either way.
         state.gesture.made(primitive_shared::protocol::Action::Strike);
         (
@@ -9016,16 +9224,31 @@ pub(crate) fn attack_animal(
         return;
     }
 
-    let (struck, species) = {
+    let (struck, species, part) = {
         let mut animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
         let species = animals
             .species_index(target)
             .and_then(|i| primitive_shared::animals::Species::ALL.get(i as usize).copied());
-        (
-            animals.strike_poisoned(target, primitive_shared::geometry::narrow(from), reach, damage, poison),
-            species,
-        )
+        // **Where the blow lands, off the server's own copy of the animal**
+        // and the direction the client was looking (`hit`). A blow sent
+        // without a look lands where it always did: on the animal, nowhere
+        // in particular.
+        let part = aim.and_then(|aim| animals.aimed_part(target, from, (aim[0], aim[1], aim[2])));
+        let struck = match part {
+            Some(part) => animals.strike_on(target, primitive_shared::geometry::narrow(from), reach, damage, poison, part),
+            None => animals.strike_poisoned(target, primitive_shared::geometry::narrow(from), reach, damage, poison),
+        };
+        (struck, species, part)
     };
+    // The flinch, for everybody watching: the animal jerks away from where
+    // it was struck.
+    if let (Some(part), false) = (part, matches!(struck, animals::Struck::Missed)) {
+        logic::fight::broadcast_near(
+            ctx,
+            from,
+            ServerMessage::Flinch { player: None, entity: Some(target), part: part.index() as u8, blocked: false },
+        );
+    }
 
     // **A crab pinches the hand that closes on it**, and only a hand: with
     // anything in it the blow lands from further off than a claw reaches.
@@ -9409,6 +9632,8 @@ fn blow_of(held: Option<primitive_shared::types::BlockId>) -> primitive_shared::
     use primitive_shared::injury::Blow;
     match held {
         Some(block) if primitive_shared::types::is_weapon(block) => Blow::Edge,
+        // An arrow driven by hand is still a point.
+        Some(block) if primitive_shared::arms::is_arrow(block) => Blow::Edge,
         Some(block) if definition(block).tool.is_some() && definition(block).work == Work::Plant => {
             Blow::Edge
         }
@@ -14824,6 +15049,7 @@ pub(crate) fn melee_attack(
     ctx: &Arc<Context>,
     handle: &Arc<players::PlayerHandle>,
     target: PlayerId,
+    aim: Option<[f32; 3]>,
 ) {
     use primitive_shared::combat;
 
@@ -14834,7 +15060,8 @@ pub(crate) fn melee_attack(
         return; // they left between the swing and it arriving
     };
 
-    // The attacker's half: alive, and not swinging faster than a person.
+    // The attacker's half: alive, and not swinging faster than a person --
+    // a person with this in hand and this arm (`combat::swing_seconds_hurt`).
     let (from, held, strength) = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.vitals.is_dead() {
@@ -14842,14 +15069,20 @@ pub(crate) fn melee_attack(
         }
         let now = std::time::Instant::now();
         let held = state.inventory.block_in(state.selected_slot);
+        let arm = state.vitals.arm_hurt();
         let ready = state.last_swing.is_none_or(|last| {
             now.saturating_duration_since(last).as_secs_f32()
-                >= combat::swing_seconds(held) - combat::COOLDOWN_SLACK_SECS
+                >= combat::swing_seconds_hurt(held, arm) - combat::COOLDOWN_SLACK_SECS
         });
         if !ready {
             return;
         }
         state.last_swing = Some(now);
+        // Struck while winding up, or dazed: the swing is spent and lands
+        // nothing. See `fight::Fighter::lands`.
+        if state.fight.lands(now, held).is_err() {
+            return;
+        }
         // Seen by everybody near, hit or miss: the arm moved either way.
         state.gesture.made(primitive_shared::protocol::Action::Strike);
         (state.position, held, state.vitals.strength_factor())
@@ -14862,21 +15095,45 @@ pub(crate) fn melee_attack(
     // Reach is judged before anything is taken off the blow, because
     // being out of range is not a hit that was stopped -- it is a miss,
     // and a miss must not wear anybody's armour out.
-    {
+    let eye = (from.0, from.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), from.2);
+    let part = {
         let state = victim.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.vitals.is_dead() || !combat::within_reach(from, state.position, held) {
             return;
         }
-    }
-    let outcome = strike_player(
+        // **Where it lands is the server's**: the look the client sent, cast
+        // from the server's own copy of the striker's eye at its own copy of
+        // the victim (`hit`). No look is a blow that lands where a roll puts
+        // it, as every blow did before there was a look to send.
+        aim.map(|aim| primitive_shared::hit::person_part_along(eye, (aim[0], aim[1], aim[2]), state.position, state.yaw))
+    };
+    let landing = strike_player_aimed(
         ctx,
         &victim,
-        // A broken arm swings at half, at a person as at a boar.
-        combat::MELEE_DAMAGE * strength,
+        // **What is in the hand decides the weight** (`combat::person_damage`),
+        // and a broken arm swings at half, at a person as at a boar.
+        combat::person_damage(held) * strength,
         &format!("was struck down by {}", handle.username),
         blow_of(held),
+        logic::fight::Aimed { part, held, heavy: held.is_some_and(primitive_shared::arms::is_club), ..logic::fight::Aimed::from(eye) },
     );
-    report_vitals(ctx, &victim, outcome);
+    // **Fly agaric on the point works on a person too**, through the body's
+    // own sickness (`Vitals::envenom`) -- the same paste, the same thrust
+    // that spends it, and a shield that turned the thrust kept it off.
+    let poisoned = held.is_some_and(primitive_shared::types::is_poisoned);
+    if poisoned && !landing.blocked && !matches!(landing.outcome, survival::Outcome::Unchanged) {
+        victim.state.lock().unwrap_or_else(|e| e.into_inner()).vitals.envenom(combat::PERSON_POISON_SECONDS);
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = state.selected_slot;
+        if let Some(block) = state.inventory.block_in(slot) {
+            let clean = primitive_shared::types::unpoisoned(block);
+            if clean != block {
+                state.inventory.retype_slot(slot, clean);
+                state.inventory_dirty = true;
+            }
+        }
+    }
+    report_vitals(ctx, &victim, landing.outcome);
 }
 
 /// Puts a dead player back in the world at full health.
@@ -14897,6 +15154,10 @@ pub(crate) fn respawn_player(ctx: &Arc<Context>, handle: &Arc<players::PlayerHan
         state.sleeping_in = None;
         state.asleep_since = None;
         state.sitting_on = None;
+        // ...and the fight is over: a shield that was up when the body fell
+        // is not up on the one that got up, and the client, which forgets its
+        // arms on a respawn, has nothing to lower it with.
+        state.fight = logic::fight::Fighter::default();
         // The anti-cheat has to be told, or the jump from the death site
         // to the spawn point looks exactly like the teleport hack it
         // exists to catch.
@@ -19306,7 +19567,7 @@ mod set_down_tests {
             let crab = ctx.animals.lock().unwrap().spawn_at(Species::Crab, at).expect("no crab would come");
             hold(&handle, held);
             let before = handle.state.lock().unwrap().vitals.health();
-            attack_animal(&ctx, &handle, crab);
+            attack_animal(&ctx, &handle, crab, None);
             let after = handle.state.lock().unwrap().vitals.health();
             before - after
         };
@@ -20155,7 +20416,7 @@ mod butchering_tests {
     fn strike_down(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, id: primitive_shared::protocol::EntityId) {
         for _ in 0..50 {
             handle.state.lock().unwrap().last_swing = None;
-            attack_animal(ctx, handle, id);
+            attack_animal(ctx, handle, id, None);
             if ctx.animals.lock().unwrap().is_empty() {
                 return;
             }
@@ -21006,7 +21267,7 @@ mod butchering_tests {
 
         // Out of reach: the swing lands on nothing.
         handle.state.lock().unwrap().last_swing = None;
-        attack_animal(&ctx, &handle, id);
+        attack_animal(&ctx, &handle, id, None);
         assert_eq!(
             handle.state.lock().unwrap().inventory.block_in(0),
             Some(poisoned),
@@ -21021,7 +21282,7 @@ mod butchering_tests {
             hare.position = (0.5, f64::from(FLOOR as f32 + 1.0), 0.5);
         }
         handle.state.lock().unwrap().last_swing = None;
-        attack_animal(&ctx, &handle, id);
+        attack_animal(&ctx, &handle, id, None);
         let state = handle.state.lock().unwrap();
         let stack = state.inventory.slots()[0].expect("the spear is still there");
         assert_eq!(stack.block, BLOCK_FLINT_SPEAR, "the paste is still on it");
@@ -21056,17 +21317,17 @@ mod butchering_tests {
         };
 
         handle.state.lock().unwrap().last_swing = None;
-        attack_animal(&ctx, &handle, id);
+        attack_animal(&ctx, &handle, id, None);
         assert_eq!(landed(), 1, "the first thrust did not land");
 
         for early in [0.1, 0.5, SPEAR_COOLDOWN_SECS - COOLDOWN_SLACK_SECS - 0.02] {
             swung_ago(early);
-            attack_animal(&ctx, &handle, id);
+            attack_animal(&ctx, &handle, id, None);
             assert_eq!(landed(), 1, "a second thrust {early}s after the first was taken");
         }
 
         swung_ago(SPEAR_COOLDOWN_SECS);
-        attack_animal(&ctx, &handle, id);
+        attack_animal(&ctx, &handle, id, None);
         assert_eq!(landed(), 2, "a thrust a whole second after the last was refused");
     }
 
@@ -21447,7 +21708,7 @@ mod tool_chain_tests {
             .spawn(Species::Hare, (0.5, FLOOR as f32 + 1.0, 0.5))
             .expect("a hare");
         handle.state.lock().unwrap().last_swing = None;
-        attack_animal(&ctx, &handle, id);
+        attack_animal(&ctx, &handle, id, None);
         assert!(ctx.animals.lock().unwrap().is_empty(), "one thrust did not kill a hare");
         assert_eq!(wear_of_held(&handle), 1, "the thrust that landed did not wear the point");
     }

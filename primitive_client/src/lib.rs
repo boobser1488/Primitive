@@ -958,6 +958,9 @@ fn run(
     // thrust leaves when its point is out. The server has its own copy of
     // the rate -- see `primitive_shared::combat` and `hand::Strikes`.
     let mut strikes = hand::Strikes::default();
+    // The shield and the bow in the player's hands, and what the last blow
+    // did to them -- ahead of the server. See `logic::arms`.
+    let mut arms = logic::arms::Arms::default();
     // What is in the chest the player has open, if any. The screen owns
     // "is a chest open" as well as its contents -- see `ui::chest_screen`.
     // The map, the recipe book, and what both are drawn from -- the land
@@ -2015,6 +2018,7 @@ fn run(
                                     inventory_screen.close();
                                     mining.reset();
                                     stamina.reset();
+                                    arms.reset();
                                     reported_slot = usize::MAX;
                                     health = survival_defaults::MAX;
                                     max_health = survival_defaults::MAX;
@@ -2367,6 +2371,7 @@ fn run(
                         &mut menu,
                         &mut journal,
                         &mut fishing_float,
+                        &mut arms,
                     );
 
                     // The screens the messages just drained caused: the
@@ -2778,6 +2783,7 @@ fn run(
                         &mut stamina,
                         &mut rising,
                         &mut resting,
+                        &mut arms,
                         &mut debug_stats,
                     );
                     // The weather, the particles, the small life, the
@@ -2958,6 +2964,42 @@ fn run(
                     // The whole of it, and what it decided, in
                     // `frame::hands`: the ear below reads the answer
                     // rather than working it out again from the keys.
+                    // The shield and the bow, before the hands: whether a
+                    // blow may start depends on whether the shield is up.
+                    // See `frame::arms`.
+                    frame::arms::step(
+                        dt,
+                        now,
+                        world_ready && !paused && !death.is_open() && body.downed.is_none() && trimming.is_none(),
+                        &settings,
+                        &input,
+                        touch_arms(&touch, &settings),
+                        &inventory,
+                        &chunks,
+                        primitive_shared::raft::wind(sky.world_days(), weather).vector(),
+                        net,
+                        &audio,
+                        &mut camera,
+                        &mut stamina,
+                        &mut strikes,
+                        &mut hand,
+                        &mut arms,
+                        &mut notice,
+                        &mut debug_stats,
+                    );
+                    // The glass carries SHIELD and BOW only while there is
+                    // one to raise or draw. See `touch::Touch::set_holding`.
+                    touch.set_holding(platform::touch::Holding {
+                        shield: logic::arms::shield_in_belt(&inventory).is_some(),
+                        bow: inventory.block_in(input.hotbar_slot).is_some_and(primitive_shared::arms::is_bow),
+                    });
+                    // This player's arrows are drawn from their own flight
+                    // while they fly, and every other arrow in the air hisses
+                    // once as it goes past the ear.
+                    entities.set_own_arrows(&arms, my_id);
+                    for at in entities.arrows_passing(camera.position) {
+                        frame::arms::heard(&audio, frame::arms::Heard::Whistle, Some(at));
+                    }
                     let worked = frame::hands::step(
                         dt,
                         now,
@@ -2966,6 +3008,7 @@ fn run(
                         trimming,
                         &death,
                         &body,
+                        &arms,
                         &input,
                         input.action_down(&settings.keybinds, crate::ui::keybinds::Action::Sprint) || input.uprooting,
                         &inventory,
@@ -3277,6 +3320,7 @@ fn run(
                         &stamina,
                         &sleep,
                         &rod_hold,
+                        arms.draw_power(),
                         fishing_float,
                         &touch,
                         &journal,
@@ -4479,6 +4523,14 @@ fn close_chest(
     }
 }
 
+/// What the thumbs on the glass hold for the arms: the shield's button and
+/// the bow's (`settings::Emits::Guard`, `Emits::Draw`), as levels.
+fn touch_arms(touch: &platform::touch::Touch, _settings: &settings::ClientSettings) -> frame::arms::Thumbs {
+    let layout = touch.layout();
+    let held = |emits: settings::Emits| touch.held_slots().any(|slot| layout.buttons.get(slot).is_some_and(|b| b.emits == emits));
+    frame::arms::Thumbs { guard: held(settings::Emits::Guard), draw: held(settings::Emits::Draw) }
+}
+
 /// Who a blow is aimed at.
 ///
 /// Players before animals, which is the order a swing should resolve in:
@@ -4495,10 +4547,16 @@ enum Aimed {
 /// Nothing is decided here. How often a blow comes is `hand::Strikes`'s,
 /// and reach, damage and whether the target is still alive are the
 /// server's, judged against its own positions on arrival.
-fn send_blow(target: Aimed, net: &network::NetworkHandle, debug_stats: &mut DebugStats) {
+///
+/// **With the look it landed on**: which way the eye was pointed when the
+/// blow went in. The server casts it at its own copy of the target and says
+/// where on the body it landed (`hit`); nothing else about the blow is the
+/// client's to say.
+fn send_blow(target: Aimed, look: Vec3, net: &network::NetworkHandle, debug_stats: &mut DebugStats) {
+    let aim = [look.x, look.y, look.z];
     net.send(match target {
-        Aimed::Player(target) => ClientMessage::Attack { target },
-        Aimed::Animal(target) => ClientMessage::AttackEntity { target },
+        Aimed::Player(target) => ClientMessage::AttackAimed { target, aim },
+        Aimed::Animal(target) => ClientMessage::AttackEntityAimed { target, aim },
     });
     debug_stats.network_messages_out_this_second += 1;
 }
@@ -5201,6 +5259,8 @@ fn drain_network(
     // The line in the water, as the server last described it. See
     // `ServerMessage::Line` and `logic::fishing`.
     fishing_float: &mut Option<logic::fishing::Float>,
+    // The shield and the bow: a blow taken, a flinch seen, an arrow heard.
+    arms: &mut logic::arms::Arms,
 ) {
     use tokio::sync::mpsc::error::TryRecvError;
 
@@ -5231,6 +5291,23 @@ fn drain_network(
             }
         };
         debug_stats.network_messages_in_this_second += 1;
+        // **The arms' three, read by the arms**: what a blow did to this
+        // body, who near flinched, what an arrow went into. See
+        // `logic::arms::Arms::told`.
+        // ...and a flinch is somebody's body: the figure or the animal jerks
+        // the struck part away.
+        if let ServerMessage::Flinch { player, entity, part, blocked } = msg {
+            let part = primitive_shared::injury::Part::from_index(usize::from(part)).unwrap_or(primitive_shared::injury::Part::Torso);
+            if let Some(id) = player.filter(|&id| id != my_id) {
+                remote_players.flinch(id, part, blocked);
+            }
+            if let Some(id) = entity {
+                entities.flinch(id, part);
+            }
+        }
+        if arms.told(&msg, Instant::now()) {
+            continue;
+        }
         match msg {
             // The network thread turns every one of these into
             // `Incoming::Chunk` before it gets here. Handled rather than
@@ -5653,6 +5730,9 @@ fn drain_network(
                 audio.play_at(audio::Sfx::Staked, glam::DVec3::new(at.0, at.1, at.2), 0.9, 1.0);
             }
 
+            // Read by the arms above, and never reaching here.
+            ServerMessage::Struck { .. } | ServerMessage::Flinch { .. } | ServerMessage::ArrowStruck { .. } => {}
+
             // A rack refused something because it is the other rack's work.
             // Said here, in the player's language, where every refusal
             // lands (the banner the `Error` arm writes).
@@ -5948,6 +6028,9 @@ fn drain_network(
                 // immediately being unable to run away from whatever it
                 // was.
                 stamina.reset();
+                // ...and with the shield down, the string slack and the head
+                // clear: a body that came back is not in the fight it left.
+                arms.reset();
                 // ...and coming back holding your breath would mean a
                 // meter on screen saying so. The server sends the reading
                 // when it changes, but an outgoing queue can drop a

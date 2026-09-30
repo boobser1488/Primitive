@@ -142,6 +142,10 @@ use crate::ui::{chest_screen::ChestScreen, death::DeathScreen, station_screen::S
 use crate::{Arrivals, Cut, DigSignal, Meal, MeshQueueSet};
 
 mod tests;
+// The fight: the bow, the shield, where a blow lands, two players on one
+// server seeing the same blow. See `combat_tests`.
+#[cfg(test)]
+mod combat_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -199,6 +203,11 @@ pub struct Scenario {
     dig_signal: DigSignal,
     stamina: stamina::Stamina,
     rod_hold: crate::logic::fishing::Hold,
+    /// **The shield and the bow**, through the frame's own (`frame::arms`):
+    /// the arms this client holds, and what the glass's shield and bow
+    /// buttons are holding -- set by a scenario the way a thumb would.
+    pub arms: crate::logic::arms::Arms,
+    pub thumbs: crate::frame::arms::Thumbs,
     cut: Option<Cut>,
     meal: Option<Meal>,
     meal_sent: Option<Instant>,
@@ -502,6 +511,8 @@ impl Scenario {
             dig_signal: DigSignal::default(),
             stamina: stamina::Stamina::new(),
             rod_hold: crate::logic::fishing::Hold::default(),
+            arms: crate::logic::arms::Arms::default(),
+            thumbs: crate::frame::arms::Thumbs::default(),
             cut: None,
             meal: None,
             meal_sent: None,
@@ -903,10 +914,13 @@ impl Scenario {
             self.world_ready = true;
         }
 
+        // Everybody else, played back the way `run` plays them.
+        self.remote.tick(FRAME);
         if self.world_ready && self.dead.is_none() {
             self.step_body();
             // No pick on the ground: `run`'s `can_mine`.
             if self.body.downed.is_none() {
+                self.step_arms();
                 self.step_hands();
                 self.step_line();
             }
@@ -999,7 +1013,11 @@ impl Scenario {
         // The crawl in place of the limp, as `run` has it.
         self.player.speed_scale = primitive_shared::load::speed_scale(carried)
             * self.equipment.worn().mobility()
-            * self.body.downed.map_or(self.body.injuries.speed_factor(), |down| down.crawl());
+            * self.body.downed.map_or(self.body.injuries.speed_factor(), |down| down.crawl())
+            * self.arms.pace(self.now(), crate::logic::arms::shield_in_belt(&self.inventory));
+        if let Some(shove) = self.arms.take_shove() {
+            self.player.velocity += shove;
+        }
         self.player.snowshoes = self.equipment.snowshoes();
         self.player.buoyancy = primitive_shared::load::buoyancy(carried);
         self.player.treading = frozen;
@@ -1033,6 +1051,33 @@ impl Scenario {
     /// struck anybody, never finished a cut or a mouthful, and never
     /// told the server this player was working. Every one of those is a
     /// thing a player feels and a thing a scenario could not see.
+    /// **One frame of the shield and the bow, through the frame's own**
+    /// (`frame::arms::step`), before the hands, as `run` has it.
+    fn step_arms(&mut self) {
+        // The sky the server has, which is what `run` has from `WeatherSync`.
+        let wind = primitive_shared::raft::wind(self.server().world_days(), self.server().weather()).vector();
+        crate::frame::arms::step(
+            FRAME,
+            self.now(),
+            self.world_ready && self.body.downed.is_none(),
+            &self.settings,
+            &self.input,
+            self.thumbs,
+            &self.inventory,
+            &self.chunks,
+            wind,
+            &self.net,
+            &self.audio,
+            &mut self.camera,
+            &mut self.stamina,
+            &mut self.strikes,
+            &mut self.hand,
+            &mut self.arms,
+            &mut self.notice,
+            &mut self.debug,
+        );
+    }
+
     fn step_hands(&mut self) {
         crate::frame::hands::step(
             FRAME,
@@ -1044,6 +1089,7 @@ impl Scenario {
             None,
             &self.death,
             &self.body,
+            &self.arms,
             &self.input,
             self.input.action_down(&self.settings.keybinds, Action::Sprint) || self.input.uprooting,
             &self.inventory,
@@ -1229,6 +1275,28 @@ impl Scenario {
                 ServerMessage::Posture { at: Some((x, y, z)), .. } => {
                     self.player.teleport(DVec3::new(*x, *y, *z));
                     self.camera.position = self.player.eye_position();
+                }
+                // Everybody else, where the server says -- what a blow at
+                // another player is aimed at (`player_under_crosshair`).
+                ServerMessage::Snapshot { tick, states } => {
+                    self.remote.apply_snapshot(*tick, states, Some(self.welcome.your_id));
+                    continue;
+                }
+                // A flinch is somebody's body; and the arms' three are the
+                // arms', as `drain_network` reads them.
+                ServerMessage::Flinch { player, entity, part, blocked } => {
+                    let part = primitive_shared::injury::Part::from_index(usize::from(*part))
+                        .unwrap_or(primitive_shared::injury::Part::Torso);
+                    if let Some(id) = player.filter(|&id| id != self.welcome.your_id) {
+                        self.remote.flinch(id, part, *blocked);
+                    }
+                    if let Some(id) = entity {
+                        self.sim.flinch(*id, part);
+                    }
+                    self.arms.told(&message, self.now());
+                }
+                ServerMessage::Struck { .. } | ServerMessage::ArrowStruck { .. } => {
+                    self.arms.told(&message, self.now());
                 }
                 ServerMessage::Entities { states, .. } => {
                     if let Some(riding) = self.horseback.as_mut() {

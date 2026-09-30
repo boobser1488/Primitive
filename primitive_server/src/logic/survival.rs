@@ -1157,6 +1157,29 @@ impl Vitals {
         self.injuries.take_blow(blow, damage, roll)
     }
 
+    /// Where an unaimed blow of this kind lands: the roll `take_blow` makes,
+    /// made first, so the armour on that part can be asked before anything
+    /// lands (`equipment::covering`).
+    pub fn roll_part(&mut self, blow: injury::Blow) -> injury::Part {
+        let roll = self.next_roll();
+        blow.reach().pick(roll)
+    }
+
+    /// The same blow on a part already decided: aimed, or rolled by
+    /// `roll_part`.
+    pub fn take_blow_on(&mut self, blow: injury::Blow, damage: f32, part: injury::Part) -> Option<injury::Part> {
+        if self.dead {
+            return None;
+        }
+        self.injuries.take_blow_on(blow, damage, part)
+    }
+
+    /// How hurt the worse arm is, for the swing's rate. See
+    /// `combat::swing_seconds_hurt`.
+    pub fn arm_hurt(&self) -> f32 {
+        self.injuries.arm_hurt()
+    }
+
     /// Dresses a wound on `part` with `block`. A refusal changes nothing
     /// (see `Injuries::treat`), so the caller spends the item on `Ok` and
     /// only then. A corpse is not treated.

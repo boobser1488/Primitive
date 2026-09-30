@@ -1088,6 +1088,15 @@ pub enum Msg {
     PotEarthBurnt,
     /// The careful dig's button on the glass. See `settings::Emits::Uproot`.
     ThumbUproot,
+    // ---- the arms: the shield and the bow ----
+    /// The controls screen's name for the shield key.
+    Guard,
+    /// The shield's button on the glass.
+    ThumbGuard,
+    /// The bow's button on the glass.
+    ThumbDraw,
+    /// A bow drawn with no arrow in the pack.
+    NoArrows,
 }
 
 /// One line of interface text, in every language at once.
@@ -2000,6 +2009,11 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::PotOverfed), en: "too much: the earth in the pot is burnt, and will grow slower and poorer until a harvest or two takes it down", simple: "too much feed - the plant will grow slower and give less until you pick it once or twice", ru: "перебор: земля в горшке перекормлена, растение будет хиреть, пока урожай-другой её не истощит", pl: "za dużo: ziemia w doniczce przenawożona, roślina będzie marniała, aż plon lub dwa ją wyczerpią" },
     Line { msg: Msg::Notice(Notice::PotTakesNoMore), en: "the earth in the pot will take no more", simple: "the pot cannot take any more feed", ru: "земля в горшке больше не примет", pl: "ziemia w doniczce więcej nie przyjmie" },
     Line { msg: Msg::Notice(Notice::PotNeedsRoom), en: "the plant needs the space over the pot", simple: "there is no room above the pot for the plant", ru: "растению нужно место над горшком", pl: "roślina potrzebuje miejsca nad doniczką" },
+    // The arms. See `arms` and `frame::arms`.
+    Line { msg: Msg::Guard,        en: "RAISE SHIELD", simple: "HOLD UP THE SHIELD", ru: "ПОДНЯТЬ ЩИТ", pl: "PODNIEŚ TARCZĘ" },
+    Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
+    Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
+    Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

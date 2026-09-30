@@ -1844,11 +1844,36 @@ async fn read_loop(
             }
 
             ClientMessage::Attack { target } => {
-                crate::melee_attack(&ctx, &handle, target);
+                crate::melee_attack(&ctx, &handle, target, None);
             }
 
             ClientMessage::AttackEntity { target } => {
-                crate::attack_animal(&ctx, &handle, target);
+                crate::attack_animal(&ctx, &handle, target, None);
+            }
+
+            // The same two, with where the eye was looking: the server casts
+            // it at its own copy of the target and names the part itself.
+            // See `hit`.
+            ClientMessage::AttackAimed { target, aim } => {
+                crate::melee_attack(&ctx, &handle, target, finite(aim));
+            }
+
+            ClientMessage::AttackEntityAimed { target, aim } => {
+                crate::attack_animal(&ctx, &handle, target, finite(aim));
+            }
+
+            // What the arms are doing: a wind-up begun, a shield raised, a
+            // string drawn and let go. Each is an intention the server makes
+            // true or refuses; see `logic::fight`.
+            ClientMessage::WindUp => crate::logic::fight::wind_up(&handle),
+            ClientMessage::Guard { up } => crate::logic::fight::guard(&handle, up),
+            ClientMessage::Draw { drawing } => crate::logic::fight::draw(&handle, drawing),
+            ClientMessage::Loose { aim } => {
+                if let Some(aim) = finite(aim) {
+                    crate::logic::fight::loose(&ctx, &handle, aim);
+                } else {
+                    crate::logic::fight::draw(&handle, false);
+                }
             }
 
             // Only the figure other people see; nothing in the world moves
@@ -2129,6 +2154,14 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::SetDown { .. }
         | ClientMessage::Attack { .. }
         | ClientMessage::AttackEntity { .. }
+        | ClientMessage::AttackAimed { .. }
+        | ClientMessage::AttackEntityAimed { .. }
+        // ...and nobody on the ground raises a shield, winds up or draws a
+        // bow: a body that cannot swing cannot do any of the three.
+        | ClientMessage::WindUp
+        | ClientMessage::Guard { .. }
+        | ClientMessage::Draw { .. }
+        | ClientMessage::Loose { .. }
         | ClientMessage::Digging { .. }
         | ClientMessage::OpenStation { .. }
         | ClientMessage::StationBegin { .. }
@@ -2686,4 +2719,12 @@ async fn chunk_pump(
             }
         }
     }
+}
+
+/// A direction off the wire that is a direction: finite, and not nought.
+/// Anything else is a blow sent without a look -- which lands where a roll
+/// puts it, as every blow did before there was a look to send.
+fn finite(aim: [f32; 3]) -> Option<[f32; 3]> {
+    let length = (aim[0] * aim[0] + aim[1] * aim[1] + aim[2] * aim[2]).sqrt();
+    (length.is_finite() && length > 1e-4).then_some(aim)
 }

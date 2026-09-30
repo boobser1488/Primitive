@@ -72,6 +72,7 @@ pub fn step(
     stamina: &mut stamina::Stamina,
     rising: &mut logic::posture::Rising,
     resting: &mut logic::posture::Resting,
+    arms: &mut logic::arms::Arms,
     debug_stats: &mut DebugStats,
 ) -> bool {
     // Whether the player is *actually* running, decided
@@ -300,6 +301,9 @@ pub fn step(
             // a leg, and the crawl in `downed` is already the
             // whole of how fast it goes.
             * body.downed.map_or(body.injuries.speed_factor(), |down| down.crawl())
+            // ...and the arms: a shield held up, a bow drawn, a head still
+            // ringing from a blow. See `Arms::pace`.
+            * arms.pace(now, logic::arms::shield_in_belt(inventory))
             // How hard a thumb is pushing, and 1.0 on
             // anything with a keyboard. It belongs in
             // the same multiplier that weight and
@@ -313,6 +317,13 @@ pub fn step(
         // ...and snowshoes, which are not a speed but a
         // surface: see `types::surface_drag_shod`.
         player.snowshoes = equipment.snowshoes();
+        // **A boar's charge taken on a shield throws the one behind it
+        // back**, once, as the server said (`ServerMessage::Struck::shove`):
+        // added to the body's own velocity, the way a knock is felt, and not
+        // a correction the body is put through.
+        if let Some(shove) = arms.take_shove() {
+            player.velocity += shove;
+        }
         // ...and how much of the water's lift is left,
         // off the same weight. **Not multiplied by the
         // armour or the thumb**: those are about how

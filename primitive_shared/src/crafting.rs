@@ -4278,6 +4278,218 @@ pub const RECIPES: &[Recipe] = &[
         station: Station::Hands,
         returns: &[],
         failure: 0.0,
+    },    // ---- the arms (`arms`) ----
+    //
+    // **A bow is the carcass's second use.** Sinew was the handle's lashing
+    // and nothing else; now it is also the string, so the first deer a
+    // player butchers is the deer that arms them for the second. The stave
+    // is two worked sticks -- the knife's work, as a haft is.
+    Recipe {
+        name: "bow",
+        inputs: &[(BLOCK_WORKED_STICK, 2), (BLOCK_SINEW, 2)],
+        output: (crate::arms::BLOCK_BOW, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    // ...and the composite: the simple bow backed with sinew and bellied
+    // with bone, set in resin. **By hand, not at the joiner's bench**: a
+    // workshop row is a cheaper way to something a hand can make, and there
+    // is no other way to this one -- the bone and the resin are what "later"
+    // costs. **Its own bow, not an
+    // improvement worked onto the old one** -- the stave is taken apart and
+    // built again, so what comes out is new and unworn, and a worn bow is
+    // worth turning into one.
+    Recipe {
+        name: "composite bow",
+        inputs: &[(crate::arms::BLOCK_BOW, 1), (BLOCK_BONE, 2), (BLOCK_SINEW, 2), (BLOCK_RESIN, 1)],
+        output: (crate::arms::BLOCK_COMPOSITE_BOW, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    // **The heads**: knapped, carved or hammered. A flake is two points or a
+    // shattered flake, on the knife head's terms but kinder -- a small point
+    // is less to get wrong than a blade. A bone is three, carved. An ingot is
+    // six, cut and beaten cold with a hammer held for the work (`used_tool`).
+    //
+    // **Not at the kiln**, where every other metal thing is worked, and the
+    // reason is the kiln's own rule: a hearth infers its row from what is in
+    // the tray, and a bar alone is already hooks (copper) and nails (iron). A
+    // point is small enough to cut off a bar and beat to shape without the
+    // fire, and the hammer is what says so -- a bar and a hammer in the pack
+    // is a quiver's worth of heads.
+    Recipe {
+        name: "flint points",
+        inputs: &[(BLOCK_FLINT_FLAKE, 1)],
+        output: (crate::arms::BLOCK_FLINT_ARROWHEAD, 2),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.3,
+    },
+    Recipe {
+        name: "bone points",
+        inputs: &[(BLOCK_BONE, 1)],
+        output: (crate::arms::BLOCK_BONE_ARROWHEAD, 3),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "copper points",
+        inputs: &[(BLOCK_COPPER_INGOT, 1), (crate::types::BLOCK_STONE_HAMMER, 1)],
+        output: (crate::arms::BLOCK_COPPER_ARROWHEAD, 6),
+        station: Station::Hands,
+        returns: &[(crate::types::BLOCK_STONE_HAMMER, 1)],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "bronze points",
+        inputs: &[(BLOCK_BRONZE_INGOT, 1), (crate::types::BLOCK_STONE_HAMMER, 1)],
+        output: (crate::arms::BLOCK_BRONZE_ARROWHEAD, 6),
+        station: Station::Hands,
+        returns: &[(crate::types::BLOCK_STONE_HAMMER, 1)],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "iron points",
+        inputs: &[(BLOCK_IRON_INGOT, 1), (crate::types::BLOCK_STONE_HAMMER, 1)],
+        output: (crate::arms::BLOCK_IRON_ARROWHEAD, 6),
+        station: Station::Hands,
+        returns: &[(crate::types::BLOCK_STONE_HAMMER, 1)],
+        failure: 0.0,
+    },
+    // **An arrow is a head, a stick split in two, and a feather each.** The
+    // feather is why a bird is worth the chase: without fletching a shaft
+    // tumbles, and the grouse off the forest floor is the only place a
+    // stone-age hand gets one.
+    Recipe {
+        name: "flint arrows",
+        inputs: &[(crate::arms::BLOCK_FLINT_ARROWHEAD, 2), (BLOCK_STICK, 1), (crate::types::BLOCK_FEATHER, 2)],
+        output: (crate::arms::BLOCK_FLINT_ARROW, 2),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "bone arrows",
+        inputs: &[(crate::arms::BLOCK_BONE_ARROWHEAD, 2), (BLOCK_STICK, 1), (crate::types::BLOCK_FEATHER, 2)],
+        output: (crate::arms::BLOCK_BONE_ARROW, 2),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "copper arrows",
+        inputs: &[(crate::arms::BLOCK_COPPER_ARROWHEAD, 2), (BLOCK_STICK, 1), (crate::types::BLOCK_FEATHER, 2)],
+        output: (crate::arms::BLOCK_COPPER_ARROW, 2),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "bronze arrows",
+        inputs: &[(crate::arms::BLOCK_BRONZE_ARROWHEAD, 2), (BLOCK_STICK, 1), (crate::types::BLOCK_FEATHER, 2)],
+        output: (crate::arms::BLOCK_BRONZE_ARROW, 2),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "iron arrows",
+        inputs: &[(crate::arms::BLOCK_IRON_ARROWHEAD, 2), (BLOCK_STICK, 1), (crate::types::BLOCK_FEATHER, 2)],
+        output: (crate::arms::BLOCK_IRON_ARROW, 2),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    // **Fly agaric on an arrow**: the spear's paste, one toadstool an arrow
+    // rather than two a spear, because an arrow carries it for three hits
+    // (`arms::POISON_DOSES`) and the spear for one -- and because an arrow
+    // is a thing that is loosed, missed with and lost, where the spear stays
+    // in the hand. The same kind of row as the spear's: it works the arrow it
+    // takes and hands it back smeared, one arrow at a time, and an arrow that
+    // has spent a dose or two is the one it picks first (`worked_slot`).
+    Recipe {
+        name: "venom flint",
+        inputs: &[(crate::arms::BLOCK_FLINT_ARROW, 1), (BLOCK_TOADSTOOL, 1)],
+        output: (crate::arms::BLOCK_FLINT_ARROW | ((crate::arms::POISON_DOSES as BlockId) << crate::types::VARIANT_SHIFT), 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "venom bone",
+        inputs: &[(crate::arms::BLOCK_BONE_ARROW, 1), (BLOCK_TOADSTOOL, 1)],
+        output: (crate::arms::BLOCK_BONE_ARROW | ((crate::arms::POISON_DOSES as BlockId) << crate::types::VARIANT_SHIFT), 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "venom copper",
+        inputs: &[(crate::arms::BLOCK_COPPER_ARROW, 1), (BLOCK_TOADSTOOL, 1)],
+        output: (crate::arms::BLOCK_COPPER_ARROW | ((crate::arms::POISON_DOSES as BlockId) << crate::types::VARIANT_SHIFT), 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "venom bronze",
+        inputs: &[(crate::arms::BLOCK_BRONZE_ARROW, 1), (BLOCK_TOADSTOOL, 1)],
+        output: (crate::arms::BLOCK_BRONZE_ARROW | ((crate::arms::POISON_DOSES as BlockId) << crate::types::VARIANT_SHIFT), 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "venom iron",
+        inputs: &[(crate::arms::BLOCK_IRON_ARROW, 1), (BLOCK_TOADSTOOL, 1)],
+        output: (crate::arms::BLOCK_IRON_ARROW | ((crate::arms::POISON_DOSES as BlockId) << crate::types::VARIANT_SHIFT), 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    // **The shields, by the ages.** Boards and a batten, lashed: the stone
+    // age's, and it turns most of a wolf. Rawhide shrunk over it: the one the
+    // tannery makes worth having. A bronze rim and boss: the one a smith
+    // makes. Each is the last with something added, so the ladder is a
+    // shield carried up it rather than three shields bought.
+    Recipe {
+        name: "wooden shield",
+        inputs: &[(BLOCK_PLANKS, 3), (BLOCK_WORKED_STICK, 1), (BLOCK_CORD, 1)],
+        output: (crate::arms::BLOCK_WOODEN_SHIELD, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hide shield",
+        inputs: &[(crate::arms::BLOCK_WOODEN_SHIELD, 1), (BLOCK_HIDE, 1), (BLOCK_SINEW, 1)],
+        output: (crate::arms::BLOCK_HIDE_SHIELD, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "bound shield",
+        inputs: &[(crate::arms::BLOCK_HIDE_SHIELD, 1), (BLOCK_BRONZE_INGOT, 2), (crate::types::BLOCK_STONE_HAMMER, 1)],
+        output: (crate::arms::BLOCK_BOUND_SHIELD, 1),
+        station: Station::Hands,
+        returns: &[(crate::types::BLOCK_STONE_HAMMER, 1)],
+        failure: 0.0,
+    },
+    // **A club is a log with the knot left on.** The cheapest weapon in the
+    // game and the slowest, and the one that knocks a shield aside
+    // (`combat::knocks_guard`): what a stone-age hand brings to a fight with
+    // somebody who has a shield and it does not.
+    Recipe {
+        name: "club",
+        inputs: &[(BLOCK_LOG, 1)],
+        output: (crate::arms::BLOCK_CLUB, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
     },
 ];
 
@@ -5855,12 +6067,19 @@ mod tests {
                 // becoming something else on its own (`ferment`) -- and the
                 // three things set on the ground and left to work
                 // (`snare`, `pitfall`, `saltpan`), spent by the world.
+                // ...and the seventeenth: the arms -- a bow spent by shooting,
+                // an arrow by being shot, a shield by the blows it turns, a
+                // club by the ones it lands (`arms`). The heads are not here:
+                // an arrow is what they are for.
+                let is_arm = crate::arms::ALL.contains(&crate::types::block_kind(r.output.0))
+                    && !crate::arms::is_arrowhead(r.output.0);
                 let is_working = crate::ferment::is_working(r.output.0)
                     || crate::snare::is_snare(r.output.0)
                     || crate::saltpan::is_pan(r.output.0)
                     || crate::types::block_kind(r.output.0) == crate::types::BLOCK_PIT_COVER;
                 assert!(
                     is_tool
+                        || is_arm
                         || is_working
                         || is_tack
                         || is_instrument
@@ -6342,7 +6561,9 @@ mod tests {
         // a player losing an ingot to a die, and this is where that is
         // refused.
         for r in RECIPES {
-            let knaps = matches!(r.name, "knife head" | "flint flakes");
+            // ...and the arrowheads, which are the same blow at a smaller
+            // point (`arms`): a flake that shatters under the last tap.
+            let knaps = matches!(r.name, "knife head" | "flint flakes" | "flint points");
             assert_eq!(r.failure > 0.0, knaps, "{} has a failure chance of {}", r.name, r.failure);
             assert!((0.0..1.0).contains(&r.failure), "{} can never succeed", r.name);
         }
@@ -7404,7 +7625,16 @@ mod tests {
                         | BLOCK_IRON_INGOT
                 )
             });
-            if metal {
+            // **A bar beaten cold under a hammer is not smelting**, and the
+            // rows that do it say so by holding one (`used_tool`): an
+            // arrowhead cut off a bar, a rim beaten round a shield (`arms`).
+            // Nothing in them melts, so nothing in them needs the kiln -- and
+            // the kiln could not take them anyway, because a bar alone in its
+            // tray is already hooks and nails.
+            let cold = used_tool(r).is_some_and(|tool| {
+                TOOL_LADDERS[0].contains(&crate::types::block_kind(tool))
+            });
+            if metal && !cold {
                 assert_ne!(r.station, Station::Hands, "{} is smelted in a meadow", r.name);
             }
         }

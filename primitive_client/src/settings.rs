@@ -729,6 +729,19 @@ pub enum Emits {
     /// sprint button is under the other thumb, and a careful dig is held for
     /// three seconds with the one that aims.
     Uproot,
+    /// **The shield, held up for as long as the thumb is on it.** Not a key:
+    /// on a keyboard the shield is V (`keybinds::Action::Guard`), and a
+    /// button that emitted V would stop raising the shield the day the
+    /// player moved it -- which is fine for a key the player chose and wrong
+    /// for a button that exists *because* of the shield. Read by the arms as
+    /// a level (`frame::arms::Thumbs`), and **on the glass only while there
+    /// is a shield in the belt** (`touch::Touch::set_holding`).
+    Guard,
+    /// **The bow: held draws, lifted looses**, aimed where the camera looks,
+    /// and a thumb that slides while it holds turns the camera -- so one
+    /// finger draws, aims and shoots. On the glass only while a bow is in
+    /// the hand.
+    Draw,
 }
 
 impl Emits {
@@ -775,6 +788,8 @@ impl Emits {
             // font has a full stop and no ellipsis glyph -- see
             // `texture::GLYPHS` -- so it is three of them.
             Emits::More => "...",
+            Emits::Guard => "SHIELD",
+            Emits::Draw => "BOW",
             Emits::Key(key) => crate::ui::keybinds::key_name(key),
         }
     }
@@ -801,6 +816,8 @@ impl Emits {
             Emits::Key(Key::KeyI) => Msg::ThumbPack,
             Emits::Key(Key::KeyM) => Msg::ThumbMap,
             Emits::Uproot => Msg::ThumbUproot,
+            Emits::Guard => Msg::ThumbGuard,
+            Emits::Draw => Msg::ThumbDraw,
             _ => return self.label(),
         };
         language.text(msg)
@@ -1136,6 +1153,12 @@ impl Default for TouchLayout {
             },
             // ## Dig up, held -- and drawn only at a plant that can be
             //
+            // **One step above SHIELD, not level with JUMP.** It was level with
+            // JUMP when it was made, in the same days BOW was put there too; a
+            // bow in the hand and the crosshair on a fern would have drawn the
+            // two buttons on one spot, and the layout editor, which shows every
+            // button always, drew them so every time it opened.
+            //
             // **Beside JUMP, toward the middle, under the aiming thumb**,
             // because that is the thumb that holds a dig: a careful dig is
             // the swing held three times as long, at the thing in the
@@ -1151,8 +1174,36 @@ impl Default for TouchLayout {
             // small one starts the dig over.
             Spot {
                 emits: Emits::Uproot,
+                corner: Corner::TopRight,
+                inset: (MARGIN + BUTTON, MARGIN + BUTTON + GAP),
+                in_wheel: false,
+                radius: BUTTON,
+            },
+            // ## The shield and the bow: beside the thumb that fights
+            //
+            // **On the glass only while there is something to raise or to
+            // draw** (`touch::Touch::set_holding`): a shield in the belt puts
+            // SHIELD up, a bow in the hand puts BOW up, and without them the
+            // glass is as it was. Beside JUMP and PACK rather than on the
+            // left, because both *aim* -- a thumb on them turns the camera as
+            // it holds (`touch::aims`) -- and aiming is the right thumb's
+            // work: the left keeps the stick, so a player can back away from
+            // a wolf with the shield up, or stand and draw with the other.
+            // In the column beside JUMP's, BOW level with it and SHIELD
+            // level with PACK, at the spacing the column already keeps. Not
+            // a column further in: on a phone held upright that is the
+            // stick's ring (`no_two_controls_are_drawn_on_top_of_one_another`).
+            Spot {
+                emits: Emits::Draw,
                 corner: Corner::BottomRight,
                 inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
+                in_wheel: false,
+                radius: BUTTON,
+            },
+            Spot {
+                emits: Emits::Guard,
+                corner: Corner::BottomRight,
+                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON + GAP),
                 in_wheel: false,
                 radius: BUTTON,
             },
@@ -1195,7 +1246,7 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 9;
+    pub const BUTTONS: usize = 11;
 
     /// Whether two arrangements are the same one.
     ///
