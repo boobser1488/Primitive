@@ -942,6 +942,50 @@ impl Server {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).bear_young(mother)
     }
 
+    /// Where a living animal is for a blow or an arrow, for a scenario aiming
+    /// at its legs (`animals::Pose`).
+    pub fn animal_pose(&self, id: primitive_shared::protocol::EntityId) -> Option<logic::animals::Pose> {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).pose(id)
+    }
+
+    /// What has been done to a living animal's body, for a scenario that
+    /// lamed it (`animals::Wounds`).
+    pub fn animal_wounds(&self, id: primitive_shared::protocol::EntityId) -> Option<logic::animals::Wounds> {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).wounds(id)
+    }
+
+    /// Every arrow in the world, as the server has it: where its point is,
+    /// which way it is going, and whether it has stopped.
+    pub fn arrows(&self) -> Vec<((f64, f64, f64), [f32; 3], bool)> {
+        self.ctx
+            .arrows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .states()
+            .into_iter()
+            .filter_map(|state| match state.kind {
+                primitive_shared::protocol::EntityKind::Arrow { velocity, stuck, .. } => {
+                    Some(((state.x, state.y, state.z), velocity, stuck))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The sky's weather now, for a client-side flight that has to feel the
+    /// wind the server's does (`raft::wind`).
+    pub fn weather(&self) -> primitive_shared::weather::Weather {
+        self.ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather()
+    }
+
+    /// How long the player called `name` is still ill, for a scenario about
+    /// a poisoned point.
+    pub fn sick_for_of(&self, name: &str) -> Option<f32> {
+        let handle = self.named(name)?;
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        Some(state.vitals.sick_for())
+    }
+
     /// Where every animal of `species` is, for a scenario counting wolves.
     pub fn animals_of(&self, species: primitive_shared::animals::Species) -> Vec<(f32, f32, f32)> {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).positions_of(species)

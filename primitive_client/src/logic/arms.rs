@@ -30,7 +30,7 @@ use glam::Vec3;
 use primitive_shared::archery::{Flight, Landed};
 use primitive_shared::arms;
 use primitive_shared::injury::Part;
-use primitive_shared::protocol::{ClientMessage, EntityId, PlayerId, ServerMessage};
+use primitive_shared::protocol::{ClientMessage, ServerMessage};
 use primitive_shared::types::BlockId;
 
 /// How long the view's jolt from a blow lasts, in seconds.
@@ -55,17 +55,6 @@ pub struct Predicted {
     pub block: BlockId,
     /// Seconds since it stopped, if it has.
     pub landed: Option<f32>,
-}
-
-/// Somebody near, struck: who, where on them, whether a shield took it,
-/// and how long ago.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Flinch {
-    pub player: Option<PlayerId>,
-    pub entity: Option<EntityId>,
-    pub part: Part,
-    pub blocked: bool,
-    pub age: f32,
 }
 
 /// What the hands want this frame, read off the keys, the buttons on the
@@ -130,8 +119,6 @@ pub struct Arms {
     pub jolt: Option<(Part, bool, f32)>,
     /// A shove still to be put on the body's velocity, once.
     pub shove: Option<Vec3>,
-    /// Bodies near that were struck, for their flinch.
-    pub flinches: Vec<Flinch>,
     /// Arrow impacts heard, for the sound: where, and what it went into.
     pub impacts: Vec<(Vec3, u8)>,
     /// The phase of the arms' tremble at a draw held too long.
@@ -191,7 +178,7 @@ impl Arms {
 
     /// Reads what the server said about this player's own arms. Answers
     /// whether the message was one of these.
-    pub fn told(&mut self, message: &ServerMessage, my_id: PlayerId, now: Instant) -> bool {
+    pub fn told(&mut self, message: &ServerMessage, now: Instant) -> bool {
         match *message {
             ServerMessage::Struck { part, blocked, dazed, guard_down, shove, disarmed: _ } => {
                 let part = Part::from_index(usize::from(part)).unwrap_or(Part::Torso);
@@ -220,16 +207,11 @@ impl Arms {
                 }
                 true
             }
-            ServerMessage::Flinch { player, entity, part, blocked } => {
-                // The struck is told `Struck`; their own flinch is the jolt.
-                if player == Some(my_id) {
-                    return true;
-                }
-                let part = Part::from_index(usize::from(part)).unwrap_or(Part::Torso);
-                self.flinches.retain(|f| !(f.player == player && f.entity == entity));
-                self.flinches.push(Flinch { player, entity, part, blocked, age: 0.0 });
-                true
-            }
+            // **Somebody else's flinch is their body's**, not these arms':
+            // the frame hands it to the figure or the animal it happened to
+            // (`RemotePlayers::flinch`, `Entities::flinch`), and the struck
+            // player's own is the jolt above.
+            ServerMessage::Flinch { .. } => true,
             ServerMessage::ArrowStruck { x, y, z, into } => {
                 self.impacts.push((Vec3::new(x, y, z), into));
                 true
@@ -249,10 +231,6 @@ impl Arms {
     /// finger that was lifted and never told the glass.
     pub fn step(&mut self, dt: f32, now: Instant, wants: Wants, stamina: &mut crate::logic::stamina::Stamina) -> Vec<Order> {
         let mut orders = Vec::new();
-        for flinch in &mut self.flinches {
-            flinch.age += dt;
-        }
-        self.flinches.retain(|f| f.age < FLINCH_SECONDS);
         if let Some((part, blocked, age)) = self.jolt {
             let age = age + dt;
             self.jolt = (age < JOLT_SECONDS).then_some((part, blocked, age));
@@ -401,14 +379,25 @@ impl Arms {
         self.shove.take()
     }
 
-    /// The last flinch seen on a body, if it is still going: part, whether a
-    /// shield took it, and 0..1 of the way through. What a scenario reads to
-    /// say that both players saw the same blow.
-    pub fn flinch_seen(&self, player: Option<PlayerId>, entity: Option<EntityId>) -> Option<(Part, bool, f32)> {
-        self.flinches
-            .iter()
-            .find(|f| f.player == player && f.entity == entity)
-            .map(|f| (f.part, f.blocked, f.age / FLINCH_SECONDS))
+    /// The view's jolt from the last blow taken, as (yaw, pitch) in radians:
+    /// a head knocked back and aside, a body shoved, a leg buckling the view
+    /// down, a shield arm rocked. Applied by the frame as the change since
+    /// the last frame, like the sway, so it comes back to where the eye was.
+    pub fn jolt_offset(&self) -> (f32, f32) {
+        let Some((part, blocked, age)) = self.jolt else { return (0.0, 0.0) };
+        let k = (std::f32::consts::PI * (age / JOLT_SECONDS).clamp(0.0, 1.0)).sin();
+        let (yaw, pitch) = if blocked {
+            (0.01, -0.02)
+        } else {
+            match part {
+                Part::Head => (0.06, 0.09),
+                Part::Torso => (0.02, 0.03),
+                Part::LeftArm => (-0.03, 0.0),
+                Part::RightArm => (0.03, 0.0),
+                Part::LeftLeg | Part::RightLeg => (0.0, -0.05),
+            }
+        };
+        (yaw * k, pitch * k)
     }
 }
 
@@ -501,7 +490,6 @@ mod tests {
         // Knocked aside by a club.
         arms.told(
             &ServerMessage::Struck { part: 2, blocked: true, dazed: 0.0, guard_down: 1.6, shove: [0.0; 3], disarmed: false },
-            1,
             now,
         );
         assert!(!arms.is_guarding());

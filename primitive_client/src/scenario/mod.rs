@@ -142,6 +142,10 @@ use crate::ui::{chest_screen::ChestScreen, death::DeathScreen, station_screen::S
 use crate::{Arrivals, Cut, DigSignal, Meal, MeshQueueSet};
 
 mod tests;
+// The fight: the bow, the shield, where a blow lands, two players on one
+// server seeing the same blow. See `combat_tests`.
+#[cfg(test)]
+mod combat_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -1050,11 +1054,8 @@ impl Scenario {
     /// **One frame of the shield and the bow, through the frame's own**
     /// (`frame::arms::step`), before the hands, as `run` has it.
     fn step_arms(&mut self) {
-        let wind = primitive_shared::raft::wind(
-            self.server().world_days(),
-            primitive_shared::weather::Weather::Clear,
-        )
-        .vector();
+        // The sky the server has, which is what `run` has from `WeatherSync`.
+        let wind = primitive_shared::raft::wind(self.server().world_days(), self.server().weather()).vector();
         crate::frame::arms::step(
             FRAME,
             self.now(),
@@ -1290,10 +1291,10 @@ impl Scenario {
                     if let Some(id) = entity {
                         self.sim.flinch(*id, part);
                     }
-                    self.arms.told(&message, self.welcome.your_id, self.now());
+                    self.arms.told(&message, self.now());
                 }
                 ServerMessage::Struck { .. } | ServerMessage::ArrowStruck { .. } => {
-                    self.arms.told(&message, self.welcome.your_id, self.now());
+                    self.arms.told(&message, self.now());
                 }
                 ServerMessage::Entities { states, .. } => {
                     if let Some(riding) = self.horseback.as_mut() {

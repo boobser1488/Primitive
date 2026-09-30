@@ -71,13 +71,16 @@ pub fn step(
     }
     let power = arms.draw_power();
     let sway_before = arms.sway();
+    let jolt_before = arms.jolt_offset();
     let orders = arms.step(dt, now, wants, stamina);
     // The tremble, as a turn of the view: the point wanders because the
     // arms do. Applied as the change since last frame, so it never walks
-    // the aim off by itself.
+    // the aim off by itself. ...and the jolt of a blow taken, on the same
+    // terms: the head knocked aside and back to where it was looking.
     let sway = arms.sway();
-    camera.yaw += sway.0 - sway_before.0;
-    camera.pitch += sway.1 - sway_before.1;
+    let jolt = arms.jolt_offset();
+    camera.yaw += sway.0 - sway_before.0 + jolt.0 - jolt_before.0;
+    camera.pitch += sway.1 - sway_before.1 + jolt.1 - jolt_before.1;
     let look = camera.forward();
     for order in orders {
         if order == Order::Loose {

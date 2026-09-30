@@ -749,15 +749,15 @@ const ARMS_FOLLOW_PER_SEC: f32 = 12.0;
 /// low enough to see over, big enough to be the thing between the eye and
 /// the boar. The shield is the item's own picture given thickness
 /// (`item_model`), turned square to the eye.
-const SHIELD_RAISED: Vec3 = Vec3::new(-0.28, -0.22, -0.62);
+const SHIELD_RAISED: Vec3 = Vec3::new(-0.36, -0.26, -0.74);
 /// ...and where it starts from, below the frame.
 const SHIELD_LOWERED: Vec3 = Vec3::new(-0.42, -0.95, -0.55);
-const SHIELD_SCALE: f32 = 0.62;
+const SHIELD_SCALE: f32 = 0.46;
 
 /// A drawn bow, in view space: the stave upright in the middle, a little
 /// left of the crosshair so the arrow on its right runs under it.
-const BOW_DRAWN: Vec3 = Vec3::new(-0.05, -0.12, -0.72);
-const BOW_SCALE: f32 = 0.95;
+const BOW_DRAWN: Vec3 = Vec3::new(-0.1, -0.1, -0.95);
+const BOW_SCALE: f32 = 0.55;
 
 /// **A rod drawn back while the cast is wound up, and whipped forward when
 /// it is let go.** The throw used to be a bar under the crosshair and nothing

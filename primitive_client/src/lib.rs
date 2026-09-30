@@ -5293,7 +5293,7 @@ fn drain_network(
                 entities.flinch(id, part);
             }
         }
-        if arms.told(&msg, my_id, Instant::now()) {
+        if arms.told(&msg, Instant::now()) {
             continue;
         }
         match msg {

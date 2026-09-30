@@ -1,0 +1,351 @@
+//! The fight, played: a bow drawn and let go on the use button and on the
+//! glass, a shield held up with its key and its button, a blow at a head, a
+//! leg and an arm, a thrust lost to a punch in its wind-up -- and two players
+//! on one server who have to see the same blow land in the same place.
+//!
+//! Through the frame's own `frame::arms` and `frame::hands`, the server's own
+//! arrows and anticheat, and nothing invented here: see the module note on
+//! `scenario` for why a copy of the bow would be a bow the game does not have.
+
+use super::*;
+use primitive_shared::arms;
+use primitive_shared::injury::Part;
+use primitive_shared::types as t;
+
+fn no_corrections(s: &Scenario) {
+    assert!(s.corrections.is_empty(), "the server corrected the player: {:?}", s.corrections);
+}
+
+/// The eye of a scenario's player, in the world.
+fn eye(s: &Scenario) -> DVec3 {
+    s.player.eye_position()
+}
+
+/// Holds the use button for `seconds`, then lets go: a draw and a loose.
+fn draw_and_loose(s: &mut Scenario, seconds: f32) {
+    s.press_use(true);
+    s.seconds(seconds);
+    s.press_use(false);
+    s.frames(2);
+}
+
+/// The primary button held for `frames` frames, as a mouse held down.
+fn swing(s: &mut Scenario, frames: u32) {
+    s.input.mouse_grabbed = true;
+    s.input.breaking = true;
+    s.frames(frames);
+    s.input.breaking = false;
+}
+
+/// Every `Struck` this client was sent: the part, whether the shield took it,
+/// the daze.
+fn blows_taken(s: &Scenario) -> Vec<(Part, bool, f32)> {
+    s.heard
+        .iter()
+        .filter_map(|m| match m {
+            ServerMessage::Struck { part, blocked, dazed, .. } => {
+                Some((Part::from_index(usize::from(*part)).unwrap_or(Part::Torso), *blocked, *dazed))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every flinch this client saw on somebody else.
+fn flinches_seen(s: &Scenario, of: primitive_shared::protocol::PlayerId) -> Vec<(Part, bool)> {
+    s.heard
+        .iter()
+        .filter_map(|m| match m {
+            ServerMessage::Flinch { player: Some(who), part, blocked, .. } if *who == of => {
+                Some((Part::from_index(usize::from(*part)).unwrap_or(Part::Torso), *blocked))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// An archer on the field with a bow in hand and `arrows` of `arrow`.
+fn an_archer(s: &mut Scenario, arrow: t::BlockId, arrows: u32) {
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.give(arms::BLOCK_BOW, 1);
+    s.give(arrow, arrows);
+    s.select(arms::BLOCK_BOW);
+}
+
+#[test]
+fn an_arrow_drawn_and_let_go_flies_an_arc_and_a_storm_carries_it_downwind() {
+    let mut s = Scenario::new();
+    an_archer(&mut s, arms::BLOCK_FLINT_ARROW, 4);
+    let flight = |s: &mut Scenario, facing: f32| -> Vec<(f64, f64, f64)> {
+        s.face(facing);
+        s.camera.pitch = 0.15;
+        s.frames(2);
+        let before = s.inventory.count(arms::BLOCK_FLINT_ARROW);
+        draw_and_loose(s, 1.1);
+        assert!(s.until(1.0, |s| s.inventory.count(arms::BLOCK_FLINT_ARROW) < before), "the pack never gave up an arrow");
+        // The server's arrow, sampled every frame while it flies.
+        let mut path = Vec::new();
+        for _ in 0..240 {
+            s.frame();
+            let flying: Vec<_> = s.server().arrows().into_iter().filter(|(_, _, stuck)| !stuck).collect();
+            match flying.first() {
+                Some((at, _, _)) => path.push(*at),
+                None if !path.is_empty() => break,
+                None => {}
+            }
+        }
+        path
+    };
+
+    // A still morning: an arc -- up off a raised bow, then down, falling
+    // faster the longer it flies.
+    s.server().console_command("/weather clear");
+    let calm_wind = primitive_shared::raft::wind(s.server().world_days(), s.server().weather());
+    let across = calm_wind.toward + std::f32::consts::FRAC_PI_2;
+    let path = flight(&mut s, across);
+    assert!(path.len() > 10, "the arrow was seen in the air for {} frames", path.len());
+    let top = path.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+    assert!(top > path[0].1 + 0.3, "an arrow loosed upward never rose");
+    assert!(path.last().unwrap().1 < top - 0.5, "an arrow never came down");
+    let start = path[0];
+    let travelled = ((path.last().unwrap().0 - start.0).powi(2) + (path.last().unwrap().2 - start.2).powi(2)).sqrt();
+    assert!(travelled > 12.0, "a full draw carried {travelled} blocks");
+
+    // Sideways drift, measured across the line it was shot along, toward
+    // where the wind blows.
+    let drift = |path: &[(f64, f64, f64)], wind_toward: f32, shot: f32| {
+        let end = path.last().unwrap();
+        let (dx, dz) = (end.0 - path[0].0, end.2 - path[0].2);
+        let (ws, wc) = wind_toward.sin_cos();
+        let (ss, sc) = shot.sin_cos();
+        // The part of the wind across the shot, and the shot's own sideways.
+        let side = (f64::from(-ss), f64::from(sc));
+        let wind_side = f64::from(wc) * side.0 + f64::from(ws) * side.1;
+        (dx * side.0 + dz * side.1) * wind_side.signum()
+    };
+    let calm = drift(&path, calm_wind.toward, across);
+
+    s.server().console_command("/weather storm");
+    s.seconds(0.2);
+    let storm_wind = primitive_shared::raft::wind(s.server().world_days(), s.server().weather());
+    let across = storm_wind.toward + std::f32::consts::FRAC_PI_2;
+    let path = flight(&mut s, across);
+    let stormy = drift(&path, storm_wind.toward, across);
+    assert!(stormy > 0.3, "a storm across the shot moved the arrow {stormy} blocks downwind");
+    assert!(
+        stormy > calm * f64::from(storm_wind.strength / calm_wind.strength.max(1e-3)) * 0.5 || stormy > calm + 0.2,
+        "the storm carried it {stormy} and the calm {calm}"
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn the_bow_button_on_the_glass_draws_and_looses_where_the_camera_looks() {
+    let mut s = Scenario::new();
+    an_archer(&mut s, arms::BLOCK_BONE_ARROW, 2);
+    s.face(0.0);
+    s.camera.pitch = 0.1;
+    s.frames(2);
+    // The thumb on BOW, held, and lifted -- no mouse at all.
+    s.input.mouse_grabbed = false;
+    s.thumbs.draw = true;
+    s.seconds(0.6);
+    assert!(s.arms.draw_power().is_some_and(|p| p > 0.4), "the bow button drew nothing: {:?}", s.arms.draw_power());
+    s.thumbs.draw = false;
+    s.frames(2);
+    assert!(
+        s.until(2.0, |s| !s.server().arrows().is_empty()),
+        "the bow button was let go and no arrow flew"
+    );
+    let (_, velocity, _) = s.server().arrows()[0];
+    assert!(velocity[0] > 0.0 && velocity[2].abs() < velocity[0] * 0.2, "the arrow flew {velocity:?}, not where the camera looked");
+    no_corrections(&s);
+}
+
+#[test]
+fn an_arrow_in_a_deers_leg_lames_it() {
+    let mut s = Scenario::new();
+    an_archer(&mut s, arms::BLOCK_FLINT_ARROW, 3);
+    let (x0, z) = FIELD;
+    // The string drawn first, and the deer put in front of it after: a deer
+    // that watched a person draw a bow at it for a second would be over the
+    // next hill, which is the whole point of the leg shot and no part of
+    // testing it.
+    s.face(0.0);
+    s.press_use(true);
+    s.seconds(1.0);
+    let deer = s
+        .server()
+        .spawn_animal(primitive_shared::animals::Species::Deer, (x0 as f32 + 5.5, GROUND as f32 + 1.0, z as f32 + 0.5))
+        .expect("a deer");
+    s.frames(2);
+    let pose = s.server().animal_pose(deer).expect("the deer stands");
+    // Low on it, and a little above the point to allow for the drop.
+    let target = DVec3::new(pose.centre.0, pose.centre.1 - f64::from(pose.half.1) * 0.62, pose.centre.2);
+    s.look_at(target);
+    s.frame();
+    s.press_use(false);
+    s.frames(2);
+    let lamed = s.until(3.0, |s| s.server().animal_wounds(deer).is_some_and(|w| w.lame() > 0.2));
+    assert!(lamed, "an arrow at a deer's legs left it walking: {:?}", s.server().animal_wounds(deer));
+    no_corrections(&s);
+}
+
+#[test]
+fn two_players_see_one_arrow_turned_by_a_shield_and_the_next_one_in_the_back() {
+    let mut archer = Scenario::new();
+    let mut target = archer.join("target");
+    let (x0, z) = FIELD;
+    target.stand_at(feet_on(x0 + 8, z));
+    an_archer(&mut archer, arms::BLOCK_FLINT_ARROW, 6);
+    target.give(arms::BLOCK_WOODEN_SHIELD, 1);
+    // The target faces the archer and holds the shield up with its button.
+    target.face(std::f32::consts::PI);
+    target.thumbs.guard = true;
+    target.frames(5);
+    assert!(target.arms.is_guarding(), "the shield button raised nothing");
+    let target_id = target.welcome.your_id;
+    let chest = |t: &Scenario| DVec3::new(t.feet().x, t.feet().y + 1.2, t.feet().z);
+
+    archer.look_at(chest(&target));
+    archer.press_use(true);
+    archer.until_both(&mut target, 1.0, |_, _| false);
+    archer.press_use(false);
+    let turned = archer.until_both(&mut target, 3.0, |_, t| !blows_taken(t).is_empty());
+    assert!(turned, "an arrow at a raised shield reached nobody");
+    let (_, blocked, _) = blows_taken(&target)[0];
+    assert!(blocked, "the shield was up and facing the arrow and did not take it");
+    assert!(
+        archer.until_both(&mut target, 1.0, |a, _| !flinches_seen(a, target_id).is_empty()),
+        "the archer never saw the arrow land"
+    );
+    assert!(flinches_seen(&archer, target_id)[0].1, "the archer saw a hit where the target felt a shield");
+
+    // The target turns their back, shield still up: the next arrow goes in.
+    target.face(0.0);
+    target.frames(5);
+    let health_before = target.health;
+    archer.look_at(chest(&target));
+    archer.press_use(true);
+    archer.until_both(&mut target, 1.0, |_, _| false);
+    archer.press_use(false);
+    let hit = archer.until_both(&mut target, 3.0, |_, t| blows_taken(t).len() >= 2);
+    assert!(hit, "the second arrow reached nobody");
+    let (part, blocked, _) = blows_taken(&target)[1];
+    assert!(!blocked, "a shield turned an arrow in the back");
+    assert!(archer.until_both(&mut target, 2.0, |_, t| t.health < health_before), "an arrow in the back cost nothing");
+    // ...and the archer saw it land where the target felt it.
+    assert!(archer.until_both(&mut target, 1.0, |a, _| flinches_seen(a, target_id).len() >= 2));
+    let seen = flinches_seen(&archer, target_id)[1];
+    assert_eq!(seen, (part, false), "the archer saw the arrow land somewhere the target did not feel it");
+    no_corrections(&archer);
+    no_corrections(&target);
+}
+
+#[test]
+fn a_spear_at_the_head_dazes_and_one_at_the_shin_lames_and_both_players_see_where() {
+    let mut striker = Scenario::new();
+    let mut struck = striker.join("struck");
+    let (x0, z) = FIELD;
+    striker.stand_at(feet_on(x0, z));
+    struck.stand_at(feet_on(x0 + 3, z));
+    struck.face(std::f32::consts::PI);
+    striker.give(t::BLOCK_FLINT_SPEAR, 1);
+    striker.select(t::BLOCK_FLINT_SPEAR);
+    let struck_id = struck.welcome.your_id;
+    // Both sides agree where the other is before anyone swings.
+    striker.until_both(&mut struck, 1.0, |_, _| false);
+
+    let head = DVec3::new(struck.feet().x, struck.feet().y + 1.62, struck.feet().z);
+    striker.look_at(head);
+    swing(&mut striker, 2);
+    let landed = striker.until_both(&mut struck, 3.0, |_, s| !blows_taken(s).is_empty());
+    assert!(landed, "a thrust at a head in reach landed on nobody");
+    let (part, _, dazed) = blows_taken(&struck)[0];
+    assert_eq!(part, Part::Head, "a thrust at the head landed on the {part:?}");
+    assert!(dazed > 0.0, "a spear in the head dazed nobody");
+    assert!(struck.arms.is_dazed(struck.now()), "the struck player's own client did not reel");
+    assert!(striker.until_both(&mut struck, 1.0, |a, _| !flinches_seen(a, struck_id).is_empty()));
+    assert_eq!(flinches_seen(&striker, struck_id)[0].0, Part::Head, "the striker saw the head blow land elsewhere");
+
+    // A second, at the shin, when the spear is ready again.
+    striker.until_both(&mut struck, 1.2, |_, _| false);
+    let shin = DVec3::new(struck.feet().x, struck.feet().y + 0.4, struck.feet().z - 0.1);
+    striker.look_at(shin);
+    swing(&mut striker, 2);
+    let landed = striker.until_both(&mut struck, 3.0, |_, s| blows_taken(s).len() >= 2);
+    assert!(landed, "the thrust at the shin landed on nobody");
+    let (part, _, _) = blows_taken(&struck)[1];
+    assert!(matches!(part, Part::LeftLeg | Part::RightLeg), "a thrust at the shin landed on the {part:?}");
+    assert!(
+        striker.until_both(&mut struck, 2.0, |_, s| s.body.injuries.speed_factor() < 1.0),
+        "a speared shin left the walk as it was"
+    );
+    no_corrections(&striker);
+    no_corrections(&struck);
+}
+
+#[test]
+fn a_thrust_whose_wind_up_is_punched_is_lost() {
+    let mut spearman = Scenario::new();
+    let mut boxer = spearman.join("boxer");
+    let (x0, z) = FIELD;
+    spearman.stand_at(feet_on(x0, z));
+    boxer.stand_at(feet_on(x0 + 2, z));
+    boxer.face(std::f32::consts::PI);
+    spearman.give(t::BLOCK_FLINT_SPEAR, 1);
+    spearman.select(t::BLOCK_FLINT_SPEAR);
+    spearman.until_both(&mut boxer, 1.0, |_, _| false);
+    let boxer_full = boxer.health;
+
+    // The spear is drawn back...
+    spearman.look_at(DVec3::new(boxer.feet().x, boxer.feet().y + 1.1, boxer.feet().z));
+    boxer.look_at(DVec3::new(spearman.feet().x, spearman.feet().y + 1.1, spearman.feet().z));
+    spearman.input.mouse_grabbed = true;
+    spearman.input.breaking = true;
+    spearman.frame();
+    spearman.input.breaking = false;
+    // ...and the boxer's fist lands before the point is out.
+    swing(&mut boxer, 1);
+    spearman.until_both(&mut boxer, 1.5, |_, _| false);
+    assert!(!blows_taken(&spearman).is_empty(), "the punch never reached the spearman");
+    assert_eq!(boxer.health, boxer_full, "a thrust struck in its wind-up still landed");
+    no_corrections(&spearman);
+    no_corrections(&boxer);
+}
+
+#[test]
+fn a_poisoned_arrow_makes_a_player_ill_and_what_falls_out_has_a_dose_fewer() {
+    let mut archer = Scenario::new();
+    let mut target = archer.join("target");
+    let (x0, z) = FIELD;
+    target.stand_at(feet_on(x0 + 6, z));
+    let smeared = arms::with_doses(arms::BLOCK_IRON_ARROW, arms::POISON_DOSES);
+    an_archer(&mut archer, smeared, 1);
+    archer.until_both(&mut target, 0.5, |_, _| false);
+    archer.look_at(DVec3::new(target.feet().x, target.feet().y + 1.1, target.feet().z));
+    archer.press_use(true);
+    archer.until_both(&mut target, 1.0, |_, _| false);
+    archer.press_use(false);
+    let hit = archer.until_both(&mut target, 3.0, |_, t| !blows_taken(t).is_empty());
+    assert!(hit, "the poisoned arrow reached nobody");
+    let ill = archer.server().sick_for_of("target").unwrap_or(0.0);
+    assert!(ill > 0.0, "fly agaric in the wound made nobody ill");
+    // What fell at the target's feet goes into their pack as they stand on
+    // it: the same arrow with a dose spent -- unless it broke.
+    target.seconds(1.5);
+    let carried: Vec<u8> = target
+        .inventory
+        .slots()
+        .iter()
+        .flatten()
+        .filter(|stack| t::block_kind(stack.block) == arms::BLOCK_IRON_ARROW)
+        .map(|stack| arms::arrow_doses(stack.block))
+        .collect();
+    assert!(
+        carried.is_empty() || carried == vec![arms::POISON_DOSES - 1],
+        "the arrow came back with {carried:?} doses on it"
+    );
+    no_corrections(&archer);
+}
