@@ -415,6 +415,13 @@ const CLIMB_BEATS: f32 = 1.4;
 /// How far a beating wing goes either side of the glide, in radians.
 const FLAP: f32 = 0.75;
 
+/// **How far over the back a wing is raised while it opens or folds**, in
+/// radians: most of the way to upright. A wing drawn from nothing to spread in
+/// a fifth of a second is a plate appearing; one that rises off the back and
+/// comes down to the stroke is a bird taking off -- and at the end of a
+/// landing the same wings go up and fold.
+const WINGS_RAISED: f32 = 1.35;
+
 /// The glide: wings held a little over level. A gull gliding on flat wings
 /// is a paper plane.
 const GLIDE: f32 = 0.1;
@@ -622,6 +629,15 @@ pub struct Motion {
     /// How far the legs reach, 0..1, eased on the client: see [`reach_of`].
     /// `None` is "work it out from the speed now".
     pub reach: Option<f32>,
+    /// **How far a bird's wings are open, 0..1**, eased on the client from
+    /// `Attitude::Flying` (`Entity::spread`): nought folded on the ground,
+    /// one spread. Between the two a spread wing is raised over the back --
+    /// up at the start of a take-off, up again at the end of a landing
+    /// before it folds -- which is what a bird does with them.
+    ///
+    /// `None` is the old reading, from the speed (`AIRBORNE_SPEED`), for a
+    /// test or a tool that poses one frame of a flight.
+    pub wings: Option<f32>,
 }
 
 impl Default for Motion {
@@ -654,6 +670,7 @@ impl Default for Motion {
             settled: 1.0,
             hip: 1.0,
             reach: None,
+            wings: None,
         }
     }
 }
@@ -699,6 +716,15 @@ pub fn head_carried(attitude: Attitude) -> f32 {
         Attitude::Startled => 0.45,
         // Held up out of the water, the chin on the surface.
         Attitude::Swimming => 0.3,
+        // Level: in the air the head is held against the body's pitch
+        // anyway (`build_parts`).
+        Attitude::Flying => 0.0,
+        // Drawn in and down: a turtle's head is inside the shell.
+        Attitude::Hiding => -0.4,
+        // Raised to strike: a snake's head up off the ground.
+        Attitude::Warning => 0.5,
+        // Down on what it holds.
+        Attitude::Gripping => -0.3,
     }
 }
 
@@ -1101,7 +1127,7 @@ pub(crate) fn build_parts(
     vertices: &mut Vec<crate::engine::mesh::Vertex>,
     indices: &mut Vec<u32>,
 ) {
-    let Motion { walked, speed, rise, beat, hurt, head, turning, flinch_side, age, youth, fallen, tack, gait, lie, glance, swim, settled, hip, reach } =
+    let Motion { walked, speed, rise, beat, hurt, head, turning, flinch_side, age, youth, fallen, tack, gait, lie, glance, swim, settled, hip, reach, wings } =
         motion;
     // **A young animal is the model laid out again at its size, in whole
     // texels** (`young`), not the model scaled: a fawn at six tenths of a deer
@@ -1157,7 +1183,26 @@ pub(crate) fn build_parts(
     let phase = walked * STRIDE;
     // **A bird in the air is a different drawing**: wings spread and
     // beating, legs tucked. See `GULL` and `AIRBORNE_SPEED`.
-    let aloft = species.flies() && speed > AIRBORNE_SPEED;
+    //
+    // **The wings answer to whether it is flying, the body to how fast.**
+    // The wings are out while the server says so (`Motion::wings`, from
+    // `Attitude::Flying`): open before the feet leave the ground, shut when
+    // they touch it. The tucked legs, the bank and the pitch still wait for
+    // the speed of flight, so a bird standing with its wings going out has
+    // its feet under it, and one flaring in over the branch has them down.
+    let fast = species.flies() && speed > AIRBORNE_SPEED;
+    let spread = match wings {
+        Some(open) if species.flies() => open.clamp(0.0, 1.0),
+        _ => {
+            if fast {
+                1.0
+            } else {
+                0.0
+            }
+        }
+    };
+    let wings_out = spread > 0.0;
+    let aloft = fast && wings_out;
     // How steeply it is going, and therefore how hard it is working: see
     // `flight_path`. Nought for everything that walks, so nothing below has
     // to ask twice whether this is a bird.
@@ -1279,7 +1324,7 @@ pub(crate) fn build_parts(
     let nod = head + phase.sin() * swing * 0.10 + fidget_nod;
 
     for part in model {
-        if !part.gait.shown(aloft) {
+        if !part.gait.shown(wings_out) {
             continue;
         }
         // The herd's stallion: the same boxes, a heavier neck and mane. See
@@ -1315,7 +1360,9 @@ pub(crate) fn build_parts(
             // under it, which is why it is given the pitch back. Not nodding
             // either -- there is no stride to nod to.
             Gait::Head if aloft => -pitch,
-            Gait::Wing(_) => flap,
+            // Raised over the back while they open or close, the beat once
+            // they are out (`Motion::wings`).
+            Gait::Wing(_) => WINGS_RAISED * (1.0 - spread) + (if aloft { flap } else { GLIDE }) * spread,
             // Stiff, when it is dead: the stride goes, the legs kick out as it
             // goes over and lock straight as it lands -- straight, because
             // that is how the carcass lies (`fallen_pose`, every swing

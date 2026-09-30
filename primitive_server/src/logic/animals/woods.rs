@@ -1467,10 +1467,23 @@ mod tests {
             let duck = animals.find(id).expect("duck");
             if let EntityKind::Animal { attitude, .. } = duck.state().kind {
                 dabbled |= attitude == Attitude::Feeding && duck.afloat;
+                // Its wings stay shut on the water, bob or no bob, unless it
+                // is going somewhere by air: a duck flies home.
+                let going = matches!(duck.mind, Mind::Flee | Mind::Homing | Mind::Soar);
+                assert!(attitude != Attitude::Flying || going, "a duck bobbing on its pond at {:?} has its wings open ({:?})", duck.at(), duck.mind);
             }
         }
+        // **Afloat in the last second, not on the last tick**: a duck sits on
+        // the water with its middle at the surface and bobs, and at the top of
+        // a bob its middle is out of it (`plunge`'s note) -- the last tick is
+        // as likely to be a bob as not.
+        let mut afloat = false;
+        for _ in 0..20 {
+            animals.step(&world, &far_off(), 0.05, NOON);
+            afloat |= animals.find(id).expect("duck").afloat;
+        }
         let duck = animals.find(id).expect("duck");
-        assert!(duck.afloat, "the duck is not on the water");
+        assert!(afloat, "the duck is not on the water");
         assert!(duck.at().0 > 4.0, "the duck walked out of its pond");
         let middle = duck.at().1 + Species::Duck.height() * 0.5;
         assert!((20.8..22.4).contains(&middle), "the duck floats at {middle:.2}, not at the surface");

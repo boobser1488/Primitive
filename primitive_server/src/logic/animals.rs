@@ -394,6 +394,25 @@ const MIN_AIRSPEED: f32 = 2.0;
 /// second squared.
 const TAKE_OFF_ACCEL: f32 = 10.0;
 
+/// **How long a bird stands with its wings opening before it goes**, in
+/// seconds.
+///
+/// "Птицы складывают и раскрывают крылья не в момент посадки и взлёта": the
+/// client drew the wings from the speed, so a flushed grouse was off the
+/// ground and a block up before it was fast enough to have any, and a gull
+/// coming in slowed under the line in the air and dropped the last of the way
+/// shut. A bird opens its wings *and then* jumps; so it does here: an animal
+/// that wants the air (`Mind::Flee`, `Homing`, `Soar`) and has its feet down
+/// spends this long on them with its wings going out -- `Attitude::Flying`
+/// from the first tick of it -- before the lift and the run begin. A third
+/// of a second: long enough for the client to open them before the feet
+/// leave the ground (`entities::WINGS_OPEN`), short enough that a grouse
+/// flushed from under a player's feet still bursts.
+///
+/// What it costs is that third of a second, and it is a true one: a bird on
+/// the ground is caught in the moment it spreads to go.
+const WINGS_OPEN_SECONDS: f32 = 0.3;
+
 /// How fast a bird's climb or sink can change, in blocks a second squared --
 /// and a gull's plunge, which is a fold of the wings and far harder.
 const LIFT_ACCEL: f32 = 9.0;
@@ -2342,6 +2361,14 @@ pub struct Animal {
     /// glide half way through when it takes off again, it starts a fresh
     /// climb, which is what a take-off is.
     air_phase: f32,
+    /// How long it has been opening its wings for a take-off, in seconds, up
+    /// to `WINGS_OPEN_SECONDS`: see there.
+    spreading: f32,
+    /// Whether any of it was in water at its last step. A duck sitting on a
+    /// pond bobs, and at the top of each bob it is neither on the ground nor
+    /// `afloat` (see `woods::plunge`): wings drawn open whenever the feet
+    /// left the ground flickered open on every bob.
+    wet: bool,
     /// What its body is doing, for everybody who can see it. See
     /// [`primitive_shared::protocol::Attitude`], which carries the argument.
     ///
@@ -2677,6 +2704,10 @@ impl Animal {
         let moving = self.velocity.0.hypot(self.velocity.2) > STANDING_STILL;
         match self.attitude {
             Attitude::Dying => Attitude::Dying,
+            // **Wings open**: off the ground, or on it opening them to go
+            // (`WINGS_OPEN_SECONDS`). Before the water, so a duck taking off
+            // from a pond spreads on the pond.
+            _ if self.wings_open() => Attitude::Flying,
             // **A duck with its head under is still a duck on the water**, and
             // it is the one feeding the client draws tail-up: the dabble.
             Attitude::Feeding if self.afloat && self.species == Species::Duck => Attitude::Feeding,
@@ -2689,6 +2720,19 @@ impl Animal {
             }
             other => other,
         }
+    }
+
+    /// Whether a bird's wings are out: flying -- its feet off the ground and
+    /// off the water in one of the three thoughts that fly (`walk`'s
+    /// `aloft`) -- or opening for a take-off. See `Attitude::Flying`.
+    ///
+    /// **Not every moment its feet are off the ground.** A duck bobbing on
+    /// its pond, or one dropped a tenth of a block onto it, is off the ground
+    /// and not afloat for a tick at a time, and wings drawn open whenever the
+    /// feet were up flicked open and shut on the water all afternoon.
+    fn wings_open(&self) -> bool {
+        let flying = matches!(self.mind, Mind::Flee | Mind::Homing | Mind::Soar) && !self.on_ground && !self.afloat && !self.wet;
+        self.species.flies() && (flying || self.spreading > 0.0)
     }
 
     /// Where a swing at this animal has to land -- centre and radius.
@@ -3666,6 +3710,8 @@ impl Animals {
             // `next_home_scan` is: a covey spawned in one call must not beat
             // and glide in unison. See `Animal::air_phase`.
             air_phase: spread(self.next_ordinal, 0x9E37_79B9) * AIR_CYCLE,
+            spreading: 0.0,
+            wet: false,
             attitude: primitive_shared::protocol::Attitude::Easy,
             growth: youth::GROWN,
             mother: None,
@@ -9611,6 +9657,28 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         wanted *= if animal.species.takes_to_water() { woods::swim_pace(animal.species) } else { WADE_SPEED };
     }
     animal.afloat = wading && animal.species.takes_to_water() && animal.under_for <= 0.0;
+    // **The wings open before the feet leave the ground.** See
+    // `WINGS_OPEN_SECONDS`: while they are opening, the bird stands.
+    // In the water at its middle, or with its feet in it: a duck at the top of
+    // its bob has its middle in the air and its feet still wet.
+    animal.wet = wading || {
+        let feet = animal.position.1 - 0.25;
+        world
+            .block(animal.position.0.floor() as i32, feet.floor() as i32, animal.position.2.floor() as i32)
+            .is_some_and(primitive_shared::types::is_liquid)
+    };
+    let wants_air = animal.species.flies() && matches!(animal.mind, Mind::Flee | Mind::Homing | Mind::Soar);
+    let grounded = animal.on_ground || animal.afloat || animal.wet;
+    let winding = if !wants_air {
+        animal.spreading = 0.0;
+        false
+    } else if grounded && animal.spreading < WINGS_OPEN_SECONDS {
+        animal.spreading += dt;
+        true
+    } else {
+        animal.spreading = WINGS_OPEN_SECONDS;
+        false
+    };
     // Getting up, asleep in a den, or woken and not yet awake. See
     // `woods::pace`.
     wanted *= woods::pace(animal);
@@ -9862,6 +9930,10 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
     let rate = (ACCELERATION * heft * grip * dt).min(1.0);
     if airborne_bird {
         // Left for the wings: see the flight below, which knows how high it is.
+    } else if winding {
+        // Standing while the wings open: see `WINGS_OPEN_SECONDS`.
+        animal.velocity.0 -= animal.velocity.0 * rate;
+        animal.velocity.2 -= animal.velocity.2 * rate;
     } else if animal.species.flies() {
         // **A take-off is a run and a lift, not a launch.** On its feet a
         // bird accelerates as anything does, but never faster than
@@ -9943,7 +10015,7 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
     // instead was the first shape and it killed the bird -- three and a
     // half blocks of fall on three points of health -- which is a bird
     // that dies of having been startled.
-    let aloft = matches!(animal.mind, Mind::Flee | Mind::Homing | Mind::Soar);
+    let aloft = matches!(animal.mind, Mind::Flee | Mind::Homing | Mind::Soar) && !winding;
     // **A bird on the water is swimming, not landing.** Over a pond the
     // floor is the pond's bed, and a duck sitting on the surface is well
     // above it -- so without this the landing spring pulled every duck down
@@ -15750,7 +15822,13 @@ mod tests {
         // Where the five minutes went, printed, so a gull that never fishes
         // says whether it was down, off over the sand, or simply unlucky.
         let (mut soaring, mut soaring_over_sea, mut coming_down, mut sitting) = (0, 0, 0, 0);
-        for tick in 0..6000 {
+        // **Ten minutes, not five.** A gull dives on one thought in seven
+        // over the sea (`DIVE_CHANCE`), and five minutes held a handful of
+        // such thoughts -- enough that a gull which spent a third of a second
+        // opening its wings before each take-off (`WINGS_OPEN_SECONDS`) came
+        // round to the sea a thought short and never drew the dive. Ten is
+        // the same question asked with room for the dice.
+        for tick in 0..12000 {
             animals.step(&world, &nobody, 0.05, NOON);
             let gull = animals.find(id).expect("the gull was lost");
             match gull.mind {
@@ -15777,10 +15855,10 @@ mod tests {
             dived |= gull.dive_for > 0.0;
         }
         println!(
-            "gull, 6000 ticks: soaring {soaring} (over the sea {soaring_over_sea}), coming down {coming_down}, sitting {sitting}"
+            "gull, 12000 ticks: soaring {soaring} (over the sea {soaring_over_sea}), coming down {coming_down}, sitting {sitting}"
         );
-        assert!(flew, "the gull never went up in five minutes");
-        assert!(dived, "the gull never fished in five minutes over the sea");
+        assert!(flew, "the gull never went up in ten minutes");
+        assert!(dived, "the gull never fished in ten minutes over the sea");
     }
 
     #[test]

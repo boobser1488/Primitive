@@ -1184,6 +1184,14 @@ impl Critters {
         // The snowflake: a round blob with a soft edge, which is what a
         // wing is at this size -- and no new layer, for the reason blood
         // and smoke wear it (see `particles::Look::Blood`).
+        //
+        // **Every body and every wing a whole number of texels** (`T`), as
+        // everything else in the world is (`logic::voxel_grid`): a bee was a
+        // box half a texel across and its wings three fifths of one, a bat's
+        // wing a trapezoid of fractions -- specks finer than the pixels of
+        // the leaf they flew past. A bee is one texel now, a bat's body two
+        // long, its wing two along and three out; smaller than a texel there
+        // is nothing to draw.
         let blob = layers.extra(EXTRA_SNOW);
         let whole = (0.0, 0.0, 1.0, 1.0);
         // The solid middle of the flake: a flat colour, all of it tint.
@@ -1217,12 +1225,13 @@ impl Critters {
                     let tint = [r, g, b, c.fade.clamp(0.0, 1.0)];
                     for sign in [1.0f32, -1.0] {
                         let out = side * (sign * open.cos()) + up * open.sin();
-                        let front = at + forward * 0.05;
-                        let back = at - forward * 0.05;
+                        // Two texels along the body and two out: a wing.
+                        let front = at + forward * T;
+                        let back = at - forward * T;
                         quad(
                             vertices,
                             indices,
-                            [front, front + out * 0.08, back + out * 0.09, back],
+                            [front, front + out * 2.0 * T, back + out * 2.0 * T, back],
                             whole,
                             blob,
                             lit,
@@ -1238,9 +1247,11 @@ impl Critters {
                     if glow < 0.02 {
                         continue;
                     }
-                    // Lit by itself, like an ember: it is the light.
+                    // Lit by itself, like an ember: it is the light. The body a
+                    // texel across; the halo round it is light, not a thing,
+                    // and is as big as a glow is.
                     let own = pack_light(15, 15, 3, 0);
-                    for (size, alpha) in [(0.03f32, glow), (0.11, glow * 0.35)] {
+                    for (size, alpha) in [(0.5 * T, glow), (0.11, glow * 0.35)] {
                         let (a, b) = (right * size, up * size);
                         quad(
                             vertices,
@@ -1260,16 +1271,17 @@ impl Critters {
                     // A dark gold body, a shade apart from bee to bee.
                     let tone = 0.9 + 0.2 * (c.shade as f32 / 255.0);
                     let body = [BEE_BODY[0] * tone, BEE_BODY[1] * tone, BEE_BODY[2] * tone];
-                    push_box(vertices, indices, at, [0.018, 0.016, 0.03], forward, side, body, flat, blob, lit);
-                    // Wings a blur: a pale quad each side, beating too fast to
-                    // be anything but a flicker in its alpha.
+                    push_box(vertices, indices, at, [0.5 * T; 3], forward, side, body, flat, blob, lit);
+                    // Wings a blur: a pale texel each side, beating too fast
+                    // to be anything but a flicker in its alpha.
                     let beat = 0.25 + 0.2 * (c.phase * 90.0 + c.id as f32).sin();
                     for sign in [1.0f32, -1.0] {
-                        let out = side * sign * 0.05 + up * 0.02;
+                        let out = side * sign * T;
+                        let half = forward * (0.5 * T);
                         quad(
                             vertices,
                             indices,
-                            [at + forward * 0.02, at + forward * 0.02 + out, at - forward * 0.02 + out, at - forward * 0.02],
+                            [at + half, at + half + out, at - half + out, at - half],
                             whole,
                             blob,
                             lit,
@@ -1285,10 +1297,10 @@ impl Critters {
                     let body = [BAT_BODY[0] * tone, BAT_BODY[1] * tone, BAT_BODY[2] * tone];
                     if c.state == State::Resting {
                         // Hanging from the roof, wings wrapped: a dark drop.
-                        push_box(vertices, indices, at, [0.03, 0.055, 0.03], forward, side, body, flat, blob, lit);
+                        push_box(vertices, indices, at, [0.5 * T, T, 0.5 * T], forward, side, body, flat, blob, lit);
                         continue;
                     }
-                    push_box(vertices, indices, at, [0.024, 0.02, 0.042], forward, side, body, flat, blob, lit);
+                    push_box(vertices, indices, at, [0.5 * T, 0.5 * T, T], forward, side, body, flat, blob, lit);
                     // Wings wider than the body is long, beating fast and
                     // deep -- the flicker of a bat against a dusk sky.
                     let open = 0.95 * (c.phase * std::f32::consts::TAU * 7.0 + c.id as f32).sin();
@@ -1298,7 +1310,7 @@ impl Critters {
                         quad(
                             vertices,
                             indices,
-                            [at + forward * 0.04, at + forward * 0.02 + out * 0.15, at - forward * 0.05 + out * 0.11, at - forward * 0.04],
+                            [at + forward * T, at + forward * T + out * 3.0 * T, at - forward * T + out * 3.0 * T, at - forward * T],
                             flat,
                             blob,
                             lit,
@@ -1310,6 +1322,9 @@ impl Critters {
         }
     }
 }
+
+/// A texel: a sixteenth of a block.
+const T: f32 = 1.0 / 16.0;
 
 /// A cabbage white, a brimstone, a blue and a small copper.
 const BUTTERFLY_COLOURS: [[f32; 3]; 4] = [
@@ -1703,6 +1718,40 @@ mod tests {
                 assert!(c.count(Kind::Butterfly) <= MAX_BUTTERFLIES);
                 assert!(c.count(Kind::Firefly) <= MAX_FIREFLIES);
             });
+        }
+    }
+
+    /// **The small life is voxels too**: every edge of every body and wing a
+    /// whole number of texels (`logic::voxel_grid` holds the models of the
+    /// world to the same; these are drawn as particles and it cannot see
+    /// them). The firefly's halo is light and is let off.
+    #[test]
+    fn every_bee_bat_and_butterfly_is_a_whole_number_of_texels() {
+        let chunks = meadow(false, false);
+        let light = LightMap::new();
+        let layers = FaceLayers::empty_for_test();
+        let mut critters = Critters::new();
+        for (kind, state) in [
+            (Kind::Butterfly, State::Resting),
+            (Kind::Butterfly, State::Flying),
+            (Kind::Bee, State::Flying),
+            (Kind::Bat, State::Resting),
+            (Kind::Bat, State::Flying),
+        ] {
+            let c = Critter { kind, state, facing: 0.7, phase: 0.3, ..critters.blank(Vec3::new(3.3, 12.1, 2.7)) };
+            critters.add(c);
+        }
+        let _ = &chunks;
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        critters.build_into(Vec3::ZERO, Vec3::X, Vec3::Y, &layers, &light, &mut vertices, &mut indices);
+        assert!(!vertices.is_empty(), "nothing was drawn");
+        for quad in vertices.chunks_exact(4) {
+            for k in 0..2 {
+                let a = Vec3::from_array(quad[k].position);
+                let b = Vec3::from_array(quad[k + 1].position);
+                let texels = (b - a).length() * 16.0;
+                assert!((texels - texels.round()).abs() < 0.02 && texels.round() >= 1.0, "an edge {texels:.3} texels long");
+            }
         }
     }
 
