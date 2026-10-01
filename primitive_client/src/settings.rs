@@ -1786,6 +1786,10 @@ impl ClientSettings {
     /// hand-edited file and from a button in the game deserve the same
     /// treatment, and duplicating the limits is how the two drift.
     pub fn sanitize(&mut self) {
+        // A skin past the eight there are is none chosen: the name picks.
+        if self.skin.is_some_and(|skin| usize::from(skin) >= crate::logic::player_model::SKINS) {
+            self.skin = None;
+        }
         self.clamp();
         self.keybinds.sanitize();
     }

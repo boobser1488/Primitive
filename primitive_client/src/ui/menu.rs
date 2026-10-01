@@ -261,6 +261,16 @@ pub enum Screen {
     Controls,
     /// Who made what.
     Credits,
+    /// The skin, chosen with the figure standing in front of you.
+    ///
+    /// **Its own screen and not a row's plus and minus**, because a skin's
+    /// name says nothing -- "Weaver" is a word, the figure in her woven
+    /// tunic is the choice -- and the settings list has no room to stand a
+    /// person in. The middle of the screen is left empty and the frame
+    /// draws the player's own figure there, turning, through the same pass
+    /// that draws everybody else (`skin_preview`); the arrows are big
+    /// enough for a thumb, because on a phone this is where they choose.
+    Skin,
     /// What is extending the server this world is on: scripted plugins
     /// and native mods together, with what each one says about itself.
     ///
@@ -579,6 +589,11 @@ pub enum Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
     Username,
+    /// Which skin everybody else sees this player in
+    /// (`player_model::SKINS`). Under the name, because it is the other
+    /// half of who you are on a server; a row that opens its own screen,
+    /// because a skin is chosen by looking at it (`Screen::Skin`).
+    Skin,
     /// A whole graphics screen in one row. See `settings::Preset`.
     ///
     /// **First of the graphics rows, and the render distance moved down
@@ -716,9 +731,10 @@ impl Setting {
     /// moved from third place to just under the preset when the row arrived:
     /// it is the biggest thing the set changes, and it used to sit six rows
     /// above the set that changes it.
-    pub const ALL: [Setting; 31] = [
+    pub const ALL: [Setting; 32] = [
         Setting::Language,
         Setting::Username,
+        Setting::Skin,
         Setting::Fov,
         Setting::Sensitivity,
         Setting::UiScale,
@@ -754,6 +770,7 @@ impl Setting {
     pub fn msg(&self) -> Msg {
         match self {
             Setting::Username => Msg::Name,
+            Setting::Skin => Msg::Appearance,
             Setting::Preset => Msg::GraphicsPreset,
             Setting::RenderDistance => Msg::RenderDistance,
             Setting::Fov => Msg::FieldOfView,
@@ -806,6 +823,7 @@ impl Setting {
             // In the language itself: see `Language::name`.
             Setting::Language => settings.language.name().to_string(),
             Setting::Username => settings.username.clone(),
+            Setting::Skin => language.text(Msg::Skin(settings.chosen_skin())).to_string(),
             // **Read off the settings, never remembered.** This is the
             // whole of the promise that the row cannot lie: step any row
             // below it and the next time this one is drawn it works out
@@ -1080,6 +1098,13 @@ impl Setting {
             // Handled above, before the numeric ones.
             Setting::Language => {}
             Setting::Username => {}
+            // Round the eight and back, from whatever the name picked if
+            // nothing was chosen yet -- so the first press moves off the
+            // skin the player was already wearing and not off the first.
+            Setting::Skin => {
+                let skins = crate::logic::player_model::SKINS as i32;
+                settings.skin = Some((i32::from(settings.chosen_skin()) + delta).rem_euclid(skins) as u8);
+            }
             // The one row that writes other rows. `sanitize` at the end of
             // this function is what holds a table to the same clamps a
             // hand-edited file gets -- and a table that needed clamping
@@ -1391,6 +1416,8 @@ pub enum Action {
     /// Put every binding back the way it shipped.
     ResetKeys,
     EditUsername,
+    /// Open the screen where the skin is chosen (`Screen::Skin`).
+    OpenSkin,
     CommitUsername,
 }
 
@@ -2474,6 +2501,12 @@ impl Menu {
                 Key::Escape | Key::Enter => Some(self.apply(Action::Back)),
                 _ => None,
             },
+            Screen::Skin => match key {
+                Key::Escape | Key::Enter => Some(self.apply(Action::Back)),
+                Key::Left { .. } => Some(Action::Tweak(Setting::Skin, -1)),
+                Key::Right { .. } => Some(Action::Tweak(Setting::Skin, 1)),
+                _ => None,
+            },
 
             // Up and down move the highlight rather than the view,
             // unlike the settings screen and like every other list:
@@ -2775,7 +2808,7 @@ impl Menu {
                     Screen::Failed { .. } | Screen::Connecting { .. } | Screen::Settings => {
                         (*self.came_from).clone()
                     }
-                    Screen::TouchControls | Screen::Controls => Screen::Settings,
+                    Screen::TouchControls | Screen::Controls | Screen::Skin => Screen::Settings,
                     Screen::Extensions => (*self.came_from).clone(),
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
@@ -2931,6 +2964,10 @@ impl Menu {
             Action::OpenCredits => {
                 self.notice = None;
                 self.screen = Screen::Credits;
+            }
+            Action::OpenSkin => {
+                self.notice = None;
+                self.screen = Screen::Skin;
             }
 
             // ---- extensions ----
@@ -3353,6 +3390,7 @@ impl Menu {
             Screen::TouchControls => self.build_touch_controls(&mut p, ctx),
             Screen::Controls => self.build_controls(&mut p, hover, ctx),
             Screen::Credits => self.build_credits(&mut p, hover, ctx),
+            Screen::Skin => self.build_skin(&mut p, hover, ctx),
             Screen::Extensions => self.build_extensions(&mut p, hover, ctx),
             Screen::Confirm {
                 question,
@@ -3969,7 +4007,14 @@ impl Menu {
         for (index, setting) in Setting::ALL.iter().skip(first).take(visible).copied().enumerate() {
             let row = rows.row(panel, index);
 
-            if setting.is_text() {
+            if setting == Setting::Skin {
+                p.well(row, MENU.row);
+                p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), MENU.ink);
+                // Where the name field is on the row above: a skin is chosen
+                // by looking at it, so the row opens the screen that shows it.
+                let open = Rect::new(row.x1 - layout.at(0.78).max(controls), row.y0 + inset, row.x1 - edge, row.y1 - inset);
+                self.add_button(p, cursor, open, &setting.value(ctx.settings), Action::OpenSkin, true);
+            } else if setting.is_text() {
                 p.well(row, MENU.row);
                 p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), MENU.ink);
                 // The name field ends where the buttons on every other
@@ -4521,6 +4566,32 @@ impl Menu {
             0.75,
             widgets::TEXT_DIM,
         );
+    }
+
+    /// The skin screen: its name between two arrows, and DONE, along the
+    /// bottom -- the rest is left clear for the figure the frame stands
+    /// there (`skin_preview`). No backdrop: the scrim the other screens lay
+    /// over the world would lay it over the person being chosen.
+    fn build_skin(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        let layout = ctx.layout;
+        self.title(p, say(ctx, Msg::Appearance), 0.84);
+        let half_width = layout.panel_half_width(0.75);
+        let height = layout.at(0.15).max(layout.finger());
+        let middle = -0.6;
+        let panel = Rect::new(-half_width, middle - height / 2.0, half_width, middle + height / 2.0);
+        p.panel(panel);
+        let skin = ctx.settings.chosen_skin();
+        let scale = layout.at(1.2);
+        p.text_centred(say(ctx, Msg::Skin(skin)), 0.0, middle + scale * 0.03, scale, MENU.ink);
+        // Square arrows at the two ends of the panel, a finger across at
+        // the least.
+        let previous = Rect::new(panel.x0, panel.y0, panel.x0 + height, panel.y1);
+        let next = Rect::new(panel.x1 - height, panel.y0, panel.x1, panel.y1);
+        self.add_button(p, cursor, previous, "<", Action::Tweak(Setting::Skin, -1), true);
+        self.add_button(p, cursor, next, ">", Action::Tweak(Setting::Skin, 1), true);
+        let (x0, x1) = columns((panel.x0, panel.x1), 3, layout.at(BUTTON_GAP), 1, 1);
+        let y = panel.y0 - layout.at(0.05) - height / 2.0;
+        self.add_button(p, cursor, Rect::new(x0, y - height / 2.0, x1, y + height / 2.0), say(ctx, Msg::Done), Action::Back, true);
     }
 
     fn build_credits(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -7470,7 +7541,11 @@ mod tests {
         // `Setting::WindSway`), thirty-one: both under the stones' distance,
         // below the fold, so the count and the colours are what they were
         // and only the thumb shortened again.
-        ("settings", 2526, 15673960332135541035, 3645066025292734355),
+        // ...and the skin's row (`Setting::Skin`), third, under the name:
+        // a word and one wide button where a row of the list was before it
+        // moved down -- sixty-six vertices fewer than the stepped row it
+        // pushed below the fold, and every row under it one place down.
+        ("settings", 2460, 17209761481796296870, 17801500947751432979),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --
@@ -8237,6 +8312,41 @@ mod tests {
         assert!(actions.contains(&Action::LeaveWorld));
     }
 
+    /// **The skin is chosen where the arrows are drawn**, by a finger the
+    /// size the screen promises: the row on the settings screen opens the
+    /// skin screen, each arrow is a finger across at the least and steps
+    /// the skin round the eight, and DONE goes back to the settings.
+    #[test]
+    fn the_skin_screen_opens_from_its_row_and_its_arrows_step_the_skin() {
+        let mut menu = menu_with(1);
+        menu.screen = Screen::Settings;
+        build(&mut menu);
+        assert!(menu.hot.iter().any(|(_, a)| *a == Action::OpenSkin), "the settings screen has no way to the skins");
+        menu.apply(Action::OpenSkin);
+        assert_eq!(menu.screen, Screen::Skin);
+        build(&mut menu);
+        let finger = widgets::Layout::desktop().finger();
+        for delta in [-1, 1] {
+            let (rect, _) = menu
+                .hot
+                .iter()
+                .find(|(_, a)| *a == Action::Tweak(Setting::Skin, delta))
+                .expect("an arrow")
+                .clone();
+            assert!(rect.width() >= finger * 0.99 && rect.height() >= finger * 0.99, "an arrow smaller than a finger: {rect:?}");
+        }
+        let mut settings = ClientSettings { username: "Ada".into(), ..ClientSettings::default() };
+        let worn = settings.chosen_skin();
+        Setting::Skin.step(&mut settings, 1);
+        assert_eq!(settings.chosen_skin(), (worn + 1) % crate::logic::player_model::SKINS as u8, "a step forward did not move on one skin");
+        for _ in 0..crate::logic::player_model::SKINS {
+            Setting::Skin.step(&mut settings, -1);
+        }
+        assert_eq!(settings.chosen_skin(), (worn + 1) % crate::logic::player_model::SKINS as u8, "eight steps back did not come round");
+        menu.apply(Action::Back);
+        assert_eq!(menu.screen, Screen::Settings, "DONE did not go back to the settings");
+    }
+
     #[test]
     fn every_screen_produces_geometry_and_a_way_out() {
         // A screen with no exit is a hang the player can only fix with
@@ -8249,6 +8359,7 @@ mod tests {
             Screen::Editing(None),
             Screen::Settings,
             Screen::Credits,
+            Screen::Skin,
             Screen::Confirm {
                 question: Msg::DeleteThisWorld,
                 detail: "Home".into(),
@@ -8721,6 +8832,7 @@ mod tests {
                 let has_control = menu.hot.iter().any(|(_, a)| match a {
                     Action::Tweak(s, _) => *s == setting,
                     Action::EditUsername | Action::CommitUsername => setting.is_text(),
+                    Action::OpenSkin => setting == Setting::Skin,
                     _ => false,
                 });
                 if has_control && !reachable.contains(&setting) {

@@ -1454,6 +1454,13 @@ fn run(
                     Action::Tweak(setting, delta) => {
                         setting.step(&mut settings, delta);
                         settings_dirty = true;
+                        // A new skin is everybody else's to see at once, not
+                        // at the next join.
+                        if setting == ui::menu::Setting::Skin {
+                            if let Some(handle) = net.as_ref() {
+                                handle.send(ClientMessage::SetSkin { skin: settings.chosen_skin() });
+                            }
+                        }
                         apply_settings(
                             &settings,
                             &mut graphics,
@@ -2229,6 +2236,11 @@ fn run(
                         // there is nobody standing behind the menu
                         // holding anything, and nothing is raining on
                         // them. Every mesh field defaults to `None`.
+                        // ...except the player themselves, while their skin
+                        // is being chosen (`ui::menu::Screen::Skin`).
+                        let preview = (menu.screen == ui::menu::Screen::Skin).then(|| {
+                            dynamic.skin_preview(&mut graphics, settings.chosen_skin(), frame::scene::preview_age(), &camera, render_origin)
+                        });
                         graphics.render(
                             frame,
                             &camera,
@@ -2236,6 +2248,7 @@ fn run(
                             &Scene {
                                 hotbar: &ui_vertices,
                                 ui_changed: ui_rebuilt,
+                                actor_mesh: preview,
                                 ..Default::default()
                             },
                         );
@@ -3382,6 +3395,8 @@ fn run(
                         &mut dirty_set,
                         &mut chunk_versions,
                         &mut dynamic,
+                        (paused && menu.screen == ui::menu::Screen::Skin)
+                            .then(|| (settings.chosen_skin(), frame::scene::preview_age())),
                     );
 
                     // Everything above was this frame's own work; what

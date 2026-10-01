@@ -1106,6 +1106,11 @@ pub enum Msg {
     ThumbHide,
     /// The finger's bar under a sealed jug: break the seal.
     Unseal,
+    // ---- how a player looks (`player_model::SKINS`) ----
+    /// The settings row and the screen where the skin is chosen.
+    Appearance,
+    /// Each skin's name, in `SKINS` order.
+    Skin(u8),
 }
 
 /// One line of interface text, in every language at once.
@@ -2033,6 +2038,16 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::WaxSealRan), en: "the heat ran the wax seals: those jugs are open", simple: "the heat melted the wax seals - those jugs are open now", ru: "от жары воск потёк: эти кувшины открыты", pl: "od upału wosk spłynął: te dzbany są otwarte" },
     Line { msg: Msg::Notice(Notice::JugTippedOut), en: "the fall tipped out the open jugs", simple: "you fell and the open jugs spilled", ru: "при падении открытые кувшины расплескались", pl: "przy upadku otwarte dzbany się wylały" },
     Line { msg: Msg::Notice(Notice::JugDriedOut), en: "the heat took the water from an open jug", simple: "the water in an open jug dried up in the heat", ru: "жара выпила воду из открытого кувшина", pl: "upał wypił wodę z otwartego dzbana" },
+    // How a player looks. See `player_model::SKINS` and `tools/skins.py`.
+    Line { msg: Msg::Appearance, en: "LOOK", simple: "HOW YOU LOOK", ru: "ОБЛИК", pl: "WYGLĄD" },
+    Line { msg: Msg::Skin(0), en: "Tanner", simple: "Tanner", ru: "Кожевник", pl: "Garbarz" },
+    Line { msg: Msg::Skin(1), en: "Weaver", simple: "Weaver", ru: "Ткачиха", pl: "Tkaczka" },
+    Line { msg: Msg::Skin(2), en: "Ochre runner", simple: "Ochre runner", ru: "Бегун в охре", pl: "Biegacz w ochrze" },
+    Line { msg: Msg::Skin(3), en: "Fur trapper", simple: "Fur trapper", ru: "Охотница в меху", pl: "Traperka w futrze" },
+    Line { msg: Msg::Skin(4), en: "Deerskin", simple: "Deerskin", ru: "Оленья шкура", pl: "Jelenia skóra" },
+    Line { msg: Msg::Skin(5), en: "Elder", simple: "Elder", ru: "Старейшина", pl: "Starszy" },
+    Line { msg: Msg::Skin(6), en: "Woad dyer", simple: "Woad dyer", ru: "Красильщица вайдой", pl: "Farbiarka urzetem" },
+    Line { msg: Msg::Skin(7), en: "Clay-painted", simple: "Clay-painted", ru: "Расписанный глиной", pl: "Malowany gliną" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

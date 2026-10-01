@@ -320,5 +320,23 @@ fn what_a_player_does_frame_by_frame() {
     };
     line(Vec3::new(5.2, 0.4, 0.0)).save(format!("{out}/skins_front_{tag}.png")).expect("write png");
     line(Vec3::new(-5.2, 0.4, 0.0)).save(format!("{out}/skins_back_{tag}.png")).expect("write png");
+
+    // **The skin screen's figure** (`frame::scene::skin_preview_into`), as
+    // the frame stands it in front of a camera at a player's eye, at three
+    // moments of its slow turn.
+    let eye = FEET + Vec3::new(-3.0, 1.62, 0.0);
+    let mut camera = crate::engine::camera::Camera::new(eye.as_dvec3(), 16.0 / 9.0);
+    camera.yaw = 0.0;
+    camera.pitch = 0.0;
+    let mut previews = Vec::new();
+    for age in [0.0f32, 3.1, 6.3] {
+        let mut g = Geometry::default();
+        crate::frame::scene::skin_preview_into(3, age, &camera, ORIGIN, &mut g.actor.0, &mut g.actor.1);
+        let models = models(device, &g);
+        let look = eye + Vec3::new(1.0, 0.0, 0.0);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, look), morning);
+        previews.push(rig.read());
+    }
+    strip(&previews, 320).save(format!("{out}/skin_preview_{tag}.png")).expect("write png");
     println!("pictures in {out}");
 }
