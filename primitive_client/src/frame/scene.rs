@@ -3,7 +3,8 @@
 //! The animals, the dropped items, the other players, the set-down
 //! things, the swinging chest lids, the particles and the player's own
 //! arm: everything that *moves* every frame, regenerated from nothing
-//! and uploaded again.
+//! and uploaded again -- the arm and the other players on every frame,
+//! the rest on a clock.
 //!
 //! **On a clock, not on every frame.** These were rebuilt every frame
 //! when a frame was sixteen milliseconds; at the rates this now runs at
@@ -289,8 +290,14 @@ pub fn build(
         &dynamic.particle_indices,
     );
     graphics.write_dynamic_mesh(&mut dynamic.item_mesh, &dynamic.item_vertices, &dynamic.item_indices);
+    } // rebuild_due
 
-    // The player's own hand, and what is in it. Hidden
+    // The player's own hand, and what is in it -- **on every frame, off the
+    // clock above.** It was on it, and past a hundred and twenty frames a
+    // second that drew the hand on every other one: 72 pictures a second of a
+    // blow at 144 (`hand::what_the_hand_does_frame_by_frame`), the one
+    // moving thing on the screen the eye is always on, stepping while the
+    // world behind it panned smoothly. Four dozen quads a frame. Hidden
     // behind anything that has taken over the screen:
     // a menu, a container, the death screen, or the
     // loading bar with no world behind it yet. An arm
@@ -341,7 +348,6 @@ pub fn build(
         &mut dynamic.hand_indices,
     );
     graphics.write_dynamic_mesh(&mut dynamic.hand_mesh, &dynamic.hand_vertices, &dynamic.hand_indices);
-    } // rebuild_due
 
     // Other players on every frame they are drawn, off the
     // clock above: see `figures_rebuild_due`.

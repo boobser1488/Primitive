@@ -1455,6 +1455,9 @@ async fn read_loop(
                         // not on a raft's deck any more.
                         state.aboard = None;
                         state.position = (x, y, z);
+                        // ...and when it was true, for everybody else's
+                        // playback of the walk (`players::Moved`).
+                        state.moved.heard(sequence, (x, y, z), crate::net::players::server_ms());
                         // **Only a number is a direction.** The anti-cheat
                         // judges x, y and z and nothing else, so a modified
                         // client's NaN or infinite yaw was stored as it came
@@ -1895,6 +1898,13 @@ async fn read_loop(
                 }
             }
 
+            // The skin everybody else draws this player in. Anything past
+            // the eight there are is kept as said: a newer client may have
+            // more, and an older one draws a number it lacks as the first.
+            ClientMessage::SetSkin { skin } => {
+                handle.state.lock().unwrap_or_else(|e| e.into_inner()).skin = skin;
+            }
+
             // Only the figure other people see; nothing in the world moves
             // on it. See `ClientMessage::Digging`.
             ClientMessage::Digging { digging } => {
@@ -2133,6 +2143,9 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::RequestExtensions
         | ClientMessage::Pong { .. }
         | ClientMessage::Disconnect
+        // What everybody else sees them wearing: changed in a menu, and
+        // nothing a body does.
+        | ClientMessage::SetSkin { .. }
         // The pack, and a chest or a corpse within reach: the bandage is
         // somewhere in there, and so is the coat. Crafting too -- a bandage
         // torn from cloth with twenty seconds left is the decision this
@@ -2369,6 +2382,9 @@ fn dig_one_slice(
     // nothing would be a fibre press that never went blunt.
     if primitive_shared::garden::mown(target) == Some(next) {
         crate::logic::garden::mowed_by(ctx, handle, (global_x, global_y, global_z), face, held);
+        // Seen by everybody near as a blade swept across, not as a chop at
+        // the ground (`protocol::Action::Mow`).
+        handle.state.lock().unwrap_or_else(|e| e.into_inner()).gesture.made(primitive_shared::protocol::Action::Mow);
     }
     if let Some(handful) = primitive_shared::build::slice_handful(target) {
         let out = (

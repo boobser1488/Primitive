@@ -2076,6 +2076,10 @@ fn run(
                                     };
                                     journal.begin_session(map_cache);
                                     local_server = session.local_server;
+                                    // The skin everybody else is to draw this
+                                    // player in, first thing: the server keeps
+                                    // none between sessions.
+                                    session.connection.handle.send(ClientMessage::SetSkin { skin: settings.chosen_skin() });
                                     net = Some(session.connection.handle);
                                     grab_cursor(&window, &mut input);
                                 }
@@ -5091,7 +5095,7 @@ fn maybe_send_transform(
         }
     }
 
-    *sequence = sequence.wrapping_add(1);
+    *sequence = stamp_transform(*sequence, now);
     net.send(ClientMessage::UpdateTransform {
         x: current.0.x,
         y: current.0.y,
@@ -5104,6 +5108,25 @@ fn maybe_send_transform(
     debug_stats.network_messages_out_this_second += 1;
     *last_sent_at = now;
     *last_sent_transform = Some(current);
+}
+
+/// **The clock a transform is stamped with**: milliseconds since this
+/// process first asked, never less than one more than the last stamp
+/// (`UpdateTransform::sequence`).
+///
+/// What another screen plays the walk back on (`PlayerState::moved_at`),
+/// and still the strictly increasing number the anti-cheat refuses a replay
+/// by. It was a counter, which said that a transform came after the last
+/// and not when -- and a walk sampled every 50 to 67 ms by one clock and
+/// every 50 by the server's played back as a figure that stopped and
+/// lurched (`remote_players::PLAYBACK_MARGIN_MS`).
+pub(crate) fn stamp_transform(last: u32, now: Instant) -> u32 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(|| now);
+    let ms = now.saturating_duration_since(epoch).as_millis() as u32;
+    // From one, so a stamp is never the zero that means "the server's
+    // tick" to a watcher (`remote_players::Timeline::moment`).
+    ms.max(1).max(last.wrapping_add(1))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1153,7 +1153,7 @@ fn what_a_player_holds_and_how_a_body_lies() {
             gesture: Gesture::default(),
             limp: 0,
             limp_left: false,
-            arms: 0,
+            arms: 0, moved_at: 0, skin: 0,
         };
         let mut players = RemotePlayers::default();
         players.set_tick_rate(20.0);
@@ -1659,7 +1659,7 @@ fn what_the_chest_the_stake_and_the_rod_look_like() {
         gesture: Gesture::default(),
         limp: 0,
         limp_left: false,
-        arms: 0,
+        arms: 0, moved_at: 0, skin: 0,
     };
     let mut players = RemotePlayers::default();
     players.set_tick_rate(20.0);
@@ -1754,7 +1754,7 @@ fn what_the_shield_the_bow_and_the_arrows_look_like() {
             gesture: Gesture::default(),
             limp: 0,
             limp_left: false,
-            arms: arms.to_wire(),
+            arms: arms.to_wire(), moved_at: 0, skin: 0,
         };
         let mut players = RemotePlayers::default();
         players.set_tick_rate(20.0);
@@ -2019,3 +2019,8 @@ fn belt_picture(vertices: &[crate::ui::hotbar::HotbarVertex], pictures: &HashMap
     }
     img
 }
+
+/// Another player and the hand at work, photographed frame by frame. A child
+/// of this file for its rig, its world and its grass.
+#[path = "player_anim_repro.rs"]
+mod player_anim_repro;

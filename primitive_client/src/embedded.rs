@@ -284,11 +284,19 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("animals/boar.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/boar.png"))),
     ("animals/wolf.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/wolf.png"))),
     ("animals/sheep.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/sheep.png"))),
-    // The player's skin. Not a block face and not an animal sheet: it
-    // is sampled by the actor pass out of a texture of its own, which is
-    // why it costs none of the block array's 256 layers. See
-    // `renderer::player_skin`.
-    ("players/player.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/player.png"))),
+    // The players' skins and the garments worn over them. Not block faces
+    // and not animal sheets: they are sampled by the actor pass out of an
+    // array of their own, which is why they cost none of the block array's
+    // layers. See `renderer::player_skin`; drawn by `tools/skins.py`.
+    ("players/skin_0.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_0.png"))),
+    ("players/skin_1.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_1.png"))),
+    ("players/skin_2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_2.png"))),
+    ("players/skin_3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_3.png"))),
+    ("players/skin_4.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_4.png"))),
+    ("players/skin_5.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_5.png"))),
+    ("players/skin_6.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_6.png"))),
+    ("players/skin_7.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_7.png"))),
+    ("players/garments.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments.png"))),
     // The wolf: a pelt, an eye, its flip, the coarse weave and a paw.
     // The rest of every head: a face, a muzzle, a nose and an ear each.
     ("effects/rain.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/effects/rain.png"))),
