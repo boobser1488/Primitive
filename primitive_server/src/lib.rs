@@ -317,6 +317,18 @@ pub struct Context {
     /// Who has played here, and what they had when they left. Keyed by
     /// UUID; see `profiles`.
     pub profiles: std::sync::Mutex<profiles::Profiles>,
+    /// Players' passwords and their devices' keys, as hashes. See
+    /// `logic::credentials`.
+    pub credentials: Arc<logic::credentials::Credentials>,
+    /// Who is at the door and not yet let in. See `net::gate`.
+    pub gate: Arc<net::gate::Gate>,
+    /// What the server is known by: the permanent half of every
+    /// connection's handshake. See `primitive_shared::secure`.
+    pub server_key: primitive_shared::secure::ServerKey,
+    /// The server's own password, hashed, or `None` for an open door.
+    /// From `settings.server_password_hash`, or hashed at start from a
+    /// plain `server_password` a test or an embedding handed in.
+    pub server_password: Option<String>,
     /// Where terrain comes from: a priority queue and a small pool of
     /// threads, shared by every player. See `logic::chunkgen` for what
     /// it replaced and why.
@@ -628,6 +640,20 @@ impl Server {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .active_count()
+    }
+
+    /// The public half of this server's key: what a client that started
+    /// this server in its own process trusts without asking anybody. See
+    /// `primitive_client::net::trust`.
+    pub fn public_key(&self) -> [u8; 32] {
+        self.ctx.server_key.public
+    }
+
+    /// Players' passwords, for a test or a tool that has to set one up
+    /// without a plugin to do it.
+    #[doc(hidden)]
+    pub fn credentials(&self) -> Arc<logic::credentials::Credentials> {
+        Arc::clone(&self.ctx.credentials)
     }
 
     /// Holds the world still, or lets it go again.
@@ -1444,6 +1470,41 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
         fire_plugin_hook(&ctx, "on_load", Vec::new(), None);
     }
 
+    // --- the door ---
+    //
+    // Said once, at the top of the log, where an operator reading why a
+    // stranger walked off with their pack will look first.
+    if options.logging {
+        println!(
+            "[auth] server key {} (players see this if they are asked whether to trust it)",
+            primitive_shared::secure::fingerprint(&ctx.server_key.public)
+        );
+        if ctx.server_password.is_some() {
+            println!("[auth] the server asks for a password");
+        }
+        let shut = door_is_shut(&ctx);
+        if !shut && !ctx.credentials.any_passwords() {
+            println!(
+                "[auth] WARNING: nobody's identity is checked here -- whoever types a name plays as \
+                 that name, its pack and its operator rights included. Enable plugins/auth (or \
+                 another login plugin), or set require_verification."
+            );
+        }
+        if ctx.credentials.any_passwords() && !door_wants_a_plugin(&ctx) {
+            println!(
+                "[auth] WARNING: some names here have passwords and no plugin answers \
+                 on_join_unverified to ask for them: those names get in only from devices \
+                 that logged in by password before. Enable plugins/auth."
+            );
+        }
+        if ctx.settings.require_verification && !door_wants_a_plugin(&ctx) {
+            println!(
+                "[auth] WARNING: require_verification is on and no plugin answers on_join_unverified: \
+                 only devices that logged in by password before can get in. Enable plugins/auth."
+            );
+        }
+    }
+
     // --- native mods ---
     //
     // After the plugins, so a mod that runs a command in `on_load` runs
@@ -1938,7 +1999,27 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         }
     }
 
+    let credentials = match &world_dir {
+        Some(dir) => logic::credentials::Credentials::load(dir).map_err(|e| {
+            anyhow::anyhow!("could not read the passwords in {}: {e}", dir.display())
+        })?,
+        None => logic::credentials::Credentials::in_memory(),
+    };
+    let server_key = logic::credentials::load_or_create_key(world_dir.as_deref())
+        .map_err(|e| anyhow::anyhow!("could not read or make the server's key: {e}"))?;
+    let server_password = if !settings.server_password.is_empty() {
+        Some(logic::credentials::hash_password(&settings.server_password))
+    } else if !settings.server_password_hash.trim().is_empty() {
+        Some(settings.server_password_hash.trim().to_string())
+    } else {
+        None
+    };
+
     let ctx = Arc::new(Context {
+        credentials: Arc::new(credentials),
+        gate: Arc::new(net::gate::Gate::new()),
+        server_key,
+        server_password,
         chunks: chunkgen::ChunkService::start(
             Arc::clone(&world),
             settings.generator_threads,
@@ -5731,6 +5812,32 @@ pub fn run_command(
                         format!("{name} is no longer an operator")
                     }]
                 }
+            }
+        }
+
+        Response::ForgetDevices { username } => {
+            let name = match username {
+                Some(name) => name,
+                None => match caller.and_then(|id| ctx.registry.get(id)) {
+                    Some(handle) => handle.username.clone(),
+                    None => return vec!["nobody to forget the devices of".to_string()],
+                },
+            };
+            let count = ctx.credentials.forget_devices(&name);
+            vec![match count {
+                0 => format!("{name} has no remembered devices"),
+                1 => format!("forgot 1 device of {name}; it will be asked for the password again"),
+                n => format!("forgot {n} devices of {name}; each will be asked for the password again"),
+            }]
+        }
+
+        Response::ResetPassword { username } => {
+            if ctx.credentials.clear(&username) {
+                vec![format!(
+                    "{username} has no password now; whoever logs in as {username} next chooses one"
+                )]
+            } else {
+                vec![format!("{username} had no password")]
             }
         }
 
@@ -17305,6 +17412,11 @@ fn plugin_view(ctx: &Arc<Context>, blocks: Vec<(i32, i32, i32)>) -> plugins::Hos
         tick: ctx.clock.tick(),
         players: Vec::new(),
         blocks: std::collections::HashMap::new(),
+        pending: ctx.gate.names(),
+        auth: Some(plugins::AuthView {
+            credentials: Arc::clone(&ctx.credentials),
+            gate: Arc::clone(&ctx.gate),
+        }),
     };
     for handle in ctx.registry.handles() {
         let state = handle.player_state();
@@ -17478,6 +17590,49 @@ fn native_payload(
     data
 }
 
+/// Puts a window (or its change, or its closing) on a player's screen,
+/// wherever the player is -- in the world, or at the door -- after their
+/// own slot has said yes. A refusal is the plugin's mistake and goes in
+/// its log; an empty refusal is a close of a window that was not open,
+/// which is nobody's mistake and says nothing.
+fn send_form(
+    ctx: &Arc<Context>,
+    player: PlayerId,
+    act: impl FnOnce(&mut net::gate::FormSlot) -> Result<ServerMessage, String>,
+) {
+    let outcome = if let Some(handle) = ctx.registry.get(player) {
+        let result = act(&mut handle.form.lock().unwrap_or_else(|e| e.into_inner()));
+        result.map(|message| {
+            handle.send(message);
+        })
+    } else if let Some(pending) = ctx.gate.get(player) {
+        let result = act(&mut pending.form.lock().unwrap_or_else(|e| e.into_inner()));
+        result.map(|message| pending.tell(net::gate::Word::Send(message)))
+    } else {
+        Ok(())
+    };
+    if let Err(problem) = outcome {
+        if !problem.is_empty() {
+            println!("[plugins] a window for player {player} was refused: {problem}");
+        }
+    }
+}
+
+/// Whether somebody who connects waits at the door until something says
+/// who they are. See `net::gate`, and `settings.require_verification` for
+/// why a plugin answering `on_join_unverified` shuts it by itself.
+pub(crate) fn door_is_shut(ctx: &Arc<Context>) -> bool {
+    ctx.settings.require_verification || door_wants_a_plugin(ctx)
+}
+
+/// Whether a plugin is there to ask.
+pub(crate) fn door_wants_a_plugin(ctx: &Arc<Context>) -> bool {
+    ctx.plugins
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .handles("on_join_unverified")
+}
+
 /// Runs a hook and applies whatever the plugins asked for.
 ///
 /// Returns false if any plugin vetoed the action (only meaningful for
@@ -17566,7 +17721,34 @@ fn fire_plugin_hook(
                 if let Some(handle) = ctx.registry.get(player) {
                     handle.request_kick(DisconnectReason::Other(reason));
                     ctx.metrics.kicks.fetch_add(1, Ordering::Relaxed);
+                } else if let Some(pending) = ctx.gate.get(player) {
+                    // At the door: shown out with the plugin's words, which
+                    // is the "wrong password, goodbye" a login plugin says.
+                    pending.tell(net::gate::Word::Refuse(DisconnectReason::Other(reason)));
                 }
+            }
+            plugins::Effect::ShutOut { player, wait_secs } => {
+                if let Some(pending) = ctx.gate.get(player) {
+                    pending.tell(net::gate::Word::Refuse(DisconnectReason::TooManyAttempts {
+                        wait_secs,
+                    }));
+                }
+            }
+            plugins::Effect::MarkVerified { player } => {
+                // Somebody already in the world is already let in; the word
+                // means something only at the door.
+                if let Some(pending) = ctx.gate.get(player) {
+                    pending.tell(net::gate::Word::Verified);
+                }
+            }
+            plugins::Effect::OpenForm { player, id, title, elements } => {
+                send_form(ctx, player, |slot| slot.open(id, title, elements));
+            }
+            plugins::Effect::UpdateForm { player, id, elements } => {
+                send_form(ctx, player, |slot| slot.update(id, elements));
+            }
+            plugins::Effect::CloseForm { player, id } => {
+                send_form(ctx, player, |slot| slot.close(&id).ok_or_else(String::new));
             }
             plugins::Effect::Teleport { player, x, y, z } => {
                 if let Some(handle) = ctx.registry.get(player) {

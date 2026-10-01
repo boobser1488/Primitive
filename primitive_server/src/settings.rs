@@ -127,6 +127,33 @@ pub struct ServerSettings {
     /// Crude anti-DoS: simultaneous connections allowed from one IP.
     pub max_connections_per_ip: u32,
 
+    // ---- who may come in ----
+    /// The server's own password, **as the operator types it**: written
+    /// here in plain, and at the next start hashed into
+    /// `server_password_hash` and taken back out of this file
+    /// (`ServerSettings::load_or_default`). Rejected: asking the operator to
+    /// paste an argon2 line they would have to make with some other tool.
+    /// The plain text is in the file for exactly as long as it takes the
+    /// server to start once.
+    #[serde(default)]
+    pub server_password: String,
+    /// The server's password, hashed (argon2id). Empty is no password.
+    #[serde(default)]
+    pub server_password_hash: String,
+    /// Nobody plays until something has said who they are -- a plugin
+    /// calling `mark_verified`, or a device key from a password login.
+    ///
+    /// Off by default, which keeps a server with no login plugin working
+    /// as it always has. **A plugin that answers `on_join_unverified`
+    /// turns the door on by itself** (see `net::gate`): a plugin that asks
+    /// for a password and a server that lets people in before the answer
+    /// would be a password nobody needs.
+    #[serde(default)]
+    pub require_verification: bool,
+    /// How long somebody may stand at the door before they are shown out.
+    #[serde(default = "default_verification_timeout")]
+    pub verification_timeout_secs: f32,
+
     // ---- persistence ----
     /// Directory for the block-edit overlay. Empty = don't persist.
     pub world_dir: String,
@@ -218,6 +245,13 @@ pub struct AntiCheatSettings {
     pub violation_decay_per_sec: f32,
 }
 
+/// Two minutes at the door: long enough to read a window and type a
+/// password on a phone, short enough that a connection that walked away
+/// does not hold a slot.
+fn default_verification_timeout() -> f32 {
+    120.0
+}
+
 /// The spawn area, pre-made. Four chunks is a 9x9 block of terrain --
 /// enough that a player is standing in finished world the instant they
 /// arrive, small enough that it is a few dozen milliseconds of a pool
@@ -260,6 +294,11 @@ impl Default for ServerSettings {
             handshake_timeout_secs: 10.0,
             max_connections_per_ip: 8,
 
+            server_password: String::new(),
+            server_password_hash: String::new(),
+            require_verification: false,
+            verification_timeout_secs: default_verification_timeout(),
+
             world_dir: "world".to_string(),
             plugin_dir: "plugins".to_string(),
             mod_dir: default_mod_dir(),
@@ -299,6 +338,43 @@ impl Default for AntiCheatSettings {
 
 const SETTINGS_PATH: &str = "settings.toml";
 
+/// The settings file with its plain `server_password` line replaced by the
+/// hash, **line by line rather than re-serialised**.
+///
+/// Rejected: writing the whole struct back out. The file is one an
+/// operator edits by hand and comments; `toml` would hand it back in its
+/// own order with every comment gone, and an operator who wrote a password
+/// into it would find their notes erased by the act of starting the server.
+fn hide_plain_password(text: &str, hash: &str) -> String {
+    let is_key = |line: &str, key: &str| {
+        line.trim_start()
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+    let mut out = Vec::new();
+    let mut placed = false;
+    for line in text.lines() {
+        if is_key(line, "server_password_hash") {
+            continue;
+        }
+        if is_key(line, "server_password") {
+            out.push("server_password = \"\"".to_string());
+            out.push(format!("server_password_hash = \"{hash}\""));
+            placed = true;
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if !placed {
+        // The password came from somewhere other than a line of its own;
+        // the hash still has to be kept, or the next start has no password.
+        out.insert(0, format!("server_password_hash = \"{hash}\""));
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
+}
+
 impl ServerSettings {
     pub fn load_or_default() -> Self {
         let mut settings = match std::fs::read_to_string(SETTINGS_PATH) {
@@ -323,6 +399,27 @@ impl ServerSettings {
             }
         };
         settings.clamp();
+        // **A password typed into the file leaves the file at the first
+        // start.** Hashed, the hash written where the plain text was, and
+        // the plain text gone -- so the file can be shown to whoever is
+        // helping with the server without giving the server away.
+        if !settings.server_password.is_empty() {
+            let hash = crate::logic::credentials::hash_password(&settings.server_password);
+            settings.server_password.clear();
+            settings.server_password_hash = hash.clone();
+            match std::fs::read_to_string(SETTINGS_PATH)
+                .map(|text| hide_plain_password(&text, &hash))
+                .and_then(|text| std::fs::write(SETTINGS_PATH, text))
+            {
+                Ok(()) => println!(
+                    "[auth] the server password was hashed and taken out of {SETTINGS_PATH}"
+                ),
+                Err(e) => eprintln!(
+                    "[auth] could not take the plain server password out of {SETTINGS_PATH} ({e}); \
+                     it is still readable there"
+                ),
+            }
+        }
         settings
     }
 
@@ -348,6 +445,7 @@ impl ServerSettings {
             .clamp(self.keepalive_interval_secs * 2.0, 600.0);
         self.handshake_timeout_secs = self.handshake_timeout_secs.clamp(1.0, 120.0);
         self.max_connections_per_ip = self.max_connections_per_ip.max(1);
+        self.verification_timeout_secs = self.verification_timeout_secs.clamp(10.0, 900.0);
     }
 
     pub fn tick_duration(&self) -> std::time::Duration {
@@ -379,6 +477,26 @@ mod tests {
         assert!(s.tick_rate_hz >= 1.0);
         assert!(s.view_distance_chunks <= 32);
         assert!(s.max_players >= 1);
+    }
+
+    #[test]
+    fn a_plain_password_in_the_file_is_replaced_by_its_hash_and_the_comments_stay() {
+        let typed = "test-pw-made-in-this-test";
+        let text = format!(
+            "# my server\nserver_name = \"Ours\"\nserver_password = \"{typed}\"\n# keep me\nmax_players = 4\n"
+        );
+        let hash = crate::logic::credentials::hash_password(typed);
+        let out = hide_plain_password(&text, &hash);
+        assert!(!out.contains(typed), "{out}");
+        assert!(out.contains("# my server") && out.contains("# keep me"), "{out}");
+        let parsed: ServerSettings = toml::from_str(&out).unwrap();
+        assert!(parsed.server_password.is_empty());
+        assert!(crate::logic::credentials::verify_password(&parsed.server_password_hash, typed));
+        assert_eq!(parsed.max_players, 4);
+        // Twice is the same as once: a second start finds nothing to hide
+        // and the hash is not duplicated.
+        let again = hide_plain_password(&out, &hash);
+        assert_eq!(again.matches("server_password_hash").count(), 1, "{again}");
     }
 
     #[test]

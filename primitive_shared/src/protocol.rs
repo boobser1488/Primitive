@@ -602,7 +602,28 @@ pub type PlayerId = u64;
 /// because 58 is what 1.5.2 shipped speaking, and a 1.5.2 server handed an
 /// `Uproot` would read a variant it has never heard of and drop the client
 /// with a plant half out of the ground.
-pub const PROTOCOL_VERSION: u32 = 59;
+///
+/// **v60 is the sealed connection and the door with a lock on it**, and it
+/// is a bump although no release speaks 59, for a reason no other bump in
+/// this list has had: it is not a message an old side fails to read, it is
+/// *every* message after the second. Everything past the handshake is
+/// sealed (`secure`), which a 59 client could not open whatever it tried --
+/// so the two must part at `Hello`, in plain words. That is why `Hello`
+/// keeps its place and its fields, why `Rejected` and
+/// `DisconnectReason::ProtocolMismatch` keep theirs, and why everything new
+/// is appended: a 59 client says `Hello`, reads a plain `Rejected` back and
+/// tells its player the server is newer, exactly as it would have for any
+/// other bump. And a 60 client at a 59 server is refused by the version
+/// before the 59 server reads the handshake frame behind it.
+///
+/// Appended with it: `ClientMessage::Handshake` and `Login` (who this is,
+/// the server's password and the device key, sealed), the server's windows
+/// (`OpenForm`, `UpdateForm`, `CloseForm` out, `FormSubmit` and
+/// `FormClosed` back -- see `form`), `ServerMessage::DeviceKey`, and three
+/// reasons at the end of `DisconnectReason`. `Hello::username` is sent
+/// empty now: the name rides in `Login`, so a listener on the wire does not
+/// learn who is joining.
+pub const PROTOCOL_VERSION: u32 = 60;
 
 /// What kind of container a screen is showing.
 ///
@@ -1565,6 +1586,18 @@ pub enum DisconnectReason {
     RateLimited,
     ServerShutdown,
     Other(String),
+    // ---- sixty, appended: an old client never reads these (it is refused
+    // by version first), but their places are on the wire all the same ----
+    /// The server has a password of its own and this was not it -- or there
+    /// was none. Two answers in one variant because the client does one
+    /// thing with both, which is ask; `wrong` only decides the words.
+    ServerPassword { wrong: bool },
+    /// The server wants to know who this is and nobody told it in time:
+    /// the login window was left unanswered, or there is nothing on the
+    /// server able to ask. See `primitive_server::net::gate`.
+    NotVerified,
+    /// Too many wrong passwords in a row; the door stays shut this long.
+    TooManyAttempts { wait_secs: u32 },
 }
 
 impl std::fmt::Display for DisconnectReason {
@@ -1580,6 +1613,18 @@ impl std::fmt::Display for DisconnectReason {
             DisconnectReason::RateLimited => write!(f, "too many requests"),
             DisconnectReason::ServerShutdown => write!(f, "server shutting down"),
             DisconnectReason::Other(d) => write!(f, "{d}"),
+            DisconnectReason::ServerPassword { wrong: false } => {
+                write!(f, "this server asks for a password")
+            }
+            DisconnectReason::ServerPassword { wrong: true } => {
+                write!(f, "that is not this server's password")
+            }
+            DisconnectReason::NotVerified => {
+                write!(f, "the server did not let you in: nobody answered its login window in time")
+            }
+            DisconnectReason::TooManyAttempts { wait_secs } => {
+                write!(f, "too many wrong passwords; try again in {wait_secs} s")
+            }
         }
     }
 }
@@ -2386,6 +2431,38 @@ pub enum ClientMessage {
     /// on glass, or using the jug in the hand.
     BreakSeal {
         slot: u8,
+    },
+    // ---- sixty: the sealed connection and the door. See `secure` and
+    // `PROTOCOL_VERSION`'s sixty. ----
+    /// The client's half of the Noise handshake, right behind `Hello` and
+    /// still in plain: the only message after `Hello` that is.
+    Handshake(Vec<u8>),
+    /// Who this is, once the connection is sealed. The first sealed
+    /// message, and the only one the server reads before it decides
+    /// whether to let anybody in.
+    ///
+    /// Empty strings rather than `Option`s for the two secrets: "none" and
+    /// "empty" are the same answer to "what is the password", and a client
+    /// that sent `Some("")` would otherwise be a third case to get wrong.
+    Login {
+        username: String,
+        /// The server's own password (`server_password` in its settings).
+        server_password: String,
+        /// The key this device was handed after its last password login
+        /// on this server, for this name (`ServerMessage::DeviceKey`).
+        device_key: String,
+    },
+    /// The player sent a server's window: which button (`None` when the
+    /// window was sent another way, the Enter key in a field), and what
+    /// was in every element, in the window's order. See `form`.
+    FormSubmit {
+        id: crate::form::FormId,
+        button: Option<u16>,
+        values: Vec<crate::form::FormValue>,
+    },
+    /// The player closed a server's window without sending it.
+    FormClosed {
+        id: crate::form::FormId,
     },
 }
 
@@ -3230,6 +3307,42 @@ pub enum ServerMessage {
         y: f32,
         z: f32,
         into: u8,
+    },
+    // ---- sixty: the sealed connection and the door. See `secure` and
+    // `PROTOCOL_VERSION`'s sixty. ----
+    /// The server's half of the Noise handshake, in plain: its fresh key
+    /// and its permanent one, which the client remembers it by.
+    Handshake(Vec<u8>),
+    /// Open a window on the player's screen. One window at a time: a second
+    /// `OpenForm` replaces the first, which the server counts as closed.
+    ///
+    /// **May arrive before `Welcome`**, which is where a login window is:
+    /// the player has not been let into the world yet, and the client draws
+    /// the window over its connecting screen. See `form` for what a window
+    /// may hold and why the client lays it out rather than the server.
+    OpenForm {
+        id: crate::form::FormId,
+        title: String,
+        elements: Vec<crate::form::FormElement>,
+    },
+    /// The open window, changed -- a "wrong password" line added above the
+    /// box. What the player typed survives where the element is the same
+    /// kind with the same label, except in a password box, which is
+    /// emptied: the password that was refused is the one thing they should
+    /// not have to delete by hand.
+    UpdateForm {
+        id: crate::form::FormId,
+        elements: Vec<crate::form::FormElement>,
+    },
+    /// Close the window, if it is still the one open.
+    CloseForm {
+        id: crate::form::FormId,
+    },
+    /// This device's key for the name it logged in as, handed out after a
+    /// password login. The client keeps it (`net::trust`) and sends it in
+    /// the next `Login`, which then needs no password. Hex.
+    DeviceKey {
+        key: String,
     },
 }
 
