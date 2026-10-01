@@ -1646,7 +1646,8 @@ fn terrain_vertex(in: VertexInput) -> VertexOutput {
         // only a plain coordinate carries. See `ground_variation`.
         out.mottled = out.mottled
             | select(0u, GROUND_BIT, (in.uv_cells & GROUND_UV_BIT) != 0u)
-            | select(0u, ROOTED_BIT, (in.uv_cells & ROOTED_UV_BIT) != 0u);
+            | select(0u, ROOTED_BIT, (in.uv_cells & ROOTED_UV_BIT) != 0u)
+            | select(0u, CUT_BIT | select(0u, CUT_ALONG_Z_BIT, abs(normal.x) > 0.5), (in.uv_cells & CUT_UV_BIT) != 0u);
         // **Which climate this grew in**, as the tint byte names it, for the
         // ground's lush and dry patches to move its point in the climate
         // square (`ground_climate`). In the water's slot, which on a solid
@@ -1788,6 +1789,11 @@ const ROOTED_UV_BIT: u32 = 2097152u;
 // `UPWARD_BIT` and `FOLIAGE_BIT`.
 const GROUND_BIT: u32 = 4u;
 const ROOTED_BIT: u32 = 8u;
+// Must match `mesh::CUT_UV_BIT`; handed on as `CUT_BIT`, with which way the
+// face runs (`CUT_ALONG_Z_BIT`: a face looking along x runs along z).
+const CUT_UV_BIT: u32 = 4194304u;
+const CUT_BIT: u32 = 16u;
+const CUT_ALONG_Z_BIT: u32 = 32u;
 
 // Every octave repeats after this many blocks, and it is a power of two so
 // the origin's remainder is a mask. See the note above.
@@ -1915,6 +1921,96 @@ fn ground_tone(look: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(value * (1.0 + warm), value, value * (1.0 - warm), GROUND_BARE * look.z);
 }
 
+
+
+// ---- the fringe of a cut of turf ----
+//
+// "Where a turf block's side face is exposed to air, the top of that face is
+// the sod mat: a dark band 3-4 px tall of root-bound soil, and from its lower
+// edge ragged strands hang down 1-7 px" -- and **not one repeated pattern**.
+// The side picture carries the mat's thatch and three rows of humus
+// (`tools/draw_turf_edge.py`), the same on every block; this repaints the
+// rows under it per texel column of the *world*, so the band's lower edge
+// and every strand are a hash of where they hang: two cuts side by side, or
+// one bank a hundred blocks long, never show the same strand twice in a
+// place. The column is reduced to the field's period as an integer, the
+// way `ground_variation` reduces its origin, so it is the same strand at
+// forty million blocks.
+//
+// What hangs is the climate's (the tint byte's, carried in `water_depth`, see
+// `ground_climate`): moss and fine dark roots where the turf grew wet, pale
+// roots and now and then a blade of grass curling over the lip on a meadow,
+// a few short straw-pale roots on the dry turf, which carries no climate.
+// Sand and snow are not turf and hang nothing.
+//
+// **A strand is one texel and has no mip chain**, so it fades out over the
+// sizes at which a texel goes under a pixel, as the blocks' own shade does
+// (`MOTTLE_FADE_FROM`) -- the picture's own band, filtered, is what is left,
+// which is the fallback the owner asked for at a distance. The lip and the
+// strands as geometry are the mesher's, in a fine chunk (`mesh::TurfLip`).
+
+// The first row under the picture's band of humus, which a column's band
+// reaches into or not.
+const CUT_BAND: f32 = 4.0;
+// Texels to the pixel over which the painted strands fade into the picture.
+const CUT_FADE_FROM: f32 = 0.6;
+const CUT_FADE_TO: f32 = 1.2;
+// Linear colours, the picture's own palette's: the humus of the band, moss,
+// the fine dark roots of wet ground, the pale roots of a meadow, a blade of
+// grass (green, so the climate tints it), the dry country's straw.
+const CUT_HUMUS: vec3<f32> = vec3<f32>(0.020, 0.015, 0.011);
+const CUT_MOSS: vec3<f32> = vec3<f32>(0.10, 0.13, 0.06);
+const CUT_DARK_ROOT: vec3<f32> = vec3<f32>(0.035, 0.024, 0.016);
+const CUT_PALE_ROOT: vec3<f32> = vec3<f32>(0.20, 0.14, 0.085);
+const CUT_BLADE: vec3<f32> = vec3<f32>(0.020, 0.16, 0.010);
+const CUT_STRAW: vec3<f32> = vec3<f32>(0.36, 0.28, 0.12);
+
+fn cut_fringe(in: VertexOutput, colour: vec3<f32>, cell_px: f32) -> vec3<f32> {
+    let seen = 1.0 - smoothstep(CUT_FADE_FROM, CUT_FADE_TO, cell_px * 16.0);
+    let row = floor(clamp(in.uv.y, 0.0, 0.999) * 16.0);
+    if (seen <= 0.0 || row < CUT_BAND || row > CUT_BAND + 8.0) {
+        return colour;
+    }
+    let origin = vec3<i32>(globals.render_origin.xyz) & vec3<i32>(GROUND_PERIOD - 1);
+    let along_z = (in.mottled & CUT_ALONG_Z_BIT) != 0u;
+    let place = select(f32(origin.x) + in.shade_cell.x, f32(origin.z) + in.shade_cell.z, along_z);
+    let column = floor(place * 16.0);
+    let span = f32(GROUND_PERIOD * 16);
+    let at = vec2<f32>(column - span * floor(column / span), f32(origin.y) + floor(in.shade_cell.y));
+    let band = ground_hash(at);
+    let here = ground_hash(at + vec2<f32>(0.0, 517.0));
+    let reach = ground_hash(at + vec2<f32>(0.0, 1031.0));
+    let kind = ground_hash(at + vec2<f32>(0.0, 2053.0));
+    // The band reaches one row further down in about half the columns.
+    let band_end = CUT_BAND + select(0.0, 1.0, band < 0.5);
+    if (row < band_end) {
+        return mix(colour, CUT_HUMUS * (0.8 + 0.4 * kind), seen);
+    }
+    // Which strands hang here, how thick they grow, and how long they reach.
+    var strand = CUT_STRAW;
+    var thick = 0.18;
+    var longest = 3.0;
+    if (in.water_depth < 0.0) {
+        let code = u32(-in.water_depth + 0.5) - 1u;
+        let humidity = f32(code % TINT_LEVELS) / f32(TINT_LEVELS - 1u);
+        if (humidity > 0.62) {
+            strand = select(CUT_DARK_ROOT, CUT_MOSS, kind < 0.6);
+            thick = 0.55;
+            longest = 7.0;
+        } else {
+            strand = select(CUT_PALE_ROOT, CUT_BLADE, kind < 0.25);
+            thick = 0.4;
+            longest = 6.0;
+        }
+    }
+    let length = 1.0 + floor(reach * reach * longest);
+    if (here >= thick || row >= band_end + length) {
+        return colour;
+    }
+    // Darker toward the tip, where a root thins and a moss strand dries.
+    let tip = (row - band_end) / max(length, 1.0);
+    return mix(colour, strand * (1.1 - 0.35 * tip), seen);
+}
 
 // Dropped items: a sprite given thickness, rather than a cube.
 //
@@ -2390,7 +2486,7 @@ fn fs_solid(in: VertexOutput) -> @location(0) vec4<f32> {
     // not taken -- otherwise the ablation would leave half of what it is
     // meant to be measuring in place.
     var footprint = NO_FOOTPRINT;
-    if (!SKIP_MOTTLE) {
+    if (!SKIP_MOTTLE || GROUND_LOOK) {
         footprint = cell_footprint(in.uv);
     }
     return shade(in, filled, footprint);
@@ -2556,7 +2652,13 @@ const MOTTLE_FADE_TO: f32 = 1.5;
 // `shade_lit`, told what sky the sun's share is scaled by -- which is the
 // flood fill's everywhere but where real shadows are cast (see `sun_sky`)
 // -- and how big a block is here, for `MOTTLE_FADE_FROM`.
-fn shade_lit_sky(in: VertexOutput, sampled: vec4<f32>, lambert: f32, sun_sky: f32, cell_px: f32) -> vec4<f32> {
+fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32, cell_px: f32) -> vec4<f32> {
+    // The cut of a turf hangs its mat's roots and moss over its picture
+    // before anything lights it. See `cut_fringe`.
+    var sampled = drawn;
+    if (GROUND_LOOK && (in.mottled & CUT_BIT) != 0u) {
+        sampled = vec4<f32>(cut_fringe(in, drawn.rgb, cell_px), drawn.a);
+    }
 
     let sky_level = in.light_terms.x;
     let block_level = in.light_terms.y;

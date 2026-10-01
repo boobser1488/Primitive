@@ -134,20 +134,20 @@ def draw_cut(top_name, out_name, band, humus_from, thatch_share, root_colour):
     blades = palette(top, range(N), lambda c: True)
     soil = palette(dirt, range(N), lambda c: True)
     rng = random.Random(out_name)
-    # How deep the dark band reaches in each column: a slow walk, never
-    # more than one row from its neighbour, because a band that steps by
-    # two rows between columns is a row of teeth -- which is what the
-    # fringe was.
-    depth, d = [], band
-    for _ in range(N):
-        d = max(band - 1, min(band + 1, d + rng.choice([-1, 0, 0, 0, 1])))
-        depth.append(d)
-    # Roots: a few one-texel threads in the band, a little past it at
-    # most, each with one kink. Straight and long they read as pale sticks
-    # driven into the soil -- the first draft, at six rows and a colour
-    # two steps over the soil's lightest.
+    # **The band is level, rows 1..band, in every column.** Its ragged
+    # lower edge and the strands hanging from it are the shader's, per
+    # texel column of the world (`cut_fringe` in shader.wgsl), so that no
+    # two cuts are one picture stamped twice; a ragged edge drawn here would
+    # be the same rag on every block of a bank, and a row the picture had
+    # already darkened is a row the shader could not give back to the soil.
+    depth = [band] * N
+    # Roots: two one-texel threads in the band, a little past it at most,
+    # each with one kink -- what is left of the strands where the shader
+    # does not hang them (the phone, and a long way off). Straight and long
+    # they read as pale sticks driven into the soil -- the first draft, at
+    # six rows and a colour two steps over the soil's lightest.
     roots = set()
-    for x in rng.sample(range(1, N - 1, 3), 4):
+    for x in rng.sample(range(1, N - 1, 3), 2):
         y, end = rng.choice([1, 2]), depth[x] + rng.choice([0, 1, 2])
         kink = rng.choice([2, 3])
         while y <= end:
@@ -188,7 +188,7 @@ def draw_cut(top_name, out_name, band, humus_from, thatch_share, root_colour):
 
 draw("grass_top.png", "dirt.png", "grass_edge.png", green)
 draw("dry_turf_top.png", "dirt.png", "dry_turf_edge.png", straw)
-# The cuts: the meadow's humus is the soil's three darkest colours and
-# reaches four rows down; the dry country's is paler and three rows thick.
-draw_cut("grass_top.png", "grass_side.png", band=4, humus_from=0, thatch_share=0.55, root_colour=(92, 72, 50))
+# The cuts: the meadow's humus is the soil's three darkest colours, the dry
+# country's paler; both three rows, and `cut_fringe` reaches a fourth.
+draw_cut("grass_top.png", "grass_side.png", band=3, humus_from=0, thatch_share=0.55, root_colour=(92, 72, 50))
 draw_cut("dry_turf_top.png", "dry_turf_side.png", band=3, humus_from=2, thatch_share=0.0, root_colour=(100, 80, 56))

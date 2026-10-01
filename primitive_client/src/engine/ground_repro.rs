@@ -223,3 +223,108 @@ fn the_grounds_variation_is_one_field_across_the_seams_of_chunks_and_quads() {
         "the ground's variation steps by {step} levels between two pixels: it is not one field across the meadow"
     );
 }
+
+/// **What the cut of the turf looks like**: a pit three blocks deep dug into
+/// a meadow, and a bank three blocks high beside it, from where a player
+/// stands at the pit's edge and from thirty blocks off and over.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir GROUND_TAG=after \
+///     cargo test -p primitive_client --lib what_a_cut_of_turf_looks_like -- --ignored --nocapture
+/// ```
+///
+/// The open sides of the turf there were cuts under the old rule as well -- a
+/// pit and a bank are not risers of a hillside -- so the "before" of this
+/// scene is drawn by this binary: `GROUND_TAG=before` compiles the ground's
+/// variation and the painted fringe out (`GROUND_LOOK`) and meshes without
+/// the lips (`mesh::NO_TURF_LIPS`), and the old side pictures are put back
+/// in `assets/` for the run.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a pit and a bank cut into a meadow"]
+fn what_a_cut_of_turf_looks_like() {
+    use primitive_shared::types::BLOCK_DIRT;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("GROUND_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = super::view_distance_repro::players_settings();
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    // Stone, three of soil, turf on top at y = 8; the bank's chunks a block
+    // row higher three times over, from x = 24 on; the pit in the middle chunk.
+    let ground = |x: i32| if x >= 24 { 11 } else { 8 };
+    let pit = |x: i32, z: i32| (4..=10).contains(&x) && (3..=8).contains(&z);
+    let mut chunks = ChunkManager::new(8);
+    for cz in 0..3 {
+        for cx in 0..3 {
+            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+            for z in 0..16 {
+                for x in 0..16 {
+                    let (wx, wz) = (cx * 16 + x as i32 - 16, cz * 16 + z as i32 - 16);
+                    let top = ground(wx);
+                    for y in 0..=top {
+                        let dug = pit(wx, wz) && y > top - 3;
+                        blocks[Chunk::index(x, y as usize, z)] = if dug {
+                            BLOCK_AIR
+                        } else if y == top {
+                            BLOCK_GRASS
+                        } else if y >= top - 3 {
+                            BLOCK_DIRT
+                        } else {
+                            BLOCK_STONE
+                        };
+                    }
+                }
+            }
+            chunks.insert(Chunk { pos: ChunkPos::new(cx - 1, cz - 1), blocks });
+        }
+    }
+    let mut light = LightMap::new();
+    for cz in -1..=1 {
+        for cx in -1..=1 {
+            light.load_chunk(&chunks, ChunkPos::new(cx, cz));
+        }
+    }
+    let layers = textures.face_layers();
+    crate::engine::mesh::NO_TURF_LIPS.with(|cell| cell.set(tag == "before"));
+    let mut meshes = Vec::new();
+    for cz in -1..=1 {
+        for cx in -1..=1 {
+            let pos = ChunkPos::new(cx, cz);
+            let mut cache = crate::engine::mesh::Neighbourhood::default();
+            cache.fill(pos, &chunks, &light);
+            let mut mesh = crate::engine::mesh::MeshBuffers::default();
+            crate::engine::mesh::build_mesh(pos, &cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut mesh);
+            meshes.push((pos, mesh));
+        }
+    }
+    let shader = if tag == "before" {
+        SHADER.replace("const GROUND_LOOK: bool = true;", "const GROUND_LOOK: bool = false;")
+    } else {
+        SHADER.to_string()
+    };
+    for (hour_name, hour) in [("low", 0.30f32), ("noon", 0.5)] {
+        let sky = Sky::new(hour, 900.0);
+        for (seat, eye, at) in [
+            ("edge", glam::DVec3::new(7.5, 10.4, 11.5), glam::DVec3::new(7.5, 6.5, 5.0)),
+            ("bank", glam::DVec3::new(20.0, 10.2, 4.0), glam::DVec3::new(24.0, 10.0, 8.0)),
+            ("over", glam::DVec3::new(-6.0, 22.0, 20.0), glam::DVec3::new(14.0, 8.0, 6.0)),
+        ] {
+            let mut camera = Camera::new(eye, 1280.0 / 720.0);
+            let d = (at - eye).as_vec3();
+            camera.yaw = d.z.atan2(d.x);
+            camera.pitch = d.y.atan2(d.x.hypot(d.z));
+            camera.fov_y_radians = settings.fov_degrees.to_radians();
+            let picture = super::offscreen_repro::draw_scene(
+                device, queue, &textures, &settings, &camera, &sky, &meshes, (1280, 720), &shader, None, None, false,
+                settings.msaa.max(1),
+            );
+            let name = format!("{out}/cut_{seat}_{hour_name}_{tag}.png");
+            picture.save(&name).expect("write png");
+            println!("{name}");
+        }
+    }
+}

@@ -175,6 +175,8 @@ pub struct FaceLayers {
     /// Which layers are the top of open ground, a bit a layer. See
     /// `is_ground`.
     ground: std::sync::Arc<[u64]>,
+    /// The side pictures of the two turfs: their cuts. See `is_turf_cut`.
+    turf_cuts: [u32; 2],
 }
 
 /// **The kinds whose top is open ground** -- what the large-scale variation
@@ -1000,6 +1002,7 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 2],
         }
         .with_ground()
     }
@@ -1026,6 +1029,7 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 2],
         }
         .with_ground()
     }
@@ -1056,6 +1060,7 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 2],
         }
         .with_ground()
     }
@@ -1192,6 +1197,16 @@ impl FaceLayers {
         self.ground.get(word).is_some_and(|bits| bits & (1 << (layer % 64)) != 0)
     }
 
+    /// **Whether a layer is the cut of a turf**: the side picture of the
+    /// meadow's turf or of the dry turf, which an open side of either wears
+    /// wherever it is not a short riser (`ground::turf_riser`). What the
+    /// mesher marks a side by (`mesh::CUT_UV_BIT`) for the shader to hang the
+    /// mat's roots and moss from (`cut_fringe`).
+    #[inline]
+    pub fn is_turf_cut(&self, layer: u32) -> bool {
+        layer != 0 && self.turf_cuts.contains(&layer)
+    }
+
     /// The table with its ground layers worked out from its own faces.
     /// Every constructor ends here, so a table cannot disagree with itself
     /// about which picture is ground. Mown turf's stubble is the meadow too.
@@ -1208,6 +1223,8 @@ impl FaceLayers {
             }
         }
         self.ground = std::sync::Arc::from(bits);
+        self.turf_cuts = [primitive_shared::types::BLOCK_GRASS, primitive_shared::types::BLOCK_DRY_TURF]
+            .map(|turf| self.layer_for_face(turf, 2));
         self
     }
 
@@ -2484,6 +2501,7 @@ impl TextureManager {
             hung: self.hung.clone(),
             mossy: self.mossy_layers.clone().into(),
             ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 2],
         }
         .with_ground()
     }

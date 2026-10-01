@@ -10349,6 +10349,17 @@ pub(crate) mod offscreen_repro {
             let plain = [base + 3, base, base + 1, base + 1, base + 2, base + 3];
             let six: &[u32] = if range.len() == 6 { &indices[range] } else { &plain };
             let corners: [Vertex; 4] = std::array::from_fn(|k| vertices[base as usize + k]);
+            // **A model's box is passed through as it is.** It carries a
+            // place in its picture rather than a count of cells
+            // (`FINE_UV_BIT`), it was never merged, and read as cells its
+            // coordinate is noise -- the lip of a cut of turf
+            // (`mesh::TurfLip`) came out of here as slivers across the field.
+            if corners[0].uv & crate::engine::mesh::FINE_UV_BIT != 0 {
+                let piece = out_v.len() as u32;
+                out_v.extend_from_slice(&corners);
+                out_i.extend(six.iter().map(|i| piece + (i - base)));
+                continue;
+            }
             let u_of = |v: &Vertex| v.uv & UV_MASK;
             let v_of = |v: &Vertex| (v.uv >> V_SHIFT) & UV_MASK;
             let width = corners.iter().map(u_of).max().unwrap_or(1).max(1);

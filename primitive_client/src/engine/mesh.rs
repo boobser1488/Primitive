@@ -104,7 +104,8 @@ pub struct Vertex {
     ///              whether it is one of the turf's blades (`engine::sway`)
     /// bit  20      the top of open ground (`GROUND_UV_BIT`)
     /// bit  21      a plant rooted in it (`ROOTED_UV_BIT`)
-    /// bits 22..28  spare (a fine coordinate uses 0..27, see `FINE_UV_BIT`)
+    /// bit  22      the cut of a turf (`CUT_UV_BIT`)
+    /// bits 23..28  spare (a fine coordinate uses 0..27, see `FINE_UV_BIT`)
     /// bits 29..30  the layer's tenth and eleventh bits (`LAYER_TOP_SHIFT`)
     /// bit  31      `FINE_UV_BIT`
     /// ```
@@ -347,6 +348,67 @@ pub const GROUND_UV_BIT: u32 = 1 << 20;
 /// of a dry one -- the tuft and the turf are held to one green on purpose
 /// (`a_tuft_of_tall_grass_is_the_same_green_as_the_turf_it_grows_out_of`).
 pub const ROOTED_UV_BIT: u32 = 1 << 21;
+/// "This face is the cut of a turf" -- an open side wearing the turf's side
+/// picture (`ground::turf_riser` says which). Must match `CUT_UV_BIT` in
+/// shader.wgsl, which hangs the mat's roots, moss and blades from the band
+/// of humus under its top edge (`cut_fringe`): one strand a texel wide, each
+/// as long as a hash of the world column it hangs in says, so two cuts side
+/// by side are never one picture stamped twice. Marked by layer, after the
+/// faces are made, as the ground is (`mark_ground`).
+pub const CUT_UV_BIT: u32 = 1 << 22;
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a tool to mesh on this thread without the lips, for the
+    /// "before" of a picture taken in this binary
+    /// (`ground_repro::what_a_cut_of_turf_looks_like`).
+    pub(crate) static NO_TURF_LIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// **The lip of a cut of turf**: the sod mat standing a sixteenth proud of
+/// the face under it, with a few strands hanging from it.
+///
+/// "The owner wants voxels, not just paint": the top sixteenth of the turf
+/// overhangs the cut by a sixteenth, so the brow of every bank, pit and
+/// whole step is a mat of grass over a darker face rather than a green
+/// square on a brown one, and from its underside hang one to three strands a
+/// sixteenth thick -- moss where the climate is wet, blades of grass on a
+/// meadow, straw in the dry country (`push_turf_lip`).
+///
+/// **Inside the voxel grid, and outside the rules.** Every box is whole
+/// sixteenths, as everything drawn is (`logic::voxel_grid`); the lip stands in
+/// the open cell in front of the face, which the collider and the aim never
+/// look at for drawing -- both ask `geometry::block_box`, and the block is the
+/// whole cube it always was. A player pressed against the bank stands a third
+/// of a block off it, so a sixteenth of mat is never inside the eye.
+///
+/// **No crack where it meets the meadow.** The lip is a model's box, grown by
+/// `BITE` like every box, so its top overlaps the meadow's own top by a hair
+/// instead of meeting it edge to edge: there is no T-junction between the
+/// lip and a merged rectangle of turf to open a hole along the brow (the
+/// "white dots" `direct_marks` exists for), because the two never share an
+/// edge.
+///
+/// **Only in a fine chunk.** A sixteenth is half a pixel at thirty blocks and
+/// nothing past it, and a coarse chunk is ground a long way off; there the
+/// painted band is the whole of the cut (`cut_fringe`). Measured: a chunk of
+/// the downs has a dozen cells of cut against five hundred risers, so the
+/// lips are a few hundred triangles where the chunk is nine thousand.
+#[derive(Clone, Copy, Debug)]
+struct TurfLip {
+    /// The cell, as the chunk counts it.
+    at: [i32; 3],
+    /// ...and as the world does, for the strands' hash.
+    world: [i32; 3],
+    /// Which face of the cell is the cut.
+    face: usize,
+    /// The turf whose mat it is.
+    id: BlockId,
+    /// The light of the open cell in front of the face.
+    light: u8,
+    /// The climate's tint of the turf.
+    tint: u32,
+}
 
 // ---- what a *water* vertex puts in the coordinate word ----
 //
@@ -3055,7 +3117,73 @@ fn mark_ground(vertex: &mut Vertex, textures: &FaceLayers, bit: u32) {
     if bit == GROUND_UV_BIT && !textures.is_ground(vertex.tex_layer()) {
         return;
     }
+    if bit == CUT_UV_BIT && !textures.is_turf_cut(vertex.tex_layer()) {
+        return;
+    }
     vertex.uv |= bit;
+}
+
+/// Draws one [`TurfLip`]: the mat a sixteenth proud of the cut along its top
+/// sixteenth, and the strands hanging from it, into the solid range.
+///
+/// The mat wears the turf's own top on top -- written as a plain coordinate
+/// and marked as ground (`GROUND_UV_BIT`), so the brow takes the meadow's
+/// lush and dry patches with the meadow and is not a line of the picture's
+/// own green along every bank -- the turf's blades (`FaceLayers::turf_edge`)
+/// on its front and ends, whose top row is the blades' tips, and the cut
+/// under it. The strands wear what hangs in that climate: moss where the
+/// turf grew wet, the blades on a meadow, the dry turf's straw. How many and
+/// where along the edge is a hash of the cell and the face, so no two lips
+/// of a bank are the same lip.
+fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let (axis, sign) = FACE_OUTWARD[lip.face];
+    let along = if axis == 0 { 2 } else { 0 };
+    let (out_from, out_to) = if sign > 0 { (16.0, 17.0) } else { (-1.0, 0.0) };
+    let shape = |from_along: f32, to_along: f32, bottom: f32, top: f32| {
+        let (mut from, mut to) = ([0.0f32; 3], [0.0f32; 3]);
+        (from[axis], to[axis]) = (out_from, out_to);
+        (from[along], to[along]) = (from_along, to_along);
+        (from[1], to[1]) = (bottom, top);
+        (from, to)
+    };
+    // The face against the cut is buried in it.
+    let inner: u8 = 1 << (lip.face ^ 1);
+    let at = [lip.at[0] as f32, lip.at[1] as f32, lip.at[2] as f32];
+    let (sky, block) = (lip.light & 0x0F, (lip.light >> 4) & 0x0F);
+    let top = textures.layer_for_face(lip.id, 0);
+    let blades = textures.turf_edge(lip.id).unwrap_or(top);
+    let mut layers = [blades; 6];
+    layers[0] = top;
+    layers[1] = textures.layer_for_face(lip.id, lip.face);
+    let first = vertices.len();
+    let (from, to) = shape(0.0, 16.0, 15.0, 16.0);
+    push_box_moved(at, from, to, 0, None, layers, true, sky, block, lip.tint, inner, vertices, indices);
+    for vertex in &mut vertices[first..] {
+        if (vertex.light() >> 10) & 7 == 0 {
+            let u = (vertex.position[along] - at[along]).round().clamp(0.0, 1.0);
+            let v = ((vertex.position[axis] - at[axis] - out_from / 16.0) * 16.0).round().clamp(0.0, 1.0);
+            vertex.uv = (vertex.uv & LAYER_TOP_MASK) | (u as u32) | ((v as u32) << V_SHIFT) | GROUND_UV_BIT;
+        }
+    }
+    // What hangs: moss where the turf grew wet, blades on a meadow, straw on
+    // the dry turf, which carries no climate.
+    let humidity = (lip.tint != 0).then(|| ((lip.tint - 1) % TINT_LEVELS) as f32 / (TINT_LEVELS - 1) as f32);
+    let (strand, most, longest) = match humidity {
+        Some(wet) if wet > 0.62 => (textures.layer_for_face(primitive_shared::types::BLOCK_MOSS, 0), 3u32, 4u32),
+        Some(_) => (blades, 2, 3),
+        None => (blades, 1, 2),
+    };
+    let hash = cell_hash(lip.world[0], lip.world[1], lip.world[2]).wrapping_mul(lip.face as u32 + 1) ^ 0x5bd1_e995;
+    let count = 1 + (hash >> 28) % most;
+    let start = hash & 15;
+    for k in 0..count {
+        // Five texels apart at least, so no two strands are one box.
+        let column = ((start + k * 5 + ((hash >> (4 + k * 3)) & 1)) % 16) as f32;
+        let length = 1 + (hash >> (12 + k * 4)) % longest;
+        let (from, to) = shape(column, column + 1.0, 15.0 - length as f32, 15.0);
+        // Its top is the mat's underside and buried in it.
+        push_box_moved(at, from, to, 0, None, [strand; 6], true, sky, block, lip.tint, inner | 1, vertices, indices);
+    }
 }
 
 pub fn build_mesh(
@@ -3150,6 +3278,8 @@ pub fn build_mesh(
     // would pay four samples for the two it uses. Lazily, on the same
     // terms, and NaN means the same thing.
     let mut ground_wetness = [f32::NAN; CHUNK_SIZE_X * CHUNK_SIZE_Z];
+    // The cuts of turf that get a lip (`TurfLip`), drawn once every face is.
+    let mut lips: Vec<TurfLip> = Vec::new();
 
     for y in 0..ceiling {
         for z in 0..CHUNK_SIZE_Z as i32 {
@@ -4404,6 +4534,26 @@ pub fn build_mesh(
                             textures.layer_for_face(pictured, face_index)
                         }
                     });
+                    // A whole block of turf cut open to the air gets its lip
+                    // (`TurfLip`), in a fine chunk only.
+                    if turf_sides
+                        && !wrapped
+                        && !coarse
+                        && face_index >= 2
+                        && top == 1.0
+                        && bite.is_none()
+                        && moss_layer.is_none()
+                        && neighbor_id == BLOCK_AIR
+                    {
+                        lips.push(TurfLip {
+                            at: [x, y, z],
+                            world: [gx, y, gz],
+                            face: face_index,
+                            id: pictured,
+                            light: cache.light_near(cell, y, n[0], n[1], n[2]),
+                            tint,
+                        });
+                    }
 
                     // Light comes from the *air* cell in front of the
                     // face, never from the block itself (which is solid
@@ -4911,6 +5061,16 @@ pub fn build_mesh(
         emit_merged(mergeable, covered, vertices, by_face, leaves, &direct_marks);
     }
 
+    // The lips of the cuts, as models: straight into the solid range, ahead
+    // of the groups. See `TurfLip`.
+    #[cfg(test)]
+    if NO_TURF_LIPS.with(std::cell::Cell::get) {
+        lips.clear();
+    }
+    for lip in &lips {
+        push_turf_lip(lip, textures, vertices, indices);
+    }
+
     // The solid range is assembled last, group by group: whatever went
     // straight into `indices` -- racks, models -- and then the six
     // directions. See `MeshBuffers::solid_groups`.
@@ -4934,7 +5094,11 @@ pub fn build_mesh(
                     *down_faces_to = down_faces_to.max(vertices[index as usize].position[1]);
                 }
             }
-            _ => {}
+            _ => {
+                for &index in bucket {
+                    mark_ground(&mut vertices[index as usize], textures, CUT_UV_BIT);
+                }
+            }
         }
         indices.extend_from_slice(bucket);
         solid_groups[face + 1] = indices.len() as u32;
@@ -9890,10 +10054,15 @@ mod tests {
             // +x is face 2 (`FACE_OUTWARD`) -- the tops and the z sides have
             // corners on the same edge.
             let plane = (AT.0 + 1) as f32;
+            // Not the ends of the lips of the column's other open sides
+            // (`TurfLip`), which end on this plane in its top sixteenth: a
+            // side of a block in a fine coordinate is a part-height one,
+            // and stands no higher than three quarters.
             let mut seen: Vec<u32> = out
                 .vertices
                 .iter()
                 .filter(|v| (v.light() >> 10) & 7 == 2)
+                .filter(|v| v.uv & FINE_UV_BIT == 0 || v.position[1] < AT.1 as f32 + 0.9)
                 .filter(|v| (v.position[0] - plane).abs() < 1e-2 && v.position[1] > AT.1 as f32 + from - 1e-3)
                 .filter(|v| v.position[2] > AT.2 as f32 - 1e-2 && v.position[2] < (AT.2 + 1) as f32 + 1e-2)
                 .map(Vertex::tex_layer)
@@ -10022,9 +10191,16 @@ mod tests {
                 continue;
             };
             let blades = Some(layer) == textures.turf_edge(turf);
+            let (axis, sign) = FACE_OUTWARD[face];
+            // A face of a block lies on the grid, give or take the hair a
+            // part-height side is grown by; the lip of a cut stands a
+            // sixteenth proud of it (`TurfLip`) and is not a side of a block.
+            let plane = quad[0].position[axis];
+            if (plane - plane.round()).abs() > 0.01 {
+                continue;
+            }
             // Every cell the quad covers -- a merged one covers a run -- stepped
             // half a block back into the block whose side it is.
-            let (axis, sign) = FACE_OUTWARD[face];
             let low = (0..3).map(|a| quad.iter().map(|v| v.position[a]).fold(f32::MAX, f32::min)).collect::<Vec<_>>();
             let high = (0..3).map(|a| quad.iter().map(|v| v.position[a]).fold(f32::MIN, f32::max)).collect::<Vec<_>>();
             let span = |a: usize| -> std::ops::Range<i32> {
@@ -10097,12 +10273,17 @@ mod tests {
         // ground, whatever its picture.
         let up: std::collections::HashSet<u32> =
             mesh.indices[mesh.solid_groups[0] as usize..mesh.solid_groups[1] as usize].iter().copied().collect();
+        // ...and the models' range ahead of the groups, where the lips of the
+        // cuts are (`TurfLip`): the top of a lip is the meadow too.
+        let models: std::collections::HashSet<u32> =
+            mesh.indices[..mesh.solid_groups[0] as usize].iter().copied().collect();
         let (mut merged, mut lips, mut rooted) = (0usize, 0usize, 0usize);
         for (index, vertex) in mesh.vertices.iter().enumerate() {
             let face = (vertex.light() >> 10) & 7;
             let plain = vertex.uv & FINE_UV_BIT == 0 && vertex.packed & TRANSLUCENT_BIT == 0;
             let ground = plain && vertex.uv & GROUND_UV_BIT != 0;
-            let should = plain && face == 0 && up.contains(&(index as u32)) && textures.is_ground(vertex.tex_layer());
+            let placed = up.contains(&(index as u32)) || (ground && models.contains(&(index as u32)));
+            let should = plain && face == 0 && placed && textures.is_ground(vertex.tex_layer());
             assert_eq!(ground, should, "vertex {index} ({vertex:?}) is marked as ground {ground}, should be {should}");
             if ground && vertex.uv().iter().any(|&c| c > 1.0) {
                 merged += 1;
@@ -10120,6 +10301,98 @@ mod tests {
         assert!(merged > 0, "no merged rectangle of ground was marked");
         assert!(lips > 0, "no lip's top was marked: a fine coordinate has no room for the bit");
         assert!(rooted > 0, "no plant was marked as rooted");
+    }
+
+    #[test]
+    fn a_cut_of_turf_wears_its_mat_a_sixteenth_proud_with_strands_and_a_riser_and_a_far_chunk_do_not() {
+        // The owner: "voxels, not just paint" -- the top sixteenth of a turf
+        // cut open to the air overhangs the cut by a sixteenth, with strands
+        // hanging under it (`TurfLip`). Not on a riser of a hillside, which is
+        // blades and no cut, and not in a coarse chunk, which is ground a long
+        // way off on a phone's budget.
+        use primitive_shared::dig;
+        use primitive_shared::types::{BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_GRASS};
+        use super::transparency_tests::cache_of;
+        const AT: (i32, i32, i32) = (8, 4, 8);
+        let textures = FaceLayers::by_kind_for_test();
+        // What stands proud of the +x face of the cell: every quad whose
+        // middle is beyond its plane, within a sixteenth and a hair of it. By
+        // the middle, because the lips of the cell's other open sides end on
+        // this plane, and their ends' corners are as far out as these.
+        let proud = |fill: &dyn Fn(i32, i32, i32) -> BlockId, coarse: bool| {
+            let mut cache = cache_of(fill);
+            if coarse {
+                cache.mark_coarse();
+            }
+            let mut out = MeshBuffers::default();
+            build_mesh(ChunkPos::new(0, 0), &cache, &textures, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
+            let plane = (AT.0 + 1) as f32;
+            out.vertices
+                .chunks_exact(4)
+                .filter(|quad| {
+                    let middle = quad.iter().map(|v| v.position[0]).sum::<f32>() / 4.0;
+                    middle > plane + 0.01 && middle < plane + 1.0 / 16.0 + 0.01
+                })
+                .flatten()
+                .copied()
+                .collect::<Vec<Vertex>>()
+        };
+        for turf in [BLOCK_GRASS, BLOCK_DRY_TURF] {
+            let pit = move |x: i32, y: i32, z: i32| match (x, y, z) {
+                c if c == AT => turf,
+                (x, y, z) if x == AT.0 + 1 && z == AT.2 && y >= AT.1 - 1 => BLOCK_AIR,
+                (_, y, _) if y < AT.1 => BLOCK_DIRT,
+                _ => BLOCK_AIR,
+            };
+            let lip = proud(&pit, false);
+            let top = (AT.1 + 1) as f32;
+            assert!(
+                lip.iter().any(|v| (v.position[1] - top).abs() < 0.01),
+                "the wall of a pit dug into {turf} has no mat standing proud of it"
+            );
+            assert!(
+                lip.iter().all(|v| v.position[1] > top - 8.0 / 16.0 - 0.01),
+                "something of the lip of {turf} hangs further than a strand can"
+            );
+            assert!(
+                lip.iter().any(|v| v.position[1] < top - 1.0 / 16.0 - 0.01),
+                "nothing hangs under the lip of {turf}"
+            );
+            // The mat's top is the meadow, and takes its variation.
+            assert!(
+                lip.iter().filter(|v| (v.light() >> 10) & 7 == 0).all(|v| v.uv & GROUND_UV_BIT != 0),
+                "the top of the lip of {turf} is not marked as ground"
+            );
+            assert!(proud(&pit, true).is_empty(), "a coarse chunk drew the lip of {turf}");
+            // A riser of a ramp: blades, no cut, no lip.
+            let riser = move |x: i32, y: i32, z: i32| match (x, y, z) {
+                c if c == AT => turf,
+                (x, y, z) if (x, y, z) == (AT.0 + 1, AT.1, AT.2) => dig::lowered(turf, 1),
+                (_, y, _) if y < AT.1 => BLOCK_DIRT,
+                _ => BLOCK_AIR,
+            };
+            assert!(proud(&riser, false).is_empty(), "the riser of {turf} wears a lip");
+        }
+    }
+
+    #[test]
+    fn the_cut_of_turf_is_marked_for_its_fringe_and_nothing_else_is() {
+        // `cut_fringe` in shader.wgsl hangs the mat's roots and moss from the
+        // faces the mesher marks (`CUT_UV_BIT`): the open sides wearing the
+        // turf's side picture, and no top, no riser, no soil.
+        let textures = FaceLayers::by_kind_for_test();
+        let (_, _, mesh) = mesh_of_the_downs(&textures);
+        let sides: std::collections::HashSet<u32> =
+            mesh.indices[mesh.solid_groups[2] as usize..mesh.solid_groups[6] as usize].iter().copied().collect();
+        let mut cuts = 0usize;
+        for (index, vertex) in mesh.vertices.iter().enumerate() {
+            let plain = vertex.uv & FINE_UV_BIT == 0 && vertex.packed & TRANSLUCENT_BIT == 0;
+            let cut = plain && vertex.uv & CUT_UV_BIT != 0;
+            let should = plain && sides.contains(&(index as u32)) && textures.is_turf_cut(vertex.tex_layer());
+            assert_eq!(cut, should, "vertex {index} ({vertex:?}) is marked as a cut {cut}, should be {should}");
+            cuts += usize::from(cut);
+        }
+        assert!(cuts > 0, "no cut of turf was marked in the downs");
     }
 
     #[test]
@@ -10253,6 +10526,7 @@ mod tests {
             ("CHIPPED_BIT", CHIPPED_BIT),
             ("GROUND_UV_BIT", GROUND_UV_BIT),
             ("ROOTED_UV_BIT", ROOTED_UV_BIT),
+            ("CUT_UV_BIT", CUT_UV_BIT),
         ] {
             assert_eq!(declared(name), ours, "{name} disagrees between mesh.rs and shader.wgsl");
         }
