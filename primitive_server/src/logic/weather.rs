@@ -68,6 +68,12 @@ pub struct Sky {
     /// Told once a tick by whoever keeps the calendar; the sky itself knows
     /// no dates, for the reason the module note gives about seasons.
     dry: bool,
+    /// **A drought ended while an operator held the sky**, and its storm is
+    /// owed: given when the hold is let go (`release`). Without it, a sky
+    /// held through the end of a dry spell came back to an ordinary clear
+    /// afternoon -- a drought that ended without the rain that greens the
+    /// land, which is the thing `set_dry_spell` exists to prevent.
+    storm_owed: bool,
     rng: Rng,
 }
 
@@ -94,6 +100,7 @@ impl Sky {
             next: Weather::Clear,
             held: false,
             dry: false,
+            storm_owed: false,
             rng,
         };
         sky.next = sky.roll_after(Weather::Clear);
@@ -201,10 +208,22 @@ impl Sky {
             return;
         }
         self.dry = dry;
+        // **Held, the change to the forecast waits for the hold to go**
+        // (`release`) rather than being dropped: a dry spell that began
+        // under a held sky must not leave a shower queued for when it is
+        // let go, and one that ended under it still owes its storm.
         if self.held {
+            self.storm_owed = !dry;
             return;
         }
-        if dry {
+        self.storm_owed = false;
+        self.follow_the_spell();
+    }
+
+    /// The forecast made to agree with the dry spell: no rain queued while it
+    /// lasts, and the storm that breaks it once it has ended.
+    fn follow_the_spell(&mut self) {
+        if self.dry {
             if self.next.is_wet() {
                 self.next = Weather::Clear;
             }
@@ -245,6 +264,12 @@ impl Sky {
         self.held = false;
         if self.remaining <= 0.0 {
             self.remaining = self.rng.range(SPELL_SECONDS.start, SPELL_SECONDS.end);
+        }
+        // What a drought did to the forecast while the sky was held is done
+        // now: no rain queued in a dry spell, and an ended one's storm.
+        let owed = std::mem::take(&mut self.storm_owed);
+        if self.dry || owed {
+            self.follow_the_spell();
         }
     }
 }
@@ -377,6 +402,29 @@ mod tests {
         assert!(sky.coming().is_some_and(|(_, s)| s <= BREAKS_WITHIN_SECONDS));
         let changes = run(&mut sky, BREAKS_WITHIN_SECONDS + 1.0);
         assert_eq!(changes.first(), Some(&Weather::Storm));
+    }
+
+    #[test]
+    fn a_drought_that_starts_or_ends_under_a_held_sky_is_kept_when_the_hold_goes() {
+        // Started while held: the shower that was queued is not let fall in
+        // the drought when the operator lets go.
+        let mut sky = Sky::seeded(41);
+        sky.set(Weather::Rain);
+        // A storm in the queue, as the countdown could have left one.
+        sky.next = Weather::Storm;
+        sky.set_dry_spell(true);
+        sky.release();
+        assert_ne!(sky.coming().map(|(w, _)| w), Some(Weather::Storm), "a storm was left queued in a drought");
+        assert!(sky.coming().is_some_and(|(w, _)| !w.is_wet()));
+
+        // Ended while held: the storm that breaks it comes when the hold goes.
+        let mut sky = Sky::seeded(42);
+        sky.set_dry_spell(true);
+        sky.set(Weather::Clear);
+        sky.set_dry_spell(false);
+        sky.release();
+        assert_eq!(sky.coming().map(|(w, _)| w), Some(Weather::Storm), "the drought ended under a held sky and no storm came");
+        assert!(sky.coming().is_some_and(|(_, s)| s <= BREAKS_WITHIN_SECONDS));
     }
 
     #[test]

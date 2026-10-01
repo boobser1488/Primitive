@@ -115,9 +115,15 @@ pub struct Ground<'a> {
     /// The generator's surface height at a column: where a walk down for
     /// the top begins, and what a region's ruggedness is read off.
     pub height: &'a dyn Fn(i32, i32) -> i32,
-    /// Whether anything has ever written this cell (`World::is_edited`): a
-    /// roof over a dug cell is a hall, a cliff with an edit in it is
-    /// somebody's.
+    /// Whether anything has ever written this cell (`World::is_edited`).
+    ///
+    /// **Asked only of rock**: whether a cavern's roof cell and a cliff's top
+    /// stone are the world's or somebody's. Nothing but a hand writes a cell
+    /// of rock -- no drought, snowfall or crack ever turns stone into stone --
+    /// so there an edit *is* a player. Of turf and earth it is not (the
+    /// drought yellows them, the snow covers them, the crack opens them), and
+    /// what the crack and the spring ask instead is what is there
+    /// (`made_by_hand`).
     pub edited: &'a dyn Fn(i32, i32, i32) -> bool,
 }
 
@@ -161,9 +167,11 @@ struct Pending {
 pub struct Upheaval {
     seed: u32,
     frequency: Frequency,
-    /// Set by `/events`, and saved with the world: an operator's choice
-    /// outlives a restart, where the settings file's is only the default a
-    /// world starts with.
+    /// What the world's settings say (`settings.toml`, or `world.toml` for
+    /// a singleplayer world): the frequency it was started with.
+    configured: Frequency,
+    /// Set by `/events`, and saved with the world beside the setting it was
+    /// chosen over (`load`).
     chosen: Option<Frequency>,
     /// How soaked the ground is, 0..1, from the sky (`upheaval::soak_after`).
     soak: f32,
@@ -186,6 +194,7 @@ impl Upheaval {
         Self {
             seed,
             frequency,
+            configured: frequency,
             chosen: None,
             soak: 0.0,
             since: 0.0,
@@ -200,6 +209,16 @@ impl Upheaval {
 
     pub fn frequency(&self) -> Frequency {
         self.frequency
+    }
+
+    /// Where the frequency in force came from, for the line the server
+    /// prints at startup and `/events` answers with.
+    pub fn frequency_source(&self) -> &'static str {
+        if self.chosen.is_some() {
+            "an operator's /events, saved with the world"
+        } else {
+            "the world's settings"
+        }
     }
 
     /// How soaked the ground is, for `/events` and the tests.
@@ -740,7 +759,7 @@ impl Upheaval {
         let mut text = String::new();
         text.push_str(&format!("soak {}\n", self.soak));
         if let Some(chosen) = self.chosen {
-            text.push_str(&format!("frequency {}\n", chosen.name()));
+            text.push_str(&format!("frequency {} over {}\n", chosen.name(), self.configured.name()));
         }
         if let Some(w) = self.last_window {
             text.push_str(&format!("window {w}\n"));
@@ -793,10 +812,21 @@ impl Upheaval {
             match parts.as_slice() {
                 ["soak", value] => self.soak = value.parse::<f32>().ok().filter(|s| s.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0),
                 ["window", value] => self.last_window = value.parse().ok(),
-                ["frequency", name] => {
-                    if let Some(f) = Frequency::parse(name) {
-                        self.frequency = f;
-                        self.chosen = Some(f);
+                // **An operator's `/events` outlives a restart -- until the
+                // world's own setting is changed.** The choice is saved with
+                // the setting it was made over; a world whose setting still
+                // says that keeps the operator's choice, and one whose setting
+                // has since been changed (the form, `settings.toml`) takes the
+                // new setting, because that change is the later word. Without
+                // the second half, a world set to "off" after an operator once
+                // typed `/events lifelike` went on moving for ever and nothing
+                // said why.
+                ["frequency", name, "over", was] => {
+                    if let (Some(f), Some(was)) = (Frequency::parse(name), Frequency::parse(was)) {
+                        if was == self.configured {
+                            self.frequency = f;
+                            self.chosen = Some(f);
+                        }
                     }
                 }
                 ["strained", x, y, z] => {
@@ -1224,14 +1254,21 @@ fn rockfall(ground: &Ground<'_>, falling: &mut FallingBlocks, x: i32, z: i32) ->
     Vec::new()
 }
 
-/// A crack across untouched ground: a line from the epicentre, each column
-/// along it opened two to four deep -- and stopped short of anything
-/// anybody has touched, so it never runs under a wall.
+/// A crack across the world's own ground: a line from the epicentre, each
+/// column along it opened two to four deep -- and stopped short of anything
+/// anybody built, so it never runs under a wall.
+///
+/// **What it stops at is what is there, not whether anything was ever
+/// written.** It asked `World::is_edited`, and an edit is not a player: the
+/// crack's own cells became edits the moment it opened them, so the next
+/// quake's crack stopped dead at the first one and the ground round every
+/// epicentre was protected for the life of the world -- and a drought
+/// yellowing the turf, a snowfall laying its cover and a tuft drying are
+/// edits too, so after one summer nearly every meadow read as somebody's.
+/// It asks [`somebodys`] of the cells round each step instead: a floor, a
+/// wall, a field, a cobbled path, rock a player laid stop it; the world's
+/// own earth, turf, plants, trees and water do not, whoever last wrote them.
 fn crack(ground: &Ground<'_>, from: (i32, i32), direction: (f32, f32), length: i32, changes: &mut Vec<BlockChange>) {
-    // The crack's own cells, which are edits by the time the next step asks
-    // -- and must not read as somebody's: the first version stopped every
-    // crack one column long, at the column it had just opened.
-    let mut ours: HashSet<Cell> = HashSet::new();
     for step in 0..length {
         let x = from.0 + (direction.0 * step as f32).round() as i32;
         let z = from.1 + (direction.1 * step as f32).round() as i32;
@@ -1241,9 +1278,7 @@ fn crack(ground: &Ground<'_>, from: (i32, i32), direction: (f32, f32), length: i
         };
         let depth = 2 + (step % 3).min(2);
         let touched = (-1..=1).any(|ox| {
-            (-1..=1).any(|oz| {
-                (y - depth..=y + 2).any(|cy| (ground.edited)(x + ox, cy, z + oz) && !ours.contains(&(x + ox, cy, z + oz)))
-            })
+            (-1..=1).any(|oz| (y - depth..=y + 2).any(|cy| somebodys(ground, (x + ox, cy, z + oz))))
         });
         if touched {
             break;
@@ -1254,7 +1289,6 @@ fn crack(ground: &Ground<'_>, from: (i32, i32), direction: (f32, f32), length: i
                 break;
             }
             ground.world.set(x, cy, z, BLOCK_AIR);
-            ours.insert((x, cy, z));
             changes.push(BlockChange { global_x: x, global_y: cy, global_z: z, block_id: BLOCK_AIR });
         }
         // The turf either side of the crack is split too.
@@ -1262,11 +1296,43 @@ fn crack(ground: &Ground<'_>, from: (i32, i32), direction: (f32, f32), length: i
             if (sx, sz) == (0, 0) {
                 continue;
             }
-            if ground.world.block(x + sx, y, z + sz) == Some(BLOCK_GRASS) && !(ground.edited)(x + sx, y, z + sz) {
+            if ground.world.block(x + sx, y, z + sz) == Some(BLOCK_GRASS) {
                 ground.world.set(x + sx, y, z + sz, BLOCK_CRACKED_TURF);
-                ours.insert((x + sx, y, z + sz));
                 changes.push(BlockChange { global_x: x + sx, global_y: y, global_z: z + sz, block_id: BLOCK_CRACKED_TURF });
             }
+        }
+    }
+}
+
+/// Is this something a player put there, as far as a quake is concerned?
+///
+/// Anything solid that is not the world's own ground, a plant, a tree or a
+/// leaf -- a floor, a wall, a step, a chest, a field's tilled earth -- and,
+/// of the ground, the cobble a path is laid in and the timber and brick the
+/// collapse calls built. Earth, turf, sand, gravel, clay and rock are the
+/// world's, whoever last dug or yellowed them: a player who piled earth
+/// piled the world's earth, and a slide would carry it the same.
+fn made_by_hand(block: BlockId) -> bool {
+    if !is_collidable(block) || passes(block) || slides(block) {
+        return false;
+    }
+    match material_looseness(block) {
+        Some(Looseness::Firm) => {
+            primitive_shared::ground::as_common(block_kind(block)) == primitive_shared::types::BLOCK_COBBLESTONE
+        }
+        _ => true,
+    }
+}
+
+/// Is this cell somebody's, as far as a quake is concerned: a thing made by
+/// hand ([`made_by_hand`]), or rock somebody put there -- which an edit says,
+/// because nothing but a hand ever writes a cell of rock (`Ground::edited`).
+/// Unloaded counts as somebody's, the direction every refusal here goes.
+fn somebodys(ground: &Ground<'_>, (x, y, z): Cell) -> bool {
+    match ground.world.block(x, y, z) {
+        None => true,
+        Some(block) => {
+            made_by_hand(block) || (material_looseness(block) == Some(Looseness::Firm) && (ground.edited)(x, y, z))
         }
     }
 }
@@ -1288,7 +1354,11 @@ fn spring(ground: &Ground<'_>, near: (i32, i32), changes: &mut Vec<BlockChange>)
             let Some((y, _)) = top_of(ground.world, x, z, hint + TOP_ABOVE, hint - TOP_BELOW) else {
                 continue;
             };
-            if (ground.edited)(x, y, z) || !ground.world.block(x, y + 1, z).is_some_and(|b| b == BLOCK_AIR) {
+            // The world's own ground, for the crack's reason: asked what it
+            // is, not whether anything ever wrote it -- a drought's yellowed
+            // turf is a hollow as much as a green one is.
+            if somebodys(ground, (x, y, z)) || !ground.world.block(x, y + 1, z).is_some_and(|b| b == BLOCK_AIR)
+            {
                 continue;
             }
             let hollow = SIDES.iter().all(|&(dx, dz)| {
@@ -1637,6 +1707,45 @@ mod tests {
     }
 
     #[test]
+    fn a_second_quakes_crack_runs_on_through_the_first_and_stops_at_a_field() {
+        // A meadow of turf over earth.
+        let world = TestWorld::default();
+        for x in -30..=30 {
+            for z in -30..=30 {
+                for y in 0..=9 {
+                    world.put(x, y, z, BLOCK_DIRT);
+                }
+                world.put(x, 10, z, BLOCK_GRASS);
+            }
+        }
+        // Every cell anything ever wrote reads as edited, as the server's
+        // world does -- which is the whole of what went wrong.
+        let written = std::cell::RefCell::new(HashSet::new());
+        let edited = |x: i32, y: i32, z: i32| written.borrow().contains(&(x, y, z));
+        let height = |_: i32, _: i32| 10;
+        let g = Ground { world: &world, height: &height, edited: &edited };
+        let mut first = Vec::new();
+        crack(&g, (0, -12), (0.0, 1.0), 24, &mut first);
+        written.borrow_mut().extend(first.iter().map(|c| (c.global_x, c.global_y, c.global_z)));
+        let mut second = Vec::new();
+        crack(&g, (-12, 0), (1.0, 0.0), 24, &mut second);
+        let across = second.iter().filter(|c| c.block_id == BLOCK_AIR).map(|c| c.global_x).max();
+        assert!(across.is_some_and(|x| x > 4), "the second crack stopped at the first: it reached {across:?}");
+
+        // ...and a field in its way stops it short.
+        for x in 3..=6 {
+            world.put(x, 10, 8, primitive_shared::types::BLOCK_FARMLAND);
+        }
+        let mut third = Vec::new();
+        crack(&g, (-12, 8), (1.0, 0.0), 24, &mut third);
+        assert!(
+            third.iter().all(|c| c.global_x < 2),
+            "the crack ran into a field: {:?}",
+            third.iter().map(|c| c.global_x).max()
+        );
+    }
+
+    #[test]
     fn a_slide_does_not_take_the_ground_from_under_a_building() {
         let world = hillside();
         // A plank floor laid over the whole crown.
@@ -1673,15 +1782,25 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("primitive-upheaval-{}", std::process::id()));
         upheaval.save(&dir).expect("saved");
+        // A world set to "rare", and an operator's `/events lifelike` on it.
+        upheaval.configured = Frequency::Rare;
         upheaval.set_frequency(Frequency::Lifelike);
         upheaval.save(&dir).expect("saved again");
+        // The same world, its setting unchanged: the operator's choice holds.
         let mut back = Upheaval::new(SEED, Frequency::Rare);
         back.load(&dir).expect("loaded");
+        // ...and a world whose setting has since been changed to "off" is
+        // off, whatever the operator once chose.
+        let mut changed = Upheaval::new(SEED, Frequency::Off);
+        changed.load(&dir).expect("loaded");
+        assert_eq!(changed.frequency(), Frequency::Off, "a choice from the file beat the world's changed setting");
+        assert_eq!(changed.frequency_source(), "the world's settings");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back.pending, upheaval.pending);
         assert_eq!(back.strained, upheaval.strained);
         assert_eq!(back.last_window, upheaval.last_window);
         assert_eq!(back.frequency(), Frequency::Lifelike, "an operator's /events did not outlive the restart");
+        assert_eq!(back.frequency_source(), "an operator's /events, saved with the world");
         assert!(!back.strained.is_empty(), "the dug hall was not being watched");
     }
 }

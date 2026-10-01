@@ -232,6 +232,19 @@ pub struct Context {
     /// for the wildfire's reason: every dig reaches it (`notify_mechanics`),
     /// `/quake` and `/events` reach it, and the save writes it. See
     /// `logic::upheaval`.
+    ///
+    /// **Lock order: this one, then `falling`, never the other way.** The
+    /// look at the ground (`step_upheaval`) holds this and takes the falling
+    /// blocks to throw a slope's earth into the air; and every edit reaches
+    /// this through `notify_mechanics`. So nothing may call
+    /// `notify_mechanics` -- or anything else that takes this lock -- while
+    /// it holds `falling`: let the falling blocks go first, as every edit
+    /// path does. Two of them did not (a plugin's `SetBlock` and
+    /// `SpawnFallingBlock`, and a player's placement), and on a dedicated
+    /// server, where those run on connection tasks beside the tick, that is
+    /// two threads waiting on each other for ever.
+    /// `no_edit_path_tells_the_mechanics_while_holding_the_falling_blocks`
+    /// reads the source for it.
     pub upheaval: std::sync::Mutex<crate::logic::upheaval::Upheaval>,
     /// Which room each player stands in, cached, and the warmth each room
     /// holds from its fire. Taken on the warmth's sample only, never under
@@ -1727,6 +1740,18 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         }
     }
 
+    // ...and how long each dry field has stood thirsty in a drought, which a
+    // restart must not hand back to it (`Growth::load_parched`).
+    let mut growth = growth::Growth::new();
+    if let Some(dir) = &world_dir {
+        match growth.load_parched(dir) {
+            Ok(0) => {}
+            Ok(n) if options.logging => println!("[world] {n} field(s) thirsty in a drought"),
+            Ok(_) => {}
+            Err(e) => eprintln!("[world] could not load the fields' thirst: {e}"),
+        }
+    }
+
     // ...and the ground: how soaked the hills are, what is warning, which
     // dug halls are being watched -- see `logic::upheaval`. A world from
     // before has dry hills and nothing warning.
@@ -1738,6 +1763,12 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
             Ok(_) => {}
             Err(e) => eprintln!("[world] could not load the ground's warnings: {e}"),
         }
+    }
+    // Which of the two places that can say how often the ground moves won,
+    // said once, so an operator wondering why a world set to "off" still
+    // moves has the answer in the log (`Upheaval::load`).
+    if options.logging {
+        println!("[world] the ground moves on its own: {} ({})", upheaval.frequency().name(), upheaval.frequency_source());
     }
 
     // ...and how far gone every carcass is, from a file beside them.
@@ -2019,7 +2050,7 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         wildfire: std::sync::Mutex::new(wildfire),
         upheaval: std::sync::Mutex::new(upheaval),
         shelters: std::sync::Mutex::new(crate::logic::shelters::Shelters::new()),
-        growth: std::sync::Mutex::new(growth::Growth::new()),
+        growth: std::sync::Mutex::new(growth),
         carrion: std::sync::Mutex::new(carrion),
         vermin: std::sync::Mutex::new(vermin),
         fishing: std::sync::Mutex::new(fishing),
@@ -4446,6 +4477,14 @@ async fn autosave_loop(ctx: Arc<Context>, dir: PathBuf) {
             let _ = tokio::task::spawn_blocking(move || save_upheaval(&ctx, &dir)).await;
         }
 
+        // ...and the fields' thirst in a drought, which a restart must not
+        // reset (`Growth::save_parched`).
+        {
+            let ctx = Arc::clone(&ctx);
+            let dir = dir.clone();
+            let _ = tokio::task::spawn_blocking(move || save_parched(&ctx, &dir)).await;
+        }
+
         // ...and the pits, for the fires' reason and one more: a kiln's
         // hour counts down without a block changing, and it is the hour a
         // player already waited. See `logic::pits` on why it stays dirty.
@@ -4620,6 +4659,20 @@ fn save_wildfire(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
         Ok(n) => Some(n),
         Err(e) => {
             eprintln!("[world] save of what is burning failed: {e}");
+            None
+        }
+    }
+}
+
+/// Writes the fields' thirst in a drought. Every save, not only a dirty one:
+/// the thirst grows every second a dry field stands, and the file is a line
+/// a thirsty crop -- or nothing at all.
+fn save_parched(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
+    let growth = ctx.growth.lock().unwrap_or_else(|e| e.into_inner());
+    match growth.save_parched(dir) {
+        Ok(n) => Some(n),
+        Err(e) => {
+            eprintln!("[world] save of the fields' thirst failed: {e}");
             None
         }
     }
@@ -5144,6 +5197,7 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
             let fires = save_fires(ctx, dir).unwrap_or(0);
             save_wildfire(ctx, dir);
             save_upheaval(ctx, dir);
+            save_parched(ctx, dir);
             let racks = save_racks(ctx, dir).unwrap_or(0);
             let carrion = save_carrion(ctx, dir).unwrap_or(0);
             let herd = save_herd(ctx, dir).unwrap_or(0);
@@ -5169,6 +5223,7 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
             save_fires(ctx, dir);
             save_wildfire(ctx, dir);
             save_upheaval(ctx, dir);
+            save_parched(ctx, dir);
             save_racks(ctx, dir);
             save_carrion(ctx, dir);
             save_herd(ctx, dir);
@@ -5519,8 +5574,9 @@ pub fn run_command(
             Some("__EVENTS__") => {
                 let upheaval = ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner());
                 let mut said = vec![format!(
-                    "the ground moves on its own: {}; the hills are {:.0}% soaked; {} warning(s) standing",
+                    "the ground moves on its own: {} (from {}); the hills are {:.0}% soaked; {} warning(s) standing",
                     upheaval.frequency().name(),
+                    upheaval.frequency_source(),
                     upheaval.soak() * 100.0,
                     upheaval.standing().len()
                 )];
@@ -6457,6 +6513,49 @@ pub(crate) fn unsupported_run(
 /// would mean the tick loop could no longer ask it what is in the air.
 /// One extra uncontended lock on an edit, and nothing at all when
 /// nothing is registered.
+pub(crate) fn notify_mechanics(ctx: &Arc<Context>, x: i32, y: i32, z: i32) {
+    {
+        let mut mechanics = ctx.mechanics.lock().unwrap_or_else(|e| e.into_inner());
+        if !mechanics.is_empty() {
+            mechanics.on_block_changed(x, y, z);
+        }
+    }
+    // The two that keep their own fields rather than living in the
+    // registry (see `Context::fires`). They are notified through this
+    // one function anyway, so that every edit path -- the player's, the
+    // falling sand's, the water's -- reaches all of them or none.
+    ctx.fires
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_block_changed(x, y, z);
+    ctx.growth
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_block_changed(x, y, z);
+    ctx.carrion
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_block_changed(x, y, z);
+    ctx.fishing
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_block_changed(x, y, z);
+    ctx.pits
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_block_changed(x, y, z);
+    ctx.wildfire
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_block_changed(x, y, z);
+    // ...and the ground, which looks up from every cell dug for a roof at
+    // the edge of what it holds (`logic::upheaval`). A push.
+    ctx.upheaval
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_block_changed(x, y, z);
+}
+
 /// A quake at a column, now: the rumble to everybody in reach, and the
 /// shaking twelve seconds later (`Upheaval::start_quake`). What `/quake` and
 /// the scenarios call.
@@ -6600,49 +6699,6 @@ pub(crate) fn step_drought(
             handle.send(ServerMessage::Notice { what });
         }
     }
-}
-
-pub(crate) fn notify_mechanics(ctx: &Arc<Context>, x: i32, y: i32, z: i32) {
-    {
-        let mut mechanics = ctx.mechanics.lock().unwrap_or_else(|e| e.into_inner());
-        if !mechanics.is_empty() {
-            mechanics.on_block_changed(x, y, z);
-        }
-    }
-    // The two that keep their own fields rather than living in the
-    // registry (see `Context::fires`). They are notified through this
-    // one function anyway, so that every edit path -- the player's, the
-    // falling sand's, the water's -- reaches all of them or none.
-    ctx.fires
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .on_block_changed(x, y, z);
-    ctx.growth
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .on_block_changed(x, y, z);
-    ctx.carrion
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .on_block_changed(x, y, z);
-    ctx.fishing
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .on_block_changed(x, y, z);
-    ctx.pits
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .on_block_changed(x, y, z);
-    ctx.wildfire
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .on_block_changed(x, y, z);
-    // ...and the ground, which looks up from every cell dug for a roof at
-    // the edge of what it holds (`logic::upheaval`). A push.
-    ctx.upheaval
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .on_block_changed(x, y, z);
 }
 
 /// What this player has burning within reach to work at.
@@ -17830,8 +17886,16 @@ fn fire_plugin_hook(
                     for subscriber in ctx.registry.subscribers(chunk_pos) {
                         subscriber.send(ServerMessage::BlockUpdate(change));
                     }
-                    let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                    sim.on_block_changed(x, y, z);
+                    // The falling blocks' lock let go before the mechanics
+                    // are told: `notify_mechanics` takes the upheaval's, and
+                    // the upheaval's look holds its own and then this one
+                    // (`Context::upheaval`). Held across the call, a plugin
+                    // setting a block from a connection's task and the tick
+                    // looking at the ground waited on each other for ever.
+                    {
+                        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                        sim.on_block_changed(x, y, z);
+                    }
                     notify_mechanics(ctx, x, y, z);
                 }
             }
@@ -17864,8 +17928,11 @@ fn fire_plugin_hook(
                         subscriber.send(ServerMessage::BlockUpdate(change));
                     }
                 }
-                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                sim.on_block_changed(x, y, z);
+                // Let go first, for `SetBlock`'s reason just above.
+                {
+                    let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                    sim.on_block_changed(x, y, z);
+                }
                 notify_mechanics(ctx, x, y, z);
             }
 
@@ -17889,6 +17956,55 @@ fn fire_plugin_hook(
 /// Worldgen refuses to plant grass on rock, but until this existed
 /// nothing enforced the rule afterwards: mine the dirt out from under a
 /// tuft and it hung in the air with daylight beneath it.
+#[cfg(test)]
+mod lock_order_tests {
+    /// The lock order `Context::upheaval` states, read off the source: no
+    /// scope that holds the falling blocks' lock calls `notify_mechanics`.
+    ///
+    /// **A source scan and not a running test**, because the failure is two
+    /// threads each holding one lock, and the window is a few instructions
+    /// wide -- a test that tried to race it would pass a thousand times and
+    /// prove nothing. The shape is narrow enough to read: a `let` that takes
+    /// `falling.lock()` lives until its block closes or it is dropped, and
+    /// nothing in between may tell the mechanics.
+    #[test]
+    fn no_edit_path_tells_the_mechanics_while_holding_the_falling_blocks() {
+        let sources = [
+            ("lib.rs", include_str!("lib.rs")),
+            ("net/connection.rs", include_str!("net/connection.rs")),
+            ("logic/api_impl.rs", include_str!("logic/api_impl.rs")),
+        ];
+        let mut held_scopes = 0;
+        for (file, text) in sources {
+            let lines: Vec<&str> = text.lines().collect();
+            for (at, line) in lines.iter().enumerate() {
+                let trimmed = line.trim_start();
+                if !(trimmed.starts_with("let mut sim =") || trimmed.starts_with("let sim =")) || !line.contains("falling.lock()") {
+                    continue;
+                }
+                held_scopes += 1;
+                let indent = line.len() - trimmed.len();
+                for later in &lines[at + 1..] {
+                    let later_trimmed = later.trim_start();
+                    let later_indent = later.len() - later_trimmed.len();
+                    if !later_trimmed.is_empty() && later_indent < indent {
+                        break;
+                    }
+                    if later_trimmed.starts_with("drop(sim)") {
+                        break;
+                    }
+                    assert!(
+                        !later.contains("notify_mechanics("),
+                        "{file}:{}: `notify_mechanics` is called with the falling blocks' lock held -- let `sim` go first (`Context::upheaval`)",
+                        at + 1
+                    );
+                }
+            }
+        }
+        assert!(held_scopes > 10, "the scan found only {held_scopes} falling-block scopes; it is not reading what it thinks");
+    }
+}
+
 #[cfg(test)]
 mod extension_list_tests {
     use super::*;
