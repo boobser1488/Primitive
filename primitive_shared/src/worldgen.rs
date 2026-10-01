@@ -13646,6 +13646,15 @@ mod tests {
                 }
             }
         }
+        // ...and a planet's poles, the one place the ice sheet is: no zone
+        // of a plane reaches past seventy-six degrees.
+        let planet = WorldGen::with_planet(1337, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small);
+        for longitude in (-180..180).step_by(30) {
+            for latitude in [85.0, -85.0] {
+                let (gx, gz) = planet.world_column_at(latitude, f64::from(longitude)).expect("a planet");
+                seen.insert(planet.biome_at(gx, gz));
+            }
+        }
         let missing: Vec<&str> = Biome::ALL
             .iter()
             .filter(|b| !seen.contains(b))
