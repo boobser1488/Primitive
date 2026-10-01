@@ -8072,7 +8072,12 @@ mod tests {
         // setting of the world, so a row of the form that makes one. The
         // pitch closed by two hundredths and the panel rose by a tenth to
         // hold it, so every row moved and the foot of the panel did not.
-        ("world_form", 1902, 4626573831941170009, 16074741938226032259),
+        // 1968 since the planets: a new world is a planet the size of the
+        // Earth, and the scale row says so -- PLANET: EARTH 1:1 where it
+        // said the landforms' one word, eleven letters more -- with the
+        // walk round it on the line under the form. No row moved; the
+        // words in one did.
+        ("world_form", 1968, 10295989005060016543, 14186169145955202643),
         // The rename form: the new-world form with four rows taken out,
         // laid out by the same `FormRows` so its box dodges a phone's
         // keyboard the same way. New, so there is nothing for it to
@@ -8151,7 +8156,9 @@ mod tests {
         // `Setting::WindSway`), thirty-one: both under the stones' distance,
         // below the fold, so the count and the colours are what they were
         // and only the thumb shortened again.
-        ("settings", 2526, 15673960332135541035, 3645066025292734355),
+        // ...and the horizon's curve (`Setting::Curvature`), thirty-two:
+        // below the fold too, so again only the thumb.
+        ("settings", 2526, 995697394076531770, 3645066025292734355),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --
