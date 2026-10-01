@@ -311,6 +311,9 @@ fn seize(animal: &mut Animal, f: &Figure) {
     animal.next_thought = 0.25;
 }
 
+/// Who a python holds and the point it holds them to.
+type Held = (PlayerId, (f64, f64, f64));
+
 /// **One tick of a python's hold**: the squeeze, when it is due, as a blow on
 /// the one held; and where they are held, for the tick loop to keep them
 /// there (`Animals::take_holds`). It lets go of somebody who has gone -- dead,
@@ -319,7 +322,7 @@ pub(super) fn hold(
     animal: &mut Animal,
     players: &[(PlayerId, (f32, f32, f32))],
     dt: f32,
-) -> (Option<Blow>, Option<(PlayerId, (f64, f64, f64))>) {
+) -> (Option<Blow>, Option<Held>) {
     let Some(mut grip) = animal.grip else {
         return (None, None);
     };

@@ -7083,6 +7083,16 @@ pub(crate) fn rack_block(
         return;
     }
     if let RackColumns::Whole(near, far) = columns {
+        // **The poles are a sixteenth longer than the frame at each end**
+        // (y -1..33 in the model): a pole leaned twelve degrees out lifts its
+        // end by a third of a sixteenth and tips its foot, so one cut to the
+        // frame's own 0..32 stood its corner half a pixel off the ground --
+        // and its splayed foot, now inside the two cells, became "the front
+        // of the rack" to the scenario that holds the frame a body stops at
+        // to the frame it sees
+        // (`walking_into_a_two_by_two_rack_stops_where_the_rack_is_drawn_and_it_is_drawn_once`).
+        // A foot is brushed past on purpose (`types::collision_depth`); it is
+        // planted, a whole number of texels long on its own axis.
         let model = crate::logic::models::prop(crate::logic::models::Prop::DryingRack2x2);
         push_prop(at, model, quarters, false, Hinged::Whole, |_| 0, 0, textures, light, vertices, indices);
         // ...and what hangs under each ridge, the things themselves, so a
