@@ -1333,11 +1333,14 @@ async fn read_loop(
                 crate::drop_unheld_palm_crown(&ctx, (global_x, global_y, global_z));
 
                 // Sand above or at this cell may now be unsupported.
+                // The falling blocks let go before the mechanics are told:
+                // see `Context::upheaval` for the lock order and the hang it
+                // prevents.
                 {
                     let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
                     sim.on_block_changed(global_x, global_y, global_z);
-                    crate::notify_mechanics(&ctx, global_x, global_y, global_z);
                 }
+                crate::notify_mechanics(&ctx, global_x, global_y, global_z);
 
                 // Only players who actually have this chunk loaded, via
                 // the reverse index -- not a scan of every player -- and

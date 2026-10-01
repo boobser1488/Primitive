@@ -6354,6 +6354,15 @@ fn think(
         (animal.thirst - SLAKED_PER_SECOND * dt).max(0.0)
     } else {
         let rate = if running { RUNNING_THIRST } else { 1.0 };
+        // **A drought makes every animal thirstier** (`drought::thirst_factor`)
+        // -- the herd that drank twice an afternoon walks to the river and
+        // stays by it, and so do the wolves, which is the waterhole a player
+        // is told is both the richest and the most dangerous place in a dry
+        // summer. Asked of the ground the animal stands on, which costs
+        // nothing outside a dry spell (`World::drought_at`).
+        let (x, y, z) = animal.at();
+        let drought = world.drought(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        let rate = rate * primitive_shared::drought::thirst_factor(drought);
         (animal.thirst + dt * rate).min(THIRST_CAP)
     };
     if animal.thirst <= 0.0 {
@@ -10693,11 +10702,16 @@ fn water_near(world: &dyn BlockWorld, animal: &Animal) -> Option<(f32, f32)> {
         )
     };
 
+    // ...and further in a drought, when what water there is is the river
+    // (`drought::water_range_factor`): the whole of the herd's walk to it.
+    let (x, y, z) = animal.at();
+    let range = WATER_RANGE
+        * primitive_shared::drought::water_range_factor(world.drought(x.floor() as i32, y.floor() as i32, z.floor() as i32));
     let mut best: Option<(f32, f32)> = None;
     for point in 0..HEADINGS {
         let yaw = point as f32 / HEADINGS as f32 * std::f32::consts::TAU;
         let mut distance = STEP;
-        while distance <= WATER_RANGE {
+        while distance <= range {
             if best.is_some_and(|(_, near)| near <= distance) {
                 break;
             }
@@ -13265,6 +13279,32 @@ mod tests {
             chased > quiet * 1.5,
             "two seconds of standing about cost {quiet:.1} seconds of thirst and two \
              seconds of running cost {chased:.1}"
+        );
+    }
+
+    #[test]
+    fn a_drought_makes_a_quiet_herd_thirsty_as_fast_as_a_chased_one() {
+        // The waterhole of a dry summer, as a rate: the same deer standing
+        // in the same meadow, with and without a drought over it.
+        let thirst_after = |severity: f32| {
+            let world = meadow(40);
+            world.set_drought(severity);
+            let mut animals = Animals::seeded(78);
+            let id = animals.spawn(Species::Deer, (0.5, 21.0, 0.5)).expect("deer");
+            {
+                let deer = animals.animals.iter_mut().find(|a| a.id == id).expect("alive");
+                deer.thirst = 0.0;
+            }
+            for _ in 0..40 {
+                animals.step(&world, &player((0.5, 21.0, 80.0)), 0.05, NOON);
+            }
+            animals.find(id).expect("alive").thirst
+        };
+        let ordinary = thirst_after(0.0);
+        let parched = thirst_after(1.0);
+        assert!(
+            parched > ordinary * 2.5,
+            "two quiet seconds cost {ordinary:.2} of thirst in an ordinary summer and {parched:.2} in a drought"
         );
     }
 

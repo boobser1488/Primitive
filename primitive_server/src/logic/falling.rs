@@ -274,8 +274,12 @@ pub fn material_looseness(block: BlockId) -> Option<Looseness> {
             Some(Looseness::Firm)
         }
         BLOCK_DIRT | BLOCK_GRASS | BLOCK_CLAY => Some(Looseness::Loose),
-        // Dry turf is turf: loose earth under a dry skin.
-        primitive_shared::types::BLOCK_DRY_TURF => Some(Looseness::Loose),
+        // Dry turf is turf: loose earth under a dry skin. So is turf torn
+        // at a slope's crown and earth split by a drought (`upheaval`,
+        // `drought`): a picture changed, not the ground.
+        primitive_shared::types::BLOCK_DRY_TURF
+        | primitive_shared::types::BLOCK_CRACKED_TURF
+        | primitive_shared::types::BLOCK_CRACKED_EARTH => Some(Looseness::Loose),
         primitive_shared::types::BLOCK_PLANKS
         | primitive_shared::types::BLOCK_BIRCH_PLANKS
         | primitive_shared::types::BLOCK_FIR_PLANKS
@@ -439,6 +443,19 @@ pub trait BlockWorld {
     /// behaving as it always did.
     fn climate(&self, _gx: i32, _gy: i32, _gz: i32) -> Option<(f32, f32)> {
         None
+    }
+
+    /// How hard a drought is biting this cell now, 0..1 (`drought::severity`).
+    ///
+    /// **On the trait the fire, the field and the herd already hold**, for
+    /// `climate`'s reason: each of them asks it of a cell it is already
+    /// looking at, and a drought threaded through each of their steps as an
+    /// argument would be a fourth parameter on a hundred test calls. The
+    /// server's `World` answers from the seed, its clock and the place;
+    /// everything else -- every test world -- has no drought, which keeps
+    /// every rule exactly as it was without one.
+    fn drought(&self, _gx: i32, _gy: i32, _gz: i32) -> f32 {
+        0.0
     }
 }
 
@@ -633,6 +650,73 @@ impl FallingBlocks {
             self.push(gx, gy + step, gz);
         }
         self.push_hole(gx, gy, gz, 0);
+    }
+
+    /// **Earth going over the edge of a slope** (`logic::upheaval`): the
+    /// block at `from` leaves the grid, and goes into the air one column out
+    /// -- in the open cell at `over`, the same height -- to fall down the face
+    /// and lie wherever it lands, on whatever is there.
+    ///
+    /// Sideways and then down, rather than down where it stood, because a
+    /// slide is earth leaving a hillside: dropped in its own column it would
+    /// land on the cell under it, which is the hill, and nothing would have
+    /// moved. What it carries is `carried` -- a torn sod comes down as earth,
+    /// not as a sod.
+    ///
+    /// Refused (and nothing changes) if `over` is not a cell a falling block
+    /// can be in, or either cell is not loaded: the slope keeps that cell,
+    /// which is the direction every refusal in this file goes.
+    pub fn throw_over<W: BlockWorld + ?Sized>(
+        &mut self,
+        world: &W,
+        from: (i32, i32, i32),
+        over: (i32, i32),
+        carried: BlockId,
+    ) -> Vec<BlockChange> {
+        let (gx, gy, gz) = from;
+        if world.block(gx, gy, gz).is_none() || !world.block(over.0, gy, over.1).is_some_and(can_be_displaced_by_falling) {
+            return Vec::new();
+        }
+        world.set(gx, gy, gz, BLOCK_AIR);
+        self.next_ordinal += 1;
+        self.entities.push(FallingEntity::new(
+            entity_id(EntitySource::FallingBlock, self.next_ordinal),
+            carried,
+            over.0,
+            gy,
+            over.1,
+        ));
+        // What rested on it, and the rock it may have been under, by the
+        // ordinary rules -- the slope's own cell is a hole like any other.
+        self.push(gx, gy + 1, gz);
+        self.push_hole(gx, gy, gz, 0);
+        vec![BlockChange { global_x: gx, global_y: gy, global_z: gz, block_id: BLOCK_AIR }]
+    }
+
+    /// **A roof that has sagged as far as it will** (`logic::upheaval`): the
+    /// roof cell at `at` is let go exactly as if the cell under it had just
+    /// been dug -- the same entity, the same ring of neighbours asked after
+    /// it (`MAX_COLLAPSE_REACH`), the same crush for whoever is under. A
+    /// sagging roof is a dig nobody made, and the rule that already decides
+    /// what follows a dig decides what follows this.
+    ///
+    /// Refused if the cell is not roof material (`material_looseness`), if a
+    /// post now stands under it, or if it is not loaded: a player who heard
+    /// the creak and set a prop has been heard.
+    pub fn let_go_roof<W: BlockWorld + ?Sized>(&mut self, world: &W, at: (i32, i32, i32)) -> Vec<BlockChange> {
+        let (gx, gy, gz) = at;
+        let Some(roof) = world.block(gx, gy, gz) else {
+            return Vec::new();
+        };
+        if material_looseness(roof).is_none() || propped_from_below(world, gx, gy, gz) {
+            return Vec::new();
+        }
+        if !world.block(gx, gy - 1, gz).is_some_and(is_air) {
+            return Vec::new();
+        }
+        let mut changes = Vec::new();
+        self.let_go(world, gx, gy, gz, roof, 0, &mut changes);
+        changes
     }
 
     fn push(&mut self, gx: i32, gy: i32, gz: i32) {
@@ -1207,6 +1291,28 @@ fn is_unsupported<W: BlockWorld + ?Sized>(
     span > looseness.max_span()
 }
 
+/// **How hard a roof cell is working**, for the slow sag
+/// (`upheaval::roof_strain`): `None` for a cell that will stand for ever --
+/// not roof material, timber a player put up (judged when it was built, and
+/// never again on a clock), propped from below, or a span short of the
+/// limit -- and the strain otherwise.
+///
+/// The roof cell is `(gx, gy, gz)` and the open cell under it must be air;
+/// the span is measured exactly as the collapse measures it (`span_under`),
+/// so "holds today" and "creaks tomorrow" are one ruler with one mark moved.
+pub fn roof_strain_at<W: BlockWorld + ?Sized>(world: &W, gx: i32, gy: i32, gz: i32) -> Option<u8> {
+    let roof = world.block(gx, gy, gz)?;
+    let looseness = material_looseness(roof)?;
+    if looseness == Looseness::Built {
+        return None;
+    }
+    if !world.block(gx, gy - 1, gz).is_some_and(is_air) || propped_from_below(world, gx, gy, gz) {
+        return None;
+    }
+    let span = span_under(world, gx, gy, gz, 1, 0, looseness).min(span_under(world, gx, gy, gz, 0, 1, looseness));
+    primitive_shared::upheaval::roof_strain(span, looseness.max_span())
+}
+
 /// How many open cells in a row lie under continuous rock along one
 /// axis, through the cell beneath the roof cell `(gx, gy, gz)`.
 ///
@@ -1281,9 +1387,16 @@ pub(crate) mod tests {
         /// wildfire asks to find out whether the weather over a fire is
         /// water or a desert's dust.
         climate: std::cell::Cell<Option<(f32, f32)>>,
+        /// ...and how hard a drought bites every cell, 0..1: none, until a
+        /// test says otherwise (`BlockWorld::drought`).
+        drought: std::cell::Cell<f32>,
     }
 
     impl TestWorld {
+        /// A drought of this severity over every cell of this world.
+        pub fn set_drought(&self, severity: f32) {
+            self.drought.set(severity);
+        }
         /// Makes every column of this world the given biome -- or, with
         /// `None`, a world that cannot say -- for the spawner's sake. The
         /// blocks stay what the test put there.
@@ -1331,6 +1444,9 @@ pub(crate) mod tests {
         }
         fn biome(&self, _gx: i32, _gz: i32) -> Option<primitive_shared::worldgen::Biome> {
             self.biome.get()
+        }
+        fn drought(&self, _gx: i32, _gy: i32, _gz: i32) -> f32 {
+            self.drought.get()
         }
         fn climate(&self, _gx: i32, _gy: i32, _gz: i32) -> Option<(f32, f32)> {
             self.climate.get()

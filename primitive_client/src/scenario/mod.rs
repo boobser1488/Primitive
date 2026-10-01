@@ -150,6 +150,10 @@ mod combat_tests;
 // `cache_tests`.
 #[cfg(test)]
 mod cache_tests;
+// The ground moving and the dry summer, seen by two players at once. See
+// `ground_tests`.
+#[cfg(test)]
+mod ground_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -573,6 +577,12 @@ impl Scenario {
         self.server.as_ref().expect("server")
     }
 
+    /// How hard the ground is shaking under this player this frame, 0..1:
+    /// what their view is doing, as `logic::shake` has it.
+    pub fn tremor(&self) -> f32 {
+        self.shake.tremor_now()
+    }
+
     /// On the ground, as the server last said. A reading of [`Scenario::body`]
     /// rather than a field of its own: the frame keeps one answer to
     /// "what is this body doing", and two would be two to keep in step.
@@ -920,6 +930,9 @@ impl Scenario {
 
         // Everybody else, played back the way `run` plays them.
         self.remote.tick(FRAME);
+        // The view's own motion, for what the ground does to it: no stride
+        // (a scenario's walk is not what is being looked at), the shaking.
+        self.shake.update(FRAME, 0.0, self.player.grounded, false);
         if self.world_ready && self.dead.is_none() {
             self.step_body();
             // No pick on the ground: `run`'s `can_mine`.
@@ -1301,6 +1314,12 @@ impl Scenario {
                 }
                 ServerMessage::Struck { .. } | ServerMessage::ArrowStruck { .. } => {
                     self.arms.told(&message, self.now());
+                }
+                // The ground, through the game's own arm (`logic::ground`):
+                // the shaking a scenario asserts on is the shaking a player
+                // would have felt.
+                ServerMessage::Upheaval { told } => {
+                    crate::logic::ground::told(told, self.player.position, &mut self.shake, &mut self.particles, &self.audio);
                 }
                 ServerMessage::Entities { states, .. } => {
                     if let Some(riding) = self.horseback.as_mut() {

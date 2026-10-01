@@ -227,6 +227,25 @@ pub struct Context {
     /// breath asks it about smoke, the resin gesture relights a torch and
     /// the save writes it. See `logic::wildfire`.
     pub wildfire: std::sync::Mutex<crate::logic::wildfire::Wildfire>,
+    /// The ground moving on its own: the soak of the hills, the warnings
+    /// standing, the dug halls being watched. A field and not a tick local,
+    /// for the wildfire's reason: every dig reaches it (`notify_mechanics`),
+    /// `/quake` and `/events` reach it, and the save writes it. See
+    /// `logic::upheaval`.
+    ///
+    /// **Lock order: this one, then `falling`, never the other way.** The
+    /// look at the ground (`step_upheaval`) holds this and takes the falling
+    /// blocks to throw a slope's earth into the air; and every edit reaches
+    /// this through `notify_mechanics`. So nothing may call
+    /// `notify_mechanics` -- or anything else that takes this lock -- while
+    /// it holds `falling`: let the falling blocks go first, as every edit
+    /// path does. Two of them did not (a plugin's `SetBlock` and
+    /// `SpawnFallingBlock`, and a player's placement), and on a dedicated
+    /// server, where those run on connection tasks beside the tick, that is
+    /// two threads waiting on each other for ever.
+    /// `no_edit_path_tells_the_mechanics_while_holding_the_falling_blocks`
+    /// reads the source for it.
+    pub upheaval: std::sync::Mutex<crate::logic::upheaval::Upheaval>,
     /// Which room each player stands in, cached, and the warmth each room
     /// holds from its fire. Taken on the warmth's sample only, never under
     /// another lock. See `logic::shelters`.
@@ -1203,6 +1222,47 @@ impl Server {
         }
     }
 
+    /// A quake under a column: its rumble now and its shaking twelve seconds
+    /// on, to everybody in reach -- `/quake`'s own door.
+    pub fn quake_at(&self, x: i32, z: i32, strength: f32) {
+        quake_at(&self.ctx, (x, z), strength);
+    }
+
+    /// A slide warned at a crown now, falling away `toward`: the torn turf
+    /// and the pebbles, and the slide when its warning has stood (or when
+    /// `hurry_ground` says). False if there is no slope there to warn of.
+    pub fn warn_slide(&self, edge: (i32, i32, i32), toward: (i32, i32)) -> bool {
+        let world = Arc::clone(&self.ctx.world);
+        let height = |x: i32, z: i32| world.height_at(x, z);
+        let edited = |x: i32, y: i32, z: i32| world.is_edited(x, y, z);
+        let ground = crate::logic::upheaval::Ground { world: &*self.ctx.world, height: &height, edited: &edited };
+        let outcome = self
+            .ctx
+            .upheaval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .warn_slide_at(&ground, edge, toward, self.ctx.clock.world_days());
+        let Some(outcome) = outcome else {
+            return false;
+        };
+        announce_upheaval(&self.ctx, &self.ctx.registry.handles(), outcome);
+        true
+    }
+
+    /// Every standing warning of the ground brought to its end, and the
+    /// ground looked at once: `advance_growth`'s argument, for two hours of
+    /// pebbles a test has already seen the first of.
+    pub fn hurry_ground(&self) {
+        self.ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner()).hurry(self.ctx.clock.world_days());
+        step_upheaval(&self.ctx, &self.ctx.registry.handles(), 0.0);
+    }
+
+    /// A drought of this severity everywhere, or the seed's own summers back
+    /// -- `/drought`'s door.
+    pub fn hold_drought(&self, severity: Option<f32>) {
+        self.ctx.world.hold_drought(severity);
+    }
+
     /// Pushes a rack to the end of its cure.
     ///
     /// The same door the test world uses to arrive with a nearly
@@ -1692,6 +1752,37 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         }
     }
 
+    // ...and how long each dry field has stood thirsty in a drought, which a
+    // restart must not hand back to it (`Growth::load_parched`).
+    let mut growth = growth::Growth::new();
+    if let Some(dir) = &world_dir {
+        match growth.load_parched(dir) {
+            Ok(0) => {}
+            Ok(n) if options.logging => println!("[world] {n} field(s) thirsty in a drought"),
+            Ok(_) => {}
+            Err(e) => eprintln!("[world] could not load the fields' thirst: {e}"),
+        }
+    }
+
+    // ...and the ground: how soaked the hills are, what is warning, which
+    // dug halls are being watched -- see `logic::upheaval`. A world from
+    // before has dry hills and nothing warning.
+    let mut upheaval = crate::logic::upheaval::Upheaval::new(settings.world_seed, settings.ground_events);
+    if let Some(dir) = &world_dir {
+        match upheaval.load(dir) {
+            Ok(0) => {}
+            Ok(n) if options.logging => println!("[world] {n} warning(s) standing and hall(s) watched"),
+            Ok(_) => {}
+            Err(e) => eprintln!("[world] could not load the ground's warnings: {e}"),
+        }
+    }
+    // Which of the two places that can say how often the ground moves won,
+    // said once, so an operator wondering why a world set to "off" still
+    // moves has the answer in the log (`Upheaval::load`).
+    if options.logging {
+        println!("[world] the ground moves on its own: {} ({})", upheaval.frequency().name(), upheaval.frequency_source());
+    }
+
     // ...and how far gone every carcass is, from a file beside them.
     // A world saved before carcasses spoiled has none, which reads as
     // "every kill out there is fresh" -- see `logic::carrion`.
@@ -1978,8 +2069,9 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         fires: std::sync::Mutex::new(fires),
         pits: std::sync::Mutex::new(pits),
         wildfire: std::sync::Mutex::new(wildfire),
+        upheaval: std::sync::Mutex::new(upheaval),
         shelters: std::sync::Mutex::new(crate::logic::shelters::Shelters::new()),
-        growth: std::sync::Mutex::new(growth::Growth::new()),
+        growth: std::sync::Mutex::new(growth),
         carrion: std::sync::Mutex::new(carrion),
         vermin: std::sync::Mutex::new(vermin),
         fishing: std::sync::Mutex::new(fishing),
@@ -2247,6 +2339,11 @@ async fn tick_loop(ctx: Arc<Context>) {
     // The rain on the boards; a local for the snow's reason. See
     // `logic::weathering`.
     let mut weathering = crate::logic::weathering::Weathering::new();
+    // The dry summer on the land, and the stage of it each player was last
+    // told of; locals for the snow's reason. See `logic::drought`.
+    let mut drought_land = crate::logic::drought::DroughtLand::new();
+    let mut drought_told: std::collections::HashMap<PlayerId, primitive_shared::drought::Stage> =
+        std::collections::HashMap::new();
     // The clock the world's food goes off by. A local for the same
     // reason again; see `logic::rot`.
     let mut rot = logic::rot::Rot::new();
@@ -2436,9 +2533,16 @@ async fn tick_loop(ctx: Arc<Context>) {
         // Before anything that reads it: the fires want to know whether
         // it is raining on them this tick rather than last one. Costs a
         // subtraction on every tick and a message a few times an hour.
+        // The drought's calendar is the world's clock (`World::drought_at`),
+        // and the sky is held dry for as long as a dry spell is over the
+        // world (`Sky::set_dry_spell`) -- told before it steps, so the spell
+        // that ends this tick breaks in a storm this tick.
+        ctx.world.note_world_days(ctx.clock.world_days());
+        let dry_spell = ctx.world.drought().sky_dry(ctx.clock.world_days());
         let raining = {
             let (changed, now) = {
                 let mut sky = ctx.sky.lock().unwrap_or_else(|e| e.into_inner());
+                sky.set_dry_spell(dry_spell);
                 let changed = sky.step(tick_duration.as_secs_f32());
                 // Read out of the same lock the step took, because the
                 // rain below wants it and a second lock a tick for a
@@ -2648,6 +2752,27 @@ async fn tick_loop(ctx: Arc<Context>) {
                 notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);
             }
             broadcast_changes(&ctx, changes);
+        }
+
+        // --- the ground, moving on its own ---
+        //
+        // Slopes that slide, roofs that sag, quakes -- and the warnings
+        // before each; everything about it is in `logic::upheaval`. Here
+        // because it needs where everybody is, the sky and the falling
+        // blocks, and hands back what moved and what is to be told.
+        let tick_seconds = tick_duration.as_secs_f32();
+        let upheaval_due = ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner()).due(tick_seconds);
+        if upheaval_due && !handles.is_empty() {
+            step_upheaval(&ctx, &handles, 1.0);
+        }
+
+        // --- the dry summer, on the land ---
+        //
+        // Turf going yellow, earth cracking, shallow water going down, and
+        // all of it back after the rain; see `logic::drought`. The notices
+        // are said to each player as the stage under them changes.
+        if drought_land.due(tick_seconds) && !handles.is_empty() {
+            step_drought(&ctx, &handles, &mut drought_land, &mut drought_told);
         }
 
         // Forget the three per-player notes above about anyone who has
@@ -4385,6 +4510,22 @@ async fn autosave_loop(ctx: Arc<Context>, dir: PathBuf) {
             let _ = tokio::task::spawn_blocking(move || save_wildfire(&ctx, &dir)).await;
         }
 
+        // ...and the ground's warnings, for the same reason: a slope warns
+        // for two hours without a block changing until it goes.
+        {
+            let ctx = Arc::clone(&ctx);
+            let dir = dir.clone();
+            let _ = tokio::task::spawn_blocking(move || save_upheaval(&ctx, &dir)).await;
+        }
+
+        // ...and the fields' thirst in a drought, which a restart must not
+        // reset (`Growth::save_parched`).
+        {
+            let ctx = Arc::clone(&ctx);
+            let dir = dir.clone();
+            let _ = tokio::task::spawn_blocking(move || save_parched(&ctx, &dir)).await;
+        }
+
         // ...and the pits, for the fires' reason and one more: a kiln's
         // hour counts down without a block changing, and it is the hour a
         // player already waited. See `logic::pits` on why it stays dirty.
@@ -4559,6 +4700,35 @@ fn save_wildfire(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
         Ok(n) => Some(n),
         Err(e) => {
             eprintln!("[world] save of what is burning failed: {e}");
+            None
+        }
+    }
+}
+
+/// Writes the fields' thirst in a drought. Every save, not only a dirty one:
+/// the thirst grows every second a dry field stands, and the file is a line
+/// a thirsty crop -- or nothing at all.
+fn save_parched(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
+    let growth = ctx.growth.lock().unwrap_or_else(|e| e.into_inner());
+    match growth.save_parched(dir) {
+        Ok(n) => Some(n),
+        Err(e) => {
+            eprintln!("[world] save of the fields' thirst failed: {e}");
+            None
+        }
+    }
+}
+
+/// Writes the ground's warnings and watched halls, on the fires' terms.
+fn save_upheaval(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
+    let mut upheaval = ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner());
+    if !upheaval.is_dirty() {
+        return None;
+    }
+    match upheaval.save(dir) {
+        Ok(n) => Some(n),
+        Err(e) => {
+            eprintln!("[world] save of the ground's warnings failed: {e}");
             None
         }
     }
@@ -5077,6 +5247,8 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
             save_stalls(ctx, dir);
             let fires = save_fires(ctx, dir).unwrap_or(0);
             save_wildfire(ctx, dir);
+            save_upheaval(ctx, dir);
+            save_parched(ctx, dir);
             let racks = save_racks(ctx, dir).unwrap_or(0);
             let carrion = save_carrion(ctx, dir).unwrap_or(0);
             let herd = save_herd(ctx, dir).unwrap_or(0);
@@ -5101,6 +5273,8 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
             save_stalls(ctx, dir);
             save_fires(ctx, dir);
             save_wildfire(ctx, dir);
+            save_upheaval(ctx, dir);
+            save_parched(ctx, dir);
             save_racks(ctx, dir);
             save_carrion(ctx, dir);
             save_herd(ctx, dir);
@@ -5408,6 +5582,61 @@ pub fn run_command(
                 )]
             }
 
+            Some("__DROUGHT__") => {
+                let day = ctx.clock.world_days();
+                let drought = ctx.world.drought();
+                let here = caller.and_then(|id| ctx.registry.get(id)).map(|handle| {
+                    let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+                    (x.floor() as i32, y.floor() as i32, z.floor() as i32)
+                });
+                let mut said = Vec::new();
+                if let Some(held) = drought.held {
+                    said.push(format!("a drought of {held:.2} is held everywhere by an operator"));
+                }
+                match primitive_shared::drought::spell_at(drought.seed, day) {
+                    Some(spell) => said.push(format!(
+                        "a dry spell of {:.2} is over the world until day {:.1}",
+                        spell.strength,
+                        spell.end() + 1.0
+                    )),
+                    None => {
+                        let next = primitive_shared::drought::spell(drought.seed, primitive_shared::drought::year_of(day))
+                            .filter(|s| s.start > day)
+                            .or_else(|| primitive_shared::drought::spell(drought.seed, primitive_shared::drought::year_of(day) + 1));
+                        said.push(match next {
+                            Some(s) => format!("no dry spell now; the next is due on day {:.1}", s.start + 1.0),
+                            None => "no dry spell now, and none due this year or next".to_string(),
+                        });
+                    }
+                }
+                if let Some((x, y, z)) = here {
+                    let (t, h) = ctx.world.climate_at(x, y, z);
+                    let severity = ctx.world.drought_at(x, y, z);
+                    said.push(format!(
+                        "here: dryness {:.2}, drought {:.2} ({:?})",
+                        primitive_shared::drought::dryness(t, h),
+                        severity,
+                        primitive_shared::drought::Stage::of(severity)
+                    ));
+                }
+                said
+            }
+
+            Some("__EVENTS__") => {
+                let upheaval = ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner());
+                let mut said = vec![format!(
+                    "the ground moves on its own: {} (from {}); the hills are {:.0}% soaked; {} warning(s) standing",
+                    upheaval.frequency().name(),
+                    upheaval.frequency_source(),
+                    upheaval.soak() * 100.0,
+                    upheaval.standing().len()
+                )];
+                for (kind, at, due) in upheaval.standing() {
+                    said.push(format!("  {} at ({}, {}, {}) due on day {:.2}", kind.name(), at.0, at.1, at.2, due + 1.0));
+                }
+                said
+            }
+
             Some("__WHERE__") => match caller.and_then(|id| ctx.registry.get(id)) {
                 Some(handle) => {
                     let s = handle.player_state();
@@ -5449,6 +5678,34 @@ pub fn run_command(
                 world_days: ctx.clock.world_days(),
             });
             vec![format!("time of day set to {t:.3}")]
+        }
+
+        Response::Quake { at, strength } => {
+            let epicentre = match at {
+                Some(column) => column,
+                None => {
+                    let Some(handle) = caller.and_then(|id| ctx.registry.get(id)) else {
+                        return vec!["you are not online".to_string()];
+                    };
+                    let (x, _, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+                    (x.floor() as i32, z.floor() as i32)
+                }
+            };
+            quake_at(ctx, epicentre, strength);
+            vec![format!("the ground rumbles at ({}, {}): a quake of {strength:.1} in twelve seconds", epicentre.0, epicentre.1)]
+        }
+
+        Response::SetDrought(held) => {
+            ctx.world.hold_drought(held);
+            match held {
+                Some(s) => vec![format!("a drought of {s:.2} held everywhere")],
+                None => vec!["the summers are the seed's again".to_string()],
+            }
+        }
+
+        Response::SetEvents(frequency) => {
+            ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner()).set_frequency(frequency);
+            vec![format!("the ground moves on its own: {}", frequency.name())]
         }
 
         Response::SetWeather(wanted) => {
@@ -6342,6 +6599,157 @@ pub(crate) fn notify_mechanics(ctx: &Arc<Context>, x: i32, y: i32, z: i32) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .on_block_changed(x, y, z);
+    // ...and the ground, which looks up from every cell dug for a roof at
+    // the edge of what it holds (`logic::upheaval`). A push.
+    ctx.upheaval
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_block_changed(x, y, z);
+}
+
+/// A quake at a column, now: the rumble to everybody in reach, and the
+/// shaking twelve seconds later (`Upheaval::start_quake`). What `/quake` and
+/// the scenarios call.
+pub(crate) fn quake_at(ctx: &Arc<Context>, epicentre: (i32, i32), strength: f32) {
+    let handles = ctx.registry.handles();
+    let around = cells_of(&handles);
+    let world = Arc::clone(&ctx.world);
+    let height = |x: i32, z: i32| world.height_at(x, z);
+    let edited = |x: i32, y: i32, z: i32| world.is_edited(x, y, z);
+    let ground = crate::logic::upheaval::Ground { world: &*ctx.world, height: &height, edited: &edited };
+    let outcome = ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner()).start_quake(
+        &ground,
+        &around,
+        epicentre,
+        strength,
+        ctx.clock.world_days(),
+        ctx.clock.day_length_seconds,
+    );
+    announce_upheaval(ctx, &handles, outcome);
+}
+
+/// Where everybody is, as cells, for the passes that look round them.
+fn cells_of(handles: &[Arc<players::PlayerHandle>]) -> Vec<(i32, i32, i32)> {
+    handles
+        .iter()
+        .map(|handle| {
+            let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+            (
+                x.floor() as i32,
+                (y.floor() as i32).clamp(0, primitive_shared::types::CHUNK_SIZE_Y as i32 - 1),
+                z.floor() as i32,
+            )
+        })
+        .collect()
+}
+
+/// One look of `logic::upheaval`, and what it did sent on (`announce_upheaval`).
+///
+/// The upheaval's lock and the falling blocks' are taken together and let
+/// go before anything is announced, for `step_wildfire`'s reason: telling
+/// the mechanics reaches the upheaval's own lock again (`notify_mechanics`).
+pub(crate) fn step_upheaval(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHandle>], seconds: f32) {
+    let around = cells_of(handles);
+    let weather = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather();
+    let world = Arc::clone(&ctx.world);
+    let height = |x: i32, z: i32| world.height_at(x, z);
+    let edited = |x: i32, y: i32, z: i32| world.is_edited(x, y, z);
+    let ground = crate::logic::upheaval::Ground { world: &*ctx.world, height: &height, edited: &edited };
+    let outcome = {
+        let mut upheaval = ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner());
+        let mut falling = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+        upheaval.pass(
+            &ground,
+            &mut falling,
+            &around,
+            ctx.settings.view_distance_chunks,
+            ctx.clock.world_days(),
+            weather,
+            ctx.clock.day_length_seconds,
+            seconds,
+        )
+    };
+    announce_upheaval(ctx, handles, outcome);
+}
+
+/// What an upheaval's look did, sent on: the cells that moved to everybody,
+/// the mechanics told of each (the water above all, which may have a new
+/// hole to run into), the plants on a cell that went let go of, and the
+/// warnings and the shaking to whoever is in reach of them, at the strength
+/// they feel (`upheaval::for_listener`).
+pub(crate) fn announce_upheaval(
+    ctx: &Arc<Context>,
+    handles: &[Arc<players::PlayerHandle>],
+    outcome: crate::logic::upheaval::Outcome,
+) {
+    let mut changes = outcome.changes;
+    let mut fallen = Vec::new();
+    for change in &changes {
+        notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+        fallen.extend(collapse_unsupported(ctx, change.global_x, change.global_y, change.global_z));
+    }
+    changes.extend(fallen);
+    broadcast_changes(ctx, changes);
+    if outcome.told.is_empty() {
+        return;
+    }
+    for handle in handles {
+        let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+        let listener = (x as f32, y as f32, z as f32);
+        for told in &outcome.told {
+            if let Some(felt) = crate::logic::upheaval::for_listener(told, listener) {
+                handle.send(ServerMessage::Upheaval { told: felt });
+            }
+        }
+    }
+    if ctx.options.logging {
+        for told in outcome.told.iter().filter(|t| t.stage == primitive_shared::upheaval::Stage::Event) {
+            println!("[ground] {} at {:.0} {:.0} {:.0}", told.kind.name(), told.at.0, told.at.1, told.at.2);
+        }
+    }
+}
+
+/// One pass of `logic::drought` round everybody, and a notice to each
+/// player whose stage of a drought has changed under them: the signs, the
+/// drought proper, and its breaking -- the last only to somebody who was
+/// told it had begun, so a player walking out of a dry country into a wet
+/// one is told it broke, which for them it has.
+pub(crate) fn step_drought(
+    ctx: &Arc<Context>,
+    handles: &[Arc<players::PlayerHandle>],
+    land: &mut crate::logic::drought::DroughtLand,
+    told: &mut std::collections::HashMap<PlayerId, primitive_shared::drought::Stage>,
+) {
+    use primitive_shared::drought::Stage;
+    use primitive_shared::notice::Notice;
+    let around = cells_of(handles);
+    let weather = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather();
+    let world = Arc::clone(&ctx.world);
+    let changes = land.pass(&*ctx.world, &around, weather, |x, z| Some(world.biome_at(x, z)));
+    for change in &changes {
+        notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+    }
+    broadcast_changes(ctx, changes);
+
+    told.retain(|id, _| handles.iter().any(|h| h.id == *id));
+    for handle in handles {
+        let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+        let now = crate::logic::drought::stage_here(&*ctx.world, (x as f32, y as f32, z as f32));
+        let before = told.get(&handle.id).copied().unwrap_or(Stage::None);
+        if now == before {
+            continue;
+        }
+        let notice = match (before, now) {
+            (Stage::None, Stage::Signs) => Some(Notice::DroughtSigns),
+            (_, Stage::Drought) => Some(Notice::DroughtBites),
+            (Stage::Signs | Stage::Drought, Stage::None) => Some(Notice::DroughtBroke),
+            _ => None,
+        };
+        told.insert(handle.id, now);
+        if let Some(what) = notice {
+            handle.send(ServerMessage::Notice { what });
+        }
+    }
 }
 
 /// What this player has burning within reach to work at.
@@ -17557,8 +17965,16 @@ fn fire_plugin_hook(
                     for subscriber in ctx.registry.subscribers(chunk_pos) {
                         subscriber.send(ServerMessage::BlockUpdate(change));
                     }
-                    let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                    sim.on_block_changed(x, y, z);
+                    // The falling blocks' lock let go before the mechanics
+                    // are told: `notify_mechanics` takes the upheaval's, and
+                    // the upheaval's look holds its own and then this one
+                    // (`Context::upheaval`). Held across the call, a plugin
+                    // setting a block from a connection's task and the tick
+                    // looking at the ground waited on each other for ever.
+                    {
+                        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                        sim.on_block_changed(x, y, z);
+                    }
                     notify_mechanics(ctx, x, y, z);
                 }
             }
@@ -17591,8 +18007,11 @@ fn fire_plugin_hook(
                         subscriber.send(ServerMessage::BlockUpdate(change));
                     }
                 }
-                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                sim.on_block_changed(x, y, z);
+                // Let go first, for `SetBlock`'s reason just above.
+                {
+                    let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                    sim.on_block_changed(x, y, z);
+                }
                 notify_mechanics(ctx, x, y, z);
             }
 
@@ -17616,6 +18035,55 @@ fn fire_plugin_hook(
 /// Worldgen refuses to plant grass on rock, but until this existed
 /// nothing enforced the rule afterwards: mine the dirt out from under a
 /// tuft and it hung in the air with daylight beneath it.
+#[cfg(test)]
+mod lock_order_tests {
+    /// The lock order `Context::upheaval` states, read off the source: no
+    /// scope that holds the falling blocks' lock calls `notify_mechanics`.
+    ///
+    /// **A source scan and not a running test**, because the failure is two
+    /// threads each holding one lock, and the window is a few instructions
+    /// wide -- a test that tried to race it would pass a thousand times and
+    /// prove nothing. The shape is narrow enough to read: a `let` that takes
+    /// `falling.lock()` lives until its block closes or it is dropped, and
+    /// nothing in between may tell the mechanics.
+    #[test]
+    fn no_edit_path_tells_the_mechanics_while_holding_the_falling_blocks() {
+        let sources = [
+            ("lib.rs", include_str!("lib.rs")),
+            ("net/connection.rs", include_str!("net/connection.rs")),
+            ("logic/api_impl.rs", include_str!("logic/api_impl.rs")),
+        ];
+        let mut held_scopes = 0;
+        for (file, text) in sources {
+            let lines: Vec<&str> = text.lines().collect();
+            for (at, line) in lines.iter().enumerate() {
+                let trimmed = line.trim_start();
+                if !(trimmed.starts_with("let mut sim =") || trimmed.starts_with("let sim =")) || !line.contains("falling.lock()") {
+                    continue;
+                }
+                held_scopes += 1;
+                let indent = line.len() - trimmed.len();
+                for later in &lines[at + 1..] {
+                    let later_trimmed = later.trim_start();
+                    let later_indent = later.len() - later_trimmed.len();
+                    if !later_trimmed.is_empty() && later_indent < indent {
+                        break;
+                    }
+                    if later_trimmed.starts_with("drop(sim)") {
+                        break;
+                    }
+                    assert!(
+                        !later.contains("notify_mechanics("),
+                        "{file}:{}: `notify_mechanics` is called with the falling blocks' lock held -- let `sim` go first (`Context::upheaval`)",
+                        at + 1
+                    );
+                }
+            }
+        }
+        assert!(held_scopes > 10, "the scan found only {held_scopes} falling-block scopes; it is not reading what it thinks");
+    }
+}
+
 #[cfg(test)]
 mod extension_list_tests {
     use super::*;

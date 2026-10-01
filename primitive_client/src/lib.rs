@@ -1362,6 +1362,12 @@ fn run(
                         };
                         match worlds.create_at(&name, seed, menu.world_preset, menu.world_zone, menu.world_scale) {
                             Ok(index) => {
+                                // ...and how often its ground moves, which
+                                // is a setting of the world rather than a
+                                // part of its ground (`Worlds::set_ground_events`).
+                                if let Err(e) = worlds.set_ground_events(index, menu.world_events) {
+                                    eprintln!("could not write the world's ground setting: {e}");
+                                }
                                 menu.world_selected = index;
                                 menu.screen = Screen::Worlds;
                                 menu.notice = Some((format!("created {name}").into(), true));
@@ -5964,6 +5970,14 @@ fn drain_network(
             ServerMessage::Lightning { at } => {
                 sky.strike();
                 soundscape.lightning(glam::DVec3::new(at.0, at.1, at.2), player.position);
+            }
+
+            // **The ground moved, or is about to**: the pebbles, the dust,
+            // the rumble and the shaking, at the strength the server says
+            // this player feels. What moved arrives as block changes. See
+            // `logic::ground`, which the scenarios read the same arm through.
+            ServerMessage::Upheaval { told } => {
+                logic::ground::told(&told, player.position, shake, particles, audio);
             }
 
             ServerMessage::Health { current, max } => {

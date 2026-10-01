@@ -302,6 +302,18 @@ pub enum Notice {
     JugTippedOut,
     /// News: an open jug in the heat has given its water to the air.
     JugDriedOut,
+    // ---- appended: the dry summer (`drought`) ----
+    /// News: the signs -- hot days running, no cloud coming, the bare earth
+    /// starting to crack (`drought::Stage::Signs`). Said once, to a player
+    /// standing where it is so, the moment it becomes so: the warning that
+    /// there is a day and a half to dig the channel.
+    DroughtSigns,
+    /// News: the drought proper -- the turf yellowing, a field without water
+    /// dying, the ponds going down (`drought::Stage::Drought`).
+    DroughtBites,
+    /// News: it has broken. Said when the spell ends over a player who was
+    /// told it had begun.
+    DroughtBroke,
 }
 
 impl Notice {
@@ -473,6 +485,9 @@ impl Notice {
         Notice::WaxSealRan,
         Notice::JugTippedOut,
         Notice::JugDriedOut,
+        Notice::DroughtSigns,
+        Notice::DroughtBites,
+        Notice::DroughtBroke,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -528,6 +543,10 @@ impl Notice {
                 // Nothing refused: the feed went in, and this is what it did.
                 | Notice::PotFed
                 | Notice::PotOverfed
+                // Nothing refused: the weather turned.
+                | Notice::DroughtSigns
+                | Notice::DroughtBites
+                | Notice::DroughtBroke
         )
     }
 }
@@ -599,7 +618,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::JugDriedOut as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::DroughtBroke as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

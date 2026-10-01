@@ -774,6 +774,10 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("arms/hide_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/hide_shield.png"))),
     ("arms/bound_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bound_shield.png"))),
     ("arms/club.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/club.png"))),
+    // The ground moving and the dry summer: torn turf and cracked earth.
+    // See `types::BLOCK_CRACKED_TURF`.
+    ("terrain/cracked_turf_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cracked_turf_top.png"))),
+    ("terrain/cracked_earth.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cracked_earth.png"))),
 ];
 
 /// The built-in copy of one texture, if there is one.

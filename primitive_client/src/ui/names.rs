@@ -1077,6 +1077,9 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "jug_sealed", en: "Sealed jug", simple: "Closed jug", ru: "Запечатанный кувшин", pl: "Zapieczętowany dzban" },
     Name { id: "jug_water_sealed", en: "Sealed jug of water", simple: "Closed jug of water", ru: "Запечатанный кувшин с водой", pl: "Zapieczętowany dzban wody" },
     Name { id: "jug_mead_sealed", en: "Sealed jug of mead", simple: "Closed jug of honey wine", ru: "Запечатанный кувшин мёда", pl: "Zapieczętowany dzban miodu" },
+    // The ground moving and the dry summer. See `types::BLOCK_CRACKED_TURF`.
+    Name { id: "cracked_turf", en: "Torn turf", simple: "Grass with a crack (the slope may slide)", ru: "Треснувший дёрн", pl: "Pęknięta darń" },
+    Name { id: "cracked_earth", en: "Cracked earth", simple: "Dry broken ground", ru: "Растрескавшаяся земля", pl: "Spękana ziemia" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
