@@ -737,7 +737,7 @@ pub fn block_target_box(block: BlockId, bx: i32, by: i32, bz: i32) -> Option<([f
 /// What of a cell a stake driven into the wall to its north is drawn over,
 /// (min, max) in cells: the extent of `misc/stake_wall.bbmodel`, rounded out
 /// to the next quarter of a sixteenth.
-pub const DRIVEN_STAKE_AIM: ([f32; 3], [f32; 3]) = ([1.5 / 16.0, 3.25 / 16.0, 0.0], [14.5 / 16.0, 11.75 / 16.0, 12.0 / 16.0]);
+pub const DRIVEN_STAKE_AIM: ([f32; 3], [f32; 3]) = ([1.5 / 16.0, 3.75 / 16.0, 0.0], [14.5 / 16.0, 12.25 / 16.0, 12.0 / 16.0]);
 
 /// A box written against the wall to the north (-z), turned so that wall is
 /// the one `types::support_at` says holds the block up: `quarters` of the
@@ -1962,6 +1962,15 @@ mod tests {
                 "carcass_elk",
                 "carcass_fox",
                 "carcass_beaver",
+                // ...and the newcomers': their bones and their three
+                // carcasses, things on the ground to kneel at. (A squirrel's
+                // cache and an ostrich's scrape are not here because they are
+                // not stepped *onto* at all: they are the ground, walked over
+                // -- `types::is_collidable`.)
+                "bones_5",
+                "carcass_ostrich",
+                "carcass_python",
+                "carcass_turtle",
                 "nest_eggs",
                 "nest",
                 // ...and the three low pieces of furniture. A bed

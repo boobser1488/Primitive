@@ -1343,6 +1343,30 @@ pub enum Attitude {
     /// know where the water is round an animal without asking its chunks
     /// for every one every frame, and the server already knows.
     Swimming,
+    /// **A bird with its wings open**: in the air, or on the ground in the
+    /// moment before it leaves it (the server's `WINGS_OPEN_SECONDS`).
+    ///
+    /// Appended, for `Dying`'s reason. **Sent rather than read off the speed**,
+    /// which is what the client did, and why birds folded their wings in the
+    /// wrong place: a bird slowing for a landing dropped under the speed line
+    /// in the air and came down the last of the way with its wings shut, and
+    /// one leaving the ground was already off it before it was fast enough to
+    /// have wings. Whether its feet are on the ground is the server's to know,
+    /// and it is what the wings answer to: open before the feet leave the
+    /// ground, shut the moment they touch it.
+    Flying,
+    /// **Drawn in**: a turtle in its shell, a sand viper under the sand. The
+    /// head and the legs are not out, and a blow mostly finds shell or sand
+    /// (the server's `small::HIDDEN_TAKES`).
+    Hiding,
+    /// **Warning off**: a snake raised and hissing, a cobra's hood spread, an
+    /// ostrich with its wings up over a nest -- the one pose that says "one
+    /// step nearer and it strikes". Seen and heard by everybody near, because
+    /// it is what the decision to walk round is made on.
+    Warning,
+    /// **Holding on**: a python wrapped round what it has caught. The prey is
+    /// named by where it is, not here.
+    Gripping,
 }
 
 impl From<u8> for Attitude {
@@ -1357,6 +1381,10 @@ impl From<u8> for Attitude {
             7 => Attitude::Resting,
             8 => Attitude::Startled,
             9 => Attitude::Swimming,
+            10 => Attitude::Flying,
+            11 => Attitude::Hiding,
+            12 => Attitude::Warning,
+            13 => Attitude::Gripping,
             _ => Attitude::Easy,
         }
     }

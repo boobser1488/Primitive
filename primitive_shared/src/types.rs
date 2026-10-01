@@ -3384,9 +3384,13 @@ const SKELETONS_PER_BLOCK: usize = ((VARIANT_MASK >> VARIANT_SHIFT) + 1) as usiz
 ///
 /// Rejected: **one id per species**, for the reason `BLOCK_BONES_2` gives,
 /// and **a wider variant field**, which is every save changing shape.
-pub const SKELETON_BLOCKS: [BlockId; 4] = [BLOCK_BONES, BLOCK_BONES_2, BLOCK_BONES_3, BLOCK_BONES_4];
+///
+/// **The fifth (`BLOCK_BONES_5`) came with the squirrel, the turtle, the
+/// snakes and the ostrich**, the thirty-third species on: one entry, as this
+/// note promised, and forty places in all.
+pub const SKELETON_BLOCKS: [BlockId; 5] = [BLOCK_BONES, BLOCK_BONES_2, BLOCK_BONES_3, BLOCK_BONES_4, BLOCK_BONES_5];
 
-/// How many species the skeleton blocks have room for: thirty-two.
+/// How many species the skeleton blocks have room for: forty.
 pub const SKELETON_ROOM: usize = SKELETON_BLOCKS.len() * SKELETONS_PER_BLOCK;
 
 /// The skeleton of this species: its place in `Species::ALL`, eight to a
@@ -3933,6 +3937,62 @@ pub const BLOCK_FROG: BlockId = 783;
 /// the water simulation's own doing and not a second rule. Broken, it gives
 /// back the sticks.
 pub const BLOCK_BEAVER_DAM: BlockId = 784;
+
+// ---- the squirrel, the turtle, the snakes and the ostrich ----
+//
+// **Ids 840..=848, out of the thirty (840..=869) held for this work**, for
+// the horse's reason: three branches add blocks at once -- the plants took
+// 810..=839 and the fight 870..=899 -- and each was given a room of its own so
+// that nobody reaches for the same gap. `the_wild_newcomers_ids_are_their_own`
+// holds these inside it.
+//
+// Nine and not more, because most of what the new animals give is already a
+// thing in this world: a snake is meat, a python's skin is a hide for the
+// tanning pit, an ostrich's plumes are the feather every arrow already takes,
+// and a blown ostrich egg is *a jug* (`JUG_SHELL`) -- the vessel the game has,
+// in a new shell, rather than a second way to carry water.
+
+/// The skeletons past the thirty-second species: the squirrel, the turtle,
+/// the six snakes and the ostrich are the thirty-third to the thirty-fourth
+/// and on, and `BLOCK_BONES_4` held thirty-two. See `SKELETON_BLOCKS`, and
+/// `animals::Species::ALL` for the order that says a bones block comes
+/// *before* the animal.
+pub const BLOCK_BONES_5: BlockId = 840;
+/// **An ostrich where it fell**: a big bird's worth of meat, and the plumes.
+/// See `animals::Species::Ostrich`.
+pub const BLOCK_CARCASS_OSTRICH: BlockId = 841;
+/// **A python where it fell**: three blocks of snake, most of it meat and the
+/// rest a hide as long as a person is tall. See `animals::Species::Python`.
+pub const BLOCK_CARCASS_PYTHON: BlockId = 842;
+/// A turtle where it fell: a little meat, and the shell (`BLOCK_TURTLE_SHELL`)
+/// the knife takes it out of.
+pub const BLOCK_CARCASS_TURTLE: BlockId = 843;
+/// **A turtle's shell**: a bowl nobody had to fire (`crafting`, the shell
+/// bowl), which is the whole of what it is for -- the thing a kiln makes, a
+/// season before the kiln. See `animals::Species::Turtle`.
+pub const BLOCK_TURTLE_SHELL: BlockId = 844;
+/// **A squirrel's cache**: a scuff of turned leaves on the forest floor with
+/// nuts under it. Laid by the animal and by nothing else, in autumn, and dug
+/// up by it in the winter (`animals::Species::Squirrel`). Broken, it gives the
+/// nuts (`block_drop_count`) -- which is the decision the squirrel is: watch
+/// where it goes in October, and the wood has a larder in January.
+pub const BLOCK_SQUIRREL_CACHE: BlockId = 845;
+/// **Nuts**: hazel and acorn, a handful. A small meal that never goes off
+/// (`food`), which is exactly why a squirrel buries them and why a player
+/// digs them up.
+pub const BLOCK_NUTS: BlockId = 846;
+/// **An ostrich's nest**: a scrape in the dry ground with the clutch in it.
+/// The variant is how many eggs are left (`ostrich_nest`, `eggs_in_nest`);
+/// a hand takes one at a time (`picks_by_hand`, `block_residue`), and the
+/// empty scrape stays where it was dug. Made by the birds and by nothing
+/// else. See `animals::Species::Ostrich` for who sits on it and what they do
+/// to whoever comes near.
+pub const BLOCK_OSTRICH_NEST: BlockId = 847;
+/// **An ostrich egg**: as much egg as six of a grouse's, in a shell that
+/// holds a jug of water once it is emptied. Opened with a knife
+/// (`crafting`), it is six eggs -- a meal for a camp rather than a person --
+/// and the shell comes back as a jug (`JUG_SHELL`).
+pub const BLOCK_OSTRICH_EGG: BlockId = 848;
 
 // ---- winter feed: hay, and the stack a flock eats it from ----
 //
@@ -5062,6 +5122,17 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_CARCASS_BEAVER, "carcass_beaver"),
     (BLOCK_FROG, "frog"),
     (BLOCK_BEAVER_DAM, "beaver_dam"),
+    // ...and the squirrel's, the turtle's, the snakes' and the ostrich's. See
+    // `BLOCK_BONES_5`.
+    (BLOCK_BONES_5, "bones_5"),
+    (BLOCK_CARCASS_OSTRICH, "carcass_ostrich"),
+    (BLOCK_CARCASS_PYTHON, "carcass_python"),
+    (BLOCK_CARCASS_TURTLE, "carcass_turtle"),
+    (BLOCK_TURTLE_SHELL, "turtle_shell"),
+    (BLOCK_SQUIRREL_CACHE, "squirrel_cache"),
+    (BLOCK_NUTS, "nuts"),
+    (BLOCK_OSTRICH_NEST, "ostrich_nest"),
+    (BLOCK_OSTRICH_EGG, "ostrich_egg"),
     (BLOCK_BASALT, "basalt"),
     (BLOCK_BRACKET_FUNGUS, "bracket_fungus"),
     // Fur, which shares the leather set's pictures the way the wool and
@@ -6900,6 +6971,37 @@ pub fn jug_of(kind: crate::body::Water) -> BlockId {
     BLOCK_JUG_WATER | (code << VARIANT_SHIFT)
 }
 
+/// **A jug that is an ostrich's eggshell**: the third bit of a jug's variant,
+/// empty or full, above the two the water spends (`jug_of`).
+///
+/// **The shell is a jug, not a second vessel**, and that was the whole brief:
+/// a blown egg is what people carried water across the Kalahari in, and this
+/// world already has one thing that carries water. So a shell fills where a
+/// jug fills, is drunk where a jug is drunk, and says which water is in it the
+/// way a jug does -- everything that asks `is_vessel` asks it of a shell too,
+/// and nothing had to learn a new item. What the bit changes is the look (the
+/// mesher and the icon draw an egg) and the two places a clay pot and a shell
+/// really differ: a shell does not go on the fire, so no recipe takes water
+/// out of one (`crafting::refuses`), and it is not fired, so it costs no kiln.
+///
+/// Rejected: *its own pair of ids*, which is `is_vessel`, `filled_vessel`,
+/// `emptied_vessel`, `vessel_water`, the barrel's pour and every test of them
+/// asked twice -- the "second system" the brief said not to build.
+pub const JUG_SHELL: BlockId = 4 << VARIANT_SHIFT;
+
+/// Is this jug an eggshell? See `JUG_SHELL`.
+#[inline]
+pub fn is_shell_jug(id: BlockId) -> bool {
+    is_vessel(id) && id & JUG_SHELL != 0
+}
+
+/// A full jug of this water, in the same vessel `like` is: an eggshell stays
+/// an eggshell when it is dipped. `jug_of` is the clay one.
+#[inline]
+pub fn jug_of_like(kind: crate::body::Water, like: BlockId) -> BlockId {
+    jug_of(kind) | (like & JUG_SHELL)
+}
+
 /// What is in this jug. `Fresh` for anything that is not a full jug at
 /// all, because a caller asking about a stick has asked a question with
 /// no answer and the safe one is the one that does no harm.
@@ -6908,7 +7010,7 @@ pub fn vessel_water(block: BlockId) -> crate::body::Water {
     if block_kind(block) != BLOCK_JUG_WATER {
         return crate::body::Water::Fresh;
     }
-    match (block & VARIANT_MASK) >> VARIANT_SHIFT {
+    match ((block & VARIANT_MASK) >> VARIANT_SHIFT) & 3 {
         1 => crate::body::Water::Standing,
         2 => crate::body::Water::Salt,
         _ => crate::body::Water::Fresh,
@@ -6967,6 +7069,9 @@ pub fn is_carcass(id: BlockId) -> bool {
             | BLOCK_CARCASS_ELK
             | BLOCK_CARCASS_FOX
             | BLOCK_CARCASS_BEAVER
+            | BLOCK_CARCASS_OSTRICH
+            | BLOCK_CARCASS_PYTHON
+            | BLOCK_CARCASS_TURTLE
     )
 }
 
@@ -7552,7 +7657,7 @@ pub fn density(id: BlockId) -> f32 {
         // buoyant, and it sinks slowly.
         BLOCK_HIDE | BLOCK_PELT | BLOCK_LEATHER | BLOCK_BEAR_HIDE | BLOCK_SINEW | BLOCK_SAIL | BLOCK_SADDLEBAGS => 1050.0,
         // Bone and clay.
-        BLOCK_BONE | BLOCK_BONES | BLOCK_BONES_2 | BLOCK_BONES_3 | BLOCK_BONES_4 => 1800.0,
+        BLOCK_BONE | BLOCK_BONES | BLOCK_BONES_2 | BLOCK_BONES_3 | BLOCK_BONES_4 | BLOCK_BONES_5 => 1800.0,
         BLOCK_CLAY | BLOCK_JUG | BLOCK_JUG_RAW | BLOCK_VESSEL | BLOCK_VESSEL_RAW | BLOCK_BOWL | BLOCK_BOWL_RAW
         | BLOCK_MOULD | BLOCK_MOULD_RAW | BLOCK_BRICKS | BLOCK_TERMITE_MOUND => 1900.0,
         BLOCK_SANDSTONE_BRICKS => 2300.0,
@@ -8314,7 +8419,12 @@ pub fn is_vessel(id: BlockId) -> bool {
 /// decision about which one thing is worth a lump of fired clay.
 #[inline]
 pub fn opens_as_vessel(id: BlockId) -> bool {
-    block_kind(id) == BLOCK_JUG
+    // **Not an eggshell** (`JUG_SHELL`): its mouth is a hole a finger wide,
+    // bored where the egg was blown, and what goes through a hole that size
+    // is water. A shell of grain would also be the one jug whose shell every
+    // path that writes goods into a jug (`inventory::filled_jug`) turned back
+    // into clay.
+    block_kind(id) == BLOCK_JUG && id & JUG_SHELL == 0
 }
 
 /// What an empty vessel becomes when it is filled.
@@ -8325,7 +8435,8 @@ pub fn opens_as_vessel(id: BlockId) -> bool {
 #[inline]
 pub fn filled_vessel(id: BlockId) -> Option<BlockId> {
     match block_kind(id) {
-        BLOCK_JUG => Some(BLOCK_JUG_WATER),
+        // An eggshell stays one: see `JUG_SHELL`.
+        BLOCK_JUG => Some(BLOCK_JUG_WATER | (id & JUG_SHELL)),
         _ => None,
     }
 }
@@ -8334,7 +8445,7 @@ pub fn filled_vessel(id: BlockId) -> Option<BlockId> {
 #[inline]
 pub fn emptied_vessel(id: BlockId) -> Option<BlockId> {
     match block_kind(id) {
-        BLOCK_JUG_WATER => Some(BLOCK_JUG),
+        BLOCK_JUG_WATER => Some(BLOCK_JUG | (id & JUG_SHELL)),
         _ => None,
     }
 }
@@ -8483,6 +8594,36 @@ pub fn picks_by_hand(id: BlockId) -> bool {
     // not a pick that gives nothing, it is a rock, and a rock is broken.
     matches!(block_kind(id), BLOCK_APPLE_LEAVES_FRUIT | BLOCK_PALM_COCONUTS)
         || crate::shore::mussels_in(id) > 0
+        // ...and an ostrich's egg out of its scrape, one a reach, on the
+        // bed's terms: an empty scrape is ground.
+        || (block_kind(id) == BLOCK_OSTRICH_NEST && eggs_in_nest(id) > 0)
+        // ...and a squirrel's cache, scraped open with the fingers.
+        || block_kind(id) == BLOCK_SQUIRREL_CACHE
+}
+
+/// How many eggs an ostrich lays in one scrape.
+///
+/// **Five**: a real clutch is a dozen or more in a shared nest, and five
+/// eggs of six meals each is already thirty meals lying in the grass -- the
+/// number that decides whether the nest is a find or a farm. Five is a camp
+/// fed for a week, which is worth a kick; a dozen would be a reason never to
+/// hunt anything else.
+pub const OSTRICH_CLUTCH: u8 = 5;
+
+/// An ostrich's scrape holding `eggs`, clamped to a clutch.
+#[inline]
+pub fn ostrich_nest(eggs: u8) -> BlockId {
+    BLOCK_OSTRICH_NEST | (BlockId::from(eggs.min(OSTRICH_CLUTCH)) << VARIANT_SHIFT)
+}
+
+/// ...and how many eggs are in one: nought for an empty scrape and for
+/// anything that is not a scrape.
+#[inline]
+pub fn eggs_in_nest(id: BlockId) -> u8 {
+    if block_kind(id) != BLOCK_OSTRICH_NEST {
+        return 0;
+    }
+    ((id & VARIANT_MASK) >> VARIANT_SHIFT) as u8
 }
 
 /// The lit form of a hearth that can be struck alight, if it is one.
@@ -9069,6 +9210,12 @@ pub fn is_collidable(id: BlockId) -> bool {
         // stepping on it, and a floor laid out with tools was a floor of
         // steps. Nor is it a top to put anything on.
         && !is_set_down(id)
+        // **A scrape and a scuff of leaves are the ground**: an ostrich's nest
+        // is a hollow and a squirrel's cache an eighth of turned leaves, and
+        // both are walked over. A nest with a collider was a nest its own bird
+        // stood inside of and could not walk out of, the moment it was laid
+        // under her.
+        && !matches!(block_kind(id), BLOCK_OSTRICH_NEST | BLOCK_SQUIRREL_CACHE)
         && (block_kind(id) == BLOCK_DROWNED_BOUGH || {
             let def = crate::blocks::definition(id);
             def.matter != crate::blocks::Matter::Liquid && matches!(def.shape, crate::blocks::Shape::Cube)
@@ -9372,7 +9519,10 @@ pub fn is_known_block(id: BlockId) -> bool {
             || (spare == PROP_CENTRED && kind == BLOCK_PROP)
             || (spare == RACK_LOADED && matches!(kind, BLOCK_DRYING_RACK | BLOCK_HIDE_FRAME))
             || (spare == BED_HEAD && is_bed(kind))
-            || (spare == DOOR_OPEN && is_door(kind));
+            || (spare == DOOR_OPEN && is_door(kind))
+            // ...and an empty jug's that it is an eggshell (`JUG_SHELL`),
+            // set down or carried: the one bit a jug has beside its facing.
+            || (spare == JUG_SHELL && kind == BLOCK_JUG);
     }
     // **A piece of branch spends the field on its width**, and only as
     // many steps as its kind has: three for a twig, five for a bough.
@@ -9434,6 +9584,12 @@ pub fn is_known_block(id: BlockId) -> bool {
     // comes off the rock, and a fifth mussel is a claim.
     if kind == BLOCK_MUSSEL_BED {
         return crate::shore::is_valid_bed(id);
+    }
+    // ...and an ostrich's scrape on how many eggs are in it, for the bed's
+    // reason: a hand takes one at a time and the server writes the rest back
+    // (`block_residue`), and a seventh egg is a claim.
+    if kind == BLOCK_OSTRICH_NEST {
+        return eggs_in_nest(id) <= OSTRICH_CLUTCH;
     }
     // ...and the ten old answers' three counts, each held to what it counts:
     // a young cheese's or a must's stage (`ferment::STAGES`), how long a hare
@@ -9744,6 +9900,17 @@ pub fn block_drop(id: BlockId) -> Option<BlockId> {
     if block_kind(id) == BLOCK_JUG_WATER {
         return Some(id);
     }
+    // ...and an eggshell set down comes back an eggshell, not a clay jug:
+    // the shell bit without the facing (`JUG_SHELL`).
+    if block_kind(id) == BLOCK_JUG {
+        return Some(BLOCK_JUG | (id & JUG_SHELL));
+    }
+    // **An ostrich's scrape gives one egg a hand**, and the scrape with the
+    // rest in it stays (`block_residue`); the empty scrape gives nothing --
+    // it is a hollow in the ground, and a hollow is not a thing to carry.
+    if block_kind(id) == BLOCK_OSTRICH_NEST {
+        return (eggs_in_nest(id) > 0).then_some(BLOCK_OSTRICH_EGG);
+    }
     // **A rotten board crumbles**, where the row says a board. The stages
     // before it give their board back, so pulling a grey roof down in time
     // is a roof's worth of boards and leaving it is dust. See `weathering`.
@@ -9828,6 +9995,11 @@ pub fn block_residue(id: BlockId) -> BlockId {
     if crate::bees::honey_in(id) > 0 {
         return hive_against(crate::bees::hive_holding(0), hive_side(id));
     }
+    // ...and a scrape with eggs in it leaves the scrape with one fewer, for
+    // the hive's reason; the empty one taken apart leaves the ground.
+    if block_kind(id) == BLOCK_OSTRICH_NEST && eggs_in_nest(id) > 0 {
+        return ostrich_nest(eggs_in_nest(id) - 1);
+    }
     crate::blocks::definition(id)
         .leaves_behind
         .unwrap_or(BLOCK_AIR)
@@ -9895,6 +10067,9 @@ pub fn block_drop_count(id: BlockId) -> u8 {
             0 => 2,
             honey => honey,
         },
+        // **A squirrel's cache is a squirrel's week**: three handfuls, which
+        // is a meal for somebody who dug up two. See `BLOCK_SQUIRREL_CACHE`.
+        BLOCK_SQUIRREL_CACHE => 3,
         _ => 1,
     }
 }
@@ -11248,6 +11423,15 @@ mod depth_tests {
                 "carcass_elk",
                 "carcass_fox",
                 "carcass_beaver",
+                // ...and the newcomers': a fifth bones block, three heaps, a
+                // squirrel's scuff of leaves an eighth deep and an
+                // ostrich's scrape two.
+                "bones_5",
+                "carcass_ostrich",
+                "carcass_python",
+                "carcass_turtle",
+                "squirrel_cache",
+                "ostrich_nest",
                 "nest_eggs",
                 "nest",
                 // ...and the furniture, none of which fills its
@@ -11492,6 +11676,9 @@ mod depth_tests {
             BLOCK_CARCASS_ELK,
             BLOCK_CARCASS_FOX,
             BLOCK_CARCASS_BEAVER,
+            BLOCK_CARCASS_OSTRICH,
+            BLOCK_CARCASS_PYTHON,
+            BLOCK_CARCASS_TURTLE,
         ] {
             for stage in 0..8u16 {
                 let staged = carcass | (stage << VARIANT_SHIFT);
@@ -12517,6 +12704,78 @@ mod fauna_id_tests {
             let named: Vec<&str> = ALL_BLOCK_IDS.iter().filter(|&&(other, _)| other == id).map(|&(_, n)| n).collect();
             assert_eq!(named.len(), 1, "id {id} is named {named:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod newcomer_id_tests {
+    use super::*;
+
+    /// **The squirrel's, the turtle's, the snakes' and the ostrich's ids are
+    /// their own**: inside the thirty held for this work (840..=869), inside
+    /// the ten bits of a kind, and named by nothing else in the table. See
+    /// `BLOCK_BONES_5`.
+    #[test]
+    fn the_wild_newcomers_ids_are_their_own() {
+        for id in [
+            BLOCK_BONES_5,
+            BLOCK_CARCASS_OSTRICH,
+            BLOCK_CARCASS_PYTHON,
+            BLOCK_CARCASS_TURTLE,
+            BLOCK_TURTLE_SHELL,
+            BLOCK_SQUIRREL_CACHE,
+            BLOCK_NUTS,
+            BLOCK_OSTRICH_NEST,
+            BLOCK_OSTRICH_EGG,
+        ] {
+            assert!((840..870).contains(&id) && id & !KIND_MASK == 0, "{id} is out of the newcomers' room");
+            let named: Vec<&str> = ALL_BLOCK_IDS.iter().filter(|&&(other, _)| other == id).map(|&(_, n)| n).collect();
+            assert_eq!(named.len(), 1, "id {id} is named {named:?}");
+        }
+    }
+
+    /// **An ostrich's scrape gives one egg a reach and keeps the rest**, and
+    /// the last egg out leaves the scrape, which gives nothing.
+    #[test]
+    fn an_ostrich_nest_gives_one_egg_at_a_time_and_ends_an_empty_scrape() {
+        let mut nest = ostrich_nest(OSTRICH_CLUTCH);
+        assert!(is_known_block(nest));
+        for left in (0..OSTRICH_CLUTCH).rev() {
+            assert!(picks_by_hand(nest), "a nest with eggs in it is not picked");
+            assert_eq!(block_drop(nest), Some(BLOCK_OSTRICH_EGG));
+            assert_eq!(block_drop_count(nest), 1);
+            nest = block_residue(nest);
+            assert_eq!(eggs_in_nest(nest), left);
+            assert!(is_known_block(nest));
+        }
+        assert!(!picks_by_hand(nest), "an empty scrape is picked");
+        assert_eq!(block_drop(nest), None, "an empty scrape gave something");
+        assert!(!is_known_block(BLOCK_OSTRICH_NEST | ((BlockId::from(OSTRICH_CLUTCH) + 1) << VARIANT_SHIFT)), "a sixth egg");
+    }
+
+    /// **An eggshell is a jug all the way round**: it fills and empties as
+    /// one, keeps its water's kind, and is an eggshell again at the end --
+    /// dipped, drunk, set down and picked up. See `JUG_SHELL`.
+    #[test]
+    fn an_eggshell_fills_and_empties_as_a_jug_and_stays_an_eggshell() {
+        use crate::body::Water;
+        let shell = BLOCK_JUG | JUG_SHELL;
+        assert!(is_known_block(shell) && is_vessel(shell) && is_shell_jug(shell));
+        assert!(!opens_as_vessel(shell), "an eggshell opens to take grain");
+        let full = filled_vessel(shell).expect("an eggshell does not fill");
+        assert!(is_shell_jug(full) && is_known_block(full));
+        let pond = jug_of_like(Water::Standing, shell);
+        assert_eq!(vessel_water(pond), Water::Standing, "the shell forgot its water");
+        assert!(is_shell_jug(pond));
+        assert_eq!(emptied_vessel(pond), Some(shell), "a drunk shell came back as clay");
+        // Set down facing east and broken: the shell, not a clay jug, and not
+        // the facing.
+        let set_down = faced(shell, Facing::East);
+        assert!(is_known_block(set_down), "an eggshell set down is invented");
+        assert_eq!(block_drop(set_down), Some(shell));
+        // ...and a clay jug is still clay throughout.
+        assert!(!is_shell_jug(BLOCK_JUG) && !is_shell_jug(jug_of(Water::Fresh)));
+        assert_eq!(emptied_vessel(jug_of(Water::Salt)), Some(BLOCK_JUG));
     }
 }
 

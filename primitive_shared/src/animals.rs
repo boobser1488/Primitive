@@ -509,6 +509,99 @@ pub enum Species {
     /// for the hook is a voice out of the chorus -- a small trade, and a real
     /// one. Gone in winter, into the mud.
     Frog,
+    /// **The wood's hoarder.** Appended, for `Species::Zebra`'s reason, as
+    /// every animal after it is -- the index is on the wire and in the bones,
+    /// and these nine are the thirty-third to the thirty-fourth and on, which
+    /// is why `types::BLOCK_BONES_5` came first.
+    ///
+    /// A squirrel is worth almost nothing dead -- a scrap of pelt -- and
+    /// something alive: in autumn it buries nuts about the forest floor
+    /// (`types::BLOCK_SQUIRREL_CACHE`, laid by the server's `squirrel`), and
+    /// a player who watches where it goes has a larder in the wood for the
+    /// winter. Frightened, it goes up the nearest trunk the monkey's way
+    /// (`climbs`) and swears at you from there, which is also the wood's
+    /// alarm: a squirrel chattering overhead is something on the ground it
+    /// does not like.
+    ///
+    /// **The decision is the cache, and it runs both ways.** Rob a squirrel's
+    /// caches in November and there is food under the snow; leave them and
+    /// the squirrel digs them up itself through the winter, a scuff at a
+    /// time, and what is not dug up by spring is gone.
+    Squirrel,
+    /// **The slow animal that cannot be hurried and cannot be hurt.** A
+    /// turtle is found by warm water and on dry warm ground, and it is the one
+    /// thing in the world a player can walk up to and pick a fight with at
+    /// leisure -- and the fight is the problem: frightened, it goes into its
+    /// shell (`Attitude::Hiding`), and a blow on a hidden turtle is a blow on
+    /// a stone (the server's `HIDDEN_BLOW`).
+    ///
+    /// So the question is not how to catch it but how to open it. Stand off
+    /// and keep still, and after a while it puts its head out and walks
+    /// again, and a quick hand has it before it goes back in; swing at the
+    /// shell and a spear goes blunt on it before anything gets through. What
+    /// it gives is a little meat and the shell, which is a bowl nobody had to
+    /// fire (`types::BLOCK_TURTLE_SHELL`).
+    Turtle,
+    /// **The harmless snake: the grass snake.** By fresh water and in the
+    /// meadows beside it, the two yellow patches behind its head the thing to
+    /// look for -- a snake with those is a snake with no venom. It swims, it
+    /// hunts frogs (`hunts`), and cornered it hisses and does nothing else.
+    ///
+    /// The snakes are six species and not one, by country, because a snake
+    /// is a question a player answers with their eyes: *which one is it*.
+    /// Every one of them is shaped the same in the grass and differs in the
+    /// head and the back -- the patches, a zigzag, horns, a hood, blotches,
+    /// a plain long body -- so learning them is learning the country. What
+    /// each does to a person is in `venom`, and it is read by the server
+    /// through the illness clock the bees already use
+    /// (`survival::Vitals::envenom`), not by a new system.
+    GrassSnake,
+    /// **The adder**: the steppe, the forest's edge and the rocky slope,
+    /// with a dark zigzag down its back. Venomous and rarely deadly -- a bite
+    /// is a bad afternoon (`venom`) -- and slow: it does not chase anybody,
+    /// it bites the foot that comes down beside it. Out on the warm stones in
+    /// the morning, which is where it is stepped on.
+    Adder,
+    /// **The sand viper**: the desert's, horned, and under the sand. It lies
+    /// buried with its eyes and horns at the surface (`Attitude::Hiding`),
+    /// hunts after dark, and a person walking the dunes barefoot is the thing
+    /// it is dangerous to -- **a boot takes most of the bite** (`venom`,
+    /// `SHOD_VENOM`), which is the first time the thing on a player's feet
+    /// has been about anything but cold.
+    SandViper,
+    /// **The cobra**: the savanna and the palm coast. It warns: at a few
+    /// blocks it rears and spreads its hood (`Attitude::Warning`) and holds
+    /// there, and a person who backs off is let go -- a person who comes on
+    /// is struck, and the venom is the strongest in the world (`venom`). The
+    /// one dangerous animal that says so first, which makes it the one whose
+    /// bite is always somebody's decision.
+    Cobra,
+    /// **The python**: the humid palm groves and the swamp. No venom at all;
+    /// it lies still and it takes hold (`Attitude::Gripping`) -- a person it
+    /// has seized is held where they stand and squeezed until they break free
+    /// (the server's `grip`), which a blade does quickly, a fist slowly, and
+    /// a friend's spear best of all. The biggest snake and the biggest prize:
+    /// a carcass three blocks long, and a hide.
+    Python,
+    /// **The rat snake**: dry woods and rocks. Fast for a snake, no venom,
+    /// and a bite that hurts -- and it hunts rats (`hunts`), so the one
+    /// living by a storeroom is the storeroom's friend and the ankle's enemy.
+    RatSnake,
+    /// **The ostrich: the fastest thing on legs, and the one bird that
+    /// kicks.** Small flocks on the savanna and the dry steppe, grazing on the
+    /// open ground where they can see everything coming (`awareness`). It is
+    /// faster than anything in the world, the horse and the hare included
+    /// (`run_speed`), so a flock is never run down -- only crept up on, or
+    /// reached from further than it sees.
+    ///
+    /// **The nest is the decision.** A pair keeps a scrape of eggs in the
+    /// grass (`types::BLOCK_OSTRICH_NEST`) and takes turns on it, the hen by
+    /// day and the cock by night; a bird on the nest that sees somebody coming
+    /// gets up and comes at them, and the kick knocks a person down
+    /// (`damage`, the server's `KICK_SHOVE`). So the eggs -- six meals apiece,
+    /// and a shell that carries water -- are taken by waiting for the change
+    /// of watch, by somebody else drawing the bird off, or by taking the kick.
+    Ostrich,
 }
 
 /// How much commoner a wolf (by day) and a bear are in a wood than
@@ -582,6 +675,19 @@ impl Species {
         Species::Beaver,
         Species::Duck,
         Species::Frog,
+        // ...and the wood's hoarder, the slow one, the six snakes and the
+        // ostrich, the twenty-sixth to the thirty-fourth. The thirty-third
+        // needed a fifth bones block, and it was put there first
+        // (`types::BLOCK_BONES_5`), as the note above asks.
+        Species::Squirrel,
+        Species::Turtle,
+        Species::GrassSnake,
+        Species::Adder,
+        Species::SandViper,
+        Species::Cobra,
+        Species::Python,
+        Species::RatSnake,
+        Species::Ostrich,
     ];
 
     /// What to call it. Not translated, for the same reason block names
@@ -614,6 +720,15 @@ impl Species {
             Species::Beaver => "beaver",
             Species::Duck => "duck",
             Species::Frog => "frog",
+            Species::Squirrel => "squirrel",
+            Species::Turtle => "turtle",
+            Species::GrassSnake => "grass snake",
+            Species::Adder => "adder",
+            Species::SandViper => "sand viper",
+            Species::Cobra => "cobra",
+            Species::Python => "python",
+            Species::RatSnake => "rat snake",
+            Species::Ostrich => "ostrich",
         }
     }
 
@@ -672,6 +787,20 @@ impl Species {
             Species::Elk => "was trampled by an elk",
             // Nothing else of the five lands a blow: see `damage`.
             Species::Fox | Species::Beaver | Species::Duck | Species::Frog => "was killed by an animal",
+            // **The newcomers that land one each have their own words**, for
+            // the crab's reason: `of_death_cause` finds a species by them. The
+            // venom's death is not here -- it is the illness clock's, and it
+            // says so in its own words (the server's `sicken`).
+            Species::Adder => "was bitten by an adder",
+            Species::SandViper => "was bitten by a sand viper",
+            Species::Cobra => "was bitten by a cobra",
+            // "Squeezed" and never "crushed": a cause that begins "was crushed"
+            // kills outright with no crawl (`downed::Cause::of`), and a person
+            // a python has let go of is somebody a friend can still reach.
+            Species::Python => "was squeezed to death by a python",
+            Species::RatSnake => "was bitten by a rat snake",
+            Species::Ostrich => "was kicked to death by an ostrich",
+            Species::Squirrel | Species::Turtle | Species::GrassSnake => "was killed by an animal",
         }
     }
 
@@ -766,6 +895,21 @@ impl Species {
             Species::Duck => 0.42,
             // A hand's height crouched, and it is always crouched.
             Species::Frog => 0.18,
+            // The brush over its back, which is the top of a squirrel: nine
+            // sixteenths, more than half of it tail.
+            Species::Squirrel => 0.5625,
+            // The dome of the shell.
+            Species::Turtle => 0.375,
+            // **A snake is as tall as its head**, two texels -- three for the
+            // sand viper's horns and the python's bulk. What a snake *is* goes
+            // along the ground (`length`); a cobra reared is a warning drawn
+            // over the collider, not a taller animal (`half_extents`).
+            Species::GrassSnake | Species::Adder | Species::RatSnake | Species::Cobra => 0.125,
+            Species::SandViper | Species::Python => 0.1875,
+            // **Taller than anything else alive**, and all of it neck: the back
+            // is at a person's chest and the head a good way over theirs. What
+            // sees over the savanna grass is what is seen over it.
+            Species::Ostrich => 2.25,
         }
     }
 
@@ -793,7 +937,10 @@ impl Species {
             Species::Cod => 0.5,
             Species::Trout => 0.3,
             Species::Pike => 0.36,
-            Species::Herring => 0.2,
+            // A texel wider than a fifth of a block: three texels of body and
+            // a texel of fin each side, which is the narrowest a fish can be
+            // drawn in voxels with a mouth in the middle of its face.
+            Species::Herring => 0.22,
             Species::Rat => 0.16,
             // Standing, wings folded: the collider is the bird on the sand.
             // Spread, it is three times that, and nothing up there collides
@@ -816,6 +963,13 @@ impl Species {
             // The hind legs splayed out either side: a frog is as wide as it is
             // long, nearly.
             Species::Frog => 0.32,
+            Species::Squirrel => 0.22,
+            Species::Turtle => 0.5,
+            // The bend of the body, not the body: a snake lies in an S, and the
+            // collider is the width of the S. A python's is a coil's.
+            Species::GrassSnake | Species::Adder | Species::SandViper | Species::RatSnake | Species::Cobra => 0.3,
+            Species::Python => 0.55,
+            Species::Ostrich => 0.7,
         }
     }
 
@@ -873,6 +1027,20 @@ impl Species {
             Species::Duck => 0.55,
             // Nose to the heels of the folded hind legs.
             Species::Frog => 0.36,
+            // Body and head; the brush stands up over the back, not out
+            // behind, and is in the hit box.
+            Species::Squirrel => 0.45,
+            Species::Turtle => 0.6,
+            // **Nose to tail, and that is most of a snake.** Walked as the
+            // shorter of its length and a block (the collider is square), and
+            // struck along the whole of it: see `half_extents`.
+            Species::GrassSnake => 1.25,
+            Species::Adder => 0.9,
+            Species::SandViper => 0.8,
+            Species::Cobra => 1.6,
+            Species::Python => 3.3,
+            Species::RatSnake => 1.5,
+            Species::Ostrich => 1.6,
         }
     }
 
@@ -900,10 +1068,10 @@ impl Species {
         //
         // (across, up, along), in blocks, from the animal's own middle.
         match self {
-            Species::Hare => (0.13, 0.38, 0.44),
-            Species::Deer => (0.31, 0.97, 1.00),
-            Species::Boar => (0.41, 0.53, 1.06),
-            Species::Wolf => (0.22, 0.50, 1.09),
+            Species::Hare => (0.25, 0.5, 0.5),
+            Species::Deer => (0.25, 1.0, 1.1875),
+            Species::Boar => (0.375, 0.5, 1.0625),
+            Species::Wolf => (0.1875, 0.6375, 1.125),
             // Half an inch taller than it was, and the fleece is why.
             // The sheep's legs used to show less of themselves than
             // they were wide -- a bump rather than a limb -- and what
@@ -918,66 +1086,79 @@ impl Species {
             // from underneath than it was; nothing else changes, and
             // `the_shared_hit_box_is_the_model_that_is_drawn` is what
             // makes the two numbers stay one number.
-            Species::Sheep => (0.38, 0.53, 0.81),
+            Species::Sheep => (0.3125, 0.475, 0.75),
             // Half of `width`, `height` and `length` -- the box
             // is the model, and the model is the animal. A bear
             // is the biggest box in the world and the easiest
             // thing to hit; what makes it dangerous is that
             // hitting it is not the problem.
-            Species::Bear => (0.48, 0.65, 1.15),
-            Species::Fowl => (0.15, 0.25, 0.23),
+            Species::Bear => (0.4375, 0.6625, 1.1875),
+            Species::Fowl => (0.1562, 0.3125, 0.5),
             // Measured off `animal_model::{ZEBRA, ANTELOPE, LION}` like the
             // rest. The zebra's reach up is its ears on a raised head; the
             // lion's across is the mane, which is wider than the body it
             // grows on -- and a mane is what a spear aimed at a lion's
             // head lands in.
-            Species::Zebra => (0.28, 0.95, 1.14),
-            Species::Antelope => (0.17, 0.74, 0.75),
+            Species::Zebra => (0.25, 0.95, 1.1875),
+            Species::Antelope => (0.1875, 0.65, 0.875),
             // ...and the lion's reach along it is its muzzle now, not its
             // tail: the tail used to stand straight out behind like a broom
             // handle and now hangs off the rump, so the longest thing about
             // a lion is the end that bites.
-            Species::Lion => (0.31, 0.55, 0.97),
+            Species::Lion => (0.3125, 0.55, 1.0),
             // Measured off `animal_model::{FISH, COD}`: across is the
             // pectoral fins, up is the dorsal fin, along is the mouth.
-            Species::Fish => (0.15, 0.175, 0.375),
-            Species::Cod => (0.28, 0.375, 0.81),
+            Species::Fish => (0.1562, 0.1625, 0.375),
+            Species::Cod => (0.2812, 0.325, 0.8125),
             // Measured off the models, as every row here is: see
             // `animal_model::the_shared_hit_box_is_the_model_that_is_drawn`.
-            Species::Trout => (0.1725, 0.21, 0.5063),
-            Species::Pike => (0.2, 0.2313, 0.8625),
-            Species::Herring => (0.12, 0.1575, 0.3113),
+            Species::Trout => (0.1562, 0.18, 0.5),
+            Species::Pike => (0.1562, 0.225, 0.875),
+            Species::Herring => (0.1562, 0.13, 0.3125),
             // Low and long: the tail is most of the "along", which is
             // why the hit box is longer than the body and has to be --
             // a tail you can see and cannot hit is the bug
             // `the_shared_hit_box_is_the_model_that_is_drawn` exists for.
-            Species::Rat => (0.094, 0.10, 0.31),
+            Species::Rat => (0.0938, 0.14, 0.5),
             // Measured off `animal_model::GULL` standing -- the folded wing,
             // not the spread one: a blow lands on a bird on the ground.
-            Species::Gull => (0.175, 0.225, 0.41),
+            Species::Gull => (0.1562, 0.3375, 0.625),
             // Measured off `animals/horse.bbmodel` like the rest: up is the
             // ears, a block and nine tenths off the ground; along is the muzzle
             // held out in front, which is further from the middle than the
             // tail is because the middle is where the saddle is, behind the
             // withers (`model_notes`, the horse).
-            Species::Horse => (0.3, 1.09, 1.44),
+            Species::Horse => (0.25, 1.075, 1.4375),
             // Measured off `animals/monkey.bbmodel`: across is the elbows,
             // up is the crown of the head, and **along is the tail**, which
             // is half again the body and reaches further behind the middle
             // than the muzzle does in front of it. A tail you can see and
             // cannot hit is what this test exists for.
-            Species::Monkey => (0.1688, 0.3563, 0.55),
+            Species::Monkey => (0.1875, 0.39, 0.5625),
             // Measured off `animals/crab.bbmodel`: across is the claws held
             // out, which is the whole silhouette of a crab and therefore the
             // whole of what a hand comes down on.
-            Species::Crab => (0.2875, 0.1688, 0.1688),
+            Species::Crab => (0.3125, 0.17, 0.25),
             // Measured off `animals/{fox,elk,beaver,duck,frog}.bbmodel`, as every
             // row here is: see `animal_model::the_shared_hit_box_is_the_model_that_is_drawn`.
-            Species::Fox => (0.125, 0.525, 0.8125),
-            Species::Elk => (0.375, 1.2375, 1.8125),
-            Species::Beaver => (0.1875, 0.2, 0.7188),
-            Species::Duck => (0.1531, 0.3275, 0.4875),
-            Species::Frog => (0.1625, 0.09, 0.275),
+            Species::Fox => (0.125, 0.5375, 0.8125),
+            Species::Elk => (0.5, 1.25, 1.8125),
+            Species::Beaver => (0.1875, 0.2375, 0.75),
+            Species::Duck => (0.1562, 0.415, 0.5625),
+            Species::Frog => (0.1875, 0.16, 0.375),
+            // Measured off `animals/{squirrel,turtle,...,ostrich}.bbmodel`, as
+            // every row here is. A snake's across is its S, lying; a cobra's
+            // up is its lying body -- a blow lands on a snake on the ground,
+            // and the reared hood is a warning, not a target.
+            Species::Squirrel => (0.1562, 0.2812, 0.375),
+            Species::Turtle => (0.2188, 0.1875, 0.5),
+            Species::GrassSnake => (0.1562, 0.0625, 0.6875),
+            Species::Adder => (0.0938, 0.0625, 0.5625),
+            Species::SandViper => (0.0938, 0.0938, 0.5),
+            Species::Cobra => (0.1562, 0.0625, 1.0),
+            Species::Python => (0.2188, 0.0938, 1.9375),
+            Species::RatSnake => (0.1562, 0.0625, 0.8125),
+            Species::Ostrich => (0.375, 1.125, 0.875),
         }
     }
 
@@ -1049,6 +1230,22 @@ impl Species {
             // A frog does not walk. This is how far its hops carry it in a second
             // when it is not frightened, which is not far.
             Species::Frog => 0.7,
+            // Busy: a squirrel on the ground is in short dashes between things
+            // worth turning over, like the fowl.
+            Species::Squirrel => 1.8,
+            // **The slowest walk in the world**, a third of a block a second.
+            // Nobody has to catch a turtle; see `Species::Turtle` for what they
+            // have to do instead.
+            Species::Turtle => 0.35,
+            // A snake going about its business goes slowly: under the crab.
+            Species::GrassSnake | Species::Cobra => 0.8,
+            Species::Adder | Species::SandViper => 0.5,
+            Species::Python => 0.4,
+            Species::RatSnake => 1.3,
+            // A long, deliberate stride, head bobbing, and still under a walking
+            // player: a flock grazing is a flock a person can walk toward --
+            // until it looks up.
+            Species::Ostrich => 2.6,
         }
     }
 
@@ -1137,9 +1334,10 @@ impl Species {
             // it need not be faster than a deer -- only faster than what is
             // behind it for longer (see `stamina_seconds`).
             Species::Zebra => 7.0,
-            // The fastest thing on the savanna and still under the hare,
-            // which stays the fastest thing in the world: the joke the hare
-            // exists for is not the antelope's to take.
+            // The fastest grazer on the savanna and still under the hare: the
+            // joke the hare exists for is not the antelope's to take. (The
+            // ostrich is faster than both, and it is a different joke: see
+            // its row.)
             Species::Antelope => 8.0,
             // **Under a sprint, like every hostile animal but the bear.** A
             // lion nobody could walk away from would be a bear in a warmer
@@ -1216,6 +1414,36 @@ impl Species {
             // Two blocks and a splash. Nobody chases a frog; they reach for one
             // before it jumps.
             Species::Frog => 2.8,
+            // Over a walk and under a sprint, and it does not matter: a squirrel
+            // is running for a trunk (`climbs`), and it is never more than a few
+            // strides from one.
+            Species::Squirrel => 5.6,
+            // Half a block a second, flat out. What saves a turtle is not this.
+            Species::Turtle => 0.5,
+            // **Every snake is slower than a walking player**, the rat snake
+            // included, and that is what makes snakes a thing to watch for
+            // rather than a thing to run from: one that has been seen is one
+            // that can be walked away from. The danger is the one not seen.
+            Species::GrassSnake => 3.0,
+            Species::Adder => 1.6,
+            Species::SandViper => 2.0,
+            Species::Cobra => 3.2,
+            Species::Python => 1.2,
+            // "Fast, for a snake": a hair under a walk -- the quickest thing
+            // without legs, and still walked away from.
+            Species::RatSnake => 3.9,
+            // **The fastest thing in the world**, over the hare and the wild
+            // horse. An ostrich that has seen you is simply gone, so it is
+            // taken by the stalk, from further than it looks (`awareness`), or
+            // by reach. The hare's joke is that the fastest thing is worth
+            // nothing; this is the other one -- the fastest thing is worth a
+            // great deal, and it is a bird that cannot fly.
+            //
+            // **A rider closes on one, for thirty seconds** (`horse::GALLOP`,
+            // eleven, and `GALLOP_SECONDS`): the one way an ostrich is ever
+            // run down, and what it costs is the horse's wind for the day and
+            // a kick at the end of it.
+            Species::Ostrich => 9.6,
         }
     }
 
@@ -1324,6 +1552,17 @@ impl Species {
             // A duck flies until it is somewhere else.
             Species::Duck => 14.0,
             Species::Frog => 3.0,
+            Species::Squirrel => 3.0,
+            Species::Turtle => 2.0,
+            // A snake has a lunge and a few yards in it, and then it is a snake
+            // lying still -- which is what it does best anyway.
+            Species::GrassSnake | Species::Adder | Species::SandViper | Species::Cobra => 3.0,
+            Species::Python => 2.0,
+            Species::RatSnake => 5.0,
+            // **Longer than the horse's**: a flock runs until it is out of
+            // sight, and that is a long way on open ground. Still under the
+            // bear's, which keeps its promise.
+            Species::Ostrich => 19.5,
         }
     }
 
@@ -1401,6 +1640,20 @@ impl Species {
             Species::Beaver => 7.0,
             Species::Duck => 2.5,
             Species::Frog => 1.0,
+            Species::Squirrel => 1.5,
+            // A hare's and a half, under a shell -- and hidden, the shell takes
+            // most of every blow besides (the server's `HIDDEN_BLOW`).
+            Species::Turtle => 6.0,
+            // **One good blow for any of the small ones**: a snake is killed by
+            // the stick that reaches it, and the danger was never the killing.
+            Species::GrassSnake | Species::Adder | Species::SandViper => 2.0,
+            Species::RatSnake => 3.0,
+            Species::Cobra => 4.0,
+            // A boar's, in a hide nearly as thick: a python is a fight, and the
+            // friend with the spear is what wins it.
+            Species::Python => 14.0,
+            // A zebra's: a big animal, and nothing a person catches anyway.
+            Species::Ostrich => 14.0,
         }
     }
 
@@ -1450,6 +1703,26 @@ impl Species {
             // world, and it is a blow a player walked into.
             Species::Elk => 7.0,
             Species::Fox | Species::Beaver | Species::Duck | Species::Frog => 0.0,
+            // Nothing in a squirrel, a turtle or a grass snake bites a person:
+            // the grass snake hisses and does nothing else, which is the whole
+            // of what the yellow patches say.
+            Species::Squirrel | Species::Turtle | Species::GrassSnake => 0.0,
+            // **The venomous three bite for little**: what an adder, a sand
+            // viper and a cobra cost is the venom after the bite (`venom`), and
+            // the blow is the prick of the fangs.
+            Species::Adder | Species::SandViper => 1.0,
+            Species::Cobra => 1.5,
+            // **The rat snake's bite is the bite**: no venom, and the most that
+            // any snake's teeth do, which is what "painful" means on this scale.
+            Species::RatSnake => 2.0,
+            // One squeeze of a python's coils, a second at a time while it holds
+            // (the server's `grip`): a boar's goring spread over as long as
+            // nobody gets free.
+            Species::Python => 1.2,
+            // **The kick: an elk's and more**, with a claw on the end of it and
+            // the fastest leg in the world behind it -- and it knocks a person
+            // down (the server's `KICK_SHOVE`). Only ever at somebody by its nest.
+            Species::Ostrich => 8.0,
             Species::Boar => 4.0,
             // **Between a boar and a bear.** Four bites is a dead player,
             // which makes a lion something you do not stand and trade blows
@@ -1536,6 +1809,14 @@ impl Species {
             // (`lives_in`): the savanna's edge is a border because both
             // sides of it are dangerous in their own way.
             Species::Lion => matches!(other, Species::Zebra | Species::Antelope | Species::Horse),
+            // **A snake eats what fits**, and the three whose meals a player can
+            // see are the ones on this list: the grass snake takes the frogs out
+            // of the chorus, the rat snake the rats out of the storeroom -- which
+            // is why one living by the house is a question -- and the python
+            // takes a monkey out of the palms.
+            Species::GrassSnake => other == Species::Frog,
+            Species::RatSnake => other == Species::Rat,
+            Species::Python => matches!(other, Species::Monkey | Species::Hare),
             _ => false,
         }
     }
@@ -1603,6 +1884,16 @@ impl Species {
             // A duck and a frog are the gull and the crab again; a fox's coat is
             // fur and a beaver's is fur over fat, and neither stops a knife.
             Species::Duck | Species::Frog => 0.0,
+            // Scales turn nothing a stick is hard enough for, and a squirrel is
+            // a hare in a tree.
+            Species::Squirrel | Species::GrassSnake | Species::Adder | Species::SandViper | Species::Cobra | Species::RatSnake => 0.0,
+            // **The shell, walking**: a boar's shield less a third. Hidden in it,
+            // the server takes most of what is left off as well (`HIDDEN_BLOW`)
+            // -- the two together are "blows on a hidden turtle barely pass".
+            Species::Turtle => 1.0,
+            // Thick, smooth and all muscle under it: a knife is a long argument.
+            Species::Python => 0.6,
+            Species::Ostrich => 0.4,
             Species::Fox => 0.2,
             Species::Beaver => 0.3,
             // A deer's hide, twice as thick -- still a hide a spear goes through.
@@ -1708,6 +1999,13 @@ impl Species {
     /// which a biome test would not be.
     #[inline]
     pub fn needs_trees(self) -> bool {
+        // ...and the squirrel, for the monkey's reason in a colder wood: what
+        // it wants is a trunk to go up and a canopy to drop nuts from. And the
+        // python, which lies up in the same palm groves the monkey lives in and
+        // is there because the monkey is.
+        if matches!(self, Species::Squirrel | Species::Python) {
+            return true;
+        }
         // ...and the monkey, which is the same question asked for a
         // different reason: a bear wants a wood to be *in*, and a monkey
         // wants something to go *up* (`climbs`). Both are answered by the
@@ -1854,6 +2152,43 @@ impl Species {
                 let _ = biome;
                 false
             }
+            // **The squirrel is the wood's**: the oak, the birch and the pine,
+            // where there are nuts and cones to bury.
+            Species::Squirrel => matches!(biome, Biome::Forest | Biome::BirchForest | Biome::Taiga),
+            // **Warm, and near water or on dry warm ground**: the swamp and the
+            // river, the savanna and the dry steppe, the desert and the hot
+            // beach. Not the cold north, where a turtle would be a stone.
+            Species::Turtle => {
+                matches!(biome, Biome::Swamp | Biome::River | Biome::Savanna | Biome::Steppe | Biome::Desert | Biome::Beach)
+            }
+            // **Each snake is its country**, and the map of them is the point:
+            // a snake is identified by where it is before it is by what it is.
+            //
+            // The grass snake by fresh water and the meadows off it -- not the
+            // wood, whose danger is the wolf and the bear (`spawn_weight_in`)
+            // and should not be thinned by an animal that bites nobody.
+            Species::GrassSnake => matches!(biome, Biome::Swamp | Biome::River | Biome::Plains),
+            // The adder on the steppe, the rocky slope and the wood's edge, and
+            // north into the pines -- the one snake the cold does not stop.
+            Species::Adder => {
+                matches!(biome, Biome::Steppe | Biome::Hills | Biome::Mountains | Biome::DeadForest | Biome::Taiga | Biome::BirchForest)
+            }
+            // The sand viper in the sand: the desert, and the dry steppe at its
+            // edge, where the sand begins.
+            Species::SandViper => matches!(biome, Biome::Desert | Biome::Steppe),
+            // The cobra on the savanna and the palm coast: this world's hot
+            // country, the monkey's argument for the beach (`Species::Monkey`).
+            Species::Cobra => matches!(biome, Biome::Savanna | Biome::Beach),
+            // **The python in the humid groves**: the palm coast, where the
+            // monkeys are, and the swamp -- the wettest, warmest cover there is.
+            // There is no jungle, and for the monkey's reason there is not going
+            // to be one for a snake.
+            Species::Python => matches!(biome, Biome::Beach | Biome::Swamp),
+            // The rat snake in the dry wood and on the rocks.
+            Species::RatSnake => matches!(biome, Biome::DeadForest | Biome::Hills | Biome::Mountains | Biome::Steppe),
+            // **The ostrich on the open dry grass**: the savanna and the steppe,
+            // where there is nothing to stalk behind and everything to see.
+            Species::Ostrich => matches!(biome, Biome::Savanna | Biome::Steppe),
         }
     }
 
@@ -1890,7 +2225,10 @@ impl Species {
     /// at head height with nothing under it.
     #[inline]
     pub fn climbs(self) -> bool {
-        matches!(self, Species::Monkey)
+        // ...and the squirrel, which is the same body in a cold wood: up the
+        // trunk is where it goes when frightened, and it comes down when there
+        // is a reason -- a nut to bury, a cache to dig.
+        matches!(self, Species::Monkey | Species::Squirrel)
     }
 
     /// Does it take food that is not its own -- out of a hand, off the
@@ -1925,7 +2263,20 @@ impl Species {
     /// wanted on a scree or a dune, it is one name here.
     #[inline]
     pub fn walks_on_sand(self) -> bool {
-        matches!(self, Species::Monkey | Species::Crab)
+        // ...and the turtle and every snake but the grass snake: the desert's,
+        // the dune's and the rock's. An adder on a scree is on the stone that
+        // warmed it, which is where it is stepped on.
+        matches!(
+            self,
+            Species::Monkey
+                | Species::Crab
+                | Species::Turtle
+                | Species::Adder
+                | Species::SandViper
+                | Species::Cobra
+                | Species::Python
+                | Species::RatSnake
+        )
     }
 
     /// Does it go sideways -- its body across its heading?
@@ -2047,7 +2398,13 @@ impl Species {
     /// them) and by its `think` (the shore is not where they are hurrying).
     #[inline]
     pub fn takes_to_water(self) -> bool {
-        matches!(self, Species::Elk | Species::Beaver | Species::Duck | Species::Frog)
+        // ...and the turtle, the grass snake and the python, whose water it is
+        // as much as the bank: a turtle slides off the log, a grass snake swims
+        // away with its head up, and a python lies in the shallows.
+        matches!(
+            self,
+            Species::Elk | Species::Beaver | Species::Duck | Species::Frog | Species::Turtle | Species::GrassSnake | Species::Python
+        )
     }
 
     /// Does it go *under* when it is frightened in the water?
@@ -2058,7 +2415,8 @@ impl Species {
     /// breath, which is the reason reaching it on the bank is the hunt.
     #[inline]
     pub fn dives(self) -> bool {
-        matches!(self, Species::Beaver | Species::Frog)
+        // ...and the turtle, which is the one place it can be quick.
+        matches!(self, Species::Beaver | Species::Frog | Species::Turtle)
     }
 
     /// How long a kill keeps it fed, in seconds.
@@ -2079,6 +2437,10 @@ impl Species {
             // A fox that has eaten is a fox curled up in its den for five
             // minutes, which is the other reason the rats come back.
             Species::Fox => 300.0,
+            // **A snake eats once and lies up for days**: ten minutes here, so a
+            // chorus is not emptied by one grass snake, nor a storeroom by one
+            // rat snake -- one frog, one rat, and then it is warm stone again.
+            Species::GrassSnake | Species::RatSnake | Species::Python => 600.0,
             _ => 0.0,
         }
     }
@@ -2109,6 +2471,19 @@ impl Species {
             // larder -- and an elk's temper is the server's `defends`, which asks
             // what it is standing over rather than how near a player is.
             Species::Fox | Species::Elk | Species::Beaver | Species::Duck | Species::Frog => 0.0,
+            // Nothing to take offence with -- and an ostrich's temper is its
+            // nest's, which the server asks about (`defends`), the elk's rule.
+            Species::Squirrel | Species::Turtle | Species::GrassSnake | Species::Ostrich => 0.0,
+            // **A snake strikes at what comes down beside it**, and the reach is
+            // the whole of the rule: a stride and a half for the adder and the
+            // rat snake, a stride for the sand viper under its sand -- which is
+            // why it is stepped on rather than walked past -- and two and a half
+            // for the cobra, which warns at twice that (the server's
+            // `COBRA_WARNS`). The python's is the reach of a lunge from cover.
+            Species::Adder | Species::RatSnake => 1.5,
+            Species::SandViper => 1.2,
+            Species::Cobra => 2.5,
+            Species::Python => 1.8,
             Species::Boar => 3.0,
             // Between the bear's four and a half and the wolf's six, and
             // unlike the wolf's it means what it says: a lion does not wait
@@ -2159,6 +2534,16 @@ impl Species {
             | Species::Horse
             | Species::Crab => 0.0,
             Species::Fox | Species::Beaver | Species::Duck | Species::Frog => 0.0,
+            Species::Squirrel | Species::Turtle | Species::GrassSnake => 0.0,
+            // **A snake that has been trodden on bites again, and does not
+            // follow**: a few seconds, which is how long it takes a person to
+            // step back -- slower than a walk, it could not follow anyway.
+            Species::Adder | Species::SandViper | Species::RatSnake => 5.0,
+            Species::Cobra => 8.0,
+            Species::Python => 10.0,
+            // An ostrich drives you off its nest and a good way past it, and then
+            // it goes back: the elk's mother, faster.
+            Species::Ostrich => 15.0,
             // Less than the boar: an elk that has driven you off her calf does
             // not follow you into the next wood.
             Species::Elk => 15.0,
@@ -2281,6 +2666,18 @@ impl Species {
             // The gull's drops, on the gull's terms: see `carcass`.
             Species::Duck => &[(BLOCK_FOWL_MEAT, 1), (BLOCK_FEATHER, 3)],
             Species::Frog => &[(crate::types::BLOCK_FROG, 1)],
+            // **A scrap of pelt, and the pelt is the joke**: a squirrel is worth
+            // more to a player alive than dead (`Species::Squirrel`).
+            Species::Squirrel => &[(BLOCK_PELT, 1)],
+            // What falls in the water where no carcass can lie: see `carcass`.
+            Species::Turtle => &[(BLOCK_RAW_MEAT, 1), (crate::types::BLOCK_TURTLE_SHELL, 1)],
+            // **A snake is a mouthful of meat and nothing else**: the small-game
+            // meat, as the rat's is, for the rat's reason -- no snakeskin that
+            // one animal gives and nothing takes.
+            Species::GrassSnake | Species::Adder | Species::SandViper | Species::RatSnake => &[(BLOCK_HARE_MEAT, 1)],
+            Species::Cobra => &[(BLOCK_RAW_MEAT, 1)],
+            Species::Python => &[(BLOCK_RAW_MEAT, 4), (BLOCK_HIDE, 2)],
+            Species::Ostrich => &[(BLOCK_RAW_MEAT, 4), (BLOCK_FEATHER, 6)],
         }
     }
 
@@ -2334,6 +2731,20 @@ impl Species {
             // already the fowl's to teach; a gull struck down over the surf
             // has nothing to lie on anyway.
             Species::Gull => return None,
+            // **The three newcomers worth kneeling at**: an ostrich is a deer's
+            // worth of work, a python is a long one, and a turtle has its shell
+            // to be cut out of.
+            Species::Ostrich => crate::types::BLOCK_CARCASS_OSTRICH,
+            Species::Python => crate::types::BLOCK_CARCASS_PYTHON,
+            Species::Turtle => crate::types::BLOCK_CARCASS_TURTLE,
+            // ...and the rest fall as what they give, the gull's rule: a squirrel
+            // and a snake are a mouthful, and a mouthful is not butchered.
+            Species::Squirrel
+            | Species::GrassSnake
+            | Species::Adder
+            | Species::SandViper
+            | Species::Cobra
+            | Species::RatSnake => return None,
         })
     }
 
@@ -2465,6 +2876,29 @@ impl Species {
             ],
             // The pelt and the fat under it: the one small animal worth the knife.
             Species::Beaver => &[(BLOCK_PELT, 2), (BLOCK_FAT, 1), (BLOCK_SINEW, 1), (BLOCK_BONE, 1), (BLOCK_RAW_MEAT, 1)],
+            Species::Squirrel
+            | Species::GrassSnake
+            | Species::Adder
+            | Species::SandViper
+            | Species::Cobra
+            | Species::RatSnake => &[],
+            // **The shell first**: it comes off whole or not at all, and what is
+            // under it is a mouthful.
+            Species::Turtle => &[(crate::types::BLOCK_TURTLE_SHELL, 1), (BLOCK_RAW_MEAT, 1)],
+            // Skinned the whole length of it: two hides, the sinew along the
+            // spine that is most of a snake, and a lot of meat.
+            Species::Python => &[(BLOCK_HIDE, 2), (BLOCK_FAT, 1), (BLOCK_SINEW, 2), (BLOCK_BONE, 1), (BLOCK_RAW_MEAT, 4)],
+            // **Plucked first, like the grouse**: the plumes are the first cut,
+            // and they are this world's feather -- the one every arrow takes.
+            // Then a thin hide and the legs' sinew, the longest in the world.
+            Species::Ostrich => &[
+                (BLOCK_FEATHER, 6),
+                (BLOCK_HIDE, 1),
+                (BLOCK_FAT, 1),
+                (BLOCK_SINEW, 3),
+                (BLOCK_BONE, 2),
+                (BLOCK_RAW_MEAT, 4),
+            ],
         }
     }
 
@@ -2587,6 +3021,20 @@ impl Species {
             Species::Beaver => 7.0,
             Species::Duck => 13.0,
             Species::Frog => 5.0,
+            // A squirrel watches from above, and above is where it sees far.
+            Species::Squirrel => 14.0,
+            Species::Turtle => 6.0,
+            // **A snake sees badly and feels well**: a few blocks of eyes, and
+            // the footfall through the ground (`hearing`) is what it answers.
+            // The cobra's eyes are the best of them -- it rears to look.
+            Species::GrassSnake | Species::Adder | Species::SandViper | Species::RatSnake => 4.0,
+            Species::Cobra => 7.0,
+            Species::Python => 5.0,
+            // **The best eyes on the grass**, over the antelope's and the
+            // monkey's: an ostrich's eye is bigger than its brain, two metres
+            // up, on open ground. It is why the flock is stalked from further
+            // than anything else, or not at all.
+            Species::Ostrich => 22.0,
         }
     }
 
@@ -2675,6 +3123,21 @@ impl Species {
             // The chorus is the frog's ears as much as its voice: see the server's
             // `hush`, which is what a frog does about something it heard.
             Species::Frog => 7.0,
+            Species::Squirrel => 12.0,
+            Species::Turtle => 4.0,
+            // **The footfall, through the ground**: a snake has no ears and
+            // feels a walker at six blocks and a runner at twelve -- which is why
+            // a person who goes carefully through snake country sees the snakes
+            // and one who runs meets them already gone, or already struck.
+            Species::GrassSnake | Species::Adder | Species::Cobra | Species::RatSnake | Species::Python => 6.0,
+            // Buried, it feels the sand move over a longer reach than any of
+            // them: a desert at night is a place to walk slowly.
+            Species::SandViper => 8.0,
+            // **A running person is heard across the grass**, a drumming at
+            // thirty blocks: the ostrich is the one animal here whose eyes
+            // reach further than a sprint is heard, and a stalk on a flock is
+            // still a stalk because the run is what gives you away.
+            Species::Ostrich => 14.0,
         }
     }
 
@@ -2738,6 +3201,13 @@ impl Species {
             Species::Elk => 30.0,
             Species::Beaver => 14.0,
             Species::Duck | Species::Frog => 0.0,
+            Species::Squirrel => 8.0,
+            Species::Turtle => 4.0,
+            // The tongue: a snake tastes the air, and the wind carries a person
+            // to it as it carries one to a deer.
+            Species::GrassSnake | Species::Adder | Species::SandViper | Species::Cobra | Species::RatSnake | Species::Python => 6.0,
+            // A bird, and it goes by its eyes.
+            Species::Ostrich => 0.0,
             // Birds and fish go by their eyes.
             // ...and a crab by the water on its gills.
             Species::Crab
@@ -2775,6 +3245,12 @@ impl Species {
             // and reaching quickly does.
             | Species::Crab => -1.0,
             Species::Duck | Species::Frog => -0.9,
+            Species::Squirrel | Species::Ostrich => -0.9,
+            Species::Turtle => -0.8,
+            // **A snake looks where its head points**, the fox's cone: a
+            // hunter's eyes, and a person coming up behind one is felt through
+            // the ground (`hearing`) rather than seen.
+            Species::GrassSnake | Species::Adder | Species::SandViper | Species::Cobra | Species::RatSnake | Species::Python => -0.3,
             Species::Fox => -0.3,
             Species::Elk => -0.75,
             Species::Beaver => -0.75,
@@ -2809,6 +3285,16 @@ impl Species {
             Species::Elk => Grouping::Herd,
             Species::Fox => Grouping::Alone,
             Species::Beaver | Species::Duck | Species::Frog => Grouping::Loose,
+            // A flock on open ground is a herd with long legs.
+            Species::Ostrich => Grouping::Herd,
+            Species::Turtle => Grouping::Loose,
+            Species::Squirrel
+            | Species::GrassSnake
+            | Species::Adder
+            | Species::SandViper
+            | Species::Cobra
+            | Species::Python
+            | Species::RatSnake => Grouping::Alone,
             Species::Bear => Grouping::Alone,
             Species::Fish | Species::Cod | Species::Trout | Species::Herring => Grouping::School,
             // **The one swimmer that is not a school.** A cod is alone too
@@ -2841,9 +3327,20 @@ impl Species {
         // the rest once a hand is on a trunk. Without this line a monkey
         // that had been swung at ran along the beach like a small slow deer,
         // which is every part of the animal except the one that matters.
+        // ...and the squirrel, for the monkey's reason (the trunk it goes up),
+        // and the grass snake, whose cover is the reeds and the long grass it
+        // goes into rather than the open bank.
         matches!(
             self,
-            Species::Hare | Species::Deer | Species::Fowl | Species::Crab | Species::Monkey | Species::Fox | Species::Elk
+            Species::Hare
+                | Species::Deer
+                | Species::Fowl
+                | Species::Crab
+                | Species::Monkey
+                | Species::Fox
+                | Species::Elk
+                | Species::Squirrel
+                | Species::GrassSnake
         )
     }
 
@@ -3027,9 +3524,115 @@ impl Species {
             (Species::Duck, true) => 1,
             (Species::Frog, false) => 2,
             (Species::Frog, true) => 6,
+            // **A squirrel is a day animal**: asleep in its drey after dark. One,
+            // because a wood is still the wolf's and the bear's place first
+            // (`spawn_weight_in`), and a squirrel is a thing a player sees
+            // now and then going up a trunk, not what a wood is made of.
+            (Species::Squirrel, false) => 1,
+            (Species::Squirrel, true) => 0,
+            (Species::Turtle, false) => 2,
+            (Species::Turtle, true) => 1,
+            // **Each snake keeps its own hours**, and the hours are half of
+            // knowing it: the adder, the grass snake and the rat snake are out
+            // by day, on the warm stone in the morning; the sand viper hunts
+            // after dark and lies buried through the heat; the cobra and the
+            // python are out at both ends of it. All of them rarer than a
+            // grazer -- a snake is a thing you meet now and then, and a meadow
+            // made of snakes would be a meadow nobody walks.
+            (Species::GrassSnake, false) => 2,
+            (Species::GrassSnake, true) => 1,
+            (Species::Adder, false) => 2,
+            (Species::Adder, true) => 0,
+            (Species::SandViper, false) => 1,
+            (Species::SandViper, true) => 3,
+            (Species::Cobra, _) => 1,
+            (Species::Python, _) => 1,
+            (Species::RatSnake, false) => 2,
+            (Species::RatSnake, true) => 0,
+            // A flock grazing is what the dry grass looks like from a hill, as
+            // the zebra's herd is; fewer after dark, when a flock is bedded down.
+            (Species::Ostrich, false) => 3,
+            (Species::Ostrich, true) => 1,
+        }
+    }
+
+    /// Is it a snake: a body with no legs, that goes by bending?
+    ///
+    /// **Six species and one body**, and the body is what the code that is
+    /// not about any one of them asks: the client slides a snake's lengths in
+    /// a wave rather than swinging legs (`animal_model::Gait::Coil`), and the
+    /// server's snakes are one module (`logic::animals::snakes`) where each
+    /// is a few rows of numbers and a habit.
+    #[inline]
+    pub fn is_snake(self) -> bool {
+        matches!(
+            self,
+            Species::GrassSnake | Species::Adder | Species::SandViper | Species::Cobra | Species::Python | Species::RatSnake
+        )
+    }
+
+    /// Is it gone for the winter -- underground, in the mud, in its drey?
+    ///
+    /// **The cold-blooded, and the squirrel's is not sleep but staying in.**
+    /// A snake or a turtle out on the snow is not an animal, it is a mistake:
+    /// they are under the ground from the first frost to the spring, and so
+    /// the steppe in January is a place a barefoot person can walk. Read by the
+    /// server's spawner (`populate`) the way the frog's `in_season` is. The
+    /// squirrel is out in winter -- digging up its caches is the whole of its
+    /// winter (`Species::Squirrel`) -- so it is not on this list.
+    pub fn sleeps_through_winter(self) -> bool {
+        matches!(
+            self,
+            Species::Turtle
+                | Species::GrassSnake
+                | Species::Adder
+                | Species::SandViper
+                | Species::Cobra
+                | Species::Python
+                | Species::RatSnake
+        )
+    }
+
+    /// What a bite of this snake leaves in the blood: how many seconds of the
+    /// illness clock it adds (`survival::Vitals::envenom`), barefoot. Nought
+    /// for everything that is not venomous.
+    ///
+    /// **Three strengths, and the clock is what makes them three.** The
+    /// illness takes `body::SICKNESS_PER_SECOND` a second while it lasts and
+    /// stops the healing besides, so a venom is a length of time:
+    ///
+    /// | | seconds | health, all told | |
+    /// |---|---|---|---|
+    /// | adder | 60 | 3 | a bad afternoon |
+    /// | sand viper | 150 | 7.5 | a bad day, barefoot; a boot takes most |
+    /// | cobra | 240 | 12 | two bites is a healthy person dead |
+    ///
+    /// **Speed is the bite and the clock together**: the cobra's strike is the
+    /// hardest of the three (`damage`) and its venom the longest, so what it
+    /// takes it takes sooner in the first seconds and longer after. The
+    /// illness clock runs at one rate for everything that makes a person ill;
+    /// a venom that ran faster than a pond is a second rate in
+    /// `survival::Vitals::sicken`, which is the fight's file this change was
+    /// asked not to rewrite -- written up for it instead.
+    pub fn venom(self) -> f32 {
+        match self {
+            Species::Adder => 60.0,
+            Species::SandViper => 150.0,
+            Species::Cobra => 240.0,
+            _ => 0.0,
         }
     }
 }
+
+/// How much of a sand viper's venom a boot keeps out: a fifth gets through.
+///
+/// **The first thing a player's feet have been for but the cold.** The
+/// footwear slot (`equipment::Slot::Feet`) has only ever been a number on the
+/// thermometer; in the desert it is the difference between a bite that is a
+/// day of illness and one that is an hour of it. Only the sand viper's: it
+/// strikes the foot that treads on it, from under the sand, where the adder
+/// and the cobra strike whatever is nearest.
+pub const SHOD_VENOM: f32 = 0.2;
 
 /// A sprinting player, in blocks per second.
 ///
@@ -3183,6 +3786,19 @@ pub const fn group_size(species: Species) -> (u32, u32) {
         Species::Beaver => (1, 2),
         Species::Duck => (2, 5),
         Species::Frog => (2, 4),
+        Species::Squirrel => (1, 1),
+        Species::Turtle => (1, 2),
+        // **A snake is alone**, always: two adders on one stone is a nest,
+        // and a nest is a trap rather than a meeting.
+        Species::GrassSnake
+        | Species::Adder
+        | Species::SandViper
+        | Species::Cobra
+        | Species::Python
+        | Species::RatSnake => (1, 1),
+        // A small flock: a cock, a hen or two, and whoever tags along. Three
+        // at the least, so a nest always has a pair to take turns on it.
+        Species::Ostrich => (3, 5),
     }
 }
 
@@ -3980,12 +4596,24 @@ mod tests {
         // collapse into one, one of them is a picture rather than an
         // animal. It was three of seven until the savanna had a hunter of
         // its own: the list grew by one and the property did not bend.
+        //
+        // **The snakes are hostile and are not a fifth sentence of this
+        // kind**, and the test says why rather than leaving them out: each of
+        // them takes offence at a stride or two and no further, and every one
+        // of them is slower than a walking player. The four come *at* you;
+        // a snake bites the foot that came down beside it. So a snake is the
+        // opposite danger from these four -- the one you did not see -- and
+        // the rule that keeps it that is the two numbers below.
         let hostile: Vec<&str> = Species::ALL
             .iter()
             .filter(|s| s.is_hostile())
             .map(|s| s.name())
             .collect();
-        assert_eq!(hostile, ["boar", "wolf", "bear", "lion"]);
+        assert_eq!(hostile, ["boar", "wolf", "bear", "lion", "adder", "sand viper", "cobra", "python", "rat snake"]);
+        for snake in [Species::Adder, Species::SandViper, Species::Cobra, Species::Python, Species::RatSnake] {
+            assert!(snake.provoke_range() < Species::Boar.provoke_range(), "a {} comes at people across the grass", snake.name());
+            assert!(snake.run_speed() < 4.3, "a {} cannot be walked away from", snake.name());
+        }
         // ...and the lion is the fourth sentence: the wolf's hunt without
         // the wolf's arithmetic. It comes alone where a wolf waits for a
         // second, it bites harder than a boar and softer than a bear, and
@@ -4132,8 +4760,9 @@ mod tests {
             "a hare is meant to be the fastest thing in the meadow"
         );
         // ...and the savanna's two grazers keep the same rule: both over a
-        // sprint, and both under the hare, which stays the fastest thing
-        // alive anywhere.
+        // sprint, and both under the hare. (The ostrich is over both and over
+        // the hare as well -- the one thing faster than the hare, and not a
+        // grazer the hare's joke is about: see `a_flock_of_ostriches_is_the_one_thing_nobody_outruns`.)
         for grazer in [Species::Zebra, Species::Antelope] {
             assert!(
                 grazer.run_speed() > sprint,
@@ -4182,8 +4811,8 @@ mod tests {
             );
         }
         // The hare is over a sprint too and is not a threat, and it is
-        // still the fastest thing alive: the animal worth nothing is the
-        // one nobody can catch, which is the joke the hare exists for.
+        // faster than the bear: the animal worth nothing is the one nobody
+        // can catch, which is the joke the hare exists for.
         assert!(
             Species::Hare.run_speed() > Species::Bear.run_speed(),
             "a bear runs down a hare, which makes the hare a slower deer"
@@ -4220,7 +4849,26 @@ mod tests {
                 // are never on land for long: what saves them is the water a
                 // step away (`Species::dives`), so the chase is decided by
                 // whether a player got between them and it, not by legs.
-                !matches!(species, Species::Sheep | Species::Rat | Species::Crab | Species::Beaver | Species::Frog),
+                // ...and the turtle and the six snakes, which is the same
+                // sentence with no water in it: nothing about any of them is a
+                // chase. A turtle escapes into its shell and a snake into the
+                // grass it was never seen in, and a player who has seen one
+                // has already won the part of the meeting that was the danger.
+                !matches!(
+                    species,
+                    Species::Sheep
+                        | Species::Rat
+                        | Species::Crab
+                        | Species::Beaver
+                        | Species::Frog
+                        | Species::Turtle
+                        | Species::GrassSnake
+                        | Species::Adder
+                        | Species::SandViper
+                        | Species::Cobra
+                        | Species::Python
+                        | Species::RatSnake
+                ),
                 "{} runs at {:.1} against a walk of {NOMINAL_WALK:.1}",
                 species.name(),
                 species.run_speed(),
@@ -4314,14 +4962,29 @@ mod tests {
         // alive: two seconds, which is the width of a beach between one
         // stone and the next.
         // ...and the frog is the sixth: two hops and a splash.
-        for burst in [Species::Hare, Species::Fowl, Species::Pike, Species::Rat, Species::Crab, Species::Frog] {
+        // ...and the squirrel, the turtle and the five snakes that are not the
+        // rat snake: a dash to a trunk, a shuffle to the water, a lunge and a
+        // few yards into the grass. None of them escapes by distance.
+        const BURSTS: [Species; 13] = [
+            Species::Hare,
+            Species::Fowl,
+            Species::Pike,
+            Species::Rat,
+            Species::Crab,
+            Species::Frog,
+            Species::Squirrel,
+            Species::Turtle,
+            Species::GrassSnake,
+            Species::Adder,
+            Species::SandViper,
+            Species::Cobra,
+            Species::Python,
+        ];
+        for burst in BURSTS {
             assert!(
                 Species::ALL
                     .iter()
-                    .filter(|s| !matches!(
-                        s,
-                        Species::Hare | Species::Fowl | Species::Pike | Species::Rat | Species::Crab | Species::Frog
-                    ))
+                    .filter(|s| !BURSTS.contains(s))
                     .all(|s| s.stamina_seconds() > burst.stamina_seconds()),
                 "a {} has as much wind as something that has to be run down",
                 burst.name()
@@ -4370,9 +5033,31 @@ mod tests {
             // the one price in this game that must stay a walk into the
             // country. See the rat's row for the same argument at the other
             // end of the scale.
+            // ...and the turtle and the small snakes, which is the crab's and
+            // the rat's reasons again: a shell, and a skin too small to be a
+            // strap -- a snakeskin that cured to leather would make every warm
+            // stone a tannery. The python is the one snake with a hide, and it
+            // is three blocks of animal with a grip that holds a person. And
+            // the ostrich, which is plucked like every other bird; what hide
+            // it has comes off under the knife (`butchering`), not in the
+            // heap that falls in the water.
             let expected = !(species.flies()
                 || species.swims()
-                || matches!(species, Species::Sheep | Species::Rat | Species::Monkey | Species::Crab | Species::Frog));
+                || matches!(
+                    species,
+                    Species::Sheep
+                        | Species::Rat
+                        | Species::Monkey
+                        | Species::Crab
+                        | Species::Frog
+                        | Species::Turtle
+                        | Species::GrassSnake
+                        | Species::Adder
+                        | Species::SandViper
+                        | Species::Cobra
+                        | Species::RatSnake
+                        | Species::Ostrich
+                ));
             assert_eq!(
                 skin,
                 expected,
@@ -4409,7 +5094,12 @@ mod tests {
             .filter(|s| s.drops().iter().any(|&(b, _)| b == BLOCK_HIDE))
             .map(|s| s.name())
             .collect();
-        assert_eq!(full_hide, ["deer", "boar", "zebra", "horse", "elk"]);
+        //
+        // **Six, and the sixth is the python**, which prices the rule the
+        // elk's way in the hot wet country: two hides from an animal that
+        // takes hold of the person who comes for it (`Species::Python`) and
+        // is best taken by two of them. The palm coast had no hide at all.
+        assert_eq!(full_hide, ["deer", "boar", "zebra", "horse", "elk", "python"]);
     }
 
     #[test]
@@ -4422,8 +5112,9 @@ mod tests {
             .map(|s| s.name())
             .collect();
         // One hunter per country: the wolf in the woods and meadows, the
-        // lion on the savanna.
-        assert_eq!(predators, ["wolf", "lion", "fox"]);
+        // lion on the savanna. ...and three snakes, each of which eats one
+        // thing a player already knows: the frog, the rat, the monkey.
+        assert_eq!(predators, ["wolf", "lion", "fox", "grass snake", "python", "rat snake"]);
         let hunted: Vec<&str> = Species::ALL
             .iter()
             .filter(|&&s| Species::ALL.iter().any(|p| p.hunts(s)))
@@ -4433,7 +5124,7 @@ mod tests {
         // the savanna's edge (`lives_in`).
         assert_eq!(
             hunted,
-            ["hare", "deer", "sheep", "fowl", "zebra", "antelope", "rat", "horse", "elk", "duck", "frog"]
+            ["hare", "deer", "sheep", "fowl", "zebra", "antelope", "rat", "horse", "monkey", "elk", "duck", "frog"]
         );
         // Nothing hunts itself, and the ones that fight back are left out
         // of each other's business.
@@ -4577,8 +5268,14 @@ mod tests {
         // for the four wrong answers the old definition gave.
         assert!(Species::Crab.damage() > 0.0, "a crab that does not pinch is a slow stone");
         assert!(!Species::Crab.is_hostile(), "a crab is coming for you");
+        //
+        // The snakes are hostile and do not walk toward anybody either, and
+        // they are on the other side of the same line for the reason that
+        // puts them there: a snake takes offence at a distance (a stride or
+        // two), where a crab takes none at all. See
+        // `the_four_that_fight_back_are_dangerous_in_four_different_ways`.
         let hostile: Vec<&str> = Species::ALL.iter().filter(|s| s.is_hostile()).map(|s| s.name()).collect();
-        assert_eq!(hostile, ["boar", "wolf", "bear", "lion"]);
+        assert_eq!(hostile, ["boar", "wolf", "bear", "lion", "adder", "sand viper", "cobra", "python", "rat snake"]);
         // ...and every one of *them* names its own death, because a player
         // killed by an animal has to be told which. The crab names one too,
         // and it is the only harmless-looking thing in the world that has to.
@@ -4608,10 +5305,13 @@ mod tests {
         // The horse is on both sides of this one border and no other: the
         // plains' own, grazing out onto the straw (`Species::Horse`'s
         // `lives_in` row, and `spawn_weight_in` for how rarely).
-        assert_eq!(living_in(Biome::Savanna), ["hare", "fowl", "zebra", "antelope", "lion", "horse"]);
+        // ...and the hot country's four newcomers: the turtle, the cobra and
+        // the ostrich on the straw, and nothing of them in the meadow but the
+        // grass snake by its water.
+        assert_eq!(living_in(Biome::Savanna), ["hare", "fowl", "zebra", "antelope", "lion", "horse", "turtle", "cobra", "ostrich"]);
         assert_eq!(
             living_in(Biome::Plains),
-            ["hare", "deer", "boar", "wolf", "sheep", "bear", "fowl", "horse", "fox", "duck", "frog"]
+            ["hare", "deer", "boar", "wolf", "sheep", "bear", "fowl", "horse", "fox", "duck", "frog", "grass snake"]
         );
         // ...and the shore has two animals that are nowhere else at all. The
         // beach is not a *closed* country the way the savanna is -- a deer

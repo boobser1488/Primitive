@@ -250,6 +250,12 @@ pub use woods::Edit;
 // Where it was struck, and what that does to it. See `wounds`.
 mod wounds;
 pub use wounds::{Pose, Wounds};
+// **The squirrel, the turtle, the snakes and the ostrich**, each a few
+// decisions over the shared body, for `woods`' reason: see each module's doc.
+mod hoard;
+mod ostrich;
+mod snakes;
+pub(crate) use snakes::GRIP_HOLD;
 use primitive_shared::horse;
 use primitive_shared::husbandry;
 use primitive_shared::youth;
@@ -396,6 +402,25 @@ const MIN_AIRSPEED: f32 = 2.0;
 /// The hardest a bird on its feet accelerates into a take-off, in blocks a
 /// second squared.
 const TAKE_OFF_ACCEL: f32 = 10.0;
+
+/// **How long a bird stands with its wings opening before it goes**, in
+/// seconds.
+///
+/// "Птицы складывают и раскрывают крылья не в момент посадки и взлёта": the
+/// client drew the wings from the speed, so a flushed grouse was off the
+/// ground and a block up before it was fast enough to have any, and a gull
+/// coming in slowed under the line in the air and dropped the last of the way
+/// shut. A bird opens its wings *and then* jumps; so it does here: an animal
+/// that wants the air (`Mind::Flee`, `Homing`, `Soar`) and has its feet down
+/// spends this long on them with its wings going out -- `Attitude::Flying`
+/// from the first tick of it -- before the lift and the run begin. A third
+/// of a second: long enough for the client to open them before the feet
+/// leave the ground (`entities::WINGS_OPEN`), short enough that a grouse
+/// flushed from under a player's feet still bursts.
+///
+/// What it costs is that third of a second, and it is a true one: a bird on
+/// the ground is caught in the moment it spreads to go.
+const WINGS_OPEN_SECONDS: f32 = 0.3;
 
 /// How fast a bird's climb or sink can change, in blocks a second squared --
 /// and a gull's plunge, which is a fold of the wings and far harder.
@@ -1242,6 +1267,12 @@ const UNKNOWN_COUNTRY: primitive_shared::worldgen::Biome = primitive_shared::wor
 /// enough that they read as several animals rather than as one animal
 /// drawn four times.
 const GROUP_SPREAD: f32 = 6.0;
+
+/// How often a flock of ostriches spawned in the spring or the summer has a
+/// nest with it: most of the time, so that a savanna in the breeding months
+/// has eggs in it to be found, and not always, so that a flock is still a
+/// flock and not a nest with legs.
+const OSTRICH_NESTS: f32 = 0.7;
 
 /// How often the spawner tries at all, in seconds.
 ///
@@ -2348,6 +2379,14 @@ pub struct Animal {
     /// glide half way through when it takes off again, it starts a fresh
     /// climb, which is what a take-off is.
     air_phase: f32,
+    /// How long it has been opening its wings for a take-off, in seconds, up
+    /// to `WINGS_OPEN_SECONDS`: see there.
+    spreading: f32,
+    /// Whether any of it was in water at its last step. A duck sitting on a
+    /// pond bobs, and at the top of each bob it is neither on the ground nor
+    /// `afloat` (see `woods::plunge`): wings drawn open whenever the feet
+    /// left the ground flickered open on every bob.
+    wet: bool,
     /// What its body is doing, for everybody who can see it. See
     /// [`primitive_shared::protocol::Attitude`], which carries the argument.
     ///
@@ -2433,6 +2472,25 @@ pub struct Animal {
     groggy_for: f32,
     /// Seconds a bear goes on minding the food it ate at: see `woods::forage`.
     guard_for: f32,
+    /// Seconds a cobra has held its hood up at the person in front of it: see
+    /// `snakes::COBRA_PATIENCE`.
+    warned_for: f32,
+    /// A python's hold on somebody: see `snakes::hold`.
+    grip: Option<snakes::Grip>,
+    /// Seconds before a python that has let go takes hold again.
+    grip_rest: f32,
+    /// An ostrich's share of a nest: see `ostrich::Watch`.
+    nest: Option<ostrich::Watch>,
+    /// Whether it is an ostrich on its watch at the nest, as of its last
+    /// thought: what its temper reads (`ostrich::guarding`).
+    watching: bool,
+    /// How many caches a squirrel has laid, and the seconds to its next
+    /// cache or dig: see `hoard`.
+    caches: u8,
+    cache_for: f32,
+    /// Seconds of nobody near before a turtle in its shell comes out: see
+    /// `hoard::PEEK_SECONDS`.
+    peek_for: f32,
 }
 
 /// A horse with a rider: the body `horse::step` moves, and what the reins
@@ -2683,6 +2741,10 @@ impl Animal {
         let moving = self.velocity.0.hypot(self.velocity.2) > STANDING_STILL;
         match self.attitude {
             Attitude::Dying => Attitude::Dying,
+            // **Wings open**: off the ground, or on it opening them to go
+            // (`WINGS_OPEN_SECONDS`). Before the water, so a duck taking off
+            // from a pond spreads on the pond.
+            _ if self.wings_open() => Attitude::Flying,
             // **A duck with its head under is still a duck on the water**, and
             // it is the one feeding the client draws tail-up: the dabble.
             Attitude::Feeding if self.afloat && self.species == Species::Duck => Attitude::Feeding,
@@ -2695,6 +2757,19 @@ impl Animal {
             }
             other => other,
         }
+    }
+
+    /// Whether a bird's wings are out: flying -- its feet off the ground and
+    /// off the water in one of the three thoughts that fly (`walk`'s
+    /// `aloft`) -- or opening for a take-off. See `Attitude::Flying`.
+    ///
+    /// **Not every moment its feet are off the ground.** A duck bobbing on
+    /// its pond, or one dropped a tenth of a block onto it, is off the ground
+    /// and not afloat for a tick at a time, and wings drawn open whenever the
+    /// feet were up flicked open and shut on the water all afternoon.
+    fn wings_open(&self) -> bool {
+        let flying = matches!(self.mind, Mind::Flee | Mind::Homing | Mind::Soar) && !self.on_ground && !self.afloat && !self.wet;
+        self.species.flies() && (flying || self.spreading > 0.0)
     }
 
     /// Where a swing at this animal has to land -- centre and radius.
@@ -2852,7 +2927,8 @@ pub struct Blow {
     pub damage: f32,
     pub species: Species,
     /// Where the animal was when it struck: what a raised shield is asked
-    /// about (`fight::shield_takes`).
+    /// about (`fight::shield_takes`), and which way an ostrich's kick
+    /// throws a person (the tick loop's `KICK_SHOVE`).
     pub from: (f32, f32, f32),
 }
 
@@ -2984,6 +3060,9 @@ pub struct Animals {
     running_water: Vec<((i32, i32, i32), f32)>,
     /// What the animals did to the world this tick (`take_edits`).
     edits: Vec<woods::Edit>,
+    /// Who a python has hold of this tick, and where they are held
+    /// (`take_holds`).
+    holds: Vec<(PlayerId, (f64, f64, f64))>,
     /// Foxes with their jaws on meat, and where it lay (`take_meat_taken`).
     meat_taken: Vec<(EntityId, (f32, f32, f32))>,
     /// Line-of-sight rays cast since the world started. Test-only, for the
@@ -3068,12 +3147,19 @@ impl Animals {
             meat_lying: Vec::new(),
             running_water: Vec::new(),
             edits: Vec::new(),
+            holds: Vec::new(),
             meat_taken: Vec::new(),
             #[cfg(test)]
             rays_cast: 0,
             #[cfg(test)]
             full_neighbour_scans: 0,
         }
+    }
+
+    /// Who a python has hold of, and where: the tick loop keeps each of them
+    /// there (`GRIP_HOLD`). Drained every tick.
+    pub fn take_holds(&mut self) -> Vec<(PlayerId, (f64, f64, f64))> {
+        std::mem::take(&mut self.holds)
     }
 
     /// Tells the animals who is carrying a lit torch.
@@ -3582,6 +3668,16 @@ impl Animals {
     ///
     /// Not test-only: a scenario on the client stands a horse along its
     /// strip of field with it (`Server::face_animal`).
+    /// Gives an ostrich a share of the nest at `nest`: the day's watch or the
+    /// night's. What the spawner does for the first two of a flock it lays a
+    /// scrape for (`populate`), as a door for a scenario that has built its
+    /// own scrape and wants a bird on it.
+    pub fn give_nest(&mut self, id: EntityId, nest: (i32, i32, i32), by_day: bool) {
+        if let Some(bird) = self.animals.iter_mut().find(|a| a.id == id && a.species == Species::Ostrich) {
+            bird.nest = Some(ostrich::Watch { nest, by_day });
+        }
+    }
+
     pub fn face_for_test(&mut self, id: EntityId, yaw: f32) {
         if let Some(animal) = self.animals.iter_mut().find(|a| a.id == id) {
             animal.yaw = yaw;
@@ -3680,6 +3776,8 @@ impl Animals {
             // `next_home_scan` is: a covey spawned in one call must not beat
             // and glide in unison. See `Animal::air_phase`.
             air_phase: spread(self.next_ordinal, 0x9E37_79B9) * AIR_CYCLE,
+            spreading: 0.0,
+            wet: false,
             attitude: primitive_shared::protocol::Attitude::Easy,
             growth: youth::GROWN,
             mother: None,
@@ -3701,6 +3799,14 @@ impl Animals {
             denned: false,
             groggy_for: 0.0,
             guard_for: 0.0,
+            warned_for: 0.0,
+            grip: None,
+            grip_rest: 0.0,
+            nest: None,
+            watching: false,
+            caches: 0,
+            cache_for: 0.0,
+            peek_for: 0.0,
         }
     }
 
@@ -3797,6 +3903,8 @@ impl Animals {
         // Gathered here and appended after the loop, for `bites`' reason:
         // nothing may touch `self` while the animals are being walked.
         let mut thefts: Vec<(PlayerId, EntityId)> = Vec::new();
+        // ...and who the pythons hold, for the tick loop (`take_holds`).
+        let mut holds: Vec<(PlayerId, (f64, f64, f64))> = Vec::new();
         // **What the world itself does to an animal, this tick.** Three
         // things a player already answers to (`logic::survival`) and
         // nothing here ever did: a fall from height, standing in fire,
@@ -3873,6 +3981,11 @@ impl Animals {
             if let Some(blow) = gore(animal, players, &self.guards, dt) {
                 blows.push(blow);
             }
+            // **A python's hold**, worked on the tick and not the thought: a
+            // squeeze when it is due, and where the one held is kept.
+            let (squeeze, held) = snakes::hold(animal, players, dt);
+            blows.extend(squeeze);
+            holds.extend(held);
             if let Some(bite) = bite(animal, &seen[index]) {
                 bites.push(bite);
             }
@@ -3883,6 +3996,7 @@ impl Animals {
             }
         }
         self.thefts.append(&mut thefts);
+        self.holds = holds;
         #[cfg(test)]
         {
             self.rays_cast += u64::from(RAYS_PER_TICK - rays);
@@ -4091,8 +4205,13 @@ impl Animals {
         // through. See `Species::hide_armour` for the arithmetic and
         // the reason it is a subtraction.
         let dropped = woods::struck(animal, from);
+        // ...and a turtle in its shell takes the blow on the shell
+        // (`hoard::HIDDEN_BLOW`), before its hide is counted.
+        let damage = hoard::blow_through_shell(animal, damage);
         let damage = animal.species.hurt_by(damage);
         animal.health -= damage;
+        // A python holding somebody counts it toward letting go.
+        snakes::struck(animal, damage);
         animal.hurt_for = HURT_SECONDS;
         // Whatever it was making for, the plan was wrong: the next bolt
         // picks cover afresh, from where it now is.
@@ -4170,6 +4289,11 @@ impl Animals {
             // reads as one that did not notice.
             animal.wants_yaw = away;
             animal.yaw = away;
+        }
+        // **A struck turtle on land goes into its shell**, whatever the blow
+        // sent it to do: that is the whole of its answer to anything.
+        if animal.species == Species::Turtle && !animal.afloat && animal.health > 0.0 {
+            hoard::hide(animal);
         }
         let species = animal.species;
         let at = animal.at();
@@ -4713,8 +4837,15 @@ impl Animals {
         // Not the gull either: it lives on a beach, and a beach can have turf
         // on it, but it arrives from `populate_shore` or not at all.
         // Nor the water's three, which come from the bank (`woods::populate_banks`).
+        // ...and nothing that is underground for the winter
+        // (`Species::sleeps_through_winter`).
+        let winter = self.season == primitive_shared::season::Season::Winter;
         let here = |species: &&Species| {
-            !species.swims() && !species.soars() && !woods::from_the_bank(**species) && species.lives_in(biome)
+            !species.swims()
+                && !species.soars()
+                && !woods::from_the_bank(**species)
+                && species.lives_in(biome)
+                && !(winter && species.sleeps_through_winter())
         };
         let total: u32 = Species::ALL.iter().filter(here).map(|s| s.spawn_weight_in(night, biome)).sum();
         if total == 0 {
@@ -4885,6 +5016,28 @@ impl Animals {
         if species == Species::Horse {
             if let Some(stallion) = last.and_then(|id| self.animals.iter_mut().find(|a| a.id == id)) {
                 stallion.stallion = true;
+            }
+        }
+        // **A flock in the breeding months has a nest**: a scrape where the
+        // first of it arrived, and the first two of it a pair that takes turns
+        // on it (`ostrich`). Laid through an edit like a beaver's stick, so the
+        // tick loop writes it (`Edit::Nest`).
+        if species == Species::Ostrich
+            && matches!(self.season, primitive_shared::season::Season::Spring | primitive_shared::season::Season::Summer)
+            && self.rng.chance(OSTRICH_NESTS)
+        {
+            let cell = (x.floor() as i32, ground, z.floor() as i32);
+            if world.block(cell.0, cell.1, cell.2) == Some(primitive_shared::types::BLOCK_AIR) {
+                let (low, high) = ostrich::CLUTCH;
+                let eggs = low + self.rng.below(u32::from(high - low) + 1) as u8;
+                self.edits.push(woods::Edit::Nest(cell, eggs));
+                let pair: Vec<EntityId> =
+                    self.animals.iter().rev().filter(|a| a.species == Species::Ostrich).take(2).map(|a| a.id).collect();
+                for (k, id) in pair.into_iter().enumerate() {
+                    if let Some(bird) = self.animals.iter_mut().find(|a| a.id == id) {
+                        bird.nest = Some(ostrich::Watch { nest: cell, by_day: k == 0 });
+                    }
+                }
             }
         }
     }
@@ -6167,6 +6320,8 @@ fn think(
     animal.next_thought -= dt;
     woods::tick(animal, dt);
     wounds::tick(animal, dt);
+    snakes::tick(animal, dt);
+    hoard::tick(animal, dt);
 
     // **What the fly agaric is still doing.** A poisoned point does
     // its damage twice: the thrust, and then a few seconds of this.
@@ -6350,6 +6505,13 @@ fn think(
     // fox with a kill, a beaver at moving water, a duck off its pond, a frog
     // gone quiet. See `woods`, and its module doc for why they are there.
     if woods::think_first(animal, senses.figures, seen, world, rng, time_of_day, wild) {
+        return;
+    }
+    // ...and the snakes', the ostrich's, the squirrel's and the turtle's.
+    if snakes::think_first(animal, senses.figures, seen, world, rng, time_of_day, wild.season)
+        || ostrich::think_first(animal, senses.figures, world, time_of_day)
+        || hoard::think_first(animal, senses.figures, world, rng, wild.season, wild.edits)
+    {
         return;
     }
 
@@ -9626,6 +9788,28 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         wanted *= if animal.species.takes_to_water() { woods::swim_pace(animal.species) } else { WADE_SPEED };
     }
     animal.afloat = wading && animal.species.takes_to_water() && animal.under_for <= 0.0;
+    // **The wings open before the feet leave the ground.** See
+    // `WINGS_OPEN_SECONDS`: while they are opening, the bird stands.
+    // In the water at its middle, or with its feet in it: a duck at the top of
+    // its bob has its middle in the air and its feet still wet.
+    animal.wet = wading || {
+        let feet = animal.position.1 - 0.25;
+        world
+            .block(animal.position.0.floor() as i32, feet.floor() as i32, animal.position.2.floor() as i32)
+            .is_some_and(primitive_shared::types::is_liquid)
+    };
+    let wants_air = animal.species.flies() && matches!(animal.mind, Mind::Flee | Mind::Homing | Mind::Soar);
+    let grounded = animal.on_ground || animal.afloat || animal.wet;
+    let winding = if !wants_air {
+        animal.spreading = 0.0;
+        false
+    } else if grounded && animal.spreading < WINGS_OPEN_SECONDS {
+        animal.spreading += dt;
+        true
+    } else {
+        animal.spreading = WINGS_OPEN_SECONDS;
+        false
+    };
     // Getting up, asleep in a den, or woken and not yet awake. See
     // `woods::pace`.
     wanted *= woods::pace(animal);
@@ -9879,6 +10063,10 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
     let rate = (ACCELERATION * heft * grip * dt).min(1.0);
     if airborne_bird {
         // Left for the wings: see the flight below, which knows how high it is.
+    } else if winding {
+        // Standing while the wings open: see `WINGS_OPEN_SECONDS`.
+        animal.velocity.0 -= animal.velocity.0 * rate;
+        animal.velocity.2 -= animal.velocity.2 * rate;
     } else if animal.species.flies() {
         // **A take-off is a run and a lift, not a launch.** On its feet a
         // bird accelerates as anything does, but never faster than
@@ -9960,7 +10148,7 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
     // instead was the first shape and it killed the bird -- three and a
     // half blocks of fall on three points of health -- which is a bird
     // that dies of having been startled.
-    let aloft = matches!(animal.mind, Mind::Flee | Mind::Homing | Mind::Soar);
+    let aloft = matches!(animal.mind, Mind::Flee | Mind::Homing | Mind::Soar) && !winding;
     // **A bird on the water is swimming, not landing.** Over a pond the
     // floor is the pond's bed, and a duck sitting on the surface is well
     // above it -- so without this the landing spring pulled every duck down
@@ -11302,7 +11490,14 @@ fn bite(animal: &mut Animal, seen: &Neighbours) -> Option<Bite> {
         by: animal.id,
         // A fox has no blow for a person (`Species::damage` is nought) and
         // jaws for a hare: see `woods::FOX_BITE`.
-        damage: if animal.species == Species::Fox { woods::FOX_BITE } else { animal.species.damage() },
+        // ...and a snake swallows what it bites (`snakes::prey_bite`).
+        damage: if animal.species == Species::Fox {
+            woods::FOX_BITE
+        } else if animal.species.is_snake() {
+            snakes::prey_bite(animal.species)
+        } else {
+            animal.species.damage()
+        },
         from: animal.at(),
     })
 }
@@ -15780,7 +15975,13 @@ mod tests {
         // Where the five minutes went, printed, so a gull that never fishes
         // says whether it was down, off over the sand, or simply unlucky.
         let (mut soaring, mut soaring_over_sea, mut coming_down, mut sitting) = (0, 0, 0, 0);
-        for tick in 0..6000 {
+        // **Ten minutes, not five.** A gull dives on one thought in seven
+        // over the sea (`DIVE_CHANCE`), and five minutes held a handful of
+        // such thoughts -- enough that a gull which spent a third of a second
+        // opening its wings before each take-off (`WINGS_OPEN_SECONDS`) came
+        // round to the sea a thought short and never drew the dive. Ten is
+        // the same question asked with room for the dice.
+        for tick in 0..12000 {
             animals.step(&world, &nobody, 0.05, NOON);
             let gull = animals.find(id).expect("the gull was lost");
             match gull.mind {
@@ -15807,10 +16008,10 @@ mod tests {
             dived |= gull.dive_for > 0.0;
         }
         println!(
-            "gull, 6000 ticks: soaring {soaring} (over the sea {soaring_over_sea}), coming down {coming_down}, sitting {sitting}"
+            "gull, 12000 ticks: soaring {soaring} (over the sea {soaring_over_sea}), coming down {coming_down}, sitting {sitting}"
         );
-        assert!(flew, "the gull never went up in five minutes");
-        assert!(dived, "the gull never fished in five minutes over the sea");
+        assert!(flew, "the gull never went up in ten minutes");
+        assert!(dived, "the gull never fished in ten minutes over the sea");
     }
 
     #[test]

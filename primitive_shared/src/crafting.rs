@@ -3666,6 +3666,35 @@ pub const RECIPES: &[Recipe] = &[
         returns: &[],
         failure: 0.0,
     },
+    // **A turtle's shell, scraped out, is a bowl** -- the same bowl, not a
+    // second kind of one: everything a bowl is for (a stew, milk) already
+    // asks for `BLOCK_BOWL`, and a shell bowl that the stew row refused would
+    // be a bowl in name. What it changes is *when*: a bowl without a kiln, a
+    // season before the kiln, for whoever went down to the warm water and
+    // opened a turtle. See `types::BLOCK_TURTLE_SHELL`.
+    Recipe {
+        name: "shell bowl",
+        inputs: &[(crate::types::BLOCK_TURTLE_SHELL, 1)],
+        output: (crate::types::BLOCK_BOWL, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    // **An ostrich egg, bored at one end with a flake and emptied**: six eggs'
+    // worth -- a meal for a camp rather than a person, which is what
+    // "one egg feeds several" comes to on this scale (`food`, the egg's
+    // row) -- and the shell back as a jug (`types::JUG_SHELL`), the vessel
+    // the game already has, in the shell people have carried water in for as
+    // long as there have been ostriches. The flake comes back: boring a hole
+    // does not use a flint up, the stakes' rule.
+    Recipe {
+        name: "blown egg",
+        inputs: &[(crate::types::BLOCK_OSTRICH_EGG, 1), (crate::types::BLOCK_FLINT_FLAKE, 1)],
+        output: (crate::types::BLOCK_EGG, 6),
+        station: Station::Hands,
+        returns: &[(crate::types::BLOCK_FLINT_FLAKE, 1), (BLOCK_JUG | crate::types::JUG_SHELL, 1)],
+        failure: 0.0,
+    },
     // **A haunch and a root stewed into two bowls**, the jug given back
     // with its water gone into the pot. What this is against -- the same
     // haunch and root roasted and carried -- is argued at
@@ -4658,6 +4687,14 @@ pub(crate) fn refuses(recipe: &Recipe, id: BlockId) -> bool {
     }
     if block_kind(id) != BLOCK_JUG_WATER {
         return false;
+    }
+    // **Water out of an eggshell goes into no recipe** (`types::JUG_SHELL`).
+    // Every row that takes a jug of water hands back a *clay* jug, which is a
+    // shell turned into a pot by kneading dough -- and a shell does not go on
+    // a fire anyway, which is where most of those rows are worked. It is
+    // drunk from, carried and poured into a barrel; the pot is the kitchen's.
+    if crate::types::is_shell_jug(id) {
+        return true;
     }
     match block_kind(recipe.output.0) {
         // ...and a must, for the dough's reason: honey in the sea is brine

@@ -45,6 +45,8 @@ pub mod menu_scene;
 pub mod mining;
 #[cfg(test)]
 mod model_overlap;
+#[cfg(test)]
+mod voxel_grid;
 pub mod physics;
 pub mod player_model;
 pub mod posture;

@@ -149,6 +149,34 @@ const MAX_STRIDE: f32 = 3.0;
 /// gull's `DIVE_SPEED`) with room over it. See `Entity::rising`.
 const MAX_RISE: f32 = 16.0;
 
+/// How fast an animal goes into its own pose and out of it, in poses a
+/// second: a quarter of a second in, the same out.
+///
+/// **Quick, because each of these is a reflex**: a turtle's head goes in as
+/// the hand comes down, a cobra is up before the second step. The parts that
+/// change (`animal_model::Gait::Posed`) swap at the half, so a pose snapped
+/// in one frame would be a model that blinked into another; eased, the shell
+/// is seen settling and the sand is seen closing over the viper.
+const POSE_RATE: f32 = 4.0;
+
+/// Is this animal in its own pose: hiding, warning or holding on? See
+/// `animal_model::Motion::pose`.
+fn posing(kind: &EntityKind) -> bool {
+    use primitive_shared::protocol::Attitude;
+    matches!(kind, EntityKind::Animal { attitude: Attitude::Hiding | Attitude::Warning | Attitude::Gripping, .. })
+}
+
+/// How long a bird takes to open its wings, and to fold them, in seconds.
+///
+/// **Opening is quicker than the server's wind-up** (`WINGS_OPEN_SECONDS`,
+/// a third of a second) by more than a tick, so the wings are out before the
+/// snapshot that lifts the feet is drawn -- the client hears of the wind-up a
+/// tick late, because it draws a tick behind. Folding starts at the touch
+/// (`Entity::flying_now`) and takes a little longer: the wings go up and come
+/// in, as a bird's do when it lands.
+const WINGS_OPEN: f32 = 0.18;
+const WINGS_FOLD: f32 = 0.25;
+
 /// How fast the legs change gait, in gaits a second: a walk to a gallop in
 /// a little over a second, which is how long an animal takes to get into
 /// its stride. See `Entity::gait`.
@@ -365,6 +393,16 @@ struct Entity {
     /// tick for a second of animation would be twenty snapshots saying what
     /// one does.
     dying: f32,
+    /// Whether the snapshot before the last said its wings were out
+    /// (`Attitude::Flying`): what is true of the body while it is still being
+    /// drawn gliding toward the last one. See `flying_now`.
+    flying_before: bool,
+    /// **How far its wings are open**, 0..1, eased: see
+    /// `animal_model::Motion::wings`, and `WINGS_OPEN` for how fast.
+    spread: f32,
+    /// **How far into its own pose it is**, 0..1, eased: see
+    /// `animal_model::Motion::pose`, and `POSE_RATE` for how fast.
+    pose: f32,
 }
 
 impl Entity {
@@ -464,6 +502,22 @@ impl Entity {
         delta / self.interval.as_secs_f32().max(1e-4)
     }
 
+    /// Whether its wings are out at the moment being drawn.
+    ///
+    /// **Not the last snapshot's word, the word of the one being drawn**: a
+    /// body is drawn gliding from where it was to where the last snapshot put
+    /// it, and the last snapshot's "the feet are down" is true of the end of
+    /// that glide, not of its start. Folded on arrival, a landing bird shut its
+    /// wings a tick above the ground; folded when the glide ends, it shuts
+    /// them as it touches -- "ровно при касании".
+    fn flying_now(&self, now: Instant) -> bool {
+        if self.progress(now) < 1.0 {
+            self.flying_before
+        } else {
+            matches!(self.kind, EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. })
+        }
+    }
+
     /// Where its head wants to be, from what the last snapshot said it was
     /// doing. See `head`.
     fn head_wanted(&self) -> f32 {
@@ -508,6 +562,8 @@ impl Entity {
             settled: self.settled,
             hip: self.hip,
             reach: Some(self.reach),
+            wings: Some(self.spread),
+            pose: self.pose,
         }
     }
 }
@@ -1232,6 +1288,7 @@ impl Entities {
                     // Continue from the facing being *drawn*, for the
                     // reason the position does.
                     e.previous_yaw = e.drawn_yaw(now);
+                    e.flying_before = e.flying_now(now);
                     e.kind = state.kind;
                     // **When it stopped, not whether it is stopped.**
                     // `updated_at` is refreshed by every snapshot,
@@ -1333,6 +1390,14 @@ impl Entities {
                     flinch_side: 1.0,
                     blows: 0,
                     dying: 0.0,
+                    // A bird that comes into view flying is flying.
+                    flying_before: matches!(state.kind, EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. }),
+                    // A turtle that comes into view in its shell is in it.
+                    pose: if posing(&state.kind) { 1.0 } else { 0.0 },
+                    spread: match state.kind {
+                        EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. } => 1.0,
+                        _ => 0.0,
+                    },
 });
         }
 
@@ -1476,6 +1541,15 @@ impl Entities {
             if matches!(entity.kind, EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Dying, .. }) {
                 entity.dying += dt;
             }
+            // **The wings, out and in at the body's own pace**: see
+            // `flying_now` for when, and `WINGS_OPEN` for how fast.
+            let (target, rate) = if entity.flying_now(now) { (1.0, dt / WINGS_OPEN) } else { (0.0, dt / WINGS_FOLD) };
+            entity.spread += (target - entity.spread).clamp(-rate, rate);
+            // ...and the species' own pose, at its own pace: a turtle going
+            // into its shell, a cobra rearing. See `POSE_RATE`.
+            let target = if posing(&entity.kind) { 1.0 } else { 0.0 };
+            let rate = dt * POSE_RATE;
+            entity.pose += (target - entity.pose).clamp(-rate, rate);
             // **The gait, the lying, the glance and the water, eased** --
             // every one of them arrives on a snapshot as a step, and a body
             // does not change gait, lie down or turn its head in a frame.
@@ -3626,6 +3700,77 @@ mod tests {
     /// about a jerk; a smooth swing changes its movement by a hundredth or two
     /// a frame, and a snap -- a leg thrown to a new place, a head turned in one
     /// frame -- changes it by the whole of the snap.
+    /// **A bird's wings are out before its feet leave the ground, and fold as
+    /// its feet touch it** -- "птицы складывают и раскрывают крылья не в момент
+    /// посадки и взлёта".
+    ///
+    /// Played through snapshots the way the server sends them: a gull standing,
+    /// its wings opening on the sand (`Attitude::Flying` with its feet down, the
+    /// server's `WINGS_OPEN_SECONDS`), a climb, a glide down and a landing; at
+    /// sixty frames against twenty snapshots. Every frame in which the drawn
+    /// bird is off the ground its wings are all the way out; the first frame it
+    /// is down after the landing they are still out, and a quarter of a second
+    /// later they are folded.
+    #[test]
+    fn a_birds_wings_are_out_before_its_feet_leave_the_ground_and_fold_as_they_touch_it() {
+        use primitive_shared::animals::Species;
+        use primitive_shared::protocol::Attitude;
+        let mut entities = Entities::default();
+        entities.set_tick_rate(20.0);
+        let start = Instant::now();
+        let tick = Duration::from_millis(50);
+        let ground = 20.0 + f64::from(Species::Gull.height()) * 0.5;
+        let mut script = Vec::new();
+        let mut y = ground;
+        for n in 0..70u32 {
+            let (attitude, dy) = match n {
+                0..=9 => (Attitude::Easy, 0.0),
+                // Opening on the sand: a third of a second, feet down.
+                10..=15 => (Attitude::Flying, 0.0),
+                16..=29 => (Attitude::Flying, 0.25),
+                30..=45 => (Attitude::Flying, -0.2),
+                // Coming down the last of it, then down.
+                _ => (Attitude::Flying, -0.1),
+            };
+            y = (y + dy).max(ground);
+            let attitude = if y <= ground && n > 30 { Attitude::Easy } else { attitude };
+            script.push(EntityState {
+                id: 9,
+                kind: EntityKind::Animal { species: Species::Gull, yaw: 0.0, hurt: 0.0, attitude, growth: u8::MAX, tack: 0, glance: 0 },
+                x: f64::from(n) * 0.2,
+                y,
+                z: 0.0,
+            });
+        }
+        let (mut frame, mut last_frame, mut next) = (start, start, 0usize);
+        let (mut lifted, mut landed_at) = (false, None::<Instant>);
+        while next < script.len() || frame < start + tick * 75 {
+            while next < script.len() && start + tick * (next as u32 + 1) <= frame {
+                entities.apply_snapshot_at(next as u64 + 1, &script[next..next + 1], start + tick * (next as u32 + 1));
+                next += 1;
+            }
+            entities.tick_at(frame, (frame - last_frame).as_secs_f32());
+            last_frame = frame;
+            if let Some(bird) = entities.entities.get(&9) {
+                let up = bird.drawn(frame).y - ground > 1e-3;
+                if up {
+                    lifted = true;
+                    assert!(bird.spread > 0.999, "the gull is {:.3} off the ground with its wings {:.2} open", bird.drawn(frame).y - ground, bird.spread);
+                } else if lifted && landed_at.is_none() {
+                    landed_at = Some(frame);
+                    assert!(bird.spread > 0.9, "the gull's wings were folding before it touched down: {:.2}", bird.spread);
+                }
+                if let Some(at) = landed_at {
+                    if frame >= at + Duration::from_millis(300) {
+                        assert!(bird.spread < 1e-3, "the gull has been down for {:?} with its wings {:.2} open", frame - at, bird.spread);
+                    }
+                }
+            }
+            frame += Duration::from_micros(16_667);
+        }
+        assert!(lifted && landed_at.is_some(), "the gull never flew and landed");
+    }
+
     #[test]
     fn nothing_about_an_animal_jumps_between_two_frames_whatever_it_is_doing() {
         use primitive_shared::animals::Species;

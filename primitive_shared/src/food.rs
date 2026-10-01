@@ -186,6 +186,9 @@ pub fn group(block: BlockId) -> Option<Group> {
         crate::types::BLOCK_COCONUT => Some(Group::Plant),
         // Rose hips are fruit, whatever they keep like.
         crate::types::BLOCK_ROSEHIPS => Some(Group::Plant),
+        // ...and nuts, which are the forager's whether a hazel dropped them
+        // or a squirrel buried them.
+        crate::types::BLOCK_NUTS => Some(Group::Plant),
         // **Honey is gathered, so it is the forager's group**: what a wood
         // gives a player who did not kill it and did not sow it. Not meat,
         // though bees made it -- the egg is meat because it is an animal's
@@ -295,6 +298,13 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         // (`rot_every`). A winter fruit that fed as well as a summer one
         // would make the summer's walk to the bushes pointless.
         crate::types::BLOCK_ROSEHIPS => Some(1.5),
+        // **A berry's worth, and it never goes off** (it is on no clock in
+        // `rot_per_step`): a handful of nuts is a small meal in any month,
+        // which is exactly why a squirrel buries them and why a player digs
+        // a squirrel's caches up in January (`types::BLOCK_SQUIRREL_CACHE`).
+        // Richer than a hip, poorer than an apple: a cache of three is a
+        // meal, and the wood's winter larder is the squirrels' work.
+        crate::types::BLOCK_NUTS => Some(2.0),
         // **A mouthful, and deliberately not a meal.** Two eggs are a
         // handful of berries; a nest holds a couple. What a nest is
         // worth is that it is *there again next week*, not that it

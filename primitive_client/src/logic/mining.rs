@@ -622,6 +622,8 @@ fn model_faces(block: BlockId, cell: (i32, i32, i32), at: [f32; 3], lid: Option<
         mesh::dripstone_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
     } else if matches!(kind, t::BLOCK_NEST | t::BLOCK_NEST_EGGS) {
         mesh::nest_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
+    } else if kind == t::BLOCK_OSTRICH_NEST {
+        mesh::ostrich_nest_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
     } else if kind == t::BLOCK_CAIRN {
         mesh::cairn_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
     } else if let Some(species) = t::species_in_bones(block) {

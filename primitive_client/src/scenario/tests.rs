@@ -5789,3 +5789,203 @@ fn two_players_see_the_same_mown_turf_the_same_dug_up_plant_and_the_same_pot_gro
     no_corrections(&host);
     no_corrections(&friend);
 }
+
+// ------------------------------------------------- two friends and the wild
+
+/// Both clients' last word on an animal: where each was told it is, and in
+/// what pose.
+type Sighting = (DVec3, primitive_shared::protocol::Attitude);
+
+fn both_see(a: &Scenario, b: &Scenario, id: primitive_shared::protocol::EntityId) -> Option<(Sighting, Sighting)> {
+    let (pa, aa, _) = seen_animal(a, id)?;
+    let (pb, ab, _) = seen_animal(b, id)?;
+    Some(((pa, aa), (pb, ab)))
+}
+
+/// **Two friends see one ostrich on its nest in the same place and the same
+/// pose, and the bird goes for the one who walked up on it.**
+///
+/// The game is a server with two people on it as often as one, and an animal
+/// is the one thing in the world that decides something on its own -- so the
+/// question this asks is whether the deciding is the server's alone: both
+/// clients are told the same bird sitting on the same scrape, and when one of
+/// them walks in, the kick lands on that one and the other, twenty blocks
+/// off, is never touched.
+#[test]
+fn two_friends_see_one_ostrich_on_its_nest_alike_and_it_kicks_the_one_who_came_near() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::protocol::Attitude;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().set_time_of_day(0.45);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0, z + 3));
+    let nest = (x0 + 24, GROUND + 1, z + 1);
+    host.build(&[(nest, t::ostrich_nest(t::OSTRICH_CLUTCH))]);
+    let hen = host
+        .server()
+        .spawn_animal(Species::Ostrich, (nest.0 as f32 + 0.5, (GROUND + 1) as f32, nest.2 as f32 + 0.5))
+        .expect("no ostrich would come");
+    host.server().give_nest(hen, nest, true);
+    let alike = host.until_both(&mut friend, 10.0, |a, b| {
+        both_see(a, b, hen).is_some_and(|((pa, aa), (pb, ab))| aa == Attitude::Resting && ab == Attitude::Resting && (pa - pb).length() < 0.05)
+    });
+    assert!(alike, "the two friends were not shown one hen sitting on one nest");
+    if let Some((at, _, _)) = seen_animal(&host, hen) {
+        photograph(&mut host, at + DVec3::new(-5.0, 1.8, 3.0), at, "animals/two_friends_and_the_hen");
+    }
+
+    let host_name = host.name.clone();
+    let host_health = host.server().health_named(&host_name).expect("the host");
+    let friend_health = host.server().health_named("friend").expect("the friend");
+    friend.face(0.0);
+    friend.hold(Action::Forward);
+    let kicked = host.until_both(&mut friend, 15.0, |h, _| h.server().health_named("friend").is_some_and(|hp| hp < friend_health - 1.0));
+    friend.release(Action::Forward);
+    assert!(kicked, "the friend walked up on the nest and the hen let them");
+    host.until_both(&mut friend, 1.0, |_, _| false);
+    assert_eq!(host.server().health_named(&host_name), Some(host_health), "the hen kicked the one who stayed back");
+}
+
+/// **A snake that bites one friend poisons that friend and nobody else**,
+/// and both see it lying in the same place.
+#[test]
+fn an_adder_that_bites_one_friend_poisons_that_friend_and_not_the_other() {
+    use primitive_shared::animals::Species;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().set_time_of_day(0.55);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0, z + 10));
+    let adder = host
+        .server()
+        .spawn_animal(Species::Adder, (x0 as f32 + 1.4, (GROUND + 1) as f32, z as f32 + 0.5))
+        .expect("no adder would come");
+    let alike = host.until_both(&mut friend, 4.0, |a, b| both_see(a, b, adder).is_some_and(|((pa, _), (pb, _))| (pa - pb).length() < 0.3));
+    assert!(alike, "the two friends were shown the adder in two places");
+    let host_name = host.name.clone();
+    let bitten = host.until_both(&mut friend, 10.0, |h, _| h.server().sick_for_named(&host_name).is_some_and(|s| s > 0.0));
+    assert!(bitten, "a person standing over an adder for ten seconds was not bitten");
+    assert_eq!(host.server().sick_for_named("friend"), Some(0.0), "the venom of a bite on one friend reached the other");
+}
+
+/// **A boot keeps a sand viper's venom out**: two friends each stand beside
+/// a buried viper, one barefoot and one in leather boots, and the barefoot
+/// one is ill far longer.
+#[test]
+fn a_sand_viper_bites_a_bare_foot_far_worse_than_a_booted_one() {
+    use primitive_shared::animals::Species;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0, z + 12));
+    friend.give(t::BLOCK_LEATHER_BOOTS, 1);
+    let slot = (0..primitive_shared::inventory::SLOTS)
+        .find(|&i| friend.inventory.block_in(i) == Some(t::BLOCK_LEATHER_BOOTS))
+        .expect("boots");
+    friend.send(ClientMessage::Equip { slot: slot as u8 });
+    host.until_both(&mut friend, 2.0, |_, _| false);
+    for at in [(x0, z), (x0, z + 12)] {
+        host.server()
+            .spawn_animal(Species::SandViper, (at.0 as f32 + 1.3, (GROUND + 1) as f32, at.1 as f32 + 0.5))
+            .expect("no viper would come");
+    }
+    let host_name = host.name.clone();
+    let both = host.until_both(&mut friend, 10.0, |h, _| {
+        h.server().sick_for_named(&host_name).is_some_and(|s| s > 0.0) && h.server().sick_for_named("friend").is_some_and(|s| s > 0.0)
+    });
+    assert!(both, "two people standing over sand vipers were not both bitten");
+    let (bare, shod) = (
+        host.server().sick_for_named(&host_name).unwrap_or(0.0),
+        host.server().sick_for_named("friend").unwrap_or(0.0),
+    );
+    assert!(shod * 2.5 < bare, "a boot kept out nothing: {shod:.0}s of venom against {bare:.0}s barefoot");
+}
+
+/// **A python holds the friend it seizes, and the other friend's spear frees
+/// them**: the held one walks and goes nowhere; a thrust or two and they are
+/// off.
+#[test]
+fn a_python_holds_one_friend_until_the_other_spears_it() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::protocol::Attitude;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0 + 4, z + 3));
+    friend.give(t::BLOCK_FLINT_SPEAR, 1);
+    friend.select(t::BLOCK_FLINT_SPEAR);
+    let python = host
+        .server()
+        .spawn_animal(Species::Python, (x0 as f32 + 1.5, (GROUND + 1) as f32, z as f32 + 0.5))
+        .expect("no python would come");
+    let held = host.until_both(&mut friend, 6.0, |h, _| seen_animal(h, python).is_some_and(|(_, a, _)| a == Attitude::Gripping));
+    assert!(held, "a python with a person beside it took no hold");
+    if let Some((at, _, _)) = seen_animal(&friend, python) {
+        photograph(&mut friend, at + DVec3::new(3.5, 2.2, 3.0), at, "animals/the_python_holds_the_host");
+    }
+    let host_name = host.name.clone();
+    let seized = host.server().position_named(&host_name).expect("the host");
+    host.face(std::f32::consts::PI);
+    host.hold(Action::Forward);
+    host.until_both(&mut friend, 2.0, |_, _| false);
+    let now = host.server().position_named(&host_name).expect("the host");
+    assert!((now.0 - seized.0).hypot(now.2 - seized.2) < 1.0, "a held person walked off from a python");
+    // The friend comes in with the spear.
+    let mut freed = false;
+    for _ in 0..12 {
+        if let Some((at, _, _)) = seen_animal(&friend, python) {
+            friend.look_at(at);
+        }
+        friend.send(ClientMessage::AttackEntity { target: python });
+        freed = host.until_both(&mut friend, 0.6, |h, _| seen_animal(h, python).is_none_or(|(_, a, _)| a != Attitude::Gripping));
+        if freed {
+            break;
+        }
+    }
+    assert!(freed, "a friend's spear did not get the python off");
+    let walked = host.until_both(&mut friend, 3.0, |h, _| {
+        h.server().position_named(&host_name).is_some_and(|p| (p.0 - seized.0).hypot(p.2 - seized.2) > 2.0)
+    });
+    host.release(Action::Forward);
+    assert!(walked, "the freed friend still could not walk away");
+}
+
+/// **The six snakes, the squirrel, the turtle and the ostrich stand for their
+/// picture**, and the poses that are one species' each with them: the cobra
+/// with its hood out, the turtle in its shell. Asserts only that they came.
+#[test]
+fn the_squirrel_the_turtle_the_snakes_and_the_ostrich_stand_for_their_picture() {
+    use primitive_shared::animals::Species;
+    let mut s = Scenario::new();
+    s.server().set_time_of_day(0.45);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(1.0);
+    let ground = (GROUND + 1) as f32;
+    let at = |dx: f32, dz: f32| (x0 as f32 + dx, ground, z as f32 + dz);
+    let line = [
+        (Species::Squirrel, at(12.5, -3.5)),
+        (Species::Turtle, at(12.5, -1.5)),
+        (Species::GrassSnake, at(13.5, 0.5)),
+        (Species::Adder, at(13.5, 2.5)),
+        (Species::SandViper, at(11.5, 4.5)),
+        (Species::Cobra, at(14.5, 6.5)),
+        (Species::RatSnake, at(13.5, 8.5)),
+        (Species::Python, at(16.5, 11.5)),
+        (Species::Ostrich, at(18.5, -1.5)),
+    ];
+    for (species, spot) in line {
+        s.server().spawn_animal(species, spot).unwrap_or_else(|| panic!("no {} would come", species.name()));
+    }
+    s.seconds(0.6);
+    let middle = DVec3::new(x0 as f64 + 14.0, GROUND as f64 + 1.1, z as f64 + 3.0);
+    photograph(&mut s, middle + DVec3::new(-8.0, 2.4, 0.5), middle, "animals/the_newcomers");
+    assert!(s.entities.len() >= 9, "only {} of the nine were ever seen", s.entities.len());
+}

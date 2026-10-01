@@ -10788,6 +10788,162 @@ pub(crate) mod offscreen_repro {
         println!("animal pictures in {dir}");
     }
 
+    /// **Every animal side on, at three quarters and from thirty blocks, as
+    /// a before and an after** -- the pictures the voxel pass was judged by.
+    ///
+    /// ```text
+    /// GPU_REPRO_DIR=C:/abs/voxel-animals VOXEL_TAG=before \
+    ///     cargo test -p primitive_client --lib \
+    ///     what_every_animal_looks_like_side_on_and_from_thirty_blocks -- --ignored --nocapture
+    /// ```
+    ///
+    /// Written for "всё должно быть воксельным" and "каждый вид должен
+    /// узнаваться по силуэту с тридцати блоков". The side and the three
+    /// quarters are framed off the animal's own size, so a frog and an elk
+    /// both fill their picture and a before and an after of one species can
+    /// be laid side by side. **The thirty-block picture is not framed at
+    /// all**: it is the game's own field of view from a player's eye thirty
+    /// blocks off, which is the only honest way to ask what a silhouette
+    /// reads as at that distance -- a closer camera flatters every model.
+    ///
+    /// `VOXEL_TAG` goes in front of every file name, so one directory holds
+    /// both runs.
+    #[test]
+    #[ignore = "a tool: needs a GPU; writes pictures of every animal to GPU_REPRO_DIR"]
+    fn what_every_animal_looks_like_side_on_and_from_thirty_blocks() {
+        let Some((device, queue)) = gpu() else {
+            println!("no GPU adapter on this machine; skipping");
+            return;
+        };
+        let Ok(dir) = std::env::var("GPU_REPRO_DIR") else {
+            println!("set GPU_REPRO_DIR to keep the pictures");
+            return;
+        };
+        let tag = std::env::var("VOXEL_TAG").unwrap_or_else(|_| "now".to_string());
+        let _ = std::fs::create_dir_all(&dir);
+        let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+        let textures = TextureManager::load(device, queue, assets, 16).expect("textures load");
+
+        use crate::logic::animal_model::{build, Motion};
+        use crate::logic::chunk_manager::ChunkManager;
+        use primitive_shared::animals::Species;
+        use primitive_shared::lighting::LightMap;
+        use primitive_shared::types::{
+            Chunk, ChunkPos, BLOCK_AIR, BLOCK_GRASS, BLOCK_STONE, CHUNK_SIZE_X, CHUNK_SIZE_Z,
+            CHUNK_VOLUME,
+        };
+
+        // Turf under the animal and far enough round it that the
+        // thirty-block camera stands on ground too.
+        let mut ground_vertices = Vec::new();
+        let mut ground_indices: Vec<u32> = Vec::new();
+        for (cx, cz) in [(0, 0), (0, -1), (0, -2), (1, -1), (1, -2)] {
+            let pos = ChunkPos::new(cx, cz);
+            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    blocks[Chunk::index(x, 0, z)] = BLOCK_STONE;
+                    blocks[Chunk::index(x, 1, z)] = BLOCK_GRASS;
+                }
+            }
+            let mut chunks = ChunkManager::new(4);
+            chunks.insert(Chunk { pos, blocks });
+            let mut light = LightMap::new();
+            light.load_chunk(&chunks, pos);
+            let mut cache = crate::engine::mesh::Neighbourhood::default();
+            cache.fill(pos, &chunks, &light);
+            let mut mesh = crate::engine::mesh::MeshBuffers::default();
+            crate::engine::mesh::build_mesh(
+                pos,
+                &cache,
+                &textures.face_layers(),
+                &primitive_shared::worldgen::WorldGen::new(0),
+                &mut mesh,
+            );
+            let base = ground_vertices.len() as u32;
+            ground_vertices.extend(mesh.vertices.iter().copied());
+            ground_indices.extend(mesh.indices[..mesh.sprite_end as usize].iter().map(|i| i + base));
+        }
+
+        for &species in Species::ALL {
+            let centre = Vec3::new(8.5, 2.0 + species.height() * 0.5, 8.5);
+            let (mut vertices, mut indices) = (ground_vertices.clone(), ground_indices.clone());
+            let (mut v, mut idx) = (Vec::new(), Vec::new());
+            // Facing +X, so -Z is its left flank.
+            build(species, centre, 0.0, Motion::default(), &textures.face_layers(), (15, 0), &mut v, &mut idx);
+            let base = vertices.len() as u32;
+            vertices.extend(v);
+            indices.extend(idx.iter().map(|i| i + base));
+            let reach = species.length().max(species.height()).max(0.4);
+            let feet = centre.y - species.height() * 0.5;
+            let views = [
+                ("side", centre + Vec3::new(0.0, reach * 0.15, -reach * 1.2), centre),
+                ("three_quarter", centre + Vec3::new(reach * 0.95, reach * 0.45, -reach * 0.95), centre),
+                // A player's eye, thirty blocks off across the animal's flank
+                // and a little ahead of it.
+                ("thirty_blocks", Vec3::new(centre.x + 8.0, feet + 1.6, centre.z - 28.9), centre),
+            ];
+            for (name, eye, at) in views {
+                let picture = draw_terrain_as(
+                    device,
+                    queue,
+                    &textures,
+                    &vertices,
+                    &indices,
+                    &[],
+                    &[],
+                    eye,
+                    at,
+                    wgpu::Color { r: 0.62, g: 0.72, b: 0.86, a: 1.0 },
+                    "fs_cutout",
+                    1,
+                );
+                let _ = picture.save(format!("{dir}/{tag}_{}_{name}.png", species.name().replace(' ', "_")));
+            }
+            // **And what only this one does**, three-quarter on: a snake going
+            // (its lengths in the wave), a cobra reared, a python round what
+            // it holds, a turtle in its shell, a sand viper under the sand, an
+            // ostrich on its nest and at a full run.
+            let mut own: Vec<(&str, Motion)> = Vec::new();
+            if species.is_snake() {
+                own.push(("going", Motion { speed: species.walk_speed(), walked: 0.6, reach: Some(1.0), ..Motion::default() }));
+            }
+            if matches!(species, Species::Turtle | Species::SandViper | Species::Cobra | Species::Python) {
+                own.push(("posed", Motion { pose: 1.0, ..Motion::default() }));
+            }
+            if species == Species::Ostrich {
+                own.push(("sitting", Motion { lie: 1.0, ..Motion::default() }));
+                own.push(("running", Motion { speed: 9.0, walked: 0.45, reach: Some(1.0), gait: Some(2.0), ..Motion::default() }));
+            }
+            for (name, motion) in own {
+                let (mut vertices, mut indices) = (ground_vertices.clone(), ground_indices.clone());
+                let (mut v, mut idx) = (Vec::new(), Vec::new());
+                build(species, centre, 0.0, motion, &textures.face_layers(), (15, 0), &mut v, &mut idx);
+                let base = vertices.len() as u32;
+                vertices.extend(v);
+                indices.extend(idx.iter().map(|i| i + base));
+                let reach = if name == "posed" && species == Species::Python { 2.2 } else { reach };
+                let eye = centre + Vec3::new(reach * 0.95, reach * 0.45, -reach * 0.95);
+                let picture = draw_terrain_as(
+                    device,
+                    queue,
+                    &textures,
+                    &vertices,
+                    &indices,
+                    &[],
+                    &[],
+                    eye,
+                    centre,
+                    wgpu::Color { r: 0.62, g: 0.72, b: 0.86, a: 1.0 },
+                    "fs_cutout",
+                    1,
+                );
+                let _ = picture.save(format!("{dir}/{tag}_{}_{name}.png", species.name().replace(' ', "_")));
+            }
+        }
+        println!("{tag} animal pictures in {dir}");
+    }
+
     /// **The bear beside the boar and the wolf**, alive, mid-stride, dead,
     /// skinned and as bones, through the real shader.
     ///
@@ -18705,6 +18861,32 @@ pub(crate) mod offscreen_repro {
                 i.extend(bi.iter().map(|index| index + base));
             }
             let picture = draw_with_particles(device, queue, &textures, &v, &i, &[], &[], eye, at, sky, None);
+            let _ = picture.save(format!("{dir}/{name}.png"));
+        }
+        // **The wings on the ground, either side of a flight**, on the dune's
+        // turf (its top is y = 5)
+        // (`Motion::wings`): a gull standing on the sand with its wings going
+        // out before its feet have left it, and one just down with them still
+        // raised over its back as they fold.
+        let on_the_sand = Vec3::new(18.0, 5.0 + Species::Gull.height() * 0.5, 20.0);
+        for (name, spread) in [("wings_opening_on_the_sand", 0.45), ("wings_out_at_the_touch", 0.95), ("wings_folding_after_the_touch", 0.3)] {
+            let (mut v, mut i) = (terrain.clone(), terrain_indices.clone());
+            let (mut bv, mut bi) = (Vec::new(), Vec::new());
+            crate::logic::animal_model::build(
+                Species::Gull,
+                on_the_sand,
+                0.6,
+                crate::logic::animal_model::Motion { wings: Some(spread), ..Default::default() },
+                &layers,
+                (15, 0),
+                &mut bv,
+                &mut bi,
+            );
+            let base = v.len() as u32;
+            v.extend(bv);
+            i.extend(bi.iter().map(|index| index + base));
+            let eye = on_the_sand + Vec3::new(-1.6, 0.7, -1.6);
+            let picture = draw_with_particles(device, queue, &textures, &v, &i, &[], &[], eye, on_the_sand, sky, None);
             let _ = picture.save(format!("{dir}/{name}.png"));
         }
         println!("bird-flight pictures in {dir}");

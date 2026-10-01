@@ -208,7 +208,9 @@ impl Prop {
 
 /// An animal's file under `assets/models`.
 pub(crate) fn animal_file(species: Species) -> String {
-    format!("animals/{}.bbmodel", species.name())
+    // "grass snake" is a name and `grass_snake` a file: a space in a path is
+    // a quoting problem in every script that ever touches the folder.
+    format!("animals/{}.bbmodel", species.name().replace(' ', "_"))
 }
 
 /// Every model, read.
@@ -332,33 +334,69 @@ fn tile_uv(skin: Skin) -> [f64; 4] {
     [column * TILE, row * TILE, (column + 1) * TILE, (row + 1) * TILE].map(|n| n as f64)
 }
 
+/// The rectangle of the sheet one face of an animal's part wears, in `uv`
+/// units: the square of its skin, from the texel its part names
+/// (`Part::cuts`), exactly as many texels as the face is sixteenths -- which
+/// is what the game draws, so Blockbench shows the same piece.
+fn face_uv_of(part: &Part, face: usize) -> [f64; 4] {
+    let [left, top, _, _] = tile_uv(skin_of(part, face));
+    let [_, _, du, dv] = crate::logic::animal_model::material_cut(part.size, face);
+    let [u, v] = part.cuts[face].map(f64::from);
+    let (wide, high) = (decimal(du) * TILE as f64, decimal(dv) * TILE as f64);
+    [left + u, top + v, left + u + wide, top + v + high]
+}
+
 /// The group a gait is written as: its name and the x of its origin.
-fn gait_group(gait: Gait) -> (&'static str, f64) {
+///
+/// A snake's length carries its place in the name (`coil 3`), because the
+/// origin's x is the one number a group has and a wing already spends it.
+fn gait_group(gait: Gait) -> (String, f64) {
     match gait {
-        Gait::Still => ("still", 0.0),
-        Gait::LegFront => ("leg_front", 0.0),
-        Gait::LegBack => ("leg_back", 0.0),
-        Gait::Head => ("head", 0.0),
-        Gait::Folded => ("folded", 0.0),
-        Gait::Wing(hinge) if hinge < 0 => ("wing left", hinge as f64),
-        Gait::Wing(hinge) => ("wing right", hinge as f64),
+        Gait::Still => ("still".into(), 0.0),
+        Gait::LegFront => ("leg_front".into(), 0.0),
+        Gait::LegBack => ("leg_back".into(), 0.0),
+        Gait::Head => ("head".into(), 0.0),
+        Gait::Folded => ("folded".into(), 0.0),
+        Gait::Wing(hinge) if hinge < 0 => ("wing left".into(), f64::from(hinge) * 0.5),
+        Gait::Wing(hinge) => ("wing right".into(), f64::from(hinge) * 0.5),
+        Gait::Coil(n) => (format!("coil {n}"), 0.0),
+        Gait::CoilUnposed(n) => (format!("coil {n} unposed"), 0.0),
+        Gait::Posed => ("posed".into(), 0.0),
+        Gait::Unposed => ("unposed".into(), 0.0),
     }
 }
 
 /// The gait a group means, if its name starts with one.
 fn gait_named(group: &Group) -> Result<Option<Gait>, String> {
-    Ok(Some(match group.name.split_whitespace().next().unwrap_or("") {
+    let mut words = group.name.split_whitespace();
+    Ok(Some(match words.next().unwrap_or("") {
         "still" => Gait::Still,
         "head" => Gait::Head,
         "leg_front" => Gait::LegFront,
         "leg_back" => Gait::LegBack,
         "folded" => Gait::Folded,
+        "posed" => Gait::Posed,
+        "unposed" => Gait::Unposed,
+        "coil" => {
+            let n = words.next().and_then(|w| w.parse::<i8>().ok()).filter(|n| *n >= 0);
+            let Some(n) = n else {
+                return Err(format!("the group \"{}\" is a coil with no place: \"coil 3\" is the fourth length", group.name));
+            };
+            match words.next() {
+                None => Gait::Coil(n),
+                Some("unposed") => Gait::CoilUnposed(n),
+                Some(other) => {
+                    return Err(format!("the group \"{}\" says \"{other}\" after its coil, and only \"unposed\" means anything", group.name))
+                }
+            }
+        }
         "wing" => {
+            // In half-sixteenths: see `Gait::Wing`.
             let x = group.origin[0];
-            let hinge = x.round();
-            if (x - hinge).abs() > 1e-6 || !(-128.0..=127.0).contains(&hinge) {
+            let hinge = (x * 2.0).round();
+            if (x * 2.0 - hinge).abs() > 1e-6 || !(-128.0..=127.0).contains(&hinge) {
                 return Err(format!(
-                    "the group \"{}\" hinges its wing at x = {x}, and a hinge is a whole number of sixteenths",
+                    "the group \"{}\" hinges its wing at x = {x}, and a hinge is a whole number of half-sixteenths",
                     group.name
                 ));
             }
@@ -395,7 +433,7 @@ pub(crate) fn animal_project(species: Species, parts: &[Part], source: Option<St
             None => [at[0], at[1] + size[1] / 2.0 + lift, at[2]],
             Some([y, z]) => [at[0], decimal(y) + lift, decimal(z)],
         };
-        let faces = std::array::from_fn(|face| (tile_uv(skin_of(part, face)), 0));
+        let faces = std::array::from_fn(|face| (face_uv_of(part, face), 0));
         elements.push(bbmodel::element(part.name, &uuid, from, to, origin, faces));
         match groups.iter_mut().find(|(gait, _)| *gait == part.gait) {
             Some((_, children)) => children.push(bbmodel::text(&uuid)),
@@ -407,7 +445,7 @@ pub(crate) fn animal_project(species: Species, parts: &[Part], source: Option<St
         .enumerate()
         .map(|(index, (gait, children))| {
             let (name, x) = gait_group(gait);
-            bbmodel::group(name, &bbmodel::uuid(seed, 0x1000 + index), [x, lift, 0.0], children)
+            bbmodel::group(&name, &bbmodel::uuid(seed, 0x1000 + index), [x, lift, 0.0], children)
         })
         .collect();
     let root = bbmodel::group(species.name(), &bbmodel::uuid(seed, 0xF0), [0.0, lift, 0.0], children);
@@ -450,6 +488,7 @@ pub(crate) fn animal_parts(doc: &Document) -> Result<Vec<Part>, String> {
         ];
 
         let mut skins = [Skin::Hide; 6];
+        let mut cuts = [[0u8; 2]; 6];
         for (face, skin) in skins.iter_mut().enumerate() {
             let Some(drawn) = &element.faces[face] else {
                 return Err(format!("\"{name}\" has no {} face", bbmodel::FACE_NAMES[face]));
@@ -459,6 +498,17 @@ pub(crate) fn animal_parts(doc: &Document) -> Result<Vec<Part>, String> {
             // 15.9999 is not taken for the square to its left.
             let column = ((x1.min(x2) + 1e-3) / tile[0]).floor();
             let row = ((y1.min(y2) + 1e-3) / tile[1]).floor();
+            // ...and where in that square it starts, in texels of the
+            // sixteen-texel picture (`Part::cuts`). How far the rectangle
+            // runs is not read: the game cuts a piece the face's own size,
+            // one texel to a sixteenth, whatever the file says -- a file
+            // whose rectangle is another size is a Blockbench preview that
+            // disagrees with the game, which `every_face_of_every_model_is_on_the_texel_grid`
+            // holds the shipped files to, and not a reason to stretch.
+            let texel = |along: f64, start: f64, tile: f64| {
+                ((along - start * tile) * TILE as f64 / tile).round().clamp(0.0, TILE as f64 - 1.0) as u8
+            };
+            cuts[face] = [texel(x1.min(x2), column, tile[0]), texel(y1.min(y2), row, tile[1])];
             let slot = row * SHEET_COLUMNS as f64 + column;
             *skin = usize::try_from(slot as i64)
                 .ok()
@@ -504,6 +554,7 @@ pub(crate) fn animal_parts(doc: &Document) -> Result<Vec<Part>, String> {
             sides,
             gait,
             pivot,
+            cuts,
             ..PART
         });
     }
@@ -727,11 +778,12 @@ mod tests {
         }
     }
 
-    /// The boar's file with its body a quarter of a block taller.
+    /// The boar's file with its bristles -- the ridge along its back, its
+    /// highest box -- a quarter of a block taller.
     fn taller_boar() -> String {
         let mut json = Json::parse(crate::embedded::model("animals/boar.bbmodel").unwrap()).unwrap();
         let Some(Json::List(elements)) = json.get_mut("elements") else { panic!("no elements") };
-        let body = elements.iter_mut().find(|e| e.get("name").and_then(Json::as_str) == Some("body")).unwrap();
+        let body = elements.iter_mut().find(|e| e.get("name").and_then(Json::as_str) == Some("bristles")).unwrap();
         let Some(Json::List(to)) = body.get_mut("to") else { panic!("no to") };
         let Json::Number(y) = &mut to[1] else { panic!("no y") };
         *y += 4.0;
@@ -752,7 +804,7 @@ mod tests {
 
         let (before, after) = (animal(Species::Boar), edited.animal(Species::Boar));
         let rise = top(&animal_mesh(after, Species::Boar, 0.0, 0.0)) - top(&animal_mesh(before, Species::Boar, 0.0, 0.0));
-        assert!((rise - 0.25).abs() < 1e-3, "four sixteenths on the body raised the boar by {rise}");
+        assert!((rise - 0.25).abs() < 1e-3, "four sixteenths on the bristles raised the boar by {rise}");
         // Nothing but the file that was there changed.
         assert!(same_animal(animal(Species::Deer), edited.animal(Species::Deer), Species::Deer));
     }

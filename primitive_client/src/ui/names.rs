@@ -336,6 +336,19 @@ const ANIMALS: &[Name] = &[
     Name { id: "duck", en: "duck", simple: "duck", ru: "утка", pl: "kaczka" },
     Name { id: "frog", en: "frog", simple: "frog", ru: "лягушка", pl: "żaba" },
     Name { id: "elk_calf", en: "elk calf", simple: "young moose", ru: "лосёнок", pl: "łosiątko" },
+    // The squirrel, the turtle, the six snakes and the ostrich. See
+    // `Species::Squirrel`. The snakes by the names a person on the ground uses
+    // -- "уж", not "обыкновенный уж" -- because telling them apart by sight
+    // is the whole of what knowing them is.
+    Name { id: "squirrel", en: "squirrel", simple: "squirrel", ru: "белка", pl: "wiewiórka" },
+    Name { id: "turtle", en: "turtle", simple: "turtle", ru: "черепаха", pl: "żółw" },
+    Name { id: "grass snake", en: "grass snake", simple: "harmless snake", ru: "уж", pl: "zaskroniec" },
+    Name { id: "adder", en: "adder", simple: "venomous snake", ru: "гадюка", pl: "żmija" },
+    Name { id: "sand viper", en: "sand viper", simple: "sand snake", ru: "рогатая гадюка", pl: "żmija rogata" },
+    Name { id: "cobra", en: "cobra", simple: "hooded snake", ru: "кобра", pl: "kobra" },
+    Name { id: "python", en: "python", simple: "giant snake", ru: "питон", pl: "pyton" },
+    Name { id: "rat snake", en: "rat snake", simple: "fast snake", ru: "полоз", pl: "wąż zbożowy" },
+    Name { id: "ostrich", en: "ostrich", simple: "big running bird", ru: "страус", pl: "struś" },
 ];
 
 /// How an animal killed somebody, in each language, keyed by `Species::name`:
@@ -355,6 +368,14 @@ const DEATHS: &[Name] = &[
     Name { id: "crab", en: "was nipped by a crab", simple: "a crab pinched you and you died", ru: "укушен крабом", pl: "uszczypnięty przez kraba" },
     // A cow elk with her calf behind her. See `Species::Elk`.
     Name { id: "elk", en: "was trampled by an elk", simple: "a moose killed you", ru: "затоптан лосем", pl: "stratowany przez łosia" },
+    // The snakes that bite and the bird that kicks. A bite's venom kills on
+    // the illness clock and says so there; these are the blows.
+    Name { id: "adder", en: "was bitten by an adder", simple: "an adder bit you", ru: "укушен гадюкой", pl: "ukąszony przez żmiję" },
+    Name { id: "sand viper", en: "was bitten by a sand viper", simple: "a sand snake bit you", ru: "укушен рогатой гадюкой", pl: "ukąszony przez żmiję rogatą" },
+    Name { id: "cobra", en: "was bitten by a cobra", simple: "a cobra bit you", ru: "укушен коброй", pl: "ukąszony przez kobrę" },
+    Name { id: "python", en: "was squeezed to death by a python", simple: "a giant snake crushed you", ru: "задушен питоном", pl: "uduszony przez pytona" },
+    Name { id: "rat snake", en: "was bitten by a rat snake", simple: "a snake bit you", ru: "искусан полозом", pl: "pogryziony przez węża" },
+    Name { id: "ostrich", en: "was kicked to death by an ostrich", simple: "an ostrich kicked you", ru: "забит страусом", pl: "zakopany na śmierć przez strusia" },
 ];
 
 /// How anything that is not an animal killed somebody, keyed by the
@@ -1034,6 +1055,17 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "hide_shield", en: "Hide shield", simple: "Leather shield", ru: "Щит, обтянутый кожей", pl: "Tarcza obciągnięta skórą" },
     Name { id: "bound_shield", en: "Bound shield", simple: "Metal-rimmed shield", ru: "Окованный щит", pl: "Tarcza okuta" },
     Name { id: "club", en: "Club", simple: "Heavy stick", ru: "Дубина", pl: "Maczuga" },
+    // The squirrel's, the turtle's, the snakes' and the ostrich's. See
+    // `types::BLOCK_BONES_5`.
+    Name { id: "bones_5", en: "Bones", simple: "Old animal bones", ru: "Кости", pl: "Kości" },
+    Name { id: "carcass_ostrich", en: "Ostrich carcass", simple: "Dead ostrich", ru: "Туша страуса", pl: "Tusza strusia" },
+    Name { id: "carcass_python", en: "Python carcass", simple: "Dead giant snake", ru: "Туша питона", pl: "Tusza pytona" },
+    Name { id: "carcass_turtle", en: "Turtle carcass", simple: "Dead turtle", ru: "Тушка черепахи", pl: "Martwy żółw" },
+    Name { id: "turtle_shell", en: "Turtle shell", simple: "Shell (a bowl)", ru: "Черепаший панцирь", pl: "Skorupa żółwia" },
+    Name { id: "squirrel_cache", en: "Squirrel's cache", simple: "Nuts hidden in leaves", ru: "Беличья кладовая", pl: "Spiżarnia wiewiórki" },
+    Name { id: "nuts", en: "Nuts", simple: "Nuts", ru: "Орехи", pl: "Orzechy" },
+    Name { id: "ostrich_nest", en: "Ostrich nest", simple: "Big bird's nest", ru: "Гнездо страуса", pl: "Gniazdo strusia" },
+    Name { id: "ostrich_egg", en: "Ostrich egg", simple: "Huge egg", ru: "Страусиное яйцо", pl: "Jajo strusia" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
@@ -1346,6 +1378,9 @@ pub const RECIPES: &[Name] = &[
     Name { id: "hide shield", en: "Hide shield", simple: "Leather shield", ru: "Щит, обтянутый кожей", pl: "Tarcza obciągnięta skórą" },
     Name { id: "bound shield", en: "Bound shield", simple: "Metal-rimmed shield", ru: "Окованный щит", pl: "Tarcza okuta" },
     Name { id: "club", en: "Club", simple: "Heavy stick", ru: "Дубина", pl: "Maczuga" },
+    // The turtle's shell and the ostrich's egg. See `types::BLOCK_TURTLE_SHELL`.
+    Name { id: "shell bowl", en: "Shell bowl", simple: "Bowl from a turtle shell", ru: "Миска из панциря", pl: "Miska ze skorupy" },
+    Name { id: "blown egg", en: "Blown egg", simple: "Six eggs and a shell jug", ru: "Выдутое яйцо", pl: "Wydmuszka" },
 ];
 
 #[cfg(test)]

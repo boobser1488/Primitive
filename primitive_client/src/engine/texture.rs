@@ -282,6 +282,28 @@ pub const ANIMAL_SHEETS: &[&str] = &[
     "animals/beaver.png",
     "animals/duck.png",
     "animals/frog.png",
+    // **The squirrel, the turtle, the six snakes and the ostrich, each a
+    // recolour of a cousin's sheet** (`tools/draw_wild_newcomers.py`), for the
+    // house rule above. The squirrel is the fox's coat gone to red squirrel
+    // with a cream belly and tufted ears; the turtle the frog's skin, olive,
+    // under a shell drawn in plates. A snake is the hide and the head and the
+    // little the head carries, and its *back* is the species: the grass
+    // snake plain olive with its two yellow patches in the ear slot, the
+    // adder grey with the black zigzag drawn down the hide, the sand viper
+    // sand-coloured and speckled with its horns, the cobra plain brown with
+    // the spectacles on the hood in the horn slot, the python blotched
+    // brown on tan, the rat snake a long dark olive. The ostrich is the
+    // fowl's plumage gone black, white plumes in the fur slot, and the bare
+    // pink-grey of its neck and legs in the snout and hoof slots.
+    "animals/squirrel.png",
+    "animals/turtle.png",
+    "animals/grass_snake.png",
+    "animals/adder.png",
+    "animals/sand_viper.png",
+    "animals/cobra.png",
+    "animals/python.png",
+    "animals/rat_snake.png",
+    "animals/ostrich.png",
 ];
 
 /// Which sheet a species wears, as a row of `ANIMAL_SHEETS`.
@@ -322,6 +344,15 @@ pub fn sheet_index(species: primitive_shared::animals::Species) -> usize {
         Species::Beaver => 22,
         Species::Duck => 23,
         Species::Frog => 24,
+        Species::Squirrel => 25,
+        Species::Turtle => 26,
+        Species::GrassSnake => 27,
+        Species::Adder => 28,
+        Species::SandViper => 29,
+        Species::Cobra => 30,
+        Species::Python => 31,
+        Species::RatSnake => 32,
+        Species::Ostrich => 33,
     }
 }
 
@@ -1096,6 +1127,12 @@ impl FaceLayers {
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
             return Some(self.extra(index));
+        }
+        // **An eggshell in the pack is an egg** (`types::JUG_SHELL`): the
+        // vessel is the jug, the picture is the ostrich's egg it was blown
+        // from -- a clay jug's icon would make the two jugs one in the pack.
+        if primitive_shared::types::is_shell_jug(block_id) {
+            return self.layer_for_item(primitive_shared::types::BLOCK_OSTRICH_EGG);
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id {
@@ -2362,6 +2399,10 @@ impl TextureManager {
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
             return self.extra_layers.get(index).copied();
+        }
+        // An eggshell is drawn as the egg: see `FaceLayers::layer_for_item`.
+        if primitive_shared::types::is_shell_jug(block_id) {
+            return self.layer_for_item(primitive_shared::types::BLOCK_OSTRICH_EGG);
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id {

@@ -700,6 +700,9 @@ pub fn voice_of(species: Species, cry: Cry) -> Option<Sfx> {
         (Species::Frog, Cry::Alarm) => return Some(Sfx::FloatPlop),
         _ => {}
     }
+    if let Some(sfx) = breath_of(species, cry) {
+        return Some(sfx);
+    }
     if let Some((lender, as_cry)) = throat_of(species, cry) {
         return voice_of(lender, as_cry);
     }
@@ -751,7 +754,7 @@ pub fn voice_of(species: Species, cry: Cry) -> Option<Sfx> {
 ///   which is in the deer's recordings but as one of three death cries, and
 ///   a slot plays its variants at random; an elk charging that sometimes
 ///   bellowed and sometimes bleated would be worse than one that barks.
-/// * **A duck is heard as the fowl**, lower: a bird calling on the water in
+/// * **A duck is heard as the fowl**, at its own size: a bird calling on the water in
 ///   short bursts all day, and a flock going up in alarm. Not the gull's,
 ///   which is the gull's own calm voice and alarm (`Sfx::GullCall`), and one
 ///   sound two species own is a gull on a pond in the woods.
@@ -772,7 +775,64 @@ fn throat_of(species: Species, cry: Cry) -> Option<(Species, Cry)> {
         (Species::Elk, cry) => Some((Species::Deer, cry)),
         (Species::Duck, cry) => Some((Species::Fowl, cry)),
         (Species::Beaver | Species::Frog, Cry::Hurt | Cry::Death) => Some((Species::Hare, cry)),
+        // **A squirrel scolds as the monkey chatters**, through the fowl's
+        // short bursts, higher: its calm voice and its alarm are one clip for
+        // the monkey's reason. Its wound and death are the hare's squeal, a
+        // small mammal's, at a squirrel's size.
+        (Species::Squirrel, Cry::Idle | Cry::Alarm) => Some((Species::Fowl, Cry::Alarm)),
+        (Species::Squirrel, Cry::Hurt | Cry::Death) => Some((Species::Hare, cry)),
+        // **The ostrich booms like a lion**: the cock's call is a deep roar
+        // with no breath in it, and people on the savanna have taken one for
+        // the other for as long as both have been heard -- so the ostrich
+        // borrows the lion's calm voice, higher for a smaller chest. Its
+        // wound and death are a bird's, the fowl's at an ostrich's size, which
+        // is as low as a borrowed voice goes.
+        (Species::Ostrich, Cry::Idle) => Some((Species::Lion, Cry::Idle)),
+        (Species::Ostrich, Cry::Hurt | Cry::Death) => Some((Species::Fowl, cry)),
         _ => None,
+    }
+}
+
+/// **What a snake, a turtle and an ostrich say that is not a throat**: breath,
+/// and the grass they go into.
+///
+/// * **The hiss is air**, forced out past a tongue -- a gust with no note in
+///   it, which is what `Sfx::Wind`'s short gust is, at a snake's size
+///   (`voice_pitch`). It is every snake's warning (`Cry::Threat`), the
+///   turtle's going into its shell (it breathes out to make room), and the
+///   ostrich's, which hisses at whoever is at its nest. Nothing was
+///   recorded or made for it: "a thing disturbed" is this bank's whole rule,
+///   and a hiss is the least of a thing disturbed there is.
+/// * **A snake going, and a snake struck, is the grass it moves through**:
+///   `Sfx::Rustle` played where it is, at its own size -- a snake has no
+///   voice to squeal with, and what a person hears of one leaving is the
+///   rustle off to the side.
+/// * **An ostrich bolting is its wings**: it runs with them half open for the
+///   turns, and the clatter of a bird's first wingbeats (`Sfx::WingBeats`) is
+///   that at a size nobody has heard a covey go up at.
+///
+/// Rejected: *a hiss made for the purpose*. The bank is recordings only, and
+/// it was made so by an order to delete everything synthesised (`SOURCES.md`);
+/// a gust of wind is a recording of air moving, which is what a hiss is.
+fn breath_of(species: Species, cry: Cry) -> Option<Sfx> {
+    match (species, cry) {
+        (s, Cry::Threat) if s.is_snake() => Some(Sfx::Wind),
+        (s, Cry::Alarm | Cry::Hurt | Cry::Death) if s.is_snake() => Some(Sfx::Rustle),
+        (Species::Turtle, Cry::Alarm | Cry::Hurt | Cry::Death) => Some(Sfx::Wind),
+        (Species::Ostrich, Cry::Threat) => Some(Sfx::Wind),
+        (Species::Ostrich, Cry::Alarm) => Some(Sfx::WingBeats),
+        _ => None,
+    }
+}
+
+/// The animal each borrowed breath was "recorded" at the size of, for
+/// `voice_pitch`: a gust and a rustle have no throat to scale, so they are
+/// scaled from the cobra's size, the middle of the snakes, and the wingbeats
+/// from the grouse's, whose sound they are.
+fn breath_size_of(sfx: Sfx) -> Species {
+    match sfx {
+        Sfx::WingBeats => Species::Fowl,
+        _ => Species::Cobra,
     }
 }
 
@@ -781,9 +841,9 @@ fn throat_of(species: Species, cry: Cry) -> Option<(Species, Cry)> {
 ///
 /// **A borrowed throat at the animal's own size.** A voice is a tube, and
 /// what it rings at goes as one over how long it is; how long it is goes as
-/// the animal, and the animal's size here is the box a blow lands in
-/// (`Species::half_extents`), measured off every model. So a borrowed cry is
-/// played at the cube root of the lender's volume over the borrower's -- a
+/// the animal, and the animal's size here is its bulk: every box of its model
+/// standing, added up. So a borrowed cry is
+/// played at the cube root of the lender's bulk over the borrower's -- a
 /// fox, under half the wolf's bulk, barks at 1.3 times the wolf's rate; an
 /// elk, near enough three deer in one, bleats at 0.7 of the deer's. The
 /// rustle through a bush already scales its pitch by the animal's size the
@@ -799,20 +859,36 @@ fn throat_of(species: Species, cry: Cry) -> Option<(Species, Cry)> {
 ///
 /// Rejected: a pitch per species written by hand. It is the same number for
 /// every cry an animal borrows, and a table of them is a table that says
-/// nothing about why a duck is lower than a hen -- where this says it is
-/// three hens' worth of bird.
+/// nothing about why an elk is lower than a deer -- where this says it is
+/// three deer's worth of animal.
+///
+/// **The bulk and not the box a blow lands in**, which it was: the hit box is
+/// the animal's furthest reach, and a hare's is two thirds ears. Measured
+/// that way a beaver -- five times a hare's weight -- squealed higher than
+/// the hare, the day the hit boxes were measured off the voxel models. Nor
+/// the trunk alone, which was tried and gives a grouse with a long tail and
+/// a short body the voice of a bird half its size.
 pub fn voice_pitch(species: Species, cry: Cry) -> f32 {
     // A tail brought down flat is a smaller, sharper blow than the body
     // `Splash` was recorded as: higher, and over sooner.
     if (species, cry) == (Species::Beaver, Cry::Alarm) {
         return BEAVER_SLAP_PITCH;
     }
+    let volume = |s: Species| -> f32 {
+        crate::logic::animal_model::parts(s)
+            .iter()
+            .filter(|part| part.gait.shown(false))
+            .map(|part| part.size[0] * part.size[1] * part.size[2])
+            .sum()
+    };
+    // A breath at the animal's size, from the size it stands for
+    // (`breath_size_of`).
+    if let Some(sfx) = breath_of(species, cry) {
+        let at = breath_size_of(sfx);
+        return (volume(at) / volume(species)).cbrt().clamp(VOICE_PITCH.0, VOICE_PITCH.1);
+    }
     let Some((lender, _)) = throat_of(species, cry) else {
         return 1.0;
-    };
-    let volume = |s: Species| {
-        let (x, y, z) = s.half_extents();
-        x * y * z
     };
     (volume(lender) / volume(species)).cbrt().clamp(VOICE_PITCH.0, VOICE_PITCH.1)
 }
@@ -2096,6 +2172,11 @@ mod tests {
             (Species::Elk, _) => Species::Deer,
             (Species::Duck, _) => Species::Fowl,
             (Species::Beaver | Species::Frog, Cry::Hurt | Cry::Death) => Species::Hare,
+            // ...and the squirrel and the ostrich, through theirs.
+            (Species::Squirrel, Cry::Idle | Cry::Alarm) => Species::Fowl,
+            (Species::Squirrel, _) => Species::Hare,
+            (Species::Ostrich, Cry::Idle) => Species::Lion,
+            (Species::Ostrich, _) => Species::Fowl,
             (other, _) => other,
         };
         let mut owner: HashMap<usize, Species> = HashMap::new();
@@ -2109,6 +2190,12 @@ mod tests {
                 };
                 assert!(all().contains(&sfx), "{} is not in the bank", sfx.file_name());
                 assert!(!clips(sfx).is_empty(), "{} has no recording", sfx.file_name());
+                // A breath is nobody's voice (`breath_of`): a gust, a rustle
+                // and a wingbeat are the world's sounds, heard where an animal
+                // is, and several animals may make them.
+                if !matches!(sfx, Sfx::Animal(..)) {
+                    continue;
+                }
                 if let Some(other) = owner.insert(sfx.index(), holder(species, cry)) {
                     assert_eq!(
                         other,
@@ -2125,6 +2212,11 @@ mod tests {
         // cow elk over her calf as well.
         for species in [Species::Boar, Species::Wolf, Species::Bear, Species::Lion, Species::Elk] {
             assert!(voice_of(species, Cry::Threat).is_some(), "a {} charges in silence", species.name());
+        }
+        // ...and everything that warns before it strikes says so: every
+        // snake hisses, and an ostrich at its nest.
+        for &species in Species::ALL.iter().filter(|s| s.is_snake() || **s == Species::Ostrich) {
+            assert_eq!(voice_of(species, Cry::Threat), Some(Sfx::Wind), "a {} warns in silence", species.name());
         }
     }
 
@@ -2149,10 +2241,19 @@ mod tests {
         higher(Species::Fox, Species::Wolf, Cry::Alarm);
         higher(Species::Deer, Species::Elk, Cry::Alarm);
         higher(Species::Deer, Species::Elk, Cry::Idle);
-        higher(Species::Fowl, Species::Duck, Cry::Idle);
+        // **A duck is drawn a grouse's size**, a box of a body on two legs
+        // with the same head, since the models were laid on the texel grid --
+        // so it is heard at a hen's pitch or a shade under, and never over.
+        // It used to be a third again as big and a third lower.
+        assert_eq!(voice_of(Species::Duck, Cry::Idle).map(|s| s.index()), voice_of(Species::Fowl, Cry::Idle).map(|s| s.index()));
+        assert!(voice_pitch(Species::Duck, Cry::Idle) <= voice_pitch(Species::Fowl, Cry::Idle), "a duck calls higher than a hen");
         higher(Species::Frog, Species::Hare, Cry::Death);
-        // A beaver's model is a hare's bulk laid long, so its squeal is only
-        // a shade under the hare's -- but never over it.
+        // ...and the newcomers': a squirrel scolds higher than the monkey whose
+        // chatter it shares, and a python hisses lower than an adder.
+        higher(Species::Squirrel, Species::Monkey, Cry::Alarm);
+        assert!(voice_pitch(Species::Python, Cry::Threat) * 1.1 < voice_pitch(Species::Adder, Cry::Threat), "a python hisses as high as an adder");
+        // A beaver's model is a hare's bulk and more, so its squeal is under
+        // the hare's -- never over it.
         assert!(voice_pitch(Species::Beaver, Cry::Hurt) <= 1.0, "a beaver squeals higher than a hare");
         for &species in Species::ALL {
             for cry in [Cry::Idle, Cry::Alarm, Cry::Threat, Cry::Hurt, Cry::Death] {

@@ -1296,6 +1296,20 @@ frog = "food/frog.png"
 # A beaver's dam: sticks every way through a packing of mud, the one block
 # in the world an animal lays (`types::BLOCK_BEAVER_DAM`).
 beaver_dam = "terrain/beaver_dam.png"
+# The squirrel's, the turtle's, the snakes' and the ostrich's, drawn by
+# `tools/draw_wild_newcomers.py` beside their sheets. The skeletons past the
+# thirty-second species share the one bone file (`types::BLOCK_BONES_5`), and
+# the three carcasses the hide's, as every carcass does: a carcass is drawn
+# from its animal's model and this picture is only its cracks.
+bones_5 = "hide/bone.png"
+carcass_ostrich = "food/hide.png"
+carcass_python = "food/hide.png"
+carcass_turtle = "food/hide.png"
+turtle_shell = "hide/turtle_shell.png"
+squirrel_cache = "terrain/squirrel_cache.png"
+nuts = "food/nuts.png"
+ostrich_nest = "terrain/ostrich_nest.png"
+ostrich_egg = "food/ostrich_egg.png"
 
 # Winter feed. **Both recoloured, neither drawn**: hay is the fibre's hank
 # and a haystack the straw pallet's stalks, each pushed from pale straw

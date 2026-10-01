@@ -132,7 +132,7 @@ fn fights(name: &str, faces: &[Face]) -> Vec<String> {
 /// blocks drawn as models in the world and in the hand, in each state that
 /// changes their shape, a raft in each rigging, and every animal standing,
 /// fallen at each stage and as bones.
-fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
+pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
     use primitive_shared::animals::Species;
     use primitive_shared::raft::{Body, Wind};
     let layers = FaceLayers::empty_for_test();
@@ -152,6 +152,10 @@ fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
         }
     }
     blocks.push((t::rack_with_hide(t::BLOCK_DRYING_RACK, true), "drying rack with a hide".to_string()));
+    // An ostrich's scrape with its whole clutch in it, and an eggshell set
+    // down: both drawn from their variant, which the bare id does not show.
+    blocks.push((t::ostrich_nest(t::OSTRICH_CLUTCH), "a full clutch in its scrape".to_string()));
+    blocks.push((t::BLOCK_JUG | t::JUG_SHELL, "eggshell jug".to_string()));
     // A hide frame is carried bare; its skin and the lacing run to it are
     // the boxes most likely to lie on each other, raw and cured.
     blocks.push((t::hide_frame_showing(t::BLOCK_HIDE_FRAME, true, false), "hide frame with a raw skin".to_string()));

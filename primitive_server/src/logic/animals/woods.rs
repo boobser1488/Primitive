@@ -74,6 +74,13 @@ pub enum Edit {
     Forage((i32, i32, i32)),
     /// A fox ate into a carcass lying in this cell: one cut's worth goes.
     Gnaw((i32, i32, i32)),
+    /// A squirrel buried nuts in this cell of the forest floor (`hoard`).
+    Cache((i32, i32, i32)),
+    /// ...and dug a cache up again, in winter, and ate it.
+    Dig((i32, i32, i32)),
+    /// A flock of ostriches scraped a nest here and laid this many eggs in it
+    /// (`ostrich`).
+    Nest((i32, i32, i32), u8),
 }
 
 /// What a fox has in its jaws.
@@ -222,6 +229,13 @@ pub(super) fn swim_pace(species: Species) -> f32 {
         Species::Beaver => 1.35,
         Species::Frog => 0.8,
         Species::Elk => 0.55,
+        // **A turtle is quick in the water** and nowhere else: its own walk is
+        // a third of a block a second, and the water is where it goes when it
+        // has the chance. A grass snake swims with its head up at its walk,
+        // and a python as well as it moves anywhere.
+        Species::Turtle => 2.5,
+        Species::GrassSnake => 1.0,
+        Species::Python => 1.5,
         _ => WADE_SPEED,
     }
 }
@@ -247,6 +261,8 @@ pub(super) fn provoke_range(animal: &Animal) -> f32 {
     match animal.species {
         Species::Elk if animal.young.is_some() => DEFEND_RANGE,
         Species::Bear if animal.guard_for > 0.0 => GUARD_RANGE,
+        // ...and an ostrich on its watch at the nest: see `ostrich`.
+        Species::Ostrich if super::ostrich::guarding(animal) => super::ostrich::NEST_GUARD,
         species => species.provoke_range(),
     }
 }
@@ -1467,10 +1483,23 @@ mod tests {
             let duck = animals.find(id).expect("duck");
             if let EntityKind::Animal { attitude, .. } = duck.state().kind {
                 dabbled |= attitude == Attitude::Feeding && duck.afloat;
+                // Its wings stay shut on the water, bob or no bob, unless it
+                // is going somewhere by air: a duck flies home.
+                let going = matches!(duck.mind, Mind::Flee | Mind::Homing | Mind::Soar);
+                assert!(attitude != Attitude::Flying || going, "a duck bobbing on its pond at {:?} has its wings open ({:?})", duck.at(), duck.mind);
             }
         }
+        // **Afloat in the last second, not on the last tick**: a duck sits on
+        // the water with its middle at the surface and bobs, and at the top of
+        // a bob its middle is out of it (`plunge`'s note) -- the last tick is
+        // as likely to be a bob as not.
+        let mut afloat = false;
+        for _ in 0..20 {
+            animals.step(&world, &far_off(), 0.05, NOON);
+            afloat |= animals.find(id).expect("duck").afloat;
+        }
         let duck = animals.find(id).expect("duck");
-        assert!(duck.afloat, "the duck is not on the water");
+        assert!(afloat, "the duck is not on the water");
         assert!(duck.at().0 > 4.0, "the duck walked out of its pond");
         let middle = duck.at().1 + Species::Duck.height() * 0.5;
         assert!((20.8..22.4).contains(&middle), "the duck floats at {middle:.2}, not at the surface");

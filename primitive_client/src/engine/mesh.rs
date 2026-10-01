@@ -1877,6 +1877,8 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
             t::block_kind(id),
             t::BLOCK_NEST
                 | t::BLOCK_NEST_EGGS
+                // ...and an ostrich's scrape, a rim and the eggs in it.
+                | t::BLOCK_OSTRICH_NEST
                 // A cairn is three stones and the air between them.
                 | t::BLOCK_CAIRN
                 // ...and a blaze is a shaving off one face of a trunk.
@@ -3897,6 +3899,19 @@ pub fn build_mesh(
                     }
 
 
+                    // ...and an ostrich's scrape, sand and eggs: see
+                    // `ostrich_nest_block`.
+                    if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_OSTRICH_NEST {
+                        ostrich_nest_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
                     // A nest is a bowl of twigs with eggs in it, and both
                     // halves are model rather than tile: see `nest_block`.
                     if matches!(
@@ -6091,45 +6106,64 @@ pub(crate) fn jug_block(
     indices: &mut Vec<u32>,
 ) {
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let clay = textures.layer_for_face(block, 0);
     let shadow = textures.layer_for_face(primitive_shared::types::BLOCK_BASALT, 0);
+    // **An eggshell set down is an egg** (`types::JUG_SHELL`): the vessel is
+    // the jug, the thing on the table is an ostrich's shell standing on its
+    // end with the hole it was blown through at the top.
+    if primitive_shared::types::is_shell_jug(block) {
+        let shell = textures.layer_for_face(primitive_shared::types::BLOCK_OSTRICH_EGG, 0);
+        for (from, to) in SHELL {
+            push_box(at, from, to, 0, shell, true, sky, block_light, vertices, indices);
+        }
+        push_box(at, [7.0, 8.0, 7.0], [9.0, 9.0, 9.0], 0, shadow, true, sky, block_light, vertices, indices);
+        return;
+    }
+    let clay = textures.layer_for_face(block, 0);
     let quarters = turned_from_north(primitive_shared::types::block_facing(block));
-    const CLAY: [([f32; 3], [f32; 3]); 12] = [
+    // **On the texel grid** (`on_the_grid`, `logic::voxel_grid`): the belly
+    // eight across and the lip a ring a texel wider than the neck. The neck
+    // is a ring too, round the dark of the mouth, so the dark is the only
+    // face over the middle -- a solid neck with the dark laid on it would put
+    // two tops in one plane, and a dark a hair over the neck was the quarter
+    // of a sixteenth this pass took out of every model.
+    const CLAY: [([f32; 3], [f32; 3]); 14] = [
         // The foot, narrower than the belly so the jug is not a tube.
         ([5.0, 0.0, 5.0], [11.0, 1.0, 11.0]),
-        // The lower belly, rounding out...
-        ([4.0, 1.0, 4.0], [12.0, 2.5, 12.0]),
-        // ...the belly, which is the widest part of it...
-        ([3.5, 2.5, 3.5], [12.5, 6.0, 12.5]),
+        // The belly, which is the widest part of it...
+        ([4.0, 1.0, 4.0], [12.0, 6.0, 12.0]),
         // ...and the shoulder, drawing in.
-        ([4.5, 6.0, 4.5], [11.5, 7.5, 11.5]),
-        // The neck.
-        ([6.0, 7.5, 6.0], [10.0, 8.5, 10.0]),
-        // The lip: a ring round a two-sixteenth opening, the long sides
-        // across the whole width and the short ones between them, so no
-        // two of its boxes share a plane.
-        ([5.5, 8.5, 5.5], [10.5, 10.0, 7.0]),
-        ([5.5, 8.5, 9.0], [10.5, 10.0, 10.5]),
-        ([5.5, 8.5, 7.0], [7.0, 10.0, 9.0]),
-        ([9.0, 8.5, 7.0], [10.5, 10.0, 9.0]),
+        ([5.0, 6.0, 5.0], [11.0, 7.0, 11.0]),
+        // The neck: a ring round the mouth, the long sides across the whole
+        // width and the short ones between them, so no two of its boxes
+        // share a plane.
+        ([6.0, 7.0, 6.0], [10.0, 8.0, 7.0]),
+        ([6.0, 7.0, 9.0], [10.0, 8.0, 10.0]),
+        ([6.0, 7.0, 7.0], [7.0, 8.0, 9.0]),
+        ([9.0, 7.0, 7.0], [10.0, 8.0, 9.0]),
+        // The lip: the same ring a texel wider and two tall, round a
+        // two-sixteenth opening.
+        ([5.0, 8.0, 5.0], [11.0, 10.0, 7.0]),
+        ([5.0, 8.0, 9.0], [11.0, 10.0, 11.0]),
+        ([5.0, 8.0, 7.0], [7.0, 10.0, 9.0]),
+        ([9.0, 8.0, 7.0], [11.0, 10.0, 9.0]),
         // The handle: an arm out of the neck, a grip standing off the
         // belly, and a short foot back into it low down. A whole sixteenth
         // of daylight between grip and belly: the first draft left half
         // of one, and photographed from a step away the handle was a lump
         // on the jug's side.
-        ([10.0, 7.5, 7.25], [14.5, 8.5, 8.75]),
-        ([13.5, 3.5, 7.25], [14.5, 7.5, 8.75]),
-        ([12.5, 3.5, 7.25], [13.5, 4.5, 8.75]),
+        ([10.0, 7.0, 7.0], [14.0, 8.0, 9.0]),
+        ([13.0, 3.0, 7.0], [14.0, 7.0, 9.0]),
+        ([12.0, 3.0, 7.0], [13.0, 4.0, 9.0]),
     ];
     for (from, to) in CLAY {
         push_box(at, from, to, quarters, clay, true, sky, block_light, vertices, indices);
     }
-    // The dark in the mouth, a quarter of a sixteenth above the neck's top
-    // so the two never share a plane facing the same way.
+    // The dark in the mouth, down in the neck's ring: the one face over the
+    // middle of the jug, a texel under the neck's top and two under the rim.
     push_box(
         at,
-        [7.0, 8.5, 7.0],
-        [9.0, 8.75, 9.0],
+        [7.0, 7.0, 7.0],
+        [9.0, 8.0, 9.0],
         quarters,
         shadow,
         true,
@@ -6138,6 +6172,64 @@ pub(crate) fn jug_block(
         vertices,
         indices,
     );
+}
+
+/// An ostrich's eggshell standing on its end, in sixteenths: wider in the
+/// middle than at either end, and a ring round the blown hole at the top so
+/// the dark in it is the one face over the middle (the jug's neck's reason).
+/// No turn: an egg has no handle and no front.
+const SHELL: [([f32; 3], [f32; 3]); 7] = [
+    ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0]),
+    ([5.0, 1.0, 5.0], [11.0, 6.0, 11.0]),
+    ([6.0, 6.0, 6.0], [10.0, 8.0, 10.0]),
+    ([6.0, 8.0, 6.0], [10.0, 9.0, 7.0]),
+    ([6.0, 8.0, 9.0], [10.0, 9.0, 10.0]),
+    ([6.0, 8.0, 7.0], [7.0, 9.0, 9.0]),
+    ([9.0, 8.0, 7.0], [10.0, 9.0, 9.0]),
+];
+
+/// **An ostrich's scrape**: a ring of kicked-up sand round a hollow, and in
+/// it the eggs that are left (`types::eggs_in_nest`), each as big as a
+/// person's two fists -- which is what makes five of them a find and one of
+/// them a meal for a camp.
+///
+/// On the texel grid, two sixteenths tall, the twig nest's row: the rim is
+/// four bars round a floor that sits inside them (no two faces in a plane),
+/// and the eggs stand on the floor, each a block of shell a texel narrower at
+/// the top. Laid out in a ring in the order they are taken, so the scrape
+/// empties from one side and a half-robbed nest reads as one.
+pub(crate) fn ostrich_nest_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let sand = textures.layer_for_face(block, 0);
+    const RIM: [([f32; 3], [f32; 3]); 4] = [
+        ([1.0, 0.0, 1.0], [15.0, 2.0, 3.0]),
+        ([1.0, 0.0, 13.0], [15.0, 2.0, 15.0]),
+        ([1.0, 0.0, 3.0], [3.0, 2.0, 13.0]),
+        ([13.0, 0.0, 3.0], [15.0, 2.0, 13.0]),
+    ];
+    for (from, to) in RIM {
+        push_box(at, from, to, 0, sand, true, sky, block_light, vertices, indices);
+    }
+    push_box(at, [3.0, 0.0, 3.0], [13.0, 1.0, 13.0], 0, sand, true, sky, block_light, vertices, indices);
+    let shell = textures.layer_for_face(primitive_shared::types::BLOCK_OSTRICH_EGG, 0);
+    // Where the eggs lie, by the corner of each one's foot: a ring of four
+    // and one in the middle, which is the last taken.
+    const EGGS: [[f32; 2]; 5] = [[4.0, 4.0], [9.0, 4.0], [4.0, 9.0], [9.0, 9.0], [6.0, 6.0]];
+    let eggs = usize::from(primitive_shared::types::eggs_in_nest(block)).min(EGGS.len());
+    for &[x, z] in EGGS.iter().take(eggs) {
+        // The middle one sits a texel up on the others' shoulders' height so
+        // its sides are clear of theirs; the ring sits on the floor.
+        let foot = if (x, z) == (6.0, 6.0) { 2.0 } else { 1.0 };
+        push_box(at, [x, foot, z], [x + 3.0, foot + 3.0, z + 3.0], 0, shell, true, sky, block_light, vertices, indices);
+        push_box(at, [x + 1.0, foot + 3.0, z + 1.0], [x + 2.0, foot + 4.0, z + 2.0], 0, shell, true, sky, block_light, vertices, indices);
+    }
 }
 
 /// A water barrel: four walls of staves, two hoops standing proud of
@@ -6672,7 +6764,14 @@ fn bunch_point(away: (i32, i32), along: f32, across: f32, up: f32) -> [f32; 3] {
 /// so no two of the three boxes share a plane -- a shared plane is two
 /// surfaces the depth buffer cannot tell apart (see `BITE`).
 fn nut_boxes(centre: [f32; 3], radius: f32) -> [([f32; 3], [f32; 3]); 3] {
-    let (long, wide, narrow) = (radius, radius * 0.74, radius * 0.62);
+    // **Whole texels, each a texel apart**: three boxes whose half-sizes are
+    // three different whole numbers of sixteenths, about a middle on the grid,
+    // so the rounding every box goes through (`on_the_grid`) cannot put two of
+    // their faces in one plane -- which is what rounding 3.4, 2.5 and 2.1 did.
+    // Six across, four and two: the smallest ball three boxes make.
+    let long = radius.round().max(3.0);
+    let (wide, narrow) = (long - 1.0, long - 2.0);
+    let centre = centre.map(f32::round);
     let spread = |e: [f32; 3]| {
         (
             [centre[0] - e[0], centre[1] - e[1], centre[2] - e[2]],
@@ -6731,14 +6830,22 @@ fn bark_beside(away: (i32, i32), slices: &[primitive_shared::palm::TrunkSlice], 
 /// which pressed the low nut to a slice above it and left it a sixteenth off
 /// its own.
 fn bunch_nuts(away: (i32, i32), slices: &[primitive_shared::palm::TrunkSlice]) -> [([f32; 3], f32); 3] {
-    // (across, up, radius, how deep into the bark), in sixteenths.
-    // The low nut sits between and under the other two, as low as the upper
-    // half of the cell lets it; at 9.2 its top would share a plane with the
-    // bottom of the second nut's flat box.
-    const NUTS: [(f32, f32, f32, f32); 3] = [(-2.7, 11.8, 2.5, 0.25), (2.6, 12.3, 2.4, 0.35), (0.2, 9.1, 2.6, 0.5)];
-    NUTS.map(|(across, up, radius, depth)| {
-        let (face, shift) = bark_beside(away, slices, up - radius, up + radius);
-        (bunch_point(away, face + radius - depth, across + shift, up), radius)
+    // (across, up, how far out from the bark), in sixteenths. The low nut
+    // sits between and under the other two, as low as the upper half of the
+    // cell lets it.
+    //
+    // **On the texel grid, each nut three texels in radius** (`nut_boxes`),
+    // every one pressed to the bark. Nuts whose middles are a whole number of
+    // texels apart share the planes of their boxes wherever they share a
+    // number, and two that overlap must keep every plane of one off the
+    // other's: five texels either side of the middle for the upper pair and
+    // three under them for the low one is the layout, found by trying them
+    // all, in which none of them meet.
+    const NUTS: [(f32, f32, f32); 3] = [(-5.0, 13.0, 0.0), (5.0, 13.0, 0.0), (0.0, 10.0, 0.0)];
+    const RADIUS: f32 = 3.0;
+    NUTS.map(|(across, up, out)| {
+        let (face, shift) = bark_beside(away, slices, up - RADIUS, up + RADIUS);
+        (bunch_point(away, face.round() + RADIUS + out, (across + shift).round(), up), RADIUS)
     })
 }
 
@@ -6780,7 +6887,7 @@ pub(crate) fn coconut_block(
     indices: &mut Vec<u32>,
 ) {
     let husk = textures.layer_for_face(primitive_shared::types::BLOCK_PALM_COCONUTS, 0);
-    for (from, to) in nut_boxes([8.0, 3.4, 8.0], 3.4) {
+    for (from, to) in nut_boxes([8.0, 3.0, 8.0], 3.0) {
         push_box(at, from, to, 0, husk, true, light & 0x0F, (light >> 4) & 0x0F, vertices, indices);
     }
 }
@@ -6949,15 +7056,24 @@ pub(crate) fn rack_block(
         return;
     }
     if let RackColumns::Whole(near, far) = columns {
+        // **The poles are a sixteenth longer than the frame at each end**
+        // (y -1..33 in the model): a pole leaned twelve degrees out lifts its
+        // end by a third of a sixteenth and tips its foot, so one cut to the
+        // frame's own 0..32 stood its corner half a pixel off the ground --
+        // and its splayed foot, now inside the two cells, became "the front
+        // of the rack" to the scenario that holds the frame a body stops at
+        // to the frame it sees
+        // (`walking_into_a_two_by_two_rack_stops_where_the_rack_is_drawn_and_it_is_drawn_once`).
+        // A foot is brushed past on purpose (`types::collision_depth`); it is
+        // planted, a whole number of texels long on its own axis.
         let model = crate::logic::models::prop(crate::logic::models::Prop::DryingRack2x2);
         push_prop(at, model, quarters, false, Hinged::Whole, |_| 0, 0, textures, light, vertices, indices);
         // ...and what hangs under each ridge, the things themselves, so a
         // ridge of red strips turning dark from the far end is what a player
         // sees from across the camp (`rack::columns_showing`). Each column
-        // keeps clear of the poles that cross at its end (x 1.2..4.4 and
-        // 27.6..30.8) and of the joint in the middle; the far ridge sits
-        // 0.15 higher than the near one, and what hangs from it with it.
-        for (goods, x0, ridge) in [(near, 5.0, 25.2), (far, 17.0, 25.35)] {
+        // keeps clear of the poles that cross at its end and of the joint in
+        // the middle, under a ridge whose underside is at 25 sixteenths.
+        for (goods, x0, ridge) in [(near, 5.0, 25.0), (far, 17.0, 25.0)] {
             hang_goods(at, goods, x0, ridge, quarters, textures, light, vertices, indices);
         }
         return;
@@ -7029,7 +7145,13 @@ impl Dress {
 /// A swatch is laid on after `push_box` has built the box, so the winding,
 /// the turned face index and the hair's growth (`BITE`) are that function's
 /// and nothing here can get them wrong: only the texture coordinate of each
-/// face is moved, each face's own range squeezed into the swatch.
+/// face is moved -- to a piece of the swatch the face's own size, from the
+/// swatch's first whole texel (`relief::Hung::swatch` is pulled half a texel
+/// in from the picture's hole-free rectangle). **A piece, not a squeeze**:
+/// the swatch used to be stretched over every face whatever its size, a
+/// thing no other face in the game does (`logic::voxel_grid`). A face longer
+/// than the swatch runs on into the picture past it, which is the good's own
+/// colours; the goods are hung small enough that it rarely does.
 #[allow(clippy::too_many_arguments)]
 fn push_dressed(
     at: [f32; 3],
@@ -7048,82 +7170,15 @@ fn push_dressed(
     };
     let first = vertices.len();
     push_box(at, from, to, quarters, layer, cropped, sky, block_light, vertices, indices);
-    let Some([u0, v0, u1, v1]) = swatch else {
+    let Some([u0, v0, _, _]) = swatch else {
         return;
     };
+    let start = [u0, v0].map(|c| (c * 16.0).floor() / 16.0);
     for quad in vertices[first..].chunks_exact_mut(4) {
         let uvs = [0, 1, 2, 3].map(|k| quad[k].uv());
         let low = [0, 1].map(|a| uvs.iter().map(|uv| uv[a]).fold(f32::MAX, f32::min));
-        let high = [0, 1].map(|a| uvs.iter().map(|uv| uv[a]).fold(f32::MIN, f32::max));
         for (vertex, uv) in quad.iter_mut().zip(uvs) {
-            let along = |a: usize| if high[a] > low[a] { (uv[a] - low[a]) / (high[a] - low[a]) } else { 0.5 };
-            *vertex = vertex.with_fine_uv([u0 + (u1 - u0) * along(0), v0 + (v1 - v0) * along(1)]);
-        }
-    }
-}
-
-/// A picture's silhouette hung by its tail (`relief::Hung`): stood on end
-/// in the plane of the ridge, turned so its long axis hangs plumb, and
-/// mirrored through that plane into a solid -- a pebble's relief has no
-/// underside, since it lies on one.
-///
-/// `hang` is where the tail is, in the model's sixteenths; `scale` is
-/// sixteenths a texel.
-///
-/// **The face index is read off the winding of what is emitted**, not
-/// turned by a table: a silhouette hung plumb is turned by whatever angle
-/// its picture was drawn at, which no quarter-turn table holds, and the
-/// shader makes the light's direction out of that index. Snapped to the
-/// nearest of six, which is all a light word says (`item_model::nearest_face`).
-#[allow(clippy::too_many_arguments)]
-fn push_hung_silhouette(
-    at: [f32; 3],
-    hung: &crate::engine::relief::Hung,
-    layer: u32,
-    hang: [f32; 3],
-    scale: f32,
-    quarters: u32,
-    light: u8,
-    vertices: &mut Vec<Vertex>,
-    indices: &mut Vec<u32>,
-) {
-    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let [dx, dy] = hung.down;
-    // In the picture x runs right and y down; `down` goes to -Y, and the
-    // axis across it to X by (dy, -dx), which is the choice that keeps the
-    // picture's winding: the map from (x, height, y) to (X, Y, Z) has
-    // determinant dx^2 + dy^2 = 1 for the front half and -1 for the mirror.
-    let place = |[x, h, y]: [f32; 3], side: f32| -> [f32; 3] {
-        let (px, py) = (x - hung.tail[0], y - hung.tail[1]);
-        let model = [
-            hang[0] + scale * (px * dy - py * dx),
-            hang[1] - scale * (px * dx + py * dy),
-            hang[2] + side * scale * h,
-        ];
-        let (cx, cz) = (model[0] / 16.0 - 0.5, model[2] / 16.0 - 0.5);
-        let (rx, rz) = match quarters % 4 {
-            1 => (cz, -cx),
-            2 => (-cx, -cz),
-            3 => (-cz, cx),
-            _ => (cx, cz),
-        };
-        [at[0] + rx + 0.5, at[1] + model[1] / 16.0, at[2] + rz + 0.5]
-    };
-    for side in [1.0f32, -1.0] {
-        for facet in &hung.relief.drawn {
-            let mut corners = [0, 1, 2, 3].map(|k| (place(facet.corners[k], side), facet.uv[k]));
-            if side < 0.0 {
-                // A mirror turns every quad inside out; run it the other way.
-                corners.reverse();
-            }
-            let p = |k: usize| glam::Vec3::from_array(corners[k].0);
-            let face = crate::engine::item_model::nearest_face((p(1) - p(0)).cross(p(2) - p(1)));
-            let packed = pack_light(sky, block_light, 3, face);
-            let base = vertices.len() as u32;
-            for (corner, uv) in corners {
-                vertices.push(Vertex::new(corner, [0.0, 0.0], layer, packed).with_fine_uv(uv));
-            }
-            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            *vertex = vertex.with_fine_uv([start[0] + (uv[0] - low[0]), start[1] + (uv[1] - low[1])]);
         }
     }
 }
@@ -7141,11 +7196,19 @@ fn push_hung_silhouette(
 ///
 /// * **a hide or leather** is thrown over the ridge, one side longer than
 ///   the other -- still the stretched hide the lone frame shows;
-/// * **meat** is strips draped over the ridge, four to a column, of four
+/// * **meat** is strips draped over the ridge, three to a column, of three
 ///   lengths, since a haunch is cut into strips to be dried;
-/// * **fish and fronds** hang by the tail from a cord looped round the
-///   ridge, three to a column, each its own silhouette (`relief::Hung`);
+/// * **fish** hang by the tail from a cord looped round the ridge, three to a
+///   column, and **fronds** two, each built of boxes;
 /// * **peat** is two sods hung on cords.
+///
+/// **All of it on the texel grid** (`logic::voxel_grid`). The fish and the
+/// fronds were their own silhouettes, cut out of their pictures and hung
+/// plumb at half a sixteenth a texel: a picture drawn corner to corner turned
+/// half a right angle, every texel of it a quarter of a pixel. A fish of
+/// boxes -- a fin, a body, a head -- wearing the picture's own colours reads
+/// as a fish from across the camp and is made of the voxels everything else
+/// is.
 ///
 /// Raw on one column and cured on the other still reads from across the
 /// camp (`rack::columns_showing`): strips of red beside strips of brown.
@@ -7165,35 +7228,35 @@ fn hang_goods(
     let Some(Some(item)) = primitive_shared::rack::HANGING.get(goods as usize).copied() else {
         return;
     };
-    // The ridge is a pole a sixteenth and a half thick across z 7.25..8.75
-    // (`misc/drying_rack_2x2.bbmodel`); what is thrown over it lies a
-    // hair clear of its faces, and what is tied to it loops round them.
-    const RIDGE_THICK: f32 = 1.5;
+    // The ridge is a pole two sixteenths square across z 7..9
+    // (`misc/drying_rack_2x2.bbmodel`), its underside at `ridge`.
+    const RIDGE_THICK: f32 = 2.0;
     let top = ridge + RIDGE_THICK;
-    // Thrown over the ridge: a sheet down each side and a fold over the top,
-    // the fold bigger than the sheets every way by more than the depth buffer
-    // needs to keep two faces apart (`model_overlap::CLEARANCE`): a hair less
-    // and the fold and the sheet under it boil where they meet.
-    let drape = |from: f32, to: f32, front: f32, back: f32, thick: f32, dress: Dress, v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
-        let (near, far) = (7.15 - thick, 8.85 + thick);
-        push_dressed(at, [from, front, near], [to, top + 0.3, near + thick], quarters, dress, light, v, i);
-        push_dressed(at, [from, back, far - thick], [to, top + 0.3, far], quarters, dress, light, v, i);
-        push_dressed(at, [from - 0.2, top, near - 0.2], [to + 0.2, top + thick, far + 0.2], quarters, dress, light, v, i);
+    // Thrown over the ridge: a sheet down each side, a texel off the ridge's
+    // faces, and a fold over its top that runs out over both sheets. The
+    // sheets' tops meet the fold's underside and their outer faces its ends,
+    // so every face is either in the open or flush with one pointing the
+    // other way (`model_overlap`).
+    let drape = |from: f32, to: f32, front: f32, back: f32, dress: Dress, v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
+        push_dressed(at, [from, front, 6.0], [to, top, 7.0], quarters, dress, light, v, i);
+        push_dressed(at, [from, back, 9.0], [to, top, 10.0], quarters, dress, light, v, i);
+        push_dressed(at, [from, top, 6.0], [to, top + 1.0, 10.0], quarters, dress, light, v, i);
     };
-    // A cord from the ridge down to `low` at `z`, looped round the ridge at
-    // `x`. It runs down the middle of what it holds, so its faces are inside
-    // the thing rather than a hair off the thing's own.
+    // A cord from the ridge down to `low`, at `x`, and a loop of it round the
+    // ridge: a texel square, running down the middle of what it holds. The
+    // loop reaches a texel under the ridge, so a cord is at least two long or
+    // it is all loop.
     let cord = Dress::of(t::BLOCK_CORD, None, textures);
-    let tie = |x: f32, low: f32, z: f32, v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
-        push_dressed(at, [x - 0.2, low, z - 0.2], [x + 0.2, ridge, z + 0.2], quarters, cord, light, v, i);
-        push_dressed(at, [x - 0.4, ridge - 0.25, 7.0], [x + 0.4, top + 0.25, 9.0], quarters, cord, light, v, i);
+    let tie = |x: f32, low: f32, v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
+        push_dressed(at, [x, low, 8.0], [x + 1.0, ridge - 1.0, 9.0], quarters, cord, light, v, i);
+        push_dressed(at, [x, ridge - 1.0, 6.0], [x + 1.0, top + 1.0, 10.0], quarters, cord, light, v, i);
     };
 
     match t::block_kind(item) {
         // The stretched hide the lone frame wears, drawn for its slab and so
         // worn uncropped (`Material::StretchedHide`).
-        t::BLOCK_HIDE => drape(x0 + 0.5, x0 + 9.5, 17.0, 19.5, 0.6, Dress::Material(textures.layer_for_face(t::BLOCK_HIDE, 0), false), vertices, indices),
-        t::BLOCK_LEATHER => drape(x0 + 0.5, x0 + 9.5, 17.5, 19.0, 0.6, Dress::of(item, None, textures), vertices, indices),
+        t::BLOCK_HIDE => drape(x0 + 1.0, x0 + 9.0, 17.0, 19.0, Dress::Material(textures.layer_for_face(t::BLOCK_HIDE, 0), false), vertices, indices),
+        t::BLOCK_LEATHER => drape(x0 + 1.0, x0 + 9.0, 18.0, 19.0, Dress::of(item, None, textures), vertices, indices),
         t::BLOCK_RAW_MEAT
         | t::BLOCK_DRIED_MEAT
         | t::BLOCK_SALTED_MEAT
@@ -7202,50 +7265,51 @@ fn hang_goods(
             // is cut open to -- and the cured kinds only their icons.
             let material = (t::block_kind(item) == t::BLOCK_RAW_MEAT).then_some((t::BLOCK_RAW_MEAT, true));
             let dress = Dress::of(item, material, textures);
-            // Four lengths, so the strips read as cut by hand and not as a
-            // comb; the back halves a little shorter, as a strip thrown
-            // over a pole falls.
-            const STRIPS: [(f32, f32); 4] = [(0.8, 18.6), (3.2, 20.2), (5.6, 17.9), (8.0, 19.4)];
+            // Three lengths, so the strips read as cut by hand and not as a
+            // comb, two texels wide with a texel of air between.
+            const STRIPS: [(f32, f32); 3] = [(1.0, 19.0), (4.0, 20.0), (7.0, 18.0)];
             for (dx, low) in STRIPS {
-                drape(x0 + dx, x0 + dx + 1.6, low, low + 1.6, 0.5, dress, vertices, indices);
+                drape(x0 + dx, x0 + dx + 2.0, low, low + 1.0, dress, vertices, indices);
             }
         }
-        // **Hay hangs as the sods do**: two hanks, each on its cord. Its
-        // picture is a hank of fibre, drawn wider than the three and a third
-        // between the silhouettes' cords, and hung by its tail it stood out of
-        // its column and through its neighbours (`model_overlap`); tied as a
-        // bundle it is the shape a hank of drying grass has anyway.
+        // **Hay hangs as the sods do**: two hanks, each on its cord.
         t::BLOCK_PEAT | t::BLOCK_DRIED_PEAT | t::BLOCK_HAY => {
             let material = (t::block_kind(item) == t::BLOCK_PEAT).then_some((t::BLOCK_PEAT, true));
             let dress = Dress::of(item, material, textures);
             // Two sods, each on its own cord, at two heights.
-            for (dx, cord_length) in [(2.6, 1.6), (7.4, 2.6)] {
+            for (dx, cord_length) in [(2.0, 2.0), (7.0, 3.0)] {
                 let x = x0 + dx;
                 let low = ridge - cord_length;
-                tie(x, low - 0.3, 8.0, vertices, indices);
-                push_dressed(at, [x - 1.8, low - 3.2, 6.8], [x + 1.8, low, 9.2], quarters, dress, light, vertices, indices);
+                tie(x, low, vertices, indices);
+                push_dressed(at, [x - 1.0, low - 3.0, 7.0], [x + 2.0, low, 10.0], quarters, dress, light, vertices, indices);
             }
         }
-        // Fish, fronds, and whatever a later row adds: the thing's own
-        // silhouette, hung by its tail. Three to a column, the middle one
-        // lower and hung a little behind the other two: a fish is up to
-        // three and a half sixteenths across once its slant is taken out,
-        // wider than the three and a third between cords, and two fish
-        // overlapping in one plane are two faces the depth buffer cannot
-        // tell apart (`model_overlap`).
-        _ => {
-            let Some(hung) = textures.hung(item) else {
-                return;
-            };
-            let layer = hung_picture(item, textures);
-            // Half a sixteenth a texel: a fish drawn corner to corner of its
-            // picture hangs a little over half a block long.
-            const SCALE: f32 = 0.5;
-            for (dx, cord_length, z) in [(1.7, 0.9, 8.0), (5.0, 2.0, 8.4), (8.3, 1.3, 8.0)] {
+        // Fronds: two long ribbons of the frond, each on a cord.
+        t::BLOCK_KELP_FROND | t::BLOCK_DRIED_KELP => {
+            let dress = Dress::of(item, None, textures);
+            for (dx, cord_length, length) in [(2.0, 2.0, 9.0), (6.0, 3.0, 8.0)] {
                 let x = x0 + dx;
                 let tail = ridge - cord_length;
-                tie(x, tail - 0.4, z, vertices, indices);
-                push_hung_silhouette(at, hung, layer, [x, tail, z], SCALE, quarters, light, vertices, indices);
+                tie(x, tail, vertices, indices);
+                push_dressed(at, [x - 1.0, tail - length, 8.0], [x + 2.0, tail, 9.0], quarters, dress, light, vertices, indices);
+            }
+        }
+        // Fish, and whatever a later row adds: hung by the tail, three to a
+        // column at three heights. A fin, a body and a head, each a texel
+        // narrower than the one above it is wide, so no two of them share a
+        // side.
+        _ => {
+            let dress = Dress::of(item, None, textures);
+            for (dx, cord_length) in [(1.0, 2.0), (4.0, 4.0), (7.0, 3.0)] {
+                let x = x0 + dx;
+                let tail = ridge - cord_length;
+                tie(x + 1.0, tail, vertices, indices);
+                // The tail fin, three wide and a texel thick.
+                push_dressed(at, [x, tail - 2.0, 8.0], [x + 3.0, tail, 9.0], quarters, dress, light, vertices, indices);
+                // The body, three wide and two thick.
+                push_dressed(at, [x, tail - 7.0, 7.0], [x + 3.0, tail - 2.0, 9.0], quarters, dress, light, vertices, indices);
+                // The head, a texel narrower all round below it.
+                push_dressed(at, [x + 1.0, tail - 9.0, 7.0], [x + 2.0, tail - 7.0, 9.0], quarters, dress, light, vertices, indices);
             }
         }
     }
@@ -7297,7 +7361,7 @@ pub(crate) fn log_pile_block(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
 ) {
-    use primitive_shared::pit::{pile_log_boxes, PILE_LOG};
+    use primitive_shared::pit::pile_log_boxes;
     use primitive_shared::types::furniture_wood;
     let log = primitive_shared::wood::WOODS[furniture_wood(block)].log;
     let end = textures.layer_for_face(log, crate::engine::texture::FACE_TOP);
@@ -7308,24 +7372,31 @@ pub(crate) fn log_pile_block(
     // z) lies at (x, 1 - z, y), so the written height becomes the length
     // along z and the written z the height -- centred, a log's middle.
     let lay = Swing { axis: 0, pivot: [0.0, 0.5, 0.5], angle: std::f32::consts::FRAC_PI_2 };
-    let (lo, hi) = (8.0 - PILE_LOG * 8.0, 8.0 + PILE_LOG * 8.0);
     let b = PILE_LOG_BEVEL;
-    // (from, to, faces left out): the core, the west slab, the east slab.
-    let parts: [([f32; 3], [f32; 3], u8); 3] = [
-        ([lo + b, 0.0, lo], [hi - b, 16.0, hi], 0),
-        ([lo, 0.0, lo + b], [lo + b, 16.0, hi - b], 1 << 2),
-        ([hi - b, 0.0, lo + b], [hi, 16.0, hi - b], 1 << 3),
-    ];
-    for (from, _) in pile_log_boxes(block) {
-        let place = [
-            at[0] + from[0] + PILE_LOG * 0.5 - 0.5,
-            at[1] + from[1] + PILE_LOG * 0.5 - 0.5,
-            at[2],
+    // **Each log's edges on the texel grid**, where a third of a cell is five
+    // and a third sixteenths: the rows are 0..5, 5..11 and 11..16 across and
+    // up, the middle course in the grooves at 3..8 and 8..13. So the middle
+    // log of a course is a texel fatter than the two beside it, which a
+    // woodpile's logs are anyway, and no log's edge falls inside a texel
+    // (`on_the_grid`, `logic::voxel_grid`). The collider keeps its thirds
+    // (`pit::pile_log_boxes`): a third of a texel is not a step anybody's
+    // feet can find.
+    let texel = |cells: f32| (cells * 16.0 + 0.5).floor();
+    for (from, to) in pile_log_boxes(block) {
+        let (x0, x1) = (texel(from[0]), texel(to[0]));
+        let (y0, y1) = (texel(from[1]), texel(to[1]));
+        // Written lying along y and turned onto z by `lay`, which puts the
+        // written z at the height `16 - z`: so the height y0..y1 is written
+        // as 16 - y1..16 - y0.
+        let (z0, z1) = (16.0 - y1, 16.0 - y0);
+        // (from, to, faces left out): the core, the west slab, the east slab.
+        let parts: [([f32; 3], [f32; 3], u8); 3] = [
+            ([x0 + b, 0.0, z0], [x1 - b, 16.0, z1], 0),
+            ([x0, 0.0, z0 + b], [x0 + b, 16.0, z1 - b], 1 << 2),
+            ([x1 - b, 0.0, z0 + b], [x1, 16.0, z1 - b], 1 << 3),
         ];
         for (part_from, part_to, open) in parts {
-            push_box_moved(
-                place, part_from, part_to, 0, Some(lay), layers, true, sky, block_light, 0, open, vertices, indices,
-            );
+            push_box_moved(at, part_from, part_to, 0, Some(lay), layers, true, sky, block_light, 0, open, vertices, indices);
         }
     }
 }
@@ -8100,24 +8171,25 @@ pub(crate) enum Hinged {
 /// **The pieces that go up when a chest is opened**, by the names they carry
 /// in `furniture/chest.bbmodel`.
 ///
-/// The lid and its crown, obviously; the two straps, which are nailed across
-/// the lid and hang a quarter of a sixteenth below its underside, so a strap
+/// The lid and its crown, obviously; the two straps, which are iron bands
+/// laid into the crown and run down over the lid's front edge, so a strap
 /// left behind would be two bands floating in the air over an open chest;
-/// and the hasp, the plate that hangs down the front off the lid. **Not the
-/// staple** -- the loop the hasp drops over is driven into the body, and it
-/// is what an open chest is open *against*.
+/// and the hasp, the plate that hangs down the front off the lid. (There was
+/// a staple on the body for the hasp to drop over; on the grid it would have
+/// stood in front of the cell, and it went.)
 fn on_the_lid(piece: &PropBox) -> bool {
     matches!(piece.name.split_whitespace().next(), Some("lid" | "strap" | "hasp"))
 }
 
 /// **Where a chest's lid is hinged**: (y, z) in the cell, at the bottom of
 /// the lid along its back edge, as `furniture/chest.bbmodel` writes it -- the
-/// lid's underside at 9.5 sixteenths and its back face at 14.25.
+/// lid's underside at 10 sixteenths and its back face at 15, both whole
+/// texels since the chest was laid on the grid (`logic::voxel_grid`).
 ///
 /// The chest is written facing north (`furniture_block`) and `Swing` lifts
 /// what lies in front of the hinge, so the lid rises toward whoever is
 /// standing at the chest, whichever way it was put down.
-pub(crate) const LID_HINGE: [f32; 2] = [9.5 / 16.0, 14.25 / 16.0];
+pub(crate) const LID_HINGE: [f32; 2] = [10.0 / 16.0, 15.0 / 16.0];
 
 /// **How far a chest's lid stands open**: a right angle, so the lid stands
 /// up and what is inside is in plain view from in front of it.
@@ -8442,7 +8514,17 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         || is_furniture(block)
         || t::is_door(block)
         || t::is_step(block)
-        || matches!(kind, t::BLOCK_JUG | t::BLOCK_DRYING_RACK | t::BLOCK_HIDE_FRAME | t::BLOCK_NEST | t::BLOCK_NEST_EGGS | t::BLOCK_COCONUT | t::BLOCK_CAIRN)
+        || matches!(
+            kind,
+            t::BLOCK_JUG
+                | t::BLOCK_DRYING_RACK
+                | t::BLOCK_HIDE_FRAME
+                | t::BLOCK_NEST
+                | t::BLOCK_NEST_EGGS
+                | t::BLOCK_OSTRICH_NEST
+                | t::BLOCK_COCONUT
+                | t::BLOCK_CAIRN
+        )
 }
 
 /// A block as it is carried or dropped: the geometry `build_mesh` draws it
@@ -8515,6 +8597,8 @@ pub(crate) fn carried_model(
         rack_block([0.0; 3], block, RackColumns::Lone, textures, OPEN_SKY, vertices, indices);
     } else if matches!(kind, t::BLOCK_NEST | t::BLOCK_NEST_EGGS) {
         nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if kind == t::BLOCK_OSTRICH_NEST {
+        ostrich_nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_COCONUT {
@@ -8829,6 +8913,57 @@ impl Swing {
     }
 }
 
+/// A box of a block's model, in sixteenths, laid on the texel grid: every
+/// face on a whole sixteenth, and no box thinner than one.
+///
+/// **"Всё должно быть воксельным."** A block's model is boxes on a picture
+/// sixteen texels across, and a box whose edge falls inside a texel shows a
+/// sliver of that texel along it -- a stripe a fraction of a pixel wide on a
+/// world drawn in whole pixels. Many of the models that go through here are
+/// arithmetic on the block, not a table somebody typed: a barrel's staves
+/// round a circle, a jug's fill, a log pile's rows, a rack's goods hung by
+/// their count. Arithmetic lands wherever it lands, and asking each of
+/// thirty emitters to land on the grid is thirty places to forget.
+///
+/// **Every plane rounded on its own, halves toward the middle of the cell.**
+/// Planes and not boxes, so two boxes that met still meet: a model made of
+/// pieces -- a log's core between its two bevelled slabs -- snapped a box at
+/// a time came apart, because each piece rounded its own way. Halves toward
+/// the middle so a model that was symmetric stays symmetric and a pair of
+/// legs keeps its size: 0.5..2.5 and 13.5..15.5 become 1..3 and 13..15,
+/// where rounding every half up would have put one leg a texel in from its
+/// edge and the other flush with it, and rounding halves away from the
+/// middle would have made a centred pole a texel wide into one two wide. A
+/// box the rounding closes up entirely -- a cord a quarter of a sixteenth
+/// thick, or a pole one wide centred on the cell -- is one sixteenth thick,
+/// from the texel its middle is in: the thinnest thing a voxel can be.
+///
+/// Rejected: **laying each model out on the grid by hand** and leaving this
+/// out. That is what the model files do (`assets/models`), and it is right
+/// for a table somebody drew; for a model computed from the block's state it
+/// is a promise every future emitter has to keep, and this is the rule that
+/// keeps it for them. `logic::voxel_grid` holds everything drawn to it.
+pub(crate) fn on_the_grid(from: [f32; 3], to: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    // Ties toward eight: `round` takes them away from nought, so the
+    // distance from the middle is rounded with its halves taken down.
+    let snap = |x: f32| {
+        let from_middle = x - 8.0;
+        let whole = from_middle.abs();
+        let down = if whole - whole.floor() <= 0.5 + 1e-4 { whole.floor() } else { whole.ceil() };
+        8.0 + down.copysign(from_middle)
+    };
+    let mut lo = from.map(snap);
+    let mut hi = to.map(snap);
+    for axis in 0..3 {
+        if hi[axis] - lo[axis] < 1.0 {
+            let middle = (from[axis] + to[axis]) * 0.5;
+            lo[axis] = middle.floor();
+            hi[axis] = lo[axis] + 1.0;
+        }
+    }
+    (lo, hi)
+}
+
 /// `push_box_open`, with a picture for each face: `layers` in the box's face
 /// order as it is written, before `quarters` turns it.
 ///
@@ -8896,6 +9031,12 @@ fn push_box_moved(
         };
         (rx + 0.5, rz + 0.5)
     };
+
+    // **On the texel grid, whatever the arithmetic asked for.** See
+    // `on_the_grid`: every box of every block's model goes through here, so
+    // this is the one place a barrel stave at 3.48 or a table's leg half a
+    // texel in from its corner becomes a box of whole sixteenths.
+    let (from, to) = on_the_grid(from, to);
 
     // **Grown by a hair, and that hair is the whole of a bug report.**
     // Two boxes of a model that touch exactly share a plane -- a nest's
@@ -9006,8 +9147,15 @@ fn push_box_moved(
             if cropped {
                 uv
             } else {
+                // The middle, to the texel: a face an odd number of
+                // sixteenths across cannot be centred on a picture sixteen
+                // wide without starting between two texels, and a piece that
+                // starts between two texels is a picture half a texel off
+                // every edge of its box. So the piece starts on the texel
+                // left of the exact middle.
                 let from_middle = face_uv(face, middle);
-                [uv[0] - from_middle[0] + 0.5, uv[1] - from_middle[1] + 0.5]
+                let start = |c: f32| ((0.5 - c) * 16.0).floor() / 16.0;
+                [uv[0] + start(from_middle[0]), uv[1] + start(from_middle[1])]
             }
         };
         // **Moved by whole pictures to where the coordinate cannot be
@@ -9368,7 +9516,7 @@ mod tests {
         assert!(bodied.iter().all(|v| (v.light() >> 4) & 0x0F <= 15 / 4 || v.light() & 0x0F != 0), "the inside takes the whole fire");
         let (low, high) = extent(&whole);
         let body = |x: f32| x / 16.0;
-        assert!(low.y > -0.01 && (high.y - body(14.25)).abs() < 0.01, "a shut chest stands {low}..{high}");
+        assert!(low.y > -0.01 && (high.y - body(14.0)).abs() < 0.01, "a shut chest stands {low}..{high}");
     }
 
     #[test]
@@ -10708,7 +10856,9 @@ mod frontier_tests {
         use crate::engine::texture::FaceLayers;
         use primitive_shared::types::{faced, Facing, BLOCK_CHEST};
         let layers = FaceLayers::empty_for_test();
-        let proud = 1.25 / 16.0;
+        // The hasp hangs off the front of the lid, whose face is a texel in
+        // front of the body's: the front of the cell.
+        let proud = 0.0;
         for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
             let cache = super::plant_tests::cache_of(|x, y, z| {
                 if (x, y, z) == (8, 4, 8) {
@@ -10760,9 +10910,8 @@ mod frontier_tests {
         let chest = faced(BLOCK_CHEST, Facing::South);
         let mut cache = super::plant_tests::cache_of(|x, y, z| if (x, y, z) == AT { chest } else { BLOCK_AIR });
 
-        // The lid's underside is at 9.5 sixteenths and nothing else on the
-        // chest reaches it: the body stops there, the corner posts and the
-        // staple below it.
+        // The lid's underside is at ten sixteenths and nothing else on the
+        // chest reaches over it: the body and the corner posts stop there.
         let lid_line = AT.1 as f32 + LID_HINGE[0] + 0.01;
         let above = |mesh: &MeshBuffers| mesh.vertices.iter().filter(|v| v.position[1] > lid_line).count();
 
@@ -10923,9 +11072,11 @@ mod frontier_tests {
         // (`pit::pile_log_boxes`), and the two have to stay one list. If the
         // drawing moved a log and the collider did not, a player would stand
         // on air beside a log or walk into one. So: as many logs drawn as the
-        // pile holds, and each log's quads fill exactly the box a body
-        // walks into -- no further out than the hair every model box is
-        // grown by, and no shorter.
+        // pile holds, and each log's quads fill the box a body walks into --
+        // to the texel: the collider keeps its thirds of a cell and the
+        // drawing lays each edge on the nearest sixteenth (`log_pile_block`),
+        // so a log is drawn at most a third of a texel and the hair every box
+        // is grown by off where it is walked into, and never a log's width.
         use primitive_shared::pit::{log_pile, pile_log_boxes, PILE_LOGS_MAX};
         let layers = crate::engine::texture::FaceLayers::empty_for_test();
         for logs in 1..=PILE_LOGS_MAX {
@@ -10939,7 +11090,7 @@ mod frontier_tests {
                 let lo = drawn.iter().fold([f32::MAX; 3], |m, v| std::array::from_fn(|k| m[k].min(v.position[k])));
                 let hi = drawn.iter().fold([f32::MIN; 3], |m, v| std::array::from_fn(|k| m[k].max(v.position[k])));
                 for k in 0..3 {
-                    let hair = BITE * T + 1e-5;
+                    let hair = BITE * T + T / 3.0 + 1e-5;
                     assert!(
                         (lo[k] - from[k]).abs() <= hair && (hi[k] - to[k]).abs() <= hair,
                         "a pile of {logs}: a log drawn over {lo:?}..{hi:?} is walked into as {from:?}..{to:?}"
@@ -15446,7 +15597,9 @@ mod cutout_split_tests {
                 for vertex in hung_goods_of(Facing::North, near, far) {
                     let [x, y, _] = vertex.position.map(|c| c * 16.0);
                     assert!(span.contains(&x), "row {goods}: hung at x {x}, outside its column {span:?}");
-                    assert!((4.0..28.0).contains(&y), "row {goods}: hung at y {y}, on the ground or over the ridge");
+                    // The fold thrown over the ridge and the cord's loop round
+                    // it lie a texel over the ridge's top, which is 27.
+                    assert!((4.0..28.1).contains(&y), "row {goods}: hung at y {y}, on the ground or over the ridge");
                 }
             }
         }

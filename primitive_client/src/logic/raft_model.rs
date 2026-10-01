@@ -48,7 +48,7 @@ use crate::engine::texture::FaceLayers;
 /// would be a rope hanging where nothing is.
 const MAST_ALONG: f32 = raft::MAST_ALONG;
 /// How high the yard hangs above the deck.
-const YARD_UP: f32 = 2.05;
+const YARD_UP: f32 = 33.0 / 16.0;
 /// The furthest the yard swings off square, in radians. Past this a square
 /// sail wraps round its own mast.
 ///
@@ -58,15 +58,19 @@ const YARD_UP: f32 = 2.05;
 /// way and pulls another, which is a dial that lies.
 const YARD_SWING: f32 = raft::SAIL_MAX_ANGLE;
 /// Half the yard's length.
-const YARD_HALF: f32 = 0.95;
+const YARD_HALF: f32 = 15.0 / 16.0;
 /// How far under the yard the middle of the sail hangs, and half its height.
-const SAIL_DROP: f32 = 0.66;
-const SAIL_HALF_HEIGHT: f32 = 0.62;
+const SAIL_DROP: f32 = 11.0 / 16.0;
+const SAIL_HALF_HEIGHT: f32 = 10.0 / 16.0;
 /// The most the sail stands off the yard in a full wind.
 const SAIL_BELLY: f32 = 0.18;
 /// Where the oars pivot, along the deck and out from its middle.
 const OARLOCK_ALONG: f32 = -0.65;
 const OARLOCK_ACROSS: f32 = 0.95;
+
+/// One sixteenth of a block: the texel every box of the raft is a whole
+/// number of (`logic::voxel_grid`).
+const S: f32 = 1.0 / 16.0;
 
 /// Everything the model needs that is not where the raft is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,32 +146,47 @@ fn pieces(yaw: f32, rigging: &Rigging) -> Vec<Piece> {
     let top = raft::FREEBOARD;
     let mut out = Vec::with_capacity(24);
 
-    // Five logs, fore and aft, from a little under the waterline to just under
-    // the planks. A hair of air between the log tops and the planks' bottoms,
-    // so no two faces share a plane (see `animal_model::SEAM_BITE`).
-    let log_half = Vec3::new(raft::HALF_LENGTH, 0.17, raft::HALF_WIDTH / 5.0 - 0.01);
-    for i in 0..5 {
-        let across = -raft::HALF_WIDTH + raft::HALF_WIDTH / 5.0 * (2 * i + 1) as f32;
-        out.push(Piece::square(Vec3::new(0.0, top - 0.11 - log_half.y, across), log_half, Material::Log));
+    // **Every box on the texel grid** (`logic::voxel_grid`), counted in
+    // sixteenths down from the deck (`S`): a raft is three blocks by two, which
+    // is forty-eight sixteenths by thirty-two, and everything below is a whole
+    // number of them. The hair of air there used to be between the logs and
+    // the planks, and between plank and plank, was a fiftieth of a block laid
+    // in on purpose to keep faces out of one plane; on the grid the planks sit
+    // on the logs and the logs against each other, and faces that meet point
+    // opposite ways.
+    //
+    // Five logs, fore and aft, six sixteenths deep under the planks: seven
+    // across in the middle and at the quarters, six at the sides, which is
+    // thirty-two -- five logs cannot share two blocks evenly in whole texels.
+    let mut across = -16.0f32;
+    for wide in [6.0f32, 7.0, 6.0, 7.0, 6.0] {
+        out.push(Piece::square(
+            Vec3::new(0.0, top - 5.0 * S, (across + wide * 0.5) * S),
+            Vec3::new(raft::HALF_LENGTH, 3.0 * S, wide * 0.5 * S),
+            Material::Log,
+        ));
+        across += wide;
     }
-    // Six planks across them, their tops exactly the deck.
-    let plank_half = Vec3::new(raft::HALF_LENGTH / 6.0 - 0.01, 0.05, raft::HALF_WIDTH);
+    // Six planks across them, eight sixteenths each and two thick, their tops
+    // exactly the deck.
     for i in 0..6 {
-        let along = -raft::HALF_LENGTH + raft::HALF_LENGTH / 6.0 * (2 * i + 1) as f32;
-        out.push(Piece::square(Vec3::new(along, top - plank_half.y, 0.0), plank_half, Material::Planks));
+        let along = (-24.0 + 8.0 * i as f32 + 4.0) * S;
+        out.push(Piece::square(Vec3::new(along, top - S, 0.0), Vec3::new(4.0 * S, S, raft::HALF_WIDTH), Material::Planks));
     }
-    // Two rawhide lashings round the logs, standing a little proud of them.
+    // Two rawhide lashings round the logs, a texel proud of them at the sides
+    // and underneath, and their tops up in the planks where nothing sees them.
     for along in [-1.0f32, 1.0] {
         out.push(Piece::square(
-            Vec3::new(along, top - 0.11 - log_half.y, 0.0),
-            Vec3::new(0.06, log_half.y + 0.02, raft::HALF_WIDTH + 0.02),
+            Vec3::new(along, top - 5.0 * S, 0.0),
+            Vec3::new(S, 4.0 * S, raft::HALF_WIDTH + S),
             Material::Hide,
         ));
     }
 
     // The mast.
-    let mast_foot = Vec3::new(MAST_ALONG, top, 0.0);
-    out.push(Piece::square(mast_foot + Vec3::Y * 1.1, Vec3::new(0.06, 1.1, 0.06), Material::Pole));
+    // Two texels square and thirty-five tall, from a whole sixteenth along.
+    let mast_foot = Vec3::new((MAST_ALONG * 16.0).round() * S, top, 0.0);
+    out.push(Piece::square(mast_foot + Vec3::Y * 17.5 * S, Vec3::new(S, 17.5 * S, S), Material::Pole));
 
     // The yard and the sail, braced where the hand on the sheets put them.
     //
@@ -184,7 +203,10 @@ fn pieces(yaw: f32, rigging: &Rigging) -> Vec<Piece> {
     // The same turn `Body::sail_normal` works the wind against.
     let yard_turn = Mat3::from_rotation_y(-swing);
     let yard_at = mast_foot + Vec3::Y * YARD_UP;
-    out.push(Piece { centre: yard_at, half: Vec3::new(0.04, 0.04, YARD_HALF), turn: yard_turn, material: Material::Pole });
+    // A texel thick across the sail's face and hung a texel and a half before
+    // the mast's middle, so it crosses the mast in front of it rather than in
+    // the mast's own two faces (`model_overlap`).
+    out.push(Piece { centre: yard_at + yard_turn * Vec3::new(1.5 * S, 0.0, 0.0), half: Vec3::new(0.5 * S, S, YARD_HALF), turn: yard_turn, material: Material::Pole });
     if rigging.sail {
         // Which side the wind is on, and how hard it leans on the face it
         // can see: the sail bellies away from the wind, so a sail drawing
@@ -193,13 +215,14 @@ fn pieces(yaw: f32, rigging: &Rigging) -> Vec<Piece> {
         // player sees filling is what is pulling.
         let relative = wrap(rigging.wind.toward - yaw);
         let press = (relative - swing).cos() * rigging.wind.strength.clamp(0.0, 1.0);
-        let belly = press * SAIL_BELLY;
-        let sheet = yard_at + yard_turn * Vec3::new(belly + 0.06, -SAIL_DROP, 0.0);
-        out.push(Piece { centre: sheet, half: Vec3::new(0.02, SAIL_HALF_HEIGHT, 0.88), turn: yard_turn, material: Material::Hide });
+        // In whole texels, as everything is: the sail fills a texel at a time.
+        let belly = (press * SAIL_BELLY * 16.0).round() * S;
+        let sheet = yard_at + yard_turn * Vec3::new(belly + 3.5 * S, -SAIL_DROP, 0.0);
+        out.push(Piece { centre: sheet, half: Vec3::new(0.5 * S, SAIL_HALF_HEIGHT, 14.0 * S), turn: yard_turn, material: Material::Hide });
     } else {
         // Furled: rolled up under the yard.
-        let roll = yard_at + yard_turn * Vec3::new(0.0, -0.13, 0.0);
-        out.push(Piece { centre: roll, half: Vec3::new(0.08, 0.08, 0.86), turn: yard_turn, material: Material::Hide });
+        let roll = yard_at + yard_turn * Vec3::new(2.0 * S, -3.0 * S, 0.0);
+        out.push(Piece { centre: roll, half: Vec3::new(S, S, 14.0 * S), turn: yard_turn, material: Material::Hide });
     }
 
     // The oars.
@@ -212,16 +235,23 @@ fn pieces(yaw: f32, rigging: &Rigging) -> Vec<Piece> {
                 let dip = 0.36 + 0.14 * phase.cos();
                 let out_flat = Vec3::new(-sweep.sin(), 0.0, side * sweep.cos());
                 (
-                    Vec3::new(OARLOCK_ALONG, top + 0.05, side * OARLOCK_ACROSS),
+                    Vec3::new(OARLOCK_ALONG, top + 0.5 * S, side * OARLOCK_ACROSS),
                     Vec3::new(out_flat.x * dip.cos(), -dip.sin(), out_flat.z * dip.cos()),
                 )
             }
             // Shipped: laid along the side of the deck, blades aft.
-            None => (Vec3::new(0.2, top + 0.04, side * (raft::HALF_WIDTH - 0.2)), Vec3::new(-1.0, 0.0, 0.0)),
+            // On the texel grid: the blade standing on the planks and the
+            // shaft along the top of it, a texel in from the side, the
+            // blade's end at the stern.
+            None => (Vec3::new(3.0 * S, top + 1.5 * S, side * 12.5 * S), Vec3::new(-1.0, 0.0, 0.0)),
         };
         let turn = facing(shaft_dir);
-        out.push(Piece { centre: lock + turn * Vec3::new(0.0, 0.0, 0.35), half: Vec3::new(0.035, 0.035, 1.05), turn, material: Material::Pole });
-        out.push(Piece { centre: lock + turn * Vec3::new(0.0, 0.0, 1.35), half: Vec3::new(0.022, 0.11, 0.3), turn, material: Material::Board });
+        // The shaft a texel square and twenty-eight long, and the blade a texel
+        // thick and four deep from where the shaft ends, a texel more of it
+        // below the shaft than above: the two meet end to end and share no
+        // side, and a whole number of texels either way puts both on the grid.
+        out.push(Piece { centre: lock + turn * Vec3::new(0.0, 0.0, 3.0 * S), half: Vec3::new(0.5 * S, 0.5 * S, 14.0 * S), turn, material: Material::Pole });
+        out.push(Piece { centre: lock + turn * Vec3::new(0.0, 0.5 * S, 22.0 * S), half: Vec3::new(0.5 * S, 2.0 * S, 5.0 * S), turn, material: Material::Board });
     }
     out
 }
@@ -245,10 +275,13 @@ fn pieces(yaw: f32, rigging: &Rigging) -> Vec<Piece> {
 /// the yard is inside this box, and a blow aimed at them must not land on the
 /// timber instead.
 pub fn rig_box() -> (Vec3, Vec3) {
-    let top = raft::FREEBOARD + YARD_UP + 0.04;
+    let top = raft::FREEBOARD + YARD_UP + S;
     let bottom = raft::FREEBOARD + YARD_UP - SAIL_DROP - SAIL_HALF_HEIGHT;
-    let along = YARD_HALF * YARD_SWING.sin() + SAIL_BELLY + 0.08;
-    (Vec3::new(MAST_ALONG, (top + bottom) * 0.5, 0.0), Vec3::new(along, (top - bottom) * 0.5, YARD_HALF + 0.06))
+    // The yard hung a texel and a half before the mast, the sail three and a
+    // half before it and half a texel thick, the belly, and a texel to spare.
+    let along = YARD_HALF * YARD_SWING.sin() + SAIL_BELLY + 5.0 * S;
+    let mast = (MAST_ALONG * 16.0).round() * S;
+    (Vec3::new(mast, (top + bottom) * 0.5, 0.0), Vec3::new(along, (top - bottom) * 0.5, YARD_HALF + 2.0 * S))
 }
 
 /// The layer a material wears on one of a box's own faces.
