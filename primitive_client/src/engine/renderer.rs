@@ -20996,7 +20996,7 @@ mod lighting_tools {
     /// the sky. Each replacement is asserted to find its text, so a shader
     /// edit that moves one fails the tool rather than timing Balanced
     /// twice under two names.
-    const ABLATIONS: [(&str, usize, &str, &str); 6] = [
+    const ABLATIONS: [(&str, usize, &str, &str); 7] = [
         ("without-shoulder", 0, "color = shoulder(color);", "color = color;"),
         ("without-fog-glow", 0, "if (LIGHTING >= 1u && t > 0.0) {", "if (false && t > 0.0) {"),
         ("without-split", 0, "if (LIGHTING >= 1u) {\n        let skylit", "if (false) {\n        let skylit"),
@@ -21008,6 +21008,10 @@ mod lighting_tools {
         // `what_a_jump_does_to_a_distant_plane` reads the boiling of a far
         // plain against. See `MOTTLE_ABLATION`.
         ("without-mottle", 0, "const BLOCK_VARIATION: f32 = 0.055;", "const BLOCK_VARIATION: f32 = 0.0;"),
+        // The ground's own variation compiled out, as the setting does it
+        // (`engine::opt::ground_variation`): what the lush and dry patches,
+        // the clover and the small mottle cost a frame of open ground.
+        ("without-ground", 0, "const GROUND_LOOK: bool = true;", "const GROUND_LOOK: bool = false;"),
     ];
 
     /// Which entry of [`ABLATIONS`] takes the blocks' own shade out.
