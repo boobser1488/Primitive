@@ -1445,7 +1445,7 @@ mod tests {
         use primitive_shared::types::BLOCK_STONE_PICKAXE;
         let light = LightMap::new();
         let layers = FaceLayers::empty_for_test();
-        for count in [1u64, 4, 16] {
+        for count in [1u64, 4, 10, 16] {
             let mut players = RemotePlayers::default();
             let states: Vec<PlayerState> = (0..count)
                 .map(|i| {

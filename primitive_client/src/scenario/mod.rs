@@ -150,6 +150,10 @@ mod combat_tests;
 // `cache_tests`.
 #[cfg(test)]
 mod cache_tests;
+// Two players and what each sees of the other's body: a dig, a run, a bow.
+// See `player_anim_tests`.
+#[cfg(test)]
+mod player_anim_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

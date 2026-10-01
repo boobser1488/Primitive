@@ -1433,6 +1433,28 @@ mod entity_grid_tests {
 mod tests {
     use super::*;
 
+    /// **A place is stamped with when it was true**: a transform's moment is
+    /// its sender's clock brought onto this one by the fastest the network has
+    /// ever carried one -- so two transforms taken 58 ms apart are 58 ms
+    /// apart here, however the network bunched them on the way -- and a place
+    /// the server set itself is stamped with the moment it is sent.
+    #[test]
+    fn a_place_is_stamped_with_the_moment_it_was_true_and_not_when_it_arrived() {
+        let mut moved = Moved::default();
+        // Taken at 1000 and 1058 on the sender's clock; the first took 40 ms
+        // to arrive and the second 12.
+        moved.heard(1000, (1.0, 0.0, 0.0), 5040);
+        let first = moved.stamp((1.0, 0.0, 0.0), 5050);
+        moved.heard(1058, (2.0, 0.0, 0.0), 5070);
+        let second = moved.stamp((2.0, 0.0, 0.0), 5100);
+        assert_eq!(second - first, 58 - 28, "the stamps are not the sender's own spacing");
+        // ...and once the fastest gap is known, the spacing is the sender's.
+        moved.heard(1116, (3.0, 0.0, 0.0), 5140);
+        assert_eq!(moved.stamp((3.0, 0.0, 0.0), 5150) - second, 58, "a transform after the fastest one is not 58 ms on");
+        // A place the server put them in is stamped now.
+        assert_eq!(moved.stamp((9.0, 0.0, 0.0), 6000), 6000);
+    }
+
     fn state(id: PlayerId, x: f32, z: f32) -> (PlayerId, PlayerState) {
         (
             id,
