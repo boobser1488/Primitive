@@ -229,6 +229,13 @@ pub(super) fn swim_pace(species: Species) -> f32 {
         Species::Beaver => 1.35,
         Species::Frog => 0.8,
         Species::Elk => 0.55,
+        // **A turtle is quick in the water** and nowhere else: its own walk is
+        // a third of a block a second, and the water is where it goes when it
+        // has the chance. A grass snake swims with its head up at its walk,
+        // and a python as well as it moves anywhere.
+        Species::Turtle => 2.5,
+        Species::GrassSnake => 1.0,
+        Species::Python => 1.5,
         _ => WADE_SPEED,
     }
 }

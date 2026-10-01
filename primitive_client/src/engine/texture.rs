@@ -1111,6 +1111,12 @@ impl FaceLayers {
         if let Some(index) = wood_icon(block_id) {
             return Some(self.extra(index));
         }
+        // **An eggshell in the pack is an egg** (`types::JUG_SHELL`): the
+        // vessel is the jug, the picture is the ostrich's egg it was blown
+        // from -- a clay jug's icon would make the two jugs one in the pack.
+        if primitive_shared::types::is_shell_jug(block_id) {
+            return self.layer_for_item(primitive_shared::types::BLOCK_OSTRICH_EGG);
+        }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id {
             return None;
@@ -2370,6 +2376,10 @@ impl TextureManager {
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
             return self.extra_layers.get(index).copied();
+        }
+        // An eggshell is drawn as the egg: see `FaceLayers::layer_for_item`.
+        if primitive_shared::types::is_shell_jug(block_id) {
+            return self.layer_for_item(primitive_shared::types::BLOCK_OSTRICH_EGG);
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id {
