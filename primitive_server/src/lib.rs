@@ -1667,10 +1667,24 @@ pub async fn run(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
 /// from a fixture: a context that could not be built is not a case to
 /// handle, it is a broken test.
 pub fn test_context(settings: ServerSettings, options: RunOptions) -> Arc<Context> {
-    build_context(settings, options).expect("a context with no world directory cannot fail")
+    build_context_keyed(settings, options, false).expect("a context with no world directory cannot fail")
 }
 
 fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Result<Arc<Context>> {
+    build_context_keyed(settings, options, true)
+}
+
+/// `keep_key`: whether the server's key is read from (and first written
+/// to) the world's folder. **Never for `test_context`**, whose callers
+/// mostly hand it the default settings -- `world_dir = "world"`, relative
+/// to wherever the tests run -- and a key written there was a `world/`
+/// folder appearing in the source tree after every test run. A context
+/// nobody connects to has no use for a permanent identity.
+fn build_context_keyed(
+    settings: ServerSettings,
+    options: RunOptions,
+    keep_key: bool,
+) -> anyhow::Result<Arc<Context>> {
     let world = Arc::new(World::with_scale(
         settings.world_seed,
         settings.world_preset,
@@ -2005,7 +2019,7 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         })?,
         None => logic::credentials::Credentials::in_memory(),
     };
-    let server_key = logic::credentials::load_or_create_key(world_dir.as_deref())
+    let server_key = logic::credentials::load_or_create_key(world_dir.as_deref().filter(|_| keep_key))
         .map_err(|e| anyhow::anyhow!("could not read or make the server's key: {e}"))?;
     let server_password = if !settings.server_password.is_empty() {
         Some(logic::credentials::hash_password(&settings.server_password))
