@@ -30,7 +30,7 @@ use crate::ui::field::{Motion, TextField};
 use crate::ui::widgets::{self, Painter, Rect};
 use crate::logic::worlds::{self, Worlds};
 use crate::ui::lang::{Language, Msg};
-use primitive_shared::worldgen::{Preset, Scale, Zone};
+use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
 
 /// The skin every screen in this file is drawn in. See `widgets::Theme`.
 const MENU: widgets::Theme = widgets::Theme::DARK;
@@ -686,6 +686,10 @@ pub enum Setting {
     /// How much the wind moves the plants (`engine::sway`). Under the
     /// meadow's thickness, because what it moves is mostly that meadow.
     WindSway,
+    /// How much a planet's horizon bends for the eye (`engine::curvature`).
+    /// With the distance rows below it, because the curve is a thing seen
+    /// at a distance and nowhere else.
+    Curvature,
     /// Where distant terrain starts being meshed out of bigger blocks.
     ///
     /// Next to the grass distance because they answer the same
@@ -716,7 +720,7 @@ impl Setting {
     /// moved from third place to just under the preset when the row arrived:
     /// it is the biggest thing the set changes, and it used to sit six rows
     /// above the set that changes it.
-    pub const ALL: [Setting; 31] = [
+    pub const ALL: [Setting; 32] = [
         Setting::Language,
         Setting::Username,
         Setting::Fov,
@@ -743,6 +747,7 @@ impl Setting {
         Setting::ReliefDistance,
         Setting::GrassDensity,
         Setting::WindSway,
+        Setting::Curvature,
         Setting::LodDistance,
         Setting::LodQuality,
         Setting::Cloudiness,
@@ -785,6 +790,7 @@ impl Setting {
             Setting::ReliefDistance => Msg::ReliefDistance,
             Setting::GrassDensity => Msg::GrassDensity,
             Setting::WindSway => Msg::WindSway,
+            Setting::Curvature => Msg::Curvature,
             Setting::LodDistance => Msg::LodDistance,
             Setting::LodQuality => Msg::LodQuality,
             Setting::Cloudiness => Msg::Cloudiness,
@@ -981,6 +987,16 @@ impl Setting {
                         Sway::Off => Msg::Off,
                         Sway::Gentle => Msg::WindGentle,
                         Sway::Full => Msg::WindFull,
+                    })
+                    .to_string()
+            }
+            Setting::Curvature => {
+                use crate::engine::curvature::Curvature;
+                language
+                    .text(match settings.curvature {
+                        Curvature::Off => Msg::Off,
+                        Curvature::AsIs => Msg::CurvatureAsIs,
+                        Curvature::Strong => Msg::CurvatureStrong,
                     })
                     .to_string()
             }
@@ -1204,6 +1220,7 @@ impl Setting {
             // Walked, not wrapped, both: see `Setting::Lighting`.
             Setting::GrassDensity => settings.grass_density = settings.grass_density.step(delta),
             Setting::WindSway => settings.wind_sway = settings.wind_sway.step(delta),
+            Setting::Curvature => settings.curvature = settings.curvature.step(delta),
             Setting::ReliefDistance => {
                 settings.relief_chunks = walk_stops(&crate::settings::RELIEF_STOPS, settings.relief_chunks, delta)
             }
@@ -1481,6 +1498,11 @@ pub struct Menu {
     /// they mean to play, which is what this form is for -- and it was a
     /// constant in `Worlds::create_in` that nobody could see.
     pub world_scale: Scale,
+    /// How big the planet is, when the scale is a planet's: stepped on the
+    /// same row as the scale (`step_scale`), because a planet of each size
+    /// is a kind of world in the list rather than a question asked after
+    /// it. See `worldgen::PlanetSize`.
+    pub world_planet: PlanetSize,
     /// Which row the line under the form is explaining: whichever was
     /// touched last.
     ///
@@ -1769,17 +1791,36 @@ fn zone_help(zone: Zone) -> Msg {
     }
 }
 
-fn scale_label(scale: Scale) -> Msg {
+fn scale_label(scale: Scale, planet: PlanetSize) -> Msg {
     match scale {
-        Scale::Landforms => Msg::ScaleLandforms,
+        Scale::Planet => match planet {
+            PlanetSize::Small => Msg::PlanetSmall,
+            PlanetSize::Medium => Msg::PlanetMedium,
+            PlanetSize::Large => Msg::PlanetLarge,
+            PlanetSize::Earth => Msg::PlanetEarth,
+        },
+        // **The landforms are a plane now**, and say so: their old line
+        // called them a planet, which since the planets is the one thing
+        // they are not -- they go on for ever.
+        Scale::Landforms => Msg::ScaleEndless,
         Scale::Earth => Msg::ScaleEarth,
         Scale::Regional => Msg::ScaleRegional,
     }
 }
 
-fn scale_help(scale: Scale) -> Msg {
+/// The line under the form for a scale: for a planet, **how long the walk
+/// round its equator is**, which is the one number a person choosing a size
+/// can picture. Held to `PlanetSize::hours_round_on_foot` by
+/// `every_planet_says_how_long_the_walk_round_it_is`.
+fn scale_help(scale: Scale, planet: PlanetSize) -> Msg {
     match scale {
-        Scale::Landforms => Msg::ScaleLandformsHelp,
+        Scale::Planet => match planet {
+            PlanetSize::Small => Msg::PlanetSmallHelp,
+            PlanetSize::Medium => Msg::PlanetMediumHelp,
+            PlanetSize::Large => Msg::PlanetLargeHelp,
+            PlanetSize::Earth => Msg::PlanetEarthHelp,
+        },
+        Scale::Landforms => Msg::ScaleEndlessHelp,
         Scale::Earth => Msg::ScaleEarthHelp,
         Scale::Regional => Msg::ScaleRegionalHelp,
     }
@@ -1792,9 +1833,26 @@ fn scale_help(scale: Scale) -> Msg {
 /// control that opens on the newest generator should step to the
 /// second-newest when it is pressed once, not back through two versions
 /// of the world to the archipelago.
-fn step_scale(scale: Scale, delta: i32) -> Scale {
-    const ORDER: [Scale; 3] = [Scale::Landforms, Scale::Earth, Scale::Regional];
-    let at = ORDER.iter().position(|&s| s == scale).unwrap_or(0) as i32;
+///
+/// **The planets first, largest first, then the planes.** A planet of each
+/// size is a kind of world on this row rather than a second row under it:
+/// one stepper, seven worlds, and the line under the form says what each
+/// is -- for a planet, the walk round it. The Earth is first because it is
+/// the default and the country the game was built in (`PlanetSize`); the
+/// sizes step down from it toward the afternoon's walk, and past the
+/// smallest are the endless plane and the two older worlds.
+fn step_scale(scale: Scale, planet: PlanetSize, delta: i32) -> (Scale, PlanetSize) {
+    const ORDER: [(Scale, PlanetSize); 7] = [
+        (Scale::Planet, PlanetSize::Earth),
+        (Scale::Planet, PlanetSize::Large),
+        (Scale::Planet, PlanetSize::Medium),
+        (Scale::Planet, PlanetSize::Small),
+        (Scale::Landforms, PlanetSize::Earth),
+        (Scale::Earth, PlanetSize::Earth),
+        (Scale::Regional, PlanetSize::Earth),
+    ];
+    let here = if scale == Scale::Planet { (scale, planet) } else { (scale, PlanetSize::Earth) };
+    let at = ORDER.iter().position(|&s| s == here).unwrap_or(0) as i32;
     let count = ORDER.len() as i32;
     ORDER[(at + delta).rem_euclid(count) as usize]
 }
@@ -1890,6 +1948,7 @@ impl Menu {
             world_preset: Preset::Normal,
             world_zone: Zone::Temperate,
             world_scale: Scale::default(),
+            world_planet: PlanetSize::default(),
             explaining: FormRow::default(),
             focus: Field::Name,
             editing_username: false,
@@ -2835,7 +2894,7 @@ impl Menu {
                 self.explaining = FormRow::Zone;
             }
             Action::StepScale(delta) => {
-                self.world_scale = step_scale(self.world_scale, *delta);
+                (self.world_scale, self.world_planet) = step_scale(self.world_scale, self.world_planet, *delta);
                 self.explaining = FormRow::Scale;
             }
             Action::RollSeed => {
@@ -2887,6 +2946,7 @@ impl Menu {
                 // player who once made an archipelago should not make
                 // every world after it out of islands by accident.
                 self.world_scale = Scale::default();
+                self.world_planet = PlanetSize::default();
                 self.explaining = FormRow::default();
                 self.focus = Field::Name;
                 self.notice = None;
@@ -3785,7 +3845,7 @@ impl Menu {
                 4 => {
                     // How big the country is: the archipelago the game
                     // shipped with, or the planet. See `Scale`.
-                    let value = say(ctx, scale_label(self.world_scale));
+                    let value = say(ctx, scale_label(self.world_scale, self.world_planet));
                     self.stepper(p, cursor, layout, rect, value, Action::StepScale(-1), Action::StepScale(1));
                 }
                 3 => {
@@ -3838,7 +3898,7 @@ impl Menu {
                 FormRow::Seed => Msg::SeedHelp,
                 FormRow::Preset => preset_help(self.world_preset),
                 FormRow::Zone => zone_help(self.world_zone),
-                FormRow::Scale => scale_help(self.world_scale),
+                FormRow::Scale => scale_help(self.world_scale, self.world_planet),
             };
             p.text_centred(
                 say(ctx, help),
@@ -7854,6 +7914,7 @@ mod tests {
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Landforms,
+            planet: primitive_shared::worldgen::PlanetSize::default(),
             world_time: Some(93.5),
             bytes: 3_300_000,
             directory: std::path::PathBuf::from("saves/dom"),
@@ -7886,6 +7947,7 @@ mod tests {
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Landforms,
+            planet: primitive_shared::worldgen::PlanetSize::default(),
             world_time: None,
             bytes: 0,
             directory: std::path::PathBuf::new(),
@@ -8005,17 +8067,52 @@ mod tests {
     fn the_scale_row_steps_the_way_its_arrow_points_and_comes_back() {
         // Newest first: one press forward from the default is the
         // generator before it, not two versions of the world back.
+        //
+        // The planets first, the Earth's size first and the smaller ones
+        // after it, then the endless plane and the two older worlds.
         let mut menu = Menu::new(ServerList::default());
         menu.apply(Action::NewWorld);
-        assert_eq!(menu.world_scale, Scale::default());
+        assert_eq!((menu.world_scale, menu.world_planet), (Scale::Planet, PlanetSize::Earth));
+        for size in [PlanetSize::Large, PlanetSize::Medium, PlanetSize::Small] {
+            menu.apply(Action::StepScale(1));
+            assert_eq!((menu.world_scale, menu.world_planet), (Scale::Planet, size));
+        }
+        menu.apply(Action::StepScale(1));
+        assert_eq!(menu.world_scale, Scale::Landforms);
         menu.apply(Action::StepScale(1));
         assert_eq!(menu.world_scale, Scale::Earth);
         menu.apply(Action::StepScale(1));
         assert_eq!(menu.world_scale, Scale::Regional);
         menu.apply(Action::StepScale(1));
-        assert_eq!(menu.world_scale, Scale::default(), "the list does not wrap");
+        assert_eq!((menu.world_scale, menu.world_planet), (Scale::Planet, PlanetSize::Earth), "the list does not wrap");
         menu.apply(Action::StepScale(-1));
         assert_eq!(menu.world_scale, Scale::Regional, "back is not the inverse of forward");
+    }
+
+    /// **Every planet on the form says how long the walk round it is, and
+    /// says it truly**: the number in the line under the row, in every
+    /// language, is `PlanetSize::hours_round_on_foot` -- hours for the
+    /// smallest and days of walking without a stop for the rest -- rounded
+    /// as a person rounds it. A form that promised four hours to a player
+    /// who needs six would be a form that lies (`WALKING_SPEED`).
+    #[test]
+    fn every_planet_says_how_long_the_walk_round_it_is() {
+        use crate::ui::lang::Language;
+        assert!((primitive_shared::worldgen::WALKING_SPEED - f64::from(crate::logic::physics::DEFAULT_MOVE_SPEED)).abs() < 1e-6);
+        for &size in PlanetSize::ALL {
+            let hours = size.hours_round_on_foot();
+            let said = if hours < 24.0 { hours.round() } else { (hours / 24.0).round() };
+            for &language in Language::ALL {
+                let help = language.text(scale_help(Scale::Planet, size));
+                // The medium planet is "a day and a half", in words.
+                if size == PlanetSize::Medium {
+                    assert!((hours / 24.0 - 1.5).abs() < 0.15, "the medium planet is not a day and a half: {hours} hours");
+                    continue;
+                }
+                let number = format!("{said}");
+                assert!(help.contains(&number), "{language:?} says {help:?} for {size:?}, which walks round in {hours:.1} hours");
+            }
+        }
     }
 
     #[test]

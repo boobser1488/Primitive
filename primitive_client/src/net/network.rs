@@ -39,11 +39,23 @@ pub struct WelcomeInfo {
     pub time_of_day: f32,
     pub world_days: f32,
     pub day_length_seconds: f32,
+    /// ...and, on a planet, how big it is: the fifth thing the client's
+    /// generator needs, and what its copy of the date line comes from.
+    pub planet: Option<primitive_shared::worldgen::PlanetSize>,
 }
 
 pub struct NetworkHandle {
     pub from_game: mpsc::Sender<ClientMessage>,
     pub to_game: mpsc::Receiver<Incoming>,
+    /// How the server's world closes east to west, set by the game once it
+    /// has built its generator from the `Welcome` (`WorldGen::wrap`). Every
+    /// position, block and chunk that comes off this handle is moved to the
+    /// copy beside the player with it before anything reads it
+    /// (`ServerMessage::unwrap_near`) -- see `primitive_shared::wrap` for
+    /// why the client keeps its own x as it walked and the server keeps
+    /// one range. A plane until told otherwise, which is every world but a
+    /// planet's.
+    pub wrap: primitive_shared::wrap::Wrap,
 }
 
 /// What the socket hands the game loop.
@@ -127,6 +139,7 @@ pub async fn connect(addr: &str, username: &str) -> anyhow::Result<Connection> {
             time_of_day,
             world_days,
             day_length_seconds,
+            planet,
         } => {
             if protocol_version != PROTOCOL_VERSION {
                 anyhow::bail!(
@@ -146,6 +159,7 @@ pub async fn connect(addr: &str, username: &str) -> anyhow::Result<Connection> {
                 time_of_day,
                 world_days,
                 day_length_seconds,
+                planet,
             }
         }
         ServerMessage::Rejected(reason) => anyhow::bail!("server refused the connection: {reason}"),
@@ -206,6 +220,7 @@ pub async fn connect(addr: &str, username: &str) -> anyhow::Result<Connection> {
         handle: NetworkHandle {
             from_game: from_game_tx,
             to_game: to_game_rx,
+            wrap: primitive_shared::wrap::Wrap::PLANE,
         },
         welcome,
     })

@@ -264,6 +264,11 @@ pub struct FrameParams {
     /// How far from the eye the turf's blades have sunk into the ground, in
     /// blocks (`meadow::Density::fade_line`). Nought where none are drawn.
     pub blade_line: f32,
+    /// How far everything is lowered per square block of horizontal distance
+    /// from the eye: the curve of a planet's horizon, for the eye alone
+    /// (`engine::curvature`). Nought -- flat -- in every tool that never
+    /// heard of a planet, which is the picture as it was.
+    pub curvature: f32,
 }
 
 impl Default for FrameParams {
@@ -299,6 +304,7 @@ impl Default for FrameParams {
             rain: 0.0,
             breeze: crate::engine::sway::Breeze::CALM,
             blade_line: 0.0,
+            curvature: 0.0,
         }
     }
 }
@@ -374,8 +380,9 @@ struct Globals {
     /// `anim` gives.
     moon: [f32; 4],
     /// x: how much of the weather's rain has reached the ground, 0..1
-    /// (`FrameParams::rain`); y..w spare. Appended, for the reason `anim`
-    /// gives.
+    /// (`FrameParams::rain`); y: the curve of a planet's horizon
+    /// (`FrameParams::curvature`); z..w spare. Appended, for the reason
+    /// `anim` gives.
     weather: [f32; 4],
     /// The wind in the grass and the edge of the turf's blades, two rows:
     /// see `sway::Breeze::uniform`. Appended, for the reason `anim` gives.
@@ -3931,7 +3938,11 @@ impl GraphicsState {
                 bearing
             },
             moon: params.moon,
-            weather: [params.rain.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
+            // y: the horizon's curve (`FrameParams::curvature`), in the
+            // spare slot beside the rain for `glow_dir`'s reason: a new field
+            // on the end is a line in every shader that declares the block,
+            // for one number two of them read.
+            weather: [params.rain.clamp(0.0, 1.0), params.curvature.max(0.0), 0.0, 0.0],
             breeze: params.breeze.uniform(params.blade_line),
         };
         self.queue
@@ -5903,6 +5914,11 @@ pub(crate) mod offscreen_repro {
         /// side.
         pub(crate) static OFFSCREEN_BREEZE: std::cell::Cell<Option<crate::engine::sway::Breeze>> =
             const { std::cell::Cell::new(None) };
+        /// The curve of the horizon a tool photographs, in blocks of drop
+        /// per square block (`engine::curvature`), or nought for the flat
+        /// picture every tool drew before. Per thread for the breeze's
+        /// reason.
+        pub(crate) static OFFSCREEN_CURVE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     }
 
     /// A device, or nothing on a machine with no GPU -- same shape as
@@ -16694,7 +16710,7 @@ pub(crate) mod offscreen_repro {
             0.0,
             sky.overcast(),
         ];
-        globals.weather = [sky.rain_arrived(), 0.0, 0.0, 0.0];
+        globals.weather = [sky.rain_arrived(), OFFSCREEN_CURVE.with(std::cell::Cell::get), 0.0, 0.0];
         globals.glow_dir = {
             let mut bearing = glow_dir(sky.sun_direction());
             bearing[1] = sky.cloud_drift().x;
@@ -24496,6 +24512,13 @@ mod look_repro;
 #[cfg(test)]
 #[path = "terrain_repro.rs"]
 mod terrain_repro;
+
+/// The planet photographed: the horizon's curve, the dunes, the ice, the
+/// date line and the overview from above, and what the curve costs. A child
+/// for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "planet_repro.rs"]
+mod planet_repro;
 
 /// The eye swept through a whole y, for lines level with it while jumping.
 #[cfg(test)]
