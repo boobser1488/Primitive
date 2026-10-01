@@ -116,6 +116,38 @@ const LANDING_THRESHOLD: f32 = 3.4;
 /// getting worse and the damage takes over.
 const LANDING_FULL: f32 = 14.0;
 
+/// What a landing hard enough to hear plays, as `(sound, gain, pitch)`:
+/// `hardness` is nought at `LANDING_THRESHOLD` and one at `LANDING_FULL`.
+///
+/// **The ground is the landing, and the body is a murmur under it.** This
+/// used to be `Sfx::Land` at 0.35 to 1.0 with the ground's footstep at 0.4
+/// to 0.8 on top -- and `Sfx::Land` *is* a recording of a boot on soil
+/// (`recorded::RECORDINGS`, trimmed at 0.6 against a footstep's 0.34). Laid
+/// over each other at those numbers the soil came out between one and a
+/// half and two and a quarter times as loud as the ground actually landed
+/// on, so a jump onto bare rock, sand, snow or a plank floor all thudded
+/// into the same dirt: "замени звук приземления на звук блока".
+///
+/// Now the ground's own footstep carries it, its *set-down* -- the heavier
+/// report of the same material, a stone put down, a board dropped -- comes
+/// in with the hardness, and the soil thud is kept only as the body's
+/// weight, a quarter of a hard landing at most, so that it never outweighs
+/// the material. Rejected: dropping the body sound altogether. A fall from
+/// a height onto snow is still a person hitting the ground, and with
+/// nothing under the crunch it sounds like one more footstep.
+/// `a_landing_sounds_like_the_ground_it_lands_on` weighs every pair by the
+/// recordings' own trims, which is where the old balance went wrong.
+pub(crate) fn landing_sounds(material: Material, hardness: f32) -> [(Sfx, f32, f32); 3] {
+    let hardness = hardness.clamp(0.0, 1.0);
+    [
+        (Sfx::Material(Impact::Step, material), 0.65 + 0.35 * hardness, 1.0 - hardness * 0.1),
+        // Pitched down: weight lowers a report, and it keeps the set-down
+        // from reading as a block being put under the player's feet.
+        (Sfx::Material(Impact::Place, material), 0.8 * hardness, 0.85),
+        (Sfx::Land, 0.25 * hardness, 1.0 - hardness * 0.2),
+    ]
+}
+
 /// How far to look for something burning.
 const FIRE_RANGE: i32 = 8;
 
@@ -553,15 +585,10 @@ impl Soundscape {
                 // be two thresholds to keep in step -- and a fall that
                 // shook the screen without a sound under it.
                 self.landing = Some(hardness);
-                audio.play_flat(Sfx::Land, 0.35 + 0.65 * hardness, 1.0 - hardness * 0.2);
-                // The ground gets a word in as well, so landing on
-                // gravel and landing on snow are not the same event with
-                // one sound.
-                audio.play_flat(
-                    Sfx::Material(Impact::Step, material),
-                    0.4 + 0.4 * hardness,
-                    self.jitter(0.1),
-                );
+                for (sfx, gain, pitch) in landing_sounds(material, hardness) {
+                    let pitch = pitch * self.jitter(0.1);
+                    audio.play_flat(sfx, gain, pitch);
+                }
             } else if self.fall_speed > 1.0 {
                 // A hop, or a step off something low.
                 audio.play_flat(
@@ -3037,6 +3064,42 @@ fn tool_voice(held: Option<BlockId>) -> Option<(Material, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A jump onto rock sounds of rock and a jump into snow of snow.**
+    /// The landing was a recording of a boot on soil laid over the ground's
+    /// footstep and trimmed to come out nearly twice as loud as it, so every
+    /// landing thudded into dirt whatever it landed on (see
+    /// `landing_sounds`). Weighed the way the mixer weighs them -- the call's
+    /// gain times the recording's own trim -- at every hardness, because the
+    /// trim is exactly where the old balance hid.
+    #[test]
+    fn a_landing_sounds_like_the_ground_it_lands_on() {
+        let trim = |sfx: Sfx| {
+            crate::audio::recorded::RECORDINGS
+                .iter()
+                .find(|row| row.sfx == sfx)
+                .map_or(0.0, |row| row.gain)
+        };
+        let loudest = |material: Material, hardness: f32| {
+            landing_sounds(material, hardness)
+                .into_iter()
+                .map(|(sfx, gain, _)| (sfx, gain * trim(sfx)))
+                .fold((Sfx::Land, f32::MIN), |best, next| if next.1 > best.1 { next } else { best })
+        };
+        for hardness in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            for material in [Material::Stone, Material::Snow, Material::Sand, Material::Wood, Material::Gravel] {
+                let (sfx, _) = loudest(material, hardness);
+                assert!(
+                    matches!(sfx, Sfx::Material(_, of) if of == material),
+                    "a landing on {material:?} at hardness {hardness} is loudest as {}",
+                    sfx.file_name()
+                );
+            }
+            let (stone, _) = loudest(Material::Stone, hardness);
+            let (snow, _) = loudest(Material::Snow, hardness);
+            assert_ne!(stone, snow, "landing on stone and on snow sound the same at hardness {hardness}");
+        }
+    }
 
     #[test]
     fn a_stride_through_water_is_wading_and_never_a_swimming_stroke() {
