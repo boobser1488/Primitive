@@ -1080,6 +1080,8 @@ pub const BLOCKS: &[Name] = &[
     // The ground moving and the dry summer. See `types::BLOCK_CRACKED_TURF`.
     Name { id: "cracked_turf", en: "Torn turf", simple: "Grass with a crack (the slope may slide)", ru: "Треснувший дёрн", pl: "Pęknięta darń" },
     Name { id: "cracked_earth", en: "Cracked earth", simple: "Dry broken ground", ru: "Растрескавшаяся земля", pl: "Spękana ziemia" },
+    Name { id: "cache_bundle", en: "Hide bundle", simple: "Hide tied up with cord (for a cache)", ru: "Свёрток из шкуры", pl: "Zawiniątko ze skóry" },
+    Name { id: "cache_pot", en: "Lidded pot", simple: "Clay pot with a lid (for a cache)", ru: "Горшок с крышкой", pl: "Garnek z pokrywką" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
@@ -1395,6 +1397,9 @@ pub const RECIPES: &[Name] = &[
     // The turtle's shell and the ostrich's egg. See `types::BLOCK_TURTLE_SHELL`.
     Name { id: "shell bowl", en: "Shell bowl", simple: "Bowl from a turtle shell", ru: "Миска из панциря", pl: "Miska ze skorupy" },
     Name { id: "blown egg", en: "Blown egg", simple: "Six eggs and a shell jug", ru: "Выдутое яйцо", pl: "Wydmuszka" },
+    // What a cache is buried in. See `cache`.
+    Name { id: "hide bundle", en: "Hide bundle", simple: "Hide tied up with cord", ru: "Свёрток из шкуры", pl: "Zawiniątko ze skóry" },
+    Name { id: "lidded pot", en: "Lidded pot", simple: "Clay pot with a bowl for a lid", ru: "Горшок с крышкой", pl: "Garnek z pokrywką" },
 ];
 
 #[cfg(test)]

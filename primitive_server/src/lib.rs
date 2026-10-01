@@ -1348,11 +1348,19 @@ impl Server {
         }
     }
 
-    /// What is buried at `at` (`logic::caches`): the scenarios' look at the
-    /// one list no client is ever sent, to say the server does hold what the
-    /// second client cannot see.
-    pub fn cache_at(&self, at: (i32, i32, i32)) -> Option<primitive_shared::inventory::Stack> {
-        self.ctx.caches.lock().unwrap_or_else(|e| e.into_inner()).at(at)
+    /// What is buried at `at` (`logic::caches`): the holder and its squares.
+    /// The scenarios' look at the one list no client is ever sent, to say the
+    /// server does hold what the second client cannot see.
+    pub fn cache_at(
+        &self,
+        at: (i32, i32, i32),
+    ) -> Option<(primitive_shared::types::BlockId, primitive_shared::inventory::Inventory)> {
+        self.ctx
+            .caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .at(at)
+            .map(|cache| (cache.holder, cache.contents.clone()))
     }
 
     /// How far along the drying of the wet thing at `at` is, on the wet
@@ -11509,6 +11517,10 @@ fn describe_container(
     if primitive_shared::types::opens_as_vessel(block) {
         return (ContainerKind::Vessel, None, None);
     }
+    // A bundle or a pot: its squares, and nothing else going on in it.
+    if let Some(slots) = primitive_shared::cache::holder_slots(block) {
+        return (ContainerKind::Cache { slots: slots as u8 }, None, None);
+    }
     let Some(kind) = primitive_shared::hearth::Kind::of(block) else {
         return (ContainerKind::Chest, None, None);
     };
@@ -11871,6 +11883,10 @@ enum Roles {
     /// world -- so `roles_at` never answers it; `horses::with_open_bags`
     /// hands it in.
     Bags,
+    /// A cache's bundle or pot, open in its hole: a chest's rules over its
+    /// own few squares (`cache::holder_slots`). A square past them is the
+    /// back room the body's note warns of.
+    Cache(usize),
 }
 
 fn roles_at(ctx: &Arc<Context>, at: containers::ChestPos) -> Roles {
@@ -11891,6 +11907,9 @@ fn roles_at(ctx: &Arc<Context>, at: containers::ChestPos) -> Roles {
     }
     if primitive_shared::types::is_corpse(block) {
         return Roles::Body;
+    }
+    if let Some(slots) = primitive_shared::cache::holder_slots(block) {
+        return Roles::Cache(slots);
     }
     Roles::Chest
 }
@@ -11938,6 +11957,7 @@ impl Roles {
             // rule, and it is not a second thing to keep true here.
             Roles::Body => slot < primitive_shared::inventory::CORPSE_SLOTS,
             Roles::Bags => slot < primitive_shared::horse::BAGS_SLOTS,
+            Roles::Cache(slots) => slot < slots,
             Roles::Hearth(_) => primitive_shared::hearth::accepts(slot, block),
             Roles::Rack(trade) => primitive_shared::rack::accepts_on(trade, slot, block),
             // One slot, and only what a jug in the hand would take -- the
@@ -12303,6 +12323,7 @@ fn shift_into_roles(
         // Onto the counter, the only place a hand puts anything.
         Roles::Stall => Some(primitive_shared::stall::STOCK),
         Roles::Bags => Some(0..primitive_shared::horse::BAGS_SLOTS),
+        Roles::Cache(slots) => Some(0..slots),
         // A jug's slot, capped at a jug's measure -- `add_within` would
         // cap it at a stack. See the same arm in `chest_move`.
         Roles::Vessel => {
@@ -14227,11 +14248,6 @@ pub(crate) fn pile_log(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, 
 /// and a stack of forty arrows set down as one is a chest with no lid.
 pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, at: (i32, i32, i32)) {
     use primitive_shared::types::{can_be_set_down, faced, is_air, set_down_drop, Facing, BLOCK_SET_DOWN};
-    // **Into a hole, the whole stack** (`cache`): a hole is the one-slot
-    // store a table is not -- it has walls -- and what is laid in one is
-    // laid there to be buried. Anything a slot holds but the raft and a lit
-    // torch, block or item. Anywhere else, one thing of what may be set down.
-    let hole = primitive_shared::cache::is_hole(|x, y, z| ctx.world.cached_block(x, y, z), at);
     let (feet, yaw, slot, held, dead) = {
         let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let slot = state.selected_slot;
@@ -14246,16 +14262,9 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     if dead {
         return;
     }
-    let Some(held) = held.filter(|stack| {
-        if hole {
-            primitive_shared::cache::can_be_hidden(stack.block)
-        } else {
-            can_be_set_down(stack.block)
-        }
-    }) else {
+    let Some(held) = held.filter(|stack| can_be_set_down(stack.block)) else {
         return;
     };
-    let laying = if hole { held.count.max(1) } else { 1 };
     // The use gesture's reach, for the use gesture's reason.
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
     if !primitive_shared::combat::within_reach(
@@ -14289,7 +14298,7 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let still = state.inventory.slots().get(slot).copied().flatten();
         let same = still.is_some_and(|stack| stack.block == held.block && stack.damage == held.damage);
-        let taken = same && state.selected_slot == slot && state.inventory.take_from(slot, laying) == laying;
+        let taken = same && state.selected_slot == slot && state.inventory.take_from(slot, 1) == 1;
         if taken {
             state.inventory_dirty = true;
         }
@@ -14300,7 +14309,7 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     }
     if !ctx.world.set_block(at.0, at.1, at.2, block) {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.inventory.add_worn(held.block, laying, held.damage);
+        state.inventory.add_worn(held.block, 1, held.damage);
         state.inventory_dirty = true;
         drop(state);
         send_inventory(handle);
@@ -14312,7 +14321,7 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
         let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
         let orphan = chests.take(at);
         chests.edit(at, |store| {
-            store.put_in_slot(0, primitive_shared::inventory::Stack::worn(held.block, laying, held.damage))
+            store.put_in_slot(0, primitive_shared::inventory::Stack::worn(held.block, 1, held.damage))
         });
         orphan
     };

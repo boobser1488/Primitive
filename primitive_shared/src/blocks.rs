@@ -13014,6 +13014,50 @@ pub const BLOCKS: &[BlockDef] = &[
     BlockDef { id: crate::seal::BLOCK_JUG_SEALED, name: "jug_sealed", drop: Some(crate::seal::BLOCK_JUG_SEALED), weight: 1.0, stack: ONE, ..ITEM_ROW },
     BlockDef { id: crate::seal::BLOCK_JUG_WATER_SEALED, name: "jug_water_sealed", drop: Some(crate::seal::BLOCK_JUG_WATER_SEALED), weight: 3.2, stack: ONE, ..ITEM_ROW },
     BlockDef { id: crate::seal::BLOCK_JUG_MEAD_SEALED, name: "jug_mead_sealed", drop: Some(crate::seal::BLOCK_JUG_MEAD_SEALED), weight: 3.2, stack: ONE, ..ITEM_ROW },
+    // **What a cache is buried in** (`cache`): a hide bundle and a lidded
+    // pot, each a small container standing in the floor of a hole -- put
+    // down only into one (the placement refuses anywhere else), drawn as a
+    // model (`mesh::cache_block`), and taken up whole with what is in it
+    // spilled, as a chest is. Not opaque: a bundle in a hole leaves the
+    // hole's walls to be drawn. **A whole cell to the collider and the
+    // mesher**, the chest's row: a partial height was read as a layer
+    // lying against the walls, and the mesher left the lower part of every
+    // wall of the hole undrawn -- the sky showed through the corner of the
+    // pit. It also means an open hole with a bundle in it is walked over
+    // rather than stepped into. Broken by hand in a breath, because the
+    // thing that keeps a cache is the earth over it, not the wrapping.
+    BlockDef {
+        id: crate::cache::BLOCK_CACHE_BUNDLE,
+        name: "cache_bundle",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.5),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: Some(crate::cache::BLOCK_CACHE_BUNDLE),
+        weight: 1.2,
+        stack: 4,
+        placeable: true,
+        container: true,
+        propped: true,
+        ..COBBLE_ROW
+    },
+    BlockDef {
+        id: crate::cache::BLOCK_CACHE_POT,
+        name: "cache_pot",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.6),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: Some(crate::cache::BLOCK_CACHE_POT),
+        weight: 3.0,
+        stack: 2,
+        placeable: true,
+        container: true,
+        propped: true,
+        ..COBBLE_ROW
+    },
     BlockDef { id: BLOCK_PEMMICAN, name: "pemmican", drop: Some(BLOCK_PEMMICAN), weight: 0.15, ..ITEM_ROW },
     // The two barks and what the one is cooked into.
     BlockDef { id: BLOCK_BIRCH_BARK, name: "birch_bark", drop: Some(BLOCK_BIRCH_BARK), weight: 0.1, ..ITEM_ROW },

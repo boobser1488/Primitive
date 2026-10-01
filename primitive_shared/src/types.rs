@@ -2155,6 +2155,9 @@ pub use crate::arms::{
 // beside the rules that make them what they are in `seal` and named here as
 // every block is. See `seal` for why a sealed jug is a kind of its own.
 pub use crate::seal::{BLOCK_JUG_MEAD_SEALED, BLOCK_JUG_SEALED, BLOCK_JUG_WATER_SEALED};
+// ...and what a cache is buried in: the hide bundle and the lidded pot
+// (`cache`), 903 and 904.
+pub use crate::cache::{BLOCK_CACHE_BUNDLE, BLOCK_CACHE_POT};
 
 /// Every flower, the first and the four that came after it.
 ///
@@ -5540,6 +5543,9 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_JUG_SEALED, "jug_sealed"),
     (BLOCK_JUG_WATER_SEALED, "jug_water_sealed"),
     (BLOCK_JUG_MEAD_SEALED, "jug_mead_sealed"),
+    // What a cache is buried in (`cache`).
+    (BLOCK_CACHE_BUNDLE, "cache_bundle"),
+    (BLOCK_CACHE_POT, "cache_pot"),
     (BLOCK_PEMMICAN, "pemmican"),
     (BLOCK_BIRCH_BARK, "birch_bark"),
     (BLOCK_TAR, "tar"),
@@ -5934,6 +5940,10 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // A pot carried with its plant, put down as the pot and the plant.
     // See `BLOCK_POTTED_PLANT`.
     BLOCK_POTTED_PLANT,
+    // What a cache is buried in, put down into a hole and nowhere else
+    // (`cache`).
+    BLOCK_CACHE_BUNDLE,
+    BLOCK_CACHE_POT,
 ];
 
 // ---- what a block id carries besides its kind ----

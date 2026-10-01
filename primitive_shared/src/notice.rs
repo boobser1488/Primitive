@@ -314,6 +314,9 @@ pub enum Notice {
     /// News: it has broken. Said when the spell ends over a player who was
     /// told it had begun.
     DroughtBroke,
+    /// Refused: a hide bundle or a lidded pot goes into a hole -- earth or
+    /// stone under it and on all four sides -- and nowhere else (`cache`).
+    CacheGoesInAHole,
 }
 
 impl Notice {
@@ -488,6 +491,7 @@ impl Notice {
         Notice::DroughtSigns,
         Notice::DroughtBites,
         Notice::DroughtBroke,
+        Notice::CacheGoesInAHole,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -618,7 +622,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::DroughtBroke as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::CacheGoesInAHole as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

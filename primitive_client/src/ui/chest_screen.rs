@@ -341,13 +341,18 @@ pub enum Layout {
     /// (`chest_square`, one function for both), so a square the server
     /// would refuse (`Roles::Bags`) is a square nobody can click.
     Bags,
+    /// **A cache's bundle or pot, open in its hole** (`cache`): the bags'
+    /// screen at its own count -- three squares or six, from the top in
+    /// reading order. The bags' argument again: a small container is a chest
+    /// with squares missing, not a screen to learn.
+    Cache(usize),
 }
 
 impl Layout {
     /// Whether this is one of the two layouts that are a grid over the
     /// pack -- a chest or a body -- with the action bar between them.
     pub fn grid(self) -> bool {
-        matches!(self, Layout::Chest | Layout::Body { .. } | Layout::Bags)
+        matches!(self, Layout::Chest | Layout::Body { .. } | Layout::Bags | Layout::Cache(_))
     }
 
     pub fn of(kind: primitive_shared::protocol::ContainerKind) -> Layout {
@@ -359,6 +364,7 @@ impl Layout {
             ContainerKind::Vessel => Layout::Vessel,
             ContainerKind::Stall => Layout::Stall,
             ContainerKind::Saddlebags => Layout::Bags,
+            ContainerKind::Cache { slots } => Layout::Cache(usize::from(slots)),
         }
     }
 }
@@ -1712,7 +1718,7 @@ impl ChestScreen {
             Layout::Rack => self.draw_rack(&mut p, layers, hovered, language),
             Layout::Vessel => self.draw_vessel(&mut p, layers, hovered, language),
             Layout::Stall => self.draw_stall(&mut p, layers, pack, hovered, language),
-            Layout::Chest | Layout::Bags => {}
+            Layout::Chest | Layout::Bags | Layout::Cache(_) => {}
             Layout::Body { rucksack } => {
                 // The body's own word on its tab rather than a new one:
                 // the heading already says BODY or BONES, and the tab
@@ -1899,6 +1905,7 @@ impl ChestScreen {
         // lie the other way round.
         let squares = match layout {
             Layout::Bags => primitive_shared::horse::BAGS_SLOTS,
+            Layout::Cache(squares) => squares,
             _ if layout.grid() => self.contents.slots().len().max(CHEST_SLOTS),
             _ => CHEST_SLOTS,
         };
@@ -2264,7 +2271,7 @@ fn work_tray(layout: Layout) -> Option<Rect> {
         Layout::Rack => rack_top(),
         Layout::Vessel => vessel_top(),
         Layout::Stall => stall_top(),
-        Layout::Chest | Layout::Body { .. } | Layout::Bags => return None,
+        Layout::Chest | Layout::Body { .. } | Layout::Bags | Layout::Cache(_) => return None,
     };
     Some(Rect::new(
         grid_left() - TRAY_PAD,
@@ -2341,7 +2348,7 @@ fn panel_rect(layout: Layout) -> Rect {
         Layout::Rack => rack_top() + LABEL_HEIGHT,
         Layout::Vessel => vessel_top() + LABEL_HEIGHT,
         Layout::Stall => stall_top() + LABEL_HEIGHT,
-        Layout::Chest | Layout::Bags => content_top() + LABEL_HEIGHT,
+        Layout::Chest | Layout::Bags | Layout::Cache(_) => content_top() + LABEL_HEIGHT,
         // The tabs are stacked on top of the chest's own panel rather than
         // cut out of it, so not one slot moves between a chest and a body
         // -- and the body's forty are clicked exactly where a chest's are.
@@ -2937,7 +2944,7 @@ pub fn slot_at(cursor: (f32, f32), layout: Layout) -> Option<(Side, usize)> {
         Layout::Stall => primitive_shared::stall::STOCK
             .chain(primitive_shared::stall::TAKINGS)
             .find(|&slot| stall_slot_rect(slot).is_some_and(|rect| rect.contains(cursor.0, cursor.1))),
-        Layout::Chest | Layout::Body { .. } | Layout::Bags => {
+        Layout::Chest | Layout::Body { .. } | Layout::Bags | Layout::Cache(_) => {
             // A place under the pointer that shows no square -- the two
             // bare rows under a rucksack's twenty -- is nothing at all,
             // not the pack slot that is never there.
@@ -2983,6 +2990,11 @@ fn chest_square(layout: Layout, place: usize) -> Option<usize> {
         Layout::Bags => {
             let offset = place.checked_sub(HOTBAR_SLOTS)?;
             (offset < primitive_shared::horse::BAGS_SLOTS).then_some(offset)
+        }
+        // ...and a cache's few, on the bags' rule.
+        Layout::Cache(squares) => {
+            let offset = place.checked_sub(HOTBAR_SLOTS)?;
+            (offset < squares).then_some(offset)
         }
         _ => (place < CHEST_SLOTS).then_some(place),
     }
@@ -4016,6 +4028,27 @@ mod tests {
         let mut screen = ChestScreen::new();
         screen.show(AT, body, Some(BLOCK_CORPSE), ContainerKind::Chest, None, None);
         screen
+    }
+
+    /// **A cache's three squares, or six, start at the top of the tray and
+    /// are clicked where they are drawn**, on the bags' rule -- and no place
+    /// past them answers, so a finger cannot put a stack into a square the
+    /// server would refuse (`Roles::Cache`).
+    #[test]
+    fn a_bundle_and_a_pot_open_as_their_own_few_squares_clicked_where_they_are_drawn() {
+        for (kind, squares) in [(3u8, primitive_shared::cache::BUNDLE_SLOTS), (6u8, primitive_shared::cache::POT_SLOTS)] {
+            let layout = Layout::of(ContainerKind::Cache { slots: kind });
+            assert_eq!(layout, Layout::Cache(squares));
+            let mut reached = Vec::new();
+            for place in 0..CHEST_SLOTS {
+                let cell = chest_slot_rect(Side::Chest, place);
+                let hit = slot_at((cell.centre_x(), cell.centre_y()), layout);
+                assert_eq!(hit, chest_square(layout, place).map(|s| (Side::Chest, s)), "place {place}");
+                reached.extend(hit.map(|(_, square)| square));
+            }
+            reached.sort_unstable();
+            assert_eq!(reached, (0..squares).collect::<Vec<_>>(), "a cache square has no place, or two");
+        }
     }
 
     /// **A horse's twelve squares start at the top of the tray and are

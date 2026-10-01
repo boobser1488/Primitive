@@ -1100,10 +1100,6 @@ pub enum Msg {
     /// The act button with no role yet -- the layout editor, where the one
     /// button stands for both. See `settings::Emits::Act`.
     ThumbAct,
-    // ---- the cache in the ground (`cache`) ----
-    /// The act button over a hole, with something in the hand to bury:
-    /// lays the stack in it. See `platform::touch::ActOnGlass::Hide`.
-    ThumbHide,
     /// The finger's bar under a sealed jug: break the seal.
     Unseal,
     // ---- the ground moving on its own (`upheaval::Frequency`) ----
@@ -2034,7 +2030,6 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
     // The cache and the seal. See `cache` and `seal`.
-    Line { msg: Msg::ThumbHide, en: "HIDE", simple: "HIDE", ru: "СПРЯТАТЬ", pl: "SCHOWAJ" },
     Line { msg: Msg::Unseal, en: "OPEN", simple: "OPEN", ru: "ВСКРЫТЬ", pl: "OTWÓRZ" },
     Line { msg: Msg::Notice(Notice::NothingToSeal), en: "there is nothing in the jug to seal", simple: "the jug is empty - nothing to seal", ru: "в кувшине нечего запечатывать", pl: "w dzbanie nie ma czego pieczętować" },
     Line { msg: Msg::Notice(Notice::MustStillWorking), en: "the must is still working: sealed, it would burst. Seal the mead", simple: "the must is still turning into mead - wait, then seal the mead", ru: "сусло ещё бродит: запечатанное, оно сорвёт печать. Запечатайте мёд", pl: "moszcz jeszcze pracuje: zapieczętowany rozsadziłby pieczęć. Zapieczętuj miód" },
@@ -2054,6 +2049,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::DroughtSigns), en: "hot days and no clouds coming: the bare earth is cracking. A drought is near - water the fields, fill the jugs", simple: "it is hot and dry and the ground cracks - a drought is coming, get water", ru: "жара который день, облаков нет, голая земля трескается: близится засуха - полейте поле, наберите воды", pl: "upał od dni, chmur brak, goła ziemia pęka: nadchodzi susza - podlej pole, nabierz wody" },
     Line { msg: Msg::Notice(Notice::DroughtBites), en: "drought: the grass is yellowing, a field with no water near it will die, shallow water is going down", simple: "drought - fields with no water die, grass and fire burn fast", ru: "засуха: трава желтеет, поле без воды рядом погибнет, мелкая вода уходит", pl: "susza: trawa żółknie, pole bez wody w pobliżu zginie, płytka woda opada" },
     Line { msg: Msg::Notice(Notice::DroughtBroke), en: "the drought has broken", simple: "the drought is over", ru: "засуха кончилась", pl: "susza się skończyła" },
+    Line { msg: Msg::Notice(Notice::CacheGoesInAHole), en: "a cache goes into a hole: earth or stone under it and on all four sides", simple: "dig a hole first - one block deep, closed on all four sides", ru: "тайник кладут в ямку: чтобы снизу и со всех четырёх сторон была земля или камень", pl: "skrytkę kładzie się do dołka: ziemia lub kamień pod spodem i ze wszystkich czterech stron" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as
