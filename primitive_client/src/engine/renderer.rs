@@ -5035,6 +5035,12 @@ fn overlay_into(v: &mut Vec<OverlayVertex>, loading: Option<f32>, aspect: f32, h
     const EDGE: f32 = 0.0016;
     const CROSSHAIR: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
     const OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
+    // ...unless the run is a photograph rather than a game. See
+    // `capture::hud_hidden_by_env`: the vignette above stays, because a
+    // hurt player is a thing worth photographing and the cross is not.
+    if crate::engine::capture::hud_hidden_by_env() {
+        return;
+    }
     for (thick, colour) in [(THICK + EDGE, OUTLINE), (THICK, CROSSHAIR)] {
         push_quad(v, -ARM, -thick, -HOLE, thick, colour);
         push_quad(v, HOLE, -thick, ARM, thick, colour);

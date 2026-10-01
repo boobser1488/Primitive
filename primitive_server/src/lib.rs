@@ -1409,6 +1409,72 @@ impl Server {
         self.ctx.wildfire.lock().unwrap_or_else(|e| e.into_inner()).set_smoke(hearth, thickness);
     }
 
+    // ---- doors for the tools that build a world ----
+    //
+    // `place_block` writes a block; these write what a block *holds*,
+    // which is server state the block id does not carry. A chest that
+    // was placed by a tool is an empty chest and a rack placed by one is
+    // a bare frame, and a homestead built for a photograph with bare
+    // frames and empty chests is a homestead nobody lives in. They are
+    // the test world's own first-run stocking (`showcase::chest_stock`,
+    // `rack_stock`) offered at any cell, rather than a second way in.
+
+    /// Brings every chunk under the rectangle `from..=to` (block columns)
+    /// into the cache, so `block_at` can read the ground a tool is about
+    /// to build on. `place_block` does this for the one chunk it writes;
+    /// a tool that has to *look* before it writes -- where the turf is,
+    /// where a tree stands in the way -- has nothing to look at without it.
+    pub fn cache_area(&self, from: (i32, i32), to: (i32, i32)) {
+        let (low, _, _) = ChunkPos::from_global(from.0.min(to.0), from.1.min(to.1));
+        let (high, _, _) = ChunkPos::from_global(from.0.max(to.0), from.1.max(to.1));
+        for cz in low.z..=high.z {
+            for cx in low.x..=high.x {
+                let pos = ChunkPos::new(cx, cz);
+                if self.ctx.world.cached(pos).is_none() {
+                    let chunk = self.ctx.world.generate(pos);
+                    self.ctx.world.insert(chunk);
+                }
+            }
+        }
+    }
+
+    /// Puts `contents` in the container at `at`, replacing whatever was
+    /// there, and redraws it if it is a rack -- a rack's id carries a
+    /// picture of what hangs on it (`refresh_rack_block`).
+    pub fn fill_container(&self, at: (i32, i32, i32), contents: primitive_shared::inventory::Inventory) {
+        self.ctx.chests.lock().unwrap_or_else(|e| e.into_inner()).edit(at, |chest| *chest = contents);
+        refresh_rack_block(&self.ctx, at);
+        broadcast_chest_state(&self.ctx, at);
+    }
+
+    /// Hangs `count` of `raw` on the rack at `at`, `progress` of the way
+    /// through its cure: `showcase::rack_stock`'s first run, at a cell of
+    /// the caller's choosing. `at` is the rack's container cell -- the
+    /// anchor of a rack of two by two (`types::rack_anchor`).
+    pub fn hang_on_rack(&self, at: (i32, i32, i32), raw: primitive_shared::types::BlockId, count: u32, progress: f32) {
+        {
+            let mut chests = self.ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
+            let mut racks = self.ctx.drying.lock().unwrap_or_else(|e| e.into_inner());
+            chests.edit(at, |contents| {
+                contents.put_in_slot(
+                    primitive_shared::rack::HIDE_SLOT,
+                    primitive_shared::inventory::Stack::new(raw, count),
+                );
+            });
+            racks.set_progress(at, progress);
+        }
+        refresh_rack_block(&self.ctx, at);
+    }
+
+    /// Puts a raft on the water at `aim`, its bow along `yaw` -- the
+    /// player's own launch (`raft::launch`, which pushes it out a little
+    /// along the look rather than refuse it against a bank), without a
+    /// player holding one. `None` where there is no water a raft fits on.
+    pub fn launch_raft(&self, aim: [f64; 3], yaw: f32) -> Option<primitive_shared::protocol::EntityId> {
+        let body = primitive_shared::raft::launch(aim, yaw, &|x, y, z| self.ctx.world.cached_block(x, y, z))?;
+        self.ctx.rafts.lock().unwrap_or_else(|e| e.into_inner()).launch(body)
+    }
+
     /// One step of the rot clock over every trap, snare and salt pan, now,
     /// in the weather the sky has -- the step the tick loop's rot pass takes
     /// four times a day (`fill_traps`). For the scenarios, which cannot wait

@@ -1123,7 +1123,13 @@ fn run(
     let mut debug_stats = DebugStats::default();
     // Tab's hidden interface. Not saved: a player who comes back to a world
     // should see their bars, not wonder where they went.
-    let mut hud_hidden = false;
+    //
+    // Started hidden when the run is a photograph rather than a game:
+    // `PRIMITIVE_NO_HUD=1` is the shop page's switch, and the same flag
+    // takes the crosshair out down in `renderer::overlay_into`. Tab still
+    // works from there, which is what makes "hide it, then show it again"
+    // reachable in a photographed run.
+    let mut hud_hidden = engine::capture::hud_hidden_by_env();
     debug_stats.console_enabled = settings.debug_overlay_on_start;
 
     let mut fog_enabled = settings.fog_enabled;
@@ -1200,6 +1206,7 @@ fn run(
     // that differ by a fraction of a degree, which is what a flicker
     // *is* -- see `engine::capture::Look`.
     let forced_look = engine::capture::Look::from_env();
+    let forced_eye = engine::capture::forced_eye();
     let look_frames = forced_look.as_ref().map_or(1, |look| look.frames);
     let mut shots_taken: u32 = 0;
 
@@ -3089,6 +3096,42 @@ fn run(
                     camera.shake = shake.offset(camera.right_horizontal(), Vec3::Y)
                         - Vec3::Y * player.view_step_lag();
                     camera.shake_angles = shake.angles();
+
+                    // **The placed camera, last, because it is the only
+                    // thing in the frame that is not the player.**
+                    //
+                    // Everything above -- the physics, the posture, the
+                    // bob, the step lag -- has had its say and is then
+                    // overwritten, rather than being skipped. Skipping
+                    // it drifts: the body still exists, still swims,
+                    // still falls, and a frame with half its state unrun
+                    // comes out with the water and the light disagreeing
+                    // with where the camera is. Run it all, then move
+                    // the eye where `PRIMITIVE_EYE` says. The bob and
+                    // the shake go with it for `Look`'s reason -- a
+                    // camera that was told exactly where to be must not
+                    // also sway.
+                    //
+                    // The feet are carried under the eye so the chunks
+                    // stream around the shot (`request_and_unload`
+                    // below reads them) and so the server is told
+                    // somewhere sensible; the velocity is zeroed every
+                    // frame so a camera held in the air is not a fall
+                    // the server bills for. See `capture::forced_eye`.
+                    if let Some(place) = forced_eye {
+                        player.position = place
+                            - glam::DVec3::new(
+                                0.0,
+                                f64::from(logic::physics::EYE_HEIGHT),
+                                0.0,
+                            );
+                        player.velocity = Vec3::ZERO;
+                        player.grounded = true;
+                        camera.position = place;
+                        camera.shake = Vec3::ZERO;
+                        camera.shake_angles = Vec3::ZERO;
+                    }
+
                     // The view is settled here, which is the only place
                     // it can be compared with the last one. See
                     // `DebugStats::record_view`: a frame that aims
