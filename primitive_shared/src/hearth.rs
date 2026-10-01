@@ -277,6 +277,9 @@ fn fuel_seconds_seasoned(block: BlockId) -> Option<f32> {
         crate::types::BLOCK_TUMBLEWEED => Some(12.0),
         crate::types::BLOCK_THISTLE | crate::types::BLOCK_LICHEN => Some(6.0),
         crate::types::BLOCK_HEATHER => Some(25.0),
+        // ...and the desert's: camelthorn is heather in the sand, woody and
+        // as long a burn (`types::BLOCK_CAMELTHORN`).
+        crate::types::BLOCK_CAMELTHORN => Some(25.0),
         // **Amadou smoulders**, and this is the number that says so: a
         // shelf fungus is worth more than the stick beside it and less
         // than the plank, because what it does in a fire is glow for a
@@ -390,7 +393,7 @@ fn fuel_degrees_seasoned(block: BlockId) -> Option<f32> {
         // Dry stems and tinder flash, as down does; heather is brushwood and
         // burns as a thin stick does -- enough to cook on, never to smelt.
         crate::types::BLOCK_TUMBLEWEED | crate::types::BLOCK_THISTLE | crate::types::BLOCK_LICHEN => Some(350.0),
-        crate::types::BLOCK_HEATHER => Some(600.0),
+        crate::types::BLOCK_HEATHER | crate::types::BLOCK_CAMELTHORN => Some(600.0),
         _ => None,
     }
 }

@@ -55,7 +55,9 @@
 //!   flower drawn half in the next cell is a flower a player aims at in one
 //!   cell and pulls up in another.
 
-use crate::types::{block_kind, is_plant_shoot, is_plant_top, is_tall_plant, BlockId, BLOCK_KELP, BLOCK_KELP_TOP};
+use crate::types::{
+    block_kind, is_plant_shoot, is_plant_top, is_tall_plant, BlockId, BLOCK_HOP, BLOCK_KELP, BLOCK_KELP_TOP,
+};
 
 /// How close to a wall of its cell any corner of a plant may come.
 pub const MARGIN: f32 = 0.03;
@@ -155,7 +157,11 @@ fn hash(x: i32, y: i32, z: i32) -> u32 {
 /// ("ламинарии не связаны текстурой по вертикали" was a stem hashed a cell
 /// at a time).
 pub fn spot(cell: [i32; 3], block: BlockId) -> Spot {
-    let kelp = matches!(block_kind(block), BLOCK_KELP | BLOCK_KELP_TOP);
+    // **A bine of hop is kelp hung the other way up** (`types::BLOCK_HOP`):
+    // its cells are one rope from the bough down, so they take their spot
+    // from the column and fill their cells, and the strands run through the
+    // cell floors unbroken.
+    let kelp = matches!(block_kind(block), BLOCK_KELP | BLOCK_KELP_TOP | BLOCK_HOP);
     let tall = is_tall_plant(block);
     let noise = if kelp || tall { hash(cell[0], 0, cell[2]) } else { hash(cell[0], cell[1], cell[2]) };
     // A second word for what the first runs out of: eight bits a question,

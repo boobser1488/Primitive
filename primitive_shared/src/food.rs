@@ -186,6 +186,7 @@ pub fn group(block: BlockId) -> Option<Group> {
         crate::types::BLOCK_COCONUT => Some(Group::Plant),
         // Rose hips are fruit, whatever they keep like.
         crate::types::BLOCK_ROSEHIPS => Some(Group::Plant),
+        crate::types::BLOCK_CLOUDBERRIES => Some(Group::Plant),
         // ...and nuts, which are the forager's whether a hazel dropped them
         // or a squirrel buried them.
         crate::types::BLOCK_NUTS => Some(Group::Plant),
@@ -298,6 +299,8 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         // (`rot_every`). A winter fruit that fed as well as a summer one
         // would make the summer's walk to the bushes pointless.
         crate::types::BLOCK_ROSEHIPS => Some(1.5),
+        // A cloudberry is a berry: the tundra's handful, the bush's worth.
+        crate::types::BLOCK_CLOUDBERRIES => Some(2.0),
         // **A berry's worth, and it never goes off** (it is on no clock in
         // `rot_per_step`): a handful of nuts is a small meal in any month,
         // which is exactly why a squirrel buries them and why a player digs
@@ -607,6 +610,7 @@ pub fn rot_per_step(block: BlockId) -> u8 {
         | crate::types::BLOCK_STEW
         | crate::types::BLOCK_BOWL_MILK
         | BLOCK_BERRIES
+        | crate::types::BLOCK_CLOUDBERRIES
         | BLOCK_ROOT
         | BLOCK_MUSHROOM
         // An apple keeps as long as a berry does and no longer: it is

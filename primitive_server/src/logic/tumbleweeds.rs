@@ -109,7 +109,7 @@ pub trait Ground {
 }
 
 /// Does this hold a ball that rolls into it? The thorny and the woody: a
-/// bush in fruit or bare, a dog rose, heather, a thistle, a cactus, a
+/// bush in fruit or bare, a dog rose, heather, wormwood, camelthorn, a thistle, a cactus, a
 /// hedge's leaves, a stake -- "застревают в кустах и заборах". Not grass:
 /// grass is what it rolls over.
 pub fn snags(block: BlockId) -> bool {
@@ -126,6 +126,10 @@ pub fn snags(block: BlockId) -> bool {
             | types::BLOCK_STAKE
             | types::BLOCK_NETTLE
             | types::BLOCK_ARUNDO
+            // The steppe's wormwood and the desert's camelthorn: the two
+            // shrubs of the country a tumbleweed rolls across.
+            | types::BLOCK_WORMWOOD
+            | types::BLOCK_CAMELTHORN
     )
 }
 

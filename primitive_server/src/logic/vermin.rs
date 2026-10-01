@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 
 use primitive_shared::animals::Species;
 use primitive_shared::haunt::{self, Haunts};
+use primitive_shared::inventory::Stack;
 use primitive_shared::vermin;
 
 use crate::logic::containers::{ChestPos, Chests};
@@ -290,6 +291,17 @@ pub fn raid(
             let Some(slot) = vermin::target_slot(contents.slots()) else {
                 return false;
             };
+            // **Turned away by the wormwood, and a sprig spent on it**
+            // (`vermin::repellent_slot`): the chest changes -- one sprig fewer
+            // -- and nothing in it is gnawed.
+            if let Some(sprig) = vermin::repellent_slot(contents.slots()) {
+                if let Some(stack) = contents.take_slot(sprig) {
+                    if stack.count > 1 {
+                        contents.put_in_slot(sprig, Stack::worn(stack.block, stack.count - 1, stack.damage));
+                    }
+                }
+                return true;
+            }
             let Some(stack) = contents.take_slot(slot) else {
                 return false;
             };
@@ -508,6 +520,26 @@ mod tests {
         let rat = (10.5, 64.5, 11.0);
         assert!(raid(&mut chests, &[rat], |_| vermin::LIGHT_KEEPS_THEM_OUT).is_empty());
         assert_eq!(chests.contents(at).slots()[0].unwrap().block, BLOCK_DRIED_MEAT);
+    }
+
+    #[test]
+    fn a_sprig_of_wormwood_turns_a_rat_away_and_is_spent_doing_it() {
+        use primitive_shared::types::BLOCK_WORMWOOD;
+        let at = (10, 64, 10);
+        let mut chests = chest_with(at, Stack::new(BLOCK_DRIED_MEAT, 8));
+        chests.edit(at, |contents| {
+            contents.put_in_slot(1, Stack::new(BLOCK_WORMWOOD, 2));
+        });
+        let rat = (10.5, 64.5, 11.0);
+        // Two nights, two sprigs: the meat is untouched and the wormwood gone.
+        for night in 0..2 {
+            assert_eq!(raid(&mut chests, &[rat], |_| 0), vec![at], "night {night}: the rat did not come to the box");
+            assert_eq!(chests.contents(at).slots()[0].unwrap(), Stack::new(BLOCK_DRIED_MEAT, 8), "night {night}");
+        }
+        assert!(chests.contents(at).slots()[1].is_none(), "the wormwood was never spent");
+        // The third night there is nothing bitter left in the box.
+        raid(&mut chests, &[rat], |_| 0);
+        assert_ne!(chests.contents(at).slots()[0].unwrap(), Stack::new(BLOCK_DRIED_MEAT, 8), "the meat kept with no wormwood");
     }
 
     #[test]

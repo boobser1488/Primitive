@@ -28,6 +28,7 @@
 //! | `fluid`     | how deep water is, and where it will flow when it can |
 //! | `geometry`  | intersection tests both sides need to agree about    |
 //! | `plant_spot` | where in its cell a plant stands, for the mesher and the aim |
+//! | `plant_form` | what shape a plant is drawn in: a cross, a fern, a head, a clump, a vine |
 //! | `garden`    | mown turf, a plant dug up with its root, a pot fed and overfed |
 //! | `dig`       | a rock taken apart a slice at a time: the bite, and where it is kept |
 //! | `load`      | what carrying a heavy pack costs                     |
@@ -90,6 +91,7 @@ pub mod net;
 pub mod packed;
 pub mod palm;
 pub mod pit;
+pub mod plant_form;
 pub mod plant_spot;
 pub mod pitfall;
 /// The ladder from bare hands to steel, walked and totalled. Test-only: it is

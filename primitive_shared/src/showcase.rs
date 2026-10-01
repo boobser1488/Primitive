@@ -1187,6 +1187,7 @@ fn gallery(c: &mut Canvas, (x, z): (i32, i32)) {
         }
         c.set(bx, GROUND_Y, bz, ground_for(id));
         c.set(bx, GROUND_Y + 1, bz, id);
+        hang_on_its_wood(c, (bx, GROUND_Y + 1, bz), id);
         // A bed is shown whole: its head in the gap between two rows, which
         // is the one cell behind it nothing else stands in.
         if let Some(((hx, hy, hz), head)) = crate::types::bed_partner((bx, GROUND_Y + 1, bz), id) {
@@ -1216,7 +1217,26 @@ fn ground_gallery(c: &mut Canvas, (x, z): (i32, i32)) {
         let bz = z - 6 + (index / GROUND_PER_ROW) * 2;
         c.set(bx, GROUND_Y, bz, ground_for(id));
         c.set(bx, GROUND_Y + 1, bz, id);
+        hang_on_its_wood(c, (bx, GROUND_Y + 1, bz), id);
     }
+}
+
+/// **A thing held from the side is shown on what holds it**: a bracket on a
+/// log, a stake driven into a post. Laid on a paving flag with air behind
+/// it, a bracket in the gallery was a shelf of fungus on nothing -- the
+/// "everything floats" of the owner's screenshots of this world. The wood
+/// goes in the cell `support_at` names, which is the gap row behind the
+/// exhibit, where nothing else stands.
+fn hang_on_its_wood(c: &mut Canvas, (x, y, z): (i32, i32, i32), id: BlockId) {
+    if !crate::types::needs_support(id) {
+        return;
+    }
+    let (dx, dy, dz) = crate::types::support_at(id);
+    if dy != 0 {
+        return;
+    }
+    c.set(x + dx, y - 1, z + dz, BLOCK_GRASS);
+    c.set(x + dx, y, z + dz, BLOCK_LOG);
 }
 
 /// What to put under a block so that it stays where it is put.
@@ -1232,6 +1252,12 @@ fn ground_gallery(c: &mut Canvas, (x, z): (i32, i32)) {
 /// each exhibit is what makes the rows read as a display rather than as
 /// litter dropped on a lawn.
 fn ground_for(id: BlockId) -> BlockId {
+    // **A log stands on the ground it grew from**, never on a paving flag:
+    // a trunk on a flag with leaves shown beside it is a tree standing on a
+    // pavement, which is the "tree on a fence" a player photographed here.
+    if crate::wood::is_log(id) {
+        return BLOCK_GRASS;
+    }
     if !crate::types::needs_support(id) {
         return BLOCK_COBBLESTONE;
     }
@@ -1677,9 +1703,15 @@ fn grove(c: &mut Canvas, (x, z): (i32, i32)) {
     // A trunk that came down, lying along X. Deadfall is the only wood
     // a player has before there is an axe, and "lying" is an axis in the
     // id rather than a block of its own.
+    //
+    // **Two rows behind the apple trees, and not through them.** It lay
+    // along their row, and the fill went through the foot of the second
+    // tree's trunk: an apple tree standing on a lying log, which is what a
+    // player photographed as "a tree on a fence"
+    // (`worldgen::flora_tests::nothing_the_test_world_lays_floats_or_stands_on_what_cannot_hold_it`).
     c.fill(
-        (x - 3, GROUND_Y + 1, z + 4),
-        (x + 1, GROUND_Y + 1, z + 4),
+        (x - 3, GROUND_Y + 1, z + 6),
+        (x + 1, GROUND_Y + 1, z + 6),
         oriented(BLOCK_LOG, Axis::X),
     );
 
@@ -1698,8 +1730,13 @@ fn grove(c: &mut Canvas, (x, z): (i32, i32)) {
     // same lesson: the wood that has been dead longest is the wood with
     // something growing on it. Two of them, on a five-block trunk, at
     // about the spacing the generator gives a damp wood.
-    c.set(x - 2, GROUND_Y + 2, z + 4, BLOCK_BRACKET_FUNGUS);
-    c.set(x + 1, GROUND_Y + 2, z + 4, BLOCK_BRACKET_FUNGUS);
+    //
+    // **On its flank, facing out of it**, the way `worldgen` hangs one
+    // (`attach_bracket`): a bracket is held by the wood *behind* it
+    // (`types::support_at`), and these two stood on top of the trunk facing
+    // north with air behind them -- a shelf of fungus hanging from nothing.
+    c.set(x - 2, GROUND_Y + 1, z + 5, bracket_on(0, 1));
+    c.set(x + 1, GROUND_Y + 1, z + 5, bracket_on(0, 1));
 
     // ...and a stand of wild cereal at the edge of the wood, where a
     // dry opening in a forest actually grows one. This is where seed
@@ -1730,6 +1767,19 @@ fn grove(c: &mut Canvas, (x, z): (i32, i32)) {
     {
         c.set(x - 5 + i as i32 * 2, GROUND_Y + 1, z + 1, plant);
     }
+}
+
+/// A bracket fungus turned so the wood it hangs on is `(dx, dz)` from its
+/// own cell -- asked of `support_at`, as the generator asks it.
+fn bracket_on(dx: i32, dz: i32) -> BlockId {
+    [Facing::North, Facing::East, Facing::South, Facing::West]
+        .into_iter()
+        .map(|facing| crate::types::faced(BLOCK_BRACKET_FUNGUS, facing))
+        .find(|&block| {
+            let (sx, _, sz) = crate::types::support_at(block);
+            (sx, sz) == (dx, dz)
+        })
+        .unwrap_or(BLOCK_BRACKET_FUNGUS)
 }
 
 /// A pen: grass under the open sky, walled, for whatever walks into it.
