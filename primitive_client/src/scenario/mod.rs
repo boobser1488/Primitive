@@ -1318,6 +1318,11 @@ impl Scenario {
     fn apply(&mut self, change: primitive_shared::protocol::BlockChange) {
         self.mining.confirm_placement(&change, self.now());
         self.explored.note_edit(change.global_x, change.global_z);
+        // The chips and the noise, read off the cell before it changes, in
+        // `drain_network`'s order: a mow is a thing a player has to *see*
+        // happen (`garden::MOWN`), and a harness that skipped the burst could
+        // not ask whether it did.
+        crate::burst_for(&mut self.particles, &self.chunks, &change);
         crate::sound_for(&self.audio, &mut self.soundscape, &self.chunks, &change);
         crate::apply_change(
             &mut self.chunks,
@@ -1391,11 +1396,56 @@ impl Scenario {
 
     /// The chunk as the mesher draws it, now: the real `build_mesh` over
     /// what this client has, lit from scratch.
+    ///
+    /// **Without the turf's own blades**, which is what every test of where
+    /// a thing is drawn was written against: the blades are a graphics step
+    /// (`engine::meadow`), and a box measured round a prop must not grow by
+    /// the lawn beside it. [`Scenario::blades_over`] asks for them.
     pub fn mesh(&self, pos: ChunkPos) -> MeshBuffers {
         self.build_mesh(pos).0
     }
 
+    /// How many of the turf's own blades stand on `turf`, as a desktop draws
+    /// the chunk (`meadow::Density::Thick`, the default off a phone).
+    ///
+    /// **The question "трава не ломается" was never asked.** The mow was a
+    /// server's bit and the blades are the mesher's picture, and every mesh a
+    /// scenario took was built with the blades off -- so a scenario could
+    /// prove the turf was mown and say nothing about whether the grass the
+    /// player was looking at went away. This counts the corners of the
+    /// cross quads carrying the cover bit (`sway::COVER_BIT`) that stand on
+    /// the turf's top inside its column.
+    pub fn blades_over(&self, turf: (i32, i32, i32)) -> usize {
+        let pos = ChunkPos::from_world(turf.0, turf.2);
+        let mesh = self.build_mesh_with(pos, crate::engine::meadow::Density::Thick).0;
+        let origin = [pos.x as f32 * 16.0, pos.z as f32 * 16.0];
+        let inside = |c: i32, p: f32| p > c as f32 + 1e-3 && p < c as f32 + 1.0 - 1e-3;
+        let mut corners: Vec<u32> = mesh.indices[mesh.leaf_end as usize..mesh.sprite_end as usize].to_vec();
+        corners.sort_unstable();
+        corners.dedup();
+        corners
+            .into_iter()
+            .map(|i| mesh.vertices[i as usize])
+            .filter(|v| v.uv & crate::engine::sway::COVER_BIT != 0)
+            .filter(|v| {
+                let (x, y, z) = (v.position[0] + origin[0], v.position[1], v.position[2] + origin[1]);
+                inside(turf.0, x) && inside(turf.2, z) && y > turf.1 as f32 + 0.5 && y < turf.1 as f32 + 2.0
+            })
+            .count()
+    }
+
+    /// How many specks are in the air: chips of a broken block, the cut
+    /// grass of a mow, whatever the frame's own `burst_for` threw. The pool
+    /// is never aged in a scenario, so this only ever grows.
+    pub fn specks_thrown(&self) -> usize {
+        self.particles.len()
+    }
+
     fn build_mesh(&self, pos: ChunkPos) -> (MeshBuffers, Vec<(i32, i32, i32)>) {
+        self.build_mesh_with(pos, crate::engine::meadow::Density::Off)
+    }
+
+    fn build_mesh_with(&self, pos: ChunkPos, blades: crate::engine::meadow::Density) -> (MeshBuffers, Vec<(i32, i32, i32)>) {
         let mut light = LightMap::new();
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -1409,6 +1459,7 @@ impl Scenario {
         cache.fill(pos, &self.chunks, &light);
         cache.set_pottery(self.chunks.pit_pottery_in(pos));
         cache.set_swung_lids(self.chunks.lids_in(pos));
+        cache.grow_blades(blades);
         let layers = crate::engine::texture::FaceLayers::empty_for_test();
         let generator = primitive_shared::worldgen::WorldGen::new(self.welcome.world_seed);
         let mut out = MeshBuffers::default();

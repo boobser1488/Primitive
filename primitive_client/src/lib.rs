@@ -6178,6 +6178,17 @@ fn burst_for(
     chunks: &ChunkManager,
     change: &primitive_shared::protocol::BlockChange,
 ) {
+    // **The grass cut off a turf flies** (`garden::MOWN`), though the cell
+    // did not empty: the mow is the one change of a block into the same
+    // block that a player made happen with a swing, and the only thing it
+    // changed on screen was one face's picture -- and on a phone, which
+    // draws no blades, a picture a shade off the one it replaced.
+    if let Some(was) = chunks.block_at(change.global_x, change.global_y, change.global_z) {
+        if primitive_shared::garden::mown(was) == Some(change.block_id) {
+            particles.grass_cut((change.global_x, change.global_y, change.global_z), primitive_shared::dig::left(was));
+            return;
+        }
+    }
     if !primitive_shared::types::is_air(change.block_id) {
         return;
     }
@@ -6281,6 +6292,21 @@ fn sound_for(
     // went down the path below -- so every slice knocked like a stone laid
     // on a wall. See `dig::took_a_slice`.
     if primitive_shared::dig::took_a_slice(was, change.block_id) {
+        soundscape.on_slice_taken(audio, cell, was);
+        return;
+    }
+    // **...and neither is the grass cut off a turf, or the sod lifted off
+    // it.** Both arrive as one block turning into another that is not air,
+    // and both went down the placement path: a mow was heard as a block of
+    // turf being *set down* (`garden::MOWN`), and the sod coming off as a
+    // block of earth laid. The mow is the sound of a tuft pulled, because
+    // that is what came off; the sod is the soil's quarter, which is the
+    // sound a spade in the turf already borrows (`bank::slice_of`).
+    if primitive_shared::garden::mown(was) == Some(change.block_id) {
+        soundscape.on_mown(audio, cell);
+        return;
+    }
+    if t::block_kind(was) == t::BLOCK_GRASS && t::block_kind(change.block_id) == t::BLOCK_DIRT {
         soundscape.on_slice_taken(audio, cell, was);
         return;
     }

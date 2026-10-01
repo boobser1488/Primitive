@@ -8508,7 +8508,9 @@ pub(crate) fn chest_lid_block(
 pub(crate) fn has_carried_model(block: BlockId) -> bool {
     use primitive_shared::types as t;
     let kind = t::block_kind(block);
-    t::is_barrel(block)
+    // A plant dug up whole: its planes in a clod (`rooted_plant_model`).
+    primitive_shared::garden::is_rooted(block)
+        || t::is_barrel(block)
         || t::is_branch(block)
         || t::is_campfire(block)
         || is_furniture(block)
@@ -8567,7 +8569,9 @@ pub(crate) fn carried_model(
     use primitive_shared::types as t;
     const OPEN_SKY: u8 = 0x0F;
     let kind = t::block_kind(block);
-    if t::is_barrel(block) {
+    if primitive_shared::garden::is_rooted(block) {
+        rooted_plant_model(block, textures, OPEN_SKY, vertices, indices);
+    } else if t::is_barrel(block) {
         barrel_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_JUG {
         jug_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
@@ -8628,6 +8632,96 @@ pub(crate) fn carried_model(
         return false;
     }
     true
+}
+
+/// The clod a plant dug up whole carries (`garden::is_rooted`), in
+/// sixteenths: a lump of earth six across and four tall, lifted off the floor
+/// by the roots under it. Its sides wear the clod's own picture where the
+/// lump is drawn in it (`plants/root_clod.png`, rows 10 to 13 and columns 5
+/// to 10, read as `face_uv` reads a side), its top and bottom the earth's.
+const CLOD: ([f32; 3], [f32; 3]) = ([5.0, 2.0, 5.0], [11.0, 6.0, 11.0]);
+/// The roots under it: four strands a sixteenth thick and one or two long,
+/// hanging off the clod's floor near its corners -- uneven, so they read as
+/// roots and not as the legs of a stool.
+const ROOTS: [([f32; 3], [f32; 3]); 4] = [
+    ([6.0, 0.0, 6.0], [7.0, 2.0, 7.0]),
+    ([9.0, 1.0, 6.0], [10.0, 2.0, 7.0]),
+    ([7.0, 0.0, 9.0], [8.0, 2.0, 10.0]),
+    ([9.0, 1.0, 9.0], [10.0, 2.0, 10.0]),
+];
+/// How far in from the cell's corners the plant's two planes stand, and how
+/// tall they are over the clod's top: a tuft's own inset and a block of
+/// height, so the plant in the hand is the plant that stood in the meadow.
+const ROOTED_INSET: f32 = 0.15;
+
+/// **A plant dug up whole, as a thing in the hand or on the ground**: the
+/// plant's own two crossed planes standing in a clod of earth with its roots
+/// hanging out of the bottom.
+///
+/// "У добытых цельных растений нет корня и земли". A flower dug up with its
+/// root was carried as the sprite cut from the flower's own picture -- the
+/// same flat flower a picked one is -- so what a careful dig gave a player
+/// was invisible in the one place they look at it longest. Three ways were
+/// weighed:
+///
+/// * **A rooted picture per plant**, cut into a sprite like any item. Forty
+///   pictures for forty plants, and the clod would be a stripe of brown
+///   painted on a flat card.
+/// * **The sprite with a clod model under it**: a flat card standing in a
+///   lump of earth, half one kind of thing and half the other.
+/// * **The world's own planes over a voxel clod (chosen)**: the plant is
+///   drawn exactly as it stood -- the two crossed quads the mesher gives every
+///   cross, its own picture -- and the clod and its roots are boxes on the
+///   texel grid like every model (`logic::voxel_grid`). One model for every
+///   plant, built from the plant's id, and nothing to draw when a plant is
+///   added.
+///
+/// **The leaves yellow as it wilts** (`garden::life_left`): the planes carry a
+/// climate tint walking from the picture's own green toward the steppe's
+/// straw (`pack_tint`, hot and drying out), which the shader lays on the
+/// green of a texel and not on its brown. The earth never yellows.
+fn rooted_plant_model(
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    sky: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::types as t;
+    let clod = textures.root_clod();
+    let earth = textures.layer_for_face(t::BLOCK_DIRT, 0);
+    push_box_faces([0.0; 3], CLOD.0, CLOD.1, 0, [earth, earth, clod, clod, clod, clod], true, sky, 0, 0, vertices, indices);
+    let root = textures.layer_for_face(t::BLOCK_HAYSTACK, 2);
+    for (from, to) in ROOTS {
+        push_box([0.0; 3], from, to, 0, root, true, sky, 0, vertices, indices);
+    }
+    // The plant, standing on the clod's top.
+    let kind = t::block_kind(block);
+    let layer = textures.layer_for_face(kind, cross_face(kind));
+    let foot = CLOD.1[1] * T;
+    let tint = wilt_tint(block);
+    let packed = pack_light(sky, 0, 3, 0);
+    let (lo, hi) = (ROOTED_INSET, 1.0 - ROOTED_INSET);
+    for (a, b) in [((lo, lo), (hi, hi)), ((lo, hi), (hi, lo))] {
+        let base = vertices.len() as u32;
+        let corners = [(a.0, foot, a.1), (b.0, foot, b.1), (b.0, foot + 1.0, b.1), (a.0, foot + 1.0, a.1)];
+        for (corner, uv) in corners.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]) {
+            vertices.push(Vertex::tinted([corner.0, corner.1, corner.2], uv, layer, packed, tint));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// The tint a rooted plant's leaves are drawn in: none while it is fresh,
+/// then a climate (`pack_tint`) at the hot end, drier the further it has
+/// wilted -- the swamp's deep green going to the steppe's straw. See
+/// [`rooted_plant_model`].
+pub(crate) fn wilt_tint(block: BlockId) -> u32 {
+    let gone = 1.0 - primitive_shared::garden::life_left(block);
+    if gone < 0.25 {
+        return 0;
+    }
+    pack_tint(1.0, (1.0 - gone) * 0.6)
 }
 
 /// A ring of stones as `build_mesh` draws one: the block's own six pictures
@@ -11621,6 +11715,38 @@ mod frontier_tests {
         }
         // ...and a full cube is still a cube.
         assert!(!has_carried_model(BLOCK_STONE));
+    }
+
+    /// "У добытых цельных растений нет корня и земли": a plant dug up whole
+    /// is held and dropped as its planes in a clod with roots under it, and a
+    /// picked one is the sprite it always was. Its leaves yellow as it wilts,
+    /// and its earth does not.
+    #[test]
+    fn a_plant_dug_up_whole_is_carried_in_a_clod_with_its_roots_and_a_picked_one_is_not() {
+        use primitive_shared::types::{block_kind, BLOCK_FLOWER, BLOCK_TALL_GRASS, VARIANT_SHIFT};
+        // Every picture its own number: the leaves, the clod and the earth
+        // have to be told apart in what was built.
+        let layers = crate::engine::texture::FaceLayers::by_kind_for_test();
+        for plant in [BLOCK_FLOWER, BLOCK_TALL_GRASS] {
+            let dug = primitive_shared::garden::rooted(plant).unwrap();
+            assert!(!has_carried_model(plant), "a picked {plant} is carried as a model");
+            assert!(has_carried_model(dug), "a {plant} dug up whole is carried as its sprite");
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            assert!(carried_model(dug, &layers, &mut v, &mut i));
+            let clod = layers.root_clod();
+            assert!(v.iter().any(|v| v.tex_layer() == clod), "no clod under the dug-up {plant}");
+            let lowest = v.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+            assert!(lowest < CLOD.0[1] * T - 1e-3, "no roots hang under the clod of the dug-up {plant}");
+            let leaves = layers.layer_for_face(plant, cross_face(plant));
+            let foot = v.iter().filter(|v| v.tex_layer() == leaves).map(|v| v.position[1]).fold(f32::MAX, f32::min);
+            assert!((foot - CLOD.1[1] * T).abs() < 1e-3, "the {plant} does not stand on its clod: foot {foot}");
+            assert!(v.iter().filter(|v| v.tex_layer() == leaves).all(|v| v.tint() == 0), "a fresh {plant} is tinted");
+            let late = block_kind(plant) | (BlockId::from(primitive_shared::garden::LAST_STAGE) << VARIANT_SHIFT);
+            let (mut w, mut j) = (Vec::new(), Vec::new());
+            carried_model(late, &layers, &mut w, &mut j);
+            assert!(w.iter().filter(|v| v.tex_layer() == leaves).all(|v| v.tint() != 0), "a dying {plant} keeps its green");
+            assert!(w.iter().filter(|v| v.tex_layer() != leaves).all(|v| v.tint() == 0), "the clod of a dying {plant} yellowed");
+        }
     }
 
     /// **A carried model is lit as the world lights it, and where it is.**

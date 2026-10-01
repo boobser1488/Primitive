@@ -335,7 +335,20 @@ pub fn build_into(
         };
         let layer = icon_layer(textures, block);
         let tint = if is_selected { ICON_TINT } else { ICON_TINT_DIM };
-        push_quad(&mut p.vertices, x0, y0, x1, y1, layer, icon_tint(block, tint));
+        // **A plant dug up whole sits on its clod** -- the pack's own
+        // composite (`inventory_screen::item_picture`), drawn here with the
+        // belt's own quads: the plant raised and narrowed over the root clod,
+        // the plant taking the wilt's yellowing and the earth only the
+        // slot's shade.
+        let clod = textures.root_clod_layer();
+        if primitive_shared::garden::is_rooted(block) && clod != 0 {
+            use crate::ui::inventory_screen::{ROOTED_LIFT, ROOTED_SIDE};
+            let (w, h) = (x1 - x0, y1 - y0);
+            push_quad(&mut p.vertices, x0 + w * ROOTED_SIDE, y0 + h * ROOTED_LIFT, x1 - w * ROOTED_SIDE, y1, layer, icon_tint(block, tint));
+            push_quad(&mut p.vertices, x0, y0, x1, y1, clod, tint);
+        } else {
+            push_quad(&mut p.vertices, x0, y0, x1, y1, layer, icon_tint(block, tint));
+        }
 
         // The pack's marks, by the pack's function: a chipped corner for
         // the tool that needs the stone, a square for how well a thing was

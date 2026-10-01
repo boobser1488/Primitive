@@ -732,6 +732,47 @@ impl Particles {
         }
     }
 
+    /// **The grass cut off a turf** (`garden::MOWN`): a spray of green
+    /// specks thrown up off its top, light enough to drift.
+    ///
+    /// The mow is a block change from turf to the same turf with one bit
+    /// set, so `block_broken` -- which is for a cell that emptied -- never
+    /// saw it, and the one thing a player's swing at a meadow did was swap
+    /// the picture on one face. On a phone, which draws no blades by default
+    /// (`settings::grass_density`), that was the whole of it: "трава не
+    /// ломается". So the cut throws what was cut, from where it stood.
+    ///
+    /// **Chips of the grass top's own picture**, not of the stubble left
+    /// behind and not of a tuft's sprite (whose texels are mostly empty, so
+    /// most chips would be holes): the green the eye had been looking at. Out
+    /// of the top of the cell, low and short, slowed by the air -- a blade of
+    /// grass flutters and a chip of stone does not.
+    pub fn grass_cut(&mut self, at: (i32, i32, i32), top: f32) {
+        let middle = Vec3::new(at.0 as f32 + 0.5, at.1 as f32 + top + 0.15, at.2 as f32 + 0.5);
+        for _ in 0..GRASS_CUT {
+            let spread = Vec3::new(self.between(-0.45, 0.45), self.between(0.0, 0.3), self.between(-0.45, 0.45));
+            let velocity = Vec3::new(self.between(-1.4, 1.4), self.between(1.2, 2.8), self.between(-1.4, 1.4));
+            let life = self.between(0.6, 1.2);
+            let size = self.between(0.04, 0.07);
+            let texel = (
+                (self.random() * TEXTURE_GRID as f32) as u8,
+                (self.random() * TEXTURE_GRID as f32) as u8,
+            );
+            self.emit(Particle {
+                position: (middle + spread).as_dvec3(),
+                velocity,
+                life,
+                total: life,
+                size,
+                look: Look::Chip(primitive_shared::types::BLOCK_GRASS),
+                texel,
+                gravity: 7.0,
+                drag: 0.3,
+                collides: true,
+            });
+        }
+    }
+
     /// **A fishing float on the water**: one chip of the rod's own picture,
     /// the texel its float is painted in ([`FLOAT_TEXEL`]), held where it is
     /// for a little over a frame and asked for again the next.
@@ -1789,6 +1830,11 @@ const DUST_ALPHA: f32 = 0.5;
 
 /// How many chips a broken block throws.
 const CHIPS: usize = 12;
+
+/// How many specks a mown turf throws: more than a block's chips, because
+/// they are smaller and lighter and what they have to say -- *the grass
+/// went* -- is said from standing height at a cell under the feet.
+const GRASS_CUT: usize = 18;
 
 /// How many drops one blow throws.
 ///

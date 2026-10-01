@@ -1343,6 +1343,15 @@ impl Hand {
             let mut placed = Vec::with_capacity(model.0.len());
             let mut placed_indices = Vec::with_capacity(model.1.len());
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, light, &mut placed, &mut placed_indices);
+            // **The wilt yellows the leaves, not the earth** (`garden::
+            // life_left`): `icon_tint` says it for the whole picture, which
+            // in the pack is the plant's alone. Here the plant is two planes
+            // in a clod of boxes, and only the planes -- the plant's own
+            // picture -- take it.
+            let leaves = primitive_shared::garden::is_rooted(block).then(|| {
+                let kind = primitive_shared::types::block_kind(block);
+                layers.layer_for_face(kind, crate::engine::mesh::cross_face(kind))
+            });
             // Every model emitter writes quads -- four corners, then their two
             // triangles -- so the quads are the vertices four at a time.
             for quad in placed.chunks_exact(4) {
@@ -1351,6 +1360,10 @@ impl Hand {
                 // The fire the model carries is already kept in this word.
                 let word = quad[0].light();
                 let lit = ((word & 15) as u8, ((word >> 4) & 15) as u8);
+                let tint = match leaves {
+                    Some(leaves) if quad[0].tex_layer() != leaves => [1.0; 4],
+                    _ => tint,
+                };
                 push_quad(vertices, indices, corners, uv, quad[0].tex_layer(), tint, lit);
             }
             return;

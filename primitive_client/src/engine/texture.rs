@@ -529,6 +529,13 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // `layer_for_face` off the id and has no row in `blocks.toml`. Last
     // before the interface's run, for the blades' reason.
     "terrain/mown_turf_top.png",
+    // **The clod a plant dug up whole carries, and its roots**
+    // (`garden::is_rooted`): one picture laid under every rooted plant's own
+    // -- in a slot under its icon, and on the clod's boxes under its planes
+    // in the hand and on the ground (`mesh::rooted_plant_model`). One layer
+    // for every plant there is, where a rooted picture each would have been
+    // forty. Last before the interface's run, for the blades' reason.
+    "plants/root_clod.png",
     // **The interface's own pictures**, in `ui::widgets::Piece` order,
     // and that order is the whole of the lookup: the skin is one base
     // layer plus a piece number, so a picture inserted in the middle of
@@ -651,13 +658,16 @@ pub const EXTRA_STRETCHED_HIDE: usize = 8;
 /// last, and the first picture appended after it would have dressed every
 /// hide frame in a panel -- a build that compiles, a test suite that
 /// passes, and a drying rack wearing a button.
-pub const EXTRA_STRETCHED_LEATHER: usize = EXTRA_UI_SKIN - 4;
+pub const EXTRA_STRETCHED_LEATHER: usize = EXTRA_UI_SKIN - 5;
 /// The turf's low blades, green and dry. See `engine::meadow`.
-pub const EXTRA_TURF_BLADES: usize = EXTRA_UI_SKIN - 3;
-pub const EXTRA_TURF_BLADES_DRY: usize = EXTRA_UI_SKIN - 2;
+pub const EXTRA_TURF_BLADES: usize = EXTRA_UI_SKIN - 4;
+pub const EXTRA_TURF_BLADES_DRY: usize = EXTRA_UI_SKIN - 3;
 /// Mown turf's top: stubble (`garden::MOWN`), worn by a turf's top face in
 /// place of the grass while the mown bit is set.
-pub const EXTRA_MOWN_TURF: usize = EXTRA_UI_SKIN - 1;
+pub const EXTRA_MOWN_TURF: usize = EXTRA_UI_SKIN - 2;
+/// The clod and roots under a plant dug up whole (`garden::is_rooted`). See
+/// `FaceLayers::root_clod`.
+pub const EXTRA_ROOT_CLOD: usize = EXTRA_UI_SKIN - 1;
 
 /// The cut edge of the meadow's turf, and the dry turf's after it: the two
 /// entries before the cured skin. See `FaceLayers::turf_edge`.
@@ -1042,6 +1052,21 @@ impl FaceLayers {
     /// both this and `animated` in the shader rest on.
     pub fn flame(&self, sheet: u32) -> u32 {
         self.extra(EXTRA_FLAME) + (sheet % FLAME_SHEETS) * FLAME_FRAMES
+    }
+
+    /// The clod of earth and its roots that a plant dug up whole carries
+    /// (`garden::is_rooted`), or nought where the atlas has none.
+    ///
+    /// **One picture under every plant's own, not a rooted picture each.**
+    /// There are some forty plants a player can lift with their root, and a
+    /// second picture of every one -- the same flower with a clod drawn under
+    /// it -- would be forty layers saying one thing, and a forty-first the
+    /// day a plant is added and its rooted twin is forgotten. Laid under the
+    /// plant at draw time (`inventory_screen::item_picture`, and the clod's
+    /// boxes in `mesh::rooted_plant_model`), it is one layer and nothing to
+    /// forget.
+    pub fn root_clod(&self) -> u32 {
+        self.extra(EXTRA_ROOT_CLOD)
     }
 
     /// The skin on a loaded drying rack. See `EXTRA_STRETCHED_HIDE`.
@@ -2323,6 +2348,12 @@ impl TextureManager {
 
     /// Where the animated run begins, for the renderer to hand to the
     /// shader. See `EXTRA_FLAME`.
+    /// The clod under a rooted plant, for the belt, which draws from this
+    /// rather than from a `FaceLayers`. See `FaceLayers::root_clod`.
+    pub fn root_clod_layer(&self) -> u32 {
+        self.extra_layers.get(EXTRA_ROOT_CLOD).copied().unwrap_or(0)
+    }
+
     pub fn flame_layer(&self) -> u32 {
         self.extra_layers
             .get(EXTRA_FLAME)
@@ -3755,6 +3786,7 @@ mod tests {
         assert_eq!(EXTRA_TEXTURES[EXTRA_TURF_BLADES], "plants/turf_blades.png");
         assert_eq!(EXTRA_TEXTURES[EXTRA_TURF_BLADES_DRY], "plants/turf_blades_dry.png");
         assert_eq!(EXTRA_TEXTURES[EXTRA_MOWN_TURF], "terrain/mown_turf_top.png");
+        assert_eq!(EXTRA_TEXTURES[EXTRA_ROOT_CLOD], "plants/root_clod.png");
 
         // ...and the arithmetic the mesher uses agrees with all of it.
         let layers = FaceLayers::numbered_for_test();

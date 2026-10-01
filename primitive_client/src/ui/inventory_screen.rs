@@ -2369,12 +2369,7 @@ fn draw_slot_full(
     let Some(block) = block else {
         return;
     };
-    icon_tinted(
-        p,
-        cell,
-        icon_layer(layers, block),
-        crate::ui::hotbar::icon_tint(block, [1.0, 1.0, 1.0, 1.0]),
-    );
+    item_icon(p, cell, layers, block, crate::ui::hotbar::icon_tint(block, [1.0, 1.0, 1.0, 1.0]));
 
     slot_marks(p, cell, block, wear, quality);
 
@@ -2476,12 +2471,7 @@ pub(crate) fn held_stack(
     );
     // Slightly transparent, so it reads as carried rather than as one
     // more thing lying on the screen.
-    textured(
-        p,
-        rect,
-        icon_layer(layers, block),
-        crate::ui::hotbar::icon_tint(block, [1.0, 1.0, 1.0, 0.85]),
-    );
+    item_picture(p, rect, layers, block, crate::ui::hotbar::icon_tint(block, [1.0, 1.0, 1.0, 0.85]));
     let label = inventory.count_in(slot).to_string();
     // The same size a count is in a slot: the thing under the cursor is
     // a stack, drawn as a stack, and a number that changed size when it
@@ -2818,6 +2808,51 @@ pub(crate) fn icon_tinted(p: &mut Painter, cell: Rect, layer: u32, tint: [f32; 4
         layer,
         tint,
     );
+}
+
+/// [`item_picture`], inside a slot: the inset [`icon_tinted`] gives an icon.
+pub(crate) fn item_icon(p: &mut Painter, cell: Rect, layers: &FaceLayers, block: primitive_shared::types::BlockId, tint: [f32; 4]) {
+    let inset = CELL * 0.16;
+    item_picture(p, Rect::new(cell.x0 + inset, cell.y0 + inset, cell.x1 - inset, cell.y1 - inset), layers, block, tint);
+}
+
+/// How a rooted plant's own picture sits over its clod, as fractions of the
+/// icon: its foot raised five sixteenths and as much taken off its width, so
+/// it keeps its shape at eleven texels of the sixteen and its base goes a
+/// texel into the top of the clod (`plants/root_clod.png`: the lump is rows
+/// 10 to 13, the roots under it).
+///
+/// **Raised, not just covered.** The first composite laid a taller clod over
+/// the plant where it stood, and a tuft of grass -- drawn in the bottom half
+/// of its picture -- vanished under the earth: a slot of dirt and roots. Most
+/// plants are drawn standing on the bottom of their picture, so the plant
+/// has to stand on the clod, not in it.
+pub(crate) const ROOTED_SIDE: f32 = 2.5 / 16.0;
+pub(crate) const ROOTED_LIFT: f32 = 5.0 / 16.0;
+
+/// **One thing's picture, as a thing in a pack**: its icon, and for a plant
+/// dug up whole (`garden::is_rooted`) its icon raised over the clod of earth
+/// and the roots it came up with.
+///
+/// "У добытых цельных растений нет корня и земли": a flower dug up with its
+/// root and a flower picked were one picture side by side in the pack, told
+/// apart only by a yellowing tint that a fresh one does not have and a bar
+/// under it. What a player was given has to be visible at a glance.
+///
+/// **Two layers at draw time rather than a picture per plant**
+/// (`FaceLayers::root_clod` says why), and the clod untinted by the wilt:
+/// the earth does not yellow, the leaves do, so only the plant takes
+/// `icon_tint`'s yellowing and the clod keeps the slot's own alpha.
+pub(crate) fn item_picture(p: &mut Painter, rect: Rect, layers: &FaceLayers, block: primitive_shared::types::BlockId, tint: [f32; 4]) {
+    let clod = layers.root_clod();
+    if primitive_shared::garden::is_rooted(block) && clod != 0 {
+        let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+        let plant = Rect::new(rect.x0 + w * ROOTED_SIDE, rect.y0 + h * ROOTED_LIFT, rect.x1 - w * ROOTED_SIDE, rect.y1);
+        textured(p, plant, icon_layer(layers, block), tint);
+        textured(p, rect, clod, [1.0, 1.0, 1.0, tint[3]]);
+        return;
+    }
+    textured(p, rect, icon_layer(layers, block), tint);
 }
 
 /// One textured quad. The block icons everywhere on this screen -- slots,
@@ -4016,6 +4051,42 @@ mod tests {
         let layers = FaceLayers::empty_for_test();
         draw_slot_stack(&mut p, Rect::new(0.0, 0.0, CELL, CELL), &layers, Some(stack), SlotEdge::Plain);
         p.vertices
+    }
+
+    #[test]
+    fn a_plant_dug_up_whole_sits_on_its_clod_in_a_slot_and_a_picked_one_does_not() {
+        // "У добытых цельных растений нет корня и земли": the two were one
+        // picture side by side in the pack.
+        use primitive_shared::inventory::Stack;
+        use primitive_shared::types::{block_kind, BLOCK_FLOWER, VARIANT_SHIFT};
+        // Every picture its own number, so the flower and the clod can be told
+        // apart in what was drawn.
+        let layers = FaceLayers::by_kind_for_test();
+        let drawn = |stack: Stack| {
+            let mut p = Painter::new(FontAtlas::for_test());
+            draw_slot_stack(&mut p, Rect::new(0.0, 0.0, CELL, CELL), &layers, Some(stack), SlotEdge::Plain);
+            p.vertices
+        };
+        let clod = layers.root_clod();
+        assert_ne!(clod, 0, "the clod has no picture in the atlas");
+        let dug = primitive_shared::garden::rooted(BLOCK_FLOWER).unwrap();
+        let picked = drawn(Stack::new(BLOCK_FLOWER, 1));
+        let lifted = drawn(Stack::new(dug, 1));
+        assert!(!picked.iter().any(|v| v.tex_layer == clod), "a picked flower was drawn with a root");
+        assert!(lifted.iter().any(|v| v.tex_layer == clod), "a flower dug up whole was drawn with no clod under it");
+        // The plant stands over its clod: its picture's foot is higher than
+        // the clod's, and the clod is drawn after it, over its base.
+        let flower = icon_layer(&layers, BLOCK_FLOWER);
+        let foot = |layer: u32| lifted.iter().filter(|v| v.tex_layer == layer).map(|v| v.position[1]).fold(f32::MAX, f32::min);
+        assert!(foot(flower) > foot(clod), "the flower is not raised over its clod");
+        let first_clod = lifted.iter().position(|v| v.tex_layer == clod).unwrap();
+        assert!(lifted[..first_clod].iter().any(|v| v.tex_layer == flower), "the clod is drawn under the plant, not over its base");
+        // ...and the wilt yellows the flower and never the earth.
+        let late = block_kind(BLOCK_FLOWER) | (primitive_shared::types::BlockId::from(primitive_shared::garden::LAST_STAGE) << VARIANT_SHIFT);
+        let wilted = drawn(Stack::new(late, 1));
+        let earth = wilted.iter().find(|v| v.tex_layer == clod).unwrap();
+        assert_eq!(earth.tint[..3], [1.0, 1.0, 1.0], "the clod yellowed with the leaves");
+        assert!(wilted.iter().any(|v| v.tex_layer == flower && v.tint[2] < 0.9), "a dying flower was drawn as green as a fresh one");
     }
 
     #[test]

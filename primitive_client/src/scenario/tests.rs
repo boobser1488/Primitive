@@ -1045,6 +1045,13 @@ fn turf_is_mown_then_peels_to_earth_and_the_earth_comes_away_in_quarters() {
         s.frame();
         let now = s.block(cell).unwrap_or(t::BLOCK_AIR);
         if seen.last() != Some(&now) {
+            // The grass is one press and the sod another (`Mining::update`):
+            // the button comes up once the turf is mown, as a player's does.
+            if primitive_shared::garden::is_mown(now) {
+                s.input.breaking = false;
+                s.frame();
+                s.input.breaking = true;
+            }
             seen.push(now);
             tops.push(s.drawn_bounds(cell, cell).map(|(_, hi)| hi[1]));
             // Keep looking at what is left of it as it sinks.
@@ -1881,6 +1888,13 @@ fn earth_dug_out_comes_as_four_handfuls_and_four_handfuls_heap_back_into_the_hol
     let cell = (x0 + 1, GROUND, z);
     s.stand_at(feet_on(x0, z));
     s.look_at_face(cell, (0, 1, 0));
+    // The grass first, and that is one press (`Mining::update`); then the
+    // sod and the earth under it, held.
+    s.input.breaking = true;
+    let mown = s.until(5.0, |s| s.block(cell).is_some_and(primitive_shared::garden::is_mown));
+    assert!(mown, "the first press never mowed the turf: {:?}", s.block(cell).map(t::block_name));
+    s.input.breaking = false;
+    s.frame();
     s.input.breaking = true;
     let dug = s.until(40.0, |s| s.block(cell) == Some(t::BLOCK_AIR));
     s.input.breaking = false;
@@ -5465,6 +5479,180 @@ fn a_meadow_mown_with_a_knife_gives_cut_grass_and_grows_back_and_a_bare_hand_onl
         "the mown meadow never grew back: {:?} {:?}",
         s.block(cut),
         s.block(torn)
+    );
+    no_corrections(&s);
+}
+
+/// A patch of open meadow round `centre`: turf with air over it, so the
+/// blades grow there as they do in a field (`engine::meadow`).
+fn open_meadow(s: &Scenario, centre: (i32, i32, i32), ground: t::BlockId) {
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            s.server().place_block(centre.0 + dx, centre.1, centre.2 + dz, ground);
+            s.server().place_block(centre.0 + dx, centre.1 + 1, centre.2 + dz, t::BLOCK_AIR);
+        }
+    }
+}
+
+/// What a player holding the button on a meadow sees and hears, frame by
+/// frame: when the grass went, whether the blades were gone in that very
+/// frame, what was heard and whether anything flew.
+struct Mow {
+    /// Frames from the press to the frame the mown turf arrived.
+    frames: u32,
+    blades_before: usize,
+    /// Blades on the turf in the frame the server's word was applied.
+    blades_then: usize,
+    rustled: bool,
+    thudded: bool,
+    specks: usize,
+    /// What the turf was when the button had been held `held` seconds.
+    after: t::BlockId,
+}
+
+/// Holds the button on `turf` for `held` seconds through `breaking` -- a
+/// mouse button, or a thumb rested on the glass -- and watches.
+fn hold_on_the_meadow(s: &mut Scenario, turf: (i32, i32, i32), held: f32, mut breaking: impl FnMut(&mut Scenario) -> bool) -> Mow {
+    use crate::audio::bank::{Impact, Material};
+    let blades_before = s.blades_over(turf);
+    let heard_before = s.sounds().len();
+    let specks_before = s.specks_thrown();
+    let mut mown_at = None;
+    let mut blades_then = usize::MAX;
+    for frame in 1..=(held / FRAME) as u32 {
+        s.input.breaking = breaking(s);
+        s.frame();
+        if mown_at.is_none() && s.block(turf).is_some_and(primitive_shared::garden::is_mown) {
+            mown_at = Some(frame);
+            blades_then = s.blades_over(turf);
+        }
+    }
+    s.input.breaking = false;
+    s.frames(2);
+    let heard: Vec<crate::audio::Sfx> = s.sounds()[heard_before..].to_vec();
+    let grass = Material::of(t::BLOCK_TALL_GRASS);
+    Mow {
+        frames: mown_at.unwrap_or(0),
+        blades_before,
+        blades_then,
+        rustled: heard.contains(&crate::audio::Sfx::Material(Impact::Break, grass)),
+        thudded: heard.iter().any(|sfx| matches!(sfx, crate::audio::Sfx::Material(Impact::Place, _))),
+        specks: s.specks_thrown() - specks_before,
+        after: s.block(turf).unwrap_or(t::BLOCK_AIR),
+    }
+}
+
+#[test]
+fn grass_held_under_the_button_is_cut_in_the_frame_the_server_says_so_with_a_rustle_and_the_turf_stays() {
+    // **"Трава не ломается", the second time.** The mow was there and every
+    // test of it passed; what the owner saw was a player's: the button held
+    // on a meadow for as long as it takes to "break the grass", the quarter
+    // second of the mow lost inside it, no sound but the thud of a turf being
+    // *set down*, nothing flying -- and the hold rolling straight on into the
+    // sod, so after three seconds the grass was gone the way it always went,
+    // with the earth. Asked here as the player asks it: holding the button.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let turf = (x0 + 3, GROUND, z);
+    open_meadow(&s, turf, t::BLOCK_GRASS);
+    s.stand_at(feet_on(x0, z));
+    assert!(s.until(5.0, |s| s.block(turf) == Some(t::BLOCK_GRASS) && s.block((turf.0, turf.1 + 1, turf.2)) == Some(t::BLOCK_AIR)), "the meadow never arrived");
+    s.look_at_face(turf, (0, 1, 0));
+    assert_eq!(s.aimed().map(|(c, _)| c), Some(turf), "the crosshair is not on the turf");
+    s.shot("grass-bugs/meadow_before_the_swing");
+
+    let mow = hold_on_the_meadow(&mut s, turf, 6.0, |_| true);
+    s.shot("grass-bugs/meadow_after_the_swing");
+    assert!(mow.blades_before > 0, "no blades stood on the open turf to be cut");
+    assert!(mow.frames > 0, "a held button never cut the grass");
+    assert!(
+        (mow.frames as f32) * FRAME < primitive_shared::garden::mow_seconds(None).unwrap() + 0.3,
+        "the grass took {} frames to go",
+        mow.frames
+    );
+    assert_eq!(mow.blades_then, 0, "the blades were still standing in the frame the mown turf arrived");
+    assert!(mow.rustled, "the grass went without the sound of grass being cut");
+    assert!(!mow.thudded, "the mow was heard as a turf being set down");
+    assert!(mow.specks > 0, "the grass went and nothing flew");
+    assert!(
+        primitive_shared::garden::is_mown(mow.after),
+        "six seconds of the button held on grass ended as {} -- the hold went on into the sod",
+        t::block_name(mow.after)
+    );
+    // ...and the sod is a second press, as the design says.
+    assert!(swing_until_it_changes(&mut s, turf, 6.0).is_some(), "a second press never lifted the sod");
+    assert_eq!(s.block(turf).map(t::block_kind), Some(t::BLOCK_DIRT), "the second press left {:?}", s.block(turf));
+    no_corrections(&s);
+}
+
+#[test]
+fn on_glass_a_thumb_rested_on_the_meadow_cuts_the_grass_and_goes_no_further() {
+    use crate::platform::touch::Touch;
+    use crate::platform::{Size, TouchPhase};
+    // The phone draws no blades by default (`settings::grass_density`), so
+    // what tells a thumb its grass is cut is the stubble on the turf's top,
+    // the rustle and the cut grass flying -- and a thumb is held longer than
+    // a click, which is the hold most likely to go on into the sod.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let turf = (x0 + 3, GROUND, z + 1);
+    open_meadow(&s, turf, t::BLOCK_GRASS);
+    s.stand_at(feet_on(x0, z + 1));
+    assert!(s.until(5.0, |s| s.block(turf) == Some(t::BLOCK_GRASS)), "the meadow never arrived");
+    s.look_at_face(turf, (0, 1, 0));
+    let phone = Size { width: 2712, height: 1220 };
+    let mut touch = Touch::default();
+    touch.resize(phone, crate::settings::TouchLayout::default(), 1.0);
+    // A thumb in the look area, well right of the stick and below the
+    // buttons' column: where a player rests it to break what is aimed at.
+    let thumb = (phone.width as f32 * 0.62, phone.height as f32 * 0.45);
+    touch.handle(3, TouchPhase::Started, thumb.0, thumb.1, std::time::Instant::now());
+    let mow = hold_on_the_meadow(&mut s, turf, 6.0, |_| touch.is_mining(std::time::Instant::now()));
+    touch.handle(3, TouchPhase::Ended, thumb.0, thumb.1, std::time::Instant::now());
+    assert!(mow.frames > 0, "a thumb rested on the meadow never cut the grass");
+    assert!(mow.rustled && !mow.thudded, "the thumb's mow was not heard as grass cut (rustle {}, thud {})", mow.rustled, mow.thudded);
+    assert!(mow.specks > 0, "the thumb cut the grass and nothing flew");
+    assert!(
+        primitive_shared::garden::is_mown(mow.after),
+        "a thumb rested six seconds on grass ended as {} -- it went on into the sod",
+        t::block_name(mow.after)
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn a_row_of_tufts_comes_away_half_a_second_each_and_gives_fibre_and_leaves_no_blades() {
+    // The other half of "трава не ломается": the tufts are blocks, and a
+    // player swinging at one has to see it go quickly and get its fibre --
+    // from about one tuft in two, by design (`fibrous` on the server: a
+    // meadow that paid a strand a tuft paid for every tool in a minute), so
+    // a row of them, as a player pulls a row.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    // Within reach, and each one in the clear when its turn comes: the last
+    // stands behind the first.
+    let tufts: Vec<(i32, i32, i32)> = [(2, 2), (2, 1), (2, 3), (3, 2)].iter().map(|&(dx, dz)| (x0 + dx, GROUND + 1, z + dz)).collect();
+    for &tuft in &tufts {
+        s.server().place_block(tuft.0, tuft.1 - 1, tuft.2, t::BLOCK_GRASS);
+        s.server().place_block(tuft.0, tuft.1, tuft.2, t::BLOCK_TALL_GRASS);
+    }
+    s.stand_at(feet_on(x0, z + 2));
+    assert!(s.until(5.0, |s| tufts.iter().all(|&c| s.block(c) == Some(t::BLOCK_TALL_GRASS))), "the tufts never arrived");
+    for &tuft in &tufts {
+        s.look_at(plant_point(tuft, t::BLOCK_TALL_GRASS));
+        assert_eq!(s.aimed().map(|(c, _)| c), Some(tuft), "the crosshair is not on the tuft it is drawn on");
+        let frames = swing_until_it_changes(&mut s, tuft, 4.0).expect("a tuft never came away");
+        assert!((frames as f32) * FRAME < 1.0, "a tuft took {frames} frames by hand");
+        assert_eq!(s.block(tuft), Some(t::BLOCK_AIR), "the tuft left {:?}", s.block(tuft));
+        // ...and the turf under it is left mown, not standing in blades.
+        assert_eq!(s.blades_over((tuft.0, tuft.1 - 1, tuft.2)), 0, "blades stood where a tuft was pulled");
+    }
+    assert!(
+        s.until(4.0, |s| s.inventory.count(t::BLOCK_FIBER) > 0 || !s.server().items_of(t::BLOCK_FIBER).is_empty()),
+        "four pulled tufts gave no fibre at all"
     );
     no_corrections(&s);
 }
