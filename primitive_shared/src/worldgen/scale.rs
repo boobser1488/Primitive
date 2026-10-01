@@ -392,6 +392,9 @@ impl WorldGen {
 
     /// A slow field's noise: `far` on a plane, closed round the lap on a
     /// planet (`planet::Lap::far`).
+    // `far`'s own seven arguments and the receiver: the same call, so that
+    // the plane's and the lap's slow fields read side by side line for line.
+    #[allow(clippy::too_many_arguments)]
     fn far_field(&self, noise: &Field, gx: i32, gz: i32, spacing: f64, octaves: u32, persistence: f64, lattice: f64) -> f64 {
         match self.lap() {
             Some(lap) => lap.far(noise, gx, gz, spacing, octaves, persistence, lattice),

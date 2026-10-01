@@ -461,6 +461,9 @@ impl Lap {
     /// the whole of what the turn was for. The origin is not where every
     /// field is zero on a planet; nothing needs it to be, because a planet's
     /// origin is searched for (`meridian_with_land`).
+    // `far`'s own seven arguments and the receiver: the same call, so that
+    // the plane's and the lap's slow fields read side by side line for line.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn far(self, field: &Field, gx: i32, gz: i32, spacing: f64, octaves: u32, persistence: f64, lattice: f64) -> f64 {
         const FRACTIONS: [f64; 6] = [0.37, 0.71, 0.13, 0.53, 0.89, 0.29];
         let (x, z) = (f64::from(gx), f64::from(gz));
