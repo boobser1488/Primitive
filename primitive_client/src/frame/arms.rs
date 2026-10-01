@@ -20,8 +20,9 @@ use crate::settings::ClientSettings;
 use crate::ui::debug::DebugStats;
 use crate::ui::{input, keybinds};
 
-/// What the glass is holding for the arms: the shield button and the bow
-/// button (`settings::Emits::Guard`, `Emits::Draw`), as levels.
+/// What the glass is holding for the arms: the shield button, and the act
+/// button while it is the bow (`settings::Emits::Guard`, `Emits::Act`), as
+/// levels.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Thumbs {
     pub guard: bool,

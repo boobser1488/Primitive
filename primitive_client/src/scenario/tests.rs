@@ -5635,8 +5635,8 @@ fn on_glass_the_dig_up_button_is_there_only_at_a_plant_is_pressed_where_it_is_dr
     let mut touch = Touch::default();
     let arrangement = crate::settings::TouchLayout::default();
     let slot = (0..crate::settings::TouchLayout::BUTTONS)
-        .find(|&i| arrangement.buttons[i].emits == crate::settings::Emits::Uproot)
-        .expect("the arrangement has no dig-up button");
+        .find(|&i| arrangement.buttons[i].emits == crate::settings::Emits::Act)
+        .expect("the arrangement has no act button");
     // The glass, as the frame keeps it: laid out, and told what is aimed at.
     let glass = |s: &Scenario, touch: &mut Touch| {
         touch.resize(phone, arrangement, 1.0);
@@ -5656,20 +5656,34 @@ fn on_glass_the_dig_up_button_is_there_only_at_a_plant_is_pressed_where_it_is_dr
     glass(&s, &mut touch);
     let button = touch.layout().buttons[slot];
     assert!(button.shown, "the dig-up button did not come at a plant");
+    assert_eq!(
+        crate::settings::Emits::Act.label_as(touch.layout().act(), crate::ui::lang::Language::English),
+        "DIG UP",
+        "the act button at a plant with no bow is not DIG UP"
+    );
     assert!(button.half.0 * 2.0 >= 1220.0 * crate::ui::widgets::FINGER_SIDE, "the dig-up button is narrower than a finger");
     let hit = touch.handle(7, TouchPhase::Started, button.centre.0, button.centre.1, std::time::Instant::now());
     assert_eq!(hit, Hit::Pressed(slot), "a thumb on the drawn button pressed something else");
 
-    // Held, it digs the fern up whole: the frame's own polling, a frame at a time.
+    // Held, it digs the fern up whole: the frame's own polling, a frame at a
+    // time -- and the thumb stays down for two seconds more after the fern
+    // is out, which is what a player's thumb does, with the crosshair now
+    // on the turf.
     let mut lifted = false;
-    for _ in 0..(8.0 / FRAME) as usize {
+    let mut after = 0;
+    for _ in 0..(10.0 / FRAME) as usize {
         glass(&s, &mut touch);
         s.input.uprooting = touch.is_uprooting();
         s.input.breaking = s.input.uprooting;
         s.frame();
         if s.block(fern) != Some(t::BLOCK_FERN) {
             lifted = true;
-            break;
+        }
+        if lifted {
+            after += 1;
+            if after as f32 * FRAME > 2.0 {
+                break;
+            }
         }
     }
     touch.handle(7, TouchPhase::Ended, button.centre.0, button.centre.1, std::time::Instant::now());

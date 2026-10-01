@@ -2560,9 +2560,10 @@ fn run(
                         // `touch::Touch::is_mining` -- and the button
                         // path stays because `Emits::Mine` is still a
                         // thing an arrangement may carry.
-                        // ...and the careful dig's button, which is shown
-                        // only with the crosshair on something it digs up
-                        // whole, and counts only then (`Touch::is_uprooting`).
+                        // ...and the act button as the careful dig, which it
+                        // is only with no bow in the hand and the crosshair
+                        // on something it digs up whole, and which counts
+                        // only then (`Touch::is_uprooting`).
                         let here = aimed_block_to_mine(&chunks, &camera).is_some_and(|((x, y, z), block)| {
                             primitive_shared::garden::uproots(block, chunks.block_at(x, y + 1, z).unwrap_or(BLOCK_AIR))
                         });
@@ -4523,12 +4524,13 @@ fn close_chest(
     }
 }
 
-/// What the thumbs on the glass hold for the arms: the shield's button and
-/// the bow's (`settings::Emits::Guard`, `Emits::Draw`), as levels.
+/// What the thumbs on the glass hold for the arms: the shield's button, and
+/// the act button while it is the bow (`settings::Emits::Guard`,
+/// `Emits::Act`, `Touch::is_drawing`), as levels.
 fn touch_arms(touch: &platform::touch::Touch, _settings: &settings::ClientSettings) -> frame::arms::Thumbs {
     let layout = touch.layout();
     let held = |emits: settings::Emits| touch.held_slots().any(|slot| layout.buttons.get(slot).is_some_and(|b| b.emits == emits));
-    frame::arms::Thumbs { guard: held(settings::Emits::Guard), draw: held(settings::Emits::Draw) }
+    frame::arms::Thumbs { guard: held(settings::Emits::Guard), draw: touch.is_drawing() }
 }
 
 /// Who a blow is aimed at.

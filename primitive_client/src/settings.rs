@@ -606,16 +606,70 @@ pub struct TouchLayout {
 /// sensitivity down with the buttons. So the list is read as a list and
 /// laid over the arrangement that ships: what the file names keeps the
 /// player's placement, and what it does not name comes out where it ships.
+///
+/// **Matched by what a button does, and only then by where it stood.** The
+/// list used to be laid over the slots in order, which is right for as long
+/// as buttons are only ever appended -- and the bow and the careful dig were
+/// two buttons appended by two people and then folded into one
+/// ([`Emits::Act`]). A file saved with nine buttons (the dig's at the end),
+/// one saved with ten (the bow's and the shield's) and one with eleven all
+/// have to come out with the act button where the player put it and the
+/// shield where the player put *it*; by position, the ten-button file would
+/// hand the shield's place to the act button. So each shipped slot first
+/// takes the listed placement that does the same thing (the dig and the bow
+/// both read as the act button -- see the aliases on it), and whatever in
+/// the file does something no shipped slot does -- a key the player bound
+/// to a button -- takes the slots left over, in order. (A file from before
+/// a button said what it does reads every one as [`Emits::Mine`], which no
+/// shipped slot is, so it is laid in order, as it always was.)
+///
+/// **A file with both, the bow's wins**: the eleven-button arrangement had
+/// the dig's button before the bow's, and its place was the top corner
+/// under the wheel, which crowded PACK at 1280x720 and INTERFACE SIZE 2.0
+/// -- the act button lives in the bow's place, so an untouched eleven-button
+/// file must come out with it there. Hence the last act button listed, not
+/// the first.
 fn buttons_of_any_length<'de, D>(deserializer: D) -> Result<[Placement; TouchLayout::BUTTONS], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let listed: Vec<Placement> = Vec::deserialize(deserializer)?;
+    Ok(laid_over_the_shipped(&listed))
+}
+
+/// See [`buttons_of_any_length`].
+fn laid_over_the_shipped(listed: &[Placement]) -> [Placement; TouchLayout::BUTTONS] {
     let mut buttons = TouchLayout::default().buttons;
-    for (slot, placement) in buttons.iter_mut().zip(listed) {
-        *slot = placement;
+    let mut used = vec![false; listed.len()];
+    let mut matched = [false; TouchLayout::BUTTONS];
+    for (slot, button) in buttons.iter_mut().enumerate() {
+        let same = |i: &usize| !used[*i] && listed[*i].emits == button.emits;
+        let found = if button.emits == Emits::Act {
+            (0..listed.len()).rev().find(same)
+        } else {
+            (0..listed.len()).find(same)
+        };
+        if let Some(index) = found {
+            used[index] = true;
+            matched[slot] = true;
+            *button = listed[index];
+        }
     }
-    Ok(buttons)
+    // What the player bound to something of their own, into the slots no
+    // listed placement matched, in the order both were written. A second
+    // act button (a file from the days there were two) is not one of
+    // these: the one above is the one.
+    let mut leftovers = (0..listed.len()).filter(|&i| !used[i] && listed[i].emits != Emits::Act);
+    for (slot, button) in buttons.iter_mut().enumerate() {
+        if matched[slot] {
+            continue;
+        }
+        match leftovers.next() {
+            Some(index) => *button = listed[index],
+            None => break,
+        }
+    }
+    buttons
 }
 
 /// The corner a placement is measured from.
@@ -712,23 +766,6 @@ pub enum Emits {
     /// It is the price of the wheel: one `Emits` the game's own event
     /// path ignores. See `platform::touch::Touch::wheel_is_open`.
     More,
-    /// **A careful dig, held** (`garden::uproots`): the mouse's left button
-    /// with the sprint key down, as one thumb -- the plant comes up whole,
-    /// root and clod, in three times the swing.
-    ///
-    /// **The one button on the glass that is there only when it means
-    /// something**, and the note above on why there is no such button still
-    /// holds for everything it was written about: this one sends nothing a
-    /// keyboard does not. Its press is exactly the state a player holding
-    /// sprint and the left button makes, which is what `breaking` and the
-    /// careful flag in `InputState` already carry. What is new is *when it
-    /// is drawn*: only with the crosshair on something that can be dug up
-    /// whole (`platform::touch::Layout::for_size_in`). Drawn always, it would
-    /// be a fifth of the thumb's corner spent on a gesture wanted in a
-    /// garden; hidden always, a phone could not dig a plant up at all -- the
-    /// sprint button is under the other thumb, and a careful dig is held for
-    /// three seconds with the one that aims.
-    Uproot,
     /// **The shield, held up for as long as the thumb is on it.** Not a key:
     /// on a keyboard the shield is V (`keybinds::Action::Guard`), and a
     /// button that emitted V would stop raising the shield the day the
@@ -737,11 +774,39 @@ pub enum Emits {
     /// a level (`frame::arms::Thumbs`), and **on the glass only while there
     /// is a shield in the belt** (`touch::Touch::set_holding`).
     Guard,
-    /// **The bow: held draws, lifted looses**, aimed where the camera looks,
-    /// and a thumb that slides while it holds turns the camera -- so one
-    /// finger draws, aims and shoots. On the glass only while a bow is in
-    /// the hand.
-    Draw,
+    /// **The act button: the bow, or the careful dig, by what is at hand**
+    /// (`platform::touch::ActOnGlass`).
+    ///
+    /// * **A bow in the hand: BOW.** Held draws, lifted looses, aimed where
+    ///   the camera looks, and a thumb that slides while it holds turns the
+    ///   camera -- so one finger draws, aims and shoots (`touch::aims`).
+    /// * **No bow, and the crosshair on something that can be dug up whole
+    ///   (`garden::uproots`): DIG UP.** Held, it is the mouse's left button
+    ///   with the sprint key down, as one thumb -- the plant comes up whole,
+    ///   root and clod, in three times the swing -- and it counts only while
+    ///   the plant is there (`Touch::is_uprooting`), so the held thumb does
+    ///   not go on into the turf once the plant is out.
+    /// * **Neither: off the glass.**
+    ///
+    /// **One button and not two**, because the two could not both have a
+    /// place under the aiming thumb. They were made apart, in the same days,
+    /// and landed on the same spot beside JUMP. Moved apart, they did not
+    /// fit: on a 1280x720 screen at INTERFACE SIZE 2.0 the right-hand edge
+    /// is spoken for from top to bottom -- the dig's button a row above
+    /// SHIELD (column 1, row 2 from the bottom corner) crowded SHIELD, and in
+    /// the top corner under the wheel's `...` (column 0, row 1) it crowded
+    /// PACK, which the lift off the bar had raised to meet it. And the two never mean something at once: a careful dig
+    /// with a bow in the hand digs with nothing, and a plant in the
+    /// crosshair while drawing is a plant behind the deer. So the one place
+    /// holds whichever is at hand, and the role a thumb pressed is the role
+    /// it keeps until it lifts -- a draw that swings across a fern is still
+    /// a draw.
+    ///
+    /// **Read from files that had either**: `Draw` (the bow's own button)
+    /// and `Uproot` (the dig's) both come in as this, so an arrangement
+    /// saved with one of them keeps its place (`buttons_of_any_length`).
+    #[serde(alias = "Draw", alias = "Uproot")]
+    Act,
 }
 
 impl Emits {
@@ -782,14 +847,14 @@ impl Emits {
             // a desktop player knows. See [`Emits::label`] on why a
             // picture was not an option.
             Emits::Key(Key::ShiftLeft) => "SHIFT",
-            Emits::Uproot => "DIG UP",
+
             // Three dots, because that is what the gesture is: there
             // is more here, and it is not worth a button each. The
             // font has a full stop and no ellipsis glyph -- see
             // `texture::GLYPHS` -- so it is three of them.
             Emits::More => "...",
             Emits::Guard => "SHIELD",
-            Emits::Draw => "BOW",
+            Emits::Act => "BOW/DIG UP",
             Emits::Key(key) => crate::ui::keybinds::key_name(key),
         }
     }
@@ -815,12 +880,28 @@ impl Emits {
             Emits::Key(Key::Space) => Msg::ThumbJump,
             Emits::Key(Key::KeyI) => Msg::ThumbPack,
             Emits::Key(Key::KeyM) => Msg::ThumbMap,
-            Emits::Uproot => Msg::ThumbUproot,
+
             Emits::Guard => Msg::ThumbGuard,
-            Emits::Draw => Msg::ThumbDraw,
+            Emits::Act => Msg::ThumbAct,
             _ => return self.label(),
         };
         language.text(msg)
+    }
+}
+
+impl Emits {
+    /// What is printed on the button **now**: the act button by the role it
+    /// has on the glass (`platform::touch::ActOnGlass`), everything else as
+    /// [`Emits::label_in`]. The act button with no role yet -- the editor,
+    /// which shows the one button that is both -- says both.
+    pub fn label_as(self, act: crate::platform::touch::ActOnGlass, language: crate::ui::lang::Language) -> &'static str {
+        use crate::platform::touch::ActOnGlass;
+        use crate::ui::lang::Msg;
+        match (self, act) {
+            (Emits::Act, ActOnGlass::Bow) => language.text(Msg::ThumbDraw),
+            (Emits::Act, ActOnGlass::Uproot) => language.text(Msg::ThumbUproot),
+            _ => self.label_in(language),
+        }
     }
 }
 
@@ -1151,50 +1232,25 @@ impl Default for TouchLayout {
                 in_wheel: false,
                 radius: MOD_BUTTON,
             },
-            // ## Dig up, held -- and drawn only at a plant that can be
+            // ## The shield, and the act button: beside the thumb that fights
             //
-            // **One step above SHIELD, not level with JUMP.** It was level with
-            // JUMP when it was made, in the same days BOW was put there too; a
-            // bow in the hand and the crosshair on a fern would have drawn the
-            // two buttons on one spot, and the layout editor, which shows every
-            // button always, drew them so every time it opened.
-            //
-            // **Beside JUMP, toward the middle, under the aiming thumb**,
-            // because that is the thumb that holds a dig: a careful dig is
-            // the swing held three times as long, at the thing in the
-            // crosshair, and the finger that aims is the finger that holds
-            // it. The left thumb's corner already has the modifier, and a
-            // careful dig asked of two thumbs at once is a dig a player
-            // walking up to a bush cannot make.
-            //
-            // It is off the glass whenever the crosshair is on anything
-            // else (`touch::Layout::for_size_in`), so the band beside JUMP
-            // is the world's for all the game but the garden. A full-sized
-            // button: it is held for seconds, and a thumb that slips off a
-            // small one starts the dig over.
-            Spot {
-                emits: Emits::Uproot,
-                corner: Corner::TopRight,
-                inset: (MARGIN + BUTTON, MARGIN + BUTTON + GAP),
-                in_wheel: false,
-                radius: BUTTON,
-            },
-            // ## The shield and the bow: beside the thumb that fights
-            //
-            // **On the glass only while there is something to raise or to
-            // draw** (`touch::Touch::set_holding`): a shield in the belt puts
-            // SHIELD up, a bow in the hand puts BOW up, and without them the
-            // glass is as it was. Beside JUMP and PACK rather than on the
-            // left, because both *aim* -- a thumb on them turns the camera as
-            // it holds (`touch::aims`) -- and aiming is the right thumb's
-            // work: the left keeps the stick, so a player can back away from
-            // a wolf with the shield up, or stand and draw with the other.
+            // **On the glass only while there is something to raise, to draw
+            // or to dig up** (`touch::Touch::set_holding`,
+            // `Touch::set_uproot_here`): a shield in the belt puts SHIELD up,
+            // a bow in the hand puts BOW up, a plant in the crosshair with no
+            // bow puts DIG UP in the bow's place (`Emits::Act`, which says
+            // why they are one), and without them the glass is as it was.
+            // Beside JUMP and PACK rather than on the left, because both
+            // *aim* -- a thumb on them turns the camera as it holds
+            // (`touch::aims`) -- and aiming is the right thumb's work: the
+            // left keeps the stick, so a player can back away from a wolf
+            // with the shield up, or stand and draw with the other.
             // In the column beside JUMP's, BOW level with it and SHIELD
             // level with PACK, at the spacing the column already keeps. Not
             // a column further in: on a phone held upright that is the
             // stick's ring (`no_two_controls_are_drawn_on_top_of_one_another`).
             Spot {
-                emits: Emits::Draw,
+                emits: Emits::Act,
                 corner: Corner::BottomRight,
                 inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
                 in_wheel: false,
@@ -1246,7 +1302,7 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 11;
+    pub const BUTTONS: usize = 10;
 
     /// Whether two arrangements are the same one.
     ///
@@ -2637,14 +2693,17 @@ mod tests {
         assert_eq!(Emits::Key(Key::KeyI).label_in(Language::English), Emits::Key(Key::KeyI).label());
         assert_eq!(Emits::Key(Key::ShiftLeft).label_in(Language::Russian), "SHIFT");
         for language in Language::ALL.iter().copied() {
-            for emits in [Emits::Mine, Emits::Place, Emits::More, Emits::Uproot]
+            for emits in [Emits::Mine, Emits::Place, Emits::More, Emits::Act, Emits::Guard]
                 .into_iter()
                 .chain([Key::Escape, Key::Enter, Key::Space, Key::KeyI, Key::KeyM, Key::ShiftLeft].map(Emits::Key))
             {
-                let word = emits.label_in(language);
-                assert!(!word.is_empty(), "{emits:?} says nothing in {language:?}");
-                for c in word.chars() {
-                    assert!(crate::engine::texture::GLYPHS.contains(c), "{c:?} of {word:?} is not in the font");
+                use crate::platform::touch::ActOnGlass;
+                for act in [ActOnGlass::Either, ActOnGlass::Bow, ActOnGlass::Uproot] {
+                    let word = emits.label_as(act, language);
+                    assert!(!word.is_empty(), "{emits:?} as {act:?} says nothing in {language:?}");
+                    for c in word.chars() {
+                        assert!(crate::engine::texture::GLYPHS.contains(c), "{c:?} of {word:?} is not in the font");
+                    }
                 }
             }
         }
@@ -2736,6 +2795,73 @@ mod tests {
             read.touch_layout.buttons[last].same_as(&TouchLayout::default().buttons[last]),
             "the new button did not arrive where it ships"
         );
+    }
+
+    /// The arrangements players have on disk from the days the bow and the
+    /// careful dig were two buttons: nine (the dig's appended after the
+    /// eight), ten (the bow's and the shield's appended instead) and eleven
+    /// (both). Each must come out with the act button where the player put
+    /// it and nothing else moved -- and by position, the ten-button file
+    /// used to hand the shield's place to whatever sat ninth.
+    #[test]
+    fn an_arrangement_saved_with_a_bow_button_or_a_dig_up_button_or_both_reads_into_the_one_act_button() {
+        let shipped = TouchLayout::default();
+        let slot = |emits: Emits| shipped.buttons.iter().position(|b| b.emits == emits).expect("shipped");
+        let (act, guard) = (slot(Emits::Act), slot(Emits::Guard));
+        // The eight that every one of these files begins with, the first
+        // moved so a positional mix-up would show.
+        let mut eight: Vec<Placement> = shipped.buttons.iter().copied().filter(|b| !matches!(b.emits, Emits::Act | Emits::Guard)).collect();
+        assert_eq!(eight.len(), 8);
+        eight[0].inset = (0.31, 0.29);
+        let dig = Placement { corner: Corner::TopRight, inset: (0.11, 0.21), emits: Emits::Act, ..shipped.buttons[act] };
+        let bow = Placement { inset: (0.17, 0.13), ..shipped.buttons[act] };
+        let shield = Placement { inset: (0.23, 0.19), ..shipped.buttons[guard] };
+        let file = |tail: &[(Placement, &str)]| {
+            let mut buttons = Vec::new();
+            for (placement, name) in eight.iter().map(|b| (*b, "")).chain(tail.iter().copied()) {
+                let mut entry = toml::Value::try_from(placement).expect("a placement writes");
+                // Written as the old names were, not as the new one.
+                if !name.is_empty() {
+                    entry.as_table_mut().expect("a table").insert("emits".into(), toml::Value::String(name.into()));
+                }
+                buttons.push(entry);
+            }
+            let mut value = toml::Value::try_from(ClientSettings::default()).expect("a value");
+            *value.get_mut("touch_layout").and_then(|layout| layout.get_mut("buttons")).expect("the buttons") = toml::Value::Array(buttons);
+            let text = toml::to_string(&value).expect("written");
+            let read: ClientSettings = toml::from_str(&text).unwrap_or_else(|e| panic!("an old arrangement did not parse: {e}
+{text}"));
+            read.touch_layout
+        };
+        let everyone_else_kept = |read: &TouchLayout, which: &str| {
+            for placement in &eight {
+                let at = read.buttons.iter().position(|b| b.emits == placement.emits).expect("kept");
+                assert!(read.buttons[at].same_as(placement), "{which}: {:?} lost its place", placement.emits);
+            }
+            assert_eq!(read.buttons.iter().filter(|b| b.emits == Emits::Act).count(), 1, "{which}: other than one act button");
+        };
+
+        let nine = file(&[(dig, "Uproot")]);
+        everyone_else_kept(&nine, "nine");
+        assert!(nine.buttons[act].same_as(&dig), "nine: the dig's place was lost");
+        assert!(nine.buttons[guard].same_as(&shipped.buttons[guard]), "nine: SHIELD did not arrive where it ships");
+
+        let ten = file(&[(bow, "Draw"), (shield, "")]);
+        everyone_else_kept(&ten, "ten");
+        assert!(ten.buttons[act].same_as(&bow), "ten: the bow's place was lost");
+        assert!(ten.buttons[guard].same_as(&shield), "ten: the shield's place was lost");
+
+        let eleven = file(&[(dig, "Uproot"), (bow, "Draw"), (shield, "")]);
+        everyone_else_kept(&eleven, "eleven");
+        assert!(eleven.buttons[act].same_as(&bow), "eleven: the act button did not keep the bow's place");
+        assert!(eleven.buttons[guard].same_as(&shield), "eleven: the shield's place was lost");
+
+        // ...and what this build writes, it reads back as it was.
+        let mut now = shipped;
+        now.buttons[act].inset = (0.19, 0.17);
+        let settings = ClientSettings { touch_layout: now, ..ClientSettings::default() };
+        let read: ClientSettings = toml::from_str(&toml::to_string(&settings).expect("written")).expect("read");
+        assert!(read.touch_layout.same_as(&now));
     }
 
     #[test]

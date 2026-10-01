@@ -108,12 +108,11 @@ pub struct Layout {
     /// drawing and the hit-testing both read the answer from here, so
     /// they cannot disagree about it. See [`Layout::for_size`].
     wheel_open: bool,
-    /// Whether the crosshair was on something that can be dug up whole
-    /// when these numbers were worked out, which is what puts the careful
-    /// dig's button on the glass (`settings::Emits::Uproot`). Part of the
-    /// layout for the wheel's reason: the drawing and the hit-testing read
-    /// the same answer from here.
-    uproot_here: bool,
+    /// What the act button was when these numbers were worked out -- the
+    /// bow, the careful dig, or off the glass (`settings::Emits::Act`).
+    /// Part of the layout for the wheel's reason: the drawing, the label
+    /// and the hit-testing all read the same answer from here.
+    act: ActOnGlass,
 }
 
 /// One control's box on the glass, in pixels.
@@ -700,14 +699,13 @@ impl Layout {
         ui_scale: f32,
         wheel_open: bool,
     ) -> Self {
-        Self::for_size_in(size, arrangement, ui_scale, wheel_open, false)
+        Self::for_size_in(size, arrangement, ui_scale, wheel_open, ActOnGlass::Either)
     }
 
-    /// [`Layout::for_size`], and whether the crosshair is on something
-    /// that can be dug up whole.
+    /// [`Layout::for_size`], and what the act button is now.
     ///
-    /// **The careful dig's button is on the glass only then**
-    /// (`settings::Emits::Uproot`), and it is taken off here, first, as a
+    /// **The act button is on the glass only as the bow or the dig**
+    /// (`settings::Emits::Act`), and off it is taken off here, first, as a
     /// button the player switched off would be: not drawn, not pressed,
     /// and no obstacle to anything else -- the same one flag, so the three
     /// cannot disagree. First, so that the lift and the wheel, which are
@@ -717,12 +715,12 @@ impl Layout {
         arrangement: crate::settings::TouchLayout,
         ui_scale: f32,
         wheel_open: bool,
-        uproot_here: bool,
+        act: ActOnGlass,
     ) -> Self {
         let mut buttons: [Placed; crate::settings::TouchLayout::BUTTONS] =
             std::array::from_fn(|index| place_one(&arrangement.buttons[index], size));
-        if !uproot_here {
-            for button in buttons.iter_mut().filter(|b| matches!(b.emits, crate::settings::Emits::Uproot)) {
+        if act == ActOnGlass::Off {
+            for button in buttons.iter_mut().filter(|b| matches!(b.emits, crate::settings::Emits::Act)) {
                 button.shown = false;
             }
         }
@@ -753,8 +751,14 @@ impl Layout {
             buttons,
             arrangement,
             wheel_open,
-            uproot_here,
+            act,
         }
+    }
+
+    /// What the act button is on this glass, for its label
+    /// (`settings::Emits::label_as`).
+    pub fn act(&self) -> ActOnGlass {
+        self.act
     }
 
     /// The same controls, laid out for the screen that *arranges* them.
@@ -787,15 +791,17 @@ impl Layout {
     /// three inside the wheel travel with the `...` that holds them,
     /// which is the only place they have ever been.
     ///
-    /// **...and the careful dig's button is on it**, which the game shows
-    /// only at a plant (`for_size_in`): a button the editor did not draw
-    /// would be a button nobody could move.
+    /// **...and the act button is on it, as both** (`ActOnGlass::Either`),
+    /// which the game shows only with a bow in the hand or a plant in the
+    /// crosshair (`for_size_in`): a button the editor did not draw would be
+    /// a button nobody could move, and one row labelled BOW/DIG UP says
+    /// that moving it moves both.
     pub fn for_arranging(
         size: Size,
         arrangement: crate::settings::TouchLayout,
         ui_scale: f32,
     ) -> Self {
-        Self::for_size_in(size, arrangement, ui_scale, false, true)
+        Self::for_size_in(size, arrangement, ui_scale, false, ActOnGlass::Either)
     }
 
     /// Which slot opens the wheel, if the player has one.
@@ -1439,8 +1445,12 @@ pub struct Touch {
     wheel_open: bool,
     /// Whether the crosshair is on something that can be dug up whole, as
     /// the game last said (`set_uproot_here`). Owned here for the wheel's
-    /// reason; the layout's copy is what is drawn and pressed.
+    /// reason; the layout's copy of what it makes of the act button is what
+    /// is drawn and pressed.
     uproot_here: bool,
+    /// The finger on the act button and the role it pressed, held until it
+    /// lifts. See [`Touch::act_now`].
+    act_hold: Option<(TouchId, ActOnGlass)>,
     /// What the hands hold that has a button of its own: a shield in the
     /// belt, a bow in the hand. See [`Touch::set_holding`].
     holding: Holding,
@@ -1466,12 +1476,47 @@ pub struct Holding {
     pub bow: bool,
 }
 
+/// What the one act button is (`settings::Emits::Act`, which says why there
+/// is one and not two).
+///
+/// **`Either` is the editor's**, where the button has to be drawn and moved
+/// whatever is in the hands, and the default of a layout nobody has told
+/// anything yet -- the game itself only ever lays out `Bow`, `Uproot` or
+/// `Off` (`Touch::act_now`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ActOnGlass {
+    /// Nothing to draw and nothing to dig: off the glass.
+    Off,
+    /// A bow in the hand: held draws, lifted looses, slid aims.
+    Bow,
+    /// No bow, and the crosshair on something that comes up whole: held,
+    /// a careful dig.
+    Uproot,
+    /// Both at once, which only the editor means.
+    #[default]
+    Either,
+}
+
+/// What the act button is for what is at hand: the bow first, because a
+/// bow in the hand is a choice the player made and a plant in the crosshair
+/// is only where they happen to be looking -- and a careful dig with a bow
+/// in the hand would be a dig with no hand free for it.
+pub fn act_for(bow: bool, uproot_here: bool) -> ActOnGlass {
+    if bow {
+        ActOnGlass::Bow
+    } else if uproot_here {
+        ActOnGlass::Uproot
+    } else {
+        ActOnGlass::Off
+    }
+}
+
 /// Whether a button is on the glass for what the hands hold: every button is,
-/// except the shield's without a shield and the bow's without a bow.
+/// except the shield's without a shield. (The act button answers to more
+/// than the hands, and is taken off in `Layout::for_size_in`.)
 fn wanted_for(emits: crate::settings::Emits, holding: Holding) -> bool {
     match emits {
         crate::settings::Emits::Guard => holding.shield,
-        crate::settings::Emits::Draw => holding.bow,
         _ => true,
     }
 }
@@ -1487,26 +1532,86 @@ fn gate(layout: &mut Layout, holding: Holding) {
     }
 }
 
-/// Whether a thumb on this button also aims: the bow's and the shield's. A
-/// finger that slides while it holds one turns the camera, as a finger in
-/// the look area does -- so one thumb draws, aims and looses, and one holds
-/// the shield up and turns it to the wolf -- and sliding off the button does
-/// not let it go.
-fn aims(emits: crate::settings::Emits) -> bool {
-    matches!(emits, crate::settings::Emits::Guard | crate::settings::Emits::Draw)
+/// Whether a thumb on this button also aims: the shield's, and the act
+/// button while it is the bow. A finger that slides while it holds one turns
+/// the camera, as a finger in the look area does -- so one thumb draws, aims
+/// and looses, and one holds the shield up and turns it to the wolf -- and
+/// sliding off the button does not let it go.
+///
+/// **Not the act button as the dig.** A careful dig is aimed before it is
+/// pressed and held still while it works, and it is the one hold on this
+/// side that a thumb must be able to abandon by sliding off -- the way every
+/// other button here is let go of -- rather than only by lifting.
+fn aims(emits: crate::settings::Emits, act: ActOnGlass) -> bool {
+    match emits {
+        crate::settings::Emits::Guard => true,
+        crate::settings::Emits::Act => act == ActOnGlass::Bow,
+        _ => false,
+    }
 }
 
 impl Touch {
     /// Tells the glass what the hands hold, and puts on or takes off the
     /// buttons that go with it. Cheap when nothing changed, which is every
     /// frame but the one the bow comes out.
+    ///
+    /// It used to re-lay with [`Layout::for_size`], which knows nothing of
+    /// the crosshair -- harmless while the dig had a button of its own and
+    /// the next `resize` put it back, and wrong once the bow and the dig
+    /// were one button: putting the bow away at a fern would have taken the
+    /// button off for the frame in which it should have become DIG UP.
     pub fn set_holding(&mut self, holding: Holding) {
         if self.holding == holding {
             return;
         }
         self.holding = holding;
-        self.layout = Layout::for_size(self.layout.size, self.layout.arrangement, self.ui_scale, self.wheel_open);
-        gate(&mut self.layout, holding);
+        self.relayout();
+    }
+
+    /// What the act button is now: **the role the thumb on it pressed, for
+    /// as long as it stays down**, and otherwise what is at hand
+    /// ([`act_for`]).
+    ///
+    /// Held, because the two roles are held gestures and what is at hand
+    /// changes under them. A drawn bow swung across a fern would become a
+    /// careful dig of the fern in mid-draw -- the arrow dropped, the fern
+    /// dug with the bow hand, and the button's label changing under the
+    /// thumb -- and a dig whose plant came up would turn into nothing and
+    /// vanish from under the thumb that is still on it. The role changes
+    /// when the thumb lifts, which is the one moment the player is not
+    /// relying on it.
+    pub fn act_now(&self) -> ActOnGlass {
+        match self.act_hold {
+            Some((_, role)) => role,
+            None => act_for(self.holding.bow, self.uproot_here),
+        }
+    }
+
+    /// Lays the controls out again for everything this layer was last told.
+    /// The one place that does it, so that no caller can forget the act
+    /// button's role or the hands (it was two places that each remembered
+    /// one of them).
+    fn relayout(&mut self) {
+        self.layout = Layout::for_size_in(
+            self.layout.size,
+            self.layout.arrangement,
+            self.ui_scale,
+            self.wheel_open,
+            self.act_now(),
+        );
+        gate(&mut self.layout, self.holding);
+    }
+
+    /// Whether a thumb is drawing the bow: the act button held in the role
+    /// of the bow.
+    pub fn is_drawing(&self) -> bool {
+        self.act_now() == ActOnGlass::Bow && self.act_held()
+    }
+
+    /// Whether a thumb is on the act button, whatever it is.
+    fn act_held(&self) -> bool {
+        self.held_slots()
+            .any(|slot| matches!(self.layout.buttons.get(slot).map(|b| b.emits), Some(crate::settings::Emits::Act)))
     }
 
     /// Tells the controls how big the screen is.
@@ -1529,49 +1634,40 @@ impl Touch {
             || !self.layout.arrangement.same_as(&arrangement)
             || scale_changed
             || self.layout.wheel_open != self.wheel_open
-            || self.layout.uproot_here != self.uproot_here
+            || self.layout.act != self.act_now()
         {
             self.ui_scale = ui_scale;
-            self.layout = Layout::for_size_in(size, arrangement, ui_scale, self.wheel_open, self.uproot_here);
+            self.layout = Layout::for_size_in(size, arrangement, ui_scale, self.wheel_open, self.act_now());
             gate(&mut self.layout, self.holding);
         }
     }
 
     /// Tells the glass whether the crosshair is on something that can be
     /// dug up whole, and re-lays the controls at once if that changed --
-    /// the careful dig's button comes and goes with it
-    /// (`settings::Emits::Uproot`). At once for `set_wheel`'s reason: a
+    /// with no bow in the hand the act button comes and goes with it
+    /// (`settings::Emits::Act`). At once for `set_wheel`'s reason: a
     /// button drawn a frame late is a first tap that lands on the world.
     ///
-    /// **A thumb already on the button keeps it** while it is taken off:
-    /// the finger is tracked to the slot it went down on (`held`), and its
-    /// lift still releases it. What stops the held button digging on at
-    /// whatever the crosshair moves to next is the caller, which counts it
-    /// only while this is true (`Touch::is_uprooting`).
+    /// **A thumb already on the button keeps it**, and keeps it as DIG UP
+    /// (`act_now`): the finger is tracked to the slot it went down on
+    /// (`held`), and its lift still releases it. What stops the held button
+    /// digging on at whatever the crosshair moves to next is the caller,
+    /// which counts it only while this is true (`Touch::is_uprooting`).
     pub fn set_uproot_here(&mut self, here: bool) {
         if self.uproot_here == here {
             return;
         }
         self.uproot_here = here;
-        self.layout = Layout::for_size_in(
-            self.layout.size,
-            self.layout.arrangement,
-            self.ui_scale,
-            self.wheel_open,
-            here,
-        );
+        self.relayout();
     }
 
-    /// Whether a thumb is holding the careful dig's button **and** the
-    /// crosshair is on something it digs up. Both, because the button
+    /// Whether a thumb is holding the act button as the careful dig **and**
+    /// the crosshair is on something it digs up. Both, because the button
     /// outlives the plant: the moment the plant comes up the crosshair is
     /// on the turf under it, and a held button that went on counting would
     /// mow the turf and then dig the earth out from under the next plant.
     pub fn is_uprooting(&self) -> bool {
-        self.uproot_here
-            && self
-                .held_slots()
-                .any(|slot| matches!(self.layout.buttons.get(slot).map(|b| b.emits), Some(crate::settings::Emits::Uproot)))
+        self.uproot_here && self.act_now() == ActOnGlass::Uproot && self.act_held()
     }
 
     /// Opens or closes the wheel, and re-lays the controls at once.
@@ -1587,14 +1683,7 @@ impl Touch {
             return;
         }
         self.wheel_open = open;
-        self.layout = Layout::for_size_in(
-            self.layout.size,
-            self.layout.arrangement,
-            self.ui_scale,
-            open,
-            self.uproot_here,
-        );
-        gate(&mut self.layout, self.holding);
+        self.relayout();
     }
 
     pub fn layout(&self) -> &Layout {
@@ -1644,7 +1733,16 @@ impl Touch {
         // the mine button must mine rather than turn the camera.
         if let Some(slot) = self.layout.button_at(x, y) {
             self.held.push((id, slot));
-            if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits)) {
+            // The act button's role is the one it was drawn with when the
+            // thumb landed, and it is kept until the thumb lifts (`act_now`).
+            // Only the first thumb on it locks it: a second is on a button
+            // that already means something.
+            if self.layout.buttons.get(slot).is_some_and(|b| b.emits == crate::settings::Emits::Act)
+                && self.act_hold.is_none()
+            {
+                self.act_hold = Some((id, self.layout.act));
+            }
+            if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits, self.act_now())) {
                 self.aiming.push((id, (x, y)));
             }
             // The hub opens and closes on the *press* rather than on
@@ -1743,7 +1841,7 @@ impl Touch {
             // its movement turns the camera, and it stays held off the
             // button's edge -- the draw is not dropped by the aim.
             let slot = self.held[index].1;
-            if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits)) {
+            if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits, self.act_now())) {
                 if let Some(at) = self.aiming.iter_mut().find(|(finger, _)| *finger == id) {
                     self.look_delta.0 += x - at.1 .0;
                     self.look_delta.1 += y - at.1 .1;
@@ -1755,10 +1853,23 @@ impl Touch {
             }
             if self.layout.button_at(x, y).is_none() {
                 let (_, slot) = self.held.swap_remove(index);
+                self.let_go_of_the_act(id);
                 return Hit::Released(slot);
             }
         }
         Hit::Nothing
+    }
+
+    /// The thumb that locked the act button's role is off it: the role is
+    /// what is at hand again, and the button is laid out for it -- which
+    /// may be off the glass.
+    fn let_go_of_the_act(&mut self, id: TouchId) {
+        if self.act_hold.is_some_and(|(finger, _)| finger == id) {
+            self.act_hold = None;
+            if self.layout.act != self.act_now() {
+                self.relayout();
+            }
+        }
     }
 
     fn up(&mut self, id: TouchId) -> Hit {
@@ -1782,6 +1893,7 @@ impl Touch {
             .map(|(_, slot)| *slot);
         self.held.retain(|(held, _)| *held != id);
         self.aiming.retain(|(finger, _)| *finger != id);
+        self.let_go_of_the_act(id);
         // A member has been chosen, so the wheel has done its job. Closed
         // on the lift rather than on the press for the reason `down`
         // gives: the button has to still be there, and still be drawn
@@ -2258,15 +2370,15 @@ mod tests {
                 // holds it is a shift nobody can use. It is the one
                 // mid-stride control on the left, above the stick --
                 // see the spot in `settings::TouchLayout::default`.
-                // ...and the careful dig, held by the thumb that aims, and the
-                // shield and the bow, which are the fight: held while backing
-                // off a wolf and while standing to draw.
+                // ...and the act button -- the careful dig, held by the thumb
+                // that aims, or the bow -- and the shield, which are the
+                // fight: held while backing off a wolf and while standing to
+                // draw.
                 Emits::Key(Key::Space)
                 | Emits::Key(Key::KeyI)
                 | Emits::Key(Key::ShiftLeft)
-                | Emits::Uproot
                 | Emits::Guard
-                | Emits::Draw => assert!(
+                | Emits::Act => assert!(
                     top >= h * 0.45,
                     "{:?} reaches {top} up a {h}-tall screen and is meant to be under a thumb",
                     button.emits,
@@ -2649,7 +2761,7 @@ mod tests {
     #[test]
     fn the_shield_and_bow_buttons_are_on_the_glass_only_with_a_shield_and_a_bow() {
         use crate::settings::Emits;
-        let (guard, draw) = (slot_of(Emits::Guard), slot_of(Emits::Draw));
+        let (guard, draw) = (slot_of(Emits::Guard), slot_of(Emits::Act));
         let mut touch = controls();
         touch.set_holding(Holding::default());
         assert!(!touch.layout().buttons[guard].shown, "SHIELD on the glass with no shield");
@@ -2674,7 +2786,7 @@ mod tests {
         use crate::settings::Emits;
         let mut touch = controls();
         touch.set_holding(Holding { shield: true, bow: true });
-        for emits in [Emits::Guard, Emits::Draw] {
+        for emits in [Emits::Guard, Emits::Act] {
             let slot = slot_of(emits);
             let button = touch.layout().buttons[slot];
             assert!(button.shown);
@@ -2690,7 +2802,7 @@ mod tests {
     #[test]
     fn a_thumb_holding_the_bow_aims_as_it_holds_and_does_not_let_go_off_the_edge() {
         use crate::settings::Emits;
-        let slot = slot_of(Emits::Draw);
+        let slot = slot_of(Emits::Act);
         let mut touch = controls();
         touch.set_holding(Holding { shield: false, bow: true });
         let at = touch.layout().buttons[slot].centre;
@@ -3366,41 +3478,51 @@ mod tests {
         }
     }
 
+    /// Was `the_dig_up_button_is_on_the_glass_only_at_a_plant_crowds_nothing_and_is_pressed_where_it_is_drawn`,
+    /// and went red the day the bow and the dig were merged in beside each
+    /// other: the dig's button had been moved to the top corner under the
+    /// wheel to get out of the bow's way, and at 1280x720 and INTERFACE SIZE
+    /// 2.0 it crowded PACK there. The same promises, made now of the one
+    /// button in both its roles -- with SHIELD on the glass beside it, which
+    /// is the button it would crowd if anything did.
     #[test]
-    fn the_dig_up_button_is_on_the_glass_only_at_a_plant_crowds_nothing_and_is_pressed_where_it_is_drawn() {
+    fn the_act_button_is_on_the_glass_only_as_the_bow_or_the_dig_crowds_nothing_and_is_pressed_where_it_is_drawn() {
         use crate::settings::{Emits, TouchLayout};
         let arrangement = TouchLayout::default();
         let slot = (0..TouchLayout::BUTTONS)
-            .find(|&i| arrangement.buttons[i].emits == Emits::Uproot)
-            .expect("the arrangement ships no dig-up button");
+            .find(|&i| arrangement.buttons[i].emits == Emits::Act)
+            .expect("the arrangement ships no act button");
         for (w, h) in [(2712, 1220), (2400, 1080), (1080, 2400), (1280, 720), (2960, 1440)] {
             let size = Size::new(w, h);
             let short = w.min(h) as f32;
             for scale in [1.0f32, 1.5, 2.0] {
-                let away = Layout::for_size_in(size, arrangement, scale, false, false);
-                assert!(!away.buttons[slot].shown, "{w}x{h} at {scale}: the dig-up button stood there with nothing to dig");
-                let here = Layout::for_size_in(size, arrangement, scale, false, true);
-                let button = here.buttons[slot];
-                assert!(button.shown, "{w}x{h} at {scale}: the dig-up button did not come at a plant");
-                assert!(
-                    button.half.0 * 2.0 >= short * crate::ui::widgets::FINGER_SIDE,
-                    "{w}x{h} at {scale}: the dig-up button is narrower than a finger"
-                );
-                for (other, placed) in here.buttons.iter().enumerate() {
-                    if other != slot && placed.shown {
-                        assert!(
-                            !crowds(&button, placed, short),
-                            "{w}x{h} at {scale}: the dig-up button crowds {:?}",
-                            placed.emits
-                        );
+                let off = Layout::for_size_in(size, arrangement, scale, false, ActOnGlass::Off);
+                assert!(!off.buttons[slot].shown, "{w}x{h} at {scale}: the act button stood there with nothing to draw or dig");
+                assert_eq!(off.button_at(off.buttons[slot].centre.0, off.buttons[slot].centre.1), None, "{w}x{h} at {scale}: the act button is off the glass and still pressed");
+                for role in [ActOnGlass::Bow, ActOnGlass::Uproot] {
+                    let here = Layout::for_size_in(size, arrangement, scale, false, role);
+                    let button = here.buttons[slot];
+                    assert!(button.shown, "{w}x{h} at {scale}: the act button did not come as {role:?}");
+                    assert!(
+                        button.half.0 * 2.0 >= short * crate::ui::widgets::FINGER_SIDE,
+                        "{w}x{h} at {scale}: the act button is narrower than a finger"
+                    );
+                    for (other, placed) in here.buttons.iter().enumerate() {
+                        if other != slot && placed.shown {
+                            assert!(
+                                !crowds(&button, placed, short),
+                                "{w}x{h} at {scale}: the act button as {role:?} crowds {:?}",
+                                placed.emits
+                            );
+                        }
                     }
-                }
-                assert!(!crowds(&button, &here.stick, short), "{w}x{h} at {scale}: the dig-up button crowds the stick");
-                // Pressed where it is drawn: its middle, and each edge a hair in.
-                let (cx, cy) = button.centre;
-                let (hx, hy) = button.half;
-                for (x, y) in [(cx, cy), (cx - hx + 1.0, cy), (cx + hx - 1.0, cy), (cx, cy - hy + 1.0), (cx, cy + hy - 1.0)] {
-                    assert_eq!(here.button_at(x, y), Some(slot), "{w}x{h} at {scale}: a thumb at ({x}, {y}) on the drawn button missed it");
+                    assert!(!crowds(&button, &here.stick, short), "{w}x{h} at {scale}: the act button crowds the stick");
+                    // Pressed where it is drawn: its middle, and each edge a hair in.
+                    let (cx, cy) = button.centre;
+                    let (hx, hy) = button.half;
+                    for (x, y) in [(cx, cy), (cx - hx + 1.0, cy), (cx + hx - 1.0, cy), (cx, cy - hy + 1.0), (cx, cy + hy - 1.0)] {
+                        assert_eq!(here.button_at(x, y), Some(slot), "{w}x{h} at {scale}: a thumb at ({x}, {y}) on the drawn button missed it");
+                    }
                 }
             }
         }
@@ -3413,10 +3535,93 @@ mod tests {
         let (cx, cy) = touch.layout().buttons[slot].centre;
         assert_eq!(touch.handle(3, TouchPhase::Started, cx, cy, std::time::Instant::now()), Hit::Pressed(slot));
         assert!(touch.is_uprooting());
-        // The plant comes up: the button goes, and the held thumb stops counting.
+        // The plant comes up: the held thumb stops counting -- it does not go
+        // on into the turf -- and the button stays under it, as DIG UP, until
+        // it lifts.
         touch.set_uproot_here(false);
-        assert!(!touch.layout().buttons[slot].shown, "the button stayed with nothing to dig");
         assert!(!touch.is_uprooting(), "a held thumb went on digging after the plant was gone");
+        assert!(touch.layout().buttons[slot].shown, "the button went out from under the thumb holding it");
+        assert_eq!(touch.layout().act(), ActOnGlass::Uproot);
         assert_eq!(touch.handle(3, TouchPhase::Ended, cx, cy, std::time::Instant::now()), Hit::Released(slot));
+        assert!(!touch.layout().buttons[slot].shown, "the button stayed with nothing to dig after the thumb lifted");
+    }
+
+    #[test]
+    fn the_act_button_is_the_bow_with_a_bow_the_dig_at_a_plant_and_off_the_glass_with_neither() {
+        use crate::settings::Emits;
+        use crate::ui::lang::Language;
+        let slot = slot_of(Emits::Act);
+        // (bow in the hand, crosshair on a plant) -> what the button is.
+        for (bow, plant, role) in [
+            (true, true, ActOnGlass::Bow),
+            (true, false, ActOnGlass::Bow),
+            (false, true, ActOnGlass::Uproot),
+            (false, false, ActOnGlass::Off),
+        ] {
+            let mut touch = controls();
+            touch.set_holding(Holding { shield: false, bow });
+            touch.set_uproot_here(plant);
+            let said = format!("bow {bow}, plant {plant}");
+            assert_eq!(touch.act_now(), role, "{said}");
+            assert_eq!(touch.layout().act(), role, "{said}: laid out as another role than it is");
+            let button = touch.layout().buttons[slot];
+            assert_eq!(button.shown, role != ActOnGlass::Off, "{said}: shown wrong");
+            let label = Emits::Act.label_as(touch.layout().act(), Language::English);
+            match role {
+                ActOnGlass::Bow => assert_eq!(label, "BOW", "{said}"),
+                ActOnGlass::Uproot => assert_eq!(label, "DIG UP", "{said}"),
+                _ => {}
+            }
+            if role == ActOnGlass::Off {
+                assert_ne!(touch.handle(1, TouchPhase::Started, button.centre.0, button.centre.1, moment(0)), Hit::Pressed(slot), "{said}: pressed off the glass");
+                continue;
+            }
+            assert_eq!(touch.handle(1, TouchPhase::Started, button.centre.0, button.centre.1, moment(0)), Hit::Pressed(slot), "{said}");
+            assert_eq!(touch.is_drawing(), role == ActOnGlass::Bow, "{said}: drawing wrong");
+            assert_eq!(touch.is_uprooting(), role == ActOnGlass::Uproot, "{said}: digging wrong");
+            assert_eq!(touch.handle(1, TouchPhase::Ended, button.centre.0, button.centre.1, moment(100)), Hit::Released(slot));
+            assert!(!touch.is_drawing() && !touch.is_uprooting(), "{said}: still acting after the lift");
+        }
+    }
+
+    #[test]
+    fn the_act_button_keeps_the_role_it_was_pressed_in_until_the_thumb_lifts() {
+        use crate::settings::Emits;
+        let slot = slot_of(Emits::Act);
+        // Drawn, then swung across a fern: still the bow, still aiming.
+        let mut touch = controls();
+        touch.set_holding(Holding { shield: false, bow: true });
+        let at = touch.layout().buttons[slot].centre;
+        assert_eq!(touch.handle(1, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
+        touch.set_uproot_here(true);
+        // ...and even the bow going back into the pack under the thumb does
+        // not make the held draw a dig.
+        touch.set_holding(Holding::default());
+        assert_eq!(touch.act_now(), ActOnGlass::Bow, "a held draw became something else");
+        assert_eq!(touch.layout().act(), ActOnGlass::Bow, "the label changed under the thumb");
+        assert!(touch.is_drawing());
+        assert!(!touch.is_uprooting(), "a draw swung across a fern dug it up");
+        let _ = touch.take_look_delta();
+        assert_eq!(touch.handle(1, TouchPhase::Moved, at.0 - 200.0, at.1, moment(100)), Hit::Nothing, "the draw let go when it was slid");
+        assert!(touch.take_look_delta().0 < -150.0, "the held draw stopped aiming");
+        // Lifted: now it is what is at hand -- the dig, at the fern.
+        assert_eq!(touch.handle(1, TouchPhase::Ended, at.0 - 200.0, at.1, moment(200)), Hit::Released(slot));
+        assert_eq!(touch.act_now(), ActOnGlass::Uproot);
+        assert_eq!(touch.layout().act(), ActOnGlass::Uproot);
+
+        // Pressed as the dig, a bow taken into the hand does not make it a
+        // draw; and the dig, slid off, lets go like any other button.
+        let mut touch = controls();
+        touch.set_uproot_here(true);
+        let at = touch.layout().buttons[slot].centre;
+        assert_eq!(touch.handle(2, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
+        touch.set_holding(Holding { shield: false, bow: true });
+        assert_eq!(touch.act_now(), ActOnGlass::Uproot);
+        assert!(!touch.is_drawing(), "a held dig became a draw");
+        assert!(touch.is_uprooting());
+        let (lx, ly) = empty_look_spot(&touch);
+        assert_eq!(touch.handle(2, TouchPhase::Moved, lx, ly, moment(100)), Hit::Released(slot), "a dig slid off was not let go");
+        assert_eq!(touch.act_now(), ActOnGlass::Bow, "the role did not follow the hands once the thumb was off");
+        assert_eq!(touch.layout().act(), ActOnGlass::Bow);
     }
 }

@@ -26,7 +26,7 @@ pub struct InputState {
     /// because the rod is wound back for as long as it is down: see
     /// `logic::fishing::Hold`.
     pub using: bool,
-    /// A thumb on the careful dig's button, at something it digs up
+    /// A thumb on the act button as the careful dig, at something it digs up
     /// (`platform::touch::Touch::is_uprooting`): the sprint key and the
     /// left button, held, as one finger. Always false on a desktop, where the
     /// keys themselves are read.

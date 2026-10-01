@@ -479,14 +479,12 @@ pub fn touch_to_event(
             // itself inside `touch`, and there is nothing
             // downstream to tell. See `settings::Emits::More`.
             settings::Emits::More => return None,
-            // ...and the careful dig is a level, like mining with a held
-            // thumb, and is polled with it (`Touch::is_uprooting`) rather
-            // than sent as an edge.
-            settings::Emits::Uproot => return None,
-            // **The shield and the bow are levels the arms read off the glass
-            // themselves** (`frame::arms::Thumbs`), not keys or clicks: they
-            // have nothing to send down this path.
-            settings::Emits::Guard | settings::Emits::Draw => return None,
+            // **The shield and the act button are levels read off the glass
+            // itself**, not keys or clicks: the shield and the bow by the
+            // arms (`frame::arms::Thumbs`), the careful dig with mining
+            // (`Touch::is_uprooting`). They have nothing to send down this
+            // path.
+            settings::Emits::Guard | settings::Emits::Act => return None,
             settings::Emits::Mine => platform::Event::MouseButton {
                 button: MouseButton::Left,
                 pressed,

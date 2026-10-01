@@ -5705,17 +5705,33 @@ mod tests {
         widgets::cursor_to_ui((px.0 as f64, px.1 as f64), phone(), 1.0)
     }
 
-    /// **SHIELD and BOW are arranged like everything else**: in the editor
-    /// they are on the glass whether or not anything is in the hands (the
-    /// editor shows what the game can show), a thumb carries them, and
-    /// where they were put comes back out of the settings file.
+    /// **SHIELD and the act button are arranged like everything else**: in
+    /// the editor they are on the glass whether or not anything is in the
+    /// hands (the editor shows what the game can show), a thumb carries
+    /// them, and where they were put comes back out of the settings file.
+    ///
+    /// **And the act button is one button there**, named for both of the
+    /// things it becomes: BOW and DIG UP are one place in play
+    /// (`settings::Emits::Act`), and an editor with two would let the
+    /// player put them in two places the game cannot honour.
     #[test]
-    fn the_shield_and_bow_buttons_move_in_the_editor_and_their_place_is_saved() {
+    fn the_shield_and_the_one_act_button_move_in_the_editor_and_their_place_is_saved() {
         use crate::platform::{TouchId, TouchPhase};
         use crate::settings::Emits;
         const THUMB: TouchId = 11;
         let scale = 1.5;
-        for emits in [Emits::Draw, Emits::Guard] {
+        let editor = arranging().placed_controls(scale);
+        assert_eq!(
+            editor.buttons.iter().filter(|b| b.emits == Emits::Act).count(),
+            1,
+            "the editor has other than one act button"
+        );
+        assert_eq!(
+            Emits::Act.label_as(editor.act(), crate::ui::lang::Language::English),
+            "BOW/DIG UP",
+            "the editor's act button does not say it is both"
+        );
+        for emits in [Emits::Act, Emits::Guard] {
             let mut menu = arranging();
             let before = menu.placed_controls(scale);
             let slot = before.buttons.iter().position(|b| b.emits == emits).expect("the button is in the editor");
@@ -5867,15 +5883,16 @@ mod tests {
         for scale in [1.0, 1.5, 2.5] {
             let menu = arranging();
             let editor = menu.placed_controls(scale);
-            // The game with the crosshair on a plant: the one moment the
-            // dig-up button is on the glass (`Layout::for_size_in`), and the
-            // editor shows it always, where the game will put it then.
+            // The game with a bow in the hand: a moment the act button is on
+            // the glass (`Layout::for_size_in`) -- as it is, in the same
+            // place, at a plant -- and the editor shows it always, where
+            // the game will put it then.
             let in_play = crate::platform::touch::Layout::for_size_in(
                 crate::platform::Size { width: phone().0, height: phone().1 },
                 crate::settings::TouchLayout::default(),
                 scale,
                 false,
-                true,
+                crate::platform::touch::ActOnGlass::Bow,
             );
             for slot in 0..crate::settings::TouchLayout::BUTTONS {
                 assert_eq!(

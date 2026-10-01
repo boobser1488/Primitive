@@ -1980,8 +1980,10 @@ pub fn touch_controls(
         // fifths of the button, so the letters do not touch the border
         // and it still reads as a button rather than as a word.
         // In the player's language where it is a word -- see
-        // `Emits::label_in`.
-        let label = placed.emits.label_in(language);
+        // `Emits::label_in` -- and the act button by what it is now
+        // (`Emits::label_as`), so BOW and DIG UP are one place with the
+        // name of whichever it will do.
+        let label = placed.emits.label_as(layout.act(), language);
         let scale = crate::ui::widgets::scale_to_fit(rect, label, 0.8);
         painter.label_in_two_tones(
             rect,

@@ -1097,6 +1097,9 @@ pub enum Msg {
     ThumbDraw,
     /// A bow drawn with no arrow in the pack.
     NoArrows,
+    /// The act button with no role yet -- the layout editor, where the one
+    /// button stands for both. See `settings::Emits::Act`.
+    ThumbAct,
 }
 
 /// One line of interface text, in every language at once.
@@ -2014,6 +2017,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
+    Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as
