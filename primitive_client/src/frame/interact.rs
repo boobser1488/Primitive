@@ -38,7 +38,7 @@ use crate::ui;
 use crate::ui::debug::DebugStats;
 use crate::ui::{chest_screen, input, keybinds, station_screen};
 use crate::{
-    aimed_block, apply_change, blazeable, door_swing, eat_from, ground_fire_claim, hole_to_hide_in, set_down_cell,
+    aimed_block, apply_change, blazeable, door_swing, eat_from, ground_fire_claim, set_down_cell,
     swallow_expected, try_place_block, use_gesture, Arrivals, Cut, Meal, MeshQueueSet, UseGesture,
     INTERACT_RANGE,
 };
@@ -122,10 +122,7 @@ pub fn right_click_on_the_world(
     // click there light it, as the plain click does. A
     // torch laid on a burning campfire is a torch nobody
     // meant to put down.
-    // ...and **into a hole, the whole stack, block or item** (`cache`): the
-    // same gesture, where what is laid is laid to be buried.
-    let into_a_hole = hole_to_hide_in(chunks, camera, held).is_some();
-    let setting_down = held.is_some_and(|held| into_a_hole || primitive_shared::types::can_be_set_down(held))
+    let setting_down = held.is_some_and(primitive_shared::types::can_be_set_down)
         && !aimed.is_some_and(|(_, block)| primitive_shared::types::is_set_down(block))
         && claim != UseGesture::Hearth
         && (thumb_quick
@@ -154,19 +151,19 @@ pub fn right_click_on_the_world(
         }
         return;
     }
-    // **Earth over a stack laid in a hole buries it** (`cache`): the
-    // placement, into the cell the stack lies in rather than the one in
-    // front of it. Before the plain click takes the stack back
-    // (`use_gesture`'s `Pick`), which is what any other hand still does.
+    // **Earth over a bundle or a pot in a hole buries it** (`cache`): the
+    // placement, into the cell the holder stands in rather than the one in
+    // front of it. Before the plain click opens it as the container it is
+    // (`use_gesture`'s `Open`), which is what any other hand still does.
     // Not predicted: the server's answer is one cell, and it comes back as
     // the earth everybody else sees.
-    // The stack, or the floor of the hole under it: a thumb aiming into a
+    // The holder, or the floor of the hole under it: a thumb aiming into a
     // hole lands on whichever the ray meets first, and both mean the hole.
     let laid_in_a_hole = aimed.and_then(|(cell, block)| {
         let over = (cell.0, cell.1 + 1, cell.2);
-        if primitive_shared::types::is_set_down(block) {
+        if primitive_shared::cache::is_holder(block) {
             Some(cell)
-        } else if chunks.block_at(over.0, over.1, over.2).is_some_and(primitive_shared::types::is_set_down) {
+        } else if chunks.block_at(over.0, over.1, over.2).is_some_and(primitive_shared::cache::is_holder) {
             Some(over)
         } else {
             None

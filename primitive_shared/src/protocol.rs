@@ -629,6 +629,11 @@ pub enum ContainerKind {
     /// nothing: the bags go where the horse goes. Appended, so it rides
     /// fifty-seven's bump.
     Saddlebags,
+    /// **A cache opened in its hole** (`cache`): a hide bundle or a lidded
+    /// pot, `slots` squares of a chest's rules. The count travels because the
+    /// two holders differ in nothing else a screen draws. Appended on
+    /// fifty-nine, which no build has shipped.
+    Cache { slots: u8 },
 }
 
 /// What a hearth is doing, for the screen that is watching it.

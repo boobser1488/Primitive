@@ -1873,6 +1873,9 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // the floor by the frame (`entities::build_set_down_into`): its
         // eighth of a cube hid the grass under every knife, a square of sky.
         || t::is_set_down(id)
+        // ...and a cache's bundle or pot, a model narrower than its cell
+        // (`cache_block`): the walls of its hole show round it.
+        || primitive_shared::cache::is_holder(id)
         || matches!(
             t::block_kind(id),
             t::BLOCK_NEST
@@ -3903,6 +3906,19 @@ pub fn build_mesh(
                     // `ostrich_nest_block`.
                     if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_OSTRICH_NEST {
                         ostrich_nest_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+                    // ...and a cache's bundle or pot standing in its hole:
+                    // see `cache_block`.
+                    if primitive_shared::cache::is_holder(id) {
+                        cache_block(
                             [x as f32, y as f32, z as f32],
                             id,
                             textures,
@@ -6187,6 +6203,91 @@ const SHELL: [([f32; 3], [f32; 3]); 7] = [
     ([6.0, 8.0, 7.0], [7.0, 9.0, 9.0]),
     ([9.0, 8.0, 7.0], [10.0, 9.0, 9.0]),
 ];
+
+/// **What a cache is buried in, standing in its hole** (`cache`): the
+/// owner's "увеличь тайник и замени модель" -- a stack lying in the bottom of
+/// a hole as a small thing read as something lost; this is something *put
+/// there*, twelve sixteenths across and fourteen tall, so it fills the pit to
+/// two sixteenths under the turf and the open hole says from three steps off
+/// what is in it.
+///
+/// * **The bundle**: a hide gathered round its load -- a wide low body, a
+///   shoulder drawing in, a neck pinched by a cord, and the hide's ends
+///   standing up over the tie, and a strap of the cord down the middle of
+///   each side. **The same from all four sides**, and that is a rule
+///   rather than a look: a model a quarter turn changes has to turn with the
+///   player who put it down (`texture`'s quarter-turn test), and a bundle has
+///   no front. Two cords crossing the body at two heights was the first
+///   draft and changed under a turn. The hide is the row's sides and top;
+///   the cord is its bottom picture (`blocks.toml`).
+/// * **The pot**: the crucible's shape -- foot, belly, shoulder, neck -- with
+///   a bowl turned over the neck for a lid and the bowl's foot for a knob.
+///   The jug's clay on the sides, the lid's darker clay on top.
+///
+/// **On the texel grid** (`logic::voxel_grid`) and laid out so no two faces
+/// pointing the same way share a plane over any area (`model_overlap`): the
+/// cord that would have hidden the neck is set a texel above the neck's
+/// foot, and each strap stands a texel off the side it runs down. No turn:
+/// neither has a front.
+pub(crate) fn cache_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let top = textures.layer_for_face(block, 0);
+    let bottom = textures.layer_for_face(block, 1);
+    let side = textures.layer_for_face(block, 2);
+    type Part = ([f32; 3], [f32; 3], u8);
+    // 0 is the side's picture, 1 the top's, 2 the bottom's (the cord).
+    const BUNDLE: [Part; 9] = [
+        // The body, wide and low, as a load wrapped in a hide sits.
+        ([2.0, 0.0, 2.0], [14.0, 7.0, 14.0], 0),
+        // The shoulder, the hide drawing in towards the tie.
+        ([3.0, 7.0, 3.0], [13.0, 10.0, 13.0], 0),
+        // The neck, pinched.
+        ([6.0, 10.0, 6.0], [10.0, 13.0, 10.0], 1),
+        // The tie round the neck, a texel above its foot.
+        ([5.0, 11.0, 5.0], [11.0, 12.0, 11.0], 2),
+        // The hide's ends standing up over the tie.
+        ([5.0, 13.0, 5.0], [11.0, 14.0, 11.0], 1),
+        // A strap of cord down the middle of each side, standing a texel off
+        // the body.
+        ([14.0, 1.0, 7.0], [15.0, 6.0, 9.0], 2),
+        ([1.0, 1.0, 7.0], [2.0, 6.0, 9.0], 2),
+        ([7.0, 1.0, 14.0], [9.0, 6.0, 15.0], 2),
+        ([7.0, 1.0, 1.0], [9.0, 6.0, 2.0], 2),
+    ];
+    const POT: [Part; 6] = [
+        // The foot, narrower than the belly.
+        ([5.0, 0.0, 5.0], [11.0, 1.0, 11.0], 0),
+        // The belly, the widest of it.
+        ([2.0, 1.0, 2.0], [14.0, 10.0, 14.0], 0),
+        // The shoulder and the neck, drawing in.
+        ([3.0, 10.0, 3.0], [13.0, 11.0, 13.0], 0),
+        ([5.0, 11.0, 5.0], [11.0, 12.0, 11.0], 0),
+        // The bowl turned over the neck for a lid, a texel wider all round...
+        ([4.0, 12.0, 4.0], [12.0, 13.0, 12.0], 1),
+        // ...and its foot, which is the knob.
+        ([7.0, 13.0, 7.0], [9.0, 14.0, 9.0], 1),
+    ];
+    let parts: &[Part] = if primitive_shared::types::block_kind(block) == primitive_shared::cache::BLOCK_CACHE_POT {
+        &POT
+    } else {
+        &BUNDLE
+    };
+    for &(from, to, picture) in parts {
+        let layer = match picture {
+            1 => top,
+            2 => bottom,
+            _ => side,
+        };
+        push_box(at, from, to, 0, layer, true, sky, block_light, vertices, indices);
+    }
+}
 
 /// **An ostrich's scrape**: a ring of kicked-up sand round a hollow, and in
 /// it the eggs that are left (`types::eggs_in_nest`), each as big as a
@@ -8516,6 +8617,8 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         || is_furniture(block)
         || t::is_door(block)
         || t::is_step(block)
+        // ...and a cache's bundle or pot (`cache_block`).
+        || primitive_shared::cache::is_holder(block)
         || matches!(
             kind,
             t::BLOCK_JUG
@@ -8603,6 +8706,8 @@ pub(crate) fn carried_model(
         nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_OSTRICH_NEST {
         ostrich_nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::cache::is_holder(block) {
+        cache_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_COCONUT {
@@ -11145,6 +11250,11 @@ mod frontier_tests {
             });
         }
         add("jug".into(), &|v, i| jug_block([0.0; 3], BLOCK_JUG, &layers, 0xFF, v, i));
+        for holder in [primitive_shared::cache::BLOCK_CACHE_BUNDLE, primitive_shared::cache::BLOCK_CACHE_POT] {
+            add(primitive_shared::types::block_name(holder).to_string(), &|v, i| {
+                cache_block([0.0; 3], holder, &layers, 0xFF, v, i)
+            });
+        }
         add("nest".into(), &|v, i| nest_block([0.0; 3], BLOCK_NEST_EGGS, &layers, 0xFF, v, i));
         add("barrel".into(), &|v, i| barrel_block([0.0; 3], barrel_of(Water::Fresh, 5), &layers, 0xFF, v, i));
         for logs in 1..=primitive_shared::pit::PILE_LOGS_MAX {

@@ -707,20 +707,22 @@ impl Rot {
         // **The ground is a cellar**, and a cache is aged as a chest in it
         // is: by the air the ground holds at its cell (`Ambient::of` reads
         // the earth's share underground), food at its pace or the cellar's,
-        // and a jug's seal by the warmth -- the wet never reaches it, since
-        // a cache is a cell of solid earth. Listed with the caches' lock
-        // alone, sampled with the fires' alone, written with the caches'
-        // again: never two at once.
-        let buried: Vec<(crate::logic::caches::CachePos, Stack)> = {
+        // and a jug's seal by the warmth. **The wet reaches a bundle and not
+        // a pot** (`cache::keeps_dry`): rain soaks down through a hide in the
+        // ground as a river soaks a pack, and a pot's lid keeps it out --
+        // which is half of what the pot costs a kiln for. Listed with the
+        // caches' lock alone, sampled with the fires' alone, written with the
+        // caches' again: never two at once.
+        let buried: Vec<crate::logic::caches::CachePos> = {
             let caches = ctx.caches.lock().unwrap_or_else(|e| e.into_inner());
             caches
                 .positions()
                 .into_iter()
-                .filter_map(|at| Some((at, caches.at(at)?)))
-                .filter(|(_, stack)| {
-                    food::is_perishable(stack.block)
-                        || primitive_shared::seal::perishable_inside(stack)
-                        || primitive_shared::seal::weathers(stack)
+                .filter(|&at| {
+                    caches.at(at).is_some_and(|cache| {
+                        Self::holds_changing(&cache.contents)
+                            || (weather.is_wet() && !primitive_shared::cache::keeps_dry(cache.holder))
+                    })
                 })
                 .collect()
         };
@@ -728,29 +730,28 @@ impl Rot {
             let airs: Vec<(crate::logic::caches::CachePos, Ambient)> = {
                 let fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
                 buried
-                    .iter()
-                    .filter(|(at, _)| ctx.world.cached_block(at.0, at.1, at.2).is_some())
-                    .map(|&(at, _)| {
+                    .into_iter()
+                    .filter(|at| ctx.world.cached_block(at.0, at.1, at.2).is_some())
+                    .map(|at| {
                         (at, Ambient::of(&ctx.world, &fires, (at.0 as f32 + 0.5, at.1 as f32, at.2 as f32 + 0.5), time_of_day, weather))
                     })
                     .collect()
             };
             let step = self.step;
+            let raining = weather.is_wet();
             let mut caches = ctx.caches.lock().unwrap_or_else(|e| e.into_inner());
             for (at, ambient) in airs {
-                caches.edit(at, |stack| {
+                caches.edit(at, |cache| {
                     let aged = match Keeping::of(&ambient).clock(step) {
-                        Some(own) => {
-                            let loose = food::aged_on(stack.block, own);
-                            if loose != stack.block {
-                                Stack::new(loose, stack.count)
-                            } else {
-                                primitive_shared::seal::aged_inside(&stack, own).unwrap_or(stack)
-                            }
-                        }
-                        None => stack,
+                        Some(own) => Self::age_inventory(&mut cache.contents, own),
+                        None => false,
                     };
-                    Some(crate::logic::seals::weather_jug(aged, ambient.temperature_c, false).unwrap_or(aged))
+                    let cured = Self::cure_inventory(&mut cache.contents, step, &ambient);
+                    let soaked = raining
+                        && !primitive_shared::cache::keeps_dry(cache.holder)
+                        && primitive_shared::wet::weather_inventory(&mut cache.contents, primitive_shared::wet::PackWeather::Soak);
+                    let weathered = crate::logic::seals::weather_jugs(&mut cache.contents, ambient.temperature_c, false).any();
+                    aged || cured || soaked || weathered
                 });
             }
         }

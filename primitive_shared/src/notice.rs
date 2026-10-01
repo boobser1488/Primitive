@@ -302,6 +302,9 @@ pub enum Notice {
     JugTippedOut,
     /// News: an open jug in the heat has given its water to the air.
     JugDriedOut,
+    /// Refused: a hide bundle or a lidded pot goes into a hole -- earth or
+    /// stone under it and on all four sides -- and nowhere else (`cache`).
+    CacheGoesInAHole,
 }
 
 impl Notice {
@@ -473,6 +476,7 @@ impl Notice {
         Notice::WaxSealRan,
         Notice::JugTippedOut,
         Notice::JugDriedOut,
+        Notice::CacheGoesInAHole,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -599,7 +603,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::JugDriedOut as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::CacheGoesInAHole as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

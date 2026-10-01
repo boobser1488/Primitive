@@ -659,6 +659,20 @@ async fn read_loop(
                     continue;
                 }
 
+                // **A bundle or a pot goes into a hole and nowhere else**
+                // (`cache`): standing on a floor it is a little chest that
+                // costs a hide, and the chest already exists. Before anything
+                // is spent, the way every refusal here is.
+                if primitive_shared::cache::is_holder(block_id)
+                    && !primitive_shared::cache::is_hole(|x, y, z| ctx.world.cached_block(x, y, z), (global_x, global_y, global_z))
+                {
+                    handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::CacheGoesInAHole });
+                    if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+                        handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
+                    }
+                    continue;
+                }
+
                 // Authoritative "no building inside people" check. The
                 // client refuses this locally too, but a modified client
                 // could suffocate someone (or trap themselves in a way

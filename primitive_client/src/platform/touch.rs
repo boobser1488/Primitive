@@ -1448,13 +1448,6 @@ pub struct Touch {
     /// reason; the layout's copy of what it makes of the act button is what
     /// is drawn and pressed.
     uproot_here: bool,
-    /// Whether the crosshair is on a hole a stack in the hand can be laid in
-    /// to bury (`cache::is_hole`), as the game last said (`set_hide_here`).
-    hide_here: bool,
-    /// The act button pressed as HIDE, waiting for the game to take it
-    /// (`take_hide`). An edge, not a level: laying a stack in a hole is one
-    /// gesture, and a held thumb is not a stream of them.
-    hide_pressed: bool,
     /// The finger on the act button and the role it pressed, held until it
     /// lifts. See [`Touch::act_now`].
     act_hold: Option<(TouchId, ActOnGlass)>,
@@ -1499,12 +1492,6 @@ pub enum ActOnGlass {
     /// No bow, and the crosshair on something that comes up whole: held,
     /// a careful dig.
     Uproot,
-    /// **No bow, no plant, and the crosshair in a hole with something in
-    /// the hand that can be buried** (`cache`): pressed, the stack in the
-    /// hand is laid in the hole -- the set-down with the modifier, as one
-    /// thumb. Last of the three because it is the one a player is least
-    /// likely to mean by accident: a hole is dug for it.
-    Hide,
     /// Both at once, which only the editor means.
     #[default]
     Either,
@@ -1596,11 +1583,7 @@ impl Touch {
     pub fn act_now(&self) -> ActOnGlass {
         match self.act_hold {
             Some((_, role)) => role,
-            // HIDE only where neither of the others is: see `ActOnGlass::Hide`.
-            None => match act_for(self.holding.bow, self.uproot_here) {
-                ActOnGlass::Off if self.hide_here => ActOnGlass::Hide,
-                role => role,
-            },
+            None => act_for(self.holding.bow, self.uproot_here),
         }
     }
 
@@ -1687,28 +1670,6 @@ impl Touch {
         self.uproot_here && self.act_now() == ActOnGlass::Uproot && self.act_held()
     }
 
-    /// Tells the glass whether the crosshair is on a hole the hand's stack
-    /// can be laid in (`cache::is_hole`, `cache::can_be_hidden`), and puts
-    /// HIDE on the act button or takes it off. Cheap when nothing changed.
-    pub fn set_hide_here(&mut self, here: bool) {
-        if self.hide_here == here {
-            return;
-        }
-        self.hide_here = here;
-        if !here {
-            self.hide_pressed = false;
-        }
-        self.relayout();
-    }
-
-    /// Whether the act button was pressed as HIDE since the last time this
-    /// was asked -- **and the hole is still there**: a press the crosshair
-    /// left behind before the frame read it is no gesture at all.
-    pub fn take_hide(&mut self) -> bool {
-        let pressed = std::mem::take(&mut self.hide_pressed);
-        pressed && self.hide_here
-    }
-
     /// Opens or closes the wheel, and re-lays the controls at once.
     ///
     /// **At once, and not at the next `resize`.** The layout is what
@@ -1780,8 +1741,6 @@ impl Touch {
                 && self.act_hold.is_none()
             {
                 self.act_hold = Some((id, self.layout.act));
-                // HIDE is a press, not a hold: it is taken once by the game.
-                self.hide_pressed |= self.layout.act == ActOnGlass::Hide;
             }
             if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits, self.act_now())) {
                 self.aiming.push((id, (x, y)));
@@ -3623,36 +3582,6 @@ mod tests {
             assert_eq!(touch.handle(1, TouchPhase::Ended, button.centre.0, button.centre.1, moment(100)), Hit::Released(slot));
             assert!(!touch.is_drawing() && !touch.is_uprooting(), "{said}: still acting after the lift");
         }
-    }
-
-    #[test]
-    fn the_act_button_is_hide_over_a_hole_with_nothing_better_to_be_and_presses_once() {
-        use crate::settings::Emits;
-        use crate::ui::lang::Language;
-        let slot = slot_of(Emits::Act);
-        let mut touch = controls();
-        assert!(!touch.layout().buttons[slot].shown, "the act button stood on the glass with nothing to do");
-        touch.set_hide_here(true);
-        assert_eq!(touch.act_now(), ActOnGlass::Hide);
-        let button = touch.layout().buttons[slot];
-        assert!(button.shown, "HIDE did not come the frame the hole was aimed at");
-        assert_eq!(Emits::Act.label_as(touch.layout().act(), Language::English), "HIDE");
-        assert!(!touch.take_hide(), "a hole aimed at hid something without a press");
-        assert_eq!(touch.handle(4, TouchPhase::Started, button.centre.0, button.centre.1, moment(0)), Hit::Pressed(slot));
-        assert!(touch.take_hide(), "the press over a hole was not handed to the game");
-        assert!(!touch.take_hide(), "one press laid the stack twice");
-        assert!(!touch.is_uprooting() && !touch.is_drawing(), "HIDE dug or drew");
-        assert_eq!(touch.handle(4, TouchPhase::Ended, button.centre.0, button.centre.1, moment(100)), Hit::Released(slot));
-        // A bow or a plant wins: they are choices, the hole is a place.
-        touch.set_uproot_here(true);
-        assert_eq!(touch.act_now(), ActOnGlass::Uproot, "a plant over a hole was not dug");
-        touch.set_uproot_here(false);
-        touch.set_holding(Holding { shield: false, bow: true });
-        assert_eq!(touch.act_now(), ActOnGlass::Bow);
-        touch.set_holding(Holding::default());
-        // ...and away from the hole the button goes.
-        touch.set_hide_here(false);
-        assert!(!touch.layout().buttons[slot].shown, "HIDE stayed on the glass away from the hole");
     }
 
     #[test]
