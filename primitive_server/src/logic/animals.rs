@@ -3657,6 +3657,16 @@ impl Animals {
     ///
     /// Not test-only: a scenario on the client stands a horse along its
     /// strip of field with it (`Server::face_animal`).
+    /// Gives an ostrich a share of the nest at `nest`: the day's watch or the
+    /// night's. What the spawner does for the first two of a flock it lays a
+    /// scrape for (`populate`), as a door for a scenario that has built its
+    /// own scrape and wants a bird on it.
+    pub fn give_nest(&mut self, id: EntityId, nest: (i32, i32, i32), by_day: bool) {
+        if let Some(bird) = self.animals.iter_mut().find(|a| a.id == id && a.species == Species::Ostrich) {
+            bird.nest = Some(ostrich::Watch { nest, by_day });
+        }
+    }
+
     pub fn face_for_test(&mut self, id: EntityId, yaw: f32) {
         if let Some(animal) = self.animals.iter_mut().find(|a| a.id == id) {
             animal.yaw = yaw;

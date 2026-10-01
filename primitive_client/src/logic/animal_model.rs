@@ -735,9 +735,10 @@ const SLITHER_STEP: f32 = 0.8;
 /// legs are in, and it sits on the ground.
 const SHELL_SETTLE: f32 = 1.0;
 
-/// How far a sand viper is under the sand, in sixteenths of its own height:
-/// all of it but the eyes and the horns (`Attitude::Hiding`).
-const BURIED: f32 = 2.0;
+/// How much of a sand viper is left above the sand when it is buried
+/// (`Attitude::Hiding`), in sixteenths: the horns and the top of the eyes, a
+/// texel and a half of the three it stands. Everything else goes under.
+const BURIED: f32 = 1.5;
 
 /// **The ostrich's run sways**: the body rolls from foot to foot, nine degrees
 /// each way at a full run, because a two-legged animal that big

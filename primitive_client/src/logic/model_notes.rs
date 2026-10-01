@@ -415,6 +415,114 @@
 //! - **muzzle**: A frog's snout is barely one, and it is here because every
 //!   animal answers to the muzzle test.
 //!
+//! ## animals/squirrel.bbmodel
+//!
+//! **The squirrel: a small red body and a brush as big again, curled up over
+//! its back**, and tufted ears. The brush is the animal at any distance -- a
+//! red question mark going up a trunk.
+//!
+//! - **brush**: Up from the root of the tail, three texels square and three
+//!   tall, so the silhouette from the side is an S and not a stick.
+//!
+//! - **brush tip**: Curled forward over the back, a texel above the body, so
+//!   there is daylight between the two: a curl, not a hump.
+//!
+//! - **ear left**: Two texels tall with the tuft dark in the ear's square --
+//!   the red squirrel's own mark.
+//!
+//! ## animals/turtle.bbmodel
+//!
+//! **The turtle: a plate of shell and a dome on it, on four stubby legs.**
+//! Its head and its stub of a tail are `unposed`: they are what goes into
+//! the shell (`Attitude::Hiding`), and the shell settles two texels over the
+//! legs as it does (`animal_model::SHELL_SETTLE`), so a hidden turtle is a
+//! stone with plates on it.
+//!
+//! - **body**: The lower plate, its plates drawn in the hide's square; the
+//!   legs stand under it a texel in from its edge, so the settled shell
+//!   covers them without a face in a plane with theirs.
+//!
+//! - **head**: Three texels every way, a size up for a turtle -- the
+//!   skeleton's skull has to fit inside two fifths of it.
+//!
+//! ## animals/grass_snake.bbmodel
+//!
+//! **A snake is a head and a run of lengths** (`Gait::Coil`): two texels
+//! square in section, laid in an S on the half-texel grid (every x a half),
+//! each length a texel across from the one before. The wave that slides them
+//! as it goes is the animation's. Every snake's lengths wear the hide's
+//! middle columns on top and its middle rows down the sides, cut at the place
+//! along the body each length is, so the pattern runs on with no seam
+//! (`tools/draw_wild_newcomers.py`).
+//!
+//! - **collar**: The two yellow patches behind the head, as a collar the
+//!   head's width: the grass snake's whole mark, and what says "no venom".
+//!
+//! ## animals/adder.bbmodel
+//!
+//! **The adder: short and thick, with the zigzag down its back.**
+//!
+//! - **length 1**: The zigzag starts here, the hide's columns six to nine.
+//!
+//! ## animals/sand_viper.bbmodel
+//!
+//! **The sand viper: short, sand-coloured, with a horn over each eye.**
+//!
+//! - **horn left**: A texel over the eye, in the horn's square: what is left
+//!   above the sand when the rest of it is under (`animal_model::BURIED`).
+//!
+//! ## animals/cobra.bbmodel
+//!
+//! **The cobra: long and plain lying down; reared, the hood.** The head and
+//! the first length are `coil 0 unposed` and `coil 1 unposed` -- they leave
+//! the line when it rears -- and the reared neck, the hood and the head on
+//! top are `posed` (`Attitude::Warning`).
+//!
+//! - **hood**: Seven across and six tall, a texel behind the reared neck so
+//!   its front faces the neck's back the other way round; it wears the
+//!   spectacles on its back and the throat's bands on its front.
+//!
+//! - **reared head**: Up on the neck, facing whoever it is warning.
+//!
+//! ## animals/python.bbmodel
+//!
+//! **The python: three texels thick and over three blocks long, blotched.**
+//! Every length is `unposed`; gripping (`Attitude::Gripping`) it is two coils
+//! at a person's waist and chest, a length rising to them, and the head over
+//! the top coil -- drawn round the python's middle, which the server puts
+//! where the one it holds is standing.
+//!
+//! - **coil 1 front**: The lower coil, eleven texels inside: a person's width
+//!   and a little more, so the coil is round them and not through them.
+//!
+//! - **gripping head**: Over the top coil, looking down at what it holds.
+//!
+//! ## animals/rat_snake.bbmodel
+//!
+//! **The rat snake: long, slim and dark, with two faint stripes**: the plain
+//! fast one, told from the grass snake by having no collar.
+//!
+//! - **tail**: Narrowing to a texel, as every snake's tail does.
+//!
+//! ## animals/ostrich.bbmodel
+//!
+//! **The ostrich: legs, a neck, and a plume** -- the three things that are an
+//! ostrich at thirty blocks, in that order. Black plumage with white wings
+//! and tail on the cock; bare pink-grey neck and legs.
+//!
+//! - **leg left**: Fifteen texels of bare leg, a bird's two: the left swings
+//!   with `leg_front` and the right with `leg_back`, the fowl's walk. Folded
+//!   under it on the nest (`Motion::lie`), and the body rolls from foot to
+//!   foot as it runs (`animal_model::OSTRICH_SWAY`).
+//!
+//! - **foot left**: The toe forward of the leg, swinging about the hip with
+//!   it -- its joint is the leg's, not its own top.
+//!
+//! - **neck**: Two texels thick and ten tall, in the leg's bare skin and not
+//!   the beak's: the muzzle test finds the beak by its skin.
+//!
+//! - **tail**: The fluffy plume, white, standing over the back of the body.
+//!
 //! ## furniture/bed_head.bbmodel
 //!
 //! The head half of a bed, written with its head toward -z and the seam

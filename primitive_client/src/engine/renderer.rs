@@ -10898,7 +10898,47 @@ pub(crate) mod offscreen_repro {
                     "fs_cutout",
                     1,
                 );
-                let _ = picture.save(format!("{dir}/{tag}_{}_{name}.png", species.name()));
+                let _ = picture.save(format!("{dir}/{tag}_{}_{name}.png", species.name().replace(' ', "_")));
+            }
+            // **And what only this one does**, three-quarter on: a snake going
+            // (its lengths in the wave), a cobra reared, a python round what
+            // it holds, a turtle in its shell, a sand viper under the sand, an
+            // ostrich on its nest and at a full run.
+            let mut own: Vec<(&str, Motion)> = Vec::new();
+            if species.is_snake() {
+                own.push(("going", Motion { speed: species.walk_speed(), walked: 0.6, reach: Some(1.0), ..Motion::default() }));
+            }
+            if matches!(species, Species::Turtle | Species::SandViper | Species::Cobra | Species::Python) {
+                own.push(("posed", Motion { pose: 1.0, ..Motion::default() }));
+            }
+            if species == Species::Ostrich {
+                own.push(("sitting", Motion { lie: 1.0, ..Motion::default() }));
+                own.push(("running", Motion { speed: 9.0, walked: 0.45, reach: Some(1.0), gait: Some(2.0), ..Motion::default() }));
+            }
+            for (name, motion) in own {
+                let (mut vertices, mut indices) = (ground_vertices.clone(), ground_indices.clone());
+                let (mut v, mut idx) = (Vec::new(), Vec::new());
+                build(species, centre, 0.0, motion, &textures.face_layers(), (15, 0), &mut v, &mut idx);
+                let base = vertices.len() as u32;
+                vertices.extend(v);
+                indices.extend(idx.iter().map(|i| i + base));
+                let reach = if name == "posed" && species == Species::Python { 2.2 } else { reach };
+                let eye = centre + Vec3::new(reach * 0.95, reach * 0.45, -reach * 0.95);
+                let picture = draw_terrain_as(
+                    device,
+                    queue,
+                    &textures,
+                    &vertices,
+                    &indices,
+                    &[],
+                    &[],
+                    eye,
+                    centre,
+                    wgpu::Color { r: 0.62, g: 0.72, b: 0.86, a: 1.0 },
+                    "fs_cutout",
+                    1,
+                );
+                let _ = picture.save(format!("{dir}/{tag}_{}_{name}.png", species.name().replace(' ', "_")));
             }
         }
         println!("{tag} animal pictures in {dir}");
@@ -18821,6 +18861,32 @@ pub(crate) mod offscreen_repro {
                 i.extend(bi.iter().map(|index| index + base));
             }
             let picture = draw_with_particles(device, queue, &textures, &v, &i, &[], &[], eye, at, sky, None);
+            let _ = picture.save(format!("{dir}/{name}.png"));
+        }
+        // **The wings on the ground, either side of a flight**, on the dune's
+        // turf (its top is y = 5)
+        // (`Motion::wings`): a gull standing on the sand with its wings going
+        // out before its feet have left it, and one just down with them still
+        // raised over its back as they fold.
+        let on_the_sand = Vec3::new(18.0, 5.0 + Species::Gull.height() * 0.5, 20.0);
+        for (name, spread) in [("wings_opening_on_the_sand", 0.45), ("wings_out_at_the_touch", 0.95), ("wings_folding_after_the_touch", 0.3)] {
+            let (mut v, mut i) = (terrain.clone(), terrain_indices.clone());
+            let (mut bv, mut bi) = (Vec::new(), Vec::new());
+            crate::logic::animal_model::build(
+                Species::Gull,
+                on_the_sand,
+                0.6,
+                crate::logic::animal_model::Motion { wings: Some(spread), ..Default::default() },
+                &layers,
+                (15, 0),
+                &mut bv,
+                &mut bi,
+            );
+            let base = v.len() as u32;
+            v.extend(bv);
+            i.extend(bi.iter().map(|index| index + base));
+            let eye = on_the_sand + Vec3::new(-1.6, 0.7, -1.6);
+            let picture = draw_with_particles(device, queue, &textures, &v, &i, &[], &[], eye, on_the_sand, sky, None);
             let _ = picture.save(format!("{dir}/{name}.png"));
         }
         println!("bird-flight pictures in {dir}");

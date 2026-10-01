@@ -871,6 +871,34 @@ impl Server {
         self.ctx.fishing.lock().unwrap_or_else(|e| e.into_inner()).hurry(handle.id)
     }
 
+    /// How much longer the player called `name` is ill for -- a snake's venom,
+    /// a pond, a bad mouthful -- as the server has it.
+    pub fn sick_for_named(&self, name: &str) -> Option<f32> {
+        let handle = self.named(name)?;
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        Some(state.vitals.sick_for())
+    }
+
+    /// The health of the player called `name`, as the server has it.
+    pub fn health_named(&self, name: &str) -> Option<f32> {
+        let handle = self.named(name)?;
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        Some(state.vitals.health())
+    }
+
+    /// Where the player called `name` stands, as the server has them.
+    pub fn position_named(&self, name: &str) -> Option<(f64, f64, f64)> {
+        let handle = self.named(name)?;
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        Some(state.position)
+    }
+
+    /// Puts an ostrich on a scrape a scenario has built: see
+    /// `Animals::give_nest`.
+    pub fn give_nest(&self, id: primitive_shared::protocol::EntityId, nest: (i32, i32, i32), by_day: bool) {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).give_nest(id, nest, by_day);
+    }
+
     /// `teleport_player`, for the player called `name`.
     pub fn teleport_named(&self, name: &str, x: f32, y: f32, z: f32) {
         if let Some(handle) = self.named(name) {
