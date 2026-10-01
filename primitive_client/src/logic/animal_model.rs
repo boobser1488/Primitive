@@ -678,6 +678,11 @@ pub struct Motion {
     /// (`Gait::Posed`, `Gait::Unposed`), swapped at the half; what sinks into
     /// a shell or the sand sinks with the number.
     pub pose: f32,
+    /// **How far the body is leaning into its turn**, in radians, eased on
+    /// the client (`Entity::leaning`) from `ground_lean`. `None` is "work it
+    /// out from the speed and the turn now", for a test or a tool that poses
+    /// one frame.
+    pub lean: Option<f32>,
 }
 
 impl Default for Motion {
@@ -712,6 +717,7 @@ impl Default for Motion {
             reach: None,
             wings: None,
             pose: 0.0,
+            lean: None,
         }
     }
 }
@@ -813,27 +819,60 @@ pub fn head_carried(attitude: Attitude) -> f32 {
 /// second, which is roughly how long a deer takes.
 pub const HEAD_RATE: f32 = 2.5;
 
-/// How far a body leans into a turn, in radians per radian a second of turn.
+/// How far, at most, a body on the ground leans into a turn, in radians:
+/// four degrees.
 ///
-/// **A thing that changes direction without leaning is a thing on rails.** A
-/// running animal banks into its turn because it has to -- the ground pushes
-/// it round and the mass above the feet lags -- and the lean is the one part
-/// of that a box model can show. Scaled by how fast it is going as well as by
-/// how hard it is turning, because an animal turning on the spot is not
-/// leaning anywhere: it is pivoting.
+/// **"Звери слишком сильно наклоняются при повороте."** This was a fifth of a
+/// radian -- eleven and a half degrees -- reached at 0.16 radians per radian
+/// a second of turn times the stride's reach, and the server turns every
+/// animal at three and a half radians a second (`animals::TURN_RATE`). So a
+/// sheep *walking* round a corner leant 11.2 degrees, which on a body rolled
+/// about its middle lifted the outside hoof clean off the grass, and anything
+/// running sat on the ceiling of eleven and a half through every corner it
+/// took. Measured on the drawn body by
+/// `an_animal_leans_into_a_turn_no_further_than_its_gait_could_tip_it`.
 ///
-/// **Negative, and that is the fix and not a tidy-up.** A roll takes the top
-/// of the model toward local `-x` (see `posed_local`), which is the animal's
-/// *left*; `Motion::turning` is positive when the yaw grows, which is a turn
-/// to its *right*. Multiplying the two together leant every animal in the
-/// world out of every corner it took -- a deer banking away from its turn
-/// like a car body -- which is what a player saw as "наклоняются в одну
-/// сторону": whichever way they went, the lean went the other.
-const LEAN_PER_TURN: f32 = -0.16;
+/// What a body really does is `ground_lean`: the lean that puts the weight
+/// over the feet in a turn is `atan(v * omega / g)`, and only a body moving
+/// faster than a walk has to take it -- at a walk the four feet are a base
+/// wide enough to carry the turn without the body tipping at all. Four
+/// degrees is what a horse cantering a circle shows in a photograph taken
+/// from in front of it; past that what reads is not a lean but a fall.
+const LEAN_MOST: f32 = 0.07;
 
-/// ...and how far it is allowed to go, in radians. A fifth is enough to read
-/// from thirty blocks and little enough that four feet stay on the ground.
-const LEAN_MOST: f32 = 0.2;
+/// Gravity, in blocks a second squared: a block is a metre, and the lean is
+/// an animal's, not the game's jump arc.
+const GRAVITY: f32 = 9.81;
+
+/// How far a body on the ground leans into a turn, in radians, from how fast
+/// it is going and how fast it is turning (radians a second, positive to its
+/// right).
+///
+/// **Physics, gated by the gait.** `atan(v * omega / g)` is the bank that
+/// puts the weight over the feet; it is taken in full only from a canter
+/// (half way between the species' walk and its run) and not at all at a walk,
+/// eased between with a smoothstep -- a sheep ambling round to a new patch of
+/// grass pivots, it does not bank. Capped at `LEAN_MOST`.
+///
+/// **Negative for a turn to the right, and that is the sign and not a
+/// slip.** A roll takes the top of the model toward local `-x` (see
+/// `posed_local`), which is the animal's *left*; `Motion::turning` is positive
+/// when the yaw grows, which is a turn to its *right*. The two used to be
+/// multiplied with the wrong sign, and every animal banked out of every corner
+/// ("наклоняются в одну сторону").
+///
+/// Public because the client eases it per animal (`Entity::leaning`), for the
+/// reason the head is eased: the turn rate is a step a snapshot, and a lean
+/// that is full at a tenth of a radian a second of turn would otherwise flick
+/// all the way over and back on every small correction of a heading.
+pub fn ground_lean(species: Species, speed: f32, turning: f32) -> f32 {
+    let walk = species.walk_speed();
+    let canter = (walk + species.run_speed()) * 0.5;
+    let into = ((speed - walk) / (canter - walk).max(0.1)).clamp(0.0, 1.0);
+    let share = into * into * (3.0 - 2.0 * into);
+    let tilt = (speed * turning / GRAVITY).atan().clamp(-LEAN_MOST, LEAN_MOST);
+    -tilt * share
+}
 
 // ---- what a bird does with its body, which is everything ----
 //
@@ -1231,6 +1270,7 @@ pub(crate) fn build_parts(
         reach,
         wings,
         pose: posing,
+        lean: motion_lean,
     } = motion;
     let posing = posing.clamp(0.0, 1.0);
     let posed = posing > 0.5;
@@ -1323,13 +1363,21 @@ pub(crate) fn build_parts(
         0.0
     };
     // **The lean.** A turn is a bank, and only while there is speed to bank
-    // with: see `LEAN_PER_TURN` -- and in the air the bank *is* the turn,
-    // which is why it is several times as far over (`AIR_LEAN_PER_TURN`).
+    // with: see `ground_lean` -- eased by the client where it has one
+    // (`Motion::lean`) -- and in the air the bank *is* the turn, which is why
+    // it is several times as far over (`AIR_LEAN_PER_TURN`).
     let lean = if aloft {
         (turning * AIR_LEAN_PER_TURN).clamp(-AIR_LEAN_MOST, AIR_LEAN_MOST)
     } else {
-        (turning * LEAN_PER_TURN * pace).clamp(-LEAN_MOST, LEAN_MOST)
+        let lean = motion_lean.unwrap_or_else(|| ground_lean(species, speed, turning));
+        lean.clamp(-LEAN_MOST, LEAN_MOST) * (1.0 - falling)
     };
+    // **...about the feet, not the middle.** A roll about the animal's centre
+    // swings its hooves out from under it by half its height times the lean,
+    // and lifts the outside ones off the ground: the eleven degrees this
+    // replaced stood a walking sheep on two legs. A body leaning into a turn
+    // pivots on what it stands on, so the shift below puts the feet back.
+    let feet = if aloft { 0.0 } else { species.height() * 0.5 * primitive_shared::youth::size(1.0 - youth) * lean.sin() };
     // **The pitch**: nose up on a climb, down on a glide, and up again in
     // the flare. See `PITCH_PER_PATH`.
     let pitch = if aloft {
@@ -1414,7 +1462,7 @@ pub(crate) fn build_parts(
         // every local point -- see its own note. Down by the lying, up by
         // the bob and the hop, on the same terms -- and down into a shell or
         // the sand (`sunk`).
-        shift: Vec3::new(-STAGGER_SHOVE * flash * side, drop + sunk - bob - hop * species.height() * 0.8, 0.0),
+        shift: Vec3::new(-STAGGER_SHOVE * flash * side + feet, drop + sunk - bob - hop * species.height() * 0.8, 0.0),
         scale,
         glance: (glance + fidget_turn).clamp(-1.3, 1.3),
         neck: neck_of(model),
@@ -4852,7 +4900,7 @@ mod tests {
 
     #[test]
     fn an_animal_running_into_a_turn_leans_and_one_running_straight_does_not() {
-        // See `LEAN_PER_TURN`. Measured across the body rather than along it:
+        // See `ground_lean`. Measured across the body rather than along it:
         // a roll about the animal's own length lifts one flank and drops the
         // other, so what changes is how tall the drawing is and where its
         // widest points are.
@@ -4873,6 +4921,85 @@ mod tests {
         let still = posed(Species::Deer, Motion::default());
         for (a, b) in pivoting.iter().zip(&still) {
             assert_eq!(a.position, b.position, "an animal turning on the spot leaned into it");
+        }
+    }
+
+    /// How far the drawn body leans to its right, in degrees, and how far its
+    /// lowest corners moved across from where they stand running straight, in
+    /// blocks: read off the geometry -- the top face of the `body` box, whose
+    /// normal tips by exactly the roll -- not off the number that rolls it.
+    fn drawn_lean(species: Species, speed: f32, turning: f32) -> (f32, f32) {
+        let model = parts(species);
+        let body = model.iter().position(|part| part.name == "body").expect("every animal has a body");
+        let draw = |model: &[Part], turning: f32| {
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            // Legs mid-swing and a fidget would move the feet for reasons of
+            // their own: the stride is held still and the animal unsettled,
+            // so what moves is the lean.
+            let motion = Motion { speed, turning, reach: Some(0.0), settled: 0.0, ..Default::default() };
+            build_parts(model, species, TEST_CENTRE, 0.0, motion, &FaceLayers::empty_for_test(), (15, 0), &mut vertices, &mut indices);
+            vertices
+        };
+        let (leant, upright) = (draw(model, turning), draw(model, 0.0));
+        // The body alone, whose top face is its first quad; at a yaw of
+        // nought the animal faces +X and its right is +Z.
+        let alone = draw(&model[body..=body], turning);
+        let top: Vec<Vec3> = alone[..4].iter().map(|v| Vec3::from(v.position)).collect();
+        let normal = (top[1] - top[0]).cross(top[2] - top[1]).normalize();
+        let degrees = normal.z.atan2(normal.y).to_degrees();
+        // Everything in the bottom tenth and a half of a block: the hooves,
+        // whole -- the corners nearest the grass alone change with the lean,
+        // one side lifting a hair, and their mean would wander for that.
+        let floor = upright.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+        let lowest = |v: &[crate::engine::mesh::Vertex]| {
+            let low: Vec<f32> = v.iter().filter(|v| v.position[1] < floor + 0.15).map(|v| v.position[2]).collect();
+            low.iter().sum::<f32>() / low.len().max(1) as f32
+        };
+        (degrees, (lowest(&leant) - lowest(&upright)).abs())
+    }
+
+    /// **"Звери слишком сильно наклоняются при повороте"**, held to numbers.
+    ///
+    /// The server turns every animal at three and a half radians a second
+    /// (`animals::TURN_RATE`), and the old lean -- 0.16 of that times the
+    /// stride's reach, capped at a fifth of a radian -- tipped a sheep
+    /// *walking* round a corner 11.2 degrees and everything running 11.5, on
+    /// a body rolled about its middle, so the outside feet left the grass.
+    /// A body leans into a turn by `atan(v * omega / g)` and only once it is
+    /// moving faster than a walk (`ground_lean`): a walking sheep does not
+    /// lean at all, a cantering horse leans a few degrees, nothing passes
+    /// `LEAN_MOST` -- and what it leans on is its feet, which stay where
+    /// they stand.
+    #[test]
+    fn an_animal_leans_into_a_turn_no_further_than_its_gait_could_tip_it() {
+        const SERVER_TURN: f32 = 3.5;
+        let (sheep, _) = drawn_lean(Species::Sheep, Species::Sheep.walk_speed(), SERVER_TURN);
+        assert!(sheep.abs() < 0.5, "a sheep walking round a corner leant {sheep:.1} degrees");
+        let canter = (Species::Horse.walk_speed() + Species::Horse.run_speed()) * 0.5;
+        let (horse, feet) = drawn_lean(Species::Horse, canter, SERVER_TURN);
+        assert!(
+            (1.0..=LEAN_MOST.to_degrees() + 0.1).contains(&horse),
+            "a horse cantering round a turn to its right leant {horse:.1} degrees to its right"
+        );
+        assert!(feet < 0.02, "a cantering horse's feet slid {feet:.3} blocks across when it leant into the turn");
+        let (left, _) = drawn_lean(Species::Horse, canter, -SERVER_TURN);
+        assert!(left < -1.0, "a horse turning left leant {left:.1} degrees, not to its left");
+        // Everything on its feet -- a bird running fast enough is in the air,
+        // where the bank is the turn and is meant to be steep (`AIR_LEAN_MOST`).
+        for &species in Species::ALL.iter().filter(|species| !species.flies()) {
+            for speed in [species.walk_speed(), species.run_speed()] {
+                for turning in [-2.0 * SERVER_TURN, 0.3, 2.0 * SERVER_TURN] {
+                    if !parts(species).iter().any(|part| part.name == "body") {
+                        continue;
+                    }
+                    let (lean, _) = drawn_lean(species, speed, turning);
+                    assert!(
+                        lean.abs() <= LEAN_MOST.to_degrees() + 0.1,
+                        "a {} at {speed} blocks a second turning {turning} radians a second leant {lean:.1} degrees",
+                        species.name()
+                    );
+                }
+            }
         }
     }
 
@@ -4968,6 +5095,9 @@ mod tests {
         // A leg pivoting on its knee walks through the ground.
         let still = mesh(Species::Boar, 0.0, 0.0, 0.0);
         let swung = mesh(Species::Boar, 0.0, 4.0, 0.4);
+        // Everything in the bottom tenth and a half of a block: the hooves,
+        // whole -- the corners nearest the grass alone change with the lean,
+        // one side lifting a hair, and their mean would wander for that.
         let lowest = |v: &[crate::engine::mesh::Vertex]| {
             v.iter().map(|x| x.position[1]).fold(f32::MAX, f32::min)
         };
