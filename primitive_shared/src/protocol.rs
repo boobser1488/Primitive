@@ -2409,6 +2409,13 @@ pub enum ServerMessage {
         /// moving smoothly between `TimeSync` messages instead of
         /// stepping it every two seconds.
         day_length_seconds: f32,
+        /// How big the planet is, or `None` for a world that is not one,
+        /// for the scale's reason: the client's generator closes its fields
+        /// round the lap, and its copy of where the date line is
+        /// (`primitive_shared::wrap`) is what it moves every position the
+        /// server sends to the copy beside its player with. Appended, on
+        /// fifty-nine, which no release speaks.
+        planet: Option<crate::worldgen::PlanetSize>,
     },
     /// The answer to `ClientMessage::AmIAnOperator`.
     ///
@@ -3212,6 +3219,224 @@ pub enum ServerMessage {
         z: f32,
         into: u8,
     },
+}
+
+impl ClientMessage {
+    /// Every world position and block a client names, taken into the one
+    /// range the server keeps x in (`crate::wrap`). The first thing the
+    /// server does with a message, before anything reads it: a chest opened
+    /// a lap east of the range is the chest in the range.
+    ///
+    /// **Every variant is named**, the positional ones and the rest, so a
+    /// variant added without deciding how its x closes is a compile error
+    /// here rather than a chest that is two chests on a planet. The raft's
+    /// `Deck` is in the raft's own frame, not the world's, and stays as it
+    /// came; an `aim` is a direction.
+    pub fn wrap_into(&mut self, wrap: crate::wrap::Wrap) {
+        if !wrap.is_planet() {
+            return;
+        }
+        match self {
+            ClientMessage::RequestChunk(pos) => pos.x = wrap.wrap_chunk(pos.x),
+            ClientMessage::RequestChunks(positions) => {
+                for pos in positions {
+                    pos.x = wrap.wrap_chunk(pos.x);
+                }
+            }
+            ClientMessage::UpdateTransform { x, .. } => *x = wrap.wrap(*x),
+            ClientMessage::SetBlock { global_x, .. }
+            | ClientMessage::OpenChest { global_x, .. }
+            | ClientMessage::UseBlock { global_x, .. }
+            | ClientMessage::PileLog { global_x, .. }
+            | ClientMessage::SetDown { global_x, .. }
+            | ClientMessage::OpenStation { global_x, .. }
+            | ClientMessage::Dig { global_x, .. }
+            | ClientMessage::Build { global_x, .. }
+            | ClientMessage::Blaze { global_x, .. }
+            | ClientMessage::NameMark { global_x, .. }
+            | ClientMessage::ForgetMark { global_x, .. }
+            | ClientMessage::Uproot { global_x, .. } => *global_x = wrap.wrap_block(*global_x),
+            ClientMessage::Hello { .. }
+            | ClientMessage::Chat(_)
+            | ClientMessage::AmIAnOperator
+            | ClientMessage::Pong { .. }
+            | ClientMessage::MoveSlots { .. }
+            | ClientMessage::SplitSlot { .. }
+            | ClientMessage::QuickMoveSlot { .. }
+            | ClientMessage::SortInventory
+            | ClientMessage::SortChest
+            | ClientMessage::DropSlot { .. }
+            | ClientMessage::Craft { .. }
+            | ClientMessage::SelectSlot { .. }
+            | ClientMessage::CloseChest
+            | ClientMessage::ChestMove { .. }
+            | ClientMessage::ChestBulkMove { .. }
+            | ClientMessage::ChestQuickMove { .. }
+            | ClientMessage::Attack { .. }
+            | ClientMessage::AttackEntity { .. }
+            | ClientMessage::Digging { .. }
+            | ClientMessage::Eat { .. }
+            | ClientMessage::TreatInjury { .. }
+            | ClientMessage::StandUp
+            | ClientMessage::Equip { .. }
+            | ClientMessage::Unequip { .. }
+            | ClientMessage::PourIntoJug { .. }
+            | ClientMessage::EmptyJug { .. }
+            | ClientMessage::TakeFromJug { .. }
+            | ClientMessage::Respawn
+            | ClientMessage::RequestExtensions
+            | ClientMessage::UseRaft { .. }
+            | ClientMessage::Row { .. }
+            | ClientMessage::Trim { .. }
+            | ClientMessage::Deck { .. }
+            | ClientMessage::ChestMoveKind { .. }
+            | ClientMessage::StationBegin { .. }
+            | ClientMessage::StationRun { .. }
+            | ClientMessage::CloseStation
+            | ClientMessage::CastLine { .. }
+            | ClientMessage::Strike
+            | ClientMessage::Reel { .. }
+            | ClientMessage::ReelIn
+            | ClientMessage::Disconnect
+            | ClientMessage::TendAnimal { .. }
+            | ClientMessage::StallOffer { .. }
+            | ClientMessage::StallBuy { .. }
+            | ClientMessage::Mount { .. }
+            | ClientMessage::Dismount
+            | ClientMessage::Rein { .. }
+            | ClientMessage::OpenBags { .. }
+            | ClientMessage::HelpUp { .. }
+            | ClientMessage::SplitSomeSlot { .. }
+            | ClientMessage::ChestMoveSome { .. }
+            | ClientMessage::TakeSomeFromJug { .. }
+            | ClientMessage::AttackAimed { .. }
+            | ClientMessage::AttackEntityAimed { .. }
+            | ClientMessage::WindUp
+            | ClientMessage::Guard { .. }
+            | ClientMessage::Draw { .. }
+            | ClientMessage::Loose { .. } => {}
+        }
+    }
+}
+
+impl ServerMessage {
+    /// Every world position, block and chunk the server names, moved to the
+    /// copy nearest `x` -- the client's own player, as it walked (`crate::wrap`).
+    /// The first thing the client does with a message, before anything
+    /// reads it: an animal a block east of the date line is drawn a block
+    /// east of a player standing a block west of it, not forty thousand
+    /// kilometres west.
+    ///
+    /// **Every variant is named**, for `ClientMessage::wrap_into`'s reason.
+    /// Left in the server's range on purpose: the trail and the marks
+    /// (`Trail`), which the map keeps in that range and closes itself
+    /// (`logic::map` in the client); and `Welcome`, whose spawn is where the
+    /// client's own frame begins. `FishRise` and `ArrowStruck` are `f32` on
+    /// the wire: a ring on the water and the sound of a shaft hitting wood,
+    /// where two blocks of rounding at the far side of an Earth-sized lap
+    /// are nothing a player could place; they are moved as the rest are.
+    pub fn unwrap_near(&mut self, wrap: crate::wrap::Wrap, x: f64) {
+        if !wrap.is_planet() {
+            return;
+        }
+        let block = x.floor() as i32;
+        let chunk = block.div_euclid(crate::types::CHUNK_SIZE_X as i32);
+        let near_block = |global_x: &mut i32| *global_x = wrap.near_block(*global_x, block);
+        let near = |at: &mut f64| *at = wrap.near(*at, x);
+        match self {
+            ServerMessage::ChunkData(data) => {
+                let pos = wrap.near_chunk(data.pos.x, chunk);
+                if pos != data.pos.x {
+                    std::sync::Arc::make_mut(data).pos.x = pos;
+                }
+            }
+            ServerMessage::BlockUpdate(change) => near_block(&mut change.global_x),
+            ServerMessage::BlockUpdates(changes) => {
+                for change in changes {
+                    near_block(&mut change.global_x);
+                }
+            }
+            ServerMessage::Snapshot { states, .. } => {
+                for state in states {
+                    near(&mut state.x);
+                }
+            }
+            ServerMessage::Entities { states, .. } => {
+                for state in states {
+                    near(&mut state.x);
+                }
+            }
+            ServerMessage::PositionCorrection { x: at, .. } | ServerMessage::Respawned { x: at, .. } => near(at),
+            ServerMessage::Blood { at, .. }
+            | ServerMessage::Staked { at, .. }
+            | ServerMessage::Mounted { at, .. }
+            | ServerMessage::Lightning { at, .. } => near(&mut at.0),
+            ServerMessage::Posture { at, .. } => {
+                if let Some(at) = at {
+                    near(&mut at.0);
+                }
+            }
+            ServerMessage::ChestState { global_x, .. } | ServerMessage::StallOffers { global_x, .. } => near_block(global_x),
+            ServerMessage::BodyWorn { x: at, .. }
+            | ServerMessage::PitPottery { x: at, .. }
+            | ServerMessage::SetDownItem { x: at, .. }
+            | ServerMessage::ChestLid { x: at, .. } => near_block(at),
+            ServerMessage::Line { float, .. } => {
+                if let Some(float) = float {
+                    near_block(&mut float.0);
+                }
+            }
+            ServerMessage::Landmarks { spawn, bags } => {
+                near_block(&mut spawn.0);
+                for bag in bags {
+                    near_block(&mut bag.0);
+                }
+            }
+            ServerMessage::FishRise { x: at, .. } | ServerMessage::ArrowStruck { x: at, .. } => {
+                *at = wrap.near(f64::from(*at), x) as f32;
+            }
+            ServerMessage::Welcome { .. }
+            | ServerMessage::Trail { .. }
+            | ServerMessage::Operator { .. }
+            | ServerMessage::Rejected(_)
+            | ServerMessage::PlayerJoined { .. }
+            | ServerMessage::PlayerLeft { .. }
+            | ServerMessage::Chat { .. }
+            | ServerMessage::TimeSync { .. }
+            | ServerMessage::Flight { .. }
+            | ServerMessage::Ping { .. }
+            | ServerMessage::InventoryState { .. }
+            | ServerMessage::ChestClosed
+            | ServerMessage::Breath { .. }
+            | ServerMessage::Health { .. }
+            | ServerMessage::Nourishment { .. }
+            | ServerMessage::WeatherSync { .. }
+            | ServerMessage::Body { .. }
+            | ServerMessage::Injuries { .. }
+            | ServerMessage::Asleep { .. }
+            | ServerMessage::Oars { .. }
+            | ServerMessage::EquipmentState { .. }
+            | ServerMessage::Died { .. }
+            | ServerMessage::Kick(_)
+            | ServerMessage::Extensions(_)
+            | ServerMessage::Discovered { .. }
+            | ServerMessage::Error(_)
+            | ServerMessage::Smoke { .. }
+            | ServerMessage::PlayerPresent { .. }
+            | ServerMessage::StationOpen { .. }
+            | ServerMessage::StationBegun { .. }
+            | ServerMessage::StationResult { .. }
+            | ServerMessage::Caught { .. }
+            | ServerMessage::RackRefused { .. }
+            | ServerMessage::Shelter { .. }
+            | ServerMessage::StallRefused { .. }
+            | ServerMessage::Notice { .. }
+            | ServerMessage::Downed { .. }
+            | ServerMessage::Said { .. }
+            | ServerMessage::Struck { .. }
+            | ServerMessage::Flinch { .. } => {}
+        }
+    }
 }
 
 /// Trims/sanitises a username before it's shown to other players or

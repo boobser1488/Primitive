@@ -71,8 +71,8 @@ use std::f64::consts::TAU;
 
 use noise::NoiseFn;
 
-use super::scale::{turned, RiverOrder, Scale, EARTH_RIVERS};
-use super::{fbm, smoothstep, WorldGen};
+use super::scale::{turned, RiverOrder, EARTH_RIVERS};
+use super::{smoothstep, WorldGen};
 
 /// The lattice spacing of the landform field, in blocks: a hill country or a
 /// plain is a few kilometres across, so a day's walk crosses two or three,
@@ -360,7 +360,7 @@ impl WorldGen {
     /// 0 .. 1 and never both. Nothing in a mountain country, which is a
     /// country of its own, and nothing in a world without landforms.
     pub(super) fn landform(&self, gx: i32, gz: i32, highland: f64) -> (f64, f64) {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return (0.0, 0.0);
         }
         let field = self.landform_field(gx, gz);
@@ -374,7 +374,7 @@ impl WorldGen {
     /// hard that rock wears. One field for both, so the rock under a ridge is
     /// the hard one.
     pub(super) fn rock_region(&self, gx: i32, gz: i32) -> f64 {
-        fbm(&self.strata_noise, gx as f64 - 3301.0, gz as f64 + 4409.0, 0.0045, 1)
+        self.fbm(&self.strata_noise, gx as f64 - 3301.0, gz as f64 + 4409.0, 0.0045, 1)
     }
 
     /// How much the rock here holds the relief up: 1 on the shale of a vale
@@ -420,7 +420,7 @@ impl WorldGen {
     /// for; and two octave bands a factor apart in one `fbm` line up into a
     /// ridge where their crests agree.
     pub(super) fn grain(&self, gx: i32, gz: i32, region: f64) -> f64 {
-        let field = fbm(&self.grain_noise, gx as f64 - 2_221.0, gz as f64 + 6_133.0, GRAIN_FREQUENCY, 3);
+        let field = self.fbm(&self.grain_noise, gx as f64 - 2_221.0, gz as f64 + 6_133.0, GRAIN_FREQUENCY, 3);
         let (soft, hard) = GRAIN_BY_ROCK;
         field * Self::grain_height() * (soft + hard * smoothstep(-0.35, 0.35, region))
     }
@@ -439,14 +439,14 @@ impl WorldGen {
     /// The field is asked first and alone: it is two samples of noise, and
     /// for most columns in the world it is the only thing this costs.
     pub(super) fn tor(&self, gx: i32, gz: i32, region: f64, plain: f64) -> f64 {
-        if self.scale != Scale::Landforms || plain >= 1.0 {
+        if !self.scale.landformed() || plain >= 1.0 {
             return 0.0;
         }
         #[cfg(test)]
         if super::PLACES_OFF.with(std::cell::Cell::get) {
             return 0.0;
         }
-        let field = fbm(&self.grain_noise, gx as f64 + 13_001.0, gz as f64 - 8_111.0, TOR_FREQUENCY, 2);
+        let field = self.fbm(&self.grain_noise, gx as f64 + 13_001.0, gz as f64 - 8_111.0, TOR_FREQUENCY, 2);
         if field <= TOR_FIELD.0 {
             return 0.0;
         }
@@ -454,7 +454,7 @@ impl WorldGen {
         if hard <= 0.0 {
             return 0.0;
         }
-        let grain = fbm(&self.grain_noise, gx as f64 - 2_221.0, gz as f64 + 6_133.0, GRAIN_FREQUENCY, 3);
+        let grain = self.fbm(&self.grain_noise, gx as f64 - 2_221.0, gz as f64 + 6_133.0, GRAIN_FREQUENCY, 3);
         let crest = smoothstep(TOR_CREST.0, TOR_CREST.1, grain);
         smoothstep(TOR_FIELD.0, TOR_FIELD.1, field) * hard * crest * (1.0 - plain) * TOR_HEIGHT
     }
@@ -463,12 +463,12 @@ impl WorldGen {
     /// surface: its own tor at least `TOR_BARE` tall. The same arithmetic
     /// the height used, so the rock is exactly where the knob stands.
     pub(super) fn on_a_tor(&self, gx: i32, gz: i32) -> bool {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return false;
         }
         // The cheap refusal first, the one `tor` makes, before the landform
         // and the region are sampled for the few columns it lets through.
-        let field = fbm(&self.grain_noise, gx as f64 + 13_001.0, gz as f64 - 8_111.0, TOR_FREQUENCY, 2);
+        let field = self.fbm(&self.grain_noise, gx as f64 + 13_001.0, gz as f64 - 8_111.0, TOR_FREQUENCY, 2);
         if field <= TOR_FIELD.0 {
             return false;
         }
@@ -494,14 +494,14 @@ impl WorldGen {
         }
         let flank = 4.0 * shape * (1.0 - shape);
         let width = COMBE_WIDTH.0 + (COMBE_WIDTH.1 - COMBE_WIDTH.0) * flank;
-        let crease = fbm(&self.grain_noise, gx as f64 - 21_517.0, gz as f64 + 3_307.0, COMBE_FREQUENCY, 2).abs();
+        let crease = self.fbm(&self.grain_noise, gx as f64 - 21_517.0, gz as f64 + 3_307.0, COMBE_FREQUENCY, 2).abs();
         if crease >= width {
             return 0.0;
         }
         // Where along the network: a slow field lets a combe run for a few
         // hundred metres and then lose itself, so the creases are a few
         // valleys and not a net thrown over the whole country.
-        let reach = smoothstep(-0.15, 0.25, fbm(&self.grain_noise, gx as f64 + 5_051.0, gz as f64 + 9_929.0, 0.004, 1));
+        let reach = smoothstep(-0.15, 0.25, self.fbm(&self.grain_noise, gx as f64 + 5_051.0, gz as f64 + 9_929.0, 0.004, 1));
         let depth = COMBE_DEPTH.0 + (COMBE_DEPTH.1 - COMBE_DEPTH.0) * flank;
         smoothstep(width, 0.0, crease) * depth * hill * reach
     }
@@ -518,7 +518,7 @@ impl WorldGen {
     /// (a slow field), because a river that has cut one terrace along its
     /// whole course is a canal.
     pub(super) fn river_terrace(&self, gx: i32, gz: i32, height: f64, valley: f64, floodplain: f64) -> f64 {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return height;
         }
         #[cfg(test)]
@@ -534,7 +534,7 @@ impl WorldGen {
         if near <= 0.0 {
             return height;
         }
-        let reach = smoothstep(-0.1, 0.2, fbm(&self.detail_noise, gx as f64 + 811.0, gz as f64 - 1_907.0, 0.006, 1));
+        let reach = smoothstep(-0.1, 0.2, self.fbm(&self.detail_noise, gx as f64 + 811.0, gz as f64 - 1_907.0, 0.006, 1));
         let pull = band * near * reach * TERRACE_PULL;
         height + (level - height) * pull
     }
@@ -561,7 +561,7 @@ impl WorldGen {
     /// Returns the height and the smoothstep it was eased through, which is
     /// what `combe` reads the flank off.
     pub(super) fn downs(&self, gx: i32, gz: i32, region: f64) -> (f64, f64) {
-        let field = fbm(&self.hill_noise, gx as f64 + 7_717.0, gz as f64 - 5_503.0, DOWNS_FREQUENCY, 3);
+        let field = self.fbm(&self.hill_noise, gx as f64 + 7_717.0, gz as f64 - 5_503.0, DOWNS_FREQUENCY, 3);
         let shape = smoothstep(-0.45, 0.45, field);
         (shape * DOWNS_HEIGHT * (0.75 + 0.5 * smoothstep(-0.35, 0.35, region)), shape)
     }
@@ -587,6 +587,9 @@ impl WorldGen {
     /// The meander is the Earth's, laid on after: a warp moves the lines but
     /// cannot tear one, so they stay open.
     pub(super) fn drained_field(&self, order: &RiverOrder, x: f64, z: f64, shift: f64, (course, phase): (f64, f64)) -> f64 {
+        if let Some(lap) = self.lap() {
+            return self.drained_field_on_a_lap(lap, order, x, z, shift, (course, phase));
+        }
         let frequency = order.frequency;
         let (x, z) = match order.meander {
             Some((wavelength, reach)) => (
@@ -617,6 +620,41 @@ impl WorldGen {
         let first = self.river_noise.get([ax + shift + 0.5, az - shift + 0.37]);
         let second = self.river_noise.get([bx + shift + 31.29, bz - shift - 30.55]);
         let noise = (first + second * 0.5) / 1.5;
+        ((COURSE_WAVE * wave + COURSE_NOISE * noise) * COURSE_GAIN).clamp(-1.0, 1.0)
+    }
+
+    /// `drained_field` on a planet: the same courses, closed round the lap.
+    ///
+    /// **The course is turned by the least that closes it** -- its wave has to
+    /// meet itself after a whole lap, which a straight wave does only if a
+    /// whole number of its crests cross the equator (`Lap::closed_wavenumber`)
+    /// -- and the bend and the octaves are read through the lap's own noise.
+    /// On the Earth's lap a great river's course turns by a few thousandths
+    /// of a degree to close; on the smallest, by a few degrees, which is a
+    /// river that runs a little more nearly north than the seed said.
+    fn drained_field_on_a_lap(
+        &self,
+        lap: super::planet::Lap,
+        order: &RiverOrder,
+        x: f64,
+        z: f64,
+        shift: f64,
+        (course, phase): (f64, f64),
+    ) -> f64 {
+        let frequency = order.frequency;
+        let (x, z) = self.meandered(order, x, z, shift);
+        let (sin, cos) = match self.drain.iter().find(|(known, _)| *known == course) {
+            Some(&(_, turned)) => turned,
+            None => (course + self.drain_turn()).sin_cos(),
+        };
+        let spacing = 1.0 / frequency;
+        let bend = lap.noise2(&self.warp_noise, x, z, 1.0 / (spacing * BEND_WAVELENGTHS), (shift * 2.0, -shift * 2.0))
+            * spacing
+            * BEND_DEPTH;
+        let across_x = lap.closed_wavenumber(frequency * sin);
+        let x = x.rem_euclid(f64::from(lap.circumference()));
+        let wave = (TAU * (across_x * x + frequency * (z * cos + bend) + phase)).sin();
+        let noise = self.river_octaves(x, z, frequency, shift);
         ((COURSE_WAVE * wave + COURSE_NOISE * noise) * COURSE_GAIN).clamp(-1.0, 1.0)
     }
 
@@ -793,6 +831,11 @@ pub(super) struct Watering {
     /// This place's own number, off its centre: how many paths and where
     /// they come in from.
     salt: u32,
+    /// The centre's x taken round the planet's lap, for the paths' hashes:
+    /// a lake seen from across the date line has its centre a lap away, and
+    /// its paths have to come in from the same places from either side.
+    /// The centre itself on a plane.
+    hash_x: i32,
 }
 
 impl Watering {
@@ -823,7 +866,7 @@ impl Watering {
         let paths = TRAIL_PATHS.0 + self.salt % TRAIL_PATHS.1;
         (0..paths).any(|path| {
             let spoke = f64::from(
-                super::hash2(self.centre_x, self.centre_z, self.salt ^ (path.wrapping_mul(0x9E37) | 1)) % 6_283,
+                super::hash2(self.hash_x, self.centre_z, self.salt ^ (path.wrapping_mul(0x9E37) | 1)) % 6_283,
             ) / 1_000.0;
             let aim = spoke + TRAIL_WANDER * (far * TRAIL_WEAVE + f64::from(path)).sin();
             let turn = bearing - aim;
@@ -845,7 +888,7 @@ impl WorldGen {
     /// the world. The cells are walked the way `wide_lake_within` walks
     /// them.
     pub(super) fn waterings_near(&self, origin_x: i32, origin_z: i32) -> Vec<Watering> {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return Vec::new();
         }
         let reach = TRAIL_REACH.ceil() as i32;
@@ -860,8 +903,10 @@ impl WorldGen {
                         centre_x: lake.centre_x,
                         centre_z: lake.centre_z,
                         shore: lake.radius,
-                        salt: super::hash2(lake.centre_x, lake.centre_z, self.seed.wrapping_add(0x7BA1)),
+                        salt: super::hash2(self.wrap_x(lake.centre_x), lake.centre_z, self.seed.wrapping_add(0x7BA1)),
+                        hash_x: self.wrap_x(lake.centre_x),
                     });
+
                 }
             }
         }
@@ -890,8 +935,8 @@ impl WorldGen {
         rock: crate::types::BlockId,
     ) -> Option<crate::types::BlockId> {
         let ((lx, lz), (gx, gz)) = (local, world);
-        if self.scale != Scale::Landforms
-            || !super::hash2(gx, gz, self.seed.wrapping_add(0x5417)).is_multiple_of(SHINGLE_SPACING)
+        if !self.scale.landformed()
+            || !super::hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5417)).is_multiple_of(SHINGLE_SPACING)
         {
             return None;
         }
@@ -909,9 +954,9 @@ impl WorldGen {
         // A third of it flint, and the rest the country's own stone, so the
         // band is the colour of the rock it was worn off and the flint is a
         // find in it rather than a carpet.
-        if super::hash2(gz, gx, self.seed.wrapping_add(0xF117)).is_multiple_of(SHINGLE_FLINT_SHARE) {
+        if super::hash2(gz, self.wrap_x(gx), self.seed.wrapping_add(0xF117)).is_multiple_of(SHINGLE_FLINT_SHARE) {
             Some(crate::types::BLOCK_FLINT)
-        } else if super::hash2(gx, gz, self.seed.wrapping_add(0x6BA7)).is_multiple_of(2) {
+        } else if super::hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x6BA7)).is_multiple_of(2) {
             Some(crate::ground::rubble_of(rock, crate::ground::Form::Gravel))
         } else {
             Some(crate::ground::rubble_of(rock, crate::ground::Form::Pebble))
@@ -943,7 +988,7 @@ impl WorldGen {
         origin_z: i32,
         columns: &super::ColumnCache,
     ) {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return;
         }
         let span = super::CHUNK_SIZE_X as i32 + 2 * SCREE_REACH;
@@ -1000,7 +1045,7 @@ impl WorldGen {
                 // full of boulders nothing can explain. Gravel of the same
                 // rock is the same colour and is what falls out of a roof
                 // anyway.
-                let stones = super::hash2(gz, gx, self.seed.wrapping_add(0x5C2F));
+                let stones = super::hash2(gz, self.wrap_x(gx), self.seed.wrapping_add(0x5C2F));
                 let thick = if near <= 1 { SCREE_LUMP_SPACING } else { SCREE_LUMP_SPACING * 2 };
                 if stones.is_multiple_of(thick) {
                     blocks[air] = crate::ground::rubble_of(rock, crate::ground::Form::Gravel);
@@ -1039,13 +1084,13 @@ impl WorldGen {
         origin_z: i32,
         columns: &super::ColumnCache,
     ) {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return;
         }
         for lz in 0..super::CHUNK_SIZE_Z as i32 {
             for lx in 0..super::CHUNK_SIZE_X as i32 {
                 let (gx, gz) = (origin_x + lx, origin_z + lz);
-                if !super::hash2(gx, gz, self.seed.wrapping_add(0x0C09)).is_multiple_of(OUTCROP_SPACING) {
+                if !super::hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x0C09)).is_multiple_of(OUTCROP_SPACING) {
                     continue;
                 }
                 let column = columns.at(lx, lz);
@@ -1066,7 +1111,7 @@ impl WorldGen {
                         continue;
                     }
                     if (dx, dz) != (0, 0)
-                        && !super::hash2(origin_x + nx, origin_z + nz, self.seed.wrapping_add(0x0C0A)).is_multiple_of(2)
+                        && !super::hash2(self.wrap_x(origin_x + nx), origin_z + nz, self.seed.wrapping_add(0x0C0A)).is_multiple_of(2)
                     {
                         continue;
                     }

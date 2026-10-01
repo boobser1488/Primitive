@@ -130,7 +130,7 @@
 //! case, and the note on `place_trees` explains how they cross chunk
 //! borders without breaking that.
 
-use noise::{NoiseFn, Perlin};
+use noise::NoiseFn;
 
 use crate::types::{
     block_kind, BlockId, Chunk, ChunkPos, BLOCK_AIR, BLOCK_APPLE_LEAVES, BLOCK_APPLE_LEAVES_FRUIT, BLOCK_ASH,
@@ -1543,6 +1543,14 @@ mod tree_tests;
 #[cfg(test)]
 mod tells_tests;
 pub use scale::Scale;
+/// The world as a planet: a lap from east to west, ice at either pole, the
+/// climate the latitude and the ground make together, and the sand seas. See
+/// its module note.
+mod planet;
+pub use planet::{PlanetCell, PlanetMap, PlanetSize, WALKING_SPEED};
+/// Its tests, apart for `surface_metal_tests`' reason.
+#[cfg(test)]
+mod planet_tests;
 /// Hill country and plain country, rivers that drain to the sea, relief that
 /// follows the rock: what `Scale::Landforms` adds over `Scale::Earth`. See
 /// its module note.
@@ -1579,46 +1587,50 @@ pub struct WorldGen {
     planet_origin: (i32, i32),
     /// Which scale the country is drawn at. See `Scale`.
     scale: Scale,
-    continent_noise: Perlin,
-    erosion_noise: Perlin,
-    ridge_noise: Perlin,
-    detail_noise: Perlin,
-    temperature_noise: Perlin,
-    humidity_noise: Perlin,
-    cave_noise_a: Perlin,
-    cave_noise_b: Perlin,
-    ore_noise: Perlin,
-    river_noise: Perlin,
-    warp_noise: Perlin,
-    ash_noise: Perlin,
+    /// The lap this world closes round: `Some` for `Scale::Planet` and
+    /// nothing else, which is what keeps every older world's arithmetic the
+    /// arithmetic it always was. See `planet`.
+    lap: Option<planet::Lap>,
+    continent_noise: Field,
+    erosion_noise: Field,
+    ridge_noise: Field,
+    detail_noise: Field,
+    temperature_noise: Field,
+    humidity_noise: Field,
+    cave_noise_a: Field,
+    cave_noise_b: Field,
+    ore_noise: Field,
+    river_noise: Field,
+    warp_noise: Field,
+    ash_noise: Field,
     /// Where clay and gravel are. See `clayey` and `gravelly`.
-    deposit_noise: Perlin,
+    deposit_noise: Field,
     /// The middle of the world's three scales. See `hills`.
-    hill_noise: Perlin,
+    hill_noise: Field,
     /// The smallest scale the ground has, and the only one a worn lowland
     /// keeps: the landforms' grain. See `landforms::grain`.
-    grain_noise: Perlin,
+    grain_noise: Field,
     /// Where the rock is mineralised at all. What is *in* a vein is a
     /// second question, and one only asked of rock that passed this one
     /// -- see `ore_at`.
-    vein_noise: Perlin,
+    vein_noise: Field,
     /// What makes a lake's shore a shore rather than a compass circle.
     /// See `lake_reach`.
-    lake_noise: Perlin,
+    lake_noise: Field,
     /// Which metal a district of the world holds. Low frequency and flat
     /// (x and z only), because it answers a question about *country*
     /// rather than about a cell: it is what makes tin somewhere you go
     /// rather than something you eventually hit. See `ore_at`.
-    province_noise: Perlin,
+    province_noise: Field,
     /// How much of a body is metal rather than coal. Read only inside a
     /// vein, so it costs a sample in about one cell of rock in two
     /// hundred.
-    mineral_noise: Perlin,
+    mineral_noise: Field,
     /// How thick the upper rock is here, and where the granite line
     /// runs. One flat field for both, read once per column, so a
     /// stratum boundary wanders the way a real bed does instead of
     /// lying at one depth across the whole world. See `stratum`.
-    strata_noise: Perlin,
+    strata_noise: Field,
     /// Each landform river order's course turned by the world's own turn,
     /// as the sine and cosine `drained_field` lays its wave across: see
     /// `WorldGen::drain_courses`.
@@ -1759,6 +1771,15 @@ pub enum Biome {
     /// this is the open middle, where a hilltop is a lookout and a grove is
     /// the only timber for a while.
     Hills,
+    /// The polar cap of a planet: an ice sheet over land and sea alike,
+    /// rising toward the pole, under the coldest air the climate has.
+    ///
+    /// **A biome of its own and not snowy peaks laid flat**, because the two
+    /// are opposite promises: a peak is a cold place a player climbs and
+    /// comes down from, and the cap is the edge of the world -- a plain of
+    /// snow over ice with nothing on it that burns, nothing that lives and no
+    /// way round. Only a planet has one (`planet::POLAR_CAP`).
+    IceSheet,
 }
 
 impl Biome {
@@ -1783,6 +1804,7 @@ impl Biome {
             Biome::River => "river",
             Biome::Steppe => "steppe",
             Biome::Hills => "hills",
+            Biome::IceSheet => "ice sheet",
         }
     }
 
@@ -1830,6 +1852,7 @@ impl Biome {
         Biome::River,
         Biome::Steppe,
         Biome::Hills,
+        Biome::IceSheet,
     ];
 
     /// What the climate alone would put on top of a column.
@@ -1847,6 +1870,10 @@ impl Biome {
             // the two kinds of water you are looking at.
             Biome::River => (BLOCK_GRAVEL, BLOCK_DIRT),
             Biome::SnowyPeaks | Biome::Tundra => (BLOCK_SNOW, BLOCK_DIRT),
+            // Snow over the ice of the sheet: the ice under it runs as deep
+            // as the cap is thick (`planet::ICE_DEPTH`, laid in
+            // `build_column_tile`).
+            Biome::IceSheet => (BLOCK_SNOW, BLOCK_ICE),
             // Bare earth. Nothing has grown here for a long time, and
             // it is what makes a dead forest read as one from a
             // distance rather than as a forest that lost its leaves.
@@ -1952,7 +1979,8 @@ impl Biome {
             // Above the treeline nothing stands. A bare peak is what
             // makes the firs below it read as a treeline rather than as
             // a gap in the forest.
-            | Biome::SnowyPeaks => None,
+            | Biome::SnowyPeaks
+            | Biome::IceSheet => None,
         }
     }
 
@@ -2207,7 +2235,8 @@ impl Biome {
             | Biome::Desert
             | Biome::Tundra
             | Biome::Mountains
-            | Biome::SnowyPeaks => None,
+            | Biome::SnowyPeaks
+            | Biome::IceSheet => None,
         }
     }
 
@@ -2382,7 +2411,8 @@ impl Biome {
             | Biome::Beach
             | Biome::Desert
             | Biome::Mountains
-            | Biome::SnowyPeaks => None,
+            | Biome::SnowyPeaks
+            | Biome::IceSheet => None,
         }
     }
 
@@ -3166,7 +3196,14 @@ impl WorldGen {
     /// `Scale::Regional` for ever, because its saved edits stand on the
     /// ground that scale drew. See `Scale`.
     pub fn with_scale(seed: u32, preset: Preset, zone: Zone, scale: Scale) -> Self {
-        Self::laid_at(seed, preset, zone, zone.degrees(), scale)
+        Self::with_planet(seed, preset, zone, scale, PlanetSize::default())
+    }
+
+    /// The generator for a world drawn at a scale on a planet of a size.
+    /// The size is read only by `Scale::Planet`: every other scale is a
+    /// plane, and a plane has no lap to be the size of. See `planet`.
+    pub fn with_planet(seed: u32, preset: Preset, zone: Zone, scale: Scale, size: PlanetSize) -> Self {
+        Self::laid_at(seed, preset, zone, zone.degrees(), scale, size)
     }
 
     /// A world laid at any whole latitude, for the tests that walk the
@@ -3174,10 +3211,11 @@ impl WorldGen {
     /// the only way left to ask what each latitude is made of.
     #[cfg(test)]
     pub(crate) fn at_latitude(seed: u32, degrees: i32) -> Self {
-        Self::laid_at(seed, Preset::Normal, Zone::default(), degrees, Self::new_worlds_scale())
+        Self::laid_at(seed, Preset::Normal, Zone::default(), degrees, Self::new_worlds_scale(), PlanetSize::default())
     }
 
-    fn laid_at(seed: u32, preset: Preset, zone: Zone, origin_degrees: i32, scale: Scale) -> Self {
+    fn laid_at(seed: u32, preset: Preset, zone: Zone, origin_degrees: i32, scale: Scale, size: PlanetSize) -> Self {
+        let lap = (scale == Scale::Planet).then(|| planet::Lap::new(size));
         // A distinct seed per field. Sharing one would make every field
         // peak in the same places, so biome edges, mountain ranges and
         // cave systems would all trace the same contours -- the world
@@ -3190,28 +3228,32 @@ impl WorldGen {
             // Placed on the planet's row, then moved along it to land
             // below -- the fields have to exist before anything can be
             // asked where the coast is.
-            planet_origin: (0, planet_origin_z(origin_degrees)),
+            planet_origin: (0, match lap {
+                Some(lap) => planet::row_of(lap, origin_degrees),
+                None => planet_origin_z(origin_degrees),
+            }),
             scale,
-            continent_noise: Perlin::new(seed),
-            erosion_noise: Perlin::new(seed.wrapping_add(1)),
-            ridge_noise: Perlin::new(seed.wrapping_add(2)),
-            detail_noise: Perlin::new(seed.wrapping_add(3)),
-            temperature_noise: Perlin::new(seed.wrapping_add(4)),
-            humidity_noise: Perlin::new(seed.wrapping_add(5)),
-            cave_noise_a: Perlin::new(seed.wrapping_add(6)),
-            cave_noise_b: Perlin::new(seed.wrapping_add(7)),
-            ore_noise: Perlin::new(seed.wrapping_add(9)),
-            river_noise: Perlin::new(seed.wrapping_add(11)),
-            warp_noise: Perlin::new(seed.wrapping_add(13)),
-            ash_noise: Perlin::new(seed.wrapping_add(17)),
-            deposit_noise: Perlin::new(seed.wrapping_add(23)),
-            hill_noise: Perlin::new(seed.wrapping_add(29)),
-            grain_noise: Perlin::new(seed.wrapping_add(0x6C1B)),
-            vein_noise: Perlin::new(seed.wrapping_add(31)),
-            lake_noise: Perlin::new(seed.wrapping_add(0x1A4E)),
-            province_noise: Perlin::new(seed.wrapping_add(37)),
-            mineral_noise: Perlin::new(seed.wrapping_add(41)),
-            strata_noise: Perlin::new(seed.wrapping_add(43)),
+            lap,
+            continent_noise: Field::new(seed),
+            erosion_noise: Field::new(seed.wrapping_add(1)),
+            ridge_noise: Field::new(seed.wrapping_add(2)),
+            detail_noise: Field::new(seed.wrapping_add(3)),
+            temperature_noise: Field::new(seed.wrapping_add(4)),
+            humidity_noise: Field::new(seed.wrapping_add(5)),
+            cave_noise_a: Field::new(seed.wrapping_add(6)),
+            cave_noise_b: Field::new(seed.wrapping_add(7)),
+            ore_noise: Field::new(seed.wrapping_add(9)),
+            river_noise: Field::new(seed.wrapping_add(11)),
+            warp_noise: Field::new(seed.wrapping_add(13)),
+            ash_noise: Field::new(seed.wrapping_add(17)),
+            deposit_noise: Field::new(seed.wrapping_add(23)),
+            hill_noise: Field::new(seed.wrapping_add(29)),
+            grain_noise: Field::new(seed.wrapping_add(0x6C1B)),
+            vein_noise: Field::new(seed.wrapping_add(31)),
+            lake_noise: Field::new(seed.wrapping_add(0x1A4E)),
+            province_noise: Field::new(seed.wrapping_add(37)),
+            mineral_noise: Field::new(seed.wrapping_add(41)),
+            strata_noise: Field::new(seed.wrapping_add(43)),
             drain: [(0.0, (0.0, 1.0)); 3],
         };
         laid.drain = laid.drain_courses();
@@ -3224,9 +3266,12 @@ impl WorldGen {
         // view. So a world with landforms stands where the Earth's generator
         // put the same seed and zone -- one seed, one place on the planet,
         // whichever generator draws it.
-        laid.planet_origin.0 = match scale {
-            Scale::Landforms => Self::laid_at(seed, preset, zone, origin_degrees, Scale::Earth).planet_origin.0,
-            _ => laid.meridian_with_land(),
+        laid.planet_origin = match scale {
+            Scale::Landforms => (Self::laid_at(seed, preset, zone, origin_degrees, Scale::Earth, size).planet_origin.0, laid.planet_origin.1),
+            // **Half a lap from the date line**, then along the parallel to
+            // land, then the parallels beside it: see `planet::landing`.
+            Scale::Planet => laid.landing(),
+            _ => (laid.meridian_with_land(), laid.planet_origin.1),
         };
         laid
     }
@@ -3308,25 +3353,32 @@ impl WorldGen {
     /// is not a world this can rescue, and the ring search's own fallback
     /// is the one that has always been there.
     fn meridian_with_land(&self) -> i32 {
-        /// Between samples, in blocks. Under the spawn search's own reach,
-        /// so nothing it would have found is stepped over.
-        const STRIDE: i32 = 2_048;
-        /// How far along the parallel to look before giving up, in blocks.
-        const REACH: i32 = 4_096_000;
-        /// The ground a world's origin may stand on, above sea level. Low
-        /// enough that the coast and its trees are near, high enough to be
-        /// clear of the beach the ring search refuses anyway.
-        const LOWLAND: std::ops::RangeInclusive<i32> = 3..=24;
-
-
         if self.planet_origin.1 == 0 || self.preset == Preset::Test {
             // The planet's own row, or a world with no planet under it.
             return 0;
         }
-        let row = self.planet_origin.1;
+        self.meridian_on_row(self.planet_origin.1, 0, Self::MERIDIAN_REACH).unwrap_or(0)
+    }
+
+    /// How far along the parallel `meridian_with_land` looks before giving
+    /// up, in blocks.
+    const MERIDIAN_REACH: i32 = 4_096_000;
+
+    /// The search `meridian_with_land` makes, along one row: outward from
+    /// `home` in `STRIDE` steps as far as `reach`, the first low dry ground
+    /// by the sea that is not an ocean island. A planet asks it of more than
+    /// one row (`planet::WorldGen::landing`).
+    fn meridian_on_row(&self, row: i32, home: i32, reach: i32) -> Option<i32> {
+        /// Between samples, in blocks. Under the spawn search's own reach,
+        /// so nothing it would have found is stepped over.
+        const STRIDE: i32 = 2_048;
+        /// The ground a world's origin may stand on, above sea level. Low
+        /// enough that the coast and its trees are near, high enough to be
+        /// clear of the beach the ring search refuses anyway.
+        const LOWLAND: std::ops::RangeInclusive<i32> = 3..=24;
         let mut out = 0;
-        while out <= REACH {
-            for at in if out == 0 { vec![0] } else { vec![out, -out] } {
+        while out <= reach {
+            for at in if out == 0 { vec![home] } else { vec![home + out, home - out] } {
                 if LOWLAND.contains(&(self.height_on_planet(at, row) - SEA_LEVEL))
                     && self.sea_within(at, row)
                     // Never an ocean island: a world's origin is a
@@ -3334,12 +3386,12 @@ impl WorldGen {
                     && !self.on_island(at, row)
                 {
                     // Whole chunks, for `planet_origin_z`'s reason.
-                    return at;
+                    return Some(at);
                 }
             }
             out += STRIDE;
         }
-        0
+        None
     }
 
     /// Is there sea within a walk of this column?
@@ -3461,6 +3513,10 @@ impl WorldGen {
     /// of one seed open one after the other in a client are the regional
     /// archipelago and the Earth's coast, and a tile read across them is
     /// one's heights under the other's rivers.
+    ///
+    /// **...and the planet's size**, for the scale's reason a third time: two
+    /// planets of one seed at two sizes are two laps, and a tile of one read
+    /// for the other is a coast of one under the latitude of the other.
     fn key(&self) -> WorldKey {
         // **A test that turns the places off is another world to the tile
         // caches** (`PLACES_OFF`): the switch moves the heights, and a
@@ -3469,9 +3525,15 @@ impl WorldGen {
         // picture. Far past any real latitude, so no world is keyed there.
         #[cfg(test)]
         if PLACES_OFF.with(std::cell::Cell::get) {
-            return (self.seed, self.preset, self.origin_degrees + 1_000_000, self.scale);
+            return (self.seed, self.preset, self.origin_degrees + 1_000_000, self.scale, self.lap_key());
         }
-        (self.seed, self.preset, self.origin_degrees, self.scale)
+        (self.seed, self.preset, self.origin_degrees, self.scale, self.lap_key())
+    }
+
+    /// The planet's size as a key: nought on a plane, so an older world's
+    /// key is the one it always had with one more field that never moves.
+    fn lap_key(&self) -> u8 {
+        self.lap.map_or(0, |lap| 1 + lap.size().index())
     }
 
     // ---- the climate fields ----
@@ -3492,6 +3554,13 @@ impl WorldGen {
         const FREQUENCY: f64 = 0.0034;
         const AMOUNT: f64 = 60.0;
         let (x, z) = (gx as f64, gz as f64);
+        // On a planet, closed round the lap (`planet::Lap::noise2`), and the
+        // warped point is still a point of the lap: x plus a periodic push.
+        if let Some(lap) = self.lap {
+            let wx = lap.noise2(&self.warp_noise, x, z, FREQUENCY, (0.0, 0.0));
+            let wz = lap.noise2(&self.warp_noise, x, z, FREQUENCY, (137.31, 91.77));
+            return (x + wx * AMOUNT, z + wz * AMOUNT);
+        }
         let wx = self.warp_noise.get([x * FREQUENCY, z * FREQUENCY]);
         // A long way off in the field, so the two offsets are unrelated:
         // sampling the same point twice would push every column along
@@ -3534,7 +3603,7 @@ impl WorldGen {
 
     /// -1 (jagged) .. +1 (worn flat).
     fn erosion(&self, gx: i32, gz: i32) -> f64 {
-        fbm(&self.erosion_noise, gx as f64, gz as f64, 0.0032, 3)
+        self.fbm(&self.erosion_noise, gx as f64, gz as f64, 0.0032, 3)
     }
 
     /// **The scale the world was missing.**
@@ -3557,7 +3626,7 @@ impl WorldGen {
     /// render distance -- near enough that a rise fills the view, far
     /// enough that its far side is a place you have not seen yet.
     fn hills(&self, gx: i32, gz: i32) -> f64 {
-        fbm(&self.hill_noise, gx as f64, gz as f64, 0.0042, 3)
+        self.fbm(&self.hill_noise, gx as f64, gz as f64, 0.0042, 3)
     }
 
     /// 0 .. 1, peaking along sharp lines rather than in round blobs.
@@ -3577,9 +3646,10 @@ impl WorldGen {
         let mut frequency = 0.0019;
         let mut total = 0.0;
         for _ in 0..4 {
-            let v = self
-                .ridge_noise
-                .get([gx as f64 * frequency, gz as f64 * frequency]);
+            let v = match self.lap {
+                Some(lap) => lap.noise2(&self.ridge_noise, gx as f64, gz as f64, frequency, (0.0, 0.0)),
+                None => self.ridge_noise.get([gx as f64 * frequency, gz as f64 * frequency]),
+            };
             // The crease: a smooth field's zero crossing becomes a peak.
             sum += (1.0 - v.abs()) * amplitude;
             total += amplitude;
@@ -3621,9 +3691,16 @@ impl WorldGen {
         let weather = self.weather_mix(
             gx,
             gz,
-            fbm(&self.temperature_noise, gx as f64, gz as f64, CLIMATE_NOISE_FREQUENCY, CLIMATE_NOISE_OCTAVES),
+            self.fbm(&self.temperature_noise, gx as f64, gz as f64, CLIMATE_NOISE_FREQUENCY, CLIMATE_NOISE_OCTAVES),
         );
-        (LATITUDE_WEIGHT * self.latitude(gz) + (1.0 - LATITUDE_WEIGHT) * weather).clamp(-1.0, 1.0)
+        let warmth = LATITUDE_WEIGHT * self.latitude(gz) + (1.0 - LATITUDE_WEIGHT) * weather;
+        // The polar cap's own cold on a planet, which no weather lifts it out
+        // of (`planet::POLAR_CHILL`); nought on a plane, so an older world's
+        // temperature is the sum it always was.
+        match self.lap {
+            Some(_) => (warmth - self.polar_chill(gz)).clamp(-1.0, 1.0),
+            None => warmth.clamp(-1.0, 1.0),
+        }
     }
 
     /// How warm this row's latitude is: +1 at the equator, -1 at the poles.
@@ -3658,6 +3735,14 @@ impl WorldGen {
         // it. Which is why this line has one constant in it where it used
         // to have a per-world field: a seed is one globe, and the globe
         // does not care which patch of itself is being asked about.
+        // **A planet does not fold: it ends.** Its meridian runs from pole
+        // to pole and no further, and past either pole is more of the polar
+        // cap (`planet::POLAR_CAP`) -- the ice goes on, and the latitude
+        // stays ninety, because the cylinder has no far side to come down
+        // through. See `planet`, "A cylinder, not a ball".
+        if let Some(lap) = self.lap {
+            return (f64::from(PLANET_ORIGIN_DEGREES) + gz as f64 / lap.blocks_per_degree()).clamp(-90.0, 90.0);
+        }
         let raw = f64::from(PLANET_ORIGIN_DEGREES) + gz as f64 / BLOCKS_PER_DEGREE;
         // Round the globe along a meridian, 0..360 starting at this side's
         // equator: up to the north pole at 90, down through the far
@@ -3729,7 +3814,7 @@ impl WorldGen {
         let rain = self.rain_mix(
             gx,
             gz,
-            fbm(&self.humidity_noise, gx as f64, gz as f64, RAINFALL_NOISE_FREQUENCY, CLIMATE_NOISE_OCTAVES),
+            self.fbm(&self.humidity_noise, gx as f64, gz as f64, RAINFALL_NOISE_FREQUENCY, CLIMATE_NOISE_OCTAVES),
         );
         // `continent` runs -1 (deep ocean) to +1 (deep interior), so
         // subtracting a share of it *is* the rule: the further from the
@@ -3742,7 +3827,13 @@ impl WorldGen {
         let basin = self.basin(gx, gz);
         let inland = self.inland(gx, gz, basin);
         let belt = along_latitude(&RAIN_BY_LATITUDE, self.degrees_north(gz));
-        (rain + belt - CONTINENTALITY * inland).clamp(-1.0, 1.0)
+        // **...and the rain shadow on a planet** (`planet::rain_shadow`): the
+        // country behind a range from the prevailing wind is drier, its
+        // windward slope wetter. Nought on a plane, and not asked there.
+        match self.lap {
+            Some(_) => (rain + belt - CONTINENTALITY * inland - self.shadow_at(gx, gz)).clamp(-1.0, 1.0),
+            None => (rain + belt - CONTINENTALITY * inland).clamp(-1.0, 1.0),
+        }
     }
 
     /// Where the ash lies, in a wood that burned.
@@ -3756,7 +3847,7 @@ impl WorldGen {
     /// Only ever asked about a dead forest, so the cost is a noise
     /// sample on a few percent of the world's columns.
     fn ashy(&self, gx: i32, gz: i32) -> bool {
-        fbm(&self.ash_noise, gx as f64, gz as f64, 0.021, 2) > 0.08
+        self.fbm(&self.ash_noise, gx as f64, gz as f64, 0.021, 2) > 0.08
     }
 
     /// Is there clay here?
@@ -3779,7 +3870,7 @@ impl WorldGen {
     /// Sampled once per column that can hold either deposit, because two
     /// octaves of Perlin are the whole cost of the question.
     fn deposit(&self, gx: i32, gz: i32) -> f64 {
-        fbm(&self.deposit_noise, gx as f64, gz as f64, 0.016, 2)
+        self.fbm(&self.deposit_noise, gx as f64, gz as f64, 0.016, 2)
     }
 
     /// How many layers of clay lie between the soil and the rock of this
@@ -3832,7 +3923,7 @@ impl WorldGen {
     /// reads anything new. A bed that *added* layers would have been a
     /// floodplain standing four blocks proud of its own river.
     fn clay_bed(&self, gx: i32, gz: i32, height: i32, water: i32, uphill: i32, biome: Biome) -> i32 {
-        if self.scale != Scale::Landforms || clay_off() {
+        if !self.scale.landformed() || clay_off() {
             return 0;
         }
         // Not the sea floor, at any depth: the shelf is already silt over
@@ -3853,7 +3944,7 @@ impl WorldGen {
         if rise >= 1.0 {
             return 0;
         }
-        let field = fbm(&self.deposit_noise, gx as f64 - 7_331.0, gz as f64 + 4_219.0, CLAY_BED_FREQUENCY, 2);
+        let field = self.fbm(&self.deposit_noise, gx as f64 - 7_331.0, gz as f64 + 4_219.0, CLAY_BED_FREQUENCY, 2);
         let strength = field - rise;
         if strength <= CLAY_BED_EDGE {
             return 0;
@@ -4012,7 +4103,7 @@ impl WorldGen {
         // answer to "why". Offset so a rich patch does not sit on top
         // of whatever else that field decides.
         let patch =
-            fbm(&self.deposit_noise, gx as f64 + 4096.0, gz as f64 - 4096.0, 0.004, 3) as f32;
+            self.fbm(&self.deposit_noise, gx as f64 + 4096.0, gz as f64 - 4096.0, 0.004, 3) as f32;
         let score = wet * 1.4 + warmth * 0.6 + patch * 0.5;
         if score > 1.45 {
             Fertility::Rich
@@ -4129,7 +4220,15 @@ impl WorldGen {
         // hanging off the side of the channel. Dividing by the local
         // slope converts "how far from zero is the value" into "how far
         // from the line am I", which is the question a bank answers.
-        let frequency = order.frequency;
+        // On a planet, the fastest the order's field can really turn over:
+        // a small lap folds a slow field up to its least number of cells
+        // and rounds a course to close, and a cull reckoned on the order's
+        // own frequency would skip columns a steeper field's valley reaches
+        // -- a river ending in a straight line (`RIVER_SLOPE_BOUND`).
+        let frequency = match self.lap {
+            Some(lap) => lap.steepest_frequency(order.frequency),
+            None => order.frequency,
+        };
         let sample = |x: f64, z: f64| self.river_field(order, x, z);
         let (x, z) = (gx as f64, gz as f64);
         let field = sample(x, z);
@@ -4277,6 +4376,13 @@ impl WorldGen {
         // under water. The island field is only ever over the open sea's out
         // past the shelf, where no river reaches either, so there is no seam.
         let height = if island { land_height } else { self.cut_rivers(gx, gz, land_height) };
+        // **The rivers end at the ice.** A channel is cut down to the sea's
+        // level, and the ice sheet stands only a few blocks over it, so a
+        // river followed north would have cut a frozen trench across the cap
+        // to the pole. It fades out over the cap's edge instead, as a river
+        // reaching an ice sheet does. Nought on a plane.
+        let cap = self.polar_cap(gz);
+        let height = if cap > 0.0 { height + (land_height - height) * cap } else { height };
         (height.round() as i32).clamp(MIN_HEIGHT, MAX_HEIGHT)
     }
 
@@ -4336,7 +4442,7 @@ impl WorldGen {
         // **The landforms**, and nothing at all in an older world: hill or
         // plain country, and how hard the rock wears. See `landforms`.
         let (plain, hill) = self.landform(gx, gz, highland);
-        let landformed = self.scale == Scale::Landforms;
+        let landformed = self.scale.landformed();
         let region = if landformed { self.rock_region(gx, gz) } else { 0.0 };
         // **Wider and taller together, or the world only gets flatter.**
         // Moving the frequencies alone spreads the same twenty-four
@@ -4370,7 +4476,7 @@ impl WorldGen {
         // roughness and relief agree about where the young ground is.
         let shore_fade = smoothstep(1.0, 7.0, (base - SEA_LEVEL as f64).abs());
         let roughness = 0.6 + 4.0 * unworn;
-        let detail = fbm(&self.detail_noise, gx as f64, gz as f64, 0.030, 3) * roughness * shore_fade;
+        let detail = self.fbm(&self.detail_noise, gx as f64, gz as f64, 0.030, 3) * roughness * shore_fade;
 
         // Hills: the scale between a continent and a clod of earth. See
         // `hills` for why the world had no such scale and what it cost.
@@ -4518,7 +4624,31 @@ impl WorldGen {
         // No benches in hill or plain country: a down is rounded, and a plain
         // with steps across it is a flight of terraces nobody cut.
         let terracing = if landformed { terracing * (1.0 - plain) * (1.0 - hill) } else { terracing };
-        (land_height + (stepped - land_height) * terracing, on_island)
+        let ground = land_height + (stepped - land_height) * terracing;
+        // **A planet's own ground, last**: the dune ridges of a sand sea,
+        // laid on the country as it stands (`planet::dunes` -- after the
+        // benches, which a lowland desert has none of, and before the rivers,
+        // which cut through a ridge as a wadi does), and the ice sheet over
+        // everything at the poles (`planet::under_the_ice`). Neither is asked
+        // of a plane.
+        if self.lap.is_none() {
+            return (ground, on_island);
+        }
+        let sand = self.sand_sea(gx, gz);
+        if sand <= 0.0 {
+            return (self.under_the_ice(gz, ground), on_island);
+        }
+        // **A sand sea buries the country it lies on**: the hills, the grain
+        // and the roughness under it are smoothed toward the broad swell of
+        // the land, so what a player crosses is the dunes and the flat
+        // corridors between them. Left as it was, the small relief of the
+        // country underneath climbed as much walking along a corridor as
+        // across a ridge, and the one decision the dunes are for -- slow
+        // across, quick along -- was not there to make.
+        let smooth = base + self.rolling(gx, gz, highland) * land;
+        let buried = ground + (smooth - ground) * planet::SAND_BURIES * sand.min(1.0);
+        let dunes = self.dunes(gx, gz, sand) * land;
+        (self.under_the_ice(gz, buried + dunes), on_island)
     }
 
     /// The rivers, cut into the ground last: they win over whatever the
@@ -4729,13 +4859,19 @@ impl WorldGen {
         if lake.wide {
             return self.wide_lake_reach2(lake.radius, gx, gz);
         }
-        let wobble = fbm(&self.lake_noise, gx as f64, gz as f64, 0.075, 2) * self.pond_wobble(lake.radius);
+        let wobble = self.fbm(&self.lake_noise, gx as f64, gz as f64, 0.075, 2) * self.pond_wobble(lake.radius);
         let reach = (lake.radius as f64 + wobble).max(1.0);
         (reach * reach).round() as i32
     }
 
     fn lake_near(&self, gx: i32, gz: i32) -> Option<(Lake, i32)> {
-        if self.preset == Preset::Test {
+        // **No lake on a planet's ice sheet** (`planet::POLAR_CAP`): a lake
+        // there is water standing on the ice under the coldest air the world
+        // has, a disc of ice in a field of snow that nothing could have made.
+        // Asked here and not only where the bowl is dug, because the column
+        // tiles take their waterline from this too -- a lake refused only at
+        // the dig is a lid of ice laid over undug snow. Nought on a plane.
+        if self.preset == Preset::Test || self.polar_cap(gz) > 0.0 {
             return None;
         }
         // A wide lake first; no pond is ever let into its footprint, so a
@@ -4805,7 +4941,7 @@ impl WorldGen {
     /// Returns the rock and its thickness; the third number is the
     /// granite line for this column.
     fn stratum(&self, gx: i32, gz: i32, biome: Biome, surface: Surface) -> (BlockId, i32, i32) {
-        let wander = fbm(&self.strata_noise, gx as f64, gz as f64, 0.021, 2);
+        let wander = self.fbm(&self.strata_noise, gx as f64, gz as f64, 0.021, 2);
         // Layers either side of the middle thickness. Clamped, because
         // `fbm` is only *roughly* -1..1 and a bed that came out fifteen
         // layers thick where the doc comment promises fourteen is the
@@ -4830,7 +4966,7 @@ impl WorldGen {
         // kin, quartzite is sandstone baked, gneiss, marble and diorite
         // are the roots of mountains, andesite the lava of high peaks, tuff
         // the ash under a dead forest.
-        let region = if ground_on() { fbm(&self.strata_noise, gx as f64 - 3301.0, gz as f64 + 4409.0, 0.0045, 1) } else { -0.2 };
+        let region = if ground_on() { self.fbm(&self.strata_noise, gx as f64 - 3301.0, gz as f64 + 4409.0, 0.0045, 1) } else { -0.2 };
         use crate::types::{
             BLOCK_ANDESITE, BLOCK_CHALK, BLOCK_DIORITE, BLOCK_DOLOMITE, BLOCK_GNEISS, BLOCK_MARBLE, BLOCK_QUARTZITE,
             BLOCK_SHALE, BLOCK_TUFF,
@@ -4846,7 +4982,7 @@ impl WorldGen {
         // ground worn lowest -- is shale, the mud of old vales turned to
         // rock, under whatever grows on it. Chalk downs over clay vales is
         // the commonest lowland on the Earth that has any shape at all.
-        if self.scale == Scale::Landforms
+        if self.scale.landformed()
             && region < -0.25
             && matches!(biome, Biome::Plains | Biome::Forest | Biome::BirchForest | Biome::Steppe | Biome::Hills)
         {
@@ -4958,12 +5094,12 @@ impl WorldGen {
     /// permutation table read at another place and another scale is another
     /// field.
     fn beds_at(&self, gx: i32, gz: i32, granite_from: i32) -> Beds {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return Beds::NONE;
         }
         Beds::at(
             granite_from,
-            fbm(&self.strata_noise, gx as f64 + 1_657.0, gz as f64 - 4_871.0, 0.017, 2),
+            self.fbm(&self.strata_noise, gx as f64 + 1_657.0, gz as f64 - 4_871.0, 0.017, 2),
             // **Where the deep clay is, off the clay field and not off the
             // beds' own.** Keyed to `swell` it would have been free -- the
             // sample is already in hand -- and it would have laid the clay
@@ -4979,7 +5115,7 @@ impl WorldGen {
                 // costs, or it prices something else. See `CLAY_OFF`.
                 -1.0
             } else {
-                fbm(&self.deposit_noise, gx as f64 - 12_907.0, gz as f64 + 6_143.0, CLAY_LENS_FREQUENCY, 2)
+                self.fbm(&self.deposit_noise, gx as f64 - 12_907.0, gz as f64 + 6_143.0, CLAY_LENS_FREQUENCY, 2)
             },
         )
     }
@@ -5078,6 +5214,20 @@ impl WorldGen {
     /// most of the world and all of the hot loop -- never pays for the
     /// coast test above it.
     fn land_biome(&self, gx: i32, gz: i32, height: i32) -> Biome {
+        // **A planet's ice and its sand first**, and only a planet's: the
+        // polar cap is the ice sheet whatever else the column would be, and a
+        // dune ridge is desert whatever the local lobes of rain say, so a
+        // ridge of sand never stands in a savanna or a marsh in a dune
+        // corridor (`planet::sand_sea_exact`). Two lookups on the slow
+        // lattice, and none on a plane.
+        if self.lap.is_some() {
+            if self.polar_cap(gz) > 0.5 {
+                return Biome::IceSheet;
+            }
+            if self.sand_sea(gx, gz) > planet::SAND_DESERT {
+                return Biome::Desert;
+            }
+        }
         let temperature = self.surface_temperature(gx, gz, height);
         // With the ground's own share at the Earth's scale -- a glade in a
         // forest province, a grove in a steppe, a marsh in a floodplain --
@@ -5085,7 +5235,7 @@ impl WorldGen {
         let humidity = self.humidity(gx, gz) + self.mosaic_wetness(gx, gz, height);
         // Hill or plain country: (0, 0) in any world without landforms, so
         // every test below reads as it always did there.
-        let (plain, hill) = if self.scale == Scale::Landforms { self.landform(gx, gz, self.highland(gx, gz)) } else { (0.0, 0.0) };
+        let (plain, hill) = if self.scale.landformed() { self.landform(gx, gz, self.highland(gx, gz)) } else { (0.0, 0.0) };
 
         // High ground. Snow line follows temperature rather than a fixed
         // altitude, so a peak in the tropics can still be bare rock
@@ -5251,7 +5401,7 @@ impl WorldGen {
     /// is a cost with no answer. Asked only of columns already in the dry
     /// band, which is a fifth of temperate land.
     fn burnt(&self, gx: i32, gz: i32) -> bool {
-        fbm(&self.ash_noise, gx as f64 + 51_130.0, gz as f64 - 29_170.0, DEAD_WOOD_FREQUENCY, 2)
+        self.fbm(&self.ash_noise, gx as f64 + 51_130.0, gz as f64 - 29_170.0, DEAD_WOOD_FREQUENCY, 2)
             > DEAD_WOOD_THRESHOLD
     }
 
@@ -5282,7 +5432,7 @@ impl WorldGen {
             surface = Surface { top: BLOCK_COBBLESTONE, filler: BLOCK_STONE, soil: 1 };
         }
         if biome == Biome::Bog && surface.filler == BLOCK_PEAT {
-            surface.soil = Self::bog_soil(self.seed, gx, gz);
+            surface.soil = Self::bog_soil(self.seed, self.wrap_x(gx), gz);
         }
         // The skin of soil over a clay bed, which the cache also lays and
         // which a test that reads a depth out of this has to see: a column
@@ -5353,7 +5503,7 @@ impl WorldGen {
         if around.iter().any(|&neighbour| neighbour < height) {
             return 0;
         }
-        let field = fbm(&self.lake_noise, gx as f64 + 3301.0, gz as f64 - 1709.0, SWAMP_POOL_FREQUENCY, 2);
+        let field = self.fbm(&self.lake_noise, gx as f64 + 3301.0, gz as f64 - 1709.0, SWAMP_POOL_FREQUENCY, 2);
         if field <= SWAMP_POOL_THRESHOLD || self.biome_from(gx, gz, height) != Biome::Swamp {
             return 0;
         }
@@ -5446,8 +5596,7 @@ impl WorldGen {
         /// survives is longer runs with rock between them, which is the
         /// shape that makes a lantern worth carrying.
         const TUNNEL: f64 = 0.048;
-        let p = [gx as f64 * FREQ_XZ, y as f64 * FREQ_Y, gz as f64 * FREQ_XZ];
-        let a = self.cave_noise_a.get(p);
+        let a = self.noise3(&self.cave_noise_a, gx, y, gz, FREQ_XZ, FREQ_Y);
 
         // Rooms, deep only: one breaking the surface would open a pit in
         // the middle of a field.
@@ -5460,7 +5609,19 @@ impl WorldGen {
         if a.abs() > TUNNEL {
             return false;
         }
-        self.cave_noise_b.get(p).abs() < TUNNEL
+        self.noise3(&self.cave_noise_b, gx, y, gz, FREQ_XZ, FREQ_Y).abs() < TUNNEL
+    }
+
+    /// A three-dimensional field at a cell: `field` at `(gx f, y vertical,
+    /// gz f)` on a plane, exactly the product every cave, dyke and vein was
+    /// always read at, and the same closed round the lap on a planet
+    /// (`planet::Lap::noise3`).
+    #[inline]
+    fn noise3(&self, field: &Field, gx: i32, y: i32, gz: i32, frequency: f64, vertical: f64) -> f64 {
+        match self.lap {
+            Some(lap) => lap.noise3(field, (gx as f64, y as f64, gz as f64), frequency, vertical),
+            None => field.get([gx as f64 * frequency, y as f64 * vertical, gz as f64 * frequency]),
+        }
     }
 
     /// Basalt, in dykes: sheets of black rock standing in the deep
@@ -5486,17 +5647,13 @@ impl WorldGen {
         if y > Self::DEEP {
             return false;
         }
-        let sheet = self
-            .ore_noise
-            .get([gx as f64 * 0.045, y as f64 * 0.012, gz as f64 * 0.045]);
+        let sheet = self.noise3(&self.ore_noise, gx, y, gz, 0.045, 0.012);
         if !(-0.09..=0.09).contains(&sheet) {
             return false;
         }
         // The second field is what stops the dyke being one wall across
         // the whole world: it is on again, off again along its length.
-        self.strata_noise
-            .get([gx as f64 * 0.03, y as f64 * 0.02, gz as f64 * 0.03])
-            > -0.15
+        self.noise3(&self.strata_noise, gx, y, gz, 0.03, 0.02) > -0.15
     }
 
     /// Below this, the deep rock. Six under the waterline, so it is the
@@ -5564,13 +5721,13 @@ impl WorldGen {
         /// map.
         const EDGE: f64 = 0.30;
         const HEART: f64 = 0.56;
-        if self.scale == Scale::Landforms {
+        if self.scale.landformed() {
             return self.far_tin_country(gx, gz);
         }
         smoothstep(
             EDGE,
             HEART,
-            fbm(&self.province_noise, gx as f64, gz as f64, FREQ, 2),
+            self.fbm(&self.province_noise, gx as f64, gz as f64, FREQ, 2),
         )
     }
 
@@ -5632,7 +5789,7 @@ impl WorldGen {
         home * smoothstep(
             EDGE,
             HEART,
-            fbm(&self.province_noise, gx as f64 + OFFSET.0, gz as f64 + OFFSET.1, FREQ, 2),
+            self.fbm(&self.province_noise, gx as f64 + OFFSET.0, gz as f64 + OFFSET.1, FREQ, 2),
         )
     }
 
@@ -5645,7 +5802,7 @@ impl WorldGen {
     /// the world's origin and a zone cut from the tropics has its origin a
     /// long way from the planet's.
     fn away_from_home(&self, gx: i32, gz: i32, clear: f64, ramp: f64) -> f64 {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return 1.0;
         }
         let (wx, wz) = self.off_planet(gx, gz);
@@ -5768,22 +5925,14 @@ impl WorldGen {
         /// tends to be rich or poor as a whole.
         const MINERAL_FREQ: f64 = 0.021;
 
-        let v = self.vein_noise.get([
-            gx as f64 * FREQ_XZ,
-            y as f64 * FREQ_Y,
-            gz as f64 * FREQ_XZ,
-        ]);
+        let v = self.noise3(&self.vein_noise, gx, y, gz, FREQ_XZ, FREQ_Y);
         if v <= BODY {
             return None;
         }
 
         // Everything from here down is paid for only in rock that
         // already holds something.
-        let metal = self.mineral_noise.get([
-            gx as f64 * MINERAL_FREQ,
-            y as f64 * MINERAL_FREQ,
-            gz as f64 * MINERAL_FREQ,
-        ]);
+        let metal = self.noise3(&self.mineral_noise, gx, y, gz, MINERAL_FREQ, MINERAL_FREQ);
 
         if y <= Self::DEEP {
             // The gradient that makes depth a decision rather than a
@@ -6015,7 +6164,7 @@ impl WorldGen {
         // measurement above is of the landforms, which is the scale of
         // every new world, so this changes where a player wakes up without
         // changing where anybody wakes up *again*.
-        let patience = if self.scale == Scale::Landforms { PATIENCE } else { 0 };
+        let patience = if self.scale.landformed() { PATIENCE } else { 0 };
 
         // The best column found so far and how flat it is, kept *across*
         // the rings rather than within one -- which is the whole of the
@@ -6190,7 +6339,7 @@ impl WorldGen {
         }
         // The crowns an older scale drew, for as long as this chunk takes:
         // see `branches::TORN_CROWNS`.
-        let _crowns = branches::OldCrowns::when(self.scale != Scale::Landforms);
+        let _crowns = branches::OldCrowns::when(!self.scale.landformed());
         // **The whole of what makes a seed one planet**, and it is a
         // relabelling rather than a generation: the chunk is cut from the
         // patch of the globe this world was laid on, and then told which
@@ -6200,10 +6349,19 @@ impl WorldGen {
         // number of chunks (`planet_origin_z`): a chunk boundary on the
         // planet has to be a chunk boundary in the world, or every column
         // of the world would straddle two of the planet's.
-        let on_planet = ChunkPos::new(
+        let mut on_planet = ChunkPos::new(
             pos.x + self.planet_origin.0.div_euclid(CHUNK_SIZE_X as i32),
             pos.z + self.planet_origin.1.div_euclid(CHUNK_SIZE_Z as i32),
         );
+        // **On a planet, the chunk the lap makes it**: a chunk a lap east of
+        // here is this chunk, and it is drawn from the planet's own x
+        // between nought and the circumference. Every field is periodic
+        // anyway (`planet`), so this is not what closes the world; it is
+        // what makes two copies of one chunk the same bytes rather than the
+        // same ground to within the last bit of a float.
+        if let Some(lap) = self.lap {
+            on_planet.x = on_planet.x.rem_euclid(lap.circumference() / CHUNK_SIZE_X as i32);
+        }
         let mut chunk = self.generate_on_planet(on_planet);
         chunk.pos = pos;
         chunk
@@ -6424,7 +6582,7 @@ impl WorldGen {
                 } else {
                     BLOCK_BASALT
                 }
-            } else if self.scale == Scale::Landforms {
+            } else if self.scale.landformed() {
                 // The beds of the basement, each at its own depth. See
                 // `bedded_rock` -- and `Scale` for why an older world's new
                 // chunks are still the grey stone they always were.
@@ -6559,7 +6717,7 @@ impl WorldGen {
                     && height < water
                     && water - height <= 2
                     && water + 1 < CHUNK_SIZE_Y as i32
-                    && hash2(gx, gz, self.seed.wrapping_add(0x1111)).is_multiple_of(LILY_SPACING)
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x1111)).is_multiple_of(LILY_SPACING)
                 {
                     let on = Chunk::index(lx as usize, water as usize, lz as usize);
                     let over = Chunk::index(lx as usize, (water + 1) as usize, lz as usize);
@@ -6620,7 +6778,7 @@ impl WorldGen {
                     && !(biome.has_forest_floor() && under_canopy(blocks, lx, height, lz))
                 {
                     if crate::types::can_grow_on(BLOCK_PEBBLE, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0x570E)).is_multiple_of(PEBBLE_SPACING)
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x570E)).is_multiple_of(PEBBLE_SPACING)
                     {
                         blocks[air_index] = crate::ground::rubble_of(rock, crate::ground::Form::Pebble);
                     }
@@ -6629,10 +6787,10 @@ impl WorldGen {
 
                 if let Some(spacing) = biome.cactus_spacing() {
                     if crate::types::can_grow_on(BLOCK_CACTUS, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0xCAC7)).is_multiple_of(spacing.max(4))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xCAC7)).is_multiple_of(spacing.max(4))
                     {
                         let tall =
-                            1 + (hash2(gx, gz, self.seed.wrapping_add(0xC0C0)) % 3) as i32;
+                            1 + (hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xC0C0)) % 3) as i32;
                         for step in 0..tall {
                             let y = above + step;
                             let index = Chunk::index(lx as usize, y as usize, lz as usize);
@@ -6659,7 +6817,7 @@ impl WorldGen {
                     true
                 };
                 let rolled = |salt: u32, spacing: Option<u32>| {
-                    spacing.is_some_and(|spacing| hash2(gx, gz, self.seed.wrapping_add(salt)).is_multiple_of(spacing.max(2)))
+                    spacing.is_some_and(|spacing| hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(salt)).is_multiple_of(spacing.max(2)))
                 };
 
                 // **Cattails, at the waterline and before the reeds**: where
@@ -6707,7 +6865,7 @@ impl WorldGen {
                 if let Some(spacing) = thick(biome.reed_spacing()) {
                     if stand.is_some()
                         && crate::types::can_grow_on(BLOCK_REEDS, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0x5EED))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5EED))
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = BLOCK_REEDS;
@@ -6722,7 +6880,7 @@ impl WorldGen {
                 // never got to plant. See `Biome::wild_wheat_spacing`.
                 if let Some(spacing) = biome.wild_wheat_spacing() {
                     if crate::types::can_grow_on(crate::types::BLOCK_WILD_WHEAT, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0x3EED))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x3EED))
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = crate::types::BLOCK_WILD_WHEAT;
@@ -6742,7 +6900,7 @@ impl WorldGen {
                 // `Biome::wild_cotton_spacing`.
                 if let Some(spacing) = biome.wild_cotton_spacing() {
                     if crate::types::can_grow_on(crate::types::BLOCK_WILD_COTTON, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0xC077))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xC077))
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = crate::types::BLOCK_WILD_COTTON;
@@ -6753,7 +6911,7 @@ impl WorldGen {
                 // See `Biome::wild_millet_spacing`.
                 if let Some(spacing) = biome.wild_millet_spacing() {
                     if crate::types::can_grow_on(crate::types::BLOCK_WILD_MILLET, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0x3111E7))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x3111E7))
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = crate::types::BLOCK_WILD_MILLET;
@@ -6841,7 +6999,7 @@ impl WorldGen {
                 // evening depends on waiting for them.
                 if let Some(spacing) = biome.berry_spacing() {
                     if crate::types::can_grow_on(BLOCK_BERRY_BUSH, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0xBE44))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xBE44))
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = BLOCK_BERRY_BUSH;
@@ -6877,7 +7035,7 @@ impl WorldGen {
                         _ => None,
                     };
                     if let Some((first, second)) = pair.filter(|_| ground_on()) {
-                        let roll = hash2(gx, gz, self.seed.wrapping_add(0x6A55E5));
+                        let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x6A55E5));
                         let grass = if roll & (1 << 20) == 0 { first } else { second };
                         if roll.is_multiple_of(COUNTRY_GRASS_SPACING) && crate::types::can_grow_on(grass, ground) {
                             blocks[air_index] = grass;
@@ -6894,7 +7052,7 @@ impl WorldGen {
                 // `types::BLOCK_DRY_GRASS`.
                 if biome == Biome::Savanna
                     && crate::types::can_grow_on(crate::types::BLOCK_DRY_GRASS, ground)
-                    && hash2(gx, gz, self.seed.wrapping_add(0xD7A55)).is_multiple_of(DRY_GRASS_SPACING)
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xD7A55)).is_multiple_of(DRY_GRASS_SPACING)
                 {
                     blocks[air_index] = crate::types::BLOCK_DRY_GRASS;
                     continue;
@@ -6903,7 +7061,7 @@ impl WorldGen {
                 // Not under a crown: see the forest floor above.
                 if let Some(spacing) = biome.grass_spacing().filter(|_| !shaded) {
                     if crate::types::can_grow_on(BLOCK_TALL_GRASS, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0x9A55)).is_multiple_of(spacing.max(2))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x9A55)).is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = BLOCK_TALL_GRASS;
                         continue;
@@ -6916,7 +7074,7 @@ impl WorldGen {
                 // ...nor the meadow's flowers.
                 if let Some(spacing) = biome.flower_spacing().filter(|_| !shaded) {
                     if crate::types::can_grow_on(BLOCK_FLOWER, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0xF10E))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xF10E))
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = BLOCK_FLOWER;
@@ -6935,7 +7093,7 @@ impl WorldGen {
                 // *noticing* rather than being told.
                 if let Some(spacing) = biome.root_spacing() {
                     if crate::types::can_grow_on(BLOCK_ROOTS, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0x2007))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x2007))
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = BLOCK_ROOTS;
@@ -6960,7 +7118,7 @@ impl WorldGen {
                 // a column is asked about its canopy once.
                 if let Some(spacing) = biome.stick_spacing(shaded) {
                     if crate::types::can_grow_on(BLOCK_STICK, ground)
-                        && hash2(gx, gz, self.seed.wrapping_add(0x571C))
+                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x571C))
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = BLOCK_STICK;
@@ -6983,7 +7141,7 @@ impl WorldGen {
                 // that decides how much flint there is -- see
                 // `flint_spacing`.
                 if crate::types::can_grow_on(BLOCK_FLINT, ground)
-                    && hash2(gx, gz, self.seed.wrapping_add(0xF117))
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xF117))
                         .is_multiple_of(flint_spacing(ground, rock))
                 {
                     blocks[air_index] = BLOCK_FLINT;
@@ -7019,7 +7177,7 @@ impl WorldGen {
                 // veins' own (`copper_country`), so the nuggets and the
                 // lodes under them agree about where copper is.
                 if crate::types::can_grow_on(BLOCK_NATIVE_COPPER, ground)
-                    && hash2(gx, gz, self.seed.wrapping_add(0xC0FF))
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xC0FF))
                         .is_multiple_of(flint_spacing(ground, BLOCK_STONE).saturating_mul(4).max(1))
                     && Self::copper_country(height) > 0.0
                     && self.away_from_home(gx, gz, COPPER_CLEAR, COPPER_RAMP) > 0.0
@@ -7058,7 +7216,7 @@ impl WorldGen {
                 if shaded {
                     if let Some(spacing) = biome.leaf_litter_spacing() {
                         if crate::types::can_grow_on(crate::types::BLOCK_LEAF_LITTER, ground)
-                            && hash2(gx, gz, self.seed.wrapping_add(0x001E_AF11)).is_multiple_of(spacing.max(2))
+                            && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x001E_AF11)).is_multiple_of(spacing.max(2))
                         {
                             blocks[air_index] = crate::types::BLOCK_LEAF_LITTER;
                             continue;
@@ -7092,7 +7250,7 @@ impl WorldGen {
                 // the die is one hash: asked the other way round, every
                 // dry column in the world pays for the banks.
                 if crate::types::can_grow_on(BLOCK_PEBBLE, ground) {
-                    let roll = hash2(gx, gz, self.seed.wrapping_add(0x2057));
+                    let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x2057));
                     let rusty = if biome == Biome::Bog {
                         roll.is_multiple_of(RUSTY_STONE_SPACING_IN_A_BOG)
                     } else {
@@ -7122,7 +7280,7 @@ impl WorldGen {
                 // twenty-five reads last, so an ordinary column pays one
                 // hash for it.
                 if crate::types::can_grow_on(BLOCK_PEBBLE, ground)
-                    && hash2(gx, gz, self.seed.wrapping_add(0x5717)).is_multiple_of(STREAM_TIN_SPACING)
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5717)).is_multiple_of(STREAM_TIN_SPACING)
                     && self.tin_country(gx, gz) > 0.0
                     && self.on_a_riverbank(columns, lx, lz)
                 {
@@ -7139,7 +7297,7 @@ impl WorldGen {
                 // never lands where a tuft already is -- the cell holds
                 // one thing, and grass is the one worth keeping.
                 if crate::types::can_grow_on(BLOCK_PEBBLE, ground)
-                    && hash2(gx, gz, self.seed.wrapping_add(0x570E))
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x570E))
                         .is_multiple_of(PEBBLE_SPACING)
                 {
                     // A pebble of the rock under it (`ground::rubble_of`):
@@ -7225,7 +7383,7 @@ impl WorldGen {
                     {
                         continue;
                     }
-                    let roll = hash2(gx, gz.wrapping_mul(31).wrapping_add(y), self.seed ^ 0xCA5E);
+                    let roll = hash2(self.wrap_x(gx), gz.wrapping_mul(31).wrapping_add(y), self.seed ^ 0xCA5E);
                     if roll.is_multiple_of(MUSHROOM_SPACING)
                         && crate::types::can_grow_on(BLOCK_MUSHROOM, under)
                     {
@@ -7241,7 +7399,7 @@ impl WorldGen {
                         // it would tie which mushroom you found to the
                         // flint and the pebbles beside it, and the
                         // pattern would be learnable in the wrong way.
-                        let bad = hash2(gx ^ 0x51DE, gz.wrapping_mul(17).wrapping_add(y), self.seed ^ 0xBAD5);
+                        let bad = hash2(self.wrap_x(gx) ^ 0x51DE, gz.wrapping_mul(17).wrapping_add(y), self.seed ^ 0xBAD5);
                         blocks[index] = if bad.is_multiple_of(4) {
                             BLOCK_TOADSTOOL
                         } else {
@@ -7321,7 +7479,7 @@ impl WorldGen {
         // the new world's dripstone. An older world's new chunks have to
         // come out of the generator that world was made with, or the cave
         // a player walked yesterday grows spikes overnight -- see `Scale`.
-        let tall = self.scale == Scale::Landforms;
+        let tall = self.scale.landformed();
         // **The rock a spike grows out of**: the carbonates in a new world
         // (`dripstone::forms_in`), and in an older one the wider list its
         // own generator grew by. Widening `grows_from` itself would have
@@ -7359,7 +7517,7 @@ impl WorldGen {
                     } else {
                         (wet_spacing * LONE_STALAGMITE, dry_spacing * LONE_STALAGMITE)
                     };
-                    let roll = hash2(gx, gz.wrapping_mul(37).wrapping_add(y), self.seed ^ 0xD819_5703);
+                    let roll = hash2(self.wrap_x(gx), gz.wrapping_mul(37).wrapping_add(y), self.seed ^ 0xD819_5703);
                     if !roll.is_multiple_of(wet_spacing) {
                         continue;
                     }
@@ -7503,7 +7661,7 @@ impl WorldGen {
         for lz in 0..CHUNK_SIZE_Z as i32 {
             for lx in 0..CHUNK_SIZE_X as i32 {
                 let (gx, gz) = (origin_x + lx, origin_z + lz);
-                if !hash2(gx, gz, self.seed.wrapping_add(0x8E57)).is_multiple_of(NEST_SPACING) {
+                if !hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x8E57)).is_multiple_of(NEST_SPACING) {
                     continue;
                 }
                 let Column { height, .. } = columns.at(lx, lz);
@@ -7608,10 +7766,10 @@ impl WorldGen {
                 // and a limb three deep is not a thing a tree grows.
                 let trunk = (1..=HIVE_RISE)
                     .all(|dy| read_block(blocks, lx, height + dy, lz).is_some_and(is_trunk));
-                if !trunk || !hash2(gx, gz, self.seed.wrapping_add(0xB33)).is_multiple_of(HIVE_SPACING) {
+                if !trunk || !hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xB33)).is_multiple_of(HIVE_SPACING) {
                     continue;
                 }
-                let turn = hash2(gz, gx, self.seed.wrapping_add(0xB33)) as usize;
+                let turn = hash2(gz, self.wrap_x(gx), self.seed.wrapping_add(0xB33)) as usize;
                 const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
                 for step in 0..SIDES.len() {
                     let (dx, dz) = SIDES[(turn + step) % SIDES.len()];
@@ -7757,7 +7915,7 @@ impl WorldGen {
         // One roll per *chunk*, not per cell: a ruin is one object and
         // its position is the chunk's, so the hash is asked once at the
         // origin rather than sixteen times along a row.
-        let roll = hash2(origin_x, origin_z, self.seed.wrapping_add(0x0DEC));
+        let roll = hash2(self.wrap_x(origin_x), origin_z, self.seed.wrapping_add(0x0DEC));
         if !roll.is_multiple_of(RUIN_IN_CHUNKS) {
             return;
         }
@@ -7873,7 +8031,7 @@ impl WorldGen {
                         if lx != FROM && lx != TO && lz != FROM && lz != TO {
                             continue;
                         }
-                        let hash = hash2(origin_x + lx, origin_z + lz, self.seed ^ 0x5A11);
+                        let hash = hash2(self.wrap_x(origin_x + lx), origin_z + lz, self.seed ^ 0x5A11);
                         for course in 0..Self::broken_course(hash) {
                             set(blocks, lx, floor + 1 + course, lz, BLOCK_BRICKS);
                         }
@@ -7887,7 +8045,7 @@ impl WorldGen {
                 ];
                 let down = (roll / 7 % 4) as usize;
                 for (index, (cx, cz)) in corners.into_iter().enumerate() {
-                    let hash = hash2(origin_x + cx, origin_z + cz, self.seed ^ 0xC01A);
+                    let hash = hash2(self.wrap_x(origin_x + cx), origin_z + cz, self.seed ^ 0xC01A);
                     // Three to six courses: at forty blocks a two-course
                     // stump is a bump in the grass, and a column twice
                     // the height of the wall beside it is a building.
@@ -7918,7 +8076,7 @@ impl WorldGen {
                         if lx != lo && lx != hi && lz != lo && lz != hi {
                             continue;
                         }
-                        let hash = hash2(origin_x + lx, origin_z + lz, self.seed ^ 0x7011);
+                        let hash = hash2(self.wrap_x(origin_x + lx), origin_z + lz, self.seed ^ 0x7011);
                         let top = up_to(floor, 10 - (hash % 4) as i32);
                         for y in floor + 1..=top {
                             set(blocks, lx, y, lz, BLOCK_BRICKS);
@@ -7963,7 +8121,7 @@ impl WorldGen {
                         if lx != lo && lx != hi && lz != lo && lz != hi {
                             continue;
                         }
-                        let hash = hash2(origin_x + lx, origin_z + lz, self.seed ^ 0x8005);
+                        let hash = hash2(self.wrap_x(origin_x + lx), origin_z + lz, self.seed ^ 0x8005);
                         let tall = 4 - (hash % 3) as i32;
                         for y in floor + 1..=up_to(floor, tall) {
                             set(blocks, lx, y, lz, BLOCK_BRICKS);
@@ -8052,7 +8210,7 @@ fn broken_course(hash: u32) -> i32 {
                 let Some(spacing) = biome.bush_spacing() else {
                     continue;
                 };
-                let roll = hash2(gx, gz, self.seed.wrapping_add(0xB05B));
+                let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xB05B));
                 if !roll.is_multiple_of(spacing.max(8)) {
                     continue;
                 }
@@ -8143,7 +8301,7 @@ fn broken_course(hash: u32) -> i32 {
                 // The die before the ground, as the riverbank stones do
                 // it: the ground is sixteen cache reads and four cave
                 // samples, and the die is one hash.
-                let roll = hash2(gx, gz, self.seed.wrapping_add(0x7E4D));
+                let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x7E4D));
                 if !roll.is_multiple_of(spacing.max(8)) {
                     continue;
                 }
@@ -8219,7 +8377,7 @@ fn broken_course(hash: u32) -> i32 {
                 let Some(spacing) = biome.deadfall_spacing() else {
                     continue;
                 };
-                let roll = hash2(gx, gz, self.seed.wrapping_add(0xFA11));
+                let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xFA11));
                 if !roll.is_multiple_of(spacing.max(8)) {
                     continue;
                 }
@@ -8352,7 +8510,7 @@ fn broken_course(hash: u32) -> i32 {
                     let damp = matches!(biome, Biome::Bog | Biome::DeadForest | Biome::Taiga);
                     let on = if damp { 4 } else { 8 };
                     if laid
-                        && hash2(gx + dx, gz + dz, self.seed.wrapping_add(0xF0AD))
+                        && hash2(self.wrap_x(gx + dx), gz + dz, self.seed.wrapping_add(0xF0AD))
                             .is_multiple_of(on)
                     {
                         // **Out of the flank of the log, not on top of
@@ -8399,7 +8557,7 @@ fn broken_course(hash: u32) -> i32 {
                     for side in [1, -1] {
                         let (fx, fz) = (dx + px * side, dz + pz * side);
                         let flank = columns.at(lx + fx, lz + fz);
-                        let litter = hash2(gx + fx, gz + fz, self.seed.wrapping_add(0x571CFA11));
+                        let litter = hash2(self.wrap_x(gx + fx), gz + fz, self.seed.wrapping_add(0x571CFA11));
                         if !laid || !litter.is_multiple_of(3) {
                             continue;
                         }
@@ -8504,7 +8662,7 @@ fn broken_course(hash: u32) -> i32 {
     /// down toward the bedrock the seal is sized against. The floor's
     /// *material* can vary for the cost of a noise sample and nothing else.
     fn seabed_surface(&self, gx: i32, gz: i32, depth: i32, surface: Surface) -> Surface {
-        let bed = fbm(&self.strata_noise, gx as f64 + 5021.0, gz as f64 - 3389.0, 0.035, 2);
+        let bed = self.fbm(&self.strata_noise, gx as f64 + 5021.0, gz as f64 - 3389.0, 0.035, 2);
         let rock = Surface { top: BLOCK_STONE, filler: BLOCK_STONE, soil: 0 };
         let sand = Surface { top: BLOCK_SAND, filler: BLOCK_SAND, soil: 3 };
         let gravel = Surface { top: BLOCK_GRAVEL, filler: BLOCK_SAND, soil: 2 };
@@ -8552,18 +8710,28 @@ fn broken_course(hash: u32) -> i32 {
     ///
     /// Not in the surf: a boulder three blocks down is a rock a swimmer
     /// stands on to breathe, which is a thing to build, not to find.
+    /// The sea boulders' grid: `SEA_BOULDER_GRID`, or eight on a planet,
+    /// whose lap nine does not divide (`planet::LAP_UNIT`).
+    fn sea_boulder_grid(&self) -> i32 {
+        match self.lap {
+            Some(_) => planet::PLANET_SEA_BOULDER_GRID,
+            None => SEA_BOULDER_GRID,
+        }
+    }
+
     fn sea_boulder(&self, gx: i32, gz: i32, depth: i32) -> Option<i32> {
         if depth < 4 {
             return None;
         }
-        let (cx, cz) = (gx.div_euclid(SEA_BOULDER_GRID), gz.div_euclid(SEA_BOULDER_GRID));
-        let h = hash2(cx, cz, self.seed.wrapping_add(0x0B0B_05EA));
+        let grid = self.sea_boulder_grid();
+        let (cx, cz) = (gx.div_euclid(grid), gz.div_euclid(grid));
+        let h = hash2(self.wrap_cell(cx, grid), cz, self.seed.wrapping_add(0x0B0B_05EA));
         if !h.is_multiple_of(4) {
             return None;
         }
-        let span = (SEA_BOULDER_GRID - 2) as u32;
-        let bx = cx * SEA_BOULDER_GRID + 1 + ((h >> 4) % span) as i32;
-        let bz = cz * SEA_BOULDER_GRID + 1 + ((h >> 11) % span) as i32;
+        let span = (grid - 2) as u32;
+        let bx = cx * grid + 1 + ((h >> 4) % span) as i32;
+        let bz = cz * grid + 1 + ((h >> 11) % span) as i32;
         let (dx, dz) = (gx - bx, gz - bz);
         if dx.abs() > 1 || dz.abs() > 1 {
             return None;
@@ -8656,7 +8824,7 @@ fn broken_course(hash: u32) -> i32 {
                 }
 
                 let warmth = sea_warmth(*corners.get_or_insert_with(|| self.sea_warmth_corners(origin_x, origin_z)), lx, lz);
-                let roll = hash2(gx, gz, self.seed.wrapping_add(0x5EA_BED));
+                let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5EA_BED));
 
                 // **Patches, not a floor.** At a threshold of 0.08 a fifth
                 // of every tropical sea column was reef (measured over seed
@@ -8665,13 +8833,13 @@ fn broken_course(hash: u32) -> i32 {
                 // swimmer finds, with sand between it and the next one.
                 if warmth >= REEF_WARMTH
                     && REEF_DEPTHS.contains(&depth)
-                    && fbm(&self.deposit_noise, gx as f64 + 911.0, gz as f64 - 4271.0, 0.045, 2) > 0.2
+                    && self.fbm(&self.deposit_noise, gx as f64 + 911.0, gz as f64 - 4271.0, 0.045, 2) > 0.2
                 {
                     // Lumpy on purpose: a reef is a thousand colonies, not a
                     // slab, and a column a block higher than its neighbour is
                     // where a fish hides.
                     let top = (floor + 1 + (roll % 3) as i32).min(SEA_LEVEL - 2);
-                    let colony = hash2(gx.div_euclid(4), gz.div_euclid(4), self.seed.wrapping_add(0xC0A1));
+                    let colony = hash2(self.wrap_x(gx).div_euclid(4), gz.div_euclid(4), self.seed.wrapping_add(0xC0A1));
                     let stone = if colony.is_multiple_of(3) { BLOCK_FIRE_CORAL } else { BLOCK_BRAIN_CORAL };
                     for y in floor + 1..=top {
                         blocks[at(y)] = stone;
@@ -8703,7 +8871,7 @@ fn broken_course(hash: u32) -> i32 {
                     // as long as the fog, so what is past the nearest ribbons
                     // is water.
                     && roll % 100 < 14
-                    && fbm(&self.deposit_noise, gx as f64 - 2203.0, gz as f64 + 1777.0, 0.028, 2) > 0.02
+                    && self.fbm(&self.deposit_noise, gx as f64 - 2203.0, gz as f64 + 1777.0, 0.028, 2) > 0.02
                 {
                     // A block of open water over the top, always.
                     let tallest = (depth - 1).min(KELP_TALLEST);
@@ -8719,7 +8887,7 @@ fn broken_course(hash: u32) -> i32 {
                     && SEAGRASS_DEPTHS.contains(&depth)
                     && can_grow_on(BLOCK_SEAGRASS, ground)
                     && roll % 100 < 55
-                    && fbm(&self.strata_noise, gx as f64 + 331.0, gz as f64 + 7717.0, 0.05, 1) > -0.05
+                    && self.fbm(&self.strata_noise, gx as f64 + 331.0, gz as f64 + 7717.0, 0.05, 1) > -0.05
                 {
                     blocks[at(floor + 1)] = BLOCK_SEAGRASS;
                     continue;
@@ -8742,12 +8910,12 @@ fn broken_course(hash: u32) -> i32 {
                 // (`shore::starfish_stall`). A player who has noticed that
                 // has learned which headland to walk to.
                 if MUSSEL_DEPTHS.contains(&depth) {
-                    let stars = fbm(&self.deposit_noise, gx as f64 - 6101.0, gz as f64 + 3313.0, 0.075, 2);
+                    let stars = self.fbm(&self.deposit_noise, gx as f64 - 6101.0, gz as f64 + 3313.0, 0.075, 2);
                     if stars > 0.22 && roll % 9 == 3 {
                         blocks[at(floor + 1)] = crate::types::BLOCK_STARFISH;
                         continue;
                     }
-                    let bed = fbm(&self.strata_noise, gx as f64 + 5147.0, gz as f64 - 919.0, 0.05, 2);
+                    let bed = self.fbm(&self.strata_noise, gx as f64 + 5147.0, gz as f64 - 919.0, 0.05, 2);
                     if bed > 0.10 + 0.5 * stars.max(0.0) && roll % 100 < 55 {
                         // **The floor cell itself, not the water over it.** A
                         // bed *is* the rock (`types::BLOCK_MUSSEL_BED`), so
@@ -8814,7 +8982,7 @@ fn broken_course(hash: u32) -> i32 {
         for lz in -BOULDER_REACH..CHUNK_SIZE_Z as i32 + BOULDER_REACH {
             for lx in -BOULDER_REACH..CHUNK_SIZE_X as i32 + BOULDER_REACH {
                 let (gx, gz) = (origin_x + lx, origin_z + lz);
-                let roll = hash2(gx, gz, self.seed.wrapping_add(0xB01D));
+                let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xB01D));
                 // The hash before the ground test: the test reads five
                 // columns, and one column in thirty-four is the only one
                 // that needs them.
@@ -8890,7 +9058,7 @@ fn broken_course(hash: u32) -> i32 {
         } else {
             spacing
         };
-        hash2(gx, gz, self.seed.wrapping_add(0x7EE5)).is_multiple_of(spacing.max(4))
+        hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x7EE5)).is_multiple_of(spacing.max(4))
     }
 
     /// Whether a savanna column is inside a grove of acacias. See
@@ -8899,7 +9067,7 @@ fn broken_course(hash: u32) -> i32 {
     /// exists, and a new noise generator for one question is a cost with no
     /// answer.
     fn savanna_grove(&self, gx: i32, gz: i32) -> bool {
-        fbm(&self.deposit_noise, gx as f64 - 7331.0, gz as f64 + 2213.0, 0.012, 2) > SAVANNA_GROVE_THRESHOLD
+        self.fbm(&self.deposit_noise, gx as f64 - 7331.0, gz as f64 + 2213.0, 0.012, 2) > SAVANNA_GROVE_THRESHOLD
     }
 
     /// Whether the tree rooted at this column bears apples: one in the
@@ -8908,7 +9076,7 @@ fn broken_course(hash: u32) -> i32 {
     fn apple_tree_at(&self, gx: i32, gz: i32, biome: Biome) -> bool {
         biome
             .fruit_share()
-            .is_some_and(|share| hash2(gx, gz, self.seed.wrapping_add(0xA9971)).is_multiple_of(share))
+            .is_some_and(|share| hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xA9971)).is_multiple_of(share))
     }
 
     /// Whether the tree rooted at this column is an old one.
@@ -8937,7 +9105,7 @@ fn broken_course(hash: u32) -> i32 {
         } else {
             share
         };
-        hash2(gx, gz, self.seed.wrapping_add(0x01D7)).is_multiple_of(share.max(2))
+        hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x01D7)).is_multiple_of(share.max(2))
     }
 
     /// Trees, including the ones rooted outside this chunk.
@@ -8965,7 +9133,7 @@ fn broken_course(hash: u32) -> i32 {
     /// fir wood share theirs; a new biome would be a new line in every table
     /// that is keyed by one.
     fn pine_wood_at(&self, gx: i32, gz: i32) -> bool {
-        fbm(&self.strata_noise, gx as f64 + 7919.0, gz as f64 - 5171.0, 0.006, 1) > 0.2
+        self.fbm(&self.strata_noise, gx as f64 + 7919.0, gz as f64 - 5171.0, 0.006, 1) > 0.2
     }
 
     fn place_trees(
@@ -9165,7 +9333,7 @@ fn broken_course(hash: u32) -> i32 {
                 // stays an apple tree.
                 let maple = biome == Biome::Forest
                     && wood.1 == BLOCK_LEAVES
-                    && hash2(gx, gz, self.seed.wrapping_add(0x3A91E)).is_multiple_of(MAPLE_SHARE);
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x3A91E)).is_multiple_of(MAPLE_SHARE);
                 let wood = if maple { (BLOCK_LOG, BLOCK_MAPLE_LEAVES) } else { wood };
                 // **An apple tree is an orchard tree**: a short trunk and a
                 // low, wide, round crown, whatever wood it stands in. "яблони
@@ -9184,7 +9352,7 @@ fn broken_course(hash: u32) -> i32 {
                 } else {
                     ((shortest, tallest), canopy)
                 };
-                let variant = hash2(gx, gz, self.seed.wrapping_add(0x7A11));
+                let variant = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x7A11));
                 let (shortest, tallest) = trunk_range;
                 let span = (tallest - shortest + 1).max(1) as u32;
                 let trunk = shortest + (variant % span) as i32;
@@ -9207,7 +9375,7 @@ fn broken_course(hash: u32) -> i32 {
                     if wood.1 != BLOCK_APPLE_LEAVES {
                         return;
                     }
-                    let salt = hash2(gx, gz, self.seed.wrapping_add(0xA9972));
+                    let salt = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xA9972));
                     let fruit = fruit_cells(salt, |alone, ax, ag, az| {
                         if old {
                             place_old_tree_between(alone, ax, ag, az, variant, wood, self.old_trunks());
@@ -9458,7 +9626,7 @@ impl WorldGen {
     /// Two rolls are tried before any column is read, so the rivals
     /// `palm_has_room` walks cost a hash each where no palm could be.
     fn palm_root(&self, gx: i32, gz: i32, column: &impl Fn(i32, i32) -> Column) -> Option<PalmRoot> {
-        let roll = hash2(gx, gz, self.seed.wrapping_add(0x9A1A));
+        let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x9A1A));
         if !roll.is_multiple_of(PALM_BEACH_SPACING) && !roll.is_multiple_of(PALM_COAST_SPACING) {
             return None;
         }
@@ -9481,7 +9649,7 @@ impl WorldGen {
         if self.warmth_on_planet(gx, gz) <= TROPICAL || self.ruin_claims(gx, gz) || self.is_cave(gx, ground, gz) {
             return None;
         }
-        let variant = hash2(gx, gz, self.seed.wrapping_add(0x9A1B));
+        let variant = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x9A1B));
         let lean = palm_lean(variant, |dx, dz| column(gx + dx, gz + dz).height);
         Some(PalmRoot { ground, variant, lean })
     }
@@ -9558,7 +9726,7 @@ impl WorldGen {
         if rounds == 0 {
             return true;
         }
-        let rank = |x: i32, z: i32| (hash2(x, z, self.seed.wrapping_add(0x9A1C)), x, z);
+        let rank = |x: i32, z: i32| (hash2(self.wrap_x(x), z, self.seed.wrapping_add(0x9A1C)), x, z);
         let own_rank = rank(gx, gz);
         let (lo_x, hi_x, lo_z, hi_z) = footprint_bounds(&mine);
         let rivals = 2 * PALM_REACH + 1;
@@ -9666,8 +9834,8 @@ impl WorldGen {
                     // swamp at the sea's own level would take cells of the
                     // sea, and a basin with a hole in its water is the one
                     // thing the sea is tested never to have.
-                    if water > SEA_LEVEL && hash2(gx, gz, self.seed.wrapping_add(0x5AA6)).is_multiple_of(SNAG_SPACING) {
-                        let tall = water - height + 2 + (hash2(gx, gz, self.seed.wrapping_add(0x5AA7)) % 3) as i32;
+                    if water > SEA_LEVEL && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5AA6)).is_multiple_of(SNAG_SPACING) {
+                        let tall = water - height + 2 + (hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5AA7)) % 3) as i32;
                         for dy in 1..=tall {
                             let width = if dy == tall { 4 } else { 12 - (4 * dy / tall) as u8 };
                             // **Under the surface the wood is drowned**: the
@@ -9699,7 +9867,7 @@ impl WorldGen {
                     if !crate::types::is_canopy(here) || crate::types::is_palm_crown(here) || under != BLOCK_AIR {
                         continue;
                     }
-                    let roll = hash2(gx ^ (y << 20), gz, self.seed.wrapping_add(0x3055));
+                    let roll = hash2(self.wrap_x(gx) ^ (y << 20), gz, self.seed.wrapping_add(0x3055));
                     if !roll.is_multiple_of(3) {
                         continue;
                     }
@@ -10173,7 +10341,7 @@ const COLUMN_TILES_KEPT: usize = 64;
 /// object would mean the client's copy of the generator could not read
 /// tiles the server's copy had already worked out in the same process,
 /// which is exactly the singleplayer case.
-type WorldKey = (u32, Preset, i32, Scale);
+type WorldKey = (u32, Preset, i32, Scale, u8);
 
 /// Per-thread tile store.
 ///
@@ -10392,6 +10560,20 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
             );
             let biome = gen.biome_from(gx, gz, height);
             let mut surface = surface_for(height, biome, slope);
+            // **A planet's sand and ice**, which `surface_for` reads as any
+            // other ground. A dune's lee face is a slope of up to a half
+            // (`planet::DUNE_HEIGHT`), and a sand slope that steep is bare
+            // cobble by the bank rule -- a ridge of sand with a stony face, a
+            // thing no dune has, since the face is where the sand comes to
+            // rest. And the ice sheet is ice as deep as `planet::ICE_DEPTH`
+            // under its snow, where `surface_for` would lay a skin of it.
+            if gen.lap().is_some() {
+                if biome == Biome::Desert && gen.sand_sea(gx, gz) > planet::SAND_DESERT {
+                    surface = surface_for(height, biome, slope.min(BANK_SLOPE - 0.01));
+                } else if biome == Biome::IceSheet && surface.filler == BLOCK_ICE {
+                    surface.soil = planet::ICE_DEPTH;
+                }
+            }
             // A cold sea's island has a shore of stone. See
             // `scale::ROCKY_SHORE`; `surface_at` asks the same.
             surface = gen.island_shore(gx, gz, biome, surface);
@@ -10425,9 +10607,9 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
                 // `fill_column`), so three to five here is two to four
                 // cells of peat under the turf -- and three to five of
                 // it where the turf is gone.
-                surface.soil = WorldGen::bog_soil(gen.seed, gx, gz);
+                surface.soil = WorldGen::bog_soil(gen.seed, gen.wrap_x(gx), gz);
                 let beside_water = wet(lx + 1, lz) || wet(lx - 1, lz) || wet(lx, lz + 1) || wet(lx, lz - 1);
-                if beside_water || fbm(&gen.strata_noise, gx as f64 + 977.0, gz as f64, 0.05, 1) > 0.12 {
+                if beside_water || gen.fbm(&gen.strata_noise, gx as f64 + 977.0, gz as f64, 0.05, 1) > 0.12 {
                     surface.top = BLOCK_PEAT;
                 }
             }
@@ -10445,7 +10627,7 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
             // wherever that field puts a bog's peat.
             if biome == Biome::Savanna
                 && surface.top == crate::types::BLOCK_DRY_TURF
-                && fbm(&gen.strata_noise, gx as f64 - 1733.0, gz as f64 + 811.0, 0.04, 2) > 0.1
+                && gen.fbm(&gen.strata_noise, gx as f64 - 1733.0, gz as f64 + 811.0, 0.04, 2) > 0.1
             {
                 surface.top = crate::types::BLOCK_SANDY_SOIL;
             }
@@ -10579,7 +10761,7 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
                     // The steppe's black earth, and loess where the wind laid
                     // it: the same strata field at its own offset.
                     Biome::Plains | Biome::Steppe => Some(
-                        if fbm(&gen.strata_noise, gx as f64 + 2203.0, gz as f64 - 1409.0, 0.008, 1) > 0.25 {
+                        if gen.fbm(&gen.strata_noise, gx as f64 + 2203.0, gz as f64 - 1409.0, 0.008, 1) > 0.25 {
                             BLOCK_LOESS
                         } else {
                             BLOCK_CHERNOZEM
@@ -10612,7 +10794,7 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
                     && ground_on()
                     && surface.top == BLOCK_SAND
                     && height <= SEA_LEVEL + 6
-                    && fbm(&gen.strata_noise, gx as f64 - 911.0, gz as f64 - 2687.0, 0.03, 1) > 0.3
+                    && gen.fbm(&gen.strata_noise, gx as f64 - 911.0, gz as f64 - 2687.0, 0.03, 1) > 0.3
                 {
                     surface.top = BLOCK_SOLONCHAK;
                 }
@@ -10846,13 +11028,48 @@ fn is_rock(id: crate::types::BlockId) -> bool {
     || ((crate::types::BLOCK_SHALE..=crate::types::BLOCK_TUFF).contains(&id) && id != crate::types::BLOCK_GABBRO)
 }
 
+/// One noise field of the generator: Perlin noise over the permutation table
+/// its seed makes.
+///
+/// **The `noise` crate's own `Perlin`, opened up.** `Perlin::new(seed)` is
+/// exactly this table and exactly `perlin_2d`/`perlin_3d` over it, so every
+/// sample an older world reads is the number it always read; what the
+/// crate's type hides is the table, and a planet needs it to close a field
+/// round its lap (`planet::Lap::noise2`) with the very gradients the plane
+/// had -- the same field, periodic, rather than another field that happens to
+/// be.
+#[derive(Clone, Copy)]
+struct Field {
+    table: noise::permutationtable::PermutationTable,
+}
+
+impl Field {
+    fn new(seed: u32) -> Self {
+        Self { table: noise::permutationtable::PermutationTable::new(seed) }
+    }
+}
+
+impl NoiseFn<f64, 2> for Field {
+    #[inline]
+    fn get(&self, point: [f64; 2]) -> f64 {
+        noise::core::perlin::perlin_2d(point, &self.table)
+    }
+}
+
+impl NoiseFn<f64, 3> for Field {
+    #[inline]
+    fn get(&self, point: [f64; 3]) -> f64 {
+        noise::core::perlin::perlin_3d(point, &self.table)
+    }
+}
+
 /// Fractional Brownian motion: several octaves of the same field, each
 /// half the amplitude and twice the frequency of the last.
 ///
 /// Returned normalised to roughly -1..1 regardless of octave count, so
 /// changing the detail level does not also change the scale of the
 /// terrain it drives.
-fn fbm(noise: &Perlin, x: f64, z: f64, base_frequency: f64, octaves: u32) -> f64 {
+fn fbm(noise: &impl NoiseFn<f64, 2>, x: f64, z: f64, base_frequency: f64, octaves: u32) -> f64 {
     let mut sum = 0.0;
     let mut amplitude = 1.0;
     let mut frequency = base_frequency;
@@ -17182,6 +17399,7 @@ mod tests {
             Biome::Tundra => [178, 190, 186],
             Biome::Mountains => [128, 124, 120],
             Biome::SnowyPeaks => [244, 246, 250],
+            Biome::IceSheet => [226, 236, 248],
             Biome::Steppe => [196, 192, 110],
             Biome::Hills => [98, 158, 70],
         }
@@ -19015,7 +19233,7 @@ mod ore_tests {
             let gen = WorldGen::new(seed);
             // A run against an older generator (`PRIMITIVE_TEST_SCALE`) has
             // no home ground and no far districts to hold to anything.
-            if gen.scale() != Scale::Landforms {
+            if !gen.scale().landformed() {
                 return;
             }
             let far = how_far_from_home(&gen, WITHIN, 9);
@@ -20245,7 +20463,7 @@ mod climate_gradient_tests {
             // Water and rock are off the scale: a river runs through
             // whatever country it is in, so it may touch any of them.
             Biome::Ocean | Biome::River | Biome::Beach | Biome::Mountains => return None,
-            Biome::SnowyPeaks => 0,
+            Biome::SnowyPeaks | Biome::IceSheet => 0,
             // A bog is cold country, and belongs on the step with the
             // taiga and the tundra it borders. This scale is four
             // coarse bands and exists to catch sand touching snow, not
@@ -20486,7 +20704,7 @@ mod climate_gradient_tests {
                             | Biome::Hills
                             | Biome::DeadForest
                             | Biome::Swamp => Some(TEMPERATE),
-                            Biome::Tundra | Biome::Taiga | Biome::Bog | Biome::SnowyPeaks => {
+                            Biome::Tundra | Biome::Taiga | Biome::Bog | Biome::SnowyPeaks | Biome::IceSheet => {
                                 Some(COLD)
                             }
                         };
@@ -21217,7 +21435,7 @@ mod strata_tests {
                 // ...or shale in a vale, where the landforms put the soft
                 // rock (`WorldGen::stratum`, `landforms::hardness`).
                 let (px, pz) = gen.on_planet(gx, gz);
-                let vale = gen.scale() == Scale::Landforms && gen.rock_region(px, pz) < -0.25;
+                let vale = gen.scale().landformed() && gen.rock_region(px, pz) < -0.25;
                 assert!(
                     rocks.contains(&id) || (vale && id == crate::types::BLOCK_SHALE && biome != Biome::Desert),
                     "the rock under {} at {gx},{gz} is {}",
@@ -21414,7 +21632,7 @@ mod strata_tests {
                 let (rock, depth, _) = gen.stratum(gx, gz, Biome::Plains, turf);
                 // Shale only in a vale of a world with landforms: see
                 // `WorldGen::stratum`.
-                let vale = gen.scale() == Scale::Landforms && gen.rock_region(gx, gz) < -0.25;
+                let vale = gen.scale().landformed() && gen.rock_region(gx, gz) < -0.25;
                 assert!(
                     matches!(rock, BLOCK_LIMESTONE | crate::types::BLOCK_CHALK) || (vale && rock == crate::types::BLOCK_SHALE),
                     "a meadow on {}",
@@ -22240,7 +22458,7 @@ mod bog_iron_tests {
 /// same question and then checks the site.
 pub fn ruin_offered(gen: &WorldGen, pos: ChunkPos) -> bool {
     hash2(
-        pos.x * CHUNK_SIZE_X as i32,
+        gen.wrap_x(pos.x * CHUNK_SIZE_X as i32),
         pos.z * CHUNK_SIZE_Z as i32,
         gen.seed.wrapping_add(0x0DEC),
     )

@@ -116,12 +116,12 @@
 
 use std::cell::RefCell;
 
-use noise::{NoiseFn, Perlin};
+use noise::NoiseFn;
 
 use crate::types::{BLOCK_GRAVEL, BLOCK_SAND, BLOCK_STONE};
 
 use super::{
-    fbm, hash2, smoothstep, spline, Biome, Lake, Surface, TileStore, WorldGen, CONTINENT_SPLINE, FREEZING, LAKE_CELL, LAKE_MAX_RADIUS,
+    hash2, smoothstep, spline, Biome, Field, Lake, Surface, TileStore, WorldGen, CONTINENT_SPLINE, FREEZING, LAKE_CELL, LAKE_MAX_RADIUS,
     LAKE_MIN_WATER, LAKE_WOBBLE, OLD_TRUNK_SHORTEST, OLD_TRUNK_TALLEST, RIVER_DEPTH, RIVER_HALF_WIDTH,
     SEA_LEVEL,
 };
@@ -165,13 +165,25 @@ pub enum Scale {
     /// steppe, rivers whose courses run out to the sea instead of round in
     /// rings, and ridges where the rock is hard. Every new world. See
     /// `landforms`.
-    #[default]
     Landforms,
+    /// The landforms on a planet: the same country, closed from east to west
+    /// round a lap whose length the player chose (`PlanetSize`), with ice at
+    /// either pole, a rain shadow behind every range and sand seas in the
+    /// driest of it. Every new world. See `planet`.
+    ///
+    /// **A fourth value and not a flag on the third**, for the reason the
+    /// third was not a flag on the second: a landformed world already on a
+    /// disk is a plane, its edits stand on the plane's ground, and the
+    /// planet's ground is other ground -- every field read round a lap moves
+    /// by the rounding that closes it, and the latitude of a small planet is
+    /// not the Earth's.
+    #[default]
+    Planet,
 }
 
 impl Scale {
     /// Every scale, oldest first.
-    pub const ALL: &'static [Scale] = &[Scale::Regional, Scale::Earth, Scale::Landforms];
+    pub const ALL: &'static [Scale] = &[Scale::Regional, Scale::Earth, Scale::Landforms, Scale::Planet];
 
     /// What `world.toml` and `settings.toml` call it.
     pub fn name(self) -> &'static str {
@@ -179,6 +191,7 @@ impl Scale {
             Scale::Regional => "regional",
             Scale::Earth => "earth",
             Scale::Landforms => "landforms",
+            Scale::Planet => "planet",
         }
     }
 
@@ -200,6 +213,15 @@ impl Scale {
     /// from the regional world, the landforms answer the Earth's way.
     pub fn earthly(self) -> bool {
         self != Scale::Regional
+    }
+
+    /// Whether the country has the landforms in it: hill and plain country,
+    /// rivers that run out to the sea, relief that follows the rock. The
+    /// landforms' own scale and the planet, which is the landforms laid on a
+    /// lap -- every question `Scale::Landforms` answered its own way, the
+    /// planet answers the same way.
+    pub fn landformed(self) -> bool {
+        matches!(self, Scale::Landforms | Scale::Planet)
     }
 }
 
@@ -228,7 +250,7 @@ impl Scale {
 /// `fertility_at` do, and the permutation table repeats every 256 cells, so
 /// a slow field read at an offset shares nothing a player could see with the
 /// fast one on the same table.
-fn far(noise: &Perlin, gx: i32, gz: i32, spacing: f64, octaves: u32, persistence: f64, lattice: f64) -> f64 {
+fn far(noise: &Field, gx: i32, gz: i32, spacing: f64, octaves: u32, persistence: f64, lattice: f64) -> f64 {
     let (x, z) = (f64::from(gx) / spacing, f64::from(gz) / spacing);
     let (mut sum, mut amplitude, mut total, mut stretch) = (0.0, 1.0, 0.0, 1.0);
     for octave in 0..octaves {
@@ -267,16 +289,23 @@ pub(super) fn turned(x: f64, z: f64, octave: u32) -> (f64, f64) {
 // ---- the slow fields, remembered ----
 
 /// Which slow field a lattice point holds, by index.
-const SLOW_BASIN: usize = 0;
-const SLOW_HIGHLAND: usize = 1;
-const SLOW_WEATHER: usize = 2;
-const SLOW_RAIN: usize = 3;
+pub(super) const SLOW_BASIN: usize = 0;
+pub(super) const SLOW_HIGHLAND: usize = 1;
+pub(super) const SLOW_WEATHER: usize = 2;
+pub(super) const SLOW_RAIN: usize = 3;
 const SLOW_ROLLING: usize = 4;
 /// Hill country or plain country, -1 .. 1: read only by a world with
 /// landforms, and left at zero on every lattice point of any other, so an
 /// Earth world pays nothing for it. See `landforms`.
 const SLOW_LANDFORM: usize = 5;
-const SLOW_FIELDS: usize = 6;
+/// How much drier the rain shadow of a range leaves a column, or wetter its
+/// windward slope, -1 .. 1 of the humidity: read only on a planet and nought
+/// on every lattice point of any other world. See `planet::rain_shadow`.
+pub(super) const SLOW_SHADOW: usize = 6;
+/// How much of a sand sea a column is in, 0 .. 1: read only on a planet. See
+/// `planet::sand_sea_exact`.
+pub(super) const SLOW_SAND: usize = 7;
+pub(super) const SLOW_FIELDS: usize = 8;
 
 /// How far apart the slow fields are sampled, how many of those steps a
 /// remembered tile is on a side, and how many tiles a thread keeps.
@@ -306,6 +335,9 @@ const SLOW_STEP: i32 = 64;
 const SLOW_CELLS: i32 = 4;
 const SLOW_POINTS: i32 = SLOW_CELLS + 1;
 const SLOW_TILES_KEPT: usize = 64;
+/// A slow tile's side in blocks, which every planet's lap is a multiple of
+/// (`planet::LAP_UNIT`).
+pub(super) const SLOW_TILE_SIDE: i32 = SLOW_STEP * SLOW_CELLS;
 
 /// One tile's lattice of slow fields: `SLOW_POINTS` a side, row by row, the
 /// far edge included so a tile never has to ask its neighbour.
@@ -325,26 +357,74 @@ thread_local! {
 impl WorldGen {
     /// Every slow field at a column, read from the noise: what a lattice
     /// point holds. See `SLOW_STEP`.
-    fn slow_exact(&self, gx: i32, gz: i32) -> [f64; SLOW_FIELDS] {
-        let upland = far(&self.erosion_noise, gx, gz, UPLAND_SPACING, 3, 0.5, 1_777.0);
-        let line = far(&self.ridge_noise, gx, gz, BELT_SPACING, 3, 0.5, 2_113.0);
-        let belt = 1.0 - smoothstep(0.0, BELT_HALF_WIDTH, (line + BELT_LINE).abs());
+    pub(super) fn slow_exact(&self, gx: i32, gz: i32) -> [f64; SLOW_FIELDS] {
         let mut fields = [0.0; SLOW_FIELDS];
-        fields[SLOW_BASIN] = far(&self.continent_noise, gx, gz, BASIN_SPACING, BASIN_OCTAVES, BASIN_PERSISTENCE, 1_331.0);
-        fields[SLOW_HIGHLAND] = (HIGHLAND_AT_HOME + UPLAND_WEIGHT * upland + BELT_WEIGHT * belt).clamp(0.0, 1.0);
-        fields[SLOW_WEATHER] = far(&self.temperature_noise, gx, gz, WEATHER_SPACING, 3, 0.5, 3_301.0);
-        fields[SLOW_RAIN] = far(&self.humidity_noise, gx, gz, RAIN_SPACING, 3, 0.5, 4_409.0);
-        fields[SLOW_ROLLING] = far(&self.hill_noise, gx, gz, ROLLING_SPACING, 3, 0.5, 977.0);
-        if self.scale == Scale::Landforms {
-            fields[SLOW_LANDFORM] = far(&self.hill_noise, gx, gz, super::landforms::LANDFORM_SPACING, 2, 0.45, 2_203.0);
+        fields[SLOW_BASIN] =
+            self.far_field(&self.continent_noise, gx, gz, BASIN_SPACING, BASIN_OCTAVES, BASIN_PERSISTENCE, 1_331.0);
+        fields[SLOW_HIGHLAND] = self.highland_exact(gx, gz);
+        fields[SLOW_WEATHER] = self.far_field(&self.temperature_noise, gx, gz, WEATHER_SPACING, 3, 0.5, 3_301.0);
+        fields[SLOW_RAIN] = self.far_field(&self.humidity_noise, gx, gz, RAIN_SPACING, 3, 0.5, 4_409.0);
+        fields[SLOW_ROLLING] = self.far_field(&self.hill_noise, gx, gz, ROLLING_SPACING, 3, 0.5, 977.0);
+        if self.scale.landformed() {
+            fields[SLOW_LANDFORM] =
+                self.far_field(&self.hill_noise, gx, gz, super::landforms::LANDFORM_SPACING, 2, 0.45, 2_203.0);
+        }
+        // The planet's two: the rain shadow, which needs the highland of the
+        // country upwind, and the sand seas, which need every field above.
+        // On the lattice and not per column, for the lattice's reason: both
+        // turn over in tens of kilometres at the least.
+        if self.lap().is_some() {
+            fields[SLOW_SHADOW] = self.rain_shadow(gx, gz, fields[SLOW_HIGHLAND]);
+            fields[SLOW_SAND] = self.sand_sea_exact(gz, &fields);
         }
         fields
+    }
+
+    /// How much of a mountain country a column is in, read from the noise:
+    /// what `highland` interpolates. Apart so the rain shadow can ask it of
+    /// the country upwind.
+    pub(super) fn highland_exact(&self, gx: i32, gz: i32) -> f64 {
+        let upland = self.far_field(&self.erosion_noise, gx, gz, UPLAND_SPACING, 3, 0.5, 1_777.0);
+        let line = self.far_field(&self.ridge_noise, gx, gz, BELT_SPACING, 3, 0.5, 2_113.0);
+        let belt = 1.0 - smoothstep(0.0, BELT_HALF_WIDTH, (line + BELT_LINE).abs());
+        (HIGHLAND_AT_HOME + UPLAND_WEIGHT * upland + BELT_WEIGHT * belt).clamp(0.0, 1.0)
+    }
+
+    /// A slow field's noise: `far` on a plane, closed round the lap on a
+    /// planet (`planet::Lap::far`).
+    fn far_field(&self, noise: &Field, gx: i32, gz: i32, spacing: f64, octaves: u32, persistence: f64, lattice: f64) -> f64 {
+        match self.lap() {
+            Some(lap) => lap.far(noise, gx, gz, spacing, octaves, persistence, lattice),
+            None => far(noise, gx, gz, spacing, octaves, persistence, lattice),
+        }
+    }
+
+    /// One slow field at a column, off the lattice. For the planet's fields,
+    /// whose accessors live beside the rest of the planet.
+    pub(super) fn slow_field(&self, gx: i32, gz: i32, field: usize) -> f64 {
+        self.slow(gx, gz)[field]
+    }
+
+    /// Runs `ask` with the slow fields of one column remembered as their
+    /// exact values, so every accessor `ask` calls at that column reads them
+    /// without building the tile round it.
+    ///
+    /// **For the planet's overview** (`planet_overview`), which asks one
+    /// column in every few kilometres and would otherwise build a whole tile
+    /// -- twenty-five lattice points of every slow field -- for each. The
+    /// remembered answer is `slow`'s own last-column memory, so nothing new
+    /// can disagree with it; a lattice point *is* the field, which is what
+    /// the interpolation reads anyway.
+    pub(super) fn with_exact_slow<R>(&self, gx: i32, gz: i32, ask: impl FnOnce() -> R) -> R {
+        let fields = self.slow_exact(gx, gz);
+        LAST_SLOW.with(|last| last.set(Some(((self.key(), gx, gz), fields))));
+        ask()
     }
 
     /// Hill country or plain country at a column, -1 .. 1, read off the
     /// lattice. Zero in any world without landforms. See `landforms`.
     pub(super) fn landform_field(&self, gx: i32, gz: i32) -> f64 {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return 0.0;
         }
         self.slow(gx, gz)[SLOW_LANDFORM]
@@ -470,9 +550,9 @@ const INLAND_CAP: f64 = 0.2;
 /// So the coast field keeps half of the share -- a coast is wetter than the
 /// ground a few kilometres behind it -- and the basin carries the rest over
 /// hundreds of kilometres, which is how far rain actually carries inland.
-const COAST_SHARE: f64 = 0.5;
-const INTERIOR_SHARE: f64 = 0.35;
-const INTERIOR_SPAN: f64 = 0.25;
+pub(super) const COAST_SHARE: f64 = 0.5;
+pub(super) const INTERIOR_SHARE: f64 = 0.35;
+pub(super) const INTERIOR_SPAN: f64 = 0.25;
 
 /// How much higher the deep interior of a continent stands than its coastal
 /// plain, and how much deeper the open ocean is than its shelf, in blocks.
@@ -538,7 +618,7 @@ impl WorldGen {
     pub(super) fn basin_lift(&self, basin: f64) -> f64 {
         match self.scale {
             Scale::Regional => 0.0,
-            Scale::Earth | Scale::Landforms => basin * BASIN_GAIN + COAST_LEAN,
+            Scale::Earth | Scale::Landforms | Scale::Planet => basin * BASIN_GAIN + COAST_LEAN,
         }
     }
 
@@ -550,7 +630,7 @@ impl WorldGen {
         let coast = self.continent_on(gx, gz, basin).clamp(-1.0, 1.0);
         match self.scale {
             Scale::Regional => coast,
-            Scale::Earth | Scale::Landforms => COAST_SHARE * coast + INTERIOR_SHARE * (basin / INTERIOR_SPAN).clamp(-1.0, 1.0),
+            Scale::Earth | Scale::Landforms | Scale::Planet => COAST_SHARE * coast + INTERIOR_SHARE * (basin / INTERIOR_SPAN).clamp(-1.0, 1.0),
         }
     }
 
@@ -562,10 +642,10 @@ impl WorldGen {
     pub(super) fn coast_profile(&self, continent: f64, basin: f64) -> f64 {
         match self.scale {
             Scale::Regional => spline(CONTINENT_SPLINE, continent),
-            Scale::Earth | Scale::Landforms if continent >= 0.0 => {
+            Scale::Earth | Scale::Landforms | Scale::Planet if continent >= 0.0 => {
                 spline(CONTINENT_SPLINE, continent.min(INLAND_CAP)) + INTERIOR_RISE * smoothstep(0.02, 0.3, basin)
             }
-            Scale::Earth | Scale::Landforms => {
+            Scale::Earth | Scale::Landforms | Scale::Planet => {
                 spline(CONTINENT_SPLINE, continent)
                     - ABYSS_DROP * smoothstep(ABYSS_FROM, ABYSS_TO, continent)
             }
@@ -587,7 +667,7 @@ impl WorldGen {
 ///
 /// Sixteen kilometres, so a group is a day's sailing from the next group
 /// when the ocean has any, and most of the ocean has none.
-const ISLAND_CELL: i32 = 16_384;
+pub(super) const ISLAND_CELL: i32 = 16_384;
 
 /// How deep the open ocean has to be where a group is centred, as the
 /// continent field without the islands: well out over the abyss, past the
@@ -680,22 +760,22 @@ impl WorldGen {
     /// basin. What an island is judged against, and what `continent_on` was.
     pub(super) fn open_sea(&self, gx: i32, gz: i32, basin: f64) -> f64 {
         let (x, z) = self.warped(gx, gz);
-        fbm(&self.continent_noise, x, z, 0.0009, 2) + self.basin_lift(basin)
+        self.fbm(&self.continent_noise, x, z, 0.0009, 2) + self.basin_lift(basin)
     }
 
     /// Where a cell's group would be and what kind it is, from hashes alone:
     /// `None` for the cells that have none, which is most of them.
     fn island_candidate(&self, cell_x: i32, cell_z: i32) -> Option<(i32, i32, bool)> {
         let salt = self.seed.wrapping_add(0x151A_4D00);
-        let roll = hash2(cell_x, cell_z, salt) % ISLAND_ROLL;
+        let roll = hash2(self.wrap_cell(cell_x, ISLAND_CELL), cell_z, salt) % ISLAND_ROLL;
         let archipelago = roll < ARCHIPELAGO_ROLLS;
         if !archipelago && roll >= ARCHIPELAGO_ROLLS + LONE_ROLLS {
             return None;
         }
         let margin = island_group_reach(true).ceil() as i32 + 2;
         let play = (ISLAND_CELL - 2 * margin) as u32;
-        let x = cell_x * ISLAND_CELL + margin + (hash2(cell_x, cell_z, salt ^ 0x0C0A) % play) as i32;
-        let z = cell_z * ISLAND_CELL + margin + (hash2(cell_z, cell_x, salt ^ 0x5EA5) % play) as i32;
+        let x = cell_x * ISLAND_CELL + margin + (hash2(self.wrap_cell(cell_x, ISLAND_CELL), cell_z, salt ^ 0x0C0A) % play) as i32;
+        let z = cell_z * ISLAND_CELL + margin + (hash2(cell_z, self.wrap_cell(cell_x, ISLAND_CELL), salt ^ 0x5EA5) % play) as i32;
         Some((x, z, archipelago))
     }
 
@@ -708,8 +788,8 @@ impl WorldGen {
             return group;
         }
         let group = (self.open_sea(x, z, self.basin(x, z)) < ISLAND_DEEP).then(|| {
-            let salt = self.seed.wrapping_add(0x1517_0000) ^ hash2(cell_x, cell_z, 0x7A11);
-            let count = if archipelago { 4 + (hash2(cell_x, cell_z, salt) % 6) as usize } else { 1 };
+            let salt = self.seed.wrapping_add(0x1517_0000) ^ hash2(self.wrap_cell(cell_x, ISLAND_CELL), cell_z, 0x7A11);
+            let count = if archipelago { 4 + (hash2(self.wrap_cell(cell_x, ISLAND_CELL), cell_z, salt) % 6) as usize } else { 1 };
             let (smallest, largest) = if archipelago { ARCHIPELAGO_RADII } else { LONE_RADII };
             let mut islands = [Island::default(); ARCHIPELAGO_MOST];
             for (i, island) in islands.iter_mut().enumerate().take(count) {
@@ -768,7 +848,7 @@ impl WorldGen {
             if d2 > outer * outer {
                 continue;
             }
-            let wobble = fbm(
+            let wobble = self.fbm(
                 &self.lake_noise,
                 f64::from(gx) + 40_000.0 + 977.0 * i as f64,
                 f64::from(gz) - 40_000.0,
@@ -823,7 +903,7 @@ impl WorldGen {
 /// How high the country is at the origin of every world: middling, the hills
 /// the world always had round its spawn -- and what the regional world is
 /// everywhere. See `highland`.
-const HIGHLAND_AT_HOME: f64 = 0.45;
+pub(super) const HIGHLAND_AT_HOME: f64 = 0.45;
 
 /// Uplands and lowland basins: lobes about four hundred kilometres across,
 /// and how far they move the country from middling. Measured down from 0.6,
@@ -889,7 +969,7 @@ impl WorldGen {
     pub(super) fn relief_amplitude(&self, highland: f64) -> f64 {
         match self.scale {
             Scale::Regional => 80.0,
-            Scale::Earth | Scale::Landforms => RELIEF_LOWLAND + RELIEF_SPAN * highland,
+            Scale::Earth | Scale::Landforms | Scale::Planet => RELIEF_LOWLAND + RELIEF_SPAN * highland,
         }
     }
 
@@ -904,8 +984,8 @@ impl WorldGen {
     pub(super) fn unworn_lean(&self, highland: f64) -> f64 {
         match self.scale {
             Scale::Regional => 0.0,
-            Scale::Earth | Scale::Landforms if highland > HIGHLAND_AT_HOME => 0.25 * (highland - HIGHLAND_AT_HOME),
-            Scale::Earth | Scale::Landforms => 0.6 * (highland - HIGHLAND_AT_HOME),
+            Scale::Earth | Scale::Landforms | Scale::Planet if highland > HIGHLAND_AT_HOME => 0.25 * (highland - HIGHLAND_AT_HOME),
+            Scale::Earth | Scale::Landforms | Scale::Planet => 0.6 * (highland - HIGHLAND_AT_HOME),
         }
     }
 
@@ -937,7 +1017,7 @@ impl WorldGen {
 /// kilometres across. The local lobes keep a share because a province has
 /// cool hollows and warm slopes in it, and a birch wood is where they fall.
 const WEATHER_LOCAL: f64 = 0.62;
-const WEATHER_REGIONAL: f64 = 0.7;
+pub(super) const WEATHER_REGIONAL: f64 = 0.7;
 const WEATHER_SPACING: f64 = 1_600_000.0;
 
 /// The same for rainfall, with provinces about three hundred and fifty
@@ -947,7 +1027,7 @@ const WEATHER_SPACING: f64 = 1_600_000.0;
 /// forest-steppe has woods and meadows in it, not so much that a province is
 /// the old mottle with an offset.
 const RAIN_LOCAL: f64 = 0.6;
-const RAIN_REGIONAL: f64 = 1.0;
+pub(super) const RAIN_REGIONAL: f64 = 1.0;
 const RAIN_SPACING: f64 = 700_000.0;
 
 /// The mosaic inside a province: glades in a forest, groves in a steppe.
@@ -976,7 +1056,7 @@ impl WorldGen {
     pub(super) fn weather_mix(&self, gx: i32, gz: i32, local: f64) -> f64 {
         match self.scale {
             Scale::Regional => local,
-            Scale::Earth | Scale::Landforms => WEATHER_LOCAL * local + WEATHER_REGIONAL * self.slow(gx, gz)[SLOW_WEATHER],
+            Scale::Earth | Scale::Landforms | Scale::Planet => WEATHER_LOCAL * local + WEATHER_REGIONAL * self.slow(gx, gz)[SLOW_WEATHER],
         }
     }
 
@@ -985,7 +1065,7 @@ impl WorldGen {
     pub(super) fn rain_mix(&self, gx: i32, gz: i32, local: f64) -> f64 {
         match self.scale {
             Scale::Regional => local,
-            Scale::Earth | Scale::Landforms => RAIN_LOCAL * local + RAIN_REGIONAL * self.slow(gx, gz)[SLOW_RAIN],
+            Scale::Earth | Scale::Landforms | Scale::Planet => RAIN_LOCAL * local + RAIN_REGIONAL * self.slow(gx, gz)[SLOW_RAIN],
         }
     }
 
@@ -1001,7 +1081,7 @@ impl WorldGen {
         if self.scale == Scale::Regional {
             return 0.0;
         }
-        let patch = fbm(&self.ash_noise, f64::from(gx) - 90_017.0, f64::from(gz) + 60_013.0, GLADE_FREQUENCY, 2);
+        let patch = self.fbm(&self.ash_noise, f64::from(gx) - 90_017.0, f64::from(gz) + 60_013.0, GLADE_FREQUENCY, 2);
         let low = smoothstep(f64::from(SEA_LEVEL + 7), f64::from(SEA_LEVEL + 2), f64::from(height));
         GLADE_WEIGHT * patch * patch * patch + LOWLAND_WETNESS * low
     }
@@ -1191,7 +1271,7 @@ impl WorldGen {
         match self.scale {
             Scale::Regional => &REGIONAL_RIVERS,
             Scale::Earth => &EARTH_RIVERS,
-            Scale::Landforms => &super::landforms::LANDFORM_RIVERS,
+            Scale::Landforms | Scale::Planet => &super::landforms::LANDFORM_RIVERS,
         }
     }
 
@@ -1202,7 +1282,7 @@ impl WorldGen {
     pub(super) fn river_field(&self, order: &RiverOrder, x: f64, z: f64) -> f64 {
         let frequency = order.frequency;
         match order.lattice {
-            None => fbm(&self.river_noise, x, z, frequency, 2),
+            None => self.fbm(&self.river_noise, x, z, frequency, 2),
             // Turned, for `far`'s reason: a river on a lattice line is a
             // straight line fifty kilometres long.
             Some(shift) => {
@@ -1212,26 +1292,57 @@ impl WorldGen {
                 // The meander first, off the warp field at its own whole
                 // offsets -- so the origin is still where it was. See
                 // `RiverOrder::meander`.
-                let (x, z) = match order.meander {
-                    Some((wavelength, reach)) => (
-                        x + self.warp_noise.get([x / wavelength + shift, z / wavelength - shift]) * reach,
-                        z + self.warp_noise.get([x / wavelength - shift - 17.0, z / wavelength + shift + 17.0]) * reach,
-                    ),
-                    None => (x, z),
-                };
-                // **Half a cell off the lattice**, where every slow field is
-                // whole cells off. A whole-cell field is zero at the origin,
-                // which is what a province must be and what a river must not:
-                // every order's zero ran through every spawn, and the great
-                // river's floodplain flattened the country round it in every
-                // world -- a first day with no hill, no cliff and no copper.
-                let (ax, az) = turned(x * frequency, z * frequency, 0);
-                let (bx, bz) = turned(x * frequency * 2.0, z * frequency * 2.0, 1);
-                let first = self.river_noise.get([ax + shift + 0.5, az - shift + 0.37]);
-                let second = self.river_noise.get([bx + shift + 31.29, bz - shift - 30.55]);
-                ((first + second * 0.5) / 1.5).clamp(-1.0, 1.0)
+                let (x, z) = self.meandered(order, x, z, shift);
+                self.river_octaves(x, z, frequency, shift)
             }
         }
+    }
+
+    /// A river's point pushed about by its meander (`RiverOrder::meander`),
+    /// or the point itself for an order that has none. On a planet the push
+    /// is closed round the lap, so a meandering point is still a point of it.
+    pub(super) fn meandered(&self, order: &RiverOrder, x: f64, z: f64, shift: f64) -> (f64, f64) {
+        match (order.meander, self.lap()) {
+            (Some((wavelength, reach)), None) => (
+                x + self.warp_noise.get([x / wavelength + shift, z / wavelength - shift]) * reach,
+                z + self.warp_noise.get([x / wavelength - shift - 17.0, z / wavelength + shift + 17.0]) * reach,
+            ),
+            (Some((wavelength, reach)), Some(lap)) => (
+                x + lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (shift, -shift)) * reach,
+                z + lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (-shift - 17.0, shift + 17.0)) * reach,
+            ),
+            (None, _) => (x, z),
+        }
+    }
+
+    /// An order's two octaves of river noise at a point, -1 .. 1.
+    ///
+    /// **Half a cell off the lattice**, where every slow field is whole cells
+    /// off. A whole-cell field is zero at the origin, which is what a
+    /// province must be and what a river must not: every order's zero ran
+    /// through every spawn, and the great river's floodplain flattened the
+    /// country round it in every world -- a first day with no hill, no cliff
+    /// and no copper.
+    ///
+    /// On a planet the octaves are not turned -- a turn mixes x into z and
+    /// a turned field cannot close round a lap (`planet::Lap::far`) -- and
+    /// the half cell keeps them off every lattice line just the same.
+    pub(super) fn river_octaves(&self, x: f64, z: f64, frequency: f64, shift: f64) -> f64 {
+        let (first, second) = match self.lap() {
+            Some(lap) => (
+                lap.noise2(&self.river_noise, x, z, frequency, (shift + 0.5, -shift + 0.37)),
+                lap.noise2(&self.river_noise, x, z, frequency * 2.0, (shift + 31.29, -shift - 30.55)),
+            ),
+            None => {
+                let (ax, az) = turned(x * frequency, z * frequency, 0);
+                let (bx, bz) = turned(x * frequency * 2.0, z * frequency * 2.0, 1);
+                (
+                    self.river_noise.get([ax + shift + 0.5, az - shift + 0.37]),
+                    self.river_noise.get([bx + shift + 31.29, bz - shift - 30.55]),
+                )
+            }
+        };
+        ((first + second * 0.5) / 1.5).clamp(-1.0, 1.0)
     }
 }
 
@@ -1290,14 +1401,14 @@ impl WorldGen {
     /// Asked first because it is a hash and the rim is forty columns of
     /// terrain.
     pub(super) fn pond_offered(&self, cell_x: i32, cell_z: i32) -> bool {
-        self.scale == Scale::Regional || hash2(cell_x, cell_z, self.seed.wrapping_add(0x90D5)).is_multiple_of(POND_SHARE)
+        self.scale == Scale::Regional || hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, self.seed.wrapping_add(0x90D5)).is_multiple_of(POND_SHARE)
     }
 
     /// The side of a pond's cell at this world's scale.
     pub(super) fn pond_cell(&self) -> i32 {
         match self.scale {
             Scale::Regional => LAKE_CELL,
-            Scale::Earth | Scale::Landforms => EARTH_POND_CELL,
+            Scale::Earth | Scale::Landforms | Scale::Planet => EARTH_POND_CELL,
         }
     }
 
@@ -1306,7 +1417,7 @@ impl WorldGen {
     pub(super) fn pond_wobble(&self, radius: i32) -> f64 {
         match self.scale {
             Scale::Regional => LAKE_WOBBLE,
-            Scale::Earth | Scale::Landforms => (f64::from(radius) * EARTH_POND_WOBBLE).max(LAKE_WOBBLE),
+            Scale::Earth | Scale::Landforms | Scale::Planet => (f64::from(radius) * EARTH_POND_WOBBLE).max(LAKE_WOBBLE),
         }
     }
 
@@ -1315,7 +1426,7 @@ impl WorldGen {
     pub(super) fn pond_radii(&self) -> std::ops::RangeInclusive<i32> {
         match self.scale {
             Scale::Regional => 3..=LAKE_MAX_RADIUS,
-            Scale::Earth | Scale::Landforms => EARTH_POND_SMALLEST..=EARTH_POND_LARGEST,
+            Scale::Earth | Scale::Landforms | Scale::Planet => EARTH_POND_SMALLEST..=EARTH_POND_LARGEST,
         }
     }
 
@@ -1326,12 +1437,12 @@ impl WorldGen {
         let salt = self.seed.wrapping_add(0x1A4E);
         let margin = EARTH_POND_LARGEST + self.pond_wobble(EARTH_POND_LARGEST).ceil() as i32 + 2;
         let play = (EARTH_POND_CELL - 2 * margin) as u32;
-        let centre_x = cell_x * EARTH_POND_CELL + margin + (hash2(cell_x, cell_z, salt) % play) as i32;
-        let centre_z = cell_z * EARTH_POND_CELL + margin + (hash2(cell_z, cell_x, salt ^ 0x7B1D) % play) as i32;
-        let even = f64::from(hash2(cell_x, cell_z, salt ^ 0x3A11) % 1_000) / 1_000.0;
+        let centre_x = cell_x * EARTH_POND_CELL + margin + (hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, salt) % play) as i32;
+        let centre_z = cell_z * EARTH_POND_CELL + margin + (hash2(cell_z, self.wrap_cell(cell_x, EARTH_POND_CELL), salt ^ 0x7B1D) % play) as i32;
+        let even = f64::from(hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, salt ^ 0x3A11) % 1_000) / 1_000.0;
         let radius = EARTH_POND_SMALLEST + (f64::from(EARTH_POND_LARGEST - EARTH_POND_SMALLEST) * even * even).round() as i32;
         let depth = EARTH_POND_SHALLOWEST
-            + (hash2(cell_x, cell_z, salt ^ 0xD3E9) % (EARTH_POND_DEEPEST - EARTH_POND_SHALLOWEST + 1) as u32) as i32;
+            + (hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, salt ^ 0xD3E9) % (EARTH_POND_DEEPEST - EARTH_POND_SHALLOWEST + 1) as u32) as i32;
         (centre_x, centre_z, radius, depth)
     }
 }
@@ -1449,15 +1560,15 @@ impl WorldGen {
         let salt = self.seed.wrapping_add(0x71DE_1A4E);
         let margin = wide_edge(WIDE_LAKE_LARGEST) + wide_skirt(WIDE_LAKE_LARGEST) + 2;
         let play = (WIDE_LAKE_CELL - 2 * margin) as u32;
-        let centre_x = cell_x * WIDE_LAKE_CELL + margin + (hash2(cell_x, cell_z, salt) % play) as i32;
-        let centre_z = cell_z * WIDE_LAKE_CELL + margin + (hash2(cell_z, cell_x, salt ^ 0x9E37) % play) as i32;
-        let even = f64::from(hash2(cell_x, cell_z, salt ^ 0x51ED) % 1_000) / 1_000.0;
+        let centre_x = cell_x * WIDE_LAKE_CELL + margin + (hash2(self.wrap_cell(cell_x, WIDE_LAKE_CELL), cell_z, salt) % play) as i32;
+        let centre_z = cell_z * WIDE_LAKE_CELL + margin + (hash2(cell_z, self.wrap_cell(cell_x, WIDE_LAKE_CELL), salt ^ 0x9E37) % play) as i32;
+        let even = f64::from(hash2(self.wrap_cell(cell_x, WIDE_LAKE_CELL), cell_z, salt ^ 0x51ED) % 1_000) / 1_000.0;
         let share = even * even;
         let radius = WIDE_LAKE_SMALLEST + (f64::from(WIDE_LAKE_LARGEST - WIDE_LAKE_SMALLEST) * share).round() as i32;
         let spread = WIDE_LAKE_DEEPEST - WIDE_LAKE_SHALLOWEST;
         let depth = WIDE_LAKE_SHALLOWEST
             + (f64::from(spread) * 0.7 * share).round() as i32
-            + (hash2(cell_x, cell_z, salt ^ 0xDEE9) % (spread * 3 / 10 + 1) as u32) as i32;
+            + (hash2(self.wrap_cell(cell_x, WIDE_LAKE_CELL), cell_z, salt ^ 0xDEE9) % (spread * 3 / 10 + 1) as u32) as i32;
         (centre_x, centre_z, radius, depth)
     }
 
@@ -1529,7 +1640,7 @@ impl WorldGen {
     /// long is a saw blade.
     pub(super) fn wide_lake_reach2(&self, radius: i32, gx: i32, gz: i32) -> i32 {
         let frequency = 0.018 * f64::from(WIDE_LAKE_SMALLEST) / f64::from(radius.max(WIDE_LAKE_SMALLEST));
-        let wobble = fbm(&self.lake_noise, f64::from(gx) + 7_001.0, f64::from(gz) - 3_003.0, frequency, 2)
+        let wobble = self.fbm(&self.lake_noise, f64::from(gx) + 7_001.0, f64::from(gz) - 3_003.0, frequency, 2)
             * WIDE_LAKE_WOBBLE
             * f64::from(radius);
         let reach = (f64::from(radius) + wobble).max(1.0);
@@ -1687,7 +1798,7 @@ impl WorldGen {
     pub(super) fn old_trunks(&self) -> (i32, i32) {
         match self.scale {
             Scale::Regional => (OLD_TRUNK_SHORTEST, OLD_TRUNK_TALLEST),
-            Scale::Earth | Scale::Landforms => EARTH_OLD_TRUNK,
+            Scale::Earth | Scale::Landforms | Scale::Planet => EARTH_OLD_TRUNK,
         }
     }
 }
@@ -1773,6 +1884,7 @@ mod tools {
             Biome::Tundra => [182, 192, 186],
             Biome::Mountains => [132, 126, 120],
             Biome::SnowyPeaks => [246, 248, 252],
+            Biome::IceSheet => [226, 236, 248],
             Biome::Steppe => [200, 196, 112],
             Biome::Hills => [96, 156, 64],
         }
@@ -1894,7 +2006,7 @@ mod tools {
             Biome::Plains | Biome::Steppe | Biome::Hills | Biome::Savanna | Biome::DeadForest | Biome::Beach => Cover::Open,
             Biome::Desert => Cover::Desert,
             Biome::Tundra | Biome::Bog => Cover::Cold,
-            Biome::Mountains | Biome::SnowyPeaks => Cover::Rock,
+            Biome::Mountains | Biome::SnowyPeaks | Biome::IceSheet => Cover::Rock,
         }
     }
 

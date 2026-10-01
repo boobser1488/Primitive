@@ -1,0 +1,1132 @@
+//! The world as a planet: closed from east to west, and ice from the last
+//! forest to either pole.
+//!
+//! ## What was decided
+//!
+//! The owner's words were that the world is a planet and that its size is the
+//! player's choice when the world is made, up to the Earth's own: forty
+//! thousand and seventy-five kilometres round the equator, a block a metre.
+//! Every world before this one was a plane that went on for ever, cut from a
+//! globe that existed only as a latitude (`BLOCKS_PER_DEGREE`).
+//!
+//! ## A cylinder, not a ball
+//!
+//! **Chosen: x is read round a circle and z runs from pole to pole.** Walk
+//! east for long enough and you come back from the west; walk north and the
+//! country turns to taiga, tundra and then ice that does not end -- the
+//! polar cap is the edge of the world, and it is a place with weather in it
+//! rather than a wall nobody can see. A meridian is half the circumference
+//! long, as it is on a sphere, so the climate bands are where a player who
+//! knows the Earth expects them.
+//!
+//! Rejected: **a true sphere.** "Up" is +y in every line of this game -- the
+//! physics, the light, the water, the generator, the anticheat, the mesher
+//! and the wire all mean the same thing by it, and on a ball it would mean
+//! something different at every column. A sphere also has no grid of square
+//! chunks on it: something has to pinch at the poles, and every scheme that
+//! hides the pinch (a cube with its faces bent, six charts stitched together)
+//! puts a seam where a block is not a block. The cylinder's one lie is that
+//! a parallel near the pole is as long as the equator; it is a lie told in
+//! country nobody can live in (`POLAR_CAP`), and it is the price of keeping
+//! every other line of the game true.
+//!
+//! Rejected too: **a torus** -- z wrapping as x does. It is the same amount
+//! of work and a worse planet: a player walking north would come back from
+//! the south through the other pole without ever having been cold.
+//!
+//! ## Where the seam is, and why nothing sees it
+//!
+//! The planet is `circumference` blocks round. Its own x runs from nought to
+//! one short of that, and the line where it closes is the planet's date
+//! line: a world's origin is laid half a lap away from it
+//! (`meridian_with_land`), so a new player starts on the far side of the
+//! globe from the one meridian where the numbers jump.
+//!
+//! **Every field the generator reads is periodic in x with exactly the
+//! circumference**, so the column one block west of the seam and the column
+//! one block east of it are as continuous as any two columns anywhere:
+//!
+//! * The noise fields read through a lattice that closes (`Lap::noise2`):
+//!   along x the frequency is rounded to a whole number of lattice cells a
+//!   lap, and the lattice index is taken round that number before it is
+//!   hashed, through the very permutation table the plane's noise used.
+//!   **The same table and the same gradient arithmetic**, so a field on the
+//!   planet has exactly the distribution it had on the plane and every
+//!   threshold in this generator -- tuned on the plane over years -- means
+//!   what it meant. Rounding the frequency moves a field by under a tenth
+//!   of a percent on the Earth's lap, and by a few per cent on the
+//!   smallest.
+//! * Everything rolled from a hash -- a tree, a lake, a ruin, an island --
+//!   is rolled from a coordinate taken round the lap first (`WorldGen::wrap_x`,
+//!   `WorldGen::wrap_cell`), and every cell a site is drawn in divides the
+//!   circumference (`LAP_UNIT`).
+//!
+//! Rejected: **reading the noise on a circle in three dimensions** -- x as
+//! an angle, the field sampled at `(r cos a, r sin a, z)`. It is what was
+//! asked for in the first sketch, and it is seamless, and it is not the same
+//! noise: a slice of three-dimensional Perlin noise has another spread of
+//! values than the two-dimensional field every threshold here was measured
+//! on, so every biome share, every coast and every river would have had to
+//! be measured again. It also costs twice the lattice corners. The lattice
+//! that closes is periodic for the same reason and is the plane's own noise.
+//!
+//! Rejected too: **blending the two sides across a band.** A blend of two
+//! fields is a field with half the contrast in the middle of the band, and a
+//! tree, a lake or a ruin cannot be blended at all -- it is either there or
+//! not, and a band where it is both is the seam.
+//!
+//! **Old worlds do not move.** Every arithmetic here is under
+//! `WorldGen::lap`, which is `None` for every scale but `Scale::Planet`, and
+//! the prints of all three older generators are held to the bit
+//! (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`,
+//! `the_planet_moves_no_older_worlds_ground_in_any_zone`).
+//!
+//! ## The sizes
+//!
+//! See `PlanetSize`. The smallest is a lap a player walks in an afternoon and
+//! the largest is the Earth; each is a multiple of `LAP_UNIT`.
+//!
+//! **A small planet keeps its country the size of the Earth's** -- a tree is
+//! still as tall as its kind and a river as wide as its order -- **and folds
+//! its provinces down to fit**: a slow field whose lobes would be wider than
+//! a sixth of the lap is read at a sixth of the lap instead (`MIN_CELLS`),
+//! so a small planet has oceans and continents and mountain belts, smaller
+//! than the Earth's, rather than being one province all the way round. The
+//! latitude is the lap's own, so the walk from the equator to the ice is a
+//! quarter of whatever the lap is.
+//!
+//! ## The climate
+//!
+//! Latitude first, as it always was (`WARMTH_BY_LATITUDE`,
+//! `RAIN_BY_LATITUDE`): the equator wet, the dry belt at twenty to thirty
+//! degrees, the westerlies wet, the poles dry and dead cold. On the Earth's
+//! lap those bands are thousands of kilometres wide, so **what puts variety
+//! within a day's walk is the ground**:
+//!
+//! * height, through the lapse rate the generator always had -- a range is
+//!   colder than its foothills and white above the snow line;
+//! * the sea against the middle of a continent (`WorldGen::inland`);
+//! * and, new here, **the rain shadow** (`rain_shadow`): the prevailing wind
+//!   of each latitude band (`prevailing_wind` -- trades, westerlies, polar
+//!   easterlies) drops its rain on the windward side of a mountain belt, and
+//!   the country behind the belt is dry for hundreds of kilometres.
+//!
+//! The great sand seas lie where the planet is driest: the dry belt, and the
+//! shadow of a range. See `dunes`.
+//!
+//! **The polar cap** (`POLAR_CAP`) is an ice sheet over land and sea alike,
+//! rising toward the pole, under air that is the coldest the climate scale
+//! has. It is meant to kill an unprepared player, because it is the edge of
+//! the world and an edge that does not is a wall with a picture on it.
+//!
+//! ## What the client draws
+//!
+//! The horizon falls away by the square of the distance
+//! (`curvature_drop`), which on the Earth's lap is two centimetres at the
+//! edge of sight and on the smallest a dozen blocks. The physics never sees
+//! it; see the client's `engine::curvature`.
+
+use noise::core::perlin::{perlin_2d, perlin_3d};
+use noise::permutationtable::{NoiseHasher, PermutationTable};
+
+use super::{Field, WorldGen};
+
+// ---------------------------------------------------------------------
+// The sizes
+// ---------------------------------------------------------------------
+
+/// How big the planet is, chosen when a world is made and never again.
+///
+/// **Written beside the scale** -- in `world.toml`, in the server's settings
+/// and in the handshake -- for the scale's reason: a lap of another length
+/// is another planet under the same edits. Read only by a world drawn at
+/// `Scale::Planet`; any other scale ignores it.
+///
+/// **Four sizes, a factor of about eight apart**, from a lap walked in an
+/// afternoon to the Earth's. Each was weighed by one question -- how long is
+/// the walk round the equator -- because that is what a person deciding
+/// between them can picture:
+///
+/// * `Small`, 65 536 blocks: about four hours on foot without a stop. A
+///   planet a player can say they have been round, with every climate
+///   band a few kilometres wide.
+/// * `Medium`, 524 288: a day and a half of walking. A long expedition, and
+///   bands tens of kilometres wide.
+/// * `Large`, 4 194 304: eleven days. Continents a raft crosses in an
+///   evening's sailing to the next coast.
+/// * `Earth`, 40 075 264: a hundred and eight days. The Earth's own lap to
+///   a quarter of a kilometre -- see `circumference` for why not to the
+///   metre.
+///
+/// **The Earth is the default**, and that is not an endorsement of walking
+/// for a hundred days: it is that every distance this generator was built
+/// on -- a province of hundreds of kilometres, a climate band of thousands
+/// -- is the Earth's, so the Earth-sized planet is the country the game was
+/// tuned in with the plane closed into a lap. The smaller sizes fold the
+/// latitude; that is their point, and it is a choice a player makes.
+///
+/// Serialised by name, as the scale is: a person reads `world.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanetSize {
+    Small,
+    Medium,
+    Large,
+    #[default]
+    Earth,
+}
+
+/// How fast a player walks, blocks a second, for the honest line under each
+/// size on the new-world form. The client's `physics::DEFAULT_MOVE_SPEED`,
+/// and a test there holds the two together: a form that promised four hours
+/// to a player who walks at three blocks a second would be a form that lies.
+pub const WALKING_SPEED: f64 = 4.3;
+
+/// What every circumference is a multiple of, and every cell any site of
+/// this generator is drawn in divides: the ocean island's sixteen
+/// kilometres, the wide lake's two, the pond's hundred and twenty-eight and
+/// every power of two under them.
+///
+/// **This is what lets a site cross the seam.** A lake whose cell is the
+/// last one before the date line and a column one block past the date line
+/// that asks for its neighbour's lake must find the same lake, and they do
+/// only if the cells tile the lap exactly. The grids of the older generators
+/// that are not powers of two -- the cave water's forty-eight, the ruins'
+/// hundred and ninety-two, the finds' hundred and forty-four to two hundred
+/// and twenty-four and the sea boulders' nine -- are read on a planet at the
+/// power of two under them, with a share of their cells offered so the
+/// count on the ground is the plane's (`PLANET_CAVE_WATER_CELL`,
+/// `ruins::cell_of`, `features::FeatureKind::planet_cell`,
+/// `WorldGen::sea_boulder_grid`).
+///
+/// Rejected: **a lap that every one of those grids divides.** The least such
+/// number is sixteen thousand three hundred and eighty-four times three
+/// hundred and fifteen, five million blocks, and the smallest planet would
+/// be a hundred and fifty kilometres round where the owner asked for one a
+/// player walks round in an afternoon.
+pub(super) const LAP_UNIT: i32 = 16_384;
+
+impl PlanetSize {
+    /// Every size, smallest first, the order the form steps through.
+    pub const ALL: &'static [PlanetSize] = &[PlanetSize::Small, PlanetSize::Medium, PlanetSize::Large, PlanetSize::Earth];
+
+    /// What `world.toml` and `settings.toml` call it.
+    pub fn name(self) -> &'static str {
+        match self {
+            PlanetSize::Small => "small",
+            PlanetSize::Medium => "medium",
+            PlanetSize::Large => "large",
+            PlanetSize::Earth => "earth",
+        }
+    }
+
+    /// The size a configuration file names, or `None`. Case-insensitive.
+    pub fn parse(name: &str) -> Option<PlanetSize> {
+        PlanetSize::ALL.iter().copied().find(|size| name.eq_ignore_ascii_case(size.name()))
+    }
+
+    /// The next size along, for a form that steps through them. Stops at
+    /// either end rather than wrapping: the smallest planet one press after
+    /// the Earth would be a slip of the thumb that costs a world.
+    pub fn step(self, delta: i32) -> PlanetSize {
+        let at = PlanetSize::ALL.iter().position(|size| *size == self).unwrap_or(0) as i32;
+        PlanetSize::ALL[(at + delta).clamp(0, PlanetSize::ALL.len() as i32 - 1) as usize]
+    }
+
+    /// The length of the equator, in blocks.
+    ///
+    /// **The Earth is 40 075 264, not 40 075 017**: the nearest multiple of
+    /// `LAP_UNIT`, two hundred and forty-seven metres longer than the real
+    /// one -- six parts in a million, and the price of every site on the
+    /// planet tiling its lap.
+    pub fn circumference(self) -> i32 {
+        match self {
+            PlanetSize::Small => 4 * LAP_UNIT,
+            PlanetSize::Medium => 32 * LAP_UNIT,
+            PlanetSize::Large => 256 * LAP_UNIT,
+            PlanetSize::Earth => 2_446 * LAP_UNIT,
+        }
+    }
+
+    /// The planet's radius in blocks, for the curve of the horizon.
+    pub fn radius(self) -> f64 {
+        f64::from(self.circumference()) / std::f64::consts::TAU
+    }
+
+    /// How many hours a player walking without a stop takes to go round the
+    /// equator. See `WALKING_SPEED`.
+    pub fn hours_round_on_foot(self) -> f64 {
+        f64::from(self.circumference()) / WALKING_SPEED / 3_600.0
+    }
+
+    /// Which size, as a small number: the tile caches' key (`WorldKey`).
+    pub(super) fn index(self) -> u8 {
+        PlanetSize::ALL.iter().position(|size| *size == self).unwrap_or(0) as u8
+    }
+}
+
+const _: () = {
+    // Every circumference a whole number of chunks, of every cell size the
+    // generator lays sites in, and of the slow lattice's tiles. See
+    // `LAP_UNIT`.
+    assert!(LAP_UNIT % super::scale::ISLAND_CELL == 0);
+    assert!(LAP_UNIT % super::scale::WIDE_LAKE_CELL == 0);
+    assert!(LAP_UNIT % super::scale::EARTH_POND_CELL == 0);
+    assert!(LAP_UNIT % super::scale::SLOW_TILE_SIDE == 0);
+    assert!(LAP_UNIT % (crate::types::CHUNK_SIZE_X as i32) == 0);
+    assert!(LAP_UNIT % PLANET_CAVE_WATER_CELL == 0);
+    assert!(LAP_UNIT % PLANET_RUIN_CELL == 0);
+    assert!(LAP_UNIT % PLANET_SEA_BOULDER_GRID == 0);
+};
+
+/// The cave water's cell on a planet: thirty-two where the plane's is
+/// forty-eight, with four cells in nine offering a seed, so a planet's caves
+/// flood as often as the plane's (`cave_water::find_cave_pool`).
+///
+/// **Smaller and thinned, never bigger.** A cell is at most one site, so the
+/// power of two over the plane's cell -- sixty-four -- is a planet with half
+/// the sites, and nothing a cell can do buys them back; the power of two
+/// under it with a share of its cells offered is exactly the plane's count.
+/// The same argument sets the ruins' cell and the finds'.
+pub(super) const PLANET_CAVE_WATER_CELL: i32 = 32;
+/// The ruins' cell on a planet: a hundred and twenty-eight where the plane's
+/// is a hundred and ninety-two, four cells in nine offered
+/// (`ruins::cell_offered`).
+pub(super) const PLANET_RUIN_CELL: i32 = 128;
+/// The sea boulders' grid on a planet: eight where the plane's is nine. A
+/// boulder is one in four cells either way, so a planet's sea floor has a
+/// quarter more of them, which nobody counting stones under the sea would
+/// see.
+pub(super) const PLANET_SEA_BOULDER_GRID: i32 = 8;
+
+// ---------------------------------------------------------------------
+// The lap
+// ---------------------------------------------------------------------
+
+/// The fewest lattice cells any field may have round a lap.
+///
+/// **A slow field on a small planet is read at a sixth of the lap or
+/// finer.** The basin's lobes are fifteen hundred kilometres across; on a
+/// lap of sixty-five, read at its own frequency, it would be one number all
+/// the way round -- a planet that is all ocean or all continent, and
+/// wherever the seed put it. With six cells a lap a small planet has two or
+/// three oceans and as many continents, and the mountain belts and the
+/// rainfall provinces fold down with them.
+///
+/// It applies to both axes, so a folded field's lobes stay round instead of
+/// being stretched into bands from pole to pole. On the Earth's lap it
+/// touches nothing: six cells a lap is a lobe of three thousand kilometres,
+/// and the slowest field the generator has is half that.
+const MIN_CELLS: f64 = 6.0;
+
+/// The planet's lap, and the arithmetic that closes a field round it.
+///
+/// `Copy` and a few bytes, so a `WorldGen` carries it by value and every
+/// accessor reads it without a borrow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Lap {
+    size: PlanetSize,
+    circumference: i32,
+}
+
+/// A permutation table whose first lattice coordinate closes after `cells`.
+///
+/// The point is handed in already taken round the lap, so the first
+/// coordinate of a corner is `0 ..= cells`, and the corner one past the last
+/// cell is the first: a compare, not a division, for each of the four (or
+/// eight) corners a sample reads.
+struct Lapped<'a> {
+    table: &'a PermutationTable,
+    cells: isize,
+}
+
+impl NoiseHasher for Lapped<'_> {
+    fn hash(&self, to_hash: &[isize]) -> usize {
+        let mut corner = [0isize; 3];
+        let n = to_hash.len().min(3);
+        corner[..n].copy_from_slice(&to_hash[..n]);
+        if corner[0] >= self.cells {
+            corner[0] -= self.cells;
+        }
+        self.table.hash(&corner[..n])
+    }
+}
+
+impl Lap {
+    pub(super) fn new(size: PlanetSize) -> Self {
+        Self { size, circumference: size.circumference() }
+    }
+
+    pub(super) fn size(self) -> PlanetSize {
+        self.size
+    }
+
+    pub(super) fn circumference(self) -> i32 {
+        self.circumference
+    }
+
+    /// A planet column taken round the lap: `0 .. circumference`.
+    pub(super) fn wrap(self, x: i32) -> i32 {
+        x.rem_euclid(self.circumference)
+    }
+
+    /// A cell index taken round the lap, for a grid of cells `size` blocks
+    /// wide. See `LAP_UNIT` for why `size` always divides the lap.
+    pub(super) fn wrap_cell(self, cell: i32, size: i32) -> i32 {
+        cell.rem_euclid(self.circumference / size)
+    }
+
+    /// How many blocks make a degree of latitude: a meridian is half the
+    /// lap, from pole to pole.
+    pub(super) fn blocks_per_degree(self) -> f64 {
+        f64::from(self.circumference) / 360.0
+    }
+
+    /// A field's frequency on this lap: its own, or `MIN_CELLS` a lap if
+    /// that is faster.
+    fn frequency(self, frequency: f64) -> f64 {
+        frequency.max(MIN_CELLS / f64::from(self.circumference))
+    }
+
+    /// The fastest a field read at `frequency` can turn over on this lap,
+    /// for a cull that bounds a field's slope by its frequency
+    /// (`scale::RIVER_SLOPE_BOUND`): the folded frequency, a cell's worth of
+    /// rounding on top, and a tenth to spare.
+    pub(super) fn steepest_frequency(self, frequency: f64) -> f64 {
+        let lap = f64::from(self.circumference);
+        self.frequency(frequency).max((MIN_CELLS + 1.0) / lap) * 1.1 + 1.0 / lap
+    }
+
+    /// The lattice along x for a frequency: how many whole cells a lap, and
+    /// the frequency that makes exactly that many.
+    fn cells(self, frequency: f64) -> (f64, f64) {
+        let lap = f64::from(self.circumference);
+        let cells = (lap * frequency).round().max(1.0);
+        (cells, cells / lap)
+    }
+
+    /// One sample of a field at a planet point, closed round the lap:
+    /// what `field.get([x * frequency + shift.0, z * frequency + shift.1])`
+    /// is on the plane.
+    ///
+    /// `x` may be any number -- a column a lap or two away, a warped point,
+    /// a negative one west of the date line: it is taken round the lap
+    /// before anything else, so the answer is the same for every copy of a
+    /// point.
+    pub(super) fn noise2(self, field: &Field, x: f64, z: f64, frequency: f64, shift: (f64, f64)) -> f64 {
+        let frequency = self.frequency(frequency);
+        let (cells, across) = self.cells(frequency);
+        let lap = f64::from(self.circumference);
+        let u = (x.rem_euclid(lap) * across + shift.0).rem_euclid(cells);
+        let v = z * frequency + shift.1;
+        perlin_2d([u, v], &Lapped { table: &field.table, cells: cells as isize })
+    }
+
+    /// `noise2` in three dimensions, y unclosed: the caves, the veins, the
+    /// dykes. `frequency` is across the ground and `vertical` up it.
+    pub(super) fn noise3(self, field: &Field, (x, y, z): (f64, f64, f64), frequency: f64, vertical: f64) -> f64 {
+        let frequency = self.frequency(frequency);
+        let (cells, across) = self.cells(frequency);
+        let lap = f64::from(self.circumference);
+        let u = (x.rem_euclid(lap) * across).rem_euclid(cells);
+        perlin_3d([u, y * vertical, z * frequency], &Lapped { table: &field.table, cells: cells as isize })
+    }
+
+    /// Fractal noise closed round the lap: the plane's `fbm`, octave for
+    /// octave, each octave its own whole number of cells.
+    pub(super) fn fbm(self, field: &Field, x: f64, z: f64, base_frequency: f64, octaves: u32) -> f64 {
+        let (mut sum, mut amplitude, mut frequency, mut total) = (0.0, 1.0, base_frequency, 0.0);
+        for _ in 0..octaves {
+            sum += self.noise2(field, x, z, frequency, (0.0, 0.0)) * amplitude;
+            total += amplitude;
+            amplitude *= 0.5;
+            frequency *= 2.0;
+        }
+        if total == 0.0 {
+            0.0
+        } else {
+            (sum / total).clamp(-1.0, 1.0)
+        }
+    }
+
+    /// The slow fields' fractal noise (`scale::far`) closed round the lap.
+    ///
+    /// **Not turned.** The plane's `far` turns each octave by its own angle so
+    /// that no octave's lattice lines run along the world's axes through the
+    /// origin, where every octave was shifted by whole cells and a great
+    /// river ran dead straight along z = 0. A turn mixes x into z, and a
+    /// field read along a turned axis is not periodic in x at all. Here the
+    /// octaves are shifted by **fractional** cells instead, each by its own
+    /// fraction, so no two octaves share a lattice line anywhere -- which was
+    /// the whole of what the turn was for. The origin is not where every
+    /// field is zero on a planet; nothing needs it to be, because a planet's
+    /// origin is searched for (`meridian_with_land`).
+    pub(super) fn far(self, field: &Field, gx: i32, gz: i32, spacing: f64, octaves: u32, persistence: f64, lattice: f64) -> f64 {
+        const FRACTIONS: [f64; 6] = [0.37, 0.71, 0.13, 0.53, 0.89, 0.29];
+        let (x, z) = (f64::from(gx), f64::from(gz));
+        let (mut sum, mut amplitude, mut total, mut stretch) = (0.0, 1.0, 0.0, 1.0);
+        for octave in 0..octaves {
+            let shift = lattice + f64::from(octave) * 31.0 + FRACTIONS[octave as usize % FRACTIONS.len()];
+            sum += self.noise2(field, x, z, stretch / spacing, (shift, -shift)) * amplitude;
+            total += amplitude;
+            amplitude *= persistence;
+            stretch *= 2.0;
+        }
+        (sum / total).clamp(-1.0, 1.0)
+    }
+
+    /// The x part of a wave's direction closed round the lap: the nearest
+    /// direction whose crests meet themselves after one lap.
+    ///
+    /// A straight wave `sin(2π f (x sin a + z cos a))` comes back to itself
+    /// after a lap only if `f sin a` is a whole number of waves a lap. The
+    /// landforms' river courses and the dunes are waves of this kind, and
+    /// this is what turns them by the least that closes them: on the Earth's
+    /// lap a great river's course moves by a few thousandths of a degree,
+    /// and on the smallest by a few degrees.
+    pub(super) fn closed_wavenumber(self, waves_per_block: f64) -> f64 {
+        let lap = f64::from(self.circumference);
+        (waves_per_block * lap).round() / lap
+    }
+}
+
+impl WorldGen {
+    /// The lap this world closes round, or `None` for a plane: every scale
+    /// but `Scale::Planet`.
+    pub(super) fn lap(&self) -> Option<Lap> {
+        self.lap
+    }
+
+    /// How big this world's planet is, or `None` for a world that is not one.
+    pub fn planet_size(&self) -> Option<PlanetSize> {
+        self.lap.map(Lap::size)
+    }
+
+    /// The length of this world's equator in blocks, or `None` for a plane.
+    ///
+    /// **The one number the server and the client need to close the world**:
+    /// a block x and the same x plus this are the same block, and the
+    /// server takes every position round it (`wrap_world_x`).
+    pub fn circumference(&self) -> Option<i32> {
+        self.lap.map(Lap::circumference)
+    }
+
+    /// A planet column taken round the lap before it is hashed; the column
+    /// itself on a plane. See the module note: **every hash of an x goes
+    /// through this or `wrap_cell`**, or whatever it rolls is one thing west
+    /// of the date line and another east of it.
+    #[inline]
+    pub(super) fn wrap_x(&self, x: i32) -> i32 {
+        match self.lap {
+            Some(lap) => lap.wrap(x),
+            None => x,
+        }
+    }
+
+    /// A cell index taken round the lap before it is hashed, for cells
+    /// `size` blocks wide; the index itself on a plane.
+    #[inline]
+    pub(super) fn wrap_cell(&self, cell: i32, size: i32) -> i32 {
+        match self.lap {
+            Some(lap) => lap.wrap_cell(cell, size),
+            None => cell,
+        }
+    }
+
+    /// The world's fractal noise: the plane's `fbm`, or the lap's on a
+    /// planet. Every `fbm` this generator reads goes through here, so an
+    /// older world reads exactly the arithmetic it always did.
+    #[inline]
+    pub(super) fn fbm(&self, field: &Field, x: f64, z: f64, base_frequency: f64, octaves: u32) -> f64 {
+        match self.lap {
+            Some(lap) => lap.fbm(field, x, z, base_frequency, octaves),
+            None => super::fbm(field, x, z, base_frequency, octaves),
+        }
+    }
+
+    /// A world x taken round the lap into the one range the server keeps
+    /// every position in: the planet's own x from nought to the
+    /// circumference, counted from this world's origin. The x itself in a
+    /// world that is not a planet.
+    ///
+    /// **The range ends at the date line**, which is where the generator's
+    /// lap closes (`planet_origin`), so the place where the numbers jump is
+    /// the one meridian a new player starts furthest from -- and the same
+    /// meridian a test, a scenario or a player who reads the coordinates can
+    /// find.
+    pub fn wrap_world_x(&self, x: f64) -> f64 {
+        match self.lap {
+            Some(lap) => {
+                let origin = f64::from(self.planet_origin.0);
+                (x + origin).rem_euclid(f64::from(lap.circumference())) - origin
+            }
+            None => x,
+        }
+    }
+
+    /// The closure of this world for the server and the client: the lap and
+    /// the range they keep positions in, or `Wrap::PLANE` for a world that is
+    /// not a planet. See `crate::wrap`.
+    pub fn wrap(&self) -> crate::wrap::Wrap {
+        match self.lap {
+            Some(lap) => crate::wrap::Wrap::round(lap.circumference(), -self.planet_origin.0),
+            None => crate::wrap::Wrap::PLANE,
+        }
+    }
+
+    /// `wrap_world_x` for a block column. In `i64` on the way, because a
+    /// column a few laps out plus the origin is past what an `i32` holds.
+    pub fn wrap_world_block_x(&self, x: i32) -> i32 {
+        match self.lap {
+            Some(lap) => {
+                let origin = i64::from(self.planet_origin.0);
+                ((i64::from(x) + origin).rem_euclid(i64::from(lap.circumference())) - origin) as i32
+            }
+            None => x,
+        }
+    }
+}
+
+impl WorldGen {
+    /// Where a planet's world is laid: its origin's meridian and row.
+    ///
+    /// **Half a lap from the date line, at the zone's latitude, on a low
+    /// coast** -- `meridian_with_land`'s search, from the meridian furthest
+    /// from the seam and never more than a quarter of a lap from it, so the
+    /// one meridian where the numbers jump is always on the far side of the
+    /// globe from a new player.
+    ///
+    /// **And then the parallels beside it**, a degree at a time to eight
+    /// either way, which a plane never needed: there the zone's row was
+    /// searched for four thousand kilometres, and a planet's whole quarter
+    /// lap can be one ocean -- measured, a medium planet of seed 1 had not
+    /// one dry sample along its temperate parallel for sixty-five kilometres
+    /// either side, and woke its player in the sea. Eight degrees keeps the
+    /// zone's promise (`spawn_quality` asks for its band besides), and only
+    /// past all of them is the whole lap searched, date line or not.
+    pub(super) fn landing(&self) -> (i32, i32) {
+        let Some(lap) = self.lap() else {
+            return self.planet_origin;
+        };
+        let home = lap.circumference() / 2;
+        let row = self.planet_origin.1;
+        if self.preset == super::Preset::Test {
+            return (home, row);
+        }
+        let reach = (lap.circumference() / 4).min(Self::MERIDIAN_REACH);
+        let step = |degrees: i32| row_of(lap, self.origin_degrees + degrees);
+        for off in 0..=8 {
+            for degrees in if off == 0 { vec![0] } else { vec![off, -off] } {
+                let row = step(degrees);
+                if let Some(x) = self.meridian_on_row(row, home, reach) {
+                    return (x, row);
+                }
+            }
+        }
+        match self.meridian_on_row(row, home, lap.circumference() / 2) {
+            Some(x) => (x, row),
+            None => (home, row),
+        }
+    }
+}
+
+/// The row a latitude is on a planet, in blocks north of the planet's own
+/// row zero (`PLANET_ORIGIN_DEGREES`), rounded to a whole chunk for
+/// `planet_origin_z`'s reason.
+pub(super) fn row_of(lap: Lap, degrees: i32) -> i32 {
+    let chunk = f64::from(crate::types::CHUNK_SIZE_Z as i32);
+    let blocks = f64::from(degrees - super::PLANET_ORIGIN_DEGREES) * lap.blocks_per_degree();
+    (blocks / chunk).round() as i32 * crate::types::CHUNK_SIZE_Z as i32
+}
+
+// ---------------------------------------------------------------------
+// The wind and the rain shadow
+// ---------------------------------------------------------------------
+
+/// Which way the prevailing wind of a latitude blows, as the east and north
+/// parts of where it is going -- not normalised: its length falls toward
+/// nought in the calm belts between two wind systems, the doldrums and the
+/// horse latitudes.
+///
+/// **The Earth's three cells**, because they are what puts the deserts and
+/// the forests where a player who knows the Earth expects them: the trade
+/// winds from the north-east (south-east in the south) between the equator
+/// and thirty degrees, the westerlies from the south-west (north-west)
+/// between thirty and sixty, and the polar easterlies beyond. Each blows a
+/// little toward the low that draws it -- the trades toward the equator, the
+/// westerlies toward the pole -- which is the `TILT` of every dune ridge.
+pub(super) fn prevailing_wind(degrees: f64) -> (f64, f64) {
+    let a = degrees.abs();
+    // +1 where the wind runs east, -1 where it runs west, through nought in
+    // the calm belts at thirty and sixty.
+    let east = -1.0 + 2.0 * smoothstep(26.0, 34.0, a) - 2.0 * smoothstep(56.0, 64.0, a);
+    // Equatorward in the easterlies, poleward in the westerlies: the same
+    // sign as `east` in the north, the opposite in the south.
+    let poleward = east * TILT;
+    (east, if degrees >= 0.0 { poleward } else { -poleward })
+}
+
+/// How far off due east or west the prevailing wind blows, as the tangent:
+/// about twenty-four degrees, the trades' north-easterly and the westerlies'
+/// south-westerly.
+const TILT: f64 = 0.45;
+
+/// How far upwind a range keeps the rain off the country behind it, in
+/// blocks, on the Earth's lap. **Four hundred and fifty kilometres**: the
+/// Earth's great shadow deserts -- the Atacama, Patagonia, the Gobi behind
+/// the Himalaya -- lie within a few hundred kilometres of the range that
+/// makes them. A smaller planet's reach is a twelfth of its lap at the most,
+/// so a shadow does not reach round a small world into the range's own
+/// windward side.
+const SHADOW_REACH: f64 = 450_000.0;
+
+/// How much drier a full shadow leaves the country behind a range, and how
+/// much wetter a windward slope is, in units of the humidity.
+///
+/// **A shadow worth four tenths** turns a temperate forest province into a
+/// steppe and a steppe into a desert -- one band, which is what a range does
+/// to the country behind it on the Earth: the Great Basin is a desert behind
+/// the forests of the Sierra, not a tundra. The windward share is smaller
+/// because the coast already does most of that work (`WorldGen::inland`).
+const SHADOW_DRYING: f64 = 0.4;
+const SHADOW_WETTING: f64 = 0.15;
+
+impl WorldGen {
+    /// The rain shadow at a column, in units of the humidity: positive is
+    /// drier, behind a range; negative is wetter, on its windward slope.
+    /// `here` is the column's own highland. On the slow lattice only
+    /// (`scale::SLOW_SHADOW`); see the module note for why the rain is
+    /// decided by the ground as well as by the latitude.
+    ///
+    /// **Three samples upwind, and the highest wins.** The highland field is
+    /// a belt a hundred kilometres wide and a thousand long, so one sample
+    /// at the full reach would step over a belt that lay half way; three
+    /// catch any belt the wind has crossed. Rejected: tracing the wind to
+    /// the coast and integrating the rain it lost on the way -- the right
+    /// model, and a hundred samples a lattice point for a field this coarse.
+    pub(super) fn rain_shadow(&self, gx: i32, gz: i32, here: f64) -> f64 {
+        let Some(lap) = self.lap() else {
+            return 0.0;
+        };
+        let (east, north) = prevailing_wind(self.degrees_north(gz));
+        let length = (east * east + north * north).sqrt();
+        if length < 1e-6 {
+            return 0.0;
+        }
+        let (east, north) = (east / length, north / length);
+        let reach = SHADOW_REACH.min(f64::from(lap.circumference()) / 12.0);
+        let mut upwind = 0.0f64;
+        for step in 1..=3 {
+            let d = reach * f64::from(step) / 3.0;
+            let (ux, uz) = ((f64::from(gx) - east * d) as i32, (f64::from(gz) - north * d) as i32);
+            upwind = upwind.max(self.highland_exact(ux, uz));
+        }
+        // **Scaled by how strong the wind is**: in a calm belt there is no
+        // prevailing wind to have a lee.
+        let lee = smoothstep(0.05, 0.35, upwind - here.max(super::scale::HIGHLAND_AT_HOME));
+        let windward = smoothstep(0.05, 0.3, here - upwind.max(super::scale::HIGHLAND_AT_HOME));
+        (SHADOW_DRYING * lee - SHADOW_WETTING * windward) * length.min(1.0)
+    }
+
+    /// The rain shadow at a column, off the lattice; nought on a plane.
+    pub(super) fn shadow_at(&self, gx: i32, gz: i32) -> f64 {
+        if self.lap().is_none() {
+            return 0.0;
+        }
+        self.slow_field(gx, gz, super::scale::SLOW_SHADOW)
+    }
+}
+
+// ---------------------------------------------------------------------
+// The polar caps
+// ---------------------------------------------------------------------
+
+/// Where the ice sheet begins and where it is whole, in degrees from the
+/// equator.
+///
+/// **Seventy-six to eighty**, past the tundra and the sea ice: the sea
+/// freezes for good further south than this on its own (`WorldGen::freezes`
+/// at the latitude's own cold), so the walk north is taiga, tundra, a frozen
+/// coast, and then the sheet -- the order the Earth's north has. The cap is
+/// a twentieth of every meridian, which on the Earth's lap is a thousand
+/// kilometres of ice and on the smallest planet a kilometre and a half.
+pub(super) const POLAR_CAP: (f64, f64) = (76.0, 80.0);
+
+/// How high the ice stands over the sea at the pole, in blocks. The sheet
+/// rises from the cap's edge to the pole, so walking toward it is a long
+/// climb into wind, not a wall.
+const ICE_DOME: f64 = 36.0;
+
+/// How deep the ice of the sheet goes under its snow, in blocks
+/// (`Biome::IceSheet`'s soil). Deep enough that a hole dug for shelter is a
+/// hole in ice, which is what a player who reached the cap has left to dig.
+pub(super) const ICE_DEPTH: i32 = 14;
+
+/// How much colder the air is on the cap than the latitude alone makes it,
+/// in units of the temperature. Enough that no weather province warms the
+/// sheet out of the coldest the climate has: the cap kills an unprepared
+/// player because it is the edge of the world (the module note).
+const POLAR_CHILL: f64 = 0.6;
+
+impl WorldGen {
+    /// How much of the polar cap a row is in, 0 .. 1; nought on a plane.
+    pub(super) fn polar_cap(&self, gz: i32) -> f64 {
+        if self.lap().is_none() {
+            return 0.0;
+        }
+        smoothstep(POLAR_CAP.0, POLAR_CAP.1, self.degrees_north(gz).abs())
+    }
+
+    /// How much colder the cap's air is: subtracted from the temperature.
+    pub(super) fn polar_chill(&self, gz: i32) -> f64 {
+        POLAR_CHILL * self.polar_cap(gz)
+    }
+
+    /// The ground with the ice sheet on it: lifted to a little over the sea
+    /// wherever the cap is -- a shelf over the ocean, a sheet over the land --
+    /// and domed toward the pole. The ground itself on a plane and south of
+    /// the cap.
+    pub(super) fn under_the_ice(&self, gz: i32, ground: f64) -> f64 {
+        let cap = self.polar_cap(gz);
+        if cap <= 0.0 {
+            return ground;
+        }
+        let pole = smoothstep(POLAR_CAP.1, 90.0, self.degrees_north(gz).abs());
+        let sheet = f64::from(super::SEA_LEVEL) + 2.0 + ICE_DOME * pole;
+        ground + (ground.max(sheet) - ground) * cap
+    }
+}
+
+// ---------------------------------------------------------------------
+// The sand seas
+// ---------------------------------------------------------------------
+
+/// How dry the rainfall a slow field promises has to be before the ground is
+/// a sand sea, and how much drier it is when the sea is whole: in the
+/// humidity's units, where the desert line is -0.22 (`DESERT_HUMIDITY`).
+///
+/// **Well inside the desert, and not at its edge.** Most of a real desert is
+/// gravel and rock -- the reg and the hamada -- and the dune seas are its
+/// driest cores: the Rub' al Khali, the Great Sand Sea, the Taklamakan behind
+/// its mountains. So the line is a tenth drier than the desert's own, and the
+/// rest of every desert is the sand-and-salt flat the generator always drew.
+const SAND_SEA: (f64, f64) = (-0.34, -0.5);
+
+/// How much of a sand sea a column has to be in before its biome is desert
+/// whatever else it would be, and its sand stays sand on a slip face
+/// (`land_biome`, `build_column_tile`): where a dune stands a twentieth of
+/// its full height, which is the first block of ridge a player sees.
+pub(super) const SAND_DESERT: f64 = 0.05;
+
+/// How much of the country's own small relief a whole sand sea buries:
+/// nine parts in ten of the hills, the grain and the roughness between the
+/// broad swell of the land and the dunes on it (`land_before_rivers`). Not
+/// all of it, because an erg lies over a country and not over a table: the
+/// long rises under it still show as a corridor that climbs.
+pub(super) const SAND_BURIES: f64 = 0.9;
+
+/// How far apart two crests of a dune field are, in blocks, how tall the
+/// tallest stands, and how the length of one wave is shared between the
+/// flat corridor, the long windward slope and the steep lee face.
+///
+/// **The lee is a slope of a half at the tallest crest, and no steeper**:
+/// fourteen blocks over twenty-nine columns. A sand face is steeper than that
+/// on the Earth -- the angle of repose is a little over thirty degrees -- but
+/// a body steps half a block (`geometry::PLAYER_STEP_HEIGHT`), and a slope of
+/// a half is the steepest the lips (`lips`) turn into a ramp of half steps.
+/// Steeper, and every lee face was a flight of jumps for a player and a wall
+/// for a horse; this way crossing the ridges is slow -- up a long climb and
+/// down a face, six times a kilometre -- and still a walk. Walking along a
+/// corridor between two ridges is flat ground. That difference is the
+/// decision the dunes are for.
+///
+/// The windward slope is a smoothstep over half the wave, at its steepest a
+/// quarter: the long climb a dune is from the side the wind comes from.
+const DUNE_SPACING: f64 = 160.0;
+const DUNE_HEIGHT: f64 = 14.0;
+const CORRIDOR: f64 = 0.32;
+const WINDWARD: f64 = 0.5;
+const LEE: f64 = 1.0 - CORRIDOR - WINDWARD;
+const _: () = assert!(DUNE_HEIGHT / (LEE * DUNE_SPACING) <= 0.5, "a dune's lee face steeper than a body can walk up");
+
+/// How far the crests wander from straight lines, in waves, and over what
+/// distance: enough that a ridge snakes and two neighbours touch now and
+/// then, never so much that a corridor closes into a hollow.
+const DUNE_WANDER: f64 = 0.2;
+const DUNE_WANDER_WAVELENGTH: f64 = 1_600.0;
+/// The length of a stretch of one ridge between two of its breaks, in
+/// blocks: where the crest field falls under its line the ridge is broken by
+/// a gap, and a gap is the way through for whoever finds it.
+const DUNE_CREST_WAVELENGTH: f64 = 420.0;
+
+/// One wave of a transverse dune with the wind blowing toward +x, 0 .. 1:
+/// the corridor, the windward climb, the brink, the slip face.
+fn dune_profile(f: f64) -> f64 {
+    if f < CORRIDOR {
+        0.0
+    } else if f < CORRIDOR + WINDWARD {
+        smoothstep(CORRIDOR, CORRIDOR + WINDWARD, f)
+    } else {
+        1.0 - (f - CORRIDOR - WINDWARD) / LEE
+    }
+}
+
+impl WorldGen {
+    /// How much of a sand sea a lattice point is in, 0 .. 1, from the slow
+    /// fields beside it (`slow_exact`).
+    ///
+    /// **From the slow fields alone, not from a column's own rain**, and
+    /// that is a choice about cost and about shape both. A column's
+    /// humidity is the local lobes and the coast on top of the province, and
+    /// asking it of every column of the world to decide whether to raise a
+    /// dune would add a fifth to the cost of a column; and a sand sea is a
+    /// country hundreds of kilometres across, not a patch of the mottle.
+    /// What it reads is the rain the province, the latitude, the shadow and
+    /// the depth of the continent promise, which is the dry core of a
+    /// desert -- and the biome under every dune is made desert to agree
+    /// (`land_biome`), so a ridge of sand never stands in a savanna.
+    pub(super) fn sand_sea_exact(&self, gz: i32, fields: &[f64; super::scale::SLOW_FIELDS]) -> f64 {
+        use super::scale::{
+            COAST_SHARE, INTERIOR_SHARE, INTERIOR_SPAN, RAIN_REGIONAL, SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SHADOW,
+            SLOW_WEATHER, WEATHER_REGIONAL,
+        };
+        let degrees = self.degrees_north(gz);
+        // The rain, as `humidity` reads it with the local lobes at their mean
+        // and the column well inland of its coast.
+        let inland = COAST_SHARE + INTERIOR_SHARE * (fields[SLOW_BASIN] / INTERIOR_SPAN).clamp(-1.0, 1.0);
+        let rain = RAIN_REGIONAL * fields[SLOW_RAIN] + super::along_latitude(&super::RAIN_BY_LATITUDE, degrees)
+            - super::CONTINENTALITY * inland
+            - fields[SLOW_SHADOW];
+        let dry = smoothstep(SAND_SEA.0, SAND_SEA.1, rain);
+        // Not frozen: a cold desert has dunes -- the Gobi's are -- but not
+        // under permanent snow.
+        let warmth = super::LATITUDE_WEIGHT * super::along_latitude(&super::WARMTH_BY_LATITUDE, degrees)
+            + (1.0 - super::LATITUDE_WEIGHT) * WEATHER_REGIONAL * fields[SLOW_WEATHER];
+        let thawed = smoothstep(super::FREEZING + 0.05, super::FREEZING + 0.25, warmth);
+        // A lowland or a basin: the sand gathers where the wind drops it,
+        // and a mountain country is where it is blown off.
+        let low = smoothstep(0.62, 0.5, fields[SLOW_HIGHLAND]);
+        // And land: a basin over the sea has no sand sea to have.
+        let land = smoothstep(0.0, 0.05, fields[SLOW_BASIN]);
+        dry * thawed * low * land
+    }
+
+    /// How much of a sand sea a column is in, 0 .. 1, off the lattice;
+    /// nought on a plane.
+    pub(super) fn sand_sea(&self, gx: i32, gz: i32) -> f64 {
+        if self.lap().is_none() {
+            return 0.0;
+        }
+        self.slow_field(gx, gz, super::scale::SLOW_SAND)
+    }
+
+    /// How tall the dunes stand on a column, in blocks: nought outside a sand
+    /// sea and on a plane, and at most `DUNE_HEIGHT` on the crest of the
+    /// tallest ridge.
+    ///
+    /// ## Why ridges across the wind, and how they close round the lap
+    ///
+    /// A sand sea under one prevailing wind piles its sand in **transverse
+    /// ridges** -- long crests at right angles to the wind, a long gentle
+    /// slope on the side it comes from and a steep slip face in the lee,
+    /// with flat corridors between -- and that is the shape here: a wave
+    /// along the wind, `dune_profile` each wave long, turned so its steep
+    /// face is downwind of the latitude's wind (`prevailing_wind`).
+    ///
+    /// The wave's phase is `x k + Φ(z)`: `k` is a whole number of waves a
+    /// lap (`Lap::closed_wavenumber`), so the ridges meet themselves across
+    /// the date line, and `Φ` tilts the crests by the wind's own north part
+    /// -- the integral of the tilt over the meridian, in closed form, so the
+    /// ridges swing smoothly from the trades' tilt to the westerlies' with
+    /// no seam where the belts change. Through the calm belts the steep face
+    /// changes sides, and there the profile is the mean of both ways round:
+    /// a symmetric ridge, which is what a dune with no one wind is.
+    ///
+    /// Rejected: **star dunes and barchans.** Both are real, and both are
+    /// the shapes of a sand sea where the wind is not one wind or the sand is
+    /// thin; the decision a transverse field puts in front of a player --
+    /// slow across, quick along -- is the one the owner asked for.
+    pub(super) fn dunes(&self, gx: i32, gz: i32, sand: f64) -> f64 {
+        let Some(lap) = self.lap() else {
+            return 0.0;
+        };
+        if sand <= 0.0 {
+            return 0.0;
+        }
+        let (x, z) = (f64::from(lap.wrap(gx)), f64::from(gz));
+        let degrees = self.degrees_north(gz);
+        let k = lap.closed_wavenumber(1.0 / DUNE_SPACING);
+        // Φ(z) = k TILT ∫ tanh(lat / 15°) dz, with dz = blocks_per_degree dlat.
+        let tilt = k * TILT * lap.blocks_per_degree() * 15.0 * (degrees / 15.0).cosh().ln();
+        let wander =
+            DUNE_WANDER * lap.noise2(&self.warp_noise, x, z, 1.0 / DUNE_WANDER_WAVELENGTH, (71_003.0, -52_211.0));
+        let f = (x * k + tilt + wander).rem_euclid(1.0);
+        let (east, _) = prevailing_wind(degrees);
+        let east = east.clamp(-1.0, 1.0);
+        let profile = 0.5 * (1.0 + east) * dune_profile(f) + 0.5 * (1.0 - east) * dune_profile(1.0 - f);
+        let crest = smoothstep(
+            -0.6,
+            0.2,
+            lap.noise2(&self.grain_noise, x, z, 1.0 / DUNE_CREST_WAVELENGTH, (-33_107.0, 18_119.0)),
+        );
+        DUNE_HEIGHT * sand.min(1.0) * crest * profile
+    }
+}
+
+// ---------------------------------------------------------------------
+// The overview
+// ---------------------------------------------------------------------
+
+/// One cell of a planet's overview (`WorldGen::planet_overview`): what the
+/// planet is like round one point of a latitude-longitude grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanetCell {
+    /// Degrees north of the equator, -90 .. 90, at the middle of the cell.
+    pub latitude: f32,
+    /// Degrees east of the planet's prime meridian, -180 .. 180. The date
+    /// line, where the lap closes, is ±180; a new world's origin is near 0.
+    pub longitude: f32,
+    /// The ground's height in blocks, rivers and lakes left out. The sea is
+    /// at `SEA_LEVEL`.
+    pub height: i32,
+    /// Whether the ground stands above the sea.
+    pub land: bool,
+    /// What the generator would classify the point as -- the same
+    /// classifier the chunks use, on the overview's height.
+    pub biome: super::Biome,
+    /// The climate at sea level, each 0 .. 1 as `climate_column` gives it:
+    /// polar to equatorial, and arid to rainforest.
+    pub temperature: f32,
+    pub rainfall: f32,
+}
+
+/// A planet's overview: `rows` rows from the north pole to the south, each
+/// `columns` cells from the date line east round to it again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanetMap {
+    pub columns: usize,
+    pub rows: usize,
+    /// Row by row, north first; `at` reads one.
+    pub cells: Vec<PlanetCell>,
+}
+
+impl PlanetMap {
+    /// The cell in a column (west to east) and a row (north to south).
+    pub fn at(&self, column: usize, row: usize) -> &PlanetCell {
+        &self.cells[row * self.columns + column]
+    }
+}
+
+impl WorldGen {
+    /// **A coarse map of the whole planet, without making a chunk.** For
+    /// the view from orbit, for choosing where to land and for laying out the
+    /// names of places: on a grid of `columns` by `rows` cells of latitude and
+    /// longitude, each cell's height, land or sea, biome, temperature and
+    /// rainfall. `None` for a world that is not a planet.
+    ///
+    /// ## What it reads, and what it leaves out
+    ///
+    /// Each cell is one column of the planet, read exactly as a chunk reads
+    /// it up to the rivers: the oceans, the continents, the mountain belts,
+    /// the landforms, the climate provinces, the latitude, the rain shadow,
+    /// the sand seas and the ice. **Left out are the rivers and the lakes**,
+    /// which are tens to hundreds of metres across and invisible at any
+    /// grid this is asked for, and which are most of what a column costs.
+    /// The biome is the real classifier run on that height, so a cell says
+    /// desert where a player standing there would see desert.
+    ///
+    /// ## What it costs
+    ///
+    /// Each column's slow fields are read exactly, not from the tiles the
+    /// generator interpolates them out of (`with_exact_slow`): a tile is
+    /// twenty-five lattice points of every slow field, and an overview asks
+    /// one column in every few hundred kilometres, so building the tile round
+    /// each would cost twenty-five times the answer. See
+    /// `the_planet_overview_is_quick` for the measurement.
+    ///
+    /// The rows are shared out across threads, which is safe for the reason
+    /// every generator thread is: the caches are per thread.
+    ///
+    /// ## Coordinates
+    ///
+    /// A cell's world column is `world_column_at(latitude, longitude)`, and
+    /// back with `coordinates_of`; a landing site chosen off this map is a
+    /// world column, a spawn the server can put a player at.
+    pub fn planet_overview(&self, columns: usize, rows: usize) -> Option<PlanetMap> {
+        let lap = self.lap()?;
+        let (columns, rows) = (columns.max(1), rows.max(1));
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(rows);
+        let band = rows.div_ceil(threads);
+        let mut cells = vec![None; columns * rows];
+        std::thread::scope(|scope| {
+            for (index, out) in cells.chunks_mut(band * columns).enumerate() {
+                scope.spawn(move || {
+                    for (at, slot) in out.iter_mut().enumerate() {
+                        let row = index * band + at / columns;
+                        let column = at % columns;
+                        let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+                        let longitude = -180.0 + (column as f64 + 0.5) * 360.0 / columns as f64;
+                        *slot = Some(self.overview_cell(lap, latitude, longitude));
+                    }
+                });
+            }
+        });
+        Some(PlanetMap { columns, rows, cells: cells.into_iter().map(|cell| cell.expect("every cell is filled")).collect() })
+    }
+
+    /// One cell of the overview. See `planet_overview`.
+    fn overview_cell(&self, lap: Lap, latitude: f64, longitude: f64) -> PlanetCell {
+        let (px, pz) = planet_column(lap, latitude, longitude);
+        let normalise = |v: f64| (((v + 1.0) * 0.5).clamp(0.0, 1.0)) as f32;
+        let (height, temperature, rainfall) = self.with_exact_slow(px, pz, || {
+            let (ground, _) = self.land_before_rivers(px, pz);
+            (ground.round() as i32, self.temperature(px, pz), self.humidity(px, pz))
+        });
+        let height = height.clamp(super::MIN_HEIGHT, super::MAX_HEIGHT);
+        let biome = self.with_exact_slow(px, pz, || self.biome_from(px, pz, height));
+        PlanetCell {
+            latitude: latitude as f32,
+            longitude: longitude as f32,
+            height,
+            land: height > super::SEA_LEVEL,
+            biome,
+            temperature: normalise(temperature),
+            rainfall: normalise(rainfall),
+        }
+    }
+
+    /// The world column at a latitude and longitude of this planet, or
+    /// `None` for a world that is not one. The inverse of `coordinates_of`.
+    pub fn world_column_at(&self, latitude: f64, longitude: f64) -> Option<(i32, i32)> {
+        let lap = self.lap()?;
+        let (px, pz) = planet_column(lap, latitude, longitude);
+        Some(self.wrap_off_planet(px, pz))
+    }
+
+    /// Where on this planet a world column is: degrees north and degrees
+    /// east of the prime meridian, the date line at ±180. `None` for a
+    /// world that is not a planet.
+    pub fn coordinates_of(&self, gx: i32, gz: i32) -> Option<(f64, f64)> {
+        let lap = self.lap()?;
+        let (px, pz) = self.on_planet(gx, gz);
+        let longitude = f64::from(lap.wrap(px)) / f64::from(lap.circumference()) * 360.0 - 180.0;
+        Some((self.degrees_north(pz), longitude))
+    }
+
+    /// A planet column back in this world's coordinates, taken round the lap
+    /// into the range the server keeps positions in (`wrap_world_x`).
+    pub(super) fn wrap_off_planet(&self, px: i32, pz: i32) -> (i32, i32) {
+        let (x, z) = self.off_planet(px, pz);
+        (self.wrap_world_block_x(x), z)
+    }
+}
+
+/// The planet column at a latitude and longitude: x from the date line,
+/// z from the planet's own row zero (`PLANET_ORIGIN_DEGREES`).
+fn planet_column(lap: Lap, latitude: f64, longitude: f64) -> (i32, i32) {
+    let x = ((longitude + 180.0) / 360.0 * f64::from(lap.circumference())).floor() as i32;
+    let z = ((latitude - f64::from(super::PLANET_ORIGIN_DEGREES)) * lap.blocks_per_degree()).round() as i32;
+    (lap.wrap(x), z)
+}
+
+use super::smoothstep;

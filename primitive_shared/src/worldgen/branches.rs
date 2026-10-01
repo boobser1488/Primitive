@@ -1105,7 +1105,7 @@ impl WorldGen {
         let Some(spacing) = sapling_spacing(biome) else {
             return false;
         };
-        hash2(gx, gz, self.seed.wrapping_add(0x5A_9119)).is_multiple_of(spacing)
+        hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5A_9119)).is_multiple_of(spacing)
     }
 
     /// Saplings, including the ones rooted just outside this chunk. See
@@ -1171,7 +1171,12 @@ impl WorldGen {
                     continue;
                 }
                 // The server's variant, so it can grow what it finds here.
-                let variant = young_tree_variant(gx, gz);
+                // **On a planet, at the column the server knows it by** --
+                // the world's own, taken round the lap -- because the server
+                // asks with that and nothing else, and the planet's own x is
+                // half a lap from it (`WorldGen::wrap_world_x`).
+                let (vx, vz) = if self.lap().is_some() { self.wrap_off_planet(gx, gz) } else { (gx, gz) };
+                let variant = young_tree_variant(vx, vz);
                 let rise = |dx: i32, dz: i32| columns.at(lx + dx, lz + dz).height - ground;
                 let (log, leaves) = biome.tree_wood();
                 for ((dx, dy, dz), id) in in_bark(sapling_cells(variant, leaves, rise), log) {
