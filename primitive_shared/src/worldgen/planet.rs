@@ -550,18 +550,13 @@ impl WorldGen {
     /// world that is not a planet.
     ///
     /// **The range ends at the date line**, which is where the generator's
-    /// lap closes (`planet_origin`), so the place where the numbers jump is
+    /// lap closes (`planet_origin`) moved to the chunk edge west of it
+    /// (`Wrap::round` says why), so the place where the numbers jump is
     /// the one meridian a new player starts furthest from -- and the same
     /// meridian a test, a scenario or a player who reads the coordinates can
     /// find.
     pub fn wrap_world_x(&self, x: f64) -> f64 {
-        match self.lap {
-            Some(lap) => {
-                let origin = f64::from(self.planet_origin.0);
-                (x + origin).rem_euclid(f64::from(lap.circumference())) - origin
-            }
-            None => x,
-        }
+        self.wrap().wrap(x)
     }
 
     /// The closure of this world for the server and the client: the lap and
@@ -574,16 +569,9 @@ impl WorldGen {
         }
     }
 
-    /// `wrap_world_x` for a block column. In `i64` on the way, because a
-    /// column a few laps out plus the origin is past what an `i32` holds.
+    /// `wrap_world_x` for a block column.
     pub fn wrap_world_block_x(&self, x: i32) -> i32 {
-        match self.lap {
-            Some(lap) => {
-                let origin = i64::from(self.planet_origin.0);
-                ((i64::from(x) + origin).rem_euclid(i64::from(lap.circumference())) - origin) as i32
-            }
-            None => x,
-        }
+        self.wrap().wrap_block(x)
     }
 }
 
@@ -909,6 +897,24 @@ impl WorldGen {
         // And land: a basin over the sea has no sand sea to have.
         let land = smoothstep(0.0, 0.05, fields[SLOW_BASIN]);
         dry * thawed * low * land
+    }
+
+    /// How much of a sand sea a world column is in, 0 .. 1; nought on a plane.
+    /// Public for the tools that photograph the dunes and for a view from
+    /// orbit that wants to draw an erg as an erg.
+    pub fn sand_sea_at(&self, gx: i32, gz: i32) -> f64 {
+        let (px, pz) = self.on_planet(gx, gz);
+        self.sand_sea(px, pz)
+    }
+
+    /// Which way the prevailing wind of a world row blows, as the east and
+    /// north parts of where it goes (`prevailing_wind`); `None` on a plane,
+    /// whose latitude is not a planet's. Public for the weather, which
+    /// carries its own wind today and could lean it on this.
+    pub fn prevailing_wind_at(&self, gz: i32) -> Option<(f64, f64)> {
+        self.lap()?;
+        let (_, pz) = self.on_planet(0, gz);
+        Some(prevailing_wind(self.degrees_north(pz)))
     }
 
     /// How much of a sand sea a column is in, 0 .. 1, off the lattice;

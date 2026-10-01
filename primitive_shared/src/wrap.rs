@@ -65,10 +65,27 @@ impl Wrap {
     pub const PLANE: Wrap = Wrap { lap: None, blocks: 0, west: 0 };
 
     /// A world closed round `circumference` blocks, whose range runs from
-    /// `west` to one short of `west + circumference`. Both whole chunks.
+    /// `west` -- moved west to the nearest chunk edge -- to one short of a lap
+    /// east of it.
+    ///
+    /// **The range begins on a chunk edge**, whatever `west` was asked for.
+    /// The date line is bookkeeping and can sit anywhere, but a line through
+    /// the middle of a chunk makes that chunk two: the server keeps the
+    /// blocks east of the line a lap west, in another chunk, while the chunk
+    /// it sends whole still names them where they were. A block set a stride
+    /// over the line then went to a chunk the client was never sent, and the
+    /// walk-over scenario waited for it in vain. Fifteen blocks either way
+    /// moves nothing on the ground; the generator's own origin is untouched.
     pub fn round(circumference: i32, west: i32) -> Wrap {
-        debug_assert!(circumference > 0 && circumference % crate::types::CHUNK_SIZE_X as i32 == 0);
-        Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west }
+        let size = crate::types::CHUNK_SIZE_X as i32;
+        debug_assert!(circumference > 0 && circumference % size == 0);
+        Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west: west.div_euclid(size) * size }
+    }
+
+    /// The west end of the range every x is kept in: the date line, in the
+    /// world's own coordinates. Nought on a plane, which has none.
+    pub fn west(self) -> i32 {
+        self.west
     }
 
     /// Whether the world closes at all.
@@ -109,7 +126,7 @@ impl Wrap {
         match self.lap {
             Some(_) => {
                 let size = crate::types::CHUNK_SIZE_X as i32;
-                let (west, round) = (i64::from(self.west / size), i64::from(self.blocks / size));
+                let (west, round) = (i64::from(self.west.div_euclid(size)), i64::from(self.blocks / size));
                 ((i64::from(cx) - west).rem_euclid(round) + west) as i32
             }
             None => cx,
@@ -162,6 +179,45 @@ impl Wrap {
     /// y and z as they are.
     pub fn beside(self, p: (f64, f64, f64), to: (f64, f64, f64)) -> (f64, f64, f64) {
         (self.near(p.0, to.0), p.1, p.2)
+    }
+
+    /// `list`, and beside it a copy a lap over of everything in it within
+    /// `reach` of either end of the range: what a system that measures
+    /// every one of its things against every player is handed instead of the
+    /// players.
+    ///
+    /// **Why copies and not a short-way-round distance at every site.** The
+    /// animals alone measure a player from fifty places -- to flee, to
+    /// follow, to smell, to forget -- each a plain subtraction of two kept
+    /// positions. A horse that trotted over the date line under its rider was
+    /// a lap from him by every one of them, and was forgotten as a wild
+    /// animal nobody was near, rider and all. With a copy of every player
+    /// near the line a lap over, the nearest copy is beside the animal
+    /// whichever end it is at, and the fifty subtractions are right as
+    /// written -- and so is the fifty-first, which nobody will remember to
+    /// write the short way. Borrowed, with no copy made, on a plane and
+    /// whenever nobody is near the line.
+    pub fn with_copies_over_the_line<'a, T: Clone>(
+        self,
+        list: &'a [T],
+        reach: f64,
+        x: impl Fn(&T) -> f64,
+        moved: impl Fn(&T, f64) -> T,
+    ) -> std::borrow::Cow<'a, [T]> {
+        let Some(lap) = self.lap else {
+            return std::borrow::Cow::Borrowed(list);
+        };
+        let (west, east) = (f64::from(self.west), f64::from(self.west) + lap);
+        let near_line = |item: &T| x(item) < west + reach || x(item) > east - reach;
+        if !list.iter().any(near_line) {
+            return std::borrow::Cow::Borrowed(list);
+        }
+        let mut all = list.to_vec();
+        for item in list.iter().filter(|item| near_line(item)) {
+            let at = x(item);
+            all.push(moved(item, if at < west + reach { at + lap } else { at - lap }));
+        }
+        std::borrow::Cow::Owned(all)
     }
 
     /// The Chebyshev distance between two chunks, the short way round.
@@ -218,6 +274,38 @@ mod tests {
         // leave it, still has the copy beside them.
         let far = east_edge + 3.0 * f64::from(LAP);
         assert!((w.near(animal, far) - (far + 2.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_date_line_never_runs_through_a_chunk() {
+        // Asked for a line seven blocks into a chunk, the range starts at
+        // that chunk's west edge, and every column of every chunk wraps to
+        // columns of one chunk.
+        let w = Wrap::round(LAP, WEST + 7);
+        assert_eq!(w.west(), WEST);
+        for cx in [WEST / 16 - 1, WEST / 16, (WEST + LAP) / 16 - 1, (WEST + LAP) / 16] {
+            let chunks: std::collections::HashSet<i32> =
+                (0..16).map(|lx| w.wrap_block(cx * 16 + lx).div_euclid(16)).collect();
+            assert_eq!(chunks.len(), 1, "chunk {cx} is cut by the line");
+            assert_eq!(chunks.into_iter().next(), Some(w.wrap_chunk(cx)));
+        }
+    }
+
+    #[test]
+    fn a_player_by_the_date_line_has_a_copy_beside_whatever_is_over_it() {
+        let w = round();
+        let east_edge = f64::from(WEST + LAP) - 3.0;
+        let players = [(1u8, east_edge), (2u8, 0.0)];
+        let with = w.with_copies_over_the_line(&players, 100.0, |p| p.1, |p, x| (p.0, x));
+        assert_eq!(with.len(), 3, "{with:?}");
+        // An animal two blocks over the line, at the west end of the range.
+        let animal = f64::from(WEST) + 2.0;
+        let nearest = with.iter().filter(|p| p.0 == 1).map(|p| (p.1 - animal).abs()).fold(f64::MAX, f64::min);
+        assert!((nearest - 5.0).abs() < 1e-9, "the player's nearest copy is {nearest} from the animal");
+        // Nobody near the line: the list itself, not a copy.
+        let far = [(1u8, 0.0)];
+        assert!(matches!(w.with_copies_over_the_line(&far, 100.0, |p| p.1, |p, x| (p.0, x)), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(Wrap::PLANE.with_copies_over_the_line(&players, 100.0, |p| p.1, |p, x| (p.0, x)), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]

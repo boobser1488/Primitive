@@ -169,6 +169,9 @@ async fn run_connection(
     // is welded in place and dying does not help. See
     // `World::safe_position`.
     let start = ctx.world.safe_position(restored.position);
+    // In the server's range on a planet, whatever the profile said: a body
+    // saved before its x was taken round the lap is the same body.
+    let start = (ctx.world.wrap().wrap(start.0), start.1, start.2);
 
     let (tx, mut rx) = mpsc::channel::<Outgoing>(ctx.settings.outgoing_queue_capacity);
     let (chunk_tx, chunk_rx) = mpsc::channel::<ChunkPos>(ctx.settings.chunk_queue_capacity);
@@ -185,7 +188,8 @@ async fn run_connection(
             ctx.settings.anticheat.clone(),
             ctx.settings.view_distance_chunks,
             start,
-        ),
+        )
+        .with_wrap(ctx.world.wrap()),
     );
     player.uuid = Some(restored.uuid);
     {
@@ -255,6 +259,7 @@ async fn run_connection(
         time_of_day: ctx.clock.time_of_day(),
         world_days: ctx.clock.world_days(),
         day_length_seconds: ctx.settings.day_length_seconds,
+        planet: ctx.world.planet_size(),
     });
 
     // **A death the server never finished**, finished now: a body saved
@@ -496,8 +501,14 @@ async fn read_loop(
     handle: Arc<PlayerHandle>,
     read_half: &mut tokio::net::tcp::OwnedReadHalf,
 ) -> Result<(), NetError> {
+    // **On a planet, every x a client names is taken into the server's own
+    // range at the door** (`primitive_shared::wrap`), before the rate limit,
+    // the anticheat or any handler reads it: a client walks on past the date
+    // line in numbers that keep growing, and the chest it opens there is the
+    // chest every other player opens at the same place.
+    let wrap = ctx.world.wrap();
     loop {
-        let msg: ClientMessage = match read_message(read_half).await {
+        let mut msg: ClientMessage = match read_message(read_half).await {
             Ok(m) => m,
             Err(NetError::Io(e))
                 if matches!(
@@ -511,6 +522,7 @@ async fn read_loop(
             }
             Err(e) => return Err(e),
         };
+        msg.wrap_into(wrap);
 
         ctx.metrics.messages_in.fetch_add(1, Ordering::Relaxed);
         handle.touch();
@@ -2571,14 +2583,19 @@ async fn chunk_pump(
                 state.position
             };
             let at = ChunkPos::from_world(px, pz);
+            let wrap = ctx.world.wrap();
             ctx.chunks.request_many(waiting.iter().map(|&pos| {
                 // Widened *before* the subtraction, not after. `pos` is
                 // the client's number, and `(pos.x - at.x) as i64`
                 // overflowed the i32 first and only then widened the
                 // wreckage -- a panic on this task in a debug build, and
                 // a nonsense sort key in release.
+                //
+                // East the short way round on a planet (`wrap::near_chunk`):
+                // the chunk just over the date line is next to the player,
+                // not a lap from them at the back of the queue.
                 let (dx, dz) = (
-                    pos.x as i64 - at.x as i64,
+                    wrap.near_chunk(pos.x, at.x) as i64 - at.x as i64,
                     pos.z as i64 - at.z as i64,
                 );
                 (pos, dx * dx + dz * dz)
@@ -2692,18 +2709,22 @@ async fn chunk_pump(
         if last_pruned_chunk != Some(player_chunk) {
             last_pruned_chunk = Some(player_chunk);
             let keep = ctx.settings.view_distance_chunks + 2;
+            // The short way round on a planet, for the sort's reason above:
+            // measured the long way, every chunk over the date line was a lap
+            // off and pruned the tick it was sent.
+            let wrap = ctx.world.wrap();
             // Requests for terrain the player has walked away from.
             // Dropped rather than served: the client stopped wanting
             // them the moment they left its own radius, and a pump that
             // kept a walking player's whole trail on its list would
             // spend every tick sending chunks nobody is going to draw.
-            waiting.retain(|pos| player_chunk.chebyshev_distance(*pos) <= keep);
+            waiting.retain(|pos| wrap.chunk_distance(player_chunk, *pos) <= keep);
             let stale: Vec<ChunkPos> = {
                 let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                 state
                     .loaded_chunks
                     .iter()
-                    .filter(|pos| player_chunk.chebyshev_distance(**pos) > keep)
+                    .filter(|pos| wrap.chunk_distance(player_chunk, **pos) > keep)
                     .copied()
                     .collect()
             };

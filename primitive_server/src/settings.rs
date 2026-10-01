@@ -37,10 +37,19 @@ pub struct ServerSettings {
     /// `Scale::Regional` -- the field's own default, not the struct's: a
     /// server upgraded under an existing world keeps the ground its players
     /// built on, and a server writing its first settings file writes the
-    /// newest generator's (`Scale::Landforms`). Not something to change under a world with edits in it, for
+    /// newest generator's (`Scale::Planet`; see `load`). Not something to change under a world with edits in it, for
     /// the seed's reason.
     #[serde(default = "primitive_shared::worldgen::Scale::unrecorded")]
     pub world_scale: primitive_shared::worldgen::Scale,
+    /// How big the planet is, for a world at `Scale::Planet`; read by no
+    /// other scale. See `worldgen::PlanetSize`.
+    ///
+    /// Beside the scale for the scale's reason, and like it not something
+    /// to change under a world with edits in it: the same buildings on a
+    /// lap of another length stand in another country. A file without it
+    /// is the Earth's, which is also the default size of a new planet.
+    #[serde(default)]
+    pub world_planet: primitive_shared::worldgen::PlanetSize,
     /// Hard cap on simultaneous players. Beyond this, new connections are
     /// answered with `Rejected(ServerFull)` instead of being silently
     /// dropped, so the client can say something useful.
@@ -239,6 +248,7 @@ impl Default for ServerSettings {
             world_preset: primitive_shared::worldgen::Preset::Normal,
             world_zone: primitive_shared::worldgen::Zone::Temperate,
             world_scale: primitive_shared::worldgen::Scale::Landforms,
+            world_planet: primitive_shared::worldgen::PlanetSize::default(),
             max_players: 256,
 
             tick_rate_hz: 20.0,
@@ -313,7 +323,13 @@ impl ServerSettings {
                 }
             },
             Err(_) => {
-                let settings = Self::default();
+                // **A server writing its first settings file makes a
+                // planet**, the scale of every new world (`Scale::Planet`).
+                // Not `Default`, which is the world every server test was
+                // written against and stays the landforms' plane: a test of
+                // a raft or a chest is not a test of the date line.
+                let settings = Self { world_scale: primitive_shared::worldgen::Scale::Planet, ..Self::default() };
+
                 if let Ok(text) = toml::to_string_pretty(&settings) {
                     if std::fs::write(SETTINGS_PATH, text).is_ok() {
                         println!("wrote default {SETTINGS_PATH}");

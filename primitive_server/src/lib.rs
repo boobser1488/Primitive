@@ -730,6 +730,12 @@ impl Server {
     /// is exactly the machinery a test of something else does not want
     /// to have to satisfy.
     pub fn place_block(&self, x: i32, y: i32, z: i32, block: primitive_shared::types::BlockId) {
+        // Into the range first on a planet: the chunk loaded below is the
+        // one `set_block` writes to only if both name the same x, and a
+        // block placed a stride past the date line was cached a lap away
+        // from where `set_block` then looked -- the edit refused, and the
+        // scenario waiting for it waited twenty seconds for nothing.
+        let x = self.ctx.world.wrap().wrap_block(x);
         let (chunk_pos, _, _) = ChunkPos::from_global(x, z);
         // Loaded first, because `set_block` only updates a chunk that is
         // already cached -- and everything that *reads* a block outside
@@ -1598,11 +1604,12 @@ pub fn test_context(settings: ServerSettings, options: RunOptions) -> Arc<Contex
 }
 
 fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Result<Arc<Context>> {
-    let world = Arc::new(World::with_scale(
+    let world = Arc::new(World::with_planet(
         settings.world_seed,
         settings.world_preset,
         settings.world_zone,
         settings.world_scale,
+        settings.world_planet,
         settings.max_cached_chunks,
     ));
     let world_dir = if settings.world_dir.trim().is_empty() {
@@ -3367,7 +3374,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                 .chain(rafts.states())
                 .chain(arrows.states())
                 .collect();
-            players::EntityGrid::build(states, radius)
+            players::EntityGrid::build(states, radius).with_wrap(ctx.world.wrap())
         };
 
         if !handles.is_empty() {
@@ -3382,7 +3389,7 @@ async fn tick_loop(ctx: Arc<Context>) {
             // of every player being compared against every other. See
             // `InterestGrid` for the arithmetic that made this worth
             // doing.
-            let grid = players::InterestGrid::build(states, radius);
+            let grid = players::InterestGrid::build(states, radius).with_wrap(ctx.world.wrap());
 
             for handle in &handles {
                 let origin = {
@@ -3515,7 +3522,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                             yaw,
                             |x, y, z| ctx.world.cached_block(x, y, z),
                         ),
-                        None => head_under_water_at(&ctx, primitive_shared::geometry::narrow(position), eye_height),
+                        None => head_under_water_at(&ctx, position, eye_height),
                     };
                     // ...and whether the water is past the waist, which is
                     // what everybody else draws them by. See
@@ -3827,7 +3834,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                         // down -- because a client that said "I am not
                         // swimming" would otherwise cross an ocean for
                         // nothing. See `survival::Effort::swimming`.
-                        swimming: head_under_water(&ctx, primitive_shared::geometry::narrow(state.position)),
+                        swimming: head_under_water(&ctx, state.position),
                     };
                     state.vitals.digest(effort, tick_duration.as_secs_f32())
                 };
@@ -5560,7 +5567,7 @@ pub fn run_command(
                 f64::from(ctx.world.standing_height(gx, gz)),
                 f64::from(gz) + 0.5,
             );
-            teleport(&handle, x as f32, y as f32, z as f32, "teleported");
+            teleport(&handle, x, y, z, "teleported");
             vec![format!(
                 "teleported to {} at ({x:.0}, {y:.0}, {z:.0}), {} chunks away",
                 wanted.name(),
@@ -6548,15 +6555,21 @@ impl Crafts {
 /// cent at the top of a full cell that is water and does not look like
 /// it -- which is the part that took a player drowning on the sea floor
 /// to find. See `fluid::covers_with_above`.
-pub(crate) fn head_under_water(ctx: &Arc<Context>, feet: (f32, f32, f32)) -> bool {
+pub(crate) fn head_under_water(ctx: &Arc<Context>, feet: (f64, f64, f64)) -> bool {
     head_under_water_at(ctx, feet, primitive_shared::geometry::EYE_HEIGHT)
 }
 
 /// `head_under_water` for a head `eye_height` over the feet: a crawling
 /// body's is `downed::CRAWL_EYE`, and asking at a standing one is how a
 /// downed player lay in shallow water without drowning.
-pub(crate) fn head_under_water_at(ctx: &Arc<Context>, feet: (f32, f32, f32), eye_height: f32) -> bool {
-    let eye = (feet.0, feet.1 + eye_height, feet.2);
+///
+/// **The feet in `f64`**, as they are kept: the cell the eye is in is a
+/// floor of the position, and an `f32` a few million blocks out -- the far
+/// side of an Earth-sized planet -- rounds to the next column as often as
+/// not, which is a player drowning in the air beside a pool or breathing
+/// under it.
+pub(crate) fn head_under_water_at(ctx: &Arc<Context>, feet: (f64, f64, f64), eye_height: f32) -> bool {
+    let eye = (feet.0, feet.1 + f64::from(eye_height), feet.2);
     let cell = (
         eye.0.floor() as i32,
         eye.1.floor() as i32,
@@ -6569,7 +6582,7 @@ pub(crate) fn head_under_water_at(ctx: &Arc<Context>, feet: (f32, f32, f32), eye
                 .world
                 .cached_block(cell.0, cell.1 + 1, cell.2)
                 .unwrap_or(primitive_shared::types::BLOCK_AIR);
-            primitive_shared::fluid::covers_with_above(block, above, eye.1 - eye.1.floor())
+            primitive_shared::fluid::covers_with_above(block, above, (eye.1 - eye.1.floor()) as f32)
         })
 }
 
@@ -15317,24 +15330,32 @@ pub(crate) fn set_flight(
 /// Server-authoritative reposition. Reuses `PositionCorrection`, which
 /// the client already obeys unconditionally, so no new message type and
 /// no new client code path is needed for teleports.
-fn teleport(handle: &Arc<players::PlayerHandle>, x: f32, y: f32, z: f32, why: &str) {
-    {
+///
+/// **`f64` in, as every position is kept** (`PROTOCOL_VERSION`'s
+/// fifty-seven): a `/tp` to the far side of an Earth-sized planet is twenty
+/// million blocks out, where an `f32` has a gap of two between its
+/// neighbours, and the place a player was sent was the even column beside
+/// the one asked for. Callers holding an `f32` still pass it.
+///
+/// **And taken into the world's range on a planet** (`primitive_shared::
+/// wrap`), with the lap the anticheat already holds: a `/tp` past the date
+/// line is a `/tp` to the place a lap back.
+fn teleport(handle: &Arc<players::PlayerHandle>, x: impl Into<f64>, y: impl Into<f64>, z: impl Into<f64>, why: &str) {
+    let (x, y, z) = (x.into(), y.into(), z.into());
+    let x = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.position = (f64::from(x), f64::from(y), f64::from(z));
+        let x = state.anticheat.wrap().wrap(x);
+        state.position = (x, y, z);
         // Tell the anti-cheat too, or the jump it just authorised looks
         // exactly like the teleport hack it exists to catch.
-        state.anticheat.reset_to((f64::from(x), f64::from(y), f64::from(z)));
+        state.anticheat.reset_to((x, y, z));
         // And the fall tracker, or being moved downwards -- by `/tp`, by
         // a plugin, or by a rubber-band correction -- arrives as fall
         // damage for a fall that never happened.
         state.vitals.clear_fall();
-    }
-    handle.send(ServerMessage::PositionCorrection {
-        x: f64::from(x),
-        y: f64::from(y),
-        z: f64::from(z),
-        reason: why.to_string(),
-    });
+        x
+    };
+    handle.send(ServerMessage::PositionCorrection { x, y, z, reason: why.to_string() });
 }
 
 /// Reads operator commands from the server's own stdin.
@@ -16903,7 +16924,7 @@ fn hold_the_held(ctx: &Arc<Context>, holds: Vec<(PlayerId, (f64, f64, f64))>) {
             dx.hypot(dz) > f64::from(logic::animals::GRIP_HOLD)
         };
         if far {
-            teleport(&handle, at.0 as f32, at.1 as f32, at.2 as f32, "held by a python");
+            teleport(&handle, at.0, at.1, at.2, "held by a python");
         }
     }
 }

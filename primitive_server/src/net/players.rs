@@ -977,6 +977,26 @@ pub struct InterestGrid {
     states: Vec<(PlayerId, PlayerState)>,
     cells: HashMap<(i32, i32), Vec<u32>>,
     cell_size: f32,
+    /// How the world closes east to west. See `laps`.
+    wrap: primitive_shared::wrap::Wrap,
+}
+
+/// The copies of an origin a grid query has to look round on a planet: the
+/// origin itself, and the origin a lap east and a lap west.
+///
+/// **Every position the server keeps is in one range** (`primitive_shared::
+/// wrap`), so two players a stride apart over the date line are a lap apart
+/// in the numbers, and a grid asked only round one of them never finds the
+/// other -- they stood face to face and neither was in the other's snapshot.
+/// Asking round the two copies of the origin a lap away finds them, and
+/// costs eighteen more cell look-ups on a planet and none on a plane. The
+/// cells need not tile the lap: a copy of the origin carries its own cells
+/// with it.
+fn laps(wrap: primitive_shared::wrap::Wrap) -> &'static [f64] {
+    match wrap.circumference() {
+        Some(_) => &[0.0, 1.0, -1.0],
+        None => &[0.0],
+    }
 }
 
 impl InterestGrid {
@@ -996,7 +1016,14 @@ impl InterestGrid {
             states,
             cells,
             cell_size,
+            wrap: primitive_shared::wrap::Wrap::PLANE,
         }
+    }
+
+    /// The same grid over a world that closes round a lap. See `laps`.
+    pub fn with_wrap(mut self, wrap: primitive_shared::wrap::Wrap) -> Self {
+        self.wrap = wrap;
+        self
     }
 
     pub fn len(&self) -> usize {
@@ -1021,21 +1048,25 @@ impl InterestGrid {
     ) {
         out.clear();
         let radius_sq = radius * radius;
-        let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
-        // 3x3 is exact as long as the cell is at least the radius: a
-        // player further than one cell away is further than the radius.
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
-                    continue;
-                };
-                for index in bucket {
-                    let (id, state) = &self.states[*index as usize];
-                    if *id == exclude {
+        let lap = f64::from(self.wrap.circumference().unwrap_or(0));
+        for &laps in laps(self.wrap) {
+            let origin = (origin.0 + laps * lap, origin.1, origin.2);
+            let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
+            // 3x3 is exact as long as the cell is at least the radius: a
+            // player further than one cell away is further than the radius.
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
                         continue;
-                    }
-                    if distance_sq(state, origin) <= radius_sq {
-                        out.push(*state);
+                    };
+                    for index in bucket {
+                        let (id, state) = &self.states[*index as usize];
+                        if *id == exclude {
+                            continue;
+                        }
+                        if distance_sq(state, origin) <= radius_sq {
+                            out.push(*state);
+                        }
                     }
                 }
             }
@@ -1061,6 +1092,8 @@ pub struct EntityGrid {
     states: Vec<EntityState>,
     cells: HashMap<(i32, i32), Vec<u32>>,
     cell_size: f32,
+    /// How the world closes east to west. See `laps`.
+    wrap: primitive_shared::wrap::Wrap,
 }
 
 impl EntityGrid {
@@ -1077,7 +1110,14 @@ impl EntityGrid {
             states,
             cells,
             cell_size,
+            wrap: primitive_shared::wrap::Wrap::PLANE,
         }
+    }
+
+    /// The same grid over a world that closes round a lap. See `laps`.
+    pub fn with_wrap(mut self, wrap: primitive_shared::wrap::Wrap) -> Self {
+        self.wrap = wrap;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1089,26 +1129,31 @@ impl EntityGrid {
     pub fn nearby(&self, origin: (f64, f64, f64), radius: f32, out: &mut Vec<EntityState>) {
         out.clear();
         let radius_sq = radius * radius;
-        let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
-                    continue;
-                };
-                for index in bucket {
-                    let state = &self.states[*index as usize];
-                    let (dx, dy, dz) = (
-                        (state.x - origin.0) as f32,
-                        (state.y - origin.1) as f32,
-                        (state.z - origin.2) as f32,
-                    );
-                    if dx * dx + dy * dy + dz * dz <= radius_sq {
-                        out.push(*state);
+        let lap = f64::from(self.wrap.circumference().unwrap_or(0));
+        for &laps in laps(self.wrap) {
+            let origin = (origin.0 + laps * lap, origin.1, origin.2);
+            let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
+                        continue;
+                    };
+                    for index in bucket {
+                        let state = &self.states[*index as usize];
+                        let (dx, dy, dz) = (
+                            (state.x - origin.0) as f32,
+                            (state.y - origin.1) as f32,
+                            (state.z - origin.2) as f32,
+                        );
+                        if dx * dx + dy * dy + dz * dz <= radius_sq {
+                            out.push(*state);
+                        }
                     }
                 }
             }
         }
     }
+
 }
 
 #[inline]
@@ -1142,6 +1187,41 @@ mod interest_grid_tests {
                 arms: 0,
             },
         )
+    }
+
+    /// **Two players a stride apart over a planet's date line see each
+    /// other**, and an animal a stride over it is in the snapshot of the
+    /// player beside it: every position is kept in one range, so they are a
+    /// lap apart in the numbers and a stride apart on the ground.
+    #[test]
+    fn a_player_over_the_date_line_is_in_the_snapshot_of_the_one_beside_them() {
+        let wrap = primitive_shared::wrap::Wrap::round(65_536, -32_768);
+        let (west, east) = (-32_768.0f32 + 2.0, 32_768.0f32 - 3.0);
+        let states = vec![at(1, east, 10.0), at(2, west, 12.0), at(3, 0.0, 0.0)];
+        let grid = InterestGrid::build(states.clone(), 160.0).with_wrap(wrap);
+        let mut seen = Vec::new();
+        grid.nearby((f64::from(east), 30.0, 10.0), 160.0, 1, &mut seen);
+        assert_eq!(seen.iter().map(|s| s.id).collect::<Vec<_>>(), vec![2], "the east end did not see the west end");
+        grid.nearby((f64::from(west), 30.0, 12.0), 160.0, 2, &mut seen);
+        assert_eq!(seen.iter().map(|s| s.id).collect::<Vec<_>>(), vec![1], "the west end did not see the east end");
+        // ...and on a plane they are as far apart as the numbers say.
+        let plane = InterestGrid::build(states, 160.0);
+        plane.nearby((f64::from(east), 30.0, 10.0), 160.0, 1, &mut seen);
+        assert!(seen.is_empty());
+        let animals = EntityGrid::build(
+            vec![EntityState {
+                id: 9,
+                kind: primitive_shared::protocol::EntityKind::Item { block: 1, count: 1 },
+                x: f64::from(west),
+                y: 30.0,
+                z: 10.0,
+            }],
+            160.0,
+        )
+        .with_wrap(wrap);
+        let mut near = Vec::new();
+        animals.nearby((f64::from(east), 30.0, 10.0), 160.0, &mut near);
+        assert_eq!(near.len(), 1, "a thing over the date line was out of sight");
     }
 
     /// The grid must answer exactly what the flat scan answered. This is
