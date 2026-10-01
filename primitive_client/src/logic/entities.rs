@@ -149,6 +149,23 @@ const MAX_STRIDE: f32 = 3.0;
 /// gull's `DIVE_SPEED`) with room over it. See `Entity::rising`.
 const MAX_RISE: f32 = 16.0;
 
+/// How fast an animal goes into its own pose and out of it, in poses a
+/// second: a quarter of a second in, the same out.
+///
+/// **Quick, because each of these is a reflex**: a turtle's head goes in as
+/// the hand comes down, a cobra is up before the second step. The parts that
+/// change (`animal_model::Gait::Posed`) swap at the half, so a pose snapped
+/// in one frame would be a model that blinked into another; eased, the shell
+/// is seen settling and the sand is seen closing over the viper.
+const POSE_RATE: f32 = 4.0;
+
+/// Is this animal in its own pose: hiding, warning or holding on? See
+/// `animal_model::Motion::pose`.
+fn posing(kind: &EntityKind) -> bool {
+    use primitive_shared::protocol::Attitude;
+    matches!(kind, EntityKind::Animal { attitude: Attitude::Hiding | Attitude::Warning | Attitude::Gripping, .. })
+}
+
 /// How long a bird takes to open its wings, and to fold them, in seconds.
 ///
 /// **Opening is quicker than the server's wind-up** (`WINGS_OPEN_SECONDS`,
@@ -383,6 +400,9 @@ struct Entity {
     /// **How far its wings are open**, 0..1, eased: see
     /// `animal_model::Motion::wings`, and `WINGS_OPEN` for how fast.
     spread: f32,
+    /// **How far into its own pose it is**, 0..1, eased: see
+    /// `animal_model::Motion::pose`, and `POSE_RATE` for how fast.
+    pose: f32,
 }
 
 impl Entity {
@@ -543,6 +563,7 @@ impl Entity {
             hip: self.hip,
             reach: Some(self.reach),
             wings: Some(self.spread),
+            pose: self.pose,
         }
     }
 }
@@ -1318,6 +1339,8 @@ impl Entities {
                     dying: 0.0,
                     // A bird that comes into view flying is flying.
                     flying_before: matches!(state.kind, EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. }),
+                    // A turtle that comes into view in its shell is in it.
+                    pose: if posing(&state.kind) { 1.0 } else { 0.0 },
                     spread: match state.kind {
                         EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. } => 1.0,
                         _ => 0.0,
@@ -1469,6 +1492,11 @@ impl Entities {
             // `flying_now` for when, and `WINGS_OPEN` for how fast.
             let (target, rate) = if entity.flying_now(now) { (1.0, dt / WINGS_OPEN) } else { (0.0, dt / WINGS_FOLD) };
             entity.spread += (target - entity.spread).clamp(-rate, rate);
+            // ...and the species' own pose, at its own pace: a turtle going
+            // into its shell, a cobra rearing. See `POSE_RATE`.
+            let target = if posing(&entity.kind) { 1.0 } else { 0.0 };
+            let rate = dt * POSE_RATE;
+            entity.pose += (target - entity.pose).clamp(-rate, rate);
             // **The gait, the lying, the glance and the water, eased** --
             // every one of them arrives on a snapshot as a step, and a body
             // does not change gait, lie down or turn its head in a frame.

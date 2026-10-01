@@ -74,6 +74,13 @@ pub enum Edit {
     Forage((i32, i32, i32)),
     /// A fox ate into a carcass lying in this cell: one cut's worth goes.
     Gnaw((i32, i32, i32)),
+    /// A squirrel buried nuts in this cell of the forest floor (`hoard`).
+    Cache((i32, i32, i32)),
+    /// ...and dug a cache up again, in winter, and ate it.
+    Dig((i32, i32, i32)),
+    /// A flock of ostriches scraped a nest here and laid this many eggs in it
+    /// (`ostrich`).
+    Nest((i32, i32, i32), u8),
 }
 
 /// What a fox has in its jaws.
@@ -247,6 +254,8 @@ pub(super) fn provoke_range(animal: &Animal) -> f32 {
     match animal.species {
         Species::Elk if animal.young.is_some() => DEFEND_RANGE,
         Species::Bear if animal.guard_for > 0.0 => GUARD_RANGE,
+        // ...and an ostrich on its watch at the nest: see `ostrich`.
+        Species::Ostrich if super::ostrich::guarding(animal) => super::ostrich::NEST_GUARD,
         species => species.provoke_range(),
     }
 }

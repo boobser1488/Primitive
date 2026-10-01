@@ -1935,6 +1935,15 @@ mod tests {
                 "carcass_elk",
                 "carcass_fox",
                 "carcass_beaver",
+                // ...and the newcomers': their bones and their three
+                // carcasses, things on the ground to kneel at. (A squirrel's
+                // cache and an ostrich's scrape are not here because they are
+                // not stepped *onto* at all: they are the ground, walked over
+                // -- `types::is_collidable`.)
+                "bones_5",
+                "carcass_ostrich",
+                "carcass_python",
+                "carcass_turtle",
                 "nest_eggs",
                 "nest",
                 // ...and the three low pieces of furniture. A bed

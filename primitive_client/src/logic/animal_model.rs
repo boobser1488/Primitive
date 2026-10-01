@@ -219,6 +219,28 @@ pub enum Gait {
     /// `GULL` for why a gull has two pairs of wings rather than one that
     /// folds.
     Folded,
+    /// **One length of a snake**, the `n`th back from the head: slid across
+    /// by a wave that runs down the body as it goes (`SLITHER`), each length
+    /// a little behind the one in front -- which is how a snake moves, and
+    /// the only way a body with no legs can look as if it is going anywhere.
+    /// The head is length nought, so it leads the wave rather than nodding.
+    ///
+    /// Rejected: *legs that are not drawn*, swinging nothing. A snake walked
+    /// by the four-legged gait slid along the grass like a dropped rope.
+    Coil(i8),
+    /// **A length of snake that leaves the line in the species' pose**: the
+    /// cobra's front lengths, which are the reared neck instead while it
+    /// warns, and every length of a python, which is round what it holds
+    /// instead. Slid by the wave as `Coil` is; drawn only out of the pose,
+    /// as `Unposed` is. Written `coil 3 unposed`.
+    CoilUnposed(i8),
+    /// **Drawn only in the species' own pose** (`Motion::pose`): a cobra's
+    /// reared neck and spread hood, a python's coils round what it holds.
+    Posed,
+    /// ...and **drawn only out of it**: the cobra's head lying on the ground,
+    /// the python's length stretched out behind it, a turtle's head, legs
+    /// and tail -- which is what going into a shell is, seen from outside.
+    Unposed,
 }
 
 impl Gait {
@@ -227,11 +249,20 @@ impl Gait {
     /// Everything but a wing is drawn either way. Asked by `build` and by
     /// every measure of the animal's size (`half_extents`), which is taken
     /// standing -- a blow lands on a bird on the ground, and a gull's spread
-    /// wings are two blocks across.
+    /// wings are two blocks across. Standing is also *out of its pose*: a
+    /// blow lands on a snake lying on the ground, and a cobra's hood is a
+    /// warning, not a target.
     pub fn shown(self, aloft: bool) -> bool {
+        self.shown_posed(aloft, false)
+    }
+
+    /// `shown`, in or out of the species' pose (`Motion::pose`).
+    pub fn shown_posed(self, aloft: bool, posed: bool) -> bool {
         match self {
             Gait::Wing(_) => aloft,
             Gait::Folded => !aloft,
+            Gait::Posed => posed,
+            Gait::Unposed | Gait::CoilUnposed(_) => !posed,
             _ => true,
         }
     }
@@ -638,6 +669,15 @@ pub struct Motion {
     /// `None` is the old reading, from the speed (`AIRBORNE_SPEED`), for a
     /// test or a tool that poses one frame of a flight.
     pub wings: Option<f32>,
+    /// **How far into its own pose it is**, 0..1, eased on the client
+    /// (`Entity::pose`) from the three attitudes that are one species' each:
+    /// a turtle in its shell and a sand viper under the sand
+    /// (`Attitude::Hiding`), a cobra reared with its hood out
+    /// (`Attitude::Warning`), a python round what it has hold of
+    /// (`Attitude::Gripping`). The parts that change are the model's own
+    /// (`Gait::Posed`, `Gait::Unposed`), swapped at the half; what sinks into
+    /// a shell or the sand sinks with the number.
+    pub pose: f32,
 }
 
 impl Default for Motion {
@@ -671,9 +711,43 @@ impl Default for Motion {
             hip: 1.0,
             reach: None,
             wings: None,
+            pose: 0.0,
         }
     }
 }
+
+/// How far a snake's lengths slide across as the wave runs down it, in
+/// texels, at a full pace: one and a half, which on a body two texels wide is
+/// the S a snake draws in the dust.
+const SLITHER: f32 = 1.5;
+
+/// How fast the wave goes down the body, in radians a block gone: about one
+/// wave in two blocks, which is a snake's own length or so -- the body is
+/// always one S.
+const SLITHER_RATE: f32 = 3.2;
+
+/// ...and how far behind the length in front each length is, in radians: a
+/// quarter of a wave over two lengths, so a snake of eight lengths carries a
+/// whole wave down its back.
+const SLITHER_STEP: f32 = 0.8;
+
+/// How far a turtle's shell settles when it goes into it, in sixteenths: the
+/// legs are in, and it sits on the ground.
+const SHELL_SETTLE: f32 = 1.0;
+
+/// How far a sand viper is under the sand, in sixteenths of its own height:
+/// all of it but the eyes and the horns (`Attitude::Hiding`).
+const BURIED: f32 = 2.0;
+
+/// **The ostrich's run sways**: the body rolls from foot to foot, nine degrees
+/// each way at a full run, because a two-legged animal that big
+/// puts its weight over the leg it is on -- the one gait in the world that is
+/// a bird's, at a horse's speed. Nought at a walk.
+const OSTRICH_SWAY: f32 = 0.16;
+
+/// ...and the neck is thrown forward as it runs, in radians: the head out
+/// over the stride, low and level, where a walking ostrich carries it high.
+const OSTRICH_REACH: f32 = 0.55;
 
 /// How long the client takes to roll a dying animal over, in seconds: a
 /// little under `protocol::DEATH_FALL_SECONDS`, which is how long the server
@@ -973,7 +1047,14 @@ const FIDGET_SECONDS: f32 = 1.4;
 /// Not a bird (two legs), a fish (fins), a crab (eight legs going the way it
 /// is wide) or a frog (which does not walk at all -- it hops; see `hop`).
 pub fn four_legged(species: Species) -> bool {
-    !species.flies() && !species.swims() && !species.sidles() && species != Species::Frog
+    // ...and not a snake, which has none, nor the ostrich, which has two: a
+    // bird on the ground walks as the fowl does, a leg each side in turn.
+    !species.flies()
+        && !species.swims()
+        && !species.sidles()
+        && species != Species::Frog
+        && species != Species::Ostrich
+        && !species.is_snake()
 }
 
 /// Which gait an animal is in at this speed: nought a walk, one a trot, two
@@ -1127,8 +1208,31 @@ pub(crate) fn build_parts(
     vertices: &mut Vec<crate::engine::mesh::Vertex>,
     indices: &mut Vec<u32>,
 ) {
-    let Motion { walked, speed, rise, beat, hurt, head, turning, flinch_side, age, youth, fallen, tack, gait, lie, glance, swim, settled, hip, reach, wings } =
-        motion;
+    let Motion {
+        walked,
+        speed,
+        rise,
+        beat,
+        hurt,
+        head,
+        turning,
+        flinch_side,
+        age,
+        youth,
+        fallen,
+        tack,
+        gait,
+        lie,
+        glance,
+        swim,
+        settled,
+        hip,
+        reach,
+        wings,
+        pose: posing,
+    } = motion;
+    let posing = posing.clamp(0.0, 1.0);
+    let posed = posing > 0.5;
     // **A young animal is the model laid out again at its size, in whole
     // texels** (`young`), not the model scaled: a fawn at six tenths of a deer
     // drawn by scaling is a deer whose every texel is six tenths of a pixel,
@@ -1243,8 +1347,12 @@ pub(crate) fn build_parts(
     // See `gait_of` for the gaits, `Motion::lie` and `Motion::swim` for the
     // other two, and `fidget` for what a standing animal does with itself.
     let four = four_legged(species);
+    // **The ostrich lies down too**: on its nest, legs folded under it
+    // (`Attitude::Resting`), which is the one thing a bird on two legs here
+    // does that the four-legged do. Everything else about lying is theirs.
+    let lies = four || species == Species::Ostrich;
     let gait = gait.unwrap_or_else(|| gait_of(species, speed)).clamp(0.0, 2.0);
-    let lie = if four { lie.clamp(0.0, 1.0) * (1.0 - falling) } else { 0.0 };
+    let lie = if lies { lie.clamp(0.0, 1.0) * (1.0 - falling) } else { 0.0 };
     let swim = swim.clamp(0.0, 1.0) * (1.0 - falling);
     let gallop = (gait - 1.0).clamp(0.0, 1.0);
     let trot = 1.0 - (gait - 1.0).abs().min(1.0);
@@ -1260,7 +1368,26 @@ pub(crate) fn build_parts(
     };
     // **A frog hops**: half the stride in the air, hind legs thrown back.
     let hop = if species == Species::Frog { (phase * 0.5).sin().max(0.0) * moving } else { 0.0 };
-    let drop = if four { lie * LIE_DROP * belly_clearance(model, species) } else { 0.0 };
+    let drop = if lies { lie * LIE_DROP * belly_clearance(model, species) } else { 0.0 };
+    // **Into the shell, under the sand**: what sinks when a turtle hides is
+    // the shell onto the ground (`SHELL_SETTLE`), and what sinks when a sand
+    // viper does is all of it but its eyes and horns (`BURIED`). Eased with
+    // the pose, so the going down is seen.
+    let sunk = match species {
+        Species::Turtle => SHELL_SETTLE * SCALE * posing,
+        Species::SandViper => (species.height() - BURIED * SCALE).max(0.0) * posing,
+        _ => 0.0,
+    };
+    // **The ostrich's sway and its reach**, at a run: see `OSTRICH_SWAY`.
+    let (sway, reach_out) = if species == Species::Ostrich && !aloft {
+        // From a little over its walk to its full run, by the speed: a bird
+        // has no trot to read it off.
+        let walk = species.walk_speed() * 1.2;
+        let running = ((speed - walk) / (species.run_speed() * 0.8 - walk)).clamp(0.0, 1.0) * moving;
+        (OSTRICH_SWAY * running * phase.sin(), OSTRICH_REACH * running)
+    } else {
+        (0.0, 0.0)
+    };
     // **The knees go first**: the fore end drops before the body rolls. Ends
     // at nought, which is the carcass's pitch (`fallen_pose`).
     let buckle = if four { -FALL_BUCKLE * (std::f32::consts::PI * falling).sin() } else { 0.0 };
@@ -1280,12 +1407,13 @@ pub(crate) fn build_parts(
     let hip = if hip < 0.0 { -1.0 } else { 1.0 };
     let standing = Pose {
         pitch: pitch + rock + trim + buckle - DABBLE * dabble,
-        roll: lean + STAGGER_ROLL * flash * side + LIE_ROLL * lie * hip,
+        roll: lean + STAGGER_ROLL * flash * side + LIE_ROLL * lie * hip + sway,
         // Sideways along the flinch, so the body is shoved rather than
         // pivoted on the spot. Negative because `Pose::shift` is taken *off*
         // every local point -- see its own note. Down by the lying, up by
-        // the bob and the hop, on the same terms.
-        shift: Vec3::new(-STAGGER_SHOVE * flash * side, drop - bob - hop * species.height() * 0.8, 0.0),
+        // the bob and the hop, on the same terms -- and down into a shell or
+        // the sand (`sunk`).
+        shift: Vec3::new(-STAGGER_SHOVE * flash * side, drop + sunk - bob - hop * species.height() * 0.8, 0.0),
         scale,
         glance: (glance + fidget_turn).clamp(-1.3, 1.3),
         neck: neck_of(model),
@@ -1321,10 +1449,14 @@ pub(crate) fn build_parts(
     // that takes a step still bobs, and a head that has reached the grass has
     // stopped bobbing already, because it has stopped walking and `swing` is
     // zero. Named once because a halter nods with the head it is on (`tack`).
-    let nod = head + phase.sin() * swing * 0.10 + fidget_nod;
+    let nod = head + phase.sin() * swing * 0.10 + fidget_nod - reach_out;
+    // **The wave down a snake**, in texels across: see `SLITHER`. Its phase
+    // is the distance gone, as a leg's is, so a snake lying still is a
+    // snake lying in the S it was drawn in -- and on the grid.
+    let wave = |n: i8| SLITHER * pace * (walked * SLITHER_RATE - f32::from(n) * SLITHER_STEP).sin();
 
     for part in model {
-        if !part.gait.shown(wings_out) {
+        if !part.gait.shown_posed(wings_out, posed) {
             continue;
         }
         // The herd's stallion: the same boxes, a heavier neck and mane. See
@@ -1341,6 +1473,18 @@ pub(crate) fn build_parts(
             // spread tail is a different shape and not a different angle.
             heavier = fanned(part, flare);
             &heavier
+        } else if let Gait::Coil(n) | Gait::CoilUnposed(n) = part.gait {
+            // A length of snake, slid across by the wave: a different place,
+            // not a different angle, so the box is moved rather than turned.
+            // ...and the tail's tip twitches on its own while the rest lies
+            // still, the snake's one fidget: `secondary`'s swish, as a slide.
+            let twitch = if part.name.contains("tail") {
+                SLITHER * 0.5 * (age * TAIL_SWISHES * std::f32::consts::TAU).sin()
+            } else {
+                0.0
+            };
+            heavier = Part { at: [part.at[0] + wave(n) + twitch, part.at[1], part.at[2]], ..*part };
+            &heavier
         } else {
             part
         };
@@ -1349,7 +1493,13 @@ pub(crate) fn build_parts(
         // alive and dead.
         let dressing = if shorn && part.name == FLEECE_PART { Dressing::Hide } else { Dressing::Coat };
         let angle = match part.gait {
-            Gait::Folded => 0.0,
+            Gait::Folded | Gait::Coil(_) | Gait::CoilUnposed(_) | Gait::Posed | Gait::Unposed => 0.0,
+            // **An ostrich's two legs**: the fowl's walk, folded under it on
+            // the nest (`Motion::lie`) the way a hind leg folds.
+            Gait::LegFront | Gait::LegBack if species == Species::Ostrich => {
+                let stride = if part.gait == Gait::LegFront { phase.sin() } else { -phase.sin() } * swing;
+                stride * (1.0 - lie) * (1.0 - falling) + LIE_FOLD * lie
+            }
             // **Up under the tail across the bay, forward for the branch.**
             // See `LEG_TUCK`: legs left hanging are an undercarriage nobody
             // retracted. They pass through the standing pose on the way, so
@@ -1969,6 +2119,7 @@ pub fn build_bones(
 /// `d² × 2⁻²⁴ / 0.05` blocks apart at `d` blocks, which is 0.005 at
 /// sixty-four -- and this is 0.0094, so the thin bone stays buried at
 /// every distance a skeleton is more than a few pixels at.
+#[cfg(test)]
 pub(crate) const CLEARANCE: f32 = 0.15;
 
 /// The gap between two bones that are *not* grown into each other --
@@ -2140,7 +2291,7 @@ pub fn skeleton_parts(species: Species) -> Vec<Part> {
     // the head, what the head carries.
     let living = parts(species);
     let named = |name: &str| living.iter().find(|part| part.name == name);
-    let body = named("body").expect("every animal has a body");
+    let body = &trunk_of(species, living);
     let head = named("head").expect("every animal has a head");
     let muzzle = living
         .iter()
@@ -2155,7 +2306,10 @@ pub fn skeleton_parts(species: Species) -> Vec<Part> {
     };
 
     // How thick every bone is, and every gap.
-    let t = if width.min(height) >= 10.0 { 2.0 } else { 1.0 };
+    // ...and one on the ostrich, ten wide as it is: a bird's bones are hollow
+    // and thin for its size, and a frame of two-texel bones under a body that
+    // big filled half of it.
+    let t = if width.min(height) >= 10.0 && species != Species::Ostrich { 2.0 } else { 1.0 };
     // **The chest on its side**: its depth, back to breastbone, lies along
     // the ground (x, from the spine at 0 toward the belly), and a little over
     // half the living body's depth is left once it has fallen in. Its width
@@ -2180,6 +2334,14 @@ pub fn skeleton_parts(species: Species) -> Vec<Part> {
     // the pelvis, a gap before it. A chest too short for three is lengthened
     // forward: two is a pair of hoops, not a ribcage.
     let mut ribbed: Vec<f32> = vertebrae.iter().copied().filter(|&z| z + t <= pelvis_front - t + 1e-3).collect();
+    // **A snake's ribs on every other vertebra**: it has a rib on every one,
+    // and three blocks of snake ribbed at a texel's pitch is seventy boxes of
+    // skeleton -- a sculpture, where a skeleton is a prop
+    // (`a_skeleton_is_a_few_dozen_boxes_rather_than_a_sculpture`). At twice
+    // the pitch it is still a ribcage the whole way down, and reads as one.
+    if species.is_snake() {
+        ribbed = ribbed.into_iter().step_by(2).collect();
+    }
     while ribbed.len() < 3 {
         let next = vertebrae.last().copied().unwrap_or(back) - 2.0 * t;
         vertebrae.push(next);
@@ -2236,8 +2398,8 @@ pub fn skeleton_parts(species: Species) -> Vec<Part> {
         // **The bird's forelimbs are its wings.** On its side, the upper wing
         // lies folded along the flank it is on, on the tops of the ribs, and
         // the lower one -- pinned under the body -- lies half open on the
-        // ground behind its back.
-        None => {
+        // ground behind its back. (A snake has neither: see `trunk_of`.)
+        None if !species.is_snake() => {
             let arm = (length * 0.35).round().max(3.0 * t);
             let hand = (length * 0.4).round().max(3.0 * t);
             bones.push(slab("upper wing", [t, tallest, first], [2.0 * t, tallest + t, first + arm]));
@@ -2245,6 +2407,7 @@ pub fn skeleton_parts(species: Species) -> Vec<Part> {
             let behind = 2.0 * t + OPEN_WING_TURNS.0.sin().abs() * t * 0.5;
             lay_limb(&mut bones, ("upper wing", "lower wing"), [-behind, first], length * 0.8, t, OPEN_WING_TURNS);
         }
+        None => {}
     }
     if let Some(leg) = hind_leg {
         pair(&mut bones, ("upper hind leg", "lower hind leg"), pelvis_depth.max(depth), hip, leg, HIND_LEG_TURNS);
@@ -2329,6 +2492,32 @@ pub fn skeleton_parts(species: Species) -> Vec<Part> {
     }
 
     bones.into_iter().map(on_the_texel_grid).collect()
+}
+
+/// The trunk a skeleton is measured from: the part called the body -- and,
+/// for a snake, which has no one part that is its body, the whole run of its
+/// lengths from the back of the head to the root of the tail, as one box.
+///
+/// **A snake's skeleton is a spine and its ribs the whole way down**, which
+/// is what the general skeleton is once it has no legs to lay out: the
+/// vertebrae run the trunk's length, a hoop of rib on every one in front of
+/// the pelvis -- a python has one, two spurs beside its vent, and it lies
+/// where every animal's does -- and the skull at the front. So the snake is
+/// not a second builder; it is the one builder, given the trunk a snake has.
+pub(crate) fn trunk_of(species: Species, living: &[Part]) -> Part {
+    if species.is_snake() {
+        let lengths: Vec<&Part> = living.iter().filter(|part| part.name.starts_with("length ")).collect();
+        let front = lengths.iter().map(|p| p.at[2] - p.size[2] * 0.5).fold(f32::MAX, f32::min);
+        let back = lengths.iter().map(|p| p.at[2] + p.size[2] * 0.5).fold(f32::MIN, f32::max);
+        let first = lengths.first().expect("a snake has lengths");
+        return Part {
+            name: "body",
+            at: [0.0, first.at[1], (front + back) * 0.5],
+            size: [first.size[0], first.size[1], back - front],
+            ..**first
+        };
+    }
+    *living.iter().find(|part| part.name == "body").expect("every animal has a body")
 }
 
 /// A bone laid on the texel grid: its faces on whole sixteenths and none of
@@ -3296,11 +3485,7 @@ mod tests {
 
     /// The skeleton of a species, and the living body it was measured from.
     fn skeleton_with_body(species: Species) -> (Vec<Part>, Part) {
-        let body = *parts(species)
-            .iter()
-            .find(|part| part.name == "body")
-            .expect("every animal has a body");
-        (skeleton_parts(species), body)
+        (skeleton_parts(species), trunk_of(species, parts(species)))
     }
 
     fn sorted_sides(part: &Part) -> [f32; 3] {
@@ -3460,7 +3645,10 @@ mod tests {
                 .iter()
                 .filter(|bone| bone.name.starts_with("upper ") || bone.name.starts_with("lower "))
                 .collect();
-            assert_eq!(limbs.len(), 8, "{} has {} limb bones, not two for each of four limbs", species.name(), limbs.len());
+            // ...but a snake's, which has none: a python's legs are the two
+            // spurs by its vent, and they are its pelvis (`trunk_of`).
+            let wanted = if species.is_snake() { 0 } else { 8 };
+            assert_eq!(limbs.len(), wanted, "{} has {} limb bones, not two for each of its limbs", species.name(), limbs.len());
             for limb in limbs {
                 let [thin, _, long] = sorted_sides(limb);
                 assert!(long >= 2.5 * thin, "{}'s {} is a lump: {:?}", species.name(), limb.name, limb.size);
@@ -3514,7 +3702,15 @@ mod tests {
                 .map(|bone| bone.at[0] + bone.size[0] * 0.5)
                 .fold(f32::MIN, f32::max);
             let legs: Vec<&Part> = bones.iter().filter(|bone| bone.name.contains("leg")).collect();
-            let wanted = if species.flies() { 4 } else { 8 };
+            // Two legs on a bird -- the ostrich as much as the grouse -- and
+            // none on a snake.
+            let wanted = if species.is_snake() {
+                0
+            } else if species.flies() || species == Species::Ostrich {
+                4
+            } else {
+                8
+            };
             assert_eq!(legs.len(), wanted, "{} has {} leg bones", species.name(), legs.len());
             for leg in &legs {
                 let corners = drawn_corners(leg);
@@ -3592,6 +3788,25 @@ mod tests {
                 let living: Vec<Part> = parts(species).iter().copied().filter(|part| part.gait.shown(false)).collect();
                 let living = living.as_slice();
                 let carcass = middles(&v);
+                // **A snake has no legs to lie toward**: what fixes how it
+                // lay is the one direction it has, head to tail, and the
+                // skull has to be at the head's end of the spine.
+                if species.is_snake() {
+                    let body = mean_of(living, &carcass, |name| name.starts_with("length "));
+                    let head = mean_of(living, &carcass, |name| name == "head");
+                    let (mut v, mut i) = (Vec::new(), Vec::new());
+                    build_bones(species, ground, yaw, &layers, (15, 0), &mut v, &mut i);
+                    let bones = skeleton_parts(species);
+                    let skeleton = middles(&v);
+                    let spine = mean_of(&bones, &skeleton, |name| name == "vertebra");
+                    let skull = mean_of(&bones, &skeleton, |name| name == "skull");
+                    assert!(
+                        flat(head - body).dot(flat(skull - spine)) > std::f32::consts::FRAC_PI_4.cos(),
+                        "{} at yaw {yaw}: the skull lies at the other end from where the carcass's head was",
+                        species.name()
+                    );
+                    continue;
+                }
                 let body = mean_of(living, &carcass, |name| name == "body");
                 let head = mean_of(living, &carcass, |name| name == "head");
                 let hooves = mean_of(living, &carcass, |name| {
@@ -3659,8 +3874,9 @@ mod tests {
                     );
                 }
                 Species::Boar => assert_eq!(tusks, 2, "the boar's skeleton has lost its tusks"),
-                // Every bird, the gull as well as the grouse.
-                bird if bird.flies() => {
+                // Every bird, the gull as well as the grouse -- and the ostrich,
+                // which kept its wings when it stopped flying.
+                bird if bird.flies() || bird == Species::Ostrich => {
                     let snout = bones
                         .iter()
                         .filter(|bone| bone.name == "snout")
@@ -3678,7 +3894,7 @@ mod tests {
             if species != Species::Boar {
                 assert_eq!(tusks, 0, "{} grew tusks in death", species.name());
             }
-            if !species.flies() {
+            if !species.flies() && species != Species::Ostrich {
                 assert_eq!(wings, 0, "{} grew wings in death", species.name());
             }
             if species != Species::Antelope {
@@ -4127,7 +4343,17 @@ mod tests {
             // species rather than a flat four.
             // ...and two for a fish, whose "legs" are its pectoral fins
             // paddling in opposite phase (`FISH`).
-            let fewest = if species.flies() || species.swims() { 2 } else { 4 };
+            // ...and two for the ostrich, the bird that stopped flying.
+            let fewest = if species.flies() || species.swims() || species == Species::Ostrich { 2 } else { 4 };
+            // **A snake has none, and goes by its lengths** (`Gait::Coil`):
+            // four at the least, or the wave down it is a wiggle and not a
+            // snake going somewhere.
+            if species.is_snake() {
+                assert_eq!(legs, 0, "{} has {legs} legs", species.name());
+                let lengths = parts.iter().filter(|p| matches!(p.gait, Gait::Coil(n) | Gait::CoilUnposed(n) if n > 0)).count();
+                assert!(lengths >= 4, "{} is {lengths} lengths long", species.name());
+                continue;
+            }
             assert!(legs >= fewest, "{} has {legs} legs", species.name());
             assert_eq!(legs % 2, 0, "{} has an odd number of legs", species.name());
             // ...and they swing in opposite pairs, or four legs read as
@@ -5107,7 +5333,15 @@ mod tests {
             // (`is_shelled`).
             // A frog's ear is a drum flush with the side of its head, and a
             // box standing up there would be a frog with a hare's ears.
-            let earless = species.flies() || species.swims() || is_shelled(species) || species == Species::Frog;
+            // ...nor a snake, a turtle or an ostrich: a reptile hears through
+            // its jaw and a bird through a hole under its feathers.
+            let earless = species.flies()
+                || species.swims()
+                || is_shelled(species)
+                || species == Species::Frog
+                || species.is_snake()
+                || species == Species::Turtle
+                || species == Species::Ostrich;
             let wanted = if earless { 0 } else { 2 };
             assert_eq!(ears.len(), wanted, "{} has {} ears", species.name(), ears.len());
             for e in ears {
@@ -5282,7 +5516,18 @@ mod tests {
     fn only_the_antelope_wears_horns_and_a_horn_is_not_an_antler() {
         for &species in Species::ALL {
             let horns = parts(species).iter().filter(|p| p.skin == Skin::Horn).count();
-            let wanted = if species == Species::Antelope { 4 } else { 0 };
+            // ...and the two snakes whose mark is in the same slot: the sand
+            // viper's two thorns over its eyes, and the cobra's hood, which
+            // is skin and not horn but is worn where a horn is -- the one
+            // picture on a snake's sheet that is not its back or its head.
+            // Neither has a skeleton (`Species::carcass`), so neither keeps
+            // a horn core it never had.
+            let wanted = match species {
+                Species::Antelope => 4,
+                Species::SandViper => 2,
+                Species::Cobra => 1,
+                _ => 0,
+            };
             assert_eq!(horns, wanted, "{} has {horns} horn parts", species.name());
         }
         assert_ne!(Skin::Horn.slot(), Skin::Antler.slot());

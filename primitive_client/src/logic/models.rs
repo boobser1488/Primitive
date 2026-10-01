@@ -208,7 +208,9 @@ impl Prop {
 
 /// An animal's file under `assets/models`.
 pub(crate) fn animal_file(species: Species) -> String {
-    format!("animals/{}.bbmodel", species.name())
+    // "grass snake" is a name and `grass_snake` a file: a space in a path is
+    // a quoting problem in every script that ever touches the folder.
+    format!("animals/{}.bbmodel", species.name().replace(' ', "_"))
 }
 
 /// Every model, read.
@@ -345,26 +347,49 @@ fn face_uv_of(part: &Part, face: usize) -> [f64; 4] {
 }
 
 /// The group a gait is written as: its name and the x of its origin.
-fn gait_group(gait: Gait) -> (&'static str, f64) {
+///
+/// A snake's length carries its place in the name (`coil 3`), because the
+/// origin's x is the one number a group has and a wing already spends it.
+fn gait_group(gait: Gait) -> (String, f64) {
     match gait {
-        Gait::Still => ("still", 0.0),
-        Gait::LegFront => ("leg_front", 0.0),
-        Gait::LegBack => ("leg_back", 0.0),
-        Gait::Head => ("head", 0.0),
-        Gait::Folded => ("folded", 0.0),
-        Gait::Wing(hinge) if hinge < 0 => ("wing left", f64::from(hinge) * 0.5),
-        Gait::Wing(hinge) => ("wing right", f64::from(hinge) * 0.5),
+        Gait::Still => ("still".into(), 0.0),
+        Gait::LegFront => ("leg_front".into(), 0.0),
+        Gait::LegBack => ("leg_back".into(), 0.0),
+        Gait::Head => ("head".into(), 0.0),
+        Gait::Folded => ("folded".into(), 0.0),
+        Gait::Wing(hinge) if hinge < 0 => ("wing left".into(), f64::from(hinge) * 0.5),
+        Gait::Wing(hinge) => ("wing right".into(), f64::from(hinge) * 0.5),
+        Gait::Coil(n) => (format!("coil {n}"), 0.0),
+        Gait::CoilUnposed(n) => (format!("coil {n} unposed"), 0.0),
+        Gait::Posed => ("posed".into(), 0.0),
+        Gait::Unposed => ("unposed".into(), 0.0),
     }
 }
 
 /// The gait a group means, if its name starts with one.
 fn gait_named(group: &Group) -> Result<Option<Gait>, String> {
-    Ok(Some(match group.name.split_whitespace().next().unwrap_or("") {
+    let mut words = group.name.split_whitespace();
+    Ok(Some(match words.next().unwrap_or("") {
         "still" => Gait::Still,
         "head" => Gait::Head,
         "leg_front" => Gait::LegFront,
         "leg_back" => Gait::LegBack,
         "folded" => Gait::Folded,
+        "posed" => Gait::Posed,
+        "unposed" => Gait::Unposed,
+        "coil" => {
+            let n = words.next().and_then(|w| w.parse::<i8>().ok()).filter(|n| *n >= 0);
+            let Some(n) = n else {
+                return Err(format!("the group \"{}\" is a coil with no place: \"coil 3\" is the fourth length", group.name));
+            };
+            match words.next() {
+                None => Gait::Coil(n),
+                Some("unposed") => Gait::CoilUnposed(n),
+                Some(other) => {
+                    return Err(format!("the group \"{}\" says \"{other}\" after its coil, and only \"unposed\" means anything", group.name))
+                }
+            }
+        }
         "wing" => {
             // In half-sixteenths: see `Gait::Wing`.
             let x = group.origin[0];
@@ -420,7 +445,7 @@ pub(crate) fn animal_project(species: Species, parts: &[Part], source: Option<St
         .enumerate()
         .map(|(index, (gait, children))| {
             let (name, x) = gait_group(gait);
-            bbmodel::group(name, &bbmodel::uuid(seed, 0x1000 + index), [x, lift, 0.0], children)
+            bbmodel::group(&name, &bbmodel::uuid(seed, 0x1000 + index), [x, lift, 0.0], children)
         })
         .collect();
     let root = bbmodel::group(species.name(), &bbmodel::uuid(seed, 0xF0), [0.0, lift, 0.0], children);

@@ -3069,6 +3069,9 @@ async fn tick_loop(ctx: Arc<Context>) {
             for at in hay_eaten {
                 bite_the_haystack(&ctx, at);
             }
+            // ...and who the pythons have hold of, kept where they are held.
+            let holds = ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).take_holds();
+            hold_the_held(&ctx, holds);
             // ...and what the woods' animals did to the world -- a stick of a
             // beaver's dam, a bear's mouthful of a berry bush or a hive, a
             // fox's of a carcass -- and the meat the foxes took off the ground,
@@ -3178,10 +3181,33 @@ async fn tick_loop(ctx: Arc<Context>) {
                     // compile error above.
                     Species::Elk => Blow::Crush,
                     Species::Fox | Species::Beaver | Species::Duck | Species::Frog => Blow::Blunt,
+                    // **Fangs are teeth**: a snake's bite cuts, a little, and
+                    // what it does after is the venom's (`snake_bite`), not the
+                    // wound's. The rat snake's is the deep one.
+                    Species::Adder | Species::SandViper | Species::Cobra | Species::RatSnake => Blow::Bite,
+                    // **Coils are weight with no edge**, the falling tree's blow
+                    // spread round a body: what breaks under a python is ribs.
+                    Species::Python => Blow::Crush,
+                    // **An ostrich's kick ends in a claw** the length of a
+                    // finger, with the fastest leg in the world behind it: the
+                    // bear's swipe from below, which cuts and breaks.
+                    Species::Ostrich => Blow::Claw,
+                    // Named for the compile error; none of them lands a blow.
+                    Species::Squirrel | Species::Turtle | Species::GrassSnake => Blow::Blunt,
                 };
                 let outcome = strike_player(&ctx, &victim, blow.damage, how, wound);
-                if !matches!(outcome, survival::Outcome::Unchanged) {
+                let landed = !matches!(outcome, survival::Outcome::Unchanged);
+                if landed {
                     report_vitals(&ctx, &victim, outcome);
+                }
+                // **What a snake's bite leaves in the blood**, and **what an
+                // ostrich's kick does to where you are standing**: both the
+                // victim's alone, whoever else is about.
+                if landed {
+                    snake_bite(&victim, blow.species);
+                    if blow.species == Species::Ostrich {
+                        kicked(&ctx, &victim, blow.from);
+                    }
                 }
             }
         }
@@ -8466,6 +8492,35 @@ fn apply_animal_edit(ctx: &Arc<Context>, edit: logic::animals::Edit) {
             } else {
                 (at, primitive_shared::animals::carcass_at_stage(species, next))
             }
+        }
+        // **A squirrel's cache**, in an empty cell over earth: a scuff of
+        // leaves the cell above the ground, which is what a player finds. A
+        // cell somebody has built in since is nobody's cache.
+        Edit::Cache(at) => {
+            let empty = ctx.world.cached_block(at.0, at.1, at.2) == Some(BLOCK_AIR);
+            let earth = ctx.world.cached_block(at.0, at.1 - 1, at.2).is_some_and(primitive_shared::types::is_collidable);
+            if !empty || !earth {
+                return;
+            }
+            (at, primitive_shared::types::BLOCK_SQUIRREL_CACHE)
+        }
+        // ...dug up again by its squirrel, and eaten: only if it is still
+        // there -- a player who robbed it first has the nuts.
+        Edit::Dig(at) => {
+            if !ctx.world.cached_block(at.0, at.1, at.2).is_some_and(|b| block_kind(b) == primitive_shared::types::BLOCK_SQUIRREL_CACHE) {
+                return;
+            }
+            (at, BLOCK_AIR)
+        }
+        // **An ostrich's scrape with its clutch**, on the cell the flock arrived
+        // in, if it is still empty ground.
+        Edit::Nest(at, eggs) => {
+            let empty = ctx.world.cached_block(at.0, at.1, at.2) == Some(BLOCK_AIR);
+            let ground = ctx.world.cached_block(at.0, at.1 - 1, at.2).is_some_and(primitive_shared::types::is_collidable);
+            if !empty || !ground {
+                return;
+            }
+            (at, primitive_shared::types::ostrich_nest(eggs))
         }
     };
     if ctx.world.set_block(at.0, at.1, at.2, next) {
@@ -16422,6 +16477,89 @@ pub(crate) fn sting_player(handle: &Arc<players::PlayerHandle>, count: u8) -> bo
         state.vitals.envenom(venom);
     }
     stung
+}
+
+/// **A snake's venom, in the one it bit**: the species' own length of illness
+/// (`Species::venom`) on the clock the bees' stings already use
+/// (`survival::Vitals::envenom`) -- felt at once, added to whatever is
+/// already there.
+///
+/// **A boot keeps out most of a sand viper's** (`SHOD_VENOM`): it strikes the
+/// foot that comes down on it, from under the sand, and that foot is the one
+/// thing on a person that is ever armoured against it. The adder and the
+/// cobra strike higher, at whatever is nearest, and a boot is no help.
+///
+/// Nothing here holds the venom above a floor the way `sting_player` holds
+/// the stings: a cobra's bite is meant to be able to kill, and the clock that
+/// carries it is slow enough to walk home on and be tended.
+fn snake_bite(victim: &Arc<players::PlayerHandle>, species: primitive_shared::animals::Species) {
+    let venom = species.venom();
+    if venom <= 0.0 {
+        return;
+    }
+    let mut state = victim.state.lock().unwrap_or_else(|e| e.into_inner());
+    let shod = state.equipment.in_slot(primitive_shared::equipment::Slot::Feet).is_some();
+    let venom = if shod && species == primitive_shared::animals::Species::SandViper {
+        venom * primitive_shared::animals::SHOD_VENOM
+    } else {
+        venom
+    };
+    state.vitals.envenom(venom);
+}
+
+/// How far an ostrich's kick throws a person, in blocks: a stride and a half,
+/// straight away from the bird -- off their feet and out of the fight, which
+/// is what "it knocks you down" comes to in a world where a player is never
+/// on the ground.
+///
+/// **A push and not a fall**: the player is put down where the kick sends
+/// them (`teleport`, the server's one way of moving somebody), on a spot they
+/// fit, or left where they are if there is none. Rejected: a velocity handed
+/// to the client, which is a new message and a new code path in the client's
+/// physics for one bird.
+const KICK_SHOVE: f32 = 1.5;
+
+fn kicked(ctx: &Arc<Context>, victim: &Arc<players::PlayerHandle>, from: (f32, f32, f32)) {
+    let at = {
+        let state = victim.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.vitals.is_dead() {
+            return;
+        }
+        state.position
+    };
+    let (dx, dz) = (at.0 as f32 - from.0, at.2 as f32 - from.2);
+    let flat = dx.hypot(dz);
+    if flat < 1e-3 {
+        return;
+    }
+    let to = (at.0 as f32 + dx / flat * KICK_SHOVE, at.1 as f32, at.2 as f32 + dz / flat * KICK_SHOVE);
+    // Room for a body where it lands: the two cells it would stand in are
+    // not solid. A kick into a wall is a kick that stops at the wall.
+    let (x, y, z) = (to.0.floor() as i32, to.1.floor() as i32, to.2.floor() as i32);
+    let clear = |y: i32| !ctx.world.cached_block(x, y, z).is_none_or(primitive_shared::types::is_collidable);
+    if clear(y) && clear(y + 1) {
+        teleport(victim, to.0, to.1, to.2, "kicked by an ostrich");
+    }
+}
+
+/// **Who a python has hold of is held.** Each tick the pythons say who and
+/// where (`Animals::take_holds`), and anybody further than `GRIP_HOLD` from
+/// where they were seized is put back: they can turn and swing, which is how
+/// they get free, and they cannot walk off.
+fn hold_the_held(ctx: &Arc<Context>, holds: Vec<(PlayerId, (f64, f64, f64))>) {
+    for (who, at) in holds {
+        let Some(handle) = ctx.registry.get(who) else {
+            continue;
+        };
+        let far = {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (dx, dz) = (state.position.0 - at.0, state.position.2 - at.2);
+            dx.hypot(dz) > f64::from(logic::animals::GRIP_HOLD)
+        };
+        if far {
+            teleport(&handle, at.0 as f32, at.1 as f32, at.2 as f32, "held by a python");
+        }
+    }
 }
 
 /// Tells a client whether it is asleep, if that has changed since last

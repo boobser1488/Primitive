@@ -1877,6 +1877,8 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
             t::block_kind(id),
             t::BLOCK_NEST
                 | t::BLOCK_NEST_EGGS
+                // ...and an ostrich's scrape, a rim and the eggs in it.
+                | t::BLOCK_OSTRICH_NEST
                 // A cairn is three stones and the air between them.
                 | t::BLOCK_CAIRN
                 // ...and a blaze is a shaving off one face of a trunk.
@@ -3885,6 +3887,19 @@ pub fn build_mesh(
                     }
 
 
+                    // ...and an ostrich's scrape, sand and eggs: see
+                    // `ostrich_nest_block`.
+                    if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_OSTRICH_NEST {
+                        ostrich_nest_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
                     // A nest is a bowl of twigs with eggs in it, and both
                     // halves are model rather than tile: see `nest_block`.
                     if matches!(
@@ -6118,8 +6133,19 @@ pub(crate) fn jug_block(
     indices: &mut Vec<u32>,
 ) {
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let clay = textures.layer_for_face(block, 0);
     let shadow = textures.layer_for_face(primitive_shared::types::BLOCK_BASALT, 0);
+    // **An eggshell set down is an egg** (`types::JUG_SHELL`): the vessel is
+    // the jug, the thing on the table is an ostrich's shell standing on its
+    // end with the hole it was blown through at the top.
+    if primitive_shared::types::is_shell_jug(block) {
+        let shell = textures.layer_for_face(primitive_shared::types::BLOCK_OSTRICH_EGG, 0);
+        for (from, to) in SHELL {
+            push_box(at, from, to, 0, shell, true, sky, block_light, vertices, indices);
+        }
+        push_box(at, [7.0, 8.0, 7.0], [9.0, 9.0, 9.0], 0, shadow, true, sky, block_light, vertices, indices);
+        return;
+    }
+    let clay = textures.layer_for_face(block, 0);
     let quarters = turned_from_north(primitive_shared::types::block_facing(block));
     // **On the texel grid** (`on_the_grid`, `logic::voxel_grid`): the belly
     // eight across and the lip a ring a texel wider than the neck. The neck
@@ -6173,6 +6199,64 @@ pub(crate) fn jug_block(
         vertices,
         indices,
     );
+}
+
+/// An ostrich's eggshell standing on its end, in sixteenths: wider in the
+/// middle than at either end, and a ring round the blown hole at the top so
+/// the dark in it is the one face over the middle (the jug's neck's reason).
+/// No turn: an egg has no handle and no front.
+const SHELL: [([f32; 3], [f32; 3]); 7] = [
+    ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0]),
+    ([5.0, 1.0, 5.0], [11.0, 6.0, 11.0]),
+    ([6.0, 6.0, 6.0], [10.0, 8.0, 10.0]),
+    ([6.0, 8.0, 6.0], [10.0, 9.0, 7.0]),
+    ([6.0, 8.0, 9.0], [10.0, 9.0, 10.0]),
+    ([6.0, 8.0, 7.0], [7.0, 9.0, 9.0]),
+    ([9.0, 8.0, 7.0], [10.0, 9.0, 9.0]),
+];
+
+/// **An ostrich's scrape**: a ring of kicked-up sand round a hollow, and in
+/// it the eggs that are left (`types::eggs_in_nest`), each as big as a
+/// person's two fists -- which is what makes five of them a find and one of
+/// them a meal for a camp.
+///
+/// On the texel grid, two sixteenths tall, the twig nest's row: the rim is
+/// four bars round a floor that sits inside them (no two faces in a plane),
+/// and the eggs stand on the floor, each a block of shell a texel narrower at
+/// the top. Laid out in a ring in the order they are taken, so the scrape
+/// empties from one side and a half-robbed nest reads as one.
+pub(crate) fn ostrich_nest_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let sand = textures.layer_for_face(block, 0);
+    const RIM: [([f32; 3], [f32; 3]); 4] = [
+        ([1.0, 0.0, 1.0], [15.0, 2.0, 3.0]),
+        ([1.0, 0.0, 13.0], [15.0, 2.0, 15.0]),
+        ([1.0, 0.0, 3.0], [3.0, 2.0, 13.0]),
+        ([13.0, 0.0, 3.0], [15.0, 2.0, 13.0]),
+    ];
+    for (from, to) in RIM {
+        push_box(at, from, to, 0, sand, true, sky, block_light, vertices, indices);
+    }
+    push_box(at, [3.0, 0.0, 3.0], [13.0, 1.0, 13.0], 0, sand, true, sky, block_light, vertices, indices);
+    let shell = textures.layer_for_face(primitive_shared::types::BLOCK_OSTRICH_EGG, 0);
+    // Where the eggs lie, by the corner of each one's foot: a ring of four
+    // and one in the middle, which is the last taken.
+    const EGGS: [[f32; 2]; 5] = [[4.0, 4.0], [9.0, 4.0], [4.0, 9.0], [9.0, 9.0], [6.0, 6.0]];
+    let eggs = usize::from(primitive_shared::types::eggs_in_nest(block)).min(EGGS.len());
+    for &[x, z] in EGGS.iter().take(eggs) {
+        // The middle one sits a texel up on the others' shoulders' height so
+        // its sides are clear of theirs; the ring sits on the floor.
+        let foot = if (x, z) == (6.0, 6.0) { 2.0 } else { 1.0 };
+        push_box(at, [x, foot, z], [x + 3.0, foot + 3.0, z + 3.0], 0, shell, true, sky, block_light, vertices, indices);
+        push_box(at, [x + 1.0, foot + 3.0, z + 1.0], [x + 2.0, foot + 4.0, z + 2.0], 0, shell, true, sky, block_light, vertices, indices);
+    }
 }
 
 /// A water barrel: four walls of staves, two hoops standing proud of
@@ -8447,7 +8531,17 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         || is_furniture(block)
         || t::is_door(block)
         || t::is_step(block)
-        || matches!(kind, t::BLOCK_JUG | t::BLOCK_DRYING_RACK | t::BLOCK_HIDE_FRAME | t::BLOCK_NEST | t::BLOCK_NEST_EGGS | t::BLOCK_COCONUT | t::BLOCK_CAIRN)
+        || matches!(
+            kind,
+            t::BLOCK_JUG
+                | t::BLOCK_DRYING_RACK
+                | t::BLOCK_HIDE_FRAME
+                | t::BLOCK_NEST
+                | t::BLOCK_NEST_EGGS
+                | t::BLOCK_OSTRICH_NEST
+                | t::BLOCK_COCONUT
+                | t::BLOCK_CAIRN
+        )
 }
 
 /// A block as it is carried or dropped: the geometry `build_mesh` draws it
@@ -8520,6 +8614,8 @@ pub(crate) fn carried_model(
         rack_block([0.0; 3], block, RackColumns::Lone, textures, OPEN_SKY, vertices, indices);
     } else if matches!(kind, t::BLOCK_NEST | t::BLOCK_NEST_EGGS) {
         nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if kind == t::BLOCK_OSTRICH_NEST {
+        ostrich_nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_COCONUT {

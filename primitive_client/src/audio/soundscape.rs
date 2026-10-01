@@ -1920,6 +1920,37 @@ fn idle_chance(species: Species, night: bool) -> f32 {
         | Species::Trout
         | Species::Pike
         | Species::Herring => 0.0,
+        // **A squirrel scolds the wood all day**, and like the monkey's chatter
+        // its calm voice and its alarm are one clip (`bank::throat_of`): a
+        // squirrel overhead going on and on is one that has seen something,
+        // and often that something is you.
+        Species::Squirrel => {
+            if night {
+                0.0
+            } else {
+                0.35
+            }
+        }
+        // **The ostrich's boom**: the cock's call across the dry grass, mostly
+        // at the ends of the day and after dark, and so like a lion's at a
+        // distance that people have mistaken one for the other for as long as
+        // both have been heard (`bank::throat_of`).
+        Species::Ostrich => {
+            if night {
+                0.12
+            } else {
+                0.05
+            }
+        }
+        // A turtle and a snake say nothing calm: what a snake has is the hiss,
+        // and the hiss is a warning (`Cry::Threat`), not a conversation.
+        Species::Turtle
+        | Species::GrassSnake
+        | Species::Adder
+        | Species::SandViper
+        | Species::Cobra
+        | Species::Python
+        | Species::RatSnake => 0.0,
     }
 }
 
@@ -1955,6 +1986,24 @@ struct Known {
     near: bool,
     /// As it was last drawn: see `Heard::attitude`.
     stalking: bool,
+    /// In its own pose when last heard -- a turtle in its shell, a cobra
+    /// reared, a python holding on: see `posing_cry`.
+    posing: bool,
+}
+
+/// **The one sound an animal makes going into its own pose**: a cobra
+/// rearing hisses and a python taking hold breathes out at whoever it has
+/// (`Cry::Threat`), and a turtle going into its shell hisses as it empties its
+/// lungs to make room (`Cry::Alarm`). The edge is the attitude arriving on
+/// the wire (`Attitude::Warning`, `Gripping`, `Hiding`), so it is heard once
+/// as the pose begins -- a cobra that went on hissing for as long as it was
+/// reared would be a kettle, not a warning.
+fn posing_cry(attitude: Attitude) -> Option<Cry> {
+    match attitude {
+        Attitude::Warning | Attitude::Gripping => Some(Cry::Threat),
+        Attitude::Hiding => Some(Cry::Alarm),
+        _ => None,
+    }
 }
 
 /// Every animal's voice, read off what was drawn.
@@ -2031,6 +2080,7 @@ impl Voices {
                 cried_until: clock,
                 near: false,
                 stalking: animal.stalking(),
+                posing: posing_cry(animal.attitude).is_some(),
             });
 
             // ---- a wound ----
@@ -2106,6 +2156,20 @@ impl Voices {
                 }
             }
             now.near = near;
+
+            // ---- into its own pose ----
+            let cry = posing_cry(animal.attitude);
+            if let (Some(cry), true) = (cry, !now.posing && before.is_some()) {
+                if (animal.at - ear).length() < f64::from(crate::audio::HEARING) && self.spend() {
+                    if let Some(sfx) = voice_of(animal.species, cry) {
+                        let pitch = bank::voice_pitch(animal.species, cry);
+                        said.push(Utterance { sfx, at: animal.at, gain: 0.8, pitch });
+                        now.cried_until = now.cried_until.max(clock + 2.5);
+                        now.quiet_until = now.quiet_until.max(clock + 2.5);
+                    }
+                }
+            }
+            now.posing = cry.is_some();
 
             now.running = running;
             now.at = animal.at;

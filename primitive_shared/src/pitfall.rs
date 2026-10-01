@@ -57,7 +57,10 @@ pub fn breaks_through(species: Species) -> bool {
         | Species::Horse
         // The heaviest thing that walks, and the one a pit on an elk trail is
         // dug for.
-        | Species::Elk => true,
+        | Species::Elk
+        // ...and the ostrich, a hundred kilos on two feet -- which is the
+        // one way a flock that cannot be run down can be caught: running.
+        | Species::Ostrich => true,
         Species::Hare
         | Species::Rat
         // A monkey is the size of a dog and goes over a covered pit on four
@@ -75,7 +78,17 @@ pub fn breaks_through(species: Species) -> bool {
         | Species::Fox
         | Species::Beaver
         | Species::Duck
-        | Species::Frog => false,
+        | Species::Frog
+        // A squirrel, a turtle and a snake go over a cover of leaves the way
+        // they go over leaves; a python is heavy, and spread three blocks long.
+        | Species::Squirrel
+        | Species::Turtle
+        | Species::GrassSnake
+        | Species::Adder
+        | Species::SandViper
+        | Species::Cobra
+        | Species::Python
+        | Species::RatSnake => false,
     }
 }
 
