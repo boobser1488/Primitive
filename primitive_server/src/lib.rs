@@ -291,6 +291,11 @@ pub struct Context {
     /// Daub and cob drying on the walls they were laid on, and how far along
     /// each is (`logic::walls`): the peat's weather, and its file beside it.
     pub walls: std::sync::Mutex<walls::Walls>,
+    /// What is buried where (`logic::caches`): the one list on this server
+    /// that no path to a client ever reads. A field for the fires' reason:
+    /// the placement buries into it, the break digs out of it, the tick
+    /// sweeps it, the rot ages it and the save writes it.
+    pub caches: std::sync::Mutex<logic::caches::Caches>,
     /// How far along each burning hearth is. Not saved: see
     /// `logic::smelting`.
     pub smelting: std::sync::Mutex<smelting::Smelting>,
@@ -1283,6 +1288,13 @@ impl Server {
         }
     }
 
+    /// What is buried at `at` (`logic::caches`): the scenarios' look at the
+    /// one list no client is ever sent, to say the server does hold what the
+    /// second client cannot see.
+    pub fn cache_at(&self, at: (i32, i32, i32)) -> Option<primitive_shared::inventory::Stack> {
+        self.ctx.caches.lock().unwrap_or_else(|e| e.into_inner()).at(at)
+    }
+
     /// How far along the drying of the wet thing at `at` is, on the wet
     /// walls' list (`logic::walls`), and `None` for a cell not on it.
     pub fn drying_progress(&self, at: (i32, i32, i32)) -> Option<f32> {
@@ -1862,6 +1874,15 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
             Err(e) => eprintln!("[world] could not load the peat: {e}"),
         }
     }
+    // ...and what is buried, from its own file on the same terms.
+    let mut buried = logic::caches::Caches::new();
+    if let Some(dir) = &world_dir {
+        match buried.load(dir) {
+            Ok(n) if options.logging && n > 0 => println!("[world] {n} cache(s) in the ground"),
+            Ok(_) => {}
+            Err(e) => eprintln!("[world] could not load the caches: {e}"),
+        }
+    }
     // ...and the walls drying where they were laid.
     let mut wet_walls = walls::Walls::new();
     if let Some(dir) = &world_dir {
@@ -1972,6 +1993,7 @@ fn build_context(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         drying: std::sync::Mutex::new(racks),
         peat: std::sync::Mutex::new(sods),
         walls: std::sync::Mutex::new(wet_walls),
+        caches: std::sync::Mutex::new(buried),
         smelting: std::sync::Mutex::new(smelting::Smelting::new()),
         #[cfg(feature = "mods")]
         mods: std::sync::Mutex::new(mods::ModHost::new()),
@@ -2232,6 +2254,8 @@ async fn tick_loop(ctx: Arc<Context>) {
     // local for the rain's reason: a random number generator that belongs to
     // the tick.
     let mut tumble_dice = logic::rng::Rng::from_clock();
+    // ...and the boars' noses over the caches (`logic::caches`), the same.
+    let mut cache_noses = logic::rng::Rng::from_clock();
     // ...and whether they were standing on something, which is the only
     // way the server can see a jump: a player who was on the ground, is
     // not now, and has gone *up* has jumped. Leaving a ledge is the same
@@ -3076,6 +3100,13 @@ async fn tick_loop(ctx: Arc<Context>) {
             broadcast_chest_state(&ctx, at);
         }
 
+        // --- the caches in the ground ---
+        //
+        // What the ground let go of some other way than a spade, and what
+        // the boars' noses found (`logic::caches`). Nothing to do, and
+        // nothing locked past the first look, on a server with no caches.
+        logic::caches::tick(&ctx, tick_duration.as_secs_f32(), &mut cache_noses);
+
         // --- the vermin ---
         //
         // After the food's own clock and before the animals move, so a rat
@@ -3745,7 +3776,17 @@ async fn tick_loop(ctx: Arc<Context>) {
                             climate::SAMPLE_INTERVAL_SECS,
                         );
                         state.pack_drying = drying;
+                        // A clay seal in the pack is mud in the same soaking
+                        // (`seal`), and the player is told: it is the one
+                        // thing the river took that is not on the slot's face.
+                        let clay_went = weather == primitive_shared::wet::PackWeather::Soak
+                            && primitive_shared::seal::clay_sealed_in(&state.inventory);
                         if primitive_shared::wet::weather_inventory(&mut state.inventory, weather) {
+                            if clay_went {
+                                handle.send(ServerMessage::Notice {
+                                    what: primitive_shared::notice::Notice::ClaySealSoftened,
+                                });
+                            }
                             state.inventory_dirty = true;
                             let slot = state.selected_slot;
                             let held = state.inventory.block_in(slot);
@@ -4684,6 +4725,16 @@ fn save_racks(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
         if wet.is_dirty() {
             if let Err(e) = wet.save(dir) {
                 eprintln!("[world] walls save failed: {e}");
+            }
+        }
+    }
+    // ...and what is buried (`caches.bin`). Every change marks it, and a
+    // cache lost to a crash is a stack lost, so it goes with every save.
+    {
+        let mut caches = ctx.caches.lock().unwrap_or_else(|e| e.into_inner());
+        if caches.is_dirty() {
+            if let Err(e) = caches.save(dir) {
+                eprintln!("[world] caches save failed: {e}");
             }
         }
     }
@@ -9875,6 +9926,10 @@ pub(crate) fn tip_out_water(ctx: &Arc<Context>, broken: primitive_shared::types:
 }
 
 pub(crate) fn spawn_block_drop(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i32)) {
+    // **What was buried under it comes up with it** (`logic::caches`), on
+    // every path that breaks a cell into items -- the spade, a mod, the
+    // floor collapsing -- before anything else the cell drops.
+    logic::caches::unearth_at(ctx, at);
     // The water a vessel held goes on the floor first, before the vessel's
     // own drop reads what is left in it. See `tip_out_water`.
     tip_out_water(ctx, broken, at);
@@ -10215,12 +10270,16 @@ pub(crate) fn drop_from_slot(
         yaw.sin() * pitch.cos(),
     );
 
+    // **An open jug of water thrown lands on its side** (`seal`): it lands
+    // empty and the water goes on the ground where it was thrown. A sealed
+    // one lands full.
+    let (block_landing, damage_landing, poured) = logic::seals::thrown(block, count, damage);
     let thrown = {
         let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
         items.spawn_worn(
-            block,
+            block_landing,
             count,
-            damage,
+            damage_landing,
             // From eye height and a little way along the look direction,
             // so it leaves from where the player is aiming rather than
             // from inside them -- and, more to the point, so a throw at
@@ -10259,6 +10318,14 @@ pub(crate) fn drop_from_slot(
         }
         drop(state);
         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::TooMuchLyingAround });
+    } else if poured > 0 {
+        // A pace in front, at the feet: where a jug thrown down lands.
+        let cell = (
+            (position.0 + f64::from(look.0)).floor() as i32,
+            position.1.floor() as i32,
+            (position.2 + f64::from(look.2)).floor() as i32,
+        );
+        logic::seals::pour_on_the_ground(ctx, cell, poured);
     }
     send_inventory(handle);
     thrown
@@ -13752,6 +13819,11 @@ pub(crate) fn pile_log(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, 
 /// and a stack of forty arrows set down as one is a chest with no lid.
 pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, at: (i32, i32, i32)) {
     use primitive_shared::types::{can_be_set_down, faced, is_air, set_down_drop, Facing, BLOCK_SET_DOWN};
+    // **Into a hole, the whole stack** (`cache`): a hole is the one-slot
+    // store a table is not -- it has walls -- and what is laid in one is
+    // laid there to be buried. Anything a slot holds but the raft and a lit
+    // torch, block or item. Anywhere else, one thing of what may be set down.
+    let hole = primitive_shared::cache::is_hole(|x, y, z| ctx.world.cached_block(x, y, z), at);
     let (feet, yaw, slot, held, dead) = {
         let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let slot = state.selected_slot;
@@ -13766,9 +13838,16 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     if dead {
         return;
     }
-    let Some(held) = held.filter(|stack| can_be_set_down(stack.block)) else {
+    let Some(held) = held.filter(|stack| {
+        if hole {
+            primitive_shared::cache::can_be_hidden(stack.block)
+        } else {
+            can_be_set_down(stack.block)
+        }
+    }) else {
         return;
     };
+    let laying = if hole { held.count.max(1) } else { 1 };
     // The use gesture's reach, for the use gesture's reason.
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
     if !primitive_shared::combat::within_reach(
@@ -13802,7 +13881,7 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let still = state.inventory.slots().get(slot).copied().flatten();
         let same = still.is_some_and(|stack| stack.block == held.block && stack.damage == held.damage);
-        let taken = same && state.selected_slot == slot && state.inventory.take_from(slot, 1) == 1;
+        let taken = same && state.selected_slot == slot && state.inventory.take_from(slot, laying) == laying;
         if taken {
             state.inventory_dirty = true;
         }
@@ -13813,7 +13892,7 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     }
     if !ctx.world.set_block(at.0, at.1, at.2, block) {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.inventory.add_worn(held.block, 1, held.damage);
+        state.inventory.add_worn(held.block, laying, held.damage);
         state.inventory_dirty = true;
         drop(state);
         send_inventory(handle);
@@ -13825,7 +13904,7 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
         let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
         let orphan = chests.take(at);
         chests.edit(at, |store| {
-            store.put_in_slot(0, primitive_shared::inventory::Stack::worn(held.block, 1, held.damage))
+            store.put_in_slot(0, primitive_shared::inventory::Stack::worn(held.block, laying, held.damage))
         });
         orphan
     };

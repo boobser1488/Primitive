@@ -500,6 +500,15 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "furniture/willow/door_item.png",
     "plants/willow/leaf_litter.png",
     "plants/willow/leaf_handful.png",
+    // The sealed jugs' icons, by seal, the clay jug's three and then the
+    // shell's (`sealed_icon`). Before the turf's edge, whose index is counted
+    // back from the interface's run and so does not move.
+    "pottery/jug_sealed_wax.png",
+    "pottery/jug_sealed_resin.png",
+    "pottery/jug_sealed_clay.png",
+    "pottery/shell_sealed_wax.png",
+    "pottery/shell_sealed_resin.png",
+    "pottery/shell_sealed_clay.png",
     // **The cut edge of turf** (`ground::turf_wraps_the_side`): what the
     // riser of a turf step wears -- blades hanging over the thatch and the
     // soil -- for the meadow's grass and the savanna's dry turf, in that
@@ -729,6 +738,26 @@ pub fn extra_in_wood(wood: usize, piece: WoodPiece) -> Option<usize> {
     (1..primitive_shared::wood::WOODS.len())
         .contains(&wood)
         .then(|| EXTRA_FURNITURE + 4 + (wood - 1) * WOOD_PIECES + piece as usize)
+}
+
+/// The first of the six sealed-jug icons in `EXTRA_TEXTURES`: wax, resin and
+/// clay on a clay jug, then the same on an eggshell. Counted back from the
+/// turf's edge, which is counted back from the interface's run.
+pub const EXTRA_SEALED: usize = EXTRA_TURF_EDGE - 6;
+
+/// **The icon a sealed jug wears: its plug, by what it is made of**
+/// (`seal`). One row in `blocks.toml` serves the three sealed kinds, since a
+/// seal hides what is in the jug; the seal is the thing a player has to be
+/// able to tell apart at a glance -- the clay one is the one not to swim with.
+fn sealed_icon(block_id: BlockId) -> Option<usize> {
+    let seal = primitive_shared::seal::seal_of(block_id)?;
+    let shell = if primitive_shared::seal::is_shell(block_id) { 3 } else { 0 };
+    let index = match seal {
+        primitive_shared::seal::Seal::Wax => 0,
+        primitive_shared::seal::Seal::Resin => 1,
+        primitive_shared::seal::Seal::Clay => 2,
+    };
+    Some(EXTRA_SEALED + shell + index)
 }
 
 /// The icon a piece of furniture wears in a wood other than oak.
@@ -1151,6 +1180,10 @@ impl FaceLayers {
     #[inline]
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
+            return Some(self.extra(index));
+        }
+        // A sealed jug by its plug: see `sealed_icon`.
+        if let Some(index) = sealed_icon(block_id) {
             return Some(self.extra(index));
         }
         // **An eggshell in the pack is an egg** (`types::JUG_SHELL`): the
@@ -2429,6 +2462,10 @@ impl TextureManager {
     #[inline]
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
+            return self.extra_layers.get(index).copied();
+        }
+        // A sealed jug by its plug, as `FaceLayers::layer_for_item` has it.
+        if let Some(index) = sealed_icon(block_id) {
             return self.extra_layers.get(index).copied();
         }
         // An eggshell is drawn as the egg: see `FaceLayers::layer_for_item`.

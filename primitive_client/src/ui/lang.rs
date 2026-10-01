@@ -1100,6 +1100,12 @@ pub enum Msg {
     /// The act button with no role yet -- the layout editor, where the one
     /// button stands for both. See `settings::Emits::Act`.
     ThumbAct,
+    // ---- the cache in the ground (`cache`) ----
+    /// The act button over a hole, with something in the hand to bury:
+    /// lays the stack in it. See `platform::touch::ActOnGlass::Hide`.
+    ThumbHide,
+    /// The finger's bar under a sealed jug: break the seal.
+    Unseal,
 }
 
 /// One line of interface text, in every language at once.
@@ -2018,6 +2024,15 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
+    // The cache and the seal. See `cache` and `seal`.
+    Line { msg: Msg::ThumbHide, en: "HIDE", simple: "HIDE", ru: "СПРЯТАТЬ", pl: "SCHOWAJ" },
+    Line { msg: Msg::Unseal, en: "OPEN", simple: "OPEN", ru: "ВСКРЫТЬ", pl: "OTWÓRZ" },
+    Line { msg: Msg::Notice(Notice::NothingToSeal), en: "there is nothing in the jug to seal", simple: "the jug is empty - nothing to seal", ru: "в кувшине нечего запечатывать", pl: "w dzbanie nie ma czego pieczętować" },
+    Line { msg: Msg::Notice(Notice::MustStillWorking), en: "the must is still working: sealed, it would burst. Seal the mead", simple: "the must is still turning into mead - wait, then seal the mead", ru: "сусло ещё бродит: запечатанное, оно сорвёт печать. Запечатайте мёд", pl: "moszcz jeszcze pracuje: zapieczętowany rozsadziłby pieczęć. Zapieczętuj miód" },
+    Line { msg: Msg::Notice(Notice::ClaySealSoftened), en: "the river softened the clay seals: those jugs are open", simple: "the water turned the clay seals to mud - those jugs are open now", ru: "вода размочила глиняные печати: эти кувшины открыты", pl: "woda rozmiękczyła gliniane pieczęcie: te dzbany są otwarte" },
+    Line { msg: Msg::Notice(Notice::WaxSealRan), en: "the heat ran the wax seals: those jugs are open", simple: "the heat melted the wax seals - those jugs are open now", ru: "от жары воск потёк: эти кувшины открыты", pl: "od upału wosk spłynął: te dzbany są otwarte" },
+    Line { msg: Msg::Notice(Notice::JugTippedOut), en: "the fall tipped out the open jugs", simple: "you fell and the open jugs spilled", ru: "при падении открытые кувшины расплескались", pl: "przy upadku otwarte dzbany się wylały" },
+    Line { msg: Msg::Notice(Notice::JugDriedOut), en: "the heat took the water from an open jug", simple: "the water in an open jug dried up in the heat", ru: "жара выпила воду из открытого кувшина", pl: "upał wypił wodę z otwartego dzbana" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

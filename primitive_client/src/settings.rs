@@ -900,6 +900,7 @@ impl Emits {
         match (self, act) {
             (Emits::Act, ActOnGlass::Bow) => language.text(Msg::ThumbDraw),
             (Emits::Act, ActOnGlass::Uproot) => language.text(Msg::ThumbUproot),
+            (Emits::Act, ActOnGlass::Hide) => language.text(Msg::ThumbHide),
             _ => self.label_in(language),
         }
     }

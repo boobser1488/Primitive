@@ -13007,6 +13007,13 @@ pub const BLOCKS: &[BlockDef] = &[
     // in it.
     BlockDef { id: BLOCK_JUG_MUST, name: "jug_must", drop: Some(BLOCK_JUG_MUST), weight: 3.2, stack: ONE, ..ITEM_ROW },
     BlockDef { id: BLOCK_JUG_MEAD, name: "jug_mead", drop: Some(BLOCK_JUG_MEAD), weight: 3.2, stack: ONE, ..ITEM_ROW },
+    // **The three sealed jugs** (`seal`): the open jug's weight, one to a
+    // slot as a jug is, and a seal's lump on top of it -- which weighs
+    // nothing a pack would notice. Items, not placeable: a sealed jug is set
+    // down as a thing laid on the ground, and put in a hole as one.
+    BlockDef { id: crate::seal::BLOCK_JUG_SEALED, name: "jug_sealed", drop: Some(crate::seal::BLOCK_JUG_SEALED), weight: 1.0, stack: ONE, ..ITEM_ROW },
+    BlockDef { id: crate::seal::BLOCK_JUG_WATER_SEALED, name: "jug_water_sealed", drop: Some(crate::seal::BLOCK_JUG_WATER_SEALED), weight: 3.2, stack: ONE, ..ITEM_ROW },
+    BlockDef { id: crate::seal::BLOCK_JUG_MEAD_SEALED, name: "jug_mead_sealed", drop: Some(crate::seal::BLOCK_JUG_MEAD_SEALED), weight: 3.2, stack: ONE, ..ITEM_ROW },
     BlockDef { id: BLOCK_PEMMICAN, name: "pemmican", drop: Some(BLOCK_PEMMICAN), weight: 0.15, ..ITEM_ROW },
     // The two barks and what the one is cooked into.
     BlockDef { id: BLOCK_BIRCH_BARK, name: "birch_bark", drop: Some(BLOCK_BIRCH_BARK), weight: 0.1, ..ITEM_ROW },
