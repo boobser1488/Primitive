@@ -24,6 +24,7 @@
 
 use super::*;
 use primitive_shared::protocol::{Action, Outfit, PlayerState, Posture};
+use primitive_shared::types::BLOCK_STONE_PICKAXE;
 
 /// Where the figure stands, facing +X, so its right hand is on the +Z side.
 const FEET: Vec3 = Vec3::new(8.5, GROUND, 11.5);
@@ -75,7 +76,7 @@ fn middle(shot: &image::RgbaImage) -> image::RgbaImage {
 #[test]
 #[ignore = "a tool: needs a GPU; photographs another player and the hand frame by frame to GPU_REPRO_DIR"]
 fn what_a_player_does_frame_by_frame() {
-    use primitive_shared::types::{BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE};
+    use primitive_shared::types::BLOCK_STONE_AXE;
     let Some((device, queue)) = crate::engine::test_gpu() else {
         println!("no GPU adapter on this machine; skipping");
         return;
@@ -156,10 +157,13 @@ fn what_a_player_does_frame_by_frame() {
             } else {
                 Vec3::ZERO
             };
-            if clock >= from + 0.2 && frame % every == 0 {
+            // A blow is photographed from its first frame; the work and the
+            // walk once they have come up to pace.
+            let lead = if striking { 0.0 } else { 0.2 };
+            if clock >= from + lead && frame % every == 0 {
                 shots.push(middle(&shoot(&players, None, (camera.0 + follow, camera.1 + follow))));
             }
-            if clock >= from + 0.2 {
+            if clock >= from + lead {
                 frame += 1;
             }
         }
@@ -169,7 +173,7 @@ fn what_a_player_does_frame_by_frame() {
     let strips: [(&str, Vec<image::RgbaImage>); 5] = [
         ("dig_pick_side", other(BLOCK_STONE_PICKAXE, true, false, false, 0.6, 4, 9, side)),
         ("dig_pick_three_quarter", other(BLOCK_STONE_PICKAXE, true, false, false, 0.6, 4, 9, three_quarter)),
-        ("strike_axe_side", other(BLOCK_STONE_AXE, false, true, false, 0.6, 5, 9, side)),
+        ("strike_axe_side", other(BLOCK_STONE_AXE, false, true, false, 0.6, 6, 9, side)),
         ("walk_side", other(BLOCK_STONE_AXE, false, false, true, 0.6, 6, 9, side)),
         ("walk_three_quarter", other(BLOCK_STONE_AXE, false, false, true, 0.6, 6, 9, three_quarter)),
     ];
@@ -191,5 +195,130 @@ fn what_a_player_does_frame_by_frame() {
         }
     }
     strip(&shots, 220).save(format!("{out}/hand_dig_{tag}.png")).expect("write png");
+
+    // **Everything else a body does**, one picture each, a second into it,
+    // from three quarters: the postures and the one-offs a watcher sees.
+    let held_for = |block: BlockId| {
+        let mut state = someone(block);
+        state.skin = 0;
+        state
+    };
+    type Setup = fn(&mut PlayerState, f32);
+    let poses: Vec<(&str, BlockId, f32, Setup)> = vec![
+        ("stand", BLOCK_AIR, 1.0, |_, _| {}),
+        ("run", BLOCK_STONE_AXE, 0.45, |s, t| s.x = f64::from(FEET.x) + f64::from(6.45 * t)),
+        ("jump", BLOCK_AIR, 0.25, |s, t| {
+            s.on_ground = false;
+            s.y = f64::from(FEET.y) + f64::from(0.6 * (t * 4.0).min(1.0));
+        }),
+        ("sit", BLOCK_AIR, 1.0, |s, _| {
+            s.posture = Posture::Sitting;
+            s.y = f64::from(FEET.y) + 0.5;
+        }),
+        ("ride", BLOCK_AIR, 1.0, |s, _| {
+            s.posture = Posture::Mounted;
+            s.y = f64::from(FEET.y) + f64::from(primitive_shared::horse::RIDER_LIFT);
+        }),
+        ("sleep", BLOCK_AIR, 1.0, |s, _| s.posture = Posture::Lying),
+        ("swim", BLOCK_AIR, 1.0, |s, t| {
+            s.posture = Posture::Swimming;
+            s.x = f64::from(FEET.x) + f64::from(1.5 * t);
+        }),
+        ("downed", BLOCK_AIR, 1.0, |s, t| {
+            s.posture = Posture::Crawling;
+            s.x = f64::from(FEET.x) + f64::from(0.6 * t);
+        }),
+        ("eat", primitive_shared::types::BLOCK_COOKED_MEAT, 0.5, |s, t| {
+            if t < 0.06 {
+                s.gesture.made(Action::Eat);
+            }
+        }),
+        ("drink", primitive_shared::types::BLOCK_JUG, 0.6, |s, t| {
+            if t < 0.06 {
+                s.gesture.made(Action::Drink);
+            }
+        }),
+        ("place", primitive_shared::types::BLOCK_DIRT, 0.12, |s, t| {
+            if t < 0.06 {
+                s.gesture.made(Action::Place);
+            }
+        }),
+        ("bow", primitive_shared::types::BLOCK_BOW, 1.0, |s, _| {
+            s.arms = primitive_shared::protocol::Arms { guard: false, shield_index: 0, draw: 1.0 }.to_wire();
+        }),
+        ("shield", primitive_shared::types::BLOCK_STONE_AXE, 1.0, |s, _| {
+            s.arms = primitive_shared::protocol::Arms { guard: true, shield_index: 0, draw: 0.0 }.to_wire();
+        }),
+        ("mow", primitive_shared::types::BLOCK_FLINT_KNIFE, 0.22, |s, t| {
+            if t < 0.06 {
+                s.gesture.made(Action::Mow);
+            }
+        }),
+        ("thrust", primitive_shared::types::BLOCK_FLINT_SPEAR, 0.4, |s, t| {
+            if t < 0.06 {
+                s.gesture.made(Action::Strike);
+            }
+        }),
+        ("dig_down", BLOCK_STONE_PICKAXE, 1.0, |s, _| {
+            s.gesture.digging = true;
+            s.pitch = -1.2;
+        }),
+    ];
+    let mut shots = Vec::new();
+    for (name, held, seconds, setup) in poses {
+        let mut players = RemotePlayers::default();
+        players.set_tick_rate(20.0);
+        let mut state = held_for(held);
+        players.apply_snapshot(1, &[state], None);
+        let (mut clock, mut tick, mut next) = (0.0f32, 1u64, 0.0f32);
+        while clock < seconds {
+            if clock >= next {
+                tick += 1;
+                setup(&mut state, clock);
+                players.apply_snapshot(tick, &[state], None);
+                next += 0.05;
+            }
+            players.tick(1.0 / FPS);
+            clock += 1.0 / FPS;
+        }
+        let at = players.iter().next().map_or(FEET, |p| p.interpolated_pos.as_vec3());
+        let look = Vec3::new(at.x, FEET.y + 0.9, at.z);
+        let shot = middle(&shoot(&players, None, (look + Vec3::new(1.9, 0.6, 1.8), look)));
+        println!("[pose] {name}");
+        shots.push(shot);
+    }
+    for (row, chunk) in shots.chunks(8).enumerate() {
+        strip(chunk, 220).save(format!("{out}/poses_{row}_{tag}.png")).expect("write png");
+    }
+
+    // **Every skin, side by side**, from the front and from behind.
+    let mut players = RemotePlayers::default();
+    players.set_tick_rate(20.0);
+    let skins = crate::logic::player_model::SKINS;
+    for tick in 1..=3u64 {
+        let states: Vec<PlayerState> = (0..skins)
+            .map(|i| {
+                let mut state = someone(BLOCK_AIR);
+                state.id = 100 + i as u64;
+                state.skin = i as u8;
+                state.z = f64::from(FEET.z) + (i as f64 - (skins as f64 - 1.0) * 0.5) * 1.1;
+                state.yaw = 0.0;
+                state
+            })
+            .collect();
+        players.apply_snapshot(tick, &states, None);
+        players.tick(0.05);
+    }
+    let wide = Rig::new(device, queue, &textures, assets(), (1600, 600), 4);
+    let line = |from: Vec3| {
+        let mut g = Geometry::default();
+        crate::net::remote_players::build_actor_mesh_into(&players, None, ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        let models = models(device, &g);
+        let at = FEET + Vec3::new(0.0, 0.95, 0.0);
+        wide.frame(Look::After, Quality::Balanced, true, &world, &models, (at + from, at), morning);
+        wide.read()
+    };
+    line(Vec3::new(5.2, 0.4, 0.0)).save(format!("{out}/skins_front_{tag}.png")).expect("write png");
+    line(Vec3::new(-5.2, 0.4, 0.0)).save(format!("{out}/skins_back_{tag}.png")).expect("write png");
     println!("pictures in {out}");
 }
