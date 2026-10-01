@@ -232,6 +232,88 @@ impl Material {
         if name == "sand" {
             return Material::Sand;
         }
+        // **Every rock's loose forms, not only the generic ones.** The test
+        // below asked for `pebble`, `gravel` and `cobblestone` by name, and
+        // the world lays a pebble, a cobble and a gravel of each of its
+        // fifteen rocks -- `granite_pebble`, `basalt_cobble` and the rest.
+        // None of them matched, they fell through to `Matter::Solid`, and
+        // `Stone`'s recorded blow is a pick on bedrock: picking a pebble up
+        // off a riverbank rang "like hitting cast iron" (the owner's words).
+        if name.ends_with("_pebble")
+            || name.ends_with("_cobble")
+            || name.ends_with("_gravel")
+            || matches!(name, "stone_chips" | "handful_gravel" | "cairn" | "salt" | "salt_pan" | "salt_pan_salt")
+        {
+            return Material::Gravel;
+        }
+        if name.ends_with("_sand") || matches!(name, "handful_sand" | "flour") {
+            return Material::Sand;
+        }
+        // **The forest floor is soft.** Moss lies on the ground under
+        // trees and on stones, and it is `Matter::Solid` so it can be stood
+        // on: with no name here it was rock, and a walk through a wood
+        // sounded like a walk across a tiled floor. Hay, a tumbleweed and
+        // the litter of leaves and needles are the same kind of thing.
+        if matches!(name, "moss" | "leaf_litter" | "fir_needles" | "hay" | "tumbleweed") {
+            return Material::Grass;
+        }
+        // Earth in its worked and wet forms, and the things made of it:
+        // the ground a hoe has turned, peat cut from a bog, a termite
+        // mound, cob and daub. All of them `Solid` so they hold a shape,
+        // none of them rock.
+        if matches!(
+            name,
+            "farmland" | "peat" | "dried_peat" | "drying_peat" | "termite_mound" | "handful_earth"
+                | "handful_clay" | "cob" | "cob_wall" | "daub" | "mortar" | "charcoal_pile"
+        ) || name.starts_with("pit_kiln")
+        {
+            return Material::Dirt;
+        }
+        // Fired clay that is not on the list below: a planter, a roof of
+        // tiles, bricks laid or drying, and an ostrich's egg, whose shell
+        // is the nearest thing in the bank to a pot.
+        if matches!(
+            name,
+            "planter" | "potted_plant" | "tile_roof" | "tile_slab" | "brick_courses" | "dry_bricks" | "ostrich_egg"
+                | "jug_must" | "salt_pan_brine"
+        ) {
+            return Material::Ceramic;
+        }
+        // Bone and shell: dry, light, and they rattle -- the bank's
+        // `Gravel`, as the skeleton below already is.
+        if name == "bone" || name.starts_with("bone_") || name == "turtle_shell" {
+            return Material::Gravel;
+        }
+        // Worn, woven, tied and living-and-soft: every one of these was
+        // `Solid` with no name, so a wool cap set down, a bandage, a sail,
+        // a saddle or a worm on a hook made the sound of a pick on rock.
+        if name.starts_with("wool_")
+            || name.starts_with("fur_")
+            || name.starts_with("cloth")
+            || matches!(
+                name,
+                "cotton" | "cord" | "bandage" | "splint" | "poultice" | "rucksack" | "saddle" | "saddlebags"
+                    | "sail" | "nettle_bast" | "worm" | "grub" | "frog" | "fishing_fly" | "map" | "snowshoes"
+                    | "roasted_grubs" | "rotten" | "tarred_tunic" | "resin" | "tar"
+            )
+        {
+            return Material::Cloth;
+        }
+        // Wood that does not say so in its name: a torch is a stick, a bow
+        // is a stave, a shield is boards, a club is a log end.
+        if name.contains("torch")
+            || name.starts_with("firepit")
+            || matches!(
+                name,
+                "peg" | "oar" | "raft" | "frame" | "cane" | "fishing_rod" | "bow" | "composite_bow" | "club"
+                    | "wooden_shield" | "hide_shield" | "bound_shield" | "birch_bark" | "willow_bark"
+            )
+        {
+            return Material::Wood;
+        }
+        if name.starts_with("steel") || name == "nails" {
+            return Material::Metal;
+        }
         // Loose stone: several small impacts rather than one big one.
         // ...and a skeleton, which the comment below has always said and
         // this list never did: bones fell through to rock.
@@ -1512,6 +1594,52 @@ fn read_wav(path: &Path, device_rate: u32) -> Result<Clip, String> {
 
 #[cfg(test)]
 mod tests {
+    /// **Nothing a player walks on or picks up rings like rock unless it
+    /// is rock.** Forty-odd blocks fell through to `Stone` by being solid
+    /// and unnamed -- moss, every rock's pebbles and cobbles, peat, hay,
+    /// cloth, a bow -- and the owner heard it at once: a wood that sounded
+    /// like tiles, a pebble like cast iron. The list that may sound like
+    /// rock is short and is written here; anything new that lands in it has
+    /// to be added on purpose, and a new block with no sound of its own
+    /// turns this red the day it is added.
+    #[test]
+    fn only_rock_and_what_is_cut_from_rock_sounds_like_rock() {
+        use primitive_shared::types::{block_kind, block_name};
+        let rock = [
+            "stone", "glowstone", "sandstone", "limestone", "granite", "basalt", "shale", "chalk", "dolomite",
+            "marble", "quartzite", "gneiss", "diorite", "gabbro", "andesite", "tuff", "rusty_stone", "lodestone",
+            "sandstone_bricks", "mason_block", "cobblestone_stairs", "dry_stone_wall", "stalagmite", "stalactite",
+            "whetstone", "honing_stone", "slag", "stream_tin", "native_copper", "quicklime", "brain_coral",
+            "fire_coral", "mussel_bed", "mussel_rock", "water_compass", "set_down",
+        ];
+        let mut wrong = Vec::new();
+        for kind in 0..1024u16 {
+            let id = kind as primitive_shared::types::BlockId;
+            if block_kind(id) != id {
+                continue;
+            }
+            let name = block_name(id);
+            if name.is_empty() || name == "?" || name == "unknown" {
+                continue;
+            }
+            let rocky = rock.contains(&name)
+                || name.ends_with("_ore")
+                // A tool's head or a tool is struck with its working end, and a
+                // stone or flint one is stone; the sound of the swing is the
+                // tool's (`Sfx::Strike`), not this.
+                || name.starts_with("stone_")
+                || name.starts_with("flint")
+                || name.ends_with("pickaxe");
+            if Material::of(id) == Material::Stone && !rocky {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "these sound like a pick on rock and are not rock: {wrong:?}");
+        // ...and the two the owner heard, by name.
+        assert_eq!(Material::of(primitive_shared::types::BLOCK_GRANITE_PEBBLE), Material::Gravel);
+        assert_eq!(Material::of(primitive_shared::types::BLOCK_MOSS), Material::Grass);
+    }
+
     use super::*;
     use primitive_shared::types::*;
     use std::collections::HashMap;
@@ -2311,3 +2439,4 @@ mod tests {
         }
     }
 }
+
