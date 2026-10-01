@@ -3380,7 +3380,7 @@ impl Menu {
     /// the pause screen, which the frame loop then lets go of, and it is
     /// drawn over the world dimmed rather than over the menu's wallpaper.
     pub fn form_over_world(&mut self) {
-        self.before_form = Box::new(Screen::Paused);
+        *self.before_form = Screen::Paused;
     }
 
     /// A window message from the server -- before the world or in it.
@@ -3401,7 +3401,7 @@ impl Menu {
                         self.focus = form.focus.map_or(Field::Name, Field::Form);
                         self.server_form = Some(form);
                         if self.screen != Screen::ServerForm {
-                            self.before_form = Box::new(self.screen.clone());
+                            *self.before_form = self.screen.clone();
                             self.screen = Screen::ServerForm;
                             self.hot.clear();
                             self.button_focus = None;
@@ -3422,10 +3422,8 @@ impl Menu {
                     }
                 }
             }
-            ServerMessage::CloseForm { id } => {
-                if self.server_form.as_ref().is_some_and(|f| f.id() == id) {
-                    self.drop_server_form();
-                }
+            ServerMessage::CloseForm { id } if self.server_form.as_ref().is_some_and(|f| f.id() == id) => {
+                self.drop_server_form();
             }
             _ => {}
         }
@@ -8667,6 +8665,84 @@ mod tests {
         assert_eq!(menu.focus, Field::Password);
         menu.key(Key::Tab);
         assert_eq!(menu.focus, Field::Name);
+    }
+
+    fn a_window(id: &str) -> primitive_shared::protocol::ServerMessage {
+        use primitive_shared::form::{FormElement, InputKind};
+        primitive_shared::protocol::ServerMessage::OpenForm {
+            id: id.into(),
+            title: "Rules".into(),
+            elements: vec![
+                FormElement::Text("Read the rules.".into()),
+                FormElement::Input { label: "Name".into(), kind: InputKind::Plain, value: String::new(), max_chars: 8 },
+                FormElement::Button { label: "Agree".into() },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_window_over_a_world_opens_on_its_own_screen_and_closing_it_tells_the_server() {
+        let mut menu = menu_with(0);
+        menu.screen = Screen::Paused;
+        menu.receive_form(&a_window("rules"));
+        assert_eq!(menu.screen, Screen::ServerForm);
+        assert_eq!(menu.take_form_events(), vec![FormEvent::Opened]);
+        menu.form_over_world();
+        let _ = build(&mut menu);
+        // Typed into, the box keeps the server's own limit.
+        for c in "Bartholomew".chars() {
+            menu.type_char(c);
+        }
+        assert_eq!(menu.server_form.as_ref().unwrap().text(1).unwrap().text(), "Bartholo", "past the box's limit");
+        // The cross, where it is drawn.
+        let close = hot_rect(&menu, &Action::Form(crate::ui::server_form::Part::Close)).expect("no cross");
+        menu.set_cursor(Some((close.centre_x(), close.centre_y())));
+        menu.click();
+        let sent = menu.take_form_outbox();
+        assert!(matches!(sent.as_slice(), [primitive_shared::protocol::ClientMessage::FormClosed { id }] if id == "rules"), "{sent:?}");
+        assert_eq!(menu.screen, Screen::Paused, "the window did not give the world back");
+        assert_eq!(menu.take_form_events(), vec![FormEvent::Closed]);
+    }
+
+    #[test]
+    fn a_button_on_a_window_sends_it_once_however_fast_the_finger_bounces() {
+        let mut menu = menu_with(0);
+        menu.receive_form(&a_window("rules"));
+        let _ = build(&mut menu);
+        let agree = hot_rect(&menu, &Action::Form(crate::ui::server_form::Part::Button(2))).expect("no button");
+        for _ in 0..3 {
+            menu.set_cursor(Some((agree.centre_x(), agree.centre_y())));
+            menu.click();
+        }
+        let sent = menu.take_form_outbox();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(matches!(&sent[0], primitive_shared::protocol::ClientMessage::FormSubmit { button: Some(2), .. }));
+    }
+
+    #[test]
+    fn a_server_that_reopens_its_window_every_tick_is_ignored_past_the_limit() {
+        let mut menu = menu_with(0);
+        let mut opened = 0;
+        for i in 0..50 {
+            menu.receive_form(&a_window(&format!("w{i}")));
+            if menu.server_form.as_ref().is_some_and(|f| f.id() == format!("w{i}")) {
+                opened += 1;
+            }
+        }
+        assert_eq!(opened, primitive_shared::form::FORM_BURST as usize);
+    }
+
+    #[test]
+    fn a_window_past_the_limits_is_not_opened_on_the_client_either() {
+        use primitive_shared::form::FormElement;
+        let mut menu = menu_with(0);
+        menu.receive_form(&primitive_shared::protocol::ServerMessage::OpenForm {
+            id: "big".into(),
+            title: "x".into(),
+            elements: vec![FormElement::Button { label: "b".into() }; primitive_shared::form::MAX_ELEMENTS + 1],
+        });
+        assert!(menu.server_form.is_none());
+        assert_ne!(menu.screen, Screen::ServerForm);
     }
 
     #[test]

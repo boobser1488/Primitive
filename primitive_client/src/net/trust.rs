@@ -111,7 +111,6 @@ impl Keyring {
         };
         if let Err(e) = std::fs::write(path, text) {
             eprintln!("could not write {}: {e}", path.display());
-            return;
         }
         #[cfg(unix)]
         {
