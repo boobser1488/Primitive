@@ -43,7 +43,7 @@
 //! hands back what changed and what is to be told, for the tick to send --
 //! the shape every cell-watching mechanic here is written to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use primitive_shared::protocol::BlockChange;
@@ -54,8 +54,7 @@ use primitive_shared::types::{
 };
 use primitive_shared::upheaval::{
     self as rules, cave_chance, felt, on_a_fault, quake_chance, quake_of, quake_reach, roll, slide_chance,
-    slide_risk, soak_after, thaw_soak, window, Frequency, Kind, Slope, Stage, Told, CAVE_DUG_PER_WINDOW,
-    CAVE_LEAD_DAYS, CAVE_WILD_PER_WINDOW, QUAKE_FELT, QUAKE_LEAD_SECONDS, QUAKE_PER_WINDOW, QUAKE_REGION,
+    slide_risk, soak_after, thaw_soak, window, Frequency, Kind, Slope, Stage, Told, CAVE_LEAD_DAYS, CAVE_WILD_PER_WINDOW, QUAKE_FELT, QUAKE_LEAD_SECONDS, QUAKE_PER_WINDOW, QUAKE_REGION,
     ROOT_REACH, SALT_CAVE, SALT_DETAIL, SALT_QUAKE, SALT_SLIDE, SLIDE_LEAD_DAYS, SLIDE_PER_WINDOW, SOAK_THRESHOLD,
 };
 use primitive_shared::weather::Weather;
@@ -162,6 +161,10 @@ struct Pending {
 pub struct Upheaval {
     seed: u32,
     frequency: Frequency,
+    /// Set by `/events`, and saved with the world: an operator's choice
+    /// outlives a restart, where the settings file's is only the default a
+    /// world starts with.
+    chosen: Option<Frequency>,
     /// How soaked the ground is, 0..1, from the sky (`upheaval::soak_after`).
     soak: f32,
     since: f32,
@@ -183,6 +186,7 @@ impl Upheaval {
         Self {
             seed,
             frequency,
+            chosen: None,
             soak: 0.0,
             since: 0.0,
             warn_in: 0.0,
@@ -212,6 +216,7 @@ impl Upheaval {
     /// and the turf it tore is healed on the next look.
     pub fn set_frequency(&mut self, frequency: Frequency) {
         self.frequency = frequency;
+        self.chosen = Some(frequency);
         self.dirty = true;
     }
 
@@ -734,6 +739,9 @@ impl Upheaval {
         std::fs::create_dir_all(dir)?;
         let mut text = String::new();
         text.push_str(&format!("soak {}\n", self.soak));
+        if let Some(chosen) = self.chosen {
+            text.push_str(&format!("frequency {}\n", chosen.name()));
+        }
         if let Some(w) = self.last_window {
             text.push_str(&format!("window {w}\n"));
         }
@@ -785,6 +793,12 @@ impl Upheaval {
             match parts.as_slice() {
                 ["soak", value] => self.soak = value.parse::<f32>().ok().filter(|s| s.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0),
                 ["window", value] => self.last_window = value.parse().ok(),
+                ["frequency", name] => {
+                    if let Some(f) = Frequency::parse(name) {
+                        self.frequency = f;
+                        self.chosen = Some(f);
+                    }
+                }
                 ["strained", x, y, z] => {
                     if let (Ok(x), Ok(y), Ok(z)) = (x.parse(), y.parse(), z.parse()) {
                         self.strained.insert((x, y, z));
@@ -1301,19 +1315,6 @@ fn spring(ground: &Ground<'_>, near: (i32, i32), changes: &mut Vec<BlockChange>)
     }
 }
 
-/// The odds the tests and the `/events` reply speak of, gathered: what a
-/// soaked bare slope, a dug hall and a quake by the mountains roll against
-/// at a setting.
-pub fn odds(frequency: Frequency) -> HashMap<&'static str, f32> {
-    let mut odds = HashMap::new();
-    odds.insert("slide", slide_chance(1.0, frequency));
-    odds.insert("dug roof", cave_chance(1, true, frequency));
-    odds.insert("wild roof", CAVE_WILD_PER_WINDOW * frequency.scale());
-    odds.insert("dug roof at most", CAVE_DUG_PER_WINDOW * frequency.scale());
-    odds.insert("quake", quake_chance(1.0, true, frequency));
-    odds
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1672,12 +1673,15 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("primitive-upheaval-{}", std::process::id()));
         upheaval.save(&dir).expect("saved");
-        let mut back = Upheaval::new(SEED, Frequency::Lifelike);
+        upheaval.set_frequency(Frequency::Lifelike);
+        upheaval.save(&dir).expect("saved again");
+        let mut back = Upheaval::new(SEED, Frequency::Rare);
         back.load(&dir).expect("loaded");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back.pending, upheaval.pending);
         assert_eq!(back.strained, upheaval.strained);
         assert_eq!(back.last_window, upheaval.last_window);
+        assert_eq!(back.frequency(), Frequency::Lifelike, "an operator's /events did not outlive the restart");
         assert!(!back.strained.is_empty(), "the dug hall was not being watched");
     }
 }

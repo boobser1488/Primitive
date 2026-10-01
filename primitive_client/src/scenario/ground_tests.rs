@@ -25,10 +25,13 @@ fn heard_notice(s: &Scenario, what: Notice) -> bool {
     s.heard_any(|m| matches!(m, ServerMessage::Notice { what: w } if *w == what))
 }
 
+/// A cell, and what each of two players has in it.
+type Disagreement = ((i32, i32, i32), Option<BlockId>, Option<BlockId>);
+
 /// Every cell of a box, as each of the two players has it, where they
 /// differ -- among the cells both have loaded: a chunk one of them has not
 /// been sent yet is not a disagreement about the world.
-fn disagreements(a: &Scenario, b: &Scenario, low: (i32, i32, i32), high: (i32, i32, i32)) -> Vec<((i32, i32, i32), Option<BlockId>, Option<BlockId>)> {
+fn disagreements(a: &Scenario, b: &Scenario, low: (i32, i32, i32), high: (i32, i32, i32)) -> Vec<Disagreement> {
     let mut out = Vec::new();
     for x in low.0..=high.0 {
         for y in low.1..=high.1 {
