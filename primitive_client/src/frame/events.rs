@@ -1609,6 +1609,11 @@ pub fn on_mouse_button(
                     Intent::EmptyJug(slot) => {
                         ClientMessage::EmptyJug { slot: slot as u8 }
                     }
+                    Intent::SealJug { from, jug } => ClientMessage::SealJug {
+                        from: from as u8,
+                        jug: jug as u8,
+                    },
+                    Intent::BreakSeal(slot) => ClientMessage::BreakSeal { slot: slot as u8 },
                     Intent::Treat { slot, part } => ClientMessage::TreatInjury {
                         slot: slot as u8,
                         part: part.index() as u8,

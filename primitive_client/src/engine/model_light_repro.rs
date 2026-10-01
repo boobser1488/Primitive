@@ -1836,3 +1836,186 @@ fn what_the_shield_the_bow_and_the_arrows_look_like() {
     sheet(&refs).save(format!("{out}/arms_sheet.png")).expect("write png");
     println!("pictures in {out}");
 }
+
+/// **A plant dug up whole, in the hand, on the ground and on the belt**,
+/// before and after: "у добытых цельных растений нет корня и земли".
+///
+/// ```text
+/// GPU_REPRO_DIR=<absolute dir> cargo test -p primitive_client --lib \
+///     what_a_plant_dug_up_whole_looks_like -- --ignored --nocapture
+/// ```
+///
+/// The hand and the ground go through this rig's real pipelines; "before" is
+/// `carried_models: false`, the sprite cut from the plant's icon that a
+/// rooted plant was carried as. The belt is the belt's own vertices
+/// (`hotbar::build_into`) laid onto the same pictures the atlas was built
+/// from, on the CPU -- the interface's pipeline is the one thing this rig
+/// does not build -- once as it was (each plant's icon alone) and once as it
+/// is now.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a plant dug up whole in the hand, on the ground and on the belt"]
+fn what_a_plant_dug_up_whole_looks_like() {
+    use primitive_shared::garden::{rooted, LAST_STAGE};
+    use primitive_shared::types::{block_kind, BLOCK_BERRY_BUSH, BLOCK_FERN, BLOCK_FLOWER, BLOCK_TALL_GRASS, VARIANT_SHIFT};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 720), 4);
+    let dying = |plant: BlockId| block_kind(plant) | (BlockId::from(LAST_STAGE - 1) << VARIANT_SHIFT);
+    let flower = rooted(BLOCK_FLOWER).unwrap();
+    let row: [(BlockId, f32); 5] = [
+        (BLOCK_FLOWER, 10.6),
+        (flower, 11.4),
+        (rooted(BLOCK_TALL_GRASS).unwrap(), 12.2),
+        (rooted(BLOCK_FERN).unwrap(), 13.0),
+        (dying(BLOCK_BERRY_BUSH), 13.8),
+    ];
+    let states: Vec<EntityState> = row
+        .iter()
+        .enumerate()
+        .map(|(i, &(block, x))| EntityState {
+            id: 100 + i as u64,
+            x: f64::from(x),
+            y: f64::from(GROUND + 0.15),
+            z: 8.5,
+            kind: EntityKind::Item { block, count: 1 },
+        })
+        .collect();
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &states);
+    entities.apply_snapshot(2, &states);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let eye = Vec3::new(12.2, GROUND + 1.25, 10.4);
+    let at = Vec3::new(12.2, GROUND + 0.2, 8.5);
+    let noon = 0.5;
+    let players = RemotePlayers::default();
+    for (held, name) in [(flower, "flower"), (dying(BLOCK_BERRY_BUSH), "bush_wilting")] {
+        for (carried, look) in [(false, "before"), (true, "after")] {
+            let g = geometry(&textures, &world, &entities, &players, eye, held, carried);
+            rig.frame(Look::After, Quality::Balanced, false, &world, &models(device, &g), (eye, at), noon);
+            let shot = rig.read();
+            shot.save(format!("{out}/dug_up_{name}_{look}.png")).expect("write png");
+            hand_corner(&shot).save(format!("{out}/dug_up_{name}_in_hand_{look}.png")).expect("write png");
+        }
+    }
+
+    // The belt: the picked flower, the same flower dug up, a tuft, a fern,
+    // and a bush nearly dead.
+    let mut inventory = crate::logic::inventory::Inventory::new();
+    for (slot, &(block, _)) in row.iter().enumerate() {
+        inventory.put_in_slot(slot, primitive_shared::inventory::Stack::new(block, 1));
+    }
+    let layers = textures.face_layers();
+    // Every picture the belt can wear, by layer: the extras by their place
+    // in the list, and the plants by the file `blocks.toml` gives them.
+    let mut files: HashMap<u32, String> = HashMap::new();
+    for (index, path) in crate::engine::texture::EXTRA_TEXTURES.iter().enumerate() {
+        files.insert(layers.extra(index), (*path).to_string());
+    }
+    for (kind, path) in [
+        (BLOCK_FLOWER, "plants/flower.png"),
+        (BLOCK_TALL_GRASS, "plants/grass_mesh.png"),
+        (BLOCK_FERN, "plants/fern.png"),
+        (BLOCK_BERRY_BUSH, "plants/berry_bush.png"),
+    ] {
+        files.insert(crate::ui::inventory_screen::icon_layer(&layers, kind), path.to_string());
+    }
+    let pictures: HashMap<u32, image::RgbaImage> = files
+        .into_iter()
+        .filter_map(|(layer, path)| Some((layer, image::open(assets().join("textures").join(&path)).ok()?.to_rgba8())))
+        .collect();
+    for (look, with_clods) in [("before", false), ("after", true)] {
+        let mut vertices = Vec::new();
+        crate::ui::hotbar::build_into(&textures, &inventory, 0, &mut vertices);
+        if !with_clods {
+            // As it was: the plant's own icon over the whole slot, and no clod.
+            vertices = before_the_clods(&vertices, layers.root_clod());
+        }
+        belt_picture(&vertices, &pictures, 5).save(format!("{out}/dug_up_on_the_belt_{look}.png")).expect("write png");
+    }
+    println!("pictures in {out}");
+}
+
+/// The belt as it was drawn before a rooted plant sat on a clod: every clod
+/// quad gone, and the plant quad before it grown back to the slot's icon.
+fn before_the_clods(vertices: &[crate::ui::hotbar::HotbarVertex], clod: u32) -> Vec<crate::ui::hotbar::HotbarVertex> {
+    let quads: Vec<&[crate::ui::hotbar::HotbarVertex]> = vertices.chunks(6).collect();
+    let mut out = Vec::new();
+    for (i, quad) in quads.iter().enumerate() {
+        if quad[0].tex_layer == clod {
+            continue;
+        }
+        if let Some(whole) = quads.get(i + 1).filter(|q| q[0].tex_layer == clod) {
+            for (k, v) in quad.iter().enumerate() {
+                out.push(crate::ui::hotbar::HotbarVertex { position: whole[k].position, ..*v });
+            }
+        } else {
+            out.extend_from_slice(quad);
+        }
+    }
+    out
+}
+
+/// The belt's quads for the first `slots` squares, rasterised from the
+/// pictures they wear: nearest texel, alpha over, tint multiplied -- what
+/// `hotbar.wgsl` does with them.
+fn belt_picture(vertices: &[crate::ui::hotbar::HotbarVertex], pictures: &HashMap<u32, image::RgbaImage>, slots: usize) -> image::RgbaImage {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for v in vertices {
+        for a in 0..2 {
+            lo[a] = lo[a].min(v.position[a]);
+            hi[a] = hi[a].max(v.position[a]);
+        }
+    }
+    // Only the first `slots` squares: the belt is ten, and five say it.
+    let width_all = hi[0] - lo[0];
+    hi[0] = lo[0] + width_all * slots as f32 / crate::ui::hotbar::MAX_SLOTS as f32;
+    let scale = 1600.0 / (hi[0] - lo[0]);
+    let (w, h) = ((hi[0] - lo[0]) * scale, (hi[1] - lo[1]) * scale);
+    let mut img = image::RgbaImage::from_pixel(w as u32, h as u32 + 1, image::Rgba([70, 74, 66, 255]));
+    for quad in vertices.chunks(6) {
+        let left = quad.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
+        let right = quad.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
+        let bottom = quad.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+        let top = quad.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
+        let picture = pictures.get(&quad[0].tex_layer);
+        if picture.is_none() && quad[0].tex_layer != crate::ui::hotbar::UNTEXTURED {
+            continue;
+        }
+        let (px0, px1) = (((left - lo[0]) * scale) as i32, ((right - lo[0]) * scale) as i32);
+        let (py0, py1) = (((hi[1] - top) * scale) as i32, ((hi[1] - bottom) * scale) as i32);
+        if px1 <= px0 || py1 <= py0 {
+            continue;
+        }
+        for py in py0.max(0)..py1.min(img.height() as i32) {
+            for px in px0.max(0)..px1.min(img.width() as i32) {
+                let (u, t) = ((px - px0) as f32 / (px1 - px0) as f32, (py - py0) as f32 / (py1 - py0) as f32);
+                let texel = match picture {
+                    Some(p) => {
+                        let tx = ((u * p.width() as f32) as u32).min(p.width() - 1);
+                        let ty = ((t * p.height() as f32) as u32).min(p.height() - 1);
+                        p.get_pixel(tx, ty).0.map(|c| f32::from(c) / 255.0)
+                    }
+                    None => [1.0; 4],
+                };
+                let tint = quad[0].tint;
+                let a = texel[3] * tint[3];
+                if a <= 0.01 {
+                    continue;
+                }
+                let dst = img.get_pixel_mut(px as u32, py as u32);
+                for c in 0..3 {
+                    let src = texel[c] * tint[c] * 255.0;
+                    dst.0[c] = (f32::from(dst.0[c]) * (1.0 - a) + src * a).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    img
+}

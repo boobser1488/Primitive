@@ -4520,6 +4520,30 @@ pub const RECIPES: &[Recipe] = &[
         returns: &[],
         failure: 0.0,
     },
+    // **What a cache is buried in** (`cache`). The bundle is a raw hide and
+    // a cord -- the first hunt and an afternoon's twisting, so the first
+    // days have one. The pot is a fired crucible with a fired bowl turned
+    // over its mouth: two things out of the kiln, so it comes a season later
+    // and is dearer, which is what buys the dry and the lid against the
+    // boars. Rejected: a pot thrown on the wheel as its own piece of
+    // pottery -- a fourth raw pot to dry and fire for a shape the crucible
+    // and the bowl already are between them.
+    Recipe {
+        name: "hide bundle",
+        inputs: &[(BLOCK_HIDE, 1), (BLOCK_CORD, 1)],
+        output: (crate::cache::BLOCK_CACHE_BUNDLE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "lidded pot",
+        inputs: &[(crate::types::BLOCK_VESSEL, 1), (crate::types::BLOCK_BOWL, 1)],
+        output: (crate::cache::BLOCK_CACHE_POT, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
 ];
 
 /// Why a craft cannot happen, or that it can.
@@ -7237,11 +7261,15 @@ mod tests {
             // ...and the pot of earth is the exception the proxy has to name:
             // a crucible in that row is a *pot*, filled with soil and grown
             // in (`types::BLOCK_PLANTER`), and nothing about it is molten.
+            // ...and the cache's lidded pot (`cache`): a crucible with a bowl
+            // turned over it for a lid, which is a pot again and holds no
+            // metal.
             let melts = r
                 .inputs
                 .iter()
                 .any(|&(b, _)| b == BLOCK_VESSEL || b == BLOCK_MOULD)
-                && r.output.0 != crate::types::BLOCK_PLANTER;
+                && r.output.0 != crate::types::BLOCK_PLANTER
+                && r.output.0 != crate::cache::BLOCK_CACHE_POT;
             let is_metal = melts
                 || r.output.0 == BLOCK_COPPER_INGOT
                 || r.output.0 == BLOCK_TIN_INGOT

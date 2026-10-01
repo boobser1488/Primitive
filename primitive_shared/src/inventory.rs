@@ -293,7 +293,9 @@ impl Stack {
         // came to a kilo, and the whole reason an inventory is a series
         // of decisions (see `MAX_STACK`) is that a stone weighs a
         // stone wherever it is being carried.
-        let inside = match jug_contents(self) {
+        // ...sealed or not (`seal`): a seal is a lump on the neck, not a
+        // way to carry grain for nothing.
+        let inside = match crate::seal::goods_inside(self) {
             Some((block, count)) => block_weight(block) * count as f32,
             None => 0.0,
         };
@@ -863,6 +865,18 @@ impl Inventory {
                             == crate::types::BLOCK_JUG =>
                         {
                             match jug_contents(stack) {
+                                Some((block, count)) => filled_jug(block, count).wear(),
+                                None => 0,
+                            }
+                        }
+                        // ...and a sealed jug of goods, whose goods are in the
+                        // same word for the same reason (`seal`). Cleared, the
+                        // first save after sealing a jug of grain would have
+                        // been a sealed jug of nothing.
+                        None if crate::types::block_kind(stack.block)
+                            == crate::seal::BLOCK_JUG_SEALED =>
+                        {
+                            match crate::seal::sealed_contents(stack) {
                                 Some((block, count)) => filled_jug(block, count).wear(),
                                 None => 0,
                             }

@@ -151,6 +151,37 @@ pub fn right_click_on_the_world(
         }
         return;
     }
+    // **Earth over a bundle or a pot in a hole buries it** (`cache`): the
+    // placement, into the cell the holder stands in rather than the one in
+    // front of it. Before the plain click opens it as the container it is
+    // (`use_gesture`'s `Open`), which is what any other hand still does.
+    // Not predicted: the server's answer is one cell, and it comes back as
+    // the earth everybody else sees.
+    // The holder, or the floor of the hole under it: a thumb aiming into a
+    // hole lands on whichever the ray meets first, and both mean the hole.
+    let laid_in_a_hole = aimed.and_then(|(cell, block)| {
+        let over = (cell.0, cell.1 + 1, cell.2);
+        if primitive_shared::cache::is_holder(block) {
+            Some(cell)
+        } else if chunks.block_at(over.0, over.1, over.2).is_some_and(primitive_shared::cache::is_holder) {
+            Some(over)
+        } else {
+            None
+        }
+    });
+    if let (Some(cell), Some(fill), Some(net)) = (laid_in_a_hole, held, net) {
+        if primitive_shared::cache::fills(fill) && primitive_shared::cache::is_hole(|x, y, z| chunks.block_at(x, y, z), cell) {
+            net.send(ClientMessage::SetBlock {
+                global_x: cell.0,
+                global_y: cell.1,
+                global_z: cell.2,
+                block_id: primitive_shared::types::placed(fill, camera.yaw, (0, 1, 0)),
+            });
+            debug_stats.network_messages_out_this_second += 1;
+            hand.strike(Some(fill));
+            return;
+        }
+    }
     // **A rod in hand takes the press out of this path
     // altogether.** The throw is a hold and a release and
     // the strike is a tap, both of them driven off the
@@ -375,6 +406,18 @@ pub fn right_click_on_the_world(
     // -- a gesture on the interface for something
     // the hand does. Both of those stay; this is the
     // one the hand already makes.
+    // **A sealed jug in the hand is opened by using it** (`seal`): the seal
+    // broken and spent, and the next use is the jug's own. After every
+    // gesture that a block in the crosshair claims -- a chest opens, a fire
+    // is fed -- because the jug is only what is in the hand.
+    if let (Some(jug), Some(net)) = (held, net) {
+        if primitive_shared::seal::is_sealed(jug) {
+            net.send(ClientMessage::BreakSeal { slot: input.hotbar_slot as u8 });
+            debug_stats.network_messages_out_this_second += 1;
+            hand.strike(Some(jug));
+            return;
+        }
+    }
     if claim == UseGesture::Eat {
         eat_from(
             Some(input.hotbar_slot),

@@ -62,6 +62,10 @@ pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam
         .into_iter()
         .map(|pos| {
             cache.fill(pos, &scenario.chunks, &light);
+            // **The meadow as a desktop draws it**, blades and all: a
+            // picture of a mow taken with the blades off was a picture of the
+            // one thing the mow does not change (`Scenario::blades_over`).
+            cache.grow_blades(crate::engine::meadow::Density::Thick);
             let mut buffers = crate::engine::mesh::MeshBuffers::default();
             crate::engine::mesh::build_mesh(pos, &cache, &layers, &generator, &mut buffers);
             // ...and whatever the scenario asked to be seen in this chunk.

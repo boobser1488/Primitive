@@ -108,6 +108,35 @@ pub struct Mining {
     uproot_begun: Option<(i32, i32, i32)>,
     /// Whether the last dig to finish was a careful one.
     finished_carefully: bool,
+    /// The turf this hold of the button has mown. See `update`.
+    mown_this_hold: Vec<(i32, i32, i32)>,
+}
+
+/// How many cells one hold of the button remembers mowing: a sweep across a
+/// meadow longer than this forgets its first cells, which by then are far
+/// behind the player. A bound, so a button held for an hour is not a list
+/// that grows for an hour.
+const MOWN_REMEMBERED: usize = 64;
+
+/// The box a mow is drawn on: the grass standing on the turf, from a
+/// sixteenth into its top to a tuft's height over it -- the tuft's own aim
+/// box (`geometry::block_target_box`) on the turf's real top, a lip's
+/// included. `None` for anything that is not unmown turf.
+///
+/// **The grass, not the cube.** The swing that mows is aimed at the turf --
+/// the blades are the mesher's and no ray stops at them -- and the outline
+/// and the cracks went round the whole block of earth, which is exactly what
+/// they look like when the earth is coming out. A player could not tell the
+/// cut from the dig until the dig was done, and the hold went on into it.
+fn mow_box(cell: (i32, i32, i32), block: BlockId) -> Option<Corners> {
+    primitive_shared::garden::mown(block)?;
+    let top = cell.1 as f32 + primitive_shared::dig::left(block);
+    let (mut lo, mut hi) =
+        primitive_shared::geometry::block_target_box(primitive_shared::types::BLOCK_TALL_GRASS, cell.0, cell.1 + 1, cell.2)?;
+    let sink = cell.1 as f32 + 1.0 - top;
+    lo[1] = top - 1.0 / 16.0;
+    hi[1] -= sink;
+    Some((lo, hi))
 }
 
 impl Mining {
@@ -135,14 +164,14 @@ impl Mining {
     /// (`geometry::block_box_for_aim_near`); anything it answers `None` for
     /// keeps the old box.
     pub fn fit_outline(&mut self, boxed: impl Fn((i32, i32, i32), BlockId) -> Option<Corners>) {
-        self.outline = self.target.and_then(|(cell, block)| Some((cell, boxed(cell, block)?)));
+        self.outline = self.target.and_then(|(cell, block)| Some((cell, mow_box(cell, block).or_else(|| boxed(cell, block))?)));
     }
 
     /// The box the outline and the cracks are drawn on.
     fn target_box(&self, cell: (i32, i32, i32), block: BlockId) -> Option<Corners> {
         match self.outline {
             Some((fitted, boxed)) if fitted == cell => Some(boxed),
-            _ => primitive_shared::geometry::block_target_box(block, cell.0, cell.1, cell.2),
+            _ => mow_box(cell, block).or_else(|| primitive_shared::geometry::block_target_box(block, cell.0, cell.1, cell.2)),
         }
     }
 
@@ -172,9 +201,30 @@ impl Mining {
         tool: Option<BlockId>,
         quality: primitive_shared::quality::Quality,
     ) -> Option<(i32, i32, i32)> {
+        // **One hold of the button cuts the grass and stops.** The mow is
+        // the first swing at a turf and the sod the second (`dig::next_bite`),
+        // and a held button used to roll from one straight into the other: a
+        // quarter second of cracks, a second and a half more, and the grass
+        // went the way it always had -- with the earth under it. That is
+        // what "трава не ломается" was the second time, the mow being there
+        // all along and lost inside the hold. So a turf this hold has mown is
+        // not a target again until the button comes up; the sod is a second
+        // press, which is what the design always said it was. A sweep of the
+        // held button across a meadow mows every cell it passes and lifts
+        // none -- the scythe, which is what a player sweeping a meadow wants.
+        //
+        // Rejected: a pause after the mow before the dig may start. It is the
+        // same roll into the sod, later, and a player holding the button to
+        // "break the grass" holds it for as long as the grass has not
+        // obviously gone -- which is longer than any pause worth having.
+        if !holding {
+            self.mown_this_hold.clear();
+        }
         // Water, air, and anything this tool cannot get into, is not a
         // target at all, however long you hold the button on it.
-        let minable = aim.filter(|(_, block)| break_seconds_with(*block, tool).is_some());
+        let minable = aim
+            .filter(|(_, block)| break_seconds_with(*block, tool).is_some())
+            .filter(|(cell, _)| !self.mown_this_hold.contains(cell));
         if !holding || minable.is_none() {
             self.reset();
             return None;
@@ -230,6 +280,12 @@ impl Mining {
         // Finished. Clear immediately so a held button does not send a
         // second break for the same cell before the server answers.
         self.finished_carefully = self.careful;
+        if !self.careful && primitive_shared::garden::mown(block).is_some() {
+            if self.mown_this_hold.len() >= MOWN_REMEMBERED {
+                self.mown_this_hold.remove(0);
+            }
+            self.mown_this_hold.push(cell);
+        }
         self.reset();
         Some(cell)
     }
@@ -484,6 +540,21 @@ impl Mining {
             return;
         }
 
+        // **A mow cracks the grass, not the earth** (`mow_box`): on the two
+        // planes a tuft would stand in on this turf's top, as a tuft being
+        // pulled cracks -- the one picture a player already reads as "the
+        // grass is being cut".
+        if !self.careful && primitive_shared::garden::mown(block).is_some() {
+            let top = [at[0], at[1] + primitive_shared::dig::left(block), at[2]];
+            for plane in crate::engine::mesh::cross_planes(
+                [cell.0, cell.1 + 1, cell.2],
+                top,
+                primitive_shared::types::BLOCK_TALL_GRASS,
+            ) {
+                cracks_on_quad(plane, layer, vertices, indices);
+            }
+            return;
+        }
         if primitive_shared::types::is_cross(block) {
             for plane in crate::engine::mesh::cross_planes([cell.0, cell.1, cell.2], at, block) {
                 // Once, not once per winding. A plane has no outside and

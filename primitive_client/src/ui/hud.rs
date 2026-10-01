@@ -994,7 +994,7 @@ pub fn stack_counts(painter: &mut Painter, inventory: &Inventory) {
         // wants off the bar is how much grain is left. This is the
         // whole of the jug's appearance on the bar -- the corner mark
         // the inventory screen draws needs room the bar has not got.
-        let held = match primitive_shared::inventory::jug_contents(&stack) {
+        let held = match primitive_shared::seal::goods_inside(&stack) {
             Some((_, units)) => units,
             None => stack.count,
         };

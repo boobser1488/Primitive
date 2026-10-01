@@ -41,12 +41,15 @@
 //! | `bees`      | wild hives: the honey in them and what a raid is stung for |
 //! | `equipment` | what a person is wearing and what it is worth         |
 //! | `minigame`  | the anvil's blows and the wheel's pulls: timing, and what a run is worth |
+//! | `upheaval`  | the ground moving on its own: slides, sagging roofs, quakes -- the odds and the warnings |
+//! | `drought`   | the dry summer: when it comes, where it bites, what it does to fire, field and herd |
 
 pub mod animals;
 pub mod archery;
 pub mod arms;
 pub mod bees;
 pub mod build;
+pub mod cache;
 pub mod clay;
 pub mod blocks;
 pub mod body;
@@ -57,6 +60,7 @@ pub mod crafting;
 pub mod dig;
 pub mod discovery;
 pub mod downed;
+pub mod drought;
 pub mod dripstone;
 pub mod spikes;
 pub mod equipment;
@@ -97,6 +101,7 @@ pub mod quality;
 pub mod rack;
 pub mod raft;
 pub mod saltpan;
+pub mod seal;
 pub mod season;
 pub mod shelter;
 pub mod shore;
@@ -106,6 +111,7 @@ pub mod snare;
 pub mod tools;
 pub mod trail;
 pub mod types;
+pub mod upheaval;
 pub mod vermin;
 pub mod weather;
 pub mod weathering;

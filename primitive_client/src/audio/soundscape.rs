@@ -1431,6 +1431,19 @@ impl Soundscape {
         }
     }
 
+    /// The grass cut off a turf (`garden::MOWN`).
+    ///
+    /// **The sound of a tuft being pulled**, because that is what came off:
+    /// the mow takes a tuft's time (`garden::mow_seconds`) for the same
+    /// reason. It arrives as a turf turning into the same turf with one bit
+    /// set, and it went down the placement path -- so a player cutting a
+    /// meadow heard a block of turf being *set down* on every swing, which is
+    /// half of why the cut did not register at all.
+    pub fn on_mown(&mut self, audio: &Audio, cell: (i32, i32, i32)) {
+        let material = Material::of(types::BLOCK_TALL_GRASS);
+        audio.play_at_block(Sfx::Material(Impact::Break, material), cell, 1.0, self.jitter(0.1));
+    }
+
     /// A block appeared.
     pub fn on_block_placed(&mut self, audio: &Audio, cell: (i32, i32, i32), block: BlockId) {
         audio.play_at_block(

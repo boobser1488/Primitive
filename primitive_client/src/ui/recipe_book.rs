@@ -44,7 +44,7 @@ use primitive_shared::inventory::Inventory;
 use primitive_shared::types::{block_kind, block_name, BlockId, BLOCK_BLOOMERY, BLOCK_CAMPFIRE, BLOCK_KILN};
 
 use crate::engine::texture::FaceLayers;
-use crate::ui::inventory_screen::{icon_layer, textured};
+use crate::ui::inventory_screen::item_picture;
 use crate::ui::lang::{Language, Msg};
 use crate::ui::widgets::{self, Painter, Rect};
 
@@ -338,7 +338,7 @@ impl RecipeBook {
             }
             let side = rect.height() - 0.02;
             let icon = Rect::new(rect.x0 + 0.012, rect.y0 + 0.01, rect.x0 + 0.012 + side, rect.y1 - 0.01);
-            textured(p, icon, icon_layer(layers, recipe.output.0), tint(recipe.output.0, lead));
+            item_picture(p, icon, layers, recipe.output.0, tint(recipe.output.0, lead));
             let makeable = !lead && has_ingredients(inventory, recipe);
             let count = if lead { "?".to_string() } else { format!("x{}", recipe.output.1) };
             let count_width = widgets::measure(&count, widgets::size::NOTE) + 0.02;
@@ -442,7 +442,7 @@ fn read_out(
 
     // What it makes.
     let big = 0.12;
-    textured(p, Rect::new(left, top - big, left + big, top), icon_layer(layers, recipe.output.0), tint(recipe.output.0, false));
+    item_picture(p, Rect::new(left, top - big, left + big, top), layers, recipe.output.0, tint(recipe.output.0, false));
     let title = format!("{} x{}", crate::ui::names::recipe(recipe.name, language), recipe.output.1);
     p.text(&widgets::fit(&title, widgets::size::TITLE, room - big - 0.03), left + big + 0.03, top - 0.03, widgets::size::TITLE, widgets::TEXT);
     if missing.is_some() {
@@ -487,7 +487,7 @@ fn read_out(
             p.label_in(icon, "?", widgets::size::BODY, BAD);
             p.text(language.text(Msg::RecipeNotFound), icon.x1 + 0.025, top - 0.018, widgets::size::BODY, widgets::TEXT_DIM);
         } else {
-            textured(p, icon, icon_layer(layers, block), tint(block, false));
+            item_picture(p, icon, layers, block, tint(block, false));
             // **A tool counts at any rung of its ladder.** Counted by the
             // id in the row, a player who had replaced their flint chisel
             // with a bronze one read "flint chisel 0/1" in red and was
@@ -525,7 +525,7 @@ fn read_out(
     let mut text_left = left;
     if let Some(block) = station_block {
         let icon = Rect::new(left, top - line + 0.012, left + line - 0.012, top);
-        textured(p, icon, icon_layer(layers, block), tint(block, false));
+        item_picture(p, icon, layers, block, tint(block, false));
         text_left = icon.x1 + 0.025;
     }
     p.text(&widgets::fit(language.text(station_msg(recipe.station)), widgets::size::BODY, pane.x1 - 0.04 - text_left), text_left, top - 0.018, widgets::size::BODY, widgets::TEXT);
@@ -575,7 +575,7 @@ fn read_out(
         let mut x = left;
         for &(block, _) in recipe.returns {
             let icon = Rect::new(x, top - line + 0.012, x + line - 0.012, top);
-            textured(p, icon, icon_layer(layers, block), tint(block, false));
+            item_picture(p, icon, layers, block, tint(block, false));
             let name = crate::ui::names::block(block, language);
             p.text(&name, icon.x1 + 0.02, top - 0.018, widgets::size::BODY, widgets::TEXT);
             x = icon.x1 + 0.06 + widgets::measure(&name, widgets::size::BODY);
@@ -612,7 +612,7 @@ fn read_out(
             continue;
         }
         let icon = Rect::new(left, top - 0.05, left + 0.044, top - 0.006);
-        textured(p, icon, icon_layer(layers, into.output.0), tint(into.output.0, false));
+        item_picture(p, icon, layers, into.output.0, tint(into.output.0, false));
         p.text(
             &widgets::fit(&crate::ui::names::recipe(into.name, language), widgets::size::BODY, room - 0.07),
             icon.x1 + 0.02,

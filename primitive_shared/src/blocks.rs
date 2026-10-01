@@ -13007,6 +13007,57 @@ pub const BLOCKS: &[BlockDef] = &[
     // in it.
     BlockDef { id: BLOCK_JUG_MUST, name: "jug_must", drop: Some(BLOCK_JUG_MUST), weight: 3.2, stack: ONE, ..ITEM_ROW },
     BlockDef { id: BLOCK_JUG_MEAD, name: "jug_mead", drop: Some(BLOCK_JUG_MEAD), weight: 3.2, stack: ONE, ..ITEM_ROW },
+    // **The three sealed jugs** (`seal`): the open jug's weight, one to a
+    // slot as a jug is, and a seal's lump on top of it -- which weighs
+    // nothing a pack would notice. Items, not placeable: a sealed jug is set
+    // down as a thing laid on the ground, and put in a hole as one.
+    BlockDef { id: crate::seal::BLOCK_JUG_SEALED, name: "jug_sealed", drop: Some(crate::seal::BLOCK_JUG_SEALED), weight: 1.0, stack: ONE, ..ITEM_ROW },
+    BlockDef { id: crate::seal::BLOCK_JUG_WATER_SEALED, name: "jug_water_sealed", drop: Some(crate::seal::BLOCK_JUG_WATER_SEALED), weight: 3.2, stack: ONE, ..ITEM_ROW },
+    BlockDef { id: crate::seal::BLOCK_JUG_MEAD_SEALED, name: "jug_mead_sealed", drop: Some(crate::seal::BLOCK_JUG_MEAD_SEALED), weight: 3.2, stack: ONE, ..ITEM_ROW },
+    // **What a cache is buried in** (`cache`): a hide bundle and a lidded
+    // pot, each a small container standing in the floor of a hole -- put
+    // down only into one (the placement refuses anywhere else), drawn as a
+    // model (`mesh::cache_block`), and taken up whole with what is in it
+    // spilled, as a chest is. Not opaque: a bundle in a hole leaves the
+    // hole's walls to be drawn. **A whole cell to the collider and the
+    // mesher**, the chest's row: a partial height was read as a layer
+    // lying against the walls, and the mesher left the lower part of every
+    // wall of the hole undrawn -- the sky showed through the corner of the
+    // pit. It also means an open hole with a bundle in it is walked over
+    // rather than stepped into. Broken by hand in a breath, because the
+    // thing that keeps a cache is the earth over it, not the wrapping.
+    BlockDef {
+        id: crate::cache::BLOCK_CACHE_BUNDLE,
+        name: "cache_bundle",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.5),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: Some(crate::cache::BLOCK_CACHE_BUNDLE),
+        weight: 1.2,
+        stack: 4,
+        placeable: true,
+        container: true,
+        propped: true,
+        ..COBBLE_ROW
+    },
+    BlockDef {
+        id: crate::cache::BLOCK_CACHE_POT,
+        name: "cache_pot",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.6),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: Some(crate::cache::BLOCK_CACHE_POT),
+        weight: 3.0,
+        stack: 2,
+        placeable: true,
+        container: true,
+        propped: true,
+        ..COBBLE_ROW
+    },
     BlockDef { id: BLOCK_PEMMICAN, name: "pemmican", drop: Some(BLOCK_PEMMICAN), weight: 0.15, ..ITEM_ROW },
     // The two barks and what the one is cooked into.
     BlockDef { id: BLOCK_BIRCH_BARK, name: "birch_bark", drop: Some(BLOCK_BIRCH_BARK), weight: 0.1, ..ITEM_ROW },
@@ -13246,6 +13297,71 @@ pub const BLOCKS: &[BlockDef] = &[
     BlockDef { id: crate::arms::BLOCK_HIDE_SHIELD, name: "hide_shield", drop: None, weight: 2.6, stack: ONE, durability: Some(120), ..ITEM_ROW },
     BlockDef { id: crate::arms::BLOCK_BOUND_SHIELD, name: "bound_shield", drop: None, weight: 3.4, stack: ONE, durability: Some(240), ..ITEM_ROW },
     BlockDef { id: crate::arms::BLOCK_CLUB, name: "club", drop: None, weight: 1.6, stack: ONE, durability: Some(90), ..ITEM_ROW },
+    // **Torn turf at a slope's crown** (`types::BLOCK_CRACKED_TURF`): the
+    // turf's own row -- dug by hand into earth, tinted by the climate,
+    // falling when undermined -- under a picture with the sod split across.
+    // Not placeable: it is a warning the ground writes, and a player who
+    // digs it carries earth.
+    BlockDef {
+        id: BLOCK_CRACKED_TURF,
+        name: "cracked_turf",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: Some(1.5),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_DIRT),
+        leaves_behind: None,
+        weight: 1.3,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: true,
+        orientable: false,
+        faces: false,
+        falls: true,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    // **Earth split by a drought** (`types::BLOCK_CRACKED_EARTH`): dirt's
+    // row under a picture of dry plates, earth again when it rains.
+    BlockDef {
+        id: BLOCK_CRACKED_EARTH,
+        name: "cracked_earth",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Loose,
+        opacity: 15,
+        emission: 0,
+        hardness: Some(1.5),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_DIRT),
+        leaves_behind: None,
+        weight: 1.3,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: true,
+        container: false,
+        turns: false,
+        propped: false,
+    },
 ];
 
 /// What every carried thing among the ten old answers is written against: an

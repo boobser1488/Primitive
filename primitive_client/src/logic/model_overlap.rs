@@ -152,6 +152,14 @@ pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
         }
     }
     blocks.push((t::rack_with_hide(t::BLOCK_DRYING_RACK, true), "drying rack with a hide".to_string()));
+    // A plant dug up whole, fresh and nearly dead: its clod and roots are
+    // boxes, and the plain kinds in the list above never draw them.
+    for plant in [t::BLOCK_FLOWER, t::BLOCK_TALL_GRASS, t::BLOCK_BERRY_BUSH] {
+        let fresh = primitive_shared::garden::rooted(plant).expect("a transplantable plant");
+        let late = t::block_kind(plant) | (BlockId::from(primitive_shared::garden::LAST_STAGE) << t::VARIANT_SHIFT);
+        blocks.push((fresh, format!("{} dug up whole", t::block_name(plant))));
+        blocks.push((late, format!("{} dug up and nearly dead", t::block_name(plant))));
+    }
     // An ostrich's scrape with its whole clutch in it, and an eggshell set
     // down: both drawn from their variant, which the bare id does not show.
     blocks.push((t::ostrich_nest(t::OSTRICH_CLUTCH), "a full clutch in its scrape".to_string()));

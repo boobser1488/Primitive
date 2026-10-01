@@ -50,6 +50,13 @@ pub struct ServerSettings {
     /// is the Earth's, which is also the default size of a new planet.
     #[serde(default)]
     pub world_planet: primitive_shared::worldgen::PlanetSize,
+    /// How often the ground moves on its own -- slides, sagging roofs,
+    /// quakes (`upheaval::Frequency`). Unlike the four above, a thing that
+    /// may be changed under a world with edits in it: it decides what
+    /// happens next, not what ground the edits stand on. A file without it
+    /// is `rare`, the owner's default.
+    #[serde(default)]
+    pub ground_events: primitive_shared::upheaval::Frequency,
     /// Hard cap on simultaneous players. Beyond this, new connections are
     /// answered with `Rejected(ServerFull)` instead of being silently
     /// dropped, so the client can say something useful.
@@ -249,6 +256,7 @@ impl Default for ServerSettings {
             world_zone: primitive_shared::worldgen::Zone::Temperate,
             world_scale: primitive_shared::worldgen::Scale::Landforms,
             world_planet: primitive_shared::worldgen::PlanetSize::default(),
+            ground_events: primitive_shared::upheaval::Frequency::Rare,
             max_players: 256,
 
             tick_rate_hz: 20.0,

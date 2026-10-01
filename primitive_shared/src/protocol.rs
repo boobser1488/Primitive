@@ -629,6 +629,11 @@ pub enum ContainerKind {
     /// nothing: the bags go where the horse goes. Appended, so it rides
     /// fifty-seven's bump.
     Saddlebags,
+    /// **A cache opened in its hole** (`cache`): a hide bundle or a lidded
+    /// pot, `slots` squares of a chest's rules. The count travels because the
+    /// two holders differ in nothing else a screen draws. Appended on
+    /// fifty-nine, which no build has shipped.
+    Cache { slots: u8 },
 }
 
 /// What a hearth is doing, for the screen that is watching it.
@@ -2368,6 +2373,25 @@ pub enum ClientMessage {
     Loose {
         aim: [f32; 3],
     },
+    /// "Stop the jug in `jug` with one lump of what is in `from`" -- wax,
+    /// resin or clay (`seal`). Appended on fifty-nine, as is the one after
+    /// it.
+    ///
+    /// **Two slots, the pour's shape** (`PourIntoJug`): what the seal is
+    /// made of and what it goes on are read by the server out of its own copy
+    /// of the pack, so a client cannot seal with wax it does not have or seal
+    /// a jug of nothing. On glass it is the same drag as a pour -- the lump
+    /// dropped on the jug -- so it needs no button.
+    SealJug {
+        from: u8,
+        jug: u8,
+    },
+    /// "Break the seal on the jug in `slot`." The seal is spent and the jug
+    /// is the open one it was. The right button on the square, a long press
+    /// on glass, or using the jug in the hand.
+    BreakSeal {
+        slot: u8,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3219,6 +3243,19 @@ pub enum ServerMessage {
         z: f32,
         into: u8,
     },
+    /// **The ground moved, or is about to** (`upheaval::Told`): a slope's
+    /// pebbles and the slide after them, the dust off a sagging roof and the
+    /// fall, a quake's rumble and its shaking. Sent to everybody within
+    /// earshot of it (`upheaval::Kind::heard_within`) with the strength *they*
+    /// feel, so two players at one quake feel it from two places and see the
+    /// same blocks move.
+    ///
+    /// The noise and the shaking only, on `Lightning`'s terms: what moved
+    /// arrives as block changes and falling blocks by the paths every edit
+    /// takes. Appended, and 59 is unreleased, so it rides fifty-nine.
+    Upheaval {
+        told: crate::upheaval::Told,
+    },
 }
 
 impl ClientMessage {
@@ -3314,7 +3351,10 @@ impl ClientMessage {
             | ClientMessage::WindUp
             | ClientMessage::Guard { .. }
             | ClientMessage::Draw { .. }
-            | ClientMessage::Loose { .. } => {}
+            | ClientMessage::Loose { .. }
+            // Slots in the pack, not places in the world.
+            | ClientMessage::SealJug { .. }
+            | ClientMessage::BreakSeal { .. } => {}
         }
     }
 }
@@ -3394,6 +3434,13 @@ impl ServerMessage {
             }
             ServerMessage::FishRise { x: at, .. } | ServerMessage::ArrowStruck { x: at, .. } => {
                 *at = wrap.near(f64::from(*at), x) as f32;
+            }
+            // The ground moving: where the slide, the sag or the quake is,
+            // for the dust, the pebbles and the sound -- beside the listener
+            // over the date line, or a quake a stride east of them shakes
+            // nothing because its dust is drawn a lap off.
+            ServerMessage::Upheaval { told } => {
+                told.at.0 = wrap.near(f64::from(told.at.0), x) as f32;
             }
             ServerMessage::Welcome { .. }
             | ServerMessage::Trail { .. }

@@ -25,6 +25,8 @@
 //! | `wildfire`  | wood catching from a fire, smoke in a room, soot, torches |
 //! | `profiles`  | what a player had when they last left                 |
 //! | `vermin`    | rats: where a player lives, and what gets into the stores |
+//! | `upheaval`  | slopes that slide, roofs that sag, quakes: the warnings and the events |
+//! | `drought`   | the dry summer on the ground: turf yellowing, earth cracking, water going down |
 //! | `plugins`   | scripted hooks into all of the above                  |
 //! | `mods`      | native libraries, and the stable API they talk to     |
 //!
@@ -40,6 +42,7 @@ pub mod animals;
 pub(crate) mod api_impl;
 pub mod anticheat;
 pub mod arrows;
+pub mod caches;
 pub mod carrion;
 pub mod chunkgen;
 pub mod climate;
@@ -70,11 +73,14 @@ pub mod rng;
 pub mod shelters;
 pub mod stalls;
 pub mod rot;
+pub mod seals;
 pub mod simulation;
 pub mod smelting;
 pub mod snowfall;
 pub mod survival;
 pub mod tumbleweeds;
+pub mod upheaval;
+pub mod drought;
 
 /// The top of the ground in a column near a height, and what it is, for a
 /// tumbleweed breaking loose (`tumbleweeds::loose_ball`): the highest block a

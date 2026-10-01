@@ -503,6 +503,22 @@ impl Items {
         changed
     }
 
+    /// [`Items::rewrite_stacks`] for what lives in the wear word as well as
+    /// the id: a jug's goods (`seal`). Answers how many changed.
+    pub fn rewrite_worn(&mut self, mut rewrite: impl FnMut(&Item) -> Option<(BlockId, u32)>) -> usize {
+        let mut changed = 0;
+        for item in &mut self.items {
+            if let Some((block, damage)) = rewrite(item) {
+                if (block, damage) != (item.block, item.damage) {
+                    item.block = block;
+                    item.damage = damage;
+                    changed += 1;
+                }
+            }
+        }
+        changed
+    }
+
     /// Whether a player standing at `feet` is close enough to any of
     /// these cells for a pickup to be possible. The 3x3 window around
     /// the player's cell, i.e. the same cells `collect_near` would read.

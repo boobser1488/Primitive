@@ -2151,6 +2151,14 @@ pub use crate::arms::{
     BLOCK_WOODEN_SHIELD,
 };
 
+// **A jug stopped with wax, resin or clay** -- three ids from 900, kept
+// beside the rules that make them what they are in `seal` and named here as
+// every block is. See `seal` for why a sealed jug is a kind of its own.
+pub use crate::seal::{BLOCK_JUG_MEAD_SEALED, BLOCK_JUG_SEALED, BLOCK_JUG_WATER_SEALED};
+// ...and what a cache is buried in: the hide bundle and the lidded pot
+// (`cache`), 903 and 904.
+pub use crate::cache::{BLOCK_CACHE_BUNDLE, BLOCK_CACHE_POT};
+
 /// Every flower, the first and the four that came after it.
 ///
 /// **Asked by name wherever a rule means "a flower"** -- what a butterfly
@@ -3994,6 +4002,31 @@ pub const BLOCK_OSTRICH_NEST: BlockId = 847;
 /// and the shell comes back as a jug (`JUG_SHELL`).
 pub const BLOCK_OSTRICH_EGG: BlockId = 848;
 
+// ---- the ground moving, and the dry summer: ids 920-939 ----
+//
+// **A block of ids of their own**, handed out with two parallel branches
+// working beside this one (the planet's generator at 940-959, the caches and
+// vessels at 900-919): the low gaps are what a parallel branch reaches for
+// first, and three branches reaching for the same gap is three merges that
+// each look like they compile.
+
+/// **Turf torn across at the crown of a slope that is about to go**: the
+/// warning a landslide gives, written into the ground where it will start
+/// (`upheaval`, `logic::upheaval` on the server). Turf in every respect but
+/// the picture -- a hoe would till it, a sheep would graze it -- because it
+/// is turf, split; and it goes with the slope when the slope goes, or knits
+/// back into turf if the slope is held (`upheaval::Slope::roots`).
+///
+/// Its own id rather than a bit on the turf, for the mown turf's reason
+/// turned round: mown turf is decided by a bit because stubble is one face;
+/// a torn sod is a different picture on a block that must also be found by
+/// the server again after a restart, and an id is what both read.
+pub const BLOCK_CRACKED_TURF: BlockId = 920;
+/// **Bare earth split by a drought** into plates (`drought`): the sign a
+/// player is meant to read before the fields start to die. Earth in every
+/// respect but the picture, and earth again when the rain comes back.
+pub const BLOCK_CRACKED_EARTH: BlockId = 921;
+
 // ---- winter feed: hay, and the stack a flock eats it from ----
 //
 // **Two ids from the gap after 671**, for the reason the horse's took the
@@ -4561,6 +4594,12 @@ impl BarrelRefusal {
 /// refuses the other.
 pub fn barrel_after_pouring_goods(barrel: BlockId, goods: BlockId, units: u32) -> Result<BlockId, BarrelRefusal> {
     if !is_barrel(barrel) {
+        return Err(BarrelRefusal::NotForABarrel);
+    }
+    // **Wet grain is not put down in a barrel** (`wet`): the barrel's level
+    // has no bit for wet, so it would come back out dry -- a barrel as a
+    // drying rack that works in a second.
+    if crate::wet::is_wet(goods) {
         return Err(BarrelRefusal::NotForABarrel);
     }
     if barrel_of_goods(goods, 1).is_none() {
@@ -5500,6 +5539,13 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_CHEESE, "cheese"),
     (BLOCK_JUG_MUST, "jug_must"),
     (BLOCK_JUG_MEAD, "jug_mead"),
+    // The three jugs stopped with a seal (`seal`).
+    (BLOCK_JUG_SEALED, "jug_sealed"),
+    (BLOCK_JUG_WATER_SEALED, "jug_water_sealed"),
+    (BLOCK_JUG_MEAD_SEALED, "jug_mead_sealed"),
+    // What a cache is buried in (`cache`).
+    (BLOCK_CACHE_BUNDLE, "cache_bundle"),
+    (BLOCK_CACHE_POT, "cache_pot"),
     (BLOCK_PEMMICAN, "pemmican"),
     (BLOCK_BIRCH_BARK, "birch_bark"),
     (BLOCK_TAR, "tar"),
@@ -5536,6 +5582,9 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_HIDE_SHIELD, "hide_shield"),
     (BLOCK_BOUND_SHIELD, "bound_shield"),
     (BLOCK_CLUB, "club"),
+    // The ground moving and the dry summer. See `BLOCK_CRACKED_TURF`.
+    (BLOCK_CRACKED_TURF, "cracked_turf"),
+    (BLOCK_CRACKED_EARTH, "cracked_earth"),
 ];
 
 /// What a player is allowed to put into the world: the client hotbar
@@ -5891,6 +5940,10 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // A pot carried with its plant, put down as the pot and the plant.
     // See `BLOCK_POTTED_PLANT`.
     BLOCK_POTTED_PLANT,
+    // What a cache is buried in, put down into a hole and nowhere else
+    // (`cache`).
+    BLOCK_CACHE_BUNDLE,
+    BLOCK_CACHE_POT,
 ];
 
 // ---- what a block id carries besides its kind ----
@@ -8453,26 +8506,26 @@ pub fn emptied_vessel(id: BlockId) -> Option<BlockId> {
 /// Whether this is loose, dry stuff that can be poured into a jug and
 /// carried in it. See `inventory::jug_contents` for where it then lives.
 ///
-/// ## Why the list is this short, and why no food is on it
+/// ## Why the list is this, and which food is on it
 ///
 /// Two rules pick it, and both are about what a jug *is*. A jug is a
 /// vessel with a neck: what goes in has to pour, so it is grain and
 /// seed and dust and grit and the small hard things a handful of which
-/// is a handful -- not a plank, not a hide, not an axe. And a jug has
-/// no lid the world can see inside, so what goes in has to be something
-/// the world does not need to keep watching.
+/// is a handful -- not a plank, not a hide, not an axe.
 ///
-/// **That second rule is why there is no berry, no meat and no root
-/// here, and it is not squeamishness about realism.** Perishables age
-/// because `primitive_server::logic::rot` walks the *slots* of an
-/// inventory and steps the variant field of whatever is in them (see
-/// `food::rot_stage`). A stack hidden inside another stack's `damage`
-/// is not a slot, so that walk would never reach it: a jug of berries
-/// would be a larder that stops time, and the one mechanic in this game
-/// that makes a player come home before the meat turns would have a
-/// one-item answer costing a lump of clay. A jug of grain is fine
-/// precisely because grain has no clock -- it is the flour end of the
-/// field, and it keeps whether it is in a jug or not.
+/// **The second rule used to keep every food off it**, and it was right
+/// while it held: perishables age because `primitive_server::logic::rot`
+/// walks the *slots* of an inventory, and a stack hidden in another
+/// stack's `damage` is not a slot -- so a jug of berries would have been a
+/// larder that stops time, and the one mechanic that sends a player home
+/// before the meat turns would have had a one-item answer costing a lump
+/// of clay. The rot pass reaches into a jug now (`seal::aged_inside`,
+/// called from `logic::rot`): at the food's own pace in an open one and a
+/// quarter of it under a seal, so what was a hole in the clock is a
+/// decision about wax. What pours is the food a handful of is a handful,
+/// and the larder's -- the crock of salted meat is the oldest jar there
+/// is. Raw and cooked meat stay out: a jug is not a meat safe, and the
+/// answer to a haunch is still the fire, the rack and the salt.
 ///
 /// Fibre is on the list and cord is not, for the pouring rule: a wad of
 /// fibre is a handful of dry stuff, a cord is a made thing with two
@@ -8495,6 +8548,27 @@ pub fn pours(block: BlockId) -> bool {
             | BLOCK_PEBBLE
             | BLOCK_FLINT_FLAKE
             | BLOCK_FIBER
+            // **The fourth powder, and the reason it was missing.** Flour
+            // gets wet (`wet`) and wet flour goes off, and a jug the rot and
+            // the river could not see into would have kept it for ever. They
+            // can now (`seal`), so flour goes where grain goes.
+            | BLOCK_FLOUR
+            // **The small food a handful of is a handful, and the larder**:
+            // what a crock is for. Raw and cooked meat are not here -- a jug
+            // is not a meat safe, and the meat that keeps in one is the meat
+            // the salt and the rack already made keep.
+            | BLOCK_BERRIES
+            | BLOCK_ROSEHIPS
+            | BLOCK_NUTS
+            | BLOCK_SALTED_MEAT
+            | BLOCK_SALTED_FISH
+            | BLOCK_DRIED_MEAT
+            | BLOCK_DRIED_FISH
+            | BLOCK_DRIED_SALTED_MEAT
+            | BLOCK_DRIED_SALTED_FISH
+            // ...and what any of them becomes in one: a jug that went off is
+            // a jug of rot, and it has to tip out like anything else.
+            | BLOCK_ROTTEN
     )
 }
 
@@ -9442,7 +9516,7 @@ pub fn is_known_block(id: BlockId) -> bool {
     // flour does not (`food::rot_per_step`), so any stage of it is flour.
     if id & crate::wet::WET != 0 && crate::wet::gets_wet(kind) {
         let dry = id & !crate::wet::WET;
-        return if kind == BLOCK_FLOUR { dry & !VARIANT_MASK == kind } else { is_known_block(dry) };
+        return if matches!(kind, BLOCK_FLOUR | BLOCK_GRAIN) { dry & !VARIANT_MASK == kind } else { is_known_block(dry) };
     }
     // **Every one of a rack's six bits means something**: a facing, which
     // of its four cells, and two bits of what hangs (`RACK_TOP`). Asked
@@ -9455,6 +9529,12 @@ pub fn is_known_block(id: BlockId) -> bool {
     // sixteenth number is no part.
     if kind == BLOCK_LEAN_TO {
         return crate::lean_to::written_offset(id).is_some();
+    }
+    // **A sealed jug spends the wood's two low bits on its seal** (`seal`),
+    // and the jug inside it has to be a jug. Asked before the wood, whose
+    // bits these are on furniture.
+    if crate::seal::is_sealed_kind(kind) {
+        return crate::seal::is_valid(id);
     }
     // **A wood only on furniture, and only a wood there is.** Before kinds
     // were ten bits the wood bits were part of the kind and an id with them
@@ -10492,38 +10572,35 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_jug_refuses_meat_that_rots() {
-        // The one rule `pours` exists to keep. A jug is not a slot, so
-        // `logic::rot` never walks what is inside one -- see the note on
-        // `pours` -- and anything with a clock that went in would stop
-        // ageing. This is the test that goes red when somebody adds
-        // berries to the list because a jug of berries sounds right.
+    fn a_jug_takes_the_larder_and_small_food_and_never_a_haunch() {
+        // A jug is not a meat safe: what goes off fast and is not small
+        // stays out, and the answer to it is the fire, the rack and the salt.
         for perishable in [
             BLOCK_RAW_MEAT,
             BLOCK_COOKED_MEAT,
-            BLOCK_DRIED_MEAT,
-            BLOCK_BERRIES,
             BLOCK_ROOT,
             BLOCK_ROASTED_ROOT,
             BLOCK_APPLE,
             BLOCK_BREAD,
             BLOCK_MUSHROOM,
         ] {
-            assert!(
-                !pours(perishable),
-                "{} may be poured into a jug, which would stop its rot clock",
-                block_name(perishable)
-            );
+            assert!(!pours(perishable), "{} may be poured into a jug", block_name(perishable));
         }
-        // And nothing on the list has one, checked the other way round
-        // so a food that grows a clock later cannot quietly join it.
-        for id in 0..=u8::MAX as BlockId {
-            if !is_known_block(id) || !pours(id) {
+        // **Every perishable that does pour is aged inside the jug**
+        // (`seal::aged_inside`), which is what the list was once refused for:
+        // a jug the rot clock could not see into was a larder that stopped
+        // time. Walked over every kind, so a food added to the list later is
+        // held to the same clock the day it is added.
+        for id in 0..1024 as BlockId {
+            if !crate::blocks::is_defined(id) || !pours(id) || !crate::food::is_perishable(id) {
                 continue;
             }
-            assert!(
-                !crate::food::is_food(id) && !crate::food::is_perishable(id),
-                "{} is food and is also pourable",
+            let jug = crate::inventory::filled_jug(id, 4);
+            let aged = (1..=2000u64).fold(jug, |jug, step| crate::seal::aged_inside(&jug, step).unwrap_or(jug));
+            assert_eq!(
+                crate::seal::goods_inside(&aged).map(|(goods, _)| goods),
+                Some(BLOCK_ROTTEN),
+                "{} in a jug never went off: the jug stopped its clock",
                 block_name(id)
             );
         }
@@ -11227,6 +11304,11 @@ mod mining_tests {
                 // snare, a pit's cover, a salt pan (`snare`, `pitfall`,
                 // `saltpan`) -- spent by the world, as a hoe is.
                 if crate::snare::is_snare(drop) || crate::saltpan::is_pan(drop) || block_kind(drop) == BLOCK_PIT_COVER {
+                    continue;
+                }
+                // ...and a sealed jug, which is opened rather than made into
+                // anything: what comes out of it is the jug it was (`seal`).
+                if crate::seal::is_sealed(drop) {
                     continue;
                 }
                 assert!(

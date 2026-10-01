@@ -253,6 +253,23 @@ fn pours_into(inventory: &Inventory, from: usize, jug: usize) -> bool {
     }
 }
 
+/// The client's copy of the rule `logic::seals::seal_jug` enforces: a lump
+/// of wax, resin or clay dropped on a jug that holds something and is not
+/// sealed already. **After the pour**, which it never contends with but in
+/// one place: clay is goods a jug takes (`types::pours`), so clay dropped on
+/// an empty jug or a jug of clay with room is poured; on anything else it
+/// seals. A wrong answer is a message the server refuses.
+fn seals_onto(inventory: &Inventory, from: usize, jug: usize) -> bool {
+    let (Some(lump), Some(vessel)) = (
+        inventory.slots().get(from).copied().flatten(),
+        inventory.slots().get(jug).copied().flatten(),
+    ) else {
+        return false;
+    };
+    primitive_shared::seal::Seal::of_sealant(lump.block)
+        .is_some_and(|seal| primitive_shared::seal::sealed_with(&vessel, seal).is_ok())
+}
+
 /// What a click on the screen wants the server to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -282,6 +299,11 @@ pub enum Intent {
     PourIntoJug { from: usize, jug: usize },
     /// Tip the jug in this slot back out into the pack.
     EmptyJug(usize),
+    /// Stop the jug in `jug` with a lump of what is in `from`: wax, resin or
+    /// clay (`seal`). The pour's gesture -- the lump dropped on the jug.
+    SealJug { from: usize, jug: usize },
+    /// Break the seal on the jug in this slot.
+    BreakSeal(usize),
     /// Put what is in `slot` on a part of the body: a bandage dropped on
     /// a bleeding arm. Whether it suits the wound is the server's to say
     /// (`injury::Injuries::treat`); the screen asks only for something
@@ -538,6 +560,11 @@ impl InventoryScreen {
         if holds_something {
             extra.push(Choice::Empty);
         }
+        // **A sealed jug comes with OPEN** on glass: the seal broken, the
+        // long press's other door. See `seal`.
+        if inventory.block_in(from).is_some_and(primitive_shared::seal::is_sealed) {
+            extra.push(Choice::Unseal);
+        }
         // A tool, a jug, one of anything: there is no part of it to
         // choose, and five buttons that all mean "this one" are five
         // buttons in the way. What it can still do is go across or be
@@ -598,6 +625,10 @@ impl InventoryScreen {
             Choice::Empty => {
                 self.release();
                 Some(Intent::EmptyJug(from))
+            }
+            Choice::Unseal => {
+                self.release();
+                Some(Intent::BreakSeal(from))
             }
             amount => {
                 if let Some(portion) = amount.portion(self.portion, count) {
@@ -908,6 +939,11 @@ impl InventoryScreen {
             // square, put in a chest or thrown out -- the player would
             // have to tip it out, move it, and pour it back. So the
             // gesture went to the button that had nothing to do.
+            // ...and a sealed jug's seal is broken by the same button: the
+            // one thing to do to it before anything else can be.
+            (Button::Right, None) if inventory.block_in(slot).is_some_and(primitive_shared::seal::is_sealed) => {
+                Some(Intent::BreakSeal(slot))
+            }
             (Button::Right, None) => inventory.slots()[slot]
                 .as_ref()
                 .and_then(primitive_shared::inventory::jug_contents)
@@ -922,7 +958,7 @@ impl InventoryScreen {
                 // bar says.
                 let count = inventory.count_in(from);
                 let part = self.portion.of(count);
-                if from != slot && part < count && !pours_into(inventory, from, slot) {
+                if from != slot && part < count && !pours_into(inventory, from, slot) && !seals_onto(inventory, from, slot) {
                     return Some(Intent::SplitSome { from, to: slot, count: part });
                 }
                 self.release();
@@ -938,6 +974,11 @@ impl InventoryScreen {
                     // getting this wrong is a gesture that does nothing
                     // rather than one that pours meat into a jug.
                     Some(Intent::PourIntoJug { from, jug: slot })
+                } else if seals_onto(inventory, from, slot) {
+                    // **...and a lump of wax on a jug seals it**, for the
+                    // pour's reason: it can only mean one thing, and the
+                    // swap it takes the place of is one square away.
+                    Some(Intent::SealJug { from, jug: slot })
                 } else {
                     Some(Intent::Move { from, to: slot })
                 }
@@ -2307,9 +2348,11 @@ pub(crate) fn draw_slot_stack(
         stack.map_or(0, |s| s.count),
         edge,
         stack.map(|s| s.condition()),
+        // Sealed or not (`seal::goods_inside`): what is under the wax is
+        // still what the player put there, and the corner says so.
         stack
             .as_ref()
-            .and_then(primitive_shared::inventory::jug_contents),
+            .and_then(primitive_shared::seal::goods_inside),
         stack.and_then(|s| s.quality().band()),
     );
 }
@@ -2369,12 +2412,7 @@ fn draw_slot_full(
     let Some(block) = block else {
         return;
     };
-    icon_tinted(
-        p,
-        cell,
-        icon_layer(layers, block),
-        crate::ui::hotbar::icon_tint(block, [1.0, 1.0, 1.0, 1.0]),
-    );
+    item_icon(p, cell, layers, block, crate::ui::hotbar::icon_tint(block, [1.0, 1.0, 1.0, 1.0]));
 
     slot_marks(p, cell, block, wear, quality);
 
@@ -2476,12 +2514,7 @@ pub(crate) fn held_stack(
     );
     // Slightly transparent, so it reads as carried rather than as one
     // more thing lying on the screen.
-    textured(
-        p,
-        rect,
-        icon_layer(layers, block),
-        crate::ui::hotbar::icon_tint(block, [1.0, 1.0, 1.0, 0.85]),
-    );
+    item_picture(p, rect, layers, block, crate::ui::hotbar::icon_tint(block, [1.0, 1.0, 1.0, 0.85]));
     let label = inventory.count_in(slot).to_string();
     // The same size a count is in a slot: the thing under the cursor is
     // a stack, drawn as a stack, and a number that changed size when it
@@ -2818,6 +2851,51 @@ pub(crate) fn icon_tinted(p: &mut Painter, cell: Rect, layer: u32, tint: [f32; 4
         layer,
         tint,
     );
+}
+
+/// [`item_picture`], inside a slot: the inset [`icon_tinted`] gives an icon.
+pub(crate) fn item_icon(p: &mut Painter, cell: Rect, layers: &FaceLayers, block: primitive_shared::types::BlockId, tint: [f32; 4]) {
+    let inset = CELL * 0.16;
+    item_picture(p, Rect::new(cell.x0 + inset, cell.y0 + inset, cell.x1 - inset, cell.y1 - inset), layers, block, tint);
+}
+
+/// How a rooted plant's own picture sits over its clod, as fractions of the
+/// icon: its foot raised five sixteenths and as much taken off its width, so
+/// it keeps its shape at eleven texels of the sixteen and its base goes a
+/// texel into the top of the clod (`plants/root_clod.png`: the lump is rows
+/// 10 to 13, the roots under it).
+///
+/// **Raised, not just covered.** The first composite laid a taller clod over
+/// the plant where it stood, and a tuft of grass -- drawn in the bottom half
+/// of its picture -- vanished under the earth: a slot of dirt and roots. Most
+/// plants are drawn standing on the bottom of their picture, so the plant
+/// has to stand on the clod, not in it.
+pub(crate) const ROOTED_SIDE: f32 = 2.5 / 16.0;
+pub(crate) const ROOTED_LIFT: f32 = 5.0 / 16.0;
+
+/// **One thing's picture, as a thing in a pack**: its icon, and for a plant
+/// dug up whole (`garden::is_rooted`) its icon raised over the clod of earth
+/// and the roots it came up with.
+///
+/// "У добытых цельных растений нет корня и земли": a flower dug up with its
+/// root and a flower picked were one picture side by side in the pack, told
+/// apart only by a yellowing tint that a fresh one does not have and a bar
+/// under it. What a player was given has to be visible at a glance.
+///
+/// **Two layers at draw time rather than a picture per plant**
+/// (`FaceLayers::root_clod` says why), and the clod untinted by the wilt:
+/// the earth does not yellow, the leaves do, so only the plant takes
+/// `icon_tint`'s yellowing and the clod keeps the slot's own alpha.
+pub(crate) fn item_picture(p: &mut Painter, rect: Rect, layers: &FaceLayers, block: primitive_shared::types::BlockId, tint: [f32; 4]) {
+    let clod = layers.root_clod();
+    if primitive_shared::garden::is_rooted(block) && clod != 0 {
+        let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+        let plant = Rect::new(rect.x0 + w * ROOTED_SIDE, rect.y0 + h * ROOTED_LIFT, rect.x1 - w * ROOTED_SIDE, rect.y1);
+        textured(p, plant, icon_layer(layers, block), tint);
+        textured(p, rect, clod, [1.0, 1.0, 1.0, tint[3]]);
+        return;
+    }
+    textured(p, rect, icon_layer(layers, block), tint);
 }
 
 /// One textured quad. The block icons everywhere on this screen -- slots,
@@ -4019,6 +4097,42 @@ mod tests {
     }
 
     #[test]
+    fn a_plant_dug_up_whole_sits_on_its_clod_in_a_slot_and_a_picked_one_does_not() {
+        // "У добытых цельных растений нет корня и земли": the two were one
+        // picture side by side in the pack.
+        use primitive_shared::inventory::Stack;
+        use primitive_shared::types::{block_kind, BLOCK_FLOWER, VARIANT_SHIFT};
+        // Every picture its own number, so the flower and the clod can be told
+        // apart in what was drawn.
+        let layers = FaceLayers::by_kind_for_test();
+        let drawn = |stack: Stack| {
+            let mut p = Painter::new(FontAtlas::for_test());
+            draw_slot_stack(&mut p, Rect::new(0.0, 0.0, CELL, CELL), &layers, Some(stack), SlotEdge::Plain);
+            p.vertices
+        };
+        let clod = layers.root_clod();
+        assert_ne!(clod, 0, "the clod has no picture in the atlas");
+        let dug = primitive_shared::garden::rooted(BLOCK_FLOWER).unwrap();
+        let picked = drawn(Stack::new(BLOCK_FLOWER, 1));
+        let lifted = drawn(Stack::new(dug, 1));
+        assert!(!picked.iter().any(|v| v.tex_layer == clod), "a picked flower was drawn with a root");
+        assert!(lifted.iter().any(|v| v.tex_layer == clod), "a flower dug up whole was drawn with no clod under it");
+        // The plant stands over its clod: its picture's foot is higher than
+        // the clod's, and the clod is drawn after it, over its base.
+        let flower = icon_layer(&layers, BLOCK_FLOWER);
+        let foot = |layer: u32| lifted.iter().filter(|v| v.tex_layer == layer).map(|v| v.position[1]).fold(f32::MAX, f32::min);
+        assert!(foot(flower) > foot(clod), "the flower is not raised over its clod");
+        let first_clod = lifted.iter().position(|v| v.tex_layer == clod).unwrap();
+        assert!(lifted[..first_clod].iter().any(|v| v.tex_layer == flower), "the clod is drawn under the plant, not over its base");
+        // ...and the wilt yellows the flower and never the earth.
+        let late = block_kind(BLOCK_FLOWER) | (primitive_shared::types::BlockId::from(primitive_shared::garden::LAST_STAGE) << VARIANT_SHIFT);
+        let wilted = drawn(Stack::new(late, 1));
+        let earth = wilted.iter().find(|v| v.tex_layer == clod).unwrap();
+        assert_eq!(earth.tint[..3], [1.0, 1.0, 1.0], "the clod yellowed with the leaves");
+        assert!(wilted.iter().any(|v| v.tex_layer == flower && v.tint[2] < 0.9), "a dying flower was drawn as green as a fresh one");
+    }
+
+    #[test]
     fn a_poor_and_a_fine_piece_carry_a_corner_and_a_plain_one_does_not() {
         use primitive_shared::quality::Quality;
         use primitive_shared::types::BLOCK_COOKED_MEAT;
@@ -5021,6 +5135,62 @@ mod tests {
                 [1, 6, 3, 2],
             );
         });
+    }
+
+    /// **A seal goes on and comes off with a finger**: the lump tapped and
+    /// then the jug tapped, the pour's two taps, and OPEN on the bar a sealed
+    /// jug comes with. No right button and no rest anywhere in it.
+    #[test]
+    fn a_finger_seals_a_jug_with_two_taps_and_opens_it_from_its_bar() {
+        use crate::ui::split_bar::Choice;
+        use primitive_shared::seal::{sealed_with, Seal};
+        use primitive_shared::types::{jug_of, BLOCK_BEESWAX, BLOCK_CLAY, BLOCK_JUG, BLOCK_RESIN};
+        widgets::with_touch(true, || {
+            let mut inventory = Inventory::new();
+            inventory.put_in_slot(0, primitive_shared::inventory::Stack::new(BLOCK_BEESWAX, 3));
+            inventory.put_in_slot(1, primitive_shared::inventory::Stack::new(jug_of(primitive_shared::body::Water::Fresh), 1));
+            inventory.put_in_slot(2, primitive_shared::inventory::Stack::new(BLOCK_JUG, 1));
+            inventory.put_in_slot(3, primitive_shared::inventory::Stack::new(BLOCK_CLAY, 4));
+            inventory.put_in_slot(4, primitive_shared::inventory::Stack::new(BLOCK_RESIN, 1));
+            let sealed = sealed_with(&primitive_shared::inventory::filled_jug(primitive_shared::types::BLOCK_GRAIN, 9), Seal::Clay).unwrap();
+            inventory.put_in_slot(5, sealed);
+            let mut screen = InventoryScreen::new();
+            screen.set_touch(true);
+            screen.open = true;
+
+            // Wax on the jug of water: a seal.
+            tap(&mut screen, &inventory, slot_rect(0));
+            assert_eq!(tap(&mut screen, &inventory, slot_rect(1)), Some(Intent::SealJug { from: 0, jug: 1 }));
+            // Resin on the same jug: a seal again, whatever the lump.
+            tap(&mut screen, &inventory, slot_rect(4));
+            assert_eq!(tap(&mut screen, &inventory, slot_rect(1)), Some(Intent::SealJug { from: 4, jug: 1 }));
+            // Clay on an empty jug is a pour, as it always was -- clay is goods
+            // a jug takes -- and never a seal on nothing.
+            tap(&mut screen, &inventory, slot_rect(3));
+            assert_eq!(tap(&mut screen, &inventory, slot_rect(2)), Some(Intent::PourIntoJug { from: 3, jug: 2 }));
+            // Wax on an empty jug is the swap it looks like: nothing to seal.
+            tap(&mut screen, &inventory, slot_rect(0));
+            assert_eq!(tap(&mut screen, &inventory, slot_rect(2)), Some(Intent::Move { from: 0, to: 2 }));
+
+            // A sealed jug's bar has OPEN, and OPEN breaks the seal.
+            tap(&mut screen, &inventory, slot_rect(5));
+            assert_eq!(press(&mut screen, &inventory, Choice::Unseal), Some(Intent::BreakSeal(5)));
+            // ...and a plain jug's bar has no such button.
+            tap(&mut screen, &inventory, slot_rect(1));
+            assert!(
+                screen.split_bar(&inventory).is_some_and(|bar| bar.buttons.iter().all(|(c, _)| *c != Choice::Unseal)),
+                "an open jug offered to break a seal it has not got"
+            );
+        });
+        // ...and with a mouse, the right button on it.
+        let mut inventory = Inventory::new();
+        inventory.put_in_slot(
+            7,
+            sealed_with(&primitive_shared::inventory::Stack::new(jug_of(primitive_shared::body::Water::Fresh), 1), Seal::Wax).unwrap(),
+        );
+        let mut screen = InventoryScreen::new();
+        screen.open = true;
+        assert_eq!(click_slot_with(&mut screen, &inventory, 7, Button::Right), Some(Intent::BreakSeal(7)));
     }
 
     /// **Every mouse gesture on the pack has a finger's way**, made of

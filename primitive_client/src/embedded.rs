@@ -449,6 +449,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/turf_blades.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/turf_blades.png"))),
     ("plants/turf_blades_dry.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/turf_blades_dry.png"))),
     ("terrain/mown_turf_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/mown_turf_top.png"))),
+    ("plants/root_clod.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/root_clod.png"))),
     ("pottery/potted_plant.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/potted_plant.png"))),
     ("food/raw_fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/raw_fish.png"))),
     ("food/cooked_fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cooked_fish.png"))),
@@ -515,6 +516,18 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("food/cheese.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cheese.png"))),
     ("food/jug_must.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/jug_must.png"))),
     ("food/jug_mead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/jug_mead.png"))),
+    ("cache/bundle_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_side.png"))),
+    ("cache/bundle_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_top.png"))),
+    ("cache/bundle_cord.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_cord.png"))),
+    ("cache/bundle_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_item.png"))),
+    ("cache/pot_lid.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/pot_lid.png"))),
+    ("cache/pot_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/pot_item.png"))),
+    ("pottery/jug_sealed_wax.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_wax.png"))),
+    ("pottery/jug_sealed_resin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_resin.png"))),
+    ("pottery/jug_sealed_clay.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_clay.png"))),
+    ("pottery/shell_sealed_wax.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/shell_sealed_wax.png"))),
+    ("pottery/shell_sealed_resin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/shell_sealed_resin.png"))),
+    ("pottery/shell_sealed_clay.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/shell_sealed_clay.png"))),
     ("food/pemmican.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/pemmican.png"))),
     ("plants/birch_bark.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/birch_bark.png"))),
     ("food/tar.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/tar.png"))),
@@ -767,6 +780,10 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("arms/hide_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/hide_shield.png"))),
     ("arms/bound_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bound_shield.png"))),
     ("arms/club.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/club.png"))),
+    // The ground moving and the dry summer: torn turf and cracked earth.
+    // See `types::BLOCK_CRACKED_TURF`.
+    ("terrain/cracked_turf_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cracked_turf_top.png"))),
+    ("terrain/cracked_earth.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cracked_earth.png"))),
 ];
 
 /// The built-in copy of one texture, if there is one.

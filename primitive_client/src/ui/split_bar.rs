@@ -94,6 +94,8 @@ pub enum Choice {
     Across { up: bool },
     /// Tip a jug out: the right click with empty hands.
     Empty,
+    /// Break a jug's seal (`seal`): the same right click, on a sealed one.
+    Unseal,
 }
 
 impl Choice {
@@ -112,7 +114,7 @@ impl Choice {
             // `All`, which is what it reads as.
             Choice::More if held + 1 >= count => Portion::Whole,
             Choice::More => Portion::Exactly(held + 1),
-            Choice::Across { .. } | Choice::Empty => return None,
+            Choice::Across { .. } | Choice::Empty | Choice::Unseal => return None,
         })
     }
 }
@@ -319,6 +321,7 @@ impl Bar {
                 Choice::Across { up: true } => "^",
                 Choice::Across { up: false } => "v",
                 Choice::Empty => language.text(Msg::PourOut),
+                Choice::Unseal => language.text(Msg::Unseal),
             };
             // The amount in force is the button drawn pressed in: a latch,
             // which is what a choice that stays chosen looks like.

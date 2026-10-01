@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use primitive_shared::protocol::BlockChange;
 use primitive_shared::types::{block_kind, BlockId, BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH_OUT};
 use primitive_shared::weather::{Precipitation, Weather};
+use primitive_shared::drought::fire_factor;
 use primitive_shared::wildfire::{
     self as rules, alight, burn_seconds_of, catch_threshold, ceiling_over, charred, damp_factor, draught, fuel,
     is_blazing, leaves_ash, licked, licks_as_a_hearth, seasoning, smoke_room, smoke_target, soot, with_soot, Fuel,
@@ -428,17 +429,31 @@ impl Wildfire {
         // times what a dry one in August does, and that is the whole of
         // the difference between a fire that gets loose and one that does
         // not.
+        //
+        // ...and **by a drought** (`drought::fire_factor`), a third multiply
+        // on the same number: the grass of a drought summer catches from what
+        // would only have scorched it in an ordinary August. Asked of the
+        // cell, because a drought is the place's.
         let dryness = seasoning(self.world_days);
+        let mut worst_drought: f32 = 0.0;
         let mut ready: Vec<(Cell, Fuel, f32)> = self
             .warm
             .iter()
             .filter_map(|(&cell, &heat)| {
                 let block = world.block(cell.0, cell.1, cell.2)?;
                 let kind = fuel(block)?;
-                Some((cell, kind, heat / (catch_threshold(kind, cell) * dryness * damp_factor(block))))
+                let drought = world.drought(cell.0, cell.1, cell.2);
+                worst_drought = worst_drought.max(drought);
+                let threshold = catch_threshold(kind, cell) * dryness * damp_factor(block) * fire_factor(drought);
+                Some((cell, kind, heat / threshold))
             })
             .collect();
         ready.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+        // **And it runs faster**: the cap on what catches in a second grows
+        // with the worst drought the fire is in, so a grass fire in a drought
+        // crosses a meadow in half the time and a firebreak cut in front of
+        // it is the one thing that stops it.
+        let most_catches = MAX_CATCHES_PER_STEP + (MAX_CATCHES_PER_STEP as f32 * worst_drought.clamp(0.0, 1.0)) as usize;
         let mut caught = 0;
         for (cell, kind, share) in ready {
             if share < 1.0 {
@@ -449,7 +464,7 @@ impl Wildfire {
                 }
                 continue;
             }
-            if caught >= MAX_CATCHES_PER_STEP || self.burning.len() >= MAX_BURNING {
+            if caught >= most_catches || self.burning.len() >= MAX_BURNING {
                 break;
             }
             let Some(block) = world.block(cell.0, cell.1, cell.2) else {
@@ -760,6 +775,37 @@ mod tests {
             .count();
         assert!(left < 40, "{left} tufts of eighty survived the fire");
         assert_eq!(world.get(4, 10, 0), BLOCK_ASH, "the fire did not cross the meadow downwind");
+    }
+
+    #[test]
+    fn a_drought_lights_the_meadow_sooner_and_the_fire_runs_further() {
+        use primitive_shared::types::{BLOCK_ASH, BLOCK_DRY_GRASS};
+        // The same meadow round the same campfire in the same spring -- the
+        // season it is least a hazard in -- with and without a drought on
+        // it. What a drought adds is the brief's two clauses: it catches
+        // easier, and it goes faster.
+        let burn = |severity: f32, seconds: f32| {
+            let world = camp();
+            world.set_drought(severity);
+            for x in -4..=4 {
+                for z in -4..=4 {
+                    if (x, z) != (0, 0) {
+                        world.put(x, 10, z, BLOCK_DRY_GRASS);
+                    }
+                }
+            }
+            let mut wildfire = Wildfire::new();
+            wildfire.set_weather(primitive_shared::weather::Weather::Clear, (0.0, 0.0));
+            wildfire.set_calendar(0.0);
+            run(&mut wildfire, &world, &[FIRE], &PLAYER, seconds);
+            (-4..=4)
+                .flat_map(|x| (-4..=4).map(move |z| (x, z)))
+                .filter(|&(x, z)| world.get(x, 10, z) == BLOCK_ASH)
+                .count()
+        };
+        let ordinary = burn(0.0, 10.0);
+        let parched = burn(1.0, 10.0);
+        assert!(parched > ordinary, "ten seconds burnt {parched} tufts in a drought and {ordinary} without");
     }
 
     #[test]
