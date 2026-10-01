@@ -289,6 +289,19 @@ pub enum Notice {
     /// Refused: a pot carried with its plant is put down only where the
     /// plant has the cell over the pot to stand in.
     PotNeedsRoom,
+    // ---- appended: the seal and the cache (`seal`, `cache`) ----
+    /// Refused: an empty jug is not sealed -- there is nothing to keep.
+    NothingToSeal,
+    /// Refused: a must is still working, and a seal on it would burst.
+    MustStillWorking,
+    /// News: the river got to a clay seal and it is mud; the jug is open.
+    ClaySealSoftened,
+    /// News: the heat got to a wax seal and it ran; the jug is open.
+    WaxSealRan,
+    /// News: a fall that hurt tipped out an open jug of something that runs.
+    JugTippedOut,
+    /// News: an open jug in the heat has given its water to the air.
+    JugDriedOut,
 }
 
 impl Notice {
@@ -454,6 +467,12 @@ impl Notice {
         Notice::PotOverfed,
         Notice::PotTakesNoMore,
         Notice::PotNeedsRoom,
+        Notice::NothingToSeal,
+        Notice::MustStillWorking,
+        Notice::ClaySealSoftened,
+        Notice::WaxSealRan,
+        Notice::JugTippedOut,
+        Notice::JugDriedOut,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -580,7 +599,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::PotNeedsRoom as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::JugDriedOut as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

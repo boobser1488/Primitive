@@ -2368,6 +2368,25 @@ pub enum ClientMessage {
     Loose {
         aim: [f32; 3],
     },
+    /// "Stop the jug in `jug` with one lump of what is in `from`" -- wax,
+    /// resin or clay (`seal`). Appended on fifty-nine, as is the one after
+    /// it.
+    ///
+    /// **Two slots, the pour's shape** (`PourIntoJug`): what the seal is
+    /// made of and what it goes on are read by the server out of its own copy
+    /// of the pack, so a client cannot seal with wax it does not have or seal
+    /// a jug of nothing. On glass it is the same drag as a pour -- the lump
+    /// dropped on the jug -- so it needs no button.
+    SealJug {
+        from: u8,
+        jug: u8,
+    },
+    /// "Break the seal on the jug in `slot`." The seal is spent and the jug
+    /// is the open one it was. The right button on the square, a long press
+    /// on glass, or using the jug in the hand.
+    BreakSeal {
+        slot: u8,
+    },
 }
 
 /// Messages the server sends to the client.

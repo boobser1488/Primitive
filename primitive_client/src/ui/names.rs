@@ -213,6 +213,9 @@ fn rules_label(block: BlockId) -> Option<&'static str> {
         .or_else(|| primitive_shared::wood::seasoning_label(block))
         .or_else(|| primitive_shared::ferment::label(block))
         .or_else(|| primitive_shared::garden::label(block))
+        // ...and what a sealed jug is stopped with (`seal`), the one thing
+        // its picture says and its name does not.
+        .or_else(|| primitive_shared::seal::label(block))
 }
 
 /// The tooltip's first line for a stack: name, condition, count, weight.
@@ -502,6 +505,11 @@ const CONDITIONS: &[Name] = &[
     Name { id: "rooted, wilting", en: "with its root, wilting", simple: "dug up with roots, drooping", ru: "с корнем, подвядает", pl: "z korzeniem, więdnie" },
     Name { id: "rooted, withering", en: "with its root, withering", simple: "dug up with roots, drying out", ru: "с корнем, вянет", pl: "z korzeniem, usycha" },
     Name { id: "rooted, nearly dead", en: "with its root, nearly dead", simple: "dug up with roots, almost dead", ru: "с корнем, почти засохло", pl: "z korzeniem, prawie uschła" },
+    // A sealed jug, by what it is stopped with (`seal::Seal::label`). Said
+    // without a noun, so it fits a jug of water and a jug of grain alike.
+    Name { id: "sealed with wax", en: "sealed with wax", simple: "closed with wax", ru: "под воском", pl: "pod woskiem" },
+    Name { id: "sealed with resin", en: "sealed with resin", simple: "closed with tree resin", ru: "под смолой", pl: "pod żywicą" },
+    Name { id: "sealed with clay", en: "sealed with clay", simple: "closed with clay", ru: "под глиной", pl: "pod gliną" },
 ];
 
 /// Every block and item, in `ALL_BLOCK_IDS`'s order so a new row has an
@@ -1066,6 +1074,9 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "nuts", en: "Nuts", simple: "Nuts", ru: "Орехи", pl: "Orzechy" },
     Name { id: "ostrich_nest", en: "Ostrich nest", simple: "Big bird's nest", ru: "Гнездо страуса", pl: "Gniazdo strusia" },
     Name { id: "ostrich_egg", en: "Ostrich egg", simple: "Huge egg", ru: "Страусиное яйцо", pl: "Jajo strusia" },
+    Name { id: "jug_sealed", en: "Sealed jug", simple: "Closed jug", ru: "Запечатанный кувшин", pl: "Zapieczętowany dzban" },
+    Name { id: "jug_water_sealed", en: "Sealed jug of water", simple: "Closed jug of water", ru: "Запечатанный кувшин с водой", pl: "Zapieczętowany dzban wody" },
+    Name { id: "jug_mead_sealed", en: "Sealed jug of mead", simple: "Closed jug of honey wine", ru: "Запечатанный кувшин мёда", pl: "Zapieczętowany dzban miodu" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.

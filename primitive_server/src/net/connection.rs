@@ -645,6 +645,20 @@ async fn read_loop(
                     continue;
                 }
 
+                // **Earth over a stack laid in a hole buries it**
+                // (`logic::caches`). Before the rest of the placement,
+                // which would refuse a cell with something already in it,
+                // and after the anticheat and the mods, which a burial
+                // answers to as any placement does. Nobody stands in a hole
+                // a hand's width of earth goes into, so the "inside people"
+                // check below has nothing to ask.
+                if block_id != BLOCK_AIR
+                    && crate::logic::caches::buries_here(&ctx, (global_x, global_y, global_z), block_id)
+                {
+                    crate::logic::caches::bury_from_hand(&ctx, &handle, (global_x, global_y, global_z), block_id);
+                    continue;
+                }
+
                 // Authoritative "no building inside people" check. The
                 // client refuses this locally too, but a modified client
                 // could suffocate someone (or trap themselves in a way
@@ -1544,6 +1558,11 @@ async fn read_loop(
                             state.vitals.on_transform(y as f32, on_ground, landed_in_liquid)
                         }
                     };
+                    // **A fall that hurt tips out every open jug of water in
+                    // the pack** (`seal`); a sealed one rides it.
+                    if outcome != crate::logic::survival::Outcome::Unchanged {
+                        crate::logic::seals::tipped_by_a_fall(&ctx, &handle);
+                    }
                     crate::report_vitals(&ctx, &handle, outcome);
                 }
 
@@ -2011,6 +2030,16 @@ async fn read_loop(
                 crate::empty_jug(&handle, slot as usize);
             }
 
+            // A seal, put on in the pack and broken in the pack or the hand
+            // (`logic::seals`).
+            ClientMessage::SealJug { from, jug } => {
+                crate::logic::seals::seal_jug(&handle, from as usize, jug as usize);
+            }
+
+            ClientMessage::BreakSeal { slot } => {
+                crate::logic::seals::break_seal(&ctx, &handle, slot as usize);
+            }
+
             ClientMessage::TakeFromJug { jug, to, half } => {
                 let portion = if half { Portion::Half } else { Portion::Whole };
                 crate::take_from_jug(&handle, jug as usize, to as usize, portion);
@@ -2127,6 +2156,9 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::Equip { .. }
         | ClientMessage::Unequip { .. }
         | ClientMessage::PourIntoJug { .. }
+        // ...and a seal, put on or broken: the pack's, like the pour.
+        | ClientMessage::SealJug { .. }
+        | ClientMessage::BreakSeal { .. }
         | ClientMessage::EmptyJug { .. }
         | ClientMessage::TakeFromJug { .. }
         | ClientMessage::TakeSomeFromJug { .. }

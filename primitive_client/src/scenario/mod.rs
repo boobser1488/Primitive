@@ -146,6 +146,10 @@ mod tests;
 // server seeing the same blow. See `combat_tests`.
 #[cfg(test)]
 mod combat_tests;
+// The cache in the ground and the sealed jug, between two players. See
+// `cache_tests`.
+#[cfg(test)]
+mod cache_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

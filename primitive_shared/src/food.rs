@@ -569,7 +569,9 @@ pub const STALE_WORTH: f32 = 0.7;
 /// through a river is a sack to bake or dry today.
 #[inline]
 pub fn rot_per_step(block: BlockId) -> u8 {
-    if block_kind(block) == crate::types::BLOCK_FLOUR && crate::wet::is_wet(block) {
+    // Wet grain the same way, and for the same reason (`wet`): soaked seed
+    // sprouts and moulds within the day.
+    if matches!(block_kind(block), crate::types::BLOCK_FLOUR | crate::types::BLOCK_GRAIN) && crate::wet::is_wet(block) {
         return 1;
     }
     match block_kind(block) {

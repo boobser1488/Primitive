@@ -112,6 +112,14 @@ pub fn gets_wet(id: BlockId) -> bool {
                 | BLOCK_DRIED_PEAT
                 | BLOCK_TORCH
                 | BLOCK_FLOUR
+                // **Grain, as flour is**: the threshed seed of the field, which
+                // a soaking starts to sprout and then to mould. It kept dry
+                // whatever was done to it, and so a jug of it needed no seal --
+                // the one thing a seal is for, with nothing to keep. Wet grain
+                // goes off as wet flour does (`food::rot_per_step`) and dries
+                // back to grain by the fire; the quern will not take it wet
+                // ([`must_dry_first`]), and nor will a barrel.
+                | BLOCK_GRAIN
                 | BLOCK_BREAD
                 | BLOCK_LEATHER
                 | BLOCK_PELT
@@ -149,7 +157,8 @@ pub fn dried(id: BlockId) -> BlockId {
         return id;
     }
     let dry = id & !WET;
-    if block_kind(dry) == crate::types::BLOCK_FLOUR {
+    // ...and grain the same: dry grain keeps for ever and has no age either.
+    if matches!(block_kind(dry), crate::types::BLOCK_FLOUR | crate::types::BLOCK_GRAIN) {
         dry & !VARIANT_MASK
     } else {
         dry
@@ -165,8 +174,9 @@ pub fn will_not_light(id: BlockId) -> bool {
 /// Must this be dry before a hand works it? Leather, pelt, cloth and wool,
 /// wet. See `crafting::refuses`.
 pub fn must_dry_first(id: BlockId) -> bool {
-    use crate::types::{BLOCK_CLOTH, BLOCK_LEATHER, BLOCK_PELT, BLOCK_WOOL};
-    is_wet(id) && matches!(block_kind(id), BLOCK_LEATHER | BLOCK_PELT | BLOCK_CLOTH | BLOCK_WOOL)
+    use crate::types::{BLOCK_CLOTH, BLOCK_GRAIN, BLOCK_LEATHER, BLOCK_PELT, BLOCK_WOOL};
+    // Wet grain too: a quern clogs with it, and what comes out is paste.
+    is_wet(id) && matches!(block_kind(id), BLOCK_LEATHER | BLOCK_PELT | BLOCK_CLOTH | BLOCK_WOOL | BLOCK_GRAIN)
 }
 
 /// The word the tooltip puts after a wet thing's name.
@@ -285,13 +295,26 @@ pub fn weather_inventory(inventory: &mut crate::inventory::Inventory, weather: P
         let Some(stack) = inventory.slots()[slot] else {
             continue;
         };
-        let next = change(stack.block);
-        if next == stack.block {
+        // **A jug is a pack of its own** (`seal`): a swim reaches what is in
+        // an open one, and a clay seal is mud the moment the river does --
+        // so the plug goes first and what it was keeping is wet in the same
+        // swim. The fire dries an open jug's goods with the pack. A sealed
+        // jug's goods are what the seal kept, wet or dry.
+        let jug = match weather {
+            PackWeather::Soak => {
+                let opened = crate::seal::washed_open(&stack).unwrap_or(stack);
+                crate::seal::wetted_inside(&opened).unwrap_or(opened)
+            }
+            PackWeather::Dry => crate::seal::dried_inside(&stack).unwrap_or(stack),
+            PackWeather::Keep => stack,
+        };
+        let next = change(jug.block);
+        if next == stack.block && jug == stack {
             continue;
         }
         inventory.take_slot(slot);
         if let Some(left) =
-            inventory.put_in_slot(slot, crate::inventory::Stack::worn(next, stack.count, stack.damage))
+            inventory.put_in_slot(slot, crate::inventory::Stack::worn(next, jug.count, jug.damage))
         {
             inventory.add_worn(left.block, left.count, left.damage);
         }

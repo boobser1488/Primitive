@@ -2569,6 +2569,14 @@ fn run(
                         });
                         touch.set_uproot_here(here);
                         input.uprooting = touch.is_uprooting();
+                        // ...and HIDE over a hole, with something in the hand
+                        // a hole takes (`cache`): a press, taken once, laid as
+                        // the set-down with the modifier lays it.
+                        let held_now = inventory.block_in(input.hotbar_slot);
+                        touch.set_hide_here(hole_to_hide_in(&chunks, &camera, held_now).is_some());
+                        if touch.take_hide() && hide_in_the_hole(&chunks, &camera, held_now, net) {
+                            hand.strike(held_now);
+                        }
                         let mining = touch.is_mining(Instant::now())
                             || input.uprooting
                             || touch.held_slots().any(|slot| {
@@ -8291,6 +8299,31 @@ fn tends(block: BlockId, held: BlockId) -> bool {
         BLOCK_TORCH => block_kind(block) == BLOCK_STANDING_TORCH_LIT,
         _ => false,
     }
+}
+
+/// The hole the stack in the hand would be laid in to bury, from where the
+/// camera looks: the set-down's cell (`set_down_cell`), when that cell is a
+/// hole (`cache::is_hole`) and the hand holds something a hole takes
+/// (`cache::can_be_hidden`). `None` otherwise -- which is also what takes
+/// HIDE off the glass.
+pub(crate) fn hole_to_hide_in(chunks: &ChunkManager, camera: &Camera, held: Option<BlockId>) -> Option<(i32, i32, i32)> {
+    let held = held?;
+    if !primitive_shared::cache::can_be_hidden(held) {
+        return None;
+    }
+    let cell = set_down_cell(chunks, camera)?;
+    primitive_shared::cache::is_hole(|x, y, z| chunks.block_at(x, y, z), cell).then_some(cell)
+}
+
+/// HIDE pressed on the glass (`touch::ActOnGlass::Hide`): the stack in the
+/// hand laid in the hole the crosshair is on, exactly as the set-down with
+/// the modifier lays it. Answers whether anything was sent.
+pub(crate) fn hide_in_the_hole(chunks: &ChunkManager, camera: &Camera, held: Option<BlockId>, net: &network::NetworkHandle) -> bool {
+    let Some(cell) = hole_to_hide_in(chunks, camera, held) else {
+        return false;
+    };
+    net.send(ClientMessage::SetDown { global_x: cell.0, global_y: cell.1, global_z: cell.2 });
+    true
 }
 
 /// The empty cell a thing would be set down in, from where the camera looks:

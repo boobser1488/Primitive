@@ -1239,6 +1239,13 @@ curd = "food/curd.png"
 cheese = "food/cheese.png"
 jug_must = "food/jug_must.png"
 jug_mead = "food/jug_mead.png"
+# The sealed jugs (`seal`): one picture for the three kinds, because a seal
+# hides what is inside -- and the plug in it is drawn by what it is made of
+# (`texture::sealed_icon`, the six pictures in `EXTRA_TEXTURES`). This row is
+# the clay-sealed jug, which is what the dropped and held model is cut from.
+jug_sealed = "pottery/jug_sealed_clay.png"
+jug_water_sealed = "pottery/jug_sealed_clay.png"
+jug_mead_sealed = "pottery/jug_sealed_clay.png"
 pemmican = "food/pemmican.png"
 birch_bark = "plants/birch_bark.png"
 tar = "food/tar.png"

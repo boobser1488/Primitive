@@ -243,13 +243,21 @@ impl Rot {
             .slots()
             .iter()
             .flatten()
-            .any(|stack| food::is_perishable(stack.block))
+            // ...and what is in a jug, open or sealed (`seal`): the rot
+            // reaches in now, so the look before the sample has to.
+            .any(|stack| food::is_perishable(stack.block) || primitive_shared::seal::perishable_inside(stack))
     }
 
     /// Is there anything in here that dries or seasons: raw pottery that is
     /// not bone-dry, a log that is not seasoned?
     pub fn holds_curing(inventory: &Inventory) -> bool {
-        inventory.slots().iter().flatten().any(|stack| Self::cures(stack.block))
+        // ...and a jug the weather can change: a seal the heat or the rain
+        // opens, water the heat takes (`seal::weathers`).
+        inventory
+            .slots()
+            .iter()
+            .flatten()
+            .any(|stack| Self::cures(stack.block) || primitive_shared::seal::weathers(stack))
     }
 
     /// Anything a step of this clock could change: food, clay, green wood.
@@ -379,6 +387,17 @@ impl Rot {
             };
             let next = food::aged_on(stack.block, step);
             if next == stack.block {
+                // **What is in a jug goes off as well** -- at its own pace in
+                // an open one, a quarter of it under a seal (`seal`). The jug
+                // keeps its slot, its count and its seal; only the goods in
+                // its word move on.
+                if let Some(aged) = primitive_shared::seal::aged_inside(&stack, step) {
+                    inventory.take_slot(slot);
+                    if let Some(left) = inventory.put_in_slot(slot, aged) {
+                        inventory.add_worn(left.block, left.count, left.damage);
+                    }
+                    changed = true;
+                }
                 continue;
             }
             // **Something cooked well keeps better**, and the coin is
@@ -463,7 +482,12 @@ impl Rot {
             // The world's step, not the cellar's: cold keeps meat, not a
             // wet pot or a green log (see the note at the top).
             let cured = chests.edit(at, |contents| Self::cure_inventory(contents, step, &ambient));
-            if aged || cured {
+            // ...and the jugs in it: a wax seal by a hearth runs, a clay one
+            // in the rain is mud, and open water in the heat goes to the air.
+            let weathered = chests.edit(at, |contents| {
+                crate::logic::seals::weather_jugs(contents, ambient.temperature_c, ambient.getting_wet).any()
+            });
+            if aged || cured || weathered {
                 changed.push(at);
             }
         }
@@ -527,12 +551,29 @@ impl Rot {
                     None => false,
                 };
                 let cured = Self::cure_inventory(&mut state.inventory, self.step, &state.ambient);
-                let changed = aged || cured;
+                // **The heat over the jugs in a pack**, and never the wet:
+                // the pack is soaked on the body's own sample, by the swim
+                // and the coat (`wet::weather_inventory`), and a shower a
+                // coat keeps off is not a river at the clay.
+                let temperature = state.ambient.temperature_c;
+                let weathered = crate::logic::seals::weather_jugs(&mut state.inventory, temperature, false);
+                let changed = aged || cured || weathered.any();
                 if changed {
                     state.inventory_dirty = true;
                 }
-                changed
+                (changed, weathered)
             };
+            let (changed, weathered) = changed;
+            if weathered.ran {
+                handle.send(primitive_shared::protocol::ServerMessage::Notice {
+                    what: primitive_shared::notice::Notice::WaxSealRan,
+                });
+            }
+            if weathered.dried {
+                handle.send(primitive_shared::protocol::ServerMessage::Notice {
+                    what: primitive_shared::notice::Notice::JugDriedOut,
+                });
+            }
             if changed {
                 crate::send_inventory(&handle);
             }
@@ -590,7 +631,8 @@ impl Rot {
                     None => false,
                 };
                 let cured = Self::cure_inventory(bags, step, ambient);
-                aged || cured
+                let weathered = crate::logic::seals::weather_jugs(bags, ambient.temperature_c, ambient.getting_wet).any();
+                aged || cured || weathered
             });
             for id in changed {
                 crate::horses::tell_bags(ctx, id);
@@ -641,6 +683,76 @@ impl Rot {
             Self::age_items(&mut items, self.step, |at| {
                 Ambient::of(&ctx.world, &fires, at, time_of_day, weather)
             });
+            // ...and the jugs lying there: what is inside goes off, a seal
+            // gives way in the rain or the heat, water goes to the air. A
+            // drop has a wear word, and the jug's goods are in it.
+            let step = self.step;
+            items.rewrite_worn(|item| {
+                let stack = Stack::worn(item.block, item.count, item.damage);
+                if !(primitive_shared::seal::weathers(&stack) || primitive_shared::seal::perishable_inside(&stack)) {
+                    return None;
+                }
+                let ambient = Ambient::of(&ctx.world, &fires, primitive_shared::geometry::narrow(item.position), time_of_day, weather);
+                let aged = Keeping::of(&ambient)
+                    .clock(step)
+                    .and_then(|own| primitive_shared::seal::aged_inside(&stack, own))
+                    .unwrap_or(stack);
+                let next = crate::logic::seals::weather_jug(aged, ambient.temperature_c, ambient.getting_wet).unwrap_or(aged);
+                (next != stack).then_some((next.block, next.damage))
+            });
+        }
+
+        // ---- the caches ----
+        //
+        // **The ground is a cellar**, and a cache is aged as a chest in it
+        // is: by the air the ground holds at its cell (`Ambient::of` reads
+        // the earth's share underground), food at its pace or the cellar's,
+        // and a jug's seal by the warmth -- the wet never reaches it, since
+        // a cache is a cell of solid earth. Listed with the caches' lock
+        // alone, sampled with the fires' alone, written with the caches'
+        // again: never two at once.
+        let buried: Vec<(crate::logic::caches::CachePos, Stack)> = {
+            let caches = ctx.caches.lock().unwrap_or_else(|e| e.into_inner());
+            caches
+                .positions()
+                .into_iter()
+                .filter_map(|at| Some((at, caches.at(at)?)))
+                .filter(|(_, stack)| {
+                    food::is_perishable(stack.block)
+                        || primitive_shared::seal::perishable_inside(stack)
+                        || primitive_shared::seal::weathers(stack)
+                })
+                .collect()
+        };
+        if !buried.is_empty() {
+            let airs: Vec<(crate::logic::caches::CachePos, Ambient)> = {
+                let fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
+                buried
+                    .iter()
+                    .filter(|(at, _)| ctx.world.cached_block(at.0, at.1, at.2).is_some())
+                    .map(|&(at, _)| {
+                        (at, Ambient::of(&ctx.world, &fires, (at.0 as f32 + 0.5, at.1 as f32, at.2 as f32 + 0.5), time_of_day, weather))
+                    })
+                    .collect()
+            };
+            let step = self.step;
+            let mut caches = ctx.caches.lock().unwrap_or_else(|e| e.into_inner());
+            for (at, ambient) in airs {
+                caches.edit(at, |stack| {
+                    let aged = match Keeping::of(&ambient).clock(step) {
+                        Some(own) => {
+                            let loose = food::aged_on(stack.block, own);
+                            if loose != stack.block {
+                                Stack::new(loose, stack.count)
+                            } else {
+                                primitive_shared::seal::aged_inside(&stack, own).unwrap_or(stack)
+                            }
+                        }
+                        None => stack,
+                    };
+                    Some(crate::logic::seals::weather_jug(aged, ambient.temperature_c, false).unwrap_or(aged))
+                });
+            }
         }
 
         // ---- the kills ----
