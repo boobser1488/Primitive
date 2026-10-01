@@ -3212,6 +3212,19 @@ pub enum ServerMessage {
         z: f32,
         into: u8,
     },
+    /// **The ground moved, or is about to** (`upheaval::Told`): a slope's
+    /// pebbles and the slide after them, the dust off a sagging roof and the
+    /// fall, a quake's rumble and its shaking. Sent to everybody within
+    /// earshot of it (`upheaval::Kind::heard_within`) with the strength *they*
+    /// feel, so two players at one quake feel it from two places and see the
+    /// same blocks move.
+    ///
+    /// The noise and the shaking only, on `Lightning`'s terms: what moved
+    /// arrives as block changes and falling blocks by the paths every edit
+    /// takes. Appended, and 59 is unreleased, so it rides fifty-nine.
+    Upheaval {
+        told: crate::upheaval::Told,
+    },
 }
 
 /// Trims/sanitises a username before it's shown to other players or

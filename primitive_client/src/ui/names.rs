@@ -1066,6 +1066,9 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "nuts", en: "Nuts", simple: "Nuts", ru: "Орехи", pl: "Orzechy" },
     Name { id: "ostrich_nest", en: "Ostrich nest", simple: "Big bird's nest", ru: "Гнездо страуса", pl: "Gniazdo strusia" },
     Name { id: "ostrich_egg", en: "Ostrich egg", simple: "Huge egg", ru: "Страусиное яйцо", pl: "Jajo strusia" },
+    // The ground moving and the dry summer. See `types::BLOCK_CRACKED_TURF`.
+    Name { id: "cracked_turf", en: "Torn turf", simple: "Grass with a crack (the slope may slide)", ru: "Треснувший дёрн", pl: "Pęknięta darń" },
+    Name { id: "cracked_earth", en: "Cracked earth", simple: "Dry broken ground", ru: "Растрескавшаяся земля", pl: "Spękana ziemia" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.

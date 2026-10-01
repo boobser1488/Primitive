@@ -1348,3 +1348,15 @@ wooden_shield = "arms/wooden_shield.png"
 hide_shield = "arms/hide_shield.png"
 bound_shield = "arms/bound_shield.png"
 club = "arms/club.png"
+
+# ---- the ground moving, and the dry summer ----
+#
+# Torn turf at a slope's crown, the warning before it slides, and bare
+# earth split by a drought. **Both recoloured, neither drawn**: the grass
+# top with a tear of the dirt's own browns through it, and the dirt lifted
+# toward dust with its plates' edges in its darkest brown -- see
+# `tools/draw_cracks.py` and `types::BLOCK_CRACKED_TURF`. The torn turf's
+# sides are the turf's, so a slope about to go is told from above, which is
+# where a player standing on its crown is looking.
+cracked_turf = { top = "terrain/cracked_turf_top.png", side = "terrain/grass_side.png", bottom = "terrain/dirt.png" }
+cracked_earth = "terrain/cracked_earth.png"
