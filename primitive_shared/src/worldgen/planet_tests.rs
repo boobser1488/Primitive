@@ -360,6 +360,14 @@ fn the_climate_belts_lie_in_order_from_the_equator_to_the_ice() {
         }
         let (equator, dry, temperate, north, pole) = (found[0], found[1], found[2], found[3], found[4]);
         assert!(dry.0 > equator.0 + 0.05 && dry.0 > temperate.0 + 0.05, "{size:?}: the deserts are not in the dry belt");
+        // ...and the rest of the planet is not a desert anyway: the
+        // equator's continents are rained on whatever their depth, and the
+        // belt a new player lands in is mostly country, not dunes. Two
+        // fifths of both were desert before the planet had belts of its own
+        // and the sand seas wanted heat (`planet::PLANET_RAIN_BY_LATITUDE`,
+        // `planet::SAND_COOL`).
+        assert!(equator.0 < 0.3, "{size:?}: {:.2} of the equator's land is desert", equator.0);
+        assert!(temperate.0 < 0.25, "{size:?}: {:.2} of the temperate belt's land is desert", temperate.0);
         assert!(north.1 > temperate.1 + 0.2 && north.1 > dry.1 + 0.3, "{size:?}: the cold country is not in the north");
         assert!(pole.2 > 0.95, "{size:?}: the cap is not ice");
         assert!(found[..4].iter().all(|band| band.2 == 0.0), "{size:?}: ice south of the cap");
@@ -403,6 +411,28 @@ fn in_a_sand_sea(gen: &WorldGen) -> (i32, i32) {
         }
     }
     panic!("no sand sea on the planet");
+}
+
+/// **Nothing grows on the dunes**: the chunks round the middle of a sand sea
+/// have no acacia and no cactus on them (`planet::SAND_BARE`). A desert's
+/// scatter of both stood on the ridges once, and the erg photographed as a
+/// savanna on waves.
+#[test]
+fn nothing_grows_in_the_middle_of_a_sand_sea() {
+    let gen = planet(2024, PlanetSize::Large);
+    let (x0, z0) = in_a_sand_sea(&gen);
+    let mut grown = 0;
+    for dz in -2..=2 {
+        for dx in -2..=2 {
+            let chunk = gen.generate_on_planet(ChunkPos::new(x0.div_euclid(16) + dx, z0.div_euclid(16) + dz));
+            grown += chunk
+                .blocks
+                .iter()
+                .filter(|&&b| matches!(crate::types::block_kind(b), BLOCK_CACTUS | crate::types::BLOCK_ACACIA_LEAVES))
+                .count();
+        }
+    }
+    assert_eq!(grown, 0, "{grown} blocks of acacia crown and cactus in twenty-five chunks of erg");
 }
 
 /// **A sand sea lies in ridges across the wind**: walked along the wind the
@@ -496,3 +526,4 @@ fn the_planet_overview_is_quick() {
         println!("{size:?}: 360 x 180 cells in {took:.2?}, {land} of them land");
     }
 }
+

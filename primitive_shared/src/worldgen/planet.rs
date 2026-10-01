@@ -800,11 +800,73 @@ impl WorldGen {
 /// rest of every desert is the sand-and-salt flat the generator always drew.
 const SAND_SEA: (f64, f64) = (-0.34, -0.5);
 
+/// How much wetter the rain a sand sea needs has to look in country that is
+/// not hot: added to the slow rain in full where the warmth is at the bottom
+/// of `SAND_HEAT`, and not at all at its top.
+///
+/// **A sand sea is a hot desert's, nearly always.** Without this the line was
+/// one line at every latitude, and on an Earth-sized planet -- whose
+/// continents are deep enough that their interiors are as dry as the dry
+/// belt's -- two fifths of the temperate belt's land was dunes: the default
+/// landing latitude, where a new player wakes, a coin's toss from an erg. The
+/// Gobi and the Taklamakan are real and stay possible, in the driest cores of
+/// the coolest deserts; with this the temperate belt's land is about a
+/// seventh sand and the dry belt's nearly two thirds
+/// (`the_climate_belts_lie_in_order_from_the_equator_to_the_ice`).
+const SAND_COOL: f64 = 0.4;
+
+/// The warmth (`WARMTH_BY_LATITUDE` blended with the regional weather, as the
+/// temperature reads it) between which a sand sea goes from needing
+/// `SAND_COOL` more dryness to needing none.
+const SAND_HEAT: (f64, f64) = (-0.25, 0.25);
+
+/// The planet's rain belts: added to the humidity by latitude, in place of
+/// the plane's `RAIN_BY_LATITUDE`, and read by the sand seas too.
+///
+/// **The plane's belts were tuned for a world laid at one latitude**, where
+/// they only had to move the meadow a little wetter or drier. On a planet the
+/// belts have to win against the depth of a continent: at the plane's weight
+/// the interior of an equatorial continent was drier than the coast of the
+/// dry belt, and the equator was nearly half desert -- the Sahara in the
+/// Congo the belts were written to prevent. Weighing the whole plane's table
+/// more (tried at 1.6) mended the equator only by a third and made the dry
+/// belt four fifths desert, because the table's wet belt is narrow and its
+/// dry belt is wide; so the planet has a table of its own, its rains wider
+/// and wetter at the equator, its dry belt where the plane's is and drier,
+/// and **nought at forty-five, exactly the plane's**, so the temperate
+/// country every threshold in `land_biome` was tuned on is the same country.
+/// The plane's table is not touched: an older world in the tropics keeps
+/// its rain.
+pub(super) const PLANET_RAIN_BY_LATITUDE: [(f64, f64); 11] = [
+    (0.0, 0.5),
+    (8.0, 0.42),
+    (14.0, 0.15),
+    (20.0, -0.3),
+    (28.0, -0.42),
+    (35.0, -0.15),
+    (45.0, 0.0),
+    (55.0, 0.1),
+    (65.0, 0.0),
+    (75.0, -0.22),
+    (90.0, -0.38),
+];
+
 /// How much of a sand sea a column has to be in before its biome is desert
 /// whatever else it would be, and its sand stays sand on a slip face
 /// (`land_biome`, `build_column_tile`): where a dune stands a twentieth of
 /// its full height, which is the first block of ridge a player sees.
 pub(super) const SAND_DESERT: f64 = 0.05;
+
+/// How much of a sand sea a column has to be in before nothing grows on it:
+/// no acacia, no cactus (`WorldGen::tree_at`, the cacti in `place_ground_cover`).
+///
+/// **An erg is bare.** The dunes were a desert biome's like any other, and
+/// a desert grows a thin scatter of acacias and cacti -- which is right on
+/// the gravel plain and wrong on a ridge of moving sand, where nothing
+/// roots: the first photographs of a sand sea were a savanna on waves. A
+/// third of the way in, so the fringe of an erg still has its last trees
+/// and the bare sand is the sea itself.
+pub(super) const SAND_BARE: f64 = 0.35;
 
 /// How much of the country's own small relief a whole sand sea buries:
 /// nine parts in ten of the hills, the grain and the roughness between the
@@ -882,14 +944,16 @@ impl WorldGen {
         // The rain, as `humidity` reads it with the local lobes at their mean
         // and the column well inland of its coast.
         let inland = COAST_SHARE + INTERIOR_SHARE * (fields[SLOW_BASIN] / INTERIOR_SPAN).clamp(-1.0, 1.0);
-        let rain = RAIN_REGIONAL * fields[SLOW_RAIN] + super::along_latitude(&super::RAIN_BY_LATITUDE, degrees)
+        let rain = RAIN_REGIONAL * fields[SLOW_RAIN] + super::along_latitude(&PLANET_RAIN_BY_LATITUDE, degrees)
             - super::CONTINENTALITY * inland
             - fields[SLOW_SHADOW];
-        let dry = smoothstep(SAND_SEA.0, SAND_SEA.1, rain);
-        // Not frozen: a cold desert has dunes -- the Gobi's are -- but not
-        // under permanent snow.
         let warmth = super::LATITUDE_WEIGHT * super::along_latitude(&super::WARMTH_BY_LATITUDE, degrees)
             + (1.0 - super::LATITUDE_WEIGHT) * WEATHER_REGIONAL * fields[SLOW_WEATHER];
+        // Drier still where it is not hot (`SAND_COOL`).
+        let cool = 1.0 - smoothstep(SAND_HEAT.0, SAND_HEAT.1, warmth);
+        let dry = smoothstep(SAND_SEA.0, SAND_SEA.1, rain + SAND_COOL * cool);
+        // Not frozen: a cold desert has dunes -- the Gobi's are -- but not
+        // under permanent snow.
         let thawed = smoothstep(super::FREEZING + 0.05, super::FREEZING + 0.25, warmth);
         // A lowland or a basin: the sand gathers where the wind drops it,
         // and a mountain country is where it is blown off.

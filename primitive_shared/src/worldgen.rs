@@ -3826,7 +3826,12 @@ impl WorldGen {
         // basin carries the dryness on past there (`WorldGen::inland`).
         let basin = self.basin(gx, gz);
         let inland = self.inland(gx, gz, basin);
-        let belt = along_latitude(&RAIN_BY_LATITUDE, self.degrees_north(gz));
+        // The planet's own belts on a planet (`planet::PLANET_RAIN_BY_LATITUDE`
+        // says why), the plane's everywhere else.
+        let belt = match self.lap {
+            Some(_) => along_latitude(&planet::PLANET_RAIN_BY_LATITUDE, self.degrees_north(gz)),
+            None => along_latitude(&RAIN_BY_LATITUDE, self.degrees_north(gz)),
+        };
         // **...and the rain shadow on a planet** (`planet::rain_shadow`): the
         // country behind a range from the prevailing wind is drier, its
         // windward slope wetter. Nought on a plane, and not asked there.
@@ -6788,6 +6793,7 @@ impl WorldGen {
                 if let Some(spacing) = biome.cactus_spacing() {
                     if crate::types::can_grow_on(BLOCK_CACTUS, ground)
                         && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xCAC7)).is_multiple_of(spacing.max(4))
+                        && !(biome == Biome::Desert && self.sand_sea(gx, gz) > planet::SAND_BARE)
                     {
                         let tall =
                             1 + (hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xC0C0)) % 3) as i32;
@@ -9038,6 +9044,11 @@ fn broken_course(hash: u32) -> i32 {
         let Some(spacing) = biome.tree_spacing() else {
             return false;
         };
+        // Nothing roots in a sand sea (`planet::SAND_BARE`). Asked of a
+        // desert only, which a plane's desert answers with nought.
+        if biome == Biome::Desert && self.sand_sea(gx, gz) > planet::SAND_BARE {
+            return false;
+        }
         // **A savanna's trees stand in groves, with open grass between
         // them.** One acacia every two hundred and forty columns, spread
         // by a hash, is an even scatter -- and an even scatter of trees
