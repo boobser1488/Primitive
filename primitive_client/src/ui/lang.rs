@@ -1132,6 +1132,30 @@ pub enum Msg {
     GroundStillHelp,
     GroundRareHelp,
     GroundLifelikeHelp,
+    // ---- the door: the sealed connection, passwords, a server's windows ----
+    /// The band under a server window's title, before the server's name:
+    /// this window is the server's and not the game's. See
+    /// `ui::server_form`.
+    ServerWindowBadge,
+    /// The server password box on the add/edit server form.
+    ServerPassword,
+    ServerPasswordHint,
+    /// The screen that asks for it, and what it says.
+    AskServerPassword,
+    ServerAsksPassword,
+    ServerPasswordWrong,
+    /// Its two ways in: once, or kept in `keyring.toml`.
+    EnterOnce,
+    EnterAndRemember,
+    /// The screen shown when a server's key is not the one remembered.
+    KeyChangedTitle,
+    KeyChangedWhy,
+    KeyWas,
+    KeyNow,
+    TrustNewKey,
+    /// Why the server sent the player away at its door.
+    NotVerified,
+    TooManyAttempts,
 }
 
 /// One line of interface text, in every language at once.
@@ -2085,6 +2109,22 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::DroughtBites), en: "drought: the grass is yellowing, a field with no water near it will die, shallow water is going down", simple: "drought - fields with no water die, grass and fire burn fast", ru: "засуха: трава желтеет, поле без воды рядом погибнет, мелкая вода уходит", pl: "susza: trawa żółknie, pole bez wody w pobliżu zginie, płytka woda opada" },
     Line { msg: Msg::Notice(Notice::DroughtBroke), en: "the drought has broken", simple: "the drought is over", ru: "засуха кончилась", pl: "susza się skończyła" },
     Line { msg: Msg::Notice(Notice::CacheGoesInAHole), en: "a cache goes into a hole: earth or stone under it and on all four sides", simple: "dig a hole first - one block deep, closed on all four sides", ru: "тайник кладут в ямку: чтобы снизу и со всех четырёх сторон была земля или камень", pl: "skrytkę kładzie się do dołka: ziemia lub kamień pod spodem i ze wszystkich czterech stron" },
+    // The door. See `ui::server_form` and `net::trust`.
+    Line { msg: Msg::ServerWindowBadge, en: "window from the server, not the game", simple: "this window comes from the server, not the game", ru: "окно сервера, а не игры", pl: "okno serwera, nie gry" },
+    Line { msg: Msg::ServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },
+    Line { msg: Msg::ServerPasswordHint, en: "only if the server has one", simple: "only if the server asks for one", ru: "только если сервер его просит", pl: "tylko jeśli serwer go wymaga" },
+    Line { msg: Msg::AskServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },
+    Line { msg: Msg::ServerAsksPassword, en: "this server asks for a password", simple: "this server wants a password before you can join", ru: "этот сервер просит пароль", pl: "ten serwer prosi o hasło" },
+    Line { msg: Msg::ServerPasswordWrong, en: "that is not this server's password", simple: "that password is wrong", ru: "пароль не подошёл", pl: "to nie jest hasło tego serwera" },
+    Line { msg: Msg::EnterOnce, en: "ENTER", simple: "JOIN", ru: "ВОЙТИ", pl: "WEJDŹ" },
+    Line { msg: Msg::EnterAndRemember, en: "ENTER, REMEMBER", simple: "JOIN, REMEMBER IT", ru: "ВОЙТИ И ЗАПОМНИТЬ", pl: "WEJDŹ I ZAPAMIĘTAJ" },
+    Line { msg: Msg::KeyChangedTitle, en: "SERVER KEY CHANGED", simple: "THIS SERVER LOOKS DIFFERENT", ru: "КЛЮЧ СЕРВЕРА СМЕНИЛСЯ", pl: "KLUCZ SERWERA SIĘ ZMIENIŁ" },
+    Line { msg: Msg::KeyChangedWhy, en: "Another computer may be pretending to be this server. Trust the new key only if the server's owner says they changed it.", simple: "This may not be the same server. Say yes only if the server's owner told you they changed it.", ru: "Возможно, другой компьютер выдаёт себя за этот сервер. Доверяйте новому ключу, только если владелец сервера сказал, что сменил его.", pl: "Inny komputer może podszywać się pod ten serwer. Zaufaj nowemu kluczowi tylko, jeśli właściciel serwera mówi, że go zmienił." },
+    Line { msg: Msg::KeyWas, en: "remembered", simple: "before", ru: "был", pl: "zapamiętany" },
+    Line { msg: Msg::KeyNow, en: "now", simple: "now", ru: "сейчас", pl: "teraz" },
+    Line { msg: Msg::TrustNewKey, en: "TRUST NEW KEY", simple: "TRUST IT", ru: "ДОВЕРЯТЬ", pl: "UFAJ" },
+    Line { msg: Msg::NotVerified, en: "the server did not let you in: its sign-in window was not answered", simple: "the server did not let you in", ru: "сервер не впустил: окно входа осталось без ответа", pl: "serwer nie wpuścił: okno logowania zostało bez odpowiedzi" },
+    Line { msg: Msg::TooManyAttempts, en: "too many wrong passwords; try again in", simple: "too many wrong passwords; wait and try again in", ru: "слишком много неверных паролей; попробуйте снова через", pl: "za dużo błędnych haseł; spróbuj ponownie za" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

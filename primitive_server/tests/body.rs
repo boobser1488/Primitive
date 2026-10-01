@@ -30,12 +30,14 @@ use primitive_server::settings::ServerSettings;
 use primitive_server::RunOptions;
 use primitive_shared::body::Comfort;
 use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
+use primitive_shared::protocol::{ClientMessage, ServerMessage};
 use primitive_shared::types::{
     BLOCK_CAMPFIRE_LIT, BLOCK_DRYING_RACK, BLOCK_HIDE, BLOCK_JUG, BLOCK_JUG_WATER, BLOCK_LEATHER,
     BLOCK_LEATHER_TUNIC, BLOCK_STONE, BLOCK_WATER,
 };
-use tokio::net::TcpStream;
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -60,7 +62,7 @@ fn test_settings() -> ServerSettings {
 }
 
 struct Client {
-    socket: TcpStream,
+    socket: Sealed,
     /// Who the server says this is: what another client finds this one
     /// by in a snapshot.
     id: primitive_shared::protocol::PlayerId,
@@ -76,16 +78,9 @@ impl Client {
     /// The same join under a name of its own, for a test with two people
     /// in it: two sessions under one name are one person logging in twice.
     async fn connect_as(address: &str, username: &str) -> Self {
-        let mut socket = TcpStream::connect(address).await.expect("connect");
-        write_message(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                username: username.to_string(),
-            },
-        )
+        let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named(username))
         .await
-        .expect("hello");
+        .expect("connect");
         let (id, spawn) = match read_message::<_, ServerMessage>(&mut socket)
             .await
             .expect("welcome")

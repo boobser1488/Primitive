@@ -13,12 +13,14 @@ use std::time::Duration;
 use primitive_server::settings::ServerSettings;
 use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
+use primitive_shared::protocol::{ClientMessage, ServerMessage};
 use primitive_shared::types::{
     BLOCK_APPLE, BLOCK_APPLE_LEAVES_FRUIT, BLOCK_APPLE_LEAVES_PICKED, BLOCK_CAMPFIRE,
     BLOCK_CAMPFIRE_LIT, BLOCK_COOKED_MEAT, BLOCK_FLINT, BLOCK_RAW_MEAT,
 };
-use tokio::net::TcpStream;
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -40,22 +42,15 @@ fn test_settings() -> ServerSettings {
 }
 
 struct Client {
-    socket: TcpStream,
+    socket: Sealed,
     spawn: (f32, f32, f32),
 }
 
 impl Client {
     async fn connect(address: &str) -> Self {
-        let mut socket = TcpStream::connect(address).await.expect("connect");
-        write_message(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                username: "forager".to_string(),
-            },
-        )
+        let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named("forager"))
         .await
-        .expect("hello");
+        .expect("connect");
 
         let spawn = match read_message::<_, ServerMessage>(&mut socket)
             .await

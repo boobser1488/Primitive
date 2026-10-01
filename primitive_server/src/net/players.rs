@@ -346,6 +346,9 @@ pub struct PlayerHandle {
 
     kick: Notify,
     kick_reason: Mutex<Option<DisconnectReason>>,
+
+    /// The server's window this player has open, if any. See `net::gate`.
+    pub form: Mutex<crate::net::gate::FormSlot>,
 }
 
 impl PlayerHandle {
@@ -447,6 +450,7 @@ impl PlayerHandle {
             drop_threshold,
             kick: Notify::new(),
             kick_reason: Mutex::new(None),
+            form: Mutex::new(crate::net::gate::FormSlot::default()),
         }
     }
 
@@ -773,6 +777,17 @@ impl Registry {
         let now = players.len() as u64;
         self.peak_players.fetch_max(now, Ordering::Relaxed);
         true
+    }
+
+    /// Whether somebody of this name is in the world now. Case-blind, as
+    /// identity is (`profiles::Uuid::of_name`).
+    pub fn name_online(&self, name: &str) -> bool {
+        let uuid = crate::logic::profiles::Uuid::of_name(name);
+        self.players
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|other| other.uuid == Some(uuid))
     }
 
     pub fn remove(&self, id: PlayerId) -> Option<Arc<PlayerHandle>> {

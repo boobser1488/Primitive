@@ -7,6 +7,12 @@
 //! client sends `Hello` and waits for `Welcome` (or `Rejected`) up front,
 //! so a version mismatch or a full server produces a clear message at
 //! startup instead of a window that opens onto an empty void.
+//!
+//! Since protocol sixty the handshake is three steps rather than one:
+//! the seal (`primitive_shared::secure`), the check that the server is the
+//! one remembered (`net::trust`), and the door -- a server may hold the
+//! player there with a window to fill in before `Welcome`, which reaches
+//! the interface through a `Lobby`.
 
 use std::time::Duration;
 
@@ -15,8 +21,10 @@ use tokio::sync::mpsc;
 
 use primitive_shared::net::{read_message, write_message};
 use primitive_shared::protocol::{
-    ClientMessage, PlayerId, ServerMessage, PROTOCOL_VERSION,
+    ClientMessage, DisconnectReason, PlayerId, ServerMessage, PROTOCOL_VERSION,
 };
+use primitive_shared::secure::{client_handshake, HandshakeError, SecureReader, SecureWriter};
+pub use primitive_shared::secure::Login;
 
 /// What the server told us about itself. The client configures itself
 /// from this rather than assuming its own settings match the server's.
@@ -98,93 +106,141 @@ impl NetworkHandle {
 pub struct Connection {
     pub handle: NetworkHandle,
     pub welcome: WelcomeInfo,
+    /// The key the server proved it holds -- what `trust::Keyring`
+    /// remembers it by after a first connection.
+    pub server_key: [u8; 32],
+    /// A key for this device, if the server handed one out on the way in
+    /// (after a password typed into its login window). See
+    /// `ServerMessage::DeviceKey`.
+    pub device_key: Option<String>,
 }
 
-pub async fn connect(addr: &str, username: &str) -> anyhow::Result<Connection> {
-    let mut socket = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(addr))
-        .await
-        .map_err(|_| anyhow::anyhow!("timed out connecting to {addr}"))??;
-    let _ = socket.set_nodelay(true);
+/// Which key the server has to show.
+#[derive(Debug, Clone, Copy)]
+pub enum Trust {
+    /// Whatever it shows, the first time (`None`); the key remembered
+    /// from last time after that. See `trust` for what happens when the
+    /// two differ.
+    Remembered(Option<[u8; 32]>),
+    /// Exactly this one: a world this process started itself, whose key
+    /// it was handed in-process. Nothing to remember and nothing to ask --
+    /// the same sealed path as a server across the world, without the
+    /// ceremony that only makes sense for one.
+    Exactly([u8; 32]),
+}
 
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            username: username.to_string(),
-        },
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("handshake send failed: {e}"))?;
+/// Why a connection did not end in a world.
+#[derive(Debug)]
+pub enum ConnectError {
+    /// The server at this address shows a different key from the one
+    /// remembered. Nothing was sent to it.
+    KeyChanged { remembered: [u8; 32], offered: [u8; 32] },
+    /// The server said no, and why.
+    Refused(DisconnectReason),
+    /// Anything else: no answer, a broken handshake, a closed socket.
+    Failed(String),
+}
 
-    let reply: ServerMessage = tokio::time::timeout(
-        Duration::from_secs(10),
-        read_message::<_, ServerMessage>(&mut socket),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("server did not answer the handshake"))?
-    .map_err(|e| anyhow::anyhow!("handshake read failed: {e}"))?;
-
-    let welcome = match reply {
-        ServerMessage::Welcome {
-            your_id,
-            protocol_version,
-            server_name,
-            tick_rate_hz,
-            view_distance_chunks,
-            world_seed,
-            preset,
-            zone,
-            scale,
-            spawn,
-            time_of_day,
-            world_days,
-            day_length_seconds,
-            planet,
-        } => {
-            if protocol_version != PROTOCOL_VERSION {
-                anyhow::bail!(
-                    "protocol mismatch: server speaks v{protocol_version}, this client v{PROTOCOL_VERSION}"
-                );
-            }
-            WelcomeInfo {
-                your_id,
-                server_name,
-                tick_rate_hz,
-                server_view_distance: view_distance_chunks,
-                world_seed,
-                preset,
-                zone,
-                scale,
-                spawn,
-                time_of_day,
-                world_days,
-                day_length_seconds,
-                planet,
-            }
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConnectError::KeyChanged { remembered, offered } => write!(
+                f,
+                "the server's key has changed (remembered {}, now {})",
+                primitive_shared::secure::fingerprint(remembered),
+                primitive_shared::secure::fingerprint(offered)
+            ),
+            ConnectError::Refused(reason) => write!(f, "server refused the connection: {reason}"),
+            ConnectError::Failed(why) => f.write_str(why),
         }
-        ServerMessage::Rejected(reason) => anyhow::bail!("server refused the connection: {reason}"),
-        other => anyhow::bail!("unexpected handshake reply: {other:?}"),
-    };
+    }
+}
 
-    // FIX (kept from the earlier version): split into owned read/write
-    // halves so the read and write loops each hold their own `&mut`
-    // instead of fighting over one shared socket.
+/// The server's windows before the world: the connecting task's end.
+///
+/// **A pair of queues between the task that is connecting and the frame
+/// that is drawing**, because a login window arrives in the middle of the
+/// handshake -- after the seal, before `Welcome` -- and has to be drawn
+/// and answered by the interface while the connection is still somebody
+/// else's to finish. Without one of these, a server that asks who you are
+/// is a server the client cannot join; with it, the window is drawn by the
+/// same menu that draws every other screen (`ui::menu::Screen::ServerForm`).
+pub struct Lobby {
+    to_ui: mpsc::UnboundedSender<ServerMessage>,
+    from_ui: mpsc::UnboundedReceiver<ClientMessage>,
+}
+
+/// ...and the interface's end.
+pub struct LobbyUi {
+    pub from_server: mpsc::UnboundedReceiver<ServerMessage>,
+    pub to_server: mpsc::UnboundedSender<ClientMessage>,
+}
+
+pub fn lobby() -> (Lobby, LobbyUi) {
+    let (to_ui, from_server) = mpsc::unbounded_channel();
+    let (to_server, from_ui) = mpsc::unbounded_channel();
+    (Lobby { to_ui, from_ui }, LobbyUi { from_server, to_server })
+}
+
+/// How long a server's login window may take to be answered, from this
+/// side. The server has its own, shorter limit (`verification_timeout_secs`)
+/// and is the one that should end the wait; this only stops a client hung
+/// on a server that never answers anything.
+const LOBBY_PATIENCE: Duration = Duration::from_secs(15 * 60);
+
+pub async fn connect(
+    addr: &str,
+    login: &Login,
+    trust: Trust,
+    lobby: Option<Lobby>,
+) -> Result<Connection, ConnectError> {
+    let socket = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(addr))
+        .await
+        .map_err(|_| ConnectError::Failed(format!("timed out connecting to {addr}")))?
+        .map_err(|e| ConnectError::Failed(format!("could not connect to {addr}: {e}")))?;
+    let _ = socket.set_nodelay(true);
     let (mut read_half, mut write_half) = socket.into_split();
 
-    let (to_game_tx, to_game_rx) = mpsc::channel::<Incoming>(1024);
+    // ---- the seal ----
+    let (transport, server_key) = tokio::time::timeout(
+        Duration::from_secs(10),
+        client_handshake(&mut read_half, &mut write_half),
+    )
+    .await
+    .map_err(|_| ConnectError::Failed("server did not answer the handshake".to_string()))?
+    .map_err(|e| match e {
+        HandshakeError::Rejected(reason) => ConnectError::Refused(reason),
+        other => ConnectError::Failed(other.to_string()),
+    })?;
+
+    // ---- is this the server it was last time? ----
+    // Before anything secret is sent: the server password and the device
+    // key are in `Login`, and a server showing the wrong key never gets it.
+    match trust {
+        Trust::Exactly(expected) if expected != server_key => {
+            return Err(ConnectError::Failed(
+                "the local world answered with a key that is not its own".to_string(),
+            ));
+        }
+        Trust::Remembered(Some(remembered)) if remembered != server_key => {
+            return Err(ConnectError::KeyChanged { remembered, offered: server_key });
+        }
+        _ => {}
+    }
+
+    let mut write_half = SecureWriter::new(write_half, std::sync::Arc::clone(&transport));
+    let (to_game_tx, mut to_game_rx) = mpsc::channel::<Incoming>(1024);
     let (from_game_tx, mut from_game_rx) = mpsc::channel::<ClientMessage>(256);
 
-    // Outgoing: game loop -> server.
-    tokio::spawn(async move {
-        while let Some(msg) = from_game_rx.recv().await {
-            let is_disconnect = matches!(msg, ClientMessage::Disconnect);
-            if write_message(&mut write_half, &msg).await.is_err() || is_disconnect {
-                break;
-            }
-        }
-    });
-
-    // Incoming: server -> game loop.
+    // Incoming: server -> game loop, from the moment the seal is on.
+    //
+    // **Started before `Welcome`, not after it**, because before `Welcome`
+    // there are now two things to wait for at once -- what the server says
+    // and what the player answers in its window -- and waiting for both
+    // over a read in progress would drop the read whenever the player
+    // answered first. A queue is the shape where giving up a wait loses
+    // nothing; the pre-world loop below reads the same queue the game will.
+    let mut read_half = SecureReader::new(read_half, transport);
     tokio::spawn(async move {
         // Not a `while let`: the error arm logs and breaks, which is a
         // third thing to do rather than a pattern that failed to match.
@@ -216,6 +272,120 @@ pub async fn connect(addr: &str, username: &str) -> anyhow::Result<Connection> {
         }
     });
 
+    write_message(&mut write_half, &login.message())
+        .await
+        .map_err(|e| ConnectError::Failed(format!("login send failed: {e}")))?;
+
+    // ---- the door: windows, a device key, and then the world or a no ----
+    let mut lobby = lobby;
+    let mut device_key = None;
+    let patience = if lobby.is_some() { LOBBY_PATIENCE } else { Duration::from_secs(10) };
+    let deadline = tokio::time::Instant::now() + patience;
+    let welcome = loop {
+        let answer = async {
+            match lobby.as_mut() {
+                Some(lobby) => lobby.from_ui.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        let next = tokio::select! {
+            next = to_game_rx.recv() => next,
+            answer = answer => {
+                // The interface let go of its end: the player cancelled
+                // while the window was up. Nothing is waiting for this
+                // connection any more.
+                let Some(message) = answer else {
+                    return Err(ConnectError::Failed("the connection was abandoned".to_string()));
+                };
+                write_message(&mut write_half, &message)
+                    .await
+                    .map_err(|e| ConnectError::Failed(format!("answer send failed: {e}")))?;
+                continue;
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(ConnectError::Failed("server did not answer the handshake".to_string()));
+            }
+        };
+        let message = match next {
+            Some(Incoming::Message(message)) => message,
+            Some(Incoming::Chunk(_)) => continue,
+            None => return Err(ConnectError::Failed("the server closed the connection".to_string())),
+        };
+        match message {
+            ServerMessage::Welcome { .. } => break message,
+            ServerMessage::Rejected(reason) => return Err(ConnectError::Refused(reason)),
+            ServerMessage::DeviceKey { key } => device_key = Some(key),
+            ServerMessage::OpenForm { .. } | ServerMessage::UpdateForm { .. } | ServerMessage::CloseForm { .. } => {
+                match &lobby {
+                    Some(lobby) => {
+                        let _ = lobby.to_ui.send(message);
+                    }
+                    None => {
+                        return Err(ConnectError::Failed(
+                            "the server asks for a window to be filled in before the world, and \
+                             nothing here can draw one"
+                                .to_string(),
+                        ))
+                    }
+                }
+            }
+            // Nothing else is sent to somebody at the door; whatever it was,
+            // it is not the answer being waited for.
+            _ => {}
+        }
+    };
+
+    let welcome = match welcome {
+        ServerMessage::Welcome {
+            your_id,
+            protocol_version,
+            server_name,
+            tick_rate_hz,
+            view_distance_chunks,
+            world_seed,
+            preset,
+            zone,
+            scale,
+            spawn,
+            time_of_day,
+            world_days,
+            day_length_seconds,
+            planet,
+        } => {
+            if protocol_version != PROTOCOL_VERSION {
+                return Err(ConnectError::Failed(format!(
+                    "protocol mismatch: server speaks v{protocol_version}, this client v{PROTOCOL_VERSION}"
+                )));
+            }
+            WelcomeInfo {
+                your_id,
+                server_name,
+                tick_rate_hz,
+                server_view_distance: view_distance_chunks,
+                world_seed,
+                preset,
+                zone,
+                scale,
+                spawn,
+                time_of_day,
+                world_days,
+                day_length_seconds,
+                planet,
+            }
+        }
+        _ => unreachable!("the loop above breaks only on Welcome"),
+    };
+
+    // Outgoing: game loop -> server.
+    tokio::spawn(async move {
+        while let Some(msg) = from_game_rx.recv().await {
+            let is_disconnect = matches!(msg, ClientMessage::Disconnect);
+            if write_message(&mut write_half, &msg).await.is_err() || is_disconnect {
+                break;
+            }
+        }
+    });
+
     Ok(Connection {
         handle: NetworkHandle {
             from_game: from_game_tx,
@@ -223,6 +393,8 @@ pub async fn connect(addr: &str, username: &str) -> anyhow::Result<Connection> {
             wrap: primitive_shared::wrap::Wrap::PLANE,
         },
         welcome,
+        server_key,
+        device_key,
     })
 }
 
