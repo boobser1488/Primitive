@@ -33,10 +33,9 @@ use std::time::{Duration, Instant};
 use primitive_server::settings::{AntiCheatSettings, ServerSettings};
 use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, EntityKind, ServerMessage, PROTOCOL_VERSION};
+use primitive_shared::protocol::{ClientMessage, EntityKind, ServerMessage};
 use primitive_shared::types::ChunkPos;
 use primitive_shared::worldgen::{Biome, WorldGen, SEA_LEVEL};
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 const SEED: u32 = 1337;
@@ -159,10 +158,12 @@ async fn a_real_world_at_speed_never_says_a_number_that_is_not_one_and_never_sto
     }
 
     let server = primitive_server::start(soak_settings(), RunOptions::embedded()).await.expect("start");
-    let mut socket = TcpStream::connect(server.address()).await.expect("connect");
-    write_message(&mut socket, &ClientMessage::Hello { protocol_version: PROTOCOL_VERSION, username: "walker".to_string() })
-        .await
-        .expect("hello");
+    let (mut socket, _) = primitive_shared::secure::connect(
+        &server.address().to_string(),
+        &primitive_shared::secure::Login::named("walker"),
+    )
+    .await
+    .expect("connect");
     let spawn = match read_message::<_, ServerMessage>(&mut socket).await.expect("welcome") {
         ServerMessage::Welcome { spawn, .. } => spawn,
         other => panic!("expected Welcome, got {other:?}"),
@@ -172,7 +173,7 @@ async fn a_real_world_at_speed_never_says_a_number_that_is_not_one_and_never_sto
     // **Reading on its own task.** A timeout around `read_message` can cut a
     // frame in half and leave the next read starting in the middle of one;
     // a channel's receive is safe to give up on.
-    let (mut reading, mut writing) = socket.into_split();
+    let (mut reading, mut writing) = tokio::io::split(socket);
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
     let reader = tokio::spawn(async move {
         while let Ok(message) = read_message::<_, ServerMessage>(&mut reading).await {

@@ -34,7 +34,6 @@
 
 use std::time::Duration;
 
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use primitive_shared::net::{read_message, write_message};
@@ -64,15 +63,9 @@ async fn main() -> anyhow::Result<()> {
     let address = server_address();
     println!("connecting to {address}");
 
-    let mut socket = TcpStream::connect(&address).await?;
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            username: "flyer".to_string(),
-        },
-    )
-    .await?;
+    let (mut socket, _) = primitive_shared::secure::connect(&address, &primitive_shared::secure::Login::named("flyer"))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let id = match read_message::<_, ServerMessage>(&mut socket).await? {
         ServerMessage::Welcome {

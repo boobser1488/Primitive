@@ -22,8 +22,10 @@ use std::time::Duration;
 use primitive_server::settings::ServerSettings;
 use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, DisconnectReason, ServerMessage, PROTOCOL_VERSION};
-use tokio::net::TcpStream;
+use primitive_shared::protocol::{ClientMessage, DisconnectReason, ServerMessage};
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn impatient_settings() -> ServerSettings {
     ServerSettings {
@@ -38,14 +40,10 @@ fn impatient_settings() -> ServerSettings {
     }
 }
 
-async fn join(address: &str, username: &str) -> TcpStream {
-    let mut socket = TcpStream::connect(address).await.expect("connect");
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello { protocol_version: PROTOCOL_VERSION, username: username.to_string() },
-    )
-    .await
-    .expect("hello");
+async fn join(address: &str, username: &str) -> Sealed {
+    let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named(username))
+        .await
+        .expect("connect");
     let reply = tokio::time::timeout(Duration::from_secs(5), read_message::<_, ServerMessage>(&mut socket))
         .await
         .expect("no welcome")
@@ -56,7 +54,7 @@ async fn join(address: &str, username: &str) -> TcpStream {
 
 /// A live client for `how_long`: reads everything and answers every ping.
 /// Returns why the server ended the session, if it did.
-async fn stay_awake(socket: &mut TcpStream, how_long: Duration) -> Option<String> {
+async fn stay_awake(socket: &mut Sealed, how_long: Duration) -> Option<String> {
     let deadline = tokio::time::Instant::now() + how_long;
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
