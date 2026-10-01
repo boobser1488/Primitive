@@ -30,6 +30,7 @@ use crate::ui::field::{Motion, TextField};
 use crate::ui::widgets::{self, Painter, Rect};
 use crate::logic::worlds::{self, Worlds};
 use crate::ui::lang::{Language, Msg};
+use primitive_shared::upheaval::Frequency;
 use primitive_shared::worldgen::{Preset, Scale, Zone};
 
 /// The skin every screen in this file is drawn in. See `widgets::Theme`.
@@ -559,6 +560,8 @@ pub enum FormRow {
     Preset,
     Zone,
     Scale,
+    /// How often the ground moves on its own (`upheaval::Frequency`).
+    Events,
 }
 
 /// Which field of the current form has focus.
@@ -1378,6 +1381,8 @@ pub enum Action {
     StepZone(i32),
     /// Step how big the country is drawn. See `worldgen::Scale`.
     StepScale(i32),
+    /// Step how often the ground moves on its own. See `upheaval::Frequency`.
+    StepEvents(i32),
     /// Roll a seed into the new-world form's seed box. See `random_seed`.
     RollSeed,
 
@@ -1481,6 +1486,10 @@ pub struct Menu {
     /// they mean to play, which is what this form is for -- and it was a
     /// constant in `Worlds::create_in` that nobody could see.
     pub world_scale: Scale,
+    /// How often the new world's ground moves on its own: off, rare (the
+    /// default) or as in life. See `upheaval::Frequency` -- and
+    /// `Worlds::set_ground_events`, which writes it beside the seed.
+    pub world_events: Frequency,
     /// Which row the line under the form is explaining: whichever was
     /// touched last.
     ///
@@ -1777,6 +1786,23 @@ fn scale_label(scale: Scale) -> Msg {
     }
 }
 
+/// What to call how often the ground moves, on the new-world form.
+fn events_label(frequency: Frequency) -> Msg {
+    match frequency {
+        Frequency::Off => Msg::GroundStill,
+        Frequency::Rare => Msg::GroundRare,
+        Frequency::Lifelike => Msg::GroundLifelike,
+    }
+}
+
+fn events_help(frequency: Frequency) -> Msg {
+    match frequency {
+        Frequency::Off => Msg::GroundStillHelp,
+        Frequency::Rare => Msg::GroundRareHelp,
+        Frequency::Lifelike => Msg::GroundLifelikeHelp,
+    }
+}
+
 fn scale_help(scale: Scale) -> Msg {
     match scale {
         Scale::Landforms => Msg::ScaleLandformsHelp,
@@ -1890,6 +1916,7 @@ impl Menu {
             world_preset: Preset::Normal,
             world_zone: Zone::Temperate,
             world_scale: Scale::default(),
+            world_events: Frequency::default(),
             explaining: FormRow::default(),
             focus: Field::Name,
             editing_username: false,
@@ -2838,6 +2865,10 @@ impl Menu {
                 self.world_scale = step_scale(self.world_scale, *delta);
                 self.explaining = FormRow::Scale;
             }
+            Action::StepEvents(delta) => {
+                self.world_events = self.world_events.step(*delta);
+                self.explaining = FormRow::Events;
+            }
             Action::RollSeed => {
                 // Into the box, not straight into a world: the number is
                 // the one thing about a world a player can write down and
@@ -2887,6 +2918,9 @@ impl Menu {
                 // player who once made an archipelago should not make
                 // every world after it out of islands by accident.
                 self.world_scale = Scale::default();
+                // ...and the ground, back to the owner's default, for the
+                // zone's reason.
+                self.world_events = Frequency::default();
                 self.explaining = FormRow::default();
                 self.focus = Field::Name;
                 self.notice = None;
@@ -3723,8 +3757,20 @@ impl Menu {
         // the panel does not grow off the bottom of a phone; what pays
         // for the fifth row is the air between labels, which was only
         // ever air.
-        const ROWS: usize = 5;
-        let rows = FormRows::plan(layout, ROWS, (0.48, 0.22, 0.08, 0.03));
+        //
+        // **Six since the ground moves on its own** (`upheaval::Frequency`):
+        // a setting of the world, so a row of the form that makes one -- the
+        // same stepper, the same pitch closing to hold it.
+        //
+        // **And the sixth closed the pitch by hand**, because `FormRows`
+        // only ever grows the content and never shrinks it below a
+        // desktop's size: at 0.22 the sixth row put CREATE and CANCEL off
+        // the bottom of every screen. Two hundredths off the pitch, three
+        // off the air over the first row and the panel lifted by a tenth
+        // (the title still clears it) leave the panel's foot exactly where
+        // five rows had it.
+        const ROWS: usize = 6;
+        let rows = FormRows::plan(layout, ROWS, (0.58, 0.20, 0.05, 0.03));
         if layout.keyboard_top().is_none() {
             self.title(p, say(ctx, Msg::NewWorld), 0.74);
         }
@@ -3735,7 +3781,7 @@ impl Menu {
 
         let pad = layout.at(0.05);
         for (index, msg) in
-            [Msg::Name, Msg::Seed, Msg::WorldType, Msg::Climate, Msg::WorldScale]
+            [Msg::Name, Msg::Seed, Msg::WorldType, Msg::Climate, Msg::WorldScale, Msg::GroundMoves]
                 .into_iter()
                 .enumerate()
         {
@@ -3781,6 +3827,12 @@ impl Menu {
                     self.hot.push((field, Action::Focus(Field::Seed)));
                     self.field_boxes.push((field, Field::Seed));
                     self.add_button(p, cursor, button, say(ctx, Msg::RollSeed), Action::RollSeed, true);
+                }
+                5 => {
+                    // How often the ground moves on its own: off, rare or
+                    // as in life. A stepper for the zone's reason.
+                    let value = say(ctx, events_label(self.world_events));
+                    self.stepper(p, cursor, layout, rect, value, Action::StepEvents(-1), Action::StepEvents(1));
                 }
                 4 => {
                     // How big the country is: the archipelago the game
@@ -3839,6 +3891,7 @@ impl Menu {
                 FormRow::Preset => preset_help(self.world_preset),
                 FormRow::Zone => zone_help(self.world_zone),
                 FormRow::Scale => scale_help(self.world_scale),
+                FormRow::Events => events_help(self.world_events),
             };
             p.text_centred(
                 say(ctx, help),
@@ -7262,6 +7315,7 @@ mod tests {
             for (back, forward) in [
                 (Action::StepPreset(-1), Action::StepPreset(1)),
                 (Action::StepZone(-1), Action::StepZone(1)),
+                (Action::StepEvents(-1), Action::StepEvents(1)),
             ] {
                 let left = hot_rect(&menu, &back).expect("a way back");
                 // The right-most target that steps forward is the arrow;
@@ -7395,7 +7449,12 @@ mod tests {
         // archipelago -- and it is the one choice on this form with no
         // better answer, so it is a row. `FormRows` closed the pitch to
         // hold it; nothing came off the bottom of the glass.
-        ("world_form", 1680, 12592738192208125090, 12594601485374661331),
+        // 1902 since THE GROUND MOVES: a sixth row, how often slopes slide,
+        // roofs sag and the mountains shake (`upheaval::Frequency`) -- a
+        // setting of the world, so a row of the form that makes one. The
+        // pitch closed by two hundredths and the panel rose by a tenth to
+        // hold it, so every row moved and the foot of the panel did not.
+        ("world_form", 1902, 4626573831941170009, 16074741938226032259),
         // The rename form: the new-world form with four rows taken out,
         // laid out by the same `FormRows` so its box dodges a phone's
         // keyboard the same way. New, so there is nothing for it to
@@ -7854,6 +7913,7 @@ mod tests {
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Landforms,
+            ground_events: primitive_shared::upheaval::Frequency::Rare,
             world_time: Some(93.5),
             bytes: 3_300_000,
             directory: std::path::PathBuf::from("saves/dom"),
@@ -7886,6 +7946,7 @@ mod tests {
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Landforms,
+            ground_events: primitive_shared::upheaval::Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: std::path::PathBuf::new(),

@@ -732,6 +732,68 @@ impl Particles {
         }
     }
 
+    /// **Pebbles off a slope that is about to go** (`upheaval::Stage::Warning`
+    /// for a landslide): a few grains of the slope's own earth trickling off
+    /// the crown at `at`, the middle of the edge cell, and rolling down the
+    /// face. The block's own texels, for `block_broken`'s reason -- a grain
+    /// of turf is green and a grain of sand is sand -- and fewer and smaller
+    /// than a broken block's, because a warning is a trickle and not a fall.
+    /// The server says it again every few seconds while the warning stands,
+    /// so a slope about to go is a slope that keeps shedding.
+    pub fn pebbles(&mut self, at: glam::DVec3, block: BlockId) {
+        for _ in 0..PEBBLES {
+            let spread = Vec3::new(self.between(-1.2, 1.2), self.between(0.3, 0.5), self.between(-1.2, 1.2));
+            let velocity = Vec3::new(self.between(-0.8, 0.8), self.between(0.0, 0.6), self.between(-0.8, 0.8));
+            let life = self.between(0.9, 1.6);
+            let size = self.between(0.03, 0.05);
+            let texel = ((self.random() * TEXTURE_GRID as f32) as u8, (self.random() * TEXTURE_GRID as f32) as u8);
+            self.emit(Particle {
+                position: at + spread.as_dvec3(),
+                velocity,
+                life,
+                total: life,
+                size,
+                look: Look::Chip(block),
+                texel,
+                gravity: 16.0,
+                drag: 1.0,
+                collides: true,
+            });
+        }
+    }
+
+    /// **Dust off a sagging roof** (`upheaval::Stage::Warning` for a
+    /// cave-in): a sift of the rock's own grit from the underside of the roof
+    /// cell at `at`, drifting down through the gallery.
+    ///
+    /// **Chips and not `Look::Dust`**, though dust is what it is: the dust
+    /// storm's look is lit by the sky (`Look::light`), and a sift of grit in
+    /// a mine lit like a field at noon would be the one bright thing in the
+    /// gallery -- the fault `particle_repro` was written to catch. A chip is
+    /// lit where it is. What makes it dust rather than a broken block is that
+    /// it is tiny, many, and falls slowly against the air.
+    pub fn ceiling_dust(&mut self, at: glam::DVec3, block: BlockId) {
+        for _ in 0..CEILING_DUST {
+            let spread = Vec3::new(self.between(-1.5, 1.5), -0.52, self.between(-1.5, 1.5));
+            let velocity = Vec3::new(self.between(-0.1, 0.1), self.between(-0.3, 0.0), self.between(-0.1, 0.1));
+            let life = self.between(1.5, 2.6);
+            let size = self.between(0.012, 0.024);
+            let texel = ((self.random() * TEXTURE_GRID as f32) as u8, (self.random() * TEXTURE_GRID as f32) as u8);
+            self.emit(Particle {
+                position: at + spread.as_dvec3(),
+                velocity,
+                life,
+                total: life,
+                size,
+                look: Look::Chip(block),
+                texel,
+                gravity: 1.6,
+                drag: 0.35,
+                collides: true,
+            });
+        }
+    }
+
     /// **A fishing float on the water**: one chip of the rod's own picture,
     /// the texel its float is painted in ([`FLOAT_TEXEL`]), held where it is
     /// for a little over a frame and asked for again the next.
@@ -1789,6 +1851,15 @@ const DUST_ALPHA: f32 = 0.5;
 
 /// How many chips a broken block throws.
 const CHIPS: usize = 12;
+
+/// How many grains a slope about to go sheds each time the server says so
+/// (every few seconds while the warning stands): a trickle, a third of a
+/// broken block's chips.
+const PEBBLES: usize = 4;
+
+/// How many grains of grit a sagging roof sifts each time: many and tiny,
+/// which is what reads as dust rather than as a block coming apart.
+const CEILING_DUST: usize = 14;
 
 /// How many drops one blow throws.
 ///

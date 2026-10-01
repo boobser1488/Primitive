@@ -52,6 +52,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use primitive_shared::season::{self, Season};
+use primitive_shared::upheaval::Frequency;
 use primitive_shared::worldgen::{Preset, Scale, Zone};
 
 use crate::ui::lang::{Language, Msg};
@@ -97,6 +98,11 @@ struct WorldMeta {
     /// the player's buildings. A new world writes `earth` (`create_in`).
     #[serde(default = "Scale::unrecorded")]
     scale: Scale,
+    /// How often the ground moves on its own (`upheaval::Frequency`).
+    /// Absent is `rare`, the owner's default -- and, unlike the four above,
+    /// a thing that may change under a world with edits in it.
+    #[serde(default)]
+    ground_events: Frequency,
     /// Unix seconds, for sorting most-recent-first.
     last_played: u64,
 }
@@ -109,6 +115,7 @@ impl Default for WorldMeta {
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::unrecorded(),
+            ground_events: Frequency::default(),
             last_played: 0,
         }
     }
@@ -131,6 +138,9 @@ pub struct World {
     pub zone: Zone,
     /// Which scale its country is drawn at: the fourth. See `worldgen::Scale`.
     pub scale: Scale,
+    /// How often the ground moves on its own: a world setting, chosen on
+    /// the new-world form. See `upheaval::Frequency`.
+    pub ground_events: Frequency,
     pub directory: PathBuf,
     pub last_played: u64,
     /// How far the world's own calendar has got: its age in days, with
@@ -306,6 +316,7 @@ impl Worlds {
                         preset: meta.preset,
                         zone: meta.zone,
                         scale: meta.scale,
+                        ground_events: meta.ground_events,
                         world_time: read_clock(&directory),
                         bytes: directory_bytes(&directory),
                         directory,
@@ -401,6 +412,7 @@ impl Worlds {
             preset,
             zone,
             scale,
+            ground_events: Frequency::default(),
             last_played: 0,
         };
         write_meta(&directory, &meta)?;
@@ -413,6 +425,7 @@ impl Worlds {
                 preset,
                 zone,
                 scale,
+                ground_events: Frequency::default(),
                 world_time: None,
                 bytes: directory_bytes(&directory),
                 directory,
@@ -444,6 +457,7 @@ impl Worlds {
             preset: world.preset,
             zone: world.zone,
             scale: world.scale,
+            ground_events: world.ground_events,
             last_played: world.last_played,
         };
         write_meta(&world.directory, &meta)?;
@@ -479,6 +493,7 @@ impl Worlds {
             preset: source.preset,
             zone: source.zone,
             scale: source.scale,
+            ground_events: source.ground_events,
             last_played: source.last_played,
         };
         write_meta(&directory, &meta)?;
@@ -489,6 +504,7 @@ impl Worlds {
             preset: source.preset,
             zone: source.zone,
             scale: source.scale,
+            ground_events: source.ground_events,
             world_time: read_clock(&directory),
             bytes: directory_bytes(&directory),
             directory,
@@ -516,6 +532,27 @@ impl Worlds {
         }
     }
 
+    /// Sets how often the ground moves in a world, and writes it down.
+    ///
+    /// Its own door rather than a sixth argument to `create_at`, which the
+    /// form calls straight after it: the five things `create_at` takes are
+    /// what the world's ground *is*, and this is what happens on it -- a
+    /// setting a later screen may want to change without making a world.
+    pub fn set_ground_events(&mut self, index: usize, frequency: Frequency) -> Result<(), String> {
+        let world = self.worlds.get_mut(index).ok_or_else(|| "no such world".to_string())?;
+        world.ground_events = frequency;
+        let meta = WorldMeta {
+            name: world.name.clone(),
+            seed: world.seed,
+            preset: world.preset,
+            zone: world.zone,
+            scale: world.scale,
+            ground_events: frequency,
+            last_played: world.last_played,
+        };
+        write_meta(&world.directory, &meta)
+    }
+
     /// Records that a world was just opened, so it sorts to the top next
     /// time.
     pub fn mark_played(&mut self, index: usize) {
@@ -530,6 +567,7 @@ impl Worlds {
             preset: world.preset,
             zone: world.zone,
             scale: world.scale,
+            ground_events: world.ground_events,
             last_played: now,
         };
         if let Err(e) = write_meta(&world.directory, &meta) {
@@ -672,6 +710,7 @@ fn adopt(directory: &Path) -> Option<World> {
         zone: Zone::Temperate,
         // ...and drawn at the only scale there was.
         scale: Scale::unrecorded(),
+        ground_events: Frequency::default(),
         world_time: read_clock(directory),
         bytes: directory_bytes(directory),
         directory: directory.to_path_buf(),
@@ -980,6 +1019,7 @@ seed = 3
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Earth,
+            ground_events: Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: stray.clone(),
@@ -1003,6 +1043,7 @@ seed = 3
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Earth,
+            ground_events: Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: elsewhere.path().to_path_buf(),
@@ -1109,6 +1150,7 @@ seed = 3
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Earth,
+            ground_events: Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: PathBuf::new(),
@@ -1144,6 +1186,7 @@ seed = 3
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Earth,
+            ground_events: Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: PathBuf::new(),

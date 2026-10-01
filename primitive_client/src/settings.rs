@@ -2317,6 +2317,8 @@ impl ClientSettings {
             // ...and at which scale: an old world keeps the one its
             // buildings stand on.
             world_scale: world.scale,
+            // ...and how often its ground moves, which the form asked.
+            ground_events: world.ground_events,
             max_players: 4,
             // **Eight times what a shared server sends.**
             //
@@ -2878,6 +2880,7 @@ mod tests {
             preset: primitive_shared::worldgen::Preset::Normal,
             zone: primitive_shared::worldgen::Zone::Temperate,
             scale: primitive_shared::worldgen::Scale::Earth,
+            ground_events: primitive_shared::upheaval::Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: std::path::PathBuf::from("saves/test"),

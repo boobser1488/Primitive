@@ -386,7 +386,6 @@ impl Upheaval {
         for along in 0..SLIDE_ALONG {
             for across in -SLIDE_ACROSS..=SLIDE_ACROSS {
                 let (x, z) = (pending.at.0 - dx * along + ax * across, pending.at.2 - dz * along + az * across);
-                let over = (pending.at.0 + dx + ax * across, pending.at.2 + dz + az * across);
                 let Some((top, _)) = top_of(ground.world, x, z, pending.at.1 + 4, pending.at.1 - 4) else {
                     continue;
                 };
@@ -396,10 +395,23 @@ impl Upheaval {
                     if !slides(block) || built_over(ground.world, (x, y + 1, z)) {
                         break;
                     }
-                    let changes = falling.throw_over(ground.world, (x, y, z), over, as_spoil(block));
-                    if changes.is_empty() {
+                    // **Earth from further up the slope goes further out**:
+                    // the lip falls at the foot of the face, the earth
+                    // behind it rides over it and lands beyond. Thrown all
+                    // into the one column in front, the first version stood
+                    // the whole slide up against the face as a wall of earth
+                    // six high -- a slope turned into a cliff, which is the
+                    // opposite of a slide. Spread over as many columns as
+                    // there were cells along and down, it lies as a fan.
+                    // Nearer if the far column is not open.
+                    let thrown = (1..=1 + along + depth).rev().find_map(|reach| {
+                        let over = (pending.at.0 + dx * reach + ax * across, pending.at.2 + dz * reach + az * across);
+                        let changes = falling.throw_over(ground.world, (x, y, z), over, as_spoil(block));
+                        (!changes.is_empty()).then_some(changes)
+                    });
+                    let Some(changes) = thrown else {
                         break;
-                    }
+                    };
                     moved += 1;
                     out.changes.extend(changes);
                 }
@@ -591,7 +603,11 @@ impl Upheaval {
             epicentre,
             magnitude,
             seconds: rules::quake_seconds(magnitude),
-            cracks: at(1) < 0.25 + 0.5 * magnitude,
+            // **A strong quake asked for by name always cracks the ground**:
+            // an operator, or a scenario, shaking the world to see what a
+            // quake does wants to see all of it. The dice's quakes keep the
+            // dice's odds (`quake_of`).
+            cracks: magnitude >= 0.75 || at(1) < 0.25 + 0.5 * magnitude,
             spring: at(2) < 0.3,
         };
         self.warn_quake(ground, around, quake, world_days, day_seconds, &mut out);
@@ -1198,6 +1214,10 @@ fn rockfall(ground: &Ground<'_>, falling: &mut FallingBlocks, x: i32, z: i32) ->
 /// along it opened two to four deep -- and stopped short of anything
 /// anybody has touched, so it never runs under a wall.
 fn crack(ground: &Ground<'_>, from: (i32, i32), direction: (f32, f32), length: i32, changes: &mut Vec<BlockChange>) {
+    // The crack's own cells, which are edits by the time the next step asks
+    // -- and must not read as somebody's: the first version stopped every
+    // crack one column long, at the column it had just opened.
+    let mut ours: HashSet<Cell> = HashSet::new();
     for step in 0..length {
         let x = from.0 + (direction.0 * step as f32).round() as i32;
         let z = from.1 + (direction.1 * step as f32).round() as i32;
@@ -1207,7 +1227,9 @@ fn crack(ground: &Ground<'_>, from: (i32, i32), direction: (f32, f32), length: i
         };
         let depth = 2 + (step % 3).min(2);
         let touched = (-1..=1).any(|ox| {
-            (-1..=1).any(|oz| (y - depth..=y + 2).any(|cy| (ground.edited)(x + ox, cy, z + oz)))
+            (-1..=1).any(|oz| {
+                (y - depth..=y + 2).any(|cy| (ground.edited)(x + ox, cy, z + oz) && !ours.contains(&(x + ox, cy, z + oz)))
+            })
         });
         if touched {
             break;
@@ -1218,6 +1240,7 @@ fn crack(ground: &Ground<'_>, from: (i32, i32), direction: (f32, f32), length: i
                 break;
             }
             ground.world.set(x, cy, z, BLOCK_AIR);
+            ours.insert((x, cy, z));
             changes.push(BlockChange { global_x: x, global_y: cy, global_z: z, block_id: BLOCK_AIR });
         }
         // The turf either side of the crack is split too.
@@ -1227,6 +1250,7 @@ fn crack(ground: &Ground<'_>, from: (i32, i32), direction: (f32, f32), length: i
             }
             if ground.world.block(x + sx, y, z + sz) == Some(BLOCK_GRASS) && !(ground.edited)(x + sx, y, z + sz) {
                 ground.world.set(x + sx, y, z + sz, BLOCK_CRACKED_TURF);
+                ours.insert((x + sx, y, z + sz));
                 changes.push(BlockChange { global_x: x + sx, global_y: y, global_z: z + sz, block_id: BLOCK_CRACKED_TURF });
             }
         }

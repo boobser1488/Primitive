@@ -1100,6 +1100,15 @@ pub enum Msg {
     /// The act button with no role yet -- the layout editor, where the one
     /// button stands for both. See `settings::Emits::Act`.
     ThumbAct,
+    // ---- the ground moving on its own (`upheaval::Frequency`) ----
+    /// The new-world form's sixth row, and its three settings.
+    GroundMoves,
+    GroundStill,
+    GroundRare,
+    GroundLifelike,
+    GroundStillHelp,
+    GroundRareHelp,
+    GroundLifelikeHelp,
 }
 
 /// One line of interface text, in every language at once.
@@ -2018,6 +2027,18 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
+    // The ground moving on its own, and the dry summer. See `upheaval` and
+    // `drought`.
+    Line { msg: Msg::GroundMoves,    en: "THE GROUND MOVES", simple: "LANDSLIDES AND EARTHQUAKES", ru: "ЗЕМЛЯ ДВИЖЕТСЯ", pl: "ZIEMIA SIĘ RUSZA" },
+    Line { msg: Msg::GroundStill,    en: "NEVER",            simple: "NEVER",                      ru: "НИКОГДА",        pl: "NIGDY" },
+    Line { msg: Msg::GroundRare,     en: "RARELY",           simple: "SOMETIMES",                  ru: "РЕДКО",          pl: "RZADKO" },
+    Line { msg: Msg::GroundLifelike, en: "AS IN LIFE",       simple: "OFTEN",                      ru: "КАК В ЖИЗНИ",    pl: "JAK W ŻYCIU" },
+    Line { msg: Msg::GroundStillHelp, en: "no slides, no sagging roofs, no quakes: the ground stays as it is", simple: "the land never moves by itself", ru: "ни оползней, ни просадок, ни землетрясений: земля стоит как стоит", pl: "bez osuwisk, zapadlisk i trzęsień: ziemia stoi, jak stoi" },
+    Line { msg: Msg::GroundRareHelp, en: "now and then a wet slope slides, a wide hall sags, the mountains shake - always with a warning first", simple: "sometimes the land moves, but it always warns you first", ru: "изредка сползает мокрый склон, проседает широкий зал, трясёт у гор - всегда с предупреждением", pl: "czasem osuwa się mokre zbocze, zapada szeroka sala, trzęsie się przy górach - zawsze z ostrzeżeniem" },
+    Line { msg: Msg::GroundLifelikeHelp, en: "four times as often: build away from loose cliffs and prop your halls", simple: "the land moves often - do not build under loose hills", ru: "вчетверо чаще: стройтесь подальше от рыхлых обрывов и ставьте подпорки", pl: "cztery razy częściej: buduj z dala od luźnych urwisk i stawiaj stemple" },
+    Line { msg: Msg::Notice(Notice::DroughtSigns), en: "hot days and no clouds coming: the bare earth is cracking. A drought is near - water the fields, fill the jugs", simple: "it is hot and dry and the ground cracks - a drought is coming, get water", ru: "жара который день, облаков нет, голая земля трескается: близится засуха - полейте поле, наберите воды", pl: "upał od dni, chmur brak, goła ziemia pęka: nadchodzi susza - podlej pole, nabierz wody" },
+    Line { msg: Msg::Notice(Notice::DroughtBites), en: "drought: the grass is yellowing, a field with no water near it will die, shallow water is going down", simple: "drought - fields with no water die, grass and fire burn fast", ru: "засуха: трава желтеет, поле без воды рядом погибнет, мелкая вода уходит", pl: "susza: trawa żółknie, pole bez wody w pobliżu zginie, płytka woda opada" },
+    Line { msg: Msg::Notice(Notice::DroughtBroke), en: "the drought has broken", simple: "the drought is over", ru: "засуха кончилась", pl: "susza się skończyła" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

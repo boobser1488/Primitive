@@ -38,6 +38,7 @@ pub mod obj_export;
 pub mod chunk_manager;
 pub mod entities;
 pub mod fishing;
+pub mod ground;
 pub mod hand;
 pub mod inventory;
 pub mod map;
