@@ -98,6 +98,18 @@ const SLIDE_DEEP: i32 = 2;
 const TOP_ABOVE: i32 = 24;
 const TOP_BELOW: i32 = 48;
 
+/// How far from a player, in chunks, slopes and caverns are rolled for:
+/// the view's distance or eight, whichever is less.
+///
+/// **Eight, and not the whole view**: a slide a hundred and thirty blocks
+/// off is across a valley, which is as far as a player can watch one go;
+/// past that the warning cannot be seen and the event is a thing that
+/// happened to the map. It is also the cost: the rolls are an hour apart
+/// and nearly free, but each one that comes up low enough sends a search
+/// through a chunk, and twenty-four chunks of view is nine times the
+/// chunks of eight.
+const EVENT_REACH_CHUNKS: i32 = 8;
+
 /// What the world must answer beyond blocks.
 pub struct Ground<'a> {
     pub world: &'a dyn BlockWorld,
@@ -306,7 +318,7 @@ impl Upheaval {
         // The best odds any slope has this hour: a bare cliff, soaked
         // through. Nothing below can roll lower than a number over this.
         let ceiling = SLIDE_PER_WINDOW * self.frequency.scale();
-        for (cx, cz) in chunks_round(around, view_chunks) {
+        for (cx, cz) in chunks_round(around, view_chunks.min(EVENT_REACH_CHUNKS)) {
             let r = roll(self.seed, SALT_SLIDE, i64::from(cx), i64::from(cz), w);
             if r >= ceiling {
                 continue;
@@ -455,7 +467,7 @@ impl Upheaval {
 
     fn roll_wild_roofs(&mut self, ground: &Ground<'_>, around: &[Cell], view_chunks: i32, world_days: f32, w: i64, out: &mut Outcome) {
         let ceiling = CAVE_WILD_PER_WINDOW * self.frequency.scale();
-        for (cx, cz) in chunks_round(around, view_chunks) {
+        for (cx, cz) in chunks_round(around, view_chunks.min(EVENT_REACH_CHUNKS)) {
             let r = roll(self.seed, SALT_CAVE, i64::from(cx), i64::from(cz), w);
             if r >= ceiling {
                 continue;
@@ -519,6 +531,44 @@ impl Upheaval {
             }
             let quake = quake_of(self.seed, region, w);
             self.warn_quake(ground, around, quake, world_days, day_seconds, out);
+        }
+    }
+
+    /// **A slide warned at a crown, now**, whatever the dice would say: the
+    /// torn turf and the pebbles, and the slide after its two hours. For the
+    /// scenarios, which cannot wait out a wet week for one -- the same door
+    /// `/quake` is for the quakes. `None` if there is no slope there.
+    pub fn warn_slide_at(&mut self, ground: &Ground<'_>, edge: Cell, toward: (i32, i32), world_days: f32) -> Option<Outcome> {
+        let measured = measure(ground, edge, toward)?;
+        let found = Found { edge, toward, block: measured.block, risk: 1.0 };
+        let mut out = Outcome::default();
+        let torn = tear(ground.world, &found, &mut out.changes);
+        let pending = Pending {
+            kind: Kind::Landslide,
+            at: edge,
+            due: world_days + SLIDE_LEAD_DAYS,
+            block: measured.block,
+            toward,
+            rolled: 0.0,
+            magnitude: 0.0,
+            seconds: 0.0,
+            cracks: false,
+            spring: false,
+            torn,
+        };
+        out.told.push(warning(&pending, world_days, 0.0));
+        self.pending.push(pending);
+        self.dirty = true;
+        Some(out)
+    }
+
+    /// Brings every standing warning to its end now. For the scenarios, on
+    /// `Server::advance_growth`'s argument: two hours of the world's clock is
+    /// not a thing a test waits for -- and the warning has already been told,
+    /// which is the property the test is there to see.
+    pub fn hurry(&mut self, world_days: f32) {
+        for p in &mut self.pending {
+            p.due = p.due.min(world_days);
         }
     }
 
@@ -931,6 +981,11 @@ fn measure(ground: &Ground<'_>, edge: Cell, toward: (i32, i32)) -> Option<Measur
     let near_top = |step: i32| top_of(world, x + dx * step, z + dz * step, y, y - 16).map(|(t, _)| t);
     let below = near_top(1).into_iter().chain(near_top(2)).min()?;
     let drop = y - below;
+    // No slope, and the expensive half -- the roots and the stones, eighty
+    // cells round the crown -- is not paid for one.
+    if drop < rules::SLIDE_MIN_DROP {
+        return None;
+    }
     let mut loose = 0;
     let (ax, az) = (dz, dx);
     for along in 0..SLIDE_ALONG {

@@ -625,6 +625,14 @@ struct Ripening {
     /// fill on the flat clock whatever the weather -- see
     /// `the_ground_does_not_hurry_what_the_world_planted_itself`.
     look_in: f32,
+    /// Seconds this crop has stood in a drought with no water near it
+    /// (`drought::PARCHED_SECONDS`). Back to nought the first look that
+    /// finds water -- a jug carried out in the afternoon is the afternoon
+    /// saved -- and the crop withers when it runs out.
+    parched: f32,
+    /// Seconds since the last look: what a thirsty crop has been thirsty
+    /// for when the next one finds it so.
+    since_look: f32,
 }
 
 /// What a look at a growing crop found.
@@ -632,6 +640,9 @@ struct Ripening {
 enum Look {
     /// Growing, at this pace until the next look.
     Growing(f32),
+    /// Growing at this pace, in a drought, with no water near it: the
+    /// parched clock runs (`Ripening::parched`).
+    Thirsty(f32),
     /// Killed by frost where it stands.
     Frozen,
     /// Nothing to look after any more: harvested, dug up, built over, or
@@ -687,9 +698,20 @@ fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
         return Look::Growing(0.0);
     }
     if watered(world, at.0, at.1 - 1, at.2) {
-        Look::Growing(1.0)
+        return Look::Growing(1.0);
+    }
+    // **A drought on a field with no water near it** (`drought`): from the
+    // signs on, slower than a dry field already is, by as much again as the
+    // drought is hard -- a field in a dry spell gives less -- and from the
+    // drought proper, thirsty, which is a field that dies if nobody waters
+    // it within the afternoon. A watered field does not notice: the river
+    // is what a drought is a reason to farm beside.
+    let severity = world.drought(at.0, at.1, at.2);
+    let pace = 1.0 / (DRY_FIELD_FACTOR * (1.0 + severity.clamp(0.0, 1.0)));
+    if severity >= primitive_shared::drought::DROUGHT {
+        Look::Thirsty(pace)
     } else {
-        Look::Growing(1.0 / DRY_FIELD_FACTOR)
+        Look::Growing(pace)
     }
 }
 
@@ -812,9 +834,22 @@ impl Growth {
         let rng = &mut self.rng;
         self.ripening.retain(|&at, growing| {
             growing.look_in -= dt;
+            growing.since_look += dt;
             if growing.look_in <= 0.0 {
+                let since = std::mem::take(&mut growing.since_look);
                 match look(world, soil, at) {
-                    Look::Growing(pace) => growing.pace = pace,
+                    Look::Growing(pace) => {
+                        growing.pace = pace;
+                        growing.parched = 0.0;
+                    }
+                    Look::Thirsty(pace) => {
+                        growing.pace = pace;
+                        growing.parched += since;
+                        if growing.parched >= primitive_shared::drought::PARCHED_SECONDS {
+                            frozen.push(at);
+                            return false;
+                        }
+                    }
                     Look::Frozen => {
                         frozen.push(at);
                         return false;
@@ -1161,6 +1196,8 @@ impl Growth {
                 // growing for fifteen seconds first.
                 pace: if looked_after { 0.0 } else { 1.0 },
                 look_in: if looked_after { 0.0 } else { f32::INFINITY },
+                parched: 0.0,
+                since_look: 0.0,
             },
         );
     }
@@ -2388,6 +2425,40 @@ mod tests {
         let quick = CROP_STAGE_SECONDS * 0.8;
         assert_eq!(grow(BLOCK_MILLET, 24.0, quick), BLOCK_MILLET_PLANT, "millet was no quicker than wheat");
         assert_eq!(grow(BLOCK_SEEDS, 24.0, quick), BLOCK_SEEDS, "wheat kept up with millet");
+    }
+
+    #[test]
+    fn a_drought_withers_a_field_with_no_water_and_spares_a_watered_one() {
+        // The brief's "урожай без полива гибнет": the same seed, the same
+        // drought, a channel or none. An afternoon and a half of the drought
+        // proper and the dry one is dead stalks, the watered one is growing.
+        let grow = |water: bool, severity: f32| {
+            let world = field(BLOCK_SEEDS, water);
+            world.set_drought(severity);
+            let mut growth = Growth::seeded(11);
+            grow_for(&mut growth, &world, &EvenSoil, primitive_shared::drought::PARCHED_SECONDS * 1.6);
+            here(&world)
+        };
+        assert_eq!(grow(false, 1.0), BLOCK_WITHERED_CROP, "a dry field lived through a drought");
+        assert_eq!(grow(true, 1.0), BLOCK_SEEDS, "a watered field died in a drought");
+        // The signs alone slow a dry field and do not kill it.
+        assert_eq!(grow(false, primitive_shared::drought::DROUGHT - 0.1), BLOCK_SEEDS, "the signs killed a field");
+    }
+
+    #[test]
+    fn a_drought_field_is_saved_by_water_brought_in_time() {
+        // Watered within the afternoon, the parched clock starts again: the
+        // jug carried out is the field kept.
+        let world = field(BLOCK_SEEDS, false);
+        world.set_drought(1.0);
+        let mut growth = Growth::seeded(12);
+        grow_for(&mut growth, &world, &EvenSoil, primitive_shared::drought::PARCHED_SECONDS * 0.7);
+        assert_eq!(here(&world), BLOCK_SEEDS);
+        world.put(CHANNEL.0, CHANNEL.1, CHANNEL.2, BLOCK_WATER);
+        grow_for(&mut growth, &world, &EvenSoil, LOOK_SECONDS * 3.0);
+        world.put(CHANNEL.0, CHANNEL.1, CHANNEL.2, BLOCK_AIR);
+        grow_for(&mut growth, &world, &EvenSoil, primitive_shared::drought::PARCHED_SECONDS * 0.7);
+        assert_eq!(here(&world), BLOCK_SEEDS, "watering in the afternoon did not reset the field's thirst");
     }
 
     #[test]
