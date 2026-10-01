@@ -1106,6 +1106,30 @@ pub enum Msg {
     ThumbHide,
     /// The finger's bar under a sealed jug: break the seal.
     Unseal,
+    // ---- the door: the sealed connection, passwords, a server's windows ----
+    /// The band under a server window's title, before the server's name:
+    /// this window is the server's and not the game's. See
+    /// `ui::server_form`.
+    ServerWindowBadge,
+    /// The server password box on the add/edit server form.
+    ServerPassword,
+    ServerPasswordHint,
+    /// The screen that asks for it, and what it says.
+    AskServerPassword,
+    ServerAsksPassword,
+    ServerPasswordWrong,
+    /// Its two ways in: once, or kept in `keyring.toml`.
+    EnterOnce,
+    EnterAndRemember,
+    /// The screen shown when a server's key is not the one remembered.
+    KeyChangedTitle,
+    KeyChangedWhy,
+    KeyWas,
+    KeyNow,
+    TrustNewKey,
+    /// Why the server sent the player away at its door.
+    NotVerified,
+    TooManyAttempts,
 }
 
 /// One line of interface text, in every language at once.
@@ -2033,6 +2057,22 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::WaxSealRan), en: "the heat ran the wax seals: those jugs are open", simple: "the heat melted the wax seals - those jugs are open now", ru: "от жары воск потёк: эти кувшины открыты", pl: "od upału wosk spłynął: te dzbany są otwarte" },
     Line { msg: Msg::Notice(Notice::JugTippedOut), en: "the fall tipped out the open jugs", simple: "you fell and the open jugs spilled", ru: "при падении открытые кувшины расплескались", pl: "przy upadku otwarte dzbany się wylały" },
     Line { msg: Msg::Notice(Notice::JugDriedOut), en: "the heat took the water from an open jug", simple: "the water in an open jug dried up in the heat", ru: "жара выпила воду из открытого кувшина", pl: "upał wypił wodę z otwartego dzbana" },
+    // The door. See `ui::server_form` and `net::trust`.
+    Line { msg: Msg::ServerWindowBadge, en: "window from the server, not the game", simple: "this window comes from the server, not the game", ru: "окно сервера, а не игры", pl: "okno serwera, nie gry" },
+    Line { msg: Msg::ServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },
+    Line { msg: Msg::ServerPasswordHint, en: "only if the server has one", simple: "only if the server asks for one", ru: "только если сервер его просит", pl: "tylko jeśli serwer go wymaga" },
+    Line { msg: Msg::AskServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },
+    Line { msg: Msg::ServerAsksPassword, en: "this server asks for a password", simple: "this server wants a password before you can join", ru: "этот сервер просит пароль", pl: "ten serwer prosi o hasło" },
+    Line { msg: Msg::ServerPasswordWrong, en: "that is not this server's password", simple: "that password is wrong", ru: "пароль не подошёл", pl: "to nie jest hasło tego serwera" },
+    Line { msg: Msg::EnterOnce, en: "ENTER", simple: "JOIN", ru: "ВОЙТИ", pl: "WEJDŹ" },
+    Line { msg: Msg::EnterAndRemember, en: "ENTER, REMEMBER", simple: "JOIN, REMEMBER IT", ru: "ВОЙТИ И ЗАПОМНИТЬ", pl: "WEJDŹ I ZAPAMIĘTAJ" },
+    Line { msg: Msg::KeyChangedTitle, en: "SERVER KEY CHANGED", simple: "THIS SERVER LOOKS DIFFERENT", ru: "КЛЮЧ СЕРВЕРА СМЕНИЛСЯ", pl: "KLUCZ SERWERA SIĘ ZMIENIŁ" },
+    Line { msg: Msg::KeyChangedWhy, en: "Another computer may be pretending to be this server. Trust the new key only if the server's owner says they changed it.", simple: "This may not be the same server. Say yes only if the server's owner told you they changed it.", ru: "Возможно, другой компьютер выдаёт себя за этот сервер. Доверяйте новому ключу, только если владелец сервера сказал, что сменил его.", pl: "Inny komputer może podszywać się pod ten serwer. Zaufaj nowemu kluczowi tylko, jeśli właściciel serwera mówi, że go zmienił." },
+    Line { msg: Msg::KeyWas, en: "remembered", simple: "before", ru: "был", pl: "zapamiętany" },
+    Line { msg: Msg::KeyNow, en: "now", simple: "now", ru: "сейчас", pl: "teraz" },
+    Line { msg: Msg::TrustNewKey, en: "TRUST NEW KEY", simple: "TRUST IT", ru: "ДОВЕРЯТЬ", pl: "UFAJ" },
+    Line { msg: Msg::NotVerified, en: "the server did not let you in: its sign-in window was not answered", simple: "the server did not let you in", ru: "сервер не впустил: окно входа осталось без ответа", pl: "serwer nie wpuścił: okno logowania zostało bez odpowiedzi" },
+    Line { msg: Msg::TooManyAttempts, en: "too many wrong passwords; try again in", simple: "too many wrong passwords; wait and try again in", ru: "слишком много неверных паролей; попробуйте снова через", pl: "za dużo błędnych haseł; spróbuj ponownie za" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

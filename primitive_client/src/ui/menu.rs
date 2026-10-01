@@ -293,6 +293,17 @@ pub enum Screen {
     },
     /// Shown over the world, so it deliberately doesn't cover it.
     Paused,
+    /// A window the server opened -- at the door, before the world, or in
+    /// it. Drawn by `ui::server_form` in a frame no game screen has.
+    ServerForm,
+    /// The server asked for its own password and none (or the wrong one)
+    /// was given: one box, and the choice of using it once or keeping it.
+    /// The index is the server list's, carried for `Confirm`'s reason.
+    ServerPassword { index: usize, wrong: bool },
+    /// The server at this address showed a different key from the one
+    /// remembered -- see `net::trust`. Both fingerprints, and a yes that
+    /// has to be pressed on purpose.
+    KeyChanged { index: usize, remembered: String, offered: String },
 }
 
 /// Two buttons side by side, brought back onto the glass.
@@ -562,11 +573,38 @@ pub enum FormRow {
 }
 
 /// Which field of the current form has focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Field {
     Name,
     Address,
     Seed,
+    /// The server's own password, on the add/edit form and on the screen
+    /// that asks for it. Drawn as stars.
+    Password,
+    /// A box on a server's window, by its element's index. See
+    /// `ui::server_form`.
+    Form(usize),
+}
+
+/// What happened to a server's window, for the frame loop: a window that
+/// opens over a world pauses it, and one that closes lets it go again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormEvent {
+    Opened,
+    Closed,
+}
+
+/// The longest server password the box takes. The server refuses longer
+/// (`credentials::MAX_PASSWORD_CHARS`); the box stops the player typing one.
+const MAX_SERVER_PASSWORD: usize = 128;
+
+/// A password box as it is drawn: one star a character, the caret among
+/// them where it is in the real text.
+fn masked(field: &TextField) -> TextField {
+    let before = field.text()[..field.caret()].chars().count();
+    let mut stars = TextField::with("*".repeat(field.chars()));
+    stars.place_caret(before);
+    stars
 }
 
 /// A setting the player can change in the game.
@@ -1392,6 +1430,18 @@ pub enum Action {
     ResetKeys,
     EditUsername,
     CommitUsername,
+
+    // ---- the door ----
+    /// Something on a server's window was pressed. Carried out by the
+    /// menu; what goes back to the server is left in its outbox
+    /// (`take_form_outbox`), because the menu owns no socket.
+    Form(crate::ui::server_form::Part),
+    /// Connect again with the password typed on `ServerPassword`, keeping
+    /// it in the keyring or not.
+    ConnectWithPassword { index: usize, remember: bool },
+    /// The player read both fingerprints and says the new key is the
+    /// server's.
+    TrustNewKey(usize),
 }
 
 pub struct Menu {
@@ -1617,6 +1667,32 @@ pub struct Menu {
     /// next field down. The editor is back (see `Screen::TouchControls`)
     /// and the state it needs is `dragging`, which says so itself.
     caret_phase: f32,
+
+    // ---- the door ----
+    /// The server password box. **Never written to `servers.toml`**: what
+    /// is typed here goes to the keyring (`net::trust`) by way of the frame
+    /// loop, which owns it.
+    pub password_input: TextField,
+    /// The window a server has open on this screen, if any.
+    pub server_form: Option<crate::ui::server_form::ServerForm>,
+    /// Who the next window is from, as the player knows the server: the
+    /// name they gave the entry. See `ui::server_form` for why it is not
+    /// the name the server calls itself.
+    form_from: String,
+    /// What the windows have to say back to the server.
+    form_outbox: Vec<primitive_shared::protocol::ClientMessage>,
+    form_events: Vec<FormEvent>,
+    /// The client's side of the windows' rate limit
+    /// (`primitive_shared::form::FORMS_PER_SECOND`): a server that opens
+    /// more than this is ignored past it, so it cannot keep the keyboard
+    /// from the player by reopening its window every tick.
+    form_allowance: primitive_shared::form::Allowance,
+    form_clock: std::time::Instant,
+    /// When the last answer went, so a finger that bounces on SEND does not
+    /// send it three times.
+    last_answer: Option<std::time::Instant>,
+    /// Where the menu goes back to when the window closes.
+    before_form: Box<Screen>,
 }
 
 /// Longest name and address the form will accept. Both are generous;
@@ -1909,6 +1985,18 @@ impl Menu {
             content_drawn: 1.0,
             ime_owns_text: false,
             caret_phase: 0.0,
+            password_input: TextField::new(),
+            server_form: None,
+            form_from: String::new(),
+            form_outbox: Vec::new(),
+            form_events: Vec::new(),
+            form_allowance: primitive_shared::form::Allowance::new(
+                primitive_shared::form::FORMS_PER_SECOND,
+                primitive_shared::form::FORM_BURST,
+            ),
+            form_clock: std::time::Instant::now(),
+            last_answer: None,
+            before_form: Box::new(Screen::Main),
         }
     }
 
@@ -2085,6 +2173,14 @@ impl Menu {
             Screen::Controls => self.scroll_controls(rows),
             Screen::Servers => self.scroll_servers(rows),
             Screen::Extensions => self.scroll_extensions(rows),
+            // A row of a server's window is a finger tall on a phone, so
+            // one step of the wheel -- or one notch of a thumb drag -- moves
+            // it about a row.
+            Screen::ServerForm => {
+                if let Some(form) = self.server_form.as_mut() {
+                    form.scroll_by(rows as f32 * 0.12);
+                }
+            }
             _ => {}
         }
     }
@@ -2512,6 +2608,62 @@ impl Menu {
                 _ => None,
             },
 
+            // A server's window: typed into like any form, Enter sends it
+            // with its first button, and Escape closes it -- which at the
+            // door is leaving, and the server is told so.
+            Screen::ServerForm => {
+                match key {
+                    Key::Escape => {
+                        return Some(self.apply(Action::Form(crate::ui::server_form::Part::Close)))
+                    }
+                    Key::Enter => self.send_form(None),
+                    Key::Tab => self.cycle_field(),
+                    Key::Char(c) => self.type_char(c),
+                    Key::Up => {
+                        if let Some(form) = self.server_form.as_mut() {
+                            form.scroll_by(-0.12);
+                        }
+                    }
+                    Key::Down => {
+                        if let Some(form) = self.server_form.as_mut() {
+                            form.scroll_by(0.12);
+                        }
+                    }
+                    other => {
+                        if let Some(edit) = edit_for(other) {
+                            self.edit(edit);
+                        }
+                    }
+                }
+                None
+            }
+
+            Screen::ServerPassword { index, .. } => {
+                let index = *index;
+                match key {
+                    Key::Enter if !self.password_input.is_empty() => {
+                        return Some(self.apply(Action::ConnectWithPassword { index, remember: false }))
+                    }
+                    Key::Escape => return Some(self.apply(Action::Back)),
+                    Key::Char(c) => self.type_char(c),
+                    Key::Tab | Key::Up | Key::Down | Key::Enter => {}
+                    other => {
+                        if let Some(edit) = edit_for(other) {
+                            self.edit(edit);
+                        }
+                    }
+                }
+                None
+            }
+
+            // **No key says yes here.** Enter is the reflex this screen
+            // exists to interrupt; the new key is trusted by pressing the
+            // button that says so, on purpose.
+            Screen::KeyChanged { .. } => match key {
+                Key::Escape => Some(self.apply(Action::Back)),
+                _ => None,
+            },
+
             Screen::Failed { .. } => match key {
                 Key::Enter => Some(Action::Retry),
                 Key::Escape => Some(self.apply(Action::Back)),
@@ -2543,10 +2695,19 @@ impl Menu {
         if self.focus == Field::Seed && !c.is_ascii_digit() {
             return;
         }
+        // A server's box keeps the server's rules: its own length, and a
+        // number box takes a number. See `ServerForm::accepts`.
+        if let Field::Form(index) = self.focus {
+            if !self.server_form.as_ref().is_some_and(|form| form.accepts(index, c)) {
+                return;
+            }
+        }
         let limit = match self.focus {
             Field::Name => MAX_NAME,
             Field::Address => MAX_ADDRESS,
             Field::Seed => MAX_SEED_DIGITS,
+            Field::Password => MAX_SERVER_PASSWORD,
+            Field::Form(index) => self.server_form.as_ref().map_or(0, |form| form.max_chars(index)),
         };
         let field = self.field_mut();
         // A selection is about to be replaced, so a field that is
@@ -2563,8 +2724,14 @@ impl Menu {
     pub fn accepts_text(&self) -> bool {
         matches!(
             self.screen,
-            Screen::Editing(_) | Screen::CreatingWorld | Screen::RenamingWorld(_)
+            Screen::Editing(_)
+                | Screen::CreatingWorld
+                | Screen::RenamingWorld(_)
+                | Screen::ServerPassword { .. }
         ) || (matches!(self.screen, Screen::Settings) && self.editing_username)
+            || (matches!(self.screen, Screen::ServerForm)
+                && matches!(self.focus, Field::Form(index)
+                    if self.server_form.as_ref().is_some_and(|f| f.text(index).is_some())))
     }
 
     fn field_mut(&mut self) -> &mut TextField {
@@ -2572,6 +2739,14 @@ impl Menu {
             Field::Name => &mut self.name_input,
             Field::Address => &mut self.address_input,
             Field::Seed => &mut self.seed_input,
+            Field::Password => &mut self.password_input,
+            // `accepts_text` is false unless the box exists, so the name
+            // field is never actually typed into from here -- it is only
+            // something to hand back rather than a panic.
+            Field::Form(index) => match self.server_form.as_mut().and_then(|f| f.text_mut(index)) {
+                Some(text) => text,
+                None => &mut self.name_input,
+            },
         }
     }
 
@@ -2597,6 +2772,11 @@ impl Menu {
             Field::Name => &self.name_input,
             Field::Address => &self.address_input,
             Field::Seed => &self.seed_input,
+            Field::Password => &self.password_input,
+            Field::Form(index) => match self.server_form.as_ref().and_then(|f| f.text(index)) {
+                Some(text) => text,
+                None => &self.name_input,
+            },
         }
     }
 
@@ -2673,7 +2853,16 @@ impl Menu {
             // field this screen does not draw -- which would be a
             // keystroke that types into nothing visible.
             (Screen::RenamingWorld(_), _) => Field::Name,
+            (Screen::ServerPassword { .. }, _) => Field::Password,
+            (Screen::ServerForm, _) => {
+                let next = self.server_form.as_ref().and_then(|f| f.next_field());
+                if let (Some(form), Some(next)) = (self.server_form.as_mut(), next) {
+                    form.set_focus(next);
+                }
+                next.map_or(self.focus, Field::Form)
+            }
             (_, Field::Name) => Field::Address,
+            (_, Field::Address) => Field::Password,
             _ => Field::Name,
         };
     }
@@ -2772,9 +2961,11 @@ impl Menu {
                     // than to a fixed screen. Leaving the settings for
                     // the main menu when they were opened from a paused
                     // world looks exactly like being disconnected.
-                    Screen::Failed { .. } | Screen::Connecting { .. } | Screen::Settings => {
-                        (*self.came_from).clone()
-                    }
+                    Screen::Failed { .. }
+                    | Screen::Connecting { .. }
+                    | Screen::Settings
+                    | Screen::ServerPassword { .. }
+                    | Screen::KeyChanged { .. } => (*self.came_from).clone(),
                     Screen::TouchControls | Screen::Controls => Screen::Settings,
                     Screen::Extensions => (*self.came_from).clone(),
                     Screen::CreatingWorld
@@ -2788,6 +2979,7 @@ impl Menu {
             Action::Add => {
                 self.name_input.clear();
                 self.address_input.clear();
+                self.password_input.clear();
                 self.focus = Field::Name;
                 self.notice = None;
                 self.screen = Screen::Editing(None);
@@ -2796,6 +2988,9 @@ impl Menu {
                 if let Some(entry) = self.servers.servers.get(*index) {
                     self.name_input.set_text(entry.name.clone());
                     self.address_input.set_text(entry.address.clone());
+                    // Whatever the keyring holds for it is put in by the
+                    // frame loop, which owns the keyring.
+                    self.password_input.clear();
                     self.selected = *index;
                     self.focus = Field::Name;
                     self.notice = None;
@@ -2813,6 +3008,9 @@ impl Menu {
             }
             Action::Focus(field) => {
                 self.focus = *field;
+                if let (Field::Form(index), Some(form)) = (field, self.server_form.as_mut()) {
+                    form.set_focus(*index);
+                }
                 // The line under the new-world form follows the row the
                 // player is on, and a box being typed into is a row they
                 // are on: before this, tapping NAME or SEED left the help
@@ -2848,12 +3046,19 @@ impl Menu {
                 self.seed_input.set_text(random_seed().to_string());
             }
             Action::Save => return self.save_form(),
+            Action::Form(part) => self.press_form(*part),
+            Action::ConnectWithPassword { index, .. } | Action::TrustNewKey(index) => {
+                self.selected = *index;
+            }
             Action::Cancel => {
                 self.notice = None;
                 // Cancel means cancel.
                 self.drop_typed_username();
                 self.screen = match self.screen {
-                    Screen::Connecting { .. } | Screen::Failed { .. } => (*self.came_from).clone(),
+                    Screen::Connecting { .. }
+                    | Screen::Failed { .. }
+                    | Screen::ServerPassword { .. }
+                    | Screen::KeyChanged { .. } => (*self.came_from).clone(),
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
                     | Screen::Confirm { .. } => Screen::Worlds,
@@ -3036,9 +3241,28 @@ impl Menu {
             return;
         };
         let content = self.content_drawn;
+        // A password box is drawn as stars, and a star is not as wide as
+        // the letter under it -- so the click is read against the stars
+        // that were drawn, and the star it landed on is turned back into a
+        // place in the real text.
+        let secret = match field {
+            Field::Password => true,
+            Field::Form(index) => self
+                .server_form
+                .as_ref()
+                .and_then(|f| f.kind(index))
+                .is_some_and(|k| k == primitive_shared::form::InputKind::Secret),
+            _ => false,
+        };
         let at = {
             let text = self.field();
-            widgets::caret_at_x(rect, content, text.text(), text.caret(), x)
+            if secret {
+                let stars = masked(text);
+                let star = widgets::caret_at_x(rect, content, stars.text(), stars.caret(), x);
+                text.text().char_indices().nth(star).map_or(text.text().len(), |(byte, _)| byte)
+            } else {
+                widgets::caret_at_x(rect, content, text.text(), text.caret(), x)
+            }
         };
         self.field_mut().place_caret(at);
     }
@@ -3129,6 +3353,10 @@ impl Menu {
             Screen::Connecting { .. } | Screen::Failed { .. } => self.came_from.clone(),
             _ => Box::new(self.screen.clone()),
         };
+        // The name a server's windows will be framed with, for as long as
+        // this connection lasts: the player's own word for the server. See
+        // `ui::server_form`.
+        self.form_from = label.clone();
         self.screen = Screen::Connecting { label };
         self.button_focus = None;
         self.hot.clear();
@@ -3144,6 +3372,300 @@ impl Menu {
         };
         self.screen = Screen::Failed { label, reason };
         self.hot.clear();
+    }
+
+    // --- the door ---
+
+    /// The window that just opened is over a world: closing it goes back to
+    /// the pause screen, which the frame loop then lets go of, and it is
+    /// drawn over the world dimmed rather than over the menu's wallpaper.
+    pub fn form_over_world(&mut self) {
+        self.before_form = Box::new(Screen::Paused);
+    }
+
+    /// A window message from the server -- before the world or in it.
+    /// Opens, changes or closes `server_form`.
+    pub fn receive_form(&mut self, message: &primitive_shared::protocol::ServerMessage) {
+        use primitive_shared::protocol::ServerMessage;
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(self.form_clock).as_secs_f32();
+        self.form_clock = now;
+        match message {
+            ServerMessage::OpenForm { id, title, elements } => {
+                if !self.form_allowance.take(dt) {
+                    eprintln!("[forms] the server is opening windows faster than anyone reads; ignored {id:?}");
+                    return;
+                }
+                match crate::ui::server_form::ServerForm::new(&self.form_from, id.clone(), title.clone(), elements.clone()) {
+                    Ok(form) => {
+                        self.focus = form.focus.map_or(Field::Name, Field::Form);
+                        self.server_form = Some(form);
+                        if self.screen != Screen::ServerForm {
+                            self.before_form = Box::new(self.screen.clone());
+                            self.screen = Screen::ServerForm;
+                            self.hot.clear();
+                            self.button_focus = None;
+                            self.form_events.push(FormEvent::Opened);
+                        }
+                    }
+                    Err(problem) => eprintln!("[forms] the server's window {id:?} was refused: {problem}"),
+                }
+            }
+            ServerMessage::UpdateForm { id, elements } => {
+                if !self.form_allowance.take(dt) {
+                    return;
+                }
+                if let Some(form) = self.server_form.as_mut().filter(|f| f.id() == id) {
+                    match form.update(elements.clone()) {
+                        Ok(()) => self.focus = form.focus.map_or(Field::Name, Field::Form),
+                        Err(problem) => eprintln!("[forms] the server's change to {id:?} was refused: {problem}"),
+                    }
+                }
+            }
+            ServerMessage::CloseForm { id } => {
+                if self.server_form.as_ref().is_some_and(|f| f.id() == id) {
+                    self.drop_server_form();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Everything the last build offered to be pressed, where it was drawn.
+    /// For the scenarios, which press the menu the way a finger does.
+    #[cfg(test)]
+    pub fn hot_targets(&self) -> &[(Rect, Action)] {
+        &self.hot
+    }
+
+    /// Takes the window down without a word to the server: the server
+    /// closed it, or the connection it belonged to is gone.
+    pub fn drop_server_form(&mut self) {
+        if self.server_form.take().is_some() {
+            if self.screen == Screen::ServerForm {
+                self.screen = (*self.before_form).clone();
+                self.hot.clear();
+            }
+            self.form_events.push(FormEvent::Closed);
+        }
+    }
+
+    /// What the windows have to say back to the server, drained.
+    pub fn take_form_outbox(&mut self) -> Vec<primitive_shared::protocol::ClientMessage> {
+        std::mem::take(&mut self.form_outbox)
+    }
+
+    /// Windows that opened or closed since the last call, drained.
+    pub fn take_form_events(&mut self) -> Vec<FormEvent> {
+        std::mem::take(&mut self.form_events)
+    }
+
+    /// Sends the window with `button` pressed -- or the first button, for
+    /// the Enter key.
+    fn send_form(&mut self, button: Option<usize>) {
+        // **A finger that bounces is one press.** A quarter of a second is
+        // the server's own pace for answers (`form::SUBMITS_PER_SECOND`);
+        // past it, a second SEND would only be dropped there.
+        let now = std::time::Instant::now();
+        if self.last_answer.is_some_and(|at| now.duration_since(at).as_secs_f32() < 0.25) {
+            return;
+        }
+        if let Some(form) = &self.server_form {
+            self.form_outbox.push(form.submit(button));
+            self.last_answer = Some(now);
+        }
+    }
+
+    fn press_form(&mut self, part: crate::ui::server_form::Part) {
+        use crate::ui::server_form::Part;
+        match part {
+            Part::Button(index) => self.send_form(Some(index)),
+            Part::Close => {
+                if let Some(form) = &self.server_form {
+                    self.form_outbox.push(form.close_message());
+                }
+                self.drop_server_form();
+            }
+            Part::Field(index) => {
+                self.focus = Field::Form(index);
+                if let Some(form) = self.server_form.as_mut() {
+                    form.set_focus(index);
+                }
+            }
+            Part::Tick(index) => {
+                if let Some(form) = self.server_form.as_mut() {
+                    form.toggle(index);
+                }
+            }
+            Part::Choice(index) => {
+                if let Some(form) = self.server_form.as_mut() {
+                    form.open_or_close(index);
+                }
+            }
+            Part::Pick(index, option) => {
+                if let Some(form) = self.server_form.as_mut() {
+                    form.pick(index, option);
+                }
+            }
+            Part::Slider(index) => {
+                // Where along its track the finger landed: the row's rect
+                // is the one this frame drew and is still in `hot`.
+                let row = self
+                    .hot
+                    .iter()
+                    .find(|(_, action)| *action == Action::Form(part))
+                    .map(|(rect, _)| *rect);
+                if let (Some(row), Some((x, _)), Some(form)) = (row, self.cursor, self.server_form.as_mut()) {
+                    let track = crate::ui::server_form::slider_track(row, self.content_drawn);
+                    form.slide(index, track, x);
+                }
+            }
+        }
+    }
+
+    /// Whether a phone's keyboard is up over a server's window: a box on it
+    /// has the focus.
+    fn typing_on_form(&self, layout: widgets::Layout) -> bool {
+        layout.is_touch() && matches!(self.screen, Screen::ServerForm) && self.accepts_text()
+    }
+
+    fn build_server_form(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        use crate::ui::server_form::Part;
+        let layout = ctx.layout;
+        if matches!(*self.before_form, Screen::Paused) {
+            // Over the world, dimmed rather than covered -- the pause
+            // screen's rule, since that is where the world is.
+            p.scrim([0.02, 0.03, 0.05, 0.62]);
+        } else {
+            self.backdrop(p, ctx);
+        }
+        let typing = self.typing_on_form(layout);
+        let caret = self.caret_visible();
+        let Some(form) = self.server_form.as_mut() else { return };
+        let plan = form.plan(layout, typing);
+        form.settle(&plan);
+        form.draw(p, &plan, cursor, ctx.settings.language, caret, layout);
+        // The cross first: a click goes to the first target that holds it.
+        self.hot.push((plan.close, Action::Form(Part::Close)));
+        for row in &plan.rows {
+            match row.part {
+                Some(Part::Field(index)) => {
+                    self.hot.push((row.rect, Action::Focus(Field::Form(index))));
+                    self.field_boxes.push((row.rect, Field::Form(index)));
+                }
+                Some(part) => self.hot.push((row.rect, Action::Form(part))),
+                None => {}
+            }
+        }
+    }
+
+    fn build_server_password(
+        &mut self,
+        p: &mut Painter,
+        cursor: Option<(f32, f32)>,
+        ctx: &MenuContext,
+        index: usize,
+        wrong: bool,
+    ) {
+        // The rename form's shape: one box, its buttons under it.
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let rows = FormRows::plan(layout, 1, (0.48, 0.22, 0.08, 0.03));
+        if layout.keyboard_top().is_none() {
+            self.title(p, say(ctx, Msg::AskServerPassword), 0.74);
+        }
+        let half_width = layout.panel_half_width(0.95);
+        let panel = Rect::new(-half_width, rows.panel_bottom(1), half_width, rows.top);
+        p.panel(panel);
+        let pad = layout.at(0.05);
+        let (label_x, label_y, rect) = rows.row(panel, pad, 0);
+        let label = self
+            .servers
+            .servers
+            .get(index)
+            .map(|entry| entry.name.clone())
+            .unwrap_or_default();
+        let heading = format!("{} -- {}", say(ctx, Msg::ServerPassword), label);
+        let room = rect.width();
+        p.text(&widgets::fit(&heading, rows.label_size, room), label_x, label_y, rows.label_size, MENU.ink_dim);
+        let masked = masked(&self.password_input);
+        p.text_field(rect, &masked, "", self.focus == Field::Password, self.caret_visible());
+        self.hot.push((rect, Action::Focus(Field::Password)));
+        self.field_boxes.push((rect, Field::Password));
+
+        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
+        let notice_y = panel.y0 - content.at(0.06);
+        let (line, colour) = if wrong {
+            (say(ctx, Msg::ServerPasswordWrong), widgets::TEXT_BAD)
+        } else {
+            (say(ctx, Msg::ServerAsksPassword), widgets::TEXT_DIM)
+        };
+        p.text_centred(line, 0.0, notice_y, content.at(0.85), colour);
+
+        let button_height = content.at(0.10).max(content.finger());
+        let button_y = notice_y - content.at(0.09) - button_height / 2.0;
+        let span = (panel.x0, panel.x1);
+        let column_gap = layout.at(BUTTON_GAP);
+        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
+        let typed = !self.password_input.is_empty();
+        for (column, (msg, action, enabled)) in [
+            (Msg::EnterOnce, Action::ConnectWithPassword { index, remember: false }, typed),
+            (Msg::EnterAndRemember, Action::ConnectWithPassword { index, remember: true }, typed),
+            (Msg::Back, Action::Back, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (x0, x1) = columns(span, 3, column_gap, column, column);
+            self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, msg), action, enabled);
+        }
+    }
+
+    fn build_key_changed(
+        &mut self,
+        p: &mut Painter,
+        cursor: Option<(f32, f32)>,
+        ctx: &MenuContext,
+        index: usize,
+        remembered: &str,
+        offered: &str,
+    ) {
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let why = widgets::wrap(say(ctx, Msg::KeyChangedWhy), 56);
+        let stack = 0.30 + widgets::line_height(0.9) * (why.len() + 3) as f32 + 0.12;
+        let content = layout.within(0.40 + 0.70, stack);
+        self.title(p, say(ctx, Msg::KeyChangedTitle), 0.62);
+        let label = self.servers.servers.get(index).map(|e| e.name.clone()).unwrap_or_default();
+        p.text_centred(&label, 0.0, 0.40, content.at(1.1), MENU.ink);
+        let mut y = 0.26;
+        let step = widgets::line_height(content.at(0.85));
+        for line in &why {
+            p.text_centred(line, 0.0, y, content.at(0.85), widgets::TEXT_BAD);
+            y -= step;
+        }
+        y -= step * 0.5;
+        for (msg, print, colour) in [
+            (Msg::KeyWas, remembered, MENU.ink_dim),
+            (Msg::KeyNow, offered, MENU.ink),
+        ] {
+            p.text_centred(&format!("{}: {print}", say(ctx, msg)), 0.0, y, content.at(0.85), colour);
+            y -= step;
+        }
+        let height = content.at(0.10).max(content.finger());
+        let (split, width) = side_by_side(layout, content.at(0.30), content.at(0.55));
+        let button_y = (y - content.at(0.08) - height / 2.0).min(-0.40);
+        // BACK on the left, where the eye lands first, and the yes on the
+        // right: the default answer to "somebody may be pretending" is no.
+        self.add_button(p, cursor, Rect::centred(-split, button_y, width, height), say(ctx, Msg::Back), Action::Back, true);
+        self.add_button(
+            p,
+            cursor,
+            Rect::centred(split, button_y, width, height),
+            say(ctx, Msg::TrustNewKey),
+            Action::TrustNewKey(index),
+            true,
+        );
     }
 
     // --- layout ---
@@ -3209,6 +3731,23 @@ impl Menu {
                 label.hash(&mut h);
                 reason.hash(&mut h);
             }
+            Screen::ServerPassword { index, wrong } => {
+                index.hash(&mut h);
+                wrong.hash(&mut h);
+            }
+            Screen::KeyChanged { index, remembered, offered } => {
+                index.hash(&mut h);
+                remembered.hash(&mut h);
+                offered.hash(&mut h);
+            }
+            // **The window is the screen**, for the arrangement's reason:
+            // what is typed, ticked and scrolled on it is what is drawn, and
+            // none of it moves anything else this key reads.
+            Screen::ServerForm => {
+                if let Some(form) = &self.server_form {
+                    form.fingerprint(&mut h);
+                }
+            }
             _ => {}
         }
         self.selected.hash(&mut h);
@@ -3248,12 +3787,12 @@ impl Menu {
         // The text *and* the caret: moving the caret moves a bar on
         // screen and nothing else, so without it the field would go on
         // being drawn with the caret where it used to be.
-        for field in [&self.name_input, &self.address_input, &self.seed_input] {
+        for field in [&self.name_input, &self.address_input, &self.seed_input, &self.password_input] {
             field.text().hash(&mut h);
             field.caret().hash(&mut h);
             field.selection().hash(&mut h);
         }
-        std::mem::discriminant(&self.focus).hash(&mut h);
+        self.focus.hash(&mut h);
         self.editing_username.hash(&mut h);
         self.rebinding
             .as_ref()
@@ -3272,7 +3811,11 @@ impl Menu {
         let caret_on_screen = self.editing_username
             || matches!(
                 self.screen,
-                Screen::Editing(_) | Screen::CreatingWorld | Screen::RenamingWorld(_)
+                Screen::Editing(_)
+                    | Screen::CreatingWorld
+                    | Screen::RenamingWorld(_)
+                    | Screen::ServerPassword { .. }
+                    | Screen::ServerForm
             );
         if caret_on_screen {
             self.caret_visible().hash(&mut h);
@@ -3369,6 +3912,13 @@ impl Menu {
             Screen::Paused => self.build_paused(&mut p, hover, ctx),
             Screen::RenamingWorld(index) => {
                 self.build_rename_world(&mut p, hover, ctx, index)
+            }
+            Screen::ServerForm => self.build_server_form(&mut p, hover, ctx),
+            Screen::ServerPassword { index, wrong } => {
+                self.build_server_password(&mut p, hover, ctx, index, wrong)
+            }
+            Screen::KeyChanged { index, remembered, offered } => {
+                self.build_key_changed(&mut p, hover, ctx, index, &remembered, &offered)
             }
         }
 
@@ -5250,33 +5800,43 @@ impl Menu {
         // answers and why a phone gets a different arrangement.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        let rows = FormRows::plan(layout, 2, (0.44, 0.32, 0.14, 0.12));
+        // Three rows since the server's own password joined the name and
+        // the address: the third box is drawn as stars, and what is typed
+        // into it is kept in the keyring rather than in `servers.toml` --
+        // see `net::trust`.
+        let rows = FormRows::plan(layout, 3, (0.56, 0.32, 0.14, 0.12));
         if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, if editing { Msg::EditServer } else { Msg::AddServer }), 0.70);
+            self.title(p, say(ctx, if editing { Msg::EditServer } else { Msg::AddServer }), 0.80);
         }
 
         let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(2), half_width, rows.top);
+        let panel = Rect::new(-half_width, rows.panel_bottom(3), half_width, rows.top);
         p.panel(panel);
 
         let pad = layout.at(0.05);
-        for (index, msg) in [Msg::Name, Msg::Address].into_iter().enumerate() {
+        let stars = masked(&self.password_input);
+        for (index, msg) in [Msg::Name, Msg::Address, Msg::ServerPassword].into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, index);
             p.text(say(ctx, msg), label_x, label_y, rows.label_size, MENU.ink_dim);
-            let (text, field, action, hint) = if index == 0 {
-                (
+            let (text, field, action, hint) = match index {
+                0 => (
                     &self.name_input,
                     Field::Name,
                     Action::Focus(Field::Name),
                     Msg::ServerNamePlaceholder,
-                )
-            } else {
-                (
+                ),
+                1 => (
                     &self.address_input,
                     Field::Address,
                     Action::Focus(Field::Address),
                     Msg::AddressPlaceholder,
-                )
+                ),
+                _ => (
+                    &stars,
+                    Field::Password,
+                    Action::Focus(Field::Password),
+                    Msg::ServerPasswordHint,
+                ),
             };
             p.text_field(
                 rect,
@@ -7404,7 +7964,11 @@ mod tests {
         // Shape only, as the world list.
         ("servers", 726, 10814275185546909310, 5468121121085479251),
         // Shape only: SAVE and CANCEL on the panel's two halves.
-        ("server_form", 990, 2817167687195368495, 5300249442363723651),
+        // A third row, on purpose: the server's own password, drawn as
+        // stars (see `Menu::build_form`). The panel grew downwards by one
+        // pitch and the title went up to make room; nothing else on the
+        // screen changed shape.
+        ("server_form", 1230, 13843537690704586250, 14524814644507735587),
         // Twenty rows since the detail-distance row was added (see
         // `Setting::LodDistance`), and once again the only thing that
         // moved is the scrollbar thumb: the same vertex count, because
@@ -8092,14 +8656,34 @@ mod tests {
     }
 
     #[test]
-    fn tab_moves_between_the_two_fields() {
+    fn tab_moves_between_the_fields_of_the_server_form_and_round() {
+        // Three since the server's own password joined the form.
         let mut menu = menu_with(0);
         menu.apply(Action::Add);
         assert_eq!(menu.focus, Field::Name);
         menu.key(Key::Tab);
         assert_eq!(menu.focus, Field::Address);
         menu.key(Key::Tab);
+        assert_eq!(menu.focus, Field::Password);
+        menu.key(Key::Tab);
         assert_eq!(menu.focus, Field::Name);
+    }
+
+    #[test]
+    fn the_server_password_is_drawn_as_stars_and_kept_out_of_the_server_list() {
+        let mut menu = menu_with(0);
+        menu.apply(Action::Add);
+        menu.address_input.set_text("friend.example:7878");
+        menu.focus = Field::Password;
+        for c in "s3cret-pw".chars() {
+            menu.type_char(c);
+        }
+        let (_, written) = widgets::while_recording_text(|| build(&mut menu));
+        assert!(!written.iter().any(|w| w.text.contains("s3cret")), "{written:?}");
+        assert!(written.iter().any(|w| w.text.contains("*********")), "{written:?}");
+        menu.apply(Action::Save);
+        let listed = toml::to_string(&menu.servers).unwrap();
+        assert!(!listed.contains("s3cret"), "the password went into servers.toml: {listed}");
     }
 
     #[test]

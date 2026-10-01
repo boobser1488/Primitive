@@ -37,6 +37,12 @@
 //! | `on_command(player, command, args)` | unknown `/command` | -- |
 //! | `on_death(player, cause)` | a player's health hits zero | -- |
 //! | `on_tick(tick)` | every server tick | -- |
+//! | `on_join_unverified(player, name)` | somebody is at the door (`net::gate`) | -- |
+//! | `on_form_submit(player, form, button, values)` | a window was sent | -- |
+//! | `on_form_closed(player, form)` | a window was closed unsent | -- |
+//!
+//! A plugin that defines `on_join_unverified` shuts the door by being
+//! there: see `register_door_api` for the functions it lets players in with.
 //!
 //! The cancellable hooks are why this runs *inside* the block-edit path
 //! rather than watching from the side: a protection plugin has to be

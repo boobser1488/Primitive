@@ -150,6 +150,10 @@ mod combat_tests;
 // `cache_tests`.
 #[cfg(test)]
 mod cache_tests;
+// The door: two people on phones, each with a password, and one of them
+// typing the other's name. See `door_tests`.
+#[cfg(test)]
+mod door_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -425,9 +429,17 @@ impl Scenario {
             let server = primitive_server::start(settings, options)
                 .await
                 .expect("the server did not start");
-            let connection = network::connect(&server.address().to_string(), "scenario")
-                .await
-                .expect("the server refused the scenario");
+            // Sealed, as every connection is, and trusting exactly the key
+            // of the server it just started -- the way a singleplayer
+            // world is joined (`spawn_singleplayer`).
+            let connection = network::connect(
+                &server.address().to_string(),
+                &network::Login::named("scenario"),
+                network::Trust::Exactly(server.public_key()),
+                None,
+            )
+            .await
+            .expect("the server refused the scenario");
             (server, connection)
         });
         Self::connected(
@@ -465,7 +477,12 @@ impl Scenario {
             .expect("runtime");
         let address = server.address().to_string();
         let connection = runtime
-            .block_on(network::connect(&address, name))
+            .block_on(network::connect(
+                &address,
+                &network::Login::named(name),
+                network::Trust::Exactly(server.public_key()),
+                None,
+            ))
             .expect("the server refused the second player");
         // **The guest joins the world's clock, not a new one.** Its
         // frames are the same frames; a second counter starting at zero

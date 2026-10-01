@@ -610,3 +610,95 @@ async fn a_window_answer_that_does_not_fit_its_window_reaches_no_plugin() {
     let _ = client.next(0.1).await;
     server.stop().await;
 }
+
+/// **What the seal costs, measured.** A tool rather than a check: it
+/// prints the numbers `CHANGELOG.md` quotes.
+///
+/// `cargo test -p primitive_server --test door -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "a measurement: prints what the seal costs"]
+async fn measure_what_the_seal_costs() {
+    use primitive_shared::net::frame_message;
+    use primitive_shared::secure::{sealed_size, SecureReader, SecureWriter};
+
+    // ---- traffic: real chunks, and the commonest small message ----
+    let gen = primitive_shared::worldgen::WorldGen::new(1337);
+    let (mut plain, mut sealed) = (0usize, 0usize);
+    for cx in 0..40 {
+        let chunk = gen.generate_chunk(primitive_shared::types::ChunkPos::new(cx, 3));
+        let frame = frame_message(&ServerMessage::ChunkData(Arc::new(chunk))).unwrap();
+        plain += frame.len();
+        sealed += sealed_size(frame.len());
+    }
+    let transform = frame_message(&ClientMessage::UpdateTransform {
+        x: 1.0,
+        y: 2.0,
+        z: 3.0,
+        yaw: 0.1,
+        pitch: 0.2,
+        on_ground: true,
+        sequence: 7,
+    })
+    .unwrap();
+    println!(
+        "[seal] 40 chunks: {plain} bytes plain, {sealed} sealed (+{:.3}%)",
+        100.0 * (sealed - plain) as f64 / plain as f64
+    );
+    let extra = sealed_size(transform.len()) - transform.len();
+    println!(
+        "[seal] a movement update: {} bytes plain, {} sealed (+{:.0}%); twenty a second is +{} B/s",
+        transform.len(),
+        transform.len() + extra,
+        100.0 * extra as f64 / transform.len() as f64,
+        20 * extra
+    );
+
+    // ---- the processor: sealing and opening a megabyte at a time ----
+    let key = primitive_shared::secure::ServerKey::generate();
+    let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+    let (mut cr, mut cw) = tokio::io::split(client_end);
+    let (mut sr, mut sw) = tokio::io::split(server_end);
+    let responder = tokio::spawn(async move {
+        let _: ClientMessage = read_message(&mut sr).await.unwrap();
+        primitive_shared::secure::server_handshake(&mut sr, &mut sw, &key).await.unwrap()
+    });
+    let (client_t, _) = primitive_shared::secure::client_handshake(&mut cr, &mut cw).await.unwrap();
+    let server_t = responder.await.unwrap();
+    let payload = vec![0x5au8; 1 << 20];
+    let rounds = 64;
+    let started = std::time::Instant::now();
+    let mut wire = Vec::with_capacity(2 << 20);
+    for _ in 0..rounds {
+        wire.clear();
+        {
+            let mut writer = SecureWriter::new(&mut wire, Arc::clone(&client_t));
+            writer.write_all(&payload).await.unwrap();
+            writer.flush().await.unwrap();
+        }
+        let mut reader = SecureReader::new(std::io::Cursor::new(&wire[..]), Arc::clone(&server_t));
+        let mut back = vec![0u8; payload.len()];
+        reader.read_exact(&mut back).await.unwrap();
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    println!(
+        "[seal] sealed and opened {rounds} MB in {seconds:.3} s: {:.0} MB/s each way",
+        rounds as f64 / seconds
+    );
+
+    // ---- latency: connect to Welcome on loopback ----
+    let server = primitive_server::start(settings(), RunOptions::embedded()).await.expect("start");
+    let address = server.address().to_string();
+    let mut total = Duration::ZERO;
+    let joins = 20;
+    for i in 0..joins {
+        let started = std::time::Instant::now();
+        let mut client = Client::knock(&address, Login::named(&format!("timer{i}"))).await;
+        assert!(matches!(first_word(&mut client).await, ServerMessage::Welcome { .. }));
+        total += started.elapsed();
+    }
+    println!(
+        "[seal] connect to Welcome on loopback: {:.2} ms on average over {joins} joins",
+        total.as_secs_f64() * 1000.0 / joins as f64
+    );
+    server.stop().await;
+}
