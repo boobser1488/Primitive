@@ -1571,6 +1571,14 @@ impl Layout {
 
     /// A desktop window with the scale left alone: the layout every
     /// helper here is the identity on.
+    /// The same screen, held by a hand: the finger floor and the keyboard
+    /// on. `for_screen` asks the platform, which in a test is a desktop
+    /// whatever `as_a_phone` says, so a test of a phone layout asks here.
+    #[cfg(test)]
+    pub fn touch_for_screen(aspect: f32, requested: f32) -> Self {
+        Self { touch: true, ..Self::for_screen(aspect, requested) }
+    }
+
     #[cfg(test)]
     pub fn desktop() -> Self {
         Self::for_screen(16.0 / 9.0, 1.0)

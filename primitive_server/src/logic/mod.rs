@@ -60,6 +60,7 @@ pub mod fishing;
 pub mod garden;
 pub mod growth;
 pub mod items;
+pub mod credentials;
 pub mod lightning;
 #[cfg(feature = "mods")]
 #[cfg(feature = "mods")]

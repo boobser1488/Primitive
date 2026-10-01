@@ -14,6 +14,9 @@ use primitive_shared::net::{read_message, write_message};
 use primitive_shared::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
 use tokio::net::TcpStream;
 
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
+
 /// Settings for a throwaway world: loopback, an OS-chosen port, and no
 /// persistence, so the tests neither collide with each other nor leave
 /// anything behind.
@@ -29,17 +32,9 @@ fn test_settings() -> ServerSettings {
 }
 
 async fn handshake(address: &str) -> anyhow::Result<ServerMessage> {
-    let mut socket = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(address))
+    let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named("tester"))
         .await
-        .map_err(|_| anyhow::anyhow!("timed out connecting"))??;
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            username: "tester".to_string(),
-        },
-    )
-    .await?;
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let reply = tokio::time::timeout(
         Duration::from_secs(5),
         read_message::<_, ServerMessage>(&mut socket),
@@ -217,7 +212,7 @@ async fn an_embedded_server_loads_no_plugins_even_when_some_are_there() {
 /// anyone typed, and their number depends on the view distance -- so a
 /// test that wants to see a reply has to skip whatever is in front of it
 /// rather than count on a fixed position in the stream.
-async fn next_chat(socket: &mut TcpStream) -> String {
+async fn next_chat(socket: &mut Sealed) -> String {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let message = tokio::time::timeout_at(
@@ -257,16 +252,9 @@ async fn a_player_made_an_operator_has_the_rights_on_their_next_line() {
         .expect("should start");
     let address = server.address().to_string();
 
-    let mut socket = TcpStream::connect(&address).await.expect("connect");
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            username: "tester".to_string(),
-        },
-    )
-    .await
-    .expect("hello");
+    let (mut socket, _) = primitive_shared::secure::connect(&address, &primitive_shared::secure::Login::named("tester"))
+        .await
+        .expect("connect");
 
     // A plain player is refused an operator command.
     write_message(&mut socket, &ClientMessage::Chat("/say hello".to_string()))
@@ -340,16 +328,9 @@ async fn the_only_player_in_a_local_world_needs_no_one_to_op_them() {
         .expect("should start");
     let address = server.address().to_string();
 
-    let mut socket = TcpStream::connect(&address).await.expect("connect");
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            username: "tester".to_string(),
-        },
-    )
-    .await
-    .expect("hello");
+    let (mut socket, _) = primitive_shared::secure::connect(&address, &primitive_shared::secure::Login::named("tester"))
+        .await
+        .expect("connect");
 
     write_message(&mut socket, &ClientMessage::Chat("/say hello".to_string()))
         .await

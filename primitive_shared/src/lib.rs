@@ -97,6 +97,8 @@ pub mod pitfall;
 #[cfg(test)]
 mod progression;
 pub mod protocol;
+pub mod form;
+pub mod secure;
 pub mod quality;
 pub mod rack;
 pub mod raft;

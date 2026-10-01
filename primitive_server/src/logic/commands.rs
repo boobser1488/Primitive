@@ -152,6 +152,16 @@ pub enum Command {
     Op { username: String },
     /// Take it away again.
     Deop { username: String },
+    /// Forget the keys of every device that ever logged in under a name,
+    /// so each of them is asked for the password again. Without a name it
+    /// is the caller's own -- the thing to do after losing a phone -- and
+    /// anybody may; with one it is somebody else's, and only an operator.
+    ForgetDevices { username: Option<String> },
+    /// Take a player's password and device keys away, for the player who
+    /// forgot it. The next login under the name is a first one, which is
+    /// why it is an operator's: whoever gets there first chooses the new
+    /// password.
+    ResetPassword { username: String },
     /// Save and shut down.
     Stop,
 }
@@ -177,7 +187,8 @@ impl Command {
             // "Is this a drought, and how often does the ground move here"
             // are questions about the world a player lives in.
             | Command::Drought(None)
-            | Command::Events(None) => Permission::Player,
+            | Command::Events(None)
+            | Command::ForgetDevices { username: None } => Permission::Player,
             // Anything that affects other people or the world.
             Command::Say(_)
             | Command::Time(Some(_))
@@ -199,6 +210,8 @@ impl Command {
             | Command::Kick { .. }
             | Command::Op { .. }
             | Command::Deop { .. }
+            | Command::ForgetDevices { username: Some(_) }
+            | Command::ResetPassword { .. }
             | Command::Stop => Permission::Operator,
         }
     }
@@ -252,6 +265,9 @@ pub const HELP_TEXT: &[&str] = &[
     "/kick <player> [why]  - disconnect someone (operator)",
     "/op <player>          - make someone an operator (operator)",
     "/deop <player>        - take it back (operator)",
+    "/forgetdevices        - every device of yours asks for the password again",
+    "/forgetdevices <player>  - the same for someone else (operator)",
+    "/resetpassword <player>  - take a forgotten password away (operator)",
     "/stop                 - save and shut down (operator)",
 ];
 
@@ -436,6 +452,23 @@ pub fn parse(line: &str) -> Result<Command, ParseError> {
             })
         }
 
+        "forgetdevices" => match rest.len() {
+            0 => Ok(Command::ForgetDevices { username: None }),
+            1 => Ok(Command::ForgetDevices {
+                username: Some(rest[0].to_string()),
+            }),
+            _ => Err(ParseError::Usage("/forgetdevices [player]")),
+        },
+
+        "resetpassword" => {
+            if rest.len() != 1 {
+                return Err(ParseError::Usage("/resetpassword <player>"));
+            }
+            Ok(Command::ResetPassword {
+                username: rest[0].to_string(),
+            })
+        }
+
         other => Err(ParseError::Unknown(other.to_string())),
     }
 }
@@ -555,6 +588,10 @@ pub enum Response {
     /// work in both directions, and splitting it would only duplicate
     /// that.
     SetOperator { username: String, operator: bool },
+    /// Forget a name's device keys -- the caller's own for `None`.
+    ForgetDevices { username: Option<String> },
+    /// Take a name's password and device keys away.
+    ResetPassword { username: String },
     /// Put `count` of a block, named as `types::block_name` names it,
     /// into the caller's pack.
     Give { block: String, count: u32 },
@@ -646,6 +683,11 @@ pub fn authorize(command: Command, permission: Permission, caller: Option<Player
             username,
             operator: false,
         },
+        Command::ForgetDevices { username: None } if caller.is_none() => {
+            Response::Reply(vec!["the console has no devices: /forgetdevices <player>".to_string()])
+        }
+        Command::ForgetDevices { username } => Response::ForgetDevices { username },
+        Command::ResetPassword { username } => Response::ResetPassword { username },
         Command::Stop => Response::Stop,
     }
 }
@@ -673,6 +715,8 @@ fn command_name(command: &Command) -> &'static str {
         Command::Kick { .. } => "kick",
         Command::Op { .. } => "op",
         Command::Deop { .. } => "deop",
+        Command::ForgetDevices { .. } => "forgetdevices",
+        Command::ResetPassword { .. } => "resetpassword",
         Command::Stop => "stop",
     }
 }
