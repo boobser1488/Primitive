@@ -121,5 +121,6 @@ pub mod wet;
 pub mod wildfire;
 pub mod wood;
 pub mod worldgen;
+pub mod wrap;
 pub mod youth;
 

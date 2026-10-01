@@ -241,11 +241,24 @@ impl World {
         scale: primitive_shared::worldgen::Scale,
         max_cached_chunks: usize,
     ) -> Self {
+        Self::with_planet(seed, preset, zone, scale, primitive_shared::worldgen::PlanetSize::default(), max_cached_chunks)
+    }
+
+    /// The same, on a planet of a size: read only by `Scale::Planet`, whose
+    /// lap the size is. See `worldgen::PlanetSize`.
+    pub fn with_planet(
+        seed: u32,
+        preset: primitive_shared::worldgen::Preset,
+        zone: primitive_shared::worldgen::Zone,
+        scale: primitive_shared::worldgen::Scale,
+        size: primitive_shared::worldgen::PlanetSize,
+        max_cached_chunks: usize,
+    ) -> Self {
         let mut shards = Vec::with_capacity(SHARD_COUNT);
         for _ in 0..SHARD_COUNT {
             shards.push(RwLock::new(Shard::default()));
         }
-        let gen = WorldGen::with_scale(seed, preset, zone, scale);
+        let gen = WorldGen::with_planet(seed, preset, zone, scale, size);
         // Found once, at startup: the search walks outwards over a few
         // thousand columns, and every join and every respawn asks for
         // the same answer.
@@ -461,6 +474,19 @@ impl World {
         self.gen.scale()
     }
 
+    /// How big the planet is, or `None` for a world that is not one. Sent in
+    /// the handshake beside the scale, for the scale's reason.
+    pub fn planet_size(&self) -> Option<primitive_shared::worldgen::PlanetSize> {
+        self.gen.planet_size()
+    }
+
+    /// How this world closes east to west: a planet's lap and the range
+    /// every x is kept in, or a plane. See `primitive_shared::wrap`.
+    pub fn wrap(&self) -> primitive_shared::wrap::Wrap {
+        self.gen.wrap()
+    }
+
+
     /// Which generator made it. Sent in the handshake, because the
     /// client builds a generator of its own and the seed alone does not
     /// say which one to build.
@@ -638,7 +664,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return BLOCK_AIR;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
         let chunk = self.insert(self.generate(pos));
         chunk.get(lx, gy as usize, lz)
     }
@@ -788,6 +814,15 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return false;
         }
+        // **On a planet, the block taken into the range first**, here and in
+        // every read beside this one (`cached_block`, `block_or_generate`,
+        // `is_edited`). Everything the server keeps is in the range already
+        // (`primitive_shared::wrap`), but a body standing a hand's width
+        // west of the date line feels for the block east of its feet at an
+        // x one past the range -- and an edit stored there, or a chunk
+        // cached there, would be a second copy of the block the rest of the
+        // world never sees. The identity on a plane.
+        let gx = self.gen.wrap().wrap_block(gx);
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
 
@@ -829,7 +864,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return false;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
         let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
         edits.get(&pos).is_some_and(|chunk| chunk.contains_key(&index))
@@ -847,7 +882,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return None;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
         let chunk = self.cached(pos)?;
         Some(chunk.get(lx, gy as usize, lz))
     }
@@ -1108,6 +1143,10 @@ impl crate::logic::falling::BlockWorld for World {
     /// `BlockWorld::climate` for why the wildfire asks this at all.
     fn climate(&self, gx: i32, gy: i32, gz: i32) -> Option<(f32, f32)> {
         Some(self.climate_at(gx, gy, gz))
+    }
+
+    fn wrap(&self) -> primitive_shared::wrap::Wrap {
+        World::wrap(self)
     }
 
     /// The seed's summer here, now. See `World::drought_at`.

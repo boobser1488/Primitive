@@ -445,6 +445,18 @@ pub trait BlockWorld {
         None
     }
 
+    /// How this world closes east to west (`primitive_shared::wrap`): what
+    /// every simulation that moves a thing takes its x back into the range
+    /// with after the move, so an animal that trots over the date line is
+    /// at the west end of the range and not a stride past the east end.
+    ///
+    /// A default method for `biome`'s reason: every test world and every
+    /// mod's host is a plane, and the server's `World` is the one that can
+    /// be a planet.
+    fn wrap(&self) -> primitive_shared::wrap::Wrap {
+        primitive_shared::wrap::Wrap::PLANE
+    }
+
     /// How hard a drought is biting this cell now, 0..1 (`drought::severity`).
     ///
     /// **On the trait the fire, the field and the herd already hold**, for
@@ -459,15 +471,23 @@ pub trait BlockWorld {
     }
 }
 
+
 /// A block in mid-air.
 #[derive(Debug, Clone)]
 pub struct FallingEntity {
     pub id: EntityId,
     pub block: BlockId,
     /// Position of the block's minimum corner.
-    pub x: f32,
+    ///
+    /// **x and z in `f64`**, because they are a column and a column is a
+    /// whole number: an `f32` holds every whole number to sixteen million and
+    /// every other one past it, and on an Earth-sized planet the server keeps
+    /// x out to twenty million (`primitive_shared::wrap`). A grain of sand
+    /// let go at an odd column out there landed in the even one beside it. y
+    /// is the height of a world two hundred and fifty-six tall, and stays.
+    pub x: f64,
     pub y: f32,
-    pub z: f32,
+    pub z: f64,
     pub velocity_y: f32,
     /// Where it started falling from, for how hard it hits.
     pub start_y: f32,
@@ -487,9 +507,9 @@ impl FallingEntity {
         Self {
             id,
             block,
-            x: gx as f32,
+            x: f64::from(gx),
             y: gy as f32,
-            z: gz as f32,
+            z: f64::from(gz),
             velocity_y: 0.0,
             start_y: gy as f32,
             prev_y: gy as f32,
@@ -501,16 +521,18 @@ impl FallingEntity {
         EntityState {
             id: self.id,
             kind: EntityKind::FallingBlock { block: self.block },
-            x: f64::from(self.x),
+            x: self.x,
             y: f64::from(self.y),
-            z: f64::from(self.z),
+            z: self.z,
         }
     }
 
     /// Everybody this block's movement since the last tick passed
     /// through, hit once each.
     fn strike(&mut self, bodies: &[Body], blows: &mut Vec<Blow>) {
-        let (gx, gz) = (self.x.floor(), self.z.floor());
+        // Narrowed for the test against the bodies, which are narrowed the
+        // same way (`geometry::narrow`): a decision, not a place.
+        let (gx, gz) = (self.x.floor() as f32, self.z.floor() as f32);
         let low = self.y.min(self.prev_y);
         let high = self.y.max(self.prev_y) + 1.0;
         for body in bodies {
@@ -608,7 +630,9 @@ impl FallingBlocks {
         self.entities
             .iter()
             .filter(|e| {
-                let (dx, dy, dz) = (e.x - centre.0, e.y - centre.1, e.z - centre.2);
+                let (dx, dy, dz) =
+                    ((e.x - f64::from(centre.0)) as f32, e.y - centre.1, (e.z - f64::from(centre.2)) as f32);
+
                 dx * dx + dy * dy + dz * dz <= radius_squared
             })
             .map(|e| e.state())

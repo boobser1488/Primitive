@@ -1100,6 +1100,27 @@ pub enum Msg {
     /// The act button with no role yet -- the layout editor, where the one
     /// button stands for both. See `settings::Emits::Act`.
     ThumbAct,
+    // ---- the planets: the size of the world, and the curve of it ----
+    /// The new-world form's scale row on a planet of each size. See
+    /// `worldgen::PlanetSize`.
+    PlanetSmall,
+    PlanetMedium,
+    PlanetLarge,
+    PlanetEarth,
+    /// ...and the line under it: how long the walk round the equator is,
+    /// held to the size by `every_planet_says_how_long_the_walk_round_it_is`.
+    PlanetSmallHelp,
+    PlanetMediumHelp,
+    PlanetLargeHelp,
+    PlanetEarthHelp,
+    /// The landforms on the plane, which their old line called a planet.
+    ScaleEndless,
+    ScaleEndlessHelp,
+    /// The settings row for the horizon's curve, and its two steps past
+    /// OFF. See `engine::curvature::Curvature`.
+    Curvature,
+    CurvatureAsIs,
+    CurvatureStrong,
     /// The finger's bar under a sealed jug: break the seal.
     Unseal,
     // ---- the ground moving on its own (`upheaval::Frequency`) ----
@@ -2053,6 +2074,20 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
+    // The planets. See `worldgen::PlanetSize` and `engine::curvature`.
+    Line { msg: Msg::PlanetSmall,  en: "PLANET: SMALL",  simple: "SMALL PLANET",  ru: "ПЛАНЕТА: МАЛАЯ",   pl: "PLANETA: MAŁA" },
+    Line { msg: Msg::PlanetMedium, en: "PLANET: MEDIUM", simple: "MIDDLE PLANET", ru: "ПЛАНЕТА: СРЕДНЯЯ", pl: "PLANETA: ŚREDNIA" },
+    Line { msg: Msg::PlanetLarge,  en: "PLANET: LARGE",  simple: "BIG PLANET",    ru: "ПЛАНЕТА: БОЛЬШАЯ", pl: "PLANETA: DUŻA" },
+    Line { msg: Msg::PlanetEarth,  en: "PLANET: THE EARTH 1:1", simple: "AS BIG AS THE EARTH", ru: "ПЛАНЕТА: ЗЕМЛЯ 1:1", pl: "PLANETA: ZIEMIA 1:1" },
+    Line { msg: Msg::PlanetSmallHelp, en: "about 4 hours on foot round the equator without a stop: every climate within a day's walk", simple: "you can walk all the way round in about 4 hours, and every kind of weather is close", ru: "около 4 часов пешком вокруг экватора без остановки: все пояса климата в дне ходьбы", pl: "około 4 godzin pieszo dookoła równika bez postoju: każdy klimat w dzień marszu" },
+    Line { msg: Msg::PlanetMediumHelp, en: "about a day and a half on foot round the equator without a stop", simple: "about a day and a half of walking to go all the way round", ru: "около полутора суток пешком вокруг экватора без остановки", pl: "około półtorej doby pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::PlanetLargeHelp, en: "about 11 days on foot round the equator without a stop", simple: "about 11 days of walking to go all the way round", ru: "около 11 суток пешком вокруг экватора без остановки", pl: "około 11 dób pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::PlanetEarthHelp, en: "the Earth's own size: about 108 days on foot round the equator without a stop", simple: "as big as the real Earth: about 108 days of walking to go all the way round", ru: "размер настоящей Земли: около 108 суток пешком вокруг экватора без остановки", pl: "rozmiar prawdziwej Ziemi: około 108 dób pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::ScaleEndless, en: "ENDLESS LAND", simple: "LAND WITH NO END", ru: "БЕСКРАЙНЯЯ ЗЕМЛЯ", pl: "ZIEMIA BEZ KRAŃCA" },
+    Line { msg: Msg::ScaleEndlessHelp, en: "the same country on a plane that never closes -- for a world begun before the planets", simple: "the same land, but it goes on for ever and never comes round", ru: "та же страна на плоскости без края -- для мира, начатого до планет", pl: "ten sam kraj na płaszczyźnie bez końca -- dla świata sprzed planet" },
+    Line { msg: Msg::Curvature,    en: "CURVE OF THE HORIZON", simple: "ROUND HORIZON", ru: "КРИВИЗНА ГОРИЗОНТА", pl: "KRZYWIZNA HORYZONTU" },
+    Line { msg: Msg::CurvatureAsIs, en: "AS IT IS",     simple: "TRUE",       ru: "КАК ЕСТЬ", pl: "JAK JEST" },
+    Line { msg: Msg::CurvatureStrong, en: "STRONGER",   simple: "MORE",       ru: "СИЛЬНЕЕ",  pl: "MOCNIEJ" },
     // The cache and the seal. See `cache` and `seal`.
     Line { msg: Msg::Unseal, en: "OPEN", simple: "OPEN", ru: "ВСКРЫТЬ", pl: "OTWÓRZ" },
     Line { msg: Msg::Notice(Notice::NothingToSeal), en: "there is nothing in the jug to seal", simple: "the jug is empty - nothing to seal", ru: "в кувшине нечего запечатывать", pl: "w dzbanie nie ma czego pieczętować" },

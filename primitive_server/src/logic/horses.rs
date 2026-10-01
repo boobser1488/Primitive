@@ -460,7 +460,15 @@ pub(crate) fn tick(
             state.vitals.clear_fall();
             carried.push((
                 handle.id,
-                primitive_shared::geometry::narrow((saddle[0] - before.0, saddle[1] - before.1, saddle[2] - before.2)),
+                // East the short way round: a saddle that went over the
+                // date line this tick moved a stride, not minus a lap,
+                // and a lap taken off what the walk is billed for would
+                // be a free lap of walking for the anticheat to miss.
+                primitive_shared::geometry::narrow((
+                    ctx.world.wrap().east_of(before.0, saddle[0]),
+                    saddle[1] - before.1,
+                    saddle[2] - before.2,
+                )),
             ));
             let due = state.mount_told.is_none_or(|at| now.saturating_duration_since(at) >= TELL_WIND_EVERY);
             if due {

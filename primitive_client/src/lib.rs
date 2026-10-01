@@ -1446,7 +1446,7 @@ fn run(
                         } else {
                             menu.seed_input.text().parse::<u32>().unwrap_or(settings.singleplayer_seed)
                         };
-                        match worlds.create_at(&name, seed, menu.world_preset, menu.world_zone, menu.world_scale) {
+                        match worlds.create_at(&name, seed, menu.world_preset, menu.world_zone, menu.world_scale, menu.world_planet) {
                             Ok(index) => {
                                 // ...and how often its ground moves, which
                                 // is a setting of the world rather than a
@@ -2147,11 +2147,14 @@ fn run(
                                     // ...and the scale, or an old world's
                                     // provinces are tinted from a planet
                                     // its server never drew.
-                                    worldgen = primitive_shared::worldgen::WorldGen::with_scale(
+                                    // ...and the planet's size, or the client's
+                                    // copy of the lap is another planet's.
+                                    worldgen = primitive_shared::worldgen::WorldGen::with_planet(
                                         world_seed,
                                         welcome.preset,
                                         welcome.zone,
                                         welcome.scale,
+                                        welcome.planet.unwrap_or_default(),
                                     );
                                     // The mesher colours foliage from
                                     // the same generator, so it has to
@@ -2162,11 +2165,12 @@ fn run(
                                     // world's climate until something
                                     // happened to dirty it.
                                     mesher.set_world(
-                                        primitive_shared::worldgen::WorldGen::with_scale(
+                                        primitive_shared::worldgen::WorldGen::with_planet(
                                             world_seed,
                                             welcome.preset,
                                             welcome.zone,
                                             welcome.scale,
+                                            welcome.planet.unwrap_or_default(),
                                         ),
                                     );
                                     sky = Sky::new(welcome.time_of_day, welcome.day_length_seconds);
@@ -2256,8 +2260,15 @@ fn run(
                                         Attempt::None => None,
                                     };
                                     journal.begin_session(map_cache);
+                                    // The map closes round the planet as the
+                                    // world does: see `ExploredMap::wrap`.
+                                    journal.explored.set_wrap(worldgen.wrap());
                                     local_server = session.local_server;
-                                    net = Some(session.connection.handle);
+                                    let mut handle = session.connection.handle;
+                                    // Where the date line is, from the generator
+                                    // just built: see `NetworkHandle::wrap`.
+                                    handle.wrap = worldgen.wrap();
+                                    net = Some(handle);
                                     grab_cursor(&window, &mut input);
                                 }
                                 Ok(Err(failure)) => {
@@ -3395,6 +3406,9 @@ fn run(
                             held: shown_in_hand(inventory.block_in(input.hotbar_slot)),
                         },
                     );
+                    // The curve of the horizon: the planet's own radius, or
+                    // the stronger step's, or flat (`engine::curvature`).
+                    params.curvature = settings.curvature.drop_per_square_block(worldgen.planet_size().map(|size| size.radius()));
                     let loading = if world_ready {
                         None
                     } else {
@@ -4390,6 +4404,9 @@ fn frame_params(
             f64::from(sky.elapsed()),
         ),
         blade_line: settings.grass_density.fade_line(),
+        // Flat here, and set by the one caller that knows the planet
+        // (`engine::curvature`): the menu's backdrop has no world to be round.
+        curvature: 0.0,
     }
 }
 
@@ -5528,15 +5545,26 @@ fn drain_network(
             // which is far too expensive to do for every chunk that
             // happens to be sitting in the socket buffer this frame.
             // It is already packed -- see `network::Incoming`.
-            Ok(network::Incoming::Chunk(chunk)) => {
+            Ok(network::Incoming::Chunk(mut chunk)) => {
                 debug_stats.network_messages_in_this_second += 1;
+                // On a planet, the copy of the chunk beside the player: the
+                // server names it in its own range, and a player who walked
+                // over the date line asked for it a lap on. See
+                // `primitive_shared::wrap`.
+                let near = (player.position.x.floor() as i32).div_euclid(primitive_shared::types::CHUNK_SIZE_X as i32);
+                chunk.pos.x = net.wrap.near_chunk(chunk.pos.x, near);
                 // Mark it satisfied immediately, or the retry logic will
                 // keep asking for a chunk that's already in the queue.
                 chunks.note_arrival(chunk.pos);
                 arrivals.push(*chunk);
                 continue;
             }
-            Ok(network::Incoming::Message(msg)) => msg,
+            // ...and every position in a message, for the chunk's reason,
+            // before anything reads it.
+            Ok(network::Incoming::Message(mut msg)) => {
+                msg.unwrap_near(net.wrap, player.position.x);
+                msg
+            }
             Err(TryRecvError::Empty) => break,
             // The socket task is gone: the server closed the connection
             // or the network dropped. Without this the client sat in a

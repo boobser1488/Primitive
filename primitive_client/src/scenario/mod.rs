@@ -146,6 +146,10 @@ mod tests;
 // server seeing the same blow. See `combat_tests`.
 #[cfg(test)]
 mod combat_tests;
+// The planet's date line: a walk, a throw and a ride over it, and two
+// players either side of it. See `planet_tests`.
+#[cfg(test)]
+mod planet_tests;
 // The cache in the ground and the sealed jug, between two players. See
 // `cache_tests`.
 #[cfg(test)]
@@ -504,6 +508,22 @@ impl Scenario {
         clock: std::sync::Arc<WorldClock>,
     ) -> Self {
         let welcome = connection.welcome;
+        let mut connection_handle = connection.handle;
+        // **The date line, as the game learns it**: from a generator built
+        // off the `Welcome`, as `lib.rs` builds its own (`NetworkHandle::wrap`).
+        // Only for a planet -- a plane's wrap is the identity, and building a
+        // generator here would be a second landing search in every scenario
+        // for nothing.
+        if let Some(size) = welcome.planet {
+            connection_handle.wrap = primitive_shared::worldgen::WorldGen::with_planet(
+                welcome.world_seed,
+                welcome.preset,
+                welcome.zone,
+                welcome.scale,
+                size,
+            )
+            .wrap();
+        }
         let spawn = DVec3::new(welcome.spawn.0, welcome.spawn.1, welcome.spawn.2);
         let settings = ClientSettings::default();
         let player = Player::new(spawn, settings.move_speed);
@@ -514,7 +534,7 @@ impl Scenario {
             runtime,
             server: Some(server),
             name: name.to_string(),
-            net: connection.handle,
+            net: connection_handle,
             welcome,
             chunks: ChunkManager::new(RENDER_DISTANCE),
             light: LightMap::new(),
@@ -1181,13 +1201,21 @@ impl Scenario {
     /// The arms of `drain_network` a scenario reads. See the module note.
     fn drain(&mut self) {
         while let Ok(incoming) = self.net.to_game.try_recv() {
+            // Moved to the copies beside the player as `drain_network` moves
+            // them (`primitive_shared::wrap`): a scenario that walks over the
+            // date line has to see what the game sees there.
             let message = match incoming {
-                network::Incoming::Chunk(chunk) => {
+                network::Incoming::Chunk(mut chunk) => {
+                    let near = (self.player.position.x.floor() as i32).div_euclid(primitive_shared::types::CHUNK_SIZE_X as i32);
+                    chunk.pos.x = self.net.wrap.near_chunk(chunk.pos.x, near);
                     self.explored.note_chunk(chunk.pos);
                     self.chunks.insert(*chunk);
                     continue;
                 }
-                network::Incoming::Message(message) => message,
+                network::Incoming::Message(mut message) => {
+                    message.unwrap_near(self.net.wrap, self.player.position.x);
+                    message
+                }
             };
             match &message {
                 ServerMessage::BlockUpdate(change) => self.apply(*change),

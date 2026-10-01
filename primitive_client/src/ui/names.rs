@@ -444,6 +444,7 @@ const BIOMES: &[Name] = &[
     Name { id: "river", en: "river", simple: "river", ru: "река", pl: "rzeka" },
     Name { id: "steppe", en: "steppe", simple: "dry grassland", ru: "степь", pl: "step" },
     Name { id: "hills", en: "hills", simple: "hills", ru: "холмы", pl: "wzgórza" },
+    Name { id: "ice sheet", en: "ice sheet", simple: "land under ice", ru: "ледяной щит", pl: "lądolód" },
 ];
 
 /// Another player's killing blow: the server writes the name after these

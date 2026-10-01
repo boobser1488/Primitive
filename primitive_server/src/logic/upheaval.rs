@@ -342,7 +342,7 @@ impl Upheaval {
         // The best odds any slope has this hour: a bare cliff, soaked
         // through. Nothing below can roll lower than a number over this.
         let ceiling = SLIDE_PER_WINDOW * self.frequency.scale();
-        for (cx, cz) in chunks_round(around, view_chunks.min(EVENT_REACH_CHUNKS)) {
+        for (cx, cz) in chunks_round(around, view_chunks.min(EVENT_REACH_CHUNKS), ground.world.wrap()) {
             let r = roll(self.seed, SALT_SLIDE, i64::from(cx), i64::from(cz), w);
             if r >= ceiling {
                 continue;
@@ -503,7 +503,7 @@ impl Upheaval {
 
     fn roll_wild_roofs(&mut self, ground: &Ground<'_>, around: &[Cell], view_chunks: i32, world_days: f32, w: i64, out: &mut Outcome) {
         let ceiling = CAVE_WILD_PER_WINDOW * self.frequency.scale();
-        for (cx, cz) in chunks_round(around, view_chunks.min(EVENT_REACH_CHUNKS)) {
+        for (cx, cz) in chunks_round(around, view_chunks.min(EVENT_REACH_CHUNKS), ground.world.wrap()) {
             let r = roll(self.seed, SALT_CAVE, i64::from(cx), i64::from(cz), w);
             if r >= ceiling {
                 continue;
@@ -919,14 +919,19 @@ fn near(a: Cell, b: Cell, within: i32) -> bool {
 }
 
 /// The loaded chunks within `view_chunks` of anybody, in a fixed order.
-fn chunks_round(around: &[Cell], view_chunks: i32) -> Vec<(i32, i32)> {
+///
+/// **Named in the world's range on a planet** (`primitive_shared::wrap`): a
+/// player by the date line reaches chunks a lap past it, and a chunk rolled
+/// under that number is rolled again under its own by a player on the far
+/// side -- one slope with two dice -- and is not in the cache under either.
+fn chunks_round(around: &[Cell], view_chunks: i32, wrap: primitive_shared::wrap::Wrap) -> Vec<(i32, i32)> {
     let reach = view_chunks.max(1);
     let mut chunks: Vec<(i32, i32)> = Vec::new();
     for &(x, _, z) in around {
         let (cx, cz) = (x.div_euclid(CHUNK_SIZE_X as i32), z.div_euclid(CHUNK_SIZE_Z as i32));
         for dx in -reach..=reach {
             for dz in -reach..=reach {
-                chunks.push((cx + dx, cz + dz));
+                chunks.push((wrap.wrap_chunk(cx + dx), cz + dz));
             }
         }
     }
