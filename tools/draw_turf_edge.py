@@ -25,6 +25,19 @@ line of thatch comes next, where a half step ends -- the contact shadow a
 step casts at its own foot -- and the soil comes last, for the steep banks
 where a slope is a bank.
 
+**And the cut of the turf**, which is the turf's *side* picture
+(`grass_side.png`, `dry_turf_side.png`): what every open face of turf wears
+that is not a short riser of a hillside -- a cliff's brow, the wall of a pit,
+a whole step, a bank. It was soil under a green fringe that dripped down the
+face, which is the one picture by which anybody shown this game called it a
+copy of another one in three seconds. A cut through real turf has no grass on
+it: the mat ends at the brow, under it is a dark band of humus threaded with
+roots, and under that the brown soil. So the cut is the dirt block's own
+picture (its rows are the soil of every turf side already, byte for byte),
+darkened to humus in its top rows, with the turf's thatch along the very top
+and pale roots reaching down through the band. The dry turf's band is
+thinner and paler, as the dry country's soil is.
+
 Run from the repository root:  python tools/draw_turf_edge.py
 """
 
@@ -55,6 +68,10 @@ def palette(picture, rows, keep):
 
 def draw(top_name, side_name, out_name, is_blade):
     top = Image.open(os.path.join(TERRAIN, top_name)).convert("RGBA")
+    # The soil is the dirt block's: rows 7..15 of the old fringed sides were
+    # the dirt's rows exactly, and its palette below row 6 the dirt's
+    # palette, so reading the dirt draws these edges to the byte while the
+    # sides themselves are redrawn as cuts (`draw_cut`).
     side = Image.open(os.path.join(TERRAIN, side_name)).convert("RGBA")
     blades = palette(top, range(N), lambda c: True)
     soil = palette(side, range(6, N), lambda c: not is_blade(c))
@@ -107,5 +124,71 @@ def straw(c):
     return c[0] > 120
 
 
-draw("grass_top.png", "grass_side.png", "grass_edge.png", green)
-draw("dry_turf_top.png", "dry_turf_side.png", "dry_turf_edge.png", straw)
+def draw_cut(top_name, out_name, band, humus_from, thatch_share, root_colour):
+    """The open side of a turf: thatch along the top row, `band` rows of
+    humus under it (the soil palette's darkest, from `humus_from` up), roots
+    through it, and the dirt's own rows below, shaded a little where the
+    band ends."""
+    top = Image.open(os.path.join(TERRAIN, top_name)).convert("RGBA")
+    dirt = Image.open(os.path.join(TERRAIN, "dirt.png")).convert("RGBA")
+    blades = palette(top, range(N), lambda c: True)
+    soil = palette(dirt, range(N), lambda c: True)
+    rng = random.Random(out_name)
+    # How deep the dark band reaches in each column: a slow walk, never
+    # more than one row from its neighbour, because a band that steps by
+    # two rows between columns is a row of teeth -- which is what the
+    # fringe was.
+    depth, d = [], band
+    for _ in range(N):
+        d = max(band - 1, min(band + 1, d + rng.choice([-1, 0, 0, 0, 1])))
+        depth.append(d)
+    # Roots: a few one-texel threads in the band, a little past it at
+    # most, each with one kink. Straight and long they read as pale sticks
+    # driven into the soil -- the first draft, at six rows and a colour
+    # two steps over the soil's lightest.
+    roots = set()
+    for x in rng.sample(range(1, N - 1, 3), 4):
+        y, end = rng.choice([1, 2]), depth[x] + rng.choice([0, 1, 2])
+        kink = rng.choice([2, 3])
+        while y <= end:
+            if y == kink:
+                x += rng.choice([-1, 1])
+            roots.add((x, y))
+            y += 1
+    out = Image.new("RGBA", (N, N))
+    for x in range(N):
+        for y in range(N):
+            under = dirt.getpixel((x, y))[:3]
+            if y == 0:
+                # The thatch: the dead bases of the blades where the mat is
+                # cut, never a living blade -- a dark olive at most.
+                if rng.random() < thatch_share:
+                    colour = blades[rng.choice([0, 0, 1])]
+                    colour = tuple(int(c * 0.55 + s * 0.45) for c, s in zip(colour, soil[1]))
+                else:
+                    colour = soil[rng.choice([0, 1])]
+            elif y <= depth[x]:
+                # Humus: the soil's own darkest colours, ranked by the
+                # dirt's light under it so the grain of the dirt carries
+                # through the band instead of a flat stripe.
+                rank = sorted(soil, key=luma).index(min(soil, key=lambda c: abs(luma(c) - luma(under))))
+                colour = soil[humus_from + min(2, rank * 3 // len(soil))]
+            else:
+                colour = under
+                # Shaded under the band for two rows, less further down.
+                gap = y - depth[x]
+                if gap <= 2:
+                    colour = min(soil, key=lambda c: abs(luma(c) - luma(under) * (0.78 + 0.1 * gap)))
+            if (x, y) in roots:
+                colour = root_colour
+            out.putpixel((x, y), colour + (255,))
+    out.save(os.path.join(TERRAIN, out_name))
+    print("wrote", out_name)
+
+
+draw("grass_top.png", "dirt.png", "grass_edge.png", green)
+draw("dry_turf_top.png", "dirt.png", "dry_turf_edge.png", straw)
+# The cuts: the meadow's humus is the soil's three darkest colours and
+# reaches four rows down; the dry country's is paler and three rows thick.
+draw_cut("grass_top.png", "grass_side.png", band=4, humus_from=0, thatch_share=0.55, root_colour=(92, 72, 50))
+draw_cut("dry_turf_top.png", "dry_turf_side.png", band=3, humus_from=2, thatch_share=0.0, root_colour=(100, 80, 56))

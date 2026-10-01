@@ -326,8 +326,9 @@ pub fn grows_on(grass: BlockId, ground: BlockId) -> bool {
 
 // ---- turf that wraps its sides ----
 
-/// A block whose top is grass and whose sides are soil with a fringe: the
-/// meadow's turf and the savanna's dry turf.
+/// A block whose top is grass and whose open sides are its cut -- humus and
+/// roots over the soil (see [`turf_riser`]): the meadow's turf and the
+/// savanna's dry turf.
 #[inline]
 pub fn is_turf(id: BlockId) -> bool {
     matches!(block_kind(id), BLOCK_GRASS | BLOCK_DRY_TURF)
@@ -340,7 +341,7 @@ pub fn is_turf(id: BlockId) -> bool {
 /// and the one *diagonally below* is the same turf (the next whole step down
 /// the hill).
 ///
-/// "ÑÐ´ÐµÐ»Ð°Ð¹ ÑÐ°Ðº, ÑÑÐ¾Ð±Ñ Ð±Ð»Ð¾Ðº Ð·ÐµÐ¼Ð»Ð¸ Ñ Ð¿Ð¾Ð»Ð½Ð¾Ð¹ ÑÐµÐºÑÑÑÑÐ¾Ð¹ ÑÑÐ°Ð²Ñ Ð±ÑÐ» Ð¿Ð¾ Y, X, -X Ð¸
+/// "сделай так, чтобы блок земли с полной текстурой травы был по Y, X, -X и
 /// Z, -Z". A slope of turf is a staircase of whole cells, and every riser of
 /// it showed a wall of soil: a green hill seen from its foot was brown bands
 /// with a green line on each, and that is not what a hillside looks like.
@@ -408,6 +409,36 @@ pub fn turf_wraps_the_side(here: BlockId, above: BlockId, beyond: BlockId, diago
 #[inline]
 pub fn turf_may_wrap(here: BlockId, above: BlockId) -> bool {
     is_turf(here) && !crate::types::is_covering_flat(above) && !crate::types::is_opaque(above)
+}
+
+/// **Whether an open side of turf is a riser of the hillside -- blades
+/// hanging over a short step -- rather than the cut of the turf.**
+///
+/// [`turf_wraps_the_side`] answers whether the turf goes on past the face;
+/// this answers what the face then shows, and the answer is *how much of it
+/// is open*. A riser of a ramp of lips is a quarter, a half or three quarters
+/// of a block between two treads of one meadow, and the grass of the tread
+/// over it hangs across it: blades (`FaceLayers::turf_edge`). Everything
+/// taller is a cut, and so is every open side the turf does not go on past
+/// -- a whole step down a hill, a cliff's brow, the wall of a pit, a bank. A
+/// cut through turf has no grass on it: it wears the turf's side picture,
+/// a dark band of humus and roots over the soil.
+///
+/// "Все, кому он показывает игру, называют её клоном Minecraft" -- and the
+/// first of the two signs the owner named was the block of grass: green
+/// top, earth side, a green fringe dripping down it. The fringe is gone from
+/// the side picture; this is the other half of it. **A whole step down a
+/// hill was a riser too**, so every step of a steep green hillside showed a
+/// block-tall face of blades, two thirds of it green -- that same block, read
+/// from the side.
+///
+/// `height` is how tall this block stands in its cell. A short block is a
+/// lip, and a lip's open side is a riser wherever the turf goes on past it;
+/// a whole block's side is one only where the cell beyond is the same turf
+/// standing lower, which leaves less than a block of it open.
+#[inline]
+pub fn turf_riser(here: BlockId, above: BlockId, beyond: BlockId, diagonal_below: BlockId, height: f32) -> bool {
+    turf_wraps_the_side(here, above, beyond, diagonal_below) && (height < 1.0 || block_kind(beyond) == block_kind(here))
 }
 
 // ---- moss ----
@@ -555,5 +586,39 @@ mod tests {
         // Soil is not turf, whatever is beside it: a dirt block dug out of a
         // meadow keeps its own picture.
         assert!(!turf_wraps_the_side(BLOCK_DIRT, BLOCK_AIR, BLOCK_GRASS, BLOCK_GRASS));
+    }
+
+    #[test]
+    fn only_a_short_riser_of_a_hillside_shows_blades_and_every_other_open_side_of_turf_is_a_cut() {
+        // "Все называют её клоном Minecraft": the block of grass -- green top,
+        // earth side, green down the side -- was what they named. A side of
+        // turf may show blades only where less than a block of it is open
+        // between two treads of one meadow (`turf_riser`); a whole step, a
+        // cliff, a pit and a bank are cuts, humus and roots over the soil.
+        use crate::types::{BLOCK_AIR, BLOCK_SNOW_COVER, BLOCK_WATER};
+        for turf in [BLOCK_GRASS, BLOCK_DRY_TURF] {
+            let lip = crate::dig::lowered(turf, 2);
+            // What the mesher reads as the block's height: the top of the box
+            // the bite leaves (`dig::bite_box`), half a block for two quarters.
+            let lip_height = crate::dig::bite_box(lip).expect("a lip is a bite").1[1];
+            assert_eq!(lip_height, 0.5);
+            // A whole turf over the next lip down the ramp: a quarter to three
+            // quarters of it open. Blades.
+            assert!(turf_riser(turf, BLOCK_AIR, lip, BLOCK_DIRT, 1.0));
+            // A lip over the next whole step down: the lip's own height open.
+            assert!(turf_riser(lip, BLOCK_AIR, BLOCK_AIR, turf, lip_height));
+            // A lip over the next lip.
+            assert!(turf_riser(lip, BLOCK_AIR, crate::dig::lowered(turf, 1), BLOCK_DIRT, lip_height));
+            // A whole step down a hill: a block-tall face. A cut.
+            assert!(!turf_riser(turf, BLOCK_AIR, BLOCK_AIR, turf, 1.0));
+            // A cliff, the wall of a pit, a bank over water: cuts.
+            assert!(!turf_riser(turf, BLOCK_AIR, BLOCK_AIR, BLOCK_AIR, 1.0));
+            assert!(!turf_riser(turf, BLOCK_AIR, BLOCK_AIR, BLOCK_DIRT, 1.0));
+            assert!(!turf_riser(turf, BLOCK_AIR, BLOCK_WATER, BLOCK_DIRT, 1.0));
+            // A lip at a cliff's brow is cut too: the turf does not go on.
+            assert!(!turf_riser(lip, BLOCK_AIR, BLOCK_AIR, BLOCK_AIR, lip_height));
+            // Under snow the hillside is white, and its steps are cuts.
+            assert!(!turf_riser(turf, BLOCK_SNOW_COVER, lip, BLOCK_DIRT, 1.0));
+        }
     }
 }

@@ -2917,6 +2917,16 @@ impl GraphicsState {
         }
     }
 
+    /// Turns the ground's own variation on or off, the same way and for the
+    /// same reason as the blocks' shade: it is a constant in the shader
+    /// (`engine::opt::ground_variation`), so a player with it off pays for
+    /// none of it.
+    pub fn set_ground_variation(&mut self, on: bool) {
+        if crate::engine::opt::set_ground_variation(on) {
+            self.rebuild_look();
+        }
+    }
+
     /// The shaders and every pipeline made from them, built again.
     ///
     /// Out of line because two settings now ask for it and a second copy
@@ -24496,6 +24506,13 @@ mod look_repro;
 #[cfg(test)]
 #[path = "terrain_repro.rs"]
 mod terrain_repro;
+
+/// The ground's own variation held to the world: the same at forty million
+/// blocks as at the same place in its period, and one field across the seams
+/// of chunks and quads. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "ground_repro.rs"]
+mod ground_repro;
 
 /// The eye swept through a whole y, for lines level with it while jumping.
 #[cfg(test)]

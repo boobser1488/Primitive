@@ -478,8 +478,13 @@ fn foliage_tint(code: u32) -> vec3<f32> {
     }
     let index = code - 1u;
     let steps = f32(TINT_LEVELS - 1u);
-    let temperature = f32(index / TINT_LEVELS) / steps;
-    let humidity = f32(index % TINT_LEVELS) / steps;
+    return climate_tint(f32(index / TINT_LEVELS) / steps, f32(index % TINT_LEVELS) / steps);
+}
+
+// The tint at a point of the climate square: the four corners, mixed. Its own
+// function because the ground's variation moves the point (`ground_climate`)
+// and has to land on the same colours the unmoved point does.
+fn climate_tint(temperature: f32, humidity: f32) -> vec3<f32> {
     return mix(
         mix(TINT_COLD_DRY, TINT_HOT_DRY, temperature),
         mix(TINT_COLD_WET, TINT_HOT_WET, temperature),
@@ -1636,6 +1641,22 @@ fn terrain_vertex(in: VertexInput) -> VertexOutput {
     // coordinate carries it. See `mesh::CHIPPED_BIT`.
     if ((in.uv_cells & FINE_UV_BIT) != 0u) {
         out.mottled = out.mottled | (in.uv_cells & CHIPPED_BIT);
+    } else if (out.translucent == 0u) {
+        // ...and whether it is open ground or a plant rooted in it, which
+        // only a plain coordinate carries. See `ground_variation`.
+        out.mottled = out.mottled
+            | select(0u, GROUND_BIT, (in.uv_cells & GROUND_UV_BIT) != 0u)
+            | select(0u, ROOTED_BIT, (in.uv_cells & ROOTED_UV_BIT) != 0u);
+        // **Which climate this grew in**, as the tint byte names it, for the
+        // ground's lush and dry patches to move its point in the climate
+        // square (`ground_climate`). In the water's slot, which on a solid
+        // face is nought and read by nothing: negative, so that nought still
+        // means "no climate here", and a flat value, because the tint it
+        // belongs to is one. A slot of its own would be a thirteenth location
+        // in a struct three others copy -- and GLES promises fifteen.
+        if (foliage) {
+            out.water_depth = -f32(code);
+        }
     }
     return out;
 }
@@ -1685,6 +1706,215 @@ fn mottled_shade(cell_relative: vec3<f32>) -> vec3<f32> {
     let warmth = (warm - 0.5) * 2.0 * BLOCK_TEMPERATURE;
     return vec3<f32>(value + warmth, value, value - warmth);
 }
+
+// ---- the ground's own variation ----
+//
+// **"Все называют её клоном Minecraft."** The owner, on what everybody he
+// showed the game to said within three seconds -- and of the two signs he
+// named, the second was the ground: one sixteen-by-sixteen picture on every
+// block of a meadow, so that from a hill the meadow is a chessboard of
+// identical tiles. No picture can fix that, because the fault is that there
+// is one picture and it repeats every block. What a real meadow has and this
+// one did not is variation *on the scale of the land*: patches lusher and
+// drier tens of blocks across, clover in drifts, thin turf where the ground
+// is poor -- the things that make a field read as a field from a distance at
+// which no single blade is visible.
+//
+// So this lays a field over the ground, sampled at the world position of the
+// fragment, on top of the picture and under the light:
+//
+// * **wetness**, two octaves of smooth noise at fifty-seven and twenty-six
+//   blocks, which moves the turf's colour *along its own climate's wet axis*
+//   (`ground_climate`) -- in the steppe a lush patch is green in straw and a
+//   dry one straw-yellow, in the taiga a lush patch is the deep blue-green and
+//   a dry one washed out. It is the climate tint that is moved, not a colour
+//   laid over it, so the biome's colour and this are one thing;
+// * **clover**, drifts eight blocks across where the ground is not dry;
+// * **thin turf**, where it is dry and the fine octave is low: the green of the
+//   picture going over toward the soil under it;
+// * and on what is not green -- bare earth, sand, gravel, the dry turf's
+//   straw -- the same wetness as a tone: damp darker and cooler, dry paler and
+//   warmer.
+//
+// **Three ways to get the field were weighed:**
+//
+// * *A small texture of noise, sampled at the world position.* One fetch an
+//   octave, and on a phone a fetch from a tiny texture is cheap. But it is a
+//   new binding in the atlas's group, for every pipeline built over it, on a
+//   device that has spent eleven of its sixteen texture units already (see
+//   `texture::AtlasSplit`) -- and a texture is a period, which at the scales
+//   wanted here is a tile again, only bigger.
+// * *Worked out per vertex and interpolated.* Free per fragment, and wrong for
+//   the reason `shade_cell` gives: a merged rectangle is up to thirty-one
+//   blocks long, a field interpolated across it is a straight ramp, and two
+//   rectangles of different lengths meeting along a seam disagree about it.
+//   `a_block_wears_its_own_shade_however_many_blocks_the_quad_covers` is that
+//   trap, and the ground's variation is held to it too.
+// * **Value noise per fragment (chosen)**, three octaves, twelve hashes of a
+//   few multiplies each, only on a fragment the mesher marked as ground or as a
+//   plant rooted in it -- everything else takes one branch on a flat value and
+//   pays nothing. See `GROUND_LOOK` for what it costs and how it is turned off.
+//
+// **Honest at any distance from the origin.** The fragment's position is
+// relative to the render origin, which is a whole number of blocks but can be
+// forty million of them (`render_origin_for`); added back as a float it would
+// keep four blocks of precision and the field would come out in steps. So the
+// origin is reduced modulo `GROUND_PERIOD` *as an integer*, exactly, and only
+// the remainder is added to the fragment's small offset. Every octave repeats
+// after exactly `GROUND_PERIOD` blocks -- its lattice is a whole number of
+// cells across it and the hash wraps there -- so the jump the remainder takes
+// when the origin crosses a multiple of the period is invisible: the field on
+// either side of it is the same field. Four thousand blocks is further than any
+// render distance, so the repeat itself is never on one screen.
+//
+// **The octaves are turned**, by integer matrices -- (2,-1;1,2), (3,4;-4,3),
+// (4,1;-1,4) -- because a lattice noise laid square to the world has its
+// creases along the block grid, which is the one direction this exists to
+// hide. An integer matrix keeps the period: moving `GROUND_PERIOD` blocks moves
+// every lattice a whole number of wraps.
+
+// **Whether the ground varies at all**: a setting (`ClientSettings::ground_
+// variation`, `engine::opt::ground_variation`), and so a constant compiled in
+// rather than a branch on a uniform, for the reason `SKIP_MOTTLE` is one --
+// with it off this is the shader that was here before, and the flags and the
+// noise are dead code the compiler drops. `PRIMITIVE_OPT_GROUND=0|1` decides it
+// on a device that cannot be driven to a menu.
+const GROUND_LOOK: bool = true;
+
+// Must match `mesh::GROUND_UV_BIT` and `mesh::ROOTED_UV_BIT`.
+const GROUND_UV_BIT: u32 = 1048576u;
+const ROOTED_UV_BIT: u32 = 2097152u;
+// The same two, handed to the fragment in the `mottled` slot beside
+// `UPWARD_BIT` and `FOLIAGE_BIT`.
+const GROUND_BIT: u32 = 4u;
+const ROOTED_BIT: u32 = 8u;
+
+// Every octave repeats after this many blocks, and it is a power of two so
+// the origin's remainder is a mask. See the note above.
+const GROUND_PERIOD: i32 = 4096;
+
+// How far the wetness moves the climate along its wet axis, in the climate
+// square's own units (a whole axis is one). A third of the axis is a patch
+// that reads from a hill and is not a different biome under the player's feet.
+const GROUND_WET_REACH: f32 = 0.8;
+// ...and how much of that a patch moves the warmth the other way: dry ground
+// is the warmer ground, and the warm-dry corner is the one whose grass is
+// yellow, which is the colour a dry patch is seen by.
+const GROUND_WARM_SHARE: f32 = 0.5;
+// ...and how much darker a lush patch is than a dry one, as well as greener:
+// the green channel carries the grass picture's brightness and the climate's
+// wet axis hardly moves it, so without this a lush patch is a different hue
+// at the same value and reads from a hill as nothing at all.
+const GROUND_LUSH_DARK: f32 = 0.2;
+// How much of the blocks' own shade (`mottled_shade`) open ground keeps. A
+// hash a block is a chessboard on a meadow -- each cell five per cent off its
+// neighbours, square-edged -- which is the very grid this section exists to
+// hide; on a wall of stone it is what it was written for, and stays.
+const GROUND_MOTTLE: f32 = 0.3;
+// How hard the two octaves of wetness are pushed toward their ends. Value
+// noise sits near its middle most of the time; without this the patches are
+// there and nobody sees them.
+const GROUND_WET_CONTRAST: f32 = 4.5;
+// What clover does to the climate's colour: cooler and a touch lighter,
+// because a drift of clover is bluer than the grass round it.
+const CLOVER_TINT: vec3<f32> = vec3<f32>(0.72, 1.10, 1.45);
+// How far damp and dry move the tone of bare ground, and how warm dry is.
+const GROUND_DAMP: f32 = 0.10;
+const GROUND_WARMTH: f32 = 0.04;
+// The colour thin turf goes toward, as a multiple of the texel's own
+// luminance: last year's dead grass with the soil between, which from any
+// distance is straw over brown. A grey-brown here read as a stain.
+const BARE_SOIL: vec3<f32> = vec3<f32>(1.30, 1.02, 0.52);
+// How much of the picture's green a patch of thin turf gives up at most. Never
+// all of it: a meadow with brown holes in it is a meadow somebody has dug.
+const GROUND_BARE: f32 = 0.5;
+const GROUND_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+// How far the small octave moves the ground's brightness either way: the
+// blocks' own shade was five and a half per cent a block; this is that much
+// again, laid off the lattice.
+const GROUND_SPECKLE: f32 = 0.07;
+
+// A hash of a lattice point, in 0..1. Arithmetic on small floats only --
+// the points are wrapped to under a few hundred before they get here -- so it
+// asks nothing of `sin`'s precision (see `block_hash`) and no integer
+// multiply, which a phone's shader core does at a fraction of the rate.
+fn ground_hash(point: vec2<f32>) -> f32 {
+    var p = fract(vec3<f32>(point.x, point.y, point.x) * 0.1031);
+    p = p + dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+// Smooth value noise on a lattice that wraps after `wrap` cells.
+fn ground_noise(at: vec2<f32>, wrap: f32) -> f32 {
+    let cell = floor(at);
+    let f = at - cell;
+    let s = f * f * (3.0 - 2.0 * f);
+    let low = cell - wrap * floor(cell / wrap);
+    let high = select(low + 1.0, vec2<f32>(0.0), low + 1.0 >= vec2<f32>(wrap));
+    let a = ground_hash(low);
+    let b = ground_hash(vec2<f32>(high.x, low.y));
+    let c = ground_hash(vec2<f32>(low.x, high.y));
+    let d = ground_hash(high);
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+// The field at a place: x the wetness (-1 dry .. 1 lush), y how much clover,
+// z how thin the turf is, w the small mottle of the ground (-1 .. 1).
+// `relative` is the fragment's position across the ground, relative to the
+// render origin -- `shade_cell.xz`.
+//
+// **Two octaves for the wetness and one small one for everything else.** The
+// wetness is fifty-seven and twenty blocks: patches a hill shows. The small
+// octave, four blocks, is the clover, the thin turf and the ground's own
+// mottle -- and it is the one that hides the tile: at twenty blocks a block
+// is a dozen pixels, a picture repeating every dozen pixels is a lattice, and
+// a shade that is not on the lattice is what the eye cannot find it through.
+// It replaces the blocks' own shade on open ground (`GROUND_MOTTLE`), which
+// was the other lattice -- a hash a block, square-edged.
+fn ground_variation(relative: vec2<f32>) -> vec4<f32> {
+    let origin = vec2<i32>(i32(globals.render_origin.x), i32(globals.render_origin.z)) & vec2<i32>(GROUND_PERIOD - 1);
+    let w = vec2<f32>(origin) + relative;
+    let broad = ground_noise(vec2<f32>(2.0 * w.x - w.y, w.x + 2.0 * w.y) / 128.0, 32.0);
+    let middle = ground_noise(vec2<f32>(w.x + 3.0 * w.y, w.y - 3.0 * w.x) / 64.0, 64.0);
+    let small = ground_noise(vec2<f32>(4.0 * w.x + w.y, 4.0 * w.y - w.x) / 16.0, 256.0);
+    let wet = clamp((0.55 * broad + 0.45 * middle - 0.5) * GROUND_WET_CONTRAST, -1.0, 1.0);
+    // `1 - smoothstep` rather than a smoothstep with its edges reversed: WGSL
+    // defines the reversed form and HLSL, which this is translated to on half
+    // the desktops, says its result is undefined.
+    let clover = smoothstep(0.64, 0.80, small) * smoothstep(-0.6, -0.1, wet);
+    let bare = (1.0 - smoothstep(0.18, 0.34, small)) * (1.0 - smoothstep(-0.5, 0.0, wet));
+    return vec4<f32>(wet, clover, bare, 2.0 * small - 1.0);
+}
+
+// The climate's tint at a point moved by the field: a lush patch is the
+// climate a little wetter and cooler, a dry one a little drier and warmer --
+// the steppe's corner, where the grass is straw. The colours are the four
+// corners `foliage_tint` mixes, so this is the biome's own palette and not
+// one of ours laid over it: in the taiga a lush patch is its deep blue-green
+// and a dry one washed out, in the steppe a lush patch is green in the straw.
+// Past the square's edge by a little at most -- the corners are linear, so
+// that is only further along the same line -- and held off black.
+fn ground_climate(code: u32, look: vec4<f32>) -> vec3<f32> {
+    let index = code - 1u;
+    let steps = f32(TINT_LEVELS - 1u);
+    let shift = GROUND_WET_REACH * look.x;
+    let temperature = clamp(f32(index / TINT_LEVELS) / steps - GROUND_WARM_SHARE * shift, -0.15, 1.15);
+    let humidity = clamp(f32(index % TINT_LEVELS) / steps + shift, -0.15, 1.15);
+    let moved = max(climate_tint(temperature, humidity), vec3<f32>(0.05));
+    return moved * (1.0 - GROUND_LUSH_DARK * look.x) * mix(vec3<f32>(1.0), CLOVER_TINT, look.y);
+}
+
+// What the field does to open ground: rgb a tone -- damp darker and cooler,
+// dry paler and warmer, which only what is not green takes, and the small
+// mottle, which everything takes -- and a how thin the turf is, which only
+// what *is* green gives way to.
+fn ground_tone(look: vec4<f32>) -> vec4<f32> {
+    let dry = -look.x;
+    let value = 1.0 + GROUND_DAMP * dry;
+    let warm = GROUND_WARMTH * dry;
+    return vec4<f32>(value * (1.0 + warm), value, value * (1.0 - warm), GROUND_BARE * look.z);
+}
+
 
 // Dropped items: a sprite given thickness, rather than a cube.
 //
@@ -2470,7 +2700,11 @@ fn shade_lit_sky(in: VertexOutput, sampled: vec4<f32>, lambert: f32, sun_sky: f3
     // Inside the flat branch, so nothing that is not a merged block pays
     // for the fade at all.
     if ((in.mottled & MOTTLED_BIT) != 0u && !SKIP_MOTTLE) {
-        let mottle_seen = 1.0 - smoothstep(MOTTLE_FADE_FROM, MOTTLE_FADE_TO, cell_px);
+        var mottle_seen = 1.0 - smoothstep(MOTTLE_FADE_FROM, MOTTLE_FADE_TO, cell_px);
+        // Open ground keeps a little of it: see `GROUND_MOTTLE`.
+        if (GROUND_LOOK && (in.mottled & GROUND_BIT) != 0u) {
+            mottle_seen = mottle_seen * GROUND_MOTTLE;
+        }
         if (mottle_seen > 0.0) {
             variation = mix(vec3<f32>(1.0), mottled_shade(in.shade_cell), mottle_seen);
         }
@@ -2515,11 +2749,28 @@ fn shade_lit_sky(in: VertexOutput, sampled: vec4<f32>, lambert: f32, sun_sky: f3
     // the anisotropy gave, and for the same reason: this shader is not
     // waiting on its arithmetic.
     let greenness = clamp((sampled.g - max(sampled.r, sampled.b)) * 4.0, 0.0, 1.0);
+    // **The ground's own variation**, which moves the climate before it
+    // tints anything: see `ground_variation`. Behind a flat flag, so a stone,
+    // a plank and every model skip all of it, and behind a constant, so the
+    // setting off is this file without it.
+    var tint = in.tint;
+    var ground = vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    var speckle = 0.0;
+    if (GROUND_LOOK && (in.mottled & (GROUND_BIT | ROOTED_BIT)) != 0u) {
+        let look = ground_variation(in.shade_cell.xz);
+        if (in.water_depth < 0.0) {
+            tint = ground_climate(u32(-in.water_depth + 0.5), look);
+        }
+        if ((in.mottled & GROUND_BIT) != 0u) {
+            ground = ground_tone(look);
+            speckle = look.w;
+        }
+    }
     // A negative tint is a surface tint and covers the whole texel -- see
     // `foliage_tint`. The branch is a select, not an `if`: see the note
     // above on what a branch here was measured to cost.
     let surface = in.tint.x < 0.0;
-    let tinted = select(mix(vec3<f32>(1.0), in.tint, greenness), -in.tint, surface);
+    let tinted = select(mix(vec3<f32>(1.0), tint, greenness), -in.tint, surface);
     // **Rain darkens what it falls on**, and nothing in this world got wet.
     //
     // Scaled by the sky the face can see, so a floor under a roof and the
@@ -2530,6 +2781,12 @@ fn shade_lit_sky(in: VertexOutput, sampled: vec4<f32>, lambert: f32, sun_sky: f3
     // way round. See `WET_DARKEN`.
     let wet = globals.weather.x * sky_level;
     var color = sampled.rgb * tinted * light * mix(1.0, WET_DARKEN, wet);
+    // The ground's tone on what is not green (the soil, the sand, the dry
+    // turf's straw), and its thin patches on what is: see `ground_tone`.
+    // White and nought everywhere else, which is a multiply and a mix by
+    // nothing.
+    color = color * mix(ground.rgb, vec3<f32>(1.0), greenness) * (1.0 + GROUND_SPECKLE * speckle);
+    color = mix(color, dot(color, GROUND_LUMA) * BARE_SOIL, ground.a * greenness);
 
     // **A leaf lit from behind glows**, and nothing in this world did.
     //

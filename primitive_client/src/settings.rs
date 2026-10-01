@@ -458,6 +458,18 @@ pub struct ClientSettings {
     /// pipelines exactly as the lighting row does.
     #[serde(default = "default_block_shade")]
     pub block_shade: bool,
+    /// Whether the open ground wears its own large-scale variation -- lush
+    /// and dry patches tens of blocks across, clover, thin turf
+    /// (`ground_variation` in shader.wgsl) -- so that a meadow seen from a
+    /// hill is not a board of one tile repeated.
+    ///
+    /// **A setting for the reason `block_shade` is one**: it is work on
+    /// every fragment of the ground, which a desktop does not notice and a
+    /// phone, whose frame is spent on exactly that, has not been asked
+    /// about. Compiled into the shader (`engine::opt::ground_variation`),
+    /// and `PRIMITIVE_OPT_GROUND=0|1` decides it on a device without a menu.
+    #[serde(default = "default_ground_variation")]
+    pub ground_variation: bool,
     /// How much a coarse chunk is allowed to give up.
     ///
     /// The other half of the setting above, and the one that decides
@@ -1583,6 +1595,15 @@ fn default_block_shade() -> bool {
     !cfg!(target_os = "android")
 }
 
+/// The ground varies everywhere but on a phone, **until a phone has been
+/// asked**. Measured on a desktop (see `ClientSettings::ground_variation`
+/// and `GROUND_LOOK` in shader.wgsl); the device's number is what moves this
+/// line, the way 1.87 ms moved `default_block_shade`'s. Until then a phone is
+/// on LOW, and LOW is the step that holds sixty frames there.
+fn default_ground_variation() -> bool {
+    !cfg!(target_os = "android")
+}
+
 /// The furthest the RENDER DISTANCE row goes, in chunks.
 ///
 /// **One owner, because two readers have to agree on it.** The row clamps
@@ -1682,6 +1703,7 @@ impl Default for ClientSettings {
             detail_distance: 0.7,
             lod_distance_chunks: default_lod_distance(),
             block_shade: default_block_shade(),
+            ground_variation: default_ground_variation(),
             lod_quality: crate::engine::lod::Quality::default(),
             cloudiness: 0.45,
             language: crate::ui::lang::Language::English,
@@ -1882,6 +1904,7 @@ pub struct Graphics {
     pub fire_shadows: crate::engine::lamp_shadow::FireShadows,
     pub lighting: crate::engine::lighting::Quality,
     pub block_shade: bool,
+    pub ground_variation: bool,
     pub sky_scale: u32,
     pub fog_enabled: bool,
     pub ambient_occlusion: f32,
@@ -2001,6 +2024,7 @@ impl Preset {
                 fire_shadows: FireShadows::All,
                 lighting: Light::Simple,
                 block_shade: true,
+                ground_variation: true,
                 sky_scale: 3,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2030,6 +2054,7 @@ impl Preset {
                 fire_shadows: FireShadows::All,
                 lighting: Light::Simple,
                 block_shade: false,
+                ground_variation: false,
                 sky_scale: 3,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2063,6 +2088,7 @@ impl Preset {
                 fire_shadows: FireShadows::Off,
                 lighting: Light::Simple,
                 block_shade: false,
+                ground_variation: false,
                 sky_scale: 4,
                 fog_enabled: true,
                 ambient_occlusion: 0.0,
@@ -2090,6 +2116,7 @@ impl Preset {
                 fire_shadows: FireShadows::Few,
                 lighting: Light::Balanced,
                 block_shade: true,
+                ground_variation: true,
                 sky_scale: 2,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2117,6 +2144,7 @@ impl Preset {
                 fire_shadows: FireShadows::All,
                 lighting: Light::High,
                 block_shade: true,
+                ground_variation: true,
                 sky_scale: 1,
                 fog_enabled: true,
                 ambient_occlusion: 0.6,
@@ -2184,6 +2212,7 @@ impl ClientSettings {
             fire_shadows: self.fire_shadows,
             lighting: self.lighting,
             block_shade: self.block_shade,
+            ground_variation: self.ground_variation,
             sky_scale: self.sky_scale,
             fog_enabled: self.fog_enabled,
             ambient_occlusion: self.ambient_occlusion,
@@ -2218,6 +2247,7 @@ impl ClientSettings {
             fire_shadows,
             lighting,
             block_shade,
+            ground_variation,
             sky_scale,
             fog_enabled,
             ambient_occlusion,
@@ -2240,6 +2270,7 @@ impl ClientSettings {
         self.fire_shadows = fire_shadows;
         self.lighting = lighting;
         self.block_shade = block_shade;
+        self.ground_variation = ground_variation;
         self.sky_scale = sky_scale;
         self.fog_enabled = fog_enabled;
         self.ambient_occlusion = ambient_occlusion;
