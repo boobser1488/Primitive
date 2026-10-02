@@ -101,29 +101,67 @@ fn setup() -> Option<(&'static (wgpu::Device, wgpu::Queue), String, String, Text
     Some((gpu, dir, tag, textures))
 }
 
-/// **Every animal from the same three places**: a quarter in front at a
-/// standing player's eye, side on a quarter of a stride into a walk, and low
-/// at its legs -- where the sheep's "black stuff" was. Framed off the
-/// animal's own size, so a hare and a horse both fill the picture.
+/// **Every animal from the same six places**: a quarter in front and above,
+/// side on a quarter of a stride into a walk, low at its legs -- where the
+/// sheep's "black stuff" was -- head on, a quarter behind, and from twenty
+/// blocks at a standing player's eye, which is what a herd is seen from.
+///
+/// **Framed off the drawn model, not the species' numbers**: the camera is
+/// put at a distance that makes the animal's own bounding box fill the
+/// picture, so a frog and an elk are both the subject of theirs, and a
+/// before and an after of one species stand at the same distance only if
+/// the two models are the same size -- which is itself worth seeing.
 #[test]
-#[ignore = "a tool: needs a GPU; writes every animal from three angles to GPU_REPRO_DIR"]
+#[ignore = "a tool: needs a GPU; writes every animal from six angles to GPU_REPRO_DIR"]
 fn what_every_animal_looks_like() {
     let Some(((device, queue), dir, tag, textures)) = setup() else {
         return;
     };
     let ground = turf(&textures);
     let quarter_stride = std::f32::consts::FRAC_PI_4 / 2.0;
+    let only = std::env::var("ANIMAL_ONLY").ok();
+    // How far the camera stands, in half-diagonals of the animal's box.
+    let distance: f32 = std::env::var("ANIMAL_DISTANCE").ok().and_then(|d| d.parse().ok()).unwrap_or(1.45);
     for &species in Species::ALL {
-        let reach = species.length().max(species.height()).max(0.5);
+        if only.as_deref().is_some_and(|only| !only.split(',').any(|name| name == species.name())) {
+            continue;
+        }
         let walking = Motion { speed: species.walk_speed(), walked: quarter_stride, ..Default::default() };
-        let views: [(&str, Motion, Vec3, Vec3); 3] = [
-            // In front and to its left, a little above its back: the angle
-            // a player walking up to it sees first.
-            ("quarter", Motion::default(), Vec3::new(reach * 1.3, reach * 0.55, -reach * 1.0), Vec3::new(0.0, -reach * 0.05, 0.0)),
-            ("side", walking, Vec3::new(0.0, reach * 0.2, -reach * 1.5), Vec3::new(0.0, -reach * 0.05, 0.0)),
-            ("legs", Motion::default(), Vec3::new(reach * 0.5, -species.height() * 0.25, -reach * 0.9), Vec3::new(0.0, -species.height() * 0.3, 0.0)),
+        // The drawn animal's box, standing: its middle and its half-size.
+        let (standing, _, centre) = scene(&(Vec::new(), Vec::new()), &textures, species, Motion::default());
+        let (low, high) = standing.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
+            let p = Vec3::from(v.position);
+            (lo.min(p), hi.max(p))
+        });
+        let middle = (low + high) * 0.5 - centre;
+        let reach = ((high - low).length() * 0.5).max(0.2);
+        let toward = |x: f32, y: f32, z: f32| middle + Vec3::new(x, y, z).normalize() * reach * distance;
+        let views: [(&str, Motion, Vec3, Vec3); 6] = [
+            ("quarter", Motion::default(), toward(0.75, 0.42, -0.65), middle),
+            ("side", walking, toward(0.0, 0.12, -1.0), middle),
+            ("legs", Motion::default(), toward(0.45, -0.02, -1.0) - Vec3::Y * reach * 0.3, middle - Vec3::Y * reach * 0.35),
+            ("front", Motion::default(), toward(1.0, 0.18, -0.12), middle),
+            ("back", Motion::default(), toward(-0.8, 0.45, -0.6), middle),
+            (
+                "far",
+                Motion::default(),
+                Vec3::new(14.0, 3.6 - species.height() * 0.5, -14.0),
+                middle,
+            ),
         ];
-        for (view, motion, eye, look) in views {
+        // What only one animal has: a sheep shorn, a horse saddled and a
+        // stallion, from the quarter in front.
+        use primitive_shared::horse::{TACK_BAGS, TACK_HALTER, TACK_SADDLE, TACK_SHORN, TACK_STALLION};
+        let quarter = toward(0.75, 0.42, -0.65);
+        let extra: Vec<(&str, Motion, Vec3, Vec3)> = match species {
+            Species::Sheep => vec![("shorn", Motion { tack: TACK_SHORN, ..Default::default() }, quarter, middle)],
+            Species::Horse => vec![
+                ("tack", Motion { tack: TACK_SADDLE | TACK_BAGS | TACK_HALTER, ..Default::default() }, quarter, middle),
+                ("stallion", Motion { tack: TACK_STALLION, ..Default::default() }, quarter, middle),
+            ],
+            _ => Vec::new(),
+        };
+        for (view, motion, eye, look) in views.into_iter().chain(extra) {
             let (vertices, indices, centre) = scene(&ground, &textures, species, motion);
             let picture = draw_terrain_as(
                 device, queue, &textures, &vertices, &indices, &[], &[],

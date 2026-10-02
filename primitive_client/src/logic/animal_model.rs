@@ -1508,6 +1508,10 @@ pub(crate) fn build_parts(
         if !part.gait.shown_posed(wings_out, posed) {
             continue;
         }
+        // The coat that grew out, gone with the shears: see `FLEECE`.
+        if shorn && part.name.starts_with(FLEECE) {
+            continue;
+        }
         // The herd's stallion: the same boxes, a heavier neck and mane. See
         // `stallion`.
         let heavier;
@@ -1767,6 +1771,19 @@ fn stallion(part: &Part) -> Part {
 /// The sheep's part that is its fleece (`assets/models/animals/sheep.bbmodel`):
 /// the body box, which the legs and the head hang off.
 const FLEECE_PART: &str = "body";
+
+/// **What the shears take**: every part of a model whose name starts with
+/// this -- the clumps and ridges of a coat grown out over the body, the
+/// collar round the neck, the top-knot on the poll.
+///
+/// The fleece used to be the body box alone, cropped when shorn, and a body
+/// that is one box with a picture of wool on it is the "primitive cube" the
+/// rework was asked to replace: a fleece is a bumpy outline, and it is the
+/// outline that changes when it comes off. So the bumps are boxes of their
+/// own and go with the wool -- alive (`TACK_SHORN`) and on a carcass once its
+/// first cut is made (`fallen_parts`) -- and the body is still cropped under
+/// them, so a shorn sheep is slimmer as well as smoother.
+pub(crate) const FLEECE: &str = "fleece";
 
 /// A shorn sheep's body: the fleece's box close-cropped -- a sixteenth off
 /// each flank and off the back and the belly, and nothing off its length.
@@ -2099,13 +2116,25 @@ pub fn build_fallen(
         _ => Dressing::Flesh,
     };
     let pose = fallen_pose(species);
-    // **A bird lies with its wings folded**: the pair it has on the ground,
-    // not both. Every part used to be drawn, so a dead gull or grouse wore
-    // its spread wings through its folded ones -- four wings, the two pairs
-    // pressed into each other face to face (`model_overlap` found them).
-    for part in parts(species).iter().filter(|part| part.gait.shown(false)) {
+    for part in fallen_parts(species, stage) {
         append_part_posed(part, species, ground, yaw, 0.0, pose, dressing, None, layers, light, vertices, indices);
     }
+}
+
+/// The parts a carcass with `stage` cuts made is drawn with.
+///
+/// **A bird lies with its wings folded**: the pair it has on the ground,
+/// not both. Every part used to be drawn, so a dead gull or grouse wore
+/// its spread wings through its folded ones -- four wings, the two pairs
+/// pressed into each other face to face (`model_overlap` found them).
+///
+/// **...and a carcass that has been cut has no fleece** (`FLEECE`): the first
+/// cut of a sheep is the wool, and what lies there after it is the animal in
+/// its hide, not the hide with the clumps of a coat still standing on it.
+fn fallen_parts(species: Species, stage: usize) -> impl Iterator<Item = &'static Part> {
+    parts(species)
+        .iter()
+        .filter(move |part| part.gait.shown(false) && !(stage > 0 && part.name.starts_with(FLEECE)))
 }
 
 /// The skeleton a carcass nobody came back for turns into, lying where the
@@ -2678,12 +2707,11 @@ pub(crate) fn resting_pose(model: &[Part], roll: f32, swing_of: impl Fn(usize) -
 /// the same as `append_part_posed`'s -- posed, shifted, turned by the
 /// yaw and put at `ground` -- and a test holds the two together, because
 /// cracks a texel off the flank are cracks floating in the air.
-pub fn fallen_quads(species: Species, ground: Vec3, yaw: f32, out: &mut Vec<[[f32; 3]; 4]>) {
+pub fn fallen_quads(species: Species, stage: usize, ground: Vec3, yaw: f32, out: &mut Vec<[[f32; 3]; 4]>) {
     let pose = fallen_pose(species);
     // The parts `build_fallen` draws, and no others: its folded wings and
-    // not the spread ones.
-    let drawn: Vec<Part> =
-        parts(species).iter().filter(|part| part.gait.shown(false)).copied().collect();
+    // not the spread ones, and no fleece once it has been cut.
+    let drawn: Vec<Part> = fallen_parts(species, stage).copied().collect();
     posed_quads(&drawn, pose, ground, yaw, |_| 0.0, out);
 }
 
@@ -3906,12 +3934,15 @@ mod tests {
             let (antlers, tusks, horns) = (count("antler"), count("tusk"), count("horn"));
             let wings = count("upper wing") + count("lower wing");
             match species {
-                // The horn cores, out of the crown like the deer's antlers.
-                Species::Antelope => {
-                    assert_eq!(horns, 2, "the antelope's skeleton has lost its horns");
+                // The horn cores, out of the crown like the deer's antlers --
+                // the ram's as well as the antelope's: the curl was sheath,
+                // and what is left of it is the core it grew round.
+                Species::Antelope | Species::Sheep => {
+                    assert_eq!(horns, 2, "the {}'s skeleton has lost its horns", species.name());
                     assert!(
                         bones.iter().filter(|bone| bone.name == "horn").all(|bone| dorsal(bone) < crown),
-                        "the antelope's horns do not stand out of its crown"
+                        "the {}'s horns do not stand out of its crown",
+                        species.name()
                     );
                 }
                 // The elk's palm is its tine: two pieces a side, as a deer's.
@@ -3946,7 +3977,7 @@ mod tests {
             if !species.flies() && species != Species::Ostrich {
                 assert_eq!(wings, 0, "{} grew wings in death", species.name());
             }
-            if species != Species::Antelope {
+            if !matches!(species, Species::Antelope | Species::Sheep) {
                 assert_eq!(horns, 0, "{} grew horns in death", species.name());
             }
         }
@@ -4146,13 +4177,15 @@ mod tests {
     #[test]
     fn the_cracks_of_a_carcass_lie_exactly_on_its_quads() {
         let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        for species in Species::ALL {
+        // At every stage: a cut sheep has lost its fleece (`fallen_parts`),
+        // and cracks drawn on the clumps it had would hang in the air.
+        for (species, stage) in Species::ALL.iter().flat_map(|s| (0..3).map(move |stage| (s, stage))) {
             let ground = Vec3::new(3.5, 7.0, -2.5);
             let yaw = carcass_yaw(3, 7, -3);
             let (mut v, mut i) = (Vec::new(), Vec::new());
-            build_fallen(*species, ground, yaw, 0, &layers, (15, 0), &mut v, &mut i);
+            build_fallen(*species, ground, yaw, stage, &layers, (15, 0), &mut v, &mut i);
             let mut quads = Vec::new();
-            fallen_quads(*species, ground, yaw, &mut quads);
+            fallen_quads(*species, stage, ground, yaw, &mut quads);
             assert_eq!(v.len(), quads.len() * 4, "{species:?}: a different number of quads");
             for (quad, drawn) in quads.iter().zip(v.chunks_exact(4)) {
                 for (corner, vertex) in quad.iter().zip(drawn) {
@@ -4924,6 +4957,62 @@ mod tests {
         }
     }
 
+    /// **"У овцы какая-то чёрная хрень на ногах."** Every face of an animal
+    /// is a piece of its picture cut where the file says (`Part::cuts`), and
+    /// the sheep's legs were one box each wearing the hoof picture -- which is
+    /// drawn top to bottom: hair, a dark coronet, near-black horn, and a last
+    /// row left transparent. Cut from a different row on every face, a leg
+    /// wore black bands at four heights round its middle, and the faces whose
+    /// piece reached the last row had a hole in them besides. Two rules, read
+    /// off the shipped files and the shipped pictures, that hold it:
+    ///
+    /// * no face of a living animal is cut over a transparent texel -- a
+    ///   piece wraps round its picture, so a hole anywhere in a tile is a hole
+    ///   in some face sooner or later;
+    /// * a box wearing the hoof picture on its sides wears the *same* rows on
+    ///   all four, ending on the picture's bottom row: the horn at the foot,
+    ///   one band round the leg, and never in the middle of it.
+    #[test]
+    fn a_hoof_is_worn_at_the_foot_and_no_face_wears_a_hole() {
+        use crate::engine::texture::SHEET_COLUMNS;
+        let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
+        let mut wrong = Vec::new();
+        for &species in Species::ALL {
+            let sheet = image::open(assets.join(crate::logic::obj_export::sheet_of(species)))
+                .expect("the sheet reads")
+                .to_rgba8();
+            let opaque = |slot: usize, u: u32, v: u32| {
+                let (column, row) = (slot as u32 % SHEET_COLUMNS, slot as u32 / SHEET_COLUMNS);
+                sheet.get_pixel(column * 16 + u % 16, row * 16 + v % 16).0[3] >= 128
+            };
+            // A blank tile is not a picture: the game draws the hide instead.
+            let blank = |slot: usize| (0..16).all(|u| (0..16).all(|v| !opaque(slot, u, v)));
+            for part in parts(species).iter() {
+                let mut hoof_rows = Vec::new();
+                for face in 0..6 {
+                    let skin = crate::logic::obj_export::skin_of(part, face);
+                    let slot = if blank(skin.slot()) { 0 } else { skin.slot() };
+                    let [_, _, du, dv] = material_cut(part.size, face);
+                    let (du, dv) = ((du * 16.0).round() as u32, (dv * 16.0).round() as u32);
+                    let [u, v] = part.cuts[face].map(u32::from);
+                    let holes = (0..du).flat_map(|i| (0..dv).map(move |j| (i, j))).filter(|&(i, j)| !opaque(slot, u + i, v + j)).count();
+                    if holes > 0 {
+                        wrong.push(format!("{}: {} face {face} is cut over {holes} transparent texels", species.name(), part.name));
+                    }
+                    if skin == Skin::Hoof && face >= 2 {
+                        hoof_rows.push((v, v + dv));
+                    }
+                }
+                if let Some(&(_, last)) = hoof_rows.first() {
+                    if hoof_rows.windows(2).any(|w| w[0] != w[1]) || last != 16 {
+                        wrong.push(format!("{}: {} wears its hoof from rows {hoof_rows:?}", species.name(), part.name));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// How far the drawn body leans to its right, in degrees, and how far its
     /// lowest corners moved across from where they stand running straight, in
     /// blocks: read off the geometry -- the top face of the `body` box, whose
@@ -5635,16 +5724,25 @@ mod tests {
             // ...and the elk, whose beam and palm are the deer's beam and
             // tine made broad: bone on the head is what the two of them are
             // known by across a clearing, and nothing else here has it.
-            let wanted = if matches!(species, Species::Deer | Species::Elk) { 4 } else { 0 };
+            //
+            // **Counted, because a branch is boxes.** The deer's antler is a
+            // beam, a brow tine, a fork, a crown and a back tine a side; the
+            // elk's a beam, a tine, a palm, its rim and three points along it.
+            // Two boxes a side was a pair of horns with a peg on each.
+            let wanted = match species {
+                Species::Deer => 10,
+                Species::Elk => 14,
+                _ => 0,
+            };
             assert_eq!(antlers, wanted, "{} has {antlers} antler parts", species.name());
         }
     }
 
-    /// ...and only the antelope wears horns, in a skin and a slot of their
-    /// own: a horn drawn in the antler tile is the deer's pale bone on the
-    /// wrong animal, and the skeleton would keep the whole of it.
+    /// ...and only the antelope and the ram wear horns, in a skin and a slot
+    /// of their own: a horn drawn in the antler tile is the deer's pale bone
+    /// on the wrong animal, and the skeleton would keep the whole of it.
     #[test]
-    fn only_the_antelope_wears_horns_and_a_horn_is_not_an_antler() {
+    fn only_the_horned_wear_horns_and_a_horn_is_not_an_antler() {
         for &species in Species::ALL {
             let horns = parts(species).iter().filter(|p| p.skin == Skin::Horn).count();
             // ...and the two snakes whose mark is in the same slot: the sand
@@ -5653,8 +5751,12 @@ mod tests {
             // picture on a snake's sheet that is not its back or its head.
             // Neither has a skeleton (`Species::carcass`), so neither keeps
             // a horn core it never had.
+            // **...and the ram**: one whorl a side in five boxes, out of the
+            // crown, back, down behind the ear and forward under it -- the
+            // curl is what tells a sheep from a goat across a hillside.
             let wanted = match species {
                 Species::Antelope => 4,
+                Species::Sheep => 10,
                 Species::SandViper => 2,
                 Species::Cobra => 1,
                 _ => 0,
