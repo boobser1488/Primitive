@@ -16,9 +16,9 @@
 //!
 //! * [`Form::Cross`] -- the X, for every plant but two: grasses, flowers,
 //!   shrubs, the tall plants' stalks and heads.
-//! * [`Form::Fern`] -- fronds radiating from the middle, each a rib that
-//!   rises, arches and droops at the tip with a leaflet hanging off each side,
-//!   as a palm's crown is drawn.
+//! * [`Form::Fern`] -- fronds rising out of the middle and arching over,
+//!   each one strip bent twice along its rachis and wearing the frond
+//!   picture, the pinnae drawn in it (`plant_model::fern`).
 //! * [`Form::Vine`] -- strands hanging down the cell, joined to the cell above
 //!   and below so a bine is one rope from the bough it hangs from.
 //!
@@ -70,8 +70,18 @@ pub enum Form {
 pub struct Fern {
     /// The fewest fronds a crown has; a hash adds up to two.
     pub fronds: u8,
-    /// How high the arch of a frond rises, as a share of the plant's height.
+    /// How high the arch of the most upright frond rises over where it
+    /// leaves, as a share of the plant's height above that; a frond lying
+    /// wider stands lower.
     pub rise: f32,
+    /// How far out a frond's arch leans before it bends over, as a share of
+    /// its length, for the most upright frond: near nought leaves the crown
+    /// straight up, as a fern's young fronds do; a half leaves it at a slant,
+    /// as a bracken's held-out frond does.
+    pub climb: f32,
+    /// How far down the tip comes, as a share of the arch's height: the
+    /// photograph's frond hangs its tip below the top of its curve.
+    pub tip: f32,
     /// How high up the plant the fronds leave, as a share of its height: a
     /// bracken's are held up on its own stalk, which is drawn up to them,
     /// and open almost flat.
@@ -89,8 +99,8 @@ pub fn form(block: BlockId) -> Form {
         return Form::Cross;
     }
     match block_kind(block) {
-        BLOCK_FERN => Form::Fern(Fern { fronds: 5, rise: 0.42, lift: 0.0 }),
-        BLOCK_BRACKEN if top => Form::Fern(Fern { fronds: 4, rise: 0.3, lift: 0.35 }),
+        BLOCK_FERN => Form::Fern(Fern { fronds: 4, rise: 0.48, climb: 0.35, tip: 0.55, lift: 0.0 }),
+        BLOCK_BRACKEN if top => Form::Fern(Fern { fronds: 4, rise: 0.4, climb: 0.45, tip: 0.55, lift: 0.35 }),
         BLOCK_HOP => Form::Vine,
         _ => Form::Cross,
     }
