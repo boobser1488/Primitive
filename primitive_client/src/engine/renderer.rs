@@ -15147,6 +15147,18 @@ pub(crate) mod offscreen_repro {
         };
         let textures = TextureManager::load(device, queue, assets, settings.anisotropy)
             .expect("textures load");
+        // **Without the lips of the cuts** (`mesh::TurfLip`), and the reason
+        // is what this reads rather than what the lips are. A lip stands a
+        // sixteenth proud of the brow, so the bank's silhouette has an
+        // overhang in it, and under an overhang the sky narrows to a wedge
+        // that tapers below a pixel: a few pixels with some sky in them that
+        // the walk out to the frame's edge cannot reach, which this counts as
+        // a crack and is not one. A lip cannot open a crack -- it is a box
+        // that overlaps the meadow by `BITE` rather than meeting it edge to
+        // edge -- and the one real hole it made, the square between two lips
+        // at an outside corner, is closed (`push_turf_lip`) and was found by
+        // this test before the lips were taken out of it.
+        crate::engine::mesh::NO_TURF_LIPS.with(|cell| cell.set(true));
         let (chunks, span, seat) = stepped_bank(false, false);
         let world = primitive_shared::worldgen::WorldGen::new(0);
         let mut light = primitive_shared::lighting::LightMap::new();

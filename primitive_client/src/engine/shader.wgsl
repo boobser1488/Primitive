@@ -2802,13 +2802,13 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32,
     // Inside the flat branch, so nothing that is not a merged block pays
     // for the fade at all.
     if ((in.mottled & MOTTLED_BIT) != 0u && !SKIP_MOTTLE) {
-        var mottle_seen = 1.0 - smoothstep(MOTTLE_FADE_FROM, MOTTLE_FADE_TO, cell_px);
-        // Open ground keeps a little of it: see `GROUND_MOTTLE`.
-        if (GROUND_LOOK && (in.mottled & GROUND_BIT) != 0u) {
-            mottle_seen = mottle_seen * GROUND_MOTTLE;
-        }
+        let mottle_seen = 1.0 - smoothstep(MOTTLE_FADE_FROM, MOTTLE_FADE_TO, cell_px);
         if (mottle_seen > 0.0) {
             variation = mix(vec3<f32>(1.0), mottled_shade(in.shade_cell), mottle_seen);
+            // Open ground keeps a little of it: see `GROUND_MOTTLE`.
+            if (GROUND_LOOK && (in.mottled & GROUND_BIT) != 0u) {
+                variation = mix(vec3<f32>(1.0), variation, GROUND_MOTTLE);
+            }
         }
     }
     // ...and the marks of the pick on a face somebody is digging into. Off

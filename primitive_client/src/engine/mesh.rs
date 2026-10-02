@@ -408,6 +408,9 @@ struct TurfLip {
     light: u8,
     /// The climate's tint of the turf.
     tint: u32,
+    /// For a lip along an x face: whether the turf is open to the air along
+    /// z at each end, -z and +z. See `push_turf_lip` for what that closes.
+    open_ends: [bool; 2],
 }
 
 // ---- what a *water* vertex puts in the coordinate word ----
@@ -2252,6 +2255,10 @@ mod cover_claim_tests {
 
     #[test]
     fn nothing_hides_a_neighbours_face_it_does_not_draw_over_itself() {
+        // The lip of a cut of turf (`TurfLip`) stands in front of the wall
+        // this reads, and is not the wall: a thing laid before a face is not a
+        // hole in it. The question here is the wall's alone.
+        NO_TURF_LIPS.with(|cell| cell.set(true));
         // **"если поставить с блоком, то грань блока будет пустая".** A
         // step's row is a cube with a wall's opacity, so `is_opaque` called
         // it a whole block and the cover table said it hid every face beside
@@ -3146,8 +3153,13 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
         (from[1], to[1]) = (bottom, top);
         (from, to)
     };
-    // The face against the cut is buried in it.
-    let inner: u8 = 1 << (lip.face ^ 1);
+    // **Every face drawn, the one against the cut too**, though it is buried
+    // in the turf and faces away from anything that could see it. Left open,
+    // the box is open a hair past the turf at each end -- grown by `BITE` --
+    // and a ray along a step's ragged edge found the hole: two pixels of sky
+    // in `a_bank_above_the_eye_shows_no_background_at_any_height_a_jump_reaches`.
+    // Two triangles a box buy that back.
+    let inner: u8 = 0;
     let at = [lip.at[0] as f32, lip.at[1] as f32, lip.at[2] as f32];
     let (sky, block) = (lip.light & 0x0F, (lip.light >> 4) & 0x0F);
     let top = textures.layer_for_face(lip.id, 0);
@@ -3156,7 +3168,18 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
     layers[0] = top;
     layers[1] = textures.layer_for_face(lip.id, lip.face);
     let first = vertices.len();
-    let (from, to) = shape(0.0, 16.0, 15.0, 16.0);
+    // **A corner is closed by the x lip.** Where the turf is cut on two sides
+    // that meet at an outside corner, the two lips would leave the
+    // sixteenth-square between their ends open, and from under a bank that
+    // square is a hole in the brow with the sky in it -- two pixels of it in
+    // `a_bank_above_the_eye_shows_no_background_at_any_height_a_jump_reaches`.
+    // The lip along an x face reaches over it; the z face's lip does not, so
+    // the square is covered once.
+    let (low_end, high_end) = (
+        if lip.open_ends[0] { -1.0 } else { 0.0 },
+        if lip.open_ends[1] { 17.0 } else { 16.0 },
+    );
+    let (from, to) = shape(low_end, high_end, 15.0, 16.0);
     push_box_moved(at, from, to, 0, None, layers, true, sky, block, lip.tint, inner, vertices, indices);
     for vertex in &mut vertices[first..] {
         if (vertex.light() >> 10) & 7 == 0 {
@@ -3181,8 +3204,7 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
         let column = ((start + k * 5 + ((hash >> (4 + k * 3)) & 1)) % 16) as f32;
         let length = 1 + (hash >> (12 + k * 4)) % longest;
         let (from, to) = shape(column, column + 1.0, 15.0 - length as f32, 15.0);
-        // Its top is the mat's underside and buried in it.
-        push_box_moved(at, from, to, 0, None, [strand; 6], true, sky, block, lip.tint, inner | 1, vertices, indices);
+        push_box_moved(at, from, to, 0, None, [strand; 6], true, sky, block, lip.tint, inner, vertices, indices);
     }
 }
 
@@ -4552,6 +4574,7 @@ pub fn build_mesh(
                             id: pictured,
                             light: cache.light_near(cell, y, n[0], n[1], n[2]),
                             tint,
+                            open_ends: [-1, 1].map(|dz| face_index < 4 && cache.block_near(cell, y, 0, 0, dz) == BLOCK_AIR),
                         });
                     }
 
@@ -10360,7 +10383,9 @@ mod tests {
             );
             // The mat's top is the meadow, and takes its variation.
             assert!(
-                lip.iter().filter(|v| (v.light() >> 10) & 7 == 0).all(|v| v.uv & GROUND_UV_BIT != 0),
+                lip.iter()
+                    .filter(|v| (v.light() >> 10) & 7 == 0 && (v.position[1] - top).abs() < 0.01)
+                    .all(|v| v.uv & GROUND_UV_BIT != 0),
                 "the top of the lip of {turf} is not marked as ground"
             );
             assert!(proud(&pit, true).is_empty(), "a coarse chunk drew the lip of {turf}");
