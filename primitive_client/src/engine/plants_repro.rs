@@ -420,3 +420,104 @@ fn what_the_plants_look_like() {
     save(&draw(&meshed, Vec3::new(10.0, 4.4, 11.6), -90.0, -24.0), "plants_close_b");
     println!("pictures in {out}");
 }
+
+/// **Every shaped plant alone, from four sides**, one sheet a plant: the
+/// plant in the middle of a lawn of its own, walked round at two blocks off
+/// from a standing player's eye. Written for "модели растений сломаны": a row
+/// of thirty plants photographed from one end hides what one of them does
+/// from its other three sides.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=before \
+///     cargo test -p primitive_client --lib every_plant_alone_from_four_sides -- --ignored --nocapture
+/// ```
+///
+/// `PLANTS_ALONE=fern,bracken` draws only those.
+#[test]
+#[ignore = "a tool: needs a GPU; walks round every shaped plant"]
+fn every_plant_alone_from_four_sides() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    // The reporting player's lens and filtering.
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let generator = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Planet);
+    const VIEW: (u32, u32) = (640, 360);
+    let all = [
+        "fern", "bracken", "high_grass", "tall_grass", "heather", "bilberry", "berry_bush", "rosehip_bush", "wormwood",
+        "camelthorn", "yarrow", "fireweed", "cattail", "horsetail", "bluebell", "poppy", "cornflower", "cloudberry",
+        "hop", "forest_moss", "planter", "flower",
+    ];
+    let wanted = std::env::var("PLANTS_ALONE").ok();
+    for name in all {
+        if wanted.as_deref().is_some_and(|w| !w.split(',').any(|n| n == name)) {
+            continue;
+        }
+        let Some(plant) = named(name) else {
+            println!("no {name} in this build");
+            continue;
+        };
+        let mut chunks = lawn(&[]);
+        let middle = chunks.iter_mut().find(|c| c.pos == ChunkPos::new(0, 0)).expect("middle chunk");
+        // **A mound of turf two steps high**, the plant on its top: the cut
+        // sides wear the turf's lip and its hanging strands
+        // (`mesh::TurfLip`), which a flat lawn never shows.
+        for z in 5..12 {
+            for x in 5..12 {
+                let inner = (6..11).contains(&x) && (6..11).contains(&z);
+                middle.blocks[Chunk::index(x, 2, z)] = BLOCK_DIRT;
+                middle.blocks[Chunk::index(x, 3, z)] = if inner { BLOCK_DIRT } else { BLOCK_GRASS };
+                if inner {
+                    middle.blocks[Chunk::index(x, 4, z)] = BLOCK_GRASS;
+                }
+            }
+        }
+        place(&mut middle.blocks, 8, 5, 8, plant);
+        // ...and the bank itself, from further off: tufts along both brows.
+        let bank = name == "tall_grass";
+        if bank {
+            for k in 5..12 {
+                for (x, z, y) in [(k, 5, 4), (5, k, 4), (k, 11, 4), (11, k, 4)] {
+                    place(&mut middle.blocks, x, y, z, plant);
+                }
+            }
+        }
+        let meshed = meshes(&textures, &generator, &chunks, Season::Summer);
+        let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+        for (i, yaw) in [-90.0f32, 0.0, 90.0, 180.0].into_iter().enumerate() {
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            // A plant two cells tall is looked at from further off, at its
+            // middle: from the foot of it the loupe sees only its stalk.
+            let tall = primitive_shared::types::plant_partner((0, 0, 0), plant).is_some() || name == "hop";
+            let target = Vec3::new(8.5, if tall { 6.0 } else { 5.4 }, 8.5);
+            let (back, up) = if bank {
+                (4.5, -0.6)
+            } else if tall {
+                (2.8, 0.4)
+            } else {
+                (1.6, 0.6)
+            };
+            let eye = target - Vec3::new(cos, 0.0, sin) * back + Vec3::new(0.0, up, 0.0);
+            let mut camera = Camera::new(eye.as_dvec3(), VIEW.0 as f32 / VIEW.1 as f32);
+            camera.yaw = yaw.to_radians();
+            camera.pitch = (if bank || tall { -8.0f32 } else { -24.0 }).to_radians();
+            // Narrower than the player's 95 degrees, as a loupe is: at 95 a
+            // fern two steps off is fifty pixels tall.
+            camera.fov_y_radians = if bank { settings.fov_degrees } else { 50.0f32 }.to_radians();
+            let sky = Sky::new(0.45, 900.0);
+            let frame = super::offscreen_repro::draw_scene(
+                device, queue, &textures, &settings, &camera, &sky, &meshed, VIEW, &shader, None, None, false, settings.msaa,
+            );
+            image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+        }
+        sheet.save(format!("{out}/alone_{name}_{tag}.png")).expect("write png");
+        println!("wrote alone_{name}_{tag}.png");
+    }
+}

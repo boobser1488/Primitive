@@ -38,7 +38,6 @@ use serde::Deserialize;
 use primitive_shared::types::{is_cross, is_flat, is_item, BlockId, ALL_BLOCK_IDS};
 
 use crate::engine::item_model::ItemModel;
-use crate::engine::plant_model::Dabs;
 use crate::engine::relief::{self, Hung, Relief};
 
 /// How many stages of cracks the breaking overlay has: `break.0.png`
@@ -173,9 +172,6 @@ pub struct FaceLayers {
     /// One layer per block kind that can wear moss, zero for the rest.
     /// See `mossy`.
     mossy: std::sync::Arc<[u32]>,
-    /// The colours a shaped plant's flowers and stalks are painted with,
-    /// read off its pictures. See `dabs`.
-    dabs: DabTable,
     /// Which layers are the top of open ground, a bit a layer. See
     /// `is_ground`.
     ground: std::sync::Arc<[u64]>,
@@ -936,67 +932,7 @@ pub(crate) fn embedded_hung() -> HungTable {
         .clone()
 }
 
-/// One [`Dabs`] per block kind, `None` for every plant that is not drawn as
-/// a shape with flowers or berries. Shared like [`Reliefs`].
-pub type DabTable = std::sync::Arc<[Option<Dabs>]>;
-
-/// Whether a plant's shape is painted with colours off its pictures
-/// (`plant_model::Dabs`), and whether what it reads there is fruit: a head
-/// of flowers or a cone reads anything that is not leaf, a shrub and a
-/// cloudberry only what is bright enough to be a berry.
-///
-/// By kind, asking the shape of the plant's upper half where it has one:
-/// that is the half that flowers.
-fn dabbed(block_id: BlockId) -> Option<bool> {
-    use primitive_shared::plant_form::{form, Form, Head};
-    use primitive_shared::types::{is_tall_plant, PLANT_TOP};
-    let id = if is_tall_plant(block_id) { block_id | PLANT_TOP } else { block_id };
-    match form(id) {
-        Form::Head(Head::Berry) | Form::Clump(_) => Some(true),
-        Form::Head(_) => Some(false),
-        _ => None,
-    }
-}
-
-/// The dabs of the pictures built into the game, for the tables that load no
-/// pictures -- so a mesh test of a poppy draws the poppy's head.
-pub(crate) fn embedded_dabs() -> DabTable {
-    static EMBEDDED: std::sync::OnceLock<DabTable> = std::sync::OnceLock::new();
-    EMBEDDED
-        .get_or_init(|| {
-            let config: BlocksToml =
-                toml::from_str(crate::embedded::BLOCKS_TOML).expect("the built-in blocks.toml parses");
-            let resolution = config.resolution.clamp(1, 512);
-            let max = ALL_BLOCK_IDS.iter().map(|&(id, _)| id).max().unwrap_or(0);
-            let mut dabs: Vec<Option<Dabs>> = vec![None; max as usize + 1];
-            for &(block_id, name) in ALL_BLOCK_IDS {
-                let Some(fruit) = dabbed(block_id) else { continue };
-                let picture = |face: usize| {
-                    config
-                        .textures
-                        .get(name)
-                        .and_then(|spec| spec.for_face(face))
-                        .and_then(crate::embedded::texture)
-                        .and_then(|bytes| decode(bytes, resolution).ok())
-                };
-                if let (Some(bloom), Some(leaves)) = (picture(FACE_TOP), picture(FACE_EAST)) {
-                    dabs[block_id as usize] = Some(Dabs::read(&bloom, &leaves, fruit));
-                }
-            }
-            std::sync::Arc::from(dabs)
-        })
-        .clone()
-}
-
 impl FaceLayers {
-    /// The colours a shaped plant is painted with (`plant_model::Dabs`):
-    /// nothing found, for a plant whose pictures hold no flower.
-    #[inline]
-    pub fn dabs(&self, block_id: BlockId) -> Dabs {
-        let kind = primitive_shared::types::block_kind(block_id);
-        self.dabs.get(kind as usize).copied().flatten().unwrap_or_default()
-    }
-
     /// A thing a drying rack hangs, as its picture shapes it, if the rack
     /// hangs it at all. See `relief::Hung`.
     #[inline]
@@ -1065,7 +1001,6 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
-            dabs: embedded_dabs(),
             ground: std::sync::Arc::from(Vec::new()),
             turf_cuts: [0; 2],
         }
@@ -1093,7 +1028,6 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
-            dabs: embedded_dabs(),
             ground: std::sync::Arc::from(Vec::new()),
             turf_cuts: [0; 2],
         }
@@ -1125,7 +1059,6 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
-            dabs: embedded_dabs(),
             ground: std::sync::Arc::from(Vec::new()),
             turf_cuts: [0; 2],
         }
@@ -1981,8 +1914,6 @@ pub struct TextureManager {
     /// One layer per block kind that can wear moss; zero for the rest. See
     /// `FaceLayers::mossy`.
     mossy_layers: Vec<u32>,
-    /// The colours of the shaped plants, by block kind. See `FaceLayers::dabs`.
-    dabs: DabTable,
 }
 
 impl TextureManager {
@@ -2168,19 +2099,6 @@ impl TextureManager {
                 hung[block_id as usize] = images.get(layer).map(Hung::from_image);
             }
         }
-        // The colours a shaped plant's flowers and stalks wear, off the very
-        // pictures the atlas holds -- the bloom off its top, the green off its
-        // side -- so a picture somebody redraws re-colours its head too.
-        let mut dabs: Vec<Option<Dabs>> = vec![None; max_block_id as usize + 1];
-        for &(block_id, _) in ALL_BLOCK_IDS {
-            let Some(fruit) = dabbed(block_id) else { continue };
-            let row = block_id as usize * SLOTS;
-            let (top, side) = (face_layers[row + FACE_TOP] as usize, face_layers[row + FACE_EAST] as usize);
-            if let (Some(bloom), Some(leaves)) = (images.get(top), images.get(side)) {
-                dabs[block_id as usize] = Some(Dabs::read(bloom, leaves, fruit));
-            }
-        }
-
         // The breaking overlay, last: five stages of cracks laid over
         // whatever block is being mined. They live in the same array as
         // everything else, so drawing them needs no second texture, no
@@ -2527,7 +2445,6 @@ impl TextureManager {
             reliefs: std::sync::Arc::from(reliefs),
             hung: std::sync::Arc::from(hung),
             mossy_layers,
-            dabs: std::sync::Arc::from(dabs),
         })
     }
 
@@ -2585,7 +2502,6 @@ impl TextureManager {
             reliefs: self.reliefs.clone(),
             hung: self.hung.clone(),
             mossy: self.mossy_layers.clone().into(),
-            dabs: self.dabs.clone(),
             ground: std::sync::Arc::from(Vec::new()),
             turf_cuts: [0; 2],
         }

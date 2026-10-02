@@ -266,17 +266,11 @@ stone_pickaxe = "tools/stone_pickaxe.png"
 # crossed planes -- see `is_cross`. The berry bush and the picked one
 # share everything but the berries, which is what makes a bush you have
 # stripped read as the same plant rather than as a different one.
-# **A bush is a heap of small cubes** (`plant_form::Form::Clump`): each cube
-# wears the `side` picture, the hedge's own leaves, one texel a sixteenth,
-# and the berries are dabs of the `top` picture's red (`plant_model::Dabs`).
-# The top stays what the cross drew and the icon wears. No layer: the leaves
-# are the hedge's.
-berry_bush = { top = "plants/berry_bush.png", side = "plants/bush_leaves.png", item = "plants/berry_bush.png" }
-bare_bush = { top = "plants/bare_bush.png", side = "plants/bush_leaves.png", item = "plants/bare_bush.png" }
+berry_bush = "plants/berry_bush.png"
+bare_bush = "plants/bare_bush.png"
 mushroom = "food/mushroom.png"
 reeds = "plants/reeds.png"
-# A flower's head is boxes on stalks (`plant_form::Head`) over its leaves:
-# the `side` is the leaves, the head's colours are read off `top`.
+# A flower out of its season wears its leaves, the `side` (see below).
 flower = { top = "plants/flower.png", side = "plants/flower_leaves.png", item = "plants/flower.png" }
 # The wild plants (`types::BLOCK_FIREWEED`). A tall plant is one row for its
 # two cells: the lower half and a shoot wear `side`, the upper half `top`
@@ -293,14 +287,14 @@ nettle = { top = "plants/nettle_top.png", side = "plants/nettle.png" }
 # Bracken's upper half is fronds (`plant_form::Form::Fern`): its `top` is the
 # one frond the fern spreads, not the whole fern.
 bracken = { top = "plants/fern_frond.png", side = "plants/bracken.png" }
-bilberry = { top = "plants/bilberry.png", side = "plants/bilberry_foliage.png", item = "plants/bilberry.png" }
-bilberry_bare = { top = "plants/bilberry_bare.png", side = "plants/bilberry_foliage.png", item = "plants/bilberry_bare.png" }
+bilberry = "plants/bilberry.png"
+bilberry_bare = "plants/bilberry_bare.png"
 strawberry = "plants/strawberry.png"
 strawberry_bare = "plants/strawberry_bare.png"
 plantain = "plants/plantain.png"
-# A fern is drawn as its fronds (`plant_form::Form::Fern`), each a strip of
-# the one frond in `side`; the whole fern is the cross past the near line and
-# the icon.
+# A fern is drawn as its fronds (`plant_form::Form::Fern`), each a rib with
+# the two halves of the one frond in `side` hanging off it, as a palm's are;
+# the whole fern is the cross past the near line and the icon.
 fern = { top = "plants/fern.png", side = "plants/fern_frond.png", item = "plants/fern.png" }
 sundew = "plants/sundew.png"
 # The second round (`types::BLOCK_TUMBLEWEED`). Every picture a recolour or a
@@ -314,11 +308,11 @@ sundew = "plants/sundew.png"
 # berry bush -- the same bare twigs, no layer.
 tumbleweed = "plants/tumbleweed.png"
 lichen = "plants/lichen.png"
-heather = { top = "plants/heather.png", side = "plants/heather_foliage.png", item = "plants/heather.png" }
-rosehip_bush = { top = "plants/rosehip_bush.png", side = "plants/bush_leaves.png", item = "plants/rosehip_bush.png" }
-rosehip_bare = { top = "plants/bare_bush.png", side = "plants/bush_leaves.png", item = "plants/bare_bush.png" }
+heather = "plants/heather.png"
+rosehip_bush = "plants/rosehip_bush.png"
+rosehip_bare = "plants/bare_bush.png"
 rosehips = "food/rosehips.png"
-yarrow = { top = "plants/yarrow.png", side = "plants/flower_leaves.png", item = "plants/yarrow.png" }
+yarrow = "plants/yarrow.png"
 thistle = "plants/thistle.png"
 poppy = { top = "plants/poppy.png", side = "plants/flower_leaves.png", item = "plants/poppy.png" }
 cornflower = { top = "plants/cornflower.png", side = "plants/flower_leaves.png", item = "plants/cornflower.png" }
@@ -327,17 +321,17 @@ buttercup = { top = "plants/buttercup.png", side = "plants/flower_leaves.png", i
 # The third round (`types::BLOCK_HIGH_GRASS`). High grass is one picture drawn
 # thirty-two tall and cut in two, so its blades run through the seam. Hop's
 # bine wanders and comes back to the same column, so its cells stack into one
-# rope; its last cell wears the tip (`bottom`). The shrubs wear foliage on
-# their cubes and their flowers off `top`, as the bush does above. Sixteen
-# layers for nine blocks and the old plants' new shapes.
+# rope; its last cell wears the tip (`bottom`). The rest are crosses of one
+# picture each: the shrubs once wore foliage pictures of their own on heaps of
+# cubes, and those five layers went with the cubes (`plant_form`).
 high_grass = { top = "plants/high_grass_top.png", side = "plants/high_grass.png", item = "plants/high_grass_top.png" }
 hop = { top = "plants/hop_bine.png", side = "plants/hop_bine.png", bottom = "plants/hop_tip.png", item = "plants/hop_bine.png" }
-wormwood = { top = "plants/wormwood.png", side = "plants/wormwood_foliage.png", item = "plants/wormwood.png" }
-horsetail = { top = "plants/horsetail.png", side = "plants/horsetail_stems.png", item = "plants/horsetail.png" }
-cloudberry = { top = "plants/cloudberry.png", side = "plants/cloudberry_leaves.png", item = "plants/cloudberry.png" }
-cloudberry_bare = { top = "plants/cloudberry_leaves.png", side = "plants/cloudberry_leaves.png", item = "plants/cloudberry_leaves.png" }
+wormwood = "plants/wormwood.png"
+horsetail = "plants/horsetail.png"
+cloudberry = "plants/cloudberry.png"
+cloudberry_bare = "plants/cloudberry_leaves.png"
 cloudberries = "food/cloudberries.png"
-camelthorn = { top = "plants/camelthorn.png", side = "plants/camelthorn_foliage.png", item = "plants/camelthorn.png" }
+camelthorn = "plants/camelthorn.png"
 # Forest moss lies flat, and is the mossy stone's own moss (`EXTRA_TEXTURES`).
 forest_moss = "plants/moss_patch.png"
 

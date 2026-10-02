@@ -9712,9 +9712,9 @@ pub(crate) fn cross_face_in(id: BlockId, season: Option<primitive_shared::season
 }
 
 /// **A plant drawn in its own shape** (`plant_model`), if it has one: the
-/// pictures and the colours it is painted with, what hangs over and under a
-/// bine, and whether a flower is out of its season. `false` for a plant drawn
-/// as a cross, which is then drawn by `cross_block` as it always was.
+/// pictures it is painted with and what hangs over and under a bine. `false`
+/// for a plant drawn as a cross, which is then drawn by `cross_block` as it
+/// always was.
 #[allow(clippy::too_many_arguments)]
 fn shaped_plant(
     cache: &Neighbourhood,
@@ -9730,35 +9730,26 @@ fn shaped_plant(
     use crate::engine::plant_model::{emit, shape, Art, Hanging};
     use crate::engine::texture::{FACE_BOTTOM, FACE_EAST, FACE_TOP};
     use primitive_shared::plant_form::{form, Form};
-    use primitive_shared::types::{block_kind, is_flower, is_in_bloom, is_plant_top, BLOCK_HOP};
+    use primitive_shared::types::{block_kind, is_plant_top, BLOCK_HOP};
     let form = form(id);
     if form == Form::Cross {
         return false;
     }
     let y = at_world[1];
-    // **A flower out of its season is its leaves**, as the cross was
-    // (`cross_face_in`): the head is left off and the stalks stay.
-    let mut dabs = textures.dabs(id);
-    if is_flower(id) && cache.season.is_some_and(|season| !is_in_bloom(id, season)) {
-        dabs.blooms = 0;
-    }
     let mut hanging = Hanging::default();
     if block_kind(id) == BLOCK_HOP {
         hanging.continues_below = block_kind(cache.block_near(cell, y, 0, -1, 0)) == BLOCK_HOP;
         hanging.cells_above = (1..=4).take_while(|&up| block_kind(cache.block_near(cell, y, 0, up, 0)) == BLOCK_HOP).count() as u8;
     }
-    let Some(drawn) = shape(at_world, id, form, &dabs, hanging) else {
+    let Some(drawn) = shape(at_world, id, form, hanging) else {
         return false;
     };
     // The frond of a bracken is its upper half's own picture; every other
     // shape wears its row's side.
     let shape_face = if is_plant_top(id) && matches!(form, Form::Fern(_)) { FACE_TOP } else { FACE_EAST };
     let art = Art {
-        leaves: textures.layer_for_face(id, FACE_EAST),
         shape: textures.layer_for_face(id, shape_face),
-        bloom: textures.layer_for_face(id, FACE_TOP),
         tip: textures.layer_for_face(id, FACE_BOTTOM),
-        dabs,
         tint,
     };
     let light = cache.light_near(cell, y, 0, 0, 0);
@@ -9766,9 +9757,6 @@ fn shaped_plant(
     // its reach is counted from there, so the strands of one bine swing as
     // one rope (`Root::Top`).
     let sway = (form == Form::Vine).then_some(Root::Top { height: 1.0 + f32::from(hanging.cells_above) });
-    if drawn.cross {
-        cross_block(at_world, at, id, art.leaves, light, tint, vertices, sprites);
-    }
     emit(&drawn, at, &art, light, sway, vertices, sprites);
     true
 }
