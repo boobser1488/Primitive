@@ -1929,7 +1929,6 @@ fn run(
                         net.is_none() || paused,
                         widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale()),
                         &mut menu,
-                        &mut death,
                         &mut chest_screen,
                         &mut station_screen,
                         &mut inventory_screen,
@@ -2344,7 +2343,7 @@ fn run(
                                     health = survival_defaults::MAX;
                                     max_health = survival_defaults::MAX;
                                     recent_health = survival_defaults::MAX;
-                                    death.close();
+                                    death.reset();
                                     was_dead = false;
                                     // **...and everything the server only
                                     // mentions when it changes.** Asleep,
@@ -4154,7 +4153,6 @@ fn place_cursor(
     in_menu: bool,
     layout: widgets::Layout,
     menu: &mut Menu,
-    death: &mut death::DeathScreen,
     chest_screen: &mut chest_screen::ChestScreen,
     station_screen: &mut station_screen::StationScreen,
     inventory_screen: &mut inventory_screen::InventoryScreen,
@@ -4162,8 +4160,6 @@ fn place_cursor(
     let into = |scale| at.map(|point| layout.hit(point, scale));
     if in_menu {
         menu.set_cursor(at);
-    } else if death.is_open() {
-        death.set_cursor(into(death::grow_by(layout)));
     } else if station_screen.is_open() {
         station_screen.set_cursor(into(station_screen.grow_by(layout)));
     } else if chest_screen.is_open() {

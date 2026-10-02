@@ -637,6 +637,11 @@ pub fn build(
         );
         *ui_vertices = painter.into_vertices();
     }
+    // **The white of coming back**, over the HUD and any
+    // loading bar alike: the player is alive again, so
+    // every screen under it is back, and the white is
+    // the light returning to all of it. See `ui::death`.
+    death.flash_into(graphics.textures.font, ui_vertices);
     if let Some(info) = info
         .as_ref()
         .filter(|_| debug_stats.console_enabled && debug_panel_allowed)

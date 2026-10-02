@@ -1541,7 +1541,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::YouDied,      en: "YOU DIED",     simple: "YOU DIED",   ru: "ВЫ ПОГИБЛИ", pl: "ZGINĄŁEŚ" },
     Line { msg: Msg::LeaveWorld,   en: "LEAVE WORLD",  simple: "LEAVE THE WORLD", ru: "ПОКИНУТЬ МИР", pl: "OPUŚĆ ŚWIAT" },
     Line { msg: Msg::QuitToMenu,   en: "QUIT TO MENU", simple: "BACK TO MENU", ru: "ВЫЙТИ В МЕНЮ", pl: "WYJDŹ DO MENU" },
-    Line { msg: Msg::DeathHelp,    en: "R RESPAWN    ESC MENU", simple: "R START AGAIN    ESC MENU", ru: "R ВОЗРОДИТЬСЯ    ESC МЕНЮ", pl: "R ODRODŹ SIĘ    ESC MENU" },
+    Line { msg: Msg::DeathHelp,    en: "PRESS ANY KEY TO CONTINUE", simple: "PRESS ANY KEY TO GO ON", ru: "НАЖМИТЕ ЛЮБУЮ КНОПКУ, ЧТОБЫ ПРОДОЛЖИТЬ", pl: "NACIŚNIJ DOWOLNY KLAWISZ, ABY KONTYNUOWAĆ" },
 
     // No `BELT`. The pack screen dropped the word first -- "the strip is
     // the whole label", see `inventory_screen::build_into` -- and the
@@ -1663,7 +1663,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::WorldFormHelpTouch, en: "tap a field to fill it   CREATE when you are done", simple: "tap a box   then CREATE", ru: "коснитесь поля   потом СОЗДАТЬ", pl: "dotknij pola   potem UTWÓRZ" },
     Line { msg: Msg::ConfirmHelpTouch, en: "tap YES or NO", simple: "tap YES or NO", ru: "коснитесь ДА или НЕТ", pl: "dotknij TAK lub NIE" },
     Line { msg: Msg::ServerFormHelpTouch, en: "tap a field to fill it   SAVE when you are done", simple: "tap a box   then SAVE", ru: "коснитесь поля   потом СОХРАНИТЬ", pl: "dotknij pola   potem ZAPISZ" },
-    Line { msg: Msg::DeathHelpTouch, en: "TAP RESPAWN", simple: "TAP START AGAIN", ru: "КОСНИТЕСЬ, ЧТОБЫ ВОЗРОДИТЬСЯ", pl: "DOTKNIJ, BY SIĘ ODRODZIĆ" },
+    Line { msg: Msg::DeathHelpTouch, en: "TAP THE SCREEN TO CONTINUE", simple: "TAP TO GO ON", ru: "КОСНИТЕСЬ ЭКРАНА, ЧТОБЫ ПРОДОЛЖИТЬ", pl: "DOTKNIJ EKRANU, ABY KONTYNUOWAĆ" },
     Line { msg: Msg::ChestHint2Touch, en: "hold to send it across  |  tap outside to close", simple: "hold to send it over  |  tap outside to close", ru: "удерживайте, чтобы переложить  |  коснитесь снаружи, чтобы закрыть", pl: "przytrzymaj, by przełożyć  |  dotknij obok, by zamknąć" },
     Line { msg: Msg::ChestHint2,   en: "shift click sends it across  |  esc closes", simple: "shift click sends it over  |  esc closes", ru: "shift+клик перекладывает  |  esc закрывает", pl: "shift+klik przekłada  |  esc zamyka" },
     // The rest of the keyboard-only lines, in the version a phone can

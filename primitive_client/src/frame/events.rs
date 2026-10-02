@@ -226,7 +226,6 @@ pub fn touch_to_event(
             net.is_none() || paused,
             widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale()),
             menu,
-            death,
             chest_screen,
             station_screen,
             inventory_screen,
@@ -947,11 +946,19 @@ pub fn on_key(
                     debug_stats.toggle_console()
                 }
                 (_, Some(keybinds::Action::ToggleHud)) => *hud_hidden = !*hud_hidden,
-                (_, Some(keybinds::Action::Respawn))
-                    if death.is_open() =>
-                {
-                    if let Some(net) = net {
-                        net.send(ClientMessage::Respawn);
+                // **Any key continues** -- the screen has
+                // one thing on it to do (`ui::death`). Escape
+                // is not "any key": it was matched above and
+                // opens the pause menu, which is the way out
+                // of the world now that the screen has no
+                // LEAVE. Refused until the screen is armed, so
+                // the key held when the blow landed is not
+                // read as the answer, and refused on repeat.
+                _ if death.is_open() => {
+                    if death.takes_input() && !repeat {
+                        if let Some(net) = net {
+                            net.send(ClientMessage::Respawn);
+                        }
                     }
                 }
                 // ...and on the ground the same key lets go:
@@ -963,32 +970,6 @@ pub fn on_key(
                 {
                     if let Some(net) = net {
                         net.send(ClientMessage::Respawn);
-                    }
-                }
-                // The death screen's buttons, from the
-                // keyboard. Every other screen in the
-                // game can be driven without the mouse,
-                // and the one that arrives uninvited is
-                // the worst one to make an exception of.
-                (KeyCode::ArrowUp, _) if death.is_open() => {
-                    death.move_focus(-1)
-                }
-                (KeyCode::ArrowDown, _) if death.is_open() => {
-                    death.move_focus(1)
-                }
-                (KeyCode::Enter | KeyCode::NumpadEnter, _)
-                    if death.is_open() =>
-                {
-                    match death.focused() {
-                        Some(death::Choice::Respawn) => {
-                            if let Some(net) = net {
-                                net.send(ClientMessage::Respawn);
-                            }
-                        }
-                        Some(death::Choice::LeaveWorld) => {
-                            return Some(Action::LeaveWorld);
-                        }
-                        None => {}
                     }
                 }
                 // **Dead hands hold nothing.** See
@@ -1397,22 +1378,16 @@ pub fn on_mouse_button(
     // else does. A dead player has nothing else to
     // click on, and the world behind is not theirs to
     // touch until they are back in it.
+    //
+    // **Any button, anywhere** -- and a tap on a phone
+    // arrives here as one -- once the screen is armed
+    // (`DeathScreen::takes_input`): the click of the
+    // swing that was going on when the player died is
+    // not the answer to a screen they have not seen.
     if death.is_open() && net.is_some() && !paused {
-        if button == MouseButton::Left {
-            match death.click() {
-                Some(death::Choice::Respawn) => {
-                    if let Some(net) = net {
-                        net.send(ClientMessage::Respawn);
-                    }
-                }
-                // Straight through the pause menu's own
-                // path, so leaving from here saves and
-                // tears down exactly as leaving from
-                // there does.
-                Some(death::Choice::LeaveWorld) => {
-                    return Some(Action::LeaveWorld);
-                }
-                None => {}
+        if death.takes_input() {
+            if let Some(net) = net {
+                net.send(ClientMessage::Respawn);
             }
         }
         return None;
