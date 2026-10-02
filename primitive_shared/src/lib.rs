@@ -98,6 +98,7 @@ pub mod pitfall;
 mod progression;
 pub mod protocol;
 pub mod form;
+pub mod placenames;
 pub mod secure;
 pub mod quality;
 pub mod rack;

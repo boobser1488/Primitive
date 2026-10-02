@@ -522,6 +522,7 @@ impl Scenario {
                 welcome.scale,
                 size,
             )
+            .landed_at_if(welcome.landing)
             .wrap();
         }
         let spawn = DVec3::new(welcome.spawn.0, welcome.spawn.1, welcome.spawn.2);

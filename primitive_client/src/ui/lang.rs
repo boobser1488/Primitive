@@ -126,6 +126,19 @@ impl Language {
         Self::ALL[(((at + delta) % count + count) % count) as usize]
     }
 
+    /// Which way this language spells an invented place name. See
+    /// `primitive_shared::placenames`, which cannot know the interface's
+    /// own type.
+    pub fn tongue(self) -> primitive_shared::placenames::Tongue {
+        use primitive_shared::placenames::Tongue;
+        match self {
+            Language::English => Tongue::English,
+            Language::SimpleEnglish => Tongue::Simple,
+            Language::Russian => Tongue::Russian,
+            Language::Polish => Tongue::Polish,
+        }
+    }
+
     /// What this language calls `msg`.
     pub fn text(self, msg: Msg) -> &'static str {
         let row = STRINGS
@@ -239,6 +252,44 @@ pub enum Msg {
     /// The button beside the seed box that rolls one into it now, so the
     /// player sees the number before the world is made from it.
     RollSeed,
+    // The view from orbit: `ui::orbit`.
+    OrbitTitle,
+    OrbitHint,
+    OrbitHintTouch,
+    OrbitForming,
+    OrbitNaming,
+    OrbitLand,
+    OrbitSkip,
+    OrbitPickLand,
+    OrbitAtSea,
+    OrbitIsland,
+    OrbitFreezing,
+    OrbitCold,
+    OrbitMild,
+    OrbitWarm,
+    OrbitHot,
+    OrbitParched,
+    OrbitDry,
+    OrbitSomeRain,
+    OrbitWet,
+    OrbitSoaked,
+    OrbitNorth,
+    OrbitSouth,
+    OrbitOnEquator,
+    OrbitWalkUnderHour,
+    OrbitWalkFrom,
+    OrbitHour,
+    OrbitHours,
+    OrbitDay,
+    OrbitDays,
+    OrbitNearby,
+    OrbitNearSea,
+    OrbitNearMountains,
+    OrbitNearForest,
+    OrbitNearDesert,
+    OrbitNearIce,
+    OrbitNearMarsh,
+    OrbitNearGrass,
     WorldFormHelp,
     /// The same hint for a screen with no keyboard on it.
     WorldFormHelpTouch,
@@ -1287,6 +1338,47 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::MinutesLeft,  en: "min left",     simple: "min to go",  ru: "мин осталось", pl: "min zostało" },
     Line { msg: Msg::SeedHelp,     en: "the seed decides the terrain -- leave it empty for a new one", simple: "this number shapes the land -- leave it empty for a surprise", ru: "сид задаёт рельеф -- оставьте пустым, и будет новый", pl: "ziarno decyduje o terenie -- puste da nowy świat" },
     Line { msg: Msg::SeedRandom,   en: "random",       simple: "any",          ru: "случайное",    pl: "losowe" },
+    // The view from orbit. The walk is reckoned in `orbit::from_the_equator`
+    // from the planet's own size; "{}" is the number.
+    Line { msg: Msg::OrbitTitle,   en: "WHERE TO LAND", simple: "PICK WHERE TO START", ru: "ГДЕ ВЫСАДИТЬСЯ", pl: "GDZIE WYLĄDOWAĆ" },
+    Line { msg: Msg::OrbitHint,    en: "drag to turn the planet   wheel to come closer   click the land", simple: "drag to turn   wheel to look closer   click on land", ru: "тяните, чтобы повернуть   колесо приближает   щёлкните по суше", pl: "przeciągnij, by obrócić   kółko przybliża   kliknij ląd" },
+    Line { msg: Msg::OrbitHintTouch, en: "drag to turn   pinch to come closer   tap the land", simple: "drag to turn   pinch to look closer   tap on land", ru: "проведите, чтобы повернуть   щипок приближает   коснитесь суши", pl: "przesuń, by obrócić   uszczypnij, by przybliżyć   dotknij lądu" },
+    Line { msg: Msg::OrbitForming, en: "the planet is forming... {}%", simple: "making the planet... {}%", ru: "планета складывается... {}%", pl: "planeta się tworzy... {}%" },
+    Line { msg: Msg::OrbitNaming,  en: "naming the lands...", simple: "giving the lands names...", ru: "земли получают имена...", pl: "lądy dostają nazwy..." },
+    Line { msg: Msg::OrbitLand,    en: "LAND HERE",     simple: "START HERE",   ru: "ВЫСАДИТЬСЯ",  pl: "WYLĄDUJ TU" },
+    Line { msg: Msg::OrbitSkip,    en: "ANYWHERE",      simple: "YOU PICK",     ru: "КУДА УГОДНО", pl: "GDZIEKOLWIEK" },
+    Line { msg: Msg::OrbitPickLand, en: "pick a place on the land", simple: "touch the land to pick a place", ru: "выберите место на суше", pl: "wybierz miejsce na lądzie" },
+    Line { msg: Msg::OrbitAtSea,   en: "that is open sea: pick land", simple: "that is the sea: pick land", ru: "там открытое море: выберите сушу", pl: "tam jest otwarte morze: wybierz ląd" },
+    Line { msg: Msg::OrbitIsland,  en: "an island",     simple: "a small island", ru: "остров",    pl: "wyspa" },
+    Line { msg: Msg::OrbitFreezing, en: "freezing",     simple: "very cold",    ru: "мороз",       pl: "mróz" },
+    Line { msg: Msg::OrbitCold,    en: "cold",          simple: "cold",         ru: "холодно",     pl: "zimno" },
+    Line { msg: Msg::OrbitMild,    en: "mild",          simple: "not hot, not cold", ru: "умеренно", pl: "umiarkowanie" },
+    Line { msg: Msg::OrbitWarm,    en: "warm",          simple: "warm",         ru: "тепло",       pl: "ciepło" },
+    Line { msg: Msg::OrbitHot,     en: "hot",           simple: "hot",          ru: "жарко",       pl: "gorąco" },
+    Line { msg: Msg::OrbitParched, en: "almost no rain", simple: "almost no rain", ru: "дождей почти нет", pl: "prawie bez deszczu" },
+    Line { msg: Msg::OrbitDry,     en: "dry",           simple: "little rain",  ru: "сухо",        pl: "sucho" },
+    Line { msg: Msg::OrbitSomeRain, en: "some rain",    simple: "some rain",    ru: "дожди бывают", pl: "trochę deszczu" },
+    Line { msg: Msg::OrbitWet,     en: "wet",           simple: "a lot of rain", ru: "сыро",       pl: "wilgotno" },
+    Line { msg: Msg::OrbitSoaked,  en: "rain most days", simple: "rain most days", ru: "дождь почти каждый день", pl: "deszcz prawie codziennie" },
+    Line { msg: Msg::OrbitNorth,   en: "{}° north of the equator", simple: "{}° north of the middle line", ru: "{}° к северу от экватора", pl: "{}° na północ od równika" },
+    Line { msg: Msg::OrbitSouth,   en: "{}° south of the equator", simple: "{}° south of the middle line", ru: "{}° к югу от экватора", pl: "{}° na południe od równika" },
+    Line { msg: Msg::OrbitOnEquator, en: "on the equator", simple: "on the middle line", ru: "на экваторе", pl: "na równiku" },
+    Line { msg: Msg::OrbitWalkUnderHour, en: "under an hour", simple: "less than an hour", ru: "меньше часа", pl: "niecała godzina" },
+    Line { msg: Msg::OrbitWalkFrom, en: "that is {} on foot", simple: "that is {} walking", ru: "это {} пешком", pl: "to {} pieszo" },
+    Line { msg: Msg::OrbitHour,    en: "hour",          simple: "hour",         ru: "час",         pl: "godzina" },
+    Line { msg: Msg::OrbitHours,   en: "hours",         simple: "hours",        ru: "часа",        pl: "godziny" },
+    Line { msg: Msg::OrbitDay,     en: "day",           simple: "day",          ru: "день",        pl: "dzień" },
+    Line { msg: Msg::OrbitDays,    en: "days",          simple: "days",         ru: "дня",         pl: "dni" },
+    // What the overview has round the mark, a day's walk out: true of the
+    // overview's cells, which is all the panel claims (`orbit::nearby`).
+    Line { msg: Msg::OrbitNearby,  en: "within a day's walk:", simple: "a day's walk away:", ru: "в дне пути:", pl: "dzień drogi stąd:" },
+    Line { msg: Msg::OrbitNearSea, en: "the sea",       simple: "the sea",      ru: "море",        pl: "morze" },
+    Line { msg: Msg::OrbitNearMountains, en: "mountains", simple: "mountains",  ru: "горы",        pl: "góry" },
+    Line { msg: Msg::OrbitNearForest, en: "forest",     simple: "trees",        ru: "лес",         pl: "las" },
+    Line { msg: Msg::OrbitNearDesert, en: "desert",     simple: "sand desert",  ru: "пустыня",     pl: "pustynia" },
+    Line { msg: Msg::OrbitNearIce, en: "ice and snow",  simple: "ice and snow", ru: "лёд и снег",  pl: "lód i śnieg" },
+    Line { msg: Msg::OrbitNearMarsh, en: "marshes",     simple: "wet ground",   ru: "болота",      pl: "bagna" },
+    Line { msg: Msg::OrbitNearGrass, en: "open grassland", simple: "open grass", ru: "травяные равнины", pl: "trawiaste równiny" },
     Line { msg: Msg::RollSeed,     en: "ROLL",         simple: "PICK",         ru: "НАУГАД",       pl: "LOSUJ" },
     Line { msg: Msg::WorldFormHelp, en: "tab switches field   enter creates   esc cancels", simple: "tab moves   enter makes it   esc goes back", ru: "tab переключает поле   ввод создаёт   esc отменяет", pl: "tab zmienia pole   enter tworzy   esc anuluje" },
     Line { msg: Msg::NeverPlayed,  en: "never played",  simple: "never played", ru: "не играли", pl: "nigdy nie grano" },
@@ -2168,6 +2260,8 @@ pub struct Counted {
 /// Every word this game ever prints a number in front of.
 #[rustfmt::skip]
 pub const COUNTED: &[Counted] = &[
+    Counted { msg: Msg::OrbitHours, ru: ["час", "часа", "часов"],              pl: ["godzina", "godziny", "godzin"] },
+    Counted { msg: Msg::OrbitDays,  ru: ["день", "дня", "дней"],               pl: ["dzień", "dni", "dni"] },
     Counted { msg: Msg::Chunks,    ru: ["чанк", "чанка", "чанков"],             pl: ["chunk", "chunki", "chunków"] },
     Counted { msg: Msg::Blocks,    ru: ["блок", "блока", "блоков"],             pl: ["blok", "bloki", "bloków"] },
     Counted { msg: Msg::ItemsWord, ru: ["предмет", "предмета", "предметов"],    pl: ["przedmiot", "przedmioty", "przedmiotów"] },

@@ -185,6 +185,14 @@ pub fn touch_to_event(
         {
             return None;
         }
+        // **The globe from orbit takes the finger whole too**, for the
+        // same reason: it is dragged and pinched, and a tap on it is
+        // decided by whether the finger travelled -- which `Pointer` would
+        // swallow. A finger that lands on the panel beside it is not
+        // taken, and presses its buttons the ordinary way.
+        if net.is_none() && menu.orbit_touch(id, phase, at) {
+            return None;
+        }
         // **What the finger turned out to mean.** A press
         // used to be sent through as a mouse button the
         // instant it landed, which decided the question

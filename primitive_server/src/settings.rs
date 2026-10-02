@@ -50,6 +50,14 @@ pub struct ServerSettings {
     /// is the Earth's, which is also the default size of a new planet.
     #[serde(default)]
     pub world_planet: primitive_shared::worldgen::PlanetSize,
+    /// Where the world was landed from orbit, `[degrees north, degrees
+    /// east]`, or nothing for the zone's own landing. Chosen once, when the
+    /// world is made (the client's view from orbit writes it into the
+    /// world's `world.toml`; a dedicated server's owner can write it here
+    /// by hand), and never changed after: it is where the world is cut from
+    /// the planet (`WorldGen::landed_at`), so moving it moves every chunk.
+    #[serde(default)]
+    pub world_landing: Option<(f64, f64)>,
     /// How often the ground moves on its own -- slides, sagging roofs,
     /// quakes (`upheaval::Frequency`). Unlike the four above, a thing that
     /// may be changed under a world with edits in it: it decides what
@@ -290,6 +298,7 @@ impl Default for ServerSettings {
             world_zone: primitive_shared::worldgen::Zone::Temperate,
             world_scale: primitive_shared::worldgen::Scale::Landforms,
             world_planet: primitive_shared::worldgen::PlanetSize::default(),
+            world_landing: None,
             ground_events: primitive_shared::upheaval::Frequency::Rare,
             max_players: 256,
 

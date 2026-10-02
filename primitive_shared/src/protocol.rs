@@ -2517,6 +2517,13 @@ pub enum ServerMessage {
         /// server sends to the copy beside its player with. Appended, on
         /// fifty-nine, which no release speaks.
         planet: Option<crate::worldgen::PlanetSize>,
+        /// Where the owner landed the world from orbit, degrees north and
+        /// east, or `None` for a world laid by its zone's own search: the
+        /// client's generator is cut from the planet at the same place
+        /// (`WorldGen::landed_at`), for the planet's reason -- a generator
+        /// cut elsewhere tints another country's foliage. Appended, on
+        /// fifty-nine, which no release speaks.
+        landing: Option<(f64, f64)>,
     },
     /// The answer to `ClientMessage::AmIAnOperator`.
     ///

@@ -1,0 +1,1161 @@
+//! The view from orbit: a new world's planet, turned with a finger, and
+//! the place on it where the player lands.
+//!
+//! ## A globe of a world that is a cylinder, and why that is honest
+//!
+//! The world closes in longitude and runs pole to pole in latitude, with
+//! latitude linear in `z` (`worldgen::planet`): it is a cylinder, and the
+//! overview it is drawn from is an equirectangular map of it. Three ways to
+//! show that were weighed:
+//!
+//! * **A cylinder**, the true shape. It reads as a tin can: the poles are
+//!   two flat lids, and the polar ice -- the edge of the world, which is
+//!   the thing a player most needs to understand is *far away* -- becomes
+//!   a rim on the screen's edge. Nobody has ever looked at a planet and
+//!   seen that.
+//! * **The flat map.** Honest, readable, and not what was asked for: the
+//!   owner wants the moment of looking down at a world from orbit, and a
+//!   map is a screen of the menu, not a place.
+//! * **A sphere, wrapped with the map** -- chosen. What a player chooses
+//!   here is a latitude and a longitude, and the sphere keeps both exactly:
+//!   every point of the globe is one point of the map and back
+//!   (`project` and `pick` are inverses, and a test says so), and the
+//!   equator, the tropics and the poles are where a player who has seen
+//!   the Earth looks for them. What the sphere gets wrong is *area near
+//!   the poles*: the world is as wide at 80 degrees as at the equator, and
+//!   the globe draws that band small. So the ice looks narrower from orbit
+//!   than it is to walk -- the forgiving direction to be wrong in, and the
+//!   panel's walking time from the equator is computed from the world,
+//!   not from the picture.
+//!
+//! ## Drawn as pixels, on the processor
+//!
+//! The globe is a grid of square cells over its disc, each one a ray from
+//! the eye to the sphere, coloured by the overview cell it lands on, lit,
+//! and run-merged along its row into one quad per run of one colour
+//! (`map_screen` does the same with the land). Two things were refused:
+//! a textured sphere through a new pipeline -- a new shader over the UI's
+//! own and a new texture to keep in step with `AtlasSplit` on a phone,
+//! for one screen of the menu -- and a tessellated mesh with one quad per
+//! map cell, which is thirty thousand quads at the overview's resolution
+//! whether the globe is a thumbnail or the whole screen. A grid of cells
+//! costs what the screen costs, is drawn by the snapshot harness without
+//! a graphics card, and is pixel art, which is what the rest of this game
+//! looks like. The hit test is the same arithmetic as the drawing, run
+//! backwards, so a tap lands where the land is drawn.
+//!
+//! ## The planet forming
+//!
+//! The overview takes seconds on a phone. Its rows are asked for coarse
+//! first (`reveal_order`: every sixteenth row, then every eighth, ...) and
+//! each row not yet read is drawn as the nearest row that has been, so the
+//! planet comes in as broad bands of colour that sharpen into coasts --
+//! under clouds and a terminator, slowly turning. The same picture, done,
+//! is what the world's loading screen shows.
+
+use primitive_shared::placenames::{self, Kind, Label};
+use primitive_shared::worldgen::{Biome, PlanetCell, PlanetSize, Preset, Scale, WorldGen, Zone, WALKING_SPEED};
+
+use crate::ui::lang::{Language, Msg};
+use crate::ui::widgets::{Painter, Rect};
+
+/// **What this screen is painted in**, in one place, so a restyle of the
+/// interface maps it here rather than hunting literals through the file.
+/// The planet's own colours are not here: they are the shared overview
+/// palette (`PlanetCell::colour`).
+pub mod style {
+    /// The space behind the globe.
+    pub const SPACE: [f32; 4] = [0.012, 0.014, 0.03, 1.0];
+    /// The brightest a star is; each is dimmed from it by its own roll.
+    pub const STAR: [f32; 3] = [0.95, 0.95, 1.0];
+    /// The thin ring of sky round the planet, at its strongest.
+    pub const HALO: [f32; 3] = [0.45, 0.62, 0.95];
+    pub const HALO_ALPHA: f32 = 0.55;
+    /// The air the rim is tinted toward.
+    pub const AIR: [f32; 3] = [0.55, 0.72, 1.0];
+    /// Cloud.
+    pub const CLOUD: [f32; 3] = [0.95, 0.96, 0.98];
+    /// A part of the planet not read yet: the dark of a world still
+    /// cooling, so the forming reads as the planet coming into being rather
+    /// than as a picture loading.
+    pub const UNFORMED: [f32; 3] = [0.10, 0.07, 0.09];
+    /// The plate under the hint line.
+    pub const PLATE: [f32; 4] = [0.02, 0.03, 0.06, 0.55];
+    /// The dark a name is outlined in.
+    pub const OUTLINE: [f32; 4] = [0.02, 0.02, 0.03, 0.95];
+    /// The ink of each kind of name.
+    pub const CONTINENT_INK: [f32; 3] = [1.0, 0.95, 0.80];
+    pub const SEA_INK: [f32; 3] = [0.74, 0.88, 1.0];
+    pub const RANGE_INK: [f32; 3] = [0.92, 0.90, 0.86];
+    pub const COUNTRY_INK: [f32; 3] = [1.0, 0.88, 0.66];
+    /// The size of each kind of name, against the screen's label size.
+    pub const CONTINENT_SIZE: f32 = 1.25;
+    pub const SEA_SIZE: f32 = 1.0;
+    pub const OTHER_SIZE: f32 = 0.9;
+    /// The landing cross: dark ink with a light edge, so it reads on sea,
+    /// on sand and on ice alike.
+    pub const MARK_INK: [f32; 4] = [0.08, 0.05, 0.04, 1.0];
+    pub const MARK_EDGE: [f32; 4] = [0.98, 0.96, 0.90, 0.95];
+    /// The forming bar's fill.
+    pub const PROGRESS: [f32; 4] = [0.85, 0.66, 0.30, 1.0];
+    /// The well the bar and the close-up sit in.
+    pub const WELL: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
+}
+
+/// The overview's grid: a cell is about 1.4 degrees, which is the finest
+/// the globe's own cells can show at the size it is drawn, and half the
+/// time of the 360 by 180 the tools draw.
+pub const COLUMNS: usize = 256;
+pub const ROWS: usize = 128;
+/// Rows asked of the generator at once. Small enough that the picture
+/// moves several times a second on a phone; big enough that every core
+/// has a row.
+const BATCH: usize = 8;
+
+/// The order the overview's rows are read in: every sixteenth, then the
+/// ones halfway between, and so on down to every row. Coarse first, so the
+/// whole planet is there in a fifth of the time and only sharpens after.
+pub fn reveal_order(rows: usize) -> Vec<usize> {
+    let mut seen = vec![false; rows];
+    let mut order = Vec::with_capacity(rows);
+    let mut step = 16usize;
+    loop {
+        for row in (step / 2..rows).step_by(step.max(1)) {
+            if !seen[row] {
+                seen[row] = true;
+                order.push(row);
+            }
+        }
+        if step == 1 {
+            break;
+        }
+        step /= 2;
+    }
+    for (row, seen) in seen.iter().enumerate() {
+        if !seen {
+            order.push(row);
+        }
+    }
+    order
+}
+
+/// What the job sends back.
+enum Arrival {
+    Rows(Vec<usize>, Vec<PlanetCell>),
+    Names(Vec<Label>),
+}
+
+/// Which way the globe is turned and how close it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    /// The longitude at the middle of the disc, degrees east.
+    pub longitude: f32,
+    /// The latitude at the middle of the disc: how far the north pole is
+    /// tipped toward the eye.
+    pub latitude: f32,
+    /// One is the whole planet in the area; more is closer.
+    pub zoom: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { longitude: 0.0, latitude: 20.0, zoom: 1.0 }
+    }
+}
+
+/// How close the view can come. Four times is a single country filling the
+/// screen at the Earth's size -- past it the overview's cells are bigger
+/// than the globe's and the picture is only blocks.
+pub const MOST_ZOOM: f32 = 4.0;
+
+/// The disc the globe is drawn in, in interface units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Disc {
+    pub cx: f32,
+    pub cy: f32,
+    pub r: f32,
+}
+
+impl Disc {
+    pub fn in_area(area: Rect, zoom: f32) -> Self {
+        let r = 0.46 * area.width().min(area.height()) * zoom.clamp(1.0, MOST_ZOOM);
+        Self { cx: area.centre_x(), cy: area.centre_y(), r }
+    }
+}
+
+/// A unit vector of the sphere: x east at longitude 90, y north, z toward
+/// longitude 0.
+fn on_sphere(latitude: f32, longitude: f32) -> [f32; 3] {
+    let (la, lo) = (latitude.to_radians(), longitude.to_radians());
+    [la.cos() * lo.sin(), la.sin(), la.cos() * lo.cos()]
+}
+
+/// A point of the sphere turned into the eye's frame: z toward the eye.
+fn to_eye(view: View, p: [f32; 3]) -> [f32; 3] {
+    let (s, c) = (-view.longitude.to_radians()).sin_cos();
+    let (x, z) = (p[0] * c + p[2] * s, -p[0] * s + p[2] * c);
+    let (sp, cp) = view.latitude.to_radians().sin_cos();
+    [x, p[1] * cp - z * sp, p[1] * sp + z * cp]
+}
+
+/// The eye's frame back onto the sphere: `to_eye` undone.
+fn from_eye(view: View, e: [f32; 3]) -> [f32; 3] {
+    let (sp, cp) = view.latitude.to_radians().sin_cos();
+    let (y, z) = (e[1] * cp + e[2] * sp, -e[1] * sp + e[2] * cp);
+    let (s, c) = view.longitude.to_radians().sin_cos();
+    [e[0] * c + z * s, y, -e[0] * s + z * c]
+}
+
+/// Where a place is drawn, and how far it faces the eye (1 is the middle of
+/// the disc, 0 the rim); `None` on the far side.
+pub fn project(disc: Disc, view: View, latitude: f32, longitude: f32) -> Option<((f32, f32), f32)> {
+    let e = to_eye(view, on_sphere(latitude, longitude));
+    (e[2] > 0.0).then_some(((disc.cx + e[0] * disc.r, disc.cy + e[1] * disc.r), e[2]))
+}
+
+/// The place under a point of the screen, or `None` off the globe: the
+/// exact inverse of `project`, and the arithmetic the drawing runs for
+/// every cell.
+pub fn pick(disc: Disc, view: View, at: (f32, f32)) -> Option<(f32, f32)> {
+    let (u, v) = ((at.0 - disc.cx) / disc.r, (at.1 - disc.cy) / disc.r);
+    let d = u * u + v * v;
+    if d > 1.0 {
+        return None;
+    }
+    let p = from_eye(view, [u, v, (1.0 - d).sqrt()]);
+    Some((p[1].clamp(-1.0, 1.0).asin().to_degrees(), p[0].atan2(p[2]).to_degrees()))
+}
+
+/// **The planet turning behind a load**: the globe as it forms -- night
+/// side, clouds, the overview arriving coarse first -- turning on the
+/// load's own clock, with the landing mark if there is one. Over the world
+/// while its first chunks arrive (`frame::interface`) and behind the
+/// connecting screen (`Menu::build_connecting`), so the forming the player
+/// watched from orbit goes on into the world rather than cutting to a bar.
+pub fn paint_loading(p: &mut Painter, orbit: &Orbit, area: Rect, seconds: f32) {
+    let view = View { longitude: wrap_degrees(orbit.view.longitude + seconds * 8.0), latitude: 18.0, zoom: 1.0 };
+    paint_globe(p, orbit, view, seconds, area, Light::FORMING, None, 1.0);
+}
+
+/// The colour a cell is from orbit: the shared palette
+/// (`PlanetCell::colour`), so a change to how the planet looks from above
+/// shows here without this file knowing.
+fn biome_colour(cell: &PlanetCell) -> [f32; 3] {
+    let [r, g, b] = cell.colour();
+    [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0]
+}
+
+/// The colour of a part of the planet not read yet: the dark of a world
+/// still cooling, so the forming reads as the planet coming into being
+/// rather than as a picture loading.
+const UNFORMED: [f32; 3] = style::UNFORMED;
+
+/// The planet's overview as it arrives, and the view of it.
+pub struct Orbit {
+    pub size: PlanetSize,
+    /// Which world in the list the landing is for.
+    pub world: usize,
+    cells: Vec<Option<PlanetCell>>,
+    /// Per row: which row's cells are drawn there -- itself once read, the
+    /// nearest read row before that, `None` while no row is.
+    shown: Vec<Option<usize>>,
+    rows_read: usize,
+    pub labels: Vec<Label>,
+    job: Option<std::sync::mpsc::Receiver<Arrival>>,
+    pub view: View,
+    pub picked: Option<(f32, f32)>,
+    /// Seconds since the screen opened: the clouds' drift and the turning.
+    pub clock: f32,
+    /// Whether anybody has touched the globe yet. Until then it turns on
+    /// its own, which is what says "this can be turned".
+    touched: bool,
+    hold: Option<Hold>,
+    /// Two fingers on the globe: how far apart they were last frame.
+    pinch: Option<f32>,
+    fingers: Vec<(u64, (f32, f32))>,
+    /// Where the globe was last drawn: what the pointer is read against.
+    pub area: Rect,
+}
+
+/// A press on the globe, and whether it has travelled far enough to be a
+/// turn rather than a tap.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    start: (f32, f32),
+    last: (f32, f32),
+    travelled: bool,
+    finger: Option<u64>,
+}
+
+/// How far a press may wander and still be a tap, in interface units. A
+/// fifth of a finger: a thumb landing is never still, and a tap that
+/// turned the globe a degree instead of picking is a tap lost.
+const TAP_SLOP: f32 = 0.03;
+
+impl Orbit {
+    /// The view of a planet, and the job that reads its overview -- on a
+    /// thread of its own, so the menu keeps drawing while it does.
+    pub fn new(world: usize, seed: u32, preset: Preset, zone: Zone, size: PlanetSize) -> Self {
+        let mut orbit = Self::empty(world, size);
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("orbit".into())
+            .spawn(move || {
+                let gen = WorldGen::with_planet(seed, preset, zone, Scale::Planet, size);
+                let order = reveal_order(ROWS);
+                let mut all = vec![None; COLUMNS * ROWS];
+                for batch in order.chunks(BATCH) {
+                    let Some(cells) = gen.planet_overview_rows(COLUMNS, ROWS, batch) else {
+                        return;
+                    };
+                    for (i, &row) in batch.iter().enumerate() {
+                        for column in 0..COLUMNS {
+                            all[row * COLUMNS + column] = Some(cells[i * COLUMNS + column]);
+                        }
+                    }
+                    // The screen is gone: stop reading a planet nobody
+                    // will see.
+                    if send.send(Arrival::Rows(batch.to_vec(), cells)).is_err() {
+                        return;
+                    }
+                }
+                let map = primitive_shared::worldgen::PlanetMap {
+                    columns: COLUMNS,
+                    rows: ROWS,
+                    cells: all.into_iter().map(|c| c.expect("every row was read")).collect(),
+                };
+                let _ = send.send(Arrival::Names(placenames::label_planet(seed, &map)));
+            })
+            .expect("a thread for the orbit");
+        orbit.job = Some(receive);
+        orbit
+    }
+
+    fn empty(world: usize, size: PlanetSize) -> Self {
+        Self {
+            size,
+            world,
+            cells: vec![None; COLUMNS * ROWS],
+            shown: vec![None; ROWS],
+            rows_read: 0,
+            labels: Vec::new(),
+            job: None,
+            view: View::default(),
+            picked: None,
+            clock: 0.0,
+            touched: false,
+            hold: None,
+            pinch: None,
+            fingers: Vec::new(),
+            area: Rect::new(-1.0, -1.0, 1.0, 1.0),
+        }
+    }
+
+    #[cfg(test)]
+    /// A finished overview, handed in whole: for tests and the snapshot
+    /// harness, which have no frame loop to wait on a thread with.
+    pub fn from_map(world: usize, seed: u32, size: PlanetSize, map: &primitive_shared::worldgen::PlanetMap) -> Self {
+        assert_eq!((map.columns, map.rows), (COLUMNS, ROWS), "the orbit reads its own grid");
+        let mut orbit = Self::empty(world, size);
+        let rows: Vec<usize> = (0..ROWS).collect();
+        orbit.take_rows(&rows, &map.cells);
+        orbit.labels = placenames::label_planet(seed, map);
+        orbit
+    }
+
+    #[cfg(test)]
+    /// Only some rows of a finished overview: the planet part-formed, for a
+    /// picture of the forming.
+    pub fn part_formed(world: usize, size: PlanetSize, map: &primitive_shared::worldgen::PlanetMap, rows: usize) -> Self {
+        let mut orbit = Self::empty(world, size);
+        let order: Vec<usize> = reveal_order(ROWS).into_iter().take(rows).collect();
+        let cells: Vec<PlanetCell> =
+            order.iter().flat_map(|&row| (0..COLUMNS).map(move |column| *map.at(column, row))).collect();
+        orbit.take_rows(&order, &cells);
+        orbit
+    }
+
+    fn take_rows(&mut self, rows: &[usize], cells: &[PlanetCell]) {
+        for (i, &row) in rows.iter().enumerate() {
+            for column in 0..COLUMNS {
+                self.cells[row * COLUMNS + column] = Some(cells[i * COLUMNS + column]);
+            }
+            self.rows_read += 1;
+        }
+        // Every row drawn as the nearest row that has been read.
+        let read: Vec<usize> = (0..ROWS).filter(|&row| self.cells[row * COLUMNS].is_some()).collect();
+        for row in 0..ROWS {
+            self.shown[row] = read.iter().copied().min_by_key(|&r| r.abs_diff(row));
+        }
+    }
+
+    /// An orbit of a planet that is all meadow, formed, for the menu's
+    /// tests: no thread and no generator, so a layout test costs nothing.
+    #[cfg(test)]
+    pub fn new_for_test(world: usize) -> Self {
+        let mut orbit = Self::empty(world, PlanetSize::Small);
+        let rows: Vec<usize> = (0..ROWS).collect();
+        let cells: Vec<PlanetCell> = (0..ROWS * COLUMNS)
+            .map(|i| PlanetCell {
+                latitude: 90.0 - ((i / COLUMNS) as f32 + 0.5) * 180.0 / ROWS as f32,
+                longitude: -180.0 + ((i % COLUMNS) as f32 + 0.5) * 360.0 / COLUMNS as f32,
+                height: primitive_shared::worldgen::SEA_LEVEL + 10,
+                land: true,
+                biome: Biome::Plains,
+                temperature: 0.5,
+                rainfall: 0.5,
+            })
+            .collect();
+        orbit.take_rows(&rows, &cells);
+        orbit
+    }
+
+    /// Stops the globe turning on its own, as a first touch does: for a
+    /// view that has been turned to a place on purpose.
+    pub fn hold_still(&mut self) {
+        self.touched = true;
+    }
+
+    /// How much of the overview has been read, nought to one.
+    pub fn progress(&self) -> f32 {
+        self.rows_read as f32 / ROWS as f32
+    }
+
+    /// Whether the whole planet has been read and named.
+    pub fn is_formed(&self) -> bool {
+        self.rows_read >= ROWS && self.job.is_none()
+    }
+
+    /// Takes whatever the job has sent, and moves the clock. Answers whether
+    /// anything changed that the picture shows.
+    pub fn tick(&mut self, dt: f32) -> bool {
+        self.clock += dt;
+        let mut changed = !self.touched;
+        if let Some(job) = &self.job {
+            let mut arrived = Vec::new();
+            let mut finished = false;
+            loop {
+                match job.try_recv() {
+                    Ok(arrival) => arrived.push(arrival),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+            for arrival in arrived {
+                changed = true;
+                match arrival {
+                    Arrival::Rows(rows, cells) => self.take_rows(&rows, &cells),
+                    Arrival::Names(labels) => {
+                        self.labels = labels;
+                        finished = true;
+                    }
+                }
+            }
+            if finished {
+                self.job = None;
+            }
+        }
+        if !self.touched {
+            // A slow turn, a full one a minute: enough to say "this turns",
+            // slow enough to read a coast going by.
+            self.view.longitude = wrap_degrees(self.view.longitude + dt * 6.0);
+        }
+        changed
+    }
+
+    /// The cell a place falls in, if that row has been read (or stands in
+    /// for one that has not).
+    pub fn cell_at(&self, latitude: f32, longitude: f32) -> Option<&PlanetCell> {
+        let row = (((90.0 - latitude) / 180.0 * ROWS as f32) as usize).min(ROWS - 1);
+        let column = ((((longitude + 180.0) / 360.0).rem_euclid(1.0) * COLUMNS as f32) as usize).min(COLUMNS - 1);
+        let row = self.shown[row]?;
+        self.cells[row * COLUMNS + column].as_ref()
+    }
+
+    /// The colour a place is drawn, before light.
+    fn ground_colour(&self, latitude: f32, longitude: f32) -> [f32; 3] {
+        self.cell_at(latitude, longitude).map_or(UNFORMED, biome_colour)
+    }
+
+    /// The continent a place is on, if it is on one with a name: the land
+    /// it stands on walked to the label written on it.
+    pub fn continent_at(&self, latitude: f32, longitude: f32) -> Option<&Label> {
+        let index = |lat: f32, lon: f32| {
+            let row = (((90.0 - lat) / 180.0 * ROWS as f32) as usize).min(ROWS - 1);
+            let column = ((((lon + 180.0) / 360.0).rem_euclid(1.0) * COLUMNS as f32) as usize).min(COLUMNS - 1);
+            row * COLUMNS + column
+        };
+        let solid = |i: usize| self.cells[i].is_some_and(|c| c.land && c.biome != Biome::IceSheet);
+        let start = index(latitude, longitude);
+        if !solid(start) {
+            return None;
+        }
+        let owners: Vec<(usize, &Label)> = self
+            .labels
+            .iter()
+            .filter(|l| l.kind == Kind::Continent)
+            .map(|l| (index(l.latitude, l.longitude), l))
+            .collect();
+        let mut seen = vec![false; self.cells.len()];
+        let mut queue = vec![start];
+        seen[start] = true;
+        while let Some(i) = queue.pop() {
+            if let Some((_, label)) = owners.iter().find(|(at, _)| *at == i) {
+                return Some(label);
+            }
+            let (column, row) = (i % COLUMNS, i / COLUMNS);
+            let mut next = vec![row * COLUMNS + (column + 1) % COLUMNS, row * COLUMNS + (column + COLUMNS - 1) % COLUMNS];
+            if row > 0 {
+                next.push(i - COLUMNS);
+            }
+            if row + 1 < ROWS {
+                next.push(i + COLUMNS);
+            }
+            for n in next {
+                if !seen[n] && solid(n) {
+                    seen[n] = true;
+                    queue.push(n);
+                }
+            }
+        }
+        None
+    }
+
+    // ---- the pointer ----
+
+    /// A mouse press or a finger landing. Answers whether the globe took it.
+    pub fn press(&mut self, at: (f32, f32), finger: Option<u64>) -> bool {
+        if pick(Disc::in_area(self.area, self.view.zoom), self.view, at).is_none() && !self.area.contains(at.0, at.1) {
+            return false;
+        }
+        if !self.area.contains(at.0, at.1) {
+            return false;
+        }
+        self.hold = Some(Hold { start: at, last: at, travelled: false, finger });
+        true
+    }
+
+    /// The pointer moved while pressed: the globe turns under it, the point
+    /// that was grabbed staying under the finger as nearly as a sphere lets
+    /// it.
+    pub fn drag(&mut self, at: (f32, f32)) {
+        let Some(hold) = self.hold.as_mut() else {
+            return;
+        };
+        let (dx, dy) = (at.0 - hold.last.0, at.1 - hold.last.1);
+        hold.last = at;
+        if !hold.travelled && ((at.0 - hold.start.0).hypot(at.1 - hold.start.1)) > TAP_SLOP {
+            hold.travelled = true;
+        }
+        if hold.travelled {
+            self.touched = true;
+            let r = Disc::in_area(self.area, self.view.zoom).r;
+            self.view.longitude = wrap_degrees(self.view.longitude - (dx / r).to_degrees());
+            self.view.latitude = (self.view.latitude - (dy / r).to_degrees()).clamp(-85.0, 85.0);
+        }
+    }
+
+    /// The press let go. A press that never travelled is a tap, and a tap
+    /// on the globe picks the place under it.
+    pub fn release(&mut self) {
+        let Some(hold) = self.hold.take() else {
+            return;
+        };
+        if !hold.travelled {
+            self.tap(hold.start);
+        }
+    }
+
+    /// Picks the place under a point, if the point is on the globe.
+    pub fn tap(&mut self, at: (f32, f32)) {
+        if let Some(place) = pick(Disc::in_area(self.area, self.view.zoom), self.view, at) {
+            self.touched = true;
+            self.picked = Some(place);
+        }
+    }
+
+    /// The wheel: closer or further, a step a notch.
+    pub fn wheel(&mut self, lines: f32) {
+        self.touched = true;
+        self.view.zoom = (self.view.zoom * 1.15f32.powf(lines)).clamp(1.0, MOST_ZOOM);
+    }
+
+    /// A finger, raw: one turns and taps, two pinch. Answers whether the
+    /// globe took it -- a finger that lands off the globe is left to be an
+    /// ordinary tap on whatever button it landed on.
+    pub fn touch(&mut self, id: u64, phase: crate::platform::TouchPhase, at: (f32, f32)) -> bool {
+        use crate::platform::TouchPhase;
+        match phase {
+            TouchPhase::Started => {
+                if !self.area.contains(at.0, at.1) {
+                    return false;
+                }
+                self.fingers.retain(|(f, _)| *f != id);
+                self.fingers.push((id, at));
+                if self.fingers.len() == 2 {
+                    // A second finger: the first one's press is a pinch now,
+                    // never a tap.
+                    if let Some(hold) = self.hold.as_mut() {
+                        hold.travelled = true;
+                    }
+                    let (a, b) = (self.fingers[0].1, self.fingers[1].1);
+                    self.pinch = Some((a.0 - b.0).hypot(a.1 - b.1));
+                    return true;
+                }
+                self.press(at, Some(id))
+            }
+            TouchPhase::Moved => {
+                let Some(slot) = self.fingers.iter_mut().find(|(f, _)| *f == id) else {
+                    return false;
+                };
+                slot.1 = at;
+                if self.fingers.len() >= 2 {
+                    let (a, b) = (self.fingers[0].1, self.fingers[1].1);
+                    let apart = (a.0 - b.0).hypot(a.1 - b.1);
+                    if let Some(before) = self.pinch {
+                        if before > 1e-3 {
+                            self.touched = true;
+                            self.view.zoom = (self.view.zoom * apart / before).clamp(1.0, MOST_ZOOM);
+                        }
+                    }
+                    self.pinch = Some(apart);
+                } else if self.hold.is_some_and(|h| h.finger == Some(id)) {
+                    self.drag(at);
+                }
+                true
+            }
+            _ => {
+                let had = self.fingers.iter().any(|(f, _)| *f == id);
+                self.fingers.retain(|(f, _)| *f != id);
+                if self.fingers.len() < 2 {
+                    self.pinch = None;
+                }
+                if self.hold.is_some_and(|h| h.finger == Some(id)) {
+                    self.release();
+                }
+                had
+            }
+        }
+    }
+
+}
+
+fn wrap_degrees(longitude: f32) -> f32 {
+    (longitude + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// How the globe is lit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    /// A sun that stays in the world and a night side; `false` is a lamp
+    /// over the eye's shoulder that lights every place the eye can see,
+    /// which is what choosing a place wants.
+    pub night: bool,
+    /// How much cloud, nought to one.
+    pub clouds: f32,
+}
+
+impl Light {
+    pub const PICKING: Light = Light { night: false, clouds: 0.0 };
+    pub const FORMING: Light = Light { night: true, clouds: 0.55 };
+}
+
+/// Cheap smooth noise in three dimensions: a hash at the corners of a unit
+/// lattice, blended. Enough for clouds on a globe two hundred cells across.
+fn noise3(p: [f32; 3]) -> f32 {
+    let floor = [p[0].floor(), p[1].floor(), p[2].floor()];
+    let f = [p[0] - floor[0], p[1] - floor[1], p[2] - floor[2]];
+    let s = [f[0] * f[0] * (3.0 - 2.0 * f[0]), f[1] * f[1] * (3.0 - 2.0 * f[1]), f[2] * f[2] * (3.0 - 2.0 * f[2])];
+    let hash = |x: f32, y: f32, z: f32| {
+        let n = (x as i32).wrapping_mul(73_856_093) ^ (y as i32).wrapping_mul(19_349_663) ^ (z as i32).wrapping_mul(83_492_791);
+        let n = (n as u32).wrapping_mul(0x2C1B_3C6D) ^ ((n as u32) >> 15);
+        (n.wrapping_mul(0x297A_2D39) >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let mut out = 0.0;
+    for (dx, dy, dz) in [(0., 0., 0.), (1., 0., 0.), (0., 1., 0.), (1., 1., 0.), (0., 0., 1.), (1., 0., 1.), (0., 1., 1.), (1., 1., 1.)] {
+        let w = (if dx > 0.0 { s[0] } else { 1.0 - s[0] })
+            * (if dy > 0.0 { s[1] } else { 1.0 - s[1] })
+            * (if dz > 0.0 { s[2] } else { 1.0 - s[2] });
+        out += w * hash(floor[0] + dx, floor[1] + dy, floor[2] + dz);
+    }
+    out
+}
+
+/// Rounds a colour channel to one of thirty-two levels, so a row of cells
+/// whose light differs by nothing the eye can see is one run, not forty.
+fn level(v: f32) -> f32 {
+    (v.clamp(0.0, 1.0) * 31.0).round() / 31.0
+}
+
+/// The globe in `area`: the space behind it, the planet, its air, the names
+/// and the landing mark. `area` is remembered by the caller as
+/// `Orbit::area`, which is what the pointer is read against.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_globe(
+    p: &mut Painter,
+    orbit: &Orbit,
+    view: View,
+    clock: f32,
+    area: Rect,
+    light: Light,
+    language: Option<Language>,
+    label_scale: f32,
+) {
+    let disc = Disc::in_area(area, view.zoom);
+    // The cell: a hundred and twenty down the area, whatever its size, so
+    // the cost is the screen's and not the zoom's.
+    let cell = area.height() / 120.0;
+    let rows = (area.height() / cell).ceil() as i32;
+    let columns = (area.width() / cell).ceil() as i32;
+    // The sun: over the eye's left shoulder while picking; going round the
+    // planet once in forty seconds while it forms.
+    let sun = if light.night {
+        let turn = clock * std::f32::consts::TAU / 40.0;
+        let s = [turn.sin() * 0.9, 0.35, turn.cos() * 0.9];
+        let n = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        [s[0] / n, s[1] / n, s[2] / n]
+    } else {
+        [-0.45, 0.55, 0.70]
+    };
+    let halo = 1.045;
+    for j in 0..rows {
+        let y0 = area.y0 + j as f32 * cell;
+        let y1 = (y0 + cell).min(area.y1);
+        let cy = (y0 + y1) / 2.0;
+        let mut run: Option<(f32, [f32; 4])> = None;
+        let flush = |p: &mut Painter, run: &mut Option<(f32, [f32; 4])>, x_end: f32| {
+            if let Some((x_start, colour)) = run.take() {
+                if colour[3] > 0.0 {
+                    p.quad(Rect::new(x_start, y0, x_end, y1), colour);
+                }
+            }
+        };
+        for i in 0..columns {
+            let x0 = area.x0 + i as f32 * cell;
+            let x1 = (x0 + cell).min(area.x1);
+            let cx = (x0 + x1) / 2.0;
+            let (u, v) = ((cx - disc.cx) / disc.r, (cy - disc.cy) / disc.r);
+            let d = u * u + v * v;
+            let colour = if d <= 1.0 {
+                let e = [u, v, (1.0 - d).sqrt()];
+                let n = from_eye(view, e);
+                let latitude = n[1].clamp(-1.0, 1.0).asin().to_degrees();
+                let longitude = n[0].atan2(n[2]).to_degrees();
+                let mut c = orbit.ground_colour(latitude, longitude);
+                let lit = if light.night { n } else { e };
+                let lambert = (lit[0] * sun[0] + lit[1] * sun[1] + lit[2] * sun[2]).max(0.0);
+                let mut bright = if light.night { 0.12 + 0.95 * lambert.powf(0.7) } else { 0.62 + 0.45 * lambert };
+                if light.clouds > 0.0 {
+                    let drift = clock * 0.05;
+                    let q = [n[0] * 3.0 + drift, n[1] * 5.0, n[2] * 3.0 - drift * 0.5];
+                    let w = noise3(q) * 0.65 + noise3([q[0] * 2.3, q[1] * 2.3, q[2] * 2.3]) * 0.35;
+                    let cover = ((w - (1.0 - light.clouds)) / 0.25).clamp(0.0, 1.0) * 0.85;
+                    let k = style::CLOUD;
+                    c = [c[0] + (k[0] - c[0]) * cover, c[1] + (k[1] - c[1]) * cover, c[2] + (k[2] - c[2]) * cover];
+                }
+                // The air, thickest at the rim.
+                let air = ((0.35 - e[2]) / 0.35).clamp(0.0, 1.0) * 0.45;
+                let k = style::AIR;
+                c = [c[0] + (k[0] - c[0]) * air, c[1] + (k[1] - c[1]) * air, c[2] + (k[2] - c[2]) * air];
+                if light.night && lambert <= 0.0 {
+                    bright = 0.12;
+                }
+                [level(c[0] * bright), level(c[1] * bright), level(c[2] * bright), 1.0]
+            } else if d <= halo * halo {
+                // A thin ring of sky round the planet.
+                let t = 1.0 - (d.sqrt() - 1.0) / (halo - 1.0);
+                [style::HALO[0], style::HALO[1], style::HALO[2], level(style::HALO_ALPHA * t)]
+            } else {
+                [0.0, 0.0, 0.0, 0.0]
+            };
+            match run {
+                Some((_, current)) if current == colour => {}
+                _ => {
+                    flush(p, &mut run, x0);
+                    run = Some((x0, colour));
+                }
+            }
+        }
+        flush(p, &mut run, area.x1);
+    }
+
+    let mark = orbit.picked.and_then(|(latitude, longitude)| project(disc, view, latitude, longitude)).map(|(at, _)| at);
+    if let Some(language) = language {
+        paint_names(p, orbit, view, disc, area, language, label_scale, mark);
+    }
+    if let Some(at) = mark {
+        paint_mark(p, at, label_scale);
+    }
+}
+
+/// The names of the places facing the eye, biggest first, none written over
+/// another or over the mark.
+///
+/// **Each outlined a font pixel all round in dark**, because a globe has
+/// every colour under it: the first picture wrote a continent's name in
+/// white across the polar ice and it could not be read. A plate under each
+/// name was tried next and the owner refused it: a globe covered in dark
+/// boxes reads as a map with stickers on it. **Faded toward the rim**, where the curve squeezes
+/// the land under a name to a sliver and a full-strength word reads as
+/// clutter stuck to the edge, and left off past it.
+#[allow(clippy::too_many_arguments)]
+fn paint_names(
+    p: &mut Painter,
+    orbit: &Orbit,
+    view: View,
+    disc: Disc,
+    area: Rect,
+    language: Language,
+    scale: f32,
+    mark: Option<(f32, f32)>,
+) {
+    let mut order: Vec<&Label> = orbit.labels.iter().collect();
+    let rank = |l: &Label| match l.kind {
+        Kind::Continent => 0,
+        Kind::Sea => 1,
+        Kind::Range => 2,
+        _ => 3,
+    };
+    order.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.area.total_cmp(&a.area)));
+    let mut taken: Vec<Rect> = Vec::new();
+    if let Some((x, y)) = mark {
+        let s = 0.06 * scale.max(0.8);
+        taken.push(Rect::new(x - s, y - s, x + s, y + s * 2.6));
+    }
+    for label in order {
+        let Some(((x, y), facing)) = project(disc, view, label.latitude, label.longitude) else {
+            continue;
+        };
+        if facing < 0.3 {
+            continue;
+        }
+        let fade = ((facing - 0.3) / 0.3).clamp(0.0, 1.0);
+        // Sized by rank: a continent's name is the biggest thing on the
+        // globe, a sea's next, a country's the smallest -- and never under
+        // the interface's smallest writing.
+        let (size, ink) = match label.kind {
+            Kind::Continent => (scale * style::CONTINENT_SIZE, style::CONTINENT_INK),
+            Kind::Sea => (scale * style::SEA_SIZE, style::SEA_INK),
+            Kind::Range => (scale * style::OTHER_SIZE, style::RANGE_INK),
+            _ => (scale * style::OTHER_SIZE, style::COUNTRY_INK),
+        };
+        let text = label.name(language.tongue());
+        let text = if label.kind == Kind::Continent { text.to_uppercase() } else { text };
+        let width = crate::ui::widgets::measure(&text, size);
+        let height = crate::ui::widgets::line_height(size);
+        let pad = 0.012 * size;
+        let rect = Rect::new(x - width / 2.0 - pad, y - height / 2.0 - pad, x + width / 2.0 + pad, y + height / 2.0 + pad);
+        if !inside(area, rect) || taken.iter().any(|t| overlaps(*t, rect)) {
+            continue;
+        }
+        // One font pixel of dark all round: the letters drawn eight times
+        // at the eight neighbouring pixels, then once on top.
+        let one = crate::ui::widgets::PIXEL * size;
+        let edge = [style::OUTLINE[0], style::OUTLINE[1], style::OUTLINE[2], style::OUTLINE[3] * fade];
+        for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+            p.text(&text, x - width / 2.0 + dx * one, rect.y1 - pad + dy * one, size, edge);
+        }
+        p.text(&text, x - width / 2.0, rect.y1 - pad, size, [ink[0], ink[1], ink[2], fade]);
+        taken.push(rect);
+    }
+}
+
+fn inside(outer: Rect, inner: Rect) -> bool {
+    inner.x0 >= outer.x0 && inner.x1 <= outer.x1 && inner.y0 >= outer.y0 && inner.y1 <= outer.y1
+}
+
+/// Whether two names would touch: a little air round each, so two names
+/// side by side read as two.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    let air = 0.01;
+    a.x0 - air < b.x1 && b.x0 - air < a.x1 && a.y0 - air < b.y1 && b.y0 - air < a.y1
+}
+
+/// The landing mark: a thin cross, dark ink on a light edge so it reads on
+/// sea, on sand and on ice. A cross because the owner asked for "just a
+/// cross" -- the first mark was a red square on a stick, which hid the
+/// very coast it was put on.
+fn paint_mark(p: &mut Painter, (x, y): (f32, f32), scale: f32) {
+    let arm = 0.03 * scale.max(0.8);
+    for (width, colour) in [(0.014 * scale.max(0.8), style::MARK_EDGE), (0.006 * scale.max(0.8), style::MARK_INK)] {
+        for (dx, dy) in [(1.0f32, 1.0f32), (1.0, -1.0)] {
+            bar(p, (x - dx * arm, y - dy * arm), (x + dx * arm, y + dy * arm), width, colour);
+        }
+    }
+}
+
+/// A straight bar `width` thick from one point to another: two triangles.
+fn bar(p: &mut Painter, a: (f32, f32), b: (f32, f32), width: f32, colour: [f32; 4]) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx.hypot(dy).max(1e-6);
+    let (nx, ny) = (-dy / length * width / 2.0, dx / length * width / 2.0);
+    let corners = [(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)];
+    for i in [0, 1, 2, 0, 2, 3] {
+        p.vertices.push(crate::ui::hotbar::HotbarVertex {
+            position: [corners[i].0, corners[i].1],
+            uv: [0.0, 0.0],
+            tex_layer: crate::ui::hotbar::UNTEXTURED,
+            tint: colour,
+        });
+    }
+}
+
+/// The space behind the globe: near black, and a scatter of stars that does
+/// not move.
+pub fn paint_space(p: &mut Painter, area: Rect) {
+    p.quad(area, style::SPACE);
+    let mut state = 0x5EED_u32;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as f32 / u32::MAX as f32
+    };
+    for _ in 0..140 {
+        let (x, y, b) = (next(), next(), next());
+        let s = 0.003 + 0.004 * b;
+        let at = (area.x0 + x * area.width(), area.y0 + y * area.height());
+        let shine = 0.35 + 0.6 * b;
+        let k = style::STAR;
+        p.quad(Rect::new(at.0 - s, at.1 - s, at.0 + s, at.1 + s), [k[0] * shine, k[1] * shine, k[2] * shine, 1.0]);
+    }
+}
+
+// ---- what the panel says about a place ----
+
+/// A temperature in the player's words. The overview's temperature is the
+/// climate at sea level, nought at the poles to one at the equator.
+pub fn warmth(temperature: f32) -> Msg {
+    match temperature {
+        t if t < 0.2 => Msg::OrbitFreezing,
+        t if t < 0.4 => Msg::OrbitCold,
+        t if t < 0.6 => Msg::OrbitMild,
+        t if t < 0.8 => Msg::OrbitWarm,
+        _ => Msg::OrbitHot,
+    }
+}
+
+/// Rain in the player's words, the same way.
+pub fn wetness(rainfall: f32) -> Msg {
+    match rainfall {
+        r if r < 0.2 => Msg::OrbitParched,
+        r if r < 0.4 => Msg::OrbitDry,
+        r if r < 0.6 => Msg::OrbitSomeRain,
+        r if r < 0.8 => Msg::OrbitWet,
+        _ => Msg::OrbitSoaked,
+    }
+}
+
+/// How far a latitude is from the equator, in degrees and in a walk: the
+/// walk from this planet's own size and the client's walking speed, as the
+/// new-world form's size row reckons it. Two lines, because together they
+/// are wider than the panel on a phone; the walk is `None` on the equator.
+///
+/// **The walk says what it is from**, the equator: the first picture said
+/// "1 hours' walk" with nothing after it, and the owner could not tell what
+/// it measured. The count is declined in Russian and Polish
+/// (`lang::counted`): 1 час, 2 часа, 5 часов.
+pub fn from_the_equator(latitude: f32, size: PlanetSize, language: Language) -> (String, Option<String>) {
+    let degrees = latitude.abs().round() as i32;
+    let side = if degrees == 0 {
+        return (language.text(Msg::OrbitOnEquator).to_string(), None);
+    } else if latitude > 0.0 {
+        Msg::OrbitNorth
+    } else {
+        Msg::OrbitSouth
+    };
+    let blocks = f64::from(latitude.abs()) / 360.0 * f64::from(size.circumference());
+    let hours = blocks / WALKING_SPEED / 3600.0;
+    let amount = if hours < 1.0 {
+        language.text(Msg::OrbitWalkUnderHour).to_string()
+    } else {
+        let (n, one, many) = if hours < 24.0 {
+            (hours.round() as u64, Msg::OrbitHour, Msg::OrbitHours)
+        } else {
+            ((hours / 24.0).round() as u64, Msg::OrbitDay, Msg::OrbitDays)
+        };
+        let word = match language {
+            Language::English | Language::SimpleEnglish if n == 1 => language.text(one),
+            _ => crate::ui::lang::counted(language, n, many),
+        };
+        format!("{n} {word}")
+    };
+    (language.text(side).replace("{}", &degrees.to_string()), Some(language.text(Msg::OrbitWalkFrom).replace("{}", &amount)))
+}
+
+/// What lies within a day's walk of a place, by the overview: the sea, the
+/// mountains, forest, desert, ice, marsh, open grass -- each said once, in
+/// the order a player planning a first week would ask. A day is twelve
+/// hours at walking speed; on a small planet that is most of a hemisphere,
+/// so the look is held to four overview cells either way.
+///
+/// No rivers and no animals: the overview leaves the rivers out
+/// (`planet_overview`), and what lives in a country is decided where its
+/// chunks are made. The panel says only what the overview knows.
+pub fn nearby(orbit: &Orbit, latitude: f32, longitude: f32) -> Vec<Msg> {
+    let day = 12.0 * 3600.0 * WALKING_SPEED;
+    let degrees = (day / f64::from(orbit.size.circumference()) * 360.0) as f32;
+    let cell = 180.0 / ROWS as f32;
+    let reach = degrees.clamp(cell, cell * 4.0);
+    let mut seen = [false; 7];
+    let steps = (reach / cell).ceil() as i32;
+    for dy in -steps..=steps {
+        for dx in -steps..=steps {
+            let lat = latitude + dy as f32 * cell;
+            let lon = longitude + dx as f32 * cell / lat.to_radians().cos().max(0.2);
+            if crate::ui::orbit::arc(latitude, longitude, lat, lon) > reach {
+                continue;
+            }
+            let Some(c) = orbit.cell_at(lat.clamp(-89.9, 89.9), lon) else { continue };
+            let slot = match c.biome {
+                _ if !c.land && c.biome != Biome::IceSheet => 0,
+                Biome::Mountains | Biome::SnowyPeaks => 1,
+                Biome::Forest | Biome::Taiga | Biome::BirchForest => 2,
+                Biome::Desert => 3,
+                Biome::IceSheet | Biome::Tundra => 4,
+                Biome::Swamp | Biome::Bog => 5,
+                Biome::Plains | Biome::Savanna => 6,
+                _ => continue,
+            };
+            seen[slot] = true;
+        }
+    }
+    [
+        Msg::OrbitNearSea,
+        Msg::OrbitNearMountains,
+        Msg::OrbitNearForest,
+        Msg::OrbitNearDesert,
+        Msg::OrbitNearIce,
+        Msg::OrbitNearMarsh,
+        Msg::OrbitNearGrass,
+    ]
+    .into_iter()
+    .zip(seen)
+    .filter_map(|(msg, here)| here.then_some(msg))
+    .collect()
+}
+
+/// The angle between two places, in degrees.
+pub fn arc(lat_a: f32, lon_a: f32, lat_b: f32, lon_b: f32) -> f32 {
+    primitive_shared::placenames::arc_degrees((lat_a, lon_a), (lat_b, lon_b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_is_picked_exactly_where_it_is_drawn() {
+        let disc = Disc { cx: -0.4, cy: 0.1, r: 0.7 };
+        for view in [View::default(), View { longitude: 130.0, latitude: -50.0, zoom: 1.0 }, View { longitude: -179.0, latitude: 85.0, zoom: 1.0 }] {
+            for latitude in (-85..=85).step_by(10) {
+                for longitude in (-180..180).step_by(15) {
+                    let (lat, lon) = (latitude as f32, longitude as f32);
+                    let Some((at, facing)) = project(disc, view, lat, lon) else { continue };
+                    if facing < 0.05 {
+                        continue;
+                    }
+                    let (back_lat, back_lon) = pick(disc, view, at).expect("a drawn place is on the globe");
+                    assert!((back_lat - lat).abs() < 0.01, "{view:?}: drew {lat},{lon} and picked {back_lat},{back_lon}");
+                    let dl = wrap_degrees(back_lon - lon).abs();
+                    assert!(dl < 0.05 || lat.abs() > 84.0, "{view:?}: drew {lat},{lon} and picked {back_lat},{back_lon}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_far_side_of_the_planet_cannot_be_picked_through_it() {
+        let disc = Disc { cx: 0.0, cy: 0.0, r: 0.5 };
+        let view = View { longitude: 0.0, latitude: 0.0, zoom: 1.0 };
+        assert!(project(disc, view, 0.0, 180.0).is_none());
+        assert!(pick(disc, view, (0.6, 0.0)).is_none(), "off the disc is off the globe");
+        assert_eq!(pick(disc, view, (0.0, 0.0)).map(|(a, b)| (a.round(), b.round())), Some((0.0, 0.0)));
+    }
+
+    #[test]
+    fn the_rows_are_read_coarse_first_and_every_row_once() {
+        let order = reveal_order(ROWS);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..ROWS).collect::<Vec<_>>());
+        // The first eighth of the rows is spread over the whole planet, not
+        // bunched at the north pole.
+        let first: Vec<usize> = order[..ROWS / 8].to_vec();
+        assert!(first.iter().any(|&r| r > ROWS * 3 / 4) && first.iter().any(|&r| r < ROWS / 4));
+    }
+
+    #[test]
+    fn a_drag_turns_the_globe_and_a_still_press_picks() {
+        let mut orbit = Orbit::empty(0, PlanetSize::Small);
+        orbit.area = Rect::new(-1.0, -1.0, 1.0, 1.0);
+        orbit.view = View { longitude: 0.0, latitude: 0.0, zoom: 1.0 };
+        assert!(orbit.press((0.0, 0.0), None));
+        orbit.release();
+        let picked = orbit.picked.expect("a still press is a tap");
+        assert!(picked.0.abs() < 0.5 && picked.1.abs() < 0.5);
+        orbit.picked = None;
+        assert!(orbit.press((0.0, 0.0), None));
+        orbit.drag((0.2, 0.0));
+        orbit.release();
+        assert!(orbit.picked.is_none(), "a drag is not a tap");
+        assert!(orbit.view.longitude < -5.0, "dragging right brings the west round: {:?}", orbit.view);
+    }
+
+    #[test]
+    fn a_pinch_comes_closer_and_never_past_the_limit() {
+        use crate::platform::TouchPhase;
+        let mut orbit = Orbit::empty(0, PlanetSize::Small);
+        orbit.area = Rect::new(-1.0, -1.0, 1.0, 1.0);
+        assert!(orbit.touch(1, TouchPhase::Started, (-0.1, 0.0)));
+        assert!(orbit.touch(2, TouchPhase::Started, (0.1, 0.0)));
+        orbit.touch(2, TouchPhase::Moved, (0.3, 0.0));
+        assert!(orbit.view.zoom > 1.5, "{:?}", orbit.view);
+        orbit.touch(2, TouchPhase::Moved, (5.0, 0.0));
+        assert!(orbit.view.zoom <= MOST_ZOOM);
+        orbit.touch(2, TouchPhase::Ended, (5.0, 0.0));
+        orbit.touch(1, TouchPhase::Ended, (-0.1, 0.0));
+        assert!(orbit.picked.is_none(), "a pinch is never a tap");
+        assert!(orbit.fingers.is_empty() && orbit.hold.is_none());
+    }
+
+    #[test]
+    fn the_walk_from_the_equator_is_reckoned_from_the_planet() {
+        // A small planet is 65 536 blocks round: forty-five degrees is a
+        // eighth of that, 8192 blocks, which at 4.3 a second is half an hour.
+        let (degrees, walk) = from_the_equator(45.0, PlanetSize::Small, Language::English);
+        assert!(degrees.contains("45") && degrees.contains("north"), "{degrees}");
+        assert_eq!(walk.as_deref(), Some("that is under an hour on foot"));
+        let (degrees, walk) = from_the_equator(-45.0, PlanetSize::Earth, Language::English);
+        assert!(degrees.contains("south") && walk.as_deref().is_some_and(|w| w.contains("days")), "{degrees}");
+        // The medium planet: 524 288 blocks round, so fifteen degrees is
+        // 21 845 blocks, an hour and twenty-five minutes -- one hour.
+        let (_, walk) = from_the_equator(15.0, PlanetSize::Medium, Language::English);
+        assert_eq!(walk.as_deref(), Some("that is 1 hour on foot"));
+        let (_, walk) = from_the_equator(15.0, PlanetSize::Medium, Language::Russian);
+        assert_eq!(walk.as_deref(), Some("это 1 час пешком"));
+        // Every size at fifteen and sixty degrees, reckoned by hand from the
+        // circumferences (65 536, 524 288, 4 194 304 and 40 075 000 blocks)
+        // at 4.3 blocks a second.
+        for (size, latitude, wanted) in [
+            (PlanetSize::Small, 15.0, "that is under an hour on foot"),
+            (PlanetSize::Small, 60.0, "that is under an hour on foot"),
+            (PlanetSize::Medium, 15.0, "that is 1 hour on foot"),
+            (PlanetSize::Medium, 60.0, "that is 6 hours on foot"),
+            (PlanetSize::Large, 15.0, "that is 11 hours on foot"),
+            (PlanetSize::Large, 60.0, "that is 2 days on foot"),
+            (PlanetSize::Earth, 15.0, "that is 4 days on foot"),
+            (PlanetSize::Earth, 60.0, "that is 18 days on foot"),
+        ] {
+            let (_, walk) = from_the_equator(latitude, size, Language::English);
+            assert_eq!(walk.as_deref(), Some(wanted), "{size:?} at {latitude}");
+        }
+        let (_, walk) = from_the_equator(15.0, PlanetSize::Earth, Language::Russian);
+        assert_eq!(walk.as_deref(), Some("это 4 дня пешком"));
+        let (_, walk) = from_the_equator(40.0, PlanetSize::Medium, Language::Russian);
+        assert!(walk.as_deref().is_some_and(|w| w.contains("4 часа")), "{walk:?}");
+    }
+}
