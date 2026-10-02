@@ -140,35 +140,57 @@ fn header_height() -> f32 {
     widgets::tappable(0.10)
 }
 
-/// Where a header button is.
+/// How wide a header button is: as wide as its own word needs.
+fn header_width(tab: Tab) -> f32 {
+    match tab {
+        Tab::Map => 0.36,
+        Tab::Recipes => 0.46,
+        Tab::Give => 0.42,
+    }
+}
+
+/// Where a header button is, among the tabs this player has.
 ///
 /// Laid left to right, each as wide as its own word needs -- so another
 /// tab costs the width of one word and nothing else moves. `GIVE` is
 /// last because it is the one page of the three that is not part of
 /// playing: the map and the book are read while walking, and this is
 /// reached on purpose.
-pub fn header_rect(header: Header, aspect: f32) -> Rect {
+///
+/// **Laid over the tabs that are drawn, not over all three.** The map
+/// page became something a player has only with a map in the pack
+/// (`Journal::reachable`), and the row went on keeping its place: the
+/// book's tab started a map's width in from the edge, behind a gap the
+/// size of a button with nothing in it -- "ты вырезал карту, но место под
+/// её кнопку осталось и занимает место". A tab that is not drawn takes no
+/// room now, and `header_at` walks the same row, so a press lands on what
+/// is drawn under it. `None` for a tab that is not in `shown`.
+pub fn header_rect(header: Header, shown: &[Tab], aspect: f32) -> Option<Rect> {
+    let Header::Tab(wanted) = header;
     let panel = panel_rect(aspect);
     let h = header_height();
     let top = panel.y1 - 0.015;
-    let map = Rect::new(panel.x0 + 0.015, top - h, panel.x0 + 0.015 + 0.36, top);
-    let recipes = Rect::new(map.x1 + 0.015, top - h, map.x1 + 0.015 + 0.46, top);
-    match header {
-        Header::Tab(Tab::Map) => map,
-        Header::Tab(Tab::Recipes) => recipes,
-        Header::Tab(Tab::Give) => Rect::new(recipes.x1 + 0.015, top - h, recipes.x1 + 0.015 + 0.42, top),
+    let mut x = panel.x0 + 0.015;
+    for tab in HEADERS.iter().map(|&Header::Tab(tab)| tab).filter(|tab| shown.contains(tab)) {
+        let rect = Rect::new(x, top - h, x + header_width(tab), top);
+        if tab == wanted {
+            return Some(rect);
+        }
+        x = rect.x1 + 0.015;
     }
+    None
 }
 
-/// Which header button a point is over.
-pub fn header_at(at: (f32, f32), aspect: f32) -> Option<Header> {
-    HEADERS.into_iter().find(|h| header_rect(*h, aspect).contains(at.0, at.1))
+/// Which header button a point is over, among the tabs this player has.
+pub fn header_at(at: (f32, f32), shown: &[Tab], aspect: f32) -> Option<Header> {
+    HEADERS.into_iter().find(|h| header_rect(*h, shown, aspect).is_some_and(|r| r.contains(at.0, at.1)))
 }
 
-/// Where a tab draws its contents.
+/// Where a tab draws its contents. Below the row of tabs, whichever of
+/// them are drawn: the row is one height whatever is in it.
 pub fn body_rect(aspect: f32) -> Rect {
     let panel = panel_rect(aspect);
-    let header_bottom = header_rect(Header::Tab(Tab::Map), aspect).y0;
+    let header_bottom = panel.y1 - 0.015 - header_height();
     Rect::new(panel.x0 + 0.02, panel.y0 + FOOTER, panel.x1 - 0.02, header_bottom - 0.02)
 }
 
@@ -385,6 +407,12 @@ impl Journal {
             Tab::Map => self.carries_map,
             Tab::Recipes => true,
         }
+    }
+
+    /// The tabs this player has, in the row's order: what the header draws
+    /// and what it hit-tests, from one list. See [`header_rect`].
+    pub fn shown_tabs(&self) -> Vec<Tab> {
+        HEADERS.iter().map(|&Header::Tab(tab)| tab).filter(|&tab| self.reachable(tab)).collect()
     }
 
     /// Where the map should think the player is.
@@ -779,13 +807,10 @@ impl Journal {
             self.close();
             return Outcome::Closed;
         }
-        if let Some(Header::Tab(tab)) = header_at(at, aspect) {
-            // A tab that is not drawn is not pressed either: the
-            // hit-testing here has to be the exact inverse of the drawing
-            // below, which is the rule the whole interface is held to.
-            if !self.reachable(tab) {
-                return Outcome::Nothing;
-            }
+        // A tab that is not drawn is not pressed either, and takes no room:
+        // the hit-testing here walks the same row the drawing below lays
+        // out, which is the rule the whole interface is held to.
+        if let Some(Header::Tab(tab)) = header_at(at, &self.shown_tabs(), aspect) {
             self.open = Some(tab);
             return Outcome::Changed;
         }
@@ -824,7 +849,7 @@ impl Journal {
         };
         let body = body_rect(aspect);
         self.cursor
-            .map(|at| (header_at(at, aspect), map_screen::control_at(at, body), recipe_book::row_at(at, body), recipe_book::filter_at(at, body)))
+            .map(|at| (header_at(at, &self.shown_tabs(), aspect), map_screen::control_at(at, body), recipe_book::row_at(at, body), recipe_book::filter_at(at, body)))
             .hash(&mut h);
         // The give page's own three things under the pointer, which
         // nothing above answers: a cell, a section chip, an amount chip.
@@ -872,12 +897,12 @@ impl Journal {
         let panel = panel_rect(aspect);
         p.panel(panel);
 
+        let shown = self.shown_tabs();
         for header in HEADERS {
             let Header::Tab(this) = header;
-            if !self.reachable(this) {
+            let Some(rect) = header_rect(header, &shown, aspect) else {
                 continue;
-            }
-            let rect = header_rect(header, aspect);
+            };
             let hovered = self.cursor.is_some_and(|(x, y)| rect.contains(x, y));
             let label = language.text(match this {
                 Tab::Map => Msg::MapTab,
@@ -896,7 +921,10 @@ impl Journal {
         // the header, level with the tabs, in the quiet ink.
         if widgets::touch_layout() {
             let hint = language.text(Msg::JournalCloseTouch);
-            let last = header_rect(Header::Tab(Tab::Give), aspect);
+            let last = shown
+                .last()
+                .and_then(|&tab| header_rect(Header::Tab(tab), &shown, aspect))
+                .unwrap_or(Rect::new(panel.x0, panel.y1, panel.x0, panel.y1));
             let scale = widgets::size::caption();
             let cap = widgets::PIXEL * scale * crate::engine::font::CAP_HEIGHT as f32;
             let x = (panel.x1 - 0.03 - widgets::measure(hint, scale)).max(last.x1 + 0.03);
@@ -917,7 +945,10 @@ impl Journal {
             }
             Tab::Recipes => {
                 self.book.paint(&mut p, layers, inventory, &self.discovered, body, self.cursor, language);
-                let help = language.text(by_input(Msg::RecipesHelp, Msg::RecipesHelpTouch));
+                // "tab map" only where there is a map page to turn to: the
+                // line was the other place the cut map was still named.
+                let keys = if self.reachable(Tab::Map) { Msg::RecipesHelp } else { Msg::RecipesHelpAlone };
+                let help = language.text(by_input(keys, Msg::RecipesHelpTouch));
                 p.text(help, body.x0, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
             }
             Tab::Give => {
@@ -979,23 +1010,64 @@ mod tests {
         Landmarks { spawn: Some((0, 64, 0)), bags: bags.to_vec() }
     }
 
+    /// Every row of tabs a player can be shown: with a map or without, an
+    /// operator or not.
+    const ROWS: [&[Tab]; 4] = [
+        &[Tab::Map, Tab::Recipes, Tab::Give],
+        &[Tab::Map, Tab::Recipes],
+        &[Tab::Recipes, Tab::Give],
+        &[Tab::Recipes],
+    ];
+
     #[test]
     fn every_header_button_is_pressed_where_it_is_drawn() {
         for aspect in [1.0, 16.0 / 9.0, 2712.0 / 1220.0] {
-            for header in HEADERS {
-                let rect = header_rect(header, aspect);
-                assert_eq!(header_at((rect.centre_x(), rect.centre_y()), aspect), Some(header));
-                assert!(rect.x1 <= panel_rect(aspect).x1, "{header:?} is off the journal at aspect {aspect}");
-                assert!(rect.y0 >= body_rect(aspect).y1, "{header:?} reaches into the page at aspect {aspect}");
+            for shown in ROWS {
+                for header in HEADERS {
+                    let Header::Tab(tab) = header;
+                    let Some(rect) = header_rect(header, shown, aspect) else {
+                        assert!(!shown.contains(&tab), "{tab:?} is shown and has no place in {shown:?}");
+                        continue;
+                    };
+                    assert!(shown.contains(&tab), "{tab:?} has a place in a row it is not in: {shown:?}");
+                    assert_eq!(header_at((rect.centre_x(), rect.centre_y()), shown, aspect), Some(header), "{shown:?}");
+                    assert!(rect.x1 <= panel_rect(aspect).x1, "{header:?} is off the journal at aspect {aspect}");
+                    assert!(rect.y0 >= body_rect(aspect).y1, "{header:?} reaches into the page at aspect {aspect}");
+                }
             }
         }
+    }
+
+    /// "Ты вырезал карту, но место под её кнопку осталось и занимает место."
+    /// The map tab is drawn only for a player with a map in the pack, and
+    /// the row kept its place anyway: the book's tab began a map's width in
+    /// from the edge. Whatever tabs a player has, the first starts at the
+    /// edge and each next one a gap after the last -- no hole where a page
+    /// they do not have would have been, and nothing pressable in it.
+    #[test]
+    fn a_page_the_player_does_not_have_leaves_no_gap_in_the_row_of_tabs() {
+        let aspect = 16.0 / 9.0;
+        for shown in ROWS {
+            let rects: Vec<Rect> = shown.iter().map(|&tab| header_rect(Header::Tab(tab), shown, aspect).expect("a shown tab has a place")).collect();
+            let edge = panel_rect(aspect).x0 + 0.015;
+            assert!((rects[0].x0 - edge).abs() < 1e-6, "{shown:?}: the first tab starts {} in from the edge", rects[0].x0 - edge);
+            for pair in rects.windows(2) {
+                assert!((pair[1].x0 - pair[0].x1 - 0.015).abs() < 1e-6, "{shown:?}: a gap of {} between two tabs", pair[1].x0 - pair[0].x1);
+            }
+        }
+        // ...and the journal itself, without a map, lays its row that way.
+        let journal = Journal::new();
+        assert_eq!(journal.shown_tabs(), vec![Tab::Recipes]);
+        let book = header_rect(Header::Tab(Tab::Recipes), &journal.shown_tabs(), aspect).expect("the book is always there");
+        assert!((book.x0 - (panel_rect(aspect).x0 + 0.015)).abs() < 1e-6, "the book's tab still stands where the map's was");
     }
 
     #[test]
     fn the_header_is_a_finger_tall_on_a_phone() {
         widgets::as_a_phone(|| {
             for header in HEADERS {
-                assert!(header_rect(header, 2.2).height() >= widgets::FINGER_SIDE - 1e-5, "{header:?}");
+                let rect = header_rect(header, ROWS[0], 2.2).expect("every tab is in the full row");
+                assert!(rect.height() >= widgets::FINGER_SIDE - 1e-5, "{header:?}");
             }
         });
     }
@@ -1391,7 +1463,9 @@ mod tests {
         assert_ne!(journal.open, Some(Tab::Give), "the give key opened a page this player may not use");
         // The tab, pressed exactly where it would have been drawn.
         journal.toggle(Tab::Map);
-        let tab = header_rect(Header::Tab(Tab::Give), ASPECT);
+        // Where it stands for an operator, which is the only place it is
+        // ever drawn.
+        let tab = header_rect(Header::Tab(Tab::Give), ROWS[0], ASPECT).expect("the full row has the give tab");
         journal.click_at((tab.centre_x(), tab.centre_y()), ASPECT, PlayerMark::default());
         assert_eq!(journal.open, Some(Tab::Map), "the give tab is not drawn, and it was pressed anyway");
         // ...and the key that turns the page does not stop on it.
@@ -1476,7 +1550,9 @@ mod tests {
         // refuse them is the state this whole change is about.
         journal.set_operator(false);
         assert_eq!(journal.open, Some(Tab::Map), "a demoted player was left on the give page");
-        let tab = header_rect(Header::Tab(Tab::Give), ASPECT);
+        // Where it stands for an operator, which is the only place it is
+        // ever drawn.
+        let tab = header_rect(Header::Tab(Tab::Give), ROWS[0], ASPECT).expect("the full row has the give tab");
         journal.click_at((tab.centre_x(), tab.centre_y()), ASPECT, PlayerMark::default());
         assert_eq!(journal.open, Some(Tab::Map));
     }

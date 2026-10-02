@@ -52,9 +52,29 @@ pub const MAX_HOTBAR_VERTICES: usize = MAX_SLOTS * 16 * 6 + 256;
 /// Slot geometry. Public because the HUD draws stack counts and the
 /// health row relative to the bar, and two modules laying the same bar
 /// out from two sets of numbers is how they end up half a slot apart.
-pub const SLOT: f32 = 0.080;
+///
+/// **0.096, from 0.080 -- the pack's own square** (`inventory_screen::CELL`).
+/// "Сделай HUD больше, а то предметы немного не влазят в рамку." The
+/// picture was drawn over the whole slot, lip and all, so every item
+/// stood on the raised edge of its own square; the pack's squares inset
+/// theirs and the belt's did not. Inset now by [`ICON_INSET`], inside the
+/// lip, in a square a fifth bigger. The belt and the pack were already
+/// meant to be "the same ten squares", and now they are the same size too.
+///
+/// Why not bigger: at the top of INTERFACE SIZE a phone's thumb column
+/// has no room left to be lifted clear of a taller belt
+/// (`no_two_controls_are_drawn_on_top_of_one_another_at_any_interface_size`
+/// went red at 0.104 and at 0.088). The growth is paid for by
+/// [`BOTTOM`] moving down by as much, so the belt's top -- the line the
+/// thumbs are lifted clear of -- is exactly where it was.
+pub const SLOT: f32 = 0.096;
+/// How far a picture stands in from each side of its slot, as a share of
+/// the slot: just past the lip of the slot's picture, which is four of
+/// its thirty-two texels (`widgets::cell_inner`). See [`SLOT`].
+pub const ICON_INSET: f32 = 0.135;
 pub(crate) const GAP: f32 = 0.012;
-pub const BOTTOM: f32 = -0.94;
+/// -0.956, from -0.94, by exactly what [`SLOT`] grew: see there.
+pub const BOTTOM: f32 = -0.956;
 /// How far the backdrop reaches past the slots on every side.
 ///
 /// **Public because it is the bar's real edge.** The slots stop at
@@ -335,6 +355,8 @@ pub fn build_into(
         };
         let layer = icon_layer(textures, block);
         let tint = if is_selected { ICON_TINT } else { ICON_TINT_DIM };
+        // Inside the frame, not over it: see `ICON_INSET`.
+        let (x0, y0, x1, y1) = (x0 + SLOT * ICON_INSET, y0 + SLOT * ICON_INSET, x1 - SLOT * ICON_INSET, y1 - SLOT * ICON_INSET);
         // **A plant dug up whole sits on its clod** -- the pack's own
         // composite (`inventory_screen::item_picture`), drawn here with the
         // belt's own quads: the plant raised and narrowed over the root clod,
@@ -358,7 +380,7 @@ pub fn build_into(
         let stack = inventory.slots().get(index).copied().flatten();
         crate::ui::inventory_screen::slot_marks(
             &mut p,
-            Rect::new(x0, y0, x1, y1),
+            cell,
             block,
             stack.map(|s| s.condition()),
             stack.and_then(|s| s.quality().band()),

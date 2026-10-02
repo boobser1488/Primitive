@@ -362,6 +362,10 @@ pub enum Shot {
     Station,
     Chat,
     Death,
+    /// The belt and the gauges' panel over the world, the way the frame
+    /// draws them -- the panel is `hud.gauges`, and dragging it moves the
+    /// meters (`hud::gauge_panel`).
+    Hud,
 }
 
 impl Shot {
@@ -384,6 +388,7 @@ impl Shot {
         Shot::Station,
         Shot::Chat,
         Shot::Death,
+        Shot::Hud,
     ];
 
     pub fn name(self) -> &'static str {
@@ -406,6 +411,7 @@ impl Shot {
             Shot::Station => "station (anvil)",
             Shot::Chat => "chat",
             Shot::Death => "death",
+            Shot::Hud => "hud (belt and gauges)",
         }
     }
 }
@@ -436,6 +442,9 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
     let worlds = crate::logic::worlds::Worlds::load(std::env::temp_dir().join("primitive-ui-editor-no-such-folder"));
 
     let mut grow = 1.0;
+    // The HUD is grown in pieces about different points, as the frame
+    // grows it, so it arrives here grown already. See `Shot::Hud`.
+    let mut grown_already = false;
     let (vertices, places) = crate::ui::style::while_recording_places(|| {
         let menu_screen = match shot {
             Shot::Main => Some(Screen::Main),
@@ -523,6 +532,11 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
                 grow = station.grow_by(layout);
                 v
             }
+            Shot::Hud => {
+                grow = scale;
+                grown_already = true;
+                hud(font, aspect, scale)
+            }
             Shot::Chat => {
                 let now = std::time::Instant::now();
                 let mut chat = crate::ui::chat::Chat::new();
@@ -554,17 +568,87 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
     // Grown the way the frame loop grows these screens before drawing
     // them, and the elements with them, so a rectangle here is where the
     // element is on the glass.
-    crate::ui::widgets::scale_about(&mut vertices, (0.0, 0.0), grow);
-    let places = places
-        .into_iter()
-        .map(|p| Placed { at: p.at.map(|r| grown(r, grow)), base: grown(p.base, grow), ..p })
-        .collect();
+    let places = if grown_already {
+        // The gauges' panel is the HUD's one element, and it grows about
+        // the corner `gauge_panel` answers -- the same point its quads
+        // were grown about.
+        let (_, anchor) = crate::ui::hud::gauge_panel(aspect, touch);
+        places
+            .into_iter()
+            .map(|p| Placed { at: p.at.map(|r| grown_about(r, anchor, grow)), base: grown_about(p.base, anchor, grow), ..p })
+            .collect()
+    } else {
+        crate::ui::widgets::scale_about(&mut vertices, (0.0, 0.0), grow);
+        places
+            .into_iter()
+            .map(|p| Placed { at: p.at.map(|r| grown(r, grow)), base: grown(p.base, grow), ..p })
+            .collect()
+    };
     crate::ui::widgets::pretend_touch(None);
     Built { vertices, places, grow }
 }
 
 fn grown(r: Rect, by: f32) -> Rect {
     Rect::new(r.x0 * by, r.y0 * by, r.x1 * by, r.y1 * by)
+}
+
+fn grown_about(r: Rect, (ax, ay): (f32, f32), by: f32) -> Rect {
+    Rect::new(ax + (r.x0 - ax) * by, ay + (r.y0 - ay) * by, ax + (r.x1 - ax) * by, ay + (r.y1 - ay) * by)
+}
+
+/// The belt and the gauges, grown as `frame::interface` grows them.
+///
+/// **The belt is the pack's squares and not the game's pictures**: the
+/// editor has no card to sample block pictures from, and what it is for is
+/// where things stand. The gauges are the game's own (`hud::build_into`),
+/// every one of them up, as a body in trouble shows them.
+fn hud(font: FontAtlas, aspect: f32, scale: f32) -> Vec<HotbarVertex> {
+    use crate::ui::hotbar::{BACKDROP, BOTTOM, GAP, MAX_SLOTS, PAD, SELECTED_RING, SLOT, TOP};
+    use crate::ui::widgets::{Painter, Piece, FIELD_TILE, WELL};
+    let mut p = Painter::onto(font, Vec::new());
+    let total = (SLOT + GAP) * MAX_SLOTS as f32 - GAP;
+    let backdrop = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
+    if !p.nine(backdrop, Piece::Panel, BACKDROP, Some(FIELD_TILE)) {
+        p.quad(backdrop, BACKDROP);
+    }
+    for slot in 0..MAX_SLOTS {
+        let centre = crate::ui::hotbar::slot_centre(slot, MAX_SLOTS);
+        let cell = Rect::new(centre - SLOT / 2.0, BOTTOM, centre + SLOT / 2.0, BOTTOM + SLOT);
+        p.cell(cell, WELL);
+        if slot == 0 {
+            let _ = p.cell_mark(cell, Piece::SlotSelected, SELECTED_RING);
+        }
+    }
+    let mut v = p.into_vertices();
+    let body = crate::ui::hud::BodyGauges {
+        temperature_c: 33.0,
+        comfort: primitive_shared::body::Comfort::of(33.0),
+        hydration: 0.15,
+        fatigue: 0.8,
+        ..crate::ui::hud::BodyGauges::default()
+    };
+    let mut attention = crate::ui::hud::Attention::default();
+    let gauges = crate::ui::hud::build_into(
+        font,
+        7.0,
+        20.0,
+        12.0,
+        0.2,
+        false,
+        0.4,
+        0.15,
+        body,
+        &primitive_shared::inventory::Inventory::new(),
+        None,
+        &mut attention,
+        std::time::Instant::now(),
+        aspect,
+        &mut v,
+    );
+    let bottom = crate::ui::widgets::anchor::BOTTOM(aspect);
+    crate::ui::widgets::scale_about(&mut v[..gauges.range.start], bottom, scale);
+    crate::ui::widgets::scale_about(&mut v[gauges.range.clone()], gauges.anchor, scale);
+    v
 }
 
 fn a_server_window() -> primitive_shared::protocol::ServerMessage {

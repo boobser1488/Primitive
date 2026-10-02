@@ -1460,6 +1460,20 @@ fn journal_snapshot() {
             .chain([BLOCK_COPPER_INGOT, BLOCK_NATIVE_COPPER, BLOCK_VESSEL, BLOCK_MOULD]),
     );
     journal.set_discovered(knowledge.clone());
+    // **The book with no map in the pack first**, which is how every game
+    // starts and the picture this harness never took: the row of tabs as
+    // a player without a map sees it. It is where the hole a hidden map
+    // tab left was ("место под её кнопку осталось").
+    {
+        let player = PlayerMark { x: 30.0, z: -12.0, yaw: 0.6, known: true };
+        journal.toggle(Tab::Recipes);
+        for (language, tag) in [(Language::English, ""), (Language::Russian, "_ru")] {
+            let mut vertices = Vec::new();
+            journal.build_into(font, &layers, &pack, player, aspect, language, &mut vertices);
+            write(&format!("{out}/journal_without_a_map{tag}{touch}.png"), &vertices, font);
+        }
+        journal.close();
+    }
     // A map in the pack and a walk to go with it, or there is no map page
     // to draw (`Journal::reachable`) and nothing on it if there were.
     journal.set_carries_map(true);
@@ -2471,8 +2485,27 @@ fn ui_audit_snapshot() {
                 Language::Russian => "возвращён: слишком далеко от мира",
                 _ => "moved back: too far from the world",
             };
-            v.extend(crate::ui::hud::build(font, 7.0, 20.0, 12.0, 0.2, false, 0.4, 0.15, poorly.body, &pack, Some((refusal, 1.0))));
-            scale_about(&mut v, anchor::BOTTOM(aspect), ui_scale());
+            // Grown as `frame::interface` grows it: the belt about the
+            // bottom, the gauges' panel about its own corner.
+            let gauges = crate::ui::hud::build_into(
+                font,
+                7.0,
+                20.0,
+                12.0,
+                0.2,
+                false,
+                0.4,
+                0.15,
+                poorly.body,
+                &pack,
+                Some((refusal, 1.0)),
+                &mut crate::ui::hud::Attention::default(),
+                std::time::Instant::now(),
+                aspect,
+                &mut v,
+            );
+            scale_about(&mut v[..gauges.range.start], anchor::BOTTOM(aspect), ui_scale());
+            scale_about(&mut v[gauges.range.clone()], gauges.anchor, ui_scale());
 
             let mut line = Painter::onto(font, Vec::new());
             crate::ui::hud::line_gauge(&mut line, Some(0.6), Some(0.8));
@@ -2491,13 +2524,14 @@ fn ui_audit_snapshot() {
 
             if touch {
                 let mut thumbs = Painter::onto(font, Vec::new());
-                let controls = crate::platform::touch::Layout::for_size(
-                    crate::platform::Size::new(width(), height()),
-                    crate::settings::TouchLayout::default(),
-                    ui_scale(),
-                    false,
-                );
-                crate::ui::hud::touch_controls(&mut thumbs, &controls, |_| false, language);
+                // Through `Touch`, told what a player who has made nothing
+                // yet holds -- no shield, no bow, no map -- because that is
+                // what decides which buttons are on the glass, and a bare
+                // `Layout` draws every one of them.
+                let mut glass = crate::platform::touch::Touch::default();
+                glass.resize(crate::platform::Size::new(width(), height()), crate::settings::TouchLayout::default(), ui_scale());
+                glass.set_holding(crate::platform::touch::Holding::default());
+                crate::ui::hud::touch_controls(&mut thumbs, glass.layout(), |_| false, language);
                 v.extend(thumbs.into_vertices());
             }
             write(&format!("{out}/hud_{lang}.png"), &v, font);
