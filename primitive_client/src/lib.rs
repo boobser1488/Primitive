@@ -597,6 +597,15 @@ fn run(
     let mut local_server: Option<primitive_server::Server> = None;
     let mut menu = Menu::new(servers);
     let mut pending_connect: Option<tokio::sync::oneshot::Receiver<Result<Session, ConnectFailure>>> = None;
+    // **A local world abandoned on its way up, still being put away.**
+    // `abandon_pending!` stops it on a task of its own so the menu does
+    // not wait; the next local world waits for that task instead
+    // (`spawn_singleplayer`), because two servers in one process share
+    // every mod library -- one copy of each, one set of its statics --
+    // and the one stopping closed them out from under the one starting.
+    // A crash dump of the owner's showed exactly that: two generator
+    // pools alive at once and a worker faulting inside `flight.dll`.
+    let mut stopping: Option<tokio::task::JoinHandle<()>> = None;
     // ---- the door ----
     // The interface's end of a server's lobby, while a connection to it is
     // being made: the windows a server opens before `Welcome` come in here,
@@ -1233,6 +1242,17 @@ fn run(
         .and_then(|value| value.parse().ok())
         .filter(|seconds| *seconds > 0.0);
     let mut bench_started: Option<Instant> = None;
+    // **`PRIMITIVE_LEAVE_AFTER=<seconds>` leaves the world by itself**,
+    // through the pause menu's LEAVE WORLD, once the world has been up
+    // that long; with `PRIMITIVE_BENCH` the run then ends on the menu.
+    // It exists because leaving a world froze the game and then took it
+    // down, and the only other way to leave is a person pressing a
+    // button -- so the one path every session ends on was the path no
+    // run ever took.
+    let leave_after: Option<f32> = std::env::var("PRIMITIVE_LEAVE_AFTER")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|seconds: &f32| *seconds >= 0.0);
     // See the use site: `PRIMITIVE_MSAA_SWEEP=<seconds>` is how the
     // anti-aliasing row's rebuild is checked on a real device without
     // anybody tapping the row. Only alongside `PRIMITIVE_BENCH`,
@@ -1268,6 +1288,16 @@ fn run(
     // It exists because the alternative way to measure the frame rate is
     // to drive the menu by hand every time, which makes "is this change
     // faster or slower" a question nobody bothers to answer.
+    //
+    // **Pressed as PLAY, on the first frame, not started from here.** It
+    // used to call `spawn_singleplayer` directly, which is not what PLAY
+    // does: a planet's PLAY also starts the planet forming behind the bar
+    // (`ui::orbit`), a thread reading the overview on every core while the
+    // server generates the first chunks. A load measured through this
+    // hook therefore measured a load no player ever had -- and "it loads
+    // much slower than it did" was a complaint about exactly the part it
+    // left out.
+    let mut autostart_play: Option<usize> = None;
     if let Ok(wanted) = std::env::var("PRIMITIVE_AUTOSTART") {
         let index = worlds
             .list()
@@ -1276,9 +1306,7 @@ fn run(
         match index.and_then(|i| worlds.get(i).cloned().map(|w| (i, w))) {
             Some((i, world)) => {
                 println!("[autostart] opening \"{}\"", world.name);
-                last_attempt = Attempt::Singleplayer(i);
-                worlds.mark_played(i);
-                pending_connect = Some(spawn_singleplayer(&runtime, &settings, world));
+                autostart_play = Some(i);
                 // Set rather than toggled. It was a toggle, which is
                 // the same thing only when the dump starts off -- and
                 // `debug_overlay_on_start` is a setting, so it does not
@@ -1404,6 +1432,11 @@ fn run(
                     println!("saving the world...");
                     runtime.block_on(server.stop());
                 }
+                // ...and one abandoned on its way up, which would
+                // otherwise be cut off mid-save by the runtime going away.
+                if let Some(abandoned) = stopping.take() {
+                    let _ = runtime.block_on(abandoned);
+                }
                 elwt.exit();
                 return;
             }};
@@ -1424,13 +1457,19 @@ fn run(
                 lobby = None;
                 menu.drop_server_form();
                 if let Some(receiver) = pending_connect.take() {
-                    runtime.spawn(async move {
+                    let before = stopping.take();
+                    stopping = Some(runtime.spawn(async move {
+                        // In order: a world abandoned twice in a row is
+                        // put away after the first one, not beside it.
+                        if let Some(before) = before {
+                            let _ = before.await;
+                        }
                         if let Ok(Ok(session)) = receiver.await {
                             if let Some(server) = session.local_server {
                                 server.stop().await;
                             }
                         }
-                    });
+                    }));
                 }
             }};
         }
@@ -1494,7 +1533,7 @@ fn run(
                                 last_attempt = Attempt::Singleplayer(index);
                                 worlds.mark_played(index);
                                 pending_connect =
-                                    Some(spawn_singleplayer(&runtime, &settings, world));
+                                    Some(spawn_singleplayer(&runtime, &settings, world, stopping.take()));
                             }
                         }
                     }
@@ -1518,7 +1557,7 @@ fn run(
                                 menu.begin_connecting(world.name.clone());
                                 last_attempt = Attempt::Singleplayer(index);
                                 worlds.mark_played(index);
-                                pending_connect = Some(spawn_singleplayer(&runtime, &settings, world));
+                                pending_connect = Some(spawn_singleplayer(&runtime, &settings, world, stopping.take()));
                             }
                         }
                     }
@@ -2088,6 +2127,32 @@ fn run(
                         }
                     }
 
+                    if let Some(index) = autostart_play.take() {
+                        handle_action!(Action::PlayWorld(index));
+                    }
+
+                    // **`PRIMITIVE_LEAVE_AFTER=<seconds>` presses LEAVE
+                    // WORLD once the world has stood that long** -- the
+                    // pause menu's own action, not a copy of it. See
+                    // `leave_after` for the bug it was written to catch.
+                    if let (Some(seconds), Some(since)) = (leave_after, world_ready_since) {
+                        if net.is_some() && since.elapsed().as_secs_f32() >= seconds {
+                            println!("[leave] leaving the world");
+                            let leaving = Instant::now();
+                            world_ready_since = None;
+                            handle_action!(Action::LeaveWorld);
+                            println!("[leave] back at the menu in {} ms", leaving.elapsed().as_millis());
+                            // With `PRIMITIVE_BENCH` the run is over: the
+                            // menu bench never starts after an attempt, so
+                            // a scripted leave would otherwise sit on the
+                            // menu until somebody killed it.
+                            if bench_seconds.is_some() {
+                                elwt.exit();
+                                return;
+                            }
+                        }
+                    }
+
                     // ---- a server's windows, on either side of `Welcome` ----
                     //
                     // Before the world they come through the lobby of the
@@ -2272,17 +2337,26 @@ fn run(
                                     // its server never drew.
                                     // ...and the planet's size, or the client's
                                     // copy of the lap is another planet's.
-                                    worldgen = primitive_shared::worldgen::WorldGen::with_planet(
+                                    // ...and where it was landed from
+                                    // orbit, or the client's world is cut
+                                    // from another place on the planet.
+                                    //
+                                    // **Built once, on this thread, and
+                                    // cloned for the mesher.** It was built
+                                    // twice, and each build of an
+                                    // Earth-sized planet made the zone's
+                                    // coast search before the landing threw
+                                    // it away -- the window stopped
+                                    // answering for as long as both took.
+                                    // See `WorldGen::with_planet_landed`.
+                                    worldgen = primitive_shared::worldgen::WorldGen::with_planet_landed(
                                         world_seed,
                                         welcome.preset,
                                         welcome.zone,
                                         welcome.scale,
                                         welcome.planet.unwrap_or_default(),
-                                    )
-                                    // ...and where it was landed from
-                                    // orbit, or the client's world is cut
-                                    // from another place on the planet.
-                                    .landed_at_if(welcome.landing);
+                                        welcome.landing,
+                                    );
                                     // The mesher colours foliage from
                                     // the same generator, so it has to
                                     // learn the new seed before the
@@ -2291,16 +2365,7 @@ fn run(
                                     // the old one would wear another
                                     // world's climate until something
                                     // happened to dirty it.
-                                    mesher.set_world(
-                                        primitive_shared::worldgen::WorldGen::with_planet(
-                                            world_seed,
-                                            welcome.preset,
-                                            welcome.zone,
-                                            welcome.scale,
-                                            welcome.planet.unwrap_or_default(),
-                                        )
-                                        .landed_at_if(welcome.landing),
-                                    );
+                                    mesher.set_world(worldgen.clone());
                                     sky = Sky::new(welcome.time_of_day, welcome.day_length_seconds);
                                     sky.on_time_sync(welcome.time_of_day, welcome.world_days);
                                     player = Player::new(
@@ -8588,15 +8653,23 @@ fn spawn_connect(
 /// without the questions: the key is the one this process was just handed
 /// by the server it started (`Trust::Exactly`), there is no password and
 /// nothing to remember.
+/// Starts a local world's server and joins it, on the runtime.
+///
+/// `after` is a world still being put away (`abandon_pending!`), and it is
+/// finished before this one starts -- see `stopping` where it is declared.
 fn spawn_singleplayer(
     runtime: &tokio::runtime::Runtime,
     settings: &ClientSettings,
     world: worlds::World,
+    after: Option<tokio::task::JoinHandle<()>>,
 ) -> tokio::sync::oneshot::Receiver<Result<Session, ConnectFailure>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let server_settings = settings.singleplayer_server(&world);
     let username = settings.username.clone();
     runtime.spawn(async move {
+        if let Some(after) = after {
+            let _ = after.await;
+        }
         let result = async {
             let server = primitive_server::start(
                 server_settings,

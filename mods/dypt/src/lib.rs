@@ -314,6 +314,23 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 /// На что уже подписались. См. [`subscribe_for`].
 static SUBSCRIBED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
+/// **Все потоки, которые завёл этот мод**: поток скриптовых модов (и
+/// брошенные, если их пришлось бросить) и поток разового скрипта.
+///
+/// Нужны они одному `unload`, и нужны для того, чтобы хост не закрыл
+/// библиотеку под ногами у собственного потока мода. Поток скриптов на
+/// `Quit` отвечал и *после этого* выходил: ронял свои скрипты, свой
+/// канал, проходил выход потока — всё это код этой библиотеки. Хост же,
+/// получив ответ, тут же закрывал `dypt.dll`, и примерно каждый пятый
+/// выход из мира падал с нарушением доступа в коде, которого уже нет
+/// (замерено: 2 из 10 запусков, 2 октября). Поэтому `unload` теперь
+/// дожидается, пока поток выйдет **совсем** — `join`, а не «ответил».
+static THREADS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Сколько `unload` ждёт свои потоки, прежде чем признать, что какой-то
+/// из них не выйдет.
+const THREADS_PATIENCE: Duration = Duration::from_secs(1);
+
 fn host() -> Option<&'static HostApi> {
     let raw = HOST.load(Ordering::Acquire);
     if raw == 0 {
@@ -389,7 +406,7 @@ fn setting(key: &str) -> Option<String> {
 // Где лежит сам мод
 // =====================================================================
 
-/// Каталог, из которого загружена эта библиотека.
+/// Файл, из которого загружена эта библиотека.
 ///
 /// В API нет вызова «в какой папке лежит мод», и это не упущение: хост
 /// знает ответ, но мод, которому он нужен, до сих пор был один.
@@ -411,7 +428,7 @@ fn setting(key: &str) -> Option<String> {
 /// двадцать строк, и они отвечают на нужный вопрос при любом порядке
 /// поиска и любом рабочем каталоге.
 #[cfg(windows)]
-fn own_folder() -> Option<PathBuf> {
+fn own_library() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
     const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
@@ -424,8 +441,8 @@ fn own_folder() -> Option<PathBuf> {
 
     let mut module: *mut c_void = std::ptr::null_mut();
     // Адрес любой функции этой библиотеки — по нему система и находит
-    // модуль. `own_folder` подходит не хуже прочих.
-    let anchor = own_folder as *const u16;
+    // модуль. `own_library` подходит не хуже прочих.
+    let anchor = own_library as *const u16;
     let ok = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
@@ -443,12 +460,11 @@ fn own_folder() -> Option<PathBuf> {
         return None;
     }
     buffer.truncate(written as usize);
-    let path = PathBuf::from(std::ffi::OsString::from_wide(&buffer));
-    path.parent().map(|p| p.to_path_buf())
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer)))
 }
 
 #[cfg(unix)]
-fn own_folder() -> Option<PathBuf> {
+fn own_library() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
 
     #[repr(C)]
@@ -468,13 +484,17 @@ fn own_folder() -> Option<PathBuf> {
         sname: std::ptr::null(),
         saddr: std::ptr::null_mut(),
     };
-    let ok = unsafe { dladdr(own_folder as *const c_void, &mut info) };
+    let ok = unsafe { dladdr(own_library as *const c_void, &mut info) };
     if ok == 0 || info.fname.is_null() {
         return None;
     }
     let name = unsafe { std::ffi::CStr::from_ptr(info.fname) };
-    let path = PathBuf::from(std::ffi::OsStr::from_bytes(name.to_bytes()));
-    path.parent().map(|p| p.to_path_buf())
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(name.to_bytes())))
+}
+
+/// Каталог, из которого загружена эта библиотека. См. [`own_library`].
+fn own_folder() -> Option<PathBuf> {
+    own_library()?.parent().map(|p| p.to_path_buf())
 }
 
 // =====================================================================
@@ -700,6 +720,49 @@ fn unload() {
     // пока мир ещё жив: `ServerStopping` для того и существует.
     let _ = ask(|reply| Job::Quit { reply }, Duration::from_secs(5));
     *JOBS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+
+    // ...и только когда все свои потоки вышли, библиотеку можно
+    // отдавать хосту: он закроет её сразу, как мы вернёмся. См. `THREADS`.
+    let threads = std::mem::take(&mut *THREADS.lock().unwrap_or_else(|e| e.into_inner()));
+    let deadline = Instant::now() + THREADS_PATIENCE;
+    let mut stuck = 0;
+    for thread in threads {
+        while !thread.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if thread.is_finished() {
+            // `is_finished` — это «функция потока вернулась», а не «поток
+            // вышел»: выход ещё впереди, и он тоже здесь. `join` ждёт
+            // сам поток операционной системы.
+            let _ = thread.join();
+        } else {
+            stuck += 1;
+        }
+    }
+    if stuck > 0 {
+        // Поток, который не выходит (скрипт с бесконечным циклом,
+        // брошенный поток скриптов), будет исполнять код этой библиотеки
+        // до конца процесса. Закрыть её под ним — то же падение, только
+        // гарантированное. Поэтому библиотека держит себя открытой сама:
+        // ещё одна ссылка на свой же файл, которую никто не вернёт.
+        //
+        // Отвергнуто: просить хост никогда не закрывать моды. Тогда
+        // следующий мир получил бы *эту же* копию со всеми её статиками
+        // от прошлого — `SUBSCRIBED` сказал бы, что подписки уже есть, и
+        // скриптовые моды во втором мире не услышали бы ни одного
+        // события. Держать себя должен тот, кто знает, что ему есть что
+        // держать.
+        log(
+            LogLevel::Warn,
+            &format!("{stuck} поток(ов) мода не вышли — dypt.dll остаётся загруженной до выхода из игры"),
+        );
+        if let Some(path) = own_library() {
+            if let Ok(library) = unsafe { libloading::Library::new(&path) } {
+                std::mem::forget(library);
+            }
+        }
+    }
 }
 
 // =====================================================================
@@ -934,9 +997,18 @@ fn begin(player: PlayerId, source: Source, arguments: Vec<String>) {
             run_script(player, source, arguments, base, limit);
             RUNNING.store(false, Ordering::SeqCst);
         });
-    if spawned.is_err() {
-        RUNNING.store(false, Ordering::SeqCst);
-        tell(player, "не удалось создать поток для скрипта");
+    match spawned {
+        Ok(thread) => {
+            // Прошлые, давно вышедшие, убираются здесь же: список не
+            // должен расти с каждым `/dypt`.
+            let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+            threads.retain(|t| !t.is_finished());
+            threads.push(thread);
+        }
+        Err(_) => {
+            RUNNING.store(false, Ordering::SeqCst);
+            tell(player, "не удалось создать поток для скрипта");
+        }
     }
 }
 
@@ -3192,6 +3264,7 @@ fn start_worker() {
             // ровно там, где это опаснее всего.
             *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.thread().id());
             *slot = Some(sender);
+            THREADS.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
         }
         Err(e) => log(
             LogLevel::Error,

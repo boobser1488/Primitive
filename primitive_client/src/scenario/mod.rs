@@ -166,6 +166,10 @@ mod door_tests;
 // See `player_anim_tests`.
 #[cfg(test)]
 mod player_anim_tests;
+// LEAVE WORLD with the mods that ship in the repository loaded, again and
+// again. See `leave_tests`.
+#[cfg(test)]
+mod leave_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -519,14 +523,14 @@ impl Scenario {
         // generator here would be a second landing search in every scenario
         // for nothing.
         if let Some(size) = welcome.planet {
-            connection_handle.wrap = primitive_shared::worldgen::WorldGen::with_planet(
+            connection_handle.wrap = primitive_shared::worldgen::WorldGen::with_planet_landed(
                 welcome.world_seed,
                 welcome.preset,
                 welcome.zone,
                 welcome.scale,
                 size,
+                welcome.landing,
             )
-            .landed_at_if(welcome.landing)
             .wrap();
         }
         let spawn = DVec3::new(welcome.spawn.0, welcome.spawn.1, welcome.spawn.2);
