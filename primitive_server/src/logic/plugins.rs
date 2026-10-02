@@ -252,6 +252,9 @@ pub enum Effect {
     /// with the wait in the reason. Raised by `check_player_password`
     /// itself, not by the script -- the count is the core's.
     ShutOut { player: PlayerId, wait_secs: u32 },
+    /// Dress a player in one of the skins (`protocol::SKINS`). Everybody
+    /// else sees it on the next snapshot.
+    SetSkin { player: PlayerId, skin: u8 },
 }
 
 /// What a script's password functions reach: the table of passwords and
@@ -741,6 +744,22 @@ fn register_api(engine: &mut Engine, state: Arc<Mutex<CallState>>) {
             .push(Effect::Kick {
                 player: player as PlayerId,
                 reason: reason.to_string(),
+            });
+    });
+
+    // **The skin is the server's to give** (`protocol::default_skin`), so
+    // a server that wants teams, ranks or a costume for the host says so
+    // here. Taken round the skins there are: a script asking for skin 9 on
+    // a server with eight gets the second, not an error mid-join.
+    let s = Arc::clone(&state);
+    engine.register_fn("set_skin", move |player: i64, skin: i64| {
+        let skins = i64::from(primitive_shared::protocol::SKINS);
+        s.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effects
+            .push(Effect::SetSkin {
+                player: player as PlayerId,
+                skin: skin.rem_euclid(skins) as u8,
             });
     });
 

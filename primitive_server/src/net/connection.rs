@@ -338,6 +338,10 @@ async fn run_connection(
         let mut state = player.state.lock().unwrap_or_else(|e| e.into_inner());
         state.yaw = restored.yaw;
         state.pitch = restored.pitch;
+        // The figure everybody else sees: the server's to give, the same
+        // on every visit here (`protocol::default_skin`). A plugin's
+        // `set_skin` can give another once they are in.
+        state.skin = primitive_shared::protocol::default_skin(&ctx.server_key.public, restored.uuid.0);
         state.inventory = restored.inventory;
         state.selected_slot = restored.selected_slot;
         state.vitals.set_health(restored.health);
@@ -2293,13 +2297,6 @@ async fn read_loop(
                 }
             }
 
-            // The skin everybody else draws this player in. Anything past
-            // the eight there are is kept as said: a newer client may have
-            // more, and an older one draws a number it lacks as the first.
-            ClientMessage::SetSkin { skin } => {
-                handle.state.lock().unwrap_or_else(|e| e.into_inner()).skin = skin;
-            }
-
             // Only the figure other people see; nothing in the world moves
             // on it. See `ClientMessage::Digging`.
             ClientMessage::Digging { digging } => {
@@ -2544,9 +2541,6 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // can still answer one, the way they can still chat.
         | ClientMessage::FormSubmit { .. }
         | ClientMessage::FormClosed { .. }
-        // What everybody else sees them wearing: changed in a menu, and
-        // nothing a body does.
-        | ClientMessage::SetSkin { .. }
         // The pack, and a chest or a corpse within reach: the bandage is
         // somewhere in there, and so is the coat. Crafting too -- a bandage
         // torn from cloth with twenty seconds left is the decision this

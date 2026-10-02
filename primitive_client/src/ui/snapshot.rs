@@ -736,7 +736,6 @@ fn ui_snapshot() {
             (crate::ui::menu::Screen::Paused, "menu_paused"),
             (crate::ui::menu::Screen::Editing(None), "menu_server_form"),
             (crate::ui::menu::Screen::Credits, "menu_credits"),
-            (crate::ui::menu::Screen::Skin, "menu_skin"),
             (crate::ui::menu::Screen::Extensions, "menu_extensions"),
         ] {
             // Only the settings screen in the other three: it is the one

@@ -312,9 +312,10 @@ pub struct PlayerRuntime {
     /// When the place the server holds for them was true, for everybody
     /// else's playback of their walk. See [`Moved`].
     pub moved: Moved,
-    /// Which skin they wear, as their client last said
-    /// (`ClientMessage::SetSkin`). Not saved: the client says it again on
-    /// every join, and a skin is the client's choice, not the world's.
+    /// Which skin they wear: `protocol::default_skin` on joining, or what
+    /// a plugin gave them (`set_skin`). Not saved -- the default comes out
+    /// the same on every join, and a plugin that dresses players on
+    /// purpose dresses them again when they come in.
     pub skin: u8,
 }
 

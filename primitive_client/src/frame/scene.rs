@@ -136,10 +136,6 @@ pub fn build(
     dirty_set: &mut MeshQueueSet,
     chunk_versions: &mut HashMap<ChunkPos, u64>,
     dynamic: &mut Dynamic,
-    // The player's own figure, in this skin, while the skin is being chosen
-    // over a paused world (`ui::menu::Screen::Skin`), and how long it has
-    // been on screen.
-    preview: Option<(u8, f32)>,
 ) {
     // Entities are drawn with the terrain pipeline, so
     // they get the same textures, lighting and fog as
@@ -355,12 +351,9 @@ pub fn build(
 
     // Other players on every frame they are drawn, off the
     // clock above: see `figures_rebuild_due`.
-    if figures_rebuild_due(rebuild_due, !remote_players.is_empty() || preview.is_some()) {
+    if figures_rebuild_due(rebuild_due, !remote_players.is_empty()) {
     dynamic.actor_vertices.clear();
     dynamic.actor_indices.clear();
-    if let Some((skin, age)) = preview {
-        skin_preview_into(skin, age, camera, render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
-    }
     remote_players::build_actor_mesh_into(
         remote_players,
         // Every dead player's body in the loaded world is
@@ -425,50 +418,3 @@ pub fn build(
     }
 }
 
-/// **The player's own figure, standing in front of the camera to be looked
-/// at**: what the skin screen (`ui::menu::Screen::Skin`) shows, in the skin
-/// being chosen, breathing and turning slowly from side to side so the back
-/// and the profile are seen as well as the face.
-///
-/// Through the actor pass every other player is drawn with, at the same
-/// light: a preview drawn some other way is a picture of a different thing.
-/// Three blocks out, in the clear middle of the screen above the arrows.
-pub fn skin_preview_into(
-    skin: u8,
-    age: f32,
-    camera: &Camera,
-    origin: glam::Vec3,
-    vertices: &mut Vec<remote_players::ActorVertex>,
-    indices: &mut Vec<u32>,
-) {
-    use crate::logic::player_model::{append_rigged, rig, Pose};
-    const DISTANCE: f32 = 3.0;
-    let forward = camera.forward().with_y(0.0).try_normalize().unwrap_or(glam::Vec3::X);
-    let eye = camera.position.as_vec3();
-    // A little above the middle of the screen, which is where the arrows
-    // leave room: a share of the half-height the view spans out there.
-    let span = (camera.fov_y_radians * 0.5).tan() * DISTANCE;
-    let feet = eye + forward * DISTANCE + glam::Vec3::Y * (0.12 * span - 0.9);
-    let facing = forward.z.atan2(forward.x) + std::f32::consts::PI + 0.6 * (age * 0.5).sin();
-    let pose = Pose { yaw: facing, age, skin, ..Pose::default() };
-    append_rigged(&pose, &rig(&pose), feet - origin, [1.0; 3], vertices, indices);
-}
-
-/// Seconds on the preview's own clock, which only the breath and the turn
-/// read: from the first time anybody asked.
-pub fn preview_age() -> f32 {
-    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
-}
-
-impl Dynamic {
-    /// The preview figure alone, for the main menu, which has no world and
-    /// so no figures of its own: built into the actor buffer and uploaded.
-    pub fn skin_preview(&mut self, graphics: &mut GraphicsState, skin: u8, age: f32, camera: &Camera, origin: glam::Vec3) -> &DynamicMesh {
-        self.actor_vertices.clear();
-        self.actor_indices.clear();
-        skin_preview_into(skin, age, camera, origin, &mut self.actor_vertices, &mut self.actor_indices);
-        graphics.write_dynamic_mesh(&mut self.actor_mesh, &self.actor_vertices, &self.actor_indices);
-        &self.actor_mesh
-    }
-}

@@ -625,6 +625,75 @@ pub type PlayerId = u64;
 /// learn who is joining.
 pub const PROTOCOL_VERSION: u32 = 60;
 
+/// How many skins a player figure can wear. The pictures are the client's
+/// (`player_model::SKIN_FILES`); the number is here because the server is
+/// the one that hands them out.
+pub const SKINS: u8 = 8;
+
+/// The skin a player wears on a server that has not given them another:
+/// one of [`SKINS`], picked by the server's own key and the player's id.
+///
+/// **The server's, not the player's.** There was a skin picker in the
+/// settings, sent to the server on every join (`SetSkin`, gone since). The
+/// owner took it out: a figure is how *other* people tell a player apart,
+/// so it is the server's to give -- and a server can give one on purpose
+/// (the plugins' `set_skin`).
+///
+/// **Random per server, fixed per player.** Keyed by the server's public
+/// key as well as the id, so the same friend is a different figure on two
+/// servers (two servers both started on the default seed would otherwise
+/// dress everybody the same way), and the same figure every time they come
+/// back to one.
+///
+/// Rejected: *the name's hash alone*, which is what an unchosen skin was --
+/// the same on every server, which is "random" only once.
+pub fn default_skin(server_key: &[u8; 32], uuid: u128) -> u8 {
+    // splitmix64 over the key's four words and the id's two: every bit of
+    // both reaches the answer, and nothing here needs to be more than even.
+    let mix = |mut z: u64| {
+        z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let mut h = 0u64;
+    for word in server_key.chunks_exact(8) {
+        h = mix(h ^ u64::from_le_bytes(word.try_into().expect("eight bytes")));
+    }
+    h = mix(h ^ uuid as u64);
+    h = mix(h ^ (uuid >> 64) as u64);
+    (h % u64::from(SKINS)) as u8
+}
+
+#[cfg(test)]
+mod skin_tests {
+    use super::*;
+
+    #[test]
+    fn a_player_wears_the_same_skin_every_time_on_one_server() {
+        let key = [7u8; 32];
+        assert_eq!(default_skin(&key, 42), default_skin(&key, 42));
+    }
+
+    #[test]
+    fn the_skins_are_dealt_evenly_and_differently_on_two_servers() {
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let mut counts = [0u32; SKINS as usize];
+        let mut differ = 0;
+        for id in 0..8000u128 {
+            let uuid = id.wrapping_mul(0x0123_4567_89AB_CDEF_0011_2233_4455_6677);
+            let skin = default_skin(&a, uuid);
+            assert!(skin < SKINS);
+            counts[usize::from(skin)] += 1;
+            if skin != default_skin(&b, uuid) {
+                differ += 1;
+            }
+        }
+        assert!(counts.iter().all(|&c| (800..1200).contains(&c)), "uneven: {counts:?}");
+        assert!(differ > 6000, "two servers dressed {} of 8000 players alike", 8000 - differ);
+    }
+}
+
 /// What kind of container a screen is showing.
 ///
 /// A chest is forty slots and nothing else. A hearth is seven with roles
@@ -994,8 +1063,9 @@ pub struct PlayerState {
     /// were true, and a repeat of the last one is recognised as a repeat.
     /// Appended on sixty, which no release has spoken.
     pub moved_at: u32,
-    /// Which of the skins they chose (`player_model::SKINS`). A number the
-    /// receiver does not have reads as the first.
+    /// Which of the skins they wear ([`SKINS`]), as the server gave it
+    /// ([`default_skin`], or a plugin's `set_skin`). A number the receiver
+    /// does not have reads as the first.
     pub skin: u8,
 }
 
@@ -2499,12 +2569,6 @@ pub enum ClientMessage {
     FormClosed {
         id: crate::form::FormId,
     },
-    /// "This is the skin I wear" (`player_model::SKINS`), on joining and when
-    /// it is changed in the menu. Everybody else is told through
-    /// [`PlayerState::skin`]. Appended on sixty.
-    SetSkin {
-        skin: u8,
-    },
 }
 
 /// Messages the server sends to the client.
@@ -3516,8 +3580,7 @@ impl ClientMessage {
             | ClientMessage::Handshake(_)
             | ClientMessage::Login { .. }
             | ClientMessage::FormSubmit { .. }
-            | ClientMessage::FormClosed { .. }
-            | ClientMessage::SetSkin { .. } => {}
+            | ClientMessage::FormClosed { .. } => {}
         }
     }
 }

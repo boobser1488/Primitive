@@ -23,8 +23,8 @@
 //!   the knee, the back of the elbow -- so a bend tucks one box into the
 //!   other instead of opening a gap.
 //! * **One face for everybody.** "Сделай несколько текстур игроков": eight
-//!   skins (`SKINS`), chosen in the menu and sent to everybody else
-//!   (`protocol::PlayerState::skin`).
+//!   skins (`SKINS`), given by the server (`protocol::default_skin`, or a
+//!   plugin's `set_skin`) and sent to everybody (`PlayerState::skin`).
 //!
 //! ## Why the skin is its own picture and not atlas layers
 //!
@@ -84,13 +84,14 @@ pub const SCALE: f32 = 1.0 / 16.0;
 pub const SHEET_WIDTH: f32 = 64.0;
 pub const SHEET_HEIGHT: f32 = 32.0;
 
-/// How many skins there are to choose from, and the pictures.
+/// How many skins there are, and the pictures.
 ///
 /// **Eight, and each one a whole person**: a skin colour, hair, and stone-age
 /// clothes -- a hide wrap, a woven tunic, a fur cape -- so two friends on one
 /// server are told apart across a clearing by more than a tint. Drawn by
 /// `tools/skins.py` into this sheet's layout.
-pub const SKINS: usize = 8;
+// The number is the protocol's: the server hands the skins out.
+pub const SKINS: usize = primitive_shared::protocol::SKINS as usize;
 pub const SKIN_FILES: [&str; SKINS] = [
     "players/skin_0.png",
     "players/skin_1.png",

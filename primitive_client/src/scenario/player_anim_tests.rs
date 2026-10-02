@@ -14,16 +14,21 @@ use crate::logic::player_pose::{haft_angle, Arm, HAFT_REACH, MAX_TURN_PER_FRAME}
 use primitive_shared::types as t;
 
 #[test]
-fn a_friend_sees_the_other_player_dig_run_and_shoot_in_smooth_poses_in_their_own_skin() {
+fn a_friend_sees_the_other_player_dig_run_and_shoot_in_smooth_poses_in_the_skin_the_server_gave() {
     let mut player = Scenario::new();
     let mut friend = player.join("friend");
     let (x0, z) = FIELD;
     player.stand_at(feet_on(x0, z));
     friend.stand_at(feet_on(x0 + 3, z + 3));
-    // **Their own skin**, said once, seen by the other.
-    player.send(ClientMessage::SetSkin { skin: 5 });
-    let seen = player.until_both(&mut friend, 3.0, |_, f| f.remote.iter().any(|p| p.skin == 5));
-    assert!(seen, "the friend never saw the skin the player chose");
+    // **The skin the server gave them** (`protocol::default_skin`): picked
+    // by this server's key and the player's id, with nothing from the
+    // player's own client, and that figure on the friend's screen.
+    let given = primitive_shared::protocol::default_skin(
+        &player.server().public_key(),
+        primitive_server::logic::profiles::Uuid::of_name(&player.name).0,
+    );
+    let seen = player.until_both(&mut friend, 3.0, |_, f| f.remote.iter().any(|p| p.skin == given));
+    assert!(seen, "the friend never saw the skin the server gave the player");
 
     // ---- digging ----
     // A bank of earth to work at: when one block comes away the next is

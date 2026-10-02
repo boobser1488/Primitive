@@ -18377,6 +18377,11 @@ fn fire_plugin_hook(
                     pending.tell(net::gate::Word::Refuse(DisconnectReason::Other(reason)));
                 }
             }
+            plugins::Effect::SetSkin { player, skin } => {
+                if let Some(handle) = ctx.registry.get(player) {
+                    handle.state.lock().unwrap_or_else(|e| e.into_inner()).skin = skin;
+                }
+            }
             plugins::Effect::ShutOut { player, wait_secs } => {
                 if let Some(pending) = ctx.gate.get(player) {
                     pending.tell(net::gate::Word::Refuse(DisconnectReason::TooManyAttempts {
