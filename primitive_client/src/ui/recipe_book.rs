@@ -295,7 +295,7 @@ impl RecipeBook {
             let rect = filter_rect(filter, body);
             p.button(rect, language.text(filter.label()), hovered(rect) || self.filter == filter, true);
             if self.filter == filter {
-                p.border(rect, 0.004, ACCENT);
+                p.border(rect, 0.004, accent());
             }
         }
         if !widgets::touch_layout() {
@@ -303,11 +303,11 @@ impl RecipeBook {
             if field.width() > 0.2 {
                 p.well(field, WELL);
                 let (text, colour) = if self.query.is_empty() {
-                    (language.text(Msg::RecipesSearch).to_string(), widgets::TEXT_DIM)
+                    (language.text(Msg::RecipesSearch).to_string(), widgets::ink::faded())
                 } else {
-                    (format!("{}_", self.query), widgets::TEXT)
+                    (format!("{}_", self.query), widgets::ink::text())
                 };
-                p.label_left(field, &widgets::fit(&text, widgets::size::BODY, field.width() - 0.04), 0.02, widgets::size::BODY, colour);
+                p.label_left(field, &widgets::fit(&text, widgets::size::body(), field.width() - 0.04), 0.02, widgets::size::body(), colour);
             }
         }
 
@@ -316,9 +316,9 @@ impl RecipeBook {
         p.well(list, WELL);
         if rows.is_empty() {
             let message = if discovered.is_empty() { Msg::RecipesEmpty } else { Msg::RecipesNoMatch };
-            let lines = widgets::wrap(language.text(message), ((list.width() - 0.08) / widgets::measure("m", widgets::size::BODY)).max(8.0) as usize);
+            let lines = widgets::wrap(language.text(message), ((list.width() - 0.08) / widgets::measure("m", widgets::size::body())).max(8.0) as usize);
             for (n, line) in lines.iter().enumerate() {
-                p.text(line, list.x0 + 0.04, list.y1 - 0.06 - n as f32 * 0.06, widgets::size::BODY, widgets::TEXT_DIM);
+                p.text(line, list.x0 + 0.04, list.y1 - 0.06 - n as f32 * 0.06, widgets::size::body(), widgets::ink::faded());
             }
         }
         let chosen = self
@@ -332,7 +332,7 @@ impl RecipeBook {
             let lead = matches!(entry.knowledge, Knowledge::Lead { .. });
             if Some(entry.index) == chosen.map(|c| c.index) {
                 p.quad(rect, CHOSEN);
-                p.border(rect, 0.003, ACCENT);
+                p.border(rect, 0.003, accent());
             } else if hovered(rect) {
                 p.quad(rect, HOVER);
             }
@@ -341,13 +341,13 @@ impl RecipeBook {
             item_picture(p, icon, layers, recipe.output.0, tint(recipe.output.0, lead));
             let makeable = !lead && has_ingredients(inventory, recipe);
             let count = if lead { "?".to_string() } else { format!("x{}", recipe.output.1) };
-            let count_width = widgets::measure(&count, widgets::size::NOTE) + 0.02;
+            let count_width = widgets::measure(&count, widgets::size::note()) + 0.02;
             let name_room = rect.width() - side - 0.05 - count_width;
-            let name_colour = if lead { widgets::TEXT_DIM } else { widgets::TEXT };
+            let name_colour = if lead { widgets::ink::faded() } else { widgets::ink::text() };
             let name_rect = Rect::new(icon.x1 + 0.02, rect.y0, rect.x1, rect.y1);
-            p.label_left(name_rect, &widgets::fit(&crate::ui::names::recipe(recipe.name, language), widgets::size::BODY, name_room), 0.0, widgets::size::BODY, name_colour);
+            p.label_left(name_rect, &widgets::fit(&crate::ui::names::recipe(recipe.name, language), widgets::size::body(), name_room), 0.0, widgets::size::body(), name_colour);
             let count_rect = Rect::new(rect.x1 - count_width, rect.y0, rect.x1 - 0.01, rect.y1);
-            p.label_in(count_rect, &count, widgets::size::NOTE, if makeable { GOOD } else { widgets::TEXT_DIM });
+            p.label_in(count_rect, &count, widgets::size::note(), if makeable { GOOD } else { widgets::ink::faded() });
         }
 
         let pane = detail_rect(body);
@@ -400,7 +400,9 @@ fn station_msg(station: Station) -> Msg {
     }
 }
 
-const ACCENT: [f32; 4] = [0.95, 0.72, 0.30, 1.0];
+fn accent() -> [f32; 4] {
+    crate::ui::widgets::ink::accent()
+}
 const WELL: [f32; 4] = [0.08, 0.075, 0.07, 0.96];
 const CHOSEN: [f32; 4] = [0.22, 0.18, 0.11, 1.0];
 const HOVER: [f32; 4] = [0.16, 0.15, 0.14, 1.0];
@@ -444,21 +446,21 @@ fn read_out(
     let big = 0.12;
     item_picture(p, Rect::new(left, top - big, left + big, top), layers, recipe.output.0, tint(recipe.output.0, false));
     let title = format!("{} x{}", crate::ui::names::recipe(recipe.name, language), recipe.output.1);
-    p.text(&widgets::fit(&title, widgets::size::TITLE, room - big - 0.03), left + big + 0.03, top - 0.03, widgets::size::TITLE, widgets::TEXT);
+    p.text(&widgets::fit(&title, widgets::size::title(), room - big - 0.03), left + big + 0.03, top - 0.03, widgets::size::title(), widgets::ink::text());
     if missing.is_some() {
         p.text(
-            &widgets::fit(language.text(Msg::RecipeLead), widgets::size::NOTE, room - big - 0.03),
+            &widgets::fit(language.text(Msg::RecipeLead), widgets::size::note(), room - big - 0.03),
             left + big + 0.03,
             top - 0.085,
-            widgets::size::NOTE,
-            widgets::TEXT_DIM,
+            widgets::size::note(),
+            widgets::ink::faded(),
         );
     }
     top -= big + 0.04;
 
     let line = 0.072;
     let heading = |p: &mut Painter, text: Msg, top: &mut f32| {
-        p.text(language.text(text), left, *top, widgets::size::CAPTION, HEADING);
+        p.text(language.text(text), left, *top, widgets::size::caption(), HEADING);
         *top -= 0.055;
     };
 
@@ -484,8 +486,8 @@ fn read_out(
         let icon = Rect::new(left, top - line + 0.012, left + line - 0.012, top);
         if Some(block_kind(block)) == missing {
             p.well(icon, [0.03, 0.03, 0.03, 1.0]);
-            p.label_in(icon, "?", widgets::size::BODY, BAD);
-            p.text(language.text(Msg::RecipeNotFound), icon.x1 + 0.025, top - 0.018, widgets::size::BODY, widgets::TEXT_DIM);
+            p.label_in(icon, "?", widgets::size::body(), BAD);
+            p.text(language.text(Msg::RecipeNotFound), icon.x1 + 0.025, top - 0.018, widgets::size::body(), widgets::ink::faded());
         } else {
             item_picture(p, icon, layers, block, tint(block, false));
             // **A tool counts at any rung of its ladder.** Counted by the
@@ -500,15 +502,15 @@ fn read_out(
                 inventory.count(block)
             };
             let tally = format!("{have}/{need}");
-            let tally_width = widgets::measure(&tally, widgets::size::BODY);
+            let tally_width = widgets::measure(&tally, widgets::size::body());
             p.text(
-                &widgets::fit(&crate::ui::names::block(block, language), widgets::size::BODY, room - line - tally_width - 0.06),
+                &widgets::fit(&crate::ui::names::block(block, language), widgets::size::body(), room - line - tally_width - 0.06),
                 icon.x1 + 0.025,
                 top - 0.018,
-                widgets::size::BODY,
-                widgets::TEXT,
+                widgets::size::body(),
+                widgets::ink::text(),
             );
-            p.text(&tally, pane.x1 - 0.04 - tally_width, top - 0.018, widgets::size::BODY, if have >= need { GOOD } else { BAD });
+            p.text(&tally, pane.x1 - 0.04 - tally_width, top - 0.018, widgets::size::body(), if have >= need { GOOD } else { BAD });
         }
         top -= line;
     }
@@ -528,7 +530,7 @@ fn read_out(
         item_picture(p, icon, layers, block, tint(block, false));
         text_left = icon.x1 + 0.025;
     }
-    p.text(&widgets::fit(language.text(station_msg(recipe.station)), widgets::size::BODY, pane.x1 - 0.04 - text_left), text_left, top - 0.018, widgets::size::BODY, widgets::TEXT);
+    p.text(&widgets::fit(language.text(station_msg(recipe.station)), widgets::size::body(), pane.x1 - 0.04 - text_left), text_left, top - 0.018, widgets::size::body(), widgets::ink::text());
     top -= line + 0.02;
 
     // **How hot, said in the colour a smith reads.** "In a lit kiln" is
@@ -546,7 +548,7 @@ fn read_out(
                 language.text(Msg::RecipeHeat),
                 language.text(crate::ui::chest_screen::glow_msg(glow)),
             );
-            p.text(&widgets::fit(&text, widgets::size::BODY, room), left, top, widgets::size::BODY, widgets::TEXT_DIM);
+            p.text(&widgets::fit(&text, widgets::size::body(), room), left, top, widgets::size::body(), widgets::ink::faded());
             top -= 0.06;
         }
     }
@@ -564,7 +566,7 @@ fn read_out(
             if top - 0.05 < pane.y0 {
                 break;
             }
-            p.text(&widgets::fit(&shortfall_text(*item, language), widgets::size::BODY, room), left, top, widgets::size::BODY, BAD);
+            p.text(&widgets::fit(&shortfall_text(*item, language), widgets::size::body(), room), left, top, widgets::size::body(), BAD);
             top -= 0.05;
         }
         top -= 0.02;
@@ -577,15 +579,15 @@ fn read_out(
             let icon = Rect::new(x, top - line + 0.012, x + line - 0.012, top);
             item_picture(p, icon, layers, block, tint(block, false));
             let name = crate::ui::names::block(block, language);
-            p.text(&name, icon.x1 + 0.02, top - 0.018, widgets::size::BODY, widgets::TEXT);
-            x = icon.x1 + 0.06 + widgets::measure(&name, widgets::size::BODY);
+            p.text(&name, icon.x1 + 0.02, top - 0.018, widgets::size::body(), widgets::ink::text());
+            x = icon.x1 + 0.06 + widgets::measure(&name, widgets::size::body());
         }
         top -= line + 0.02;
     }
 
     if recipe.failure > 0.0 && top - 0.05 > pane.y0 {
         let text = format!("{} ({}%)", language.text(Msg::RecipeMayFail), (recipe.failure * 100.0).round() as u32);
-        p.text(&widgets::fit(&text, widgets::size::NOTE, room), left, top, widgets::size::NOTE, BAD);
+        p.text(&widgets::fit(&text, widgets::size::note(), room), left, top, widgets::size::note(), BAD);
         top -= 0.06;
     }
 
@@ -614,17 +616,17 @@ fn read_out(
         let icon = Rect::new(left, top - 0.05, left + 0.044, top - 0.006);
         item_picture(p, icon, layers, into.output.0, tint(into.output.0, false));
         p.text(
-            &widgets::fit(&crate::ui::names::recipe(into.name, language), widgets::size::BODY, room - 0.07),
+            &widgets::fit(&crate::ui::names::recipe(into.name, language), widgets::size::body(), room - 0.07),
             icon.x1 + 0.02,
             top,
-            widgets::size::BODY,
-            widgets::TEXT,
+            widgets::size::body(),
+            widgets::ink::text(),
         );
         top -= 0.055;
         named += 1;
     }
     if named == 0 {
-        p.text(&widgets::fit(language.text(Msg::RecipeUsedForNothing), widgets::size::BODY, room), left, top, widgets::size::BODY, widgets::TEXT_DIM);
+        p.text(&widgets::fit(language.text(Msg::RecipeUsedForNothing), widgets::size::body(), room), left, top, widgets::size::body(), widgets::ink::faded());
     }
 }
 

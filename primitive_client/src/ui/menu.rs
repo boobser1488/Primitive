@@ -33,8 +33,6 @@ use crate::ui::lang::{Language, Msg};
 use primitive_shared::upheaval::Frequency;
 use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
 
-/// The skin every screen in this file is drawn in. See `widgets::Theme`.
-const MENU: widgets::Theme = widgets::Theme::DARK;
 
 /// How dark the world behind a menu is pushed.
 ///
@@ -2058,7 +2056,7 @@ fn season_name(season: primitive_shared::season::Season) -> Msg {
 /// A one-line note under a list.
 ///
 /// Two kinds because the notes come from two places: fixed phrases the
-/// language table knows ("an address is required"), and lines built
+/// language table knows ("please enter an address"), and lines built
 /// around a name the player typed ("saved My Server"), which no table
 /// can hold. A `Translated` note is resolved when it is *drawn*, so it
 /// follows a language change instead of freezing in the old one.
@@ -3784,7 +3782,7 @@ impl Menu {
             .unwrap_or_default();
         let heading = format!("{} -- {}", say(ctx, Msg::ServerPassword), label);
         let room = rect.width();
-        p.text(&widgets::fit(&heading, rows.label_size, room), label_x, label_y, rows.label_size, MENU.ink_dim);
+        p.text(&widgets::fit(&heading, rows.label_size, room), label_x, label_y, rows.label_size, widgets::ink::faded());
         let masked = masked(&self.password_input);
         p.text_field(rect, &masked, "", self.focus == Field::Password, self.caret_visible());
         self.hot.push((rect, Action::Focus(Field::Password)));
@@ -3793,9 +3791,9 @@ impl Menu {
         let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
         let notice_y = panel.y0 - content.at(0.06);
         let (line, colour) = if wrong {
-            (say(ctx, Msg::ServerPasswordWrong), widgets::TEXT_BAD)
+            (say(ctx, Msg::ServerPasswordWrong), widgets::ink::danger())
         } else {
-            (say(ctx, Msg::ServerAsksPassword), widgets::TEXT_DIM)
+            (say(ctx, Msg::ServerAsksPassword), widgets::ink::faded())
         };
         p.text_centred(line, 0.0, notice_y, content.at(0.85), colour);
 
@@ -3834,17 +3832,17 @@ impl Menu {
         let content = layout.within(0.40 + 0.70, stack);
         self.title(p, say(ctx, Msg::KeyChangedTitle), 0.62);
         let label = self.servers.servers.get(index).map(|e| e.name.clone()).unwrap_or_default();
-        p.text_centred(&label, 0.0, 0.40, content.at(1.1), MENU.ink);
+        p.text_centred(&label, 0.0, 0.40, content.at(1.1), widgets::ink::text());
         let mut y = 0.26;
         let step = widgets::line_height(content.at(0.85));
         for line in &why {
-            p.text_centred(line, 0.0, y, content.at(0.85), widgets::TEXT_BAD);
+            p.text_centred(line, 0.0, y, content.at(0.85), widgets::ink::danger());
             y -= step;
         }
         y -= step * 0.5;
         for (msg, print, colour) in [
-            (Msg::KeyWas, remembered, MENU.ink_dim),
-            (Msg::KeyNow, offered, MENU.ink),
+            (Msg::KeyWas, remembered, widgets::ink::faded()),
+            (Msg::KeyNow, offered, widgets::ink::text()),
         ] {
             p.text_centred(&format!("{}: {print}", say(ctx, msg)), 0.0, y, content.at(0.85), colour);
             y -= step;
@@ -3894,6 +3892,8 @@ impl Menu {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         std::mem::discriminant(&self.screen).hash(&mut h);
+        // A new style sheet is a new picture of the same screen.
+        crate::ui::style::generation().hash(&mut h);
         match &self.screen {
             Screen::Editing(existing) => existing.hash(&mut h),
             Screen::Confirm {
@@ -4105,9 +4105,24 @@ impl Menu {
         // Lettered for this screen, not for a desktop: a button drawn
         // for a finger and written on for a mouse is a big empty slab
         // with a small word in the middle of it. See `Painter::content`.
-        let mut p = Painter::onto_themed(ctx.font, std::mem::take(out), widgets::Theme::DARK)
+        // The settings and the other system screens are their own surface
+        // in the style sheet (`[material] system`), so they can be drawn in
+        // a different material from the menu they are reached through.
+        let surface = match self.screen {
+            Screen::Settings | Screen::Controls | Screen::TouchControls | Screen::Extensions => {
+                crate::ui::style::Surface::System
+            }
+            // A server's window is a page to read, and wears the reading
+            // material -- its blue rim still says whose it is.
+            Screen::ServerForm => crate::ui::style::Surface::Reading,
+            _ => crate::ui::style::Surface::Menu,
+        };
+        let mut p = Painter::onto_themed(ctx.font, std::mem::take(out), crate::ui::style::theme(surface))
             .with_content(ctx.layout.content());
         let hover = self.cursor;
+        // Every element placed from here on is `<screen>.<element>` in
+        // the style sheet. See `ui::style::place`.
+        crate::ui::style::set_scope(&screen_scope(&self.screen));
 
         match self.screen.clone() {
             Screen::Main => self.build_main(&mut p, hover, ctx),
@@ -4147,6 +4162,7 @@ impl Menu {
             }
         }
 
+        crate::ui::style::set_scope("");
         *out = p.into_vertices();
     }
 
@@ -4213,7 +4229,7 @@ impl Menu {
                 // ends up under the last row it is standing in for.
                 panel.y1 - layout.at(0.41).min(panel.height() * 0.43),
                 layout.content(),
-                MENU.ink_dim,
+                widgets::ink::faded(),
             );
         }
 
@@ -4252,9 +4268,9 @@ impl Menu {
             let rect = Rect::new(panel.x0 + pad, y, panel.x1 - pad - gutter, y + row_height);
             let selected = index == self.world_selected;
 
-            p.well(rect, if selected { MENU.row_selected } else { MENU.row });
+            p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
             if selected || self.is_hovered(rect, cursor) {
-                p.border(rect, 0.003, if selected { MENU.accent } else { MENU.dark });
+                p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
             }
             // **What the world *is*, not what its file is.** The row
             // used to be a seed and "3 d ago", which answers neither of
@@ -4273,9 +4289,9 @@ impl Menu {
                 // down. What the highlight says is already said by the
                 // row's own fill and its amber edge; what the ink has to
                 // say is "this is the name and that is the note".
-                if selected { widgets::TEXT } else { MENU.ink },
+                widgets::ink::text(),
                 &detail,
-                MENU.ink_dim,
+                widgets::ink::faded(),
                 layout.content(),
             );
 
@@ -4310,7 +4326,7 @@ impl Menu {
         );
 
         if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
+            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
             p.text_centred(&text, 0.0, notice_y, layout.at(0.9), colour);
         }
 
@@ -4372,7 +4388,7 @@ impl Menu {
             0.0,
             help_top,
             0.8,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -4403,7 +4419,7 @@ impl Menu {
 
         let pad = layout.at(0.05);
         let (label_x, label_y, rect) = rows.row(panel, pad, 0);
-        p.text(say(ctx, Msg::Name), label_x, label_y, rows.label_size, MENU.ink_dim);
+        p.text(say(ctx, Msg::Name), label_x, label_y, rows.label_size, widgets::ink::faded());
         p.text_field(
             rect,
             &self.name_input,
@@ -4417,7 +4433,7 @@ impl Menu {
         let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
         let notice_y = panel.y0 - content.at(0.06);
         if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
+            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
             p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
         } else {
             // **The folder is not moving, and saying so is the point.**
@@ -4429,7 +4445,7 @@ impl Menu {
                 0.0,
                 notice_y,
                 content.at(0.8),
-                widgets::TEXT_DIM,
+                widgets::ink::faded(),
             );
         }
 
@@ -4458,7 +4474,7 @@ impl Menu {
             0.0,
             button_y - button_height / 2.0 - content.at(0.11),
             0.8,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -4527,7 +4543,7 @@ impl Menu {
                 .enumerate()
         {
             let (label_x, label_y, rect) = rows.row(panel, pad, index);
-            p.text(say(ctx, msg), label_x, label_y, rows.label_size, MENU.ink_dim);
+            p.text(say(ctx, msg), label_x, label_y, rows.label_size, widgets::ink::faded());
             match index {
                 0 => {
                     // **A die at the end of the name, the seed's twin**: one
@@ -4632,7 +4648,7 @@ impl Menu {
         let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
         let notice_y = panel.y0 - content.at(0.06);
         if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
+            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
             p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
         } else {
             // What the chosen type *is*, under the row that chose it:
@@ -4651,7 +4667,7 @@ impl Menu {
                 0.0,
                 notice_y,
                 content.at(0.8),
-                widgets::TEXT_DIM,
+                widgets::ink::faded(),
             );
         }
 
@@ -4676,7 +4692,7 @@ impl Menu {
             0.0,
             button_y - button_height / 2.0 - content.at(0.11),
             0.8,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -4776,15 +4792,15 @@ impl Menu {
             let row = rows.row(panel, index);
 
             if setting == Setting::Skin {
-                p.well(row, MENU.row);
-                p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), MENU.ink);
+                p.well(row, p.theme().row);
+                p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), widgets::ink::text());
                 // Where the name field is on the row above: a skin is chosen
                 // by looking at it, so the row opens the screen that shows it.
                 let open = Rect::new(row.x1 - layout.at(0.78).max(controls), row.y0 + inset, row.x1 - edge, row.y1 - inset);
                 self.add_button(p, cursor, open, &setting.value(ctx.settings), Action::OpenSkin, true);
             } else if setting.is_text() {
-                p.well(row, MENU.row);
-                p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), MENU.ink);
+                p.well(row, p.theme().row);
+                p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), widgets::ink::text());
                 // The name field ends where the buttons on every other
                 // row begin, so the right-hand edge of the screen is one
                 // line rather than two.
@@ -4863,7 +4879,7 @@ impl Menu {
         p.scrollbar(rows.track(layout, panel), first, visible, count);
 
         if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
+            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
             p.text_centred(&text, 0.0, panel.y0 - 0.08, 0.9, colour);
         }
 
@@ -4924,7 +4940,7 @@ impl Menu {
             0.0,
             help_top,
             0.8,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -5168,7 +5184,7 @@ impl Menu {
             0.0,
             EDGE - 0.24,
             layout.content() * 0.9,
-            MENU.ink_dim,
+            widgets::ink::faded(),
         );
 
         let footer_height = layout.at(0.10).max(layout.finger());
@@ -5262,8 +5278,8 @@ impl Menu {
             // away is a click that rebinds something the player cannot
             // see.
             let row = rows.row(panel, index);
-            p.well(row, MENU.row);
-            p.label_left(row, action.label(ctx.settings.language), layout.at(0.025), layout.at(0.95), MENU.ink);
+            p.well(row, p.theme().row);
+            p.label_left(row, action.label(ctx.settings.language), layout.at(0.025), layout.at(0.95), widgets::ink::text());
 
             let button = Rect::new(
                 row.x1 - controls,
@@ -5282,9 +5298,9 @@ impl Menu {
             // the only way to notice is to look here.
             let unbound = ctx.settings.keybinds.key(action).is_none();
             if unbound && !listening {
-                p.well(button, MENU.field);
-                p.border(button, 0.003, widgets::TEXT_BAD);
-                p.label_in(button, "--", layout.at(0.95), widgets::TEXT_BAD);
+                p.well(button, p.theme().field);
+                p.border(button, 0.003, widgets::ink::danger());
+                p.label_in(button, "--", layout.at(0.95), widgets::ink::danger());
                 self.hot.push((button, Action::RebindKey(action)));
             } else if listening {
                 self.add_pressed_button(
@@ -5306,7 +5322,7 @@ impl Menu {
         p.scrollbar(rows.track(layout, panel), first, visible, count);
 
         if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
+            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
             p.text_centred(&text, 0.0, panel.y0 - 0.06, 0.85, colour);
         }
 
@@ -5335,7 +5351,7 @@ impl Menu {
             0.0,
             help_top,
             0.75,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -5353,7 +5369,7 @@ impl Menu {
         p.panel(panel);
         let skin = ctx.settings.chosen_skin();
         let scale = layout.at(1.2);
-        p.text_centred(say(ctx, Msg::Skin(skin)), 0.0, middle + scale * 0.03, scale, MENU.ink);
+        p.text_centred(say(ctx, Msg::Skin(skin)), 0.0, middle + scale * 0.03, scale, widgets::ink::text());
         // Square arrows at the two ends of the panel, a finger across at
         // the least.
         let previous = Rect::new(panel.x0, panel.y0, panel.x0 + height, panel.y1);
@@ -5408,19 +5424,19 @@ impl Menu {
         let mut y = panel.y1 - head - row_height;
         for (role, who) in CREDITS {
             let row = Rect::new(panel.x0 + pad, y, panel.x1 - pad, y + row_height);
-            p.label_left(row, say(ctx, *role), content.at(0.02), content.at(0.9), MENU.ink_dim);
+            p.label_left(row, say(ctx, *role), content.at(0.02), content.at(0.9), widgets::ink::faded());
             let width = widgets::measure(who, content.at(1.1));
             p.label_left(
                 Rect::new(row.x1 - width, row.y0, row.x1, row.y1),
                 who,
                 0.0,
                 content.at(1.1),
-                MENU.ink,
+                widgets::ink::text(),
             );
             y -= row_height;
         }
 
-        p.text_centred(ctx.version, 0.0, panel.y0 + content.at(0.09), content.at(0.8), MENU.ink_dim);
+        p.text_centred(ctx.version, 0.0, panel.y0 + content.at(0.09), content.at(0.8), widgets::ink::faded());
 
         let height = content.at(0.105).max(content.finger());
         // The middle third of the panel, as under every list. See `columns`.
@@ -5493,7 +5509,7 @@ impl Menu {
             let lines = widgets::wrap(say(ctx, msg), chars_that_fit(width, scale));
             let mut y = panel.centre_y() + widgets::line_height(scale) * lines.len() as f32 / 2.0;
             for line in &lines {
-                p.text_centred(line, panel.centre_x(), y, scale, MENU.ink_dim);
+                p.text_centred(line, panel.centre_x(), y, scale, widgets::ink::faded());
                 y -= widgets::line_height(scale);
             }
         } else {
@@ -5509,9 +5525,9 @@ impl Menu {
                 let rect = Rect::new(list.x0, y, list.x1 - gutter, y + row_height);
                 let selected = index == self.extension_selected;
                 let hovered = self.is_hovered(rect, cursor);
-                p.well(rect, if selected { MENU.row_selected } else { MENU.row });
+                p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
                 if selected || hovered {
-                    p.border(rect, 0.003, if selected { MENU.accent } else { MENU.dark });
+                    p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
                 }
                 let item = &self.extensions.items()[index];
                 let name = item.name.clone();
@@ -5530,14 +5546,14 @@ impl Menu {
                     layout.at(0.025),
                     &name,
                     if !live {
-                        widgets::TEXT_BAD
+                        widgets::ink::danger()
                     } else if selected {
-                        widgets::TEXT
+                        widgets::ink::text()
                     } else {
-                        MENU.ink_dim
+                        widgets::ink::faded()
                     },
                     second.trim(),
-                    MENU.ink_dim,
+                    widgets::ink::faded(),
                     layout.content(),
                 );
                 self.hot.push((rect, Action::SelectExtension(index)));
@@ -5571,7 +5587,7 @@ impl Menu {
             0.0,
             help_top,
             0.8,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -5604,7 +5620,7 @@ impl Menu {
             pane.x0,
             y + widgets::cell_height(heading),
             heading,
-            MENU.ink,
+            widgets::ink::text(),
         );
         let state = say(ctx, if item.enabled { Msg::ExtensionOn } else { Msg::ExtensionOff });
         let state_width = widgets::measure(state, body);
@@ -5613,7 +5629,7 @@ impl Menu {
             pane.x1 - state_width,
             y + widgets::cell_height(heading),
             body,
-            if item.enabled { widgets::TEXT_GOOD } else { widgets::TEXT_BAD },
+            if item.enabled { widgets::ink::good() } else { widgets::ink::danger() },
         );
         y -= widgets::line_height(body);
 
@@ -5633,7 +5649,7 @@ impl Menu {
             pane.x0,
             y + widgets::cell_height(body),
             body,
-            MENU.ink_dim,
+            widgets::ink::faded(),
         );
         y -= widgets::line_height(body) * 1.4;
 
@@ -5655,7 +5671,7 @@ impl Menu {
 
         if !item.description.is_empty() {
             for text in widgets::wrap(&item.description, columns) {
-                if !line(p, &mut y, &text, MENU.ink) {
+                if !line(p, &mut y, &text, widgets::ink::text()) {
                     return;
                 }
             }
@@ -5668,7 +5684,7 @@ impl Menu {
             // in -- see `ExtensionInfo::authors`.
             let who = format!("{}: {}", say(ctx, Msg::ExtensionBy), item.authors.join(", "));
             for text in widgets::wrap(&who, columns) {
-                if !line(p, &mut y, &text, MENU.ink_dim) {
+                if !line(p, &mut y, &text, widgets::ink::faded()) {
                     return;
                 }
             }
@@ -5676,14 +5692,14 @@ impl Menu {
         }
 
         if item.settings.is_empty() {
-            line(p, &mut y, say(ctx, Msg::ExtensionNoSettings), MENU.ink_dim);
+            line(p, &mut y, say(ctx, Msg::ExtensionNoSettings), widgets::ink::faded());
             return;
         }
-        if !line(p, &mut y, say(ctx, Msg::ExtensionSettings), MENU.accent) {
+        if !line(p, &mut y, say(ctx, Msg::ExtensionSettings), widgets::ink::accent()) {
             return;
         }
         for (key, value) in &item.settings {
-            if !line(p, &mut y, &format!("{key} = {value}"), MENU.ink) {
+            if !line(p, &mut y, &format!("{key} = {value}"), widgets::ink::text()) {
                 return;
             }
         }
@@ -5691,7 +5707,7 @@ impl Menu {
         // Last, and only if there was room: the sentence explaining why
         // none of the above can be touched. It is the least important
         // thing on the pane and the first thing to be squeezed out.
-        line(p, &mut y, say(ctx, Msg::ExtensionsReadOnly), MENU.ink_dim);
+        line(p, &mut y, say(ctx, Msg::ExtensionsReadOnly), widgets::ink::faded());
     }
 
     #[allow(clippy::too_many_arguments)] // a screen, its cursor and its text
@@ -5713,14 +5729,14 @@ impl Menu {
         // because the settings panel could not grow.
         let content = layout.within(0.24 + 0.60, 0.60);
         if !detail.is_empty() {
-            p.text_centred(detail, 0.0, 0.18, content.at(1.2), MENU.ink);
+            p.text_centred(detail, 0.0, 0.18, content.at(1.2), widgets::ink::text());
         }
         p.text_centred(
             say(ctx, Msg::CannotBeUndone),
             0.0,
             0.02,
             content.at(0.9),
-            widgets::TEXT_BAD,
+            widgets::ink::danger(),
         );
 
         let height = content.at(0.10).max(content.finger());
@@ -5749,7 +5765,7 @@ impl Menu {
             0.0,
             button_y - height / 2.0 - content.at(0.13),
             0.8,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -5783,9 +5799,12 @@ impl Menu {
         action: Action,
         enabled: bool,
     ) {
+        // Placed first, so the hover, the drawing and the hit test are all
+        // of the one rectangle the style sheet leaves it at.
+        let Some(rect) = crate::ui::style::place(&element_of(&action), rect) else { return };
         let hovered = enabled && self.is_hovered(rect, cursor);
         let press = if hovered { widgets::Press::Hovered } else { widgets::Press::Idle };
-        self.add_pressed_button(p, rect, label, action, press, enabled);
+        self.push_button(p, rect, label, action, press, enabled);
     }
 
     /// The same, for a button the screen knows is *engaged* rather than
@@ -5808,7 +5827,33 @@ impl Menu {
         press: widgets::Press,
         enabled: bool,
     ) {
-        p.pressable(rect, label, press, enabled);
+        let Some(rect) = crate::ui::style::place(&element_of(&action), rect) else { return };
+        self.push_button(p, rect, label, action, press, enabled);
+    }
+
+    /// Draws a button where it has already been placed and makes it
+    /// pressable there -- the one rectangle for both, which is rule 7.
+    fn push_button(
+        &mut self,
+        p: &mut Painter,
+        rect: Rect,
+        label: &str,
+        action: Action,
+        press: widgets::Press,
+        enabled: bool,
+    ) {
+        let id = element_of(&action);
+        let (scale_by, colour) = crate::ui::style::text_of(&id, 1.0, [0.0; 4]);
+        if scale_by == 1.0 && colour == [0.0; 4] {
+            p.pressable(rect, label, press, enabled);
+        } else {
+            // An override on the label: the face drawn bare, the words
+            // written the way the sheet says.
+            p.pressable(rect, "", press, enabled);
+            let scale = widgets::button_label_scale(rect, label, p.content()) * scale_by;
+            let ink = if colour == [0.0; 4] { widgets::ink::text() } else { colour };
+            p.label_in(rect, label, scale, ink);
+        }
         if enabled {
             self.hot.push((rect, action));
         }
@@ -5825,10 +5870,11 @@ impl Menu {
         action: Action,
         index: usize,
     ) {
+        let Some(rect) = crate::ui::style::place(&element_of(&action), rect) else { return };
         let highlighted =
             self.is_hovered(rect, cursor) || self.button_focus == Some(index);
-        p.button(rect, label, highlighted, true);
-        self.hot.push((rect, action));
+        let press = if highlighted { widgets::Press::Hovered } else { widgets::Press::Idle };
+        self.push_button(p, rect, label, action, press, true);
     }
 
     /// A choice from a short list, stepped rather than typed: `<` on the
@@ -5876,18 +5922,18 @@ impl Menu {
         let right = Rect::new(rect.x1 - arrow, rect.y0, rect.x1, rect.y1);
         let middle = Rect::new(left.x1, rect.y0, right.x0, rect.y1);
 
-        p.well(middle, MENU.field);
+        p.well(middle, p.theme().field);
         if self.is_hovered(middle, cursor) {
             // The same quiet frame a hovered list row gets, in the lit
             // edge rather than the dark one: this is a dark well, and a
             // dark line on it is no line.
-            p.border(middle, 0.003, MENU.light);
+            p.border(middle, 0.003, p.theme().light);
         }
         // Written the size a field on this row would write it, and fitted
         // to the room between the arrows rather than trusted to be short.
         let wanted = widgets::field_metrics(middle, layout.content(), value, value.len()).scale;
         let scale = widgets::fitted_scale(value, wanted, (middle.width() - 0.036).max(0.0), 0.7);
-        p.label_in(middle, value, scale, MENU.ink);
+        p.label_in(middle, value, scale, widgets::ink::text());
 
         // The arrows first: see above for what the other order did.
         self.add_button(p, cursor, left, "<", back, true);
@@ -5906,15 +5952,19 @@ impl Menu {
     /// rather than as a caption with room of its own.
     const PAUSE_TITLE_TOP: f32 = 0.62;
 
-    /// The game's name over the wallpaper.
+    /// A menu screen's own name, in the sheet's `display` role.
     ///
-    /// A *light* gold, unlike the one headings on stone are printed in:
-    /// this one is over the world, and the two are the same colour only
-    /// in the sense that ink and paint are.
-    const TITLE_GOLD: [f32; 4] = [1.0, 0.82, 0.34, 1.0];
-
+    /// **Placed, so the sheet can move it**: the title is the element the
+    /// audit found at a different height on every screen, and the one an
+    /// owner most wants to nudge without a rebuild.
     fn title(&self, p: &mut Painter, text: &str, y: f32) {
-        p.text_centred(text, 0.0, y, 3.0, Self::TITLE_GOLD);
+        let scale = crate::ui::style::size(crate::ui::style::Text::Display);
+        let (scale, colour) = crate::ui::style::text_of("title", scale, widgets::ink::gold());
+        let height = widgets::cell_height(scale);
+        let half = widgets::ink_width(text, scale) / 2.0;
+        if let Some(at) = crate::ui::style::place("title", Rect::new(-half, y - height, half, y)) {
+            p.text_centred(text, at.centre_x(), at.y1, scale, colour);
+        }
     }
 
     fn build_main(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -5925,7 +5975,7 @@ impl Menu {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
         self.title(p, "PRIMITIVE", 0.62);
-        p.text_centred(say(ctx, Msg::Subtitle), 0.0, 0.44, 1.0, widgets::TEXT_DIM);
+        p.text_centred(say(ctx, Msg::Subtitle), 0.0, 0.44, crate::ui::style::size(crate::ui::style::Text::Heading), widgets::ink::faded());
 
         // The band between the subtitle and the version line, and what
         // five buttons and four gaps come to inside it. See
@@ -5956,7 +6006,7 @@ impl Menu {
             y -= pitch;
         }
 
-        p.text_centred(ctx.version, 0.0, -0.82, 0.8, widgets::TEXT_DIM);
+        p.text_centred(ctx.version, 0.0, -0.82, 0.8, widgets::ink::faded());
     }
 
     fn build_servers(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -5982,7 +6032,7 @@ impl Menu {
                 panel.centre_x(),
                 panel.y1 - layout.at(0.41).min(panel.height() * 0.43),
                 layout.content(),
-                MENU.ink_dim,
+                widgets::ink::faded(),
             );
         }
 
@@ -6009,17 +6059,17 @@ impl Menu {
             let selected = index == self.selected;
             let hovered = self.is_hovered(rect, cursor);
 
-            p.well(rect, if selected { MENU.row_selected } else { MENU.row });
+            p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
             if selected || hovered {
-                p.border(rect, 0.003, if selected { MENU.accent } else { MENU.dark });
+                p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
             }
             p.row_labels(
                 rect,
                 layout.at(0.025),
                 &entry.name,
-                if selected { widgets::TEXT } else { MENU.ink_dim },
+                if selected { widgets::ink::text() } else { widgets::ink::faded() },
                 &entry.address,
-                MENU.ink_dim,
+                widgets::ink::faded(),
                 layout.content(),
             );
 
@@ -6047,7 +6097,7 @@ impl Menu {
         );
 
         if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
+            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
             p.text_centred(&text, 0.0, notice_y, layout.at(0.9), colour);
         }
 
@@ -6082,7 +6132,7 @@ impl Menu {
             0.0,
             help_top,
             0.8,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -6109,7 +6159,7 @@ impl Menu {
         let stars = masked(&self.password_input);
         for (index, msg) in [Msg::Name, Msg::Address, Msg::ServerPassword].into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, index);
-            p.text(say(ctx, msg), label_x, label_y, rows.label_size, MENU.ink_dim);
+            p.text(say(ctx, msg), label_x, label_y, rows.label_size, widgets::ink::faded());
             let (text, field, action, hint) = match index {
                 0 => (
                     &self.name_input,
@@ -6144,7 +6194,7 @@ impl Menu {
         let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
         let notice_y = panel.y0 - content.at(0.08);
         if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
+            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
             p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
         } else {
             p.text_centred(
@@ -6152,7 +6202,7 @@ impl Menu {
                 0.0,
                 notice_y,
                 content.at(0.8),
-                widgets::TEXT_DIM,
+                widgets::ink::faded(),
             );
         }
 
@@ -6172,7 +6222,7 @@ impl Menu {
             0.0,
             button_y - button_height / 2.0 - content.at(0.13),
             0.8,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -6191,7 +6241,7 @@ impl Menu {
             // `orbit::paint_loading`.
             crate::ui::orbit::paint_space(p, Rect::new(-aspect, -1.0, aspect, 1.0));
             crate::ui::orbit::paint_loading(p, orbit, Rect::new(-aspect, -0.30, aspect, 0.98), orbit.clock);
-            p.text_centred(label, 0.0, -0.32, layout.at(1.0), MENU.ink);
+            p.text_centred(label, 0.0, -0.32, layout.at(1.0), widgets::ink::text());
             crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, -0.46, (aspect * 1.6).min(2.4), layout.at(0.85));
             self.add_button(
                 p,
@@ -6206,7 +6256,7 @@ impl Menu {
         self.backdrop(p, ctx);
         self.title(p, say(ctx, Msg::Connecting), 0.42);
         let content = layout.within(0.20 + 0.70, 0.45);
-        p.text_centred(label, 0.0, 0.16, content.at(1.2), MENU.ink);
+        p.text_centred(label, 0.0, 0.16, content.at(1.2), widgets::ink::text());
         let height = content.at(0.10).max(content.finger());
         self.add_button(
             p,
@@ -6274,12 +6324,12 @@ impl Menu {
         // it, on this hardware. It sat on the bottom edge once, over the
         // planet's rim and a star, and read as neither.
         let hint = say(ctx, crate::ui::lang::by_input(Msg::OrbitHint, Msg::OrbitHintTouch));
-        let hint_size = widgets::fitted_scale(hint, widgets::size::NOTE * content, globe.width() * 0.92, 0.5);
+        let hint_size = widgets::fitted_scale(hint, widgets::size::note() * content, globe.width() * 0.92, 0.5);
         let hint_width = widgets::measure(hint, hint_size);
         let hint_height = widgets::line_height(hint_size);
         let plate = Rect::centred(globe.centre_x(), 1.0 - margin - hint_height / 2.0 - 0.01, hint_width + 0.06, hint_height + 0.03);
         p.quad(plate, crate::ui::orbit::style::PLATE);
-        p.text_centred(hint, globe.centre_x(), plate.y1 - 0.015, hint_size, MENU.ink_dim);
+        p.text_centred(hint, globe.centre_x(), plate.y1 - 0.015, hint_size, widgets::ink::faded());
 
         p.panel(panel);
         let pad = layout.at(0.04);
@@ -6290,7 +6340,7 @@ impl Menu {
             p.text(text, panel.x0 + pad, *y, size, colour);
             *y -= widgets::line_height(size) * 1.15;
         };
-        line(p, say(ctx, Msg::OrbitTitle), widgets::size::TITLE * content, Self::TITLE_GOLD, &mut y);
+        line(p, say(ctx, Msg::OrbitTitle), widgets::size::title() * content, widgets::ink::gold(), &mut y);
         y -= 0.02;
         let orbit = self.orbit.as_ref().expect("checked above");
         if !orbit.is_formed() {
@@ -6300,7 +6350,7 @@ impl Menu {
             } else {
                 say(ctx, Msg::OrbitNaming).to_string()
             };
-            line(p, &text, widgets::size::BODY * content, MENU.ink, &mut y);
+            line(p, &text, widgets::size::body() * content, widgets::ink::text(), &mut y);
             let bar = Rect::new(panel.x0 + pad, y - 0.03, panel.x1 - pad, y);
             p.quad(bar, crate::ui::orbit::style::WELL);
             p.quad(Rect::new(bar.x0, bar.y0, bar.x0 + bar.width() * progress, bar.y1), crate::ui::orbit::style::PROGRESS);
@@ -6311,28 +6361,28 @@ impl Menu {
                         Some(label) => label.name(language.tongue()).to_uppercase(),
                         None => say(ctx, Msg::OrbitIsland).to_string(),
                     };
-                    line(p, &place, 1.1 * content, MENU.ink, &mut y);
-                    line(p, &crate::ui::names::biome(cell.biome, language), widgets::size::BODY * content, MENU.ink, &mut y);
+                    line(p, &place, 1.1 * content, widgets::ink::text(), &mut y);
+                    line(p, &crate::ui::names::biome(cell.biome, language), widgets::size::body() * content, widgets::ink::text(), &mut y);
                     let weather = format!(
                         "{}, {}",
                         say(ctx, crate::ui::orbit::warmth(cell.temperature)),
                         say(ctx, crate::ui::orbit::wetness(cell.rainfall))
                     );
-                    line(p, &weather, widgets::size::BODY * content, MENU.ink_dim, &mut y);
+                    line(p, &weather, widgets::size::body() * content, widgets::ink::faded(), &mut y);
                     let (degrees, walk) = crate::ui::orbit::from_the_equator(latitude, orbit.size, language);
-                    line(p, &degrees, widgets::size::NOTE * content, MENU.ink_dim, &mut y);
+                    line(p, &degrees, widgets::size::note() * content, widgets::ink::faded(), &mut y);
                     if let Some(walk) = walk {
-                        line(p, &walk, widgets::size::NOTE * content, MENU.ink_dim, &mut y);
+                        line(p, &walk, widgets::size::note() * content, widgets::ink::faded(), &mut y);
                     }
                     // What is round it, a day's walk out, as far as the
                     // overview knows (`orbit::nearby`).
                     let near = crate::ui::orbit::nearby(orbit, latitude, longitude);
                     if !near.is_empty() {
                         y -= 0.01;
-                        line(p, say(ctx, Msg::OrbitNearby), widgets::size::NOTE * content, MENU.ink, &mut y);
+                        line(p, say(ctx, Msg::OrbitNearby), widgets::size::note() * content, widgets::ink::text(), &mut y);
                         let list = near.iter().map(|&msg| say(ctx, msg)).collect::<Vec<_>>().join(", ");
-                        for row in widgets::wrap(&list, chars_that_fit(inner, widgets::size::NOTE * content)) {
-                            line(p, &row, widgets::size::NOTE * content, MENU.ink_dim, &mut y);
+                        for row in widgets::wrap(&list, chars_that_fit(inner, widgets::size::note() * content)) {
+                            line(p, &row, widgets::size::note() * content, widgets::ink::faded(), &mut y);
                         }
                     }
                     // **A close look at the mark**, in whatever room is left
@@ -6350,10 +6400,10 @@ impl Menu {
                         p.border(closeup, 0.004, [0.0, 0.0, 0.0, 0.8]);
                     }
                 }
-                _ => line(p, say(ctx, Msg::OrbitAtSea), widgets::size::BODY * content, widgets::TEXT_BAD, &mut y),
+                _ => line(p, say(ctx, Msg::OrbitAtSea), widgets::size::body() * content, widgets::ink::danger(), &mut y),
             }
         } else {
-            line(p, say(ctx, Msg::OrbitPickLand), widgets::size::BODY * content, MENU.ink_dim, &mut y);
+            line(p, say(ctx, Msg::OrbitPickLand), widgets::size::body() * content, widgets::ink::faded(), &mut y);
         }
 
         // The two answers at the foot of the panel, a finger tall each.
@@ -6383,13 +6433,13 @@ impl Menu {
         let stack = 0.18 + widgets::line_height(0.9) * lines.len() as f32 + 0.10;
         let content = layout.within(0.40 + 0.70, stack);
 
-        p.text_centred(label, 0.0, 0.38, content.at(1.2), MENU.ink);
+        p.text_centred(label, 0.0, 0.38, content.at(1.2), widgets::ink::text());
 
         // The reason is shown in full, wrapped. A truncated network
         // error tells the player nothing about what to fix.
         let mut y = 0.20;
         for line in lines {
-            p.text_centred(&line, 0.0, y, content.at(0.9), widgets::TEXT_BAD);
+            p.text_centred(&line, 0.0, y, content.at(0.9), widgets::ink::danger());
             y -= widgets::line_height(content.at(0.9));
         }
 
@@ -6532,7 +6582,7 @@ impl Menu {
 
         let cap = widgets::cell_height(scale);
         let mut x = -unit_width * scale / 2.0;
-        p.text(title, x, centre_y + cap / 2.0, scale, MENU.ink_dim);
+        p.text(title, x, centre_y + cap / 2.0, scale, widgets::ink::faded());
         x += (widgets::measure(title, 1.0) + BETWEEN) * scale;
 
         for gauge in items {
@@ -6548,7 +6598,7 @@ impl Menu {
             hud::draw_icon_inked(p, gauge.icon, (x + side / 2.0, centre_y), side, gauge.ink);
             x += (ICON + AFTER_ICON) * scale;
             let name = say(ctx, gauge.name);
-            p.text(name, x, centre_y + cap / 2.0, scale, MENU.ink);
+            p.text(name, x, centre_y + cap / 2.0, scale, widgets::ink::text());
             x += (widgets::measure(name, 1.0) + BETWEEN) * scale;
         }
     }
@@ -8427,8 +8477,16 @@ mod tests {
         // which holds `accent` to a floor now -- and these are the four
         // screens that draw a row. Nothing moved; one surface is a
         // shade deeper.
+        // **Every colour fingerprint moved and no count or shape did**:
+        // the style sheet (`ui/style.rs`) made the writing on every menu
+        // the sheet's one ink, where the menu's own white, the stone's
+        // and `TEXT` had been three. Nothing moved; the letters are one
+        // white instead of three.
+        // ...and the settings, the controls and the extensions moved again,
+        // alone: they are the system screens, drawn in metal now
+        // (`[material] system`).
         const GOLDEN: &[(&str, usize, u64, u64)] = &[
-        ("main", 552, 13211915381958015075, 9438617344697449539),
+        ("main", 552, 13211915381958015075, 15841197760314122907),
         // Five rows since the extensions screen got a way in, and a
         // key to the gauges under the title since a player asked what
         // the bar under the temperature was. See `Menu::gauge_legend`.
@@ -8446,7 +8504,7 @@ mod tests {
         // the key is now a colour key as well as a list of names. See
         // `gauge_legend`, and `hud::GAUGE_LEGEND` for the table both
         // halves read.
-        ("paused", 1152, 13024866501460846824, 16641318740995359347),
+        ("paused", 1152, 13024866501460846824, 8513047029759611839),
         // Shape only: the three buttons and BACK stand on columns cut from
         // the panel (see `columns`) instead of widths of their own.
         // 744 since the list grew up: RENAME and COPY fill the two
@@ -8455,7 +8513,7 @@ mod tests {
         // a seed and an age, the panel is as tall as the worlds in it
         // (rule 2 in `widgets`) with the title following it down, and an
         // unchosen world's name is written in the bright ink.
-        ("worlds", 744, 7660126314126665684, 13926778572275578147),
+        ("worlds", 744, 7660126314126665684, 12399996314466520663),
         // Two placeholders where there were none, and the seed row no
         // longer writing its fallback into the field as if it were a
         // value: the vertex count is the writing that is now there and
@@ -8487,20 +8545,20 @@ mod tests {
         // words in one did.
         // ...and the die at the end of the name box (`Action::RollName`), the
         // seed row's twin: one button more, and the box narrower.
-        ("world_form", 2022, 10095226850879878775, 4005597838852576179),
+        ("world_form", 2022, 10095226850879878775, 870540093489248519),
         // The rename form: the new-world form with four rows taken out,
         // laid out by the same `FormRows` so its box dodges a phone's
         // keyboard the same way. New, so there is nothing for it to
         // have moved from.
-        ("rename_world", 786, 8079040803799444616, 13161572920153024867),
+        ("rename_world", 786, 8079040803799444616, 5778931749966489211),
         // Shape only, as the world list.
-        ("servers", 726, 10814275185546909310, 5468121121085479251),
+        ("servers", 726, 10814275185546909310, 12222862724755283607),
         // Shape only: SAVE and CANCEL on the panel's two halves.
         // A third row, on purpose: the server's own password, drawn as
         // stars (see `Menu::build_form`). The panel grew downwards by one
         // pitch and the title went up to make room; nothing else on the
         // screen changed shape.
-        ("server_form", 1230, 13843537690704586250, 14524814644507735587),
+        ("server_form", 1230, 13843537690704586250, 16413588977031481227),
         // Twenty rows since the detail-distance row was added (see
         // `Setting::LodDistance`), and once again the only thing that
         // moved is the scrollbar thumb: the same vertex count, because
@@ -8571,7 +8629,7 @@ mod tests {
         // ...and the skin's row (`Setting::Skin`), third, under the name:
         // a word and one wide button where a row of the list was before it
         // moved down, and every row under it one place down.
-        ("settings", 2460, 4638806607918221443, 17801500947751432979),
+        ("settings", 2460, 4638806607918221443, 7057445395112420115),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --
@@ -8591,18 +8649,18 @@ mod tests {
         // ...and RAISE SHIELD (`keybinds::Action::Guard`, V), one more row
         // below the fold: the count is the window's, and the scrollbar's
         // thumb shortens, which moves the shape.
-        ("controls", 1884, 3019811330946457750, 8649509288934718163),
+        ("controls", 1884, 3019811330946457750, 15690376298886616519),
         // Shape only: BACK is the middle third of the panel (`columns`).
-        ("credits", 648, 4653236891393317696, 3024564837030182243),
+        ("credits", 648, 4653236891393317696, 6384021605715585251),
         // Shape only, as the credits.
-        ("extensions", 378, 11642442880375712349, 15804250689672981859),
-        // Colour only, here and on `failed`: `widgets::TEXT_BAD` is a
+        ("extensions", 378, 11642442880375712349, 6591037710668620099),
+        // Colour only, here and on `failed`: `widgets::ink::danger()` is a
         // coral now, because the old red measured 1.7:1 on a menu panel.
-        ("confirm", 450, 15266355557631834072, 14706216186102587939),
+        ("confirm", 450, 15266355557631834072, 8920609385075100635),
         // ...and a tip under CANCEL (`ui::tips`), the load's one line of
         // advice.
-        ("connecting", 1926, 3029980091945766251, 8237077067330096579),
-        ("failed", 324, 9000926687394646930, 126400074752713907),
+        ("connecting", 1926, 3029980091945766251, 11826065486339571931),
+        ("failed", 324, 9000926687394646930, 1292434957536426927),
         ];
 
         for (name, screen) in golden_screens() {
@@ -10808,14 +10866,15 @@ mod tests {
     /// covered by `small_text_is_readable_against_everything_it_is_drawn_on`.
     /// These are the ones with nothing under them but the veil, and
     /// they are why the veil has a floor.
-    const OVER_THE_BACKDROP: [(&str, [f32; 4], f32); 4] = [
+    fn over_the_backdrop() -> [(&'static str, [f32; 4], f32); 4] { [
         // The title: three times the body size, so it takes the
         // large-text threshold. Everything else here is small.
-        ("the title", Menu::TITLE_GOLD, 3.0),
-        ("the subtitle", widgets::TEXT_DIM, 4.5),
-        ("the version line", widgets::TEXT_DIM, 4.5),
-        ("a screen's help line", widgets::TEXT_DIM, 4.5),
-    ];
+        ("the title", widgets::ink::gold(), 3.0),
+        ("the subtitle", widgets::ink::faded(), 4.5),
+        ("the version line", widgets::ink::faded(), 4.5),
+        ("a screen's help line", widgets::ink::faded(), 4.5),
+    ]
+    }
 
     /// What the two veils are answering, and what they are answering it
     /// about. Measured -- see `SCENE_HIGHLIGHT_OUTDOORS`.
@@ -10834,7 +10893,7 @@ mod tests {
         for (scene, highlight, veil) in VEILED_SCENES {
             let brightest = [highlight, highlight, highlight, 1.0];
             let veiled = widgets::over(veil, brightest);
-            for (what, ink, floor) in OVER_THE_BACKDROP {
+            for (what, ink, floor) in over_the_backdrop() {
                 let ratio = widgets::contrast(ink, veiled);
                 assert!(
                     ratio >= floor,
@@ -10864,7 +10923,7 @@ mod tests {
             VEIL_OUTDOORS[3] - 0.02,
         ];
         assert!(
-            widgets::contrast(widgets::TEXT_DIM, widgets::over(lighter, brightest)) < 4.5,
+            widgets::contrast(widgets::ink::faded(), widgets::over(lighter, brightest)) < 4.5,
             "two hundredths lighter would still read: the veil is heavier than it has to be"
         );
     }
@@ -11472,4 +11531,27 @@ mod controls_shots {
             }
         }
     }
+}
+
+/// The style sheet's name for a menu screen: its variant, spelled the
+/// way an element id is (`Screen::CreatingWorld` is `creating_world`).
+///
+/// The variant only -- never its fields -- because a field is a world's
+/// index or a server's address, and an override keyed by one would apply
+/// to one world and not the next.
+fn screen_scope(screen: &Screen) -> String {
+    let debug = format!("{screen:?}");
+    let variant: String = debug.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    crate::ui::style::slug(&variant)
+}
+
+/// The style sheet's name for a button: what it does.
+///
+/// Its action *is* its identity -- see `ui::style::slug` -- with any text
+/// it carries cut off, because a typed name or an address is not a
+/// stable thing to key a layout by.
+fn element_of(action: &Action) -> String {
+    let debug = format!("{action:?}");
+    let cut = debug.find('"').map_or(debug.as_str(), |at| &debug[..at]);
+    crate::ui::style::slug(cut)
 }

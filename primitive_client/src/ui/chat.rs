@@ -105,7 +105,10 @@ const HINT_ROWS: usize = 4;
 /// sending something that arrives truncated.
 const MAX_INPUT: usize = primitive_shared::protocol::MAX_CHAT_LEN;
 
-const SCALE: f32 = 0.78;
+/// The sheet's `overlay` role: text over the world with no panel under it.
+fn text_scale() -> f32 {
+    crate::ui::style::size(crate::ui::style::Text::Overlay)
+}
 const LINE_HEIGHT: f32 = 0.040;
 /// Where the bottom line of the log sits, clear of the health gauge and
 /// the hotbar under it.
@@ -191,7 +194,29 @@ const PLATE_OPEN: [f32; 4] = [0.02, 0.03, 0.05, 0.86];
 const INPUT_PLATE: [f32; 4] = [0.04, 0.05, 0.08, 0.92];
 const INPUT_EDGE: [f32; 4] = [0.45, 0.50, 0.60, 1.0];
 /// Anything the server says in its own name.
-const SYSTEM: [f32; 4] = [0.72, 0.80, 0.95, 1.0];
+fn system() -> [f32; 4] {
+    crate::ui::style::ink(crate::ui::style::Ink::System)
+}
+/// The dark copy behind a shut log's letters. See `build_into`.
+const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.80];
+
+/// The colour every speaker's name is written in: the sheet's accent.
+fn name_ink() -> [f32; 4] {
+    crate::ui::style::ink(crate::ui::style::Ink::Accent)
+}
+
+/// Where the `<name>` a said line opens with ends, if this row opens one.
+///
+/// Only a bracket closing within a name's length counts, so a row that
+/// merely starts with a `<` someone typed is not coloured as a name.
+fn name_end(text: &str) -> Option<usize> {
+    if !text.starts_with('<') {
+        return None;
+    }
+    let close = text.find("> ")?;
+    (close <= 34).then_some(close + 1)
+}
+
 /// The player's own line, come back from the server.
 ///
 /// Warm against the cool blue the server speaks in, and never used for
@@ -228,9 +253,9 @@ pub enum Kind {
 impl Kind {
     fn colour(self) -> [f32; 4] {
         match self {
-            Kind::Said => widgets::TEXT,
+            Kind::Said => widgets::ink::text(),
             Kind::Mine => MINE,
-            Kind::System => SYSTEM,
+            Kind::System => system(),
         }
     }
 
@@ -819,9 +844,9 @@ impl Chat {
             let left = typed.x0 + 0.010;
             let usable = typed.width() - 0.030;
             let text = input.text();
-            let (from, to) = widgets::window(text, input.caret(), SCALE, usable);
+            let (from, to) = widgets::window(text, input.caret(), text_scale(), usable);
             return Some(Tap::Caret(widgets::caret_in_run(
-                text, from, to, SCALE, left, at.0,
+                text, from, to, text_scale(), left, at.0,
             )));
         }
         None
@@ -851,7 +876,7 @@ impl Chat {
     fn rows(&self, width: f32, open: bool, now: Instant) -> Vec<Row> {
         let mut out = Vec::new();
         let columns = ((width - if open { stamp_width() } else { 0.0 })
-            / widgets::measure("x", SCALE).max(1e-4)) as usize;
+            / widgets::measure("x", text_scale()).max(1e-4)) as usize;
         for line in self.lines.iter().rev() {
             let alpha = self.opacity(line, now);
             if alpha <= 0.0 {
@@ -860,7 +885,7 @@ impl Chat {
             let colour = line.kind.colour();
             if !open {
                 out.push(Row {
-                    text: widgets::fit(&line.text, SCALE, width),
+                    text: widgets::fit(&line.text, text_scale(), width),
                     stamped: false,
                     stamp: line.stamp,
                     colour,
@@ -897,6 +922,7 @@ impl Chat {
         now: Instant,
         out: &mut Vec<HotbarVertex>,
     ) {
+        crate::ui::style::set_scope("chat");
         let mut p = Painter::onto(font, std::mem::take(out));
         let left = -aspect.max(0.1) + 0.03;
         let width = (aspect.max(0.1) * 2.0 - 0.06).min(1.6);
@@ -919,13 +945,13 @@ impl Chat {
         };
         let mut y = LOG_BOTTOM;
         for line in hint.iter().rev() {
-            let text = widgets::fit(line, SCALE, width - 0.02);
-            let ink = widgets::ink_width(&text, SCALE);
+            let text = widgets::fit(line, text_scale(), width - 0.02);
+            let ink = widgets::ink_width(&text, text_scale());
             p.quad(
                 Rect::new(left - 0.008, y - 0.006, left + ink + 0.010, y + LINE_HEIGHT - 0.008),
                 plate,
             );
-            p.text(&text, left, y + widgets::cell_height(SCALE) - 0.004, SCALE, QUIET);
+            p.text(&text, left, y + widgets::cell_height(text_scale()) - 0.004, text_scale(), QUIET);
             y += LINE_HEIGHT;
         }
 
@@ -950,24 +976,44 @@ impl Chat {
         self.max_scroll.set(rows.len().saturating_sub(room.max(1)));
 
         let indent = if open { stamp_width() } else { 0.0 };
+        // **A shut log is letters with a shadow, not a stack of boxes.**
+        // Every line used to stand on a plate cut to its own length, so a
+        // glance at the chat over the world was a ragged column of dark
+        // bars -- the "heavy boxes" the owner asked to lose. A shut log
+        // is glanced at; a dark copy one font pixel down and right is
+        // what keeps a pale letter readable over snow or sky (the same
+        // argument as `Painter::label_in_two_tones`), and it costs one
+        // quad a glyph where a plate cost one a line plus the glance.
+        // An *open* log keeps its plates: it is being read, line after
+        // line, and there the steadier ground is worth the weight.
+        let shadow_step = widgets::PIXEL * text_scale();
         let row_at = |p: &mut Painter, y: f32, text: &str, colour: [f32; 4], alpha: f32| {
-            let ink = widgets::ink_width(text, SCALE);
-            p.quad(
-                Rect::new(
-                    left - 0.008,
-                    y - 0.006,
-                    left + indent + ink + 0.010,
-                    y + LINE_HEIGHT - 0.008,
-                ),
-                dim(plate, alpha),
-            );
-            p.text(
-                text,
-                left + indent,
-                y + widgets::cell_height(SCALE) - 0.004,
-                SCALE,
-                dim(colour, alpha),
-            );
+            let ink = widgets::ink_width(text, text_scale());
+            if open {
+                p.quad(
+                    Rect::new(
+                        left - 0.008,
+                        y - 0.006,
+                        left + indent + ink + 0.010,
+                        y + LINE_HEIGHT - 0.008,
+                    ),
+                    dim(plate, alpha),
+                );
+            }
+            let top = y + widgets::cell_height(text_scale()) - 0.004;
+            let x = left + indent;
+            p.text(text, x + shadow_step, top - shadow_step, text_scale(), dim(SHADOW, alpha));
+            // A speaker's name in the one accent every name is written in,
+            // so a conversation reads as who-said-what at a glance; the
+            // words after it keep the ink that says whose line it is.
+            match name_end(text) {
+                Some(end) if colour != system() => {
+                    p.text(&text[..end], x, top, text_scale(), dim(name_ink(), alpha));
+                    let after = x + widgets::measure(&text[..end], text_scale());
+                    p.text(&text[end..], after, top, text_scale(), dim(colour, alpha));
+                }
+                _ => p.text(text, x, top, text_scale(), dim(colour, alpha)),
+            }
         };
 
         if more_below {
@@ -985,8 +1031,8 @@ impl Chat {
                 p.text(
                     &clock(row.stamp),
                     left,
-                    y + widgets::cell_height(SCALE) - 0.004,
-                    SCALE,
+                    y + widgets::cell_height(text_scale()) - 0.004,
+                    text_scale(),
                     dim(QUIET, row.alpha),
                 );
             }
@@ -1037,7 +1083,7 @@ impl Chat {
             // back into a long line.
             let text = input.text();
             let usable = box_rect.width() - 0.030;
-            let (from, to) = widgets::window(text, input.caret(), SCALE, usable);
+            let (from, to) = widgets::window(text, input.caret(), text_scale(), usable);
             let shown_text = &text[from..to];
             // The selection goes behind the writing rather than
             // inverting it: this font is one bitmap, and a knocked-out
@@ -1046,10 +1092,10 @@ impl Chat {
                 let low = low.clamp(from, to);
                 let high = high.clamp(from, to);
                 if high > low {
-                    let x0 = left + widgets::measure(&text[from..low], SCALE);
-                    let x1 = left + widgets::measure(&text[from..high], SCALE);
+                    let x0 = left + widgets::measure(&text[from..low], text_scale());
+                    let x1 = left + widgets::measure(&text[from..high], text_scale());
                     p.quad(
-                        Rect::new(x0, INPUT_Y - 0.004, x1, INPUT_Y + widgets::cell_height(SCALE)),
+                        Rect::new(x0, INPUT_Y - 0.004, x1, INPUT_Y + widgets::cell_height(text_scale())),
                         SELECTION,
                     );
                 }
@@ -1057,9 +1103,9 @@ impl Chat {
             p.text(
                 shown_text,
                 left,
-                INPUT_Y + widgets::cell_height(SCALE) - 0.002,
-                SCALE,
-                widgets::TEXT,
+                INPUT_Y + widgets::cell_height(text_scale()) - 0.002,
+                text_scale(),
+                widgets::ink::text(),
             );
             // A block caret, blinking against the moment the box was
             // opened. The first version blinked against `now.elapsed()`
@@ -1067,15 +1113,15 @@ impl Chat {
             // microseconds, so the caret was simply always on.
             if self.caret_on(now) {
                 let at = input.caret().clamp(from, to);
-                let x = left + widgets::measure(&text[from..at], SCALE);
+                let x = left + widgets::measure(&text[from..at], text_scale());
                 p.quad(
                     Rect::new(
                         x + 0.002,
                         INPUT_Y - 0.002,
                         x + 0.010,
-                        INPUT_Y + widgets::cell_height(SCALE),
+                        INPUT_Y + widgets::cell_height(text_scale()),
                     ),
-                    widgets::TEXT,
+                    widgets::ink::text(),
                 );
             }
         } else if self.unread() > 0 {
@@ -1087,7 +1133,7 @@ impl Chat {
             // conversation could happen behind a player's back with
             // nothing left to say it had.
             let text = format!("{}: {}", language.text(Msg::ChatUnread), self.unread());
-            let ink = widgets::ink_width(&text, SCALE);
+            let ink = widgets::ink_width(&text, text_scale());
             p.quad(
                 Rect::new(
                     left - 0.008,
@@ -1100,8 +1146,8 @@ impl Chat {
             p.text(
                 &text,
                 left,
-                INPUT_Y + widgets::cell_height(SCALE) - 0.004,
-                SCALE,
+                INPUT_Y + widgets::cell_height(text_scale()) - 0.004,
+                text_scale(),
                 MINE,
             );
         }
@@ -1122,7 +1168,7 @@ fn clock(minutes: u16) -> String {
 /// indent would put the last character of every long line off the end
 /// of the plate behind it.
 fn stamp_width() -> f32 {
-    widgets::measure("00:00 ", SCALE)
+    widgets::measure("00:00 ", text_scale())
 }
 
 /// What a finger on the chat box asked for.
@@ -1395,13 +1441,13 @@ mod tests {
                 let left = typed.x0 + 0.010;
                 let usable = typed.width() - 0.030;
                 let text = chat.typed_text().to_string();
-                let (from, to) = widgets::window(&text, text.len(), SCALE, usable);
+                let (from, to) = widgets::window(&text, text.len(), text_scale(), usable);
                 assert_eq!((from, to), (0, text.len()), "the sample line did not fit");
 
                 for (index, c) in text.char_indices() {
                     let end = index + c.len_utf8();
-                    let x0 = left + widgets::measure(&text[..index], SCALE);
-                    let x1 = left + widgets::measure(&text[..end], SCALE);
+                    let x0 = left + widgets::measure(&text[..index], text_scale());
+                    let x1 = left + widgets::measure(&text[..end], text_scale());
                     let y = typed.centre_y();
                     assert_eq!(
                         chat.tapped(aspect, touch, (x0 + (x1 - x0) * 0.2, y)),
@@ -1430,7 +1476,7 @@ mod tests {
         let (typed, _) = input_row(1.78, false);
         let left = typed.x0 + 0.010;
         // Between the second and third letters.
-        let x = left + widgets::measure("hel", SCALE) - widgets::measure("l", SCALE) * 0.2;
+        let x = left + widgets::measure("hel", text_scale()) - widgets::measure("l", text_scale()) * 0.2;
         let Some(Tap::Caret(at)) = chat.tapped(1.78, false, (x, typed.centre_y())) else {
             panic!("a tap on the line did not answer with a caret");
         };
@@ -1925,6 +1971,23 @@ mod tests {
     /// for the HUD's banner, because a log of one's own mistakes buried the
     /// conversation, and what a player reads back here is people and
     /// the server's replies -- which still must not look like each other.
+    #[test]
+    fn a_shut_log_draws_no_box_behind_its_lines_and_names_the_speaker_in_the_accent() {
+        let now = now();
+        let mut chat = Chat::new();
+        chat.said("Ada", false, "the copper is in the hills", now);
+        let mut v = Vec::new();
+        chat.build_into(crate::engine::texture::FontAtlas::for_test(), 16.0 / 9.0, false, Language::English, now, &mut v);
+        assert!(
+            !v.iter().any(|vertex| vertex.tint == PLATE),
+            "a shut log still stands its lines on plates"
+        );
+        assert!(v.iter().any(|vertex| vertex.tint == name_ink()), "the speaker's name is not in the accent");
+        assert!(v.iter().any(|vertex| vertex.tint == SHADOW), "the letters have no shadow to read by over snow");
+        assert_eq!(name_end("<Ada> hi"), Some(5));
+        assert_eq!(name_end("<3 you"), None);
+    }
+
     #[test]
     fn the_kinds_of_line_are_told_apart_by_their_ink() {
         assert_ne!(Kind::System.colour(), Kind::Said.colour());

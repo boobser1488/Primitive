@@ -3394,3 +3394,141 @@ fn orbit_snapshot() {
     }
     let _ = std::fs::remove_dir_all(&saves);
 }
+
+/// **Every screen the style sheet governs, one picture each, at the size
+/// `UI_SNAPSHOT_SIZE` names, in English and Russian** -- the set the
+/// sheet's audit was taken from (`ui/style.rs`), and the "before" and
+/// "after" of anything that changes it.
+///
+/// One tool rather than a walk through the five above, because the
+/// question it answers is not "does this screen lay out" but "do these
+/// screens agree with each other", and that is only answerable with all
+/// of them in one folder under one name scheme. `tools/ui_audit.sh` runs
+/// it at the three window shapes the owner plays on.
+#[test]
+#[ignore = "a tool: writes PNGs of every screen for the style audit"]
+fn style_audit_snapshot() {
+    wear_the_skin();
+    use crate::ui::menu::{Menu, MenuContext, Screen, ServerList};
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let layers = FaceLayers::empty_for_test();
+    let aspect = width() as f32 / height() as f32;
+    let touch = crate::ui::widgets::touch_layout();
+    let pack = a_playing_pack();
+    let (saves, worlds) = a_few_worlds();
+    let mut settings = crate::settings::ClientSettings::default();
+
+    for (language, lang) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        settings.language = language;
+        let mut menu = Menu::new(ServerList::default());
+        menu.set_screen_size(width(), height());
+        let menu_shot = |menu: &mut Menu, name: &str| {
+            let context = MenuContext {
+                version: "1.5.2",
+                font,
+                settings: &settings,
+                worlds: &worlds,
+                background: backdrop(),
+                layout: snapshot_layout(),
+            };
+            let mut vertices = Vec::new();
+            menu.build_into(&context, &mut vertices);
+            write(&format!("{out}/{name}_{lang}.png"), &vertices, font);
+        };
+        for (screen, name) in [
+            (Screen::Main, "01_main"),
+            (Screen::Worlds, "02_worlds"),
+            (Screen::CreatingWorld, "03_new_world"),
+            (Screen::Settings, "04_settings"),
+            (Screen::Paused, "06_pause"),
+            (Screen::Servers, "10_servers"),
+            (Screen::Editing(None), "11_server_form"),
+        ] {
+            menu.screen = screen;
+            menu_shot(&mut menu, name);
+        }
+        menu.begin_arranging(crate::settings::TouchLayout::default());
+        menu.screen = Screen::TouchControls;
+        menu_shot(&mut menu, "05_touch_layout");
+        menu.begin_connecting("play.example.org".to_string());
+        menu_shot(&mut menu, "14_connecting");
+        menu.screen = Screen::Main;
+        menu.receive_form(&primitive_shared::protocol::ServerMessage::OpenForm {
+            id: "rules".into(),
+            title: "Rules".into(),
+            elements: vec![
+                primitive_shared::form::FormElement::Text("Be kind. No griefing near the plaza.".into()),
+                primitive_shared::form::FormElement::Input {
+                    label: "Name".into(),
+                    kind: primitive_shared::form::InputKind::Plain,
+                    value: String::new(),
+                    max_chars: 16,
+                },
+                primitive_shared::form::FormElement::Checkbox { label: "I agree".into(), checked: true },
+                primitive_shared::form::FormElement::Button { label: "Enter".into() },
+            ],
+        });
+        menu_shot(&mut menu, "12_server_window");
+
+        // The pack.
+        {
+            let mut screen = InventoryScreen::new();
+            screen.open = true;
+            screen.sync(&pack);
+            let pack_scale = crate::ui::inventory_screen::grow_by(snapshot_layout());
+            write_grown(
+                &format!("{out}/07_inventory_{lang}.png"),
+                &screen.build(font, &layers, &pack, 0.7, language),
+                font,
+                pack_scale,
+            );
+        }
+        // A station.
+        {
+            use crate::ui::station_screen::StationScreen;
+            use primitive_shared::minigame::{tolerance, Game};
+            let mut list = StationScreen::new();
+            list.asked_to_open();
+            list.show(Game::Anvil, tolerance(None));
+            let mut v = Vec::new();
+            list.build_into(font, &layers, language, &mut v);
+            write_grown(&format!("{out}/08_station_{lang}.png"), &v, font, list.grow_by(snapshot_layout()));
+        }
+        // The chat: a conversation, notices, and the box open with a word in it.
+        {
+            let now = std::time::Instant::now();
+            let mut chat = crate::ui::chat::Chat::new();
+            chat.note("Ada joined the game", now);
+            chat.said("Ada", false, "the copper is in the hills past the lake", now);
+            chat.said("me", true, "on my way, bringing the flint", now);
+            chat.note("The server will restart in five minutes", now);
+            chat.said("Borys", false, "anyone seen a boar near the tannery? it chased me twice and I lost my spear", now);
+            chat.open(now);
+            for c in "hello".chars() {
+                chat.type_char(c);
+            }
+            let mut v = belt_stand_in(font, 0);
+            crate::ui::widgets::scale_about(&mut v, crate::ui::widgets::anchor::BOTTOM(aspect), ui_scale());
+            chat.build_into(font, aspect, touch, language, now, &mut v);
+            write(&format!("{out}/09_chat_{lang}.png"), &v, font);
+        }
+        // Death.
+        {
+            let mut death = crate::ui::death::DeathScreen::new();
+            death.open(crate::ui::names::death_cause("fell from a great height", language).into_owned());
+            for _ in 0..40 {
+                death.tick(0.05);
+            }
+            write_grown(
+                &format!("{out}/13_death_{lang}.png"),
+                &death.build(font, language),
+                font,
+                crate::ui::death::grow_by(snapshot_layout()),
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&saves);
+    println!("wrote the style audit to {out}");
+}

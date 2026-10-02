@@ -92,7 +92,6 @@ const SKIN: widgets::Theme = widgets::Theme {
     // the white label at 4.1:1 on the one button a player is about to
     // press. This is 4.6:1, and still plainly lit against the resting face.
     button_hover: [0.30, 0.13, 0.13, 1.0],
-    ink: widgets::TEXT,
     ..widgets::Theme::DARK
 };
 
@@ -272,6 +271,7 @@ impl DeathScreen {
     /// frames -- so a rebuild reuses the allocation instead of making a
     /// fresh one.
     pub fn build_into(&self, font: FontAtlas, language: Language, out: &mut Vec<HotbarVertex>) {
+        crate::ui::style::set_scope("death");
         if !self.is_open() {
             return;
         }
@@ -354,7 +354,7 @@ impl DeathScreen {
             0.0,
             last.y0 - 0.07 - drop,
             0.72,
-            widgets::TEXT_DIM,
+            widgets::ink::faded(),
         );
 
         for vertex in &mut p.vertices[from..] {

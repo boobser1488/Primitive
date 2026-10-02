@@ -228,6 +228,9 @@ struct UiKey {
     /// it, and it can change under them: settings are reachable from
     /// the pause menu while the inventory or the chest sits behind it.
     language: ui::lang::Language,
+    /// Which version of the style sheet drew it: a sheet saved while the
+    /// game runs restyles what is on screen. See `ui::style::poll`.
+    style: u64,
 }
 
 impl UiKey {
@@ -2496,6 +2499,8 @@ fn run(
                         // game, and it used to be relaid and re-uploaded
                         // every frame. See `UiKey`.
                         let ui_rebuilt = {
+                            // The sheet first, so a saved edit is in the key below.
+                            ui::style::poll();
                             let ctx = menu_context(&settings, &worlds, &graphics, scene_behind);
                             let key =
                                 UiKey::menu_only(menu.ui_key(&ctx), graphics.aspect());

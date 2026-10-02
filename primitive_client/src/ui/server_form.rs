@@ -579,7 +579,7 @@ impl ServerForm {
             band,
             body,
             rows,
-            title_top: y1 - (header - widgets::cap_height(widgets::TITLE_SCALE * layout.content())) / 2.0,
+            title_top: y1 - (header - widgets::cap_height(widgets::title_scale() * layout.content())) / 2.0,
             text_scale,
             label_scale,
             max_scroll,
@@ -607,7 +607,7 @@ impl ServerForm {
 
         // The title, fitted between the left edge and the cross.
         let title_room = (plan.close.x0 - plan.panel.x0 - layout.at(0.06)).max(0.05);
-        let title_scale = widgets::fitted_scale(&self.title, widgets::TITLE_SCALE * layout.content(), title_room, 0.6);
+        let title_scale = widgets::fitted_scale(&self.title, widgets::title_scale() * layout.content(), title_room, 0.6);
         p.text(&self.title, plan.panel.x0 + layout.at(0.04), plan.title_top, title_scale, theme.accent);
         p.pressable(
             plan.close,
@@ -621,7 +621,9 @@ impl ServerForm {
         let band_scale = layout.content() * 0.75;
         let words = format!("{}: {}", language.text(Msg::ServerWindowBadge), self.from);
         let words = widgets::fit(&words, band_scale, plan.band.width() - layout.at(0.04));
-        p.label_left(plan.band, &words, layout.at(0.02), band_scale, widgets::TEXT);
+        // Light writing whatever the window is made of: the band is the
+        // server's own dark blue, not the page.
+        p.label_left(plan.band, &words, layout.at(0.02), band_scale, crate::ui::style::ink_on(crate::ui::style::Ink::Text, false));
 
         for row in &plan.rows {
             let element = &self.elements[row.element];

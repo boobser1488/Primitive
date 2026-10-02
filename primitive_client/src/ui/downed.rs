@@ -85,7 +85,7 @@ pub fn build_into(
         p.text(text, -width / 2.0, top, scale, colour);
     };
     centred(&mut p, &clock, CLOCK_TOP, CLOCK_SCALE, [1.0, 0.35, 0.30, 1.0]);
-    centred(&mut p, language.text(Msg::DownedTitle), TITLE_TOP, TITLE_SCALE, widgets::TEXT);
+    centred(&mut p, language.text(Msg::DownedTitle), TITLE_TOP, TITLE_SCALE, widgets::ink::text());
     for (index, (msg, colour)) in lines(down).into_iter().enumerate() {
         let top = FIRST_LINE_TOP - index as f32 * (widgets::cell_height(LINE_SCALE) + LINE_GAP);
         centred(&mut p, language.text(msg), top, LINE_SCALE, colour);
@@ -241,12 +241,12 @@ fn lines(down: Down) -> Vec<(Msg, [f32; 4])> {
         Rescue::Air => Msg::SavedByAir,
     };
     vec![
-        (cause, widgets::TEXT_DIM),
-        (saves, widgets::TEXT),
+        (cause, widgets::ink::faded()),
+        (saves, widgets::ink::text()),
         // **No give-up on a phone.** The key is the respawn key, which a
         // phone has not got until the death screen gives it a button; what a
         // phone is told instead is the one thing still true there.
-        (by_input(Msg::DownedGiveUp, Msg::DownedGiveUpTouch), widgets::TEXT_DIM),
+        (by_input(Msg::DownedGiveUp, Msg::DownedGiveUpTouch), widgets::ink::faded()),
     ]
 }
 

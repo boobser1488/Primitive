@@ -117,9 +117,11 @@ const FOREST_TRUNK: [f32; 4] = [0.22, 0.16, 0.10, 1.0];
 /// alike.
 const LABEL_PLATE: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 /// How big a cairn's name is written: a note about something else on
-/// the page, which is what `size::NOTE` is. It was 0.7, a size nothing
+/// the page, which is what `size::note()` is. It was 0.7, a size nothing
 /// else in the game used.
-const LABEL_SCALE: f32 = widgets::size::NOTE;
+fn label_scale() -> f32 {
+    widgets::size::note()
+}
 
 /// A button laid over the corner of the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -579,14 +581,14 @@ pub fn paint(
             continue;
         }
         let left = at.0 + 0.025;
-        let text = widgets::fit(&mark.name, LABEL_SCALE, (body.x1 - inset - left).max(0.0));
+        let text = widgets::fit(&mark.name, label_scale(), (body.x1 - inset - left).max(0.0));
         if text.is_empty() {
             continue;
         }
-        let cap = widgets::PIXEL * LABEL_SCALE * crate::engine::font::CAP_HEIGHT as f32;
-        let ink = widgets::ink_width(&text, LABEL_SCALE);
+        let cap = widgets::PIXEL * label_scale() * crate::engine::font::CAP_HEIGHT as f32;
+        let ink = widgets::ink_width(&text, label_scale());
         p.quad(Rect::new(left - 0.006, at.1 - cap / 2.0 - 0.008, left + ink + 0.006, at.1 + cap / 2.0 + 0.008), LABEL_PLATE);
-        p.text(&text, left, at.1 + cap / 2.0, LABEL_SCALE, widgets::TEXT);
+        p.text(&text, left, at.1 + cap / 2.0, label_scale(), widgets::ink::text());
     }
     // **The arrow is drawn only when the player knows where they are.**
     // What decides that is `Journal::placed`: a mark of their own within
@@ -607,11 +609,11 @@ pub fn paint(
     // fills in" while they stand on ground they walked yesterday would be
     // the game lying about its own rule.
     if map.trail().is_empty() {
-        let text = widgets::fit(language.text(Msg::MapNoWalk), widgets::size::BODY, body.width() - 0.3);
-        p.text_centred(&text, body.centre_x(), body.centre_y() + 0.1, widgets::size::BODY, widgets::TEXT_DIM);
+        let text = widgets::fit(language.text(Msg::MapNoWalk), widgets::size::body(), body.width() - 0.3);
+        p.text_centred(&text, body.centre_x(), body.centre_y() + 0.1, widgets::size::body(), widgets::ink::faded());
     } else if map.surveyed() == 0 {
-        let text = widgets::fit(language.text(Msg::MapUnexplored), widgets::size::BODY, body.width() - 0.3);
-        p.text_centred(&text, body.centre_x(), body.centre_y() + 0.1, widgets::size::BODY, widgets::TEXT_DIM);
+        let text = widgets::fit(language.text(Msg::MapUnexplored), widgets::size::body(), body.width() - 0.3);
+        p.text_centred(&text, body.centre_x(), body.centre_y() + 0.1, widgets::size::body(), widgets::ink::faded());
     }
 
     for control in CONTROLS {
@@ -634,12 +636,12 @@ pub fn paint(
 /// The legend along the bottom of the journal: five marks and their
 /// names, left to right from `left`.
 pub fn legend(p: &mut Painter, left: f32, middle: f32, language: Language) {
-    let scale = widgets::size::NOTE;
+    let scale = widgets::size::note();
     let mut x = left;
     let mut entry = |p: &mut Painter, draw: &dyn Fn(&mut Painter, (f32, f32)), text: &str| {
         draw(p, (x + 0.015, middle));
         let cap = widgets::PIXEL * scale * crate::engine::font::CAP_HEIGHT as f32;
-        p.text(text, x + 0.045, middle + cap / 2.0, scale, widgets::TEXT_DIM);
+        p.text(text, x + 0.045, middle + cap / 2.0, scale, widgets::ink::faded());
         x += 0.07 + widgets::measure(text, scale);
     };
     entry(p, &|p, at| arrow(p, at, (0.0, 1.0), 0.02, PLAYER), language.text(Msg::MapYou));
@@ -666,7 +668,7 @@ mod tests {
     /// Every colour drawn into `body` by one paint of the map.
     fn painted(map: &ExploredMap, player: PlayerMark) -> Vec<[f32; 4]> {
         let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
-        let mut p = Painter::onto_themed(font, Vec::new(), widgets::Theme::DARK);
+        let mut p = Painter::onto_themed(font, Vec::new(), crate::ui::style::theme(crate::ui::style::Surface::Reading));
         paint(&mut p, &MapView::default(), map, player, &Landmarks::default(), body(), None, Language::English);
         p.vertices.iter().map(|v| v.tint).collect()
     }

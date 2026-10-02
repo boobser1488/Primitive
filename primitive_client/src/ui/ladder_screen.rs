@@ -166,9 +166,9 @@ pub fn strip_height() -> f32 {
     let stacked = RUNG_PAD * 2.0
         + rung_icon_side()
         + 0.008
-        + widgets::cell_height(size::CAPTION)
+        + widgets::cell_height(size::caption())
         + 0.004
-        + widgets::cell_height(size::NOTE);
+        + widgets::cell_height(size::note());
     widgets::tappable(stacked)
 }
 
@@ -285,7 +285,7 @@ impl LadderScreen {
             let taken = rung.taken(held);
             if index == chosen {
                 p.quad(rect, CHOSEN);
-                p.border(rect, 0.003, widgets::ACCENT);
+                p.border(rect, 0.003, widgets::ink::accent());
             } else if hovered(rect) {
                 p.quad(rect, HOVER);
             }
@@ -305,12 +305,12 @@ impl LadderScreen {
             // rather than by a tick: a column of ticks and empty boxes is a
             // checklist, and a checklist is the chore this page is not.
             let name = language.text(age_name(rung.age));
-            let ink = if taken { widgets::INK } else { widgets::INK_DIM };
+            let ink = if taken { widgets::ink::text() } else { widgets::ink::faded() };
             let name_top = icon.y0 - 0.008;
             // **Fitted down rather than elided.** `ГОЛЫЕ РУКИ` is the
             // one age name too wide for a seventh of the band, and an
             // age called `ГОЛЫЕ Р..` is a label that has stopped being a
-            // name. A ceiling of `size::CAPTION` with a floor under it is
+            // name. A ceiling of `size::caption()` with a floor under it is
             // what every column on these screens does with a word that
             // will not fit -- see `widgets::fitted_scale`.
             let room = rect.width() - RUNG_PAD * 2.0;
@@ -318,7 +318,7 @@ impl LadderScreen {
                 name,
                 rect.centre_x(),
                 name_top,
-                widgets::fitted_scale(name, size::CAPTION, room, 0.62),
+                widgets::fitted_scale(name, size::caption(), room, 0.62),
                 ink,
             );
             if standing == Some(rung.age) {
@@ -327,11 +327,11 @@ impl LadderScreen {
                 // of a name in a column is a tail in the next cell.
                 let tail = language.text(Msg::LadderYouAreHere);
                 p.text_centred(
-                    &widgets::fit(tail, size::NOTE, rect.width() - RUNG_PAD * 2.0),
+                    &widgets::fit(tail, size::note(), rect.width() - RUNG_PAD * 2.0),
                     rect.centre_x(),
-                    name_top - widgets::cell_height(size::CAPTION) - 0.004,
-                    size::NOTE,
-                    widgets::ACCENT,
+                    name_top - widgets::cell_height(size::caption()) - 0.004,
+                    size::note(),
+                    widgets::ink::accent(),
                 );
             }
         }
@@ -370,8 +370,8 @@ fn wants_block(
     let pane = wants_pane();
     let mut top = pane.y1;
     let heading = |p: &mut Painter, top: &mut f32, msg: Msg| {
-        p.text(language.text(msg), pane.x0, *top, size::CAPTION, widgets::INK_DIM);
-        *top -= widgets::cell_height(size::CAPTION) + 0.012;
+        p.text(language.text(msg), pane.x0, *top, size::caption(), widgets::ink::faded());
+        *top -= widgets::cell_height(size::caption()) + 0.012;
     };
     // One heading, whether the rung is taken or not. It used to say
     // `вы здесь` over a taken rung, which is not a heading -- it is the
@@ -383,7 +383,7 @@ fn wants_block(
     // in the book -- because "copper ore, charcoal, a pot and a mould" to
     // somebody holding three of the four has told them nothing.
     let still: Vec<BlockId> = rung.still_to_find(held).collect();
-    let row = widgets::cell_height(size::BODY) + 0.024;
+    let row = widgets::cell_height(size::body()) + 0.024;
     for &want in rung.wants {
         if top - row < pane.y0 {
             break;
@@ -391,16 +391,16 @@ fn wants_block(
         let have = still.iter().all(|&s| block_kind(s) != block_kind(want));
         let icon = Rect::new(pane.x0, top - row + 0.010, pane.x0 + row - 0.012, top);
         textured(p, icon, icon_layer(layers, want), tint(want, have));
-        let ink = if have { GOOD } else { widgets::INK };
+        let ink = if have { GOOD } else { widgets::ink::text() };
         p.text(
             &widgets::fit(
                 &crate::ui::names::block(want, language),
-                size::BODY,
+                size::body(),
                 pane.width() - row - 0.03,
             ),
             icon.x1 + 0.020,
             top - 0.012,
-            size::BODY,
+            size::body(),
             ink,
         );
         top -= row;
@@ -410,7 +410,7 @@ fn wants_block(
     // not a recipe in the book. See `how_to_lay`.
     if let Some(msg) = how_to_lay(rung.age) {
         top -= 0.010;
-        return wrapped(p, pane.x0, &mut top, pane, language.text(msg), widgets::INK_DIM);
+        return wrapped(p, pane.x0, &mut top, pane, language.text(msg), widgets::ink::faded());
     }
     true
 }
@@ -432,8 +432,8 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
     let held = learning.discovered;
     let mut top = pane.y1;
     let heading = |p: &mut Painter, top: &mut f32, msg: Msg| {
-        p.text(language.text(msg), pane.x0, *top, size::CAPTION, widgets::INK_DIM);
-        *top -= widgets::cell_height(size::CAPTION) + 0.012;
+        p.text(language.text(msg), pane.x0, *top, size::caption(), widgets::ink::faded());
+        *top -= widgets::cell_height(size::caption()) + 0.012;
     };
 
     // ---- what now ----
@@ -465,7 +465,7 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
         // is better than repeating the last one.
         _ => language.text(Msg::LadderDone).to_string(),
     };
-    let _ = wrapped(p, pane.x0, &mut top, pane, &now, widgets::INK);
+    let _ = wrapped(p, pane.x0, &mut top, pane, &now, widgets::ink::text());
     top -= 0.014;
 
     // ---- the controls that are not guessable ----
@@ -479,24 +479,24 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
     // Walking, looking and the hotbar teach themselves in five seconds.
     heading(p, &mut top, Msg::LearnControls);
     let touch = widgets::touch_layout();
-    let row = widgets::cell_height(size::NOTE) + 0.010;
+    let row = widgets::cell_height(size::note()) + 0.010;
     // **The count is pinned to the floor, and the control rows stop
     // above it.** Written in flow order it was the last thing on the
     // page and it fell off the bottom by four thousandths -- a line that
     // is there on a desktop and gone on a phone, which is the worst kind
     // of missing. What is at the foot of a pane belongs at the foot of
     // the pane.
-    let floor = pane.y0 + widgets::cell_height(size::BODY) + 0.012;
+    let floor = pane.y0 + widgets::cell_height(size::body()) + 0.012;
     let say_row = |p: &mut Painter, top: &mut f32, text: &str| {
         if *top - row < floor {
             return;
         }
         p.text(
-            &widgets::fit(text, size::NOTE, pane.width()),
+            &widgets::fit(text, size::note(), pane.width()),
             pane.x0,
             *top,
-            size::NOTE,
-            widgets::INK_DIM,
+            size::note(),
+            widgets::ink::faded(),
         );
         *top -= row;
     };
@@ -530,17 +530,17 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
     // spent saying one thing, and this pane is the shortest on the page.
     let word = language.text(Msg::LearnFound);
     let count = format!("{} / {}", held.len(), primitive_shared::types::ALL_BLOCK_IDS.len());
-    let baseline = pane.y0 + widgets::cell_height(size::BODY);
-    p.text(word, pane.x0, baseline, size::CAPTION, widgets::INK_DIM);
+    let baseline = pane.y0 + widgets::cell_height(size::body());
+    p.text(word, pane.x0, baseline, size::caption(), widgets::ink::faded());
     // On the caption's baseline, not on one of its own -- see
     // `widgets::cap_height`, which is what two sizes on one row have to
     // agree about.
     p.text(
         &count,
-        pane.x0 + widgets::measure(word, size::CAPTION) + widgets::measure("m", size::CAPTION),
-        baseline - (widgets::cap_height(size::CAPTION) - widgets::cap_height(size::BODY)),
-        size::BODY,
-        widgets::ACCENT,
+        pane.x0 + widgets::measure(word, size::caption()) + widgets::measure("m", size::caption()),
+        baseline - (widgets::cap_height(size::caption()) - widgets::cap_height(size::body())),
+        size::body(),
+        widgets::ink::accent(),
     );
 }
 
@@ -552,13 +552,13 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
 /// Whether every line fitted: `false` is a sentence cut off at the pane's
 /// foot, which the tests look for.
 fn wrapped(p: &mut Painter, left: f32, top: &mut f32, pane: Rect, text: &str, ink: [f32; 4]) -> bool {
-    let columns = ((pane.x1 - left) / widgets::measure("m", size::BODY)).max(8.0) as usize;
-    let step = widgets::cell_height(size::BODY) + 0.008;
+    let columns = ((pane.x1 - left) / widgets::measure("m", size::body())).max(8.0) as usize;
+    let step = widgets::cell_height(size::body()) + 0.008;
     for line in widgets::wrap(text, columns) {
-        if *top - widgets::cell_height(size::BODY) < pane.y0 {
+        if *top - widgets::cell_height(size::body()) < pane.y0 {
             return false;
         }
-        p.text(&line, left, *top, size::BODY, ink);
+        p.text(&line, left, *top, size::body(), ink);
         *top -= step;
     }
     true
@@ -616,7 +616,7 @@ mod tests {
         widgets::as_a_phone(|| {
             for pane in [wants_pane(), now_pane()] {
                 assert!(
-                    pane.height() > widgets::cell_height(size::BODY) * 3.0,
+                    pane.height() > widgets::cell_height(size::body()) * 3.0,
                     "a pane with no room to say anything: {pane:?}"
                 );
                 assert!(pane.width() > 0.5, "a pane too narrow to write in: {pane:?}");

@@ -1,0 +1,81 @@
+# The interface's style sheet.
+#
+# One place where "a title", "body text", "the accent" and "a page to
+# read" are decided, read by every screen in the game -- what CSS is to
+# a web page. See primitive_client/src/ui/style.rs for why it is this
+# and not CSS itself.
+#
+# Edit it with any text editor, or with the interface editor:
+#
+#     cargo run -p primitive_ui_editor
+#
+# A desktop game that is running re-reads this file within a second of
+# it being saved. A file that does not parse is reported on the console
+# and ignored; the game keeps the sheet it had.
+#
+# Sizes are multiples of the font's own pixel (a 6x9 cell). Distances
+# are in interface units: the screen is 2.0 tall, and x runs from
+# -aspect to +aspect. Colours are "#rrggbb" (or "#rrggbbaa"), sRGB, as
+# a colour picker gives them.
+
+# ---- the type scale: what each kind of text is written at ----
+[type]
+display = 3.0      # the game's name, and a menu screen's own name
+title = 1.05       # the one word naming a panel: INVENTORY, ANVIL, RULES
+heading = 1.0      # a heading inside a pane
+body = 0.90        # anything read as language -- the default
+caption = 0.80     # the small word naming a group of slots
+note = 0.72        # a second line: a status, a reason, a tooltip
+count = 0.70       # the number in a slot's corner (three digits fit)
+overlay = 0.78     # text over the world with no panel: chat, notices
+
+# ---- the rhythm: how lines stand under each other ----
+[rhythm]
+leading = 2.0          # font pixels of air between two lines
+title_air = 2.0        # font pixels between a panel title and its rule
+title_to_body = 16.0   # font pixels from a title's baseline to the first line under it
+
+# ---- spacing ----
+[space]
+pad = 0.030            # inside a panel's frame
+gap = 0.014            # between two things in a column or a row
+button_text = 0.018    # either side of a button's label
+
+# ---- colours, by what they mean ----
+[colour]
+text = "#f9f8f5"            # body text on the game's dark materials
+faded = "#dddbd7"           # the quieter line
+accent = "#ffe590"          # a heading, a chosen row, a full stack
+danger = "#ffdfd1"          # something is wrong
+good = "#c8f1bf"            # something is working
+gold = "#ffea9e"            # the game's name over the wallpaper
+system = "#dde7fa"          # a line from the server or the client
+
+# ...and the same roles on paper, the one light material: dark inks.
+[colour.on_light]
+text = "#291f16"
+faded = "#4d4235"
+accent = "#6f290d"
+danger = "#7c1d16"
+good = "#164516"
+
+# ---- what each kind of screen is drawn on ----
+# stone: the world's slab   dark: the menu's   paper: parchment, dark ink
+# leather: tanned hide      metal: iron and bronze plate
+[material]
+menu = "dark"
+world = "stone"
+reading = "paper"
+bag = "leather"
+system = "metal"
+
+# ---- per-element overrides ----
+# Keyed by the element's id, "<screen>.<element>". The editor shows the
+# id of whatever is clicked. Every field is optional:
+#
+# [element."main.open_worlds"]
+# offset = [0.0, -0.02]   # moved, in interface units
+# size = [0.1, 0.0]       # grown, width and height, about its centre
+# scale = 1.1             # its text bigger
+# colour = "#ffffff"      # its text in this colour
+# hidden = true           # not drawn and not pressable

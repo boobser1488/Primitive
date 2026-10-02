@@ -688,7 +688,7 @@ pub fn panel_into(
 
     let mut y = top;
     for line in lines {
-        painter.text(line, left, y, scale, widgets::TEXT);
+        painter.text(line, left, y, scale, widgets::ink::text());
         y -= widgets::line_height(scale);
     }
     *out = painter.into_vertices();
