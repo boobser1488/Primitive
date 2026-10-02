@@ -172,6 +172,34 @@ pub struct FaceLayers {
     /// One layer per block kind that can wear moss, zero for the rest.
     /// See `mossy`.
     mossy: std::sync::Arc<[u32]>,
+    /// Which layers are the top of open ground, a bit a layer. See
+    /// `is_ground`.
+    ground: std::sync::Arc<[u64]>,
+    /// The side pictures of the two turfs: their cuts. See `is_turf_cut`.
+    turf_cuts: [u32; 2],
+}
+
+/// **The kinds whose top is open ground** -- what the large-scale variation
+/// of the ground (`ground_variation` in shader.wgsl) lies on: the two turfs,
+/// the soils and every rock's sand and gravel.
+///
+/// A list of kinds and not a flag in `blocks.toml`, because what it answers
+/// is a question about the *picture* a face wears ("is this the meadow, the
+/// beach, the bare earth") and the mesher asks it of a layer, not of a
+/// block: a merged rectangle is one layer, and two kinds that share a
+/// picture must not disagree about whether it varies (see `is_ground`).
+///
+/// Rejected: *every upward face of the world*. A plank floor, a flagstone
+/// court and a canopy's top would wear patches of lush and dry fifty blocks
+/// across, and a canopy would wear bare earth. Snow is left out on purpose
+/// too: what breaks up a snowfield is its drifts, which are geometry.
+fn ground_kinds() -> impl Iterator<Item = BlockId> {
+    use primitive_shared::types::{
+        BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_GRASS, BLOCK_GRAVEL, BLOCK_MUD, BLOCK_PEAT, BLOCK_SAND, BLOCK_SANDY_SOIL,
+    };
+    [BLOCK_GRASS, BLOCK_DRY_TURF, BLOCK_DIRT, BLOCK_SAND, BLOCK_GRAVEL, BLOCK_SANDY_SOIL, BLOCK_MUD, BLOCK_PEAT]
+        .into_iter()
+        .chain(primitive_shared::ground::ROCKS.iter().flat_map(|rock| [rock.sand, rock.gravel]))
 }
 
 /// Pictures that belong to no block.
@@ -973,7 +1001,10 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
+            ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 2],
         }
+        .with_ground()
     }
 
     /// A table whose every face layer *is* its block kind plus one, and
@@ -997,7 +1028,10 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
+            ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 2],
         }
+        .with_ground()
     }
 
     /// An all-placeholder table, for tests that exercise the meshing
@@ -1025,7 +1059,10 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
+            ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 2],
         }
+        .with_ground()
     }
 
     /// The texture for one *world* face of a block, after its
@@ -1142,6 +1179,53 @@ impl FaceLayers {
             _ => return None,
         };
         Some(self.extra(index)).filter(|&layer| layer != 0)
+    }
+
+    /// **Whether a layer is the top of open ground**: a meadow, a beach,
+    /// bare earth (`ground_kinds`). What the mesher marks an upward face by
+    /// (`mesh::GROUND_UV_BIT`), so the shader lays the ground's own
+    /// variation over it and nothing else.
+    ///
+    /// **Asked of the layer, not of the block**, because a merged rectangle
+    /// is one layer and many blocks: decided per block, two kinds sharing a
+    /// picture could merge into one rectangle that half of them would have
+    /// marked, and the corners would disagree about the flat value they hand
+    /// the whole quad.
+    #[inline]
+    pub fn is_ground(&self, layer: u32) -> bool {
+        let word = (layer / 64) as usize;
+        self.ground.get(word).is_some_and(|bits| bits & (1 << (layer % 64)) != 0)
+    }
+
+    /// **Whether a layer is the cut of a turf**: the side picture of the
+    /// meadow's turf or of the dry turf, which an open side of either wears
+    /// wherever it is not a short riser (`ground::turf_riser`). What the
+    /// mesher marks a side by (`mesh::CUT_UV_BIT`) for the shader to hang the
+    /// mat's roots and moss from (`cut_fringe`).
+    #[inline]
+    pub fn is_turf_cut(&self, layer: u32) -> bool {
+        layer != 0 && self.turf_cuts.contains(&layer)
+    }
+
+    /// The table with its ground layers worked out from its own faces.
+    /// Every constructor ends here, so a table cannot disagree with itself
+    /// about which picture is ground. Mown turf's stubble is the meadow too.
+    fn with_ground(mut self) -> Self {
+        let mut bits = vec![0u64; (crate::engine::mesh::MAX_TEXTURE_LAYERS / 64) as usize];
+        let mown = primitive_shared::garden::mown(primitive_shared::types::BLOCK_GRASS);
+        let layers: Vec<u32> = ground_kinds().chain(mown).map(|kind| self.layer_for_face(kind, 0)).collect();
+        for layer in layers {
+            // Nought is the placeholder every missing picture shares.
+            if layer != 0 {
+                if let Some(word) = bits.get_mut((layer / 64) as usize) {
+                    *word |= 1 << (layer % 64);
+                }
+            }
+        }
+        self.ground = std::sync::Arc::from(bits);
+        self.turf_cuts = [primitive_shared::types::BLOCK_GRASS, primitive_shared::types::BLOCK_DRY_TURF]
+            .map(|turf| self.layer_for_face(turf, 2));
+        self
     }
 
     /// The block's picture with moss grown over it, if this is a block that
@@ -2416,7 +2500,10 @@ impl TextureManager {
             reliefs: self.reliefs.clone(),
             hung: self.hung.clone(),
             mossy: self.mossy_layers.clone().into(),
+            ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 2],
         }
+        .with_ground()
     }
 
     /// Array layer for one face of one block.
@@ -4730,6 +4817,40 @@ mod tests {
             "a blade's red is {tuft_warmth:.3} of its green against the turf's \
              {turf_warmth:.3} -- the tuft is a hue the ground it stands in never wears"
         );
+    }
+
+    /// **The cut of the turf has no grass on it.** "Все называют её клоном
+    /// Minecraft", and the first of the two signs named was the block of
+    /// grass -- a green top over an earth side with a green fringe dripping
+    /// down it. The side picture of each turf is now its cut: the mat's
+    /// thatch along the top row, humus and roots, then the soil
+    /// (`tools/draw_turf_edge.py`), and the blades are left to the short
+    /// risers of a hillside (`ground::turf_riser`).
+    ///
+    /// Read the way the shader reads it: a texel is tinted by the climate
+    /// in proportion to how much greener it is than its red and blue
+    /// (`greenness` in shader.wgsl), so a texel with greenness is a texel
+    /// that turns into grass on screen. None may have any below the top row,
+    /// and the top row is the thatch -- dark, whatever it is tinted.
+    #[test]
+    fn the_cut_of_the_turf_has_no_grass_down_its_side() {
+        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
+        for name in ["terrain/grass_side.png", "terrain/dry_turf_side.png"] {
+            let Ok(picture) = image::open(assets.join(name)) else {
+                return;
+            };
+            let picture = picture.to_rgba8();
+            for (x, y, texel) in picture.enumerate_pixels() {
+                let [r, g, b, _] = texel.0.map(|c| f32::from(c) / 255.0);
+                let greenness = ((g - r.max(b)) * 4.0).clamp(0.0, 1.0);
+                if y == 0 {
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    assert!(luma < 0.3, "{name}: the thatch at ({x}, 0) is {luma:.2} bright -- a living blade, not the mat's edge");
+                } else {
+                    assert!(greenness < 0.05, "{name}: ({x}, {y}) is green ({greenness:.2}) -- grass down the side of a cut");
+                }
+            }
+        }
     }
 
     /// **The biome tint is a multiplier, and 1.55 times nothing is

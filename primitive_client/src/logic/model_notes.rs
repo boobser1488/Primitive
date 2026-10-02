@@ -48,358 +48,347 @@
 //!   fish are laid on half-sixteenths across (every x in their files is a
 //!   half), so a head three wide carries a beak one wide in its middle.
 //!
+//! **...and redrawn again in October 2026, in the register of Vintage Story
+//! and TerraFirmaCraft**, because "the animals are primitive cubes". The
+//! rules above still hold; what changed is how many boxes a species is
+//! allowed. Read off the Vintage Story wiki's renders of its bighorn and
+//! mouflon sheep, its elk and its bears, and off the anatomy every model
+//! below names in its own note:
+//!
+//! * **A body is a barrel, not a brick**: a trunk with a chest box in front
+//!   of it, a rump behind, a belly under it and a ridge over the withers or
+//!   the croup, each a texel narrower than the trunk -- so the outline is
+//!   rounded at every end it is seen from.
+//! * **A leg is the leg's own bones**: forearm, knee, cannon and hoof on a
+//!   hoofed animal, thigh, hock, cannon and hoof behind; a carnivore's
+//!   pastern and foot. Every box of a leg turns about the top of that leg
+//!   (`Part::pivot`), so a stride moves the whole limb and nothing parts.
+//! * **A hoof is the bottom of its picture**: the hoof's own box, its four
+//!   sides cut from the last rows of the hoof picture (the `uv` in the
+//!   file says where, `Part::cuts`). A leg that *was* the hoof picture, cut
+//!   from wherever, wore the picture's dark rows as black bands at a
+//!   different height on every face -- the sheep's "чёрная хрень на ногах".
+//! * **Hair and wool are boxes of their own**: a mane in a crest and in
+//!   strands falling down the neck, a tail as a dock with strands hung from
+//!   it, a fleece as clumps standing proud of the body (`animal_model::FLEECE`).
+//! * **Features are shapes**: curled horns in five boxes, antlers that
+//!   branch, an elk's palm with points on its rim, tusks out of the jaw, ear
+//!   tips, a bird's wing as an arm, coverts over it, a hand and its fingers.
+//!
+//! Triangles, standing (12 a box): sheep 528 (was 120), horse 576 (228),
+//! deer 516 (180), elk 576 (204), boar 360 (168), wolf 360 (132), bear 312
+//! (204); a herd of twenty sheep is about ten and a half thousand, which an
+//! Adreno 710 draws in a quarter of a millisecond at the frame's own
+//! measured cost a triangle (`CLAUDE.md`, where the frame goes).
+//!
 //! ## animals/boar.bbmodel
 //!
-//! The boar: heavy in front, low-headed, bristled along the back.
+//! The boar: wedge-headed, high in the shoulder, bristled along its back.
 //!
-//! It stands one block at the shoulder, because that is what
-//! `Species::Boar.height()` says and the collider is built from the same
-//! number -- a model taller than its collider is an animal you cannot hit
-//! in the head.
+//! It is built to stand a block at the shoulder, because that is what
+//! `Species::Boar.height()` says -- a model taller than its collider is an
+//! animal you cannot hit in the head.
 //!
-//! - **shoulders**: Wider and higher than the barrel behind it: a boar is
-//!   all front, and the step down to the rump is what says so from the side.
+//! - **bristles**: The crest of bristles over the shoulders, the highest
+//!   box of the boar, running back along the spine as a lower ridge.
 //!
-//! - **bristles**: A ridge of dark bristle two texels wide from the withers
-//!   to the loins, standing a texel over the shoulders -- the crest a boar
-//!   raises, and the top of its outline.
+//! - **head**: The wedge, carried low and forward, with the brow ridge over
+//!   it and the cheeks under it.
 //!
-//! - **head**: Carried low and forward, the way a boar carries it -- a head
-//!   level with the back reads as a pig, and a head above it as a dog.
-//!   **The base skin is the plain hide, not the eyed side view**: a head box
-//!   has six faces and only two of them have an eye in them.
+//! - **snout**: The snout, its disc of a nose on the end.
 //!
-//! - **tusk left**: Up out of the side of the snout, three texels tall: the
-//!   pale hook is what says "boar" at ten metres.
+//! - **tusk left**: Up out of the lower jaw beside the snout, four tall: the
+//!   tusks are the boar at ten metres.
+//!
+//! - **tail**: Short, with its tuft.
 //!
 //! ## animals/deer.bbmodel
 //!
-//! The deer: long thin legs, a slender neck standing up, and antlers.
+//! The deer: a red deer stag, long in the leg and the neck.
 //!
-//! - **neck**: Two texels across under a head four across: thin enough to
-//!   read as a stalk, and a different width from the head so the two never
-//!   lie in one plane when it nods.
+//! **Proportions from the red deer**: nose to tail about two metres on a
+//! shoulder a little over one, a neck carried up at about forty-five
+//! degrees, a short pale tail on a pale rump, and antlers that branch: a brow
+//! tine forward, a beam up and a fork at the crown.
 //!
-//! - **muzzle**: A narrower box in front of the head, bare skin all round and
-//!   the nose on its end. Without it the front of a deer is the side of its
-//!   head, eye and all.
+//! - **body**: The barrel, with the chest, a pale rump and belly, the withers
+//!   and the loin each a texel inside it.
 //!
-//! - **ear left**: Out to the side of the skull, low enough to leave room
-//!   overhead for the antlers inside the third of a block of slack the
-//!   collider allows over the shoulder.
+//! - **neck**: The base of the neck, and the upper neck stepped up and
+//!   forward of it, the throat under that.
 //!
-//! - **antler left beam**: **Antlers, in four boxes: a beam and a tine a
-//!   side.** The fork is geometry rather than texture, because the fork is
-//!   the silhouette: one spike a side is a goat. The tine runs out and forward
-//!   off the top of the beam.
+//! - **muzzle**: In front of the head and a texel under its top; the jaw
+//!   under the head behind it.
+//!
+//! - **antler left beam**: Up out of the crown; the brow tine forward over
+//!   the face, the fork out and the crown up from it, and a back tine. The
+//!   top stays under 1.8 blocks, inside the collider's slack.
+//!
+//! - **hind leg left**: The thigh, the hock a texel behind it and the
+//!   cannon under the hock -- the bend a deer stands on.
 //!
 //! ## animals/wolf.bbmodel
 //!
-//! The wolf: long legs under a narrow body, a long muzzle, ears up, and a
-//! brush of a tail carried low.
+//! The wolf: a narrow body on long legs, a ruff over the shoulders, a brush
+//! carried low.
 //!
-//! What makes it a wolf rather than a small deer is where the head is:
-//! carried *level with the back* and pushed forward on a neck that slopes
-//! rather than stands. A head above the shoulder is a deer, a head below it
-//! is a boar, and a head in line with it is every dog that ever lived.
+//! - **ruff**: The thick fur of the neck and shoulders, wider than the body:
+//!   the wolf's outline is heavy in front and light behind.
 //!
-//! - **muzzle**: The long one: four texels out of a head five long. It is the
-//!   single line that separates the silhouette from a dog's -- or, at this
-//!   scale, from a deer's.
+//! - **cheek**: The fur standing out behind the eyes, wider than the skull.
 //!
-//! - **ear left**: Upright and three texels tall, which is the silhouette
-//!   that says wolf at the distance one is usually first seen from.
+//! - **muzzle**: Long and narrow, the jaw a texel under it.
+//!
+//! - **ear left**: Upright and pointed: an ear, and a tip a texel narrower.
+//!
+//! - **tail**: Carried low, thickening to its brush and dark at the tip.
 //!
 //! ## animals/hare.bbmodel
 //!
-//! The hare: small, and mostly ears and haunches.
+//! The hare: long ears, long hind feet flat on the ground, a white scut.
 //!
-//! - **head**: A texel narrower than the body each side and as big as the
-//!   rest of the animal allows: a small animal drawn in voxels is mostly head.
+//! - **haunch left**: The hind leg folded, over the long foot it sits on.
 //!
-//! - **muzzle**: Short and blunt, which is what a hare has.
-//!
-//! - **ear left**: The one part of a hare anybody could pick out of a field:
-//!   four texels straight up. They stand above the collider, and that is
-//!   allowed: see `a_model_is_the_size_of_the_animal_the_server_is_simulating`.
-//!
-//! - **haunch left**: Big, back and low, a texel outside the body each side:
-//!   the only thing that makes a box read as something that bolts.
+//! - **ear left**: Long and upright, dark at the tip.
 //!
 //! ## animals/fish.bbmodel
 //!
-//! **A fish: a body, a head with a mouth on it, a tail and three fins**, three
-//! texels across, on the half-texel grid so the mouth -- one texel -- is in
-//! the middle of the face.
-//!
-//! **The head does not nod**: it is the body's width, and a head nodding into
-//! a body of its own width lays its sides in the body's planes. A fish's head
-//! does not move on its body anyway.
-//!
-//! `Species::Fish.height()` is its depth, fin to belly, and the collider the
-//! server keeps inside the water is that box.
-//!
-//! - **tail**: A texel thin and taller than the body: the one silhouette that
-//!   reads as a fish from the side through fog.
+//! The fish: a body, a head with its eye, a forked tail on a stalk, a
+//! dorsal fin in two steps, an anal fin, and the pectoral fins that paddle.
+//! The cod, the trout, the pike and the herring are the same fish at their
+//! own lengths, depths and snouts.
 //!
 //! ## animals/cod.bbmodel
 //!
-//! **A cod: the fish, heavier.** Five texels across, deep in the body for
-//! its length, a broad head and a heavy jaw, and a tail as tall as the body.
+//! The cod: deep, with a second dorsal fin and the barbel under its chin.
 //!
 //! ## animals/zebra.bbmodel
 //!
-//! The zebra: a striped horse.
+//! The zebra: a plains zebra, a striped horse a little under the deer at the
+//! shoulder. **Proportions from the plains zebra**: shoulder 1.3 m on a body
+//! of 2.2, a tail half a metre with a tuft, an upright mane.
 //!
-//! **What makes it a horse rather than a big deer is the neck and what sits
-//! on it**: a column of a neck instead of a stalk, a long head held out at
-//! the top of it, a mane standing along the crest and a tail that hangs.
-//! The stripes are the sheet's (`animals/zebra.png`).
+//! - **mane**: Standing up along the neck, as a zebra's does -- it does not
+//!   fall to one side.
 //!
-//! - **mane**: A crest of hair along the back of the neck, two texels over its
-//!   top. Thin, because a mane a whole neck wide is a second neck.
+//! - **head**: A horse's head in the horse's staircase: head, face, muzzle.
 //!
-//! - **muzzle**: Long and dark: the black nose is the one part of a zebra that
-//!   is not striped.
-//!
-//! - **tail**: Hanging, not held out: a horse's tail is a rope, a wolf's is a
-//!   brush.
+//! - **tail tuft**: The black tuft at the end of the tail.
 //!
 //! ## animals/horse.bbmodel
 //!
-//! The horse: the zebra's skeleton, grown to the animal a person rides.
+//! The horse: a bay, the animal a person rides.
 //!
-//! **Withers at a block and a half, and legs half of it**: the belly is at
-//! thirteen sixteenths and the back at twenty-three, so a horse is as much
-//! daylight under it as body over it -- the one proportion that says "horse"
-//! rather than "pony" before the head is seen. The saddle sits on the
-//! barrel's top (`animal_model::saddle_top`), which is why the barrel runs
-//! further behind the centre than in front of it.
+//! **Proportions from equine conformation**: the body as long as the horse
+//! is high at the withers, the depth of the barrel equal to the leg from the
+//! elbow to the ground (thirteen and ten sixteenths here, so as much daylight
+//! under it as body over it), a cannon short against the forearm, and the
+//! head carried with the poll a little over the withers. The saddle sits on
+//! the barrel's top (`animal_model::saddle_top`), which is why the barrel
+//! runs further behind the centre than in front of it.
 //!
 //! **Its head group nods about the root of the neck**, not each box about
-//! its own top: the neck, the arch of it, the head and the muzzle turning
-//! each about their own tops would come apart the moment the head went
-//! down to graze.
+//! its own top: the neck, its arch, the head and the muzzle turning each about
+//! their own tops would come apart the moment the head went down to graze.
+//! The whole head is carried four texels lower than it was first drawn, so
+//! the ears stay inside the three tenths of a block the collider allows over
+//! the shoulder (`a_model_is_the_size_of_the_animal_the_server_is_simulating`).
+//!
+//! - **body**: Eight across: a rider's shins hang either side of it
+//!   (`a_rider_s_feet_hang_either_side_of_a_horse_and_not_through_it`), so
+//!   the shoulders and the hips stand a texel out of it in front of and
+//!   behind where the legs hang.
 //!
 //! - **neck**: The base of the neck, deep, running into the chest.
 //!
-//! - **neck middle**: The arch: a second box of the same width stepped up
-//!   and forward, meeting the first face to face -- a neck that curves, where
-//!   the zebra's one box reads as a post.
+//! - **neck middle**: The arch, stepped up and forward, narrower than the
+//!   base; the throat under the upper neck gives it its depth.
 //!
-//! - **mane middle**: Behind the neck's arch, as `mane` is behind its base.
+//! - **mane**: The crest along the top of the neck in three boxes, and two
+//!   falls of hair down its right side -- a mane lies to one side.
 //!
-//! - **head**: The skull, from the poll to the eyes. The long face is the
-//!   muzzle, hung lower in front of it, so the two boxes together are a head
-//!   carried nose-down without a box having to be turned.
+//! - **head**: The poll and the cheek, the eye in its side; the face in
+//!   front of it lower, the muzzle lower again, the lip under that: a head
+//!   carried nose-down in a staircase of boxes, none of them turned.
 //!
-//! - **forelock**: The hair between the ears, on the crown.
+//! - **forelock**: The hair over the forehead, between the ears.
 //!
-//! - **ear left**: Upright, the tips inside the three tenths of a block the
-//!   collider allows over the shoulder.
+//! - **fore knee left**: The black points of a bay begin at the knee: knee,
+//!   cannon and the hoof under it, which is a box a texel deeper than the
+//!   cannon -- the hoof's toe.
 //!
-//! - **fore cannon left**: The black lower leg and hoof, swinging from the top
-//!   of the forearm above it (its origin is that joint): swung about its own
-//!   top it would turn at the knee while the forearm turned at the elbow.
+//! - **hock left**: A texel behind the cannon, the point of it.
+//!
+//! - **tail**: The dock, and strands of three lengths falling from it.
 //!
 //! ## animals/antelope.bbmodel
 //!
-//! The antelope: small, slender, and known by two things -- the horns swept
-//! back off its crown and the white belly it shows as it turns.
+//! The antelope: an impala, slender, pale-bellied, with lyre horns.
+//! **Proportions from the impala**: about 0.8 m at the shoulder, slender
+//! legs, the male's horns lyre-shaped and ringed.
 //!
-//! - **horn left**: **Two boxes a side**, an upright root and a tip laid back
-//!   along the skull, for the reason the deer's antlers are a beam and a tine:
-//!   one straight spike a side is a goat. They wear `Skin::Horn`, not the
-//!   deer's `Antler`.
+//! - **horn left**: Up out of the crown and swept back to its tip.
 //!
-//! - **belly**: A slab of white under the body, narrower than it, so it shows
-//!   below the flanks as a pale line rather than as a second body.
-//!
-//! - **ear left**: Out to the side more than up: an antelope's ears are wide
-//!   and they are what turns toward you first.
+//! - **tail**: Short and dark.
 //!
 //! ## animals/lion.bbmodel
 //!
-//! The lion: a long low body, a heavy head, and the mane.
+//! The lion: low and long, the mane round its head and down its chest.
 //!
-//! **The mane is the whole animal at a distance**, so it is one box and a big
-//! one: wider and taller than the head, round the neck and the back of the
-//! skull. What it must not do is swallow the face. The head stands out of it
-//! by its whole length, so the eye is in the open -- see
-//! `a_lions_mane_is_round_its_head_and_behind_its_face`.
+//! - **mane**: Round the head and behind the face, with the back of it over
+//!   the shoulders and a beard under the chin -- the mane is the lion at a
+//!   distance.
 //!
-//! - **muzzle**: Broad and blunt: a cat's face is short, and a long muzzle is
-//!   a dog's.
-//!
-//! - **tail tuft**: The dark tuft at the end of the tail, the other thing that
-//!   says lion rather than a big sandy dog.
+//! - **tail**: Hanging off the rump in two boxes, its dark tuft at the end.
 //!
 //! ## animals/bear.bbmodel
 //!
-//! The bear.
+//! The bear: a brown bear, humped at the shoulder, its head low on long
+//! forelegs.
 //!
-//! **The silhouette is the warning.** A player once said the bear looked like
-//! a capybara, and measured, it did: a barrel with a flat blunt face on stubby
-//! legs. What says bear, in the order the eye takes it in across a clearing:
+//! **Proportions from the brown bear**: the hump of the digging muscles
+//! over the shoulders, paws broader than the legs over them (twenty-one
+//! centimetres across), a short tail, and a dished face with a long snout.
 //!
-//! * **the hump is the top of the animal**, over the forelegs, so the back
-//!   slopes down to the tail: `shoulders` and `hump` stand over the forelegs,
-//!   `body` is lower behind them, `neck` and `head` lower still in front;
-//! * **a heavy head carried low**, its top under the line of the rump, with a
-//!   short broad muzzle that plainly stands out of the face;
-//! * **long thick forelegs under a deep chest** that hangs below the belly, on
-//!   **paws** broader than the leg and reaching forward of it.
+//! - **shoulders**: Wider and deeper than the body behind them: the front
+//!   half of a bear is the bigger half.
 //!
-//! The shape is held by
-//! `a_bear_is_humped_at_the_shoulder_with_its_head_low_on_long_forelegs`.
+//! - **hump**: Over the shoulders, a ridge of darker hair along it.
 //!
-//! - **shoulders**: Over the forelegs, and bigger than the barrel every way:
-//!   the chest hangs a texel below the belly, which is what a bear's front end
-//!   does and a pig's does not.
+//! - **fore paw left**: Broader than the leg, reaching forward of it, and
+//!   swinging from the shoulder with it (`Part::pivot`); its claws a box in
+//!   front of it.
 //!
-//! - **hump**: Over the shoulder blades: the highest point of the animal and
-//!   the first thing over a rise.
+//! - **cheek**: The fur of the face, wider than the skull.
 //!
-//! - **neck**: Short and thick, a texel narrower than the head each side.
-//!
-//! - **snout**: Short, broad and low on the face, standing out of it.
-//!
-//! - **ear left**: Small and round, at the back of the skull. A bear's ears are
-//!   the one part of it that reads as friendly.
-//!
-//! - **fore paw left**: Broader than the leg by a texel outward and forward,
-//!   swinging about the top of the leg (its joint) so the two stay one limb.
-//!
-//! - **tail**: A stub, and it is the whole tail a bear has.
+//! - **snout**: Long, and its nose a box on the end of it.
 //!
 //! ## animals/fowl.bbmodel
 //!
-//! The ground bird: a round body, a head up on a neck, a fan of tail.
+//! The fowl: a grouse, with a red comb over its eye.
 //!
-//! **On the ground its wings are folded against its flanks; in the air it
-//! has a second pair**, spread and beating (`Gait::Wing`; see `GULL` for why
-//! a bird has one pair for the ground and one for the air). Short, rounded
-//! wings about twice the body across, a game bird's rather than a gull's.
+//! **Feathers are boxes and pictures both**: the body's plumage is a picture
+//! of feathers lying like tiles; the folded wing is the coverts along the
+//! flank with the long quills crossed over the rump; the spread wing is the
+//! arm, its coverts over it, the trailing edge, the hand and two fingers at
+//! the tip. The tail is a dock with its feathers fanned behind it, which is
+//! what fans further on a landing (`animal_model::TAIL_FAN`).
 //!
-//! - **neck**: A texel across under a head three across, so the head nods and
-//!   pecks clear of the body.
+//! - **wing left**: The arm of the spread wing, hinged at the body's side;
+//!   the coverts a texel over it, nearer the shoulder.
 //!
-//! - **beak**: A bird's muzzle, one texel, in the middle of the face.
+//! - **wingtip left**: The hand, and its fingers past it, front and back.
 //!
-//! - **tail**: Five texels across and three tall: the fan is what makes a
-//!   grouse a grouse and not a small hen.
+//! - **folded wing left**: The wing on the ground: coverts, and the quills
+//!   behind it.
 //!
-//! - **wing left**: **Spread**: hinged at the body's flank -- the file's
-//!   origin for the group, in half-sixteenths (`Gait::Wing`) -- the arm and
-//!   the rounded hand.
+//! - **tail feathers**: Fanned wider than the tail they grow from.
 //!
 //! ## animals/gull.bbmodel
 //!
-//! **The gull**: white, grey-backed and black-tipped, on short pink legs.
+//! The gull: white, grey-winged, the hand black, a long yellow bill.
 //!
-//! **Two pairs of wings.** Folded, a gull's wings lie along its back and cross
-//! over its tail, and that grey back is what a bird on the sand looks like;
-//! spread, they are more than twice its length. One pair of boxes cannot be
-//! both, so there are two pairs, one drawn at a time (`Gait::Folded` on the
-//! ground, `Gait::Wing` in the air) -- which pair is decided by whether the
-//! bird is flying (`Motion::wings`), and what the spread pair then does by the
-//! rise (`Motion::rise`).
+//! - **wing left**: Long -- a gull is two blocks across with its wings out;
+//!   the black hand and its fingers at the end of the grey arm.
 //!
-//! - **beak**: Long and yellow, a texel wide, three long: the gull at thirty
-//!   blocks is a white shape with a yellow point.
-//!
-//! - **folded wingtips**: The black tips crossed over the tail, on the ground.
-//!
-//! - **wing left**: **Spread**: the grey arm and the black hand, twenty-seven
-//!   texels from tip to tip.
+//! - **folded quills left**: The black wingtips crossed over the tail on the
+//!   ground, which is a gull standing.
 //!
 //! ## animals/sheep.bbmodel
 //!
-//! The sheep: a fleece with a face on one end.
+//! The sheep: a ram of a primitive breed, in a fleece grown out.
 //!
-//! **The proportions are the animal.** A sheep is mostly *not* skeleton: what
-//! a player sees is a block of wool with short dark legs under it and a small
-//! dark head sticking out. So the body is drawn nearly as wide as it is long,
-//! and the head is the only part not wearing `Fur`. A flock has to be
-//! identifiable across a field at a glance.
+//! **Proportions from the mouflon**, the wild sheep every primitive breed
+//! comes from: shoulder about 0.9 m on a body a little longer than it is
+//! tall, legs that are a third of the height, a short tail, and a ram's horns
+//! "curved almost one full revolution". The fleece is the domestic part, and
+//! it is what a player is looking for across a field.
 //!
-//! - **body**: The fleece. Sheared, it is drawn two texels smaller across and
-//!   up (`animal_model::cropped`), which shows more leg.
+//! - **body**: The fleece's core, ten across and eight deep. Sheared, it is
+//!   drawn two texels smaller across and up (`animal_model::cropped`), and
+//!   every box called `fleece ...` goes with the shears.
 //!
-//! - **head**: Carried low and forward. Hide rather than fur: the face is the
-//!   one dark part, and it is what makes the animal legible.
+//! - **fleece back**: The coat standing a texel over the back, and the
+//!   withers and loin a texel over that: the bumpy top line a sheep in full
+//!   wool has and a shorn one does not.
 //!
-//! - **ear left**: Out sideways rather than up: drawn upright they turn the
-//!   animal into a hare.
+//! - **fleece side left**: Clumps on the flanks at three depths and two
+//!   heights -- the outline seen from in front is the wool, not a box.
+//!
+//! - **foreleg left**: Cream hair, two wide, with its hoof as a box of its
+//!   own under it. These were one box wearing the whole hoof picture, cut
+//!   from a different row on every face: black bands at four heights down
+//!   each leg, which is what the report called the black stuff on its legs.
+//!
+//! - **hock left**: The hind leg's joint, a texel behind the cannon: a sheep
+//!   stands on the bend of its hind legs, and a straight post reads as a
+//!   table.
+//!
+//! - **head**: Carried low and forward, cream hair with a one-texel eye; the
+//!   face narrows to a muzzle and a pale nose in front of it.
+//!
+//! - **horn left**: Out of the crown behind the ear, back, down and forward
+//!   under the ear to a point: one whorl in five boxes, the mouflon's curl.
+//!
+//! - **ear left**: Out sideways under the horn, as a sheep carries them.
 //!
 //! ## animals/fox.bbmodel
 //!
-//! **The fox: a small dog's body on long black legs, and a brush as long as
-//! the body.** At the distance a fox is seen from -- the edge of the
-//! firelight, a field away at dusk -- what tells it from a wolf is the colour
-//! and the brush.
+//! The fox: red, black-legged, white at the throat, the cheeks and the tip
+//! of its brush.
 //!
-//! - **tail**: Carried out behind, level, from a joint at the root of the
-//!   rump, which the tip shares: the two swish as one piece.
+//! - **tail brush**: The brush is wider than the fox's body and nearly as
+//!   long -- the one thing a fox is known by in the dusk -- and its tip is
+//!   white.
 //!
-//! - **tail tip**: The white end of the brush, in the muzzle's cream.
+//! - **cheek**: The white ruff behind the jaw, wider than the head.
 //!
-//! - **muzzle**: Long and narrow, cream with a black nose.
-//!
-//! - **ear left**: Tall and black-backed, the one part of a fox that shows over
-//!   long grass.
+//! - **ear left**: Tall, its back dark.
 //!
 //! ## animals/elk.bbmodel
 //!
-//! **The elk: the tallest thing that walks, humped at the withers, with a
-//! long drooping muzzle, a bell under the throat and palms on its head.**
-//! Legs a block long and pale -- the dark body over pale stockings is what an
-//! elk looks like standing in willow.
+//! The elk -- the European elk, which is a moose: humped, long-legged, the
+//! muzzle overhanging, a bell under the throat and palms on its head.
 //!
-//! - **hump**: Over the withers; the line of the back falls from it to the
-//!   rump, which is the elk's outline and not the deer's.
+//! - **hump**: Over the shoulders, and a darker ridge of hair along it.
 //!
-//! - **muzzle**: Most of the head, and hanging down: a deer's snout is a nose,
-//!   an elk's is half its face.
+//! - **muzzle**: Long and heavy, in front of the head and over the lip.
 //!
-//! - **bell**: The flap of skin under the throat, hung from the head so it nods
-//!   and turns with it.
+//! - **bell**: The dewlap, hanging under the throat.
 //!
-//! - **antler left tine**: **The palm**: a broad plate five texels out and
-//!   seven long on top of the beam. Named `tine` so the skeleton keeps it as it
-//!   keeps the deer's (`skeleton_parts`).
+//! - **antler left palm**: The flat of the antler, out from the beam, with
+//!   its rim stepped up and three points along it -- the palm with the
+//!   points is what a moose is known by, and a plain slab is a table.
+//!
+//! - **fore cannon left**: Dark from the knee down, as the legs of an elk
+//!   are; the hoof a box of its own under it.
 //!
 //! ## animals/beaver.bbmodel
 //!
-//! **The beaver: a sack on short legs with a paddle behind it.**
+//! The beaver: a broad low body, a flat scaled tail, orange incisors under
+//! its nose, and webbed hind feet wider than its legs.
 //!
-//! - **tail**: Flat, scaled and black, four texels across and seven long,
-//!   hung off the rump on its own joint.
+//! ## animals/monkey.bbmodel
 //!
-//! - **muzzle**: Short and blunt, with the orange teeth on the front.
+//! The monkey: on all fours, its arms in two boxes and its hands dark, a
+//! pink face, and its tail carried up in a question mark.
+//!
+//! ## animals/crab.bbmodel
+//!
+//! The crab: a shell wider than it is long, eyes on stalks, two claws each a
+//! fist and a pincer, and the legs out at the sides on jointed feet.
 //!
 //! ## animals/duck.bbmodel
 //!
-//! **The duck: a mallard drake** -- the green head, the white collar, the flat
-//! bill.
+//! The duck: a mallard drake, green-headed, a yellow bill, orange feet and
+//! the blue of the speculum on its wing.
 //!
-//! - **beak**: Flat and long, the silhouette that says duck and not grouse.
-//!
-//! - **neck**: Green, in the sheet's ear square, which a duck has no ears to
-//!   wear and which carries no eye.
-//!
-//! - **wing left**: Spread in the air and folded on the water, the fowl's two
-//!   pairs (`Gait::Wing`, `Gait::Folded`).
+//! - **beak**: Long and flat in front of the head.
 //!
 //! ## animals/rat.bbmodel
 //!
-//! **The rat: a plump body, a pointed face, a bare tail as long as the body.**
-//!
-//! - **neck**: A texel of neck: the head is the body's width, and a head the
-//!   body's width nodding against it lays its sides in the body's planes.
-//!
-//! - **tail**: A texel thick and five long, bare pink: the part of a rat a
-//!   player sees disappearing under a chest.
+//! The rat: head and body about the length of its tail, the tail bare and
+//! pink, in two lengths so it droops to the ground behind.
 //!
 //! ## animals/frog.bbmodel
 //!
@@ -417,33 +406,17 @@
 //!
 //! ## animals/squirrel.bbmodel
 //!
-//! **The squirrel: a small red body and a brush as big again, curled up over
-//! its back**, and tufted ears. The brush is the animal at any distance -- a
-//! red question mark going up a trunk.
+//! The squirrel: a red squirrel, its brush curled up over its back and its
+//! ears tufted.
 //!
-//! - **brush**: Up from the root of the tail, three texels square and three
-//!   tall, so the silhouette from the side is an S and not a stick.
+//! - **brush**: Up from the tail and over, curling forward at the top.
 //!
-//! - **brush tip**: Curled forward over the back, a texel above the body, so
-//!   there is daylight between the two: a curl, not a hump.
-//!
-//! - **ear left**: Two texels tall with the tuft dark in the ear's square --
-//!   the red squirrel's own mark.
+//! - **ear left**: Small, a tuft of dark hair standing on it.
 //!
 //! ## animals/turtle.bbmodel
 //!
-//! **The turtle: a plate of shell and a dome on it, on four stubby legs.**
-//! Its head and its stub of a tail are `unposed`: they are what goes into
-//! the shell (`Attitude::Hiding`), and the shell settles two texels over the
-//! legs as it does (`animal_model::SHELL_SETTLE`), so a hidden turtle is a
-//! stone with plates on it.
-//!
-//! - **body**: The lower plate, its plates drawn in the hide's square; the
-//!   legs stand under it a texel in from its edge, so the settled shell
-//!   covers them without a face in a plane with theirs.
-//!
-//! - **head**: Three texels every way, a size up for a turtle -- the
-//!   skeleton's skull has to fit inside two fifths of it.
+//! The turtle: a domed shell with a ridge of plates along its top and a rim
+//! over the tail, claws on the forelegs, and a head that goes in.
 //!
 //! ## animals/grass_snake.bbmodel
 //!
@@ -506,22 +479,16 @@
 //!
 //! ## animals/ostrich.bbmodel
 //!
-//! **The ostrich: legs, a neck, and a plume** -- the three things that are an
-//! ostrich at thirty blocks, in that order. Black plumage with white wings
-//! and tail on the cock; bare pink-grey neck and legs.
+//! The ostrich: a black body of plumes on bare thick thighs, a long bare
+//! neck and a small head.
 //!
-//! - **leg left**: Fifteen texels of bare leg, a bird's two: the left swings
-//!   with `leg_front` and the right with `leg_back`, the fowl's walk. Folded
-//!   under it on the nest (`Motion::lie`), and the body rolls from foot to
-//!   foot as it runs (`animal_model::OSTRICH_SWAY`).
+//! - **thigh left**: Bare and thick over the long shank, the foot's two toes
+//!   forward under it.
 //!
-//! - **foot left**: The toe forward of the leg, swinging about the hip with
-//!   it -- its joint is the leg's, not its own top.
+//! - **wing left**: The white plumes over the flank, and longer plumes
+//!   hanging behind.
 //!
-//! - **neck**: Two texels thick and ten tall, in the leg's bare skin and not
-//!   the beak's: the muzzle test finds the beak by its skin.
-//!
-//! - **tail**: The fluffy plume, white, standing over the back of the body.
+//! - **tail**: A bunch of white plumes over the rump.
 //!
 //! ## furniture/bed_head.bbmodel
 //!

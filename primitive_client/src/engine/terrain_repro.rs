@@ -7,7 +7,8 @@
 //!     cargo test -p primitive_client --lib what_the_slopes_look_like -- --ignored --nocapture
 //! ```
 //!
-//! `TERRAIN_ONLY=<subject>` takes one subject of `SUBJECTS`; `TERRAIN_TAG`
+//! `TERRAIN_ONLY=<subject>[,<subject>]` takes subjects of `SUBJECTS`,
+//! `TERRAIN_SEATS` and `TERRAIN_HOURS` seats and hours by name; `TERRAIN_TAG`
 //! ends every file name, so a "before" and an "after" land side by side;
 //! `TERRAIN_FIND=1` looks for new subjects round each world's spawn instead
 //! of photographing the pinned ones. Each subject prints a `[triangles]`
@@ -56,6 +57,22 @@ use primitive_shared::worldgen::{Preset, WorldGen, Zone};
 const SIZE: (u32, u32) = (1280, 720);
 const SHADER: &str = include_str!("shader.wgsl");
 
+/// The terrain shader the pictures are taken through: the file as it was
+/// compiled in, or -- with `TERRAIN_SHADER=<path>` -- the file as it stands on
+/// disk now, so a constant can be tuned between two runs without a build of
+/// the whole client. `TERRAIN_GROUND=0` compiles the ground's variation out
+/// (`GROUND_LOOK`), which is its "before" taken in the same binary.
+fn shader_source() -> String {
+    let text = std::env::var("TERRAIN_SHADER")
+        .ok()
+        .map(|path| std::fs::read_to_string(path).expect("TERRAIN_SHADER names a file"))
+        .unwrap_or_else(|| SHADER.to_string());
+    if std::env::var("TERRAIN_GROUND").is_ok_and(|v| v == "0") {
+        return text.replace("const GROUND_LOOK: bool = true;", "const GROUND_LOOK: bool = false;");
+    }
+    text
+}
+
 /// A low morning sun, which is the light a step is seen by or lost in: at
 /// noon every face that is not a top is lit by the fill alone and a riser is
 /// a dark line whatever it is made of.
@@ -98,8 +115,23 @@ const SUBJECTS: &[Subject] = &[
 /// off), middle (thirty off, a little raised), far (ninety off, from a rise),
 /// and over (thirty-five off and twenty-two up), which is the one that shows
 /// the shape of a place over the trees that stand between it and the others.
-const SEATS: [(&str, f32, f32); 4] =
-    [("near", 7.0, 1.62), ("mid", 30.0, 4.0), ("far", 90.0, 14.0), ("over", 35.0, 22.0)];
+///
+/// Then three seats looking *down* on the subject from forty, eighty and a
+/// hundred and forty blocks up, a few dozen blocks back: the height at which
+/// a meadow read as a chessboard of identical tiles ("луг издалека выглядит
+/// шахматной доской") is somewhere among them, and the large-scale variation
+/// of the ground (`ground_variation` in shader.wgsl) has to be judged where
+/// the grid was worst, not where it was mild. `TERRAIN_SEATS=near,top80`
+/// takes a subset by name.
+const SEATS: [(&str, f32, f32); 7] = [
+    ("near", 7.0, 1.62),
+    ("mid", 30.0, 4.0),
+    ("far", 90.0, 14.0),
+    ("over", 35.0, 22.0),
+    ("top40", 20.0, 40.0),
+    ("top80", 30.0, 80.0),
+    ("top140", 40.0, 140.0),
+];
 
 fn stream_world(generator: WorldGen, centre: ChunkPos, radius: i32) -> World {
     let probe = ChunkManager::new(radius);
@@ -166,6 +198,7 @@ fn shot(
     meshes: &[(ChunkPos, crate::engine::mesh::MeshBuffers)],
     eye: Vec3,
     at: Vec3,
+    shader: &str,
 ) -> image::RgbaImage {
     let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
     let d = at - eye;
@@ -181,7 +214,7 @@ fn shot(
         sky,
         meshes,
         SIZE,
-        SHADER,
+        shader,
         Some(ChunkManager::reach_blocks(settings.render_distance_chunks)),
         None,
         false,
@@ -230,6 +263,7 @@ fn what_the_slopes_look_like() {
     let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
     let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
     let layers = textures.face_layers();
+    let shader = shader_source();
 
     let finding = std::env::var("TERRAIN_FIND").is_ok();
     let mut subjects: Vec<Subject> = Vec::new();
@@ -274,7 +308,7 @@ fn what_the_slopes_look_like() {
     }
     subjects.extend_from_slice(SUBJECTS);
     let only = std::env::var("TERRAIN_ONLY").unwrap_or_default();
-    for subject in subjects.iter().filter(|s| only.is_empty() || only == s.name) {
+    for subject in subjects.iter().filter(|s| only.is_empty() || only.split(',').any(|o| o == s.name)) {
         let generator = WorldGen::with_zone(subject.seed, Preset::Normal, subject.zone);
         let centre = ChunkPos::from_global(subject.at.0, subject.at.1).0;
         let world = stream_world(generator, centre, settings.render_distance_chunks);
@@ -295,9 +329,17 @@ fn what_the_slopes_look_like() {
         };
         let at = Vec3::new(tx as f32 + 0.5, ground(tx as f32 + 0.5, tz as f32 + 0.5), tz as f32 + 0.5);
         let (sin, cos) = subject.bearing.to_radians().sin_cos();
+        let hours = std::env::var("TERRAIN_HOURS").unwrap_or_default();
         for (hour_name, hour) in HOURS {
+            if !hours.is_empty() && !hours.split(',').any(|h| h == hour_name) {
+                continue;
+            }
             let sky = Sky::new(hour, 900.0);
+            let seats = std::env::var("TERRAIN_SEATS").unwrap_or_default();
             for (seat, back, over) in SEATS {
+                if !seats.is_empty() && !seats.split(',').any(|s| s == seat) {
+                    continue;
+                }
                 let (ex, ez) = (at.x - cos * back, at.z - sin * back);
                 // Over the ground, and out of any crown standing on it: a
                 // seat inside a tree photographed a wall of leaves.
@@ -312,7 +354,7 @@ fn what_the_slopes_look_like() {
                     .max()
                     .map_or(0.0, |y| y as f32 + 1.6);
                 let eye = Vec3::new(ex, (ground(ex, ez).max(at.y - back * 0.2) + over).max(clear), ez);
-                let picture = shot(device, queue, &textures, &settings, &sky, &meshed.meshes, eye, at);
+                let picture = shot(device, queue, &textures, &settings, &sky, &meshed.meshes, eye, at, &shader);
                 let name = format!("{out}/{}_{seat}_{hour_name}_{tag}.png", subject.name);
                 picture.save(&name).expect("write png");
                 if seat != "near" {

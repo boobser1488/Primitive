@@ -8381,6 +8381,7 @@ fn apply_settings(
     // the comment above gives: both rebuild the terrain pipelines, and two
     // changes applied in one pass should cost one rebuild rather than two.
     graphics.set_block_shade(settings.block_shade);
+    graphics.set_ground_variation(settings.ground_variation);
     graphics.set_shadows(settings.shadows);
     graphics.set_shadow_distance(settings.shadow_distance);
     graphics.set_plant_shadows(settings.plant_shadows);
