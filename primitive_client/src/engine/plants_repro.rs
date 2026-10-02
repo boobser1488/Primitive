@@ -562,7 +562,7 @@ fn litter_on_a_floor_of_lips() {
             }
             let roll = (x * 7 + z * 13) % 5;
             let over = match roll {
-                0 | 1 | 2 => litter,
+                0..=2 => litter,
                 3 => named("tall_grass").expect("tall grass"),
                 _ => BLOCK_AIR,
             };
