@@ -400,8 +400,12 @@ impl Journal {
     /// about where the middle of the map is -- which is the bug the
     /// interface tests exist to catch.
     pub fn placed(&self, player: PlayerMark) -> PlayerMark {
+        let wrap = self.explored.wrap();
         let near = self.explored.marks().iter().any(|mark| {
-            let (dx, dz) = (mark.at.0 as f32 + 0.5 - player.x, mark.at.2 as f32 + 0.5 - player.z);
+            // East the short way round on a planet: a cairn a stride over the
+            // date line is beside the player, not a lap from them.
+            let dx = wrap.east_of(f64::from(player.x), f64::from(mark.at.0) + 0.5) as f32;
+            let dz = mark.at.2 as f32 + 0.5 - player.z;
             dx * dx + dz * dz <= FIX_RANGE * FIX_RANGE
         });
         if near {

@@ -47,7 +47,25 @@ struct Globals {
     texture_params: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     sky_params: vec4<f32>,
+    // Declared and unread down to `weather`, which carries the horizon's
+    // curve: a uniform block is an offset table, and a field left out
+    // shifts every one after it (see `anim` in shader.wgsl). The block
+    // used to stop at `hand_view_proj` with `render_origin` missing in
+    // front of it, which was harmless only because nothing here read it.
+    render_origin: vec4<f32>,
     hand_view_proj: mat4x4<f32>,
+    anim: vec4<f32>,
+    sun_color: vec4<f32>,
+    fill_color: vec4<f32>,
+    shadow_view_proj: mat4x4<f32>,
+    shadow_params: vec4<f32>,
+    shadow_bias: vec4<f32>,
+    horizon_glow: vec4<f32>,
+    sun_haze: vec4<f32>,
+    glow_dir: vec4<f32>,
+    moon: vec4<f32>,
+    // y: the curve of a planet's horizon. See `curved` in shader.wgsl.
+    weather: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -82,7 +100,12 @@ const LAYER_MASK: u32 = 0xFFFFu;
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    out.clip_position = globals.view_proj * vec4<f32>(in.position, 1.0);
+    // Lowered with the ground it is over, by the terrain's own curve
+    // (`curved` in shader.wgsl), or the smoke of a far fire stands in the
+    // sky above the hill the fire has sunk behind.
+    let away = in.position.xz - globals.camera_pos.xz;
+    let lowered = vec3<f32>(in.position.x, in.position.y - globals.weather.y * dot(away, away), in.position.z);
+    out.clip_position = globals.view_proj * vec4<f32>(lowered, 1.0);
     out.uv = in.uv;
     out.tex_layer = (in.packed >> LAYER_SHIFT) & LAYER_MASK;
     out.tint = in.tint;

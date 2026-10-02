@@ -348,6 +348,11 @@ impl Rafts {
             // sea.
             let river = world.generator().river_current(raft.body.x as f32, raft.body.y, raft.body.z as f32);
             raft::step(&mut raft.body, oars, wind, world_days, river, &block, dt);
+            // Back into the world's range after the move, as the animals are
+            // (`primitive_shared::wrap`): a raft sailed over the date line is
+            // at the west end of it, and so is everyone standing on it, who
+            // is carried from where the raft is.
+            raft.body.x = world.wrap().wrap(raft.body.x);
             moved |= raft.body != before;
         }
         self.dirty |= moved;
@@ -489,6 +494,10 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
     let now = Instant::now();
     let wind = raft::wind(ctx.clock.world_days(), lock(&ctx.sky).weather());
     let feet: Vec<(f32, f32, f32)> = handles.iter().map(|handle| primitive_shared::geometry::narrow(lock(&handle.state).position)).collect();
+    // A raft over the date line from its crew is beside a copy of them
+    // (`Wrap::with_copies_over_the_line`), or it is a raft nobody is near
+    // and stops dead under the oars.
+    let feet = ctx.world.wrap().with_copies_over_the_line(&feet, f64::from(STILL_BEYOND), |p| f64::from(p.0), |p, x| (x as f32, p.1, p.2));
     let mut rafts = lock(&ctx.rafts);
     if !rafts.is_empty() {
         rafts.step(&ctx.world, wind, ctx.clock.world_days(), &feet, now, dt);
@@ -516,7 +525,10 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
         let local = if rowing { raft::SEAT } else { local };
         let world = body.world_of(local);
         let before = state.position;
-        let carried = (world[0] - before.0, world[1] - before.1, world[2] - before.2);
+        // East the short way round: a deck that floated over the date line
+        // carried its crew a stride, not minus a lap -- which read as a
+        // `/tp` below and put them off it in the middle of the sea.
+        let carried = (ctx.world.wrap().east_of(before.0, world[0]), world[1] - before.1, world[2] - before.2);
         // **Something other than the raft moved them** -- a respawn, a
         // `/tp` -- and a deck that dragged them back across the map would be
         // undoing it every tick. A raft moves a fraction of a block in one.

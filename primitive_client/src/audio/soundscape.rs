@@ -2398,7 +2398,7 @@ pub fn cricket_chorus(night: &Night) -> f32 {
         Biome::Forest | Biome::BirchForest | Biome::DeadForest => 0.4,
         Biome::Taiga | Biome::Desert | Biome::Beach => 0.25,
         Biome::Mountains => 0.15,
-        Biome::Ocean | Biome::Tundra | Biome::SnowyPeaks => 0.0,
+        Biome::Ocean | Biome::Tundra | Biome::SnowyPeaks | Biome::IceSheet => 0.0,
     };
     if night.wet || night.at_sea {
         return 0.0;
@@ -2541,7 +2541,7 @@ pub fn cicada_chorus(air: &Air) -> f32 {
         Biome::DeadForest | Biome::Beach => 0.3,
         Biome::Swamp | Biome::Bog | Biome::River => 0.35,
         Biome::Taiga | Biome::Mountains => 0.1,
-        Biome::Ocean | Biome::Tundra | Biome::SnowyPeaks => 0.0,
+        Biome::Ocean | Biome::Tundra | Biome::SnowyPeaks | Biome::IceSheet => 0.0,
     };
     if air.wet || air.at_sea {
         return 0.0;
@@ -2593,7 +2593,7 @@ pub fn dawn_chorus(air: &Air) -> f32 {
         Biome::DeadForest => 0.25,
         Biome::Beach => 0.3,
         Biome::Desert | Biome::Mountains | Biome::Tundra => 0.15,
-        Biome::Ocean | Biome::SnowyPeaks => 0.0,
+        Biome::Ocean | Biome::SnowyPeaks | Biome::IceSheet => 0.0,
     };
     if air.at_sea {
         return 0.0;
@@ -2639,7 +2639,7 @@ pub fn eaves_drip(air: &Air) -> f32 {
     };
     // Where there was snow to begin with. A desert does not drip.
     let country = match air.biome {
-        Biome::Taiga | Biome::SnowyPeaks | Biome::Tundra | Biome::Mountains => 1.0,
+        Biome::Taiga | Biome::SnowyPeaks | Biome::IceSheet | Biome::Tundra | Biome::Mountains => 1.0,
         Biome::Forest | Biome::BirchForest | Biome::DeadForest => 0.8,
         Biome::Plains | Biome::Hills | Biome::River | Biome::Swamp | Biome::Bog => 0.7,
         Biome::Steppe => 0.5,

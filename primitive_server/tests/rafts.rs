@@ -22,11 +22,12 @@ use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
 use primitive_shared::protocol::{
     ClientMessage, EntityId, EntityKind, EntityState, PlayerId, PlayerState, Posture, ServerMessage,
-    PROTOCOL_VERSION,
 };
 use primitive_shared::raft::{self, Body};
 use primitive_shared::types::{BLOCK_AIR, BLOCK_RAFT, BLOCK_WATER};
-use tokio::net::TcpStream;
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -46,7 +47,7 @@ fn test_settings() -> ServerSettings {
 }
 
 struct Client {
-    socket: TcpStream,
+    socket: Sealed,
     id: PlayerId,
     spawn: (f32, f32, f32),
     sequence: u32,
@@ -56,10 +57,9 @@ struct Client {
 
 impl Client {
     async fn connect(address: &str, username: &str) -> Self {
-        let mut socket = TcpStream::connect(address).await.expect("connect");
-        write_message(&mut socket, &ClientMessage::Hello { protocol_version: PROTOCOL_VERSION, username: username.to_string() })
-            .await
-            .expect("hello");
+        let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named(username))
+        .await
+        .expect("connect");
         let (id, spawn) = match read_message::<_, ServerMessage>(&mut socket).await.expect("welcome") {
             ServerMessage::Welcome { your_id, spawn, .. } => (your_id, spawn),
             other => panic!("expected Welcome, got {other:?}"),

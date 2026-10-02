@@ -74,6 +74,60 @@ impl Pending {
     }
 }
 
+/// **`PRIMITIVE_NO_HUD=1` takes the interface out of the picture.**
+///
+/// Tab already hides the hotbar and the gauges, and a photograph taken
+/// for a shop page needs the crosshair gone as well -- a white cross
+/// pinned to the middle of a landscape is the one thing that says
+/// "somebody was playing" about a picture meant to say "this is the
+/// world". Tab is a player's key and must keep the crosshair, because a
+/// player who hid their interface is still aiming; so the crosshair goes
+/// on this flag and this flag only.
+///
+/// Read once and remembered. It is consulted from the overlay builder,
+/// which runs every frame, and a `getenv` on that path to serve a switch
+/// nobody set is exactly what this file argues against above.
+pub fn hud_hidden_by_env() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        std::env::var("PRIMITIVE_NO_HUD").is_ok_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0"
+        })
+    })
+}
+
+/// **`PRIMITIVE_EYE=<x>,<y>,<z>` stands the camera somewhere.**
+///
+/// `Look` below aims the camera and this places it, and they are a pair:
+/// a photograph needs a place as well as a direction, and the only place
+/// reachable without this is wherever the player's feet can get to. That
+/// is not where the picture is. The valley this was written for is
+/// forty blocks below a wooded ridge, and every shot of it taken from
+/// the ground was a photograph of the nearest oak -- the view is from
+/// six blocks above the trees, which is a place a player cannot stand
+/// and a camera can.
+///
+/// The feet go under the eye, so the chunks stream round the shot and
+/// the server is told somewhere sensible; see the use site in `lib.rs`.
+///
+/// **A singleplayer world only**, in practice: a world of one's own runs
+/// no anticheat (`settings::singleplayer_server`), and a shared server
+/// would read a camera held six blocks over the trees as a hover and
+/// correct it -- which is right of it. A photograph is taken in a world
+/// the photographer owns.
+pub fn forced_eye() -> Option<glam::DVec3> {
+    let raw = std::env::var("PRIMITIVE_EYE").ok()?;
+    let mut parts = raw.split([',', ' ']).filter(|part| !part.trim().is_empty());
+    let mut next = || parts.next()?.trim().parse::<f64>().ok();
+    let (x, y, z) = (next()?, next()?, next()?);
+    if ![x, y, z].iter().all(|value| value.is_finite()) {
+        eprintln!("[eye] PRIMITIVE_EYE wants x,y,z in blocks");
+        return None;
+    }
+    Some(glam::DVec3::new(x, y, z))
+}
+
 /// A view direction forced from the environment, and the sweep it turns
 /// through.
 ///

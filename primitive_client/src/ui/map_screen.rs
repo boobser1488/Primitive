@@ -540,6 +540,9 @@ pub fn paint(
     // use than not drawing it at all.
     let inset = 0.03;
     let place = |world: (f32, f32)| -> ((f32, f32), bool) {
+        // The copy beside the player on a planet: a mark is kept in the
+        // server's range, and a player a lap east of it is still beside it.
+        let world = (map.wrap().near(f64::from(world.0), f64::from(player.x)) as f32, world.1);
         let (x, y) = view.to_screen(body, player, world);
         let inside = x > body.x0 + inset && x < body.x1 - inset && y > body.y0 + inset && y < body.y1 - inset;
         (
