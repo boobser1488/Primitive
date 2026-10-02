@@ -2382,6 +2382,20 @@ fn run(
                                     );
                                     camera = Camera::new(player.eye_position(), graphics.aspect());
                                     camera.fov_y_radians = settings.fov_degrees.to_radians();
+                                    // **On the test world's plaza, facing
+                                    // the horses** (`showcase::spawn_yaw`):
+                                    // the first thing that world is for is
+                                    // the first thing seen. Only on the
+                                    // plaza -- a player who comes back
+                                    // somewhere else is turned the way any
+                                    // world turns them.
+                                    if welcome.preset == primitive_shared::worldgen::Preset::Test {
+                                        let (sx, sz) = primitive_shared::showcase::spawn_column();
+                                        let off = (welcome.spawn.0 - (f64::from(sx) + 0.5)).hypot(welcome.spawn.2 - (f64::from(sz) + 0.5));
+                                        if off < 2.0 {
+                                            camera.yaw = primitive_shared::showcase::spawn_yaw();
+                                        }
+                                    }
                                     world_ready = false;
                                     sequence = 0;
                                     last_sent_transform = None;

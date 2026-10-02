@@ -3178,6 +3178,14 @@ impl Menu {
             }
             Action::StepPreset(delta) => {
                 self.world_preset = self.world_preset.step(*delta);
+                // **A test world's ground holds still unless asked.** It is
+                // a room for trying things in, and a landslide over the
+                // gallery or a quake under the tower is the world getting in
+                // the way of the thing being tried. So choosing TEST turns
+                // the upheavals off and choosing NORMAL puts back the
+                // default; the row is still there, and a player who wants a
+                // quake in their test world steps it on again after.
+                self.world_events = if self.world_preset == Preset::Test { Frequency::Off } else { Frequency::default() };
                 self.explaining = FormRow::Preset;
             }
             Action::StepZone(delta) => {
@@ -9855,6 +9863,22 @@ mod tests {
         menu.apply(Action::Cancel);
         menu.apply(Action::NewWorld);
         assert_eq!(menu.world_zone, Zone::Temperate);
+    }
+
+    #[test]
+    fn choosing_a_test_world_turns_its_ground_still_and_choosing_normal_puts_the_default_back() {
+        let mut menu = Menu::new(ServerList::default());
+        menu.apply(Action::NewWorld);
+        assert_eq!(menu.world_events, Frequency::default());
+        menu.apply(Action::StepPreset(1));
+        assert_eq!(menu.world_preset, Preset::Test);
+        assert_eq!(menu.world_events, Frequency::Off, "a new test world's ground still moves on its own");
+        // ...and the row still answers, for the player who wants a quake.
+        menu.apply(Action::StepEvents(1));
+        assert_ne!(menu.world_events, Frequency::Off);
+        menu.apply(Action::StepPreset(1));
+        assert_eq!(menu.world_preset, Preset::Normal);
+        assert_eq!(menu.world_events, Frequency::default());
     }
 
     #[test]

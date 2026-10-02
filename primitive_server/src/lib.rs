@@ -1864,6 +1864,16 @@ fn build_context_keyed(
         settings.max_cached_chunks,
         world_dir.as_deref().filter(|_| keep_key),
     ));
+    // **No drought in the test world**, held at nought the way `/drought 0`
+    // holds it: a field plot that yellowed and a farm that died in the
+    // fifth summer of somebody's test world would be the seed's weather
+    // standing in front of whatever was being tried. An operator's
+    // `/drought` still says otherwise, and a scenario about droughts says so
+    // itself (`Server::hold_drought`). The ground's own upheavals are the
+    // world's setting, not this: see `Menu::apply`'s `StepPreset`.
+    if settings.world_preset == primitive_shared::worldgen::Preset::Test {
+        world.hold_drought(Some(0.0));
+    }
     if let Some(dir) = &world_dir {
         match world.load(dir) {
             Ok(0) if options.logging => println!("[world] no saved edits in {}", dir.display()),
@@ -1903,6 +1913,11 @@ fn build_context_keyed(
     if settings.world_preset == primitive_shared::worldgen::Preset::Test && chests.is_empty() {
         for (at, inventory) in primitive_shared::showcase::chest_stock() {
             chests.edit(at, |chest| *chest = inventory);
+        }
+        // ...and the open caches, whose holders are containers at their
+        // cell exactly as a chest is (`logic::caches`).
+        for (at, inventory) in primitive_shared::showcase::cache_stock().open {
+            chests.edit(at, |store| *store = inventory);
         }
         if options.logging {
             println!("[world] stocked {} chest(s) for the test world", chests.len());
@@ -1988,6 +2003,15 @@ fn build_context_keyed(
             Ok(n) if options.logging => println!("[world] {n} kept animal(s)"),
             Ok(_) => {}
             Err(e) => eprintln!("[world] could not load the kept animals: {e}"),
+        }
+    }
+    if settings.world_preset == primitive_shared::worldgen::Preset::Test {
+        // The day the world opens on, which is what the stocked animals
+        // count their absence from: the clock below reads the same file.
+        let today = world_dir.as_ref().and_then(|dir| load_time_of_day(dir)).unwrap_or(settings.start_time_of_day);
+        let stocked = stock_the_test_world_animals(&mut herd, today);
+        if options.logging && stocked > 0 {
+            println!("[world] put {stocked} kept animal(s) in the test world's paddock and menagerie");
         }
     }
 
@@ -2154,6 +2178,13 @@ fn build_context_keyed(
             Ok(n) if options.logging && n > 0 => println!("[world] {n} cache(s) in the ground"),
             Ok(_) => {}
             Err(e) => eprintln!("[world] could not load the caches: {e}"),
+        }
+    }
+    // The test world's two buried caches, on the chests' first-run terms:
+    // only when nothing is buried anywhere. See `showcase::cache_stock`.
+    if settings.world_preset == primitive_shared::worldgen::Preset::Test && buried.is_empty() {
+        for (at, holder, contents) in primitive_shared::showcase::cache_stock().buried {
+            buried.bury(at, logic::caches::Buried { holder, contents });
         }
     }
     // ...and the walls drying where they were laid.
@@ -5156,6 +5187,65 @@ fn clock_path(dir: &std::path::Path) -> std::path::PathBuf {
 /// The clock file holds the world's age in days, hour in the fraction
 /// -- unwrapped, so the seasons survive a restart. A file written before
 /// the calendar existed holds a bare hour, which reads as day zero.
+/// **The test world's animals**: the paddock's broken horses and one of
+/// every land animal in the menagerie (`showcase::paddock_horses`,
+/// `showcase::menagerie`), put down kept and parked (`Animals::park_kept`).
+/// Answers how many were put down.
+///
+/// **Per species, and only for a species nobody keeps.** The chests' rule
+/// is "only when the store is empty", and for animals that rule is wrong in
+/// both directions: a herd file holding one sheep a player tamed would have
+/// stopped the horses ever arriving, and a menagerie restocked on every
+/// start would breed a second wolf into its pit each time the world opened.
+/// So the paddock is filled when there is no kept horse anywhere, and a pit
+/// when there is no kept animal of its kind: a player who rode every horse
+/// off and lost them gets a paddock again, and one who kept them has theirs.
+///
+/// **Tame, all of them, and that is a bookkeeping word for most.** Taming
+/// files an animal under the kept ceiling (`MAX_KEPT`) rather than the
+/// meadow's (`MAX_ANIMALS`), so twenty-seven pits do not use up the wild
+/// animals a player meets on the walk out; and it is what parks a kept
+/// animal rather than forgetting it when nobody is near. What a wolf *does*
+/// is unchanged -- only the horse, the sheep and the boar have a mind for
+/// people as keepers (`tend_thought`) -- so a "tame" wolf in its pit is a
+/// wolf, and the pit is what holds it. Unfed, each goes wild again over a
+/// few days, as any kept animal does; the next start puts its kind back.
+fn stock_the_test_world_animals(herd: &mut animals::Animals, today: f32) -> usize {
+    use primitive_shared::animals::Species;
+    use primitive_shared::husbandry::Keeping;
+    let kept_at = |at: (f32, f32, f32)| Keeping {
+        trust: 1.0,
+        tame: true,
+        home: Some(at),
+        hunger: 0.0,
+        well_fed: primitive_shared::husbandry::WELL_FED_DAYS,
+        ..Keeping::wild()
+    };
+    let mut stocked = 0;
+    if herd.kept_of(Species::Horse) == 0 {
+        for horse in primitive_shared::showcase::paddock_horses() {
+            let gear = primitive_shared::horse::Gear {
+                saddle: horse.saddled,
+                bags: horse.bags.then(primitive_shared::inventory::Inventory::new),
+                rides: 0,
+            };
+            herd.park_kept(Species::Horse, horse.at, horse.yaw, kept_at(horse.at), Some(gear), today);
+            stocked += 1;
+        }
+    }
+    for (species, at) in primitive_shared::showcase::menagerie() {
+        if herd.kept_of(species) > 0 {
+            continue;
+        }
+        let id = herd.park_kept(species, at, 0.0, kept_at(at), None, today);
+        if species == Species::Ostrich {
+            herd.give_nest(id, primitive_shared::showcase::ostrich_nest(), true);
+        }
+        stocked += 1;
+    }
+    stocked
+}
+
 fn load_time_of_day(dir: &std::path::Path) -> Option<f32> {
     let text = std::fs::read_to_string(clock_path(dir)).ok()?;
     let parsed: f32 = text.trim().parse().ok()?;

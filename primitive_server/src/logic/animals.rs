@@ -3673,9 +3673,50 @@ impl Animals {
     /// scrape for (`populate`), as a door for a scenario that has built its
     /// own scrape and wants a bird on it.
     pub fn give_nest(&mut self, id: EntityId, nest: (i32, i32, i32), by_day: bool) {
-        if let Some(bird) = self.animals.iter_mut().find(|a| a.id == id && a.species == Species::Ostrich) {
+        // The parked as well: the test world's bird is put down parked
+        // (`park_kept`) and handed its nest before anybody is near it.
+        let mut all = self.animals.iter_mut().chain(self.parked.iter_mut().map(|(a, _)| a));
+        if let Some(bird) = all.find(|a| a.id == id && a.species == Species::Ostrich) {
             bird.nest = Some(ostrich::Watch { nest, by_day });
         }
+    }
+
+    /// **A kept animal put straight into the parked list**, as if somebody
+    /// had kept it there and walked away on world day `day`: what the test
+    /// world's paddock and menagerie are stocked with
+    /// (`stock_the_test_world_animals`).
+    ///
+    /// Parked rather than spawned because the server stocks the world before
+    /// any chunk is loaded, and an animal put into the simulation over an
+    /// unloaded chunk falls through it. `unpark` already waits for the
+    /// ground and for somebody to come near, which is exactly the rule
+    /// wanted -- and the herd file saves it with the rest.
+    pub fn park_kept(
+        &mut self,
+        species: Species,
+        at: (f32, f32, f32),
+        yaw: f32,
+        keep: husbandry::Keeping,
+        gear: Option<horse::Gear>,
+        day: f32,
+    ) -> EntityId {
+        let mut animal = self.make(species, at);
+        animal.yaw = yaw;
+        animal.wants_yaw = yaw;
+        animal.keep = Some(keep);
+        animal.gear = gear.map(Box::new);
+        let id = animal.id;
+        self.parked.push((animal, if day.is_finite() { day } else { 0.0 }));
+        id
+    }
+
+    /// How many animals of `species` somebody keeps, in the world and parked.
+    pub fn kept_of(&self, species: Species) -> usize {
+        self.animals
+            .iter()
+            .chain(self.parked.iter().map(|(a, _)| a))
+            .filter(|a| a.species == species && a.keep.is_some())
+            .count()
     }
 
     pub fn face_for_test(&mut self, id: EntityId, yaw: f32) {

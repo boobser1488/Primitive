@@ -107,7 +107,11 @@ pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam
             (pos, buffers)
         })
         .collect();
-    let sky = crate::engine::sky::Sky::new(0.5, 900.0);
+    // **The hour, when asked**: `PRIMITIVE_SCENARIO_HOUR=0` is midnight.
+    // Noon otherwise, which is what every picture before this was taken at;
+    // a scenario about lamps has nothing to show at noon.
+    let hour = read("PRIMITIVE_SCENARIO_HOUR").filter(|h| h.is_finite()).map_or(0.5, |h| h.rem_euclid(1.0));
+    let sky = crate::engine::sky::Sky::new(hour, 900.0);
     let mut camera = crate::engine::camera::Camera::new(scenario.camera.position, SIZE.0 as f32 / SIZE.1 as f32);
     camera.yaw = scenario.camera.yaw;
     camera.pitch = scenario.camera.pitch;
