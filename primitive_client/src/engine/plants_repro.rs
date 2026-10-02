@@ -180,6 +180,38 @@ fn stand(chunks: &[Chunk], shaded: bool, water: bool) -> Option<Vec3> {
     })
 }
 
+/// **Where the first "before" run stood**: the middle chunk only, a clear run
+/// north at eye height and nothing more asked. Kept so the "after" can be
+/// photographed from exactly where the "before" binary photographed --
+/// `PLANTS_REPRO_FIRST_EYES=1` -- since that binary cannot be asked again.
+fn first_stand(chunks: &[Chunk], shaded: bool, water: bool) -> Option<Vec3> {
+    let middle = &chunks[chunks.len() / 2];
+    let clear = |b: BlockId| b == BLOCK_AIR || is_cross(b) || is_flat(b);
+    let shaded_in = |blocks: &[BlockId], x: usize, g: usize, z: usize| {
+        (g + 2..(g + 29).min(CHUNK_SIZE_Y)).any(|y| {
+            let b = blocks[Chunk::index(x, y, z)];
+            is_canopy(b) && !is_palm_crown(b)
+        })
+    };
+    let mut spots: Vec<(usize, usize)> =
+        (1..CHUNK_SIZE_Z - 1).flat_map(|z| (1..CHUNK_SIZE_X - 1).map(move |x| (x, z))).collect();
+    spots.sort_by_key(|&(x, z)| (x as i32 - 8).abs() + (z as i32 - 12).abs());
+    spots.into_iter().find_map(|(x, z)| {
+        let blocks = &middle.blocks;
+        let g = ground(blocks, x, z)?;
+        if g + 3 >= CHUNK_SIZE_Y || shaded_in(blocks, x, g, z) != shaded {
+            return None;
+        }
+        if !(1..=2).all(|dy| clear(blocks[Chunk::index(x, g + dy, z)])) {
+            return None;
+        }
+        let run = (1..=10.min(z)).filter(|&k| clear(blocks[Chunk::index(x, g + 2, z - k)])).count();
+        let wet = (1..=8.min(z)).any(|k| (g.saturating_sub(2)..=g + 1).any(|y| blocks[Chunk::index(x, y, z - k)] == BLOCK_WATER));
+        (run >= 8 && wet == water)
+            .then(|| Vec3::new((middle.pos.x * 16) as f32 + x as f32 + 0.5, g as f32 + 2.62, (middle.pos.z * 16) as f32 + z as f32 + 0.5))
+    })
+}
+
 /// Of the turf a player could see the top of -- open ground with air or a
 /// plant over it -- the share with nothing standing on it, in the middle
 /// five chunks by five. What "the ground can't be seen" is measured by.
@@ -332,12 +364,27 @@ fn what_the_plants_look_like() {
         ("bog", &[&north], Biome::Bog, false, false),
         ("tundra", &[&north], Biome::Tundra, false, false),
     ];
-    for (name, generators, biome, shaded, water) in scenes {
+    // The first run's scenes and cameras, for an "after" taken where the
+    // first "before" was (`first_stand`).
+    let first = std::env::var("PLANTS_REPRO_FIRST_EYES").is_ok();
+    let first_scenes: [(&str, &[&WorldGen], Biome, bool, bool); 8] = [
+        ("meadow", &[&temperate], Biome::Plains, false, false),
+        ("forest_broadleaf", &[&temperate], Biome::Forest, true, false),
+        ("forest_birch", &[&temperate], Biome::BirchForest, true, false),
+        ("forest_conifer", &[&temperate], Biome::Taiga, true, false),
+        ("water_edge", &[&temperate], Biome::River, false, true),
+        ("swamp_edge", &[&temperate], Biome::Swamp, false, true),
+        ("steppe", &[&dry], Biome::Steppe, false, false),
+        ("desert", &[&dry], Biome::Desert, false, false),
+    ];
+    let scenes: &[(&str, &[&WorldGen], Biome, bool, bool)] = if first { &first_scenes } else { &scenes };
+    for &(name, generators, biome, shaded, water) in scenes {
         let Some((generator, at)) = generators.iter().find_map(|g| find(g, biome).map(|at| (*g, at))) else {
             println!("{name}: no {} near the world's zero", biome.name());
             continue;
         };
         let chunks = generate(generator, at);
+        let stand = if first { first_stand } else { stand };
         let Some(eye) = stand(&chunks, shaded, water).or_else(|| stand(&chunks, !shaded, water)) else {
             println!("{name} at {at:?}: nowhere to stand");
             continue;
@@ -358,7 +405,13 @@ fn what_the_plants_look_like() {
         &["heather", "bilberry", "berry_bush", "rosehip_bush", "wormwood", "camelthorn", "planter", "forest_moss"],
         &["horsetail", "bluebell", "poppy", "cornflower", "cloudberry", "hop", "nettle", "flower"],
     ];
-    let plants = lawn(&rows);
+    // ...and the first run's rows, in the first run's places.
+    let first_rows: [&[&str]; 3] = [
+        &["tall_grass", "high_grass", "fern", "bracken", "cattail", "fireweed", "yarrow", "thistle"],
+        &["heather", "bilberry", "berry_bush", "rosehip_bush", "wormwood", "juniper", "camelthorn", "planter"],
+        &["horsetail", "meadowsweet", "bluebell", "poppy", "cloudberry", "hop", "nettle", "flower"],
+    ];
+    let plants = lawn(if first { &first_rows } else { &rows });
     let meshed = meshes(&textures, &temperate, &plants, Season::Summer);
     let (solid, cut) = triangles(&meshed);
     println!("[{tag}] lawn: {solid} opaque + {cut} cut-out triangles");

@@ -118,12 +118,16 @@ pub fn form(block: BlockId) -> Form {
         BLOCK_BLUEBELL => Form::Head(Head::Spike),
         BLOCK_FLOWER | BLOCK_POPPY | BLOCK_CORNFLOWER | BLOCK_BUTTERCUP => Form::Head(Head::Globe),
         BLOCK_CLOUDBERRY | BLOCK_CLOUDBERRY_BARE => Form::Head(Head::Berry),
-        BLOCK_HEATHER => Form::Clump(Clump { cubes: 5, size: 5, height: 0.45, taper: 0.0 }),
-        BLOCK_BILBERRY | BLOCK_BILBERRY_BARE => Form::Clump(Clump { cubes: 5, size: 4, height: 0.38, taper: 0.0 }),
-        BLOCK_BERRY_BUSH | BLOCK_BARE_BUSH => Form::Clump(Clump { cubes: 6, size: 6, height: 0.72, taper: 0.2 }),
-        BLOCK_ROSEHIP_BUSH | BLOCK_ROSEHIP_BARE => Form::Clump(Clump { cubes: 6, size: 6, height: 0.85, taper: 0.3 }),
-        BLOCK_WORMWOOD => Form::Clump(Clump { cubes: 5, size: 5, height: 0.6, taper: 0.25 }),
-        BLOCK_CAMELTHORN => Form::Clump(Clump { cubes: 4, size: 4, height: 0.5, taper: 0.1 }),
+        // **Small cubes and more of them.** The first heaps were five or six
+        // cubes a third of a block across, and on the steppe a heap of grey
+        // ones read as a pile of stones: what makes a shrub a shrub at this
+        // size is that light shows between its parts.
+        BLOCK_HEATHER => Form::Clump(Clump { cubes: 6, size: 4, height: 0.42, taper: 0.1 }),
+        BLOCK_BILBERRY | BLOCK_BILBERRY_BARE => Form::Clump(Clump { cubes: 6, size: 3, height: 0.36, taper: 0.0 }),
+        BLOCK_BERRY_BUSH | BLOCK_BARE_BUSH => Form::Clump(Clump { cubes: 7, size: 5, height: 0.72, taper: 0.2 }),
+        BLOCK_ROSEHIP_BUSH | BLOCK_ROSEHIP_BARE => Form::Clump(Clump { cubes: 7, size: 5, height: 0.85, taper: 0.3 }),
+        BLOCK_WORMWOOD => Form::Clump(Clump { cubes: 7, size: 3, height: 0.55, taper: 0.3 }),
+        BLOCK_CAMELTHORN => Form::Clump(Clump { cubes: 6, size: 3, height: 0.45, taper: 0.2 }),
         BLOCK_HOP => Form::Vine,
         _ => Form::Cross,
     }
