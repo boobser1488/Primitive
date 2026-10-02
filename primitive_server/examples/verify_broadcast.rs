@@ -68,7 +68,7 @@ fn server_address() -> String {
 const RECV_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Client {
-    socket: TcpStream,
+    socket: primitive_shared::secure::SecureStream<TcpStream>,
     id: PlayerId,
     /// The last inventory the server sent.
     ///
@@ -85,15 +85,12 @@ struct Client {
 
 impl Client {
     async fn connect(username: &str) -> anyhow::Result<Self> {
-        let mut socket = TcpStream::connect(server_address()).await?;
-        write_message(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                username: username.to_string(),
-            },
+        let (mut socket, _) = primitive_shared::secure::connect(
+            &server_address(),
+            &primitive_shared::secure::Login::named(username),
         )
-        .await?;
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         match read_message::<_, ServerMessage>(&mut socket).await? {
             ServerMessage::Welcome {

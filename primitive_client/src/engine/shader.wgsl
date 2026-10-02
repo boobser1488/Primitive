@@ -79,6 +79,8 @@ struct Globals {
     // what `WET_DARKEN` below is scaled by. Appended, for the reason `anim`
     // gives; the other shaders that declare this block declare a prefix of
     // it and are untouched by a field on the end.
+    // y: the curve of a planet's horizon, blocks of drop per square block
+    // of distance from the eye -- see `curved`.
     weather: vec4<f32>,
     // **The wind in the grass** (`engine::sway::Breeze::uniform`): xy the
     // way the wind blows (x, z), z how hard with the player's step already
@@ -133,6 +135,20 @@ fn animated(layer: u32) -> u32 {
 
 @group(0) @binding(0)
 var<uniform> globals: Globals;
+
+/// **The curve of a planet's horizon, for the eye alone** (`engine::curvature`):
+/// a point lowered by the drop a sphere of the planet's radius puts between
+/// the eye and it, `d² / 2R` at a horizontal distance `d`, before it is
+/// projected. Nothing else reads the lowered point -- the fog, the light,
+/// the shadow lookup and the depth of the water all see the flat world --
+/// so the physics and the picture agree everywhere but in where the far
+/// country is drawn, which is the whole of what the curve is. Nought on a
+/// world that is not a planet and with the row off, and then this is the
+/// position it was given.
+fn curved(world: vec3<f32>) -> vec3<f32> {
+    let away = world.xz - globals.camera_pos.xz;
+    return vec3<f32>(world.x, world.y - globals.weather.y * dot(away, away), world.z);
+}
 
 @group(1) @binding(0)
 var block_textures: texture_2d_array<f32>;
@@ -1556,7 +1572,7 @@ fn terrain_vertex(in: VertexInput) -> VertexOutput {
             f32((in.uv_cells >> WATER_V_SHIFT) & WATER_V_MASK) / WATER_V_UNITS,
         );
     }
-    out.clip_position = globals.view_proj * vec4<f32>(world, 1.0);
+    out.clip_position = globals.view_proj * vec4<f32>(curved(world), 1.0);
     out.uv = uv;
     out.tex_layer = ((in.packed >> LAYER_SHIFT) & LAYER_MASK)
         | (((in.packed >> LAYER_HIGH_SHIFT) & 1u) << 8u)
@@ -1713,7 +1729,7 @@ fn item_vertex(in: ItemVertexInput) -> VertexOutput {
     var out: VertexOutput;
     let light = in.packed & LIGHT_MASK;
 
-    out.clip_position = globals.view_proj * vec4<f32>(in.position, 1.0);
+    out.clip_position = globals.view_proj * vec4<f32>(curved(in.position), 1.0);
     out.uv = in.uv;
     out.tex_layer = in.packed >> 16u;
     out.view_distance = length(in.position - globals.camera_pos.xyz);
@@ -1971,7 +1987,7 @@ struct ActorVertexInput {
 fn vs_actor(in: ActorVertexInput) -> ModelVertexOutput {
     var v: VertexOutput;
     let light = in.light & LIGHT_MASK;
-    v.clip_position = globals.view_proj * vec4<f32>(in.position, 1.0);
+    v.clip_position = globals.view_proj * vec4<f32>(curved(in.position), 1.0);
     v.uv = in.uv;
     // Which skin, or the garments' picture: the bits above the light
     // (`player_model::SKIN_LAYER_SHIFT`).

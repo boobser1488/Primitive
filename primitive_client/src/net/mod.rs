@@ -15,3 +15,4 @@
 
 pub mod network;
 pub mod remote_players;
+pub mod trust;

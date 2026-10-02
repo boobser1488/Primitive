@@ -44,6 +44,9 @@ serde = { workspace = true }
 bincode = { workspace = true }
 anyhow = { workspace = true }
 toml = { workspace = true }
+argon2 = { workspace = true }
+blake2 = { workspace = true }
+getrandom = { workspace = true }
 rhai = { version = "1.16", features = ["sync"], optional = true }
 libloading = { workspace = true, optional = true }
 primitive_modapi = { path = "../primitive_modapi", optional = true }

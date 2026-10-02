@@ -625,6 +625,14 @@ struct Ripening {
     /// fill on the flat clock whatever the weather -- see
     /// `the_ground_does_not_hurry_what_the_world_planted_itself`.
     look_in: f32,
+    /// Seconds this crop has stood in a drought with no water near it
+    /// (`drought::PARCHED_SECONDS`). Back to nought the first look that
+    /// finds water -- a jug carried out in the afternoon is the afternoon
+    /// saved -- and the crop withers when it runs out.
+    parched: f32,
+    /// Seconds since the last look: what a thirsty crop has been thirsty
+    /// for when the next one finds it so.
+    since_look: f32,
 }
 
 /// What a look at a growing crop found.
@@ -632,6 +640,9 @@ struct Ripening {
 enum Look {
     /// Growing, at this pace until the next look.
     Growing(f32),
+    /// Growing at this pace, in a drought, with no water near it: the
+    /// parched clock runs (`Ripening::parched`).
+    Thirsty(f32),
     /// Killed by frost where it stands.
     Frozen,
     /// Nothing to look after any more: harvested, dug up, built over, or
@@ -687,9 +698,20 @@ fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
         return Look::Growing(0.0);
     }
     if watered(world, at.0, at.1 - 1, at.2) {
-        Look::Growing(1.0)
+        return Look::Growing(1.0);
+    }
+    // **A drought on a field with no water near it** (`drought`): from the
+    // signs on, slower than a dry field already is, by as much again as the
+    // drought is hard -- a field in a dry spell gives less -- and from the
+    // drought proper, thirsty, which is a field that dies if nobody waters
+    // it within the afternoon. A watered field does not notice: the river
+    // is what a drought is a reason to farm beside.
+    let severity = world.drought(at.0, at.1, at.2);
+    let pace = 1.0 / (DRY_FIELD_FACTOR * (1.0 + severity.clamp(0.0, 1.0)));
+    if severity >= primitive_shared::drought::DROUGHT {
+        Look::Thirsty(pace)
     } else {
-        Look::Growing(1.0 / DRY_FIELD_FACTOR)
+        Look::Growing(pace)
     }
 }
 
@@ -724,6 +746,20 @@ pub struct Growth {
     /// and not saved for it either: the bit is in the block, and the sample
     /// finds a mown cell again after a restart and starts its wait over.
     mown: HashMap<Cell, f32>,
+    /// Crop -> how long it had stood thirsty in a drought, read back from the
+    /// save and waiting for the sample to find the crop again
+    /// (`Ripening::parched`, `load_parched`).
+    ///
+    /// **Saved, unlike the fallow and the mown turf**, and for a reason those
+    /// do not have: their waits only cost a player time if they are lost,
+    /// and a lost thirst *gives* a field time. A restart halfway through a
+    /// drought used to hand every dry field a fresh afternoon -- on a small
+    /// server with a friend, a button that put the drought off. Not derived
+    /// from the drought's calendar instead, because the calendar knows when
+    /// the drought began and not when the field was last watered; a field
+    /// watered an hour before the restart would have come back as dry as one
+    /// nobody had touched.
+    parched_carry: HashMap<Cell, f32>,
     rng: Rng,
 }
 
@@ -742,6 +778,7 @@ impl Growth {
             young: HashMap::new(),
             resting: HashMap::new(),
             mown: HashMap::new(),
+            parched_carry: HashMap::new(),
             rng: Rng::from_clock(),
         }
     }
@@ -753,6 +790,56 @@ impl Growth {
             rng: Rng::seeded(seed),
             ..Self::new()
         }
+    }
+
+    /// Writes every field's thirst in a drought (`Ripening::parched`, and
+    /// what is still waiting to be found again after the last restart), a
+    /// line a crop, to `parched.txt`. Text for `upheaval.txt`'s reason. A
+    /// world with no thirsty field writes nothing -- and clears the file, so
+    /// the end of a drought is not undone by the last save made during it.
+    pub fn save_parched(&self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let mut rows: Vec<(Cell, f32)> = self
+            .ripening
+            .iter()
+            .filter(|(_, r)| r.parched > 0.0)
+            .map(|(&c, r)| (c, r.parched))
+            .chain(self.parched_carry.iter().map(|(&c, &p)| (c, p)))
+            .collect();
+        rows.sort_by_key(|(c, _)| *c);
+        let path = dir.join("parched.txt");
+        if rows.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => return Ok(0),
+            }
+        }
+        std::fs::create_dir_all(dir)?;
+        let text: String = rows.iter().map(|((x, y, z), p)| format!("{x} {y} {z} {p}\n")).collect();
+        let tmp = path.with_extension("txt.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(rows.len())
+    }
+
+    /// Reads them back, to be handed to each crop as the sample finds it.
+    /// A missing file is no field thirsty.
+    pub fn load_parched(&mut self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let text = match std::fs::read_to_string(dir.join("parched.txt")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if let [x, y, z, p] = parts.as_slice() {
+                if let (Ok(x), Ok(y), Ok(z), Ok(p)) = (x.parse(), y.parse(), z.parse(), p.parse::<f32>()) {
+                    if p.is_finite() && p > 0.0 {
+                        self.parched_carry.insert((x, y, z), p);
+                    }
+                }
+            }
+        }
+        Ok(self.parched_carry.len())
     }
 
     /// How many things are waiting to grow. Reported in `/stats`.
@@ -806,17 +893,32 @@ impl Growth {
         }
 
         let mut ready = Vec::new();
-        let mut frozen = Vec::new();
+        // Killed where it stands -- by a frost or by a drought -- and left as
+        // dead stalks in the furrow.
+        let mut withered = Vec::new();
         // The generator is borrowed apart from the map so the closure can
         // jitter the next look while `retain` holds the map.
         let rng = &mut self.rng;
         self.ripening.retain(|&at, growing| {
             growing.look_in -= dt;
+            growing.since_look += dt;
             if growing.look_in <= 0.0 {
+                let since = std::mem::take(&mut growing.since_look);
                 match look(world, soil, at) {
-                    Look::Growing(pace) => growing.pace = pace,
+                    Look::Growing(pace) => {
+                        growing.pace = pace;
+                        growing.parched = 0.0;
+                    }
+                    Look::Thirsty(pace) => {
+                        growing.pace = pace;
+                        growing.parched += since;
+                        if growing.parched >= primitive_shared::drought::PARCHED_SECONDS {
+                            withered.push(at);
+                            return false;
+                        }
+                    }
                     Look::Frozen => {
-                        frozen.push(at);
+                        withered.push(at);
                         return false;
                     }
                     Look::Gone => return false,
@@ -832,10 +934,10 @@ impl Growth {
             false
         });
 
-        let mut changes: Vec<BlockChange> = frozen
+        let mut changes: Vec<BlockChange> = withered
             .into_iter()
             .filter_map(|(x, y, z)| {
-                // Still in its furrow. A frozen crop whose field was dug
+                // Still in its furrow. A dead crop whose field was dug
                 // away in the same instant is not worth dead stalks
                 // hanging in the air; the collapse pass has it.
                 let under = world.block(x, y - 1, z)?;
@@ -1161,6 +1263,9 @@ impl Growth {
                 // growing for fifteen seconds first.
                 pace: if looked_after { 0.0 } else { 1.0 },
                 look_in: if looked_after { 0.0 } else { f32::INFINITY },
+                // A thirst carried over a restart, if this crop had one.
+                parched: self.parched_carry.remove(&at).unwrap_or(0.0),
+                since_look: 0.0,
             },
         );
     }
@@ -2388,6 +2493,61 @@ mod tests {
         let quick = CROP_STAGE_SECONDS * 0.8;
         assert_eq!(grow(BLOCK_MILLET, 24.0, quick), BLOCK_MILLET_PLANT, "millet was no quicker than wheat");
         assert_eq!(grow(BLOCK_SEEDS, 24.0, quick), BLOCK_SEEDS, "wheat kept up with millet");
+    }
+
+    #[test]
+    fn a_drought_withers_a_field_with_no_water_and_spares_a_watered_one() {
+        // The brief's "урожай без полива гибнет": the same seed, the same
+        // drought, a channel or none. An afternoon and a half of the drought
+        // proper and the dry one is dead stalks, the watered one is growing.
+        let grow = |water: bool, severity: f32| {
+            let world = field(BLOCK_SEEDS, water);
+            world.set_drought(severity);
+            let mut growth = Growth::seeded(11);
+            grow_for(&mut growth, &world, &EvenSoil, primitive_shared::drought::PARCHED_SECONDS * 1.6);
+            here(&world)
+        };
+        assert_eq!(grow(false, 1.0), BLOCK_WITHERED_CROP, "a dry field lived through a drought");
+        assert_eq!(grow(true, 1.0), BLOCK_SEEDS, "a watered field died in a drought");
+        // The signs alone slow a dry field and do not kill it.
+        assert_eq!(grow(false, primitive_shared::drought::DROUGHT - 0.1), BLOCK_SEEDS, "the signs killed a field");
+    }
+
+    #[test]
+    fn a_fields_thirst_in_a_drought_outlives_a_restart() {
+        // Most of an afternoon dry, a save, a restart: the field does not come
+        // back with a fresh afternoon -- the rest of the old one kills it.
+        let world = field(BLOCK_SEEDS, false);
+        world.set_drought(1.0);
+        let mut growth = Growth::seeded(13);
+        grow_for(&mut growth, &world, &EvenSoil, primitive_shared::drought::PARCHED_SECONDS * 0.8);
+        assert_eq!(here(&world), BLOCK_SEEDS);
+        let dir = std::env::temp_dir().join(format!("primitive-parched-{}", std::process::id()));
+        assert_eq!(growth.save_parched(&dir).expect("saved"), 1);
+        let mut restarted = Growth::seeded(14);
+        restarted.load_parched(&dir).expect("loaded");
+        grow_for(&mut restarted, &world, &EvenSoil, primitive_shared::drought::PARCHED_SECONDS * 0.4);
+        assert_eq!(here(&world), BLOCK_WITHERED_CROP, "a restart gave the dry field a fresh afternoon");
+        // ...and with the drought over and no field thirsty, the file goes.
+        assert_eq!(restarted.save_parched(&dir).expect("saved"), 0);
+        assert!(!dir.join("parched.txt").exists(), "the end of the drought left the thirst on disk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drought_field_is_saved_by_water_brought_in_time() {
+        // Watered within the afternoon, the parched clock starts again: the
+        // jug carried out is the field kept.
+        let world = field(BLOCK_SEEDS, false);
+        world.set_drought(1.0);
+        let mut growth = Growth::seeded(12);
+        grow_for(&mut growth, &world, &EvenSoil, primitive_shared::drought::PARCHED_SECONDS * 0.7);
+        assert_eq!(here(&world), BLOCK_SEEDS);
+        world.put(CHANNEL.0, CHANNEL.1, CHANNEL.2, BLOCK_WATER);
+        grow_for(&mut growth, &world, &EvenSoil, LOOK_SECONDS * 3.0);
+        world.put(CHANNEL.0, CHANNEL.1, CHANNEL.2, BLOCK_AIR);
+        grow_for(&mut growth, &world, &EvenSoil, primitive_shared::drought::PARCHED_SECONDS * 0.7);
+        assert_eq!(here(&world), BLOCK_SEEDS, "watering in the afternoon did not reset the field's thirst");
     }
 
     #[test]

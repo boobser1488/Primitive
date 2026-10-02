@@ -3713,7 +3713,7 @@ unsafe extern "C" fn player_is_submerged(handle: HostHandle, player: PlayerId) -
         let state = h.state.lock().unwrap_or_else(|e| e.into_inner());
         state.position
     };
-    crate::head_under_water(context, primitive_shared::geometry::narrow(position))
+    crate::head_under_water(context, position)
 }
 
 // ---- InventoryApi ----

@@ -138,6 +138,10 @@ impl TokenBucket {
 pub struct AntiCheat {
     cfg: AntiCheatSettings,
     view_distance_chunks: i32,
+    /// How the world closes east to west (`primitive_shared::wrap`): what a
+    /// reach and a chunk's distance are measured the short way round with.
+    /// A plane unless `with_wrap` says otherwise.
+    wrap: primitive_shared::wrap::Wrap,
 
     last_pos: Option<(f64, f64, f64)>,
     last_update: Instant,
@@ -294,6 +298,7 @@ impl AntiCheat {
             chat_bucket: TokenBucket::new(cfg.max_chat_per_sec, 3.0, now),
             cfg,
             view_distance_chunks,
+            wrap: primitive_shared::wrap::Wrap::PLANE,
             last_pos: Some(spawn),
             last_update: now,
             last_sequence: None,
@@ -304,6 +309,18 @@ impl AntiCheat {
             total_violations: 0,
             last_reason: None,
         }
+    }
+
+    /// The same judge for a world that closes round a lap: a block a stride
+    /// east over the date line is a stride away, not a lap.
+    pub fn with_wrap(mut self, wrap: primitive_shared::wrap::Wrap) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// How the world closes east to west, as this judge was told.
+    pub fn wrap(&self) -> primitive_shared::wrap::Wrap {
+        self.wrap
     }
 
     pub fn score(&self) -> f32 {
@@ -373,8 +390,18 @@ impl AntiCheat {
         if !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return Verdict::Kick("non-finite position".to_string());
         }
-        let border = self.cfg.world_border;
-        if x.abs() > f64::from(border) || z.abs() > f64::from(border) || y < -256.0 || y > (CHUNK_SIZE_Y as f64 + 256.0) {
+        // **On a planet the border is the planet's**: x is kept in one lap
+        // (`primitive_shared::wrap`) and z runs from pole to pole, which on
+        // the Earth's lap is ten million blocks from the equator -- five
+        // times the plane's border, which kicked a player for walking to
+        // Africa. A lap either way is still a border a forged packet cannot
+        // pass, and no honest client comes near it.
+        let wrap = world.wrap();
+        let border = match wrap.circumference() {
+            Some(lap) => f64::from(self.cfg.world_border).max(f64::from(lap)),
+            None => f64::from(self.cfg.world_border),
+        };
+        if x.abs() > border || z.abs() > border || y < -256.0 || y > (CHUNK_SIZE_Y as f64 + 256.0) {
             return Verdict::Kick(format!("position outside world bounds ({x:.0},{y:.0},{z:.0})"));
         }
 
@@ -417,7 +444,12 @@ impl AntiCheat {
         // The move in `f64` and only then narrowed: two positions a million
         // blocks out differ by a stride, and each alone has sixteenths
         // between its neighbours in `f32`.
-        let dx = (x - px) as f32;
+        //
+        // **East the short way round on a planet**: a step over the date line
+        // is from the east end of the range to the west end, a lap in the
+        // numbers and a stride on the ground. Measured the long way it was
+        // a teleport of forty million blocks and a kick at the seam.
+        let dx = wrap.east_of(px, x) as f32;
         let dy = (y - py) as f32;
         let dz = (z - pz) as f32;
         let horizontal = (dx * dx + dz * dz).sqrt();
@@ -695,7 +727,7 @@ impl AntiCheat {
             let ex = px;
             let ey = py + f64::from(EYE_HEIGHT);
             let ez = pz;
-            let dx = (f64::from(gx) + 0.5 - ex) as f32;
+            let dx = self.wrap.east_of(ex, f64::from(gx) + 0.5) as f32;
             let dy = (f64::from(gy) + 0.5 - ey) as f32;
             let dz = (f64::from(gz) + 0.5 - ez) as f32;
             let distance = (dx * dx + dy * dy + dz * dz).sqrt();
@@ -722,7 +754,7 @@ impl AntiCheat {
             let player_chunk = ChunkPos::from_world(x, z);
             // +2 of slack: the player keeps moving while their request is
             // in flight.
-            if player_chunk.chebyshev_distance(pos) > self.view_distance_chunks + 2 {
+            if self.wrap.chunk_distance(player_chunk, pos) > self.view_distance_chunks + 2 {
                 return self.flag(
                     W_OUT_OF_RANGE_CHUNK,
                     "chunk request outside view distance",
@@ -978,6 +1010,41 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let verdict = ac.check_transform(8.5, 24.4, 8.5, true, 1, &world);
         assert!(!verdict.is_allowed(), "a flight cheat was allowed");
+    }
+
+    /// **A walk over a planet's date line is a walk**: the transforms a
+    /// client sends cross from the east end of the server's range to the
+    /// west end, a lap in the numbers and a stride on the ground, and the
+    /// judge sees a stride -- no teleport, no speed, no kick at the border --
+    /// and a block a stride over the line is in reach, and a chunk over it
+    /// is in view.
+    #[test]
+    fn walking_over_the_date_line_is_never_flagged() {
+        use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
+        let world = World::with_planet(5, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, 64);
+        let wrap = world.wrap();
+        let lap = f64::from(wrap.circumference().expect("a planet"));
+        let east = wrap.wrap(-1.0) + lap / 2.0;
+        let east = wrap.wrap(east.floor() - 0.5);
+        let west_end = (east - lap / 2.0).floor();
+        let start = wrap.wrap(west_end - 1.0);
+        let mut ac = AntiCheat::new(cfg(), 8, (start, 80.0, 0.0)).with_wrap(wrap);
+        let mut x = start;
+        for seq in 1..40u32 {
+            std::thread::sleep(Duration::from_millis(20));
+            x = wrap.wrap(x + 0.11);
+            let verdict = ac.check_transform(x, 80.0, 0.0, true, seq, &world);
+            assert!(verdict.is_allowed(), "a step over the date line at {x} was flagged: {verdict:?}");
+        }
+        assert_eq!(ac.total_violations, 0);
+        // The block a stride east of the line, named by its own x, is in reach
+        // of a player a stride west of it...
+        let block_x = wrap.wrap_block(x.floor() as i32 + 2);
+        assert!(ac.check_reach(block_x, 81, 0).is_allowed(), "a block over the date line was out of reach");
+        // ...and the chunk over the line is in view.
+        let here = ChunkPos::from_world(x, 0.0);
+        let over = ChunkPos::new(wrap.wrap_chunk(here.x - 3), 0);
+        assert!(ac.check_chunk_request(over).is_allowed(), "a chunk over the date line was out of view");
     }
 
     #[test]

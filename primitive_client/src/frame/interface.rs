@@ -433,7 +433,15 @@ pub fn build(
         // inventory: it is readable while playing, and
         // it is not what a player opening their pack is
         // looking at.
-        if chat.has_anything_to_draw(now) {
+        //
+        // Gone entirely in a photographed run, and on the
+        // environment flag rather than on Tab: a mod that
+        // greets the player writes three lines the moment
+        // a world opens, and every picture taken for the
+        // shop page came back with them across the grass.
+        // Tab must not do this -- a player who hid their
+        // bars is still being talked to.
+        if chat.has_anything_to_draw(now) && !crate::engine::capture::hud_hidden_by_env() {
             let from = ui_vertices.len();
             chat.build_into(
                 graphics.textures.font,

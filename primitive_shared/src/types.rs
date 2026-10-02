@@ -2155,6 +2155,9 @@ pub use crate::arms::{
 // beside the rules that make them what they are in `seal` and named here as
 // every block is. See `seal` for why a sealed jug is a kind of its own.
 pub use crate::seal::{BLOCK_JUG_MEAD_SEALED, BLOCK_JUG_SEALED, BLOCK_JUG_WATER_SEALED};
+// ...and what a cache is buried in: the hide bundle and the lidded pot
+// (`cache`), 903 and 904.
+pub use crate::cache::{BLOCK_CACHE_BUNDLE, BLOCK_CACHE_POT};
 
 /// Every flower, the first and the four that came after it.
 ///
@@ -3999,6 +4002,31 @@ pub const BLOCK_OSTRICH_NEST: BlockId = 847;
 /// and the shell comes back as a jug (`JUG_SHELL`).
 pub const BLOCK_OSTRICH_EGG: BlockId = 848;
 
+// ---- the ground moving, and the dry summer: ids 920-939 ----
+//
+// **A block of ids of their own**, handed out with two parallel branches
+// working beside this one (the planet's generator at 940-959, the caches and
+// vessels at 900-919): the low gaps are what a parallel branch reaches for
+// first, and three branches reaching for the same gap is three merges that
+// each look like they compile.
+
+/// **Turf torn across at the crown of a slope that is about to go**: the
+/// warning a landslide gives, written into the ground where it will start
+/// (`upheaval`, `logic::upheaval` on the server). Turf in every respect but
+/// the picture -- a hoe would till it, a sheep would graze it -- because it
+/// is turf, split; and it goes with the slope when the slope goes, or knits
+/// back into turf if the slope is held (`upheaval::Slope::roots`).
+///
+/// Its own id rather than a bit on the turf, for the mown turf's reason
+/// turned round: mown turf is decided by a bit because stubble is one face;
+/// a torn sod is a different picture on a block that must also be found by
+/// the server again after a restart, and an id is what both read.
+pub const BLOCK_CRACKED_TURF: BlockId = 920;
+/// **Bare earth split by a drought** into plates (`drought`): the sign a
+/// player is meant to read before the fields start to die. Earth in every
+/// respect but the picture, and earth again when the rain comes back.
+pub const BLOCK_CRACKED_EARTH: BlockId = 921;
+
 // ---- winter feed: hay, and the stack a flock eats it from ----
 //
 // **Two ids from the gap after 671**, for the reason the horse's took the
@@ -5515,6 +5543,9 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_JUG_SEALED, "jug_sealed"),
     (BLOCK_JUG_WATER_SEALED, "jug_water_sealed"),
     (BLOCK_JUG_MEAD_SEALED, "jug_mead_sealed"),
+    // What a cache is buried in (`cache`).
+    (BLOCK_CACHE_BUNDLE, "cache_bundle"),
+    (BLOCK_CACHE_POT, "cache_pot"),
     (BLOCK_PEMMICAN, "pemmican"),
     (BLOCK_BIRCH_BARK, "birch_bark"),
     (BLOCK_TAR, "tar"),
@@ -5551,6 +5582,9 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_HIDE_SHIELD, "hide_shield"),
     (BLOCK_BOUND_SHIELD, "bound_shield"),
     (BLOCK_CLUB, "club"),
+    // The ground moving and the dry summer. See `BLOCK_CRACKED_TURF`.
+    (BLOCK_CRACKED_TURF, "cracked_turf"),
+    (BLOCK_CRACKED_EARTH, "cracked_earth"),
 ];
 
 /// What a player is allowed to put into the world: the client hotbar
@@ -5906,6 +5940,10 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // A pot carried with its plant, put down as the pot and the plant.
     // See `BLOCK_POTTED_PLANT`.
     BLOCK_POTTED_PLANT,
+    // What a cache is buried in, put down into a hole and nowhere else
+    // (`cache`).
+    BLOCK_CACHE_BUNDLE,
+    BLOCK_CACHE_POT,
 ];
 
 // ---- what a block id carries besides its kind ----

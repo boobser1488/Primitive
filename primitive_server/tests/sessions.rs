@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use primitive_server::settings::ServerSettings;
 use primitive_server::RunOptions;
-use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
-use tokio::net::TcpStream;
+use primitive_shared::net::read_message;
+use primitive_shared::protocol::ServerMessage;
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -27,17 +29,10 @@ fn test_settings() -> ServerSettings {
 /// Says hello and reports what came back, keeping the socket alive --
 /// which is the whole point here: a session that has hung up is not a
 /// session anybody is colliding with.
-async fn say_hello(address: &str, username: &str) -> (TcpStream, ServerMessage) {
-    let mut socket = TcpStream::connect(address).await.expect("connect");
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            username: username.to_string(),
-        },
-    )
-    .await
-    .expect("hello");
+async fn say_hello(address: &str, username: &str) -> (Sealed, ServerMessage) {
+    let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named(username))
+        .await
+        .expect("connect");
     let reply = tokio::time::timeout(
         Duration::from_secs(5),
         read_message::<_, ServerMessage>(&mut socket),

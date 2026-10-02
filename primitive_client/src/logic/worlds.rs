@@ -52,7 +52,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use primitive_shared::season::{self, Season};
-use primitive_shared::worldgen::{Preset, Scale, Zone};
+use primitive_shared::upheaval::Frequency;
+use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
 
 use crate::ui::lang::{Language, Msg};
 
@@ -97,6 +98,16 @@ struct WorldMeta {
     /// the player's buildings. A new world writes `earth` (`create_in`).
     #[serde(default = "Scale::unrecorded")]
     scale: Scale,
+    /// How big its planet is, for a world at `Scale::Planet`. See
+    /// `worldgen::PlanetSize`. Absent is the Earth's, which every world that
+    /// never wrote one -- a plane -- ignores, and which is the default size
+    /// of a new planet.
+    planet: PlanetSize,
+    /// How often the ground moves on its own (`upheaval::Frequency`).
+    /// Absent is `rare`, the owner's default -- and, unlike the four above,
+    /// a thing that may change under a world with edits in it.
+    #[serde(default)]
+    ground_events: Frequency,
     /// Unix seconds, for sorting most-recent-first.
     last_played: u64,
 }
@@ -109,6 +120,8 @@ impl Default for WorldMeta {
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::unrecorded(),
+            planet: PlanetSize::default(),
+            ground_events: Frequency::default(),
             last_played: 0,
         }
     }
@@ -131,6 +144,11 @@ pub struct World {
     pub zone: Zone,
     /// Which scale its country is drawn at: the fourth. See `worldgen::Scale`.
     pub scale: Scale,
+    /// How big its planet is, read only at `Scale::Planet`: the fifth.
+    pub planet: PlanetSize,
+    /// How often the ground moves on its own: a world setting, chosen on
+    /// the new-world form. See `upheaval::Frequency`.
+    pub ground_events: Frequency,
     pub directory: PathBuf,
     pub last_played: u64,
     /// How far the world's own calendar has got: its age in days, with
@@ -306,6 +324,8 @@ impl Worlds {
                         preset: meta.preset,
                         zone: meta.zone,
                         scale: meta.scale,
+                        planet: meta.planet,
+                        ground_events: meta.ground_events,
                         world_time: read_clock(&directory),
                         bytes: directory_bytes(&directory),
                         directory,
@@ -364,7 +384,7 @@ impl Worlds {
     /// say it.
     #[cfg(test)]
     pub fn create_in(&mut self, name: &str, seed: u32, preset: Preset, zone: Zone) -> Result<usize, String> {
-        self.create_at(name, seed, preset, zone, Scale::default())
+        self.create_at(name, seed, preset, zone, Scale::default(), PlanetSize::default())
     }
 
     /// The whole of what a new world is: a name, a seed, a generator, a
@@ -384,6 +404,7 @@ impl Worlds {
         preset: Preset,
         zone: Zone,
         scale: Scale,
+        planet: PlanetSize,
     ) -> Result<usize, String> {
         let seed = Some(seed);
         let name = name.trim();
@@ -401,6 +422,8 @@ impl Worlds {
             preset,
             zone,
             scale,
+            planet,
+            ground_events: Frequency::default(),
             last_played: 0,
         };
         write_meta(&directory, &meta)?;
@@ -413,6 +436,8 @@ impl Worlds {
                 preset,
                 zone,
                 scale,
+                planet,
+                ground_events: Frequency::default(),
                 world_time: None,
                 bytes: directory_bytes(&directory),
                 directory,
@@ -444,6 +469,8 @@ impl Worlds {
             preset: world.preset,
             zone: world.zone,
             scale: world.scale,
+            planet: world.planet,
+            ground_events: world.ground_events,
             last_played: world.last_played,
         };
         write_meta(&world.directory, &meta)?;
@@ -479,6 +506,8 @@ impl Worlds {
             preset: source.preset,
             zone: source.zone,
             scale: source.scale,
+            planet: source.planet,
+            ground_events: source.ground_events,
             last_played: source.last_played,
         };
         write_meta(&directory, &meta)?;
@@ -489,6 +518,8 @@ impl Worlds {
             preset: source.preset,
             zone: source.zone,
             scale: source.scale,
+            planet: source.planet,
+            ground_events: source.ground_events,
             world_time: read_clock(&directory),
             bytes: directory_bytes(&directory),
             directory,
@@ -516,6 +547,28 @@ impl Worlds {
         }
     }
 
+    /// Sets how often the ground moves in a world, and writes it down.
+    ///
+    /// Its own door rather than one more argument to `create_at`, which the
+    /// form calls straight after it: the things `create_at` takes are
+    /// what the world's ground *is*, and this is what happens on it -- a
+    /// setting a later screen may want to change without making a world.
+    pub fn set_ground_events(&mut self, index: usize, frequency: Frequency) -> Result<(), String> {
+        let world = self.worlds.get_mut(index).ok_or_else(|| "no such world".to_string())?;
+        world.ground_events = frequency;
+        let meta = WorldMeta {
+            name: world.name.clone(),
+            seed: world.seed,
+            preset: world.preset,
+            zone: world.zone,
+            scale: world.scale,
+            planet: world.planet,
+            ground_events: frequency,
+            last_played: world.last_played,
+        };
+        write_meta(&world.directory, &meta)
+    }
+
     /// Records that a world was just opened, so it sorts to the top next
     /// time.
     pub fn mark_played(&mut self, index: usize) {
@@ -530,6 +583,8 @@ impl Worlds {
             preset: world.preset,
             zone: world.zone,
             scale: world.scale,
+            planet: world.planet,
+            ground_events: world.ground_events,
             last_played: now,
         };
         if let Err(e) = write_meta(&world.directory, &meta) {
@@ -672,6 +727,8 @@ fn adopt(directory: &Path) -> Option<World> {
         zone: Zone::Temperate,
         // ...and drawn at the only scale there was.
         scale: Scale::unrecorded(),
+        planet: PlanetSize::default(),
+        ground_events: Frequency::default(),
         world_time: read_clock(directory),
         bytes: directory_bytes(directory),
         directory: directory.to_path_buf(),
@@ -839,7 +896,7 @@ mod tests {
         // A save is edits over regenerated chunks. A world that never wrote
         // a scale down was drawn at the regional one, and reading it as the
         // Earth's would put every house in it inside a new hillside -- while
-        // a world made now writes the Earth's and keeps it over a reload.
+        // a world made now writes the planet and keeps it over a reload.
         let dir = TempDir::new("before-scale");
         let old = dir.path().join("old");
         std::fs::create_dir_all(&old).unwrap();
@@ -851,7 +908,7 @@ mod tests {
         worlds.create_in("New", 3, Preset::Normal, Zone::Temperate).unwrap();
         let reloaded = Worlds::load(dir.path());
         let scale_of = |name: &str| reloaded.list().iter().find(|w| w.name == name).unwrap().scale;
-        assert_eq!(scale_of("New"), Scale::Landforms);
+        assert_eq!(scale_of("New"), Scale::Planet);
         assert_eq!(scale_of("Old"), Scale::Regional);
     }
 
@@ -873,6 +930,24 @@ mod tests {
         let mut worlds = Worlds::load(dir.path());
         worlds.mark_played(0);
         assert_eq!(Worlds::load(dir.path()).list()[0].scale, Scale::Earth, "a reload moved it to the new generator");
+    }
+
+    #[test]
+    fn a_small_planet_is_still_a_small_planet_after_a_reload() {
+        // The size is the fifth key of the ground: the same seed on a
+        // planet four times as wide is another planet, and a save read back
+        // at the default size would meet its own explored chunks at a cliff.
+        let dir = TempDir::new("small-planet");
+        let mut worlds = Worlds::load(dir.path());
+        worlds.create_at("Small", 3, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small).unwrap();
+        // ...through every door that writes `world.toml` again: the form
+        // sets the ground's events straight after making the world, and
+        // that door rebuilt the file without the size once.
+        worlds.set_ground_events(0, Frequency::Off).unwrap();
+        worlds.mark_played(0);
+        let reloaded = Worlds::load(dir.path());
+        let world = &reloaded.list()[0];
+        assert_eq!((world.scale, world.planet), (Scale::Planet, PlanetSize::Small));
     }
 
     #[test]
@@ -980,6 +1055,8 @@ seed = 3
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Earth,
+            planet: PlanetSize::default(),
+            ground_events: Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: stray.clone(),
@@ -1003,6 +1080,8 @@ seed = 3
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Earth,
+            planet: PlanetSize::default(),
+            ground_events: Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: elsewhere.path().to_path_buf(),
@@ -1109,6 +1188,8 @@ seed = 3
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Earth,
+            planet: PlanetSize::default(),
+            ground_events: Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: PathBuf::new(),
@@ -1144,6 +1225,8 @@ seed = 3
             preset: Preset::Normal,
             zone: Zone::Temperate,
             scale: Scale::Earth,
+            planet: PlanetSize::default(),
+            ground_events: Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: PathBuf::new(),
@@ -1270,7 +1353,7 @@ seed = 3
         // the backup is a different world with the same name in it.
         let dir = TempDir::new("copy");
         let mut worlds = Worlds::load(dir.path());
-        worlds.create_at("Mine", 4242, Preset::Test, Zone::Tropics, Scale::Earth).unwrap();
+        worlds.create_at("Mine", 4242, Preset::Test, Zone::Tropics, Scale::Earth, PlanetSize::default()).unwrap();
         let source = worlds.list()[0].directory.clone();
         std::fs::write(source.join("edits.bin"), vec![9u8; 64]).unwrap();
         std::fs::write(source.join("clock.txt"), "40.25\n").unwrap();

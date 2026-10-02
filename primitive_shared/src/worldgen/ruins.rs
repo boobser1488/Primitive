@@ -154,6 +154,39 @@ const _: () = assert!(
 /// guard, so a root is only ever claimed by the cell it stands in.
 const PAD: i32 = GUARD + 1;
 const _: () = assert!(PAD * 2 < CELL, "a ruin cell too small for its own guard");
+const _: () = assert!(PAD * 2 < super::planet::PLANET_RUIN_CELL, "a planet's ruin cell too small for its own guard");
+
+/// A ruin's cell in this world: `CELL`, or the planet's, which its lap
+/// divides (`planet::LAP_UNIT`) -- a hundred and twenty-eight, with only a
+/// share of the cells offered (`cell_offered`), so a planet's ruins are as
+/// far apart on the ground as the plane's.
+///
+/// Rejected: the planet's cell at two hundred and fifty-six, the power of two
+/// over the plane's. One ruin a cell at most, so that is a ruin every
+/// sixty-five thousand square blocks where the plane has one every
+/// thirty-seven -- a planet with half the ruins, and no number of attempts a
+/// cell buys them back.
+pub(super) fn cell_of(gen: &WorldGen) -> i32 {
+    match gen.lap() {
+        Some(_) => super::planet::PLANET_RUIN_CELL,
+        None => CELL,
+    }
+}
+
+/// Whether a cell offers candidates at all: every cell of the plane, and on
+/// a planet the plane's cell area over the planet's of them -- four in nine
+/// -- by a hash of the cell taken round the lap.
+fn cell_offered(gen: &WorldGen, cx: i32, cz: i32) -> bool {
+    match gen.lap() {
+        Some(_) => {
+            let planet = i64::from(super::planet::PLANET_RUIN_CELL);
+            let share = (planet * planet * 1_000 / i64::from(CELL * CELL)) as u32;
+            let hx = gen.wrap_cell(cx, super::planet::PLANET_RUIN_CELL);
+            hash2(hx, cz, gen.seed.wrapping_add(SALT) ^ 0x0FFE_4ED0) % 1_000 < share
+        }
+        None => true,
+    }
+}
 
 /// How many spots in a cell are tried before the cell is given up.
 ///
@@ -297,6 +330,9 @@ pub(super) struct Site {
     wood: Option<(BlockId, BlockId)>,
     snowy: bool,
     chest: bool,
+    /// How far this site's x is from its own x taken round the planet's
+    /// lap: a whole number of laps, and nought on a plane. See `hash`.
+    shift: i32,
 }
 
 /// Why a candidate was turned down. Named rather than a bare `None` so
@@ -314,6 +350,8 @@ enum Refused {
     Slope(i32),
     Bank,
     Ceiling,
+    /// A planet's cell that offers no candidate (`cell_offered`).
+    Unoffered,
 }
 
 /// A ruin, for somebody outside the generator: a tool looking for one to
@@ -333,21 +371,26 @@ pub struct Ruin {
 /// that decides what it is. One hash per axis: nothing else is read,
 /// which is what lets `ruin_claims` and the pass reject almost every
 /// column for the price of a subtraction.
-fn candidate(seed: u32, cx: i32, cz: i32, attempt: u32) -> (i32, i32, u32) {
-    let salt = seed.wrapping_add(SALT).wrapping_add(attempt.wrapping_mul(0x9E37_79B9));
-    let roll = hash2(cx, cz, salt);
-    let span = (CELL - 2 * PAD) as u32;
-    let x = cx * CELL + PAD + (roll % span) as i32;
-    let z = cz * CELL + PAD + (hash2(cz, cx, salt ^ 0x9E37) % span) as i32;
+///
+/// On a planet the cell's index is taken round the lap before it is hashed
+/// (`WorldGen::wrap_cell`), so a cell past the date line is the lap's first.
+fn candidate(gen: &WorldGen, cx: i32, cz: i32, attempt: u32) -> (i32, i32, u32) {
+    let cell = cell_of(gen);
+    let hx = gen.wrap_cell(cx, cell);
+    let salt = gen.seed.wrapping_add(SALT).wrapping_add(attempt.wrapping_mul(0x9E37_79B9));
+    let roll = hash2(hx, cz, salt);
+    let span = (cell - 2 * PAD) as u32;
+    let x = cx * cell + PAD + (roll % span) as i32;
+    let z = cz * cell + PAD + (hash2(cz, hx, salt ^ 0x9E37) % span) as i32;
     (x, z, roll)
 }
 
 /// Whether any of a cell's candidates stands within `reach` of a column
 /// on both axes -- the subtraction every asker does before paying for a
 /// site judgement.
-fn near_a_candidate(seed: u32, cx: i32, cz: i32, gx: i32, gz: i32, reach: i32) -> bool {
-    (0..ATTEMPTS).any(|attempt| {
-        let (x, z, _) = candidate(seed, cx, cz, attempt);
+fn near_a_candidate(gen: &WorldGen, cx: i32, cz: i32, gx: i32, gz: i32, reach: i32) -> bool {
+    cell_offered(gen, cx, cz) && (0..ATTEMPTS).any(|attempt| {
+        let (x, z, _) = candidate(gen, cx, cz, attempt);
         (gx - x).abs() <= reach && (gz - z).abs() <= reach
     })
 }
@@ -412,10 +455,11 @@ impl Site {
 
     /// A number for one column of this ruin, off its own salt. From the
     /// world position, so every chunk that holds the column rolls the
-    /// same.
+    /// same -- on a planet, the position the site has on the lap (`shift`),
+    /// so the chunks either side of the date line roll alike.
     fn hash(&self, u: i32, v: i32, salt: u32) -> u32 {
         let (dx, dz) = self.to_world(u, v);
-        hash2(self.x + dx, self.z + dz, self.roll ^ salt)
+        hash2(self.x + self.shift + dx, self.z + dz, self.roll ^ salt)
     }
 
     fn summary(&self) -> Ruin {
@@ -450,6 +494,9 @@ impl WorldGen {
     /// `ATTEMPTS` for which refusals are worth another try.
     fn judge_ruin_site(&self, cx: i32, cz: i32) -> Result<Site, Refused> {
         let mut refused = Refused::TestWorld;
+        if !cell_offered(self, cx, cz) {
+            return Err(Refused::Unoffered);
+        }
         for attempt in 0..ATTEMPTS {
             match self.judge_candidate(cx, cz, attempt) {
                 Ok(site) => return Ok(site),
@@ -468,8 +515,15 @@ impl WorldGen {
         if self.preset == Preset::Test {
             return Err(Refused::TestWorld);
         }
-        let (x, z, roll) = candidate(self.seed, cx, cz, attempt);
-        if x.abs() < SPAWN_CLEAR && z.abs() < SPAWN_CLEAR {
+        let (x, z, roll) = candidate(self, cx, cz, attempt);
+        // Round the world's own origin: the planet's on a plane, which is
+        // where every world from before the planets woke its player, and on
+        // a planet the meridian its origin was laid on (`meridian_with_land`).
+        let (sx, sz) = match self.lap() {
+            Some(_) => self.planet_origin(),
+            None => (0, 0),
+        };
+        if (x - sx).abs() < SPAWN_CLEAR && (z - sz).abs() < SPAWN_CLEAR {
             return Err(Refused::Spawn);
         }
         let kind = RuinKind::ALL[((roll >> 8) % 5) as usize];
@@ -602,6 +656,7 @@ impl WorldGen {
             wood,
             snowy,
             chest,
+            shift: self.wrap_x(x) - x,
         };
         // A fallen stone lands on the ground, and where a cave has taken
         // the ground away -- the surface cell or the one holding it up,
@@ -640,8 +695,9 @@ impl WorldGen {
         if self.preset == Preset::Test {
             return false;
         }
-        let (cx, cz) = (gx.div_euclid(CELL), gz.div_euclid(CELL));
-        if !near_a_candidate(self.seed, cx, cz, gx, gz, GUARD) {
+        let cell = cell_of(self);
+        let (cx, cz) = (gx.div_euclid(cell), gz.div_euclid(cell));
+        if !near_a_candidate(self, cx, cz, gx, gz, GUARD) {
             return false;
         }
         self.ruin_site(cx, cz).is_some_and(|site| {
@@ -649,7 +705,7 @@ impl WorldGen {
             // How far outside the footprint, on each axis; zero inside it.
             let out_x = ((gx - site.x).abs() - hx).max(0);
             let out_z = ((gz - site.z).abs() - hz).max(0);
-            let ragged = (hash2(gx, gz, site.roll ^ 0xC1EA) % RAGGED_SQUARED as u32) as i32;
+            let ragged = (hash2(self.wrap_x(gx), gz, site.roll ^ 0xC1EA) % RAGGED_SQUARED as u32) as i32;
             out_x * out_x + out_z * out_z <= CLEAR_SQUARED + ragged
         })
     }
@@ -676,14 +732,15 @@ impl WorldGen {
             return;
         }
         let (size_x, size_z) = (CHUNK_SIZE_X as i32, CHUNK_SIZE_Z as i32);
-        let cells_x = (origin_x - REACH).div_euclid(CELL)..=(origin_x + size_x - 1 + REACH).div_euclid(CELL);
-        let cells_z = (origin_z - REACH).div_euclid(CELL)..=(origin_z + size_z - 1 + REACH).div_euclid(CELL);
+        let cell = cell_of(self);
+        let cells_x = (origin_x - REACH).div_euclid(cell)..=(origin_x + size_x - 1 + REACH).div_euclid(cell);
+        let cells_z = (origin_z - REACH).div_euclid(cell)..=(origin_z + size_z - 1 + REACH).div_euclid(cell);
         for cz in cells_z {
             for cx in cells_x.clone() {
                 // The subtraction before the judge: nine chunks in ten
                 // are nowhere near their cell's candidate.
-                let reaches = (0..ATTEMPTS).any(|attempt| {
-                    let (x, z, _) = candidate(self.seed, cx, cz, attempt);
+                let reaches = cell_offered(self, cx, cz) && (0..ATTEMPTS).any(|attempt| {
+                    let (x, z, _) = candidate(self, cx, cz, attempt);
                     x + REACH >= origin_x
                         && x - REACH < origin_x + size_x
                         && z + REACH >= origin_z
@@ -1325,7 +1382,7 @@ impl Site {
     fn loot(&self) -> Inventory {
         let mut inventory = Inventory::new();
         let (cx, cy, cz) = self.chest_at().unwrap_or((self.x, self.floor + 1, self.z));
-        let mut state = hash2(cx.wrapping_add(cy.wrapping_mul(7919)), cz, self.roll ^ 0x1007) | 1;
+        let mut state = hash2((cx + self.shift).wrapping_add(cy.wrapping_mul(7919)), cz, self.roll ^ 0x1007) | 1;
         // A xorshift over the position's hash: the same numbers from the
         // same chest on any machine, and a fresh one per draw without a
         // new salt per line.
@@ -1411,8 +1468,9 @@ pub fn ruin_chest_loot(gen: &WorldGen, at: (i32, i32, i32)) -> Option<Inventory>
     // `WorldGen::on_planet`.
     let (px, pz) = gen.on_planet(at.0, at.2);
     let at = (px, at.1, pz);
-    let (cx, cz) = (at.0.div_euclid(CELL), at.2.div_euclid(CELL));
-    if !near_a_candidate(gen.seed, cx, cz, at.0, at.2, HALF) {
+    let cell = cell_of(gen);
+    let (cx, cz) = (at.0.div_euclid(cell), at.2.div_euclid(cell));
+    if !near_a_candidate(gen, cx, cz, at.0, at.2, HALF) {
         return None;
     }
     let site = gen.ruin_site(cx, cz)?;
@@ -1429,8 +1487,10 @@ pub fn ruins_in(gen: &WorldGen, from: (i32, i32), to: (i32, i32)) -> Vec<Ruin> {
     // In and out of the planet frame, for `features_in`'s reason.
     let (from, to) = (gen.on_planet(from.0, from.1), gen.on_planet(to.0, to.1));
     let mut found = Vec::new();
-    for cz in from.1.div_euclid(CELL)..=(to.1 - 1).div_euclid(CELL) {
-        for cx in from.0.div_euclid(CELL)..=(to.0 - 1).div_euclid(CELL) {
+    let cell = cell_of(gen);
+    for cz in from.1.div_euclid(cell)..=(to.1 - 1).div_euclid(cell) {
+        for cx in from.0.div_euclid(cell)..=(to.0 - 1).div_euclid(cell) {
+
             // Judged first and filtered by where the ruin that stood
             // actually is: which of a cell's spots won is not known until
             // the cell has been judged.
@@ -1776,7 +1836,8 @@ mod tests {
         let seed = gen.seed;
         let (there, loot_there) = std::thread::spawn(move || {
             let gen = WorldGen::new(seed);
-            let chest = gen.ruin_site(site.x.div_euclid(CELL), site.z.div_euclid(CELL)).and_then(|s| s.chest_at());
+            let chest = gen.ruin_site(site.x.div_euclid(cell_of(&gen)), site.z.div_euclid(cell_of(&gen))).and_then(|s| s.chest_at());
+
             (gen.generate_chunk(pos), chest.and_then(|at| ruin_chest_loot(&gen, at)))
         })
         .join()

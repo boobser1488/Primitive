@@ -220,8 +220,15 @@ impl Material {
         }
         if matches!(name, "vessel" | "jug" | "jug_water" | "mould" | "brick" | "bricks" | "bowl")
             || name.starts_with("kiln")
+            // ...and a jug under a seal and the cache's lidded pot (`seal`,
+            // `cache`): the same fired clay, whatever is stopping its mouth.
+            || matches!(name, "jug_sealed" | "jug_water_sealed" | "jug_mead_sealed" | "cache_pot")
         {
             return Material::Ceramic;
+        }
+        // The cache's hide bundle is a hide.
+        if name == "cache_bundle" {
+            return Material::Cloth;
         }
         if name == "ice" {
             return Material::Glass;

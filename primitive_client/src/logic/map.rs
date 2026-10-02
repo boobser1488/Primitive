@@ -318,6 +318,17 @@ pub struct ExploredMap {
     /// waiting to be told to the server. Drained by
     /// [`ExploredMap::take_lost_marks`].
     lost: Vec<(i32, i32, i32)>,
+    /// How the world closes east to west (`primitive_shared::wrap`).
+    ///
+    /// **The map is kept in the server's range, not the player's**: a tile
+    /// is filed under the chunk the server names, and a column is looked
+    /// up by the column the server names, so the country a player walked
+    /// round the planet to is the country they started from -- one sheet
+    /// that closes, and not a second copy of the world drawn a lap east of
+    /// the first. The trail and the marks come from the server in that
+    /// range already; what the client sees arrives a lap on, and is taken
+    /// back into it here. A plane until `set_wrap` says otherwise.
+    wrap: primitive_shared::wrap::Wrap,
 }
 
 /// The first four bytes of a map file.
@@ -463,7 +474,18 @@ impl ExploredMap {
         self.revision
     }
 
-    /// A chunk arrived and is worth looking at.
+    /// How this world closes east to west. See the field.
+    pub fn set_wrap(&mut self, wrap: primitive_shared::wrap::Wrap) {
+        self.wrap = wrap;
+    }
+
+    pub fn wrap(&self) -> primitive_shared::wrap::Wrap {
+        self.wrap
+    }
+
+    /// A chunk arrived and is worth looking at. In the player's own frame:
+    /// it is looked up in the chunk manager by the key it arrived under, and
+    /// taken into the server's range only when its tile is filed.
     pub fn note_chunk(&mut self, pos: ChunkPos) {
         if self.queued.insert(pos) {
             self.queue.push_back(pos);
@@ -492,12 +514,13 @@ impl ExploredMap {
                 // column -- roofed over, buried in snow -- is still a
                 // cairn, and its name is still the player's. One that is
                 // not there at all is reported and rubbed off.
-                self.forget_fallen(pos, |(x, y, z)| {
+                let filed = ChunkPos::new(self.wrap.wrap_chunk(pos.x), pos.z);
+                self.forget_fallen(filed, |(x, y, z)| {
                     let (_, lx, lz) = ChunkPos::from_global(x, z);
                     (0..CHUNK_SIZE_Y as i32).contains(&y)
                         && matches!(block_kind(chunk.get(lx, y as usize, lz)), BLOCK_CAIRN | BLOCK_BLAZE)
                 });
-                self.insert(pos, survey(chunk));
+                self.insert(filed, survey(chunk));
                 surveyed += 1;
             }
             if started.elapsed() >= budget {
@@ -511,6 +534,7 @@ impl ExploredMap {
     /// nothing, so a chunk streamed again on the way back past it does not
     /// rebuild an open map or dirty the file.
     pub fn insert(&mut self, pos: ChunkPos, tile: Tile) {
+        let pos = ChunkPos::new(self.wrap.wrap_chunk(pos.x), pos.z);
         if self.tiles.get(&pos).is_some_and(|old| **old == tile) {
             return;
         }
@@ -526,6 +550,7 @@ impl ExploredMap {
     /// nobody walked to is off the paper however many times its chunk was
     /// streamed. See the two halves at the top of this file.
     pub fn at(&self, gx: i32, gz: i32) -> Option<(Ground, u8)> {
+        let gx = self.wrap.wrap_block(gx);
         if !self.trail.knows(gx, gz) {
             return None;
         }

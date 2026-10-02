@@ -13,4 +13,5 @@
 //! being asked for is allowed to happen.
 
 pub mod connection;
+pub mod gate;
 pub mod players;
