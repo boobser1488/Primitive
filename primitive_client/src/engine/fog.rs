@@ -566,8 +566,65 @@ impl Fog {
         }
 
         let sky = sky.sky_color_for(lighting);
-        let grey = Vec3::splat(sky.length() / 3f32.sqrt());
-        sky.lerp(grey, 0.15)
+        if !crate::engine::opt::grade() {
+            // The fog as it was before the grade, for `PRIMITIVE_OPT_GRADE=0`.
+            let grey = Vec3::splat(sky.length() / 3f32.sqrt());
+            return sky.lerp(grey, 0.15);
+        }
+        Self::horizon_haze(sky)
+    }
+
+    /// **The colour of the horizon at this hour**: the sky's own colour,
+    /// paler and greyer, with a touch of the ground's under it.
+    ///
+    /// It was the sky's colour with fifteen per cent of its saturation taken
+    /// out -- a flat grey-blue, nearly the blue of the sky overhead -- and
+    /// every distant hill finished on it. That is the one thing the
+    /// references do not do. In a Vintage Story landscape the far ridges go
+    /// to a pale, milky haze several shades lighter and greyer than the sky
+    /// above them, and the haze has a little of the land's colour in it:
+    /// warm over a steppe, sage over a forest. A real horizon is that,
+    /// because the air at the horizon is a long path lit by the ground as
+    /// well as by the sky. Three numbers, each with its reason:
+    ///
+    /// * `HORIZON_GREY`, how much of the saturation goes -- a quarter,
+    ///   against the fifteenth part it was: the long path scatters every
+    ///   colour alike;
+    /// * `HORIZON_LIFT`, how much paler -- the same path adds light;
+    ///   clamped under one so a noon haze is not white;
+    /// * `GROUND_SHARE`, how far the hue leans toward the land's -- at the
+    ///   haze's own brightness, so it moves no exposure and a night is no
+    ///   lighter for it.
+    ///
+    /// **The sky follows it.** `fs_sky` paints the sky as this colour times
+    /// a fixed blue, so the sky overhead goes a shade paler with it. That is
+    /// wanted -- the references' noon skies are a soft blue, not a saturated
+    /// one -- and the horizon still meets the terrain exactly, because both
+    /// are this colour there.
+    ///
+    /// Rejected: the biome's own ground colour under the player rather than
+    /// one constant. The fog is the horizon's colour, and the horizon is
+    /// the average of a hundred biomes' worth of distance, not the one under
+    /// the player's feet; and a fog that changed hue at a biome's edge would
+    /// drag the whole sky with it as the player crossed a line nobody can
+    /// see.
+    pub(crate) fn horizon_haze(sky: Vec3) -> Vec3 {
+        // A quarter of the sky's saturation gone. See above.
+        const HORIZON_GREY: f32 = 0.25;
+        // Four per cent paler: enough to read as haze against the sky over
+        // it, little enough that the distance does not glow.
+        const HORIZON_LIFT: f32 = 1.04;
+        // The land, as the meadows and forests near spawn average out at
+        // noon in linear light (`grade_repro`, the meadow before the grade):
+        // an olive a little to the warm side. Only its hue is used.
+        const GROUND_AVERAGE: Vec3 = Vec3::new(0.20, 0.24, 0.12);
+        // How far toward that hue: a touch, as asked -- a tenth.
+        const GROUND_SHARE: f32 = 0.10;
+        let luma = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let own = luma(sky);
+        let haze = sky.lerp(Vec3::splat(own), HORIZON_GREY);
+        let ground = GROUND_AVERAGE * (own / luma(GROUND_AVERAGE));
+        (haze.lerp(ground, GROUND_SHARE) * HORIZON_LIFT).min(Vec3::ONE)
     }
 
     /// How far a chunk may be before none of it can change a pixel.

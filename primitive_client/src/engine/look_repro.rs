@@ -281,7 +281,7 @@ fn what_the_world_looks_like() {
 ///
 /// **Open water and not a puddle**: a column whose neighbours are water too,
 /// so the seat looks out over a surface rather than down a well.
-fn open_water(generator: &WorldGen, x: i32, z: i32) -> Option<(i32, i32)> {
+pub(super) fn open_water(generator: &WorldGen, x: i32, z: i32) -> Option<(i32, i32)> {
     let mut best: Option<(i32, (i32, i32))> = None;
     for dz in (-400..=400).step_by(4) {
         for dx in (-400..=400).step_by(4) {

@@ -47,6 +47,7 @@
 //! | `PRIMITIVE_OPT_CHEAP_LIGHT=1` | the light's arithmetic, ablated; its varyings still read |
 //! | `PRIMITIVE_OPT_BLOCK_SHADE=1` | the blocks' own shade on (or `=0` off) whatever the settings say |
 //! | `PRIMITIVE_OPT_GROUND=1` | the ground's own large-scale variation on (or `=0` off) whatever the settings say |
+//! | `PRIMITIVE_OPT_GRADE=0` | the colour grade and the fog's new colour off, for the "before" of a before-and-after |
 //!
 //! The last three change nothing about how the game draws -- they are the
 //! three settings the frame is most sensitive to, made reachable without a
@@ -336,7 +337,7 @@ pub fn mip_bias() -> f32 {
 /// does nothing: one list means one test
 /// (`the_shader_still_carries_every_line_a_switch_replaces`) covers all of
 /// them.
-const SWITCH_LINES: [&str; 8] = [
+const SWITCH_LINES: [&str; 9] = [
     "const MIP_BIAS: f32 = 0.0;",
     "const SKIP_TEXTURE: bool = false;",
     "const SKIP_MOTTLE: bool = false;",
@@ -345,7 +346,12 @@ const SWITCH_LINES: [&str; 8] = [
     "const DECAL_SCALE: f32 = 1.0;",
     "const CHEAP_LIGHT: bool = false;",
     "const GROUND_LOOK: bool = true;",
+    GRADE_SWITCH,
 ];
+
+/// The line the grade is switched off by, in each of the three shaders
+/// that carry it (`shader.wgsl`, `sky.wgsl`, `particles.wgsl`).
+const GRADE_SWITCH: &str = "const GRADE: bool = true;";
 
 /// The line in `shader.wgsl` the bias replaces.
 const MIP_BIAS_SWITCH: &str = SWITCH_LINES[0];
@@ -383,7 +389,53 @@ pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str
             out = rewrite(out, line, replacement);
         }
     }
-    out
+    graded(out)
+}
+
+/// A shader that carries the shared grade, with [`grade`] compiled into it.
+///
+/// **Its own function and not a line in `specialise`**, because the sky and
+/// the particles carry the grade too and none of the terrain's other
+/// switches: `specialise` asserts its lines are present, and run over
+/// `sky.wgsl` it would trip on the first ablation anybody set. The three
+/// have to be switched together or the horizon shows -- a graded sky over
+/// an ungraded fog is a line round the world.
+pub fn graded(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    if grade() {
+        return source;
+    }
+    rewrite(source, GRADE_SWITCH, "const GRADE: bool = false;")
+}
+
+/// **Whether the world's colour goes through the grade** (`grade` in
+/// shader.wgsl, `engine::grade`) and the fog takes its new colour
+/// (`Fog::color`). On everywhere: it is the look, not a tier of it, and
+/// what it costs is a couple of dozen arithmetic instructions at the end of
+/// a fragment shader that already runs some hundreds -- see
+/// `engine::grade` for the count and the reason it is not a pass.
+///
+/// `PRIMITIVE_OPT_GRADE=0` is the "before" of a before-and-after, from
+/// one binary, on a desktop or a phone alike. **The fog goes with it**:
+/// they were asked for in one sentence and they are judged in one picture.
+pub fn grade() -> bool {
+    match *GRADE_OVERRIDE.get_or_init(|| tristate("PRIMITIVE_OPT_GRADE")) {
+        Some(forced) => forced,
+        None => GRADE.load(std::sync::atomic::Ordering::Relaxed),
+    }
+}
+
+/// What `PRIMITIVE_OPT_GRADE` says, if it says anything.
+static GRADE_OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+
+/// On unless something says otherwise. An atomic only so that
+/// `grade_repro` can photograph both sides of it in one run; nothing in
+/// the game moves it.
+static GRADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Turns the grade on or off for the tools. See `GRADE`.
+#[cfg(test)]
+pub(crate) fn set_grade(on: bool) {
+    GRADE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// One line of the shader swapped for another, borrowing until it has to
@@ -777,6 +829,8 @@ pub fn announce() {
         // Said either way, for the reason the shade is.
         (!ground_variation(), "ground off"),
         (ground_variation() && cfg!(target_os = "android"), "ground on"),
+        // Named only when off: on is every stock run.
+        (!grade(), "grade off"),
     ] {
         if set {
             on.push(name.into());
