@@ -1,0 +1,762 @@
+//! The tests of `player_model`: the figure's geometry, what it wears, what it
+//! holds, and the body it leaves.
+
+use super::*;
+use crate::logic::player_pose::{joint_angle, Joint};
+use primitive_shared::geometry::PLAYER_HEIGHT;
+
+fn drawn(pose: &Pose) -> Vec<ActorVertex> {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    append(pose, Vec3::ZERO, [1.0; 3], &mut vertices, &mut indices);
+    vertices
+}
+
+fn span(vertices: &[ActorVertex], axis: usize) -> (f32, f32) {
+    vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.position[axis]), hi.max(v.position[axis])))
+}
+
+fn walking() -> Pose {
+    Pose { speed: WALKING, ..Pose::default() }
+}
+
+/// Standing still, wearing one thing.
+fn wearing(slot: Slot, block: BlockId) -> Pose {
+    let mut outfit = Outfit::BARE;
+    outfit.worn[slot.index()] = block;
+    Pose { outfit, ..Pose::default() }
+}
+
+/// A full iron set: the loudest thing a player can wear.
+fn in_full_iron() -> Pose {
+    use primitive_shared::types::*;
+    let mut outfit = Outfit::BARE;
+    for block in [BLOCK_IRON_HELM, BLOCK_IRON_CUIRASS, BLOCK_IRON_GREAVES, BLOCK_IRON_BOOTS] {
+        let slot = primitive_shared::equipment::slot_of(block).expect("a garment");
+        outfit.worn[slot.index()] = block;
+    }
+    Pose { outfit, ..Pose::default() }
+}
+
+fn boxes(vertices: &[ActorVertex]) -> impl Iterator<Item = &[ActorVertex]> {
+    vertices.chunks_exact(24)
+}
+
+fn layer_of(v: &ActorVertex) -> u32 {
+    v.light >> SKIN_LAYER_SHIFT
+}
+
+/// Every box faces out of itself, on every face.
+///
+/// **The fault this exists for**: `push_box` once wound its ±Z faces the
+/// other way round, and the GPU -- which culls back faces on this pipeline --
+/// threw away the side of the model facing the player. Every coordinate was
+/// right, so nothing that checked the numbers could see it. Turned,
+/// mid-stride, mid-blow and in full iron, because a rotation with a sign
+/// error reflects, and a reflection reverses every winding.
+#[test]
+fn every_quad_of_the_player_is_wound_to_face_out_of_its_own_box() {
+    for pose in [
+        Pose::default(),
+        walking(),
+        Pose { yaw: 2.1, pitch: -0.7, phase: 0.31, speed: WALKING, arm: Some(Arm::Swing(0.4)), ..Pose::default() },
+        Pose { arm: Some(Arm::Chop { phase: 0.5, raised: 1.0 }), crouch: 1.0, ..in_full_iron() },
+        Pose { posture: Posture::Mounted, ..in_full_iron() },
+        Pose { posture: Posture::Swimming, phase: 0.2, ..Pose::default() },
+    ] {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        append(&pose, Vec3::new(3.0, 70.0, -8.0), [1.0; 3], &mut vertices, &mut indices);
+        assert!(vertices.len() >= PARTS.len() * 24);
+        for (index, one) in boxes(&vertices).enumerate() {
+            let centre: Vec3 = one.iter().fold(Vec3::ZERO, |sum, v| sum + Vec3::from(v.position)) / 24.0;
+            for face in 0..6 {
+                let quad = &one[face * 4..face * 4 + 4];
+                let a = Vec3::from(quad[0].position);
+                let normal = (Vec3::from(quad[1].position) - a).cross(Vec3::from(quad[2].position) - a).normalize();
+                let outward = (a + Vec3::from(quad[2].position)) * 0.5 - centre;
+                assert!(normal.dot(outward) > 0.0, "box {index}, face {face} of {pose:?} is wound inside out");
+            }
+        }
+    }
+}
+
+/// The named part indices still name those parts: the garments, the hand
+/// and the tests address `PARTS` by number.
+#[test]
+fn the_named_part_indices_still_name_those_parts() {
+    for (index, name) in [
+        (HEAD, "head"),
+        (TORSO, "torso"),
+        (ARM_RIGHT, "arm right"),
+        (FOREARM_RIGHT, "forearm right"),
+        (ARM_LEFT, "arm left"),
+        (FOREARM_LEFT, "forearm left"),
+        (LEG_RIGHT, "leg right"),
+        (SHIN_RIGHT, "shin right"),
+        (LEG_LEFT, "leg left"),
+        (SHIN_LEFT, "shin left"),
+    ] {
+        assert_eq!(PARTS[index].name, name, "PARTS[{index}] moved");
+    }
+    for &(part, _, low, high) in COVERS {
+        let p = &PARTS[part];
+        let (bottom, top) = (p.at[1] - p.size[1] * 0.5, p.at[1] + p.size[1] * 0.5);
+        assert!(low >= bottom && high <= top && low < high, "a garment covers {low}..{high} of {} ({bottom}..{top})", p.name);
+    }
+}
+
+/// **A limb's two boxes are the limb**: an upper arm and a forearm, a thigh
+/// and a shin, stacked flush, one picture between them, the whole of the
+/// limb's picture used once.
+#[test]
+fn the_two_boxes_of_a_limb_are_one_limb_cut_at_the_joint() {
+    for (upper, lower) in [(ARM_RIGHT, FOREARM_RIGHT), (ARM_LEFT, FOREARM_LEFT), (LEG_RIGHT, SHIN_RIGHT), (LEG_LEFT, SHIN_LEFT)] {
+        let (a, b) = (&PARTS[upper], &PARTS[lower]);
+        assert_eq!(a.limb, b.limb);
+        assert_eq!(a.sheet, b.sheet);
+        assert!((a.band.1 - b.band.0).abs() < 1e-6, "{} and {} do not meet", a.name, b.name);
+        let (a_bottom, b_top) = (a.at[1] - a.size[1] * 0.5, b.at[1] + b.size[1] * 0.5);
+        assert!((a_bottom - b_top).abs() < 1e-6, "{} ends at {a_bottom} and {} starts at {b_top}", a.name, b.name);
+        let [_, ay, _, ah] = net(a, 5);
+        let [_, by, _, bh] = net(b, 5);
+        let [_, wy, _, wh] = limb_net(a.sheet, a.limb, 5);
+        assert!((ay - wy).abs() < 1e-6 && (by + bh - wy - wh).abs() < 1e-6 && (ah + bh - wh).abs() < 1e-6);
+    }
+}
+
+/// A player stands in the box the rest of the game gives them.
+///
+/// The physics, the anti-cheat and the aim all use `PLAYER_HEIGHT`; a model
+/// that grew past it is a body you can see and walk through. Within half a
+/// sixteenth, because the figure is on the texel grid and 28.8 sixteenths is
+/// not on it (`TALL`).
+#[test]
+fn a_player_stands_in_the_box_the_rest_of_the_game_gives_them() {
+    let vertices = drawn(&Pose::default());
+    let (low, high) = span(&vertices, 1);
+    assert!((-0.001..0.05).contains(&low), "the feet are at {low}, not on the ground");
+    assert!((high - TALL * SCALE).abs() < 1e-4, "the head reaches {high}, not the {TALL} sixteenths the figure is drawn to");
+    assert!((high - PLAYER_HEIGHT).abs() <= 0.5 / 16.0, "the head reaches {high} of a {PLAYER_HEIGHT} player");
+    for axis in [0, 2] {
+        let (a, b) = span(&vertices, axis);
+        assert!(b - a < 0.8, "the model is {} across axis {axis}, well past the 0.6 block collider", b - a);
+    }
+}
+
+/// **The feet do not slide**: through a whole stride at a walk and at a run,
+/// the sole of the leg carrying the weight stays on the ground and stays
+/// where it was put while the body goes over it -- measured on the drawn
+/// figure, moved along at its speed, not on the angles.
+#[test]
+fn a_walking_figure_plants_its_feet_and_does_not_slide_them() {
+    for speed in [WALKING, WALKING * 1.5] {
+        let rate = speed * crate::logic::player_pose::cycles_per_block(speed);
+        let sole = |phase: f32| {
+            let pose = Pose { speed, phase, ..Pose::default() };
+            let feet = Vec3::new(phase / rate * speed, 0.0, 0.0);
+            let figure = Figure::new(&pose, &rig(&pose), feet);
+            let shin = &PARTS[SHIN_RIGHT];
+            figure.place(SHIN_RIGHT, Vec3::new(shin.at[0], 0.0, 0.0))
+        };
+        // The right foot is down from the start of the stride for `duty` of
+        // it: everything but the instant it lands and the instant it lifts.
+        let duty = crate::logic::player_pose::duty(speed);
+        let (from, span) = (0.05 * duty, 0.9 * duty);
+        let steps = 40;
+        let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
+        let mut slid = 0.0f32;
+        let mut last = sole(from);
+        for k in 1..=steps {
+            let phase = from + span * k as f32 / steps as f32;
+            let here = sole(phase);
+            lowest = lowest.min(here.y);
+            highest = highest.max(here.y);
+            slid = slid.max((here.x - last.x).abs() / (span / steps as f32 / rate));
+            last = here;
+        }
+        assert!(lowest > -0.04 && highest < 0.06, "at {speed} the planted sole goes from {lowest} to {highest}");
+        assert!(slid < speed * 0.3, "at {speed} blocks a second the planted sole slides at {slid} blocks a second");
+    }
+}
+
+/// Standing still is standing still -- except for the breath.
+#[test]
+fn a_player_who_is_not_moving_does_not_walk_on_the_spot() {
+    let still = drawn(&Pose { phase: 0.35, ..Pose::default() });
+    let also_still = drawn(&Pose { phase: 0.9, ..Pose::default() });
+    for (a, b) in still.iter().zip(also_still.iter()) {
+        assert!((Vec3::from(a.position) - Vec3::from(b.position)).length() < 1e-6, "the legs moved while the player stood still");
+    }
+}
+
+/// ...and a standing player is not at attention.
+#[test]
+fn a_standing_player_still_breathes() {
+    let arm = |age: f32| joint_angle(Joint::ArmRight, &Pose { age, ..Pose::default() });
+    let apart = (arm(0.0) - arm(1.25)).abs();
+    assert!(apart > 0.005, "nothing about a standing player moves ({apart})");
+    assert!(apart < 0.1, "a standing player is fidgeting ({apart})");
+    assert!(arm(0.0) > 0.05, "the arms are at attention");
+}
+
+/// A sprint is a longer stride, not a faster wave.
+#[test]
+fn a_running_player_swings_further_than_a_walking_one() {
+    // As the right foot lands: how far forward it reaches.
+    let at = |speed: f32| joint_angle(Joint::LegRight, &Pose { phase: 0.0, speed, ..Pose::default() }).abs();
+    assert!(at(WALKING * 1.5) > at(WALKING * 0.5) + 0.05);
+}
+
+/// Legs stop cycling when the feet leave the ground: drawn up, not walking.
+#[test]
+fn a_player_in_the_air_is_not_walking() {
+    let a = rig(&Pose { phase: 0.25, air: 1.0, rise: 4.0, ..walking() });
+    let b = rig(&Pose { phase: 0.75, air: 1.0, rise: 4.0, ..walking() });
+    for side in 0..2 {
+        assert!((a.hip[side][0] - b.hip[side][0]).abs() < 1e-4, "a jump looks like a walk");
+    }
+    assert!(a.knee[0] > 0.6, "the knees are not drawn up in a jump");
+}
+
+/// Turning turns the whole of them, the light with it.
+#[test]
+fn turning_a_player_turns_what_the_light_falls_on() {
+    let north = drawn(&Pose::default());
+    let east = drawn(&Pose { yaw: std::f32::consts::FRAC_PI_2, ..Pose::default() });
+    assert!(north.iter().zip(east.iter()).any(|(a, b)| (a.normal[0] - b.normal[0]).abs() > 0.5), "the model turned but its faces were lit as before");
+}
+
+/// The figure faces the way the server says they are facing: at a yaw of
+/// nought the face -- the head's -Z face -- is the furthest along +X.
+#[test]
+fn a_player_faces_the_way_they_are_looking() {
+    let vertices = drawn(&Pose::default());
+    let head = &vertices[0..24];
+    let front = &head[5 * 4..5 * 4 + 4];
+    let front_x = front.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
+    let any_x = head.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
+    assert!((front_x - any_x).abs() < 1e-6, "the face is at x={front_x} and the back of the head at {any_x}");
+}
+
+/// The skin chosen is the layer every bare box of the figure reads.
+#[test]
+fn a_figure_wears_the_skin_it_was_given() {
+    for skin in 0..SKINS as u8 {
+        let vertices = drawn(&Pose { skin, ..Pose::default() });
+        assert!(vertices.iter().all(|v| layer_of(v) == u32::from(skin)), "skin {skin} was not worn");
+    }
+    // A skin nobody has is the first, not a picture past the end of the array.
+    let vertices = drawn(&Pose { skin: 200, ..Pose::default() });
+    assert!(vertices.iter().all(|v| layer_of(v) == 0));
+}
+
+/// **Every face lands on a painted part of its picture**, for every skin and
+/// for the garments: a face that reads a part of the sheet nobody painted is
+/// a transparent limb that no test of the geometry can see.
+#[test]
+fn every_face_of_the_model_lands_on_a_painted_part_of_its_picture() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/textures");
+    let read = |file: &str| image::open(dir.join(file)).unwrap_or_else(|e| panic!("{file} is missing ({e})")).to_rgba8();
+    let pictures: Vec<image::RgbaImage> = SKIN_FILES.iter().map(|file| read(file)).chain(std::iter::once(read(GARMENT_FILE))).collect();
+    let mut dressed = in_full_iron();
+    dressed.outfit.worn[Slot::Back.index()] = primitive_shared::types::BLOCK_RUCKSACK;
+    for skin in 0..SKINS as u8 {
+        for pose in [Pose { skin, ..Pose::default() }, Pose { skin, ..dressed }] {
+            let vertices = drawn(&pose);
+            for quad in vertices.chunks_exact(4) {
+                let picture = &pictures[layer_of(&quad[0]) as usize];
+                let (sx, sy) = (picture.width() as f32, picture.height() as f32);
+                let (u0, u1) = quad.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.uv[0]), b.max(v.uv[0])));
+                let (v0, v1) = quad.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.uv[1]), b.max(v.uv[1])));
+                for ty in (v0 * sy).round() as u32..(v1 * sy).round() as u32 {
+                    for tx in (u0 * sx).round() as u32..(u1 * sx).round() as u32 {
+                        assert_eq!(
+                            picture.get_pixel(tx, ty).0[3],
+                            255,
+                            "layer {} texel ({tx}, {ty}) is transparent and a face of skin {skin} reads it",
+                            layer_of(&quad[0])
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A garment is drawn in the colour its wearer reads off their own pack
+/// (`hotbar::icon_tint`, the one place that is decided), on the garment
+/// picture, over the band of the body it covers -- and the body elsewhere is
+/// untouched.
+#[test]
+fn a_garment_is_drawn_in_the_colour_its_wearer_sees_in_their_own_pack() {
+    use primitive_shared::types::BLOCK_IRON_HELM;
+    let vertices = drawn(&wearing(Slot::Head, BLOCK_IRON_HELM));
+    let worn: Vec<&ActorVertex> = vertices.iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
+    assert_eq!(worn.len(), 24, "a cap should be one box");
+    let wearer = crate::ui::hotbar::icon_tint(BLOCK_IRON_HELM, [1.0; 4]);
+    for v in &worn {
+        assert_eq!(v.color, [wearer[0], wearer[1], wearer[2]]);
+    }
+    assert_ne!(worn[0].color, [1.0; 3], "iron is drawn as no material at all");
+    assert_eq!(vertices[24 * 3].color, [1.0; 3], "the body under it took the garment's colour");
+}
+
+#[test]
+fn two_materials_in_one_slot_are_two_different_colours() {
+    use primitive_shared::types::{BLOCK_IRON_HELM, BLOCK_LEATHER_CAP, BLOCK_WOOL_CAP};
+    let colour = |block| drawn(&wearing(Slot::Head, block)).into_iter().find(|v| layer_of(v) == GARMENT_LAYER).expect("worn").color;
+    let (iron, leather, wool) = (colour(BLOCK_IRON_HELM), colour(BLOCK_LEATHER_CAP), colour(BLOCK_WOOL_CAP));
+    assert_ne!(iron, leather);
+    assert_ne!(iron, wool);
+    assert_ne!(leather, wool);
+}
+
+/// Every slot shows somewhere, at the right end of the body: a boot at the
+/// foot, a cap on the head over the eyes and not down to the chin.
+#[test]
+fn every_slot_shows_and_a_boot_is_at_the_foot_and_a_cap_on_the_head() {
+    use primitive_shared::types::*;
+    for block in [BLOCK_IRON_HELM, BLOCK_IRON_CUIRASS, BLOCK_IRON_GREAVES, BLOCK_IRON_BOOTS] {
+        let slot = primitive_shared::equipment::slot_of(block).expect("a garment");
+        let vertices = drawn(&wearing(slot, block));
+        let worn: Vec<ActorVertex> = vertices.into_iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
+        assert!(!worn.is_empty(), "the {} slot is worn and cannot be seen", slot.name());
+        let (low, high) = span(&worn, 1);
+        match slot {
+            Slot::Feet => assert!(high < PLAYER_HEIGHT * 0.15, "the boots reach {high}"),
+            Slot::Head => assert!(low > PLAYER_HEIGHT * 0.85, "the cap starts at {low}, over the face"),
+            _ => {}
+        }
+    }
+}
+
+/// A dressed figure is the bare one's shape, on the ground and no wider:
+/// garments are worn on the body, not over it.
+#[test]
+fn a_player_in_full_iron_stands_in_exactly_the_same_box() {
+    let (bare, iron) = (drawn(&Pose::default()), drawn(&in_full_iron()));
+    for axis in 0..3 {
+        assert_eq!(span(&bare, axis), span(&iron, axis), "iron changed the figure's size along axis {axis}");
+    }
+}
+
+/// **A rucksack is one box behind the torso**, riding the torso and not a
+/// limb, and a body on the ground is still wearing the one it died in.
+#[test]
+fn a_rucksack_is_one_box_behind_the_torso_and_stays_on_a_body() {
+    use primitive_shared::types::BLOCK_RUCKSACK;
+    let bare = drawn(&Pose::default()).len();
+    let packed = drawn(&wearing(Slot::Back, BLOCK_RUCKSACK));
+    assert_eq!(packed.len(), bare + 24, "a rucksack is not exactly one box");
+    let pack = &packed[bare..];
+    // Behind: at a yaw of nought the back is -X.
+    let torso_back = span(&packed[TORSO * 24..TORSO * 24 + 24], 0).0;
+    assert!(span(pack, 0).1 <= torso_back + 1e-4, "the pack is inside the body");
+    let mut striding = wearing(Slot::Back, BLOCK_RUCKSACK);
+    striding.phase = 0.25;
+    striding.speed = WALKING;
+    let moving = drawn(&striding);
+    // The torso and the pack move as one: however the stride turns and bobs
+    // the body, the pack's middle stays as far from the torso's.
+    let middle = |v: &[ActorVertex]| v.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / v.len() as f32;
+    let apart = |all: &[ActorVertex]| (middle(&all[bare..]) - middle(&all[TORSO * 24..TORSO * 24 + 24])).length();
+    assert!((apart(&packed) - apart(&moving)).abs() < 1e-4, "the pack swung with a limb");
+
+    let mut worn = [BLOCK_AIR; primitive_shared::equipment::SLOTS];
+    let body = dressed(&worn, 0).len();
+    worn[Slot::Back.index()] = BLOCK_RUCKSACK;
+    let with = dressed(&worn, 0);
+    assert_eq!(with.len(), body + 1, "a body on the ground lost its rucksack");
+    assert_eq!(with.last().map(|d| d.tint), Some(PACK_TINT));
+}
+
+#[test]
+fn wearing_nothing_costs_one_box_a_part() {
+    assert_eq!(drawn(&Pose::default()).len(), PARTS.len() * 24);
+}
+
+/// **What a second copy of the arm's turn would get wrong**: a tool a foot
+/// away from the fist holding it. The fist's frame and the arm's corners are
+/// one turn, so a point of the forearm put through either lands in one
+/// place, mid-blow, turned, crouched.
+#[test]
+fn a_carried_thing_hangs_off_the_hand_and_swings_with_the_arm() {
+    let holding = |arm: Option<Arm>, yaw: f32| {
+        let mut outfit = Outfit::BARE;
+        outfit.holding = primitive_shared::types::BLOCK_STONE_AXE;
+        Pose { outfit, arm, yaw, ..Pose::default() }
+    };
+    let feet = Vec3::new(3.0, 70.0, -8.0);
+    for (arm, yaw) in [(None, 0.0), (Some(Arm::Swing(0.3)), 1.1), (Some(Arm::Eat(0.5)), -2.0), (Some(Arm::Chop { phase: 0.4, raised: 1.0 }), 0.6)] {
+        let pose = holding(arm, yaw);
+        let figure = Figure::new(&pose, &rig(&pose), feet);
+        let frame = fist_frame(&figure, Side::Right);
+        let up_the_arm = fist_local(Side::Right) + Vec3::new(0.0, 3.0, 0.0);
+        let by_place = figure.place(FOREARM_RIGHT, up_the_arm);
+        // The wrist turns what is held and not the arm, so take it back out.
+        let by_frame = (frame * Mat4::from_rotation_x(-figure.rig.wrist[0])).transform_point3(Vec3::new(0.0, 3.0, 0.0) * SCALE);
+        assert!((by_place - by_frame).length() < 1e-4, "the fist's frame is not the arm's ({by_place} against {by_frame})");
+    }
+    let rest = hand_point(&holding(None, 0.0), feet);
+    let above = rest.y - feet.y;
+    assert!((0.5..1.2).contains(&above), "the hand is {above} blocks off the ground");
+    let struck = hand_point(&holding(Some(Arm::Swing(0.3)), 0.0), feet);
+    assert!((struck - rest).length() > 0.25, "the pick stays put through a blow ({})", (struck - rest).length());
+    let turned = hand_point(&holding(None, std::f32::consts::FRAC_PI_2), feet);
+    assert!((turned - rest).length() > 0.2, "the hand did not turn with them");
+}
+
+/// The model of a shipped picture, cut the way the texture loader cuts it.
+fn sprite(path: &str) -> crate::engine::item_model::ItemModel {
+    let bytes = crate::embedded::texture(path).unwrap_or_else(|| panic!("{path} is not in this build"));
+    let image = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
+    crate::engine::item_model::ItemModel::from_image(&image)
+}
+
+/// The butt and the head of a drawing held with `grip`, in the world.
+fn ends(pose: &Pose, grip: Grip, model: &crate::engine::item_model::ItemModel) -> (Vec3, Vec3) {
+    let transform = held_sprite_transform(pose, &rig(pose), Vec3::ZERO, Vec3::ZERO, grip, model);
+    let (low, high) = model.drawn_box();
+    (transform.transform_point3(Vec3::new(low[0], low[1], 0.0)), transform.transform_point3(Vec3::new(high[0], high[1], 0.0)))
+}
+
+fn holding(block: BlockId) -> Pose {
+    let mut outfit = Outfit::BARE;
+    outfit.holding = block;
+    Pose { outfit, ..Pose::default() }
+}
+
+/// **An axe is held by its haft, with its head forward**, the fist at the
+/// grip to the millimetre; at the top of a blow it is up over the shoulder
+/// and not behind the back, and where it lands it is out in front.
+#[test]
+fn a_tool_is_gripped_near_the_butt_with_its_head_forward() {
+    use primitive_shared::types::{BLOCK_STICK, BLOCK_STONE_AXE};
+    for (block, path) in [(BLOCK_STONE_AXE, "tools/stone_axe.png"), (BLOCK_STICK, "plants/stick.png")] {
+        let model = sprite(path);
+        assert_eq!(Grip::of(block, true), Grip::Haft, "{path} is not held by a haft");
+        let pose = holding(block);
+        let (butt, head) = ends(&pose, Grip::Haft, &model);
+        let hand = hand_point(&pose, Vec3::ZERO);
+        let along = (head - butt).normalize();
+        let gripped = butt + (head - butt) * HAFT_GRIP;
+        assert!((gripped - hand).length() < 1e-3, "{path}: the fist is {} from the grip", (gripped - hand).length());
+        assert!(along.x > 0.4, "{path}: the head points back ({along})");
+        assert!(((head - butt).length() - HAFT_LENGTH).abs() < 1e-3);
+        // The haft drawn is the haft `player_pose` measures.
+        let measured = crate::logic::player_pose::haft_angle(&rig(&pose));
+        let drawn = along.x.atan2(-along.y);
+        assert!((measured - drawn).abs() < 0.02, "{path}: the haft is drawn at {drawn} and measured at {measured}");
+        let top = ends(&Pose { arm: Some(Arm::Swing(0.3)), ..pose }, Grip::Haft, &model).1;
+        let landed = ends(&Pose { arm: Some(Arm::Swing(0.5)), ..pose }, Grip::Haft, &model).1;
+        assert!(top.y > PLAYER_HEIGHT * 0.95, "{path}: the head only reaches {} at the top of a blow", top.y);
+        assert!(top.x > -0.25, "{path}: at the top of a blow the head is {} behind the back", -top.x);
+        assert!(landed.x > 0.5, "{path}: the blow lands at {landed}");
+    }
+}
+
+/// A spear is carried point up and forward, and levelled as it is driven,
+/// the point out in front.
+#[test]
+fn a_spear_is_carried_point_up_and_driven_level() {
+    use primitive_shared::types::BLOCK_FLINT_SPEAR;
+    let model = sprite("tools/flint_spear.png");
+    assert_eq!(Grip::of(BLOCK_FLINT_SPEAR, true), Grip::Spear);
+    let pose = holding(BLOCK_FLINT_SPEAR);
+    let (butt, point) = ends(&pose, Grip::Spear, &model);
+    let along = (point - butt).normalize();
+    assert!(along.x > 0.3 && along.y > 0.7, "a carried spear points {along}");
+    assert!(butt.y > 0.0, "the butt is in the ground at {}", butt.y);
+    let driven = Pose { arm: Some(Arm::Thrust(crate::logic::hand::LUNGE_HIT)), ..pose };
+    let (butt, point) = ends(&driven, Grip::Spear, &model);
+    let along = (point - butt).normalize();
+    assert!(along.x > 0.95, "a driven spear points {along}");
+    assert!(point.x > hand_point(&driven, Vec3::ZERO).x + 0.7, "the point is not out in front");
+    // The elbow straightens: the fist is further out at the point than it
+    // is drawn back.
+    let drawn_back = hand_point(&Pose { arm: Some(Arm::Thrust(crate::logic::hand::LUNGE_COCK)), ..pose }, Vec3::ZERO);
+    assert!(hand_point(&driven, Vec3::ZERO).x > drawn_back.x + 0.15, "a thrust does not drive the hand forward");
+}
+
+/// A rod is held by its butt, its tip over the fisher's head and out in
+/// front, its line hanging from the tip.
+#[test]
+fn a_rod_is_held_by_its_butt_with_its_tip_up_and_out() {
+    use primitive_shared::types::BLOCK_FISHING_ROD;
+    let model = sprite("tools/fishing_rod.png");
+    assert_eq!(Grip::of(BLOCK_FISHING_ROD, true), Grip::Rod);
+    let pose = holding(BLOCK_FISHING_ROD);
+    let (butt, tip) = ends(&pose, Grip::Rod, &model);
+    let hand = hand_point(&pose, Vec3::ZERO);
+    assert!((butt + (tip - butt) * ROD_GRIP - hand).length() < 1e-3, "the fist is not at the butt of the rod");
+    assert!(tip.y > PLAYER_HEIGHT * 0.9, "the tip of a held rod is at {}", tip.y);
+    assert!(tip.x > hand.x + 0.6, "the tip of a held rod is not out in front ({tip})");
+}
+
+/// **Food goes to the mouth**, held in the hand, and not over the head; a
+/// drink a little higher.
+#[test]
+fn a_mouthful_is_held_in_the_hand_and_lifted_to_the_mouth() {
+    use primitive_shared::types::BLOCK_COOKED_MEAT;
+    let model = sprite("food/cooked_meat.png");
+    assert_eq!(Grip::of(BLOCK_COOKED_MEAT, true), Grip::Palm);
+    let pose = holding(BLOCK_COOKED_MEAT);
+    let transform = held_sprite_transform(&pose, &rig(&pose), Vec3::ZERO, Vec3::ZERO, Grip::Palm, &model);
+    let (low, high) = model.drawn_box();
+    let middle = transform.transform_point3(Vec3::new((low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5, 0.0));
+    assert!((middle - hand_point(&pose, Vec3::ZERO)).length() < 0.2, "the food is {middle}, away from the hand");
+    let mouth = 23.5 * SCALE;
+    let eating = hand_point(&Pose { arm: Some(Arm::Eat(0.5)), ..pose }, Vec3::ZERO);
+    assert!((eating.y - mouth).abs() < 0.15, "the hand eats at {} where the mouth is at {mouth}", eating.y);
+    assert!(eating.x > 0.0 && eating.x < 0.45, "the hand eats {} in front of the face", eating.x);
+    let drinking = hand_point(&Pose { arm: Some(Arm::Drink(0.5)), ..pose }, Vec3::ZERO);
+    assert!(drinking.y > eating.y - 0.05 && drinking.y < PLAYER_HEIGHT, "a drink is held at {}", drinking.y);
+}
+
+/// A block in the hand is a cube where the hand is, and it moves with the
+/// arm as it reaches to set it down.
+#[test]
+fn a_block_in_the_hand_is_a_cube_at_the_hand() {
+    use primitive_shared::lighting::LightMap;
+    let pose = holding(primitive_shared::types::BLOCK_DIRT);
+    let feet = Vec3::new(3.0, 70.0, -8.0);
+    let held = |pose: &Pose| {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        let (mut items, mut item_indices) = (Vec::new(), Vec::new());
+        append_held(pose, feet.as_dvec3(), Vec3::ZERO, &FaceLayers::empty_for_test(), &LightMap::new(), None, &mut vertices, &mut indices, &mut items, &mut item_indices);
+        assert!(items.is_empty(), "a cube went down the sprite pass");
+        vertices
+    };
+    let cube = held(&pose);
+    assert_eq!(cube.len(), 24);
+    let middle = cube.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 24.0;
+    assert!((middle - hand_point(&pose, feet)).length() < HELD_BLOCK, "the cube is away from the hand");
+    let reached = held(&Pose { arm: Some(Arm::Place(0.5)), ..pose });
+    let moved = reached.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 24.0 - middle;
+    assert!(moved.length() > 0.2, "the block stayed put while the arm reached ({moved})");
+}
+
+#[test]
+fn an_empty_hand_draws_nothing_at_all() {
+    use primitive_shared::lighting::LightMap;
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let (mut items, mut item_indices) = (Vec::new(), Vec::new());
+    append_held(&Pose::default(), glam::DVec3::ZERO, Vec3::ZERO, &FaceLayers::empty_for_test(), &LightMap::new(), None, &mut vertices, &mut indices, &mut items, &mut item_indices);
+    assert!(vertices.is_empty() && items.is_empty());
+}
+
+/// The flame on somebody else's torch: on both faces of the plate, in the
+/// flame's own layer, at full light.
+#[test]
+fn a_torch_somebody_else_holds_burns_on_both_faces_of_its_head() {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    push_held_flame(Mat4::IDENTITY, 321, &mut vertices, &mut indices);
+    assert_eq!((vertices.len(), indices.len()), (8, 12));
+    for v in &vertices {
+        assert_eq!(v.packed >> 16, 321);
+        assert_eq!(v.packed & 0xff, 0xff);
+    }
+    assert!(vertices[0].position[2] > 0.0 && vertices[4].position[2] < 0.0);
+}
+
+/// **A seated figure sits**: let down onto the seat, its thighs out in front
+/// and its shins hanging -- a knee, at last.
+#[test]
+fn a_seated_figure_sits_on_the_seat_with_its_shins_hanging() {
+    let standing = drawn(&Pose::default());
+    let seated = drawn(&Pose { posture: Posture::Sitting, ..Pose::default() });
+    assert!(span(&seated, 1).1 < span(&standing, 1).1 - 0.4, "sitting did not lower the figure");
+    let thigh = &seated[LEG_RIGHT * 24..LEG_RIGHT * 24 + 24];
+    let shin = &seated[SHIN_RIGHT * 24..SHIN_RIGHT * 24 + 24];
+    assert!(span(thigh, 1).0 > -0.05, "a seated figure's thighs go through the seat");
+    assert!(span(thigh, 0).1 > 0.3, "the thighs do not reach out in front");
+    let (low, high) = span(shin, 1);
+    assert!(high - low > 0.3, "the shins do not hang down ({low}..{high})");
+}
+
+#[test]
+fn a_swimming_figure_lies_along_its_stroke_at_the_water_line() {
+    let swimming = |phase: f32| drawn(&Pose { posture: Posture::Swimming, phase, speed: 2.0, ..Pose::default() });
+    let figure = swimming(0.0);
+    let (bottom, top) = span(&figure, 1);
+    let (back, front) = span(&figure, 0);
+    assert!(front - back > 1.4, "a swimmer is not stretched out along the stroke: {back}..{front}");
+    assert!(front > 0.8, "a swimmer is not head first the way it faces: {back}..{front}");
+    assert!(bottom > 0.3, "a swimmer lies on the bed under the water: {bottom}");
+    assert!(top > 1.2 && top < 1.9, "a swimmer is not at the water line: {top}");
+    let later = swimming(0.3);
+    assert!(figure.iter().zip(&later).any(|(a, b)| (Vec3::from(a.position) - Vec3::from(b.position)).length() > 0.2), "a swimmer's arms do not move");
+}
+
+#[test]
+fn a_lying_figure_lies_flat_on_the_mattress_as_long_as_it_is_tall() {
+    let lying = drawn(&Pose { posture: Posture::Lying, ..Pose::default() });
+    let (bottom, top) = span(&lying, 1);
+    let (x0, x1) = span(&lying, 0);
+    assert!(bottom > -0.05, "a lying figure sinks into the bed ({bottom})");
+    assert!(top - bottom < 0.6, "a lying figure stands {} tall", top - bottom);
+    assert!(x1 - x0 > PLAYER_HEIGHT * 0.9, "a lying figure is {} long", x1 - x0);
+    assert!(x0 < -0.5 && x1 > 0.5, "the body is not laid either side of its middle ({x0}..{x1})");
+}
+
+/// **A downed player drags themselves**: face down on the ground, the arms
+/// reaching ahead in turn, and still when they are still.
+#[test]
+fn a_downed_player_crawls_on_the_ground_reaching_ahead() {
+    let crawl = |phase: f32| drawn(&Pose { posture: Posture::Crawling, phase, speed: 0.8, ..Pose::default() });
+    let figure = crawl(0.0);
+    let (bottom, top) = span(&figure, 1);
+    assert!(bottom > -0.05 && top < 0.75, "a crawler is not on the ground ({bottom}..{top})");
+    assert!(span(&figure, 0).1 > 0.9, "the arms do not reach ahead");
+    assert_ne!(crawl(0.0)[ARM_RIGHT * 24].position, crawl(0.4)[ARM_RIGHT * 24].position, "the arms do not pull");
+}
+
+#[test]
+fn a_rider_s_feet_hang_either_side_of_a_horse_and_not_through_it() {
+    use primitive_shared::animals::Species;
+    let horse = crate::logic::animal_model::parts(Species::Horse);
+    let body = horse.iter().find(|part| part.name == "body").expect("the horse has a body");
+    let sixteenth = 1.0 / 16.0;
+    let middle = Species::Horse.height() * 0.5;
+    let back = middle + (body.at[1] + body.size[1] * 0.5) * sixteenth;
+    let belly = middle + (body.at[1] - body.size[1] * 0.5) * sixteenth;
+    let flank = (body.size[0] * 0.5 + 0.7) * sixteenth;
+    let pose = Pose { posture: Posture::Mounted, ..Pose::default() };
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    append(&pose, Vec3::Y * primitive_shared::horse::RIDER_LIFT, [1.0; 3], &mut vertices, &mut indices);
+    let boxed = |index: usize| &vertices[index * 24..index * 24 + 24];
+    let (seat, _) = span(boxed(TORSO), 1);
+    let saddle = crate::logic::animal_model::saddle_top();
+    assert!((seat - saddle).abs() < 0.03, "the rider sits at {seat:.3} on a saddle whose top is {saddle:.3}");
+    for (shin, which) in [(SHIN_RIGHT, "right"), (SHIN_LEFT, "left")] {
+        let (low, _) = span(boxed(shin), 1);
+        assert!(low < back - 0.2, "the {which} foot is at {low:.2}, not hanging down a back at {back:.2}");
+        assert!(low > belly * 0.5, "the {which} foot is at {low:.2}, dangling to the horse's knees");
+        let (near, far) = span(boxed(shin), 2);
+        let clear = if which == "right" { near } else { -far };
+        assert!(clear > flank, "the {which} shin comes within {clear:.3} of the middle, inside a barrel {flank:.3} across");
+    }
+    // The stirrup is hung from the drawn sole: the middle of the shin's
+    // underside (its second face).
+    let foot = rider_foot() + Vec3::Y * primitive_shared::horse::RIDER_LIFT;
+    let underside = &boxed(SHIN_RIGHT)[4..8];
+    let sole = underside.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 4.0;
+    // At a yaw of nought the figure's right (+x) is the world's +z and its
+    // front (-z) the world's +x.
+    let in_the_figure = Vec3::new(sole.z, sole.y, -sole.x);
+    assert!((in_the_figure - foot).length() < 0.02, "the stirrup is at {foot} and the sole at {in_the_figure}");
+}
+
+// ---- the body on the ground ----
+
+fn fallen_corners(stage: Dead) -> Vec<[f32; 3]> {
+    let mut quads = Vec::new();
+    fallen_quads(stage, Vec3::new(0.5, 0.0, 0.5), 0.0, &mut quads);
+    quads.into_iter().flatten().collect()
+}
+
+fn extent(points: &[[f32; 3]], axis: usize) -> (f32, f32) {
+    points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[axis]), hi.max(p[axis])))
+}
+
+/// A body lies on the ground, on its side, as long as the player was tall --
+/// the body and the bones alike.
+#[test]
+fn a_body_lies_on_the_ground_as_long_as_the_player_was_tall() {
+    for stage in [Dead::Body, Dead::Bones] {
+        let corners = fallen_corners(stage);
+        let (low, high) = extent(&corners, 1);
+        assert!((0.0..=0.03).contains(&low), "{stage:?} rests {low} above the floor of its cell");
+        assert!(high < 0.8, "{stage:?} stands {high} blocks tall: it did not lie down");
+        let along = (extent(&corners, 0).1 - extent(&corners, 0).0).max(extent(&corners, 2).1 - extent(&corners, 2).0);
+        assert!((along - PLAYER_HEIGHT).abs() < 0.4, "{stage:?} is {along} blocks long");
+    }
+}
+
+/// A dead player's body wears their skin and their clothes, and faces out of
+/// every box.
+#[test]
+fn a_body_on_the_ground_wears_its_skin_and_its_clothes_and_faces_out() {
+    use primitive_shared::types::BLOCK_IRON_HELM;
+    let bare = [BLOCK_AIR; primitive_shared::equipment::SLOTS];
+    let mut helmed = bare;
+    helmed[Slot::Head.index()] = BLOCK_IRON_HELM;
+    for (worn, yaw, skin) in [(bare, 0.0f32, 3u8), (helmed, 2.3, 5)] {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        append_lying(Vec3::new(4.5, 10.0, -2.5), yaw, &worn, skin, &mut vertices, &mut indices);
+        let bands = if worn == bare { 0 } else { 1 };
+        assert_eq!(vertices.len(), (PARTS.len() + bands) * 24);
+        for v in &vertices {
+            assert!((0.0..=1.0).contains(&v.uv[0]) && (0.0..=1.0).contains(&v.uv[1]), "a corner reads {:?} off the sheet", v.uv);
+            assert!(layer_of(v) == u32::from(skin) || layer_of(v) == GARMENT_LAYER, "the body wears another skin");
+        }
+        let (low, high) = (vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min), vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max));
+        assert!((10.0..10.03).contains(&low), "the body rests at {low} on a floor at 10");
+        assert!(high < 10.8, "the body stands {} tall", high - 10.0);
+        for faces in vertices.chunks_exact(24) {
+            let middle = faces.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 24.0;
+            for quad in faces.chunks_exact(4) {
+                let centre = quad.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 4.0;
+                let normal = Vec3::from(face_normal(&[quad[0].position, quad[1].position, quad[2].position, quad[3].position]));
+                assert!(normal.dot(centre - middle) > 0.0, "a face of the body is wound inside out");
+            }
+        }
+        if bands == 1 {
+            let worn: Vec<_> = vertices.iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
+            assert_eq!(worn[0].color, garment_colour(BLOCK_IRON_HELM, [1.0; 3]), "the helmet is not its own colour");
+        }
+    }
+}
+
+/// Where along the figure's length one named box of one stage ends up.
+fn along(stage: Dead, name: &str) -> f32 {
+    let (limbs, pose) = fallen(stage);
+    let index = limbs.iter().position(|limb| limb.part.name == name).unwrap_or_else(|| panic!("{stage:?} has no {name}"));
+    let mut quads = Vec::new();
+    crate::logic::animal_model::posed_quads(std::slice::from_ref(&limbs[index].part), pose, Vec3::new(0.5, 0.0, 0.5), 0.0, |_| limbs[index].swing, &mut quads);
+    let corners: Vec<[f32; 3]> = quads.into_iter().flatten().collect();
+    let (lo, hi) = extent(&corners, 2);
+    (lo + hi) * 0.5
+}
+
+/// The bones lie where the body lay, with the skull at the head's end.
+#[test]
+fn the_bones_of_a_body_lie_where_the_body_lay() {
+    let (head, foot) = (along(Dead::Body, "head"), along(Dead::Body, "shin right"));
+    let (skull, shin) = (along(Dead::Bones, "skull"), along(Dead::Bones, "shin"));
+    assert!((head - skull).abs() < 0.25, "the skull is {:.2} blocks from where the head was", (head - skull).abs());
+    assert!((foot - shin).abs() < 0.25, "the legs moved {:.2} blocks as the body rotted", (foot - shin).abs());
+    assert!((head - foot).signum() == (skull - shin).signum(), "the body rotted head over heels");
+}
+
+/// No two bones that turn together fight over one plane.
+#[test]
+fn no_two_bones_of_a_dead_player_fight_over_one_plane() {
+    use crate::logic::animal_model::CLEARANCE;
+    let bones = bones();
+    let bounds = |part: &crate::logic::animal_model::Part, axis: usize| {
+        let half = part.size[axis] * 0.5;
+        (part.at[axis] - half, part.at[axis] + half)
+    };
+    for (i, a) in bones.iter().enumerate() {
+        for b in bones.iter().skip(i + 1) {
+            let overlaps = (0..3).all(|axis| {
+                let (alo, ahi) = bounds(&a.part, axis);
+                let (blo, bhi) = bounds(&b.part, axis);
+                alo < bhi && blo < ahi
+            });
+            if !overlaps || a.swing != b.swing {
+                continue;
+            }
+            for axis in 0..3 {
+                let (alo, ahi) = bounds(&a.part, axis);
+                let (blo, bhi) = bounds(&b.part, axis);
+                for (one, other, side) in [(alo, blo, "underside"), (ahi, bhi, "top")] {
+                    assert!((one - other).abs() >= CLEARANCE, "the {side} of the {} and of the {} are {:.3} apart on axis {axis}", a.part.name, b.part.name, (one - other).abs());
+                }
+            }
+        }
+    }
+}

@@ -300,11 +300,10 @@ pub fn step(
     // The arm follows from all of that rather than
     // deciding any of it: a blow lands on a player, or a
     // block is coming apart, and the hand is what that
-    // looks like. Advanced every frame even though the
-    // geometry is only rebuilt at `DYNAMIC_REBUILD_HZ` --
-    // the state is a few floats, and letting it skip
-    // frames would make the swing's length depend on the
-    // frame rate.
+    // looks like. Advanced every frame, and drawn on every
+    // frame too now (`frame::scene`): it was drawn on the
+    // `DYNAMIC_REBUILD_HZ` clock, which at 144 frames a
+    // second was every other one.
     //
     // **One blow on screen per blow struck.** The arm used
     // to be started on every frame someone was under the

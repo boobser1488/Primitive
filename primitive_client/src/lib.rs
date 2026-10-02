@@ -1546,6 +1546,13 @@ fn run(
                     Action::Tweak(setting, delta) => {
                         setting.step(&mut settings, delta);
                         settings_dirty = true;
+                        // A new skin is everybody else's to see at once, not
+                        // at the next join.
+                        if setting == ui::menu::Setting::Skin {
+                            if let Some(handle) = net.as_ref() {
+                                handle.send(ClientMessage::SetSkin { skin: settings.chosen_skin() });
+                            }
+                        }
                         apply_settings(
                             &settings,
                             &mut graphics,
@@ -2268,6 +2275,10 @@ fn run(
                                     // Where the date line is, from the generator
                                     // just built: see `NetworkHandle::wrap`.
                                     handle.wrap = worldgen.wrap();
+                                    // The skin everybody else is to draw this
+                                    // player in, first thing: the server keeps
+                                    // none between sessions.
+                                    handle.send(ClientMessage::SetSkin { skin: settings.chosen_skin() });
                                     net = Some(handle);
                                     grab_cursor(&window, &mut input);
                                 }
@@ -2456,6 +2467,11 @@ fn run(
                         // there is nobody standing behind the menu
                         // holding anything, and nothing is raining on
                         // them. Every mesh field defaults to `None`.
+                        // ...except the player themselves, while their skin
+                        // is being chosen (`ui::menu::Screen::Skin`).
+                        let preview = (menu.screen == ui::menu::Screen::Skin).then(|| {
+                            dynamic.skin_preview(&mut graphics, settings.chosen_skin(), frame::scene::preview_age(), &camera, render_origin)
+                        });
                         graphics.render(
                             frame,
                             &camera,
@@ -2463,6 +2479,7 @@ fn run(
                             &Scene {
                                 hotbar: &ui_vertices,
                                 ui_changed: ui_rebuilt,
+                                actor_mesh: preview,
                                 ..Default::default()
                             },
                         );
@@ -3194,6 +3211,7 @@ fn run(
                             &player,
                             &camera,
                             now,
+                            now,
                             player_update_interval,
                             &mut last_player_update_sent,
                             &mut last_sent_transform,
@@ -3640,6 +3658,8 @@ fn run(
                         &mut dirty_set,
                         &mut chunk_versions,
                         &mut dynamic,
+                        (paused && menu.screen == ui::menu::Screen::Skin)
+                            .then(|| (settings.chosen_skin(), frame::scene::preview_age())),
                     );
 
                     // Everything above was this frame's own work; what
@@ -5338,6 +5358,10 @@ fn maybe_send_transform(
     player: &Player,
     camera: &Camera,
     now: Instant,
+    // When the place being sent was true on the clock the body moves by --
+    // the frame's own, which in the game is `now` and in a scenario is the
+    // frame counter while `now` keeps the wall (see `Scenario::frame`).
+    taken_at: Instant,
     interval: Duration,
     last_sent_at: &mut Instant,
     last_sent_transform: &mut Option<(glam::DVec3, f32, f32)>,
@@ -5356,7 +5380,7 @@ fn maybe_send_transform(
         }
     }
 
-    *sequence = sequence.wrapping_add(1);
+    *sequence = stamp_transform(*sequence, taken_at);
     net.send(ClientMessage::UpdateTransform {
         x: current.0.x,
         y: current.0.y,
@@ -5369,6 +5393,25 @@ fn maybe_send_transform(
     debug_stats.network_messages_out_this_second += 1;
     *last_sent_at = now;
     *last_sent_transform = Some(current);
+}
+
+/// **The clock a transform is stamped with**: milliseconds since this
+/// process first asked, never less than one more than the last stamp
+/// (`UpdateTransform::sequence`).
+///
+/// What another screen plays the walk back on (`PlayerState::moved_at`),
+/// and still the strictly increasing number the anti-cheat refuses a replay
+/// by. It was a counter, which said that a transform came after the last
+/// and not when -- and a walk sampled every 50 to 67 ms by one clock and
+/// every 50 by the server's played back as a figure that stopped and
+/// lurched (`remote_players::PLAYBACK_MARGIN_MS`).
+pub(crate) fn stamp_transform(last: u32, now: Instant) -> u32 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(|| now);
+    let ms = now.saturating_duration_since(epoch).as_millis() as u32;
+    // From one, so a stamp is never the zero that means "the server's
+    // tick" to a watcher (`remote_players::Timeline::moment`).
+    ms.max(1).max(last.wrapping_add(1))
 }
 
 #[allow(clippy::too_many_arguments)]

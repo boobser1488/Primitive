@@ -309,6 +309,74 @@ pub struct PlayerRuntime {
     /// `garden::uproot_seconds` has passed since this, which is the whole of
     /// what a careful dig costs -- see `logic::garden::uproot`.
     pub uprooting: Option<((i32, i32, i32), Instant)>,
+    /// When the place the server holds for them was true, for everybody
+    /// else's playback of their walk. See [`Moved`].
+    pub moved: Moved,
+    /// Which skin they wear, as their client last said
+    /// (`ClientMessage::SetSkin`). Not saved: the client says it again on
+    /// every join, and a skin is the client's choice, not the world's.
+    pub skin: u8,
+}
+
+/// Milliseconds on this server's own clock, from when the process first asked.
+///
+/// A `u32` on the wire (`PlayerState::moved_at`), which wraps after
+/// forty-nine days of uptime; the client reads every stamp against the last
+/// with wrapping arithmetic, so a wrap is one more step and not a jump back.
+pub fn server_ms() -> u32 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
+/// **When a player's place was true**, for the snapshot that carries it
+/// (`PlayerState::moved_at`).
+///
+/// A transform carries the sender's own clock (`UpdateTransform::sequence`).
+/// That clock is a stranger's, so it is brought onto this one by the
+/// smallest gap ever seen between when a transform was taken and when it
+/// arrived: the fastest the network has ever been is the nearest thing to
+/// "no delay", and a stamp mapped by it is never later than its arrival.
+/// The gap is let creep up by a millisecond a second, so two clocks running
+/// at slightly different rates are followed rather than fought.
+///
+/// **A place the server put them in itself** -- a seat, a raft, a horse, a
+/// correction -- was not taken by anybody's client, and is stamped with the
+/// moment it is sent, which is what the tick-by-tick playback always assumed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Moved {
+    /// This server's clock less the sender's, at the fastest the network has
+    /// carried a transform, in milliseconds; and when that was last updated.
+    offset: Option<(i64, u32)>,
+    /// The last transform taken: where, and when on this server's clock.
+    heard: Option<((f64, f64, f64), u32)>,
+}
+
+impl Moved {
+    /// A transform from the client, taken at `sent` on its clock, arrived
+    /// now (`now`, this server's clock) and put the player at `at`.
+    pub fn heard(&mut self, sent: u32, at: (f64, f64, f64), now: u32) {
+        let gap = i64::from(now) - i64::from(sent);
+        let offset = match self.offset {
+            Some((offset, since)) => {
+                // Creeping up, never down past what was seen.
+                let crept = offset + i64::from(now.wrapping_sub(since)) / 1000;
+                crept.min(gap)
+            }
+            None => gap,
+        };
+        self.offset = Some((offset, now));
+        let when = (i64::from(sent) + offset).clamp(0, i64::from(u32::MAX)) as u32;
+        self.heard = Some((at, when));
+    }
+
+    /// When `position` was theirs: the transform's moment if that is where
+    /// the transform put them, or `now` if anything has moved them since.
+    pub fn stamp(&self, position: (f64, f64, f64), now: u32) -> u32 {
+        match self.heard {
+            Some((at, when)) if at == position => when,
+            _ => now,
+        }
+    }
 }
 
 /// How long a `ClientMessage::Digging` holds without being said again.
@@ -443,6 +511,8 @@ impl PlayerHandle {
                 gesture: primitive_shared::protocol::Gesture::default(),
                 digging_until: None,
                 uprooting: None,
+                moved: Moved::default(),
+                skin: 0,
                 fight: crate::logic::fight::Fighter::default(),
             }),
             sent: AtomicU64::new(0),
@@ -587,6 +657,10 @@ impl PlayerHandle {
                 std::time::Instant::now(),
                 crate::logic::fight::shield_in_belt(&state.inventory).map(|(_, shield)| shield),
             ),
+            // When this place was theirs, on this server's clock: see
+            // `Moved`.
+            moved_at: state.moved.stamp(state.position, server_ms()),
+            skin: state.skin,
         }
     }
 
@@ -1199,7 +1273,7 @@ mod interest_grid_tests {
                 gesture: primitive_shared::protocol::Gesture::default(),
                 limp: 0,
                 limp_left: false,
-                arms: 0,
+                arms: 0, moved_at: 0, skin: 0,
             },
         )
     }
@@ -1454,6 +1528,28 @@ mod entity_grid_tests {
 mod tests {
     use super::*;
 
+    /// **A place is stamped with when it was true**: a transform's moment is
+    /// its sender's clock brought onto this one by the fastest the network has
+    /// ever carried one -- so two transforms taken 58 ms apart are 58 ms
+    /// apart here, however the network bunched them on the way -- and a place
+    /// the server set itself is stamped with the moment it is sent.
+    #[test]
+    fn a_place_is_stamped_with_the_moment_it_was_true_and_not_when_it_arrived() {
+        let mut moved = Moved::default();
+        // Taken at 1000 and 1058 on the sender's clock; the first took 40 ms
+        // to arrive and the second 12.
+        moved.heard(1000, (1.0, 0.0, 0.0), 5040);
+        let first = moved.stamp((1.0, 0.0, 0.0), 5050);
+        moved.heard(1058, (2.0, 0.0, 0.0), 5070);
+        let second = moved.stamp((2.0, 0.0, 0.0), 5100);
+        assert_eq!(second - first, 58 - 28, "the stamps are not the sender's own spacing");
+        // ...and once the fastest gap is known, the spacing is the sender's.
+        moved.heard(1116, (3.0, 0.0, 0.0), 5140);
+        assert_eq!(moved.stamp((3.0, 0.0, 0.0), 5150) - second, 58, "a transform after the fastest one is not 58 ms on");
+        // A place the server put them in is stamped now.
+        assert_eq!(moved.stamp((9.0, 0.0, 0.0), 6000), 6000);
+    }
+
     fn state(id: PlayerId, x: f32, z: f32) -> (PlayerId, PlayerState) {
         (
             id,
@@ -1470,7 +1566,7 @@ mod tests {
                 gesture: primitive_shared::protocol::Gesture::default(),
                 limp: 0,
                 limp_left: false,
-                arms: 0,
+                arms: 0, moved_at: 0, skin: 0,
             },
         )
     }

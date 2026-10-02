@@ -162,6 +162,10 @@ mod ground_tests;
 // typing the other's name. See `door_tests`.
 #[cfg(test)]
 mod door_tests;
+// Two players and what each sees of the other's body: a dig, a run, a bow.
+// See `player_anim_tests`.
+#[cfg(test)]
+mod player_anim_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -997,6 +1001,11 @@ impl Scenario {
             &self.player,
             &self.camera,
             self.last_frame,
+            // ...and the place stamped with the frame's own clock, which is
+            // what the body moved by and what another client plays it back
+            // on: stamped by the wall, a loaded machine's slow frames drew
+            // the friend standing still on a third of them.
+            self.now(),
             Duration::from_secs_f32(1.0 / crate::settings::ClientSettings::default().player_update_hz),
             &mut self.last_sent_at,
             &mut self.last_sent_transform,

@@ -2315,7 +2315,9 @@ fn vs_actor(in: ActorVertexInput) -> ModelVertexOutput {
     let light = in.light & LIGHT_MASK;
     v.clip_position = globals.view_proj * vec4<f32>(curved(in.position), 1.0);
     v.uv = in.uv;
-    v.tex_layer = 0u;
+    // Which skin, or the garments' picture: the bits above the light
+    // (`player_model::SKIN_LAYER_SHIFT`).
+    v.tex_layer = in.light >> 16u;
     v.view_distance = length(in.position - globals.camera_pos.xyz);
     v.translucent = 0u;
     v.water_depth = 0.0;
@@ -2365,7 +2367,7 @@ fn actor_colour(in: VertexOutput, albedo: vec3<f32>, lambert: f32) -> vec4<f32> 
         block_textures,
         block_sampler,
         crisp_sheet_uv(in.uv, size, min(ramp, vec2<f32>(1.0))),
-        0,
+        i32(in.tex_layer),
         ddx,
         ddy,
     );

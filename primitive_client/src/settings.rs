@@ -18,6 +18,14 @@ pub struct ClientSettings {
     pub server_addr: String,
     /// Sent to the server in the handshake and shown to other players.
     pub username: String,
+    /// Which of the skins (`player_model::SKINS`) everybody else sees this
+    /// player in, chosen in the profile screen; `None` until one is.
+    ///
+    /// **Unchosen is not the first skin for everybody.** Two friends who
+    /// never opened the screen would be the same person on each other's
+    /// screens, which is the thing the skins are for; so an unchosen skin is
+    /// one picked by the name (`chosen_skin`), the same on every machine.
+    pub skin: Option<u8>,
     pub window_width: u32,
     pub window_height: u32,
     /// Start in fullscreen, and stay there next time.
@@ -1629,6 +1637,7 @@ impl Default for ClientSettings {
             touch_layout: TouchLayout::default(),
             server_addr: "127.0.0.1:7878".to_string(),
             username: "player".to_string(),
+            skin: None,
             window_width: 1280,
             window_height: 720,
             fullscreen: false,
@@ -1732,6 +1741,20 @@ impl Default for ClientSettings {
 }
 
 impl ClientSettings {
+    /// The skin this player wears: the one they chose, or one the name picks
+    /// (`skin`) -- a hash of the letters, so the same name is the same person
+    /// on every machine and two friends who chose nothing are told apart.
+    pub fn chosen_skin(&self) -> u8 {
+        let skins = crate::logic::player_model::SKINS as u32;
+        match self.skin {
+            Some(skin) if u32::from(skin) < skins => skin,
+            _ => {
+                let hash = self.username.bytes().fold(2_166_136_261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
+                (hash % skins) as u8
+            }
+        }
+    }
+
     /// Fog distances in blocks for a render distance: clear to
     /// `fog_start_share` of where the world ends, and complete exactly
     /// there.
@@ -1791,6 +1814,10 @@ impl ClientSettings {
     /// hand-edited file and from a button in the game deserve the same
     /// treatment, and duplicating the limits is how the two drift.
     pub fn sanitize(&mut self) {
+        // A skin past the eight there are is none chosen: the name picks.
+        if self.skin.is_some_and(|skin| usize::from(skin) >= crate::logic::player_model::SKINS) {
+            self.skin = None;
+        }
         self.clamp();
         self.keybinds.sanitize();
     }

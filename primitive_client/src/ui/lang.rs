@@ -1156,6 +1156,11 @@ pub enum Msg {
     /// Why the server sent the player away at its door.
     NotVerified,
     TooManyAttempts,
+    // ---- how a player looks (`player_model::SKINS`) ----
+    /// The settings row and the screen where the skin is chosen.
+    Appearance,
+    /// Each skin's name, in `SKINS` order.
+    Skin(u8),
 }
 
 /// One line of interface text, in every language at once.
@@ -2125,6 +2130,16 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::TrustNewKey, en: "TRUST NEW KEY", simple: "TRUST IT", ru: "ДОВЕРЯТЬ", pl: "UFAJ" },
     Line { msg: Msg::NotVerified, en: "the server did not let you in: its sign-in window was not answered", simple: "the server did not let you in", ru: "сервер не впустил: окно входа осталось без ответа", pl: "serwer nie wpuścił: okno logowania zostało bez odpowiedzi" },
     Line { msg: Msg::TooManyAttempts, en: "too many wrong passwords; try again in", simple: "too many wrong passwords; wait and try again in", ru: "слишком много неверных паролей; попробуйте снова через", pl: "za dużo błędnych haseł; spróbuj ponownie za" },
+    // How a player looks. See `player_model::SKINS` and `tools/skins.py`.
+    Line { msg: Msg::Appearance, en: "LOOK", simple: "HOW YOU LOOK", ru: "ОБЛИК", pl: "WYGLĄD" },
+    Line { msg: Msg::Skin(0), en: "Tanner", simple: "Tanner", ru: "Кожевник", pl: "Garbarz" },
+    Line { msg: Msg::Skin(1), en: "Weaver", simple: "Weaver", ru: "Ткачиха", pl: "Tkaczka" },
+    Line { msg: Msg::Skin(2), en: "Ochre runner", simple: "Ochre runner", ru: "Бегун в охре", pl: "Biegacz w ochrze" },
+    Line { msg: Msg::Skin(3), en: "Fur trapper", simple: "Fur trapper", ru: "Охотница в меху", pl: "Traperka w futrze" },
+    Line { msg: Msg::Skin(4), en: "Deerskin", simple: "Deerskin", ru: "Оленья шкура", pl: "Jelenia skóra" },
+    Line { msg: Msg::Skin(5), en: "Elder", simple: "Elder", ru: "Старейшина", pl: "Starszy" },
+    Line { msg: Msg::Skin(6), en: "Woad dyer", simple: "Woad dyer", ru: "Красильщица вайдой", pl: "Farbiarka urzetem" },
+    Line { msg: Msg::Skin(7), en: "Clay-painted", simple: "Clay-painted", ru: "Расписанный глиной", pl: "Malowany gliną" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

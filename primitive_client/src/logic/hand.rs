@@ -3679,4 +3679,60 @@ mod tests {
         let stone = primitive_shared::types::BLOCK_STONE;
         assert_eq!(hand.pose(stone), Hand::new().pose(stone), "a stone in hand bowed to a fish");
     }
+
+    /// How far a pose of the hand is turned from another, in degrees.
+    fn turned(a: Mat4, b: Mat4) -> f32 {
+        let q = glam::Quat::from_mat3(&glam::Mat3::from_mat4(a * b.inverse()));
+        (2.0 * q.w.abs().clamp(0.0, 1.0).acos()).to_degrees()
+    }
+
+    /// **The player's own hand at work, frame by frame**: how far from rest
+    /// the pick is turned at the most, the most it turns in one frame, how
+    /// many pictures of it a second are drawn -- `HAND_ON_THE_CLOCK=1` asks how
+    /// many the old rule drew, when the hand's buffer was built on
+    /// `dynamic_rebuild_due` -- and what one 200 ms frame does.
+    ///
+    /// ```text
+    /// cargo test -p primitive_client --lib \
+    ///     what_the_hand_does_frame_by_frame -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_the_hand_does_frame_by_frame() {
+        use primitive_shared::types::{BLOCK_IRON_PICKAXE, BLOCK_STONE_PICKAXE};
+        for held in [BLOCK_STONE_PICKAXE, BLOCK_IRON_PICKAXE] {
+            for fps in [60.0f32, 144.0] {
+                let rest = Hand::new().pose(held);
+                let mut hand = Hand::new();
+                let (mut most, mut jump, mut pictures, mut frames) = (0.0f32, 0.0f32, 0u32, 0u32);
+                let mut last = rest;
+                let gate = Instant::now();
+                let mut last_rebuild = None;
+                let mut shown = None;
+                for index in 0..(fps as u32 * 3) {
+                    hand.update(1.0 / fps, true, 0.0, true, Some(held));
+                    let pose = hand.pose(held);
+                    most = most.max(turned(pose, rest));
+                    jump = jump.max(turned(pose, last));
+                    last = pose;
+                    let now = gate + Duration::from_secs_f32(index as f32 / fps);
+                    let on_the_clock = std::env::var("HAND_ON_THE_CLOCK").is_ok();
+                    if !on_the_clock || crate::dynamic_rebuild_due(false, false, last_rebuild, now) {
+                        last_rebuild = Some(now);
+                        pictures += u32::from(shown != Some(pose));
+                        shown = Some(pose);
+                    }
+                    frames += 1;
+                }
+                // ...and one frame of a fifth of a second in the middle of a blow.
+                let before = hand.pose(held);
+                hand.update(0.2, true, 0.0, true, Some(held));
+                let stall = turned(hand.pose(held), before);
+                println!(
+                    "[hand] {held} at {fps} fps: turned at most {most:.1} degrees from rest, at most {jump:.1} in a frame, {:.0} pictures a second of {fps}, a 200 ms frame turns it {stall:.1}",
+                    pictures as f32 / (frames as f32 / fps)
+                );
+            }
+        }
+    }
 }
