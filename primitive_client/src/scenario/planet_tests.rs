@@ -48,7 +48,9 @@ const REACH: i32 = 40;
 
 impl Line {
     fn find() -> Line {
-        let gen = WorldGen::with_planet(SEED, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small);
+        // Cut as the server cuts a world made now: a scenario's server has
+        // no folder and nothing saved (`world::laid_planet`).
+        let gen = WorldGen::laid_new(SEED, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, None);
         let wrap = gen.wrap();
         let lap = wrap.circumference().expect("a planet");
         // The range is [west, west + lap): the line is its east end.
@@ -302,8 +304,15 @@ fn a_world_landed_from_orbit_wakes_both_players_where_the_mark_was() {
     };
     let mut first = Scenario::with(settings);
     let mut second = first.join("second");
-    let landed = WorldGen::with_planet(SEED, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small)
-        .landed_at(f64::from(latitude), f64::from(longitude));
+    // Cut as the server cuts a world made now (`WorldGen::laid_new`).
+    let landed = WorldGen::laid_new(
+        SEED,
+        Preset::Normal,
+        Zone::Temperate,
+        Scale::Planet,
+        PlanetSize::Small,
+        Some((f64::from(latitude), f64::from(longitude))),
+    );
     for (who, s) in [("first", &first), ("second", &second)] {
         let feet = s.feet();
         let (lat, lon) = landed.coordinates_of(feet.x.floor() as i32, feet.z.floor() as i32).expect("a planet");

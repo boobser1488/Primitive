@@ -720,3 +720,64 @@ fn a_world_rebuilt_from_its_origin_is_the_same_world_and_needs_no_search() {
     assert!(took < std::time::Duration::from_millis(200), "a client built its generator from Welcome in {took:?}");
     assert_eq!(welcomed.planet_origin(), (3_000_000, 1_000_000));
 }
+
+/// **A new planet world's date line falls on a chunk edge, and every chunk
+/// over it comes back to the client where the client asked for it.**
+///
+/// Written when the date-line scenarios went red the day worlds without a
+/// folder were cut by `laid_new`, and a hole at the line in every new
+/// planet world played with a friend was the suspicion: a cut whose west
+/// edge was not a whole chunk would make the chunk on the line two (see
+/// `Wrap::round`), and a lap or an origin off the chunk grid would send a
+/// chunk over the line back a lap from where it was asked. Neither is so,
+/// for any landing, on either copy of the line, from either side of it;
+/// what the scenarios had found was their own harness (`Scenario::
+/// stand_at`).
+#[test]
+fn a_new_worlds_date_line_is_on_a_chunk_edge_and_every_chunk_over_it_comes_back_where_it_was_asked() {
+    use crate::protocol::{ClientMessage, ServerMessage};
+    let (size_x, size_z) = (CHUNK_SIZE_X as i32, CHUNK_SIZE_Z as i32);
+    let landings = [None, Some((0.0, 0.0)), Some((45.0, 170.0)), Some((-30.0, -179.95)), Some((61.3, 179.97)), Some((-12.0, 100.0))];
+    let small = [1, 7, 4242, 2126954344].into_iter().flat_map(|seed| landings.map(|landing| (seed, PlanetSize::Small, landing)));
+    let cuts = small.chain([(2126954344, PlanetSize::Earth, Some((70.4, 81.4))), (2126954344, PlanetSize::Medium, None)]);
+    for (seed, size, landing) in cuts {
+        let gen = WorldGen::laid_new(seed, Preset::Normal, Zone::Temperate, Scale::Planet, size, landing);
+        let (ox, oz) = gen.planet_origin();
+        let what = format!("seed {seed}, {size:?}, landing {landing:?}, cut at {ox},{oz}");
+        assert_eq!(ox.rem_euclid(size_x), 0, "{what}: the cut's column is not on a chunk edge");
+        assert_eq!(oz.rem_euclid(size_z), 0, "{what}: the cut's row is not on a chunk edge");
+        let wrap = gen.wrap();
+        let lap = wrap.circumference().expect("a planet");
+        assert_eq!(lap.rem_euclid(size_x), 0, "{what}: a lap of {lap} is not whole chunks");
+        // The server's range begins at the generator's own seam, not at a
+        // chunk edge rounded to somewhere near it.
+        assert_eq!(wrap.west(), -ox, "{what}: the date line is not where the planet's seam is");
+        let (west, east) = (wrap.west() / size_x, (wrap.west() + lap) / size_x);
+        // A player either side of the line, at either end of the range --
+        // the client keeps its x as it walked it -- and every chunk a
+        // client four chunks out would ask for.
+        for line in [wrap.west(), wrap.west() + lap] {
+            for feet in [line - 20, line - 1, line, line + 20] {
+                let here = feet.div_euclid(size_x);
+                let asked: Vec<ChunkPos> = (here - 4..=here + 4).map(|cx| ChunkPos::new(cx, 0)).collect();
+                let mut request = ClientMessage::RequestChunks(asked.clone());
+                request.wrap_into(wrap);
+                let ClientMessage::RequestChunks(served) = request else { unreachable!("a request is a request") };
+                for (asked, served) in asked.iter().zip(&served) {
+                    assert!(
+                        (west..east).contains(&served.x),
+                        "{what}: chunk {asked:?} was served as {served:?}, outside the server's range {west}..{east}"
+                    );
+                    let mut answer = ServerMessage::ChunkData(std::sync::Arc::new(Chunk { pos: *served, blocks: Vec::new() }));
+                    answer.unwrap_near(wrap, f64::from(feet) + 0.5);
+                    let ServerMessage::ChunkData(chunk) = answer else { unreachable!("an answer is an answer") };
+                    assert_eq!(
+                        chunk.pos, *asked,
+                        "{what}: a player at {feet} asked for {asked:?}, was served {served:?}, and was handed it at {:?}",
+                        chunk.pos
+                    );
+                }
+            }
+        }
+    }
+}

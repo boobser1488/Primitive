@@ -1632,9 +1632,17 @@ fn laid_planet(
     let gen = match stored {
         Some(origin) => WorldGen::with_origin(seed, preset, zone, Scale::Planet, size, origin),
         None => {
-            // A server with no folder at all -- a test's, a scenario's --
-            // keeps the search every test of it was written against.
-            let saved_before = dir.is_none_or(|d| d.join("players.bin").exists() || d.join("edits.bin").exists());
+            // **A server with no folder at all -- a test's, a scenario's --
+            // is a world made now**, and is cut the way a new world is.
+            // It used to keep the old search, because the date-line
+            // scenarios went red under the new one and nobody had found
+            // why; that left every scenario playing a cut no new world
+            // has. The why was the harness's, not the game's: the new cut
+            // put the line past half a lap from the spawn, and a teleport
+            // lands on the copy nearest the player (see `Scenario::
+            // stand_at`). One path for both, so what the scenarios play
+            // is what a friend joining a new planet world gets.
+            let saved_before = dir.is_some_and(|d| d.join("players.bin").exists() || d.join("edits.bin").exists());
             let gen = if saved_before {
                 WorldGen::with_planet_landed(seed, preset, zone, Scale::Planet, size, landing)
             } else {
@@ -1748,6 +1756,18 @@ mod origin_tests {
         assert_eq!(gen.origin(), old.origin());
         assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(old.origin()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_with_no_folder_cuts_its_world_the_way_a_new_world_is_cut() {
+        // What every scenario plays has to be what a friend joining a new
+        // planet world gets; the old search here hid the cut new worlds have
+        // from every test of the date line.
+        for landing in [None, Some((-12.0, 100.0))] {
+            let (gen, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, None);
+            let new = WorldGen::laid_new(7, Preset::Normal, Zone::Temperate, primitive_shared::worldgen::Scale::Planet, PlanetSize::Small, landing);
+            assert_eq!(gen.origin(), new.origin(), "landing {landing:?}");
+        }
     }
 
     #[test]
