@@ -2421,6 +2421,17 @@ pub const RECIPES: &[Recipe] = &[
         returns: &[],
         failure: 0.0,
     },
+    // **A prickly pear's pad on the embers**: the fire takes the spines off
+    // and makes the pad a meal (`opuntia`). The same pad pushed into sand is a
+    // new plant, and this recipe is what makes cutting one a choice.
+    Recipe {
+        name: "roast a pad",
+        inputs: &[(crate::types::BLOCK_CACTUS, 1)],
+        output: (crate::types::BLOCK_ROASTED_PAD, 1),
+        station: Station::Heat,
+        returns: &[],
+        failure: 0.0,
+    },
 
     // ---- what a wound is dressed with ----
     //

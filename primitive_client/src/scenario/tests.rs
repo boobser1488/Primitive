@@ -5980,6 +5980,116 @@ fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_sam
     );
 }
 
+/// **A prickly pear, for two players** (`opuntia`): the host picks the fruit
+/// off a clump in fruit with a bare hand -- three fruit in the pack, a prick
+/// for it, and the clump left standing bare, which the friend sees; the friend
+/// cuts it with a knife -- its pads and no prick; and a pad set on the sand is
+/// a cutting for both. Written before the clump could be picked at all: the
+/// column was broken or nothing.
+#[test]
+fn two_players_see_a_prickly_pear_picked_cut_and_planted_the_same() {
+    use primitive_shared::opuntia::{at_stage, Stage, CUTTING, FRUIT_ON_A_CLUMP};
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let clump = (x0 + 3, g + 1, z);
+    let bed = (x0 + 3, g + 1, z + 2);
+    for (x, _, zz) in [clump, bed] {
+        host.server().place_block(x, g, zz, t::BLOCK_SAND);
+        host.server().place_block(x, g + 1, zz, t::BLOCK_AIR);
+    }
+    host.server().place_block(clump.0, clump.1, clump.2, at_stage(Stage::Fruiting));
+    host.stand_at(feet_on(x0 + 1, z));
+    friend.stand_at(feet_on(x0 + 5, z + 1));
+    assert!(
+        host.until_both(&mut friend, 8.0, |h, f| [h, f].iter().all(|p| p.block(clump) == Some(at_stage(Stage::Fruiting)))),
+        "the clump in fruit never reached both players"
+    );
+    // The middle of the first pad, which stands on the middle of the cell's
+    // floor whichever way the cell turns the clump.
+    let heart = DVec3::new(f64::from(clump.0) + 0.5, f64::from(clump.1) + 0.3, f64::from(clump.2) + 0.5);
+    host.shot("opuntia_scenario_before");
+
+    // The host picks with a bare hand: the fruit, a prick, and the clump bare.
+    let health = host.health;
+    host.look_at(heart);
+    assert_eq!(host.aimed().map(|(cell, _)| cell), Some(clump), "the host is not aiming at the clump");
+    host.use_aimed();
+    assert!(
+        host.until_both(&mut friend, 4.0, |h, f| [h, f].iter().all(|p| p.block(clump) == Some(at_stage(Stage::Grown)))),
+        "the clump was not left standing bare for both: host {:?}, friend {:?}",
+        host.block(clump),
+        friend.block(clump)
+    );
+    assert!(
+        host.until(3.0, |h| h.inventory.count(t::BLOCK_PRICKLY_PEAR) == u32::from(FRUIT_ON_A_CLUMP)),
+        "picked {} fruit, not {FRUIT_ON_A_CLUMP}",
+        host.inventory.count(t::BLOCK_PRICKLY_PEAR)
+    );
+    assert!(host.until(3.0, |h| h.health < health), "a bare hand picked a prickly pear and was not pricked");
+    host.shot("opuntia_scenario_picked");
+
+    // The friend cuts it with a knife: its pads, and no prick.
+    friend.give(t::BLOCK_FLINT_KNIFE, 1);
+    friend.select(t::BLOCK_FLINT_KNIFE);
+    // A step off, inside the reach a drop is picked up from.
+    friend.stand_at(feet_on(clump.0 + 1, clump.2));
+    let friends_health = friend.health;
+    friend.look_at(heart);
+    friend.input.breaking = true;
+    let cut = friend.until_both(&mut host, 8.0, |f, h| f.block(clump) == Some(t::BLOCK_AIR) && h.block(clump) == Some(t::BLOCK_AIR));
+    friend.input.breaking = false;
+    assert!(cut, "the friend never cut the clump: {:?}", friend.block(clump));
+    assert!(friend.until(4.0, |f| f.inventory.count(t::BLOCK_CACTUS) == 3), "a grown clump cut gave {} pads, not three", friend.inventory.count(t::BLOCK_CACTUS));
+    assert!(friend.health >= friends_health, "a knife was pricked: {friends_health} -> {}", friend.health);
+
+    // ...and plants one: a cutting in the sand, for both.
+    friend.select(t::BLOCK_CACTUS);
+    friend.stand_at(feet_on(bed.0 + 2, bed.2));
+    friend.look_at_face((bed.0, bed.1 - 1, bed.2), (0, 1, 0));
+    friend.use_aimed();
+    assert!(
+        friend.until_both(&mut host, 4.0, |f, h| f.block(bed) == Some(CUTTING) && h.block(bed) == Some(CUTTING)),
+        "the pad did not go in as a cutting: friend {:?}, host {:?}",
+        friend.block(bed),
+        host.block(bed)
+    );
+    assert_eq!(friend.inventory.count(t::BLOCK_CACTUS), 2, "planting a pad did not spend one");
+
+    // **A stand cut at its foot drops everything it held**: the clump in
+    // fruit on top comes down with the one it stood on, as its pads and its
+    // fruit -- not a harvest deleted by cutting low.
+    let foot = (x0 + 3, g + 1, z - 2);
+    let top = (foot.0, foot.1 + 1, foot.2);
+    host.server().place_block(foot.0, g, foot.2, t::BLOCK_SAND);
+    host.server().place_block(foot.0, foot.1, foot.2, at_stage(Stage::Grown));
+    host.server().place_block(top.0, top.1, top.2, at_stage(Stage::Fruiting));
+    assert!(
+        friend.until_both(&mut host, 4.0, |f, h| [f, h].iter().all(|p| p.block(top) == Some(at_stage(Stage::Fruiting)))),
+        "the stand never reached both players"
+    );
+    friend.stand_at(feet_on(foot.0 + 1, foot.2));
+    let (pads, fruit) = (friend.inventory.count(t::BLOCK_CACTUS), friend.inventory.count(t::BLOCK_PRICKLY_PEAR));
+    friend.look_at(DVec3::new(f64::from(foot.0) + 0.5, f64::from(foot.1) + 0.3, f64::from(foot.2) + 0.5));
+    friend.input.breaking = true;
+    let felled = friend.until_both(&mut host, 8.0, |f, h| {
+        [f, h].iter().all(|p| p.block(foot) == Some(t::BLOCK_AIR) && p.block(top) == Some(t::BLOCK_AIR))
+    });
+    friend.input.breaking = false;
+    assert!(felled, "the stand was not taken whole: foot {:?}, top {:?}", host.block(foot), host.block(top));
+    assert!(
+        friend.until(6.0, |f| f.inventory.count(t::BLOCK_CACTUS) == pads + 6
+            && f.inventory.count(t::BLOCK_PRICKLY_PEAR) == fruit + u32::from(FRUIT_ON_A_CLUMP)),
+        "cutting the foot of a stand gave {} pads and {} fruit, not six and {FRUIT_ON_A_CLUMP}",
+        friend.inventory.count(t::BLOCK_CACTUS) - pads,
+        friend.inventory.count(t::BLOCK_PRICKLY_PEAR) - fruit
+    );
+    no_corrections(&host);
+    no_corrections(&friend);
+}
+
 #[test]
 fn two_players_see_the_same_mown_turf_the_same_dug_up_plant_and_the_same_pot_growing() {
     use primitive_shared::garden::potted_contents;

@@ -938,6 +938,11 @@ async fn read_loop(
                 global_z,
                 block_id,
             } => {
+                // **A pad goes in as a cutting, whatever stage was named**
+                // (`opuntia::as_planted`): the stage is the one thing a
+                // placement may not choose, and a client that named a clump
+                // in fruit would be planting a harvest.
+                let block_id = primitive_shared::opuntia::as_planted(block_id);
                 let verdict = {
                     let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                     state

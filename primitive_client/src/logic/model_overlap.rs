@@ -214,6 +214,19 @@ pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
             build(format!("dripstone {block:#x}"), &mut |v, i| mesh::dripstone_block([0.0; 3], block, &layers, 0x0F, v, i));
         }
     }
+    // Every stage of a prickly pear, with a clump on it and without, in cells
+    // turned every way: the pads are joined edge to edge so that none of
+    // them shares a plane with another (`opuntia::pads`).
+    for stage in primitive_shared::opuntia::Stage::ALL {
+        for place in [(true, false), (true, true), (false, false), (false, true)] {
+            for cell in [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (0, 0, 5), (7, 3, 1)] {
+                let block = primitive_shared::opuntia::at_stage(stage);
+                build(format!("prickly pear {stage:?} {place:?} at {cell:?}"), &mut |v, i| {
+                    mesh::opuntia_block([0.0; 3], block, cell, place, &layers, 0x0F, v, i)
+                });
+            }
+        }
+    }
     for (joins, what) in [
         ([Some(16), Some(16), Some(2), Some(2), Some(2), Some(2)], "a trunk with four twigs"),
         ([None, None, Some(4), Some(4), Some(4), None], "a limb with a fork"),
