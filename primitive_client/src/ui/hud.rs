@@ -39,34 +39,63 @@ const SEGMENTS: usize = 10;
 /// a hair wider than the gauge they hang beneath.
 const BAR_EDGE_WIDTH: f32 = 0.0035;
 
-/// Width of every gauge here: **the hotbar's, exactly.**
-///
-/// It used to be `0.46`, a hair under half of this, and every strip in
-/// this file was that wide. The stack then had to be centred against
-/// the hotbar by hand -- and even centred correctly it read as a small
-/// thing floating over a wide one, with half the bar's width carrying
-/// nothing at all. The player's own words for the fix: put the strips
-/// over *all* the quick slots.
-///
-/// The hairline is taken off both ends rather than added to them,
-/// because [`Painter::border`](widgets::Painter::border) draws outside
-/// the rectangle it is given: a track spanning `LEFT..RIGHT` would be
-/// bordered from `LEFT - 0.0035` to `RIGHT + 0.0035` and the gauges
-/// would hang a hairline off each end of the thing they are drawn
-/// over. This way what a player sees ends exactly where the bar ends.
-const BAR_WIDTH: f32 =
-    crate::ui::hotbar::RIGHT - crate::ui::hotbar::LEFT - 2.0 * BAR_EDGE_WIDTH;
+// ---- the gauges' own panel ----
+//
+// **The meters are a block of their own now, beside the belt and not on
+// it.** "Сделай HUD больше, а то предметы немного не влазят в рамку,
+// полоски характеристик перенеси вправо и сделай для них отдельный блок
+// интерфейса." They were a stack exactly as wide as the hotbar, hung over
+// it -- which made the belt and six meters one tall tower in the middle of
+// the bottom edge, and left the belt no room to grow: every hundredth the
+// slots took was a hundredth the meters' columns of marks had to find
+// above them. Three ways were weighed:
+//
+// * **Keep the stack, shrink it** -- the belt grows, the tower gets
+//   taller and narrower over it, and still covers the middle of the view.
+// * **Lay each meter out by hand at its new place** -- every function
+//   below names `BAR_LEFT` and the bands, and a second set of numbers
+//   beside the first is two layouts that can disagree.
+// * **One panel, the stack inside it, moved as a whole** (chosen). The
+//   meters are still authored against one floor and one left edge, so
+//   every relation the tests hold them to -- no meter on another, marks
+//   clear of each other, the degrees inside their gap -- holds inside the
+//   panel unchanged; where the panel *is* is decided once
+//   (`gauge_panel`), by the style sheet (`hud.gauges`) and by the glass.
+//
+// The panel sits to the right of the belt, its floor level with the
+// belt's, on a desktop -- and in the top-left corner on a phone, because
+// the bottom right of a phone is the thumbs' (`settings::TouchLayout`):
+// at 1280x720 at the default interface size there are 160 pixels between
+// the belt and JUMP, and the meters need twice that. See
+// `the_gauge_panel_is_clear_of_every_thumb_button_on_both_phones`.
 
-/// Left edge of every gauge.
+/// Air between the edge of the gauge panel and anything drawn in it.
+const PANEL_PAD: f32 = 0.016;
+/// Air between the belt's backdrop and the panel beside it.
+const PANEL_GAP: f32 = 0.030;
+/// The panel's left edge where it is authored: right of the belt.
+const PANEL_LEFT: f32 = crate::ui::hotbar::RIGHT + PANEL_GAP;
+/// ...and its floor: the belt's own, backdrop included, so the two
+/// blocks stand on one line.
+const PANEL_BOTTOM: f32 = crate::ui::hotbar::BOTTOM - crate::ui::hotbar::PAD;
+
+/// Width of every gauge here.
 ///
-/// **Centring is no longer a calculation, which is the point.** This
-/// used to be `-ASSEMBLY_WIDTH / 2.0` -- half the width of the gauge
-/// plus its figure, negated -- and before that it was a number picked
-/// by eye that put the whole cluster a sixth of the screen out past the
-/// left end of the bar. A stack that is exactly as wide as the hotbar
-/// starts where the hotbar starts and cannot be off centre unless the
-/// hotbar is.
-const BAR_LEFT: f32 = crate::ui::hotbar::LEFT + BAR_EDGE_WIDTH;
+/// It was the hotbar's, exactly, while the meters hung over the hotbar --
+/// "put the strips over *all* the quick slots" -- and that tied the
+/// meters' length to the belt's: a belt grown to hold its pictures made
+/// every meter longer with it, for nothing. In a panel of their own they
+/// are as long as a health gauge of ten segments and its figure need to
+/// read at a glance, and no longer.
+const BAR_WIDTH: f32 = 0.56;
+
+/// Left edge of every gauge: inside the panel, past the column of marks
+/// that labels each meter (`band_icon`).
+const BAR_LEFT: f32 = PANEL_LEFT + PANEL_PAD + ICON_SIZE + ICON_GAP;
+
+/// The right edge of the panel: the meters, and room after the health
+/// gauge for the two marks a wounded body carries (`wound_marks`).
+const PANEL_RIGHT: f32 = BAR_LEFT + BAR_WIDTH + 2.0 * (ICON_GAP + ICON_SIZE) + PANEL_PAD;
 
 const BAR_HEIGHT: f32 = 0.034;
 /// Gap between segments, as a fraction of one segment's pitch.
@@ -136,11 +165,12 @@ const READOUT_WELL: [f32; 4] = [0.05, 0.05, 0.06, 1.0];
 // now they fit it exactly. All three are relations between constants,
 // which makes the build the right place for them to fail rather than
 // the test suite -- the same argument `hotbar` makes about its own two.
-const _: () = assert!(BAR_LEFT - BAR_EDGE_WIDTH >= crate::ui::hotbar::LEFT - 1e-6);
-// The figures included -- the marks alone fitting says nothing about
-// whether the number at the end hangs off it.
-const _: () =
-    assert!(BAR_LEFT + BAR_WIDTH + BAR_EDGE_WIDTH <= crate::ui::hotbar::RIGHT + 1e-6);
+//
+// They are about the panel now: the meters start past its column of
+// marks and end inside it, the figures included -- the marks alone
+// fitting says nothing about whether the number at the end hangs off it.
+const _: () = assert!(BAR_LEFT - ICON_SIZE - ICON_GAP >= PANEL_LEFT + PANEL_PAD - 1e-6);
+const _: () = assert!(BAR_LEFT + BAR_WIDTH + BAR_EDGE_WIDTH <= PANEL_RIGHT - PANEL_PAD + 1e-6);
 // ...and the readout column cannot be allowed to eat the meter.
 const _: () = assert!(METER_SPAN > BAR_WIDTH / 2.0);
 /// Where the health gauge sits, and with it everything else here.
@@ -290,12 +320,14 @@ const fn band_above(n: usize) -> (f32, f32) {
     (bottom, bottom + STAMINA_HEIGHT)
 }
 
-/// The top of the hotbar, which is the floor nothing may cross.
+/// The floor of the stack, which nothing it draws may cross.
 ///
-/// The bar's own figure, backdrop and all -- see [`hotbar::TOP`]. Taken
-/// from there rather than written down again here, because the version
-/// written down again here is the one that was wrong.
-const HOTBAR_TOP: f32 = crate::ui::hotbar::TOP;
+/// It was the top of the hotbar while the stack stood on the hotbar
+/// (see [`hotbar::TOP`] for the story of the version written down twice).
+/// It is the panel's floor now, inside its pad: [`CLEARANCE`] above this
+/// is where the lowest strip begins, and that is `PANEL_PAD` above the
+/// panel's edge.
+const HOTBAR_TOP: f32 = PANEL_BOTTOM + PANEL_PAD - CLEARANCE;
 
 /// How many strips hang under the health gauge.
 ///
@@ -601,6 +633,57 @@ const _: () = assert!(TEMP_WELL_PROUD < STAMINA_GAP);
 /// from a number somebody once looked at, which is what
 /// [`NOTICE_Y`] used to do.
 const STACK_TOP: f32 = band_above(BANDS_ABOVE - 1).1 + TEMP_WELL_PROUD;
+
+/// The gauge panel as it is authored: right of the belt, round the
+/// whole stack. Everything in it is drawn here and moved as one.
+pub const GAUGE_PANEL: Rect = Rect { x0: PANEL_LEFT, y0: PANEL_BOTTOM, x1: PANEL_RIGHT, y1: STACK_TOP + PANEL_PAD };
+
+/// How far in from the corner of the glass the panel stands on a phone.
+const PHONE_CORNER: f32 = 0.04;
+
+/// Where the gauge panel is on this screen, in the interface's own space
+/// before INTERFACE SIZE, and the point INTERFACE SIZE grows it about.
+/// `None` for the rectangle when the style sheet hides it.
+///
+/// **On a desktop, where it is authored**, grown about the bottom of the
+/// screen with the belt beside it, so the two stay side by side at every
+/// size. **On a phone, in the top-left corner**, grown about that corner:
+/// the bottom right is the thumbs' (see the note at `PANEL_PAD`), the
+/// bottom left the stick's, the top right the wheel and the map, and the
+/// top middle the sail and the compass.
+///
+/// Then the style sheet's `hud.gauges`, through `style::place`, which is
+/// what the interface editor drags: one answer for where it is drawn and
+/// where it is outlined.
+pub fn gauge_panel(aspect: f32, touch: bool) -> (Option<Rect>, (f32, f32)) {
+    let (base, anchor) = if touch {
+        let (w, h) = (GAUGE_PANEL.width(), GAUGE_PANEL.height());
+        let (x0, y1) = (-aspect + PHONE_CORNER, 1.0 - PHONE_CORNER);
+        (Rect::new(x0, y1 - h, x0 + w, y1), (-aspect, 1.0))
+    } else {
+        (GAUGE_PANEL, widgets::anchor::BOTTOM(aspect))
+    };
+    crate::ui::style::set_scope("hud");
+    let at = crate::ui::style::place("gauges", base);
+    crate::ui::style::set_scope("");
+    (at, anchor)
+}
+
+/// Where the panel's pixels are on a screen of `width` x `height` at
+/// interface size `scale`: [`gauge_panel`], grown the way the frame grows
+/// it. In pixels, y down, as `platform::touch::Layout` places the thumbs.
+#[cfg(test)]
+pub fn gauge_panel_pixels(width: u32, height: u32, scale: f32, touch: bool) -> Option<Rect> {
+    let aspect = width as f32 / height as f32;
+    let (at, (ax, ay)) = gauge_panel(aspect, touch);
+    let at = at?;
+    let grow = |x: f32, y: f32| (ax + (x - ax) * scale, ay + (y - ay) * scale);
+    let (x0, y0) = grow(at.x0, at.y0);
+    let (x1, y1) = grow(at.x1, at.y1);
+    let px = |x: f32| (x + aspect) / (2.0 * aspect) * width as f32;
+    let py = |y: f32| (1.0 - y) / 2.0 * height as f32;
+    Some(Rect::new(px(x0), py(y1), px(x1), py(y0)))
+}
 const STAMINA_TRACK: [f32; 4] = [0.05, 0.05, 0.06, 0.85];
 
 // ---- one hue per meter ----
@@ -2180,6 +2263,7 @@ pub fn build(
         notice,
         &mut attention,
         std::time::Instant::now(),
+        16.0 / 9.0,
         &mut out,
     );
     out
@@ -2202,8 +2286,9 @@ pub fn build_into(
     notice: Option<(&str, f32)>,
     attention: &mut Attention,
     now: std::time::Instant,
+    aspect: f32,
     out: &mut Vec<HotbarVertex>,
-) {
+) -> GaugesDrawn {
     // The counts belong to the hotbar rather than to the gauges: they
     // say what is in a slot, and a slot the player is about to spend
     // does not become less interesting because nobody is bleeding.
@@ -2224,9 +2309,27 @@ pub fn build_into(
             body,
         ),
     );
-    if alpha > 0.0 {
-        let from = out.len();
+    // A refusal is not a gauge. It is the game answering something the
+    // player just did, it is on screen for three seconds, and fading it
+    // on a rule about *health* would be the game deciding a player who
+    // is well does not need to be told why their craft failed.
+    if let Some((text, fade)) = notice {
         let mut painter = Painter::onto(font, std::mem::take(out));
+        self::notice(&mut painter, text, fade);
+        *out = painter.into_vertices();
+    }
+
+    // The gauges last, so they are one run of vertices at the end that
+    // the frame can grow about their own corner (`GaugesDrawn`).
+    let (placed, anchor) = gauge_panel(aspect, widgets::touch_layout());
+    let from = out.len();
+    if let (true, Some(at)) = (alpha > 0.0, placed) {
+        let mut painter = Painter::onto(font, std::mem::take(out));
+        // The belt's own backdrop, so the two blocks read as one
+        // interface: the same picture, the same tint, the same tiling.
+        if !painter.nine(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::BACKDROP, Some(widgets::FIELD_TILE)) {
+            painter.quad(GAUGE_PANEL, crate::ui::hotbar::BACKDROP);
+        }
         health_bar(&mut painter, health, max_health, recent_health);
         stamina_bar(&mut painter, stamina, exhausted);
         nourishment_bar(&mut painter, nourishment);
@@ -2240,17 +2343,23 @@ pub fn build_into(
         alarms(&mut painter, nourishment, breath, body, now);
         *out = painter.into_vertices();
         fade_from(&mut out[from..], alpha);
+        // Authored at `GAUGE_PANEL`, drawn where `gauge_panel` says.
+        let (dx, dy) = (at.x0 - GAUGE_PANEL.x0, at.y0 - GAUGE_PANEL.y0);
+        for v in &mut out[from..] {
+            v.position[0] += dx;
+            v.position[1] += dy;
+        }
     }
+    GaugesDrawn { range: from..out.len(), anchor }
+}
 
-    // A refusal is not a gauge. It is the game answering something the
-    // player just did, it is on screen for three seconds, and fading it
-    // on a rule about *health* would be the game deciding a player who
-    // is well does not need to be told why their craft failed.
-    if let Some((text, fade)) = notice {
-        let mut painter = Painter::onto(font, std::mem::take(out));
-        self::notice(&mut painter, text, fade);
-        *out = painter.into_vertices();
-    }
+/// The gauges' run of vertices at the end of what [`build_into`] wrote, and
+/// the point the frame grows them about. Everything before them is the
+/// belt's and grows about the bottom of the screen; the panel grows about
+/// its own corner (`gauge_panel`), which on a phone is not the bottom.
+pub struct GaugesDrawn {
+    pub range: std::ops::Range<usize>,
+    pub anchor: (f32, f32),
 }
 
 // ---- alarms ----
@@ -2347,7 +2456,11 @@ const NOTICE_CLEARANCE: f32 = 0.024;
 /// scale. The guard test did not catch it because all it knew was that
 /// the notice had to be above the hotbar and below the crosshair, and
 /// it was both.
-const NOTICE_Y: f32 = STACK_TOP + NOTICE_CLEARANCE + NOTICE_HALF_HEIGHT;
+///
+/// **Over the belt again**, now that the gauges are a panel beside it
+/// (`gauge_panel`): what stands between the belt and the crosshair is
+/// this and the first minute's line, and nothing else.
+const NOTICE_Y: f32 = crate::ui::hotbar::TOP + NOTICE_CLEARANCE + NOTICE_HALF_HEIGHT;
 const NOTICE_BG: [f32; 4] = [0.10, 0.04, 0.05, 0.88];
 const NOTICE_EDGE: [f32; 4] = [0.85, 0.35, 0.30, 0.95];
 
@@ -2710,16 +2823,14 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_sits_above_the_hotbar_and_on_screen() {
+    fn the_health_bar_sits_inside_its_panel_and_on_screen() {
         let mut p = painter();
         health_bar(&mut p, 20.0, 20.0, 20.0);
         let (lo, hi) = vertical_extent(&p.vertices);
-        assert!(lo > BOTTOM + SLOT, "the bar overlaps the hotbar");
+        assert!(lo > GAUGE_PANEL.y0 && hi < GAUGE_PANEL.y1, "the bar spans {lo}..{hi}, outside its panel {GAUGE_PANEL:?}");
         assert!(hi < 1.0 && lo > -1.0, "the bar runs off the screen");
         let (left, right) = total_extent(&p.vertices);
-        // Authored as if the window were square, so a square window is
-        // the worst case for running off the sides.
-        assert!(left > -1.0 && right < 1.0, "the gauge runs from {left} to {right}");
+        assert!(left > GAUGE_PANEL.x0 && right < GAUGE_PANEL.x1, "the gauge runs from {left} to {right}");
     }
 
     #[test]
@@ -2857,9 +2968,9 @@ mod tests {
         let widest = widgets::ink_width("-12C", TEMP_TEXT_SCALE);
         let ends_at = READOUT_LEFT + READOUT_PAD + widest;
         assert!(
-            ends_at <= crate::ui::hotbar::RIGHT,
-            "the reading ends at {ends_at}, past the bar's {}",
-            crate::ui::hotbar::RIGHT,
+            ends_at <= GAUGE_PANEL.x1 - PANEL_PAD,
+            "the reading ends at {ends_at}, past the panel's {}",
+            GAUGE_PANEL.x1 - PANEL_PAD,
         );
         // ...and the scale itself keeps out of the column. Drawn, not
         // reasoned about: the hot end of the track is exactly where the
@@ -3014,35 +3125,77 @@ mod tests {
         }
     }
 
-    /// The gauges are centred on the bar they hang over.
+    /// The gauges' panel stands beside the belt, on its floor, and on the
+    /// screen.
     ///
-    /// **They were not, and it was the first thing anyone noticed.**
-    /// The gauge sat against the hotbar's left edge with the figure
-    /// beside it, so the middle of the assembly landed at `-0.2345`
-    /// while the bar's middle was zero: a quarter of the bar's width
-    /// out, with the right half of it empty. The whole display read as
-    /// slid to one side.
-    ///
-    /// Now it is centred by being the same width, which is a stronger
-    /// property than the one this used to check: a stack the width of
-    /// the bar is centred on it *and* covers it, and the old one could
-    /// be centred while covering half.
+    /// It replaces `the_gauges_are_centred_on_the_hotbar`, which held the
+    /// meters to the bar they hung over: "полоски характеристик перенеси
+    /// вправо и сделай для них отдельный блок". A panel that touched the
+    /// belt would read as the belt grown a wing; one off its floor as a
+    /// thing floating. And it has to be on a 4:3 window at INTERFACE SIZE
+    /// 1, the narrowest a desktop gets -- authored in a space whose width
+    /// is the aspect, and grown about the bottom middle with the belt.
     #[test]
-    fn the_gauges_are_centred_on_the_hotbar() {
+    fn the_gauge_panel_stands_beside_the_belt_on_its_floor() {
         use crate::ui::hotbar;
-        let bar_middle = (hotbar::LEFT + hotbar::RIGHT) / 2.0;
-        let stack_middle = BAR_LEFT + BAR_WIDTH / 2.0;
-        assert!(
-            (stack_middle - bar_middle).abs() < 0.001,
-            "the gauges sit at {stack_middle} over a bar centred on {bar_middle}",
-        );
-        // ...and reach both ends of it, hairline included.
-        let drawn = BAR_WIDTH + 2.0 * BAR_EDGE_WIDTH;
-        let bar = hotbar::RIGHT - hotbar::LEFT;
-        assert!(
-            (drawn - bar).abs() < 0.001,
-            "the gauges are {drawn} wide over a bar {bar} wide",
-        );
+        assert!(GAUGE_PANEL.x0 >= hotbar::RIGHT + 0.02, "the panel at {} touches the belt ending at {}", GAUGE_PANEL.x0, hotbar::RIGHT);
+        assert!((GAUGE_PANEL.y0 - (hotbar::BOTTOM - hotbar::PAD)).abs() < 1e-6, "the panel stands at {}, the belt at {}", GAUGE_PANEL.y0, hotbar::BOTTOM - hotbar::PAD);
+        assert!(GAUGE_PANEL.x1 < 4.0 / 3.0, "the panel ends at {}, off a 4:3 window", GAUGE_PANEL.x1);
+        let (at, _) = gauge_panel(16.0 / 9.0, false);
+        assert_eq!(at, Some(GAUGE_PANEL), "a desktop with the shipped sheet moved the panel");
+    }
+
+    /// **On a phone the panel is clear of every thumb control**, the stick
+    /// and the belt, and on the glass -- at both phones the game is
+    /// checked on, at the sizes they are played at, with the wheel shut and
+    /// open. The bottom right of a phone is the thumbs', which is why the
+    /// panel is not there on one (`gauge_panel`); this is what says the
+    /// corner it went to instead is free.
+    #[test]
+    fn the_gauge_panel_is_clear_of_every_thumb_button_on_both_phones() {
+        use crate::platform::touch::Layout;
+        use crate::platform::Size;
+        use crate::ui::hotbar;
+        for (w, h) in [(1280u32, 720u32), (2400, 1080)] {
+            for scale in [1.0f32, 1.25, 1.5, 1.65] {
+                let panel = gauge_panel_pixels(w, h, scale, true).expect("the shipped sheet shows the gauges");
+                assert!(
+                    panel.x0 >= 0.0 && panel.y0 >= 0.0 && panel.x1 <= w as f32 && panel.y1 <= h as f32,
+                    "{w}x{h} at {scale}: the panel {panel:?} is off the glass"
+                );
+                // The belt, grown about the bottom middle as the frame grows it.
+                let per_unit = h as f32 / 2.0;
+                let half = hotbar::RIGHT * scale * per_unit;
+                let top = (1.0 - (-1.0 + (hotbar::TOP + 1.0) * scale)) * per_unit;
+                let belt = Rect::new(w as f32 / 2.0 - half, top, w as f32 / 2.0 + half, h as f32);
+                let clear = |a: &Rect, b: &Rect| a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0;
+                assert!(clear(&panel, &belt), "{w}x{h} at {scale}: the panel {panel:?} is on the belt {belt:?}");
+                for wheel_open in [false, true] {
+                    let layout = Layout::for_size(Size::new(w, h), crate::settings::TouchLayout::default(), scale, wheel_open);
+                    for (name, placed) in layout
+                        .buttons
+                        .iter()
+                        .filter(|b| b.shown)
+                        .map(|b| (format!("{:?}", b.emits), b))
+                        .chain([("stick".to_string(), &layout.stick)])
+                    {
+                        // The frame is drawn a little outside the box it is
+                        // pressed in (`frame_overhang`), so the drawn box.
+                        let over = frame_overhang(placed.half.0.min(placed.half.1));
+                        let drawn = Rect::new(
+                            placed.centre.0 - placed.half.0 - over,
+                            placed.centre.1 - placed.half.1 - over,
+                            placed.centre.0 + placed.half.0 + over,
+                            placed.centre.1 + placed.half.1 + over,
+                        );
+                        assert!(
+                            clear(&panel, &drawn),
+                            "{w}x{h} at {scale}, wheel open {wheel_open}: the gauges' panel {panel:?} is under {name} {drawn:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A figure stays inside the gap around its strip.
@@ -3146,6 +3299,7 @@ mod tests {
             None,
             attention,
             now,
+            16.0 / 9.0,
             &mut vertices,
         );
         vertices
@@ -3207,6 +3361,7 @@ mod tests {
                         None,
                         &mut attention,
                         moment(0),
+                        16.0 / 9.0,
                         &mut out,
                     );
                 })
@@ -3410,6 +3565,7 @@ mod tests {
             None,
             &mut Attention::default(),
             std::time::Instant::now(),
+            16.0 / 9.0,
             &mut vertices,
         );
         // Grown about the bottom of the glass, exactly as the frame
@@ -3545,6 +3701,7 @@ mod tests {
                 None,
                 &mut attention,
                 at,
+                16.0 / 9.0,
                 &mut vertices,
             );
         }
@@ -3602,7 +3759,7 @@ mod tests {
     /// and the stack is the bar. Nothing may start left of the bar and
     /// nothing may end right of it.
     #[test]
-    fn the_gauges_are_laid_out_against_the_hotbar() {
+    fn the_gauges_are_laid_out_inside_their_panel() {
         use crate::ui::hotbar;
         // That the *constants* line up is asserted at build time, beside
         // them. What this checks is that what is actually drawn stays
@@ -3624,6 +3781,7 @@ mod tests {
             None,
             &mut Attention::default(),
             std::time::Instant::now(),
+            16.0 / 9.0,
             &mut vertices,
         );
         let (lo, hi) = horizontal_extent(&vertices);
@@ -3634,17 +3792,10 @@ mod tests {
         // there is now a column of pictograms to the left of the
         // gauges; see `band_icon`. Written as the column rather than as
         // a slacker bound, so a mark that grew or wandered still fails.
-        let marks = ICON_GAP + ICON_SIZE;
-        assert!(
-            lo >= hotbar::LEFT - marks - 1e-6,
-            "something is drawn at {lo}, left of the marks beside the bar at {}",
-            hotbar::LEFT - marks
-        );
-        assert!(
-            hi <= hotbar::RIGHT + 1e-6,
-            "something is drawn at {hi}, past the right end of the bar at {}",
-            hotbar::RIGHT
-        );
+        // In the panel now, marks and all: the panel is the stack's edge.
+        let _ = hotbar::RIGHT;
+        assert!(lo >= GAUGE_PANEL.x0 - 1e-6, "something is drawn at {lo}, left of the panel at {}", GAUGE_PANEL.x0);
+        assert!(hi <= GAUGE_PANEL.x1 + 1e-6, "something is drawn at {hi}, past the panel's right edge at {}", GAUGE_PANEL.x1);
     }
 
     /// A phone's own aspect and interface size still put the stack on
@@ -3686,6 +3837,7 @@ mod tests {
             None,
             &mut Attention::default(),
             std::time::Instant::now(),
+            16.0 / 9.0,
             &mut vertices,
         );
         let (aspect, scale) = (2712.0_f32 / 1220.0, 1.65_f32);
@@ -4148,11 +4300,13 @@ mod tests {
     fn a_notice_is_not_printed_across_the_gauges() {
         let mut p = painter();
         notice(&mut p, "you are not carrying that", 1.0);
-        let (plate, _) = vertical_extent(&p.vertices);
-        assert!(
-            plate > STACK_TOP,
-            "the notice starts at {plate}, over gauges reaching {STACK_TOP}",
-        );
+        // The gauges are beside the belt now, so "not across them" is a
+        // question about both directions: the plate and the panel may
+        // share a row or a column, never both.
+        let (bottom, top) = vertical_extent(&p.vertices);
+        let (left, right) = total_extent(&p.vertices);
+        let apart = bottom >= GAUGE_PANEL.y1 || top <= GAUGE_PANEL.y0 || left >= GAUGE_PANEL.x1 || right <= GAUGE_PANEL.x0;
+        assert!(apart, "the notice spans {left}..{right} x {bottom}..{top}, over the gauges' panel {GAUGE_PANEL:?}");
     }
 
     /// **...and neither is the first minute's line**, which is the
@@ -4226,7 +4380,7 @@ mod tests {
             // The mark beside the gauge is the leftmost thing drawn --
             // see `the_gauges_are_laid_out_against_the_hotbar`.
             assert!(
-                left >= BAR_LEFT - ICON_GAP - ICON_SIZE - 0.01 && right < 1.0,
+                left >= BAR_LEFT - ICON_GAP - ICON_SIZE - 0.01 && right <= GAUGE_PANEL.x1,
                 "({current}, {max}) drew from {left} to {right}"
             );
         }

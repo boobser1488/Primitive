@@ -2486,8 +2486,27 @@ fn ui_audit_snapshot() {
                 Language::Russian => "возвращён: слишком далеко от мира",
                 _ => "moved back: too far from the world",
             };
-            v.extend(crate::ui::hud::build(font, 7.0, 20.0, 12.0, 0.2, false, 0.4, 0.15, poorly.body, &pack, Some((refusal, 1.0))));
-            scale_about(&mut v, anchor::BOTTOM(aspect), ui_scale());
+            // Grown as `frame::interface` grows it: the belt about the
+            // bottom, the gauges' panel about its own corner.
+            let gauges = crate::ui::hud::build_into(
+                font,
+                7.0,
+                20.0,
+                12.0,
+                0.2,
+                false,
+                0.4,
+                0.15,
+                poorly.body,
+                &pack,
+                Some((refusal, 1.0)),
+                &mut crate::ui::hud::Attention::default(),
+                std::time::Instant::now(),
+                aspect,
+                &mut v,
+            );
+            scale_about(&mut v[..gauges.range.start], anchor::BOTTOM(aspect), ui_scale());
+            scale_about(&mut v[gauges.range.clone()], gauges.anchor, ui_scale());
 
             let mut line = Painter::onto(font, Vec::new());
             crate::ui::hud::line_gauge(&mut line, Some(0.6), Some(0.8));

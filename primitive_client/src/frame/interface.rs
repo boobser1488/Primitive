@@ -231,7 +231,7 @@ pub fn build(
         );
         // Stack counts and the health bar sit on top of
         // the bar, so they are appended after it.
-        hud::build_into(
+        let gauges = hud::build_into(
             graphics.textures.font,
             health,
             max_health,
@@ -249,6 +249,7 @@ pub fn build(
             notice_drawn,
             hud_attention,
             now,
+            ui_aspect,
             ui_vertices,
         );
         // **The first minute**: one line over the belt,
@@ -275,8 +276,19 @@ pub fn build(
         // and upward -- the HUD is laid out against
         // `hotbar::BOTTOM` and would come apart from it
         // otherwise.
+        //
+        // ...all but the gauges, which are a panel of their own and grow
+        // about their own corner -- on a phone that is the top left, and
+        // grown about the bottom they would leave the screen. See
+        // `hud::gauge_panel`.
         widgets::scale_about(
-            &mut ui_vertices[bar_from..],
+            &mut ui_vertices[bar_from..gauges.range.start],
+            widgets::anchor::BOTTOM(ui_aspect),
+            ui_scale,
+        );
+        widgets::scale_about(&mut ui_vertices[gauges.range.clone()], gauges.anchor, ui_scale);
+        widgets::scale_about(
+            &mut ui_vertices[gauges.range.end..],
             widgets::anchor::BOTTOM(ui_aspect),
             ui_scale,
         );
