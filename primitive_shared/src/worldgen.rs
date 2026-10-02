@@ -1547,10 +1547,19 @@ pub use scale::Scale;
 /// climate the latitude and the ground make together, and the sand seas. See
 /// its module note.
 mod planet;
-pub use planet::{PlanetCell, PlanetMap, PlanetSize, WALKING_SPEED};
+pub use planet::{overview_colour, PlanetCell, PlanetMap, PlanetSize, WALKING_SPEED};
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod planet_tests;
+/// The planet's relief: ranges in chains, foothills, plains. See its module
+/// note.
+mod ranges;
+/// The planet's continents: one supercontinent, rifted and drifted apart.
+/// See its module note.
+mod plates;
+/// Its tests and its pictures, apart for `surface_metal_tests`' reason.
+#[cfg(test)]
+mod ranges_tests;
 /// Hill country and plain country, rivers that drain to the sea, relief that
 /// follows the rock: what `Scale::Landforms` adds over `Scale::Earth`. See
 /// its module note.
@@ -3698,7 +3707,7 @@ impl WorldGen {
         // of (`planet::POLAR_CHILL`); nought on a plane, so an older world's
         // temperature is the sum it always was.
         match self.lap {
-            Some(_) => (warmth - self.polar_chill(gz)).clamp(-1.0, 1.0),
+            Some(_) => (warmth - self.polar_chill(gx, gz)).clamp(-1.0, 1.0),
             None => warmth.clamp(-1.0, 1.0),
         }
     }
@@ -3828,16 +3837,16 @@ impl WorldGen {
         let inland = self.inland(gx, gz, basin);
         // The planet's own belts on a planet (`planet::PLANET_RAIN_BY_LATITUDE`
         // says why), the plane's everywhere else.
-        let belt = match self.lap {
-            Some(_) => along_latitude(&planet::PLANET_RAIN_BY_LATITUDE, self.degrees_north(gz)),
-            None => along_latitude(&RAIN_BY_LATITUDE, self.degrees_north(gz)),
+        let (belt, continentality) = match self.lap {
+            Some(_) => planet::rain_belt(self.degrees_north(gz)),
+            None => (along_latitude(&RAIN_BY_LATITUDE, self.degrees_north(gz)), CONTINENTALITY),
         };
         // **...and the rain shadow on a planet** (`planet::rain_shadow`): the
         // country behind a range from the prevailing wind is drier, its
         // windward slope wetter. Nought on a plane, and not asked there.
         match self.lap {
-            Some(_) => (rain + belt - CONTINENTALITY * inland - self.shadow_at(gx, gz)).clamp(-1.0, 1.0),
-            None => (rain + belt - CONTINENTALITY * inland).clamp(-1.0, 1.0),
+            Some(_) => (rain + belt - continentality * inland - self.shadow_at(gx, gz)).clamp(-1.0, 1.0),
+            None => (rain + belt - continentality * inland).clamp(-1.0, 1.0),
         }
     }
 
@@ -4386,7 +4395,7 @@ impl WorldGen {
         // river followed north would have cut a frozen trench across the cap
         // to the pole. It fades out over the cap's edge instead, as a river
         // reaching an ice sheet does. Nought on a plane.
-        let cap = self.polar_cap(gz);
+        let cap = self.polar_cap(gx, gz);
         let height = if cap > 0.0 { height + (land_height - height) * cap } else { height };
         (height.round() as i32).clamp(MIN_HEIGHT, MAX_HEIGHT)
     }
@@ -4444,9 +4453,26 @@ impl WorldGen {
         let highland = self.highland(gx, gz);
         let lean = self.unworn_lean(highland);
         let unworn = smoothstep(0.2 + lean, -0.45 + lean, erosion);
+        // **A planet's ranges** (`ranges`), and nothing in any other world:
+        // the chains the relief stands in, and how much of their massif and
+        // their foothills a column is in.
+        let ranged = self.planet_ranges(gx, gz, highland);
+        // On a planet the young ground is the ranges' own, and only a share
+        // of the erosion field's patches -- which turned the crease field on
+        // all over the land, and were the hills everywhere. See `ranges`.
+        let unworn = match ranged {
+            Some(r) => (ranges::OPEN_UNWORN * unworn).max(smoothstep(0.0, 0.25, r.massif)).max(0.7 * r.piedmont),
+            None => unworn,
+        };
         // **The landforms**, and nothing at all in an older world: hill or
-        // plain country, and how hard the rock wears. See `landforms`.
+        // plain country, and how hard the rock wears. See `landforms`. On a
+        // planet a range's foothills are neither: the downs and the steppe
+        // give way to the range as they near it.
         let (plain, hill) = self.landform(gx, gz, highland);
+        let (plain, hill) = match ranged {
+            Some(r) => (plain * (1.0 - r.piedmont), hill * (1.0 - r.piedmont)),
+            None => (plain, hill),
+        };
         let landformed = self.scale.landformed();
         let region = if landformed { self.rock_region(gx, gz) } else { 0.0 };
         // **Wider and taller together, or the world only gets flatter.**
@@ -4465,7 +4491,10 @@ impl WorldGen {
         // and a hundred and sixty on the crest of a mountain belt, under the
         // same ridge field -- so a high range is taller and exactly as far
         // between its ridges, which is what keeps its slopes a real range's.
-        let relief = self.ridges(gx, gz).powi(2) * self.relief_amplitude(highland) * land * unworn;
+        let relief = match ranged {
+            Some(r) => (r.height + self.belt_uplift(highland)) * land,
+            None => self.ridges(gx, gz).powi(2) * self.relief_amplitude(highland) * land * unworn,
+        };
 
         // Small-scale roughness, so a plain is not a plane -- but not at
         // the waterline, where ±2 blocks of noise is the difference
@@ -4514,6 +4543,14 @@ impl WorldGen {
             // lowering the ridges on soft rock; see `HARD_ROCK_GAIN`.)
             let relief = relief * Self::hardness(region) * (1.0 - 0.9 * plain) * (1.0 - 0.6 * hill);
             let hills = hills * (1.0 - 0.85 * plain) * (1.0 - 0.5 * hill);
+            // **The open country between the ranges is open**: half the
+            // small hills of the old country away from a range's foothills
+            // and out of hill country, so the plain a player walks out onto
+            // from a range is one (`ranges::OPEN_HILLS`).
+            let hills = match ranged {
+                Some(r) => hills * (ranges::OPEN_HILLS + (1.0 - ranges::OPEN_HILLS) * r.piedmont.max(hill)),
+                None => hills,
+            };
             let detail = detail * (1.0 - 0.8 * plain - 0.3 * hill);
             let rolling = self.rolling(gx, gz, highland) * (1.0 - 0.6 * plain);
             // **The grain**, which is what a worn country keeps when every
@@ -4641,7 +4678,7 @@ impl WorldGen {
         }
         let sand = self.sand_sea(gx, gz);
         if sand <= 0.0 {
-            return (self.under_the_ice(gz, ground), on_island);
+            return (self.under_the_ice(gx, gz, ground), on_island);
         }
         // **A sand sea buries the country it lies on**: the hills, the grain
         // and the roughness under it are smoothed toward the broad swell of
@@ -4653,7 +4690,7 @@ impl WorldGen {
         let smooth = base + self.rolling(gx, gz, highland) * land;
         let buried = ground + (smooth - ground) * planet::SAND_BURIES * sand.min(1.0);
         let dunes = self.dunes(gx, gz, sand) * land;
-        (self.under_the_ice(gz, buried + dunes), on_island)
+        (self.under_the_ice(gx, gz, buried + dunes), on_island)
     }
 
     /// The rivers, cut into the ground last: they win over whatever the
@@ -4876,7 +4913,7 @@ impl WorldGen {
         // Asked here and not only where the bowl is dug, because the column
         // tiles take their waterline from this too -- a lake refused only at
         // the dig is a lid of ice laid over undug snow. Nought on a plane.
-        if self.preset == Preset::Test || self.polar_cap(gz) > 0.0 {
+        if self.preset == Preset::Test || self.polar_cap(gx, gz) > 0.0 {
             return None;
         }
         // A wide lake first; no pond is ever let into its footprint, so a
@@ -5192,6 +5229,13 @@ impl WorldGen {
         if height > SEA_LEVEL + 2 {
             return self.land_biome(gx, gz, height);
         }
+        // **A floe is ice, not a beach.** The pack at the cap's edge
+        // (`planet::CAP_EDGE`) stands two blocks over the sea it floats on,
+        // which is a beach's height by the sea -- and every floe came out a
+        // strip of sand, a tan line ruled round both poles from orbit.
+        if height >= SEA_LEVEL && self.lap.is_some() && ranges::reworked() && self.polar_cap(gx, gz) > 0.5 {
+            return Biome::IceSheet;
+        }
         let by_the_sea =
             spline(CONTINENT_SPLINE, self.continent(gx, gz)) <= SEA_LEVEL as f64 + 2.5;
 
@@ -5226,7 +5270,7 @@ impl WorldGen {
         // corridor (`planet::sand_sea_exact`). Two lookups on the slow
         // lattice, and none on a plane.
         if self.lap.is_some() {
-            if self.polar_cap(gz) > 0.5 {
+            if self.polar_cap(gx, gz) > 0.5 {
                 return Biome::IceSheet;
             }
             if self.sand_sea(gx, gz) > planet::SAND_DESERT {
@@ -5321,6 +5365,17 @@ impl WorldGen {
             return Biome::Swamp;
         }
 
+        // **A planet's wet tropics are forest.** Every hot column was a
+        // desert or a savanna, which on a plane laid at one latitude was the
+        // dry belt's business and nothing else's -- and on a planet it was
+        // the whole equator: from orbit a tan band round the middle of every
+        // continent where the Earth has the Congo and the Amazon. A savanna
+        // is the hot country that is dry for half the year; the country the
+        // equator's rains never leave is forest. Planet only, so a hot world
+        // laid on the plane keeps every savanna it had.
+        if temperature > HOT && humidity > WET && self.lap.is_some() && ranges::reworked() {
+            return Biome::Forest;
+        }
         if temperature > HOT {
             // Hot. Dry is desert, anything else is savanna.
             //

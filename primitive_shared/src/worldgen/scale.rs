@@ -305,7 +305,10 @@ pub(super) const SLOW_SHADOW: usize = 6;
 /// How much of a sand sea a column is in, 0 .. 1: read only on a planet. See
 /// `planet::sand_sea_exact`.
 pub(super) const SLOW_SAND: usize = 7;
-pub(super) const SLOW_FIELDS: usize = 8;
+/// Range country, -1 .. 1: which of the two systems of ranges a column is
+/// in, or neither near nought. Read only on a planet. See `ranges`.
+pub(super) const SLOW_RANGES: usize = 8;
+pub(super) const SLOW_FIELDS: usize = 9;
 
 /// How far apart the slow fields are sampled, how many of those steps a
 /// remembered tile is on a side, and how many tiles a thread keeps.
@@ -349,6 +352,11 @@ struct SlowTile {
 type LastSlow = ((super::WorldKey, i32, i32), [f64; SLOW_FIELDS]);
 
 thread_local! {
+    /// Whether the climate is read as its province alone: the local lobes
+    /// of the weather and the rain, and the glades of the mosaic, left out.
+    /// Set only while the planet's overview reads a cell
+    /// (`WorldGen::province_only`).
+    static PROVINCE_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SLOW_TILES: RefCell<TileStore<SlowTile>> = RefCell::new(TileStore::<SlowTile>::new(SLOW_TILES_KEPT));
     /// The last column `slow` answered, and its fields. See `slow`.
     static LAST_SLOW: std::cell::Cell<Option<LastSlow>> = const { std::cell::Cell::new(None) };
@@ -359,8 +367,12 @@ impl WorldGen {
     /// point holds. See `SLOW_STEP`.
     pub(super) fn slow_exact(&self, gx: i32, gz: i32) -> [f64; SLOW_FIELDS] {
         let mut fields = [0.0; SLOW_FIELDS];
-        fields[SLOW_BASIN] =
-            self.far_field(&self.continent_noise, gx, gz, BASIN_SPACING, BASIN_OCTAVES, BASIN_PERSISTENCE, 1_331.0);
+        // A planet's continents are the pieces of one (`plates`); every
+        // other world's are the basin field's lobes.
+        fields[SLOW_BASIN] = match self.planet_continents(gx, gz) {
+            Some(continents) => continents.basin,
+            None => self.far_field(&self.continent_noise, gx, gz, BASIN_SPACING, BASIN_OCTAVES, BASIN_PERSISTENCE, 1_331.0),
+        };
         fields[SLOW_HIGHLAND] = self.highland_exact(gx, gz);
         fields[SLOW_WEATHER] = self.far_field(&self.temperature_noise, gx, gz, WEATHER_SPACING, 3, 0.5, 3_301.0);
         fields[SLOW_RAIN] = self.far_field(&self.humidity_noise, gx, gz, RAIN_SPACING, 3, 0.5, 4_409.0);
@@ -376,6 +388,10 @@ impl WorldGen {
         if self.lap().is_some() {
             fields[SLOW_SHADOW] = self.rain_shadow(gx, gz, fields[SLOW_HIGHLAND]);
             fields[SLOW_SAND] = self.sand_sea_exact(gz, &fields);
+            if super::ranges::reworked() {
+                fields[SLOW_RANGES] =
+                    self.far_field(&self.ridge_noise, gx, gz, super::ranges::RANGE_COUNTRY_SPACING, 2, 0.45, 6_007.0);
+            }
         }
         fields
     }
@@ -387,7 +403,31 @@ impl WorldGen {
         let upland = self.far_field(&self.erosion_noise, gx, gz, UPLAND_SPACING, 3, 0.5, 1_777.0);
         let line = self.far_field(&self.ridge_noise, gx, gz, BELT_SPACING, 3, 0.5, 2_113.0);
         let belt = 1.0 - smoothstep(0.0, BELT_HALF_WIDTH, (line + BELT_LINE).abs());
+        // A planet's mountain country is where its plates meet, with the
+        // belts worn down inland (`planet_belts`).
+        let belt = if self.lap().is_some() && super::ranges::reworked() { self.planet_belts(gx, gz, belt) } else { belt };
         (HIGHLAND_AT_HOME + UPLAND_WEIGHT * upland + BELT_WEIGHT * belt).clamp(0.0, 1.0)
+    }
+
+    /// A planet's mountain country, 0 .. 1 as a belt's own, in place of the
+    /// belts: **the young ranges where the plates meet** (`plates`) -- a
+    /// cordillera along the edge of every piece of the supercontinent that
+    /// faces its drift, a suture range where two pieces ran into each other
+    /// -- and **the old belts and their branches, worn down** to a share of
+    /// their height (`OLD_BELTS`), as the interior ranges of a continent.
+    /// Read only on a planet drawn with `ranges`.
+    ///
+    /// The belts alone were one winding line in two thousand kilometres that
+    /// knew nothing of where the continents were, and from orbit the planet
+    /// had no mountain chain anybody could point at. The Earth's highest
+    /// ranges are where the plates meet, and its old ones -- the Urals, the
+    /// Appalachians -- are the worn sutures of collisions long past, lower
+    /// and inland.
+    pub(super) fn planet_belts(&self, gx: i32, gz: i32, belt: f64) -> f64 {
+        let line = self.far_field(&self.ridge_noise, gx, gz, BRANCH_SPACING, 3, 0.5, 7_331.0);
+        let branch = BRANCH_WEIGHT * (1.0 - smoothstep(0.0, BRANCH_HALF_WIDTH, (line - BRANCH_LINE).abs()));
+        let young = self.planet_continents(gx, gz).map_or(0.0, |c| c.ranges);
+        young.max(OLD_BELTS * belt.max(branch))
     }
 
     /// A slow field's noise: `far` on a plane, closed round the lap on a
@@ -422,6 +462,23 @@ impl WorldGen {
         let fields = self.slow_exact(gx, gz);
         LAST_SLOW.with(|last| last.set(Some(((self.key(), gx, gz), fields))));
         ask()
+    }
+
+    /// Runs `ask` with the climate read as its province alone: the local
+    /// lobes of the weather and the rain, which turn over in a few
+    /// kilometres, left out.
+    ///
+    /// **For the overview** (`planet_overview`), whose cell is fifty
+    /// kilometres of the Earth's lap. One column of it read with its local
+    /// lobes is a coin toss between a wood and a meadow, and a map of such
+    /// tosses was salt and pepper -- tan and green pixel by pixel where the
+    /// country is a forest belt with meadows in it. A map shows the
+    /// province, as an atlas does.
+    pub(super) fn province_only<R>(&self, ask: impl FnOnce() -> R) -> R {
+        PROVINCE_ONLY.with(|on| on.set(true));
+        let answer = ask();
+        PROVINCE_ONLY.with(|on| on.set(false));
+        answer
     }
 
     /// Hill country or plain country at a column, -1 .. 1, read off the
@@ -930,6 +987,19 @@ const BELT_LINE: f64 = 0.2;
 const BELT_HALF_WIDTH: f64 = 0.04;
 const BELT_WEIGHT: f64 = 0.75;
 
+/// A planet's branches of the belts (`WorldGen::planet_belts`): lobes about
+/// seven hundred kilometres long, the line off nought for the belts' reason,
+/// thinner than a belt, and not quite as high.
+const BRANCH_SPACING: f64 = 1_400_000.0;
+const BRANCH_LINE: f64 = 0.15;
+const BRANCH_HALF_WIDTH: f64 = 0.03;
+const BRANCH_WEIGHT: f64 = 0.8;
+
+/// How much of their height a planet's old belts keep (`planet_belts`):
+/// enough to stand as uplands with ranges on them, not so much that they
+/// outrank the young ranges at the plates' edges.
+const OLD_BELTS: f64 = 0.6;
+
 /// How tall the ridges of the lowest and of the highest country are, in
 /// blocks. At the origin (`HIGHLAND_AT_HOME`) the two give 76, a little under
 /// the eighty the world was measured at since it went to 256 blocks -- for
@@ -1057,6 +1127,7 @@ impl WorldGen {
     /// The weather half of the temperature: the local lobes it always was
     /// in a regional world, and a province under them at the Earth's scale.
     pub(super) fn weather_mix(&self, gx: i32, gz: i32, local: f64) -> f64 {
+        let local = if PROVINCE_ONLY.with(std::cell::Cell::get) { 0.0 } else { local };
         match self.scale {
             Scale::Regional => local,
             Scale::Earth | Scale::Landforms | Scale::Planet => WEATHER_LOCAL * local + WEATHER_REGIONAL * self.slow(gx, gz)[SLOW_WEATHER],
@@ -1066,6 +1137,7 @@ impl WorldGen {
     /// The rainfall: the local lobes, and a province under them. See
     /// `RAIN_SPACING`.
     pub(super) fn rain_mix(&self, gx: i32, gz: i32, local: f64) -> f64 {
+        let local = if PROVINCE_ONLY.with(std::cell::Cell::get) { 0.0 } else { local };
         match self.scale {
             Scale::Regional => local,
             Scale::Earth | Scale::Landforms | Scale::Planet => RAIN_LOCAL * local + RAIN_REGIONAL * self.slow(gx, gz)[SLOW_RAIN],
@@ -1081,7 +1153,7 @@ impl WorldGen {
     /// rain without it: a glade is a hole in the trees, not a change of
     /// weather.
     pub(super) fn mosaic_wetness(&self, gx: i32, gz: i32, height: i32) -> f64 {
-        if self.scale == Scale::Regional {
+        if self.scale == Scale::Regional || PROVINCE_ONLY.with(std::cell::Cell::get) {
             return 0.0;
         }
         let patch = self.fbm(&self.ash_noise, f64::from(gx) - 90_017.0, f64::from(gz) + 60_013.0, GLADE_FREQUENCY, 2);

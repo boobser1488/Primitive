@@ -322,6 +322,12 @@ impl World {
             return 0.0;
         }
         let (temperature, humidity) = self.climate_at(gx, gy, gz);
+        // **The ice sheet never dries** (`drought::dryness_in`). Its biome is
+        // asked only where the air is cold enough for ice, a sliver of the
+        // world, so the rest pays nothing for the question.
+        if temperature < primitive_shared::worldgen::CLIMATE_FREEZING {
+            return drought.severity_in(day, self.gen.biome_at(gx, gz), temperature, humidity);
+        }
         drought.severity(day, temperature, humidity)
     }
 

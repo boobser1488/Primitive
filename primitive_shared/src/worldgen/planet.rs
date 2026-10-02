@@ -759,30 +759,160 @@ pub(super) const ICE_DEPTH: i32 = 14;
 /// player because it is the edge of the world (the module note).
 const POLAR_CHILL: f64 = 0.6;
 
+/// Where the ice ends, in degrees from the equator, and how it wanders: the
+/// cap of a planet drawn with `ranges::reworked`.
+///
+/// ## Why the edge is not a parallel
+///
+/// The first cap began at seventy-six degrees and was whole at eighty, the
+/// same at every longitude: from orbit a ruled white band across the top of
+/// the map, and from the ground a wall of ice running due east and west for
+/// ever. The Earth's ice does neither, because what holds ice is cold and
+/// what makes cold is land: a continent near a pole is a sheet down to sixty
+/// degrees and less -- Greenland's reaches sixty, Antarctica's the
+/// sixties all round -- while the sea beside it stays open further north,
+/// and its edge is pack ice, broken into floes with water between them.
+///
+/// So the edge is **sixty-seven degrees over a continent's interior**
+/// (`CAP_LAND_REACH`, on the basin field -- the continents at the scale of
+/// the plates), moved a few degrees by a field thousands of kilometres
+/// across (`CAP_WANDER`); **over the open sea it lies further out and swings
+/// fifteen degrees either way with the longitude** (`SEA_SWING`, never
+/// nearer the equator than the land's edge), so some meridians are open
+/// water into the high eighties and others frozen far out -- the first try
+/// swung three and from orbit the sea ice was still one band round the map;
+/// **the last degrees round the pole are ice whatever the sea does**
+/// (`POLE_ICE`); and the edge is **ragged at the scale of a walk**
+/// (`CAP_FRINGE`), so the margin a player reaches is a lobed front of ice
+/// and not a line. Over the sea, a fringe equatorward of the shelf is **pack
+/// ice** (`PACK_DEGREES`): fields of ice hundreds of kilometres across with
+/// open water between them, and in them floes of a few dozen blocks
+/// (`FLOE_SIZE`), thicker toward the shelf, with leads between.
+///
+/// The cold that goes with the cap (`POLAR_CHILL`) follows the same edge on
+/// a wide ramp, so the tundra lies in front of the ice wherever the ice is,
+/// and the forest in front of the tundra.
+const CAP_EDGE: f64 = 76.0;
+const CAP_LAND_REACH: f64 = 9.0;
+const CAP_WANDER: f64 = 3.0;
+/// How far the edge swings over the open sea, in degrees either way: further
+/// than over land, so the sea ice opens and closes round the pole rather
+/// than standing at one latitude as a band.
+const SEA_SWING: f64 = 15.0;
+/// How much further from the equator the sea's edge lies than the land's,
+/// in degrees: sea ice is thinner than a sheet and the sea under it warmer.
+const SEA_LATER: f64 = 2.0;
+/// Where the ice is whole whatever the sea does, in degrees: the last few
+/// degrees round the pole, which is the edge of the world and stays ice
+/// (`ICE_DOME`).
+const POLE_ICE: (f64, f64) = (86.0, 88.5);
+/// The wander's lobes, in blocks: a few thousand kilometres on the Earth's
+/// lap (and folded on a small planet, `MIN_CELLS`).
+const CAP_WANDER_SPACING: f64 = 2_400_000.0;
+/// How far the edge wanders at the scale of a walk, in blocks -- or a
+/// degree and a fifth, whichever is less, so a small planet's ragged edge
+/// does not swallow its tundra.
+const CAP_FRINGE: f64 = 900.0;
+/// How big a floe of the pack is, in blocks across, and how far the pack
+/// reaches out from the shelf, in fringes.
+const FLOE_SIZE: f64 = 40.0;
+const PACK_REACH: f64 = 4.0;
+/// How far the pack reaches out from the shelf at the scale of the planet,
+/// in degrees: on the Earth's lap the fringes of a walk are a hundredth of
+/// a degree, and a pack that narrow is no pack at all from orbit -- the
+/// cap's edge was a ruled line round the pole.
+const PACK_DEGREES: f64 = 3.5;
+/// Below this latitude no edge can reach, whatever the land and the wander:
+/// every column nearer the equator answers nought for the price of a compare.
+const CAP_NEAREST: f64 = CAP_EDGE - CAP_LAND_REACH - 1.5 * CAP_WANDER - PACK_DEGREES - 2.0;
+
 impl WorldGen {
-    /// How much of the polar cap a row is in, 0 .. 1; nought on a plane.
-    pub(super) fn polar_cap(&self, gz: i32) -> f64 {
-        if self.lap().is_none() {
+    /// How much of the polar cap a column is in, 0 .. 1; nought on a plane.
+    /// See `CAP_EDGE` for where the edge is and why.
+    pub(super) fn polar_cap(&self, gx: i32, gz: i32) -> f64 {
+        let Some(lap) = self.lap() else {
+            return 0.0;
+        };
+        let degrees = self.degrees_north(gz).abs();
+        if !super::ranges::reworked() {
+            return smoothstep(POLAR_CAP.0, POLAR_CAP.1, degrees);
+        }
+        if degrees < CAP_NEAREST {
             return 0.0;
         }
-        smoothstep(POLAR_CAP.0, POLAR_CAP.1, self.degrees_north(gz).abs())
+        let (edge, land) = self.cap_edge(lap, gx, gz);
+        let per_degree = lap.blocks_per_degree();
+        let fringe = CAP_FRINGE.min(1.2 * per_degree);
+        let (x, z) = (f64::from(lap.wrap(gx)), f64::from(gz));
+        let ragged = lap.noise2(&self.warp_noise, x, z, 1.0 / (fringe * 4.0), (19_301.0, -7_103.0)) * fringe
+            + lap.noise2(&self.warp_noise, x, z, 1.0 / (fringe * 0.7), (-3_911.0, 12_007.0)) * fringe * 0.3;
+        // How far past the edge the column is, in blocks.
+        let past = (degrees - edge) * per_degree + ragged;
+        let width = 0.25 * fringe;
+        let sheet = smoothstep(-width, width, past).max(smoothstep(POLE_ICE.0, POLE_ICE.1, degrees));
+        let reach = (PACK_DEGREES * per_degree).max(PACK_REACH * fringe);
+        if land >= 1.0 || past <= -reach {
+            return sheet;
+        }
+        // The pack: thicker toward the shelf, in fields of ice hundreds of
+        // kilometres across with open water between (what orbit sees), each
+        // field floes and leads (what a raft sees).
+        let pack = smoothstep(-reach, 0.0, past);
+        let field = 0.5 + 0.5 * lap.noise2(&self.warp_noise, x, z, 1.0 / (reach * 0.35), (-6_101.0, 3_301.0));
+        let floe = 0.5 + 0.5 * lap.noise2(&self.grain_noise, x, z, 1.0 / FLOE_SIZE, (6_607.0, 2_203.0));
+        let floes = smoothstep(-0.04, 0.04, pack * 1.2 - 0.2 - 0.55 * field - 0.45 * floe);
+        sheet.max(floes * (1.0 - land))
+    }
+
+    /// The broad edge of the cap at a column, in degrees from the equator,
+    /// and how much of a continent's interior the column is in. See
+    /// `CAP_EDGE`.
+    fn cap_edge(&self, lap: Lap, gx: i32, gz: i32) -> (f64, f64) {
+        let land = smoothstep(-0.005, 0.06, self.basin(gx, gz));
+        let (x, z) = (f64::from(lap.wrap(gx)), f64::from(gz));
+        let wander = lap.noise2(&self.warp_noise, x, z, 1.0 / CAP_WANDER_SPACING, (4_409.0, -9_133.0))
+            + 0.5 * lap.noise2(&self.warp_noise, x, z, 8.0 / CAP_WANDER_SPACING, (-2_207.0, 5_501.0));
+        // Over the sea the edge swings further than over land: sea ice is
+        // what the currents push about, and some longitudes stay open water
+        // far toward the pole while others freeze far out.
+        let on_land = CAP_EDGE - CAP_LAND_REACH + CAP_WANDER * wander;
+        // ...never nearer the equator than the land's own edge can come.
+        let on_sea = (CAP_EDGE + SEA_LATER + SEA_SWING * wander).max(CAP_EDGE - CAP_LAND_REACH);
+        (on_sea + (on_land - on_sea) * land, land)
     }
 
     /// How much colder the cap's air is: subtracted from the temperature.
-    pub(super) fn polar_chill(&self, gz: i32) -> f64 {
-        POLAR_CHILL * self.polar_cap(gz)
+    /// On the cap's own broad edge, ramped over five degrees, so the tundra
+    /// is in front of the ice wherever the ice reaches (`CAP_EDGE`).
+    pub(super) fn polar_chill(&self, gx: i32, gz: i32) -> f64 {
+        let Some(lap) = self.lap() else {
+            return 0.0;
+        };
+        if !super::ranges::reworked() {
+            return POLAR_CHILL * self.polar_cap(gx, gz);
+        }
+        let degrees = self.degrees_north(gz).abs();
+        if degrees < CAP_NEAREST {
+            return 0.0;
+        }
+        let (edge, _) = self.cap_edge(lap, gx, gz);
+        POLAR_CHILL * smoothstep(edge - 4.0, edge + 1.0, degrees).max(smoothstep(POLE_ICE.0 - 4.0, POLE_ICE.1, degrees))
     }
 
     /// The ground with the ice sheet on it: lifted to a little over the sea
     /// wherever the cap is -- a shelf over the ocean, a sheet over the land --
     /// and domed toward the pole. The ground itself on a plane and south of
     /// the cap.
-    pub(super) fn under_the_ice(&self, gz: i32, ground: f64) -> f64 {
-        let cap = self.polar_cap(gz);
+    pub(super) fn under_the_ice(&self, gx: i32, gz: i32, ground: f64) -> f64 {
+        let cap = self.polar_cap(gx, gz);
         if cap <= 0.0 {
             return ground;
         }
-        let pole = smoothstep(POLAR_CAP.1, 90.0, self.degrees_north(gz).abs());
+        let from = match self.lap() {
+            Some(lap) if super::ranges::reworked() => self.cap_edge(lap, gx, gz).0 + 1.0,
+            _ => POLAR_CAP.1,
+        };
+        let pole = smoothstep(from, 90.0, self.degrees_north(gz).abs());
         let sheet = f64::from(super::SEA_LEVEL) + 2.0 + ICE_DOME * pole;
         ground + (ground.max(sheet) - ground) * cap
     }
@@ -853,6 +983,47 @@ pub(super) const PLANET_RAIN_BY_LATITUDE: [(f64, f64); 11] = [
     (75.0, -0.22),
     (90.0, -0.38),
 ];
+
+/// The rain belts of a planet drawn with `ranges::reworked`, and how much
+/// drier the middle of a continent is than its coast there.
+///
+/// **The continents became the pieces of one** (`plates`), and the pieces
+/// are wide: a third of the Earth's land is more than a thousand kilometres
+/// from the sea, and under the first table and the plane's continentality
+/// the dry belt was two thirds desert, the equator a quarter and even the
+/// temperate belt a sixth -- from orbit, a tan planet. The Earth's deserts
+/// are a fifth of its land, and almost all of them in the dry belt and the
+/// lee of its ranges. So the dry belt is a little less dry, its edges are
+/// wetter (the monsoon country either side of it), and the interior of a
+/// continent is drier than its coast by a third of what the plane said:
+/// the Amazon is two thousand kilometres inland and a rainforest. Measured
+/// (`the_continents_are_green_from_orbit`, the Earth's lap, seed 1337):
+/// desert and dead wood 37 per cent of the land before, 13 after.
+/// Nought at forty-five still, for `PLANET_RAIN_BY_LATITUDE`'s reason.
+pub(super) const RAIN_BELTS: [(f64, f64); 11] = [
+    (0.0, 0.55),
+    (8.0, 0.5),
+    (14.0, 0.32),
+    (20.0, 0.04),
+    (27.0, -0.08),
+    (34.0, 0.06),
+    (45.0, 0.0),
+    (55.0, 0.12),
+    (65.0, 0.04),
+    (75.0, -0.2),
+    (90.0, -0.38),
+];
+pub(super) const PLANET_CONTINENTALITY: f64 = 0.15;
+
+/// The planet's rain belt at a latitude and its continentality: the tables
+/// above, or the first ones under `PRIMITIVE_PLANET_RELIEF=0`.
+pub(super) fn rain_belt(degrees: f64) -> (f64, f64) {
+    if super::ranges::reworked() {
+        (super::along_latitude(&RAIN_BELTS, degrees), PLANET_CONTINENTALITY)
+    } else {
+        (super::along_latitude(&PLANET_RAIN_BY_LATITUDE, degrees), super::CONTINENTALITY)
+    }
+}
 
 /// How much of a sand sea a column has to be in before its biome is desert
 /// whatever else it would be, and its sand stays sand on a slip face
@@ -947,8 +1118,9 @@ impl WorldGen {
         // The rain, as `humidity` reads it with the local lobes at their mean
         // and the column well inland of its coast.
         let inland = COAST_SHARE + INTERIOR_SHARE * (fields[SLOW_BASIN] / INTERIOR_SPAN).clamp(-1.0, 1.0);
-        let rain = RAIN_REGIONAL * fields[SLOW_RAIN] + super::along_latitude(&PLANET_RAIN_BY_LATITUDE, degrees)
-            - super::CONTINENTALITY * inland
+        let (belt, continentality) = rain_belt(degrees);
+        let rain = RAIN_REGIONAL * fields[SLOW_RAIN] + belt
+            - continentality * inland
             - fields[SLOW_SHADOW];
         let warmth = super::LATITUDE_WEIGHT * super::along_latitude(&super::WARMTH_BY_LATITUDE, degrees)
             + (1.0 - super::LATITUDE_WEIGHT) * WEATHER_REGIONAL * fields[SLOW_WEATHER];
@@ -1073,6 +1245,48 @@ pub struct PlanetCell {
     pub rainfall: f32,
 }
 
+/// The colour a cell of the overview is painted, from orbit: its biome's,
+/// lit by its height over the sea, and the sea darker with depth so the
+/// shelf along every coast shows as the lighter band it is.
+///
+/// **A savanna and a steppe are grass, and are painted as grass**: they
+/// were two tans a shade off the desert's, and from orbit every grassland of
+/// the planet read as one desert with the real one inside it. The tundra was
+/// a grey that read as bare rock beside the mountains; it is the olive of
+/// moss and dwarf shrub. One function, so the tools that draw the planet
+/// and the tests that judge its colours see one palette.
+pub fn overview_colour(cell: &PlanetCell) -> [u8; 3] {
+    use super::Biome;
+    let [r, g, b] = match cell.biome {
+        Biome::Ocean => [38, 74, 130],
+        Biome::River => [58, 104, 168],
+        Biome::Beach => [222, 210, 160],
+        Biome::Desert => [226, 196, 120],
+        Biome::Savanna => [160, 166, 78],
+        Biome::Plains => [128, 170, 86],
+        Biome::Steppe => [158, 168, 96],
+        Biome::Hills => [110, 154, 80],
+        Biome::Forest => [54, 116, 50],
+        Biome::BirchForest => [86, 140, 74],
+        Biome::DeadForest => [140, 120, 92],
+        Biome::Swamp => [70, 104, 70],
+        Biome::Bog => [92, 96, 70],
+        Biome::Taiga => [52, 92, 72],
+        Biome::Tundra => [138, 146, 118],
+        // Darker than the grassland round it, so a range reads as a line.
+        Biome::Mountains => [116, 104, 94],
+        Biome::SnowyPeaks => [236, 240, 244],
+        Biome::IceSheet => [214, 230, 246],
+    };
+    let light = if cell.land {
+        0.75 + 0.5 * ((cell.height - super::SEA_LEVEL) as f32 / 120.0).clamp(0.0, 1.0)
+    } else {
+        0.5 + 0.5 * ((cell.height - (super::SEA_LEVEL - 40)) as f32 / 40.0).clamp(0.0, 1.0)
+    };
+    let shade = |c: u8| (f32::from(c) * light).clamp(0.0, 255.0) as u8;
+    [shade(r), shade(g), shade(b)]
+}
+
 /// A planet's overview: `rows` rows from the north pole to the south, each
 /// `columns` cells from the date line east round to it again.
 #[derive(Debug, Clone, PartialEq)]
@@ -1153,10 +1367,10 @@ impl WorldGen {
         let normalise = |v: f64| (((v + 1.0) * 0.5).clamp(0.0, 1.0)) as f32;
         let (height, temperature, rainfall) = self.with_exact_slow(px, pz, || {
             let (ground, _) = self.land_before_rivers(px, pz);
-            (ground.round() as i32, self.temperature(px, pz), self.humidity(px, pz))
+            self.province_only(|| (ground.round() as i32, self.temperature(px, pz), self.humidity(px, pz)))
         });
         let height = height.clamp(super::MIN_HEIGHT, super::MAX_HEIGHT);
-        let biome = self.with_exact_slow(px, pz, || self.biome_from(px, pz, height));
+        let biome = self.with_exact_slow(px, pz, || self.province_only(|| self.biome_from(px, pz, height)));
         PlanetCell {
             latitude: latitude as f32,
             longitude: longitude as f32,

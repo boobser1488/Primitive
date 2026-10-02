@@ -1,0 +1,305 @@
+//! A planet's continents: one supercontinent, rifted and drifted apart.
+//!
+//! ## What was asked
+//!
+//! "Сделай сами материки реалистичнее, сейчас это просто каша. На Земле они
+//! подходят друг к другу и имеют формы не слишком круглые и не слишком
+//! рваные." Seen from orbit, the planet's land was the zero line of a
+//! six-octave noise field: blobs the same in every direction, ragged at every
+//! scale down to the overview's own pixel, and a sea full of specks.
+//!
+//! ## What a continent is
+//!
+//! The Earth's continents are the pieces of one: Pangaea broke along rifts,
+//! and the pieces drifted apart -- which is why the bulge of Brazil fits the
+//! Bight of Benin, and why the coasts either side of the Atlantic are long,
+//! smooth and quiet. The edge a piece drifts *toward* is where it rides over
+//! an ocean plate, and that edge is a cordillera with a deep trench off it:
+//! the Andes, the Rockies. Where two pieces drifted into each other the
+//! ground between them buckled into the highest ranges there are: the
+//! Himalaya.
+//!
+//! So that is what is drawn, once per world, from the seed (`Layout`):
+//!
+//! * **The supercontinent**: an ellipse a planet across, its outline moved by
+//!   a fractal noise whose octaves fall off at a fixed ratio
+//!   (`OUTLINE_PERSISTENCE`) -- big peninsulas and gulfs at the scale of the
+//!   whole, finer and finer bays below them, which is what gives a real
+//!   coastline its dimension of a little over one.
+//! * **The rifts**: the supercontinent split into `pieces` by the cells of a
+//!   handful of seeds, the cell walls warped by a fractal field so a rift is
+//!   a winding line. **The warp is the same field for every piece** -- it is
+//!   read in the supercontinent's own coordinates -- so the two coasts of
+//!   one rift are one line, and they fit.
+//! * **The drift**: each piece moved out from the supercontinent's middle by
+//!   its own factor, more east and west than north and south (the planet is
+//!   a lap round and only half a lap from pole to pole). The pieces near the
+//!   middle hardly move and stay joined -- a Eurasia of two or three -- and
+//!   the far ones cross oceans; a piece that drifts faster than its
+//!   neighbour runs into it, and that is a collision.
+//!
+//! What a column of the planet reads is the largest of every piece's own
+//! signed distance to its coast -- positive inland, negative out to sea --
+//! which is the basin field every other line of the generator already reads
+//! (`SLOW_BASIN`): the coast, the shelf, the abyss, the rain off the sea, the
+//! dunes and the spawn all see a continent the way they saw the old one.
+//! **On the slow lattice only**: a lattice point asks every piece, a few
+//! dozen samples of noise, and a chunk reads it between points.
+//!
+//! The ranges it gives the province (`highland`): a cordillera along the
+//! edge of each piece that faces its own drift, and a suture range where two
+//! pieces overlap. The old belts stay as the worn ranges of the interiors.
+//!
+//! ## Rejected
+//!
+//! * **A Voronoi of plates with land thresholded on top**: the plates' edges
+//!   are where the mountains are, but the land is still a noise field's zero
+//!   line, and two coasts that face each other fit only by accident. Fitting
+//!   coasts need the land itself to be cut, which is what the rift does.
+//! * **Simulated tectonics** -- plates moving, colliding, eroding over time
+//!   steps. It is the model, and it is a whole planet's state stepped
+//!   through millions of years before the first chunk; a column of this
+//!   generator has to be answerable from the seed alone in microseconds.
+//! * **Fewer octaves on the old basin**: smoother, and still blobs that fit
+//!   nothing -- the problem was the shape's origin, not its detail.
+
+use noise::NoiseFn;
+
+use super::{smoothstep, WorldGen};
+
+/// The supercontinent's half axes, east-west and north-south, as fractions
+/// of the lap: about three tenths of the planet's surface before the outline
+/// is moved, which is the Earth's share of land.
+const PANGAEA: (f64, f64) = (0.3, 0.17);
+
+/// How far the outline moves, as a fraction of the lap, at its first octave,
+/// how fast the octaves fall off, how many there are, and the first's
+/// wavelength. **Persistence 0.7 over seven octaves**: at 0.55 over six the
+/// box-count read 1.06 off the overview's coast -- a smooth blob -- and the
+/// Earth's coasts read 1.2 to 1.3.
+const OUTLINE_REACH: f64 = 0.055;
+const OUTLINE_PERSISTENCE: f64 = 0.7;
+const OUTLINE_OCTAVES: u32 = 7;
+const OUTLINE_WAVELENGTH: f64 = 0.2;
+
+/// How far the rifts wind, as a fraction of the lap, over what wavelength,
+/// and how fast the warp's octaves fall off: a rift swings in bends of
+/// thousands of kilometres with smaller ones on them, never a straight cut.
+/// **At three hundredths over an eighth of the lap** the rifts were long
+/// straight channels, several of them parallel -- a cracked tile, not a
+/// continent that came apart.
+const RIFT_WARP: f64 = 0.06;
+const RIFT_WAVELENGTH: f64 = 0.3;
+const RIFT_PERSISTENCE: f64 = 0.65;
+/// How far a piece turns as it drifts, radians either way: the two coasts of
+/// one rift still fit, and no longer lie parallel across their ocean.
+const TURN: f64 = 0.3;
+/// How wide the sea a rift opens is before any drift, as a fraction of the
+/// lap: two pieces that hardly moved are still two, with a strait between.
+const RIFT_GAP: f64 = 0.002;
+
+/// How much each piece moves out from the middle: east-west between the
+/// first two numbers, north-south between the last two.
+const DRIFT_EAST: (f64, f64) = (1.25, 1.85);
+const DRIFT_NORTH: (f64, f64) = (1.0, 1.6);
+
+/// How a piece's signed distance becomes the basin field: a continent's
+/// interior a twentieth of the lap from its coast reads as the old basin's
+/// deep interior (`INTERIOR_SPAN`).
+const BASIN_PER_LAP: f64 = 5.0;
+
+/// The cordillera along a piece's leading edge: how far inland it stands,
+/// as the piece's own distance to its coast in fractions of the lap, and
+/// how squarely the coast has to face the drift.
+const CORDILLERA: (f64, f64, f64, f64) = (0.0005, 0.002, 0.005, 0.009);
+const LEADING: (f64, f64) = (0.0, 0.4);
+/// How near two pieces have to come for the ground between them to buckle,
+/// as the second piece's distance to its coast.
+const SUTURE: (f64, f64) = (-0.004, 0.004);
+
+/// One piece of the supercontinent: its rift seed, in the supercontinent's
+/// coordinates (fractions of the lap from its middle), and where it drifted.
+#[derive(Clone, Copy, Debug)]
+struct Piece {
+    seed: (f64, f64),
+    offset: (f64, f64),
+    /// How far it turned as it drifted, as a sine and a cosine.
+    turn: (f64, f64),
+    /// Which way it drifted, unit length.
+    heading: (f64, f64),
+}
+
+/// The supercontinent and its pieces, for one world. A function of the
+/// seed and the planet's size alone, and a few dozen hashes to make, so it
+/// is made where it is asked rather than kept.
+#[derive(Clone, Debug)]
+pub(super) struct Layout {
+    middle: (f64, f64),
+    pieces: Vec<Piece>,
+}
+
+/// What the continents say at a column: the basin field, and how much
+/// cordillera and suture range stands there, 0 .. 1.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Continents {
+    pub basin: f64,
+    pub ranges: f64,
+}
+
+fn unit(seed: u32, a: i32, b: i32) -> f64 {
+    f64::from(super::hash2(a, b, seed) % 1_000_000) / 1_000_000.0
+}
+
+thread_local! {
+    /// The last world's layout, so a lattice point does not roll the seeds
+    /// again: the generator threads each make one world's chunks at a time.
+    static LAYOUT: std::cell::RefCell<Option<(super::WorldKey, Layout)>> = const { std::cell::RefCell::new(None) };
+}
+
+impl WorldGen {
+    /// The continents at a planet column of a world drawn with
+    /// `ranges::reworked`, or `None` for every other world.
+    pub(super) fn planet_continents(&self, gx: i32, gz: i32) -> Option<Continents> {
+        if self.lap().is_none() || !super::ranges::reworked() {
+            return None;
+        }
+        let key = self.key();
+        LAYOUT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            if kept.as_ref().is_none_or(|(at, _)| *at != key) {
+                *kept = Some((key, self.plate_layout()?));
+            }
+            kept.as_ref().map(|(_, layout)| self.continents(layout, gx, gz))
+        })
+    }
+
+    /// The supercontinent and its pieces. See `Layout`.
+    pub(super) fn plate_layout(&self) -> Option<Layout> {
+        let lap = self.lap()?;
+        let salt = self.seed.wrapping_add(0x9_1A7E);
+        let pieces = match lap.size() {
+            super::PlanetSize::Small => 5,
+            super::PlanetSize::Medium => 6,
+            super::PlanetSize::Large => 7,
+            super::PlanetSize::Earth => 8,
+        };
+        // The supercontinent's middle: anywhere round the lap, within twenty
+        // degrees of the equator, in fractions of the lap from the planet's
+        // row zero (`PLANET_ORIGIN_DEGREES`).
+        // **Off the equator, one way or the other**, so the pieces drifting
+        // poleward reach the high latitudes and the ice has land to cover.
+        let away = 8.0 + 18.0 * unit(salt, 1, 0);
+        let latitude = if unit(salt, 1, 1) < 0.5 { away } else { -away };
+        let middle = (unit(salt, 2, 0), (latitude - f64::from(super::PLANET_ORIGIN_DEGREES)) / 360.0);
+        let (a, b) = PANGAEA;
+        let mut seeds: Vec<(f64, f64)> = Vec::new();
+        let spacing = 0.75 / f64::from(pieces).sqrt();
+        for attempt in 0..400 {
+            if seeds.len() == pieces as usize {
+                break;
+            }
+            let (t, angle) = (unit(salt, 3, attempt), unit(salt, 4, attempt) * std::f64::consts::TAU);
+            let (u, v) = (0.85 * t.sqrt() * angle.cos(), 0.85 * t.sqrt() * angle.sin());
+            if seeds.iter().all(|&(su, sv)| ((su - u).powi(2) + (sv - v).powi(2)).sqrt() > spacing) {
+                seeds.push((u, v));
+            }
+        }
+        let pieces = seeds
+            .iter()
+            .enumerate()
+            .map(|(i, &(u, v))| {
+                let i = i as i32;
+                let east = DRIFT_EAST.0 + (DRIFT_EAST.1 - DRIFT_EAST.0) * unit(salt, 5, i);
+                let north = DRIFT_NORTH.0 + (DRIFT_NORTH.1 - DRIFT_NORTH.0) * unit(salt, 6, i);
+                let seed = (u * a, v * b);
+                let offset = (seed.0 * (east - 1.0), seed.1 * (north - 1.0));
+                let length = offset.0.hypot(offset.1).max(1e-9);
+                let turn = (TURN * (2.0 * unit(salt, 7, i) - 1.0)).sin_cos();
+                Piece { seed, offset, turn, heading: (offset.0 / length, offset.1 / length) }
+            })
+            .collect();
+        Some(Layout { middle, pieces })
+    }
+
+    /// The continents at a planet column. See the module note.
+    pub(super) fn continents(&self, layout: &Layout, gx: i32, gz: i32) -> Continents {
+        let lap = f64::from(self.circumference().unwrap_or(1));
+        let (pu, pv) = (f64::from(gx).rem_euclid(lap) / lap, f64::from(gz) / lap);
+        let (mut best, mut second, mut ranges) = (f64::MIN, f64::MIN, 0.0f64);
+        for (i, piece) in layout.pieces.iter().enumerate() {
+            // The column in the supercontinent's coordinates, as this piece
+            // sees it: moved back by its drift, round the lap to the copy
+            // nearest the middle.
+            let du = (pu - piece.offset.0 - layout.middle.0 + 0.5).rem_euclid(1.0) - 0.5;
+            let dv = pv - piece.offset.1 - layout.middle.1;
+            // ...and turned back about its own seed.
+            let (su, sv) = piece.seed;
+            let (sin, cos) = piece.turn;
+            let (du, dv) = (su + (du - su) * cos + (dv - sv) * sin, sv - (du - su) * sin + (dv - sv) * cos);
+            let (own, leading) = self.piece_distance(layout, i, du, dv);
+            if own > best {
+                second = best;
+                best = own;
+                // The cordillera of the piece that holds the column.
+                let (a, b, c, d) = CORDILLERA;
+                let band = smoothstep(a, b, own) * smoothstep(d, c, own);
+                ranges = band * smoothstep(LEADING.0, LEADING.1, leading);
+            } else if own > second {
+                second = own;
+            }
+        }
+        // Two pieces at once: the ground between them buckles.
+        if best > 0.0 {
+            ranges = ranges.max(smoothstep(SUTURE.0, SUTURE.1, second));
+        }
+        Continents { basin: best * BASIN_PER_LAP, ranges }
+    }
+
+    /// One piece's signed distance to its own coast at a point of the
+    /// supercontinent, in fractions of the lap, and how squarely the coast
+    /// nearest the point faces the piece's drift (-1 .. 1).
+    fn piece_distance(&self, layout: &Layout, i: usize, du: f64, dv: f64) -> (f64, f64) {
+        let piece = layout.pieces[i];
+        // The outline: an ellipse moved by a fractal noise.
+        let (a, b) = PANGAEA;
+        let r = ((du / a).powi(2) + (dv / b).powi(2)).sqrt();
+        let mut outline = (1.0 - r) * b;
+        let (mut amplitude, mut wavelength) = (OUTLINE_REACH, OUTLINE_WAVELENGTH);
+        for octave in 0..OUTLINE_OCTAVES {
+            let shift = f64::from(octave) * 17.31;
+            outline += amplitude * self.continent_noise.get([du / wavelength + shift, dv / wavelength - shift]);
+            amplitude *= OUTLINE_PERSISTENCE;
+            wavelength *= 0.5;
+        }
+        // The rifts: the walls of the seeds' cells, warped by a field read
+        // in the supercontinent's own coordinates so both coasts of a rift
+        // are one line.
+        let (mut wu, mut wv) = (du, dv);
+        let (mut amplitude, mut wavelength) = (RIFT_WARP, RIFT_WAVELENGTH);
+        for octave in 0..5 {
+            let shift = f64::from(octave) * 7.77 + 101.0;
+            wu += amplitude * self.warp_noise.get([du / wavelength + shift, dv / wavelength]);
+            wv += amplitude * self.warp_noise.get([du / wavelength, dv / wavelength - shift]);
+            amplitude *= RIFT_PERSISTENCE;
+            wavelength *= 0.5;
+        }
+        let own = piece.seed;
+        let to_own = (wu - own.0).powi(2) + (wv - own.1).powi(2);
+        let mut rift = f64::MAX;
+        for (k, other) in layout.pieces.iter().enumerate() {
+            if k == i {
+                continue;
+            }
+            let (ou, ov) = other.seed;
+            let apart = (ou - own.0).hypot(ov - own.1).max(1e-9);
+            let to_other = (wu - ou).powi(2) + (wv - ov).powi(2);
+            rift = rift.min((to_other - to_own) / (2.0 * apart));
+        }
+        // How squarely the coast faces the drift: the column's bearing from
+        // the piece's own seed against the heading.
+        let (ru, rv) = (du - own.0, dv - own.1);
+        let reach = ru.hypot(rv).max(1e-9);
+        let leading = (ru * piece.heading.0 + rv * piece.heading.1) / reach;
+        (outline.min(rift - RIFT_GAP), leading)
+    }
+}

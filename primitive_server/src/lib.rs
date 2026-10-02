@@ -5790,7 +5790,7 @@ pub fn run_command(
                     let severity = ctx.world.drought_at(x, y, z);
                     said.push(format!(
                         "here: dryness {:.2}, drought {:.2} ({:?})",
-                        primitive_shared::drought::dryness(t, h),
+                        primitive_shared::drought::dryness_in(ctx.world.biome_at(x, z), t, h),
                         severity,
                         primitive_shared::drought::Stage::of(severity)
                     ));
