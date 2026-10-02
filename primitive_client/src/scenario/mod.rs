@@ -523,13 +523,14 @@ impl Scenario {
         // generator here would be a second landing search in every scenario
         // for nothing.
         if let Some(size) = welcome.planet {
-            connection_handle.wrap = primitive_shared::worldgen::WorldGen::with_planet_landed(
+            connection_handle.wrap = primitive_shared::worldgen::WorldGen::as_welcomed(
                 welcome.world_seed,
                 welcome.preset,
                 welcome.zone,
                 welcome.scale,
                 size,
                 welcome.landing,
+                welcome.origin,
             )
             .wrap();
         }

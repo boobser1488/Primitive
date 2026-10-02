@@ -52,6 +52,9 @@ pub struct WelcomeInfo {
     pub planet: Option<primitive_shared::worldgen::PlanetSize>,
     /// ...and where it was landed from orbit, if it was: the sixth.
     pub landing: Option<(f64, f64)>,
+    /// Where the world is cut from its planet, as the server found it.
+    /// See `ServerMessage::Welcome::origin`.
+    pub origin: Option<primitive_shared::worldgen::WorldOrigin>,
 }
 
 pub struct NetworkHandle {
@@ -354,6 +357,7 @@ pub async fn connect(
             day_length_seconds,
             planet,
             landing,
+            origin,
         } => {
             if protocol_version != PROTOCOL_VERSION {
                 return Err(ConnectError::Failed(format!(
@@ -375,6 +379,7 @@ pub async fn connect(
                 day_length_seconds,
                 planet,
                 landing,
+                origin,
             }
         }
         _ => unreachable!("the loop above breaks only on Welcome"),

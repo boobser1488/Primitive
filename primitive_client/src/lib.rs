@@ -2348,14 +2348,18 @@ fn run(
                                     // coast search before the landing threw
                                     // it away -- the window stopped
                                     // answering for as long as both took.
-                                    // See `WorldGen::with_planet_landed`.
-                                    worldgen = primitive_shared::worldgen::WorldGen::with_planet_landed(
+                                    // And built from the cut the server
+                                    // found (`Welcome::origin`), so this
+                                    // thread searches for nothing at all;
+                                    // see `WorldGen::as_welcomed`.
+                                    worldgen = primitive_shared::worldgen::WorldGen::as_welcomed(
                                         world_seed,
                                         welcome.preset,
                                         welcome.zone,
                                         welcome.scale,
                                         welcome.planet.unwrap_or_default(),
                                         welcome.landing,
+                                        welcome.origin,
                                     );
                                     // The mesher colours foliage from
                                     // the same generator, so it has to

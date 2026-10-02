@@ -693,6 +693,175 @@ impl WorldGen {
             None => self,
         }
     }
+
+    /// **`landed_at`, bounded**: the same cut of the planet under a mark, the
+    /// dry ground round it found in a few hundred columns rather than in up to
+    /// nine thousand -- for a world being made now, which has no ground of its
+    /// own yet for a different answer to move.
+    ///
+    /// `landed_at` walks squares out from the mark a column every 256 blocks,
+    /// 48 of them, and every column it reads is a full read of the plates, the
+    /// ranges and the climate. Where there is dry ground within a block or two
+    /// it stops at once; where there is none -- the sea off a coast, the pack
+    /// ice of the far north, which is where the owner's own world was landed --
+    /// it reads all nine thousand and keeps the mark anyway. Measured on the
+    /// Earth-sized planet at 70.4° north, on one of the owner's seeds: 108 s
+    /// on a busy machine, at every start of the server and once more on the
+    /// client's main thread.
+    ///
+    /// This reads the nearest squares the same way, then circles that double
+    /// in radius out to a quarter of the planet's way round, 32 columns each
+    /// (`NEAR_BUDGET` in all): a coast a thousand kilometres off is found,
+    /// which `landed_at` never did, in the time it used to spend on the first
+    /// few kilometres of sea. Each column is read the way the overview reads
+    /// one (`coarse_ground`), which is most of the saving. Rejected: the
+    /// overview's own cells, read for land first. A cell is 1.4° of the
+    /// planet -- a hundred and fifty kilometres of the Earth -- and says
+    /// "land" for a cell whose column under the mark is sea, so the local
+    /// search would still be needed and the cells would only have added a
+    /// second picture to disagree with.
+    ///
+    /// **Not `landed_at`'s answer**, and that is why a world keeps whichever
+    /// answer it was first cut with: the server stores the origin beside the
+    /// save (`WorldOrigin`), and a save made before that is cut with
+    /// `landed_at`, once, and stored -- see `primitive_server::logic::world`.
+    pub fn landed_near(mut self, latitude: f64, longitude: f64) -> Self {
+        let Some(lap) = self.lap() else {
+            return self;
+        };
+        // Short of the ice sheet's edge, as `landed_at` is.
+        let latitude = latitude.clamp(-72.0, 72.0);
+        let (px, pz) = planet_column(lap, latitude, longitude);
+        let dry = |x: i32, z: i32| self.coarse_ground(lap.wrap(x), z) > super::SEA_LEVEL + 1;
+        let band = (planet_column(lap, -72.0, 0.0).1, planet_column(lap, 72.0, 0.0).1);
+        let found = near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at);
+        let chunk_x = crate::types::CHUNK_SIZE_X as i32;
+        let chunk_z = crate::types::CHUNK_SIZE_Z as i32;
+        self.planet_origin = (lap.wrap(found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
+        self.origin_degrees = latitude.round() as i32;
+        self.landed = Some((latitude, longitude));
+        self
+    }
+
+    /// **`landing`, bounded**: where a planet's world is laid when nobody
+    /// chose a place -- the ANYWHERE button, and every world before the view
+    /// from orbit existed. `landing` walks the zone's parallel a column every
+    /// two kilometres out to a quarter of the way round and, finding nothing,
+    /// half of it: 230 s for the Earth-sized planet on the owner's seed. This
+    /// looks for the same thing -- low dry ground by the sea that is not an
+    /// ocean island -- in the pattern `landed_near` uses, kept within eight
+    /// degrees of the zone's latitude as `landing` is, and settles for the
+    /// first dry ground of the pattern when no coast answers.
+    pub(super) fn settled_near_zone(mut self) -> Self {
+        let Some(lap) = self.lap() else {
+            return self;
+        };
+        if self.preset == super::Preset::Test {
+            self.planet_origin = self.landing();
+            return self;
+        }
+        let home = (lap.circumference() / 2, self.planet_origin.1);
+        let band = (row_of(lap, self.origin_degrees - 8), row_of(lap, self.origin_degrees + 8));
+        const LOWLAND: std::ops::RangeInclusive<i32> = 3..=24;
+        let mut first_dry: Option<(i32, i32)> = None;
+        /// How far off the sea may be, as `sea_within` has it.
+        const SHORE: f64 = 1_200.0;
+        let sea_near = |x: i32, z: i32| {
+            (0..8).any(|k| {
+                let angle = f64::from(k) * std::f64::consts::TAU / 8.0;
+                let (dx, dz) = ((SHORE * angle.cos()) as i32, (SHORE * angle.sin()) as i32);
+                self.coarse_ground(lap.wrap(x + dx), z + dz) <= super::SEA_LEVEL
+            })
+        };
+        let coast = near_first(lap, home, band, |x, z| {
+            let x = lap.wrap(x);
+            let rise = self.coarse_ground(x, z) - super::SEA_LEVEL;
+            if rise > 1 && first_dry.is_none() {
+                first_dry = Some((x, z));
+            }
+            (LOWLAND.contains(&rise) && sea_near(x, z) && !self.with_exact_slow(x, z, || self.on_island(x, z))).then_some(())
+        })
+        .map(|(at, ())| at);
+        let found = coast.or(first_dry).unwrap_or(home);
+        let chunk_x = crate::types::CHUNK_SIZE_X as i32;
+        let chunk_z = crate::types::CHUNK_SIZE_Z as i32;
+        self.planet_origin = (lap.wrap(found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
+        self
+    }
+}
+
+impl WorldGen {
+    /// **The ground at a column as the overview reads it**: before rivers
+    /// and lakes cut it, with the slow fields read exactly at the column
+    /// rather than interpolated from a tile of them.
+    ///
+    /// For the searches that read columns kilometres apart -- `landed_near`,
+    /// `settled_near_zone` -- where each `height_on_planet` built a whole
+    /// tile of every slow field for the one column it was asked (`scale::
+    /// with_exact_slow` says why that is the expensive part), and a lake or
+    /// a river is not a reason to land somewhere else. Measured in a test
+    /// build: a polar landing of a few hundred columns took 3.3 s through
+    /// `height_on_planet`.
+    pub(super) fn coarse_ground(&self, x: i32, z: i32) -> i32 {
+        self.with_exact_slow(x, z, || self.land_before_rivers(x, z).0.round() as i32)
+    }
+}
+
+/// How many columns `near_first` reads at most: the 81 of the four nearest
+/// squares and 32 on each of the circles. A test holds it.
+pub const NEAR_BUDGET: usize = 81 + 32 * 12;
+
+/// The first column round `centre` that `accept` answers, in the order
+/// `landed_near` reads them: the centre, the four nearest squares a column
+/// every 256 blocks (the order `landed_at` reads its first four), then
+/// circles of 32 columns doubling in radius from two kilometres to a
+/// quarter of the planet's way round. Rows are kept inside `band`.
+pub(super) fn near_first<T>(
+    lap: Lap,
+    centre: (i32, i32),
+    band: (i32, i32),
+    mut accept: impl FnMut(i32, i32) -> Option<T>,
+) -> Option<((i32, i32), T)> {
+    const STEP: i32 = 256;
+    let (low, high) = (band.0.min(band.1), band.0.max(band.1));
+    let (px, pz) = centre;
+    let mut ask = |x: i32, z: i32| -> Option<((i32, i32), T)> {
+        let z = z.clamp(low, high);
+        accept(x, z).map(|answer| ((x, z), answer))
+    };
+    for ring in 0..=4 {
+        let r = ring * STEP;
+        if ring == 0 {
+            if let Some(found) = ask(px, pz) {
+                return Some(found);
+            }
+            continue;
+        }
+        for i in -ring..ring {
+            for (dx, dz) in [(i * STEP, -r), (-i * STEP, r), (-r, -i * STEP), (r, i * STEP)] {
+                if let Some(found) = ask(px + dx, pz + dz) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    let reach = (lap.circumference() / 4).max(2 * STEP * 4);
+    let mut radius = 2 * 1024;
+    for _ in 0..12 {
+        if radius > reach {
+            break;
+        }
+        for k in 0..32 {
+            let angle = f64::from(k) * std::f64::consts::TAU / 32.0;
+            let dx = (f64::from(radius) * angle.cos()).round() as i32;
+            let dz = (f64::from(radius) * angle.sin()).round() as i32;
+            if let Some(found) = ask(px + dx, pz + dz) {
+                return Some(found);
+            }
+        }
+        radius *= 2;
+    }
+    None
 }
 
 /// The row a latitude is on a planet, in blocks north of the planet's own
@@ -1535,6 +1704,11 @@ impl WorldGen {
         let (x, z) = self.off_planet(px, pz);
         (self.wrap_world_block_x(x), z)
     }
+}
+
+#[cfg(test)]
+pub(super) fn planet_column_for_tests(lap: Lap, latitude: f64, longitude: f64) -> (i32, i32) {
+    planet_column(lap, latitude, longitude)
 }
 
 /// The planet column at a latitude and longitude: x from the date line,

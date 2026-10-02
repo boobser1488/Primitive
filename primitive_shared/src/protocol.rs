@@ -623,7 +623,9 @@ pub type PlayerId = u64;
 /// reasons at the end of `DisconnectReason`. `Hello::username` is sent
 /// empty now: the name rides in `Login`, so a listener on the wire does not
 /// learn who is joining.
-pub const PROTOCOL_VERSION: u32 = 60;
+/// 61 appends `Welcome::origin`: the world's cut, found once by the
+/// server, so that no client searches for it.
+pub const PROTOCOL_VERSION: u32 = 61;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -2624,6 +2626,14 @@ pub enum ServerMessage {
         /// cut elsewhere tints another country's foliage. Appended, on
         /// fifty-nine, which no release speaks.
         landing: Option<(f64, f64)>,
+        /// **Where the world is cut from its planet, as the server found
+        /// it** -- `None` off a planet. The client builds its generator from
+        /// this (`WorldGen::with_origin`) and searches for nothing: the
+        /// search it used to repeat from `landing` froze its main thread
+        /// for minutes on the Earth-sized planet, and a client that searched
+        /// with other code than its server's would cut another world.
+        /// Appended on sixty-one.
+        origin: Option<crate::worldgen::WorldOrigin>,
     },
     /// The answer to `ClientMessage::AmIAnOperator`.
     ///

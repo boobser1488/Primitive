@@ -270,18 +270,40 @@ impl World {
         landing: Option<(f64, f64)>,
         max_cached_chunks: usize,
     ) -> Self {
-        let mut shards = Vec::with_capacity(SHARD_COUNT);
-        for _ in 0..SHARD_COUNT {
-            shards.push(RwLock::new(Shard::default()));
-        }
-        // Landed without the zone's coast search: see
-        // `WorldGen::with_planet_landed` for what that search cost here, at
-        // every start of a planet world.
         let gen = WorldGen::with_planet_landed(seed, preset, zone, scale, size, landing);
         // Found once, at startup: the search walks outwards over a few
         // thousand columns, and every join and every respawn asks for
         // the same answer.
         let spawn_column = gen.spawn_column();
+        Self::from_generator(gen, spawn_column, max_cached_chunks)
+    }
+
+    /// **A world as a server opens it**: `landed`, with the planet's cut
+    /// and the spawn read back from beside the save when they are there,
+    /// and found and written there when they are not. See `laid_planet`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn opened(
+        seed: u32,
+        preset: primitive_shared::worldgen::Preset,
+        zone: primitive_shared::worldgen::Zone,
+        scale: primitive_shared::worldgen::Scale,
+        size: primitive_shared::worldgen::PlanetSize,
+        landing: Option<(f64, f64)>,
+        max_cached_chunks: usize,
+        dir: Option<&std::path::Path>,
+    ) -> Self {
+        if scale != primitive_shared::worldgen::Scale::Planet {
+            return Self::landed(seed, preset, zone, scale, size, landing, max_cached_chunks);
+        }
+        let (gen, spawn_column) = laid_planet(seed, preset, zone, size, landing, dir);
+        Self::from_generator(gen, spawn_column, max_cached_chunks)
+    }
+
+    fn from_generator(gen: WorldGen, spawn_column: (i32, i32), max_cached_chunks: usize) -> Self {
+        let mut shards = Vec::with_capacity(SHARD_COUNT);
+        for _ in 0..SHARD_COUNT {
+            shards.push(RwLock::new(Shard::default()));
+        }
         Self {
             shards,
             edits: RwLock::new(HashMap::new()),
@@ -503,6 +525,12 @@ impl World {
     /// the handshake beside the scale, for the scale's reason.
     pub fn planet_size(&self) -> Option<primitive_shared::worldgen::PlanetSize> {
         self.gen.planet_size()
+    }
+
+    /// Where this world is cut from its planet, for `Welcome`; `None` off a
+    /// planet. See `WorldOrigin`.
+    pub fn origin(&self) -> Option<primitive_shared::worldgen::WorldOrigin> {
+        self.gen.planet_size().map(|_| self.gen.origin())
     }
 
     /// Where the owner landed this world from orbit, if they did. Sent in
@@ -1560,5 +1588,181 @@ mod tests {
         let world = World::new(1, 64);
         let dir = std::env::temp_dir().join("primitive_definitely_missing_dir");
         assert_eq!(world.load(&dir).unwrap(), 0);
+    }
+}
+
+/// The file beside a planet world's save that holds where it is cut from
+/// the planet. See `laid_planet`.
+pub const ORIGIN_FILE: &str = "origin.txt";
+/// ...and the one that holds where a player without a bed wakes.
+pub const SPAWN_FILE: &str = "spawn.txt";
+
+/// **A planet world's generator and spawn, searched for once in its life.**
+///
+/// Both searches used to run at every start of the server: the cut
+/// (`WorldGen::landed_at`, or the zone's coast search with no landing) and
+/// the spawn (`WorldGen::spawn_column`). On the Earth-sized planet, at the
+/// owner's own world 70.4° north, the first read nine thousand columns and
+/// found no dry ground, the second three kilometres of ground nobody could
+/// wake on: 108 s and 66 s, measured on a busy machine, every time the
+/// world was opened. Now the answers are written beside the save and read
+/// back.
+///
+/// **Which search a world is cut with is a fact about the world, not about
+/// this build.** A save made before the cut was stored is one whose
+/// buildings stand on `landed_at`'s ground, so it is cut with `landed_at`
+/// -- slowly, once -- and that answer is stored. Only a world with nothing
+/// saved yet gets the bounded searches (`WorldGen::laid_new`), which may
+/// put it somewhere else. Told apart by the files a save writes: a world
+/// that was played and never saved has nothing standing to move.
+///
+/// The spawn is stored for the same reason and is the number the search
+/// gives. `PRIMITIVE_TEST_SPAWN` is a request for a different one, so with
+/// it set nothing is read or written.
+fn laid_planet(
+    seed: u32,
+    preset: primitive_shared::worldgen::Preset,
+    zone: primitive_shared::worldgen::Zone,
+    size: primitive_shared::worldgen::PlanetSize,
+    landing: Option<(f64, f64)>,
+    dir: Option<&std::path::Path>,
+) -> (WorldGen, (i32, i32)) {
+    use primitive_shared::worldgen::Scale;
+    let stored = dir.and_then(|d| read_origin(&d.join(ORIGIN_FILE)));
+    let gen = match stored {
+        Some(origin) => WorldGen::with_origin(seed, preset, zone, Scale::Planet, size, origin),
+        None => {
+            // A server with no folder at all -- a test's, a scenario's --
+            // keeps the search every test of it was written against.
+            let saved_before = dir.is_none_or(|d| d.join("players.bin").exists() || d.join("edits.bin").exists());
+            let gen = if saved_before {
+                WorldGen::with_planet_landed(seed, preset, zone, Scale::Planet, size, landing)
+            } else {
+                WorldGen::laid_new(seed, preset, zone, Scale::Planet, size, landing)
+            };
+            if let Some(d) = dir {
+                if let Err(e) = write_origin(&d.join(ORIGIN_FILE), gen.origin()) {
+                    eprintln!("[world] could not keep the world's origin: {e}");
+                }
+            }
+            gen
+        }
+    };
+    let forced = std::env::var_os("PRIMITIVE_TEST_SPAWN").is_some();
+    let spawn_file = dir.filter(|_| !forced).map(|d| d.join(SPAWN_FILE));
+    let spawn = match spawn_file.as_deref().and_then(read_spawn) {
+        Some(spawn) => spawn,
+        None => {
+            let spawn = gen.spawn_column();
+            if let Some(path) = &spawn_file {
+                if let Err(e) = write_text(path, format!("{} {}\n", spawn.0, spawn.1)) {
+                    eprintln!("[world] could not keep the spawn: {e}");
+                }
+            }
+            spawn
+        }
+    };
+    (gen, spawn)
+}
+
+fn write_text(path: &std::path::Path, text: String) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)
+}
+
+/// `x z degrees` and, for a world landed from orbit, `latitude longitude`
+/// on a second line -- written with Rust's shortest round-trip formatting,
+/// so the mark read back is the mark that was written, bit for bit.
+fn write_origin(path: &std::path::Path, origin: primitive_shared::worldgen::WorldOrigin) -> std::io::Result<()> {
+    let mut text = format!("{} {} {}\n", origin.planet_origin.0, origin.planet_origin.1, origin.origin_degrees);
+    if let Some((latitude, longitude)) = origin.landed {
+        text.push_str(&format!("{latitude:?} {longitude:?}\n"));
+    }
+    write_text(path, text)
+}
+
+fn read_origin(path: &std::path::Path) -> Option<primitive_shared::worldgen::WorldOrigin> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    let first: Vec<i32> = lines.next()?.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+    let [x, z, degrees] = first[..] else { return None };
+    let landed = match lines.next().map(str::trim).filter(|l| !l.is_empty()) {
+        Some(line) => {
+            let pair: Vec<f64> = line.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+            let [latitude, longitude] = pair[..] else { return None };
+            Some((latitude, longitude))
+        }
+        None => None,
+    };
+    Some(primitive_shared::worldgen::WorldOrigin { planet_origin: (x, z), origin_degrees: degrees, landed })
+}
+
+fn read_spawn(path: &std::path::Path) -> Option<(i32, i32)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let pair: Vec<i32> = text.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+    let [x, z] = pair[..] else { return None };
+    Some((x, z))
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use primitive_shared::worldgen::{PlanetSize, Preset, Zone};
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("primitive-origin-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_saved_planet_world_reopens_with_the_same_origin_and_spawn_without_searching() {
+        let dir = scratch("reopen");
+        let landing = Some((-12.0, 100.0));
+        let (first, spawn) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, Some(&dir));
+        assert!(dir.join(ORIGIN_FILE).is_file() && dir.join(SPAWN_FILE).is_file());
+        let started = std::time::Instant::now();
+        let (again, spawn_again) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, Some(&dir));
+        let took = started.elapsed();
+        assert_eq!(again.origin(), first.origin());
+        assert_eq!(spawn_again, spawn);
+        // Read back, not searched: building a generator from three numbers
+        // and reading two files is nothing next to a search.
+        assert!(took < std::time::Duration::from_secs(2), "reopening searched again: {took:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_made_before_the_origin_was_kept_is_cut_where_it_always_was() {
+        // A world already played stands on `landed_at`'s ground; the bounded
+        // search must not move it.
+        let dir = scratch("old");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("players.bin"), b"").unwrap();
+        let landing = Some((45.0, 170.0));
+        let (gen, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, Some(&dir));
+        let old = WorldGen::with_planet(7, Preset::Normal, Zone::Temperate, primitive_shared::worldgen::Scale::Planet, PlanetSize::Small)
+            .landed_at(45.0, 170.0);
+        assert_eq!(gen.origin(), old.origin());
+        assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(old.origin()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_origin_is_read_back_exactly_as_it_was_written() {
+        let dir = scratch("text");
+        let origin = primitive_shared::worldgen::WorldOrigin {
+            planet_origin: (-123_456, 7_890),
+            origin_degrees: 70,
+            landed: Some((70.408_370_971_679_69, 81.445_777_893_066_4)),
+        };
+        write_origin(&dir.join(ORIGIN_FILE), origin).unwrap();
+        assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(origin));
+        let unlanded = primitive_shared::worldgen::WorldOrigin { landed: None, ..origin };
+        write_origin(&dir.join(ORIGIN_FILE), unlanded).unwrap();
+        assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(unlanded));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
