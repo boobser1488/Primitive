@@ -420,3 +420,269 @@ fn what_the_plants_look_like() {
     save(&draw(&meshed, Vec3::new(10.0, 4.4, 11.6), -90.0, -24.0), "plants_close_b");
     println!("pictures in {out}");
 }
+
+/// **Every shaped plant alone, from four sides**, one sheet a plant: the
+/// plant in the middle of a lawn of its own, walked round at two blocks off
+/// from a standing player's eye. Written for "модели растений сломаны": a row
+/// of thirty plants photographed from one end hides what one of them does
+/// from its other three sides.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=before \
+///     cargo test -p primitive_client --lib every_plant_alone_from_four_sides -- --ignored --nocapture
+/// ```
+///
+/// `PLANTS_ALONE=fern,bracken` draws only those.
+#[test]
+#[ignore = "a tool: needs a GPU; walks round every shaped plant"]
+fn every_plant_alone_from_four_sides() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    // The reporting player's lens and filtering.
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let generator = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Planet);
+    const VIEW: (u32, u32) = (640, 360);
+    let all = [
+        "fern", "bracken", "high_grass", "tall_grass", "heather", "bilberry", "berry_bush", "rosehip_bush", "wormwood",
+        "camelthorn", "yarrow", "fireweed", "cattail", "horsetail", "bluebell", "poppy", "cornflower", "cloudberry",
+        "hop", "forest_moss", "planter", "flower",
+    ];
+    let wanted = std::env::var("PLANTS_ALONE").ok();
+    for name in all {
+        if wanted.as_deref().is_some_and(|w| !w.split(',').any(|n| n == name)) {
+            continue;
+        }
+        let Some(plant) = named(name) else {
+            println!("no {name} in this build");
+            continue;
+        };
+        let mut chunks = lawn(&[]);
+        let middle = chunks.iter_mut().find(|c| c.pos == ChunkPos::new(0, 0)).expect("middle chunk");
+        // **A mound of turf two steps high**, the plant on its top: the cut
+        // sides wear the turf's lip and its hanging strands
+        // (`mesh::TurfLip`), which a flat lawn never shows.
+        for z in 5..12 {
+            for x in 5..12 {
+                let inner = (6..11).contains(&x) && (6..11).contains(&z);
+                middle.blocks[Chunk::index(x, 2, z)] = BLOCK_DIRT;
+                middle.blocks[Chunk::index(x, 3, z)] = if inner { BLOCK_DIRT } else { BLOCK_GRASS };
+                if inner {
+                    middle.blocks[Chunk::index(x, 4, z)] = BLOCK_GRASS;
+                }
+            }
+        }
+        place(&mut middle.blocks, 8, 5, 8, plant);
+        // ...and the bank itself, from further off: tufts along both brows.
+        let bank = name == "tall_grass";
+        if bank {
+            for k in 5..12 {
+                for (x, z, y) in [(k, 5, 4), (5, k, 4), (k, 11, 4), (11, k, 4)] {
+                    place(&mut middle.blocks, x, y, z, plant);
+                }
+            }
+        }
+        let meshed = meshes(&textures, &generator, &chunks, Season::Summer);
+        let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+        for (i, yaw) in [-90.0f32, 0.0, 90.0, 180.0].into_iter().enumerate() {
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            // A plant two cells tall is looked at from further off, at its
+            // middle: from the foot of it the loupe sees only its stalk.
+            let tall = primitive_shared::types::plant_partner((0, 0, 0), plant).is_some() || name == "hop";
+            let target = Vec3::new(8.5, if tall { 6.0 } else { 5.4 }, 8.5);
+            let (back, up) = if bank {
+                (4.5, -0.6)
+            } else if tall {
+                (2.8, 0.4)
+            } else {
+                (1.6, 0.6)
+            };
+            let eye = target - Vec3::new(cos, 0.0, sin) * back + Vec3::new(0.0, up, 0.0);
+            let mut camera = Camera::new(eye.as_dvec3(), VIEW.0 as f32 / VIEW.1 as f32);
+            camera.yaw = yaw.to_radians();
+            camera.pitch = (if bank || tall { -8.0f32 } else { -24.0 }).to_radians();
+            // Narrower than the player's 95 degrees, as a loupe is: at 95 a
+            // fern two steps off is fifty pixels tall.
+            camera.fov_y_radians = if bank { settings.fov_degrees } else { 50.0f32 }.to_radians();
+            let sky = Sky::new(0.45, 900.0);
+            let frame = super::offscreen_repro::draw_scene(
+                device, queue, &textures, &settings, &camera, &sky, &meshed, VIEW, &shader, None, None, false, settings.msaa,
+            );
+            image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+        }
+        sheet.save(format!("{out}/alone_{name}_{tag}.png")).expect("write png");
+        println!("wrote alone_{name}_{tag}.png");
+    }
+}
+
+/// **Fallen leaves on a forest floor of lips, beside the grass**, from where
+/// a player stands: litter on whole turf and on turf lowered a quarter, a
+/// half and three quarters (`dig::lowered`, the ramps every generated slope
+/// is), tufts and high grass in the cells round it, under a roof of leaves
+/// so the meadow's blades are as thin as under a crown. Written for "опад
+/// может появиться на траве, и из-за этого баг рендера".
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=before \
+///     cargo test -p primitive_client --lib litter_on_a_floor_of_lips -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; litter on lips and turf beside grass"]
+fn litter_on_a_floor_of_lips() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let generator = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Planet);
+    let litter = primitive_shared::types::in_wood(primitive_shared::types::BLOCK_LEAF_LITTER, 0);
+    let mut chunks = lawn(&[]);
+    let middle = chunks.iter_mut().find(|c| c.pos == ChunkPos::new(0, 0)).expect("middle chunk");
+    for z in 2..14 {
+        for x in 2..14 {
+            // A ramp down along x: whole turf, then lips of three, two and
+            // one quarters, repeating.
+            let quarters = [4u8, 3, 2, 1][x % 4];
+            middle.blocks[Chunk::index(x, 2, z)] = primitive_shared::dig::lowered(BLOCK_GRASS, quarters);
+            if quarters < 4 {
+                middle.blocks[Chunk::index(x, 2, z)] = primitive_shared::dig::lowered(BLOCK_GRASS, quarters);
+            }
+            let roll = (x * 7 + z * 13) % 5;
+            let over = match roll {
+                0..=2 => litter,
+                3 => named("tall_grass").expect("tall grass"),
+                _ => BLOCK_AIR,
+            };
+            middle.blocks[Chunk::index(x, 3, z)] = over;
+            // A roof of leaves high over it: the shade a forest floor is in.
+            middle.blocks[Chunk::index(x, 9, z)] = primitive_shared::types::BLOCK_LEAVES;
+        }
+    }
+    if let Some(high) = named("high_grass") {
+        place(&mut middle.blocks, 7, 3, 6, high);
+    }
+    let meshed = meshes(&textures, &generator, &chunks, Season::Summer);
+    const VIEW: (u32, u32) = (640, 360);
+    let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+    for (i, (yaw, back, pitch)) in [(-90.0f32, 3.0, -35.0f32), (0.0, 3.0, -35.0), (90.0, 2.0, -50.0), (180.0, 4.0, -20.0)].into_iter().enumerate() {
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        let eye = Vec3::new(8.0, 4.62, 8.0) - Vec3::new(cos, 0.0, sin) * back;
+        let mut camera = Camera::new(eye.as_dvec3(), VIEW.0 as f32 / VIEW.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        let sky = Sky::new(0.45, 900.0);
+        let frame = super::offscreen_repro::draw_scene(
+            device, queue, &textures, &settings, &camera, &sky, &meshed, VIEW, &shader, None, None, false, settings.msaa,
+        );
+        image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+    }
+    sheet.save(format!("{out}/litter_on_lips_{tag}.png")).expect("write png");
+    println!("wrote litter_on_lips_{tag}.png");
+}
+
+/// **A wild hive the generator hung on a planet's tree**, from four sides at
+/// its own height. Written for "улей выглядит так, как будто должен быть
+/// прикреплён к первому слою дерева, остальные игнорируются": the synthetic
+/// trunk of `hive_repro` is a column of whole logs, and a generated tree is
+/// not.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=before \
+///     cargo test -p primitive_client --lib a_generated_hive_on_its_tree -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; finds a generated hive and walks round it"]
+fn a_generated_hive_on_its_tree() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let generator = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Planet);
+    let wanted = std::env::var("HIVES").ok().and_then(|n| n.parse().ok()).unwrap_or(2usize);
+    let mut found = Vec::new();
+    'search: for biome in [Biome::Forest, Biome::BirchForest] {
+        let Some(at) = find(&generator, biome) else { continue };
+        let (cx, cz) = (at.0.div_euclid(16), at.1.div_euclid(16));
+        for r in 0..12i32 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs().max(dz.abs()) != r {
+                        continue;
+                    }
+                    let pos = ChunkPos::new(cx + dx, cz + dz);
+                    let chunk = generator.generate_chunk(pos);
+                    for (i, &b) in chunk.blocks.iter().enumerate() {
+                        if primitive_shared::bees::is_hive(b) {
+                            let (x, y, z) = (i % CHUNK_SIZE_X, i / (CHUNK_SIZE_X * CHUNK_SIZE_Z), (i / CHUNK_SIZE_X) % CHUNK_SIZE_Z);
+                            assert_eq!(Chunk::index(x, y, z), i, "the index order this search assumes");
+                            found.push((pos, [pos.x * 16 + x as i32, y as i32, pos.z * 16 + z as i32], b));
+                            if found.len() >= wanted {
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    const VIEW: (u32, u32) = (640, 360);
+    for (n, (pos, cell, hive)) in found.into_iter().enumerate() {
+        println!("hive {n} at {cell:?}: {hive:#x}, toward {:?}", primitive_shared::types::hive_side(hive));
+        let chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(pos.x + dx, pos.z + dz)))
+            .map(|p| generator.generate_chunk(p))
+            .collect();
+        // The column the hive hangs on, printed: what the trunk is made of
+        // from the ground up.
+        let (sx, sz) = primitive_shared::types::hive_side(hive).step();
+        let trunk = [cell[0] + sx, cell[2] + sz];
+        let column = |y: i32| {
+            let p = ChunkPos::new(trunk[0].div_euclid(16), trunk[1].div_euclid(16));
+            chunks.iter().find(|c| c.pos == p).map_or(BLOCK_AIR, |c| {
+                c.blocks[Chunk::index(trunk[0].rem_euclid(16) as usize, y as usize, trunk[1].rem_euclid(16) as usize)]
+            })
+        };
+        for y in (cell[1] - 6)..=(cell[1] + 2) {
+            println!("  trunk y {y}: {} ({:#x})", block_name(column(y)), column(y));
+        }
+        let meshed = meshes(&textures, &generator, &chunks, Season::Summer);
+        let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+        let target = Vec3::new(cell[0] as f32 + 0.5, cell[1] as f32 + 0.3, cell[2] as f32 + 0.5);
+        for (i, yaw) in [-90.0f32, 0.0, 90.0, 180.0].into_iter().enumerate() {
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            let eye = target - Vec3::new(cos, 0.0, sin) * 3.2 + Vec3::new(0.0, -0.6, 0.0);
+            let mut camera = Camera::new(eye.as_dvec3(), VIEW.0 as f32 / VIEW.1 as f32);
+            camera.yaw = yaw.to_radians();
+            camera.pitch = 8.0f32.to_radians();
+            camera.fov_y_radians = 70.0f32.to_radians();
+            let sky = Sky::new(0.45, 900.0);
+            let frame = super::offscreen_repro::draw_scene(
+                device, queue, &textures, &settings, &camera, &sky, &meshed, VIEW, &shader, None, None, false, settings.msaa,
+            );
+            image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+        }
+        sheet.save(format!("{out}/hive_{n}_{tag}.png")).expect("write png");
+        println!("wrote hive_{n}_{tag}.png");
+    }
+}

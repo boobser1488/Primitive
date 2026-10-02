@@ -3696,12 +3696,31 @@ pub fn build_mesh(
                     // дереву"). `geometry::block_box` collides the same half,
                     // and `a_wild_hive_is_drawn_against_the_bark_it_hangs_on`
                     // holds the two together.
+                    //
+                    // **...and against the bark, not the cell's wall.** A
+                    // tree of the planet's woods is a bough that thins as it
+                    // rises (`types::branch_width`: fourteen sixteenths at
+                    // the foot, twelve, then ten), and a hive hangs five
+                    // cells up, where the trunk is a post narrower than its
+                    // cell. Stopped at the wall, the comb hung two or three
+                    // sixteenths off the bark with daylight between, lined
+                    // up with the thick foot of the tree and with nothing it
+                    // touched ("улей как будто прикреплён к первому слою
+                    // дерева, остальные игнорируются"). Its back now runs
+                    // into the trunk's cell as far as the bark stands back
+                    // from the wall. Only the drawing: the collider keeps
+                    // the hive's own cell (`geometry::block_box`), and the
+                    // sliver between is narrower than anything that moves.
                     if primitive_shared::bees::is_hive(id) {
                         let light = model_light(cache, cell, y, cover_table);
-                        let quarters = turned_from_north(primitive_shared::types::hive_side(id));
+                        let side = primitive_shared::types::hive_side(id);
+                        let quarters = turned_from_north(side);
+                        let (dx, dz) = side.step();
+                        let bark = primitive_shared::types::branch_width(cache.block_near(cell, y, dx, 0, dz))
+                            .map_or(0.0, |width| f32::from(16 - width.min(16)) * 0.5);
                         push_box_faces(
                             [x as f32, y as f32, z as f32],
-                            [2.0, 0.0, 0.0],
+                            [2.0, 0.0, -bark],
                             [14.0, 16.0, 9.0],
                             quarters,
                             std::array::from_fn(|face| textures.layer_for_face(id, face)),
@@ -9944,9 +9963,9 @@ pub(crate) fn cross_face_in(id: BlockId, season: Option<primitive_shared::season
 }
 
 /// **A plant drawn in its own shape** (`plant_model`), if it has one: the
-/// pictures and the colours it is painted with, what hangs over and under a
-/// bine, and whether a flower is out of its season. `false` for a plant drawn
-/// as a cross, which is then drawn by `cross_block` as it always was.
+/// pictures it is painted with and what hangs over and under a bine. `false`
+/// for a plant drawn as a cross, which is then drawn by `cross_block` as it
+/// always was.
 #[allow(clippy::too_many_arguments)]
 fn shaped_plant(
     cache: &Neighbourhood,
@@ -9962,35 +9981,26 @@ fn shaped_plant(
     use crate::engine::plant_model::{emit, shape, Art, Hanging};
     use crate::engine::texture::{FACE_BOTTOM, FACE_EAST, FACE_TOP};
     use primitive_shared::plant_form::{form, Form};
-    use primitive_shared::types::{block_kind, is_flower, is_in_bloom, is_plant_top, BLOCK_HOP};
+    use primitive_shared::types::{block_kind, is_plant_top, BLOCK_HOP};
     let form = form(id);
     if form == Form::Cross {
         return false;
     }
     let y = at_world[1];
-    // **A flower out of its season is its leaves**, as the cross was
-    // (`cross_face_in`): the head is left off and the stalks stay.
-    let mut dabs = textures.dabs(id);
-    if is_flower(id) && cache.season.is_some_and(|season| !is_in_bloom(id, season)) {
-        dabs.blooms = 0;
-    }
     let mut hanging = Hanging::default();
     if block_kind(id) == BLOCK_HOP {
         hanging.continues_below = block_kind(cache.block_near(cell, y, 0, -1, 0)) == BLOCK_HOP;
         hanging.cells_above = (1..=4).take_while(|&up| block_kind(cache.block_near(cell, y, 0, up, 0)) == BLOCK_HOP).count() as u8;
     }
-    let Some(drawn) = shape(at_world, id, form, &dabs, hanging) else {
+    let Some(drawn) = shape(at_world, id, form, hanging) else {
         return false;
     };
     // The frond of a bracken is its upper half's own picture; every other
     // shape wears its row's side.
     let shape_face = if is_plant_top(id) && matches!(form, Form::Fern(_)) { FACE_TOP } else { FACE_EAST };
     let art = Art {
-        leaves: textures.layer_for_face(id, FACE_EAST),
         shape: textures.layer_for_face(id, shape_face),
-        bloom: textures.layer_for_face(id, FACE_TOP),
         tip: textures.layer_for_face(id, FACE_BOTTOM),
-        dabs,
         tint,
     };
     let light = cache.light_near(cell, y, 0, 0, 0);
@@ -9998,9 +10008,6 @@ fn shaped_plant(
     // its reach is counted from there, so the strands of one bine swing as
     // one rope (`Root::Top`).
     let sway = (form == Form::Vine).then_some(Root::Top { height: 1.0 + f32::from(hanging.cells_above) });
-    if drawn.cross {
-        cross_block(at_world, at, id, art.leaves, light, tint, vertices, sprites);
-    }
     emit(&drawn, at, &art, light, sway, vertices, sprites);
     true
 }
@@ -15146,6 +15153,68 @@ mod transparency_tests {
                 (touching - shared).abs() <= slack,
                 "a hive on a {toward_trunk:?} trunk is drawn {lo}..{hi} and the bark is at {shared}"
             );
+        }
+    }
+
+    #[test]
+    fn a_wild_hive_on_a_thinning_bough_reaches_the_bark_at_its_own_height() {
+        // **"Улей как будто прикреплён к первому слою дерева, остальные
+        // игнорируются."** A planet's tree is a bough that narrows as it
+        // rises (`types::branch_width`), and the hive five cells up was
+        // drawn against its cell's wall -- where the bark of the thick foot
+        // of the tree would be -- with two or three sixteenths of daylight
+        // between the comb and the narrower bough it hangs on. For every
+        // width a bough is and every side, the comb's back has to stand on
+        // the bark's plane.
+        use primitive_shared::types::{hive_against, Facing, BLOCK_BOUGH, VARIANT_SHIFT};
+        const TRUNK: (i32, i32, i32) = (8, 6, 8);
+        let slack = 2.0 * BITE * T + 1e-4;
+        for step in 1..=3u16 {
+            let bough = BLOCK_BOUGH | (step << VARIANT_SHIFT);
+            let width = f32::from(primitive_shared::types::branch_width(bough).expect("a bough has a width"));
+            for (dx, dz, toward_trunk) in [
+                (1i32, 0i32, Facing::West),
+                (-1, 0, Facing::East),
+                (0, 1, Facing::North),
+                (0, -1, Facing::South),
+            ] {
+                let at = (TRUNK.0 + dx, TRUNK.1, TRUNK.2 + dz);
+                let hive = hive_against(primitive_shared::bees::hive_holding(primitive_shared::bees::HIVE_FULL), toward_trunk);
+                let world = |with_hive: bool| {
+                    mesh_of(&cache_of(|x, y, z| {
+                        if with_hive && (x, y, z) == at {
+                            hive
+                        } else if (x, z) == (TRUNK.0, TRUNK.2) && (1..=8).contains(&y) {
+                            bough
+                        } else {
+                            BLOCK_AIR
+                        }
+                    }))
+                };
+                // The comb is what the hive adds to the tree's own mesh.
+                let bare: std::collections::HashSet<[u32; 3]> =
+                    world(false).vertices.iter().map(|v| v.position.map(f32::to_bits)).collect();
+                let comb: Vec<[f32; 3]> = world(true)
+                    .vertices
+                    .iter()
+                    .map(|v| v.position)
+                    .filter(|p| !bare.contains(&p.map(f32::to_bits)))
+                    .collect();
+                assert!(!comb.is_empty(), "a hive on a {toward_trunk:?} bough drew nothing");
+                let (axis, sign, trunk) = if dx != 0 { (0, dx, TRUNK.0) } else { (2, dz, TRUNK.2) };
+                // The bark facing the hive: half the bough's width out of the
+                // middle of the trunk's cell, toward the hive.
+                let bark = trunk as f32 + 0.5 + sign as f32 * width / 32.0;
+                let back = if sign > 0 {
+                    comb.iter().fold(f32::MAX, |a, p| a.min(p[axis]))
+                } else {
+                    comb.iter().fold(f32::MIN, |a, p| a.max(p[axis]))
+                };
+                assert!(
+                    (back - bark).abs() <= slack,
+                    "a hive on a {width}-wide bough toward {toward_trunk:?} stops at {back}, and the bark is at {bark}"
+                );
+            }
         }
     }
 

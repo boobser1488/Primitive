@@ -2173,7 +2173,7 @@ pub const BLOCK_HIGH_GRASS: BlockId = 811;
 /// the rennet `ferment` already turned down.
 pub const BLOCK_HOP: BlockId = 812;
 /// **Wormwood** (полынь): a silver, bitter-smelling shrublet of the dry
-/// steppe, drawn as a clump of small voxel bushes (`plant_form::Form::Clump`).
+/// steppe, drawn as the cross of its picture.
 /// Picked whole. **A sprig laid in a chest turns the rats away from it**
 /// (`vermin::repels`), and the bitterness is spent on the rats it turned:
 /// one sprig a visit. So a storeroom is kept by a light that burns out or by

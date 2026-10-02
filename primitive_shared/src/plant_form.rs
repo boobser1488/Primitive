@@ -12,18 +12,34 @@
 //! white head on a stalk; a picture on a plane can say none of those once you
 //! walk round it.
 //!
-//! ## The five shapes
+//! ## The three shapes
 //!
-//! * [`Form::Cross`] -- the X, kept for what really is a few thin blades:
-//!   the grasses, a sedge, a nettle, a reed.
-//! * [`Form::Fern`] -- fronds radiating from the middle, each a bent strip of
-//!   a frond picture that rises, arches and droops at the tip.
-//! * [`Form::Head`] -- the plant's leaves as the X, and its flowers as small
-//!   boxes held up on stalks: an umbel, a spike, a cob, a globe, a panicle.
-//! * [`Form::Clump`] -- a low shrub of small cubes, each wearing the plant's
-//!   foliage: heather, bilberry, the bushes, the steppe's wormwood.
+//! * [`Form::Cross`] -- the X, for every plant but two: grasses, flowers,
+//!   shrubs, the tall plants' stalks and heads.
+//! * [`Form::Fern`] -- fronds radiating from the middle, each a rib that
+//!   rises, arches and droops at the tip with a leaflet hanging off each side,
+//!   as a palm's crown is drawn.
 //! * [`Form::Vine`] -- strands hanging down the cell, joined to the cell above
 //!   and below so a bine is one rope from the bough it hangs from.
+//!
+//! ## Fewer shapes, on purpose
+//!
+//! "Сделай меньше 3д моделей для растений." For one night there were two more:
+//! flowers as boxes on stalks over their leaves (a yarrow's plate, a
+//! fireweed's spike, a cattail's cob, a poppy's head) and shrubs as heaps of
+//! small cubes in their foliage (heather, bilberry, the bushes, wormwood,
+//! camelthorn). Both went back to the cross, because the cross was not wrong
+//! for them: a flower's picture already *is* its head on its stalk, drawn by
+//! hand at the size it is seen, and a shrub is mostly air and twigs, which is
+//! what a picture with holes in it says. The boxes said less -- a head of
+//! three one-colour cubes, a bush that read as a dark crate from a step off --
+//! and cost ten to forty times the triangles.
+//!
+//! **What stays is what a cross cannot draw.** A fern is fronds lying out
+//! from a crown, nearly flat, and a picture standing on edge shows a fern
+//! from the side only -- from above, where a fern is seen from, it is two
+//! lines. A bine is a rope through several cells, and a cross per cell is a
+//! stack of X's with a seam at every floor.
 //!
 //! **Only the drawing knows**: the shape is decided here, in the shared crate,
 //! so a server-side test can hold the world's plants to it, but nothing a
@@ -34,26 +50,18 @@
 //! ## Rejected
 //!
 //! * **A model file per plant.** Thirty plants, thirty files and an importer,
-//!   for shapes that are five rules with a few numbers each.
+//!   for shapes that are a few rules with a few numbers each.
 //! * **Every plant a box shape.** A grass blade is a thin thing, and a box
 //!   a sixteenth across is a matchstick; the cross is the right picture for
 //!   what is mostly air.
 
-use crate::types::{
-    block_kind, is_plant_shoot, is_plant_top, BlockId, BLOCK_BARE_BUSH, BLOCK_BERRY_BUSH, BLOCK_BILBERRY,
-    BLOCK_BILBERRY_BARE, BLOCK_BLUEBELL, BLOCK_BRACKEN, BLOCK_BUTTERCUP, BLOCK_CAMELTHORN, BLOCK_CATTAIL,
-    BLOCK_CLOUDBERRY, BLOCK_CLOUDBERRY_BARE, BLOCK_CORNFLOWER, BLOCK_FERN, BLOCK_FIREWEED, BLOCK_FLOWER,
-    BLOCK_HEATHER, BLOCK_HOP, BLOCK_HORSETAIL, BLOCK_POPPY, BLOCK_ROSEHIP_BARE, BLOCK_ROSEHIP_BUSH, BLOCK_WORMWOOD,
-    BLOCK_YARROW,
-};
+use crate::types::{block_kind, is_plant_shoot, is_plant_top, BlockId, BLOCK_BRACKEN, BLOCK_FERN, BLOCK_HOP};
 
 /// The shape a plant is drawn in. See the module note.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Form {
     Cross,
     Fern(Fern),
-    Head(Head),
-    Clump(Clump),
     Vine,
 }
 
@@ -64,44 +72,16 @@ pub struct Fern {
     pub fronds: u8,
     /// How high the arch of a frond rises, as a share of the plant's height.
     pub rise: f32,
-    /// How far the frond's middle rises above its foot before it arches: a
-    /// bracken's frond is held up on its own stalk and opens almost flat.
+    /// How high up the plant the fronds leave, as a share of its height: a
+    /// bracken's are held up on its own stalk, which is drawn up to them,
+    /// and open almost flat.
     pub lift: f32,
-}
-
-/// The flowers of a plant as boxes on stalks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Head {
-    /// A flat plate of tiny flowers on a few stalks: yarrow.
-    Umbel,
-    /// Flowers up the top of the stem: fireweed, bluebell, horsetail's cone.
-    Spike,
-    /// One long brown sausage on a stalk: the cattail.
-    Cob,
-    /// One round head on each of a few stalks: poppy, cornflower, buttercup.
-    Globe,
-    /// A low plant with one berry held over its leaves: cloudberry.
-    Berry,
-}
-
-/// A shrub of small cubes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Clump {
-    /// The fewest cubes; a hash adds up to two.
-    pub cubes: u8,
-    /// The edge of the largest cube, in sixteenths of a block.
-    pub size: u8,
-    /// How tall the mound stands, as a share of the cell.
-    pub height: f32,
-    /// Narrower at the top than at the foot: a juniper's cone rather than a
-    /// heather's cushion. Nought is a mound.
-    pub taper: f32,
 }
 
 /// The shape `block` is drawn in.
 ///
-/// **By the half of the plant, not the plant**: the stalk of a fireweed is a
-/// stalk and its top is the spike; a shoot is the stalk's picture at half
+/// **By the half of the plant, not the plant**: the stalk of a bracken is a
+/// stalk and its top is the fronds; a shoot is the stalk's picture at half
 /// height, whatever its top will be.
 pub fn form(block: BlockId) -> Form {
     let top = is_plant_top(block);
@@ -109,25 +89,8 @@ pub fn form(block: BlockId) -> Form {
         return Form::Cross;
     }
     match block_kind(block) {
-        BLOCK_FERN => Form::Fern(Fern { fronds: 6, rise: 0.75, lift: 0.0 }),
-        BLOCK_BRACKEN if top => Form::Fern(Fern { fronds: 4, rise: 0.4, lift: 0.45 }),
-        BLOCK_FIREWEED if top => Form::Head(Head::Spike),
-        BLOCK_CATTAIL if top => Form::Head(Head::Cob),
-        BLOCK_HORSETAIL => Form::Head(Head::Spike),
-        BLOCK_YARROW => Form::Head(Head::Umbel),
-        BLOCK_BLUEBELL => Form::Head(Head::Spike),
-        BLOCK_FLOWER | BLOCK_POPPY | BLOCK_CORNFLOWER | BLOCK_BUTTERCUP => Form::Head(Head::Globe),
-        BLOCK_CLOUDBERRY | BLOCK_CLOUDBERRY_BARE => Form::Head(Head::Berry),
-        // **Small cubes and more of them.** The first heaps were five or six
-        // cubes a third of a block across, and on the steppe a heap of grey
-        // ones read as a pile of stones: what makes a shrub a shrub at this
-        // size is that light shows between its parts.
-        BLOCK_HEATHER => Form::Clump(Clump { cubes: 6, size: 4, height: 0.42, taper: 0.1 }),
-        BLOCK_BILBERRY | BLOCK_BILBERRY_BARE => Form::Clump(Clump { cubes: 6, size: 3, height: 0.36, taper: 0.0 }),
-        BLOCK_BERRY_BUSH | BLOCK_BARE_BUSH => Form::Clump(Clump { cubes: 7, size: 5, height: 0.72, taper: 0.2 }),
-        BLOCK_ROSEHIP_BUSH | BLOCK_ROSEHIP_BARE => Form::Clump(Clump { cubes: 7, size: 5, height: 0.85, taper: 0.3 }),
-        BLOCK_WORMWOOD => Form::Clump(Clump { cubes: 7, size: 3, height: 0.55, taper: 0.3 }),
-        BLOCK_CAMELTHORN => Form::Clump(Clump { cubes: 6, size: 3, height: 0.45, taper: 0.2 }),
+        BLOCK_FERN => Form::Fern(Fern { fronds: 5, rise: 0.42, lift: 0.0 }),
+        BLOCK_BRACKEN if top => Form::Fern(Fern { fronds: 4, rise: 0.3, lift: 0.35 }),
         BLOCK_HOP => Form::Vine,
         _ => Form::Cross,
     }
@@ -136,29 +99,28 @@ pub fn form(block: BlockId) -> Form {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{plant_shoot, BLOCK_NETTLE, BLOCK_TALL_GRASS, PLANT_TOP};
+    use crate::types::{
+        plant_shoot, BLOCK_BERRY_BUSH, BLOCK_FIREWEED, BLOCK_HEATHER, BLOCK_NETTLE, BLOCK_POPPY, BLOCK_TALL_GRASS,
+        BLOCK_YARROW, PLANT_TOP,
+    };
 
     #[test]
-    fn a_grass_stays_a_cross_and_a_fern_does_not() {
-        assert_eq!(form(BLOCK_TALL_GRASS), Form::Cross);
-        assert_eq!(form(BLOCK_NETTLE), Form::Cross);
+    fn a_grass_a_flower_and_a_shrub_stay_a_cross_and_a_fern_does_not() {
+        // "Сделай меньше 3д моделей": the flowers on stalks and the shrubs
+        // of cubes went back to the cross. A form handed to one of them
+        // again is a heap of boxes back in every meadow.
+        for plant in [BLOCK_TALL_GRASS, BLOCK_NETTLE, BLOCK_POPPY, BLOCK_YARROW, BLOCK_HEATHER, BLOCK_BERRY_BUSH] {
+            assert_eq!(form(plant), Form::Cross, "{} is drawn as a model", crate::types::block_name(plant));
+        }
+        assert_eq!(form(BLOCK_FIREWEED | PLANT_TOP), Form::Cross);
         assert!(matches!(form(BLOCK_FERN), Form::Fern(_)));
+        assert_eq!(form(BLOCK_HOP), Form::Vine);
     }
 
     #[test]
-    fn a_tall_plant_is_a_stalk_below_and_its_head_above() {
-        assert_eq!(form(BLOCK_FIREWEED), Form::Cross);
-        assert_eq!(form(BLOCK_FIREWEED | PLANT_TOP), Form::Head(Head::Spike));
-        assert_eq!(form(BLOCK_CATTAIL | PLANT_TOP), Form::Head(Head::Cob));
+    fn a_tall_plant_is_a_stalk_below_and_its_fronds_above() {
+        assert_eq!(form(BLOCK_BRACKEN), Form::Cross);
         assert!(matches!(form(BLOCK_BRACKEN | PLANT_TOP), Form::Fern(_)));
-        assert_eq!(form(plant_shoot(BLOCK_FIREWEED)), Form::Cross, "a shoot drew a head it has not grown");
-    }
-
-    #[test]
-    fn a_bush_and_its_picked_bush_are_one_shape() {
-        assert_eq!(form(BLOCK_BERRY_BUSH), form(BLOCK_BARE_BUSH));
-        assert_eq!(form(BLOCK_BILBERRY), form(BLOCK_BILBERRY_BARE));
-        assert_eq!(form(BLOCK_ROSEHIP_BUSH), form(BLOCK_ROSEHIP_BARE));
-        assert_eq!(form(BLOCK_CLOUDBERRY), form(BLOCK_CLOUDBERRY_BARE));
+        assert_eq!(form(plant_shoot(BLOCK_BRACKEN)), Form::Cross, "a shoot drew fronds it has not grown");
     }
 }
