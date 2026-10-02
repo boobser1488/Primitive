@@ -3296,3 +3296,73 @@ fn style_audit_snapshot() {
     let _ = std::fs::remove_dir_all(&saves);
     println!("wrote the style audit to {out}");
 }
+
+/// **The way from the pack to the recipe book and the map**: the pack with
+/// no map in it, the pack with one, and the book as the pack opens it --
+/// in English and in Russian, at whatever size `UI_SNAPSHOT_SIZE` says, so
+/// a desktop and each phone are a run apiece.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2400x1080 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_DIR=shots/invmenu cargo test -p primitive_client --lib \
+///   inventory_menu_snapshot -- --ignored --nocapture
+/// ```
+///
+/// `UI_SNAPSHOT_TAG` goes on the front of every name, so a "before" and an
+/// "after" can share a directory.
+#[test]
+#[ignore = "a tool: writes PNGs of the pack's way to the book and the map"]
+fn inventory_menu_snapshot() {
+    use crate::ui::journal::Journal;
+    use crate::ui::map_screen::PlayerMark;
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let tag = std::env::var("UI_SNAPSHOT_TAG").unwrap_or_default();
+    let touch = if crate::ui::widgets::touch_layout() { "_touch" } else { "" };
+    let shape = format!("{}x{}{touch}", width(), height());
+    let font = FontAtlas::for_size(32, 1_000);
+    let layers = FaceLayers::empty_for_test();
+    let aspect = width() as f32 / height() as f32;
+    let player = PlayerMark { x: 0.0, z: 0.0, yaw: 0.0, known: true };
+    for (language, lang) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        for map in [false, true] {
+            let mut pack = a_playing_pack();
+            if map {
+                pack.put_in_slot(7, Stack::new(primitive_shared::types::BLOCK_MAP, 1));
+            }
+            let mut screen = InventoryScreen::new();
+            screen.set_touch(crate::ui::widgets::touch_layout());
+            screen.open = true;
+            screen.sync(&pack);
+            let v = screen.build(font, &layers, &pack, 0.7, language);
+            let which = if map { "with_map" } else { "no_map" };
+            write_grown(
+                &format!("{out}/{tag}pack_{which}_{shape}_{lang}.png"),
+                &v,
+                font,
+                crate::ui::inventory_screen::grow_by(snapshot_layout()),
+            );
+        }
+        let pack = a_playing_pack();
+        let mut journal = Journal::new();
+        journal.set_discovered(primitive_shared::discovery::Discovered::from_kinds(
+            pack.slots().iter().flatten().map(|stack| stack.block),
+        ));
+        // Through the pack's own RECIPES, as a player opens it -- which is
+        // what puts the way back to the pack on the page.
+        let mut screen = InventoryScreen::new();
+        screen.open = true;
+        let rect = crate::ui::inventory_screen::journal_button_rect(crate::ui::journal::Tab::Recipes, false)
+            .expect("the pack offers RECIPES");
+        screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        let Some(crate::ui::inventory_screen::Intent::Journal(page)) = screen.click(&pack, crate::ui::inventory_screen::Button::Left, false) else {
+            panic!("RECIPES did not ask for the book");
+        };
+        crate::ui::journal::open_from_the_pack(&mut journal, &mut screen, page);
+        let mut v = Vec::new();
+        journal.build_into(font, &layers, &pack, player, aspect, language, &mut v);
+        write(&format!("{out}/{tag}book_{shape}_{lang}.png"), &v, font);
+    }
+    println!("wrote the pack's way to the book to {out}");
+}

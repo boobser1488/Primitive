@@ -487,7 +487,13 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
         }
         match shot {
             Shot::Inventory => {
-                let pack = primitive_shared::inventory::Inventory::new();
+                // **A map in it**, or the editor could never select MAP:
+                // the pack offers it only to a player carrying one
+                // (`inventory_screen::journal_button_rect`), and a button
+                // that is never on the editor's picture is a button nobody
+                // can move.
+                let mut pack = primitive_shared::inventory::Inventory::new();
+                pack.put_in_slot(9, primitive_shared::inventory::Stack::new(primitive_shared::types::BLOCK_MAP, 1));
                 let mut screen = crate::ui::inventory_screen::InventoryScreen::new();
                 screen.open = true;
                 screen.sync(&pack);

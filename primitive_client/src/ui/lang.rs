@@ -818,6 +818,10 @@ pub enum Msg {
     /// The journal's way out on a phone, said in its header. See
     /// `journal::Header`.
     JournalCloseTouch,
+    /// ...and the same way out when the visit began in the pack, which is
+    /// where it goes (`journal::back_from_the_journal`). "Close" would be
+    /// a promise the tap does not keep: the pack comes back.
+    JournalBackTouch,
     // ---- the give menu ----
     //
     // The names of the things it lists are *not* here, for the reason
@@ -1771,6 +1775,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::RecipesHelpAlone, en: "type to search   esc close", simple: "type to find   esc close", ru: "введите название   esc закрыть", pl: "pisz, aby szukać   esc zamknij" },
     Line { msg: Msg::RecipesHelpTouch, en: "tap a recipe to read it", simple: "tap one to read it", ru: "коснитесь рецепта, чтобы прочитать", pl: "dotknij przepisu, by przeczytać" },
     Line { msg: Msg::JournalCloseTouch, en: "tap beside the page to close", simple: "tap outside to close", ru: "коснитесь сбоку, чтобы закрыть", pl: "dotknij obok, by zamknąć" },
+    Line { msg: Msg::JournalBackTouch, en: "tap beside the page to go back", simple: "tap outside to go back", ru: "коснитесь сбоку, чтобы вернуться", pl: "dotknij obok, by wrócić" },
 
     Line { msg: Msg::GiveTab,      en: "GIVE",         simple: "GET THINGS", ru: "ВЫДАЧА", pl: "WYDAWANIE" },
     Line { msg: Msg::GiveBlocks,   en: "BLOCKS",       simple: "BLOCKS",     ru: "БЛОКИ", pl: "BLOKI" },

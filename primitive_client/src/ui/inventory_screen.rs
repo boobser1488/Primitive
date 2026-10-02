@@ -125,8 +125,24 @@ const GRID_LABEL: f32 = 0.046;
 /// A function now, because the title's size is the style sheet's and the
 /// sheet is read at run time; the band is *derived* from the title rather
 /// than checked against it, so it cannot be shallower than it.
+///
+/// **On glass it is a finger deep again, and this time it is free.** The
+/// band holds RECIPES and MAP now ([`journal_button_rect`]), which are
+/// pressed, and a pressed thing is a finger tall on a phone: 0.217 deep
+/// against the title's 0.110. The panel grows about its middle, so its
+/// half-height is the larger of its top (content and band, 0.479 now) and
+/// its bottom (content and footer, 0.412) -- and on a phone neither is
+/// what decides how big the pack is drawn. Every centred screen grows by
+/// one number measured against the pack's width and *a chest's* height
+/// (`widgets::screen_extent`), and the chest is 0.75 tall: the pack is
+/// drawn at that shared growth, 1.25, before and after, on both phones
+/// at every interface size. `the_journal_buttons_cost_a_phone_none_of_the_pack`
+/// holds that. On a desktop the buttons are the title's own height and
+/// the band is exactly what it was.
 fn header_height() -> f32 {
-    widgets::title_band()
+    widgets::title_band().max(
+        widgets::PANEL_BORDER + JOURNAL_BUTTON_AIR * 2.0 + journal_button_height() + widgets::RULE_THICKNESS,
+    )
 }
 /// Room under the grid for the one line of readout, and nothing else.
 ///
@@ -318,6 +334,10 @@ pub enum Intent {
     /// hand puts the stack back and stays open, so leaving while holding
     /// something is two taps, or Back.
     Close,
+    /// Turn to a page of the journal: RECIPES or MAP in the title band
+    /// ([`journal_button_rect`]). Like `Close`, the screen's own business
+    /// and nothing a server is told -- see `journal::open_from_the_pack`.
+    Journal(crate::ui::journal::Tab),
 }
 
 /// Which mouse button a click came from. Its own type rather than
@@ -804,6 +824,14 @@ impl InventoryScreen {
             }
         }
 
+        // **RECIPES and MAP, before anything on a page**, for the tabs'
+        // reason below: the title band is outside every grid. On every
+        // page, because the band is drawn over every page.
+        if let Some(page) = journal_button_at(cursor, primitive_shared::trail::carries_map(inventory)) {
+            self.release();
+            return Some(Intent::Journal(page));
+        }
+
         // **The tabs, before anything on a page.** A click that reached
         // the pages first would find the page's own "outside the grid,
         // cancel" arm -- the rail is outside every grid -- and the tabs
@@ -1165,6 +1193,13 @@ impl InventoryScreen {
         // Across the page, not the panel: the rail runs up beside the
         // title rather than under it. See `page_rect`.
         p.panel_header(page_rect(), language.text(self.title()), header_height(), 0.0);
+        let carries_map = primitive_shared::trail::carries_map(inventory);
+        for page in JOURNAL_PAGES {
+            if let Some(rect) = journal_button_rect(page, carries_map) {
+                let hovered = self.cursor.is_some_and(|(x, y)| rect.contains(x, y));
+                p.button(rect, language.text(journal_button_label(page)), hovered, true);
+            }
+        }
         tab_rail(&mut p, layers, self.tab, self.cursor, inventory.backpack_open(), language);
 
         // ---- the health page, which shares nothing below this ----
@@ -3273,6 +3308,139 @@ fn page_rect() -> Rect {
     Rect::new(content_left() - widgets::PANEL_BORDER, panel.y0, panel.x1, panel.y1)
 }
 
+// ---- the way to the book and the map ----
+//
+// **RECIPES and MAP are two buttons at the right of the title band**, and
+// they are the whole of how a phone reaches the recipe book: the journal's
+// thumb button was MAP, it was on the glass only while a map was in the
+// pack, and so a player with no map -- every player, for the first hours
+// -- had no way to the book at all. The owner's words were "make the
+// recipes and the map simply options in the inventory menu", and the pack
+// is the one screen every phone player opens on every visit.
+//
+// Three places were weighed:
+//
+// * **The rail's foot, as two more tabs.** Six tabs share the rail's
+//   height, and a tab is 0.171 tall at four; at six it is 0.11, under a
+//   finger (0.15) -- the rail would have to grow the panel by two fingers
+//   to keep them. And they would be tabs that are not pages of this
+//   screen: a tab that, pressed, takes the whole screen away is a tab
+//   that lies about what it is.
+// * **Pages of the pack itself**, the book and the map moved off the
+//   journal. The path page went that way (`ui::ladder_screen`) and it was
+//   right for it, because the path is a page to read. The map is not: it
+//   is dragged in two directions and pinched, and the journal reads the
+//   raw finger for it (`journal::Journal::touch`) where the pack is fed
+//   taps by `touch::Pointer`. Moving it means a second owner of the pinch
+//   or a pack that takes raw fingers -- a large change to the screen a
+//   player touches most, for what a button gives -- and it would cost the
+//   same six-tab rail as above.
+// * **The title band, right of the title.** Empty since the `X` went
+//   (`Intent::Close`), seen first because it is the top of the screen,
+//   and where a phone puts a screen's actions. On a desktop the buttons
+//   are the title's own height and cost nothing; on glass the band has
+//   to be a finger deep, which the footer already nearly pays for (see
+//   [`header_height`]). This is the one taken.
+//
+// **Buttons, not tabs**: they leave this screen, and the journal shows on
+// top of the world with its own page tabs. Backing out of the journal
+// comes back here (`journal::back_from_the_journal`).
+//
+// GIVE is not offered here: it is an operator's tool, not a player's
+// knowledge, and its key opens it as it always did.
+
+/// The journal's pages the pack offers, right to left.
+///
+/// **RECIPES at the right edge, always.** It is offered to every player and
+/// MAP only to one carrying a map, so the one that is always there takes
+/// the place that never moves; MAP appears to its left the moment a map is
+/// in the pack, and RECIPES does not shift under a thumb that learned it.
+pub const JOURNAL_PAGES: [crate::ui::journal::Tab; 2] =
+    [crate::ui::journal::Tab::Recipes, crate::ui::journal::Tab::Map];
+
+/// Air between a journal button and what is around it: the frame above,
+/// the rule below, its neighbour and the frame's right edge.
+const JOURNAL_BUTTON_AIR: f32 = 0.008;
+
+/// How tall RECIPES and MAP are: the room a title has over its rule, on a
+/// desktop, and a finger on glass.
+fn journal_button_height() -> f32 {
+    let room = widgets::title_band() - widgets::PANEL_BORDER - widgets::RULE_THICKNESS - JOURNAL_BUTTON_AIR * 2.0;
+    widgets::tappable(room)
+}
+
+/// The word on a page's button. The journal's own tab words, so the button
+/// pressed and the tab it lights are called the same thing.
+pub fn journal_button_label(page: crate::ui::journal::Tab) -> Msg {
+    match page {
+        crate::ui::journal::Tab::Map => Msg::MapTab,
+        crate::ui::journal::Tab::Recipes => Msg::RecipesTab,
+        crate::ui::journal::Tab::Give => Msg::GiveTab,
+    }
+}
+
+/// The style sheet's name for a page's button: `inventory.recipes`,
+/// `inventory.map`.
+fn journal_button_id(page: crate::ui::journal::Tab) -> &'static str {
+    match page {
+        crate::ui::journal::Tab::Map => "map",
+        crate::ui::journal::Tab::Recipes => "recipes",
+        crate::ui::journal::Tab::Give => "give",
+    }
+}
+
+/// How wide a page's button is: as wide as its word is in the widest
+/// language, and never under a finger on glass.
+///
+/// **Every language at once**, for the rail's reason: a control whose
+/// place depends on its word is in a different place in Polish, and MAP
+/// stands where RECIPES ends.
+fn journal_button_width(page: crate::ui::journal::Tab) -> f32 {
+    let height = journal_button_height();
+    let word = Language::ALL
+        .iter()
+        .map(|language| widgets::button_width_for(language.text(journal_button_label(page)), height))
+        .fold(0.0, f32::max);
+    // Air past the label's own padding before the finger's floor: at a
+    // finger's height the word is lettered a size larger, and `КАРТА` on a
+    // button exactly a finger wide ran bevel to bevel.
+    widgets::tappable(word + JOURNAL_BUTTON_AIR * 4.0)
+}
+
+/// Where a page's button is drawn and pressed, or `None` when the pack
+/// does not offer it: MAP with no map in the pack, GIVE ever, or a button
+/// the style sheet hides.
+///
+/// **The one function both halves call**, drawing and hit-testing, and it
+/// goes through the style sheet (`style::place_in`) so the interface
+/// editor can select and move `inventory.recipes` and `inventory.map` and
+/// the press follows the picture.
+pub fn journal_button_rect(page: crate::ui::journal::Tab, carries_map: bool) -> Option<Rect> {
+    let page_band = page_rect();
+    let top = page_band.y1 - widgets::PANEL_BORDER - JOURNAL_BUTTON_AIR;
+    let height = journal_button_height();
+    let mut right = page_band.x1 - widgets::PANEL_BORDER - JOURNAL_BUTTON_AIR;
+    for offered in JOURNAL_PAGES {
+        if offered == crate::ui::journal::Tab::Map && !carries_map {
+            continue;
+        }
+        let width = journal_button_width(offered);
+        let base = Rect::new(right - width, top - height, right, top);
+        if offered == page {
+            return crate::ui::style::place_in("inventory", journal_button_id(page), base);
+        }
+        right = base.x0 - JOURNAL_BUTTON_AIR;
+    }
+    None
+}
+
+/// Which page's button a point is over.
+pub fn journal_button_at(cursor: (f32, f32), carries_map: bool) -> Option<crate::ui::journal::Tab> {
+    JOURNAL_PAGES
+        .into_iter()
+        .find(|&page| journal_button_rect(page, carries_map).is_some_and(|r| r.contains(cursor.0, cursor.1)))
+}
+
 /// Where the page's contents start: the body column's left edge, one
 /// [`RAIL_GAP`] right of the rail.
 fn content_left() -> f32 {
@@ -5356,17 +5524,18 @@ mod tests {
         );
     }
 
-    /// **The header band holds a title and nothing that can be pressed.**
+    /// **The header band holds a title and the way to the journal, and
+    /// nothing in it asks the server for anything.**
     ///
     /// What is left of `the_tidy_button_is_reachable_and_only_tidies`,
     /// and it is the opposite assertion: that test said the button did
     /// not cover a slot, and the property now is that no click in the
-    /// band asks the server for anything at all. A band with a control
-    /// in it is a band that has to be a finger tall on a phone, which is
-    /// how the title came to be floating in an empty stripe with the
-    /// scored line through it -- see [`header_height`].
+    /// band reaches a slot, a recipe or a tab. The one thing pressed up
+    /// there is RECIPES or MAP (`journal_button_rect`), which turns to a
+    /// page of the journal and tells the server nothing -- and a click
+    /// anywhere else in the band is nothing at all.
     #[test]
-    fn nothing_in_the_header_band_is_pressed() {
+    fn nothing_in_the_header_band_asks_the_server_for_anything() {
         let inventory = stocked();
         for touch in [false, true] {
             widgets::with_touch(touch, || {
@@ -5399,12 +5568,195 @@ mod tests {
                     screen.set_cursor(Some(at));
                     assert_eq!(
                         screen.click(&inventory, Button::Left, false),
-                        None,
-                        "a click at {at:?} in the title band asked the server for something",
+                        journal_button_at(at, primitive_shared::trail::carries_map(&inventory)).map(Intent::Journal),
+                        "a click at {at:?} in the title band asked for something other than a page of the journal",
                     );
                 }
             });
         }
+    }
+
+
+    // ---- RECIPES and MAP in the title band ----
+
+    /// The windows the journal's buttons are measured on: a desktop, and
+    /// the two phones the owner plays on, each with the pointer it has.
+    const JOURNAL_WINDOWS: [(&str, f32, bool); 3] = [
+        ("1920x1080 desktop", 1920.0 / 1080.0, false),
+        ("1280x720 phone", 1280.0 / 720.0, true),
+        ("2400x1080 phone", 2400.0 / 1080.0, true),
+    ];
+
+    /// Every interface size the setting offers, and past it.
+    const JOURNAL_SIZES: [f32; 7] = [0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 4.0];
+
+    /// Runs `body` on each window and size with the pack laid out for it,
+    /// handing it the window's name, its layout and the pack's growth.
+    fn on_every_window(mut body: impl FnMut(&str, widgets::Layout, f32)) {
+        for (name, aspect, touch) in JOURNAL_WINDOWS {
+            widgets::pretend_touch(Some(touch));
+            for size in JOURNAL_SIZES {
+                let layout = widgets::Layout::for_screen(aspect, size);
+                lay_out_for(layout);
+                body(&format!("{name} at {size}"), layout, grow_by(layout));
+            }
+        }
+        widgets::pretend_touch(None);
+    }
+
+    fn with_a_map() -> Inventory {
+        let mut pack = Inventory::new();
+        pack.put_in_slot(7, primitive_shared::inventory::Stack::new(primitive_shared::types::BLOCK_MAP, 1));
+        pack
+    }
+
+    /// **RECIPES and MAP are pressed where they are drawn**, on a desktop
+    /// and on both phones at every interface size: the rectangle the build
+    /// placed (what the interface editor outlines) is the one the hit test
+    /// answers for, and a press at its middle -- grown onto the glass the
+    /// way the frame grows the pack, and read back the way the frame reads
+    /// a finger -- asks for that page and nothing else.
+    #[test]
+    fn the_book_and_the_map_are_pressed_where_they_are_drawn_on_every_window() {
+        let font = FontAtlas::for_size(32, 1_000);
+        let layers = FaceLayers::empty_for_test();
+        on_every_window(|name, layout, scale| {
+            for pack in [Inventory::new(), with_a_map()] {
+                let carries = primitive_shared::trail::carries_map(&pack);
+                let mut screen = InventoryScreen::new();
+                screen.open = true;
+                let (_, placed) = crate::ui::style::while_recording_places(|| screen.build(font, &layers, &pack, 1.0, Language::English));
+                for page in JOURNAL_PAGES {
+                    let Some(rect) = journal_button_rect(page, carries) else { continue };
+                    let id = format!("inventory.{}", journal_button_id(page));
+                    let drawn = placed.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("{name}: {id} was not placed by the build"));
+                    assert_eq!(drawn.at, Some(rect), "{name}: {id} is drawn somewhere other than where it is pressed");
+                    let on_glass = (rect.centre_x() * scale, rect.centre_y() * scale);
+                    screen.set_cursor(Some(layout.hit(on_glass, scale)));
+                    assert_eq!(
+                        screen.click(&pack, Button::Left, false),
+                        Some(Intent::Journal(page)),
+                        "{name}: a press on the middle of {id} did not ask for its page",
+                    );
+                }
+            }
+        });
+    }
+
+    /// **On glass both buttons are a finger, both ways**, at every interface
+    /// size, in the authored units and as drawn -- the measure the rail's
+    /// tabs are held to. A desktop's are the title's own height.
+    #[test]
+    fn on_glass_the_book_and_the_map_are_at_least_a_finger_both_ways() {
+        const SLACK: f32 = 1e-4;
+        on_every_window(|name, _, drawn| {
+            if !widgets::touch_layout() {
+                return;
+            }
+            for page in JOURNAL_PAGES {
+                let Some(rect) = journal_button_rect(page, true) else { continue };
+                for (side, across) in [("tall", rect.height()), ("wide", rect.width())] {
+                    assert!(
+                        across >= widgets::FINGER_SIDE - SLACK && across * drawn >= widgets::FINGER_SIDE - SLACK,
+                        "{name}: {page:?} is {across:.3} {side}, under a finger of {:.3}",
+                        widgets::FINGER_SIDE,
+                    );
+                }
+            }
+        });
+    }
+
+    /// **MAP is there only with a map in the pack, and RECIPES always** --
+    /// and RECIPES does not move when MAP arrives, because the one that is
+    /// always there is the one a thumb learns.
+    #[test]
+    fn map_is_offered_only_with_a_map_and_recipes_always_in_the_same_place() {
+        use crate::ui::journal::Tab;
+        on_every_window(|name, _, _| {
+            assert_eq!(journal_button_rect(Tab::Map, false), None, "{name}: MAP offered with no map to open");
+            let alone = journal_button_rect(Tab::Recipes, false).unwrap_or_else(|| panic!("{name}: no RECIPES without a map"));
+            assert!(journal_button_rect(Tab::Map, true).is_some(), "{name}: a map in the pack and no MAP");
+            assert_eq!(journal_button_rect(Tab::Recipes, true), Some(alone), "{name}: RECIPES moved when MAP arrived");
+            assert_eq!(journal_button_rect(Tab::Give, true), None, "{name}: the pack offers the operator's page");
+            // ...and with no map, the place MAP would stand is nothing to
+            // press: it falls through to whatever is under it.
+            let map_place = Rect::new(alone.x0 - 0.05, alone.y0, alone.x0 - 0.01, alone.y1);
+            assert_eq!(journal_button_at((map_place.centre_x(), map_place.centre_y()), false), None, "{name}: a hidden MAP still pressed");
+        });
+    }
+
+    /// **The buttons stand in the title band, clear of the title and of
+    /// each other**, in every language, on both rails: inside the page's
+    /// part of the panel and its frame, above the rule, and right of where
+    /// the longest title any language writes there ends.
+    #[test]
+    fn the_book_and_the_map_stay_in_the_title_band_clear_of_the_title() {
+        use crate::ui::journal::Tab as Page;
+        on_every_window(|name, _, _| {
+            let page = page_rect();
+            let band_floor = page.y1 - header_height() + widgets::RULE_THICKNESS;
+            let recipes = journal_button_rect(Page::Recipes, true).expect("RECIPES");
+            let map = journal_button_rect(Page::Map, true).expect("MAP");
+            assert!(map.x1 <= recipes.x0, "{name}: MAP and RECIPES overlap");
+            for rect in [recipes, map] {
+                assert!(
+                    rect.x1 <= page.x1 - widgets::PANEL_BORDER + 1e-5
+                        && rect.y1 <= page.y1 - widgets::PANEL_BORDER + 1e-5
+                        && rect.y0 >= band_floor - 1e-5,
+                    "{name}: {rect:?} is out of the title band",
+                );
+            }
+            let longest = Language::ALL
+                .iter()
+                .flat_map(|language| {
+                    [Msg::Inventory].into_iter().chain(ALL_TABS.map(Tab::label)).map(move |msg| language.text(msg))
+                })
+                .map(|text| widgets::measure(text, widgets::title_scale()))
+                .fold(0.0, f32::max);
+            let title_end = page.x0 + widgets::PANEL_BORDER + 0.008 + longest;
+            assert!(title_end < map.x0, "{name}: the longest title ends at {title_end:.3}, over MAP at {:.3}", map.x0);
+        });
+    }
+
+    /// **The finger-deep band costs a phone none of the pack**: on both
+    /// phones, at every interface size, the pack is still drawn at the
+    /// growth every centred screen shares -- not shrunk to fit -- and its
+    /// height is still not the one that growth is measured by (a chest's
+    /// is). If either went red, the band would be taking the room the
+    /// tidy button's band once took. See [`header_height`].
+    #[test]
+    fn the_journal_buttons_cost_a_phone_none_of_the_pack() {
+        on_every_window(|name, layout, scale| {
+            if !widgets::touch_layout() {
+                return;
+            }
+            assert!(
+                (scale - widgets::screen_growth(layout)).abs() < 1e-5,
+                "{name}: the pack is drawn at {scale:.3}, under the shared {:.3}",
+                widgets::screen_growth(layout),
+            );
+            assert!(
+                content_extent().1 <= crate::ui::chest_screen::chest_extent().1,
+                "{name}: the pack's height ({:.3}) is what every screen's growth is measured by now",
+                content_extent().1,
+            );
+        });
+    }
+
+    /// **A press on RECIPES with a stack in hand puts the stack back**:
+    /// the pack shuts for the book, and a gesture whose source is on a
+    /// screen that is not up is a gesture that finishes somewhere unseen.
+    #[test]
+    fn pressing_recipes_with_a_stack_in_hand_puts_the_stack_back() {
+        let pack = stocked();
+        let mut screen = InventoryScreen::new();
+        screen.open = true;
+        click_slot(&mut screen, &pack, 0);
+        assert!(screen.held().is_some());
+        let rect = journal_button_rect(crate::ui::journal::Tab::Recipes, false).expect("RECIPES");
+        screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        assert_eq!(screen.click(&pack, Button::Left, false), Some(Intent::Journal(crate::ui::journal::Tab::Recipes)));
+        assert_eq!(screen.held(), None, "the stack stayed in hand across the book");
     }
 
     #[test]
@@ -7538,4 +7890,3 @@ mod touch_layout_tests {
         }
     }
 }
-
