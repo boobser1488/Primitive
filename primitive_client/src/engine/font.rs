@@ -80,6 +80,25 @@
 //!
 //! **Generating the picture from the table at build time.** That keeps
 //! the table -- and the table is what the faults hid in.
+//!
+//! ## The book-hand
+//!
+//! The owner asked for letters "more ancient and beautiful, neater, with
+//! ornament". The face is still this cell and this grid -- nothing above
+//! the font knows it changed -- but it is now set like a printed page:
+//! the arms of `E T F L Z Г Т Е` turn at their tips, upright stems stand
+//! on serifs (`H` on two feet, `N` with its heavy corner, `T` on a slab),
+//! ascenders carry the flag a pen leaves (`d`) and straight descenders end
+//! in a foot (`p q р`). Counters, x-height and widths are untouched, which
+//! is what keeps it legible at `size::note()` on a phone.
+//!
+//! `tools/draw_font.py` is the rule set that did it, run once over the
+//! sheet; the sheet is still the source. Rejected: an open-licence pixel
+//! face. None found with old-style forms covers Latin, Cyrillic with
+//! `ёйщъ` and Polish on a six-pixel advance, and a different advance
+//! breaks every layout in the game ("Proportional widths", above). Drawn
+//! here, so it is under the repository's own asset licence
+//! (`LICENSE-ASSETS`).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -393,6 +412,37 @@ mod tests {
                 glyph(c)[CAP_HEIGHT..].iter().any(|r| *r != 0),
                 "{c:?} is still sitting on the baseline"
             );
+        }
+    }
+
+    /// Whether the pixel at `row`, `column` (0 = left) of `c` is lit.
+    fn lit(c: char, row: usize, column: usize) -> bool {
+        glyph(c)[row] & (0b100000 >> column) != 0
+    }
+
+    #[test]
+    fn the_book_hand_turns_the_arms_and_stands_the_stems_on_serifs() {
+        // The tips of the arms, in both alphabets alike.
+        for c in ['E', 'Е', 'T', 'Т', 'F', 'Г'] {
+            assert!(lit(c, 1, 4), "{c:?}'s top arm does not turn down at its tip");
+        }
+        assert!(lit('T', 1, 0) && lit('Т', 1, 0), "a T's bar turns down at both ends");
+        assert!(lit('L', 5, 4) && lit('E', 5, 4), "a bottom arm turns up at its tip");
+        // Stems on feet.
+        assert!(lit('H', 6, 1) && lit('H', 6, 3), "H does not stand on serifs");
+        assert!(lit('T', 6, 1) && lit('T', 6, 3), "T does not stand on a slab");
+        // A flagged ascender and footed descenders.
+        assert!(lit('d', 0, 3), "d has no flag");
+        assert!(lit('p', 8, 1) && lit('q', 8, 3), "a descender has no foot");
+    }
+
+    #[test]
+    fn the_book_hand_does_not_make_a_small_letter_into_another() {
+        // An `h` with a foot on its stem reads as a `b`, and an `n` with
+        // feet as a blot: the first pass of the restyle did both, and
+        // "the" came out "tbe". Small letters keep bare feet.
+        for c in ['h', 'n', 'm', 'r', 'н', 'п', 'и'] {
+            assert!(!lit(c, CAP_HEIGHT - 1, 1), "{c:?} grew a foot");
         }
     }
 
