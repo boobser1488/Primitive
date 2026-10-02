@@ -390,8 +390,18 @@ pub fn is_turf(id: BlockId) -> bool {
 /// **The top has to be showing.** Under a skin of snow or a block laid on it,
 /// what the player sees along the hill is white or stone, and a green side
 /// under it would be a stripe of summer in a drift. `above` is the cell over
-/// this one; a coating (`types::is_covering_flat`) or anything opaque keeps
-/// the old soil side.
+/// this one; a coating that hides the floor (`types::hides_the_floor`) or
+/// anything opaque keeps the old soil side.
+///
+/// **Fallen leaves do not hide it**, and asking `is_covering_flat` here said
+/// they did. Litter is a coating -- edge to edge, no lift -- but its holes
+/// show the turf, which is drawn under it (`hides_the_floor`). Read as snow,
+/// every cell of litter on a brow lost the grass hanging over its edge and
+/// its lip (`mesh::TurfLip`) and showed the dark cut instead, while the cell
+/// beside it with nothing on it kept them: on a lipped forest floor -- litter
+/// on one column in two under the crowns, on a planet -- every terrace was a
+/// patchwork of green and black risers ("опад на траве -- баг рендера",
+/// "трава, которая должна свисать с края, сломана").
 ///
 /// The item icon needs no thought for the same reason: a block in a hand has
 /// no cell diagonally below, so it is drawn with its soil sides, which is
@@ -408,7 +418,7 @@ pub fn turf_wraps_the_side(here: BlockId, above: BlockId, beyond: BlockId, diago
 /// pays for the diagonal read only where it can matter.
 #[inline]
 pub fn turf_may_wrap(here: BlockId, above: BlockId) -> bool {
-    is_turf(here) && !crate::types::is_covering_flat(above) && !crate::types::is_opaque(above)
+    is_turf(here) && !crate::types::hides_the_floor(above) && !crate::types::is_opaque(above)
 }
 
 /// **Whether an open side of turf is a riser of the hillside -- blades
@@ -577,6 +587,9 @@ mod tests {
         assert!(!turf_wraps_the_side(BLOCK_GRASS, BLOCK_AIR, BLOCK_AIR, BLOCK_AIR));
         // Under snow the hillside is white, so the side stays soil.
         assert!(!turf_wraps_the_side(BLOCK_GRASS, BLOCK_SNOW_COVER, BLOCK_AIR, BLOCK_GRASS));
+        // Under fallen leaves the turf shows between them, so it wraps.
+        let litter = crate::types::in_wood(crate::types::BLOCK_LEAF_LITTER, 2);
+        assert!(turf_wraps_the_side(BLOCK_GRASS, litter, lip, BLOCK_DIRT));
         // And under anything solid, where the top is not what is seen.
         assert!(!turf_wraps_the_side(BLOCK_GRASS, BLOCK_STONE, BLOCK_AIR, BLOCK_GRASS));
         // Two turfs are not one: the savanna's dry turf does not lend the
@@ -586,6 +599,33 @@ mod tests {
         // Soil is not turf, whatever is beside it: a dirt block dug out of a
         // meadow keeps its own picture.
         assert!(!turf_wraps_the_side(BLOCK_DIRT, BLOCK_AIR, BLOCK_GRASS, BLOCK_GRASS));
+    }
+
+    #[test]
+    fn a_turf_wraps_its_sides_exactly_when_its_top_is_drawn_under_what_lies_on_it() {
+        // **"Опад на траве -- баг рендера."** Whether the sides of a turf wear
+        // its grass and whether its top is drawn under what lies on it are
+        // one question -- is the top what a player sees along the hill? --
+        // and they were answered by two rules that drifted: the leaves were
+        // given holes and the face under them drawn again
+        // (`types::hides_the_floor`), and this kept calling them snow. Every
+        // flat thing there is, on turf, gets one answer from both.
+        use crate::types::{hides_the_floor, is_flat, is_known_block, BLOCK_AIR};
+        for kind in 0..1024u16 {
+            for variant in [0u16, 1, 2, 3, 4, 5, 6, 7].map(|v| v << crate::types::VARIANT_SHIFT) {
+                let lying = kind | variant;
+                if !is_known_block(lying) || !is_flat(lying) {
+                    continue;
+                }
+                assert_eq!(
+                    turf_may_wrap(BLOCK_GRASS, lying),
+                    !hides_the_floor(lying),
+                    "{} hides the turf's top from one rule and not the other",
+                    crate::types::block_name(lying)
+                );
+            }
+        }
+        assert!(turf_may_wrap(BLOCK_GRASS, BLOCK_AIR));
     }
 
     #[test]

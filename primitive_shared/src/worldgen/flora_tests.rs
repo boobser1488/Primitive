@@ -365,3 +365,47 @@ fn each_plant_of_the_third_round_grows_in_its_own_country() {
         assert!(count > 0, "twelve chunks of {} and not one {}", biome.name(), block_name(plant));
     }
 }
+
+/// **Litter lies on bare ground under a crown, and on nothing else.** One
+/// decoration a cell, and fallen leaves are a decoration of the ground: the
+/// cell under a litter is ground with a level top it rests on -- turf, or a
+/// turf lip of a lipped slope (`types::coating_rests_at`) -- and no plant
+/// stands under or over it. Written beside the fix for "опад на траве --
+/// баг рендера", which turned out to be the drawing of the turf under it
+/// (`ground::turf_may_wrap`) and not the placing; this holds the placing to
+/// what was assumed while looking.
+#[test]
+fn litter_lies_on_bare_ground_and_never_with_a_plant() {
+    use crate::types::{coating_rests_at, BLOCK_LEAF_LITTER};
+    let mut all = Vec::new();
+    let mut checked = 0;
+    for biome in [Biome::Taiga, Biome::BirchForest, Biome::Forest, Biome::Swamp] {
+        let gen = planet_for(4242, biome);
+        for centre in places(&gen, biome, 2) {
+            let patch = Patch::around(&gen, centre);
+            let middle = patch.middle();
+            let (mx, mz) = (centre.x * CHUNK_SIZE_X as i32, centre.z * CHUNK_SIZE_Z as i32);
+            for y in 1..CHUNK_SIZE_Y as i32 - 1 {
+                for z in 0..CHUNK_SIZE_Z as i32 {
+                    for x in 0..CHUNK_SIZE_X as i32 {
+                        let litter = middle.get(x as usize, y as usize, z as usize);
+                        if block_kind(litter) != BLOCK_LEAF_LITTER {
+                            continue;
+                        }
+                        checked += 1;
+                        let (gx, gz) = (mx + x, mz + z);
+                        let (under, over) = (patch.get(gx, y - 1, gz), patch.get(gx, y + 1, gz));
+                        if coating_rests_at(under).is_none() || !can_grow_on(litter, under) || is_cross(under) || is_flat(under) {
+                            all.push(format!("{} at ({gx},{y},{gz}) lies on {} ({under:#x})", block_name(litter), block_name(under)));
+                        }
+                        if is_cross(over) || is_flat(over) {
+                            all.push(format!("{} at ({gx},{y},{gz}) has {} over it", block_name(litter), block_name(over)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100, "only {checked} cells of litter");
+    assert!(all.is_empty(), "{} faults of {checked} litter, the first of them:\n{}", all.len(), all.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+}

@@ -521,3 +521,75 @@ fn every_plant_alone_from_four_sides() {
         println!("wrote alone_{name}_{tag}.png");
     }
 }
+
+/// **Fallen leaves on a forest floor of lips, beside the grass**, from where
+/// a player stands: litter on whole turf and on turf lowered a quarter, a
+/// half and three quarters (`dig::lowered`, the ramps every generated slope
+/// is), tufts and high grass in the cells round it, under a roof of leaves
+/// so the meadow's blades are as thin as under a crown. Written for "опад
+/// может появиться на траве, и из-за этого баг рендера".
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=before \
+///     cargo test -p primitive_client --lib litter_on_a_floor_of_lips -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; litter on lips and turf beside grass"]
+fn litter_on_a_floor_of_lips() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let generator = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Planet);
+    let litter = primitive_shared::types::in_wood(primitive_shared::types::BLOCK_LEAF_LITTER, 0);
+    let mut chunks = lawn(&[]);
+    let middle = chunks.iter_mut().find(|c| c.pos == ChunkPos::new(0, 0)).expect("middle chunk");
+    for z in 2..14 {
+        for x in 2..14 {
+            // A ramp down along x: whole turf, then lips of three, two and
+            // one quarters, repeating.
+            let quarters = [4u8, 3, 2, 1][x % 4];
+            middle.blocks[Chunk::index(x, 2, z)] = primitive_shared::dig::lowered(BLOCK_GRASS, quarters);
+            if quarters < 4 {
+                middle.blocks[Chunk::index(x, 2, z)] = primitive_shared::dig::lowered(BLOCK_GRASS, quarters);
+            }
+            let roll = (x * 7 + z * 13) % 5;
+            let over = match roll {
+                0 | 1 | 2 => litter,
+                3 => named("tall_grass").expect("tall grass"),
+                _ => BLOCK_AIR,
+            };
+            middle.blocks[Chunk::index(x, 3, z)] = over;
+            // A roof of leaves high over it: the shade a forest floor is in.
+            middle.blocks[Chunk::index(x, 9, z)] = primitive_shared::types::BLOCK_LEAVES;
+        }
+    }
+    if let Some(high) = named("high_grass") {
+        place(&mut middle.blocks, 7, 3, 6, high);
+    }
+    let meshed = meshes(&textures, &generator, &chunks, Season::Summer);
+    const VIEW: (u32, u32) = (640, 360);
+    let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+    for (i, (yaw, back, pitch)) in [(-90.0f32, 3.0, -35.0f32), (0.0, 3.0, -35.0), (90.0, 2.0, -50.0), (180.0, 4.0, -20.0)].into_iter().enumerate() {
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        let eye = Vec3::new(8.0, 4.62, 8.0) - Vec3::new(cos, 0.0, sin) * back;
+        let mut camera = Camera::new(eye.as_dvec3(), VIEW.0 as f32 / VIEW.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        let sky = Sky::new(0.45, 900.0);
+        let frame = super::offscreen_repro::draw_scene(
+            device, queue, &textures, &settings, &camera, &sky, &meshed, VIEW, &shader, None, None, false, settings.msaa,
+        );
+        image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+    }
+    sheet.save(format!("{out}/litter_on_lips_{tag}.png")).expect("write png");
+    println!("wrote litter_on_lips_{tag}.png");
+}
