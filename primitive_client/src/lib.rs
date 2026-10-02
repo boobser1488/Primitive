@@ -76,6 +76,10 @@ pub mod editor_api {
 mod crash;
 mod embedded;
 mod settings;
+// The short way in for presentation, and the owner's one hook into it.
+// See `game` for why it can show and sound but never change the world.
+mod game;
+mod my_client;
 // The real game played by a script -- see the module note.
 #[cfg(test)]
 mod scenario;
@@ -2802,6 +2806,18 @@ fn run(
                         &mut journal,
                         &mut fishing_float,
                         &mut arms,
+                    );
+
+                    // The owner's client hook and whatever anything asked
+                    // to show or sound (`game`), into the banner and the log
+                    // the messages just drained into -- after them, so a
+                    // line asked for this frame is not covered by a notice
+                    // that arrived in the same frame.
+                    game::frame(
+                        &game::View { chunks: &chunks, camera: &camera, player: &player, settings: &settings, health },
+                        &mut notice,
+                        Some(&mut chat),
+                        &audio,
                     );
 
                     // The screens the messages just drained caused: the

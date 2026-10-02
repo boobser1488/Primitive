@@ -42,6 +42,12 @@
 pub mod logic;
 pub mod net;
 pub mod settings;
+// The short way in, and the owner's own rules written in it. Neither is a
+// layer: `game` is a facade over both of the above, and `my_rules` is the
+// one file in the crate meant to be edited by somebody who has not read
+// the rest. See `game` for why it exists beside the mods and the plugins.
+pub mod game;
+pub mod my_rules;
 
 // The old flat paths, kept because they are this crate's public surface:
 // the client and the tests say `primitive_server::items`, and moving a
@@ -333,6 +339,14 @@ pub struct Context {
     /// short, and running two scripts concurrently would make plugin
     /// authors reason about data races in a scripting language.
     pub plugins: std::sync::Mutex<plugins::PluginHost>,
+    /// The owner's rules (`my_rules`, through `game::On`).
+    ///
+    /// **Read for as long as it takes to clone the `Arc`, and never held
+    /// while a rule runs** -- the mods' rule, for the mods' reason: a rule
+    /// may do anything, including what makes another rule run, and a
+    /// rule that met this lock on its own stack would wait for itself.
+    /// See `game::rules`.
+    pub rules: std::sync::RwLock<Arc<game::On>>,
     /// Who has played here, and what they had when they left. Keyed by
     /// UUID; see `profiles`.
     pub profiles: std::sync::Mutex<profiles::Profiles>,
@@ -760,6 +774,13 @@ impl Server {
     /// Asks the server to stop, without waiting for it.
     pub fn request_shutdown(&self) {
         self.ctx.request_shutdown();
+    }
+
+    /// Swaps the owner's rules (`my_rules`) for another set, while the
+    /// server runs. For a scenario that wants one rule switched on without
+    /// switching it on for every player of every build.
+    pub fn set_rules(&self, on: game::On) {
+        game::rules::install(&self.ctx, on);
     }
 
     /// Runs a command as the console does, and returns what it said.
@@ -2271,6 +2292,7 @@ fn build_context_keyed(
         #[cfg(feature = "mods")]
         mods: std::sync::Mutex::new(mods::ModHost::new()),
         plugins: std::sync::Mutex::new(plugins::PluginHost::new()),
+        rules: game::rules::the_owners(),
         profiles: std::sync::Mutex::new(profiles),
         settings,
         options,
@@ -2615,6 +2637,9 @@ async fn tick_loop(ctx: Arc<Context>) {
         if tick.is_multiple_of((ctx.settings.tick_rate_hz as u64).max(1)) {
             fire_plugin_hook(&ctx, "on_tick", vec![crate::logic::plugins::Value::Int(tick as i64)], None);
         }
+        // ...and the owner's rules that asked for every tick, which no
+        // plugin may (see above). Nothing is held here; see `game::rules`.
+        game::rules::tick(&ctx);
 
         // --- falling blocks ---
         // Every tick, with the real timestep: falling blocks are
@@ -6467,12 +6492,12 @@ pub(crate) fn strike_player_aimed(
 /// an event a mod could not build a rule on. See the note on the event
 /// for why it is not cancellable.
 ///
-/// Behind the feature because the *other* kind of heal is the only one
-/// in a build with no mod host: nothing in the game hands a player
-/// health outright, and a helper compiled into the client's embedded
-/// server for nobody to call is a helper the dead-code pass is right
-/// about.
-#[cfg(feature = "mods")]
+/// **In every build now, and it was behind the `mods` feature**, on the
+/// argument that nothing but a mod hands a player health outright and a
+/// helper nobody calls is one the dead-code pass is right about. The
+/// owner's rules (`game::Player::heal`) are in every build, the phone's
+/// included, and they hand it out -- through this, so a rule's heal is
+/// the mods' `PlayerHealed` too and never raises a corpse.
 pub(crate) fn heal_player(
     ctx: &Arc<Context>,
     handle: &Arc<players::PlayerHandle>,
@@ -8938,6 +8963,10 @@ pub(crate) fn eat_from_slot(
         // world is take health -- possibly the last of it. Reported
         // through the one path that knows how to announce a death.
         report_vitals(ctx, handle, outcome);
+        // The rules hear it eaten, where the mods heard it about to be:
+        // a rule's effect is for food that went down, not for a meal the
+        // full pack or a full belly then refused.
+        game::rules::ate(ctx, handle, about_to_eat);
     }
     ate
 }
@@ -10214,6 +10243,10 @@ pub(crate) fn carcass_cell(
 /// a deer got a heap while a player got a carcass.
 pub(crate) fn lay_carcass(ctx: &Arc<Context>, death: animals::Death) {
     let animals::Death { species, at, growth, shorn } = death;
+    // The owner's rules hear the death here because every death comes
+    // here -- the spear's, the fall's, the fire's -- and nowhere else
+    // knows them all. First, because what follows has three ways out.
+    game::rules::animal_died(ctx, species, at);
     // **A young one leaves a heap of what it had, not its species' carcass**
     // -- see `youth::leaves_carcass`, which is where the reason lives: the
     // carcass is the adult's, drawn and butchered at the adult's size.
@@ -16345,13 +16378,14 @@ pub(crate) fn player_hurt(
             text: primitive_modapi::Str::borrow(cause),
             ..Default::default()
         };
-        notify_native(ctx, primitive_modapi::Event::PlayerHurt, data)
+        if !notify_native(ctx, primitive_modapi::Event::PlayerHurt, data) {
+            return false;
+        }
     }
-    #[cfg(not(feature = "mods"))]
-    {
-        let _ = (ctx, player, damage, cause);
-        true
-    }
+    // The rules hear the blow the mods let through, from this same call --
+    // in every build, so outside the `cfg` above.
+    game::rules::hurt(ctx, player, damage, cause);
+    true
 }
 
 /// Health went back up, by however much.
@@ -18330,12 +18364,19 @@ fn fire_plugin_hook(
         allowed_by_mods =
             notify_mods!(ctx, event, native_payload(event, &args, &cells, &joined));
     }
+    // **The owner's rules, from the same place and after the mods**
+    // (`game::rules::hook`), and only if no mod said no: a chat line a
+    // mute mod swallowed is not a line a rule should hear, and a command
+    // a mod already answered is not one a rule should answer twice. In
+    // every build, the phone's included -- unlike the mods, a rule is part
+    // of the game.
+    let allowed_so_far = allowed_by_mods && game::rules::hook(ctx, hook, &args);
 
     let view = plugin_view(ctx, cells);
     let (allowed, effects) = {
         let mut host = ctx.plugins.lock().unwrap_or_else(|e| e.into_inner());
         if host.active_count() == 0 {
-            return allowed_by_mods;
+            return allowed_so_far;
         }
         host.fire(hook, args, &view)
     };
@@ -18470,7 +18511,7 @@ fn fire_plugin_hook(
         }
     }
 
-    allowed && allowed_by_mods
+    allowed && allowed_so_far
 }
 
 /// What comes down when the ground under a plant goes.

@@ -170,6 +170,10 @@ mod player_anim_tests;
 // again. See `leave_tests`.
 #[cfg(test)]
 mod leave_tests;
+// The owner's rules (`primitive_server::my_rules`) switched on and played,
+// and the client's own presentation mailbox (`game`). See `rules_tests`.
+#[cfg(test)]
+mod rules_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -987,6 +991,20 @@ impl Scenario {
         let now = self.now();
 
         self.drain();
+        // The owner's hook and the presentation mailbox, where the game's
+        // frame empties them: after the messages. No chat log here.
+        crate::game::frame(
+            &crate::game::View {
+                chunks: &self.chunks,
+                camera: &self.camera,
+                player: &self.player,
+                settings: &self.settings,
+                health: self.health,
+            },
+            &mut self.notice,
+            None,
+            &self.audio,
+        );
         // The map's own streaming phase, as the frame runs it -- with no
         // budget, because a scenario has no frame to be late for and a
         // half-surveyed map is a test that passes on a fast machine.
