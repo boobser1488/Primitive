@@ -6092,11 +6092,17 @@ impl Menu {
     /// audit found at a different height on every screen, and the one an
     /// owner most wants to nudge without a rebuild.
     fn title(&self, p: &mut Painter, text: &str, y: f32) {
+        self.title_at(p, text, 0.0, y);
+    }
+
+    /// The same, centred on `x` rather than on the middle of the glass:
+    /// the main menu's column stands at the left (`MenuColumn`).
+    fn title_at(&self, p: &mut Painter, text: &str, x: f32, y: f32) {
         let scale = crate::ui::style::size(crate::ui::style::Text::Display);
         let (scale, colour) = crate::ui::style::text_of("title", scale, widgets::ink::gold());
         let height = widgets::cell_height(scale);
         let half = widgets::ink_width(text, scale) / 2.0;
-        if let Some(at) = crate::ui::style::place("title", Rect::new(-half, y - height, half, y)) {
+        if let Some(at) = crate::ui::style::place("title", Rect::new(x - half, y - height, x + half, y)) {
             p.text_centred(text, at.centre_x(), at.y1, scale, colour);
         }
     }
@@ -6106,10 +6112,31 @@ impl Menu {
         // unlike the forms, this one has room and can take most of what
         // is asked for. The title, the subtitle and the version line
         // stay the size they are: they are read once and never pressed.
+        //
+        // **At the left of the glass now, on a band of its own, with the
+        // world clear on the right** -- see `MenuColumn` for why, and for
+        // what was tried instead.
         let layout = ctx.layout;
-        self.backdrop(p, ctx);
-        self.title(p, "PRIMITIVE", 0.62);
-        p.text_centred(say(ctx, Msg::Subtitle), 0.0, 0.44, crate::ui::style::size(crate::ui::style::Text::Heading), widgets::ink::faded());
+        let column = MenuColumn::of(layout);
+        match ctx.background {
+            // The scene is the one thing behind this screen worth seeing,
+            // so only the band under the words is veiled -- at exactly the
+            // veil the whole glass used to wear, which is what keeps every
+            // word on it at the contrast
+            // `every_word_over_the_menu_scene_is_readable_at_its_worst`
+            // measured them at.
+            Backdrop::Scene(place) => column.band(p, veil_for(place)),
+            // No scene: nothing to keep clear, and the flat dark the menu
+            // has always been.
+            Backdrop::Bare => p.scrim(MENU_SCRIM),
+        }
+        self.title_at(p, "PRIMITIVE", column.centre, 0.62);
+        // Fitted to the column: "мир из блоков" is short, but a column is
+        // narrower than the glass the line was written for.
+        let subtitle = say(ctx, Msg::Subtitle);
+        let heading = crate::ui::style::size(crate::ui::style::Text::Heading);
+        let heading = widgets::fitted_scale(subtitle, heading, column.width, 0.7);
+        p.text_centred(subtitle, column.centre, 0.44, heading, widgets::ink::faded());
 
         // The band between the subtitle and the version line, and what
         // five buttons and four gaps come to inside it. See
@@ -6118,7 +6145,7 @@ impl Menu {
         const STACK: f32 = 0.105 * 5.0 + 0.03 * 4.0;
         let content = layout.within(TOP + 0.75, STACK);
 
-        let width = layout.panel_half_width(0.45) * 2.0;
+        let width = column.width;
         let height = content.at(0.105).max(content.finger());
         let pitch = height + content.at(0.03);
         // Measured from the top of the first button rather than from its
@@ -6135,12 +6162,12 @@ impl Menu {
         .into_iter()
         .enumerate()
         {
-            let rect = Rect::centred(0.0, y, width, height);
+            let rect = Rect::centred(column.centre, y, width, height);
             self.add_menu_button(p, cursor, rect, label, action, index);
             y -= pitch;
         }
 
-        p.text_centred(ctx.version, 0.0, -0.82, 0.8, widgets::ink::faded());
+        p.text_centred(ctx.version, column.centre, -0.82, 0.8, widgets::ink::faded());
     }
 
     fn build_servers(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -6749,6 +6776,103 @@ pub const CREDITS: &[(Msg, &str)] = &[
     (Msg::RoleCode, "George Perry Floyd Jr"),
     (Msg::RoleEngine, "Rust, wgpu, tokio"),
 ];
+
+/// Where the main menu stands: a column at the left of the glass, on a
+/// band of its own, with the world it opens over left clear on the right.
+///
+/// ## Why the left
+///
+/// The owner's words were "put the main menu's element on the left". The
+/// menu used to be a column in the middle of a veil over the whole glass,
+/// and the scene behind it -- a shore, a wood, a cave, rendered live for
+/// this screen (`logic::menu_scene`) -- was a dark texture showing round
+/// the edges of a stack of buttons. Moved to the left on its own band, the
+/// right two thirds of a 16:9 window are the scene at full strength: the
+/// screen reads as a place with a sign standing in it, which is what the
+/// live backdrop was built to be.
+///
+/// **The band is veiled at exactly what the whole glass was**, so every
+/// word on it is as readable as the test that derived the veil measured
+/// it (`every_word_over_the_menu_scene_is_readable_at_its_worst`); nothing
+/// is written on the right to need it.
+///
+/// ## The margin, and why it is a guess on a phone
+///
+/// Android does not tell this interface where its display cutout is
+/// (`android-activity` 0.5 reports that insets changed, not what they
+/// became -- the same gap `widgets::KEYBOARD_TOP` is written around), and a
+/// phone held sideways puts the cutout on one of the two short edges. So
+/// the column keeps a finger and a half off the left edge on a phone,
+/// which clears the punch-holes and the curved glass of the phones this
+/// game has been measured on, and a desktop's own air on a desktop.
+///
+/// ## Rejected
+///
+/// * **Moving the pause screen with it.** Its key to the gauges is one line
+///   as wide as the glass (`Menu::gauge_legend`), and in a column it would
+///   be lettered at a third of its size; the world behind the pause screen
+///   is already seen round a centred column, dimmed rather than covered.
+/// * **A panel with a frame.** A framed box at the left reads as a dialog
+///   that has slid off-centre; a band from the edge reads as the edge of
+///   the menu, and its soft right edge lets the scene through.
+/// * **The column centred in the left half.** On a 22:9 phone that is a
+///   column floating in the middle of nowhere a thumb rests; against the
+///   edge it is where the left thumb already is.
+#[derive(Debug, Clone, Copy)]
+struct MenuColumn {
+    /// The column's middle, which the title, the buttons and the version
+    /// line are centred on.
+    centre: f32,
+    /// How wide the buttons are -- what the centred column always had.
+    width: f32,
+    /// Where the band's solid part ends and its feather begins.
+    edge: f32,
+}
+
+impl MenuColumn {
+    /// Air between the left edge of the glass and the column, on a desktop.
+    const MARGIN: f32 = 0.14;
+    /// Air between the column and the band's edge.
+    const PAD: f32 = 0.10;
+    /// How far the band fades to nothing past its edge.
+    const FEATHER: f32 = 0.18;
+
+    fn of(layout: widgets::Layout) -> Self {
+        let margin = Self::MARGIN.max(layout.finger() * 1.5);
+        // **Never past the middle of the glass.** The column grows with the
+        // interface size like the centred one did, and at 2.0 on a 16:9
+        // window that was 1.8 wide -- a left column reaching across the
+        // middle is a centred column standing a little to the left, with
+        // the scene squeezed out of the one side it was moved to show.
+        // The buttons still grow in height; only their width stops.
+        let room = (layout.aspect() - margin).max(0.2);
+        let width = (layout.panel_half_width(0.45) * 2.0).min(room);
+        let left = -layout.aspect() + margin;
+        Self { centre: left + width / 2.0, width, edge: left + width + Self::PAD }
+    }
+
+    /// The band behind the column: solid from the left edge of the glass
+    /// to `edge`, then fading out over `FEATHER` in even steps.
+    ///
+    /// **Placed through the style sheet as `main.band`**, so the editor
+    /// can widen or narrow it like any button.
+    fn band(&self, p: &mut Painter, colour: [f32; 4]) {
+        let Some(solid) = crate::ui::style::place("band", Rect::new(-8.0, -8.0, self.edge, 8.0)) else {
+            return;
+        };
+        p.quad(solid, colour);
+        // Steps rather than a gradient: the interface has no gradient
+        // primitive, and sixteen steps of a few pixels each are below what
+        // the eye resolves as bands at any size this is drawn at.
+        const STEPS: usize = 16;
+        let step = Self::FEATHER / STEPS as f32;
+        for index in 0..STEPS {
+            let x0 = solid.x1 + step * index as f32;
+            let fade = 1.0 - (index as f32 + 0.5) / STEPS as f32;
+            p.quad(Rect::new(x0, solid.y0, x0 + step, solid.y1), [colour[0], colour[1], colour[2], colour[3] * fade]);
+        }
+    }
+}
 
 /// What stands behind a full-screen menu.
 ///
@@ -8620,7 +8744,12 @@ mod tests {
         // alone: they are the system screens, drawn in metal now
         // (`[material] system`).
         const GOLDEN: &[(&str, usize, u64, u64)] = &[
-        ("main", 552, 13211915381958015075, 15841197760314122907),
+        // **Shape alone, on purpose**: the column moved to the left of the
+        // glass (`MenuColumn`) -- the title, the subtitle, the five buttons
+        // and the version line all centred on the column's middle instead
+        // of on zero. Same count and same colours: over the bare backdrop
+        // the screen still wears the one flat scrim.
+        ("main", 552, 5052571951330787713, 15841197760314122907),
         // Five rows since the extensions screen got a way in, and a
         // key to the gauges under the title since a player asked what
         // the bar under the temperature was. See `Menu::gauge_legend`.
@@ -11047,6 +11176,49 @@ mod tests {
         menu.type_char('z');
         assert_eq!(menu.key(Key::Escape), None, "escape must not commit");
         assert!(!menu.editing_username);
+    }
+
+    #[test]
+    fn the_main_menu_stands_at_the_left_and_leaves_the_scene_clear_on_the_right() {
+        // At every shape this is drawn at, on both kinds of pointer: every
+        // button is wholly in the left half, clear of the glass's left edge
+        // by the column's margin (a finger and a half on a phone, where a
+        // cutout can be), pressed where it is drawn and finger-sized; and
+        // over a scene nothing at all is drawn on the right third.
+        for layout in [
+            widgets::Layout::desktop(),
+            widgets::Layout::for_screen(16.0 / 9.0, 2.0),
+            widgets::Layout::touch_for_screen(16.0 / 9.0, 1.5),
+            widgets::Layout::touch_for_screen(2400.0 / 1080.0, 1.5),
+            widgets::Layout::touch_for_screen(PHONE, 1.0),
+        ] {
+            let fixture = Fixture::new();
+            let mut menu = Menu::new(ServerList::default());
+            let ctx = MenuContext {
+                layout,
+                background: Backdrop::Scene(crate::logic::menu_scene::Place::Shore),
+                ..fixture.ctx()
+            };
+            let mut out = Vec::new();
+            menu.build_into(&ctx, &mut out);
+            let margin = MenuColumn::MARGIN.max(layout.finger() * 1.5);
+            assert_eq!(menu.hot.len(), 5, "the main menu offers five things");
+            for (rect, action) in menu.hot.clone() {
+                assert!(rect.x1 <= 0.0, "{action:?} reaches past the middle at {rect:?}");
+                assert!(rect.x0 >= -layout.aspect() + margin - 1e-4, "{action:?} is in the left margin at {rect:?}");
+                assert!(rect.height() + 1e-4 >= layout.finger(), "{action:?} is shorter than a finger");
+                // A press opens another screen, so each is pressed on a
+                // main menu of its own.
+                let mut fresh = Menu::new(ServerList::default());
+                fresh.build_into(&ctx, &mut Vec::new());
+                fresh.cursor = Some((rect.centre_x(), rect.centre_y()));
+                assert_eq!(fresh.click(), Some(action.clone()), "{action:?} is not pressed where it is drawn");
+            }
+            let right_third = layout.aspect() / 3.0;
+            for v in &out {
+                assert!(v.position[0] <= right_third, "something is drawn over the scene's right third at {:?}", v.position);
+            }
+        }
     }
 
     #[test]

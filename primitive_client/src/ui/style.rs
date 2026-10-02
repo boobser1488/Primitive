@@ -837,15 +837,22 @@ mod tests {
     }
 
     /// Where the main menu's first button is with no override, found by
-    /// sweeping the cursor down the middle of the screen.
+    /// sweeping the cursor across the screen.
+    ///
+    /// **Across, not down the middle**: the column stands at the left now
+    /// (`menu::MenuColumn`), and a sweep down x = 0 found no button at all.
+    /// Swept rather than asked, so the test does not take the menu's word
+    /// for where its button is.
     fn first_button_centre() -> (f32, f32) {
         let sheet = Style::parse(DEFAULT_SHEET).unwrap();
-        let hits: Vec<f32> = (0..400)
-            .map(|i| 0.9 - i as f32 * 0.005)
-            .filter(|&y| main_menu(sheet.clone(), Some((0.0, y))) == Some(crate::ui::menu::Action::OpenWorlds))
+        let hits: Vec<(f32, f32)> = (0..36)
+            .flat_map(|i| (0..90).map(move |j| (-1.75 + i as f32 * 0.1, 0.9 - j as f32 * 0.02)))
+            .filter(|&at| main_menu(sheet.clone(), Some(at)) == Some(crate::ui::menu::Action::OpenWorlds))
             .collect();
         assert!(!hits.is_empty(), "the main menu has a button that opens the worlds");
-        (0.0, (hits[0] + hits[hits.len() - 1]) / 2.0)
+        let (xs, ys): (Vec<f32>, Vec<f32>) = hits.into_iter().unzip();
+        let middle = |v: &[f32]| (v.iter().copied().fold(f32::MAX, f32::min) + v.iter().copied().fold(f32::MIN, f32::max)) / 2.0;
+        (middle(&xs), middle(&ys))
     }
 
     #[test]
