@@ -48,10 +48,21 @@ try {
     $clientCode = $LASTEXITCODE
     cargo build --release -p primitive_server
     $serverCode = $LASTEXITCODE
+    # **The interface editor ships beside the game**, as a program of its
+    # own: the owner opens it by double-clicking it in this folder, and it
+    # edits the sheet the game beside it reads. Built without the game's
+    # fat LTO -- a tool gains nothing from minutes of linking, and its own
+    # invocation keeps it out of the client's feature resolution.
+    $env:CARGO_PROFILE_RELEASE_LTO = "off"
+    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+    cargo build --release -p primitive_ui_editor
+    $editorCode = $LASTEXITCODE
+    Remove-Item Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 
     $ErrorActionPreference = $previous
     if ($clientCode -ne 0) { throw "building the client failed (exit $clientCode)" }
     if ($serverCode -ne 0) { throw "building the server failed (exit $serverCode)" }
+    if ($editorCode -ne 0) { throw "building the interface editor failed (exit $editorCode)" }
 } finally {
     Pop-Location
 }
@@ -60,7 +71,7 @@ if (Test-Path $target) { Remove-Item -Recurse -Force $target }
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 
 $release = Join-Path $root "target\release"
-foreach ($exe in @("primitive_client.exe", "primitive_server.exe")) {
+foreach ($exe in @("primitive_client.exe", "primitive_server.exe", "primitive_ui_editor.exe")) {
     Copy-Item (Join-Path $release $exe) $target
 }
 

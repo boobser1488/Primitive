@@ -2,6 +2,7 @@
 //! drawn with, edited by pointing at them.
 //!
 //! ```text
+//! primitive_ui_editor.exe                                      # the sheet the game beside it reads
 //! cargo run --release -p primitive_ui_editor                   # assets/ui/style.toml
 //! cargo run --release -p primitive_ui_editor -- path/to/style.toml
 //! cargo run --release -p primitive_ui_editor -- --shot out.png [--screen 0] [--select main.play]
@@ -27,6 +28,12 @@
 //!   game about anything: every pixel of the game's screen comes from
 //!   `ui::preview`, which is the game's own building code.
 
+// **A program, not a console tool.** The owner opens it by double-clicking
+// the .exe in the game's folder; a release build that also opened a black
+// console window behind it read as something broken. Debug builds keep the
+// console for `println!`, and `--shot` still writes its file either way.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod draw;
 mod sheet;
@@ -41,7 +48,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let mut path = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/ui/style.toml"));
+    let mut path = default_sheet_path();
     let mut shot: Option<String> = None;
     let mut screen: Option<usize> = None;
     let mut select: Option<String> = None;
@@ -382,3 +389,37 @@ fn run(mut app: App) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+
+/// The sheet to edit when none is named: the one the game beside this
+/// program reads.
+///
+/// **By the game's own rule** (`resolve_assets_dir`): an `assets` folder
+/// beside the executable, else the repository's. The editor used to open
+/// the repository's file by a path fixed at compile time, which only
+/// worked through `cargo run` -- copied next to the game as a program of
+/// its own, it would have edited a file on a path that machine does not
+/// have, or one the game there never reads.
+///
+/// Where neither exists (the game unpacked on another computer) the
+/// built-in sheet is written out as `assets/ui/style.toml` beside the
+/// program: a file there is exactly what the game beside it overrides its
+/// built-in sheet with, one file at a time, so the folder holding just
+/// that one file changes nothing else.
+fn default_sheet_path() -> std::path::PathBuf {
+    use primitive::editor_api::{resolve_assets_dir, style};
+    let found = resolve_assets_dir("").join(style::SHEET_PATH);
+    if found.is_file() {
+        return found;
+    }
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("assets").join(style::SHEET_PATH)))
+        .unwrap_or(found);
+    if !beside.is_file() {
+        if let Some(dir) = beside.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&beside, style::DEFAULT_SHEET);
+    }
+    beside
+}
