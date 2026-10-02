@@ -2008,7 +2008,7 @@ fn season_name(season: primitive_shared::season::Season) -> Msg {
 /// A one-line note under a list.
 ///
 /// Two kinds because the notes come from two places: fixed phrases the
-/// language table knows ("an address is required"), and lines built
+/// language table knows ("please enter an address"), and lines built
 /// around a name the player typed ("saved My Server"), which no table
 /// can hold. A `Translated` note is resolved when it is *drawn*, so it
 /// follows a language change instead of freezing in the old one.
