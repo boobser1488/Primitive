@@ -47,11 +47,27 @@
 //! ## The planet forming
 //!
 //! The overview takes seconds on a phone. Its rows are asked for coarse
-//! first (`reveal_order`: every sixteenth row, then every eighth, ...) and
-//! each row not yet read is drawn as the nearest row that has been, so the
-//! planet comes in as broad bands of colour that sharpen into coasts --
-//! under clouds and a terminator, slowly turning. The same picture, done,
-//! is what the world's loading screen shows.
+//! first (`reveal_order`: every sixteenth row, then every eighth, ...), and
+//! what has been read is drawn as a **mosaic of square blocks**, each as
+//! wide as the rows it stands for are tall (`Orbit::redraw`): a planet at a
+//! sixteenth of its resolution, sharpening into coasts as the rows between
+//! arrive, under clouds that are thicker where the picture is coarser and
+//! clear as it sharpens. The same picture, done, is what the world's
+//! loading screen shows.
+//!
+//! It was drawn the other way first, and the owner called it "a brown
+//! ball, then a mess". Each row not yet read was the *nearest read row*,
+//! cell for cell: one row of a fine map stretched sixteen rows tall, so
+//! every coast that crossed it at a slant became a comb of vertical bars
+//! and every lone peak a white line down the globe -- the forming read as
+//! a picture tearing, not a planet coming together. And before the first
+//! rows came the whole globe was `UNFORMED`, a mauve-black that the air
+//! and the clouds over it turned into a brown ball, which on a phone is
+//! what a player looked at for the first seconds. A block keeps the read
+//! row's colours but not its fine detail across, so the coarse planet is
+//! as coarse one way as the other; and the planet before it is read is an
+//! ocean under cloud, which is what a world with nothing on it yet would
+//! look like from orbit.
 
 use primitive_shared::placenames::{self, Kind, Label};
 use primitive_shared::worldgen::{Biome, PlanetCell, PlanetSize, Preset, Scale, WorldGen, Zone, WALKING_SPEED};
@@ -75,10 +91,16 @@ pub mod style {
     pub const AIR: [f32; 3] = [0.55, 0.72, 1.0];
     /// Cloud.
     pub const CLOUD: [f32; 3] = [0.95, 0.96, 0.98];
-    /// A part of the planet not read yet: the dark of a world still
-    /// cooling, so the forming reads as the planet coming into being rather
-    /// than as a picture loading.
-    pub const UNFORMED: [f32; 3] = [0.10, 0.07, 0.09];
+    /// A part of the planet not read yet: the open sea, about the blue of
+    /// the overview's deep ocean, under `UNFORMED_CLOUDS`. It was the dark
+    /// of a world still cooling, `[0.10, 0.07, 0.09]`, and under the air
+    /// and the clouds that came out a brown ball -- the first thing a
+    /// player saw of the planet, for seconds on a phone.
+    pub const UNFORMED: [f32; 3] = [0.11, 0.22, 0.40];
+    /// How much cloud hangs over a part not read yet, against the forming
+    /// light's own (`Light::FORMING`); a part read coarsely gets a share of
+    /// the difference by how coarse (`Orbit::haze_at`).
+    pub const UNFORMED_CLOUDS: f32 = 0.72;
     /// The plate under the hint line.
     pub const PLATE: [f32; 4] = [0.02, 0.03, 0.06, 0.55];
     /// The dark a name is outlined in.
@@ -245,10 +267,13 @@ fn biome_colour(cell: &PlanetCell) -> [f32; 3] {
     [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0]
 }
 
-/// The colour of a part of the planet not read yet: the dark of a world
-/// still cooling, so the forming reads as the planet coming into being
-/// rather than as a picture loading.
+/// The colour of a part of the planet not read yet: see `style::UNFORMED`.
 const UNFORMED: [f32; 3] = style::UNFORMED;
+
+/// The coarsest block the mosaic draws: the spacing of the first pass of
+/// `reveal_order`. A row with no read neighbour to measure a gap against
+/// is taken to be this coarse.
+const COARSEST: usize = 16;
 
 /// The planet's overview as it arrives, and the view of it.
 pub struct Orbit {
@@ -256,9 +281,14 @@ pub struct Orbit {
     /// Which world in the list the landing is for.
     pub world: usize,
     cells: Vec<Option<PlanetCell>>,
-    /// Per row: which row's cells are drawn there -- itself once read, the
-    /// nearest read row before that, `None` while no row is.
-    shown: Vec<Option<usize>>,
+    /// Per cell of the grid: which read cell is drawn there (an index into
+    /// `cells`) -- itself once its row is read, a block's representative
+    /// before that, `None` while no row is. See `redraw`.
+    drawn: Vec<Option<u32>>,
+    /// Per row: how coarsely it is drawn, nought (its own row) to one (not
+    /// read at all), smoothed across rows so the extra cloud it brings has
+    /// no edge where one block size meets another.
+    haze: Vec<f32>,
     rows_read: usize,
     pub labels: Vec<Label>,
     job: Option<std::sync::mpsc::Receiver<Arrival>>,
@@ -336,7 +366,8 @@ impl Orbit {
             size,
             world,
             cells: vec![None; COLUMNS * ROWS],
-            shown: vec![None; ROWS],
+            drawn: vec![None; COLUMNS * ROWS],
+            haze: vec![1.0; ROWS],
             rows_read: 0,
             labels: Vec::new(),
             job: None,
@@ -382,10 +413,73 @@ impl Orbit {
             }
             self.rows_read += 1;
         }
-        // Every row drawn as the nearest row that has been read.
+        self.redraw();
+    }
+
+    /// **What each cell of the grid is drawn as, from the rows read so far:
+    /// a mosaic of square blocks.**
+    ///
+    /// A row not read is drawn from the nearest row that has been, as it
+    /// always was -- but no longer cell for cell. A read row stands for the
+    /// rows round it (its *block side*: the wider of the gaps to the read
+    /// rows either side), and across it is cut into blocks of that many
+    /// columns, each drawn whole as one cell of the row: the commonest kind
+    /// of ground in the block, land or sea first, then the biome, the cell
+    /// of it nearest the block's middle. So a sixteenth of the rows is a
+    /// planet at a sixteenth of the resolution both ways, and it sharpens
+    /// evenly as the rows between come in.
+    ///
+    /// Three ways were weighed. *The nearest row, cell for cell* -- what
+    /// this was -- draws the coarse planet fine across and sixteen times
+    /// coarser down, and that anisotropy *is* the mess: slanted coasts as
+    /// combs of bars, single peaks as lines. *Blending the two read rows
+    /// either side* is smooth, and a blend of sea and land is the brown of
+    /// neither. *Blocks* are what pixel art already does with a picture too
+    /// small to draw, every colour in them is a colour the finished planet
+    /// has, and a block is land where the land is.
+    ///
+    /// The hit test reads the same table (`cell_at`), so a place tapped on
+    /// a block of land while the planet forms is land to the LAND button
+    /// as well.
+    fn redraw(&mut self) {
         let read: Vec<usize> = (0..ROWS).filter(|&row| self.cells[row * COLUMNS].is_some()).collect();
+        let mut coarseness = [1.0f32; ROWS];
+        for (row, coarse) in coarseness.iter_mut().enumerate() {
+            // The nearer of the read rows either side; the upper on a tie.
+            let Some(at) = (match read.iter().position(|&r| r >= row) {
+                None => read.len().checked_sub(1),
+                Some(i) if read[i] == row || i == 0 || row - read[i - 1] > read[i] - row => Some(i),
+                Some(i) => Some(i - 1),
+            }) else {
+                self.drawn[row * COLUMNS..(row + 1) * COLUMNS].fill(None);
+                continue;
+            };
+            let source = read[at];
+            let above = at.checked_sub(1).map(|i| source - read[i]);
+            let below = read.get(at + 1).map(|&r| r - source);
+            let side = match (above, below) {
+                (None, None) => COARSEST,
+                (a, b) => a.unwrap_or(0).max(b.unwrap_or(0)),
+            }
+            .clamp(1, COARSEST);
+            // Half the haze at the coarsest block: the first pass is the
+            // planet, and it must show through.
+            *coarse = 0.5 * (side as f32).log2() / (COARSEST as f32).log2();
+            let first = source * COLUMNS;
+            for start in (0..COLUMNS).step_by(side) {
+                let end = (start + side).min(COLUMNS);
+                let block: Vec<&PlanetCell> =
+                    self.cells[first + start..first + end].iter().map(|c| c.as_ref().expect("a read row is whole")).collect();
+                let pick = start + representative(&block);
+                self.drawn[row * COLUMNS + start..row * COLUMNS + end].fill(Some((first + pick) as u32));
+            }
+        }
+        // A short box blur down the rows: a block size changing between two
+        // rows must not draw a straight edge of cloud across the planet.
+        const REACH: usize = 6;
         for row in 0..ROWS {
-            self.shown[row] = read.iter().copied().min_by_key(|&r| r.abs_diff(row));
+            let (from, to) = (row.saturating_sub(REACH), (row + REACH).min(ROWS - 1));
+            self.haze[row] = coarseness[from..=to].iter().sum::<f32>() / (to - from + 1) as f32;
         }
     }
 
@@ -471,13 +565,20 @@ impl Orbit {
     pub fn cell_at(&self, latitude: f32, longitude: f32) -> Option<&PlanetCell> {
         let row = (((90.0 - latitude) / 180.0 * ROWS as f32) as usize).min(ROWS - 1);
         let column = ((((longitude + 180.0) / 360.0).rem_euclid(1.0) * COLUMNS as f32) as usize).min(COLUMNS - 1);
-        let row = self.shown[row]?;
-        self.cells[row * COLUMNS + column].as_ref()
+        let source = self.drawn[row * COLUMNS + column]?;
+        self.cells[source as usize].as_ref()
     }
 
     /// The colour a place is drawn, before light.
     fn ground_colour(&self, latitude: f32, longitude: f32) -> [f32; 3] {
         self.cell_at(latitude, longitude).map_or(UNFORMED, biome_colour)
+    }
+
+    /// How much of the forming's extra cloud hangs over a latitude: one
+    /// where nothing is read, nought where the rows are read whole.
+    fn haze_at(&self, latitude: f32) -> f32 {
+        let row = (((90.0 - latitude) / 180.0 * ROWS as f32) as usize).min(ROWS - 1);
+        self.haze[row]
     }
 
     /// The continent a place is on, if it is on one with a name: the land
@@ -643,6 +744,28 @@ impl Orbit {
 
 }
 
+/// The cell a block of the forming mosaic is drawn as (`Orbit::redraw`),
+/// as an index into the block: land or sea by the majority (sea on a tie,
+/// so a coast block does not grow the land), then the commonest biome of
+/// that, then the cell of it nearest the middle.
+fn representative(block: &[&PlanetCell]) -> usize {
+    let land = block.iter().filter(|c| c.land).count() * 2 > block.len();
+    let mut counts: Vec<(Biome, usize)> = Vec::new();
+    for cell in block.iter().filter(|c| c.land == land) {
+        match counts.iter_mut().find(|(b, _)| *b == cell.biome) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((cell.biome, 1)),
+        }
+    }
+    // `max_by_key` keeps the last of equals; reversed, the first seen wins.
+    let biome = counts.iter().rev().max_by_key(|(_, n)| *n).map(|(b, _)| *b);
+    let middle = block.len() / 2;
+    (0..block.len())
+        .filter(|&i| block[i].land == land && Some(block[i].biome) == biome)
+        .min_by_key(|&i| i.abs_diff(middle))
+        .unwrap_or(middle)
+}
+
 fn wrap_degrees(longitude: f32) -> f32 {
     (longitude + 180.0).rem_euclid(360.0) - 180.0
 }
@@ -749,10 +872,11 @@ pub fn paint_globe(
                 let lambert = (lit[0] * sun[0] + lit[1] * sun[1] + lit[2] * sun[2]).max(0.0);
                 let mut bright = if light.night { 0.12 + 0.95 * lambert.powf(0.7) } else { 0.62 + 0.45 * lambert };
                 if light.clouds > 0.0 {
+                    let clouds = light.clouds + (style::UNFORMED_CLOUDS - light.clouds).max(0.0) * orbit.haze_at(latitude);
                     let drift = clock * 0.05;
                     let q = [n[0] * 3.0 + drift, n[1] * 5.0, n[2] * 3.0 - drift * 0.5];
                     let w = noise3(q) * 0.65 + noise3([q[0] * 2.3, q[1] * 2.3, q[2] * 2.3]) * 0.35;
-                    let cover = ((w - (1.0 - light.clouds)) / 0.25).clamp(0.0, 1.0) * 0.85;
+                    let cover = ((w - (1.0 - clouds)) / 0.25).clamp(0.0, 1.0) * 0.85;
                     let k = style::CLOUD;
                     c = [c[0] + (k[0] - c[0]) * cover, c[1] + (k[1] - c[1]) * cover, c[2] + (k[2] - c[2]) * cover];
                 }
@@ -1086,6 +1210,117 @@ mod tests {
         // bunched at the north pole.
         let first: Vec<usize> = order[..ROWS / 8].to_vec();
         assert!(first.iter().any(|&r| r > ROWS * 3 / 4) && first.iter().any(|&r| r < ROWS / 4));
+    }
+
+    /// The colour each cell of the grid is drawn, before light and cloud.
+    fn ground(orbit: &Orbit) -> Vec<[f32; 3]> {
+        (0..ROWS * COLUMNS)
+            .map(|i| {
+                let latitude = 90.0 - ((i / COLUMNS) as f32 + 0.5) * 180.0 / ROWS as f32;
+                let longitude = -180.0 + ((i % COLUMNS) as f32 + 0.5) * 360.0 / COLUMNS as f32;
+                orbit.ground_colour(latitude, longitude)
+            })
+            .collect()
+    }
+
+    fn a_small_planet() -> primitive_shared::worldgen::PlanetMap {
+        WorldGen::with_planet(1337, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small)
+            .planet_overview(COLUMNS, ROWS)
+            .expect("a planet")
+    }
+
+    /// **Before a single row is read the planet is a sea under cloud.** It
+    /// was `[0.10, 0.07, 0.09]`, the dark of a world cooling, and under the
+    /// air and the clouds the owner saw "a brown ball" -- for the first
+    /// seconds of every planet on a phone.
+    #[test]
+    fn a_planet_not_read_yet_is_a_sea_under_cloud_not_a_brown_ball() {
+        let orbit = Orbit::empty(0, PlanetSize::Earth);
+        for [r, g, b] in ground(&orbit) {
+            assert!(b > 1.5 * r && b > g, "an unread place is drawn {:?}, not the sea", [r, g, b]);
+        }
+        assert_eq!(orbit.haze_at(0.0), 1.0, "nothing read is under the forming's thickest cloud");
+    }
+
+    /// **A planet part read is drawn as coarse across as it is down.** The
+    /// rows not read were each the nearest read row cell for cell: a fine
+    /// row stretched sixteen rows tall, so the colour changed every few
+    /// cells across and almost never down, and every slanted coast came
+    /// out a comb of vertical bars -- "a mess", the owner said. Measured as
+    /// how often two neighbours differ across against down; the finished
+    /// planet itself is about even, and the old smear was ten times or more.
+    ///
+    /// And the land is where the land is at every stage: the share of the
+    /// grid drawn as land stays near the finished planet's, and what is
+    /// drawn as sea is blue.
+    #[test]
+    fn a_forming_planet_is_drawn_as_coarse_across_as_down_with_its_land_in_place() {
+        let map = a_small_planet();
+        let land_share = |orbit: &Orbit| {
+            let mut land = 0;
+            let mut all = 0;
+            for row in ROWS / 8..ROWS * 7 / 8 {
+                let latitude = 90.0 - (row as f32 + 0.5) * 180.0 / ROWS as f32;
+                for column in 0..COLUMNS {
+                    let longitude = -180.0 + (column as f32 + 0.5) * 360.0 / COLUMNS as f32;
+                    all += 1;
+                    land += usize::from(orbit.cell_at(latitude, longitude).is_some_and(|c| c.land));
+                }
+            }
+            land as f32 / all as f32
+        };
+        let formed = land_share(&Orbit::part_formed(0, PlanetSize::Small, &map, ROWS));
+        for rows in [ROWS / 16, ROWS / 8, ROWS / 4, ROWS / 2] {
+            let orbit = Orbit::part_formed(0, PlanetSize::Small, &map, rows);
+            let colours = ground(&orbit);
+            let (mut across, mut down) = (0usize, 0usize);
+            for row in ROWS / 8..ROWS * 7 / 8 {
+                for column in 0..COLUMNS {
+                    let here = colours[row * COLUMNS + column];
+                    across += usize::from(here != colours[row * COLUMNS + (column + 1) % COLUMNS]);
+                    down += usize::from(here != colours[(row + 1) * COLUMNS + column]);
+                }
+            }
+            assert!(
+                across as f32 <= 2.0 * down.max(1) as f32,
+                "{rows} rows read: the colour changes {across} times across and {down} times down -- \
+                 rows stretched into vertical bars"
+            );
+            let share = land_share(&orbit);
+            assert!(
+                (share - formed).abs() < 0.08,
+                "{rows} rows read: {share:.2} of the planet drawn as land, against {formed:.2} formed"
+            );
+            for row in 0..ROWS {
+                for column in 0..COLUMNS {
+                    let latitude = 90.0 - (row as f32 + 0.5) * 180.0 / ROWS as f32;
+                    let longitude = -180.0 + (column as f32 + 0.5) * 360.0 / COLUMNS as f32;
+                    let cell = orbit.cell_at(latitude, longitude).expect("every row stands for some read row");
+                    if !cell.land && cell.biome == Biome::Ocean {
+                        let [r, g, b] = biome_colour(cell);
+                        assert!(b > r && b > g, "{rows} rows read: a sea drawn {:?}", [r, g, b]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// **The finished globe is the overview, cell for cell, in the shared
+    /// palette**: the mosaic is a picture of the forming and nothing of it
+    /// may be left once every row is read.
+    #[test]
+    fn the_formed_globe_is_every_cell_in_the_overview_palette() {
+        let map = a_small_planet();
+        let orbit = Orbit::part_formed(0, PlanetSize::Small, &map, ROWS);
+        let colours = ground(&orbit);
+        for row in 0..ROWS {
+            for column in 0..COLUMNS {
+                let [r, g, b] = primitive_shared::worldgen::overview_colour(map.at(column, row));
+                let wanted = [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0];
+                assert_eq!(colours[row * COLUMNS + column], wanted, "row {row}, column {column}");
+            }
+            assert_eq!(orbit.haze[row], 0.0, "row {row} is still hazed over when formed");
+        }
     }
 
     #[test]
