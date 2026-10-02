@@ -285,6 +285,21 @@ fn a_line_told_reaches_one_player_and_a_broadcast_reaches_them_all() {
 }
 
 #[test]
+fn a_window_opened_by_a_rule_is_the_servers_form_with_its_text_and_a_button() {
+    let mut f = fixture();
+    f.player().window("Совет", "Огонь гаснет под дождём.");
+    let opened = f.heard().into_iter().any(|m| match m {
+        ServerMessage::OpenForm { title, elements, .. } => {
+            title == "Совет"
+                && matches!(elements.first(), Some(primitive_shared::form::FormElement::Text(t)) if t.contains("дожд"))
+                && elements.iter().any(|e| matches!(e, primitive_shared::form::FormElement::Button { .. }))
+        }
+        _ => false,
+    });
+    assert!(opened, "no window reached the client");
+}
+
+#[test]
 fn a_teleport_moves_the_player_and_tells_their_client() {
     let mut f = fixture();
     let p = f.player();

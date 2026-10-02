@@ -511,7 +511,7 @@ impl World<'_> {
     }
 
     /// The landscape's own name for where a column is: `"desert"`,
-    /// `"meadow"` -- `worldgen::Biome::name`.
+    /// `"plains"` -- `worldgen::Biome::name`.
     pub fn biome(&self, x: i32, z: i32) -> &'static str {
         self.ctx.world.biome_at(x, z).name()
     }
@@ -686,6 +686,23 @@ impl Player {
     /// Says something to this player alone, in the chat.
     pub fn tell(&self, text: &str) {
         self.handle.send(server_says(text));
+    }
+
+    /// Opens a window on their screen: a title, some text, and an OK
+    /// button -- `player.window("Совет", "Огонь гаснет под дождём.")`.
+    ///
+    /// **The server's window, with the server's blue rim** (`ui::server_form`),
+    /// because it is the server's: the one thing over the world a player
+    /// can be shown that the game did not draw, and the rim is how they
+    /// tell. Through the plugins' own path (`send_form`), so it is checked
+    /// and rate-limited the same way; a refusal goes in the log.
+    pub fn window(&self, title: &str, text: &str) {
+        use primitive_shared::form::FormElement;
+        let elements = vec![
+            FormElement::Text(text.to_string()),
+            FormElement::Button { label: "OK".to_string() },
+        ];
+        crate::send_form(&self.ctx, self.handle.id, |slot| slot.open("rules".to_string(), title.to_string(), elements));
     }
 
     /// Moves them, and tells their client: `player.teleport((0, 80, 0))`.
