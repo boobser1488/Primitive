@@ -586,3 +586,49 @@ fn a_world_landed_from_orbit_is_cut_where_the_mark_was_and_the_same_twice() {
     assert_eq!(unlanded.landed_place(), None);
     assert_ne!(unlanded.planet_origin(), a.planet_origin());
 }
+
+#[test]
+fn a_landed_world_is_cut_the_same_without_the_zones_search() {
+    // `with_planet_landed` skips the coast search a world laid by its zone
+    // makes, because a landing moves the origin anyway. That is only a
+    // saving if it is the same world: same cut, same ground, same spawn --
+    // a client whose generator disagreed with its server's by one chunk
+    // would draw a world nobody is standing in.
+    for (lat, lon) in [(-12.0, 100.0), (45.0, 170.0), (70.4, 81.4)] {
+        let searched = WorldGen::with_planet(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small)
+            .landed_at(lat, lon);
+        let landed = WorldGen::with_planet_landed(
+            7,
+            Preset::Normal,
+            Zone::Temperate,
+            Scale::Planet,
+            PlanetSize::Small,
+            Some((lat, lon)),
+        );
+        assert_eq!(landed.planet_origin(), searched.planet_origin(), "landed at {lat},{lon}");
+        assert_eq!(landed.landed_place(), searched.landed_place());
+        assert_eq!(landed.origin_degrees, searched.origin_degrees);
+        assert_eq!(landed.spawn_column(), searched.spawn_column());
+        let pos = ChunkPos { x: 1, z: -2 };
+        assert!(
+            landed.generate_chunk(pos).blocks == searched.generate_chunk(pos).blocks,
+            "a chunk of the world landed at {lat},{lon} came out different"
+        );
+    }
+    // ...and without a landing it is `with_planet`, search and all.
+    let plain = WorldGen::with_planet_landed(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, None);
+    let zone = WorldGen::with_planet(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small);
+    assert_eq!(plain.planet_origin(), zone.planet_origin());
+}
+
+#[test]
+fn the_overview_does_not_depend_on_where_a_world_would_be_cut() {
+    // `planet_only` skips the search too, and the forming planet draws from
+    // it: the rows it reads must be the rows the searched planet has.
+    let only = WorldGen::planet_only(7, Preset::Normal, Zone::Temperate, PlanetSize::Small);
+    let searched = WorldGen::with_planet(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small);
+    let rows = [3usize, 31, 64, 100];
+    let a = only.planet_overview_rows(64, 128, &rows).expect("a planet");
+    let b = searched.planet_overview_rows(64, 128, &rows).expect("a planet");
+    assert!(a == b, "the overview of the planet changed with where a world would be laid on it");
+}

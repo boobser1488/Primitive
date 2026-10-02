@@ -70,7 +70,7 @@
 //! look like from orbit.
 
 use primitive_shared::placenames::{self, Kind, Label};
-use primitive_shared::worldgen::{Biome, PlanetCell, PlanetSize, Preset, Scale, WorldGen, Zone, WALKING_SPEED};
+use primitive_shared::worldgen::{Biome, PlanetCell, PlanetSize, Preset, WorldGen, Zone, WALKING_SPEED};
 
 use crate::ui::lang::{Language, Msg};
 use crate::ui::widgets::{Painter, Rect};
@@ -331,7 +331,11 @@ impl Orbit {
         std::thread::Builder::new()
             .name("orbit".into())
             .spawn(move || {
-                let gen = WorldGen::with_planet(seed, preset, zone, Scale::Planet, size);
+                // The planet alone: the overview is read in the planet's
+                // own coordinates, and the coast search that lays a world
+                // on it was, on the Earth-sized one, most of a minute of
+                // a globe with nothing on it. See `WorldGen::planet_only`.
+                let gen = WorldGen::planet_only(seed, preset, zone, size);
                 let order = reveal_order(ROWS);
                 let mut all = vec![None; COLUMNS * ROWS];
                 for batch in order.chunks(BATCH) {
@@ -1224,7 +1228,7 @@ mod tests {
     }
 
     fn a_small_planet() -> primitive_shared::worldgen::PlanetMap {
-        WorldGen::with_planet(1337, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small)
+        WorldGen::with_planet(1337, Preset::Normal, Zone::Temperate, primitive_shared::worldgen::Scale::Planet, PlanetSize::Small)
             .planet_overview(COLUMNS, ROWS)
             .expect("a planet")
     }

@@ -1590,6 +1590,7 @@ mod lips_tests;
 #[cfg(test)]
 mod clay_tests;
 
+#[derive(Clone)]
 pub struct WorldGen {
     seed: u32,
     /// Which generator this is. See `Preset`.
@@ -3226,7 +3227,55 @@ impl WorldGen {
     /// The size is read only by `Scale::Planet`: every other scale is a
     /// plane, and a plane has no lap to be the size of. See `planet`.
     pub fn with_planet(seed: u32, preset: Preset, zone: Zone, scale: Scale, size: PlanetSize) -> Self {
-        Self::laid_at(seed, preset, zone, zone.degrees(), scale, size)
+        Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, true)
+    }
+
+    /// **A world as it is played**: `with_planet`, landed where the player
+    /// chose from orbit if they chose (`planet::WorldGen::landed_at`) --
+    /// and, when they did, without first making the search that a world
+    /// laid by its zone makes for its coast.
+    ///
+    /// That search (`planet::WorldGen::landing`) walks the zone's parallel
+    /// out to a quarter of the planet's way round and, finding nothing,
+    /// half of it, a column every two kilometres; on the Earth-sized
+    /// planet that is tens of thousands of columns, each a full read of
+    /// the plates, the ranges and the climate. `with_planet(..).landed_at(..)`
+    /// made it and then threw its answer away, because a landing moves
+    /// the origin wherever the search had put it -- and it was made on the
+    /// server at every start, twice on the client's main thread when the
+    /// world arrived, and once more under the forming planet. Measured on
+    /// the owner's seed (release, the same busy machine): an Earth-sized
+    /// `with_planet` took 2.8 s before the continents and ranges came in and
+    /// well over a minute after -- the loading screen that "hangs, and then
+    /// crashes", the window not answering while the main thread made the
+    /// same search twice.
+    ///
+    /// Without a landing, or off a planet, this is exactly
+    /// `with_planet(..).landed_at_if(landing)`; with one, the same world --
+    /// `a_landed_world_is_cut_the_same_without_the_zones_search` holds it.
+    pub fn with_planet_landed(
+        seed: u32,
+        preset: Preset,
+        zone: Zone,
+        scale: Scale,
+        size: PlanetSize,
+        landing: Option<(f64, f64)>,
+    ) -> Self {
+        match landing {
+            Some((latitude, longitude)) if scale == Scale::Planet => {
+                Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false).landed_at(latitude, longitude)
+            }
+            _ => Self::with_planet(seed, preset, zone, scale, size).landed_at_if(landing),
+        }
+    }
+
+    /// **The planet with no world cut from it yet**, for questions asked in
+    /// the planet's own coordinates -- the overview the view from orbit
+    /// draws (`planet_overview_rows`). Nothing it answers depends on where
+    /// a world's origin would be, so it skips the search that puts one
+    /// there; see `with_planet_landed` for what that search costs.
+    pub fn planet_only(seed: u32, preset: Preset, zone: Zone, size: PlanetSize) -> Self {
+        Self::laid_at(seed, preset, zone, zone.degrees(), Scale::Planet, size, false)
     }
 
     /// A world laid at any whole latitude, for the tests that walk the
@@ -3234,10 +3283,13 @@ impl WorldGen {
     /// the only way left to ask what each latitude is made of.
     #[cfg(test)]
     pub(crate) fn at_latitude(seed: u32, degrees: i32) -> Self {
-        Self::laid_at(seed, Preset::Normal, Zone::default(), degrees, Self::new_worlds_scale(), PlanetSize::default())
+        Self::laid_at(seed, Preset::Normal, Zone::default(), degrees, Self::new_worlds_scale(), PlanetSize::default(), true)
     }
 
-    fn laid_at(seed: u32, preset: Preset, zone: Zone, origin_degrees: i32, scale: Scale, size: PlanetSize) -> Self {
+    /// `search`: whether to look for where a planet's world is laid
+    /// (`planet::WorldGen::landing`) -- `false` only when the caller is
+    /// about to land it somewhere itself, or wants no world cut at all.
+    fn laid_at(seed: u32, preset: Preset, zone: Zone, origin_degrees: i32, scale: Scale, size: PlanetSize, search: bool) -> Self {
         let lap = (scale == Scale::Planet).then(|| planet::Lap::new(size));
         // A distinct seed per field. Sharing one would make every field
         // peak in the same places, so biome edges, mountain ranges and
@@ -3291,10 +3343,11 @@ impl WorldGen {
         // put the same seed and zone -- one seed, one place on the planet,
         // whichever generator draws it.
         laid.planet_origin = match scale {
-            Scale::Landforms => (Self::laid_at(seed, preset, zone, origin_degrees, Scale::Earth, size).planet_origin.0, laid.planet_origin.1),
+            Scale::Landforms => (Self::laid_at(seed, preset, zone, origin_degrees, Scale::Earth, size, true).planet_origin.0, laid.planet_origin.1),
             // **Half a lap from the date line**, then along the parallel to
             // land, then the parallels beside it: see `planet::landing`.
-            Scale::Planet => laid.landing(),
+            Scale::Planet if search => laid.landing(),
+            Scale::Planet => laid.planet_origin,
             _ => (laid.meridian_with_land(), laid.planet_origin.1),
         };
         laid

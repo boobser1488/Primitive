@@ -5343,15 +5343,13 @@ async fn shutdown(ctx: &Arc<Context>, world_dir: Option<PathBuf>) {
     // The mods, told before anything is written: a mod's `on_unload` is
     // its last chance to hand the host a blob, and a save that ran first
     // would write the one from before.
+    //
+    // `stop_all` rather than `ServerStopping` through `notify_mods!` and
+    // then `unload_all`: the connections and the tick loop are still
+    // running at this point and still calling into the mods, and the
+    // libraries must not be closed under them -- see `mods::Gate`.
     #[cfg(feature = "mods")]
-    {
-        let _ = notify_mods!(
-            ctx,
-            primitive_modapi::Event::ServerStopping,
-            primitive_modapi::EventData::default()
-        );
-        mods::unload_all(ctx);
-    }
+    mods::stop_all(ctx);
 
     // The generator pool, joined rather than left to the allocator.
     //

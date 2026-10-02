@@ -274,7 +274,10 @@ impl World {
         for _ in 0..SHARD_COUNT {
             shards.push(RwLock::new(Shard::default()));
         }
-        let gen = WorldGen::with_planet(seed, preset, zone, scale, size).landed_at_if(landing);
+        // Landed without the zone's coast search: see
+        // `WorldGen::with_planet_landed` for what that search cost here, at
+        // every start of a planet world.
+        let gen = WorldGen::with_planet_landed(seed, preset, zone, scale, size, landing);
         // Found once, at startup: the search walks outwards over a few
         // thousand columns, and every join and every respawn asks for
         // the same answer.
