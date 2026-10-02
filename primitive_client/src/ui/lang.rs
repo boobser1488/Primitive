@@ -812,6 +812,8 @@ pub enum Msg {
     RecipesEmpty,
     RecipesNoMatch,
     RecipesHelp,
+    /// `RecipesHelp` for a player with no map: Tab has no map to turn to.
+    RecipesHelpAlone,
     RecipesHelpTouch,
     /// The journal's way out on a phone, said in its header. See
     /// `journal::Header`.
@@ -1766,6 +1768,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::RecipesEmpty, en: "nothing known yet -- pick things up and the book fills", simple: "you know nothing yet -- pick things up and it fills in", ru: "пока пусто -- берите вещи в руки, и книга пополнится", pl: "na razie pusto -- podnoś rzeczy, a księga się zapełni" },
     Line { msg: Msg::RecipesNoMatch, en: "nothing matches", simple: "nothing found", ru: "ничего не нашлось", pl: "nic nie znaleziono" },
     Line { msg: Msg::RecipesHelp,  en: "type to search   tab map   esc close", simple: "type to find   tab map   esc close", ru: "введите название   tab карта   esc закрыть", pl: "pisz, aby szukać   tab mapa   esc zamknij" },
+    Line { msg: Msg::RecipesHelpAlone, en: "type to search   esc close", simple: "type to find   esc close", ru: "введите название   esc закрыть", pl: "pisz, aby szukać   esc zamknij" },
     Line { msg: Msg::RecipesHelpTouch, en: "tap a recipe to read it", simple: "tap one to read it", ru: "коснитесь рецепта, чтобы прочитать", pl: "dotknij przepisu, by przeczytać" },
     Line { msg: Msg::JournalCloseTouch, en: "tap beside the page to close", simple: "tap outside to close", ru: "коснитесь сбоку, чтобы закрыть", pl: "dotknij obok, by zamknąć" },
 

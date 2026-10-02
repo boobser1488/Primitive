@@ -3412,6 +3412,8 @@ fn run(
                     touch.set_holding(platform::touch::Holding {
                         shield: logic::arms::shield_in_belt(&inventory).is_some(),
                         bow: inventory.block_in(input.hotbar_slot).is_some_and(primitive_shared::arms::is_bow),
+                        // MAP, only while the map page is there to open.
+                        map: journal.carries_map(),
                     });
                     // This player's arrows are drawn from their own flight
                     // while they fly, and every other arrow in the air hisses

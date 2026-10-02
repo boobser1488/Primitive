@@ -1474,6 +1474,9 @@ pub struct Touch {
 pub struct Holding {
     pub shield: bool,
     pub bow: bool,
+    /// A map in the pack, which is what the map page needs
+    /// (`journal::Journal::reachable`). See [`wanted_for`].
+    pub map: bool,
 }
 
 /// What the one act button is (`settings::Emits::Act`, which says why there
@@ -1512,11 +1515,21 @@ pub fn act_for(bow: bool, uproot_here: bool) -> ActOnGlass {
 }
 
 /// Whether a button is on the glass for what the hands hold: every button is,
-/// except the shield's without a shield. (The act button answers to more
-/// than the hands, and is taken off in `Layout::for_size_in`.)
+/// except the shield's without a shield and the map's without a map. (The act
+/// button answers to more than the hands, and is taken off in
+/// `Layout::for_size_in`.)
+///
+/// **The map's, because a map became a thing.** The page opens only for a
+/// player carrying the hide it is drawn on, and the key does nothing at all
+/// without one -- so MAP stood on the glass for the whole of every game that
+/// had not made a map yet, a button-sized piece of the world that answered
+/// nothing when pressed. "Ты вырезал карту, но место под её кнопку осталось
+/// и занимает место." It comes back the frame a map is in the pack, where
+/// the arrangement put it, as SHIELD does with a shield.
 fn wanted_for(emits: crate::settings::Emits, holding: Holding) -> bool {
     match emits {
         crate::settings::Emits::Guard => holding.shield,
+        crate::settings::Emits::Key(crate::platform::Key::KeyM) => holding.map,
         _ => true,
     }
 }
@@ -2766,10 +2779,10 @@ mod tests {
         touch.set_holding(Holding::default());
         assert!(!touch.layout().buttons[guard].shown, "SHIELD on the glass with no shield");
         assert!(!touch.layout().buttons[draw].shown, "BOW on the glass with no bow");
-        touch.set_holding(Holding { shield: true, bow: false });
+        touch.set_holding(Holding { shield: true, bow: false, map: false });
         assert!(touch.layout().buttons[guard].shown, "a shield in the belt and no SHIELD");
         assert!(!touch.layout().buttons[draw].shown);
-        touch.set_holding(Holding { shield: false, bow: true });
+        touch.set_holding(Holding { shield: false, bow: true, map: false });
         assert!(!touch.layout().buttons[guard].shown);
         assert!(touch.layout().buttons[draw].shown, "a bow in the hand and no BOW");
         // ...and a resize -- which is every frame -- keeps the rule.
@@ -2781,11 +2794,37 @@ mod tests {
         assert_ne!(touch.handle(1, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(guard));
     }
 
+    /// "Ты вырезал карту, но место под её кнопку осталось и занимает
+    /// место." The map page is only there with a map in the pack, and MAP
+    /// stayed on the glass without one -- a dead button. It is off the glass
+    /// and off the hit-test without a map, back with one, and every button
+    /// left on the glass is pressed where it is drawn, on both phones.
+    #[test]
+    fn the_map_button_is_on_the_glass_only_with_a_map_and_the_rest_are_pressed_where_drawn() {
+        use crate::settings::Emits;
+        let map = slot_of(Emits::Key(crate::platform::Key::KeyM));
+        for size in [Size::new(1280, 720), Size::new(2400, 1080)] {
+            let mut touch = Touch::default();
+            touch.resize(size, crate::settings::TouchLayout::default(), 1.0);
+            touch.set_holding(Holding::default());
+            let button = touch.layout().buttons[map];
+            assert!(!button.shown, "{size:?}: MAP on the glass with no map to open");
+            assert_ne!(touch.layout().button_at(button.centre.0, button.centre.1), Some(map), "{size:?}: a hidden MAP still pressed");
+            for (slot, placed) in touch.layout().buttons.iter().enumerate().filter(|(_, b)| b.shown) {
+                assert_eq!(touch.layout().button_at(placed.centre.0, placed.centre.1), Some(slot), "{size:?}: {:?} is not pressed where drawn", placed.emits);
+            }
+            touch.set_holding(Holding { map: true, ..Holding::default() });
+            assert!(touch.layout().buttons[map].shown, "{size:?}: a map in the pack and no MAP");
+            let at = touch.layout().buttons[map].centre;
+            assert_eq!(touch.layout().button_at(at.0, at.1), Some(map), "{size:?}: MAP is not pressed where it is drawn");
+        }
+    }
+
     #[test]
     fn the_shield_and_the_bow_are_pressed_where_they_are_drawn() {
         use crate::settings::Emits;
         let mut touch = controls();
-        touch.set_holding(Holding { shield: true, bow: true });
+        touch.set_holding(Holding { shield: true, bow: true, map: false });
         for emits in [Emits::Guard, Emits::Act] {
             let slot = slot_of(emits);
             let button = touch.layout().buttons[slot];
@@ -2804,7 +2843,7 @@ mod tests {
         use crate::settings::Emits;
         let slot = slot_of(Emits::Act);
         let mut touch = controls();
-        touch.set_holding(Holding { shield: false, bow: true });
+        touch.set_holding(Holding { shield: false, bow: true, map: false });
         let at = touch.layout().buttons[slot].centre;
         assert_eq!(touch.handle(3, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
         let _ = touch.take_look_delta();
@@ -3559,7 +3598,7 @@ mod tests {
             (false, false, ActOnGlass::Off),
         ] {
             let mut touch = controls();
-            touch.set_holding(Holding { shield: false, bow });
+            touch.set_holding(Holding { shield: false, bow, map: false });
             touch.set_uproot_here(plant);
             let said = format!("bow {bow}, plant {plant}");
             assert_eq!(touch.act_now(), role, "{said}");
@@ -3590,7 +3629,7 @@ mod tests {
         let slot = slot_of(Emits::Act);
         // Drawn, then swung across a fern: still the bow, still aiming.
         let mut touch = controls();
-        touch.set_holding(Holding { shield: false, bow: true });
+        touch.set_holding(Holding { shield: false, bow: true, map: false });
         let at = touch.layout().buttons[slot].centre;
         assert_eq!(touch.handle(1, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
         touch.set_uproot_here(true);
@@ -3615,7 +3654,7 @@ mod tests {
         touch.set_uproot_here(true);
         let at = touch.layout().buttons[slot].centre;
         assert_eq!(touch.handle(2, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
-        touch.set_holding(Holding { shield: false, bow: true });
+        touch.set_holding(Holding { shield: false, bow: true, map: false });
         assert_eq!(touch.act_now(), ActOnGlass::Uproot);
         assert!(!touch.is_drawing(), "a held dig became a draw");
         assert!(touch.is_uprooting());
