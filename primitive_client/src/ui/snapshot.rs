@@ -3265,3 +3265,132 @@ fn touch_inventory_snapshot() {
     }
     println!("wrote the finger's bar to {out}");
 }
+
+/// **The view from orbit**: a planet forming, then formed with nothing
+/// picked, then a place picked on land and one at sea, in every language
+/// for the picked one. At whatever size `UI_SNAPSHOT_SIZE` says, so a phone
+/// and a desktop are two runs:
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2400x1080 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib orbit_snapshot -- --ignored --nocapture
+/// ```
+///
+/// `ORBIT_SNAPSHOT_SEED` picks the planet (1337 by default).
+#[test]
+#[ignore = "a tool: writes PNGs of the view from orbit"]
+fn orbit_snapshot() {
+    use crate::ui::orbit::{Orbit, View, COLUMNS, ROWS};
+    use primitive_shared::worldgen::{PlanetSize, Preset, Scale, WorldGen, Zone};
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let seed = std::env::var("ORBIT_SNAPSHOT_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1337u32);
+    let size = PlanetSize::Medium;
+    let map = WorldGen::with_planet(seed, Preset::Normal, Zone::Temperate, Scale::Planet, size)
+        .planet_overview(COLUMNS, ROWS)
+        .expect("a planet");
+    let (saves, worlds) = a_few_worlds();
+    let mut settings = crate::settings::ClientSettings::default();
+    let touch = if crate::ui::widgets::touch_layout() { "_touch" } else { "" };
+    let tag = format!("{}x{}{touch}", width(), height());
+    // A place on land, found off the map rather than written in: the land
+    // nearest the middle of the view.
+    let view = View { longitude: 20.0, latitude: 25.0, zoom: 1.0 };
+    let from_middle = |c: &primitive_shared::worldgen::PlanetCell| {
+        primitive_shared::placenames::arc_degrees((c.latitude, c.longitude), (view.latitude, view.longitude))
+    };
+    let land = map
+        .cells
+        .iter()
+        .filter(|c| c.land && c.biome != primitive_shared::worldgen::Biome::IceSheet)
+        .min_by(|a, b| from_middle(a).total_cmp(&from_middle(b)))
+        .copied()
+        .expect("some land");
+    let sea = map
+        .cells
+        .iter()
+        .filter(|c| !c.land && from_middle(c) < 50.0)
+        .min_by(|a, b| from_middle(a).total_cmp(&from_middle(b)))
+        .copied();
+    let formed = |picked: Option<(f32, f32)>, zoom: f32| {
+        let mut o = Orbit::from_map(0, seed, size, &map);
+        o.view = View { zoom, ..view };
+        o.picked = picked;
+        o
+    };
+    let shots: Vec<(&str, Orbit)> = vec![
+        ("forming", {
+            let mut o = Orbit::part_formed(0, size, &map, ROWS / 5);
+            o.view = view;
+            o.clock = 9.0;
+            o
+        }),
+        ("formed", formed(None, 1.0)),
+        ("picked", formed(Some((land.latitude, land.longitude)), 1.0)),
+        ("sea", formed(sea.map(|c| (c.latitude, c.longitude)), 1.0)),
+        ("closer", formed(Some((land.latitude, land.longitude)), 2.5)),
+    ];
+    let mut menu = crate::ui::menu::Menu::new(crate::ui::menu::ServerList::default());
+    menu.screen = crate::ui::menu::Screen::Orbit;
+    for (name, orbit) in shots {
+        let languages: &[Language] = if name == "picked" { Language::ALL } else { &[Language::English] };
+        menu.orbit = Some(orbit);
+        for &language in languages {
+            settings.language = language;
+            let lang = match language {
+                Language::English => "",
+                Language::SimpleEnglish => "_simple",
+                Language::Russian => "_ru",
+                Language::Polish => "_pl",
+            };
+            let context = crate::ui::menu::MenuContext {
+                version: "1.5.0",
+                font,
+                settings: &settings,
+                worlds: &worlds,
+                background: backdrop(),
+                layout: snapshot_layout(),
+            };
+            let mut vertices = Vec::new();
+            menu.build_into(&context, &mut vertices);
+            let path = format!("{out}/orbit_{name}_{tag}{lang}.png");
+            write(&path, &vertices, font);
+            println!("[orbit] {path} ({} quads)", vertices.len() / 6);
+        }
+    }
+    // **The load after the landing**: the planet still turning behind the
+    // connecting screen, half formed, with a tip under it -- and the same
+    // screen for a world with no planet to show, which is a tip under the
+    // button.
+    for (name, orbit) in [
+        ("loading_planet", Some(Orbit::part_formed(0, size, &map, ROWS * 2 / 3))),
+        ("loading_plain", None),
+    ] {
+        menu.orbit = orbit.map(|mut o| {
+            o.picked = Some((land.latitude, land.longitude));
+            o.clock = 4.0;
+            o
+        });
+        menu.screen = crate::ui::menu::Screen::Connecting { label: "Ilmara Torkun".to_string() };
+        for &language in &[Language::English, Language::Russian] {
+            settings.language = language;
+            let context = crate::ui::menu::MenuContext {
+                version: "1.5.0",
+                font,
+                settings: &settings,
+                worlds: &worlds,
+                background: backdrop(),
+                layout: snapshot_layout(),
+            };
+            let mut vertices = Vec::new();
+            menu.build_into(&context, &mut vertices);
+            let lang = if language == Language::Russian { "_ru" } else { "" };
+            let path = format!("{out}/{name}_{tag}{lang}.png");
+            write(&path, &vertices, font);
+            println!("[orbit] {path}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&saves);
+}

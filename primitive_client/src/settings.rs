@@ -2405,6 +2405,8 @@ impl ClientSettings {
             world_scale: world.scale,
             // ...and, on a planet, how long its lap is.
             world_planet: world.planet,
+            // ...and, if it was landed from orbit, where.
+            world_landing: world.landing,
             // ...and how often its ground moves, which the form asked.
             ground_events: world.ground_events,
             max_players: 4,
@@ -2970,6 +2972,7 @@ mod tests {
             scale: primitive_shared::worldgen::Scale::Earth,
             planet: primitive_shared::worldgen::PlanetSize::default(),
             ground_events: primitive_shared::upheaval::Frequency::Rare,
+            landing: None,
             world_time: None,
             bytes: 0,
             directory: std::path::PathBuf::from("saves/test"),

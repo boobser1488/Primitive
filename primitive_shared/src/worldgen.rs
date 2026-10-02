@@ -1604,6 +1604,10 @@ pub struct WorldGen {
     /// planet's own with dry land on it. See `on_planet` and
     /// `meridian_with_land`.
     planet_origin: (i32, i32),
+    /// Whether the player chose where this world is laid, from orbit
+    /// (`landed_at`). The spawn search then stops asking for the zone's
+    /// climate: see `spawn_quality`.
+    landed: Option<(f64, f64)>,
     /// Which scale the country is drawn at. See `Scale`.
     scale: Scale,
     /// The lap this world closes round: `Some` for `Scale::Planet` and
@@ -3251,6 +3255,7 @@ impl WorldGen {
                 Some(lap) => planet::row_of(lap, origin_degrees),
                 None => planet_origin_z(origin_degrees),
             }),
+            landed: None,
             scale,
             lap,
             continent_noise: Field::new(seed),
@@ -6365,7 +6370,12 @@ impl WorldGen {
         // hunting a picture rather than a climate. `Scale::Regional` is
         // exempt for the marsh rule's reason -- an old world's spawn is
         // where a player without a bed comes back to, and it may not move.
-        if self.scale.earthly() && self.band_at(gx, gz, height) != self.zone_band() {
+        //
+        // **Not for a world landed from orbit** (`landed_at`): the player
+        // chose the place having been shown its climate, and a search that
+        // walked a desert landing out to the nearest temperate country would
+        // be the game overruling the one choice it asked them to make.
+        if self.scale.earthly() && self.landed.is_none() && self.band_at(gx, gz, height) != self.zone_band() {
             return None;
         }
         Some(drop)

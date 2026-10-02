@@ -50,6 +50,8 @@ pub struct WelcomeInfo {
     /// ...and, on a planet, how big it is: the fifth thing the client's
     /// generator needs, and what its copy of the date line comes from.
     pub planet: Option<primitive_shared::worldgen::PlanetSize>,
+    /// ...and where it was landed from orbit, if it was: the sixth.
+    pub landing: Option<(f64, f64)>,
 }
 
 pub struct NetworkHandle {
@@ -351,6 +353,7 @@ pub async fn connect(
             world_days,
             day_length_seconds,
             planet,
+            landing,
         } => {
             if protocol_version != PROTOCOL_VERSION {
                 return Err(ConnectError::Failed(format!(
@@ -371,6 +374,7 @@ pub async fn connect(
                 world_days,
                 day_length_seconds,
                 planet,
+                landing,
             }
         }
         _ => unreachable!("the loop above breaks only on Welcome"),

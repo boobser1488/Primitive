@@ -621,6 +621,80 @@ impl WorldGen {
     }
 }
 
+impl WorldGen {
+    /// **This planet's world laid where the player chose from orbit**: its
+    /// origin moved to the chunk under a latitude and longitude, or to the
+    /// nearest dry ground round it. A world that is not a planet is handed
+    /// back as it was.
+    ///
+    /// The origin moves rather than the spawn, for the reason the world is
+    /// cut from the planet at all (`spawn_column`'s note): a player put down
+    /// four thousand kilometres from the origin stands where an `f32` step is
+    /// bigger than a walking one. So a landing is a new cut of the same
+    /// planet, and the spawn search then runs round it exactly as it runs
+    /// round any other world's origin -- the same flatness, the same refusal
+    /// of a marsh, a beach or a cave roof.
+    ///
+    /// The overview the place was chosen on is a cell a degree and more
+    /// across, and the coast it drew is that coarse: a tap on a cell that
+    /// was land can be sea at the column under it. The search for dry ground
+    /// walks out in rings of `STEP` to `REACH`, which is a few overview cells
+    /// on any planet; past it the chosen column is kept and the spawn search
+    /// does what it does with a world laid at sea.
+    ///
+    /// Only ever asked of a new world: the cut is where every chunk of the
+    /// world comes from, so the landing is written into `world.toml` before
+    /// the world is first played and never changes after.
+    pub fn landed_at(mut self, latitude: f64, longitude: f64) -> Self {
+        /// Between samples of the search for dry ground, in blocks.
+        const STEP: i32 = 256;
+        /// How many steps out it looks.
+        const REACH: i32 = 48;
+        let Some(lap) = self.lap() else {
+            return self;
+        };
+        // Short of the ice sheet's edge (`POLAR_CAP`), which is a place to
+        // walk to, not to wake up on.
+        let latitude = latitude.clamp(-72.0, 72.0);
+        let (px, pz) = planet_column(lap, latitude, longitude);
+        let dry = |x: i32, z: i32| self.height_on_planet(lap.wrap(x), z) > super::SEA_LEVEL + 1;
+        let mut found = (px, pz);
+        'rings: for ring in 0..=REACH {
+            let r = ring * STEP;
+            for i in -ring..=ring {
+                for (dx, dz) in [(i * STEP, -r), (i * STEP, r), (-r, i * STEP), (r, i * STEP)] {
+                    if dry(px + dx, pz + dz) {
+                        found = (px + dx, pz + dz);
+                        break 'rings;
+                    }
+                }
+            }
+        }
+        let chunk_x = crate::types::CHUNK_SIZE_X as i32;
+        let chunk_z = crate::types::CHUNK_SIZE_Z as i32;
+        // Whole chunks, for `planet_origin_z`'s reason.
+        self.planet_origin = (lap.wrap(found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
+        self.origin_degrees = latitude.round() as i32;
+        self.landed = Some((latitude, longitude));
+        self
+    }
+
+    /// Where the player chose to land this world from orbit, as it was asked
+    /// of `landed_at` -- the server sends it to every client, which lands its
+    /// own generator at the same place and so cuts the same world.
+    pub fn landed_place(&self) -> Option<(f64, f64)> {
+        self.landed
+    }
+
+    /// `landed_at`, for an answer that may be none.
+    pub fn landed_at_if(self, landing: Option<(f64, f64)>) -> Self {
+        match landing {
+            Some((latitude, longitude)) => self.landed_at(latitude, longitude),
+            None => self,
+        }
+    }
+}
+
 /// The row a latitude is on a planet, in blocks north of the planet's own
 /// row zero (`PLANET_ORIGIN_DEGREES`), rounded to a whole chunk for
 /// `planet_origin_z`'s reason.
@@ -1297,6 +1371,25 @@ pub struct PlanetMap {
     pub cells: Vec<PlanetCell>,
 }
 
+impl PlanetCell {
+    /// **The colour this cell is seen from orbit**: its biome, lighter where
+    /// the ground stands higher, the sea one blue darker with depth.
+    ///
+    /// One palette, here, for every picture of the planet from above -- the
+    /// view from orbit (`ui::orbit` on the client) and whatever tool draws
+    /// an overview -- so a change to how the planet looks is made once and
+    /// shows in all of them. A palette per picture is how the menu's globe
+    /// and the tools' maps would come to disagree about what a desert is.
+    ///
+    /// The palette itself is `overview_colour`, the one the relief's tests
+    /// judge (the green share, the dry share): the globe drawing a palette
+    /// of its own would let the menu show a desert planet the tests had
+    /// already passed as green.
+    pub fn colour(&self) -> [u8; 3] {
+        overview_colour(self)
+    }
+}
+
 impl PlanetMap {
     /// The cell in a column (west to east) and a row (north to south).
     pub fn at(&self, column: usize, row: usize) -> &PlanetCell {
@@ -1359,6 +1452,42 @@ impl WorldGen {
             }
         });
         Some(PlanetMap { columns, rows, cells: cells.into_iter().map(|cell| cell.expect("every cell is filled")).collect() })
+    }
+
+    /// **Some rows of the overview**, in the order asked: `which` names rows
+    /// of the `columns` by `rows` grid `planet_overview` would make, and the
+    /// answer is their cells, row after row, each exactly the cell the whole
+    /// overview has there.
+    ///
+    /// For the view from orbit, which shows the planet forming while it is
+    /// read: a whole overview is one call that answers nothing for a second
+    /// or two (several on a phone), and a screen that waits that long on a
+    /// still picture reads as a hang. Asked in batches, the rows arrive as
+    /// they are made. The threads share the batch out as `planet_overview`
+    /// shares the rows.
+    pub fn planet_overview_rows(&self, columns: usize, rows: usize, which: &[usize]) -> Option<Vec<PlanetCell>> {
+        let lap = self.lap()?;
+        let (columns, rows) = (columns.max(1), rows.max(1));
+        if which.is_empty() {
+            return Some(Vec::new());
+        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(which.len());
+        let band = which.len().div_ceil(threads);
+        let mut cells = vec![None; columns * which.len()];
+        std::thread::scope(|scope| {
+            for (index, out) in cells.chunks_mut(band * columns).enumerate() {
+                scope.spawn(move || {
+                    for (at, slot) in out.iter_mut().enumerate() {
+                        let row = which[index * band + at / columns].min(rows - 1);
+                        let column = at % columns;
+                        let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+                        let longitude = -180.0 + (column as f64 + 0.5) * 360.0 / columns as f64;
+                        *slot = Some(self.overview_cell(lap, latitude, longitude));
+                    }
+                });
+            }
+        });
+        Some(cells.into_iter().map(|cell| cell.expect("every cell is filled")).collect())
     }
 
     /// One cell of the overview. See `planet_overview`.

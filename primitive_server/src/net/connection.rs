@@ -398,6 +398,7 @@ async fn run_connection(
         world_days: ctx.clock.world_days(),
         day_length_seconds: ctx.settings.day_length_seconds,
         planet: ctx.world.planet_size(),
+        landing: ctx.world.landing(),
     });
 
     // **A death the server never finished**, finished now: a body saved

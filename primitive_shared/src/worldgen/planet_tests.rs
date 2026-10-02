@@ -566,3 +566,23 @@ fn the_planet_overview_is_quick() {
     }
 }
 
+
+#[test]
+fn a_world_landed_from_orbit_is_cut_where_the_mark_was_and_the_same_twice() {
+    // The server and every client land their own generator from the same
+    // two numbers (`Welcome::landing`); two cuts that differed would be two
+    // worlds.
+    let land = |lat: f64, lon: f64| {
+        WorldGen::with_planet(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small).landed_at(lat, lon)
+    };
+    let (a, b) = (land(-12.0, 100.0), land(-12.0, 100.0));
+    assert_eq!(a.planet_origin(), b.planet_origin());
+    assert_eq!(a.landed_place(), Some((-12.0, 100.0)));
+    let (lat, lon) = a.coordinates_of(0, 0).expect("a planet");
+    // The origin is the chunk under the mark, or the nearest dry ground a
+    // few overview cells out.
+    assert!((lat + 12.0).abs() < 8.0 && (lon - 100.0).abs() < 8.0, "the world was cut at {lat},{lon}");
+    let unlanded = WorldGen::with_planet(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small);
+    assert_eq!(unlanded.landed_place(), None);
+    assert_ne!(unlanded.planet_origin(), a.planet_origin());
+}

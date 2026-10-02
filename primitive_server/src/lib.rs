@@ -1825,12 +1825,13 @@ fn build_context_keyed(
     options: RunOptions,
     keep_key: bool,
 ) -> anyhow::Result<Arc<Context>> {
-    let world = Arc::new(World::with_planet(
+    let world = Arc::new(World::landed(
         settings.world_seed,
         settings.world_preset,
         settings.world_zone,
         settings.world_scale,
         settings.world_planet,
+        settings.world_landing,
         settings.max_cached_chunks,
     ));
     let world_dir = if settings.world_dir.trim().is_empty() {

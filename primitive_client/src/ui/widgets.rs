@@ -1584,6 +1584,12 @@ impl Layout {
         Self::for_screen(16.0 / 9.0, 1.0)
     }
 
+    /// Half the window's width in interface units: x runs from minus
+    /// this to this.
+    pub fn aspect(&self) -> f32 {
+        self.aspect
+    }
+
     /// A length the player asked to be bigger: a row, a button, a slot,
     /// a size of writing.
     ///

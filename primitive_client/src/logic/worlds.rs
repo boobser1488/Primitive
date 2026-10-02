@@ -108,6 +108,12 @@ struct WorldMeta {
     /// a thing that may change under a world with edits in it.
     #[serde(default)]
     ground_events: Frequency,
+    /// Where it was landed from orbit, degrees north and east, or nothing
+    /// for the zone's own landing. Written once, before the world is first
+    /// played (`set_landing`), because it is where the world is cut from the
+    /// planet (`WorldGen::landed_at`).
+    #[serde(default)]
+    landing: Option<(f64, f64)>,
     /// Unix seconds, for sorting most-recent-first.
     last_played: u64,
 }
@@ -122,6 +128,7 @@ impl Default for WorldMeta {
             scale: Scale::unrecorded(),
             planet: PlanetSize::default(),
             ground_events: Frequency::default(),
+            landing: None,
             last_played: 0,
         }
     }
@@ -149,6 +156,11 @@ pub struct World {
     /// How often the ground moves on its own: a world setting, chosen on
     /// the new-world form. See `upheaval::Frequency`.
     pub ground_events: Frequency,
+    /// Where it was landed from orbit, degrees north and east, or nothing
+    /// for the zone's own landing. Written once, before the world is first
+    /// played (`set_landing`), because it is where the world is cut from the
+    /// planet (`WorldGen::landed_at`).
+    pub landing: Option<(f64, f64)>,
     pub directory: PathBuf,
     pub last_played: u64,
     /// How far the world's own calendar has got: its age in days, with
@@ -326,6 +338,7 @@ impl Worlds {
                         scale: meta.scale,
                         planet: meta.planet,
                         ground_events: meta.ground_events,
+                        landing: meta.landing,
                         world_time: read_clock(&directory),
                         bytes: directory_bytes(&directory),
                         directory,
@@ -424,6 +437,7 @@ impl Worlds {
             scale,
             planet,
             ground_events: Frequency::default(),
+            landing: None,
             last_played: 0,
         };
         write_meta(&directory, &meta)?;
@@ -438,6 +452,7 @@ impl Worlds {
                 scale,
                 planet,
                 ground_events: Frequency::default(),
+                landing: None,
                 world_time: None,
                 bytes: directory_bytes(&directory),
                 directory,
@@ -471,6 +486,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            landing: world.landing,
             last_played: world.last_played,
         };
         write_meta(&world.directory, &meta)?;
@@ -508,6 +524,7 @@ impl Worlds {
             scale: source.scale,
             planet: source.planet,
             ground_events: source.ground_events,
+            landing: source.landing,
             last_played: source.last_played,
         };
         write_meta(&directory, &meta)?;
@@ -520,6 +537,7 @@ impl Worlds {
             scale: source.scale,
             planet: source.planet,
             ground_events: source.ground_events,
+            landing: source.landing,
             world_time: read_clock(&directory),
             bytes: directory_bytes(&directory),
             directory,
@@ -564,6 +582,25 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: frequency,
+            landing: world.landing,
+            last_played: world.last_played,
+        };
+        write_meta(&world.directory, &meta)
+    }
+
+    /// Writes where a new world was landed from orbit. See `World::landing`.
+    pub fn set_landing(&mut self, index: usize, landing: (f64, f64)) -> Result<(), String> {
+        let world = self.worlds.get_mut(index).ok_or_else(|| "no such world".to_string())?;
+        world.landing = Some(landing);
+        let meta = WorldMeta {
+            name: world.name.clone(),
+            seed: world.seed,
+            preset: world.preset,
+            zone: world.zone,
+            scale: world.scale,
+            planet: world.planet,
+            ground_events: world.ground_events,
+            landing: world.landing,
             last_played: world.last_played,
         };
         write_meta(&world.directory, &meta)
@@ -585,6 +622,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            landing: world.landing,
             last_played: now,
         };
         if let Err(e) = write_meta(&world.directory, &meta) {
@@ -729,6 +767,7 @@ fn adopt(directory: &Path) -> Option<World> {
         scale: Scale::unrecorded(),
         planet: PlanetSize::default(),
         ground_events: Frequency::default(),
+        landing: None,
         world_time: read_clock(directory),
         bytes: directory_bytes(directory),
         directory: directory.to_path_buf(),
@@ -951,6 +990,27 @@ mod tests {
     }
 
     #[test]
+    fn a_landing_chosen_from_orbit_survives_every_rewrite_of_world_toml() {
+        // The landing is where the world is cut from the planet: a door that
+        // rewrote `world.toml` without it would move every chunk the next
+        // time the world was opened.
+        let dir = TempDir::new("landed");
+        let mut worlds = Worlds::load(dir.path());
+        worlds.create_at("Landed", 3, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small).unwrap();
+        worlds.set_ground_events(0, Frequency::Off).unwrap();
+        worlds.set_landing(0, (12.5, -140.25)).unwrap();
+        worlds.mark_played(0);
+        worlds.set_ground_events(0, Frequency::Rare).unwrap();
+        let reloaded = Worlds::load(dir.path());
+        assert_eq!(reloaded.list()[0].landing, Some((12.5, -140.25)));
+        // ...and a world nobody landed has none, so it lands where it always did.
+        worlds.create_at("Unlanded", 4, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small).unwrap();
+        let reloaded = Worlds::load(dir.path());
+        let unlanded = reloaded.list().iter().find(|w| w.name == "Unlanded").expect("the second world");
+        assert_eq!(unlanded.landing, None);
+    }
+
+    #[test]
     fn a_world_from_before_presets_reads_as_an_ordinary_one() {
         // There was one generator when those worlds were written, and
         // `Normal` is exactly what they were made with -- unlike the
@@ -1057,6 +1117,7 @@ seed = 3
             scale: Scale::Earth,
             planet: PlanetSize::default(),
             ground_events: Frequency::Rare,
+            landing: None,
             world_time: None,
             bytes: 0,
             directory: stray.clone(),
@@ -1082,6 +1143,7 @@ seed = 3
             scale: Scale::Earth,
             planet: PlanetSize::default(),
             ground_events: Frequency::Rare,
+            landing: None,
             world_time: None,
             bytes: 0,
             directory: elsewhere.path().to_path_buf(),
@@ -1190,6 +1252,7 @@ seed = 3
             scale: Scale::Earth,
             planet: PlanetSize::default(),
             ground_events: Frequency::Rare,
+            landing: None,
             world_time: None,
             bytes: 0,
             directory: PathBuf::new(),
@@ -1227,6 +1290,7 @@ seed = 3
             scale: Scale::Earth,
             planet: PlanetSize::default(),
             ground_events: Frequency::Rare,
+            landing: None,
             world_time: None,
             bytes: 0,
             directory: PathBuf::new(),
