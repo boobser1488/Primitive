@@ -84,7 +84,7 @@ use crate::types::{
 };
 
 use super::scale::RiverOrder;
-use super::{fbm, hash2, smoothstep, spline, Biome, ColumnCache, Surface, WorldGen, CONTINENT_SPLINE, RAPID_SPEED, SEA_LEVEL};
+use super::{hash2, smoothstep, spline, Biome, ColumnCache, Surface, WorldGen, CONTINENT_SPLINE, RAPID_SPEED, SEA_LEVEL};
 
 /// One stone per this many shallow columns of a river's bed, of those the
 /// water runs over as a rapid. Rolled before the current is asked, which
@@ -283,16 +283,16 @@ impl WorldGen {
         let half = order.half_width;
         // A few widths from one bay to the next, and two octaves so a long
         // narrow reach has a small bay in it.
-        let wander = fbm(&self.detail_noise, x + side * 40_013.0, z - 20_011.0, 1.0 / (half * 5.0), 2);
+        let wander = self.fbm(&self.detail_noise, x + side * 40_013.0, z - 20_011.0, 1.0 / (half * 5.0), 2);
         // Positive on the outside of a bend.
         let bend = (side * curvature * half / BEND_TIGHT).clamp(-1.0, 1.0);
         let edge = half * (1.0 + WANDER * (wander * 1.8).clamp(-1.0, 1.0)) * (1.0 + BEND_WIDENS * bend);
         // One octave, a little shorter than the wander: a cut bank is a
         // reach of wall a few widths long, not a patchwork.
-        let temper = self.detail_noise.get([
-            (x + side * 60_017.0) / (half * 3.0),
-            (z + 30_011.0) / (half * 3.0),
-        ]);
+        let temper = match self.lap() {
+            Some(lap) => lap.noise2(&self.detail_noise, x + side * 60_017.0, z + 30_011.0, 1.0 / (half * 3.0), (0.0, 0.0)),
+            None => self.detail_noise.get([(x + side * 60_017.0) / (half * 3.0), (z + 30_011.0) / (half * 3.0)]),
+        };
         let steep = smoothstep(-0.15, 0.25, temper + 0.35 * bend);
         RiverBank { distance, edge, steep, bend }
     }
@@ -304,7 +304,11 @@ impl WorldGen {
         if near <= 0.0 {
             return WorldGen::FLOODPLAIN;
         }
-        let swing = (self.detail_noise.get([f64::from(gx) / 64.0 + 71.3, f64::from(gz) / 64.0 - 43.7]) * 2.0).clamp(-1.0, 1.0);
+        let field = match self.lap() {
+            Some(lap) => lap.noise2(&self.detail_noise, f64::from(gx), f64::from(gz), 1.0 / 64.0, (71.3, -43.7)),
+            None => self.detail_noise.get([f64::from(gx) / 64.0 + 71.3, f64::from(gz) / 64.0 - 43.7]),
+        };
+        let swing = (field * 2.0).clamp(-1.0, 1.0);
         WorldGen::FLOODPLAIN + FLOODPLAIN_SWING * swing * near
     }
 
@@ -333,7 +337,7 @@ impl WorldGen {
         if rise >= 0 && spline(CONTINENT_SPLINE, self.continent(gx, gz)) <= f64::from(SEA_LEVEL) + 2.5 {
             return None;
         }
-        let m = (fbm(&self.deposit_noise, f64::from(gx) + 5_003.0, f64::from(gz) - 3_001.0, 1.0 / 15.0, 2) * 1.8).clamp(-1.0, 1.0);
+        let m = (self.fbm(&self.deposit_noise, f64::from(gx) + 5_003.0, f64::from(gz) - 3_001.0, 1.0 / 15.0, 2) * 1.8).clamp(-1.0, 1.0);
         let lay = |top, filler, soil| Some(Surface { top, filler, soil });
         match rise {
             // The bed: gravel where the water runs, silt over sand where it
@@ -393,7 +397,10 @@ impl WorldGen {
     /// stand three times as thick -- so there are about as many reeds as
     /// before, all of them somewhere.
     pub(super) fn waterline_stand(&self, gx: i32, gz: i32) -> Option<u32> {
-        let bed = self.deposit_noise.get([f64::from(gx) / 22.0 - 811.3, f64::from(gz) / 22.0 + 4_441.7]);
+        let bed = match self.lap() {
+            Some(lap) => lap.noise2(&self.deposit_noise, f64::from(gx), f64::from(gz), 1.0 / 22.0, (-811.3, 4_441.7)),
+            None => self.deposit_noise.get([f64::from(gx) / 22.0 - 811.3, f64::from(gz) / 22.0 + 4_441.7]),
+        };
         if bed < -0.12 {
             None
         } else if bed > 0.15 {
@@ -426,7 +433,7 @@ impl WorldGen {
                     continue;
                 }
                 let (gx, gz) = (origin_x + lx, origin_z + lz);
-                let roll = hash2(gx, gz, self.seed.wrapping_add(0x5A91D));
+                let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5A91D));
                 if !roll.is_multiple_of(RAPID_STONE_SPACING) {
                     continue;
                 }

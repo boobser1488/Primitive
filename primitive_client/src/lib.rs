@@ -329,6 +329,47 @@ struct Session {
     local_server: Option<primitive_server::Server>,
 }
 
+/// Why a connection attempt came back without a world, in the shapes the
+/// menu answers differently: a changed key is a question, a missing server
+/// password is a box to type in, and everything else is a sentence.
+#[derive(Debug)]
+enum ConnectFailure {
+    Said(String),
+    Refused(primitive_shared::protocol::DisconnectReason),
+    KeyChanged { remembered: [u8; 32], offered: [u8; 32] },
+}
+
+impl From<network::ConnectError> for ConnectFailure {
+    fn from(error: network::ConnectError) -> Self {
+        match error {
+            network::ConnectError::KeyChanged { remembered, offered } => {
+                ConnectFailure::KeyChanged { remembered, offered }
+            }
+            network::ConnectError::Refused(reason) => ConnectFailure::Refused(reason),
+            network::ConnectError::Failed(why) => ConnectFailure::Said(why),
+        }
+    }
+}
+
+/// What a server's refusal says, in the player's language where the
+/// interface has words for it.
+fn refusal_text(reason: &primitive_shared::protocol::DisconnectReason, language: ui::lang::Language) -> String {
+    use primitive_shared::protocol::DisconnectReason;
+    match reason {
+        DisconnectReason::NotVerified => language.text(ui::lang::Msg::NotVerified).to_string(),
+        DisconnectReason::TooManyAttempts { wait_secs } => {
+            format!("{} {wait_secs} s", language.text(ui::lang::Msg::TooManyAttempts))
+        }
+        DisconnectReason::ServerPassword { wrong: false } => {
+            language.text(ui::lang::Msg::ServerAsksPassword).to_string()
+        }
+        DisconnectReason::ServerPassword { wrong: true } => {
+            language.text(ui::lang::Msg::ServerPasswordWrong).to_string()
+        }
+        other => format!("server refused the connection: {other}"),
+    }
+}
+
 /// Deliberately not `#[tokio::main]`.
 ///
 /// The platform's event loop takes over the main thread and has to be
@@ -537,7 +578,21 @@ fn run(
     let mut net: Option<network::NetworkHandle> = None;
     let mut local_server: Option<primitive_server::Server> = None;
     let mut menu = Menu::new(servers);
-    let mut pending_connect: Option<tokio::sync::oneshot::Receiver<Result<Session, String>>> = None;
+    let mut pending_connect: Option<tokio::sync::oneshot::Receiver<Result<Session, ConnectFailure>>> = None;
+    // ---- the door ----
+    // The interface's end of a server's lobby, while a connection to it is
+    // being made: the windows a server opens before `Welcome` come in here,
+    // and the answers go out. See `network::Lobby`.
+    let mut lobby: Option<network::LobbyUi> = None;
+    // What this device remembers about servers: keys, kept passwords,
+    // device keys. See `net::trust` for where and why.
+    let mut keyring = net::trust::Keyring::load();
+    // The server password typed on the screen that asks for it, for this
+    // attempt, and whether the player asked for it to be kept.
+    let mut typed_password: Option<(String, bool)> = None;
+    // The key a server showed that was not the one remembered, kept until
+    // the player says whether to trust it.
+    let mut offered_key: Option<(String, [u8; 32])> = None;
 
     let assets_dir = texture::resolve_assets_dir(&settings.assets_dir);
     // Before anything can mesh an animal or a bed: the first to ask would
@@ -1068,7 +1123,13 @@ fn run(
     let mut debug_stats = DebugStats::default();
     // Tab's hidden interface. Not saved: a player who comes back to a world
     // should see their bars, not wonder where they went.
-    let mut hud_hidden = false;
+    //
+    // Started hidden when the run is a photograph rather than a game:
+    // `PRIMITIVE_NO_HUD=1` is the shop page's switch, and the same flag
+    // takes the crosshair out down in `renderer::overlay_into`. Tab still
+    // works from there, which is what makes "hide it, then show it again"
+    // reachable in a photographed run.
+    let mut hud_hidden = engine::capture::hud_hidden_by_env();
     debug_stats.console_enabled = settings.debug_overlay_on_start;
 
     let mut fog_enabled = settings.fog_enabled;
@@ -1145,6 +1206,7 @@ fn run(
     // that differ by a fraction of a degree, which is what a flicker
     // *is* -- see `engine::capture::Look`.
     let forced_look = engine::capture::Look::from_env();
+    let forced_eye = engine::capture::forced_eye();
     let look_frames = forced_look.as_ref().map_or(1, |look| look.frames);
     let mut shots_taken: u32 = 0;
 
@@ -1251,11 +1313,10 @@ fn run(
             println!("[autoconnect] joining {address}");
             menu.begin_connecting(format!("auto {address}"));
             last_attempt = Attempt::Server(index);
-            pending_connect = Some(spawn_connect(
-                &runtime,
-                address,
-                settings.username.clone(),
-            ));
+            let (attempt, lobby_ui) =
+                spawn_connect(&runtime, address, settings.username.clone(), &keyring, None);
+            pending_connect = Some(attempt);
+            lobby = Some(lobby_ui);
             // For the same reason autostart does it: a run that produces
             // no numbers is a run that answered nothing.
             debug_stats.console_enabled = true;
@@ -1303,7 +1364,12 @@ fn run(
         /// handed to a task that waits for whatever comes out and shuts
         /// it down properly.
         macro_rules! abandon_pending {
-            () => {
+            () => {{
+                // A login window open for that attempt goes with it, and
+                // letting go of the lobby is what tells the attempt to stop
+                // waiting for an answer.
+                lobby = None;
+                menu.drop_server_form();
                 if let Some(receiver) = pending_connect.take() {
                     runtime.spawn(async move {
                         if let Ok(Ok(session)) = receiver.await {
@@ -1313,7 +1379,7 @@ fn run(
                         }
                     });
                 }
-            };
+            }};
         }
 
         macro_rules! handle_action {
@@ -1327,6 +1393,26 @@ fn run(
                         Attempt::Server(index) => Action::Connect(index),
                         Attempt::None => Action::Back,
                     },
+                    // ...and the two answers from the door are the same
+                    // attempt again, with something added, resolved here
+                    // for the same reason.
+                    //
+                    // The server asked for its own password and the player
+                    // typed it: kept for this attempt, and in the keyring
+                    // too if they asked.
+                    Action::ConnectWithPassword { index, remember } => {
+                        typed_password = Some((menu.password_input.text().to_string(), remember));
+                        menu.password_input.clear();
+                        Action::Connect(index)
+                    }
+                    // The player read both fingerprints and pressed the one
+                    // button that says yes: remembered from now on.
+                    Action::TrustNewKey(index) => {
+                        if let Some((address, key)) = offered_key.take() {
+                            keyring.trust(&address, key);
+                        }
+                        Action::Connect(index)
+                    }
                     other => other,
                 };
                 match action {
@@ -1360,8 +1446,14 @@ fn run(
                         } else {
                             menu.seed_input.text().parse::<u32>().unwrap_or(settings.singleplayer_seed)
                         };
-                        match worlds.create_at(&name, seed, menu.world_preset, menu.world_zone, menu.world_scale) {
+                        match worlds.create_at(&name, seed, menu.world_preset, menu.world_zone, menu.world_scale, menu.world_planet) {
                             Ok(index) => {
+                                // ...and how often its ground moves, which
+                                // is a setting of the world rather than a
+                                // part of its ground (`Worlds::set_ground_events`).
+                                if let Err(e) = worlds.set_ground_events(index, menu.world_events) {
+                                    eprintln!("could not write the world's ground setting: {e}");
+                                }
                                 menu.world_selected = index;
                                 menu.screen = Screen::Worlds;
                                 menu.notice = Some((format!("created {name}").into(), true));
@@ -1477,15 +1569,41 @@ fn run(
                             if let Some(entry) = menu.servers.servers.get(index).cloned() {
                                 menu.begin_connecting(entry.name.clone());
                                 last_attempt = Attempt::Server(index);
-                                pending_connect = Some(spawn_connect(
+                                // A password typed on the asking screen is
+                                // for that one attempt; a plain CONNECT
+                                // uses whatever the keyring holds.
+                                let typed = typed_password.as_ref().map(|(password, _)| password.clone());
+                                let (attempt, lobby_ui) = spawn_connect(
                                     &runtime,
                                     entry.address,
                                     settings.username.clone(),
-                                ));
+                                    &keyring,
+                                    typed,
+                                );
+                                pending_connect = Some(attempt);
+                                lobby = Some(lobby_ui);
                             }
                         }
                     }
-                    Action::Cancel => abandon_pending!(),
+                    // The add/edit form was saved: the password box goes to
+                    // the keyring under the entry's address, never into
+                    // `servers.toml`. Empty forgets it.
+                    Action::Save => {
+                        if let Some(entry) = menu.servers.servers.get(menu.selected) {
+                            keyring.set_password(&entry.address, menu.password_input.text());
+                        }
+                        menu.password_input.clear();
+                    }
+                    Action::Edit(index) => {
+                        if let Some(entry) = menu.servers.servers.get(index) {
+                            menu.password_input.set_text(keyring.password(&entry.address));
+                        }
+                    }
+                    Action::Cancel => {
+                        typed_password = None;
+                        menu.password_input.clear();
+                        abandon_pending!()
+                    }
                     Action::Back => {
                         // A name typed into the settings and not
                         // committed with a key. See
@@ -1826,6 +1944,9 @@ fn run(
                         paused = false;
                         chat.close();
                         release_cursor(&window, &mut input);
+                        // A server's window belonged to the session.
+                        menu.drop_server_form();
+                        let _ = menu.take_form_events();
                         menu.open(Screen::Main);
                         menu.fail(reason);
                         // **A session that ended because the game was not
@@ -1841,6 +1962,45 @@ fn run(
                         if woke_at.take().is_some_and(|at| at.elapsed() < WOKE_RECONNECT_WINDOW) {
                             println!("the session ended right after the game woke; joining again");
                             handle_action!(Action::Retry);
+                        }
+                    }
+
+                    // ---- a server's windows, on either side of `Welcome` ----
+                    //
+                    // Before the world they come through the lobby of the
+                    // attempt in progress; in it, through `drain_network`.
+                    // Either way they end up on the menu, and its answers
+                    // go back the way the window came.
+                    if let Some(lobby_ui) = lobby.as_mut() {
+                        while let Ok(message) = lobby_ui.from_server.try_recv() {
+                            menu.receive_form(&message);
+                        }
+                    }
+                    for message in menu.take_form_outbox() {
+                        if let Some(lobby_ui) = lobby.as_ref() {
+                            let _ = lobby_ui.to_server.send(message);
+                        } else if let Some(handle) = net.as_ref() {
+                            handle.send(message);
+                        }
+                    }
+                    // A window over a world holds it the way the pause
+                    // screen does -- the pointer is the window's -- and lets
+                    // it go when it closes.
+                    for event in menu.take_form_events() {
+                        if net.is_none() {
+                            continue;
+                        }
+                        match event {
+                            ui::menu::FormEvent::Opened => {
+                                menu.form_over_world();
+                                paused = true;
+                                release_cursor(&window, &mut input);
+                            }
+                            ui::menu::FormEvent::Closed => {
+                                if paused && menu.screen == Screen::Paused {
+                                    handle_action!(Action::Resume);
+                                }
+                            }
                         }
                     }
 
@@ -1906,6 +2066,27 @@ fn run(
                             match receiver.try_recv() {
                                 Ok(Ok(session)) => {
                                     pending_connect = None;
+                                    // ---- the door, remembered ----
+                                    // The login window, if there was one,
+                                    // is over: the world is the answer.
+                                    lobby = None;
+                                    menu.drop_server_form();
+                                    let _ = menu.take_form_events();
+                                    if let Attempt::Server(index) = last_attempt {
+                                        if let Some(entry) = menu.servers.servers.get(index).cloned() {
+                                            // The key it showed, from now on
+                                            // (a no-op when it is the one
+                                            // already remembered).
+                                            keyring.trust(&entry.address, session.connection.server_key);
+                                            if let Some(key) = &session.connection.device_key {
+                                                keyring.set_device_key(&entry.address, &settings.username, key);
+                                            }
+                                            if let Some((password, true)) = &typed_password {
+                                                keyring.set_password(&entry.address, password);
+                                            }
+                                        }
+                                    }
+                                    typed_password = None;
                                     let welcome = session.connection.welcome.clone();
                                     println!(
                                         "connected to \"{}\" as player {} ({} Hz tick, server view distance {})",
@@ -1966,11 +2147,14 @@ fn run(
                                     // ...and the scale, or an old world's
                                     // provinces are tinted from a planet
                                     // its server never drew.
-                                    worldgen = primitive_shared::worldgen::WorldGen::with_scale(
+                                    // ...and the planet's size, or the client's
+                                    // copy of the lap is another planet's.
+                                    worldgen = primitive_shared::worldgen::WorldGen::with_planet(
                                         world_seed,
                                         welcome.preset,
                                         welcome.zone,
                                         welcome.scale,
+                                        welcome.planet.unwrap_or_default(),
                                     );
                                     // The mesher colours foliage from
                                     // the same generator, so it has to
@@ -1981,11 +2165,12 @@ fn run(
                                     // world's climate until something
                                     // happened to dirty it.
                                     mesher.set_world(
-                                        primitive_shared::worldgen::WorldGen::with_scale(
+                                        primitive_shared::worldgen::WorldGen::with_planet(
                                             world_seed,
                                             welcome.preset,
                                             welcome.zone,
                                             welcome.scale,
+                                            welcome.planet.unwrap_or_default(),
                                         ),
                                     );
                                     sky = Sky::new(welcome.time_of_day, welcome.day_length_seconds);
@@ -2075,14 +2260,60 @@ fn run(
                                         Attempt::None => None,
                                     };
                                     journal.begin_session(map_cache);
+                                    // The map closes round the planet as the
+                                    // world does: see `ExploredMap::wrap`.
+                                    journal.explored.set_wrap(worldgen.wrap());
                                     local_server = session.local_server;
-                                    net = Some(session.connection.handle);
+                                    let mut handle = session.connection.handle;
+                                    // Where the date line is, from the generator
+                                    // just built: see `NetworkHandle::wrap`.
+                                    handle.wrap = worldgen.wrap();
+                                    net = Some(handle);
                                     grab_cursor(&window, &mut input);
                                 }
-                                Ok(Err(reason)) => {
+                                Ok(Err(failure)) => {
                                     pending_connect = None;
-                                    eprintln!("connection failed: {reason}");
-                                    menu.fail(reason);
+                                    lobby = None;
+                                    menu.drop_server_form();
+                                    let _ = menu.take_form_events();
+                                    eprintln!("connection failed: {failure:?}");
+                                    let entry = match last_attempt {
+                                        Attempt::Server(index) => menu.servers.servers.get(index).cloned().map(|e| (index, e)),
+                                        _ => None,
+                                    };
+                                    use primitive_shared::protocol::DisconnectReason;
+                                    match (failure, entry) {
+                                        // A question, not a failure: is this
+                                        // still the server it was?
+                                        (ConnectFailure::KeyChanged { remembered, offered }, Some((index, entry))) => {
+                                            offered_key = Some((entry.address.clone(), offered));
+                                            menu.open(Screen::KeyChanged {
+                                                index,
+                                                remembered: primitive_shared::secure::fingerprint(&remembered),
+                                                offered: primitive_shared::secure::fingerprint(&offered),
+                                            });
+                                        }
+                                        // A box to type in: the server wants
+                                        // its password. A kept one that was
+                                        // refused is forgotten -- it would
+                                        // only be offered again.
+                                        (ConnectFailure::Refused(DisconnectReason::ServerPassword { wrong }), Some((index, entry))) => {
+                                            if wrong && typed_password.is_none() {
+                                                keyring.set_password(&entry.address, "");
+                                            }
+                                            menu.password_input.clear();
+                                            menu.focus = ui::menu::Field::Password;
+                                            menu.open(Screen::ServerPassword { index, wrong });
+                                        }
+                                        (ConnectFailure::Refused(reason), _) => {
+                                            menu.fail(refusal_text(&reason, settings.language))
+                                        }
+                                        (ConnectFailure::KeyChanged { remembered, offered }, None) => menu.fail(
+                                            network::ConnectError::KeyChanged { remembered, offered }.to_string(),
+                                        ),
+                                        (ConnectFailure::Said(reason), _) => menu.fail(reason),
+                                    }
+                                    typed_password = None;
                                 }
                                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
                                 Err(_) => {
@@ -2569,14 +2800,6 @@ fn run(
                         });
                         touch.set_uproot_here(here);
                         input.uprooting = touch.is_uprooting();
-                        // ...and HIDE over a hole, with something in the hand
-                        // a hole takes (`cache`): a press, taken once, laid as
-                        // the set-down with the modifier lays it.
-                        let held_now = inventory.block_in(input.hotbar_slot);
-                        touch.set_hide_here(hole_to_hide_in(&chunks, &camera, held_now).is_some());
-                        if touch.take_hide() && hide_in_the_hole(&chunks, &camera, held_now, net) {
-                            hand.strike(held_now);
-                        }
                         let mining = touch.is_mining(Instant::now())
                             || input.uprooting
                             || touch.held_slots().any(|slot| {
@@ -2884,6 +3107,42 @@ fn run(
                     camera.shake = shake.offset(camera.right_horizontal(), Vec3::Y)
                         - Vec3::Y * player.view_step_lag();
                     camera.shake_angles = shake.angles();
+
+                    // **The placed camera, last, because it is the only
+                    // thing in the frame that is not the player.**
+                    //
+                    // Everything above -- the physics, the posture, the
+                    // bob, the step lag -- has had its say and is then
+                    // overwritten, rather than being skipped. Skipping
+                    // it drifts: the body still exists, still swims,
+                    // still falls, and a frame with half its state unrun
+                    // comes out with the water and the light disagreeing
+                    // with where the camera is. Run it all, then move
+                    // the eye where `PRIMITIVE_EYE` says. The bob and
+                    // the shake go with it for `Look`'s reason -- a
+                    // camera that was told exactly where to be must not
+                    // also sway.
+                    //
+                    // The feet are carried under the eye so the chunks
+                    // stream around the shot (`request_and_unload`
+                    // below reads them) and so the server is told
+                    // somewhere sensible; the velocity is zeroed every
+                    // frame so a camera held in the air is not a fall
+                    // the server bills for. See `capture::forced_eye`.
+                    if let Some(place) = forced_eye {
+                        player.position = place
+                            - glam::DVec3::new(
+                                0.0,
+                                f64::from(logic::physics::EYE_HEIGHT),
+                                0.0,
+                            );
+                        player.velocity = Vec3::ZERO;
+                        player.grounded = true;
+                        camera.position = place;
+                        camera.shake = Vec3::ZERO;
+                        camera.shake_angles = Vec3::ZERO;
+                    }
+
                     // The view is settled here, which is the only place
                     // it can be compared with the last one. See
                     // `DebugStats::record_view`: a frame that aims
@@ -3147,6 +3406,9 @@ fn run(
                             held: shown_in_hand(inventory.block_in(input.hotbar_slot)),
                         },
                     );
+                    // The curve of the horizon: the planet's own radius, or
+                    // the stronger step's, or flat (`engine::curvature`).
+                    params.curvature = settings.curvature.drop_per_square_block(worldgen.planet_size().map(|size| size.radius()));
                     let loading = if world_ready {
                         None
                     } else {
@@ -4142,6 +4404,9 @@ fn frame_params(
             f64::from(sky.elapsed()),
         ),
         blade_line: settings.grass_density.fade_line(),
+        // Flat here, and set by the one caller that knows the planet
+        // (`engine::curvature`): the menu's backdrop has no world to be round.
+        curvature: 0.0,
     }
 }
 
@@ -5280,15 +5545,26 @@ fn drain_network(
             // which is far too expensive to do for every chunk that
             // happens to be sitting in the socket buffer this frame.
             // It is already packed -- see `network::Incoming`.
-            Ok(network::Incoming::Chunk(chunk)) => {
+            Ok(network::Incoming::Chunk(mut chunk)) => {
                 debug_stats.network_messages_in_this_second += 1;
+                // On a planet, the copy of the chunk beside the player: the
+                // server names it in its own range, and a player who walked
+                // over the date line asked for it a lap on. See
+                // `primitive_shared::wrap`.
+                let near = (player.position.x.floor() as i32).div_euclid(primitive_shared::types::CHUNK_SIZE_X as i32);
+                chunk.pos.x = net.wrap.near_chunk(chunk.pos.x, near);
                 // Mark it satisfied immediately, or the retry logic will
                 // keep asking for a chunk that's already in the queue.
                 chunks.note_arrival(chunk.pos);
                 arrivals.push(*chunk);
                 continue;
             }
-            Ok(network::Incoming::Message(msg)) => msg,
+            // ...and every position in a message, for the chunk's reason,
+            // before anything reads it.
+            Ok(network::Incoming::Message(mut msg)) => {
+                msg.unwrap_near(net.wrap, player.position.x);
+                msg
+            }
             Err(TryRecvError::Empty) => break,
             // The socket task is gone: the server closed the connection
             // or the network dropped. Without this the client sat in a
@@ -5966,6 +6242,14 @@ fn drain_network(
                 soundscape.lightning(glam::DVec3::new(at.0, at.1, at.2), player.position);
             }
 
+            // **The ground moved, or is about to**: the pebbles, the dust,
+            // the rumble and the shaking, at the strength the server says
+            // this player feels. What moved arrives as block changes. See
+            // `logic::ground`, which the scenarios read the same arm through.
+            ServerMessage::Upheaval { told } => {
+                logic::ground::told(&told, player.position, shake, particles, audio);
+            }
+
             ServerMessage::Health { current, max } => {
                 *max_health = max;
                 if current < *health {
@@ -6078,6 +6362,15 @@ fn drain_network(
             // Whether this player has the give page at all. Asked every
             // time the journal opens -- see `ask_if_operator`.
             ServerMessage::Operator { yes } => journal.set_operator(yes),
+            // A server's window, in the world. Onto the menu, which draws it
+            // in the server's frame and holds the world while it is up --
+            // see the door block at the top of the frame.
+            message @ (ServerMessage::OpenForm { .. }
+            | ServerMessage::UpdateForm { .. }
+            | ServerMessage::CloseForm { .. }) => menu.receive_form(&message),
+            // The handshake's own messages, and a device key, belong to the
+            // door (`network::connect`) and never arrive after it.
+            ServerMessage::Handshake(_) | ServerMessage::DeviceKey { .. } => {}
 
             // On screen as well as in the log: an error the player
             // caused (nothing in hand, a recipe they cannot make) is a
@@ -8073,28 +8366,48 @@ enum Attempt {
 }
 
 /// Starts a connection attempt on the tokio runtime and hands back a
-/// channel for its result.
+/// channel for its result, and the interface's end of the lobby a server
+/// may hold the player in with a window before the world.
 ///
 /// It has to be off the main thread: the event loop must keep drawing
 /// (and stay responsive) while a server that isn't there takes ten
-/// seconds to time out.
+/// seconds to time out -- and, now, while a login window waits for the
+/// player to answer it.
+///
+/// What it sends is read out of the keyring here, on the main thread: the
+/// server's password (unless one was just typed), and this name's device
+/// key. **Neither leaves before the server's key has been checked** --
+/// `network::connect` sends `Login` only after that -- so a server at this
+/// address that is not the one remembered sees neither.
 fn spawn_connect(
     runtime: &tokio::runtime::Runtime,
     address: String,
     username: String,
-) -> tokio::sync::oneshot::Receiver<Result<Session, String>> {
+    keyring: &net::trust::Keyring,
+    typed_password: Option<String>,
+) -> (
+    tokio::sync::oneshot::Receiver<Result<Session, ConnectFailure>>,
+    network::LobbyUi,
+) {
+    let login = network::Login {
+        username: username.clone(),
+        server_password: typed_password.unwrap_or_else(|| keyring.password(&address)),
+        device_key: keyring.device_key(&address, &username),
+    };
+    let trust = network::Trust::Remembered(keyring.known_key(&address));
+    let (lobby, lobby_ui) = network::lobby();
     let (tx, rx) = tokio::sync::oneshot::channel();
     runtime.spawn(async move {
-        let result = network::connect(&address, &username)
+        let result = network::connect(&address, &login, trust, Some(lobby))
             .await
             .map(|connection| Session {
                 connection,
                 local_server: None,
             })
-            .map_err(|e| e.to_string());
+            .map_err(ConnectFailure::from);
         let _ = tx.send(result);
     });
-    rx
+    (rx, lobby_ui)
 }
 
 /// Starts a singleplayer world: a local server, then a connection to it.
@@ -8106,11 +8419,17 @@ fn spawn_connect(
 ///
 /// If the connection fails the server is stopped here, rather than left
 /// running with its port held for the rest of the process.
+///
+/// **Sealed like any other connection**, because singleplayer is the same
+/// server and the same client and must not drift from multiplayer -- but
+/// without the questions: the key is the one this process was just handed
+/// by the server it started (`Trust::Exactly`), there is no password and
+/// nothing to remember.
 fn spawn_singleplayer(
     runtime: &tokio::runtime::Runtime,
     settings: &ClientSettings,
     world: worlds::World,
-) -> tokio::sync::oneshot::Receiver<Result<Session, String>> {
+) -> tokio::sync::oneshot::Receiver<Result<Session, ConnectFailure>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let server_settings = settings.singleplayer_server(&world);
     let username = settings.username.clone();
@@ -8121,17 +8440,18 @@ fn spawn_singleplayer(
                 primitive_server::RunOptions::embedded(),
             )
             .await
-            .map_err(|e| format!("could not start the local world: {e}"))?;
+            .map_err(|e| ConnectFailure::Said(format!("could not start the local world: {e}")))?;
 
             let address = server.address().to_string();
-            match network::connect(&address, &username).await {
+            let trust = network::Trust::Exactly(server.public_key());
+            match network::connect(&address, &network::Login::named(&username), trust, None).await {
                 Ok(connection) => Ok(Session {
                     connection,
                     local_server: Some(server),
                 }),
                 Err(e) => {
                     server.stop().await;
-                    Err(format!("the local world started but refused us: {e}"))
+                    Err(ConnectFailure::Said(format!("the local world started but refused us: {e}")))
                 }
             }
         }
@@ -8326,31 +8646,6 @@ fn tends(block: BlockId, held: BlockId) -> bool {
         BLOCK_TORCH => block_kind(block) == BLOCK_STANDING_TORCH_LIT,
         _ => false,
     }
-}
-
-/// The hole the stack in the hand would be laid in to bury, from where the
-/// camera looks: the set-down's cell (`set_down_cell`), when that cell is a
-/// hole (`cache::is_hole`) and the hand holds something a hole takes
-/// (`cache::can_be_hidden`). `None` otherwise -- which is also what takes
-/// HIDE off the glass.
-pub(crate) fn hole_to_hide_in(chunks: &ChunkManager, camera: &Camera, held: Option<BlockId>) -> Option<(i32, i32, i32)> {
-    let held = held?;
-    if !primitive_shared::cache::can_be_hidden(held) {
-        return None;
-    }
-    let cell = set_down_cell(chunks, camera)?;
-    primitive_shared::cache::is_hole(|x, y, z| chunks.block_at(x, y, z), cell).then_some(cell)
-}
-
-/// HIDE pressed on the glass (`touch::ActOnGlass::Hide`): the stack in the
-/// hand laid in the hole the crosshair is on, exactly as the set-down with
-/// the modifier lays it. Answers whether anything was sent.
-pub(crate) fn hide_in_the_hole(chunks: &ChunkManager, camera: &Camera, held: Option<BlockId>, net: &network::NetworkHandle) -> bool {
-    let Some(cell) = hole_to_hide_in(chunks, camera, held) else {
-        return false;
-    };
-    net.send(ClientMessage::SetDown { global_x: cell.0, global_y: cell.1, global_z: cell.2 });
-    true
 }
 
 /// The empty cell a thing would be set down in, from where the camera looks:

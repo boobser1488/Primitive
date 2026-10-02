@@ -1,7 +1,8 @@
-//! The cache and the seal, played by two people on one server: one buries a
-//! stack in a hole by the road and the other walks over it, sees earth,
-//! digs in the wrong place and then the right one; one seals a jug of water
-//! and sets it down, and the other picks it up and breaks the seal.
+//! The cache and the seal, played by two people on one server: one puts a
+//! hide bundle in a hole by the road, fills it with three stacks and buries
+//! it, and the other walks over it, sees earth, digs in the wrong place and
+//! then the right one and opens what comes up; one seals a jug of water and
+//! sets it down, and the other picks it up and breaks the seal.
 //!
 //! Two clients and not one, because both mechanics are about what one
 //! player is told because of what the *other* did: a cache is worth exactly
@@ -9,7 +10,8 @@
 //! that has to cross from one pack to the other through the ground.
 
 use super::*;
-use primitive_shared::inventory::Stack;
+use primitive_shared::cache::{BLOCK_CACHE_BUNDLE, BLOCK_CACHE_POT, BUNDLE_SLOTS, POT_SLOTS};
+use primitive_shared::notice::Notice;
 use primitive_shared::seal::{self, Seal};
 use primitive_shared::types as t;
 
@@ -17,11 +19,11 @@ fn no_corrections(s: &Scenario) {
     assert!(s.corrections.is_empty(), "the server corrected the player: {:?}", s.corrections);
 }
 
-/// A picture of the top of `cell` from a pace back and above, the camera put
-/// back where it was after.
-fn photograph(s: &mut Scenario, cell: (i32, i32, i32), name: &str) {
-    let at = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 1.0, cell.2 as f64 + 0.5);
-    let from = at + DVec3::new(-2.2, 1.9, 0.6);
+/// A picture of the hole at `cell` from `back` blocks off and `up` over its
+/// floor, the camera put back where it was after.
+fn photograph(s: &mut Scenario, cell: (i32, i32, i32), back: f64, up: f64, name: &str) {
+    let at = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.35, cell.2 as f64 + 0.5);
+    let from = at + DVec3::new(-back, up, back * 0.35);
     let kept = (s.camera.position, s.camera.yaw, s.camera.pitch);
     let dir = (at - from).as_vec3().normalize();
     s.camera.position = from;
@@ -32,39 +34,110 @@ fn photograph(s: &mut Scenario, cell: (i32, i32, i32), name: &str) {
 }
 
 /// Aims at `cell` from the heights a player tries, until the crosshair is on
-/// it: a stack lying in a hole is a small thing at the bottom of a cell.
+/// it.
 fn aim_at(s: &mut Scenario, cell: (i32, i32, i32)) -> bool {
-    [0.06f64, 0.12, 0.25, 0.45].into_iter().any(|up| {
+    [0.3f64, 0.5, 0.15, 0.65, 0.06].into_iter().any(|up| {
         s.look_at(DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + up, cell.2 as f64 + 0.5));
         s.frame();
         s.aimed().map(|(at, _)| at) == Some(cell)
     })
 }
 
-/// Digs the block at `cell` out by hand from where the player stands, and
-/// then steps down into what is left to pick up whatever came out of it.
-fn dig_and_step_in(s: &mut Scenario, cell: (i32, i32, i32)) {
-    let found = [0.5f64, 0.8, 0.95].into_iter().any(|up| {
-        s.look_at(DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + up, cell.2 as f64 + 0.5));
-        s.frame();
-        s.aimed().map(|(at, _)| at) == Some(cell)
-    });
-    assert!(found, "{cell:?} could not be aimed at to dig");
-    s.input.breaking = true;
-    // Twenty-five seconds, the clay bank's: dirt by hand is a few, and the
-    // rest is a machine with a whole suite on it.
-    let gone = s.until(25.0, |s| s.block(cell).is_none_or(|b| b == t::BLOCK_AIR));
-    s.input.breaking = false;
-    assert!(gone, "{cell:?} would not dig out by hand: {:?}", s.block(cell).map(t::block_name));
-    s.seconds(0.3);
-    s.stand_at((cell.0 as f64 + 0.5, cell.1 as f64, cell.2 as f64 + 0.5));
-    s.seconds(1.0);
+/// The pack square holding `block`, as the container screen's hit test
+/// finds it.
+fn pack_square(s: &Scenario, block: t::BlockId) -> (f32, f32) {
+    let slot = (0..crate::logic::inventory::SLOTS)
+        .find(|&slot| s.inventory.block_in(slot).is_some_and(|b| t::block_kind(b) == t::block_kind(block)))
+        .unwrap_or_else(|| panic!("no {} in the pack", t::block_name(block)));
+    let rect = crate::ui::chest_screen::slot_rect(primitive_shared::protocol::Side::Pack, slot);
+    (rect.centre_x(), rect.centre_y())
+}
+
+/// What the last `ChestState` a client was sent says is in the container.
+fn last_contents(s: &Scenario) -> primitive_shared::inventory::Inventory {
+    s.heard
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            ServerMessage::ChestState { inventory, .. } => Some(inventory.clone()),
+            _ => None,
+        })
+        .expect("never told what is in the container")
+}
+
+/// Puts `holder` into the hole at `hole` the ordinary way -- the right
+/// click, a tap on glass -- aimed at the hole's floor.
+fn put_in_the_hole(s: &mut Scenario, holder: t::BlockId, hole: (i32, i32, i32)) {
+    s.give(holder, 1);
+    s.select(holder);
+    s.look_at_face((hole.0, hole.1 - 1, hole.2), (0, 1, 0));
+    s.frame();
+    s.use_aimed();
+    assert!(
+        s.until(3.0, |s| s.block(hole) == Some(holder)),
+        "the {} was not put in the hole: {:?}; aimed {:?}; heard {:?}",
+        t::block_name(holder),
+        s.block(hole),
+        s.aimed(),
+        s.heard.iter().filter(|m| matches!(m, ServerMessage::Notice { .. } | ServerMessage::BlockUpdate(_))).collect::<Vec<_>>()
+    );
+}
+
+/// An empty square of the belt in the hand: earth in the hand at a bundle
+/// in a hole buries it, and a hand that only means to open it must hold
+/// nothing that fills.
+fn empty_hand(s: &mut Scenario) {
+    let slot = (0..crate::logic::inventory::HOTBAR_SLOTS)
+        .find(|&slot| s.inventory.block_in(slot).is_none())
+        .expect("no empty square on the belt");
+    s.input.hotbar_slot = slot;
+    s.send(ClientMessage::SelectSlot { slot: slot as u8 });
+    s.frames(3);
+}
+
+/// Opens the holder in the hole, as a chest is opened.
+fn open(s: &mut Scenario, hole: (i32, i32, i32)) {
+    s.close_screens();
+    empty_hand(s);
+    assert!(aim_at(s, hole), "the {:?} in the hole could not be aimed at", s.block(hole).map(t::block_name));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.chest_screen.is_open()), "the cache did not open");
+}
+
+/// Digs the block at `cell` out by hand from where the player stands.
+///
+/// **A turf is two jobs**: the first swing mows it (`garden::MOWN`) and the
+/// held button stops there, as a player's does; the second press digs the
+/// earth. So the button is let go and pressed again until the cell is open.
+fn dig(s: &mut Scenario, cell: (i32, i32, i32)) {
+    // Gone is air -- or, at a cache, the holder already standing where the
+    // earth was (`logic::caches`, a tick after the last slice).
+    let open = |s: &Scenario| s.block(cell).is_none_or(|b| t::is_air(b) || primitive_shared::cache::is_holder(b));
+    for _ in 0..8 {
+        if open(s) {
+            s.seconds(0.5);
+            return;
+        }
+        let found = [0.5f64, 0.8, 0.95, 0.3, 0.15, 0.05].into_iter().any(|up| {
+            s.look_at(DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + up, cell.2 as f64 + 0.5));
+            s.frame();
+            s.aimed().map(|(at, _)| at) == Some(cell)
+        });
+        assert!(found, "{cell:?} could not be aimed at to dig: {:?} is aimed at, the cell is {:?}, the feet at {:?}", s.aimed(), s.block(cell), s.feet());
+        s.input.breaking = true;
+        let done = s.until(6.0, open);
+        s.input.breaking = false;
+        s.frames(3);
+        if done {
+            s.seconds(0.5);
+            return;
+        }
+    }
+    panic!("{cell:?} would not dig out by hand: {:?}", s.block(cell).map(t::block_name));
 }
 
 #[test]
 fn a_cache_buried_by_one_player_is_earth_to_another_until_they_dig_in_the_right_place() {
-    use crate::platform::touch::{Hit, Touch};
-    use crate::platform::{Size, TouchPhase};
     let mut host = Scenario::new();
     host.server().console_command("/time noon");
     let (x0, z) = FIELD;
@@ -76,62 +149,48 @@ fn a_cache_buried_by_one_player_is_earth_to_another_until_they_dig_in_the_right_
     host.stand_at(feet_on(hole.0 - 1, hole.2));
     assert!(host.until(5.0, |s| s.block(hole) == Some(t::BLOCK_AIR)), "the hole never arrived");
 
-    // Twelve copper ingots into it -- **by HIDE on the glass**, the one
-    // thumb a phone has for it, pressed where it is drawn.
-    host.give(t::BLOCK_COPPER_INGOT, 12);
-    host.select(t::BLOCK_COPPER_INGOT);
-    host.look_at_face((hole.0, hole.1 - 1, hole.2), (0, 1, 0));
-    host.frame();
-    let phone = Size { width: 2712, height: 1220 };
-    let arrangement = crate::settings::TouchLayout::default();
-    let slot = (0..crate::settings::TouchLayout::BUTTONS)
-        .find(|&i| arrangement.buttons[i].emits == crate::settings::Emits::Act)
-        .expect("the arrangement has no act button");
-    let mut touch = Touch::default();
-    touch.resize(phone, arrangement, 1.0);
-    let held = host.inventory.block_in(host.input.hotbar_slot);
-    touch.set_hide_here(crate::hole_to_hide_in(&host.chunks, &host.camera, held).is_some());
-    let button = touch.layout().buttons[slot];
-    assert!(button.shown, "HIDE did not come on the glass over the hole with ingots in hand");
-    assert_eq!(
-        crate::settings::Emits::Act.label_as(touch.layout().act(), crate::ui::lang::Language::Russian),
-        "СПРЯТАТЬ",
-        "the act button over a hole is not HIDE"
-    );
-    assert_eq!(touch.handle(9, TouchPhase::Started, button.centre.0, button.centre.1, std::time::Instant::now()), Hit::Pressed(slot));
-    assert!(touch.take_hide(), "the press over the hole was not handed to the game");
-    assert!(crate::hide_in_the_hole(&host.chunks, &host.camera, held, &host.net), "HIDE sent nothing");
-    touch.handle(9, TouchPhase::Ended, button.centre.0, button.centre.1, std::time::Instant::now());
-    assert!(
-        host.until(3.0, |s| s.block(hole).is_some_and(t::is_set_down) && s.inventory.count(t::BLOCK_COPPER_INGOT) == 0),
-        "the whole stack did not go into the hole: {:?}, {} left in the pack",
-        host.block(hole),
-        host.inventory.count(t::BLOCK_COPPER_INGOT)
-    );
-    // The offscreen tool draws no item lying in a cell, so the ingots are
-    // drawn in as a speck where they lie (`Scenario::shot_with`).
-    host.shot_with(
-        "cache/laid_in_the_hole",
-        &[(DVec3::new(hole.0 as f64 + 0.5, hole.1 as f64 + 0.12, hole.2 as f64 + 0.5), 0.12, t::BLOCK_COPPER_INGOT)],
-    );
+    // The bundle into it: an ordinary placement, a tap on glass. **Big and
+    // plain in the open pit**, the owner's word -- photographed close and
+    // from three steps.
+    put_in_the_hole(&mut host, BLOCK_CACHE_BUNDLE, hole);
+    photograph(&mut host, hole, 1.0, 2.3, "cache/bundle_close");
+    photograph(&mut host, hole, 3.0, 2.27, "cache/bundle_three_steps");
 
-    // ...and earth over it: the ordinary placement, aimed into the hole.
+    // Three stacks go in and a fourth does not: a hide is tied round one
+    // load. The container screen's own shift-click, a tap on glass.
+    for (block, count) in [(t::BLOCK_COPPER_INGOT, 12), (t::BLOCK_FLINT, 5), (t::BLOCK_BONE, 3), (t::BLOCK_STICK, 7)] {
+        host.give(block, count);
+    }
+    open(&mut host, hole);
+    for block in [t::BLOCK_COPPER_INGOT, t::BLOCK_FLINT, t::BLOCK_BONE, t::BLOCK_STICK] {
+        host.chest_shift_click(pack_square(&host, block));
+        host.frames(10);
+    }
+    assert!(
+        host.until(3.0, |s| last_contents(s).count(t::BLOCK_COPPER_INGOT) == 12 && last_contents(s).count(t::BLOCK_BONE) == 3),
+        "the stacks never went into the bundle"
+    );
+    let held = last_contents(&host);
+    assert_eq!(held.slots().iter().flatten().count(), BUNDLE_SLOTS, "a bundle held other than three stacks");
+    assert_eq!(held.count(t::BLOCK_STICK), 0, "a fourth stack went into a three-square bundle");
+    assert_eq!(host.inventory.count(t::BLOCK_STICK), 7, "the fourth stack left the pack for nowhere");
+    host.close_screens();
+
+    // ...and earth over it: the ordinary placement, aimed at the bundle.
     host.give(t::BLOCK_DIRT, 2);
     host.select(t::BLOCK_DIRT);
-    assert!(aim_at(&mut host, hole), "the stack in the hole could not be aimed at");
+    assert!(aim_at(&mut host, hole), "the bundle in the hole could not be aimed at");
     host.use_aimed();
-    assert!(host.until(3.0, |s| s.block(hole) == Some(t::BLOCK_DIRT)), "the earth never went over the stack: {:?}", host.block(hole));
+    assert!(host.until(3.0, |s| s.block(hole) == Some(t::BLOCK_DIRT)), "the earth never went over the bundle: {:?}", host.block(hole));
     assert_eq!(host.inventory.count(t::BLOCK_DIRT), 1, "burying cost other than one clod");
-    assert_eq!(
-        host.server().cache_at(hole),
-        Some(Stack::new(t::BLOCK_COPPER_INGOT, 12)),
-        "the server does not hold the cache"
-    );
-    host.shot("cache/buried");
+    let (holder, buried) = host.server().cache_at(hole).expect("the server does not hold the cache");
+    assert_eq!(holder, BLOCK_CACHE_BUNDLE);
+    assert_eq!(buried.count(t::BLOCK_COPPER_INGOT), 12, "the server does not hold what was buried");
+    photograph(&mut host, hole, 3.0, 2.27, "cache/buried");
 
     // **The other player comes later and walks over it.** What their client
     // has for the cell is earth -- the same earth the host's has -- and it
-    // was never told anything was ever laid there.
+    // was never told anything was ever put there.
     let mut guest = host.join("digger");
     guest.stand_at(feet_on(hole.0, hole.2));
     guest.seconds(0.5);
@@ -139,33 +198,93 @@ fn a_cache_buried_by_one_player_is_earth_to_another_until_they_dig_in_the_right_
     assert_eq!(guest.block(hole), host.block(hole), "the two clients disagree about the cell");
     assert!(guest.physics_solid(hole) && guest.player.grounded, "the guest does not stand on it as on earth");
     assert!(
-        !guest.heard_any(|m| matches!(m, ServerMessage::SetDownItem { .. }) || matches!(m, ServerMessage::ChestState { .. })),
-        "the guest was told something lies in the ground"
+        !guest.heard_any(|m| matches!(m, ServerMessage::ChestState { .. })),
+        "the guest was told what is in a container it never opened"
     );
     assert!(
         guest.heard.iter().all(|m| !format!("{m:?}").contains(&format!("{hole:?}"))),
         "some message to the guest names the cache's cell"
     );
-    // What the guest's client draws there, from a pace back: earth.
-    photograph(&mut guest, hole, "cache/walked_over");
+    photograph(&mut guest, hole, 2.2, 1.9, "cache/walked_over");
 
-    // In the wrong place: earth, and nothing in it.
-    guest.stand_at(feet_on(decoy.0 - 1, decoy.2));
-    dig_and_step_in(&mut guest, decoy);
-    assert_eq!(guest.inventory.count(t::BLOCK_COPPER_INGOT), 0, "a hole dug in the wrong place gave ingots");
+    // In the wrong place: earth, and nothing under it.
+    guest.stand_at(feet_on(decoy.0 - 2, decoy.2));
+    dig(&mut guest, decoy);
+    assert_eq!(guest.block(decoy), Some(t::BLOCK_AIR), "a hole dug in the wrong place has something in it");
 
-    // In the right one: the ingots come up with the last of the earth.
-    guest.stand_at(feet_on(hole.0 - 1, hole.2));
-    dig_and_step_in(&mut guest, hole);
+    // In the right one: the bundle stands in the open hole again, with the
+    // three stacks in it, and opens for whoever dug it out.
+    guest.stand_at(feet_on(hole.0 - 2, hole.2));
+    dig(&mut guest, hole);
     assert!(
-        guest.until(5.0, |s| s.inventory.count(t::BLOCK_COPPER_INGOT) == 12),
-        "digging the cache out did not give the ingots: {} in the pack",
-        guest.inventory.count(t::BLOCK_COPPER_INGOT)
+        guest.until(3.0, |s| s.block(hole) == Some(BLOCK_CACHE_BUNDLE)),
+        "the bundle did not come back into the hole it was dug out of: {:?}",
+        guest.block(hole)
     );
-    assert_eq!(guest.server().cache_at(hole), None, "the cache is still listed after it was dug up");
-    guest.shot("cache/dug_up");
+    assert!(guest.server().cache_at(hole).is_none(), "the cache is still listed after it was dug up");
+    photograph(&mut guest, hole, 1.0, 2.3, "cache/dug_up");
+    open(&mut guest, hole);
+    assert!(
+        guest.until(3.0, |s| last_contents(s).count(t::BLOCK_COPPER_INGOT) == 12),
+        "the guest opened the bundle and the ingots were not in it"
+    );
+    guest.send(ClientMessage::ChestQuickMove { side: primitive_shared::protocol::Side::Chest, slot: 0 });
+    assert!(guest.until(3.0, |s| s.inventory.count(t::BLOCK_COPPER_INGOT) == 12), "the ingots never reached the guest's pack");
     no_corrections(&host);
     no_corrections(&guest);
+}
+
+#[test]
+fn a_lidded_pot_goes_only_into_a_hole_and_holds_six() {
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let hole = (x0 + 3, GROUND, z + 8);
+    s.stand_at(feet_on(hole.0 - 1, hole.2));
+
+    // On open ground it is refused, and the player is told why.
+    s.give(BLOCK_CACHE_POT, 1);
+    s.select(BLOCK_CACHE_POT);
+    let open_ground = (hole.0, hole.1 + 1, hole.2 + 2);
+    s.look_at_face((open_ground.0, open_ground.1 - 1, open_ground.2), (0, 1, 0));
+    s.frame();
+    s.use_aimed();
+    assert!(
+        s.until(3.0, |s| s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::CacheGoesInAHole }))),
+        "a pot on open ground was not refused in words"
+    );
+    s.seconds(0.5);
+    assert_ne!(s.block(open_ground), Some(BLOCK_CACHE_POT), "a pot stood on open ground");
+    assert_eq!(s.inventory.count(BLOCK_CACHE_POT), 1, "the refused pot was spent");
+
+    // In a hole it stands, big, with its lid on -- and takes six stacks.
+    s.server().place_block(hole.0, hole.1, hole.2, t::BLOCK_AIR);
+    assert!(s.until(5.0, |s| s.block(hole) == Some(t::BLOCK_AIR)), "the hole never arrived");
+    s.look_at_face((hole.0, hole.1 - 1, hole.2), (0, 1, 0));
+    s.frame();
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.block(hole) == Some(BLOCK_CACHE_POT)), "the pot was not put in the hole");
+    photograph(&mut s, hole, 1.0, 2.3, "cache/pot_close");
+    photograph(&mut s, hole, 3.0, 2.27, "cache/pot_three_steps");
+    let stacks = [t::BLOCK_COPPER_INGOT, t::BLOCK_FLINT, t::BLOCK_BONE, t::BLOCK_STICK, t::BLOCK_FIBER, t::BLOCK_CORD, t::BLOCK_PEBBLE];
+    for block in stacks {
+        s.give(block, 2);
+    }
+    open(&mut s, hole);
+    for block in stacks {
+        s.chest_shift_click(pack_square(&s, block));
+        s.frames(10);
+    }
+    assert!(
+        s.until(3.0, |s| last_contents(s).slots().iter().flatten().count() == POT_SLOTS),
+        "the pot did not fill its six squares"
+    );
+    assert_eq!(
+        stacks.iter().filter(|&&b| s.inventory.count(b) == 2).count(),
+        1,
+        "a seventh stack went into a six-square pot, or fewer than six did"
+    );
+    no_corrections(&s);
 }
 
 #[test]

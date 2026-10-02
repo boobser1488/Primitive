@@ -669,6 +669,11 @@ impl Ambient {
         let season_now = season::ambient_offset_c(world_time) * swing;
         let season_mean = (season::SUMMER_PEAK_C + season::WINTER_TROUGH_C) * 0.5 * swing;
         degrees += season_now + (season_mean - season_now) * earth_annual;
+        // **A drought's hot days** (`drought::heat_c`): the first of its
+        // signs, read off the thermometer and felt as thirst. Kept out of a
+        // cellar by the same earth that keeps the season out of it -- a cool
+        // larder in a dry summer is a reason to have dug one.
+        degrees += primitive_shared::drought::heat_c(world.drought_at(fx, fy, fz)) * (1.0 - earth_annual);
 
         // ---- the hour ----
         //

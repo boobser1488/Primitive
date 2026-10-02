@@ -1246,6 +1246,14 @@ jug_mead = "food/jug_mead.png"
 jug_sealed = "pottery/jug_sealed_clay.png"
 jug_water_sealed = "pottery/jug_sealed_clay.png"
 jug_mead_sealed = "pottery/jug_sealed_clay.png"
+# What a cache is buried in (`cache`), drawn as models (`mesh::cache_block`)
+# whose boxes wear these by face: the bundle's sides and top are the hide,
+# and its "bottom" picture is the cord the model ties round it -- the one
+# face of a bundle standing in a hole nobody sees, lent to the one picture
+# the model needs that is not hide. The pot is the jug's clay with the lid's
+# darker clay on top.
+cache_bundle = { top = "cache/bundle_top.png", side = "cache/bundle_side.png", bottom = "cache/bundle_cord.png", item = "cache/bundle_item.png" }
+cache_pot = { top = "cache/pot_lid.png", side = "pottery/jug_clay.png", bottom = "pottery/jug_clay.png", item = "cache/pot_item.png" }
 pemmican = "food/pemmican.png"
 birch_bark = "plants/birch_bark.png"
 tar = "food/tar.png"
@@ -1355,3 +1363,15 @@ wooden_shield = "arms/wooden_shield.png"
 hide_shield = "arms/hide_shield.png"
 bound_shield = "arms/bound_shield.png"
 club = "arms/club.png"
+
+# ---- the ground moving, and the dry summer ----
+#
+# Torn turf at a slope's crown, the warning before it slides, and bare
+# earth split by a drought. **Both recoloured, neither drawn**: the grass
+# top with a tear of the dirt's own browns through it, and the dirt lifted
+# toward dust with its plates' edges in its darkest brown -- see
+# `tools/draw_cracks.py` and `types::BLOCK_CRACKED_TURF`. The torn turf's
+# sides are the turf's, so a slope about to go is told from above, which is
+# where a player standing on its crown is looking.
+cracked_turf = { top = "terrain/cracked_turf_top.png", side = "terrain/grass_side.png", bottom = "terrain/dirt.png" }
+cracked_earth = "terrain/cracked_earth.png"

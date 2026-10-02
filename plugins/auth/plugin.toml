@@ -1,0 +1,6 @@
+name = "auth"
+version = "1.0"
+author = "primitive"
+description = "A password for every name, asked in a window before the world. Disabled by default; set enabled = true to turn it on."
+script = "main.rhai"
+enabled = false

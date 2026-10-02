@@ -41,6 +41,31 @@ use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_GRASS, BLOCK_STO
 const SIZE: (u32, u32) = (512, 512);
 const SHADER: &str = include_str!("shader.wgsl");
 
+#[test]
+fn the_grounds_variation_closes_round_every_planets_lap() {
+    // A planet is a lap (`primitive_shared::wrap`): block x and block x plus
+    // the circumference are one block, and the client walks on past the date
+    // line in an unbroken plane. The ground's field repeats after
+    // `GROUND_PERIOD` blocks, so it meets itself at the date line only if every
+    // circumference is a whole number of periods -- otherwise a player
+    // crossing it walks over a straight seam in the meadow's patches, the
+    // length of the world.
+    let period: i32 = {
+        let needle = "const GROUND_PERIOD: i32 = ";
+        let at = SHADER.find(needle).expect("shader.wgsl declares GROUND_PERIOD") + needle.len();
+        SHADER[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().expect("a plain number")
+    };
+    for size in primitive_shared::worldgen::PlanetSize::ALL {
+        assert_eq!(
+            size.circumference() % period,
+            0,
+            "a {} planet is {} blocks round, not a whole number of the ground's period of {period}",
+            size.name(),
+            size.circumference()
+        );
+    }
+}
+
 /// Block 2 560, in chunks: the remainder of block 40 000 000 in the field's
 /// period of 4 096, so the two are the same place in it.
 const NEAR_BASE: i32 = 160;

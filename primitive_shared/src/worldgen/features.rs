@@ -136,6 +136,24 @@ impl FeatureKind {
         }
     }
 
+    /// Side of the region cell on a planet, whose lap only a power of two
+    /// divides (`planet::LAP_UNIT`): a hundred and twenty-eight for every
+    /// kind, with one candidate in `planet_share` offered, so a kind is as
+    /// thick on a planet's ground as on the plane's.
+    fn planet_cell(self) -> i32 {
+        128
+    }
+
+    /// The share of a planet's cells that offer a candidate at all, in
+    /// thousandths: the plane's cell area over the planet's, so a smaller
+    /// cell offering fewer candidates stands the same number of finds on a
+    /// square kilometre. A thousand for the giant and the floor, whose cell
+    /// is a hundred and twenty-eight already.
+    fn planet_share(self) -> u32 {
+        let (plane, planet) = (self.cell() as u64, self.planet_cell() as u64);
+        (planet * planet * 1_000 / (plane * plane)).min(1_000) as u32
+    }
+
     /// The furthest any block of this find lands from its centre, on
     /// either axis. What keeps a find inside its own cell, and what a chunk
     /// asks before paying for a verdict.
@@ -182,6 +200,9 @@ pub struct Feature {
     material: BlockId,
     /// Whether a giant is hollow. See `plan_giant`.
     hollow: bool,
+    /// How far this site's x is from its own x taken round the planet's
+    /// lap: a whole number of laps, and nought on a plane. See `hash_at`.
+    shift: i32,
 }
 
 impl Feature {
@@ -200,8 +221,12 @@ impl Feature {
 
     /// A number for one column of this find, from the world position, so
     /// every chunk that holds the column rolls the same.
+    ///
+    /// **On a planet, from the position its site has on the lap**
+    /// (`shift`): a find a lap away is this find, and the chunks on either
+    /// side of the date line have to roll its columns alike.
     fn hash_at(&self, gx: i32, gz: i32, salt: u32) -> u32 {
-        hash2(gx, gz, self.roll ^ salt)
+        hash2(gx + self.shift, gz, self.roll ^ salt)
     }
 
     /// How long a fallen giant is: nine to thirteen.
@@ -245,15 +270,41 @@ impl Feature {
 const HOLLOW_SHARE: u32 = 3;
 
 /// Where a cell's candidate is, and the roll its site is judged with.
-fn candidate(seed: u32, kind: FeatureKind, cx: i32, cz: i32) -> (i32, i32, u32) {
-    let salt = seed.wrapping_add(kind.salt());
+///
+/// On a planet the cell is the planet's (`FeatureKind::planet_cell`) and its
+/// index is taken round the lap before it is hashed, so the cell one past the
+/// date line is the first cell of the lap and not a cell of its own.
+fn candidate(gen: &WorldGen, kind: FeatureKind, cx: i32, cz: i32) -> (i32, i32, u32) {
+    let salt = gen.seed.wrapping_add(kind.salt());
     let pad = kind.reach() + 1;
-    let span = (kind.cell() - 2 * pad) as u32;
-    let x = cx * kind.cell() + pad + (hash2(cx, cz, salt) % span) as i32;
-    let z = cz * kind.cell() + pad + (hash2(cz, cx, salt ^ 0x9E37) % span) as i32;
+    let cell = kind_cell(gen, kind);
+    let span = (cell - 2 * pad) as u32;
+    let hx = gen.wrap_cell(cx, cell);
+    let x = cx * cell + pad + (hash2(hx, cz, salt) % span) as i32;
+    let z = cz * cell + pad + (hash2(cz, hx, salt ^ 0x9E37) % span) as i32;
     // The shape's roll off the position rather than off the cell, so the
     // facing is not correlated with where in its cell a find landed.
-    (x, z, hash2(x, z, salt ^ 0xD1CE))
+    (x, z, hash2(gen.wrap_x(x), z, salt ^ 0xD1CE))
+}
+
+/// A kind's cell in this world: the plane's own, or the planet's.
+fn kind_cell(gen: &WorldGen, kind: FeatureKind) -> i32 {
+    match gen.lap() {
+        Some(_) => kind.planet_cell(),
+        None => kind.cell(),
+    }
+}
+
+/// Whether a planet's cell offers its candidate at all (`planet_share`);
+/// every cell does on a plane.
+fn offered(gen: &WorldGen, kind: FeatureKind, cx: i32, cz: i32) -> bool {
+    match gen.lap() {
+        Some(_) => {
+            let roll = hash2(gen.wrap_cell(cx, kind.planet_cell()), cz, gen.seed.wrapping_add(kind.salt()) ^ 0x0FFE_4ED0);
+            roll % 1_000 < kind.planet_share()
+        }
+        None => true,
+    }
 }
 
 /// One column, from the tile store -- the copy every chunk's cache is
@@ -314,7 +365,10 @@ impl WorldGen {
         if self.preset == Preset::Test {
             return None;
         }
-        let (x, z, roll) = candidate(self.seed, kind, cx, cz);
+        if !offered(self, kind, cx, cz) {
+            return None;
+        }
+        let (x, z, roll) = candidate(self, kind, cx, cz);
         let middle = column(self, x, z);
         if !dry(&middle) || middle.height + 8 >= CHUNK_SIZE_Y as i32 {
             return None;
@@ -344,6 +398,7 @@ impl WorldGen {
             roll,
             material: BLOCK_AIR,
             hollow: false,
+            shift: self.wrap_x(x) - x,
         };
         match kind {
             FeatureKind::RockShelter => self.judge_shelter(site, &middle),
@@ -893,12 +948,12 @@ impl WorldGen {
         }
         let (size_x, size_z) = (CHUNK_SIZE_X as i32, CHUNK_SIZE_Z as i32);
         for kind in FeatureKind::ALL {
-            let (cell, reach) = (kind.cell(), kind.reach());
+            let (cell, reach) = (kind_cell(self, kind), kind.reach());
             for cz in (origin_z - reach).div_euclid(cell)..=(origin_z + size_z - 1 + reach).div_euclid(cell) {
                 for cx in (origin_x - reach).div_euclid(cell)..=(origin_x + size_x - 1 + reach).div_euclid(cell) {
                     // The subtraction before the verdict: nearly every chunk
                     // in a cell is further than `reach` from its candidate.
-                    let (x, z, _) = candidate(self.seed, kind, cx, cz);
+                    let (x, z, _) = candidate(self, kind, cx, cz);
                     if x + reach < origin_x
                         || x - reach >= origin_x + size_x
                         || z + reach < origin_z
@@ -985,7 +1040,7 @@ pub fn features_in(gen: &WorldGen, from: (i32, i32), to: (i32, i32)) -> Vec<Feat
     let (from, to) = (gen.on_planet(from.0, from.1), gen.on_planet(to.0, to.1));
     let mut found = Vec::new();
     for kind in FeatureKind::ALL {
-        let cell = kind.cell();
+        let cell = kind_cell(gen, kind);
         for cz in from.1.div_euclid(cell)..=to.1.div_euclid(cell) {
             for cx in from.0.div_euclid(cell)..=to.0.div_euclid(cell) {
                 if let Some(mut site) = gen.feature_site(kind, cx, cz) {
@@ -1042,7 +1097,7 @@ impl WorldGen {
             can_grow_on, BLOCK_BLUEBELL, BLOCK_BUTTERCUP, BLOCK_CORNFLOWER, BLOCK_HEATHER, BLOCK_LICHEN, BLOCK_POPPY,
             BLOCK_ROSEHIP_BUSH, BLOCK_THISTLE, BLOCK_YARROW,
         };
-        if self.scale != super::Scale::Landforms {
+        if !self.scale.landformed() {
             return None;
         }
         for (plant, salt) in [
@@ -1063,11 +1118,12 @@ impl WorldGen {
                 continue;
             }
             let seed = self.seed.wrapping_add(salt);
-            let patch = hash2(gx.div_euclid(PATCH), gz.div_euclid(PATCH), seed ^ 0x5A7C_4000);
+            let wx = self.wrap_x(gx);
+            let patch = hash2(wx.div_euclid(PATCH), gz.div_euclid(PATCH), seed ^ 0x5A7C_4000);
             if !patch.is_multiple_of(PATCH_SHARE) {
                 continue;
             }
-            if hash2(gx, gz, seed).is_multiple_of((spacing / PATCH_SHARE).max(2)) {
+            if hash2(wx, gz, seed).is_multiple_of((spacing / PATCH_SHARE).max(2)) {
                 return Some(plant);
             }
         }
@@ -1543,7 +1599,7 @@ mod tests {
             let mut tally: HashMap<&'static str, usize> = HashMap::new();
             for cz in -8..8 {
                 for cx in -8..8 {
-                    let (x, z, roll) = candidate(seed, FeatureKind::FallenGiant, cx, cz);
+                    let (x, z, roll) = candidate(&gen, FeatureKind::FallenGiant, cx, cz);
                     let middle = column(&gen, x, z);
                     let site = Feature {
                         kind: FeatureKind::FallenGiant,
@@ -1554,7 +1610,9 @@ mod tests {
                         roll,
                         material: BLOCK_LOG,
                         hollow: false,
+                        shift: 0,
                     };
+
                     let why = if !matches!(middle.biome, Biome::Forest | Biome::BirchForest | Biome::DeadForest | Biome::Swamp) {
                         "biome"
                     } else if !dry(&middle) {

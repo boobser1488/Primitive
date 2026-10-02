@@ -1,5 +1,5 @@
-//! Camera motion that is not the player moving: the running bob and the
-//! jolt of taking a hit.
+//! Camera motion that is not the player moving: the running bob, the
+//! jolt of taking a hit, and the ground itself shaking.
 //!
 //! Both come out as a small offset added to the eye when the view matrix
 //! is built, and *only* there. The break/place ray and the transform
@@ -98,6 +98,29 @@ const TRAUMA_ANGLE: f32 = 0.070;
 /// rather than a sway.
 const TRAUMA_RATE: f32 = 27.0;
 
+/// How far the ground's shaking moves the eye at full strength, in blocks,
+/// and how far it rolls the view, in radians (about a degree and a half).
+///
+/// **A fourth shape, and not the damage shake with a smaller number**: a
+/// quake is a world event, felt for seconds, and the trauma shake is a
+/// half-second jolt at twenty-seven radians a second -- three seconds of
+/// that read as the player being hit over and over. A quake is slower and
+/// lower: a rumble under the feet at a few cycles a second, with the
+/// sideways sway leading and the vertical following, and it does not
+/// decay like a blow -- it swells, holds, and dies away over the seconds
+/// the server said it lasts (`upheaval::Told::seconds`).
+///
+/// **Not behind `view_bob`**, for the trauma's reason turned round: the
+/// shaking is how a player knows the ground moved, and a setting about
+/// walking must not hide it.
+const TREMOR_AMPLITUDE: f32 = 0.09;
+const TREMOR_ANGLE: f32 = 0.026;
+/// Radians of tremor phase a second: about two and a half shakes a second,
+/// which is the rate a body on shaking ground is thrown about at.
+const TREMOR_RATE: f32 = 15.0;
+/// How long the shaking takes to swell and to die away, in seconds.
+const TREMOR_EASE: f32 = 0.8;
+
 // **A blow does not move the camera, and that is a decision, not an
 // omission.** The recoil was here: a dip of 0.026 rad, a drop of 0.028
 // blocks and a third of that in roll, played when the head arrived. It
@@ -181,6 +204,12 @@ pub struct Shake {
     /// is whichever was bigger; `push` keeps the bigger one and drops
     /// the other, which is the same picture for none of the bookkeeping.
     kick: Kick,
+    /// The ground shaking (`tremor`): how hard, 0..1, how long it lasts in
+    /// all, how much of that has gone by, and its own phase.
+    tremor: f32,
+    tremor_span: f32,
+    tremor_age: f32,
+    tremor_phase: f32,
     /// The player's `view_bob` setting, 0..1.
     ///
     /// **It scales the stride and not the trauma.** Turning the bob off
@@ -206,6 +235,10 @@ impl Shake {
             trauma: 0.0,
             trauma_phase: 0.0,
             kick: Kick::default(),
+            tremor: 0.0,
+            tremor_span: 0.0,
+            tremor_age: 0.0,
+            tremor_phase: 0.0,
             strength: if view_bob.is_finite() {
                 view_bob.clamp(0.0, 1.0)
             } else {
@@ -241,6 +274,39 @@ impl Shake {
             roll: 0.0,
             rise: -LANDING_DROP * hardness,
         });
+    }
+
+    /// **The ground shaking under the player** for `seconds`, at `strength`
+    /// 0..1 -- what the server says this player feels of a quake, from
+    /// where they stand (`upheaval::for_listener`).
+    ///
+    /// A stronger shake replaces a weaker one; a weaker one arriving
+    /// during a stronger is a foreshock under the main shock and is not
+    /// news. The rumble before a quake and the quake itself are both this,
+    /// at their two strengths.
+    pub fn tremor(&mut self, strength: f32, seconds: f32) {
+        let strength = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
+        let seconds = if seconds.is_finite() { seconds.clamp(0.0, 30.0) } else { 0.0 };
+        if strength <= 0.0 || seconds <= 0.0 {
+            return;
+        }
+        if strength >= self.tremor_now() {
+            self.tremor = strength;
+            self.tremor_span = seconds;
+            self.tremor_age = 0.0;
+        }
+    }
+
+    /// How hard the ground is shaking this instant, 0..1: the strength
+    /// eased in over `TREMOR_EASE`, held, and eased out at the end.
+    pub fn tremor_now(&self) -> f32 {
+        if self.tremor_span <= 0.0 || self.tremor_age >= self.tremor_span {
+            return 0.0;
+        }
+        let ease = TREMOR_EASE.min(self.tremor_span * 0.5).max(0.01);
+        let rise = (self.tremor_age / ease).min(1.0);
+        let fall = ((self.tremor_span - self.tremor_age) / ease).min(1.0);
+        self.tremor * rise.min(fall)
     }
 
     /// Takes a new push if it is at least as big as what is still on
@@ -322,6 +388,16 @@ impl Shake {
             self.trauma_phase = 0.0;
         }
 
+        if self.tremor_span > 0.0 {
+            self.tremor_age += dt;
+            self.tremor_phase = (self.tremor_phase + TREMOR_RATE * dt).rem_euclid(std::f32::consts::TAU * 64.0);
+            if self.tremor_age >= self.tremor_span {
+                self.tremor = 0.0;
+                self.tremor_span = 0.0;
+                self.tremor_age = 0.0;
+            }
+        }
+
         // **Straight to zero, and the slot cleared with it.** The push
         // has to end *exactly* at nothing rather than at a millionth of
         // a radian: `push` compares against what is left, and a kick
@@ -378,6 +454,17 @@ impl Shake {
             offset += up * (self.kick.rise * self.kick.amount());
         }
 
+        let tremor = self.tremor_now();
+        if tremor > 0.0 {
+            // Two rates that never line up, so the shaking does not settle
+            // into an orbit the eye can follow; the sideways one larger,
+            // because ground shakes across before it heaves.
+            let phase = self.tremor_phase;
+            let across = (phase).sin() * 0.7 + (phase * 2.3 + 0.4).sin() * 0.3;
+            let heave = (phase * 1.37 + 1.1).sin() * 0.5;
+            offset += (right * across + up * heave) * (tremor * TREMOR_AMPLITUDE);
+        }
+
         offset
     }
 
@@ -406,6 +493,12 @@ impl Shake {
             // Pitch nods once per footfall, so at twice the sway rate.
             let pitch = (self.run_phase * 2.0).sin() * RUN_PITCH;
             angles += Vec3::new(pitch, 0.0, roll) * stride;
+        }
+
+        let tremor = self.tremor_now();
+        if tremor > 0.0 {
+            let phase = self.tremor_phase;
+            angles += Vec3::new((phase * 1.1 + 0.3).sin() * 0.4, 0.0, (phase * 0.83).sin()) * (tremor * TREMOR_ANGLE);
         }
 
         if self.trauma > 0.0 {
@@ -887,5 +980,43 @@ mod tests {
                 "{asked} threw the view {tilt} radians"
             );
         }
+    }
+
+    #[test]
+    fn the_ground_shakes_for_as_long_as_it_was_told_and_then_is_still() {
+        // A quake is seconds of shaking, swelling and dying away -- not a
+        // blow's half second, and not a shake that never quite ends.
+        let mut shake = Shake::new(0.0);
+        shake.tremor(1.0, 4.0);
+        assert!(shake.tremor_now() < 0.1, "the shaking began at full strength");
+        let mut peak: f32 = 0.0;
+        for _ in 0..(3.5 * 60.0) as usize {
+            shake.update(1.0 / 60.0, 0.0, true, false);
+            peak = peak.max(shake.tremor_now());
+        }
+        assert!(peak > 0.9, "the shaking never swelled: {peak}");
+        assert!(shake.offset(Vec3::X, Vec3::Y).length() > 0.0 || shake.angles().length() > 0.0);
+        for _ in 0..60 {
+            shake.update(1.0 / 60.0, 0.0, true, false);
+        }
+        assert_eq!(shake.tremor_now(), 0.0, "the ground was still shaking after it was told to stop");
+        assert_eq!(shake.offset(Vec3::X, Vec3::Y), Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_weaker_rumble_does_not_cut_short_the_quake() {
+        // The foreshock and the main shock are the same call at two
+        // strengths: the rumble arriving late must not shorten the quake.
+        let mut shake = Shake::new(1.0);
+        shake.tremor(0.9, 5.0);
+        frames(&mut shake, 60);
+        shake.tremor(0.2, 1.0);
+        frames(&mut shake, 90);
+        assert!(shake.tremor_now() > 0.5, "a rumble cut the quake short");
+        // ...and nonsense is nothing.
+        let mut still = Shake::new(1.0);
+        still.tremor(f32::NAN, 3.0);
+        still.tremor(1.0, -1.0);
+        assert_eq!(still.tremor_now(), 0.0);
     }
 }

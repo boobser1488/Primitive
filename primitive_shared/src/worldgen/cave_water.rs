@@ -177,8 +177,9 @@ impl WorldGen {
         );
         // A seed lies in its own cell and a pool within `REACH` of it, so
         // these are exactly the cells whose pools can overlap the chunk.
-        for cell_z in (origin_z - REACH).div_euclid(CELL)..=(end_z + REACH).div_euclid(CELL) {
-            for cell_x in (origin_x - REACH).div_euclid(CELL)..=(end_x + REACH).div_euclid(CELL) {
+        let cell = self.cave_water_cell();
+        for cell_z in (origin_z - REACH).div_euclid(cell)..=(end_z + REACH).div_euclid(cell) {
+            for cell_x in (origin_x - REACH).div_euclid(cell)..=(end_x + REACH).div_euclid(cell) {
                 let Some(pool) = self.cave_pool(cell_x, cell_z) else {
                     continue;
                 };
@@ -215,14 +216,33 @@ impl WorldGen {
             return false;
         }
         let (px, pz) = self.on_planet(gx, gz);
-        let (lo_x, hi_x) = ((px - REACH).div_euclid(CELL), (px + REACH).div_euclid(CELL));
-        let (lo_z, hi_z) = ((pz - REACH).div_euclid(CELL), (pz + REACH).div_euclid(CELL));
+        // On a planet, the column taken round the lap first. The cells round
+        // it are then read in its own frame -- a cell past the date line by
+        // its unwrapped index, which `find_cave_pool` hashes as the lap's own
+        // -- so a pool that reaches across the line is found from either side
+        // with its cells where this column counts them.
+        let px = self.wrap_x(px);
+        let cell = self.cave_water_cell();
+        let (lo_x, hi_x) = ((px - REACH).div_euclid(cell), (px + REACH).div_euclid(cell));
+        let (lo_z, hi_z) = ((pz - REACH).div_euclid(cell), (pz + REACH).div_euclid(cell));
         (lo_z..=hi_z).any(|cz| {
             (lo_x..=hi_x).any(|cx| {
                 self.cave_pool(cx, cz)
                     .is_some_and(|pool| gy <= pool.level && pool.cells.binary_search(&(px, gy, pz)).is_ok())
             })
         })
+    }
+
+    /// The cave water's cell in this world: `CELL`, or thirty-two on a
+    /// planet, whose lap forty-eight does not divide (`planet::LAP_UNIT`) --
+    /// with only the plane's cell area over the planet's of the cells
+    /// offering a seed at all (`find_cave_pool`), so a planet's caves are as
+    /// wet as the plane's.
+    fn cave_water_cell(&self) -> i32 {
+        match self.lap() {
+            Some(_) => super::planet::PLANET_CAVE_WATER_CELL,
+            None => CELL,
+        }
     }
 
     /// The pool at a site, remembered per thread. See `CAVE_POOLS`.
@@ -241,9 +261,19 @@ impl WorldGen {
 
     /// The uncached half of `cave_pool`: the roll, the seed and the fill.
     fn find_cave_pool(&self, cell_x: i32, cell_z: i32) -> Option<CavePool> {
-        let roll = super::hash2(cell_x, cell_z, self.seed ^ 0xCA7E_1A4E);
-        let seed_x = cell_x * CELL + (roll % CELL as u32) as i32;
-        let seed_z = cell_z * CELL + ((roll >> 8) % CELL as u32) as i32;
+        let cell = self.cave_water_cell();
+        let hx = self.wrap_cell(cell_x, cell);
+        let roll = super::hash2(hx, cell_z, self.seed ^ 0xCA7E_1A4E);
+        if self.lap().is_some() {
+            let planet = i64::from(cell);
+            let share = (planet * planet * 1_000 / i64::from(CELL * CELL)) as u32;
+            if super::hash2(hx, cell_z, self.seed ^ 0x0FFE_4ED1) % 1_000 >= share {
+                return None;
+            }
+        }
+        let seed_x = cell_x * cell + (roll % cell as u32) as i32;
+        let seed_z = cell_z * cell + ((roll >> 8) % cell as u32) as i32;
+
         let column = self.column_anywhere(seed_x, seed_z);
         // **Wet country floods its caves more often**, on the rule
         // `grow_dripstone` reads: limestone is the rock water dissolves its

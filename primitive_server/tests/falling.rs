@@ -24,12 +24,14 @@ use std::time::Duration;
 
 use primitive_server::settings::ServerSettings;
 use primitive_server::RunOptions;
-use primitive_shared::net::{read_message, write_message};
+use primitive_shared::net::read_message;
 use primitive_shared::protocol::{
-    ClientMessage, EntityKind, EntityState, ServerMessage, PROTOCOL_VERSION,
+    EntityKind, EntityState, ServerMessage,
 };
 use primitive_shared::types::{BLOCK_AIR, BLOCK_SAND, BLOCK_STONE};
-use tokio::net::TcpStream;
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -45,17 +47,10 @@ fn test_settings() -> ServerSettings {
 /// Connects, and returns the socket plus where the server put the
 /// player -- the falling block has to be built near that, or interest
 /// filtering will quite correctly say nothing about it.
-async fn connect(address: &str) -> (TcpStream, (f32, f32, f32)) {
-    let mut socket = TcpStream::connect(address).await.expect("connect");
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            username: "watcher".to_string(),
-        },
-    )
-    .await
-    .expect("hello");
+async fn connect(address: &str) -> (Sealed, (f32, f32, f32)) {
+    let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named("watcher"))
+        .await
+        .expect("connect");
     let spawn = match read_message::<_, ServerMessage>(&mut socket)
         .await
         .expect("welcome")
@@ -71,7 +66,7 @@ async fn connect(address: &str) -> (TcpStream, (f32, f32, f32)) {
 /// Whole snapshots rather than only the falling blocks in them: the id
 /// property is about what shares one message, so the other entities are
 /// the evidence and not noise.
-async fn entity_snapshots(socket: &mut TcpStream, seconds: f32) -> Vec<Vec<EntityState>> {
+async fn entity_snapshots(socket: &mut Sealed, seconds: f32) -> Vec<Vec<EntityState>> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs_f32(seconds);
     let mut out = Vec::new();
     loop {

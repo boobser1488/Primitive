@@ -3875,6 +3875,21 @@ impl Animals {
         time_of_day: f32,
     ) -> Vec<Blow> {
         let mut blows = Vec::new();
+        // **On a planet, every player near the date line twice**: once where
+        // they are, once a lap over (`Wrap::with_copies_over_the_line`, which
+        // says why). Everything below that measures an animal against a
+        // player then finds the copy beside it, whichever end of the range
+        // the animal is at -- the horse that crossed the line under its
+        // rider stays his horse. Not the spawners, which count players to
+        // set the meadow's allowance and must not count one twice
+        // (`everybody`).
+        let copies = world.wrap().with_copies_over_the_line(
+            players,
+            f64::from(DESPAWN_DISTANCE) + 32.0,
+            |p| f64::from(p.1 .0),
+            |p, x| (p.0, (x as f32, p.1 .1, p.1 .2)),
+        );
+        let (everybody, players) = (players, &*copies);
         // A kept flock somebody has just walked back to is in the world
         // before anything looks at it. See `parked`.
         self.unpark(world, players);
@@ -4002,6 +4017,32 @@ impl Animals {
             self.rays_cast += u64::from(RAYS_PER_TICK - rays);
         }
         self.unstack(world);
+        // **Back into the world's range, after everything that moves them**
+        // (`primitive_shared::wrap`): an animal that trotted over the date
+        // line this tick is at the west end of the range, as every other
+        // thing the server keeps is. What it decides next tick it decides
+        // against players kept in the same range. The identity on a plane.
+        //
+        // What is not moved with it: the places it remembers -- where it was
+        // hurt, where its home is, where it was going -- stay where they
+        // were put, so an animal that crosses the line with a memory on the
+        // far side of it heads for that memory the long way round until it
+        // forgets it. A walk of a minute, at one meridian of the planet, and
+        // the cost of not carrying a lap through every memory an animal has.
+        let wrap = world.wrap();
+        //
+        // A ridden horse's body with it: the ride is where the animal is put
+        // from every tick (`carry`), and the rider's position is read off its
+        // saddle (`horses::tick`), so a body left a lap out would put the
+        // rider there too.
+        if wrap.is_planet() {
+            for animal in &mut self.animals {
+                animal.position.0 = wrap.wrap(animal.position.0);
+                if let Some(ride) = animal.ride.as_mut() {
+                    ride.body.x = wrap.wrap(ride.body.x);
+                }
+            }
+        }
         self.settle_bites(bites);
         self.settle_hazards(hazards);
         // The dead from earlier ticks go on down -- after this tick's deaths,
@@ -4017,18 +4058,18 @@ impl Animals {
         self.next_spawn -= dt;
         if self.next_spawn <= 0.0 {
             self.next_spawn = SPAWN_INTERVAL;
-            self.populate(world, players, is_night(time_of_day));
+            self.populate(world, everybody, is_night(time_of_day));
             // ...and, on a night, whatever comes for the pens.
             self.raid_the_pens(world, is_night(time_of_day));
             // ...and the water, on the same clock and its own cap. One
             // attempt each, for the reason `populate` gives: a player in the
             // middle of a desert costs one failed search for water and no
             // more.
-            self.populate_water(world, players);
+            self.populate_water(world, everybody);
             // ...and the coast, the same way: a player nowhere near the sea
             // pays a few biome lookups and nothing else (`COAST_BEARINGS`).
-            self.populate_shore(world, players, is_night(time_of_day));
-            self.populate_banks(world, players, is_night(time_of_day));
+            self.populate_shore(world, everybody, is_night(time_of_day));
+            self.populate_banks(world, everybody, is_night(time_of_day));
         }
         blows
     }
@@ -6354,6 +6395,15 @@ fn think(
         (animal.thirst - SLAKED_PER_SECOND * dt).max(0.0)
     } else {
         let rate = if running { RUNNING_THIRST } else { 1.0 };
+        // **A drought makes every animal thirstier** (`drought::thirst_factor`)
+        // -- the herd that drank twice an afternoon walks to the river and
+        // stays by it, and so do the wolves, which is the waterhole a player
+        // is told is both the richest and the most dangerous place in a dry
+        // summer. Asked of the ground the animal stands on, which costs
+        // nothing outside a dry spell (`World::drought_at`).
+        let (x, y, z) = animal.at();
+        let drought = world.drought(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        let rate = rate * primitive_shared::drought::thirst_factor(drought);
         (animal.thirst + dt * rate).min(THIRST_CAP)
     };
     if animal.thirst <= 0.0 {
@@ -10693,11 +10743,16 @@ fn water_near(world: &dyn BlockWorld, animal: &Animal) -> Option<(f32, f32)> {
         )
     };
 
+    // ...and further in a drought, when what water there is is the river
+    // (`drought::water_range_factor`): the whole of the herd's walk to it.
+    let (x, y, z) = animal.at();
+    let range = WATER_RANGE
+        * primitive_shared::drought::water_range_factor(world.drought(x.floor() as i32, y.floor() as i32, z.floor() as i32));
     let mut best: Option<(f32, f32)> = None;
     for point in 0..HEADINGS {
         let yaw = point as f32 / HEADINGS as f32 * std::f32::consts::TAU;
         let mut distance = STEP;
-        while distance <= WATER_RANGE {
+        while distance <= range {
             if best.is_some_and(|(_, near)| near <= distance) {
                 break;
             }
@@ -13265,6 +13320,32 @@ mod tests {
             chased > quiet * 1.5,
             "two seconds of standing about cost {quiet:.1} seconds of thirst and two \
              seconds of running cost {chased:.1}"
+        );
+    }
+
+    #[test]
+    fn a_drought_makes_a_quiet_herd_thirsty_as_fast_as_a_chased_one() {
+        // The waterhole of a dry summer, as a rate: the same deer standing
+        // in the same meadow, with and without a drought over it.
+        let thirst_after = |severity: f32| {
+            let world = meadow(40);
+            world.set_drought(severity);
+            let mut animals = Animals::seeded(78);
+            let id = animals.spawn(Species::Deer, (0.5, 21.0, 0.5)).expect("deer");
+            {
+                let deer = animals.animals.iter_mut().find(|a| a.id == id).expect("alive");
+                deer.thirst = 0.0;
+            }
+            for _ in 0..40 {
+                animals.step(&world, &player((0.5, 21.0, 80.0)), 0.05, NOON);
+            }
+            animals.find(id).expect("alive").thirst
+        };
+        let ordinary = thirst_after(0.0);
+        let parched = thirst_after(1.0);
+        assert!(
+            parched > ordinary * 2.5,
+            "two quiet seconds cost {ordinary:.2} of thirst in an ordinary summer and {parched:.2} in a drought"
         );
     }
 

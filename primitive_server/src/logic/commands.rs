@@ -103,6 +103,23 @@ pub enum Command {
     /// asking for a bolt has said what they want more plainly than the
     /// sky could.
     Lightning { at: Option<(i32, i32)> },
+    /// Shake the ground: near the caller, or under a named column, at a
+    /// strength from nought to one (`logic::upheaval`).
+    ///
+    /// **For `/lightning`'s reason**: a quake by the mountains comes a few
+    /// times in a long game, and a scenario, a phone under test and an
+    /// operator showing a friend what one is cannot wait for it. It comes
+    /// with its rumble first, like any other -- a command is not a reason
+    /// to skip the warning.
+    Quake { at: Option<(i32, i32)>, strength: Option<f32> },
+    /// Report or hold the drought: `None` reports what the summer is doing
+    /// where the caller stands; `Some(Some(s))` holds a drought of that
+    /// severity everywhere; `Some(None)` hands it back to the seed's
+    /// calendar (`drought::Drought::held`).
+    Drought(Option<Option<f32>>),
+    /// Report or set how often the ground moves on its own
+    /// (`upheaval::Frequency`).
+    Events(Option<primitive_shared::upheaval::Frequency>),
     /// Server counters: uptime, players, chunks, ticks.
     Stats,
     /// What is extending this server: the scripted plugins and the
@@ -135,6 +152,16 @@ pub enum Command {
     Op { username: String },
     /// Take it away again.
     Deop { username: String },
+    /// Forget the keys of every device that ever logged in under a name,
+    /// so each of them is asked for the password again. Without a name it
+    /// is the caller's own -- the thing to do after losing a phone -- and
+    /// anybody may; with one it is somebody else's, and only an operator.
+    ForgetDevices { username: Option<String> },
+    /// Take a player's password and device keys away, for the player who
+    /// forgot it. The next login under the name is a first one, which is
+    /// why it is an operator's: whoever gets there first chooses the new
+    /// password.
+    ResetPassword { username: String },
     /// Save and shut down.
     Stop,
 }
@@ -156,7 +183,12 @@ impl Command {
             // nobody can tell a mod's behaviour from a bug.
             | Command::Extensions
             | Command::Time(None)
-            | Command::Weather(None) => Permission::Player,
+            | Command::Weather(None)
+            // "Is this a drought, and how often does the ground move here"
+            // are questions about the world a player lives in.
+            | Command::Drought(None)
+            | Command::Events(None)
+            | Command::ForgetDevices { username: None } => Permission::Player,
             // Anything that affects other people or the world.
             Command::Say(_)
             | Command::Time(Some(_))
@@ -169,11 +201,17 @@ impl Command {
             | Command::BiomeTeleport { .. }
             // It sets fire to things.
             | Command::Lightning { .. }
+            // It moves the ground.
+            | Command::Quake { .. }
+            | Command::Drought(Some(_))
+            | Command::Events(Some(_))
             | Command::Save
             | Command::Give { .. }
             | Command::Kick { .. }
             | Command::Op { .. }
             | Command::Deop { .. }
+            | Command::ForgetDevices { username: Some(_) }
+            | Command::ResetPassword { .. }
             | Command::Stop => Permission::Operator,
         }
     }
@@ -216,12 +254,20 @@ pub const HELP_TEXT: &[&str] = &[
     "/tp <x> <y> <z>       - teleport (operator)",
     "/biometp <biome>      - teleport to the nearest chunk of it (operator)",
     "/lightning [<x> <z>]  - throw a bolt, here or at a column (operator)",
+    "/quake [<x> <z> [0..1]]  - shake the ground, here or at a column (operator)",
+    "/drought              - what the summer is doing here",
+    "/drought <0..1|auto>  - hold a drought everywhere, or hand it back (operator)",
+    "/events               - how often the ground moves on its own",
+    "/events <off|rare|lifelike>  - set it (operator)",
     "/say <message>        - broadcast (operator)",
     "/save                 - flush world, chests and players to disk (operator)",
     "/give <block> [n]     - put blocks in your pack (operator)",
     "/kick <player> [why]  - disconnect someone (operator)",
     "/op <player>          - make someone an operator (operator)",
     "/deop <player>        - take it back (operator)",
+    "/forgetdevices        - every device of yours asks for the password again",
+    "/forgetdevices <player>  - the same for someone else (operator)",
+    "/resetpassword <player>  - take a forgotten password away (operator)",
     "/stop                 - save and shut down (operator)",
 ];
 
@@ -320,6 +366,40 @@ pub fn parse(line: &str) -> Result<Command, ParseError> {
             _ => Err(ParseError::Usage("/lightning [<x> <z>]")),
         },
 
+        "quake" | "earthquake" => {
+            let coord = |s: &str| s.parse::<i32>().map_err(|_| ParseError::BadNumber(s.to_string()));
+            let strength = |s: &str| {
+                s.parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                    .ok_or_else(|| ParseError::BadNumber(s.to_string()))
+            };
+            match rest.len() {
+                0 => Ok(Command::Quake { at: None, strength: None }),
+                1 => Ok(Command::Quake { at: None, strength: Some(strength(rest[0])?) }),
+                2 => Ok(Command::Quake { at: Some((coord(rest[0])?, coord(rest[1])?)), strength: None }),
+                3 => Ok(Command::Quake { at: Some((coord(rest[0])?, coord(rest[1])?)), strength: Some(strength(rest[2])?) }),
+                _ => Err(ParseError::Usage("/quake [<x> <z>] [0..1]")),
+            }
+        }
+
+        "drought" => match rest.first() {
+            None => Ok(Command::Drought(None)),
+            Some(arg) if arg.eq_ignore_ascii_case("auto") => Ok(Command::Drought(Some(None))),
+            Some(arg) => match arg.parse::<f32>() {
+                Ok(v) if v.is_finite() && (0.0..=1.0).contains(&v) => Ok(Command::Drought(Some(Some(v)))),
+                _ => Err(ParseError::Usage("/drought <0..1|auto>")),
+            },
+        },
+
+        "events" | "ground" => match rest.first() {
+            None => Ok(Command::Events(None)),
+            Some(arg) => match primitive_shared::upheaval::Frequency::parse(arg) {
+                Some(f) => Ok(Command::Events(Some(f))),
+                None => Err(ParseError::Usage("/events <off|rare|lifelike>")),
+            },
+        },
+
         "give" => {
             if rest.is_empty() || rest.len() > 2 {
                 return Err(ParseError::Usage("/give <block> [count]"));
@@ -368,6 +448,23 @@ pub fn parse(line: &str) -> Result<Command, ParseError> {
                 return Err(ParseError::Usage("/deop <player>"));
             }
             Ok(Command::Deop {
+                username: rest[0].to_string(),
+            })
+        }
+
+        "forgetdevices" => match rest.len() {
+            0 => Ok(Command::ForgetDevices { username: None }),
+            1 => Ok(Command::ForgetDevices {
+                username: Some(rest[0].to_string()),
+            }),
+            _ => Err(ParseError::Usage("/forgetdevices [player]")),
+        },
+
+        "resetpassword" => {
+            if rest.len() != 1 {
+                return Err(ParseError::Usage("/resetpassword <player>"));
+            }
+            Ok(Command::ResetPassword {
                 username: rest[0].to_string(),
             })
         }
@@ -476,6 +573,12 @@ pub enum Response {
     /// Throw a bolt at a column, or near the caller. See
     /// `Command::Lightning`.
     Lightning { at: Option<(i32, i32)> },
+    /// Shake the ground here or at a column. See `Command::Quake`.
+    Quake { at: Option<(i32, i32)>, strength: f32 },
+    /// Hold a drought, or hand it back. See `Command::Drought`.
+    SetDrought(Option<f32>),
+    /// How often the ground moves. See `Command::Events`.
+    SetEvents(primitive_shared::upheaval::Frequency),
     Kick { username: String, reason: String },
     /// Grant (`operator`) or revoke operator rights for a named player.
     ///
@@ -485,6 +588,10 @@ pub enum Response {
     /// work in both directions, and splitting it would only duplicate
     /// that.
     SetOperator { username: String, operator: bool },
+    /// Forget a name's device keys -- the caller's own for `None`.
+    ForgetDevices { username: Option<String> },
+    /// Take a name's password and device keys away.
+    ResetPassword { username: String },
     /// Put `count` of a block, named as `types::block_name` names it,
     /// into the caller's pack.
     Give { block: String, count: u32 },
@@ -544,6 +651,15 @@ pub fn authorize(command: Command, permission: Permission, caller: Option<Player
             (None, None) => Response::Reply(vec!["the console is not standing anywhere: /lightning <x> <z>".to_string()]),
             (at, _) => Response::Lightning { at },
         },
+        // The console has nowhere to stand for a quake "here".
+        Command::Quake { at, strength } => match (at, caller) {
+            (None, None) => Response::Reply(vec!["the console is not standing anywhere: /quake <x> <z>".to_string()]),
+            (at, _) => Response::Quake { at, strength: strength.unwrap_or(0.7) },
+        },
+        Command::Drought(None) => Response::Reply(vec!["__DROUGHT__".to_string()]),
+        Command::Drought(Some(held)) => Response::SetDrought(held),
+        Command::Events(None) => Response::Reply(vec!["__EVENTS__".to_string()]),
+        Command::Events(Some(f)) => Response::SetEvents(f),
         Command::Give { block, count } => {
             if caller.is_none() {
                 // The console has no pack to put anything in.
@@ -567,6 +683,11 @@ pub fn authorize(command: Command, permission: Permission, caller: Option<Player
             username,
             operator: false,
         },
+        Command::ForgetDevices { username: None } if caller.is_none() => {
+            Response::Reply(vec!["the console has no devices: /forgetdevices <player>".to_string()])
+        }
+        Command::ForgetDevices { username } => Response::ForgetDevices { username },
+        Command::ResetPassword { username } => Response::ResetPassword { username },
         Command::Stop => Response::Stop,
     }
 }
@@ -584,6 +705,9 @@ fn command_name(command: &Command) -> &'static str {
         Command::Spawn => "spawn",
         Command::BiomeTeleport { .. } => "biometp",
         Command::Lightning { .. } => "lightning",
+        Command::Quake { .. } => "quake",
+        Command::Drought(_) => "drought",
+        Command::Events(_) => "events",
         Command::Stats => "stats",
         Command::Extensions => "mods",
         Command::Save => "save",
@@ -591,6 +715,8 @@ fn command_name(command: &Command) -> &'static str {
         Command::Kick { .. } => "kick",
         Command::Op { .. } => "op",
         Command::Deop { .. } => "deop",
+        Command::ForgetDevices { .. } => "forgetdevices",
+        Command::ResetPassword { .. } => "resetpassword",
         Command::Stop => "stop",
     }
 }
@@ -913,6 +1039,13 @@ mod tests {
     #[test]
     fn a_bolt_can_be_asked_for_by_column_or_for_wherever_the_storm_would_put_one() {
         assert_eq!(parse("/lightning"), Ok(Command::Lightning { at: None }));
+        assert_eq!(parse("/quake"), Ok(Command::Quake { at: None, strength: None }));
+        assert_eq!(parse("/quake 10 -4 0.5"), Ok(Command::Quake { at: Some((10, -4)), strength: Some(0.5) }));
+        assert!(parse("/quake 10 -4 7").is_err(), "a quake of seven was taken");
+        assert_eq!(parse("/drought 0.8"), Ok(Command::Drought(Some(Some(0.8)))));
+        assert_eq!(parse("/drought auto"), Ok(Command::Drought(Some(None))));
+        assert_eq!(parse("/events off"), Ok(Command::Events(Some(primitive_shared::upheaval::Frequency::Off))));
+        assert!(parse("/events sometimes").is_err());
         assert_eq!(parse("/lightning 12 -30"), Ok(Command::Lightning { at: Some((12, -30)) }));
         // A height is refused rather than half obeyed: a bolt picks its
         // own, and `/lightning 1 2 3` is somebody expecting `/tp`.

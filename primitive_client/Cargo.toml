@@ -186,6 +186,13 @@ libc = "0.2"
 # re-export of exactly the version it was built against.
 
 [dev-dependencies]
+# The scripting engine, **for the scenarios and nowhere else.** The game
+# links none (see the note on the dependency above), but the door is a
+# plugin's to keep -- `plugins/auth` asks for the password -- and a scenario
+# of two players logging in has to run the plugin that ships rather than a
+# stand-in for it. Cargo unites features only for the build that asks, so
+# `cargo build -p primitive_client` still has no Rhai in it.
+primitive_server = { path = "../primitive_server", default-features = false, features = ["plugins"] }
 # Same shader compiler wgpu 0.19 uses internally. Pulled in so the WGSL
 # can be parsed and type-checked by `cargo test`, rather than only
 # failing at pipeline-creation time on a machine with a GPU.

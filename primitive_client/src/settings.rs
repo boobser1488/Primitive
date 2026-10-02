@@ -346,6 +346,12 @@ pub struct ClientSettings {
     /// mesh. Off on a phone by default, for `grass_density`'s reason.
     #[serde(default = "default_wind_sway")]
     pub wind_sway: crate::engine::sway::Sway,
+    /// How much a planet's horizon bends for the eye (`engine::curvature`):
+    /// off, as it is, or stronger for the picture. A number the vertex
+    /// shader reads, applied the frame it is changed. A file without it
+    /// draws the planet as it is.
+    #[serde(default)]
+    pub curvature: crate::engine::curvature::Curvature,
     /// Shadows cast by the sun and by fire: Off, Hard or Soft.
     ///
     /// The sun's are a depth picture of the world around the player taken
@@ -912,7 +918,6 @@ impl Emits {
         match (self, act) {
             (Emits::Act, ActOnGlass::Bow) => language.text(Msg::ThumbDraw),
             (Emits::Act, ActOnGlass::Uproot) => language.text(Msg::ThumbUproot),
-            (Emits::Act, ActOnGlass::Hide) => language.text(Msg::ThumbHide),
             _ => self.label_in(language),
         }
     }
@@ -1695,6 +1700,7 @@ impl Default for ClientSettings {
             relief_chunks: default_relief_chunks(),
             grass_density: default_grass_density(),
             wind_sway: default_wind_sway(),
+            curvature: crate::engine::curvature::Curvature::default(),
             shadows: crate::engine::shadow::Mode::Off,
             shadow_distance: default_shadow_distance(),
             plant_shadows: crate::engine::shadow::PlantShadows::Trees,
@@ -1861,6 +1867,18 @@ impl ClientSettings {
                 other => eprintln!("PRIMITIVE_WIND={other} is none of off, gentle, full; ignored"),
             }
         }
+        // **The horizon's curve, reachable without a menu**, for the frame
+        // its arithmetic costs to be measured one run with it and one
+        // without (`engine::curvature`), on a phone as on a desktop.
+        if let Some(raw) = var("PRIMITIVE_CURVE") {
+            use crate::engine::curvature::Curvature;
+            match raw.trim() {
+                "off" | "0" => self.curvature = Curvature::Off,
+                "as_is" | "1" => self.curvature = Curvature::AsIs,
+                "strong" | "2" => self.curvature = Curvature::Strong,
+                other => eprintln!("PRIMITIVE_CURVE={other} is none of off, as_is, strong; ignored"),
+            }
+        }
         if let Some(raw) = var("PRIMITIVE_MSAA") {
             match raw.trim().parse::<u32>() {
                 Ok(count) => self.msaa = count,
@@ -1916,6 +1934,7 @@ pub struct Graphics {
     pub relief_chunks: i32,
     pub grass_density: crate::engine::meadow::Density,
     pub wind_sway: crate::engine::sway::Sway,
+    pub curvature: crate::engine::curvature::Curvature,
 }
 
 /// A whole graphics screen in one row: "НАБОР".
@@ -2036,6 +2055,7 @@ impl Preset {
                 relief_chunks: 4,
                 grass_density: Density::Thick,
                 wind_sway: Sway::Full,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
             // The phone, and the one row on the screen that is allowed to
             // ask the game to pick a resolution: `None` is `auto`, which
@@ -2068,6 +2088,7 @@ impl Preset {
                 // one, and LOW is the step that holds sixty frames there.
                 grass_density: Density::Off,
                 wind_sway: Sway::Off,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
             // **Playable, not a joke.** The fog stays on: at four chunks the
             // world ends close enough that without it the edge is a wall,
@@ -2100,6 +2121,7 @@ impl Preset {
                 relief_chunks: 0,
                 grass_density: Density::Off,
                 wind_sway: Sway::Off,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
             // Twice the world MEDIUM draws, with the hard shadows on. Hard
             // rather than Soft because it is the cheaper step and the one
@@ -2128,6 +2150,7 @@ impl Preset {
                 relief_chunks: 6,
                 grass_density: Density::Thick,
                 wind_sway: Sway::Full,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
             // The whole streamed world, meshed block for block to its edge.
             // `lod_distance_chunks: 0` is the simplification off, which is
@@ -2156,6 +2179,7 @@ impl Preset {
                 relief_chunks: 8,
                 grass_density: Density::Lush,
                 wind_sway: Sway::Full,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
         }
     }
@@ -2224,6 +2248,7 @@ impl ClientSettings {
             relief_chunks: self.relief_chunks,
             grass_density: self.grass_density,
             wind_sway: self.wind_sway,
+            curvature: self.curvature,
         }
     }
 
@@ -2259,6 +2284,7 @@ impl ClientSettings {
             relief_chunks,
             grass_density,
             wind_sway,
+            curvature,
         } = graphics;
         self.render_distance_chunks = render_distance_chunks;
         self.resolution_scale = resolution_scale;
@@ -2282,6 +2308,7 @@ impl ClientSettings {
         self.relief_chunks = relief_chunks;
         self.grass_density = grass_density;
         self.wind_sway = wind_sway;
+        self.curvature = curvature;
     }
 }
 
@@ -2349,6 +2376,10 @@ impl ClientSettings {
             // ...and at which scale: an old world keeps the one its
             // buildings stand on.
             world_scale: world.scale,
+            // ...and, on a planet, how long its lap is.
+            world_planet: world.planet,
+            // ...and how often its ground moves, which the form asked.
+            ground_events: world.ground_events,
             max_players: 4,
             // **Eight times what a shared server sends.**
             //
@@ -2910,6 +2941,8 @@ mod tests {
             preset: primitive_shared::worldgen::Preset::Normal,
             zone: primitive_shared::worldgen::Zone::Temperate,
             scale: primitive_shared::worldgen::Scale::Earth,
+            planet: primitive_shared::worldgen::PlanetSize::default(),
+            ground_events: primitive_shared::upheaval::Frequency::Rare,
             world_time: None,
             bytes: 0,
             directory: std::path::PathBuf::from("saves/test"),

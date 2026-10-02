@@ -602,7 +602,28 @@ pub type PlayerId = u64;
 /// because 58 is what 1.5.2 shipped speaking, and a 1.5.2 server handed an
 /// `Uproot` would read a variant it has never heard of and drop the client
 /// with a plant half out of the ground.
-pub const PROTOCOL_VERSION: u32 = 59;
+///
+/// **v60 is the sealed connection and the door with a lock on it**, and it
+/// is a bump although no release speaks 59, for a reason no other bump in
+/// this list has had: it is not a message an old side fails to read, it is
+/// *every* message after the second. Everything past the handshake is
+/// sealed (`secure`), which a 59 client could not open whatever it tried --
+/// so the two must part at `Hello`, in plain words. That is why `Hello`
+/// keeps its place and its fields, why `Rejected` and
+/// `DisconnectReason::ProtocolMismatch` keep theirs, and why everything new
+/// is appended: a 59 client says `Hello`, reads a plain `Rejected` back and
+/// tells its player the server is newer, exactly as it would have for any
+/// other bump. And a 60 client at a 59 server is refused by the version
+/// before the 59 server reads the handshake frame behind it.
+///
+/// Appended with it: `ClientMessage::Handshake` and `Login` (who this is,
+/// the server's password and the device key, sealed), the server's windows
+/// (`OpenForm`, `UpdateForm`, `CloseForm` out, `FormSubmit` and
+/// `FormClosed` back -- see `form`), `ServerMessage::DeviceKey`, and three
+/// reasons at the end of `DisconnectReason`. `Hello::username` is sent
+/// empty now: the name rides in `Login`, so a listener on the wire does not
+/// learn who is joining.
+pub const PROTOCOL_VERSION: u32 = 60;
 
 /// What kind of container a screen is showing.
 ///
@@ -629,6 +650,11 @@ pub enum ContainerKind {
     /// nothing: the bags go where the horse goes. Appended, so it rides
     /// fifty-seven's bump.
     Saddlebags,
+    /// **A cache opened in its hole** (`cache`): a hide bundle or a lidded
+    /// pot, `slots` squares of a chest's rules. The count travels because the
+    /// two holders differ in nothing else a screen draws. Appended on
+    /// fifty-nine, which no build has shipped.
+    Cache { slots: u8 },
 }
 
 /// What a hearth is doing, for the screen that is watching it.
@@ -1565,6 +1591,18 @@ pub enum DisconnectReason {
     RateLimited,
     ServerShutdown,
     Other(String),
+    // ---- sixty, appended: an old client never reads these (it is refused
+    // by version first), but their places are on the wire all the same ----
+    /// The server has a password of its own and this was not it -- or there
+    /// was none. Two answers in one variant because the client does one
+    /// thing with both, which is ask; `wrong` only decides the words.
+    ServerPassword { wrong: bool },
+    /// The server wants to know who this is and nobody told it in time:
+    /// the login window was left unanswered, or there is nothing on the
+    /// server able to ask. See `primitive_server::net::gate`.
+    NotVerified,
+    /// Too many wrong passwords in a row; the door stays shut this long.
+    TooManyAttempts { wait_secs: u32 },
 }
 
 impl std::fmt::Display for DisconnectReason {
@@ -1580,6 +1618,18 @@ impl std::fmt::Display for DisconnectReason {
             DisconnectReason::RateLimited => write!(f, "too many requests"),
             DisconnectReason::ServerShutdown => write!(f, "server shutting down"),
             DisconnectReason::Other(d) => write!(f, "{d}"),
+            DisconnectReason::ServerPassword { wrong: false } => {
+                write!(f, "this server asks for a password")
+            }
+            DisconnectReason::ServerPassword { wrong: true } => {
+                write!(f, "that is not this server's password")
+            }
+            DisconnectReason::NotVerified => {
+                write!(f, "the server did not let you in: nobody answered its login window in time")
+            }
+            DisconnectReason::TooManyAttempts { wait_secs } => {
+                write!(f, "too many wrong passwords; try again in {wait_secs} s")
+            }
         }
     }
 }
@@ -2387,6 +2437,38 @@ pub enum ClientMessage {
     BreakSeal {
         slot: u8,
     },
+    // ---- sixty: the sealed connection and the door. See `secure` and
+    // `PROTOCOL_VERSION`'s sixty. ----
+    /// The client's half of the Noise handshake, right behind `Hello` and
+    /// still in plain: the only message after `Hello` that is.
+    Handshake(Vec<u8>),
+    /// Who this is, once the connection is sealed. The first sealed
+    /// message, and the only one the server reads before it decides
+    /// whether to let anybody in.
+    ///
+    /// Empty strings rather than `Option`s for the two secrets: "none" and
+    /// "empty" are the same answer to "what is the password", and a client
+    /// that sent `Some("")` would otherwise be a third case to get wrong.
+    Login {
+        username: String,
+        /// The server's own password (`server_password` in its settings).
+        server_password: String,
+        /// The key this device was handed after its last password login
+        /// on this server, for this name (`ServerMessage::DeviceKey`).
+        device_key: String,
+    },
+    /// The player sent a server's window: which button (`None` when the
+    /// window was sent another way, the Enter key in a field), and what
+    /// was in every element, in the window's order. See `form`.
+    FormSubmit {
+        id: crate::form::FormId,
+        button: Option<u16>,
+        values: Vec<crate::form::FormValue>,
+    },
+    /// The player closed a server's window without sending it.
+    FormClosed {
+        id: crate::form::FormId,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -2428,6 +2510,13 @@ pub enum ServerMessage {
         /// moving smoothly between `TimeSync` messages instead of
         /// stepping it every two seconds.
         day_length_seconds: f32,
+        /// How big the planet is, or `None` for a world that is not one,
+        /// for the scale's reason: the client's generator closes its fields
+        /// round the lap, and its copy of where the date line is
+        /// (`primitive_shared::wrap`) is what it moves every position the
+        /// server sends to the copy beside its player with. Appended, on
+        /// fifty-nine, which no release speaks.
+        planet: Option<crate::worldgen::PlanetSize>,
     },
     /// The answer to `ClientMessage::AmIAnOperator`.
     ///
@@ -3231,6 +3320,295 @@ pub enum ServerMessage {
         z: f32,
         into: u8,
     },
+    /// **The ground moved, or is about to** (`upheaval::Told`): a slope's
+    /// pebbles and the slide after them, the dust off a sagging roof and the
+    /// fall, a quake's rumble and its shaking. Sent to everybody within
+    /// earshot of it (`upheaval::Kind::heard_within`) with the strength *they*
+    /// feel, so two players at one quake feel it from two places and see the
+    /// same blocks move.
+    ///
+    /// The noise and the shaking only, on `Lightning`'s terms: what moved
+    /// arrives as block changes and falling blocks by the paths every edit
+    /// takes. Appended; fifty-nine never shipped, so it rides with the
+    /// door in sixty.
+    Upheaval {
+        told: crate::upheaval::Told,
+    },
+    // ---- sixty: the sealed connection and the door. See `secure` and
+    // `PROTOCOL_VERSION`'s sixty. ----
+    /// The server's half of the Noise handshake, in plain: its fresh key
+    /// and its permanent one, which the client remembers it by.
+    Handshake(Vec<u8>),
+    /// Open a window on the player's screen. One window at a time: a second
+    /// `OpenForm` replaces the first, which the server counts as closed.
+    ///
+    /// **May arrive before `Welcome`**, which is where a login window is:
+    /// the player has not been let into the world yet, and the client draws
+    /// the window over its connecting screen. See `form` for what a window
+    /// may hold and why the client lays it out rather than the server.
+    OpenForm {
+        id: crate::form::FormId,
+        title: String,
+        elements: Vec<crate::form::FormElement>,
+    },
+    /// The open window, changed -- a "wrong password" line added above the
+    /// box. What the player typed survives where the element is the same
+    /// kind with the same label, except in a password box, which is
+    /// emptied: the password that was refused is the one thing they should
+    /// not have to delete by hand.
+    UpdateForm {
+        id: crate::form::FormId,
+        elements: Vec<crate::form::FormElement>,
+    },
+    /// Close the window, if it is still the one open.
+    CloseForm {
+        id: crate::form::FormId,
+    },
+    /// This device's key for the name it logged in as, handed out after a
+    /// password login. The client keeps it (`net::trust`) and sends it in
+    /// the next `Login`, which then needs no password. Hex.
+    DeviceKey {
+        key: String,
+    },
+}
+
+impl ClientMessage {
+    /// Every world position and block a client names, taken into the one
+    /// range the server keeps x in (`crate::wrap`). The first thing the
+    /// server does with a message, before anything reads it: a chest opened
+    /// a lap east of the range is the chest in the range.
+    ///
+    /// **Every variant is named**, the positional ones and the rest, so a
+    /// variant added without deciding how its x closes is a compile error
+    /// here rather than a chest that is two chests on a planet. The raft's
+    /// `Deck` is in the raft's own frame, not the world's, and stays as it
+    /// came; an `aim` is a direction.
+    pub fn wrap_into(&mut self, wrap: crate::wrap::Wrap) {
+        if !wrap.is_planet() {
+            return;
+        }
+        match self {
+            ClientMessage::RequestChunk(pos) => pos.x = wrap.wrap_chunk(pos.x),
+            ClientMessage::RequestChunks(positions) => {
+                for pos in positions {
+                    pos.x = wrap.wrap_chunk(pos.x);
+                }
+            }
+            ClientMessage::UpdateTransform { x, .. } => *x = wrap.wrap(*x),
+            ClientMessage::SetBlock { global_x, .. }
+            | ClientMessage::OpenChest { global_x, .. }
+            | ClientMessage::UseBlock { global_x, .. }
+            | ClientMessage::PileLog { global_x, .. }
+            | ClientMessage::SetDown { global_x, .. }
+            | ClientMessage::OpenStation { global_x, .. }
+            | ClientMessage::Dig { global_x, .. }
+            | ClientMessage::Build { global_x, .. }
+            | ClientMessage::Blaze { global_x, .. }
+            | ClientMessage::NameMark { global_x, .. }
+            | ClientMessage::ForgetMark { global_x, .. }
+            | ClientMessage::Uproot { global_x, .. } => *global_x = wrap.wrap_block(*global_x),
+            ClientMessage::Hello { .. }
+            | ClientMessage::Chat(_)
+            | ClientMessage::AmIAnOperator
+            | ClientMessage::Pong { .. }
+            | ClientMessage::MoveSlots { .. }
+            | ClientMessage::SplitSlot { .. }
+            | ClientMessage::QuickMoveSlot { .. }
+            | ClientMessage::SortInventory
+            | ClientMessage::SortChest
+            | ClientMessage::DropSlot { .. }
+            | ClientMessage::Craft { .. }
+            | ClientMessage::SelectSlot { .. }
+            | ClientMessage::CloseChest
+            | ClientMessage::ChestMove { .. }
+            | ClientMessage::ChestBulkMove { .. }
+            | ClientMessage::ChestQuickMove { .. }
+            | ClientMessage::Attack { .. }
+            | ClientMessage::AttackEntity { .. }
+            | ClientMessage::Digging { .. }
+            | ClientMessage::Eat { .. }
+            | ClientMessage::TreatInjury { .. }
+            | ClientMessage::StandUp
+            | ClientMessage::Equip { .. }
+            | ClientMessage::Unequip { .. }
+            | ClientMessage::PourIntoJug { .. }
+            | ClientMessage::EmptyJug { .. }
+            | ClientMessage::TakeFromJug { .. }
+            | ClientMessage::Respawn
+            | ClientMessage::RequestExtensions
+            | ClientMessage::UseRaft { .. }
+            | ClientMessage::Row { .. }
+            | ClientMessage::Trim { .. }
+            | ClientMessage::Deck { .. }
+            | ClientMessage::ChestMoveKind { .. }
+            | ClientMessage::StationBegin { .. }
+            | ClientMessage::StationRun { .. }
+            | ClientMessage::CloseStation
+            | ClientMessage::CastLine { .. }
+            | ClientMessage::Strike
+            | ClientMessage::Reel { .. }
+            | ClientMessage::ReelIn
+            | ClientMessage::Disconnect
+            | ClientMessage::TendAnimal { .. }
+            | ClientMessage::StallOffer { .. }
+            | ClientMessage::StallBuy { .. }
+            | ClientMessage::Mount { .. }
+            | ClientMessage::Dismount
+            | ClientMessage::Rein { .. }
+            | ClientMessage::OpenBags { .. }
+            | ClientMessage::HelpUp { .. }
+            | ClientMessage::SplitSomeSlot { .. }
+            | ClientMessage::ChestMoveSome { .. }
+            | ClientMessage::TakeSomeFromJug { .. }
+            | ClientMessage::AttackAimed { .. }
+            | ClientMessage::AttackEntityAimed { .. }
+            | ClientMessage::WindUp
+            | ClientMessage::Guard { .. }
+            | ClientMessage::Draw { .. }
+            | ClientMessage::Loose { .. }
+            // Slots in the pack, not places in the world.
+            | ClientMessage::SealJug { .. }
+            | ClientMessage::BreakSeal { .. }
+            // The door and the server's windows: names, keys and fields.
+            | ClientMessage::Handshake(_)
+            | ClientMessage::Login { .. }
+            | ClientMessage::FormSubmit { .. }
+            | ClientMessage::FormClosed { .. } => {}
+        }
+    }
+}
+
+impl ServerMessage {
+    /// Every world position, block and chunk the server names, moved to the
+    /// copy nearest `x` -- the client's own player, as it walked (`crate::wrap`).
+    /// The first thing the client does with a message, before anything
+    /// reads it: an animal a block east of the date line is drawn a block
+    /// east of a player standing a block west of it, not forty thousand
+    /// kilometres west.
+    ///
+    /// **Every variant is named**, for `ClientMessage::wrap_into`'s reason.
+    /// Left in the server's range on purpose: the trail and the marks
+    /// (`Trail`), which the map keeps in that range and closes itself
+    /// (`logic::map` in the client); and `Welcome`, whose spawn is where the
+    /// client's own frame begins. `FishRise` and `ArrowStruck` are `f32` on
+    /// the wire: a ring on the water and the sound of a shaft hitting wood,
+    /// where two blocks of rounding at the far side of an Earth-sized lap
+    /// are nothing a player could place; they are moved as the rest are.
+    pub fn unwrap_near(&mut self, wrap: crate::wrap::Wrap, x: f64) {
+        if !wrap.is_planet() {
+            return;
+        }
+        let block = x.floor() as i32;
+        let chunk = block.div_euclid(crate::types::CHUNK_SIZE_X as i32);
+        let near_block = |global_x: &mut i32| *global_x = wrap.near_block(*global_x, block);
+        let near = |at: &mut f64| *at = wrap.near(*at, x);
+        match self {
+            ServerMessage::ChunkData(data) => {
+                let pos = wrap.near_chunk(data.pos.x, chunk);
+                if pos != data.pos.x {
+                    std::sync::Arc::make_mut(data).pos.x = pos;
+                }
+            }
+            ServerMessage::BlockUpdate(change) => near_block(&mut change.global_x),
+            ServerMessage::BlockUpdates(changes) => {
+                for change in changes {
+                    near_block(&mut change.global_x);
+                }
+            }
+            ServerMessage::Snapshot { states, .. } => {
+                for state in states {
+                    near(&mut state.x);
+                }
+            }
+            ServerMessage::Entities { states, .. } => {
+                for state in states {
+                    near(&mut state.x);
+                }
+            }
+            ServerMessage::PositionCorrection { x: at, .. } | ServerMessage::Respawned { x: at, .. } => near(at),
+            ServerMessage::Blood { at, .. }
+            | ServerMessage::Staked { at, .. }
+            | ServerMessage::Mounted { at, .. }
+            | ServerMessage::Lightning { at, .. } => near(&mut at.0),
+            ServerMessage::Posture { at, .. } => {
+                if let Some(at) = at {
+                    near(&mut at.0);
+                }
+            }
+            ServerMessage::ChestState { global_x, .. } | ServerMessage::StallOffers { global_x, .. } => near_block(global_x),
+            ServerMessage::BodyWorn { x: at, .. }
+            | ServerMessage::PitPottery { x: at, .. }
+            | ServerMessage::SetDownItem { x: at, .. }
+            | ServerMessage::ChestLid { x: at, .. } => near_block(at),
+            ServerMessage::Line { float, .. } => {
+                if let Some(float) = float {
+                    near_block(&mut float.0);
+                }
+            }
+            ServerMessage::Landmarks { spawn, bags } => {
+                near_block(&mut spawn.0);
+                for bag in bags {
+                    near_block(&mut bag.0);
+                }
+            }
+            ServerMessage::FishRise { x: at, .. } | ServerMessage::ArrowStruck { x: at, .. } => {
+                *at = wrap.near(f64::from(*at), x) as f32;
+            }
+            // The ground moving: where the slide, the sag or the quake is,
+            // for the dust, the pebbles and the sound -- beside the listener
+            // over the date line, or a quake a stride east of them shakes
+            // nothing because its dust is drawn a lap off.
+            ServerMessage::Upheaval { told } => {
+                told.at.0 = wrap.near(f64::from(told.at.0), x) as f32;
+            }
+            ServerMessage::Welcome { .. }
+            | ServerMessage::Trail { .. }
+            | ServerMessage::Operator { .. }
+            | ServerMessage::Rejected(_)
+            | ServerMessage::PlayerJoined { .. }
+            | ServerMessage::PlayerLeft { .. }
+            | ServerMessage::Chat { .. }
+            | ServerMessage::TimeSync { .. }
+            | ServerMessage::Flight { .. }
+            | ServerMessage::Ping { .. }
+            | ServerMessage::InventoryState { .. }
+            | ServerMessage::ChestClosed
+            | ServerMessage::Breath { .. }
+            | ServerMessage::Health { .. }
+            | ServerMessage::Nourishment { .. }
+            | ServerMessage::WeatherSync { .. }
+            | ServerMessage::Body { .. }
+            | ServerMessage::Injuries { .. }
+            | ServerMessage::Asleep { .. }
+            | ServerMessage::Oars { .. }
+            | ServerMessage::EquipmentState { .. }
+            | ServerMessage::Died { .. }
+            | ServerMessage::Kick(_)
+            | ServerMessage::Extensions(_)
+            | ServerMessage::Discovered { .. }
+            | ServerMessage::Error(_)
+            | ServerMessage::Smoke { .. }
+            | ServerMessage::PlayerPresent { .. }
+            | ServerMessage::StationOpen { .. }
+            | ServerMessage::StationBegun { .. }
+            | ServerMessage::StationResult { .. }
+            | ServerMessage::Caught { .. }
+            | ServerMessage::RackRefused { .. }
+            | ServerMessage::Shelter { .. }
+            | ServerMessage::StallRefused { .. }
+            | ServerMessage::Notice { .. }
+            | ServerMessage::Downed { .. }
+            | ServerMessage::Said { .. }
+            | ServerMessage::Struck { .. }
+            | ServerMessage::Flinch { .. }
+            // The door and the server's windows: no place in the world.
+            | ServerMessage::Handshake(_)
+            | ServerMessage::OpenForm { .. }
+            | ServerMessage::UpdateForm { .. }
+            | ServerMessage::CloseForm { .. }
+            | ServerMessage::DeviceKey { .. } => {}
+        }
+    }
 }
 
 /// Trims/sanitises a username before it's shown to other players or

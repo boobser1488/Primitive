@@ -28,9 +28,10 @@ use tokio::sync::mpsc;
 
 use primitive_shared::net::{read_message, write_frame, write_message, NetError};
 use primitive_shared::protocol::{
-    sanitize_chat, sanitize_username, BlockChange, ClientMessage, DisconnectReason, ServerMessage,
-    PROTOCOL_VERSION,
+    sanitize_chat, sanitize_username, BlockChange, ClientMessage, DisconnectReason, PlayerId,
+    ServerMessage, PROTOCOL_VERSION,
 };
+use primitive_shared::secure::{server_handshake, SecureReader, SecureWriter};
 use primitive_shared::inventory::Portion;
 use primitive_shared::types::{ChunkPos, Placement, BLOCK_AIR};
 
@@ -98,36 +99,36 @@ async fn run_connection(
     socket: TcpStream,
     addr: SocketAddr,
 ) -> Result<(), NetError> {
-    let (mut read_half, mut write_half) = socket.into_split();
+    let (mut read_half, mut plain_write_half) = socket.into_split();
+    let handshake_time = Duration::from_secs_f32(ctx.settings.handshake_timeout_secs);
 
-    // ---- handshake ----
+    // ---- hello, in plain ----
     // Bounded in time: a connection that opens and then says nothing must
     // not hold a slot indefinitely.
     let hello = tokio::time::timeout(
-        Duration::from_secs_f32(ctx.settings.handshake_timeout_secs),
+        handshake_time,
         read_message::<_, ClientMessage>(&mut read_half),
     )
     .await;
 
-    let (username, protocol_version) = match hello {
+    let protocol_version = match hello {
         Err(_) => {
             let _ = write_message(
-                &mut write_half,
+                &mut plain_write_half,
                 &ServerMessage::Rejected(DisconnectReason::Timeout),
             )
             .await;
             return Ok(());
         }
         Ok(Err(e)) => return Err(e),
-        Ok(Ok(ClientMessage::Hello {
-            protocol_version,
-            username,
-        })) => (username, protocol_version),
+        // The name in `Hello` is not read: since sixty it comes sealed, in
+        // `Login`. See `PROTOCOL_VERSION`'s sixty.
+        Ok(Ok(ClientMessage::Hello { protocol_version, .. })) => protocol_version,
         Ok(Ok(_)) => {
             // Anything before Hello is a protocol violation, not a
             // message to be helpfully interpreted.
             let _ = write_message(
-                &mut write_half,
+                &mut plain_write_half,
                 &ServerMessage::Rejected(DisconnectReason::Other(
                     "expected Hello as the first message".to_string(),
                 )),
@@ -137,9 +138,11 @@ async fn run_connection(
         }
     };
 
+    // In plain, so a client from before encryption reads it. See
+    // `primitive_shared::secure`.
     if protocol_version != PROTOCOL_VERSION {
         let _ = write_message(
-            &mut write_half,
+            &mut plain_write_half,
             &ServerMessage::Rejected(DisconnectReason::ProtocolMismatch {
                 server_version: PROTOCOL_VERSION,
             }),
@@ -148,8 +151,143 @@ async fn run_connection(
         return Ok(());
     }
 
+    // ---- the seal ----
+    let transport = match tokio::time::timeout(
+        handshake_time,
+        server_handshake(&mut read_half, &mut plain_write_half, &ctx.server_key),
+    )
+    .await
+    {
+        Ok(Ok(transport)) => transport,
+        Ok(Err(e)) => {
+            if ctx.options.logging {
+                eprintln!("[net] {addr} failed the secure handshake: {e}");
+            }
+            return Ok(());
+        }
+        Err(_) => return Ok(()),
+    };
+    let mut write_half = SecureWriter::new(plain_write_half, Arc::clone(&transport));
+
+    // ---- everything the client says, from here on, through one queue ----
+    //
+    // **A task of its own reading the socket, rather than the session
+    // reading it in place**, because the session now has two different
+    // things to wait for at once before the player is let in: what the
+    // client says, and what a plugin decides (`net::gate::Word`). Waiting
+    // for both with `select!` over a read in progress would drop the read
+    // whenever the plugin spoke first -- and a frame half read and dropped
+    // is a stream that has lost its place for good. Reading into a queue is
+    // the shape where nothing is ever half done: the queue's `recv` can be
+    // given up and asked again without losing a byte.
+    let (incoming_tx, mut incoming) = mpsc::channel::<Result<ClientMessage, NetError>>(64);
+    let reader = {
+        let mut sealed = SecureReader::new(read_half, transport);
+        tokio::spawn(async move {
+            loop {
+                let next = read_message::<_, ClientMessage>(&mut sealed).await;
+                let last = next.is_err();
+                if incoming_tx.send(next).await.is_err() || last {
+                    break;
+                }
+            }
+        })
+    };
+    // Whatever way this session ends, the reader goes with it.
+    struct StopReading(tokio::task::JoinHandle<()>);
+    impl Drop for StopReading {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _stop_reading = StopReading(reader);
+
+    // ---- who this is ----
+    let login = tokio::time::timeout(handshake_time, incoming.recv()).await;
+    let (username, server_password, device_key) = match login {
+        Ok(Some(Ok(ClientMessage::Login {
+            username,
+            server_password,
+            device_key,
+        }))) => (username, server_password, device_key),
+        Ok(Some(Err(e))) => return Err(e),
+        Ok(None) => return Ok(()),
+        Err(_) => {
+            refuse(&mut write_half, DisconnectReason::Timeout).await;
+            return Ok(());
+        }
+        Ok(Some(Ok(_))) => {
+            refuse(
+                &mut write_half,
+                DisconnectReason::Other("expected Login after the handshake".to_string()),
+            )
+            .await;
+            return Ok(());
+        }
+    };
+
+    // The server's own password, before anything about the name: a
+    // stranger without it learns nothing, not even whether a name is taken.
+    if let Some(stored) = ctx.server_password.clone() {
+        if server_password.is_empty() {
+            refuse(&mut write_half, DisconnectReason::ServerPassword { wrong: false }).await;
+            return Ok(());
+        }
+        // Slow on purpose (argon2), so off the runtime's own threads.
+        let credentials = Arc::clone(&ctx.credentials);
+        let ip = addr.ip();
+        let check = tokio::task::spawn_blocking(move || {
+            credentials.check_server_password(&stored, ip, &server_password)
+        })
+        .await
+        .unwrap_or(crate::logic::credentials::Check::Wrong);
+        use crate::logic::credentials::Check;
+        match check {
+            Check::Right => {}
+            Check::Wrong | Check::NoPassword => {
+                refuse(&mut write_half, DisconnectReason::ServerPassword { wrong: true }).await;
+                return Ok(());
+            }
+            Check::Shut(wait_secs) => {
+                refuse(&mut write_half, DisconnectReason::TooManyAttempts { wait_secs }).await;
+                return Ok(());
+            }
+        }
+    }
+
     let username = sanitize_username(&username);
+    // A name already in the world is refused at the door rather than after
+    // a login window: whoever is asking, the answer would be the same.
+    if ctx.registry.name_online(&username) {
+        refuse(
+            &mut write_half,
+            DisconnectReason::Other("that name is already logged in".to_string()),
+        )
+        .await;
+        return Ok(());
+    }
     let id = ctx.registry.allocate_id();
+
+    // ---- the door ----
+    //
+    // A device key from a password login lets its device straight in. A
+    // name with a password is held at the door whatever the server's
+    // settings say -- a password that a server stopped asking for would be
+    // a password that keeps nobody out. See `net::gate`.
+    let key_ok = !device_key.is_empty() && ctx.credentials.check_device_key(&username, &device_key);
+    if !key_ok && (crate::door_is_shut(&ctx) || ctx.credentials.has_password(&username)) {
+        match wait_at_door(&ctx, id, &username, addr, &mut incoming, &mut write_half).await? {
+            Door::Out => return Ok(()),
+            Door::In { by_password } => {
+                if by_password {
+                    // The device that just typed the password is given a
+                    // key, so it does not have to type it again.
+                    let key = ctx.credentials.issue_device_key(&username);
+                    write_message(&mut write_half, &ServerMessage::DeviceKey { key }).await?;
+                }
+            }
+        }
+    }
     let spawn = ctx.world.spawn_point();
 
     // Who this is, and what they had when they last left. A first visit
@@ -169,6 +307,9 @@ async fn run_connection(
     // is welded in place and dying does not help. See
     // `World::safe_position`.
     let start = ctx.world.safe_position(restored.position);
+    // In the server's range on a planet, whatever the profile said: a body
+    // saved before its x was taken round the lap is the same body.
+    let start = (ctx.world.wrap().wrap(start.0), start.1, start.2);
 
     let (tx, mut rx) = mpsc::channel::<Outgoing>(ctx.settings.outgoing_queue_capacity);
     let (chunk_tx, chunk_rx) = mpsc::channel::<ChunkPos>(ctx.settings.chunk_queue_capacity);
@@ -185,7 +326,8 @@ async fn run_connection(
             ctx.settings.anticheat.clone(),
             ctx.settings.view_distance_chunks,
             start,
-        ),
+        )
+        .with_wrap(ctx.world.wrap()),
     );
     player.uuid = Some(restored.uuid);
     {
@@ -255,6 +397,7 @@ async fn run_connection(
         time_of_day: ctx.clock.time_of_day(),
         world_days: ctx.clock.world_days(),
         day_length_seconds: ctx.settings.day_length_seconds,
+        planet: ctx.world.planet_size(),
     });
 
     // **A death the server never finished**, finished now: a body saved
@@ -398,7 +541,7 @@ async fn run_connection(
 
     // ---- reader, racing against any kick request ----
     let read_result = tokio::select! {
-        result = read_loop(Arc::clone(&ctx), Arc::clone(&handle), &mut read_half) => result,
+        result = read_loop(Arc::clone(&ctx), Arc::clone(&handle), &mut incoming) => result,
         reason = handle.kicked() => {
             if ctx.options.logging {
                 println!("[net] kicking {username} (#{id}): {reason}");
@@ -480,6 +623,209 @@ async fn run_connection(
     read_result
 }
 
+/// Says why, sealed, and lets the caller hang up. Best-effort: a client
+/// that has already gone is not owed an explanation.
+async fn refuse<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, reason: DisconnectReason) {
+    let _ = write_message(writer, &ServerMessage::Rejected(reason)).await;
+}
+
+/// How a wait at the door ended.
+enum Door {
+    In {
+        /// The core checked a password for this connection and it was
+        /// right -- the condition for handing the device a key.
+        by_password: bool,
+    },
+    Out,
+}
+
+/// The lobby: somebody who has said a name, held until a plugin lets them
+/// in, shows them out, or the clock runs out. See `net::gate` for why
+/// they are held here and not in the world.
+async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
+    ctx: &Arc<Context>,
+    id: PlayerId,
+    username: &str,
+    addr: SocketAddr,
+    incoming: &mut mpsc::Receiver<Result<ClientMessage, NetError>>,
+    writer: &mut W,
+) -> Result<Door, NetError> {
+    use crate::logic::plugins::Value;
+    use crate::net::gate::{allowed_before_entry, Word};
+
+    // Nobody to ask -- a name with a password on a server whose login
+    // plugin has been taken away. Waiting would only be a slower no.
+    if !crate::door_wants_a_plugin(ctx) {
+        if ctx.options.logging {
+            println!("[auth] {username} has a password and no plugin is here to ask for it");
+        }
+        refuse(writer, DisconnectReason::NotVerified).await;
+        return Ok(Door::Out);
+    }
+
+    let (pending, mut words) = ctx.gate.arrive(id, username.to_string(), addr);
+    // Off the door however this ends, error and early return included.
+    struct Leave<'a>(&'a crate::net::gate::Gate, PlayerId);
+    impl Drop for Leave<'_> {
+        fn drop(&mut self) {
+            self.0.leave(self.1);
+        }
+    }
+    let _leave = Leave(&ctx.gate, id);
+
+    if ctx.options.logging {
+        println!("[auth] {username} (#{id}) is at the door, from {addr}");
+    }
+    crate::fire_plugin_hook(
+        ctx,
+        "on_join_unverified",
+        vec![Value::Int(id as i64), Value::Text(username.to_string())],
+        None,
+    );
+
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_secs_f32(ctx.settings.verification_timeout_secs);
+    loop {
+        tokio::select! {
+            word = words.recv() => match word {
+                Some(Word::Send(message)) => write_message(writer, &message).await?,
+                Some(Word::Verified) => {
+                    if ctx.options.logging {
+                        println!("[auth] {username} (#{id}) is let in");
+                    }
+                    return Ok(Door::In {
+                        by_password: pending.password_ok.load(Ordering::Acquire),
+                    });
+                }
+                Some(Word::Refuse(reason)) => {
+                    if ctx.options.logging {
+                        println!("[auth] {username} (#{id}) is shown out: {reason}");
+                    }
+                    refuse(writer, reason).await;
+                    return Ok(Door::Out);
+                }
+                // `pending` holds the sender, so this cannot close first.
+                None => return Ok(Door::Out),
+            },
+            next = incoming.recv() => {
+                let message = match next {
+                    Some(Ok(message)) => message,
+                    Some(Err(_)) | None => return Ok(Door::Out),
+                };
+                if !allowed_before_entry(&message) {
+                    // Not an error and not a kick: a client may well have a
+                    // message in flight from before it saw the window. It
+                    // is simply not read.
+                    continue;
+                }
+                match message {
+                    ClientMessage::FormSubmit { id: form, button, values } => {
+                        answer_form(ctx, id, &pending.form, username, form, button, values);
+                    }
+                    ClientMessage::FormClosed { id: form } => {
+                        closed_form(ctx, id, &pending.form, form);
+                    }
+                    ClientMessage::Disconnect => return Ok(Door::Out),
+                    _ => {}
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                if ctx.options.logging {
+                    println!("[auth] {username} (#{id}) waited too long at the door");
+                }
+                refuse(writer, DisconnectReason::NotVerified).await;
+                return Ok(Door::Out);
+            }
+            _ = ctx.shutdown_requested() => {
+                refuse(writer, DisconnectReason::ServerShutdown).await;
+                return Ok(Door::Out);
+            }
+        }
+    }
+}
+
+/// An answer to a server's window, from anybody -- at the door or in the
+/// world. Checked against the window it claims to answer, logged with its
+/// passwords masked, and handed to the plugins.
+fn answer_form(
+    ctx: &Arc<Context>,
+    player: PlayerId,
+    slot: &std::sync::Mutex<crate::net::gate::FormSlot>,
+    username: &str,
+    form: String,
+    button: Option<u16>,
+    values: Vec<primitive_shared::form::FormValue>,
+) {
+    use crate::logic::plugins::Value;
+    use primitive_shared::form::{FormElement, FormValue, InputKind};
+    let answer = slot.lock().unwrap_or_else(|e| e.into_inner()).answer(form, button, values);
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(problem) => {
+            if ctx.options.logging {
+                println!("[forms] an answer from {username} was refused: {problem}");
+            }
+            return;
+        }
+    };
+    if ctx.options.logging {
+        // **The only way an answer is ever written down**, so that a server
+        // being debugged does not write its players' passwords into its log.
+        println!(
+            "[forms] {username} sent {:?}: {}",
+            answer.id,
+            primitive_shared::form::describe_values(&answer.elements, &answer.values)
+        );
+    }
+    let values: Vec<Value> = answer
+        .values
+        .into_iter()
+        .zip(&answer.elements)
+        .map(|(value, element)| match value {
+            FormValue::None => Value::Unit,
+            FormValue::Text(text) => match element {
+                FormElement::Input { kind: InputKind::Secret, .. } => Value::Secret(text),
+                _ => Value::Text(text),
+            },
+            FormValue::Bool(b) => Value::Bool(b),
+            FormValue::Number(n) => Value::Float(n as f64),
+            FormValue::Choice(c) => Value::Int(c as i64),
+        })
+        .collect();
+    crate::fire_plugin_hook(
+        ctx,
+        "on_form_submit",
+        vec![
+            Value::Int(player as i64),
+            Value::Text(answer.id),
+            Value::Int(answer.button.map_or(-1, |b| b as i64)),
+            Value::List(values),
+        ],
+        None,
+    );
+}
+
+/// The player closed a server's window without sending it.
+fn closed_form(
+    ctx: &Arc<Context>,
+    player: PlayerId,
+    slot: &std::sync::Mutex<crate::net::gate::FormSlot>,
+    form: String,
+) {
+    let was_open = slot.lock().unwrap_or_else(|e| e.into_inner()).closed_by_player(&form);
+    if was_open {
+        crate::fire_plugin_hook(
+            ctx,
+            "on_form_closed",
+            vec![
+                crate::logic::plugins::Value::Int(player as i64),
+                crate::logic::plugins::Value::Text(form),
+            ],
+            None,
+        );
+    }
+}
+
 /// What authority this connection's commands carry, by
 /// `commands::permission_for` -- the rule the chat path and the give
 /// menu's question both go through.
@@ -494,10 +840,19 @@ fn permission_of(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>) -> crate::logic
 async fn read_loop(
     ctx: Arc<Context>,
     handle: Arc<PlayerHandle>,
-    read_half: &mut tokio::net::tcp::OwnedReadHalf,
+    incoming: &mut mpsc::Receiver<Result<ClientMessage, NetError>>,
 ) -> Result<(), NetError> {
+    // **On a planet, every x a client names is taken into the server's own
+    // range at the door** (`primitive_shared::wrap`), before the rate limit,
+    // the anticheat or any handler reads it: a client walks on past the date
+    // line in numbers that keep growing, and the chest it opens there is the
+    // chest every other player opens at the same place.
+    let wrap = ctx.world.wrap();
     loop {
-        let msg: ClientMessage = match read_message(read_half).await {
+        let Some(next) = incoming.recv().await else {
+            return Ok(());
+        };
+        let mut msg: ClientMessage = match next {
             Ok(m) => m,
             Err(NetError::Io(e))
                 if matches!(
@@ -511,6 +866,7 @@ async fn read_loop(
             }
             Err(e) => return Err(e),
         };
+        msg.wrap_into(wrap);
 
         ctx.metrics.messages_in.fetch_add(1, Ordering::Relaxed);
         handle.touch();
@@ -656,6 +1012,20 @@ async fn read_loop(
                     && crate::logic::caches::buries_here(&ctx, (global_x, global_y, global_z), block_id)
                 {
                     crate::logic::caches::bury_from_hand(&ctx, &handle, (global_x, global_y, global_z), block_id);
+                    continue;
+                }
+
+                // **A bundle or a pot goes into a hole and nowhere else**
+                // (`cache`): standing on a floor it is a little chest that
+                // costs a hide, and the chest already exists. Before anything
+                // is spent, the way every refusal here is.
+                if primitive_shared::cache::is_holder(block_id)
+                    && !primitive_shared::cache::is_hole(|x, y, z| ctx.world.cached_block(x, y, z), (global_x, global_y, global_z))
+                {
+                    handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::CacheGoesInAHole });
+                    if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+                        handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
+                    }
                     continue;
                 }
 
@@ -1333,11 +1703,14 @@ async fn read_loop(
                 crate::drop_unheld_palm_crown(&ctx, (global_x, global_y, global_z));
 
                 // Sand above or at this cell may now be unsupported.
+                // The falling blocks let go before the mechanics are told:
+                // see `Context::upheaval` for the lock order and the hang it
+                // prevents.
                 {
                     let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
                     sim.on_block_changed(global_x, global_y, global_z);
-                    crate::notify_mechanics(&ctx, global_x, global_y, global_z);
                 }
+                crate::notify_mechanics(&ctx, global_x, global_y, global_z);
 
                 // Only players who actually have this chunk loaded, via
                 // the reverse index -- not a scan of every player -- and
@@ -1611,6 +1984,23 @@ async fn read_loop(
                     crate::logic::commands::Permission::Operator
                 );
                 handle.send(ServerMessage::Operator { yes });
+            }
+
+            // The handshake and the login happen once, before this loop.
+            // Saying either again is a client that has lost track of where
+            // it is, and the same nonsense a second `Hello` is.
+            ClientMessage::Handshake(_) | ClientMessage::Login { .. } => {
+                handle.request_kick(DisconnectReason::Other("duplicate handshake".to_string()));
+                return Ok(());
+            }
+
+            // A server's window, answered or closed in the world. The same
+            // path as at the door, against the player's own slot.
+            ClientMessage::FormSubmit { id, button, values } => {
+                answer_form(&ctx, handle.id, &handle.form, &handle.username, id, button, values);
+            }
+            ClientMessage::FormClosed { id } => {
+                closed_form(&ctx, handle.id, &handle.form, id);
             }
 
             ClientMessage::Chat(text) => {
@@ -2133,6 +2523,12 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::RequestExtensions
         | ClientMessage::Pong { .. }
         | ClientMessage::Disconnect
+        | ClientMessage::Handshake(_)
+        | ClientMessage::Login { .. }
+        // A server's window is not something a body does: a downed player
+        // can still answer one, the way they can still chat.
+        | ClientMessage::FormSubmit { .. }
+        | ClientMessage::FormClosed { .. }
         // The pack, and a chest or a corpse within reach: the bandage is
         // somewhere in there, and so is the coat. Crafting too -- a bandage
         // torn from cloth with twenty seconds left is the decision this
@@ -2603,14 +2999,19 @@ async fn chunk_pump(
                 state.position
             };
             let at = ChunkPos::from_world(px, pz);
+            let wrap = ctx.world.wrap();
             ctx.chunks.request_many(waiting.iter().map(|&pos| {
                 // Widened *before* the subtraction, not after. `pos` is
                 // the client's number, and `(pos.x - at.x) as i64`
                 // overflowed the i32 first and only then widened the
                 // wreckage -- a panic on this task in a debug build, and
                 // a nonsense sort key in release.
+                //
+                // East the short way round on a planet (`wrap::near_chunk`):
+                // the chunk just over the date line is next to the player,
+                // not a lap from them at the back of the queue.
                 let (dx, dz) = (
-                    pos.x as i64 - at.x as i64,
+                    wrap.near_chunk(pos.x, at.x) as i64 - at.x as i64,
                     pos.z as i64 - at.z as i64,
                 );
                 (pos, dx * dx + dz * dz)
@@ -2724,18 +3125,22 @@ async fn chunk_pump(
         if last_pruned_chunk != Some(player_chunk) {
             last_pruned_chunk = Some(player_chunk);
             let keep = ctx.settings.view_distance_chunks + 2;
+            // The short way round on a planet, for the sort's reason above:
+            // measured the long way, every chunk over the date line was a lap
+            // off and pruned the tick it was sent.
+            let wrap = ctx.world.wrap();
             // Requests for terrain the player has walked away from.
             // Dropped rather than served: the client stopped wanting
             // them the moment they left its own radius, and a pump that
             // kept a walking player's whole trail on its list would
             // spend every tick sending chunks nobody is going to draw.
-            waiting.retain(|pos| player_chunk.chebyshev_distance(*pos) <= keep);
+            waiting.retain(|pos| wrap.chunk_distance(player_chunk, *pos) <= keep);
             let stale: Vec<ChunkPos> = {
                 let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                 state
                     .loaded_chunks
                     .iter()
-                    .filter(|pos| player_chunk.chebyshev_distance(**pos) > keep)
+                    .filter(|pos| wrap.chunk_distance(player_chunk, **pos) > keep)
                     .copied()
                     .collect()
             };
