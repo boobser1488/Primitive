@@ -1144,6 +1144,11 @@ charred_planks = "fire/charred_planks.png"
 standing_torch = { all = "tools/torch_wad_resin.png", item = "tools/standing_torch.png" }
 standing_torch_lit = { all = "tools/torch_wad_lit.png", item = "tools/standing_torch.png" }
 standing_torch_out = { all = "tools/torch_wad_spent.png", item = "tools/standing_torch.png" }
+# A torch on a wall is the hand torch's head on a short stick
+# (`mesh::wall_torch_block`): its rows wear the head's own materials, so it
+# costs no layer, and its icon is the hand torch's.
+wall_torch = { all = "tools/torch_wad_lit.png", item = "tools/torch_lit.png" }
+wall_torch_out = { all = "tools/torch_wad_spent.png", item = "tools/torch_spent.png" }
 # Snow lying on a meadow: the snow's own picture, so no new layer.
 snow_cover = "terrain/snow.png"
 # Fallen leaves: brown leaves scattered on nothing, so the earth shows

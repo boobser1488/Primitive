@@ -237,6 +237,14 @@ impl Wildfire {
         true
     }
 
+    /// A torch put on a wall alight, with what its wad had left in the hand
+    /// (`types::BLOCK_WALL_TORCH`): set before the cell is adopted, so the
+    /// clock it gets is the torch's own and not a whole wad.
+    pub fn light_torch(&mut self, at: Cell, seconds: f32) {
+        self.torches.insert(at, seconds.max(0.05));
+        self.dirty = true;
+    }
+
     /// Scores the trunk at `at` for resin, if it is not still healing from
     /// the last time; says whether it bled.
     pub fn score_trunk(&mut self, at: Cell, heals_in: f32) -> bool {
@@ -289,9 +297,10 @@ impl Wildfire {
         for at in burnt_down {
             self.torches.remove(&at);
             self.dirty = true;
-            if world.block(at.0, at.1, at.2).map(block_kind) == Some(BLOCK_STANDING_TORCH_LIT) {
-                world.set(at.0, at.1, at.2, BLOCK_STANDING_TORCH_OUT);
-                out.changes.push(change(at, BLOCK_STANDING_TORCH_OUT));
+            // A pole's top, or a torch on a wall (`wildfire::burns_down`).
+            if let Some(out_block) = world.block(at.0, at.1, at.2).and_then(primitive_shared::wildfire::burns_down) {
+                world.set(at.0, at.1, at.2, out_block);
+                out.changes.push(change(at, out_block));
             }
         }
 
@@ -330,10 +339,10 @@ impl Wildfire {
                 }
                 _ => {}
             }
-            let lit_top = block_kind(block) == BLOCK_STANDING_TORCH_LIT;
+            let lit_top = primitive_shared::wildfire::burns_down(block).is_some();
             match (lit_top, self.torches.contains_key(&at)) {
                 (true, false) => {
-                    self.torches.insert(at, TORCH_SECONDS);
+                    self.torches.insert(at, primitive_shared::wildfire::whole_wad_seconds(block));
                     self.dirty = true;
                 }
                 (false, true) => {
@@ -999,6 +1008,35 @@ mod tests {
         assert_eq!(soot(world.get(0, 13, 0)), 1);
         assert_eq!(block_kind(world.get(0, 13, 0)), BLOCK_COBBLESTONE);
         assert_eq!(soot(world.get(1, 13, 0)), 0, "soot spread across the roof rather than over the fire");
+    }
+
+    #[test]
+    fn a_torch_on_a_wall_burns_what_its_wad_had_left_and_goes_out_facing_the_same_way() {
+        // The wall torch is the hand torch's wad on a wall (`types::
+        // BLOCK_WALL_TORCH`): it burns for what the hand left it, not for a
+        // fresh wad, and goes out where it is -- the same wall, the same way
+        // out of it. A torch adopted with no clock (a save from before the
+        // clock, a torch the generator might write) gets the hand torch's
+        // whole forty-five seconds, not a pole's twenty minutes.
+        use primitive_shared::types::{faced, Facing, BLOCK_WALL_TORCH, BLOCK_WALL_TORCH_OUT};
+        let world = camp();
+        let at = (3, 11, 3);
+        let lit = faced(BLOCK_WALL_TORCH, Facing::East);
+        world.put(at.0, at.1, at.2, lit);
+        let mut wildfire = Wildfire::new();
+        wildfire.light_torch(at, 10.0);
+        wildfire.on_block_changed(at.0, at.1, at.2);
+        run(&mut wildfire, &world, &[], &PLAYER, 8.0);
+        assert_eq!(world.get(at.0, at.1, at.2), lit, "the torch on the wall went out before its wad did");
+        run(&mut wildfire, &world, &[], &PLAYER, 4.0);
+        assert_eq!(world.get(at.0, at.1, at.2), faced(BLOCK_WALL_TORCH_OUT, Facing::East), "it did not go out on its wall, facing out of it");
+
+        let fresh = (5, 11, 5);
+        world.put(fresh.0, fresh.1, fresh.2, lit);
+        wildfire.on_block_changed(fresh.0, fresh.1, fresh.2);
+        run(&mut wildfire, &world, &[], &PLAYER, 1.0);
+        let left = wildfire.torch_seconds_left(fresh).expect("a lit wall torch was not adopted");
+        assert!(left <= primitive_shared::types::TORCH_SECONDS, "a wall torch was given {left} seconds, a pole's wad");
     }
 
     #[test]

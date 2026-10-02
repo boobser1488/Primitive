@@ -1697,6 +1697,18 @@ async fn read_loop(
                     }
                 }
 
+                // **A torch put on a wall burns on with what it had in the
+                // hand** (`types::BLOCK_WALL_TORCH`): the wear the placement
+                // spent is the fibre already gone, so the wall is not a way
+                // to a fresh wad.
+                if primitive_shared::types::block_kind(written) == primitive_shared::types::BLOCK_WALL_TORCH {
+                    let wear = primitive_shared::inventory::Stack::worn(spent_block, 1, spent_damage).wear();
+                    ctx.wildfire
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .light_torch((global_x, global_y, global_z), primitive_shared::wildfire::torch_seconds_from_wear(wear));
+                }
+
                 // **A tree comes down with its own base.** Before the
                 // sand, because felling *is* a set of block changes and
                 // everything that watches cells should hear about them

@@ -5292,6 +5292,13 @@ fn try_place_block(
             return;
         }
     }
+    // **A lit torch against the side of a block goes on the wall**
+    // (`types::on_a_wall`): the torch in the hand becomes the wall torch,
+    // and `placed` below turns it to face out of the face that was clicked.
+    // Anywhere else a torch is the item it was, and the line after this
+    // places nothing.
+    let block_id = primitive_shared::types::on_a_wall(block_id, (before.0 - hit.0, before.1 - hit.1, before.2 - hit.2))
+        .unwrap_or(block_id);
     // An item is not a block: there is no cell of the world that could
     // hold a handful of fibre. The server refuses this too, but doing
     // it here means right-clicking with one selected does nothing at

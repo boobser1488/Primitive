@@ -4036,8 +4036,19 @@ fn fs_shadow_plant(in: ShadowCutoutOutput) {
 // (`texture::held_to_coverage`), so the crown is no denser or thinner for
 // it. A fixed level because the depth pass has no screen to take a
 // derivative from.
+//
+// **Fire throws no shadow here either.** The entities go through this
+// caster, and a dropped lit torch or a hearth carried and set down brings
+// its flame with it (`mesh::torch_head`, `mesh::carried_model`): without the
+// test below the fire on a torch lying in the grass cast a shadow of itself
+// on the ground it was lighting. The same compare `fs_shadow_plant` makes;
+// leaves are never in the fire's run, so for them it is a compare that fails.
 @fragment
 fn fs_shadow_cutout(in: ShadowCutoutOutput) {
+    let first = u32(globals.anim.x);
+    if (in.tex_layer >= first && in.tex_layer < first + u32(globals.anim.w)) {
+        discard;
+    }
     let alpha = textureSampleLevel(block_textures, block_sampler, in.uv, i32(animated(in.tex_layer)), 1.0).a;
     if (alpha < ALPHA_CUTOFF) {
         discard;

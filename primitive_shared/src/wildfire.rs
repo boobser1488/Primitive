@@ -513,6 +513,39 @@ pub fn catch_threshold(fuel: Fuel, at: (i32, i32, i32)) -> f32 {
 /// a path lit in a storm is a path you did not have to walk in the dark.
 pub const TORCH_SECONDS: f32 = 1200.0;
 
+/// **What a burning torch in the world becomes when its wad is spent**, or
+/// `None` for anything that does not burn down on a clock: a standing torch's
+/// lit top goes out, and a torch on a wall goes out on the same wall, facing
+/// the same way.
+#[inline]
+pub fn burns_down(block: BlockId) -> Option<BlockId> {
+    match block_kind(block) {
+        BLOCK_STANDING_TORCH_LIT => Some(BLOCK_STANDING_TORCH_OUT),
+        crate::types::BLOCK_WALL_TORCH => Some((block & !crate::types::KIND_MASK) | crate::types::BLOCK_WALL_TORCH_OUT),
+        _ => None,
+    }
+}
+
+/// How long a burning torch in the world lasts from a whole wad: resin on a
+/// pole for `TORCH_SECONDS`, the hand torch's fibre on a wall for the hand
+/// torch's own forty-five (`types::TORCH_SECONDS`) -- one wad, one life,
+/// wherever it is burning.
+#[inline]
+pub fn whole_wad_seconds(block: BlockId) -> f32 {
+    if block_kind(block) == crate::types::BLOCK_WALL_TORCH {
+        crate::types::TORCH_SECONDS
+    } else {
+        TORCH_SECONDS
+    }
+}
+
+/// What a lit hand torch with this much wear has left to burn, in seconds:
+/// what it goes on burning for when it is put on a wall.
+#[inline]
+pub fn torch_seconds_from_wear(wear: u32) -> f32 {
+    crate::types::TORCH_LIFE.saturating_sub(wear) as f32 / 100.0
+}
+
 /// Is this either cell of a standing torch?
 #[inline]
 pub fn is_standing_torch(block: BlockId) -> bool {

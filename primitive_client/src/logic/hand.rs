@@ -1334,16 +1334,11 @@ impl Hand {
             let mut model = (Vec::new(), Vec::new());
             crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            // **A torch is held where its icon was held**: the model is laid
-            // out on the icon's own sixteen texels (`mesh::HAND_TORCH_FOOT`),
-            // so the icon's transform -- upright, lifted, a third again, and
-            // the swing every pose of it was tuned against -- puts the stick
-            // in the fist and the head where the player is used to it. The
-            // cell's 0..1 is the sprite's -0.5..0.5.
-            let sprite = primitive_shared::types::is_torch(block).then(|| models.and_then(|m| m.item_model(block))).flatten();
-            let transform = match sprite {
-                Some(sprite) => held_transform(group, block, sprite) * Mat4::from_translation(Vec3::splat(-0.5)),
-                None => {
+            // **A torch is held in the icon's grip, at a size of its own**
+            // (`torch_model_transform`).
+            let transform = match primitive_shared::types::is_torch(block) {
+                true => torch_model_transform(group),
+                false => {
                     group
                         * Mat4::from_translation(ITEM_CENTRE)
                         * Mat4::from_rotation_y(BLOCK_YAW)
@@ -2030,6 +2025,42 @@ fn held_lift(block: BlockId) -> f32 {
 
 const TORCH_LIFT: f32 = 0.22;
 
+/// **A torch held as its model**: the icon's grip -- the same yaw, roll and
+/// swing every tool is held with (`item_transform`) -- at a scale and a
+/// slide of its own. The model is laid out on the icon's sixteen texels
+/// (`mesh::HAND_TORCH_FOOT`), so the cell's 0..1 is the sprite's -0.5..0.5.
+///
+/// **Not `TORCH_SCALE` and `TORCH_LIFT`**, which size the icon. Through them
+/// the model covered half the frame (`what_torches_look_like`, `hand_*`):
+/// they were tuned to make a one-texel plate standing upright read as long
+/// as a diagonal axe, and the model is not a plate -- its head is four texels
+/// deep and its fire stands above the icon's top, nearer the eye than the
+/// plate ever was. So it is sized against the axe it sits beside in the hotbar:
+/// `a_torch_in_the_hand_takes_no_more_of_the_frame_than_an_axe` holds the
+/// torch's height on screen to the axe's and keeps its fire up and to the
+/// right, clear of the crosshair. Other players hold it through their own
+/// grip (`player_model::append_held_torch`), which this does not touch.
+pub fn torch_model_transform(group: Mat4) -> Mat4 {
+    item_transform(group * Mat4::from_translation(TORCH_MODEL_NUDGE), TORCH_MODEL_SCALE)
+        * Mat4::from_translation(TORCH_MODEL_SLIDE)
+        * Mat4::from_translation(Vec3::splat(-0.5))
+}
+
+/// The torch model's scale in the hand: three quarters of a tool's
+/// (`ITEM_SCALE`), which on screen is two thirds of the axe's height --
+/// the upright stick and its fire against the axe's corner-to-corner
+/// diagonal. Read off `where_a_held_torch_lands_at_each_size`.
+const TORCH_MODEL_SCALE: f32 = 0.6;
+/// ...how far it is slid up its own length (a whole picture is one), so the
+/// fire stands above the middle of the frame's height and the stick comes
+/// into the corner from below...
+const TORCH_MODEL_SLIDE: Vec3 = Vec3::new(0.0, 0.3, 0.0);
+/// ...and how far the grip is moved right, in view space, to stand the fire
+/// up and to the right of the crosshair and keep the torch from reaching
+/// further in than the axe: upright, the same grip leans the stick's top in
+/// toward the middle of the frame.
+const TORCH_MODEL_NUDGE: Vec3 = Vec3::new(0.14, 0.0, 0.0);
+
 /// The grip alone, without the slide `held_lift` adds.
 ///
 /// Still its own function because two things need the same angles and
@@ -2245,6 +2276,92 @@ mod tests {
 
     fn layers() -> FaceLayers {
         FaceLayers::empty_for_test()
+    }
+
+    /// Where these view-space points land on a 16:9 frame through the
+    /// hand's own projection (`renderer::HAND_FOV_Y`): the smallest and
+    /// largest corner in normalised device coordinates, x right, y up.
+    fn on_screen(points: impl Iterator<Item = Vec3>) -> (glam::Vec2, glam::Vec2) {
+        let projection = Mat4::perspective_rh(70f32.to_radians(), 16.0 / 9.0, 0.01, 4.0);
+        points.fold((glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN)), |(low, high), p| {
+            let ndc = projection.project_point3(p).truncate();
+            (low.min(ndc), high.max(ndc))
+        })
+    }
+
+    /// A box on the screen, smallest corner and largest.
+    type ScreenBox = (glam::Vec2, glam::Vec2);
+
+    /// The axe at rest in the hand, the lit torch's stick and head put
+    /// through `torch`, and the middle of its fire, on the screen: what
+    /// `a_torch_in_the_hand_takes_no_more_of_the_frame_than_an_axe` measures.
+    fn axe_and_torch(torch: Mat4) -> (ScreenBox, ScreenBox, glam::Vec2) {
+        use primitive_shared::types::{BLOCK_STONE_AXE, BLOCK_TORCH_LIT};
+        let group = Hand::new().group();
+        let bytes = crate::embedded::texture("tools/stone_axe.png").expect("the axe is in this build");
+        let axe = crate::engine::item_model::ItemModel::from_image(&image::load_from_memory(bytes).expect("a PNG").to_rgba8());
+        let (mut drawn, mut drawn_indices) = (Vec::new(), Vec::new());
+        axe.append_transformed(&mut drawn, &mut drawn_indices, held_transform(group, BLOCK_STONE_AXE, &axe), 0, 15, 0);
+        let axe_box = on_screen(drawn.iter().map(|v| Vec3::from_array(v.position)));
+        let layers = layers();
+        let (mut model, mut model_indices) = (Vec::new(), Vec::new());
+        assert!(crate::engine::mesh::carried_model(BLOCK_TORCH_LIT, &layers, &mut model, &mut model_indices));
+        let placed: Vec<Vec3> = model.iter().map(|v| torch.transform_point3(Vec3::from_array(v.position))).collect();
+        let first = layers.flame(0);
+        // The stick and the head: the fire is cards whose corners are mostly
+        // the empty margin of the drawing, so it is measured by its middle.
+        let torch_box = on_screen(
+            model
+                .iter()
+                .zip(placed.iter())
+                .filter(|(v, _)| !(first..first + crate::engine::texture::ANIMATED_LAYERS).contains(&v.tex_layer()))
+                .map(|(_, p)| *p),
+        );
+        let fire: Vec<glam::Vec2> = model
+            .iter()
+            .zip(placed.iter())
+            .filter(|(v, _)| (first..first + crate::engine::texture::ANIMATED_LAYERS).contains(&v.tex_layer()))
+            .map(|(_, p)| on_screen(std::iter::once(*p)).0)
+            .collect();
+        let fire = fire.iter().copied().sum::<glam::Vec2>() / fire.len() as f32;
+        (axe_box, torch_box, fire)
+    }
+
+    #[test]
+    fn a_torch_in_the_hand_takes_no_more_of_the_frame_than_an_axe() {
+        // **The report**: held as its model through the icon's size and
+        // slide, the torch covered half the frame -- photographed by
+        // `what_torches_look_like`, the fire filled the upper right from
+        // near the crosshair to the edge. So, measured on screen at rest:
+        // the torch stands no taller and reaches no further in than the axe
+        // it sits beside in the hotbar, and its fire is up and to the right
+        // of the middle, not on the crosshair.
+        let (axe, torch, fire) = axe_and_torch(torch_model_transform(Hand::new().group()));
+        let height = |b: ScreenBox| b.1.y - b.0.y;
+        assert!(
+            height(torch) <= height(axe) * 1.05,
+            "the torch stands {:.2} of the frame tall against the axe's {:.2}",
+            height(torch) / 2.0,
+            height(axe) / 2.0
+        );
+        assert!(torch.0.x >= axe.0.x - 0.02, "the torch reaches in to {:.2}, past the axe's {:.2}", torch.0.x, axe.0.x);
+        assert!(fire.x > 0.25 && fire.y > -0.1, "the fire sits at {fire:?}, not up and to the right");
+        assert!(fire.x < 0.95 && fire.y < 0.95, "the fire is off the frame at {fire:?}");
+    }
+
+    #[test]
+    #[ignore = "a tool: prints where a torch held at other scales and slides lands, against the axe"]
+    fn where_a_held_torch_lands_at_each_size() {
+        let group = Hand::new().group();
+        for scale in [0.5f32, 0.55, 0.6, 0.65, 0.7, ITEM_SCALE * 1.15] {
+            for slide in [0.0f32, 0.1, 0.2, 0.3] {
+                let transform = item_transform(group, scale)
+                    * Mat4::from_translation(Vec3::new(0.0, slide, 0.0))
+                    * Mat4::from_translation(Vec3::splat(-0.5));
+                let (axe, torch, fire) = axe_and_torch(transform);
+                println!("scale {scale:.3} slide {slide:.2}: torch {torch:?} axe {axe:?} fire {fire:?}");
+            }
+        }
     }
 
     /// A shirt is the same colour in the hand as it is in the pack.
