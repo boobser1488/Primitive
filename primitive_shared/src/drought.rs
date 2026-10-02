@@ -78,6 +78,22 @@ pub fn dryness(temperature: f32, humidity: f32) -> f32 {
     parched * (0.5 + 0.5 * warm)
 }
 
+/// How drought-prone a place is, knowing what the place is: `dryness`, and
+/// **nought on the ice sheet below freezing.**
+///
+/// The cap is the driest air the planet has -- the poles are deserts under
+/// the ice (`worldgen::planet::PLANET_RAIN_BY_LATITUDE`) -- so by the two
+/// numbers alone the sheet came out half as drought-prone as a steppe, and
+/// a dry spell over the world was a "drought" on a field of ice where
+/// nothing grows to wither and no water runs to fail. Nothing there dries
+/// out: what water there is, is frozen.
+pub fn dryness_in(biome: crate::worldgen::Biome, temperature: f32, humidity: f32) -> f32 {
+    if biome == crate::worldgen::Biome::IceSheet && temperature < crate::worldgen::CLIMATE_FREEZING {
+        return 0.0;
+    }
+    dryness(temperature, humidity)
+}
+
 /// A year's dry spell: when it starts, how long it runs, how strong it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spell {
@@ -297,6 +313,16 @@ impl Drought {
         }
     }
 
+    /// `severity` knowing what the place is: on the ice sheet below
+    /// freezing, none (`dryness_in`).
+    pub fn severity_in(&self, world_time: f32, biome: crate::worldgen::Biome, temperature: f32, humidity: f32) -> f32 {
+        match self.held {
+            Some(held) if held.is_finite() => held.clamp(0.0, 1.0),
+            Some(_) => 0.0,
+            None => severity(self.seed, world_time, dryness_in(biome, temperature, humidity)),
+        }
+    }
+
     /// Is the sky held dry? A held drought holds the sky with it when it is
     /// biting; a held zero lets it rain.
     pub fn sky_dry(&self, world_time: f32) -> bool {
@@ -319,6 +345,24 @@ mod tests {
 
     fn dry(place: (f32, f32)) -> f32 {
         dryness(place.0, place.1)
+    }
+
+    #[test]
+    fn nothing_dries_out_on_the_ice_sheet_below_freezing() {
+        use crate::worldgen::{Biome, CLIMATE_FREEZING};
+        // The cap's air: the coldest and nearly the driest the climate has.
+        let (cold, arid) = (CLIMATE_FREEZING - 0.2, 0.05);
+        assert!(dryness(cold, arid) > 0.3, "the place is not dry by its numbers, so this proves nothing");
+        assert_eq!(dryness_in(Biome::IceSheet, cold, arid), 0.0, "the ice sheet dries out");
+        // ...and only the frozen ice: the same numbers on a tundra are a dry
+        // place, and an ice sheet over freezing is not exempt.
+        assert_eq!(dryness_in(Biome::Tundra, cold, arid), dryness(cold, arid));
+        let thawed = CLIMATE_FREEZING + 0.05;
+        assert_eq!(dryness_in(Biome::IceSheet, thawed, arid), dryness(thawed, arid));
+        let drought = Drought { seed: 7, held: None };
+        for day in (0..2_000).map(|d| d as f32 * 0.5) {
+            assert_eq!(drought.severity_in(day, Biome::IceSheet, cold, arid), 0.0, "a drought bit the ice on day {day}");
+        }
     }
 
     #[test]
