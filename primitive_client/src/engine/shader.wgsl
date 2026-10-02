@@ -1667,6 +1667,14 @@ fn terrain_vertex(in: VertexInput) -> VertexOutput {
             f32((in.uv_cells >> FINE_V_SHIFT) & FINE_MASK),
         ) / FINE_UNITS;
     }
+    // **The top of a lip wears the meadow where it lies** (`mesh::WORLD_UV_BIT`):
+    // a sixteenth past its block, so the sixteenth of the picture past the
+    // block's edge, which no count of cells can say. An upward face reads a
+    // picture as x and z (`mesh::face_uv`), and `world` is off the frame's
+    // origin by whole blocks, so its fraction is the world's.
+    if ((in.uv_cells & (FINE_UV_BIT | WORLD_UV_BIT)) == WORLD_UV_BIT && (light & TRANSLUCENT_BIT) == 0u) {
+        uv = world.xz;
+    }
     if ((light & TRANSLUCENT_BIT) != 0u) {
         // **A face of water reads this word its own way**, because it has
         // three things to put in it and nothing else has: where it is in
@@ -1911,6 +1919,8 @@ const ROOTED_BIT: u32 = 8u;
 // Must match `mesh::CUT_UV_BIT`; handed on as `CUT_BIT`, with which way the
 // face runs (`CUT_ALONG_Z_BIT`: a face looking along x runs along z).
 const CUT_UV_BIT: u32 = 4194304u;
+// Must match `mesh::WORLD_UV_BIT`: an upward face sampled at its x and z.
+const WORLD_UV_BIT: u32 = 8388608u;
 const CUT_BIT: u32 = 16u;
 const CUT_ALONG_Z_BIT: u32 = 32u;
 
