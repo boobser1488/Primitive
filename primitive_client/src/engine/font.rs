@@ -86,11 +86,16 @@
 //! The owner asked for letters "more ancient and beautiful, neater, with
 //! ornament". The face is still this cell and this grid -- nothing above
 //! the font knows it changed -- but it is now set like a printed page:
-//! the arms of `E T F L Z Г Т Е` turn at their tips, upright stems stand
-//! on serifs (`H` on two feet, `N` with its heavy corner, `T` on a slab),
-//! ascenders carry the flag a pen leaves (`d`) and straight descenders end
+//! the arms of `E T F L Z Г Т Е` turn at their tips, a centre stem stands
+//! on a slab (`T`, `Т`), ascenders carry the flag a pen leaves (`d`) and straight descenders end
 //! in a foot (`p q р`). Counters, x-height and widths are untouched, which
-//! is what keeps it legible at `size::note()` on a phone.
+//! is what keeps it legible at `size::note()` on a phone. Edge stems get
+//! nothing: serifs there were tried and read `Н` as `И` (see
+//! `the_book_hand_keeps_confusable_letters_apart`).
+//!
+//! The *ornament* the owner asked for belongs in a display face for
+//! titles, on a bigger grid, where there is room for it -- not in the
+//! body face, which has to stay clean at the note size.
 //!
 //! `tools/draw_font.py` is the rule set that did it, run once over the
 //! sheet; the sheet is still the source. Rejected: an open-licence pixel
@@ -421,19 +426,60 @@ mod tests {
     }
 
     #[test]
-    fn the_book_hand_turns_the_arms_and_stands_the_stems_on_serifs() {
+    fn the_book_hand_turns_the_arms_and_stands_t_on_a_slab() {
         // The tips of the arms, in both alphabets alike.
         for c in ['E', 'Е', 'T', 'Т', 'F', 'Г'] {
             assert!(lit(c, 1, 4), "{c:?}'s top arm does not turn down at its tip");
         }
         assert!(lit('T', 1, 0) && lit('Т', 1, 0), "a T's bar turns down at both ends");
         assert!(lit('L', 5, 4) && lit('E', 5, 4), "a bottom arm turns up at its tip");
-        // Stems on feet.
-        assert!(lit('H', 6, 1) && lit('H', 6, 3), "H does not stand on serifs");
+        // A centre stem on a slab -- and no edge stem on anything: see
+        // the next test for why.
         assert!(lit('T', 6, 1) && lit('T', 6, 3), "T does not stand on a slab");
+        assert!(!lit('H', 6, 1) && !lit('Н', 6, 1), "H grew a foot into its counter");
         // A flagged ascender and footed descenders.
         assert!(lit('d', 0, 3), "d has no flag");
         assert!(lit('p', 8, 1) && lit('q', 8, 3), "a descender has no foot");
+    }
+
+    /// How many pixels tell two letters apart.
+    fn apart(a: char, b: char) -> u32 {
+        glyph(a).iter().zip(glyph(b).iter()).map(|(x, y)| (x ^ y).count_ones()).sum()
+    }
+
+    /// **The pairs a reader can mistake, each held at least as far apart
+    /// as the plain face had them.**
+    ///
+    /// The first cut of the book-hand put serifs on edge stems, and a
+    /// review at button size found `Н` reading as `И`, `N` as a broken
+    /// `И` and `Ы` closing into a blob: an ornament on a five-pixel letter
+    /// lands in the counter, and the counter is the letter. The floors
+    /// are the plain face's own distances -- an ornament may add to a
+    /// difference, never take from one. `Е`/`Ё` is the one pair allowed a
+    /// pixel closer: the arm's turned tip is on both, and the two dots
+    /// that make `Ё` stand clear above it.
+    #[test]
+    fn the_book_hand_keeps_confusable_letters_apart() {
+        for (a, b, floor) in [
+            ('Н', 'И', 4),
+            ('N', 'И', 5),
+            ('H', 'N', 5),
+            ('Ы', 'Ь', 9),
+            ('П', 'Л', 13),
+            ('Ш', 'Щ', 1),
+            ('O', 'Q', 5),
+            ('l', 'I', 1),
+            ('I', '1', 3),
+            ('l', '1', 2),
+            ('h', 'b', 4),
+            ('n', 'h', 2),
+            ('E', 'F', 4),
+            ('T', 'Г', 12),
+            ('Е', 'Ё', 6),
+        ] {
+            let d = apart(a, b);
+            assert!(d >= floor, "{a:?} and {b:?} are {d} pixels apart, closer than the plain face's {floor}");
+        }
     }
 
     #[test]

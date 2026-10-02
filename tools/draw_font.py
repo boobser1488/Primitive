@@ -19,7 +19,7 @@ edge has nowhere to go; inward ones fill the counter and turn `H` into a
 blot. What *does* fit, and what carries the flavour of a printed page,
 is the terminal: the arm of an `E`, `T`, `F`, `L`, `Z`, `Г`, `Т`, `Е`
 turned down or up at its tip, the way a chiselled or inked stroke ends.
-On the small letters, the tops of ascenders get the flag a pen leaves
+`T` stands on a slab. On the small letters, the tops of ascenders get the flag a pen leaves
 (`d`, `b`'s bowl side is a stem at the edge so it cannot), and
 descenders get a foot (`p`, `q`, `р`). Counters, x-height and every
 letter's width are untouched, so nothing gets harder to read at the
@@ -81,28 +81,21 @@ def capital_terminals(g):
         g[5][4] = True
 
 
-def stem_serifs(g, row, inside):
-    """The end of an upright stroke widened by a pixel towards the
-    letter's middle -- `H` stands on two feet, `N` gets its heavy corner.
+def slab_foot(g):
+    """A central stem (`T`, `Т`) stands on a slab at its foot.
 
-    `row` is the stroke's end (0 or 6) and `inside` the row next to it.
-    A serif is set only where it touches nothing but its own stem: the
-    pixel beside it on the same row and the one inside it must both be
-    clear, or the serif would fill a counter (`M`'s shoulders, `m`'s
-    middle stem) instead of finishing a stroke.
+    **The only stem serif left, and the reason is a review.** The first
+    cut also put feet and heads on the edge stems -- `H` on two feet,
+    `N` with a heavy corner -- and at button size `Н` read as `И`, `N`
+    as a broken `И`, and `Ы` closed up into a blob. A serif on a stem at
+    the edge of a five-pixel letter lands in the counter, and the counter
+    is what tells `Н` from `И`. A centre stem has air on both sides, so a
+    slab under it touches nothing. `the_book_hand_keeps_confusable_letters_apart`
+    holds every pair the review named.
     """
-    adds = []
-    for x, step in ((0, 1), (4, -1)):
-        beyond = inside + (inside - row)
-        if g[row][x] and g[inside][x] and g[beyond][x] and free(g, row, x + step) and free(g, inside, x + step) \
-                and free(g, row, x + 2 * step):
-            adds.append((row, x + step))
-    # A central stem (T, Т, Ф) stands on a slab at its foot.
-    if row == 6 and g[6][2] and g[5][2] and all(free(g, r, x) for r in (5, 6) for x in (1, 3)) \
+    if g[6][2] and g[5][2] and g[4][2] and all(free(g, r, x) for r in (5, 6) for x in (1, 3)) \
             and free(g, 6, 0) and free(g, 6, 4):
-        adds += [(6, 1), (6, 3)]
-    for y, x in adds:
-        g[y][x] = True
+        g[6][1] = g[6][3] = True
 
 
 def ascender_flag(g):
@@ -134,8 +127,7 @@ def restyle(im):
         g = read(im, i)
         if ch.isupper():
             capital_terminals(g)
-            stem_serifs(g, 0, 1)
-            stem_serifs(g, 6, 5)
+            slab_foot(g)
         else:
             ascender_flag(g)
             descender_foot(g)
