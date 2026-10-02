@@ -5,6 +5,9 @@ members = [
     "primitive_modapi",
     "primitive_server",
     "primitive_client",
+    # The interface editor: the game's own screens, and the style sheet
+    # they are drawn with, edited by pointing at them. See its README.
+    "primitive_ui_editor",
     # The worked example. In the workspace rather than beside it, so a
     # change to the mod API that breaks a mod breaks the *build* -- an
     # extension point exercised only by the code that implements it is an

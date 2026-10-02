@@ -58,6 +58,18 @@ mod logic;
 mod net;
 mod ui;
 
+/// What `primitive_ui_editor` reaches into: the screens as the game
+/// builds them (`ui::preview`) and the style sheet they are drawn with.
+/// A narrow door rather than `pub mod ui`, so the interface's internals
+/// stay free to change without a second crate noticing.
+pub mod editor_api {
+    pub use crate::engine::font::{glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
+    pub use crate::ui::lang::Language;
+    pub use crate::ui::preview;
+    pub use crate::ui::style;
+    pub use crate::ui::widgets::{Layout, Rect, FINGER};
+}
+
 mod crash;
 mod embedded;
 mod settings;

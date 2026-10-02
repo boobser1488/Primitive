@@ -132,8 +132,7 @@ impl Learning<'static> {
     /// each of them would be two lines of noise apiece. `'static`
     /// because the two values live in the test binary rather than on a
     /// caller's stack -- a function returning references to its own
-    /// locals cannot exist.
-    #[cfg(test)]
+    /// locals cannot exist. The interface editor's pack is this player.
     pub fn nothing_yet() -> Self {
         static NOTHING: std::sync::OnceLock<Discovered> = std::sync::OnceLock::new();
         static KEYS: std::sync::OnceLock<Keybinds> = std::sync::OnceLock::new();

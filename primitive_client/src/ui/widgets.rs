@@ -618,8 +618,8 @@ impl Piece {
     /// walks this list: a widget names the one piece it draws. What
     /// needs the whole run is the check that holds it against
     /// `texture::EXTRA_TEXTURES`, and the harness that turns a vertex
-    /// list back into pixels without a card.
-    #[cfg(test)]
+    /// list back into pixels without a card (`ui::preview`, which the
+    /// interface editor paints with).
     pub const ALL: [Piece; 17] = [
         Piece::Panel,
         Piece::Tray,
@@ -642,9 +642,8 @@ impl Piece {
 
     /// The file it is drawn in, under `assets/textures/`.
     ///
-    /// Test-only, like [`Piece::ALL`]: the game reaches its pictures by
-    /// layer, and the name is what a check and a snapshot need.
-    #[cfg(test)]
+    /// The game reaches its pictures by layer; the name is what a check,
+    /// a snapshot and the interface editor need.
     pub fn file(self) -> &'static str {
         crate::engine::texture::EXTRA_TEXTURES[crate::engine::texture::EXTRA_UI_SKIN + self as usize]
     }
@@ -957,8 +956,8 @@ impl Skin {
     /// For the harnesses that turn a vertex list back into pixels
     /// without a graphics card -- `ui::snapshot` and `dump_to_png` --
     /// which would otherwise draw every panel as the grey plate they
-    /// stand a block icon in.
-    #[cfg(test)]
+    /// stand a block icon in -- and for `ui::preview`, the interface
+    /// editor's painter.
     pub fn piece_of(self, layer: u32) -> Option<Piece> {
         let base = self.base?;
         let index = layer.checked_sub(base)? as usize;
@@ -1525,16 +1524,24 @@ pub fn tappable(desktop: f32) -> f32 {
 /// on several threads at once and a global would have one test's pretend
 /// phone answering another test's question.
 pub fn touch_layout() -> bool {
-    #[cfg(test)]
     if let Some(pretend) = PRETEND_TOUCH.with(std::cell::Cell::get) {
         return pretend;
     }
     crate::ui::lang::touch_primary()
 }
 
-#[cfg(test)]
+// Outside the tests too, since `primitive_ui_editor` has a phone/desktop
+// switch: a person checking a layout for a finger should not have to
+// restart the editor under `PRIMITIVE_TOUCH_UI`. Nothing in the game sets
+// it, so in the game it is one thread-local read that answers `None`.
 thread_local! {
     static PRETEND_TOUCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes this thread's layout functions answer for a finger (`Some(true)`),
+/// a pointer (`Some(false)`) or the platform (`None`). The editor's switch.
+pub fn pretend_touch(touch: Option<bool>) {
+    PRETEND_TOUCH.with(|cell| cell.set(touch));
 }
 
 /// Runs `body` with every layout function answering as a phone's would.
@@ -1719,6 +1726,12 @@ impl Layout {
             },
             touch: crate::ui::lang::touch_primary(),
         }
+    }
+
+    /// The same layout, for a finger or a pointer whatever the platform
+    /// says -- the interface editor's phone/desktop switch.
+    pub fn with_touch(self, touch: bool) -> Self {
+        Self { touch, ..self }
     }
 
     /// A desktop window with the scale left alone: the layout every

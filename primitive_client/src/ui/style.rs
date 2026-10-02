@@ -200,9 +200,7 @@ pub fn parse_hex(text: &str) -> Option<[f32; 4]> {
 }
 
 /// Linear RGBA to `"#rrggbb"` (or with alpha when it is not opaque).
-///
-/// Test-only until something writes a sheet back out.
-#[cfg(test)]
+/// What `primitive_ui_editor` writes a picked colour back out as.
 pub fn to_hex(colour: [f32; 4]) -> String {
     let [r, g, b, a] = colour;
     let mut text = format!("#{:02x}{:02x}{:02x}", to_srgb(r), to_srgb(g), to_srgb(b));
@@ -217,7 +215,6 @@ fn to_linear(byte: u8) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-#[cfg(test)]
 fn to_srgb(value: f32) -> u8 {
     let c = value.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
@@ -634,7 +631,22 @@ pub fn slug(debug: &str) -> String {
     let mut out = String::with_capacity(debug.len() + 8);
     let mut last_was_sep = true;
     let mut prev_lower = false;
-    for c in debug.chars() {
+    let mut chars = debug.chars().peekable();
+    while let Some(c) = chars.next() {
+        // A minus before a number is part of the identity: the settings
+        // screen's `<` and `>` are `Tweak(Language, -1)` and
+        // `Tweak(Language, 1)`, and read as punctuation the two became one
+        // id -- the interface editor moved both buttons when either was
+        // dragged. `m1` keeps them apart.
+        if c == '-' && chars.peek().is_some_and(char::is_ascii_digit) {
+            if !last_was_sep {
+                out.push('_');
+            }
+            out.push('m');
+            last_was_sep = false;
+            prev_lower = true;
+            continue;
+        }
         if c.is_ascii_alphanumeric() {
             if c.is_ascii_uppercase() && prev_lower && !last_was_sep {
                 out.push('_');
@@ -667,7 +679,17 @@ pub fn slug(debug: &str) -> String {
 /// cannot.
 pub fn place(local: &str, rect: Rect) -> Option<Rect> {
     let id = element_id(local);
-    match style().element.get(&id) {
+    let at = placed(&id, rect);
+    PLACES.with(|cell| {
+        if let Some(list) = cell.borrow_mut().as_mut() {
+            list.push(Placed { id, base: rect, at });
+        }
+    });
+    at
+}
+
+fn placed(id: &str, rect: Rect) -> Option<Rect> {
+    match style().element.get(id) {
         Some(o) if o.hidden => None,
         Some(o) => {
             let [dx, dy] = o.offset.unwrap_or([0.0, 0.0]);
@@ -681,6 +703,46 @@ pub fn place(local: &str, rect: Rect) -> Option<Rect> {
         }
         None => Some(rect),
     }
+}
+
+/// One element as a screen placed it: its id, the rectangle the screen
+/// asked for, and where the sheet put it (`None`: hidden).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub id: String,
+    pub base: Rect,
+    pub at: Option<Rect>,
+}
+
+thread_local! {
+    static PLACES: std::cell::RefCell<Option<Vec<Placed>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `body` and answers every element it placed, in order.
+///
+/// **What the interface editor selects with.** It is the list [`place`]
+/// itself answered -- not a second walk over the screen's layout -- so the
+/// rectangle the editor outlines and drags is by construction the one
+/// the screen drew and hit-tests. Rejected: asking each screen for a list
+/// of its elements, which would be a second description of the layout
+/// beside the one that draws it, and the first screen whose two
+/// descriptions disagreed would have the editor moving a button that is
+/// not there. A thread-local for the reason `while_recording_text` gives.
+pub fn while_recording_places<T>(body: impl FnOnce() -> T) -> (T, Vec<Placed>) {
+    /// The outer recording, put back even if `body` panics.
+    struct Restore(Option<Option<Vec<Placed>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(outer) = self.0.take() {
+                PLACES.with(|cell| *cell.borrow_mut() = outer);
+            }
+        }
+    }
+    let mut restore = Restore(Some(PLACES.with(|cell| cell.borrow_mut().replace(Vec::new()))));
+    let answer = body();
+    let outer = restore.0.take().unwrap_or(None);
+    let list = PLACES.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), outer)).unwrap_or_default();
+    (answer, list)
 }
 
 /// An element's text: its role's size and the colour it asked for, both
@@ -725,6 +787,8 @@ mod tests {
         assert_eq!(slug("OpenWorlds"), "open_worlds");
         assert_eq!(slug("SetLanguage(Russian)"), "set_language_russian");
         assert_eq!(slug("SelectWorld(3)"), "select_world_3");
+        assert_eq!(slug("Tweak(Language, -1)"), "tweak_language_m1");
+        assert_ne!(slug("Tweak(Language, -1)"), slug("Tweak(Language, 1)"), "a < and a > on one row are one id");
     }
 
     fn fixture_worlds() -> crate::logic::worlds::Worlds {
