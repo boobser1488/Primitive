@@ -690,6 +690,39 @@ impl Scenario {
         // body to be standing (or swimming, which several scenarios set
         // down into), and forget the corrections that waiting produced.
         // Corrections from here on are the scenario's own.
+        //
+        // **On the copy that was named, not merely the place.** The client
+        // takes every x the server sends to the copy nearest where its
+        // player *was* (`ServerMessage::unwrap_near`), and a teleport is no
+        // exception: on a planet, a place more than half a lap from the
+        // feet lands at the right spot on the globe but a lap from the
+        // number asked. That is the game working -- the client lives in a
+        // plane round its player -- but a scenario that then asks its
+        // client for the block at the number it named asks about a chunk a
+        // lap from the one it stands in, which the client is never sent.
+        // The date-line scenarios went red exactly so when worlds without a
+        // folder took the bounded landing search: it cut the small planet
+        // 1024 blocks further west, the line moved from 30720 to 33792 --
+        // past half a lap from the spawn -- and the walkway's first block
+        // was asked of a chunk the client held as -1987, not 2109. So a
+        // long way round is walked in hops of at most a quarter lap, each a
+        // real teleport, high in the air where nothing is in the way.
+        if let Some(lap) = self.net.wrap.circumference().map(f64::from) {
+            const SKY: f64 = (primitive_shared::types::CHUNK_SIZE_Y - 8) as f64;
+            loop {
+                let gap = feet.0 - self.player.position.x;
+                if gap.abs() <= lap / 4.0 {
+                    break;
+                }
+                let hop = DVec3::new(self.player.position.x + gap.signum() * lap / 4.0, SKY, feet.2);
+                let before = self.corrections.len();
+                self.expected_move = Some(hop);
+                self.server().teleport_named(&self.name, hop.x as f32, hop.y as f32, hop.z as f32);
+                let arrived = self.until(10.0, |s| s.expected_move.is_none());
+                assert!(arrived, "the hop to {hop:?} on the way to {feet:?} never came back");
+                self.corrections.truncate(before);
+            }
+        }
         let before = self.corrections.len();
         self.expected_move = Some(at);
         self.server().teleport_named(&self.name, feet.0 as f32, feet.1 as f32, feet.2 as f32);
