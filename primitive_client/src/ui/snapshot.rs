@@ -3060,6 +3060,36 @@ fn orbit_snapshot() {
             println!("[orbit] {path} ({} quads)", vertices.len() / 6);
         }
     }
+    // **The forming, stage by stage**, for a small planet and the Earth:
+    // nothing read, the first pass of `reveal_order` (a sixteenth of the
+    // rows), an eighth, a quarter, a half and all of it. The
+    // owner's "a brown ball, then a mess" was the first two of these.
+    for (size_name, forming_size) in [("small", PlanetSize::Small), ("earth", PlanetSize::Earth)] {
+        let planet = WorldGen::with_planet(seed, Preset::Normal, Zone::Temperate, Scale::Planet, forming_size)
+            .planet_overview(COLUMNS, ROWS)
+            .expect("a planet");
+        for rows in [0, ROWS / 16, ROWS / 8, ROWS / 4, ROWS / 2, ROWS] {
+            let mut o = Orbit::part_formed(0, forming_size, &planet, rows);
+            o.view = view;
+            o.clock = 9.0;
+            menu.orbit = Some(o);
+            menu.screen = crate::ui::menu::Screen::Orbit;
+            settings.language = Language::English;
+            let context = crate::ui::menu::MenuContext {
+                version: "1.5.0",
+                font,
+                settings: &settings,
+                worlds: &worlds,
+                background: backdrop(),
+                layout: snapshot_layout(),
+            };
+            let mut vertices = Vec::new();
+            menu.build_into(&context, &mut vertices);
+            let path = format!("{out}/orbit_forming_{size_name}_{rows:03}rows_{tag}.png");
+            write(&path, &vertices, font);
+            println!("[orbit] {path}");
+        }
+    }
     // **The load after the landing**: the planet still turning behind the
     // connecting screen, half formed, with a tip under it -- and the same
     // screen for a world with no planet to show, which is a tip under the
