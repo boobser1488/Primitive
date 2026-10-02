@@ -5410,13 +5410,17 @@ pub const BLOCKS: &[BlockDef] = &[
     // Three rows for one object at three points in its life. See
     // `types::BLOCK_TORCH` for why the spent one is its own id.
     //
-    // None of them is placeable, and that is a decision rather than an
-    // omission: a torch on a wall is a *light source in the world*, and
-    // light in the world is baked into the chunk light map, which is
-    // where every other lamp in this game lives. What was asked for is
-    // the other thing -- a light you carry -- and that one cannot be a
-    // block at all, because the map has no cell to put it in. See the
-    // held light in `shader.wgsl`.
+    // None of them is placeable *as itself*. It was once a decision that no
+    // torch went into the world at all: a torch on a wall is a light in the
+    // chunk light map, and what had been asked for was the other thing, a
+    // light you carry. The owner asked for the wall torch too ("настенный
+    // факел тоже делай"), and the light map was never the obstacle -- the
+    // standing torch already lives in it. So a *lit* torch put against the
+    // side of a block becomes `BLOCK_WALL_TORCH` (`types::on_a_wall`), a row
+    // of its own because a torch in a cell is a different object from one in
+    // a pack -- no opacity, a facing, a wall it hangs from -- and the hand
+    // torch rows stay items: a torch on a floor is still nothing, because
+    // the standing torch is the thing that stands.
     BlockDef {
         id: BLOCK_TORCH,
         name: "torch",
@@ -5510,6 +5514,73 @@ pub const BLOCKS: &[BlockDef] = &[
         foliage: false,
         orientable: false,
         faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    // **A torch on a wall** (`types::BLOCK_WALL_TORCH`): the bracket fungus's
+    // row nearly to the field -- held by the wall behind it (`support_at`),
+    // it lets the light past, nobody walks into it -- and alight it pours the
+    // hand torch's own twelve into the light map, the number written on
+    // `BLOCK_TORCH_LIT` as "a fact about the object". Taken off by hand,
+    // quickly, and what comes off is the stick: see the id for why.
+    BlockDef {
+        id: crate::types::BLOCK_WALL_TORCH,
+        name: "wall_torch",
+        shape: Shape::Cross,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 0,
+        emission: 12,
+        hardness: Some(0.15),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_TORCH_SPENT),
+        leaves_behind: None,
+        weight: 0.3,
+        stack: ONE,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        // Placeable as the block a lit torch becomes on a wall; nobody holds
+        // one, and `types::spends` asks for the lit torch in the hand.
+        placeable: true,
+        foliage: false,
+        orientable: false,
+        faces: true,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    // ...and burnt out on its wall.
+    BlockDef {
+        id: crate::types::BLOCK_WALL_TORCH_OUT,
+        name: "wall_torch_out",
+        shape: Shape::Cross,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 0,
+        emission: 0,
+        hardness: Some(0.15),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_TORCH_SPENT),
+        leaves_behind: None,
+        weight: 0.25,
+        stack: ONE,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: true,
         falls: false,
         container: false,
         turns: false,

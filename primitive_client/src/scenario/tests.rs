@@ -6270,3 +6270,75 @@ fn the_squirrel_the_turtle_the_snakes_and_the_ostrich_stand_for_their_picture() 
     photograph(&mut s, middle + DVec3::new(-8.0, 2.4, 0.5), middle, "animals/the_newcomers");
     assert!(s.entities.len() >= 9, "only {} of the nine were ever seen", s.entities.len());
 }
+
+#[test]
+fn a_torch_put_on_a_wall_burns_there_and_comes_down_with_the_wall() {
+    // **The wall torch, played**: the owner asked for one, and the thing a
+    // player does with it is put a lit torch on a wall, see the light, and
+    // later take the wall down. So: a lit torch in the hand, a right click
+    // on the side of a wall of planks -- the ordinary place action, the one
+    // a phone's button makes -- and the torch is on the wall facing out of
+    // it, its cell is lit, and it is drawn there; then the plank is broken
+    // through a real break and the torch comes down with it, the stick left
+    // on the ground. A click on a floor with the same torch puts nothing
+    // down: a torch on a floor is still nothing (the standing torch stands).
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let wall = (x0 + 2, GROUND + 2, z);
+    s.build(&[((wall.0, GROUND + 1, wall.2), t::BLOCK_PLANKS), (wall, t::BLOCK_PLANKS)]);
+    s.give(t::BLOCK_TORCH_LIT, 1);
+    s.select(t::BLOCK_TORCH_LIT);
+    s.seconds(0.3);
+
+    // The floor first: nothing happens, and the torch stays in the hand.
+    let floor = (x0 + 1, GROUND, z + 1);
+    s.look_at_face(floor, (0, 1, 0));
+    s.use_aimed();
+    s.seconds(0.5);
+    assert!(s.block((floor.0, floor.1 + 1, floor.2)).is_some_and(t::is_air), "a torch clicked on a floor was put down");
+    assert_eq!(s.inventory.count(t::BLOCK_TORCH_LIT), 1, "the torch left the hand for the floor");
+
+    // The wall's west face.
+    s.look_at_face(wall, (-1, 0, 0));
+    s.use_aimed();
+    let at = (wall.0 - 1, wall.1, wall.2);
+    assert!(
+        s.until(3.0, |s| s.block(at).is_some_and(t::is_wall_torch)),
+        "the torch did not go on the wall: {:?}",
+        s.block(at).map(t::block_name)
+    );
+    let torch = s.block(at).expect("checked above");
+    assert_eq!(t::block_kind(torch), t::BLOCK_WALL_TORCH, "it went on the wall but not alight");
+    let (dx, dy, dz) = t::support_at(torch);
+    assert_eq!((at.0 + dx, at.1 + dy, at.2 + dz), wall, "the torch is held by some other cell than its wall");
+    assert_eq!(s.inventory.count(t::BLOCK_TORCH_LIT), 0, "the torch went on the wall and stayed in the hand");
+    // Lit as the mesher lights it: the chunk's light worked out from the
+    // blocks the client holds, the torch's emission among them.
+    let lit = {
+        let mut light = primitive_shared::lighting::LightMap::new();
+        light.load_chunk(&s.chunks, ChunkPos::new(at.0.div_euclid(16), at.2.div_euclid(16)));
+        light.block(at.0, at.1, at.2)
+    };
+    assert!(lit >= 11, "the torch's cell is lit to {lit}, not by a torch");
+    let (lo, hi) = s.drawn_bounds(at, at).expect("the torch on the wall is not drawn");
+    assert!(hi[1] - lo[1] > 0.5, "the torch on the wall is drawn {} tall", hi[1] - lo[1]);
+
+    // The wall goes, and the torch with it.
+    s.give(t::BLOCK_COPPER_AXE, 1);
+    s.select(t::BLOCK_COPPER_AXE);
+    s.send(ClientMessage::SetBlock { global_x: wall.0, global_y: wall.1, global_z: wall.2, block_id: t::BLOCK_AIR });
+    assert!(
+        s.until(5.0, |s| s.block(at).is_some_and(t::is_air)),
+        "the torch outlived its wall: {:?}",
+        s.block(at).map(t::block_name)
+    );
+    assert!(
+        s.until(3.0, |s| s
+            .entities
+            .values()
+            .any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if t::block_kind(block) == t::BLOCK_TORCH_SPENT))),
+        "the torch came off the wall and left no stick behind"
+    );
+    no_corrections(&s);
+}

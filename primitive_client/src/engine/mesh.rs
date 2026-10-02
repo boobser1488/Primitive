@@ -1981,6 +1981,9 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
                 | t::BLOCK_CAIRN
                 // ...and a blaze is a shaving off one face of a trunk.
                 | t::BLOCK_BLAZE
+                // ...and a torch on a wall is a stick leaning out of it.
+                | t::BLOCK_WALL_TORCH
+                | t::BLOCK_WALL_TORCH_OUT
                 | t::BLOCK_JUG
                 | t::BLOCK_DRYING_RACK
                 | t::BLOCK_HIDE_FRAME
@@ -4075,6 +4078,21 @@ pub fn build_mesh(
                             model_light(cache, cell, y, cover_table),
                             vertices,
                             indices,
+                        );
+                        continue;
+                    }
+
+                    // **A torch on a wall leans out of it**, its fire on its
+                    // head: see `wall_torch_block`.
+                    if primitive_shared::types::is_wall_torch(id) {
+                        wall_torch_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                            sprites,
                         );
                         continue;
                     }
@@ -7918,8 +7936,8 @@ impl TorchHead {
         use primitive_shared::types as t;
         match t::block_kind(block) {
             t::BLOCK_TORCH => Some(TorchHead::Fibre),
-            t::BLOCK_TORCH_LIT | t::BLOCK_STANDING_TORCH_LIT => Some(TorchHead::Lit),
-            t::BLOCK_TORCH_SPENT | t::BLOCK_STANDING_TORCH_OUT => Some(TorchHead::Spent),
+            t::BLOCK_TORCH_LIT | t::BLOCK_STANDING_TORCH_LIT | t::BLOCK_WALL_TORCH => Some(TorchHead::Lit),
+            t::BLOCK_TORCH_SPENT | t::BLOCK_STANDING_TORCH_OUT | t::BLOCK_WALL_TORCH_OUT => Some(TorchHead::Spent),
             t::BLOCK_STANDING_TORCH => Some(TorchHead::Resin),
             _ => None,
         }
@@ -8061,6 +8079,68 @@ fn standing_torch_model(
         torch_head([0.0, 1.0, 0.0], head, textures, light, vertices, indices, &mut flames);
     }
     indices.extend(flames);
+}
+
+// ---- the torch on a wall ----
+
+/// How far a torch on a wall leans out of it: a sixteenth of a turn, a
+/// little under twenty-three degrees. Upright it is a torch glued flat to
+/// the stone with its fire licking the wall; much further out and the stick
+/// is a shelf with a fire on its end. This is the lean of a torch pushed
+/// into a ring or a crack, which is what a wall offers a stick.
+pub(crate) const WALL_TORCH_LEAN: f32 = std::f32::consts::PI / 8.0;
+/// How much stick shows under the head on a wall, in sixteenths: the end
+/// that is in the wall's crack is the rest of it. Three keeps the head and
+/// the fire in the cell whose light they are (`a_torch_on_a_wall_burns_in_its_own_cell`).
+const WALL_TORCH_STICK: f32 = 3.0;
+
+/// **A torch on a wall** (`types::BLOCK_WALL_TORCH`): the hand torch's own
+/// stick and head (`torch_head`) leaning out of the wall behind the cell,
+/// its foot on the wall's face. Written against the north wall (z nought)
+/// and turned by the block's facing, as a blaze and a bracket are; the wall
+/// is the one `types::support_at` names, so the torch is drawn on the wall
+/// that holds it up.
+///
+/// **Built upright and leaned by a matrix**, through `place_carried` -- the
+/// same arithmetic that holds a torch in a hand or lays one on the grass, so
+/// a leaning box keeps its winding and is lit as the face it has become, and
+/// the fire's cards keep their light as fire. The boxes go to `indices` and
+/// the fire to `flames`, the cut-out pass, as on a pole.
+///
+/// **The foot touches the wall and does not go into it**: the stick's back
+/// lower edge is put on the wall's plane, which is `cos(lean)` of half the
+/// stick's thickness out from the axis (`a_torch_on_a_wall_touches_its_wall`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wall_torch_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    flames: &mut Vec<u32>,
+) {
+    let Some(head) = TorchHead::of(block) else {
+        return;
+    };
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let bark = textures.layer_for_face(primitive_shared::types::BLOCK_LOG, 2);
+    let (mut model, mut solid, mut fire) = (Vec::new(), Vec::new(), Vec::new());
+    push_box_open([0.0; 3], [7.0, 0.0, 7.0], [9.0, WALL_TORCH_STICK, 9.0], 0, bark, true, sky, block_light, 1, &mut model, &mut solid);
+    torch_head([0.0, WALL_TORCH_STICK * T, 0.0], head, textures, light, &mut model, &mut solid, &mut fire);
+    let quarters = primitive_shared::types::block_facing(block).quarters();
+    let centre = glam::Vec3::new(0.5, 0.0, 0.5);
+    let transform = glam::Mat4::from_translation(glam::Vec3::from_array(at) + centre)
+        * glam::Mat4::from_rotation_y(quarters as f32 * std::f32::consts::FRAC_PI_2)
+        * glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.0, WALL_TORCH_LEAN.cos() * T - 0.5))
+        * glam::Mat4::from_rotation_x(WALL_TORCH_LEAN)
+        * glam::Mat4::from_translation(-centre);
+    let solid_count = solid.len();
+    let mut placed = Vec::with_capacity(solid_count + fire.len());
+    solid.extend(fire);
+    place_carried(&model, &solid, transform, (sky, block_light), vertices, &mut placed);
+    indices.extend_from_slice(&placed[..solid_count]);
+    flames.extend_from_slice(&placed[solid_count..]);
 }
 
 // ---- the door ----
@@ -12160,8 +12240,11 @@ mod frontier_tests {
         }
         // A torch's fire is two cards, a sprite as the hearth's is, and not
         // boxes: the box rules are asked of the rest of it.
+        // A torch on a wall leans, so its faces are not on the axes these
+        // tests hold boxes to: `a_torch_on_a_wall_touches_its_wall` and
+        // `every_face_of_a_leaning_torch_is_lit_as_the_way_it_faces` are its.
         let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        for (name, vertices, _) in every_torch() {
+        for (name, vertices, _) in every_torch().into_iter().filter(|(name, _, _)| !name.starts_with("wall_torch")) {
             let boxes = vertices.chunks_exact(4).filter(|q| !is_fire(&layers, q)).flatten().copied().collect();
             models.push((name, boxes));
         }
@@ -12185,6 +12268,14 @@ mod frontier_tests {
             standing_torch_block([0.0; 3], block, &layers, 0x0F, &mut v, &mut i, &mut flames);
             i.extend(flames);
             out.push((format!("{} in the world", t::block_name(block)), v, i));
+        }
+        for block in [t::BLOCK_WALL_TORCH, t::BLOCK_WALL_TORCH_OUT] {
+            for facing in [t::Facing::North, t::Facing::East, t::Facing::South, t::Facing::West] {
+                let (mut v, mut i, mut flames) = (Vec::new(), Vec::new(), Vec::new());
+                wall_torch_block([0.0; 3], t::faced(block, facing), &layers, 0x0F, &mut v, &mut i, &mut flames);
+                i.extend(flames);
+                out.push((format!("{} facing {facing:?}", t::block_name(block)), v, i));
+            }
         }
         out
     }
@@ -12227,22 +12318,120 @@ mod frontier_tests {
             }
             lit += 1;
             assert!(!wad.is_empty(), "{name}: a fire with no glowing wad under it");
-            let (flame_low, flame_high) = bounds(fire.iter().copied());
-            let (wad_low, wad_high) = bounds(wad.iter().copied());
-            for axis in [0, 2] {
-                let apart = (flame_low[axis] + flame_high[axis]) * 0.5 - (wad_low[axis] + wad_high[axis]) * 0.5;
-                assert!(apart.abs() < 1e-4, "{name}: the fire stands {apart} off the middle of the wad along axis {axis}");
-            }
-            assert!(
-                flame_low.y > wad_low.y && flame_low.y < wad_high.y,
-                "{name}: the fire's foot at {} is not down in the wad ({} to {})",
-                flame_low.y,
-                wad_low.y,
-                wad_high.y
-            );
-            assert!(flame_high.y > wad_high.y + 6.0 * T, "{name}: the fire stands no taller than the wad it burns on");
+            // **Along the torch's own axis**, which leans on a wall: from the
+            // middle of the stick's foot (its bottom face, the lowest quad)
+            // through the middle of the wad, the fire's middle is on that
+            // line, beyond the wad, and its foot is down among the fibre.
+            let centre = |quads: &[&[Vertex]]| {
+                let all: Vec<glam::Vec3> = quads.iter().flat_map(|q| q.iter()).map(|v| glam::Vec3::from_array(v.position)).collect();
+                all.iter().sum::<glam::Vec3>() / all.len() as f32
+            };
+            let foot = vertices
+                .chunks_exact(4)
+                .filter(|q| !is_fire(&layers, q))
+                .min_by(|a, b| centre(&[a]).y.total_cmp(&centre(&[b]).y))
+                .map(|q| centre(&[q]))
+                .expect("a torch has a stick");
+            let wad_middle = centre(&wad);
+            let fire_middle = centre(&fire);
+            let axis = (wad_middle - foot).normalize();
+            let off_axis = (fire_middle - wad_middle).cross(axis).length();
+            assert!(off_axis < 1e-3, "{name}: the fire stands {off_axis} off the line of its torch");
+            let along = |p: glam::Vec3| (p - foot).dot(axis);
+            let (wad_from, wad_to) = wad.iter().flat_map(|q| q.iter()).fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+                let a = along(glam::Vec3::from_array(v.position));
+                (lo.min(a), hi.max(a))
+            });
+            let (fire_from, fire_to) = fire.iter().flat_map(|q| q.iter()).fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+                let a = along(glam::Vec3::from_array(v.position));
+                (lo.min(a), hi.max(a))
+            });
+            assert!(fire_from > wad_from && fire_from < wad_to, "{name}: the fire's foot is not down in the wad");
+            assert!(fire_to > wad_to + 6.0 * T, "{name}: the fire stands no taller than the wad it burns on");
         }
-        assert_eq!(lit, 2, "the lit hand torch and the lit standing torch are not both here");
+        assert_eq!(lit, 6, "the lit hand torch, the lit standing torch and a lit wall torch each way are not all here");
+    }
+
+    #[test]
+    fn a_torch_on_a_wall_touches_its_wall() {
+        // **The wall torch's whole point is the wall.** Leaned out by a
+        // matrix, the stick could as easily stand a hair off the stone --
+        // a torch floating in front of a wall -- or have its foot sunk into
+        // it. So, each way it can face: the wall is the cell `support_at`
+        // names, and the nearest any corner of the torch comes to that wall's
+        // face is the face itself, to the bite a box is grown by; and the
+        // torch leans *away* from it, its head further out than its foot.
+        use primitive_shared::types as t;
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        for block in [t::BLOCK_WALL_TORCH, t::BLOCK_WALL_TORCH_OUT] {
+            for facing in [t::Facing::North, t::Facing::East, t::Facing::South, t::Facing::West] {
+                let torch = t::faced(block, facing);
+                let (mut v, mut i, mut flames) = (Vec::new(), Vec::new(), Vec::new());
+                wall_torch_block([0.0; 3], torch, &layers, 0x0F, &mut v, &mut i, &mut flames);
+                let (dx, _, dz) = t::support_at(torch);
+                let toward = glam::Vec3::new(dx as f32, 0.0, dz as f32);
+                // How far out of the wall's face a point is: the face is the
+                // cell's side toward the wall, half a block from its middle.
+                let out_of_wall = |p: glam::Vec3| 0.5 - (p - glam::Vec3::new(0.5, 0.0, 0.5)).dot(toward);
+                let boxes: Vec<glam::Vec3> =
+                    v.chunks_exact(4).filter(|q| !is_fire(&layers, q)).flatten().map(|v| glam::Vec3::from_array(v.position)).collect();
+                let nearest = boxes.iter().map(|&p| out_of_wall(p)).fold(f32::MAX, f32::min);
+                assert!(
+                    nearest.abs() <= 2.0 * BITE * T + 1e-4,
+                    "{} facing {facing:?}: the nearest the torch comes to its wall is {nearest:.4} out of it",
+                    t::block_name(block)
+                );
+                // The upper half of the torch stands further out than the
+                // lower half: it leans away from the wall.
+                let middle_y = boxes.iter().map(|p| p.y).sum::<f32>() / boxes.len() as f32;
+                let mean_out = |upper: bool| {
+                    let half: Vec<f32> = boxes.iter().filter(|p| (p.y > middle_y) == upper).map(|&p| out_of_wall(p)).collect();
+                    half.iter().sum::<f32>() / half.len() as f32
+                };
+                assert!(
+                    mean_out(true) > mean_out(false) + 0.25 * T,
+                    "{} facing {facing:?}: the torch does not lean out of its wall",
+                    t::block_name(block)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_torch_on_a_wall_burns_in_its_own_cell() {
+        // The light map lights a wall torch from its own cell; its fire has
+        // to be there, near the middle, or the light comes from somewhere
+        // the fire is not.
+        use primitive_shared::types as t;
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        for facing in [t::Facing::North, t::Facing::East, t::Facing::South, t::Facing::West] {
+            let (mut v, mut i, mut flames) = (Vec::new(), Vec::new(), Vec::new());
+            wall_torch_block([0.0; 3], t::faced(t::BLOCK_WALL_TORCH, facing), &layers, 0x0F, &mut v, &mut i, &mut flames);
+            let fire: Vec<glam::Vec3> = v.chunks_exact(4).filter(|q| is_fire(&layers, q)).flatten().map(|v| glam::Vec3::from_array(v.position)).collect();
+            assert_eq!(fire.len(), 8, "facing {facing:?}: the fire is not two cards");
+            let middle = fire.iter().sum::<glam::Vec3>() / fire.len() as f32;
+            assert!(
+                (middle - glam::Vec3::splat(0.5)).abs().max_element() < 0.25,
+                "facing {facing:?}: the fire's middle {middle:?} is not in the middle of its cell"
+            );
+            assert_eq!(flames.len(), 12, "facing {facing:?}: the fire is not in the cut-out pass");
+        }
+    }
+
+    #[test]
+    fn every_face_of_a_leaning_torch_is_lit_as_the_way_it_faces() {
+        // The rack's lesson, for a model turned by a matrix: a face's light
+        // word has to be the nearest axis to the way the face is wound, or
+        // the leaning stick is shaded as some other side of itself.
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        for (name, vertices, _) in every_torch().into_iter().filter(|(name, _, _)| name.starts_with("wall_torch")) {
+            for quad in vertices.chunks_exact(4).filter(|q| !is_fire(&layers, q)) {
+                let p = |k: usize| glam::Vec3::from_array(quad[k].position);
+                let wound = (p(1) - p(0)).cross(p(2) - p(1));
+                let declared = ((quad[0].light() >> 10) & 7) as u8;
+                assert_eq!(declared, crate::engine::item_model::nearest_face(wound), "{name}: a face wound {wound:?} is lit as face {declared}");
+            }
+        }
     }
 
     #[test]
@@ -12264,7 +12453,9 @@ mod frontier_tests {
             }
             assert_eq!(fire.len(), 2, "{name}: the fire is {} quads, not two crossed cards", fire.len());
             assert_ne!(fire[0][0].tex_layer(), fire[1][0].tex_layer(), "{name}: both cards wear one sheet of fire");
-            for card in &fire {
+            // A torch on a wall leans, and its cards lean with it; the rest
+            // stand upright on the head's axis.
+            for card in fire.iter().filter(|_| !name.starts_with("wall_torch")) {
                 let p = |k: usize| glam::Vec3::from_array(card[k].position);
                 let normal = (p(1) - p(0)).cross(p(2) - p(1)).normalize();
                 assert!(normal.y.abs() < 1e-4, "{name}: a card of fire is not upright");

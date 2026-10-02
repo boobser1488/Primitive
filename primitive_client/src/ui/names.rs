@@ -889,6 +889,8 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "charred_log", en: "Charred log", simple: "Burnt log", ru: "Обугленное бревно", pl: "Zwęglony pień" },
     Name { id: "charred_planks", en: "Charred planks", simple: "Burnt boards", ru: "Обугленные доски", pl: "Zwęglone deski" },
     Name { id: "standing_torch", en: "Standing torch", simple: "Torch on a pole", ru: "Факел на шесте", pl: "Pochodnia na tyczce" },
+    Name { id: "wall_torch", en: "Wall torch", simple: "Torch on a wall", ru: "Настенный факел", pl: "Pochodnia na ścianie" },
+    Name { id: "wall_torch_out", en: "Burnt-out wall torch", simple: "Torch on a wall, gone out", ru: "Прогоревший настенный факел", pl: "Wypalona pochodnia na ścianie" },
     Name { id: "standing_torch_lit", en: "Lit standing torch", simple: "Burning torch on a pole", ru: "Горящий факел на шесте", pl: "Płonąca pochodnia na tyczce" },
     Name { id: "standing_torch_out", en: "Burnt-out standing torch", simple: "Used-up torch on a pole", ru: "Погасший факел на шесте", pl: "Zgasła pochodnia na tyczce" },
     Name { id: "snow_cover", en: "Snow cover", simple: "Snow on the ground", ru: "Снежный покров", pl: "Warstwa śniegu" },

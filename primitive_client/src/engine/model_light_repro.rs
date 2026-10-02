@@ -2219,12 +2219,17 @@ fn what_torches_look_like() {
         (8, 4, 8, BLOCK_STANDING_TORCH),
         (8, 5, 8, BLOCK_STANDING_TORCH_OUT),
     ];
-    // A stone wall behind them, so a flame is seen against something.
+    // A stone wall behind them, so a flame is seen against something...
     for x in 4..=10 {
         for y in 4..=6 {
             extra.push((x, y, 6, BLOCK_COBBLESTONE));
         }
     }
+    // ...and on it a torch alight and one burnt out, facing out of it
+    // (south: the wall is behind them, at -z).
+    use primitive_shared::types::{faced, Facing, BLOCK_WALL_TORCH, BLOCK_WALL_TORCH_OUT};
+    extra.push((9, 5, 7, faced(BLOCK_WALL_TORCH, Facing::North)));
+    extra.push((10, 5, 7, faced(BLOCK_WALL_TORCH_OUT, Facing::North)));
     let world = world_with(device, queue, &textures, &extra);
     let layers = textures.face_layers();
 
@@ -2280,7 +2285,10 @@ fn what_torches_look_like() {
 
     let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
     let chest = holder_feet + Vec3::new(0.0, 1.05, 0.0);
-    let views: [(&str, Vec3, Vec3); 6] = [
+    let views: [(&str, Vec3, Vec3); 9] = [
+        ("wall", Vec3::new(10.6, 5.9, 9.6), Vec3::new(9.6, 5.5, 7.4)),
+        ("wall_side", Vec3::new(12.3, 5.6, 7.6), Vec3::new(9.5, 5.6, 7.3)),
+        ("above", Vec3::new(6.9, 7.4, 9.0), Vec3::new(6.5, 5.3, 8.5)),
         ("close", Vec3::new(7.0, 5.9, 10.9), Vec3::new(7.0, 5.0, 8.0)),
         ("far", Vec3::new(7.5, 6.0, 17.0), Vec3::new(7.5, 5.0, 8.5)),
         ("head", Vec3::new(7.4, 5.7, 9.4), Vec3::new(6.5, 5.35, 8.5)),

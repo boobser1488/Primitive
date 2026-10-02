@@ -1909,6 +1909,39 @@ pub const BLOCK_STANDING_TORCH_LIT: BlockId = 510;
 /// resin lights it again (`wildfire::TORCH_SECONDS`).
 pub const BLOCK_STANDING_TORCH_OUT: BlockId = 511;
 
+/// **A torch on a wall**: the hand torch, alight, put against the side of a
+/// solid block. Its facing (the low variant bits, `faced`) is the way it
+/// looks out of the wall, and the wall is the cell behind it
+/// (`support_at`, the bracket fungus's rule), so it comes down when the
+/// wall does.
+///
+/// **The hand torch's wad, and its clock.** It is not a new kind of torch:
+/// the fibre that was burning in the hand goes on burning on the wall for
+/// what it had left (`wildfire::torch_seconds_from_wear`), and then the
+/// torch is `BLOCK_WALL_TORCH_OUT`. Taken down, alight or out, it gives
+/// back the stick (`BLOCK_TORCH_SPENT`): a torch that could be put on a wall
+/// and taken off again whole would be a torch whose burning can be paused,
+/// which the pack already refuses (`can_be_stored`).
+pub const BLOCK_WALL_TORCH: BlockId = 922;
+/// ...burnt out on its wall: the stub of char on the stick.
+pub const BLOCK_WALL_TORCH_OUT: BlockId = 923;
+
+/// Is this a torch on a wall, lit or out?
+#[inline]
+pub fn is_wall_torch(id: BlockId) -> bool {
+    matches!(block_kind(id), BLOCK_WALL_TORCH | BLOCK_WALL_TORCH_OUT)
+}
+
+/// What the thing in the hand becomes when it is put against the side of a
+/// block, if it is something that goes on a wall: **a lit torch, on a side**
+/// (`clicked` is the face's normal, from the block toward the new cell). A
+/// click on a top or a bottom, or anything else in the hand, is `None` and
+/// the ordinary placement -- which for a torch is none at all. The facing is
+/// `placed`'s to choose, from the wall.
+pub fn on_a_wall(held: BlockId, clicked: (i32, i32, i32)) -> Option<BlockId> {
+    (is_lit_torch(held) && clicked.1 == 0 && (clicked.0 != 0 || clicked.2 != 0)).then_some(BLOCK_WALL_TORCH)
+}
+
 /// A cover of snow on the ground: what a snowfall lays (`server
 /// logic::snowfall`) and a thaw takes back.
 ///
@@ -5408,6 +5441,8 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_STANDING_TORCH, "standing_torch"),
     (BLOCK_STANDING_TORCH_LIT, "standing_torch_lit"),
     (BLOCK_STANDING_TORCH_OUT, "standing_torch_out"),
+    (BLOCK_WALL_TORCH, "wall_torch"),
+    (BLOCK_WALL_TORCH_OUT, "wall_torch_out"),
     (BLOCK_SNOW_COVER, "snow_cover"),
     (BLOCK_SANDSTONE_BRICKS, "sandstone_bricks"),
     (BLOCK_HUMAN_FLESH, "human_flesh"),
@@ -5820,6 +5855,9 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // A pole driven into flat ground: see `BLOCK_STANDING_TORCH`. Only the
     // pole; its top is written by the placement, as a bed's head is.
     BLOCK_STANDING_TORCH,
+    // ...and a lit torch against the side of a block: see `on_a_wall`. Never
+    // in a pack; the lit hand torch pays for it (`spends`).
+    BLOCK_WALL_TORCH,
     BLOCK_CHEST,
     BLOCK_ASH,
     BLOCK_CLAY,
@@ -6833,6 +6871,11 @@ pub fn oriented(id: BlockId, axis: Axis) -> BlockId {
 /// answer for a dry seasoned log and refused a green one: the log a player
 /// has just felled would not go into a wall.
 pub fn spends(held: BlockId, placing: BlockId) -> bool {
+    // **A torch on a wall is the lit torch in the hand** (`on_a_wall`): the
+    // one placement whose block is not the held thing's own kind.
+    if block_kind(placing) == BLOCK_WALL_TORCH {
+        return is_lit_torch(held);
+    }
     held != 0
         && block_kind(held) == block_kind(placing)
         && crate::wet::is_wet(held) == crate::wet::is_wet(placing)
@@ -8955,7 +8998,8 @@ pub fn support_at(id: BlockId) -> (i32, i32, i32) {
     // goes when the tree does. Held by the *cell behind it* rather than by
     // a memory of which tree it was, because that is the one test that
     // stays true through a fire, a felling and somebody's axe.
-    if !matches!(block_kind(id), BLOCK_BRACKET_FUNGUS | BLOCK_BLAZE) {
+    // ...and a torch on a wall by that wall (`BLOCK_WALL_TORCH`).
+    if !matches!(block_kind(id), BLOCK_BRACKET_FUNGUS | BLOCK_BLAZE | BLOCK_WALL_TORCH | BLOCK_WALL_TORCH_OUT) {
         return (0, -1, 0);
     }
     wall_behind(id)
@@ -9220,6 +9264,12 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         // fallen over is still wood, and a mark that vanished because a
         // neighbouring tree came down on it would read as a bug.
         BLOCK_BLAZE => crate::wood::is_log(ground),
+        // **A torch goes on anything solid**, the driven stake's rule: a wall
+        // is what it is put against, and a wall has no "top". Not on a fence,
+        // a pane or a tuft -- a cell that is not a whole cube is not a wall.
+        BLOCK_WALL_TORCH | BLOCK_WALL_TORCH_OUT => {
+            matches!(crate::blocks::definition(ground).shape, crate::blocks::Shape::Cube) && !is_liquid(ground) && !is_air(ground)
+        }
         // **A stake wants something solid, floor or wall.** Upright it is the
         // floor's full top, as a post needs; driven in it is any solid cell,
         // because a wall is what it is driven into and a wall has no "top".
@@ -12094,6 +12144,36 @@ mod orientation_tests {
             assert!(!is_branch(id), "{name} turns, and its width is in the same bits");
             assert_ne!(id, BLOCK_APPLE_LEAVES, "{name} turns, and its fruit is in the same bits");
         }
+    }
+
+    #[test]
+    fn only_a_lit_torch_against_the_side_of_a_block_goes_on_the_wall_it_was_put_on() {
+        // The wall torch (`BLOCK_WALL_TORCH`): a lit torch clicked on a side
+        // becomes one, turned by `placed` so the wall holding it is the
+        // block that was clicked, on all four sides; the lit torch in the
+        // hand pays for it (`spends`). On a top or a bottom, and unlit or
+        // spent anywhere, a torch is the item it always was: nothing goes
+        // down, because a torch on a floor is not a thing -- the standing
+        // torch is.
+        for (clicked, wall) in [((1, 0, 0), (-1, 0, 0)), ((-1, 0, 0), (1, 0, 0)), ((0, 0, 1), (0, 0, -1)), ((0, 0, -1), (0, 0, 1))] {
+            for yaw in [0.0f32, 1.6, 3.1, -1.6] {
+                let held = on_a_wall(BLOCK_TORCH_LIT, clicked).expect("a lit torch on a side is a wall torch");
+                let torch = placed(held, yaw, clicked);
+                assert_eq!(block_kind(torch), BLOCK_WALL_TORCH);
+                assert_eq!(support_at(torch), wall, "clicked {clicked:?} looking {yaw}: held by the wrong side");
+                assert!(is_known_block(torch) && is_placeable(torch), "{torch:#x} is an id the anti-cheat refuses");
+                assert!(spends(BLOCK_TORCH_LIT, torch), "the lit torch does not pay for its wall torch");
+                assert!(!spends(BLOCK_TORCH, torch) && !spends(BLOCK_TORCH_SPENT, torch), "an unlit torch paid for a lit one on the wall");
+            }
+        }
+        for clicked in [(0, 1, 0), (0, -1, 0)] {
+            assert_eq!(on_a_wall(BLOCK_TORCH_LIT, clicked), None, "a torch on a floor or a ceiling became a wall torch");
+        }
+        for held in [BLOCK_TORCH, BLOCK_TORCH_SPENT, BLOCK_STICK] {
+            assert_eq!(on_a_wall(held, (1, 0, 0)), None, "{} went on a wall", block_name(held));
+        }
+        assert!(!is_placeable(BLOCK_TORCH_LIT), "the lit torch is placeable as itself");
+        assert!(can_grow_on(BLOCK_WALL_TORCH, BLOCK_COBBLESTONE) && !can_grow_on(BLOCK_WALL_TORCH, BLOCK_AIR));
     }
 
     #[test]
