@@ -2033,9 +2033,9 @@ const TORCH_LIFT: f32 = 0.22;
 /// **Not `TORCH_SCALE` and `TORCH_LIFT`**, which size the icon. Through them
 /// the model covered half the frame (`what_torches_look_like`, `hand_*`):
 /// they were tuned to make a one-texel plate standing upright read as long
-/// as a diagonal axe, and the model is not a plate -- its fire is six texels
-/// deep and stands three above the icon's top, nearer the eye than the plate
-/// ever was. So it is sized against the axe it sits beside in the hotbar:
+/// as a diagonal axe, and the model is not a plate -- its head is four texels
+/// deep and its fire stands above the icon's top, nearer the eye than the
+/// plate ever was. So it is sized against the axe it sits beside in the hotbar:
 /// `a_torch_in_the_hand_takes_no_more_of_the_frame_than_an_axe` holds the
 /// torch's height on screen to the axe's and keeps its fire up and to the
 /// right, clear of the crosshair. Other players hold it through their own
@@ -2292,8 +2292,8 @@ mod tests {
     /// A box on the screen, smallest corner and largest.
     type ScreenBox = (glam::Vec2, glam::Vec2);
 
-    /// The axe at rest in the hand, the lit torch's model put through
-    /// `torch`, and the middle of its fire, on the screen: what
+    /// The axe at rest in the hand, the lit torch's stick and head put
+    /// through `torch`, and the middle of its fire, on the screen: what
     /// `a_torch_in_the_hand_takes_no_more_of_the_frame_than_an_axe` measures.
     fn axe_and_torch(torch: Mat4) -> (ScreenBox, ScreenBox, glam::Vec2) {
         use primitive_shared::types::{BLOCK_STONE_AXE, BLOCK_TORCH_LIT};
@@ -2307,8 +2307,16 @@ mod tests {
         let (mut model, mut model_indices) = (Vec::new(), Vec::new());
         assert!(crate::engine::mesh::carried_model(BLOCK_TORCH_LIT, &layers, &mut model, &mut model_indices));
         let placed: Vec<Vec3> = model.iter().map(|v| torch.transform_point3(Vec3::from_array(v.position))).collect();
-        let torch_box = on_screen(placed.iter().copied());
         let first = layers.flame(0);
+        // The stick and the head: the fire is cards whose corners are mostly
+        // the empty margin of the drawing, so it is measured by its middle.
+        let torch_box = on_screen(
+            model
+                .iter()
+                .zip(placed.iter())
+                .filter(|(v, _)| !(first..first + crate::engine::texture::ANIMATED_LAYERS).contains(&v.tex_layer()))
+                .map(|(_, p)| *p),
+        );
         let fire: Vec<glam::Vec2> = model
             .iter()
             .zip(placed.iter())

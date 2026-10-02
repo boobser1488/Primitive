@@ -7848,37 +7848,55 @@ const TORCH_CROWN: ([f32; 3], [f32; 3]) = ([7.0, 5.0, 7.0], [9.0, 7.0, 9.0]);
 const TORCH_STUB: ([f32; 3], [f32; 3]) = ([6.0, 1.0, 6.0], [10.0, 3.0, 10.0]);
 const TORCH_STUB_KNOT: ([f32; 3], [f32; 3]) = ([7.0, 3.0, 7.0], [9.0, 4.0, 9.0]);
 
-/// **The fire, as three boxes stepped in like a flame narrows, and not as
-/// two cards.** Each is `(from, to, lift)` in sixteenths over the head's
-/// foot: built where it is, lifted by `lift` into place.
+/// **The fire: two crossed cards through the head's axis, and a small solid
+/// core inside them.**
 ///
-/// * **Why boxes**: crossed cards are a flame from the diagonals and a cross
-///   of two lines from straight above or at the end of a swing; a box is the
-///   same width from every side, and its far faces show through the cut-out
-///   of the near ones, which is what makes it read as a volume.
-/// * **Why stepped**: one box six across and twelve tall was the first try,
-///   and photographed (`what_torches_look_like`) it was an orange column on
-///   a stick -- a candle, not a fire. Six across at the foot, four in the
-///   middle and two at the tip is the taper a flame has, on the texel grid.
-/// * **Built where their picture is and lifted into place**, because a box
-///   wears the piece of its picture that lies under it (`face_uv`): the
-///   foot wears the bottom rows of the torch's drawing of fire (six across,
-///   the white core in the middle), the middle the hearth's fire a few rows
-///   up, and the tip the drawing's tongue. Built where it stands, the foot
-///   would wear the drawing's middle and the tip its empty top row.
-/// * **Two drawings, not one**: the middle wears the hearth's fire on its
-///   own sheet (`FaceLayers::flame`), so it flickers out of step with the
-///   foot and the tip and the flame never pulses as one block.
+/// The cards wear the torch's drawing of fire, one on its drawn sheet and one
+/// on the sheet mirrored and half a loop late (`FaceLayers::torch_flame`), so
+/// they never show one silhouette at right angles to itself and never swell
+/// together. The core is a knot of embers two texels across at full fire, so
+/// from straight above -- where crossed cards are an X of two lines -- the
+/// middle of the fire is still a bright thing, not a gap.
 ///
-/// All three are animated by the shader and by nothing else (`animated` in
-/// shader.wgsl; `texture::ANIMATED_LAYERS`), so a torch costs no work a frame
-/// anywhere it is drawn. The foot is two texels down the wad, outside it -- a
-/// fire wraps what it burns; each step stands on the one below and is
-/// narrower than it, so no two faces share a plane
-/// (`no_two_faces_of_any_model_fight_over_one_plane`).
-const TORCH_FIRE_FOOT: ([f32; 3], [f32; 3], f32) = ([5.0, 0.0, 5.0], [11.0, 4.0, 11.0], 3.0);
-const TORCH_FIRE_MIDDLE: ([f32; 3], [f32; 3], f32) = ([6.0, 5.0, 6.0], [10.0, 8.0, 10.0], 2.0);
-const TORCH_FIRE_TIP: ([f32; 3], [f32; 3], f32) = ([7.0, 9.0, 7.0], [9.0, 11.0, 9.0], 1.0);
+/// **Rejected, after it was built and shown**: the fire as three boxes
+/// stepped in 6-4-2, each wearing the drawing cut out by its alpha. The
+/// owner: "оно как куб с прозрачными частями" -- a box's four faces wear the
+/// drawing four times with straight vertical edges where they meet, and
+/// through the cut-out the far faces drew the same box again; from any angle
+/// but straight on it read as a lantern with holes, not as fire. A card has
+/// no edges but the drawing's own.
+///
+/// `TORCH_FIRE_CARD` is the card's side in sixteenths: the whole sixteen
+/// texels of the drawing on twelve, so the tongue -- seven texels by
+/// fourteen in its picture -- is five sixteenths across by ten and a half
+/// tall over a head four across. A sprite, as the hearth's fire and a tuft of
+/// grass are: a picture laid on a card, and not boxes on the texel grid.
+/// `TORCH_FIRE_FOOT` is where the drawing's bottom row stands, two texels
+/// down the wad -- a fire wraps what it burns -- and `TORCH_CORE` sits on the
+/// wad's top inside the cards' foot.
+const TORCH_FIRE_CARD: f32 = 12.0;
+const TORCH_FIRE_FOOT: f32 = 3.0;
+const TORCH_CORE: ([f32; 3], [f32; 3]) = ([7.0, 5.0, 7.0], [9.0, 7.0, 9.0]);
+
+/// The two crossed cards of a torch's fire, `foot` the drawing's bottom row
+/// over the middle of the cell at `at`. Lit as face 0 at full fire, as the
+/// hearth's flame is (`flame_block`): a flame has no side darker than another.
+fn torch_fire_cards(at: [f32; 3], foot: f32, textures: &crate::engine::texture::FaceLayers, sky: u8, vertices: &mut Vec<Vertex>, flames: &mut Vec<u32>) {
+    let packed = pack_light(sky, primitive_shared::types::MAX_LIGHT, 3, 0);
+    let half = TORCH_FIRE_CARD * T * 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    let (bottom, top) = (at[1] + foot * T, at[1] + (foot + TORCH_FIRE_CARD) * T);
+    let middle = [at[0] + 0.5, at[2] + 0.5];
+    for (sheet, (dx, dz)) in [(0u32, (half, half)), (1, (half, -half))] {
+        let layer = textures.torch_flame(sheet);
+        let base = vertices.len() as u32;
+        let (a, b) = ([middle[0] - dx, middle[1] - dz], [middle[0] + dx, middle[1] + dz]);
+        let corners = [[a[0], bottom, a[1]], [b[0], bottom, b[1]], [b[0], top, b[1]], [a[0], top, a[1]]];
+        for (corner, uv) in corners.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]) {
+            vertices.push(Vertex::new(corner, uv, layer, packed));
+        }
+        flames.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
 
 /// What a torch's head is in this state. `None` for everything that is not
 /// a torch.
@@ -7940,7 +7958,6 @@ pub(crate) fn torch_head(
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
     let full = primitive_shared::types::MAX_LIGHT;
     let wad = textures.layer_for_face(head.picture(), 0);
-    let lifted = |by: f32| [at[0], at[1] + by * T, at[2]];
     // Faces buried in the box above or below: the binding's top under the
     // wad, and the wad's bottom on the binding.
     const TOP: u8 = 1 << 0;
@@ -7957,17 +7974,8 @@ pub(crate) fn torch_head(
         }
         TorchHead::Lit => {
             push_box_open(at, TORCH_WAD.0, TORCH_WAD.1, 0, wad, true, sky, full, BOTTOM, vertices, indices);
-            let tongue = textures.extra(crate::engine::texture::EXTRA_TORCH_FLAME);
-            // The foot is open at both ends -- its floor is inside the wad's
-            // shoulders and its roof under the middle -- and the middle at
-            // its floor; only the tip has a lid, which is the flame's top.
-            for ((from, to, lift), picture, open) in [
-                (TORCH_FIRE_FOOT, tongue, TOP | BOTTOM),
-                (TORCH_FIRE_MIDDLE, textures.flame(1), BOTTOM),
-                (TORCH_FIRE_TIP, tongue, BOTTOM),
-            ] {
-                push_box_open(lifted(lift), from, to, 0, picture, true, sky, full, open, vertices, flames);
-            }
+            push_box(at, TORCH_CORE.0, TORCH_CORE.1, 0, wad, true, sky, full, vertices, indices);
+            torch_fire_cards(at, TORCH_FIRE_FOOT, textures, sky, vertices, flames);
         }
     }
 }
@@ -8010,8 +8018,8 @@ pub(crate) fn hand_torch_model(
 /// **The head stands on the floor of the top cell, and that is where the
 /// light is.** The light map lights a torch from its top cell, and a lamp's
 /// shadows are cast from that cell's middle (`lamp_shadow`); the fire runs
-/// from three sixteenths up the cell to twelve, so its middle is the cell's
-/// to within a texel.
+/// from three sixteenths up the cell to fifteen, so its middle is the
+/// cell's to within a texel.
 /// It used to stand on four sixteenths of pole with the hearth's flame lifted
 /// over that, from half the cell to a quarter of the way into the cell above:
 /// a flame whose middle was most of a quarter of a block off the light it was
@@ -12150,8 +12158,12 @@ mod frontier_tests {
                 log_pile_block([0.0; 3], primitive_shared::pit::log_pile(logs), &layers, 0xFF, v, i)
             });
         }
+        // A torch's fire is two cards, a sprite as the hearth's is, and not
+        // boxes: the box rules are asked of the rest of it.
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
         for (name, vertices, _) in every_torch() {
-            models.push((name, vertices));
+            let boxes = vertices.chunks_exact(4).filter(|q| !is_fire(&layers, q)).flatten().copied().collect();
+            models.push((name, boxes));
         }
         models
     }
@@ -12231,6 +12243,35 @@ mod frontier_tests {
             assert!(flame_high.y > wad_high.y + 6.0 * T, "{name}: the fire stands no taller than the wad it burns on");
         }
         assert_eq!(lit, 2, "the lit hand torch and the lit standing torch are not both here");
+    }
+
+    #[test]
+    fn a_torch_s_fire_is_two_cards_through_its_axis_and_not_a_box() {
+        // **The owner's report**: "у нового факела проблема с пламенем оно
+        // как куб с прозрачными частями". The fire was three boxes stepped in
+        // 6-4-2, each wearing the drawing of fire cut out by its alpha: four
+        // straight vertical edges where the faces met, and the far faces
+        // drawing the box again through the holes in the near ones. So, on
+        // every lit torch: the fire is exactly two quads, each an upright
+        // card whose plane holds the head's axis -- a card has no edges but
+        // the drawing's own -- and the two wear different sheets, so they are
+        // never one silhouette at right angles to itself.
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        for (name, vertices, _) in every_torch() {
+            let fire: Vec<&[Vertex]> = vertices.chunks_exact(4).filter(|q| is_fire(&layers, q)).collect();
+            if fire.is_empty() {
+                continue;
+            }
+            assert_eq!(fire.len(), 2, "{name}: the fire is {} quads, not two crossed cards", fire.len());
+            assert_ne!(fire[0][0].tex_layer(), fire[1][0].tex_layer(), "{name}: both cards wear one sheet of fire");
+            for card in &fire {
+                let p = |k: usize| glam::Vec3::from_array(card[k].position);
+                let normal = (p(1) - p(0)).cross(p(2) - p(1)).normalize();
+                assert!(normal.y.abs() < 1e-4, "{name}: a card of fire is not upright");
+                let axis = glam::Vec3::new(0.5, p(0).y, 0.5);
+                assert!(normal.dot(axis - p(0)).abs() < 1e-4, "{name}: a card of fire does not stand on the head's axis");
+            }
+        }
     }
 
     #[test]

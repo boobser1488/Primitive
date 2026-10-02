@@ -737,11 +737,11 @@ pub const UI_SKIN_PIECES: usize = 17;
 pub const EXTRA_TORCH_FLAME: usize = EXTRA_FLAME + FLAME_FRAMES as usize;
 
 /// **How many layers the shader animates**: the hearth's two sheets and
-/// the torch's one, back to back from the first frame of the hearth's
+/// the torch's two, back to back from the first frame of the hearth's
 /// (`animated` in shader.wgsl finds a layer's sheet by dividing). What the
 /// renderer hands the shader as `anim.w`, and the number every picture of a
 /// fire has to fall inside to flicker.
-pub const ANIMATED_LAYERS: u32 = FLAME_FRAMES * (FLAME_SHEETS + 1);
+pub const ANIMATED_LAYERS: u32 = FLAME_FRAMES * FLAME_SHEETS * 2;
 /// The first of furniture's four materials, in `EXTRA_TEXTURES` order:
 /// timber, post, iron, fur. After the torch's run, which is where the list
 /// ends; see `mesh::Material::layer`.
@@ -855,8 +855,11 @@ fn mirrored_flame_sheet(drawn: &[RgbaImage]) -> Vec<RgbaImage> {
 fn extra_layers_for_test(base: u32) -> Vec<u32> {
     (0..EXTRA_TEXTURES.len() as u32)
         .map(|index| {
-            let past_the_fire = index as usize >= EXTRA_FLAME + FLAME_FRAMES as usize;
-            base + index + if past_the_fire { FLAME_FRAMES } else { 0 }
+            // A derived sheet behind the hearth's drawn run and another
+            // behind the torch's.
+            let past_the_hearth = index as usize >= EXTRA_FLAME + FLAME_FRAMES as usize;
+            let past_the_torch = index as usize >= EXTRA_TORCH_FLAME + FLAME_FRAMES as usize;
+            base + index + FLAME_FRAMES * (u32::from(past_the_hearth) + u32::from(past_the_torch))
         })
         .collect()
 }
@@ -864,7 +867,7 @@ fn extra_layers_for_test(base: u32) -> Vec<u32> {
 /// How many layers the extras take up, which is more than there are
 /// files. See `extra_layers_for_test`.
 #[cfg_attr(not(test), allow(dead_code))]
-const EXTRA_LAYERS_FOR_TEST: u32 = EXTRA_TEXTURES.len() as u32 + FLAME_FRAMES;
+const EXTRA_LAYERS_FOR_TEST: u32 = EXTRA_TEXTURES.len() as u32 + 2 * FLAME_FRAMES;
 
 /// One thickness per block kind, `None` for everything not lying on the
 /// ground. Shared rather than copied: `TextureManager::face_layers` hands
@@ -1132,6 +1135,12 @@ impl FaceLayers {
     /// both this and `animated` in the shader rest on.
     pub fn flame(&self, sheet: u32) -> u32 {
         self.extra(EXTRA_FLAME) + (sheet % FLAME_SHEETS) * FLAME_FRAMES
+    }
+
+    /// The first frame of one of the torch's two sheets of fire: drawn, or
+    /// mirrored and late (`FLAME_SHEETS`). See `mesh::torch_head`.
+    pub fn torch_flame(&self, sheet: u32) -> u32 {
+        self.extra(EXTRA_TORCH_FLAME) + (sheet % FLAME_SHEETS) * FLAME_FRAMES
     }
 
     /// The clod of earth and its roots that a plant dug up whole carries
@@ -2159,10 +2168,21 @@ impl TextureManager {
             // `FLAME_SHEETS` gives: two quads crossing at right angles
             // wearing one picture read as a flat X, and two quads
             // swelling in step read as a bellows.
-            if index == EXTRA_FLAME + FLAME_FRAMES as usize - 1 {
+            //
+            // **...and the torch's fire the same way**, for the same reason:
+            // a torch's flame is two crossed cards too (`mesh::torch_head`).
+            // One drawing on both was the flat X the hearth's first fire was.
+            let drawn_run = if index == EXTRA_FLAME + FLAME_FRAMES as usize - 1 {
+                Some(EXTRA_FLAME)
+            } else if index == EXTRA_TORCH_FLAME + FLAME_FRAMES as usize - 1 {
+                Some(EXTRA_TORCH_FLAME)
+            } else {
+                None
+            };
+            if let Some(run) = drawn_run {
                 // The drawn frames went in one after another, so they
                 // are a run in `images` as well as in the array.
-                let first = extra_layers[EXTRA_FLAME] as usize;
+                let first = extra_layers[run] as usize;
                 let derived =
                     mirrored_flame_sheet(&images[first..first + FLAME_FRAMES as usize]);
                 images.extend(derived);
@@ -3883,16 +3903,14 @@ mod tests {
         // rack's hide, outside the run `animated` advances, so the fire on
         // a standing torch -- in a chunk mesh, where nothing picks a frame
         // on the CPU -- stood still. The run is the hearth's two sheets and
-        // then the torch's, back to back, and `ANIMATED_LAYERS` covers all
-        // three.
+        // then the torch's two, back to back, and `ANIMATED_LAYERS` covers
+        // all four.
         let layers = extra_layers_for_test(1);
         let hearth = layers[EXTRA_FLAME];
         let torch = layers[EXTRA_TORCH_FLAME];
         assert_eq!(torch, hearth + FLAME_FRAMES * FLAME_SHEETS, "the torch's fire is not straight after the hearth's two sheets");
-        for frame in 0..FLAME_FRAMES as usize {
-            let layer = layers[EXTRA_TORCH_FLAME + frame];
-            assert!(layer < hearth + ANIMATED_LAYERS, "frame {frame} of the torch's fire is past what the shader animates");
-        }
+        // The torch's derived sheet is the last of the run.
+        assert_eq!(torch + 2 * FLAME_FRAMES, hearth + ANIMATED_LAYERS, "the run does not end with the torch's second sheet");
         assert!(
             layers[EXTRA_STRETCHED_HIDE] >= hearth + ANIMATED_LAYERS,
             "the rack's hide is inside the animated run, and would flicker through the fire's frames"
