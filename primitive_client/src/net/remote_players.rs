@@ -1777,7 +1777,7 @@ mod tests {
         let mut moved = primitive_server_like::Moved::default();
         while at < seconds + 1.0 {
             tick += 1;
-            if let Some(&(arrived, sent_at, x)) = heard.iter().filter(|h| h.0 <= at).last() {
+            if let Some(&(arrived, sent_at, x)) = heard.iter().rfind(|h| h.0 <= at) {
                 let stamp = moved.heard((sent_at * 1000.0) as u32 + 1000, (arrived * 1000.0) as u32 + 1000);
                 snapshots.push((at + 0.04 + 0.015 * wobble(&mut seed), tick, x, if stamped { stamp } else { 0 }));
             }

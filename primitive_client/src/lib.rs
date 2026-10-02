@@ -2952,6 +2952,7 @@ fn run(
                             &player,
                             &camera,
                             now,
+                            now,
                             player_update_interval,
                             &mut last_player_update_sent,
                             &mut last_sent_transform,
@@ -5092,6 +5093,10 @@ fn maybe_send_transform(
     player: &Player,
     camera: &Camera,
     now: Instant,
+    // When the place being sent was true on the clock the body moves by --
+    // the frame's own, which in the game is `now` and in a scenario is the
+    // frame counter while `now` keeps the wall (see `Scenario::frame`).
+    taken_at: Instant,
     interval: Duration,
     last_sent_at: &mut Instant,
     last_sent_transform: &mut Option<(glam::DVec3, f32, f32)>,
@@ -5110,7 +5115,7 @@ fn maybe_send_transform(
         }
     }
 
-    *sequence = stamp_transform(*sequence, now);
+    *sequence = stamp_transform(*sequence, taken_at);
     net.send(ClientMessage::UpdateTransform {
         x: current.0.x,
         y: current.0.y,

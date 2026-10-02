@@ -2025,7 +2025,7 @@ fn actor_colour(in: VertexOutput, albedo: vec3<f32>, lambert: f32) -> vec4<f32> 
         block_textures,
         block_sampler,
         crisp_sheet_uv(in.uv, size, min(ramp, vec2<f32>(1.0))),
-        in.tex_layer,
+        i32(in.tex_layer),
         ddx,
         ddy,
     );

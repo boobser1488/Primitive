@@ -135,7 +135,7 @@ fn the_two_boxes_of_a_limb_are_one_limb_cut_at_the_joint() {
 fn a_player_stands_in_the_box_the_rest_of_the_game_gives_them() {
     let vertices = drawn(&Pose::default());
     let (low, high) = span(&vertices, 1);
-    assert!(low >= -0.001 && low < 0.05, "the feet are at {low}, not on the ground");
+    assert!((-0.001..0.05).contains(&low), "the feet are at {low}, not on the ground");
     assert!((high - TALL * SCALE).abs() < 1e-4, "the head reaches {high}, not the {TALL} sixteenths the figure is drawn to");
     assert!((high - PLAYER_HEIGHT).abs() <= 0.5 / 16.0, "the head reaches {high} of a {PLAYER_HEIGHT} player");
     for axis in [0, 2] {

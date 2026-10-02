@@ -951,6 +951,11 @@ impl Scenario {
             &self.player,
             &self.camera,
             self.last_frame,
+            // ...and the place stamped with the frame's own clock, which is
+            // what the body moved by and what another client plays it back
+            // on: stamped by the wall, a loaded machine's slow frames drew
+            // the friend standing still on a third of them.
+            self.now(),
             Duration::from_secs_f32(1.0 / crate::settings::ClientSettings::default().player_update_hz),
             &mut self.last_sent_at,
             &mut self.last_sent_transform,

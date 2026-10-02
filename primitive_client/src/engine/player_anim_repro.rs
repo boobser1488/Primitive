@@ -160,7 +160,7 @@ fn what_a_player_does_frame_by_frame() {
             // A blow is photographed from its first frame; the work and the
             // walk once they have come up to pace.
             let lead = if striking { 0.0 } else { 0.2 };
-            if clock >= from + lead && frame % every == 0 {
+            if clock >= from + lead && frame.is_multiple_of(every) {
                 shots.push(middle(&shoot(&players, None, (camera.0 + follow, camera.1 + follow))));
             }
             if clock >= from + lead {

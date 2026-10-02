@@ -6459,6 +6459,21 @@ fn generate_birch_leaves() -> RgbaImage {
 // `tools/skins.py` into the layout `player_model::PARTS` cuts, one texel to
 // a sixteenth, and `every_face_of_the_model_lands_on_a_painted_part_of_its_picture`
 // holds the two together.
+//
+// What is left here is the palette the body's own icon is painted in
+// (`corpse_colour`): the first skin's colours, so the thing in the pack is
+// still the figure that fell.
+const P_SKIN: [u8; 3] = [214, 166, 128];
+const P_SKIN_DARK: [u8; 3] = [178, 130, 96];
+const P_HAIR: [u8; 3] = [74, 50, 36];
+const P_TUNIC: [u8; 3] = [150, 112, 72];
+const P_TUNIC_DARK: [u8; 3] = [110, 80, 50];
+const P_LACE: [u8; 3] = [206, 186, 146];
+const P_BELT: [u8; 3] = [90, 64, 40];
+const P_TROUSER: [u8; 3] = [118, 100, 76];
+const P_TROUSER_DARK: [u8; 3] = [88, 72, 54];
+const P_BOOT: [u8; 3] = [62, 48, 38];
+const P_SOLE: [u8; 3] = [44, 34, 28];
 
 /// Sinew: a twisted cord, pale and dry, lying corner to corner the way
 /// the stick does -- it is the other half of a hafted tool and the two
