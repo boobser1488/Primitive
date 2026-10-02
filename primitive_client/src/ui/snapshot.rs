@@ -3366,3 +3366,85 @@ fn inventory_menu_snapshot() {
     }
     println!("wrote the pack's way to the book to {out}");
 }
+
+/// **The menu pass's before-and-after**: the main menu, every page of the
+/// settings and the pause screen, in English and in Russian, at whatever
+/// `UI_SNAPSHOT_SIZE` says -- so a desktop and each phone are a run apiece,
+/// and a "before" and an "after" (`UI_SNAPSHOT_TAG`) share a directory.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2400x1080 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_WORLD=<a picture of the shore> UI_SNAPSHOT_DIR=shots/menu \
+///   cargo test -p primitive_client --lib menu_pass_snapshot -- --ignored --nocapture
+/// ```
+///
+/// Over a picture of the world when `UI_SNAPSHOT_WORLD` names one, because
+/// the main menu is drawn over a live scene and "is the scene still seen"
+/// is half of what its layout is for.
+#[test]
+#[ignore = "a tool: writes PNGs of the main menu, the settings and the pause screen"]
+fn menu_pass_snapshot() {
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let tag = std::env::var("UI_SNAPSHOT_TAG").unwrap_or_default();
+    let touch = if crate::ui::widgets::touch_layout() { "_touch" } else { "" };
+    let shape = format!("{}x{}{touch}", width(), height());
+    let font = FontAtlas::for_size(32, 1_000);
+    let (saves, worlds) = a_few_worlds();
+    let mut settings = crate::settings::ClientSettings { ui_scale: ui_scale(), ..Default::default() };
+    for (language, lang) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        settings.language = language;
+        let mut menu = crate::ui::menu::Menu::new(crate::ui::menu::ServerList::default());
+        menu.set_screen_size(width(), height());
+        let mut pages: Vec<(crate::ui::menu::Screen, String)> = vec![
+            (crate::ui::menu::Screen::Main, "main".to_string()),
+            (crate::ui::menu::Screen::Paused, "paused".to_string()),
+        ];
+        pages.extend(menu_pass_settings_pages());
+        for (screen, name) in pages {
+            menu.screen = screen;
+            menu_pass_page(&mut menu, &name);
+            let context = crate::ui::menu::MenuContext {
+                version: "1.5.0",
+                font,
+                settings: &settings,
+                worlds: &worlds,
+                background: backdrop(),
+                layout: snapshot_layout(),
+            };
+            let mut vertices = Vec::new();
+            menu.build_into(&context, &mut vertices);
+            write(&format!("{out}/{tag}{name}_{shape}_{lang}.png"), &vertices, font);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&saves);
+    println!("wrote the menu pass to {out}");
+}
+
+/// The settings screen's pages, by the name each picture is written under:
+/// `settings` is the first page, which is the screen as it opens, and
+/// the rest are `settings_<page>`.
+fn menu_pass_settings_pages() -> Vec<(crate::ui::menu::Screen, String)> {
+    crate::ui::menu::SettingsTab::ALL
+        .iter()
+        .map(|tab| {
+            let name = if *tab == crate::ui::menu::SettingsTab::Game {
+                "settings".to_string()
+            } else {
+                format!("settings_{}", format!("{tab:?}").to_lowercase())
+            };
+            (crate::ui::menu::Screen::Settings, name)
+        })
+        .collect()
+}
+
+/// Turns the menu to the page a picture is named for.
+fn menu_pass_page(menu: &mut crate::ui::menu::Menu, name: &str) {
+    if let Some(tab) = crate::ui::menu::SettingsTab::ALL.into_iter().find(|tab| {
+        name == "settings" && *tab == crate::ui::menu::SettingsTab::Game
+            || name.strip_prefix("settings_") == Some(format!("{tab:?}").to_lowercase().as_str())
+    }) {
+        menu.show_settings_tab(tab);
+    }
+}

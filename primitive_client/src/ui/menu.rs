@@ -757,39 +757,45 @@ pub enum Setting {
 }
 
 impl Setting {
-    /// Every setting on the screen, top to bottom.
+    /// Every setting on the screen, page by page and top to bottom
+    /// within a page -- `SettingsTab::rows` cut out of this one list.
     ///
-    /// **Two halves now, and the line between them is the preset.** Above
-    /// `Setting::Preset` is everything a graphics set has no business
-    /// touching -- who you are, what language, how the mouse turns, how big
-    /// the interface is, how loud it is, and vsync; below it, down to the
-    /// cloud cover, is exactly what the set writes. The render distance
-    /// moved from third place to just under the preset when the row arrived:
-    /// it is the biggest thing the set changes, and it used to sit six rows
-    /// above the set that changes it.
+    /// **One list still, with the pages as runs of it**, so that "every
+    /// setting is somewhere a player can reach" stays one test over one
+    /// array (`every_setting_is_on_exactly_one_page`) rather than six
+    /// lists that can each forget a row.
+    ///
+    /// The order inside a page is the order the single long list had,
+    /// which is where every placement argument on the variants above
+    /// still applies: the language first, the preset first of the
+    /// graphics with the render distance under it, the volumes together.
     pub const ALL: [Setting; 32] = [
+        // GAME
         Setting::Language,
         Setting::Username,
-        Setting::Fov,
-        Setting::Sensitivity,
         Setting::UiScale,
-        Setting::MasterVolume,
-        Setting::MusicVolume,
-        Setting::Vsync,
+        Setting::Fov,
+        Setting::MenuBackground,
+        Setting::MenuBackgroundScene,
+        // GRAPHICS
         Setting::Preset,
         Setting::RenderDistance,
         Setting::Resolution,
-        Setting::Fog,
-        Setting::AmbientOcclusion,
+        Setting::Vsync,
         Setting::Anisotropy,
         Setting::Msaa,
+        Setting::AmbientOcclusion,
+        Setting::Fog,
         Setting::SkyQuality,
-        Setting::TransparentLeaves,
+        Setting::Cloudiness,
+        // LIGHT
         Setting::Lighting,
         Setting::Shadows,
         Setting::ShadowDistance,
         Setting::PlantShadows,
         Setting::FireShadows,
+        // DETAIL
+        Setting::TransparentLeaves,
         Setting::DetailDistance,
         Setting::ReliefDistance,
         Setting::GrassDensity,
@@ -797,9 +803,11 @@ impl Setting {
         Setting::Curvature,
         Setting::LodDistance,
         Setting::LodQuality,
-        Setting::Cloudiness,
-        Setting::MenuBackground,
-        Setting::MenuBackgroundScene,
+        // SOUND
+        Setting::MasterVolume,
+        Setting::MusicVolume,
+        // CONTROLS
+        Setting::Sensitivity,
     ];
 
     /// What this row is called, as a message the language table knows.
@@ -1327,6 +1335,114 @@ impl Setting {
     }
 }
 
+/// A page of the settings screen.
+///
+/// ## Why pages
+///
+/// The settings were one list of thirty-two rows in a window of eleven,
+/// and the owner's word for it was a scroll nobody finds anything in: the
+/// music volume was row seven, the shadows row nineteen, and the only way
+/// to know a row existed was to wheel past it. A page is a *name* for a
+/// run of that list -- GAME, GRAPHICS, LIGHT, DETAIL, SOUND, CONTROLS --
+/// so the question "where is the fog" has an answer that is not "keep
+/// scrolling".
+///
+/// **Six, cut so each fits a desktop's panel without scrolling.** The
+/// window holds ten rows under the strip (it held eleven before the strip
+/// took its band), and the graphics rows are twenty-three: one GRAPHICS
+/// page would still scroll by thirteen. So the light and the sun's four
+/// shadow rows become LIGHT, and what is drawn far off or on the ground --
+/// the canopy, the grass and stones, the wind, the curve, the coarse
+/// bands -- becomes DETAIL. The preset stays first on GRAPHICS although it
+/// writes rows on all three pages: GRAPHICS is the page a player opens
+/// looking for frames, and the preset is the answer to that.
+///
+/// **The look sensitivity is on CONTROLS, not GAME**, where the owner's
+/// first sketch put it: a CONTROLS page with nothing on it but a door to
+/// the bindings is a tab that is really a button, and sensitivity is the
+/// one setting that is about the hand rather than the picture.
+///
+/// Rejected:
+///
+/// * **A rail of tabs down the left.** It keeps the eleventh row, and on a
+///   16:9 desktop there is room for it beside the panel -- but at an
+///   interface size of 1.5 the panel already reaches the glass
+///   (`Layout::panel_half_width`), and a layout that has to be a strip
+///   at one size and a rail at another is two layouts to keep hit-tested.
+/// * **Collapsible headings in the one list.** Still a scroll, and a
+///   heading that has been opened looks like a row.
+/// * **Two columns of rows.** Halves every label's room, and the Russian
+///   labels are the long ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SettingsTab {
+    #[default]
+    Game,
+    Graphics,
+    Light,
+    Detail,
+    Sound,
+    Controls,
+}
+
+impl SettingsTab {
+    /// The strip, left to right.
+    pub const ALL: [SettingsTab; 6] = [
+        SettingsTab::Game,
+        SettingsTab::Graphics,
+        SettingsTab::Light,
+        SettingsTab::Detail,
+        SettingsTab::Sound,
+        SettingsTab::Controls,
+    ];
+
+    /// The word on the tab.
+    pub fn msg(self) -> Msg {
+        match self {
+            SettingsTab::Game => Msg::TabGame,
+            SettingsTab::Graphics => Msg::TabGraphics,
+            SettingsTab::Light => Msg::TabLight,
+            SettingsTab::Detail => Msg::TabDetail,
+            SettingsTab::Sound => Msg::TabSound,
+            SettingsTab::Controls => Msg::Controls,
+        }
+    }
+
+    /// The settings on this page, top to bottom: a run of `Setting::ALL`.
+    pub fn rows(self) -> &'static [Setting] {
+        let (from, to) = match self {
+            SettingsTab::Game => (0, 6),
+            SettingsTab::Graphics => (6, 16),
+            SettingsTab::Light => (16, 21),
+            SettingsTab::Detail => (21, 29),
+            SettingsTab::Sound => (29, 31),
+            SettingsTab::Controls => (31, 32),
+        };
+        &Setting::ALL[from..to]
+    }
+
+    /// Rows on the page, counting the door to the bindings on CONTROLS --
+    /// what the scroll is clamped against.
+    fn row_count(self) -> usize {
+        self.rows().len() + usize::from(self == SettingsTab::Controls)
+    }
+
+    /// The page a setting is on.
+    pub fn of(setting: Setting) -> SettingsTab {
+        Self::ALL
+            .into_iter()
+            .find(|tab| tab.rows().contains(&setting))
+            .unwrap_or_default()
+    }
+
+    /// The page `delta` along the strip, wrapping at both ends: Right on
+    /// CONTROLS is GAME, as it is in every strip that wraps.
+    fn step(self, delta: i32) -> SettingsTab {
+        let at = Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0) as i32;
+        let count = Self::ALL.len() as i32;
+        Self::ALL[(at + delta).rem_euclid(count) as usize]
+    }
+}
+
 /// A volume, as a percentage -- except at the bottom of its range,
 /// where the honest word is `OFF`.
 fn percent_or_off(value: f32, language: Language) -> String {
@@ -1460,6 +1576,8 @@ pub enum Action {
 
     // ---- settings ----
     Tweak(Setting, i32),
+    /// Turn the settings to this page.
+    ShowSettingsTab(SettingsTab),
     /// One change to where the thumb controls sit. Carried out of the
     /// menu because the menu only reads the settings; `main` is what
     /// owns them and what writes the file.
@@ -1521,6 +1639,10 @@ pub struct Menu {
     /// seventeen settings the rows had shrunk to a squint.
     settings_scroll: usize,
     settings_visible: usize,
+    /// The page of the settings on screen. Its own scroll is
+    /// `settings_scroll`, which goes back to the top whenever the page
+    /// changes: a position in one page means nothing in another.
+    settings_tab: SettingsTab,
     /// The same pair again for the key-bindings screen, which is the
     /// settings screen with bindings in it.
     ///
@@ -2058,6 +2180,7 @@ impl Menu {
             world_visible: 1,
             settings_scroll: 0,
             settings_visible: 1,
+            settings_tab: SettingsTab::Game,
             controls_scroll: 0,
             controls_visible: 1,
             extensions: Extensions::Unasked,
@@ -2414,6 +2537,25 @@ impl Menu {
         self.settings_scroll = self.clamp_settings_scroll(self.settings_scroll as i32 + rows);
     }
 
+    /// Turns the settings to a page, at its top.
+    ///
+    /// **A name being typed is kept**, exactly as leaving the screen keeps
+    /// it (`keep_typed_username`): the field is on GAME, and a tab pressed
+    /// with the caret in it is the player moving on, not changing their
+    /// mind.
+    pub fn show_settings_tab(&mut self, tab: SettingsTab) {
+        if tab != self.settings_tab {
+            self.keep_typed_username();
+            self.settings_tab = tab;
+            self.settings_scroll = 0;
+        }
+    }
+
+    /// The page on screen.
+    pub fn settings_tab(&self) -> SettingsTab {
+        self.settings_tab
+    }
+
     /// See `clamp_scroll` -- the same rule, for the server list.
     fn clamp_server_scroll(&self, wanted: i32) -> usize {
         let last = self
@@ -2443,7 +2585,7 @@ impl Menu {
 
     /// See `clamp_scroll` -- the same rule, for the settings list.
     fn clamp_settings_scroll(&self, wanted: i32) -> usize {
-        let last = Setting::ALL.len().saturating_sub(self.settings_visible.max(1)) as i32;
+        let last = self.settings_tab.row_count().saturating_sub(self.settings_visible.max(1)) as i32;
         wanted.clamp(0, last.max(0)) as usize
     }
 
@@ -2703,6 +2845,19 @@ impl Menu {
                 }
                 match key {
                     Key::Escape | Key::Enter => Some(self.apply(Action::Back)),
+                    // Left and right turn the page, and Tab does what it
+                    // does in every strip of tabs. Free to take: nothing
+                    // on this screen has a caret while the name is not
+                    // being typed, and while it is, the arm above has
+                    // already answered.
+                    Key::Left { .. } => {
+                        self.show_settings_tab(self.settings_tab.step(-1));
+                        None
+                    }
+                    Key::Right { .. } | Key::Tab => {
+                        self.show_settings_tab(self.settings_tab.step(1));
+                        None
+                    }
                     // The arrows scroll rather than select: nothing on
                     // this screen is "chosen", so a highlight would be
                     // a promise Enter cannot keep.
@@ -3032,7 +3187,10 @@ impl Menu {
         // and not done there: moving a list the player did not move is a
         // surprise, and a desktop has nothing to hide behind.
         if crate::ui::lang::touch_primary() {
-            let name = Setting::ALL
+            self.settings_tab = SettingsTab::of(Setting::Username);
+            let name = self
+                .settings_tab
+                .rows()
                 .iter()
                 .position(|setting| setting.is_text())
                 .unwrap_or(0);
@@ -3333,8 +3491,11 @@ impl Menu {
                 self.notice = None;
                 self.drop_typed_username();
                 // From the top, whatever was looked at last time: the
-                // screen is opened to find something, not to resume.
+                // screen is opened to find something, not to resume. The
+                // first page, by the same argument -- and the first page
+                // is the one with the language on it.
                 self.settings_scroll = 0;
+                self.settings_tab = SettingsTab::Game;
                 *self.came_from = self.screen.clone();
                 self.screen = Screen::Settings;
             }
@@ -3377,6 +3538,7 @@ impl Menu {
                 self.focus = Field::Name;
             }
             Action::CommitUsername => self.editing_username = false,
+            Action::ShowSettingsTab(tab) => self.show_settings_tab(*tab),
 
             _ => {}
         }
@@ -3956,6 +4118,9 @@ impl Menu {
         // rebuilt at the same moment. The list read as frozen.
         self.server_scroll.hash(&mut h);
         self.settings_scroll.hash(&mut h);
+        // ...and the page, for the same reason: a tab pressed changes
+        // nothing else this key hashes.
+        self.settings_tab.hash(&mut h);
         // ...and the bindings list's, for exactly the reason above: a
         // scroll that does not reach this key is a list that goes on
         // being drawn -- and pressed -- where it was.
@@ -4708,8 +4873,17 @@ impl Menu {
         let footer_y1 = footer_y0 + footer_height;
 
         let half_width = layout.panel_half_width(1.15);
-        let panel = Rect::new(-half_width, footer_y1 + 0.11, half_width, title_top - 0.14);
+        // **The strip of pages stands where the panel's top used to be, and
+        // the panel starts under it** -- a tab is a piece of the panel
+        // pulled up, so the two meet with no air between them. What the
+        // strip costs is one row of the window on a desktop (eleven to
+        // ten), which the pages were cut to fit: see `SettingsTab`.
+        let strip_top = title_top - 0.14;
+        let tab_height = layout.at(Self::SETTINGS_TAB_HEIGHT).max(layout.finger());
+        let panel = Rect::new(-half_width, footer_y1 + 0.11, half_width, strip_top - tab_height);
         p.panel(panel);
+        self.settings_tabs(p, cursor, ctx, Rect::new(panel.x0, panel.y1, panel.x1, strip_top));
+        let tab = self.settings_tab;
 
         // A window onto the list, exactly the way the world list is
         // one: full-size rows, the wheel and the arrow keys to move,
@@ -4744,7 +4918,7 @@ impl Menu {
         self.settings_visible = visible;
         self.settings_scroll = self.clamp_settings_scroll(self.settings_scroll as i32);
         let first = self.settings_scroll;
-        let count = Setting::ALL.len();
+        let count = tab.row_count();
         // How much of a row its buttons own, and therefore what
         // everything else on it keeps clear of. Wide enough for the two
         // of them side by side with a finger's width each, which on a
@@ -4758,7 +4932,22 @@ impl Menu {
             value: 1.0,
             controls,
         };
-        for (index, setting) in Setting::ALL.iter().skip(first).take(visible).copied().enumerate() {
+        // The door to the bindings is the row after CONTROLS' last setting,
+        // laid out by the same `ListRows` so it scrolls and is pressed
+        // exactly like the rows above it.
+        let door = (tab == SettingsTab::Controls).then_some(tab.rows().len());
+        if let Some(at) = door.filter(|at| (first..first + visible).contains(at)) {
+            let row = rows.row(panel, at - first);
+            let (label, action) = if layout.is_touch() {
+                (Msg::ArrangeControlsRow, Action::OpenTouchControls)
+            } else {
+                (Msg::KeyBindingsRow, Action::OpenControls)
+            };
+            p.setting_row(row, say(ctx, label), "", true, style);
+            let open = Rect::new(row.x1 - controls, row.y0 + inset, row.x1 - edge, row.y1 - inset);
+            self.add_button(p, cursor, open, say(ctx, Msg::OpenPage), action, true);
+        }
+        for (index, setting) in tab.rows().iter().skip(first).take(visible).copied().enumerate() {
             let row = rows.row(panel, index);
 
             if setting.is_text() {
@@ -4846,65 +5035,73 @@ impl Menu {
             p.text_centred(&text, 0.0, panel.y0 - 0.08, 0.9, colour);
         }
 
-        // The CONTROLS screen is a list of keys to rebind, which is a
-        // screen for hardware a phone has not got. Hidden rather than
-        // greyed out: a row saying "you cannot have this" is still a row
-        // taking space on a screen with none to spare, and DONE on its
-        // own centres.
-        // Never wider than the panel above them, which is what keeps
-        // the pair inside the glass at the top of the scale: at 4.0 two
-        // buttons at their asked-for width are wider than the window.
-        let footer_half = layout
+        // **One button under the panel now, centred: DONE.** There were
+        // two -- CONTROLS (or BUTTONS on a phone) beside DONE -- and the
+        // first of them is the CONTROLS page's door now, where a player
+        // looking for the keys looks. Two ways to the one screen is one
+        // of them nobody uses and both of them taking room.
+        //
+        // As wide as one of the pair was. Never wider than the panel above
+        // it, which is what keeps it inside the glass at the top of the
+        // scale: at 4.0 a button at its asked-for width is wider than the
+        // window.
+        let footer_width = layout
             .at(0.60)
             .max(layout.finger() * 2.0)
-            .min(half_width - 0.02);
-        if layout.is_touch() {
-            // One button, centred. A phone used to have a second one
-            // arranging the thumb controls, which is what stands here
-            // instead of the key bindings: a phone has no keys to bind
-            // and a desktop has no thumb controls to move, so the two
-            // swap places rather than both being offered everywhere.
-            self.add_button(
-                p,
-                cursor,
-                Rect::new(-footer_half - 0.02, footer_y0, -0.02, footer_y1),
-                say(ctx, Msg::ArrangeControls),
-                Action::OpenTouchControls,
-                true,
-            );
-            self.add_button(
-                p,
-                cursor,
-                Rect::new(0.02, footer_y0, footer_half + 0.02, footer_y1),
-                say(ctx, Msg::Done),
-                Action::Back,
-                true,
-            );
-        } else {
-            self.add_button(
-                p,
-                cursor,
-                Rect::new(-footer_half - 0.02, footer_y0, -0.02, footer_y1),
-                say(ctx, Msg::Controls),
-                Action::OpenControls,
-                true,
-            );
-            self.add_button(
-                p,
-                cursor,
-                Rect::new(0.02, footer_y0, footer_half + 0.02, footer_y1),
-                say(ctx, Msg::Done),
-                Action::Back,
-                true,
-            );
-        }
+            .min(half_width * 2.0 - 0.04);
+        self.add_button(
+            p,
+            cursor,
+            Rect::new(-footer_width / 2.0, footer_y0, footer_width / 2.0, footer_y1),
+            say(ctx, Msg::Done),
+            Action::Back,
+            true,
+        );
+        // The help line says the pages turn -- on a desktop, where there
+        // are arrow keys to turn them with. A phone's pages are turned by
+        // the tabs under the thumb, and the line it gets is the one it
+        // always had.
+        let help = if layout.is_touch() { Msg::SettingsHelp } else { Msg::SettingsTabsHelp };
         p.text_centred(
-            say(ctx, Msg::SettingsHelp),
+            say(ctx, help),
             0.0,
             help_top,
             0.8,
             widgets::ink::faded(),
         );
+    }
+
+    /// How tall a settings tab is on a desktop: a little under a row
+    /// (`ListRows::HEIGHT`), because it is pressed far less often than a
+    /// row and every hundredth it takes is a hundredth of the window.
+    const SETTINGS_TAB_HEIGHT: f32 = 0.085;
+
+    /// The strip of pages over the settings panel.
+    ///
+    /// **Each tab is placed through the style sheet and pushed where it is
+    /// drawn** -- `settings.show_settings_tab_<page>` in the sheet -- so the
+    /// owner's editor can move one, and the hit test moves with it (rule 7
+    /// in `widgets`). The page on screen is drawn standing forward and is
+    /// not pressable: pressing the page you are on does nothing, and a
+    /// target that does nothing is one a finger can land on by mistake.
+    fn settings_tabs(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext, band: Rect) {
+        let gap = ctx.layout.at(0.008);
+        let count = SettingsTab::ALL.len() as f32;
+        let width = (band.width() - gap * (count - 1.0)) / count;
+        for (index, tab) in SettingsTab::ALL.into_iter().enumerate() {
+            let x0 = band.x0 + index as f32 * (width + gap);
+            let action = Action::ShowSettingsTab(tab);
+            let Some(rect) =
+                crate::ui::style::place(&element_of(&action), Rect::new(x0, band.y0, x0 + width, band.y1))
+            else {
+                continue;
+            };
+            let showing = tab == self.settings_tab;
+            p.tab(rect, say(ctx, tab.msg()), showing, self.is_hovered(rect, cursor), true);
+            if !showing {
+                self.hot.push((rect, action));
+            }
+        }
     }
 
     /// Whether a keypress should be swallowed as a new binding.
@@ -8571,7 +8768,15 @@ mod tests {
         // row under the name moved up one, and the row that came up into
         // the panel's last place has a word and two arrows where the skin's
         // had one wide button, which is the sixty-six vertices.
-        ("settings", 2526, 995697394076531770, 18430984034026568491),
+        // **...and the pages (`SettingsTab`), on purpose, all three hashes
+        // at once.** The screen opens on GAME now: six rows where there
+        // were eleven, the strip of six tabs over the panel (one standing
+        // forward, five sitting back), every row 0.085 lower under it, and
+        // one DONE where CONTROLS and DONE stood. Fewer rows is fewer
+        // vertices, and the tabs are a colour the screen did not have.
+        // `the_desktop_settings_screen_is_laid_out_exactly_where_it_always_was`
+        // says where everything went, number by number.
+        ("settings", 1914, 17416095359844062633, 14074294943751202111),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --
@@ -8632,28 +8837,31 @@ mod tests {
         // was rewritten from a box of constants into something that asks
         // a `Layout` for every number, so that a phone could be given a
         // different one. The machine it was designed on must not have
-        // noticed: what follows is the old constants, written out, and
-        // it fails the moment an `at(..)` is put round something that
-        // should have stayed a literal.
+        // noticed: what follows is the constants, written out, and it
+        // fails the moment an `at(..)` is put round something that should
+        // have stayed a literal.
+        //
+        // **Moved once, on purpose, by the pages** (`SettingsTab`): the
+        // strip of tabs took `SETTINGS_TAB_HEIGHT` (0.085) off the top of
+        // the panel, so every row is that much lower than it was; and the
+        // pair under the panel became one DONE, centred, because CONTROLS
+        // is a page now. Nothing sideways moved.
         let menu = settings_on(widgets::Layout::desktop());
 
-        // The two buttons under the panel: `Rect::new(-0.62, -0.83,
-        // -0.02, -0.73)` and its mirror.
+        // The one button under the panel: as wide as one of the pair was
+        // (`Rect::new(0.02, -0.83, 0.62, -0.73)`), centred.
         let done = hot_rect(&menu, &Action::Back).expect("a DONE button");
-        assert!(near(done, Rect::new(0.02, -0.83, 0.62, -0.73)), "DONE at {done:?}");
-        let controls = hot_rect(&menu, &Action::OpenControls).expect("a CONTROLS button");
-        assert!(
-            near(controls, Rect::new(-0.62, -0.83, -0.02, -0.73)),
-            "CONTROLS at {controls:?}",
-        );
+        assert!(near(done, Rect::new(-0.30, -0.83, 0.30, -0.73)), "DONE at {done:?}");
+        assert!(hot_rect(&menu, &Action::OpenControls).is_none(), "CONTROLS is a page now, not a button under the panel");
 
         // The first stepper on the screen, which pins the panel's top
         // and right edges, the row height, the gap, the gutter and the
         // button column all at once: the row runs from `panel.y1 - 0.03
-        // - 0.105`, and its buttons from `row.x1 - 0.28`.
+        // - 0.105`, and its buttons from `row.x1 - 0.28`. It was at
+        // 0.637..0.718, before the strip.
         let minus = hot_rect(&menu, &Action::Tweak(Setting::Language, -1)).expect("a minus");
         assert!(
-            near(minus, Rect::new(0.818, 0.637, 0.938, 0.718)),
+            near(minus, Rect::new(0.818, 0.552, 0.938, 0.633)),
             "the first minus button moved to {minus:?}",
         );
 
@@ -8663,14 +8871,24 @@ mod tests {
         // Written as the sum it is rather than as `0.318`, which clippy
         // reads as somebody's misspelling of one over pi.
         assert!(
-            near(field, Rect::new(1.098 - 0.78, 0.518, 1.098 - 0.02, 0.599)),
+            near(field, Rect::new(1.098 - 0.78, 0.433, 1.098 - 0.02, 0.514)),
             "the name field moved to {field:?}",
         );
 
-        // Eleven rows fit the panel, and that has to stay true: it is
-        // what the scrollbar's size and the wheel's step are both
-        // measured against.
-        assert_eq!(menu.settings_visible, 11);
+        // The strip: six tabs across the panel's width, standing on its
+        // top edge. The page on screen is not pressable; the next one is.
+        let graphics = hot_rect(&menu, &Action::ShowSettingsTab(SettingsTab::Graphics)).expect("a GRAPHICS tab");
+        let width = (2.3 - 0.008 * 5.0) / 6.0;
+        assert!(
+            near(graphics, Rect::new(-1.15 + width + 0.008, 0.675, -1.15 + width * 2.0 + 0.008, 0.76)),
+            "the GRAPHICS tab is at {graphics:?}",
+        );
+        assert!(hot_rect(&menu, &Action::ShowSettingsTab(SettingsTab::Game)).is_none(), "the page on screen can be pressed");
+
+        // Ten rows fit the panel under the strip, and that has to stay
+        // true: it is what the scrollbar's size and the wheel's step are
+        // both measured against, and what the pages were cut to.
+        assert_eq!(menu.settings_visible, 10);
     }
 
     #[test]
@@ -9961,6 +10179,139 @@ mod tests {
     // --- settings ---
 
     #[test]
+    fn every_setting_is_on_exactly_one_page() {
+        // The pages are runs of `ALL`; a run that overlapped another, or a
+        // gap between two, is a row shown twice or a row nobody reaches.
+        let mut seen: Vec<Setting> = SettingsTab::ALL.iter().flat_map(|tab| tab.rows().iter().copied()).collect();
+        assert_eq!(seen, Setting::ALL.to_vec(), "the pages are not `ALL` cut in order");
+        seen.sort_by_key(|setting| format!("{setting:?}"));
+        seen.dedup();
+        assert_eq!(seen.len(), Setting::ALL.len(), "a setting is on two pages");
+        for setting in Setting::ALL {
+            assert!(SettingsTab::of(setting).rows().contains(&setting));
+        }
+    }
+
+    #[test]
+    fn every_page_fits_a_desktop_without_scrolling() {
+        // What the pages were cut for. A desktop window shows ten rows
+        // under the strip; a page longer than that is the scroll the
+        // pages were meant to end.
+        for tab in SettingsTab::ALL {
+            let mut menu = Menu::new(ServerList::default());
+            menu.screen = Screen::Settings;
+            menu.show_settings_tab(tab);
+            let fixture = Fixture::new();
+            let _ = menu.build(&fixture.ctx());
+            assert!(
+                tab.row_count() <= menu.settings_visible,
+                "{tab:?} has {} rows and the desktop shows {}",
+                tab.row_count(),
+                menu.settings_visible,
+            );
+        }
+    }
+
+    #[test]
+    fn a_tab_is_pressed_where_it_is_drawn_and_turns_the_page() {
+        // Through `click`, the hit test a finger goes through, on both
+        // kinds of pointer and at the phone's shape too.
+        for layout in [
+            widgets::Layout::desktop(),
+            widgets::Layout::touch_for_screen(16.0 / 9.0, 1.5),
+            widgets::Layout::touch_for_screen(2400.0 / 1080.0, 1.5),
+        ] {
+            let mut menu = Menu::new(ServerList::default());
+            menu.screen = Screen::Settings;
+            let fixture = Fixture::new();
+            for tab in SettingsTab::ALL.into_iter().rev() {
+                let ctx = MenuContext { layout, ..fixture.ctx() };
+                let _ = menu.build(&ctx);
+                let wanted = Action::ShowSettingsTab(tab);
+                let Some(rect) = menu.hot.iter().find(|(_, a)| *a == wanted).map(|(r, _)| *r) else {
+                    // The page already on screen offers no target.
+                    assert_eq!(menu.settings_tab(), tab);
+                    continue;
+                };
+                menu.cursor = Some((rect.centre_x(), rect.centre_y()));
+                let pressed = menu.click().expect("the tab's middle pressed nothing");
+                menu.apply(pressed);
+                assert_eq!(menu.settings_tab(), tab, "pressing {tab:?} turned to another page");
+                // A finger has to be able to hit it.
+                assert!(
+                    rect.height() + 1e-4 >= layout.finger(),
+                    "the {tab:?} tab is {} tall, under a finger's {}",
+                    rect.height(),
+                    layout.finger(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn left_right_and_tab_turn_the_pages_and_wrap() {
+        let mut menu = Menu::new(ServerList::default());
+        menu.screen = Screen::Settings;
+        assert_eq!(menu.settings_tab(), SettingsTab::Game);
+        menu.key(Key::Right { word: false, extend: false });
+        assert_eq!(menu.settings_tab(), SettingsTab::Graphics);
+        menu.key(Key::Tab);
+        assert_eq!(menu.settings_tab(), SettingsTab::Light);
+        menu.key(Key::Left { word: false, extend: false });
+        menu.key(Key::Left { word: false, extend: false });
+        assert_eq!(menu.settings_tab(), SettingsTab::Game);
+        menu.key(Key::Left { word: false, extend: false });
+        assert_eq!(menu.settings_tab(), SettingsTab::Controls, "left of the first page is the last");
+        menu.key(Key::Right { word: false, extend: false });
+        assert_eq!(menu.settings_tab(), SettingsTab::Game, "right of the last page is the first");
+    }
+
+    #[test]
+    fn the_arrows_move_the_caret_and_not_the_page_while_the_name_is_typed() {
+        let mut menu = Menu::new(ServerList::default());
+        menu.screen = Screen::Settings;
+        menu.begin_username_edit("Ivan".to_string());
+        menu.key(Key::Left { word: false, extend: false });
+        menu.key(Key::Right { word: false, extend: false });
+        assert_eq!(menu.settings_tab(), SettingsTab::Game);
+        assert!(menu.editing_username, "an arrow ended the edit");
+    }
+
+    #[test]
+    fn turning_the_page_keeps_a_name_being_typed() {
+        let mut menu = Menu::new(ServerList::default());
+        menu.screen = Screen::Settings;
+        menu.begin_username_edit("Ivan".to_string());
+        menu.type_char('a');
+        menu.apply(Action::ShowSettingsTab(SettingsTab::Sound));
+        assert!(!menu.editing_username);
+        assert_eq!(menu.take_typed_username().as_deref(), Some("Ivana"));
+    }
+
+    #[test]
+    fn the_controls_page_opens_the_bindings_on_a_desktop_and_the_buttons_on_a_phone() {
+        for (layout, wanted) in [
+            (widgets::Layout::desktop(), Action::OpenControls),
+            (widgets::Layout::touch_for_screen(2400.0 / 1080.0, 1.5), Action::OpenTouchControls),
+        ] {
+            let mut menu = Menu::new(ServerList::default());
+            menu.screen = Screen::Settings;
+            menu.show_settings_tab(SettingsTab::Controls);
+            let fixture = Fixture::new();
+            let ctx = MenuContext { layout, ..fixture.ctx() };
+            let _ = menu.build(&ctx);
+            let rect = menu.hot.iter().find(|(_, a)| *a == wanted).map(|(r, _)| *r).expect("a door on CONTROLS");
+            menu.cursor = Some((rect.centre_x(), rect.centre_y()));
+            assert_eq!(menu.click(), Some(wanted.clone()));
+            // ...and back from it lands on the page it was opened from.
+            menu.apply(wanted);
+            menu.apply(Action::Back);
+            assert_eq!(menu.screen, Screen::Settings);
+            assert_eq!(menu.settings_tab(), SettingsTab::Controls);
+        }
+    }
+
+    #[test]
     fn every_setting_is_reachable_by_scrolling() {
         // The screen is a window onto the list now, so no single frame
         // shows every row -- but every row must be shown by *some*
@@ -9972,23 +10323,28 @@ mod tests {
         // inert, so turn it on to see every control.
         fixture.settings.menu_background = true;
 
+        // Page by page now: every row is on some page and shown by some
+        // scroll position of it.
         let mut reachable = Vec::new();
-        loop {
-            menu.build(&fixture.ctx());
-            for setting in Setting::ALL {
-                let has_control = menu.hot.iter().any(|(_, a)| match a {
-                    Action::Tweak(s, _) => *s == setting,
-                    Action::EditUsername | Action::CommitUsername => setting.is_text(),
-                    _ => false,
-                });
-                if has_control && !reachable.contains(&setting) {
-                    reachable.push(setting);
+        for tab in SettingsTab::ALL {
+            menu.show_settings_tab(tab);
+            loop {
+                menu.build(&fixture.ctx());
+                for setting in Setting::ALL {
+                    let has_control = menu.hot.iter().any(|(_, a)| match a {
+                        Action::Tweak(s, _) => *s == setting,
+                        Action::EditUsername | Action::CommitUsername => setting.is_text(),
+                        _ => false,
+                    });
+                    if has_control && !reachable.contains(&setting) {
+                        reachable.push(setting);
+                    }
                 }
-            }
-            let before = menu.settings_scroll;
-            menu.scroll_settings(1);
-            if menu.settings_scroll == before {
-                break;
+                let before = menu.settings_scroll;
+                menu.scroll_settings(1);
+                if menu.settings_scroll == before {
+                    break;
+                }
             }
         }
         for setting in Setting::ALL {
@@ -10002,39 +10358,40 @@ mod tests {
 
     #[test]
     fn the_settings_list_scrolls_and_stops_at_both_ends() {
+        // **On a phone, on GRAPHICS**: since the pages, no page outgrows a
+        // desktop's panel (`every_page_fits_a_desktop_without_scrolling`),
+        // and a finger-tall row is where a page still has to scroll.
         let mut menu = Menu::new(ServerList::default());
         menu.screen = Screen::Settings;
+        menu.show_settings_tab(SettingsTab::Graphics);
         let fixture = Fixture::new();
-        menu.build(&fixture.ctx());
+        let ctx = MenuContext { layout: widgets::Layout::touch_for_screen(PHONE, 1.5), ..fixture.ctx() };
+        menu.build(&ctx);
 
-        // Something must be off screen: the screen exists because the
-        // list outgrew one panel.
-        assert!(
-            menu.settings_visible < Setting::ALL.len(),
-            "every row fits; the scrollbar has nothing to do"
-        );
+        let rows = SettingsTab::Graphics.rows().len();
+        assert!(menu.settings_visible < rows, "every row fits; the scrollbar has nothing to do");
 
         menu.scroll_settings(-5);
         assert_eq!(menu.settings_scroll, 0, "scrolled above the first row");
         menu.scroll_settings(1000);
-        assert_eq!(
-            menu.settings_scroll,
-            Setting::ALL.len() - menu.settings_visible,
-            "scrolled past the last row"
-        );
+        assert_eq!(menu.settings_scroll, rows - menu.settings_visible, "scrolled past the last row");
     }
 
     #[test]
     fn opening_the_settings_starts_at_the_top_of_the_list() {
+        // ...and on the first page, by the same argument.
         let mut menu = Menu::new(ServerList::default());
         menu.screen = Screen::Settings;
+        menu.show_settings_tab(SettingsTab::Graphics);
         let fixture = Fixture::new();
-        menu.build(&fixture.ctx());
+        let ctx = MenuContext { layout: widgets::Layout::touch_for_screen(PHONE, 1.5), ..fixture.ctx() };
+        menu.build(&ctx);
         menu.scroll_settings(1000);
         assert_ne!(menu.settings_scroll, 0);
         menu.apply(Action::Back);
         menu.apply(Action::OpenSettings);
         assert_eq!(menu.settings_scroll, 0);
+        assert_eq!(menu.settings_tab(), SettingsTab::Game);
     }
 
     #[test]
@@ -10177,6 +10534,7 @@ mod tests {
             let mut menu = Menu::new(ServerList::default());
             menu.screen = Screen::Settings;
             let wanted = Action::Tweak(row, if plus { 1 } else { -1 });
+            menu.show_settings_tab(SettingsTab::of(row));
             let rect = loop {
                 menu.build(&fixture.ctx());
                 if let Some(rect) = hot_rect(&menu, &wanted) {
@@ -10230,6 +10588,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut settings = fixture.settings.clone();
         assert!(!settings.shadows.is_on(), "the fixture starts with shadows on");
+        menu.show_settings_tab(SettingsTab::of(Setting::Shadows));
         let rect = loop {
             menu.build(&fixture.ctx());
             let found = menu
@@ -10262,6 +10621,8 @@ mod tests {
     /// recorded at. Panics if no scroll position shows the row, which is
     /// the other half of what these tests are checking.
     fn plus_of(menu: &mut Menu, fixture: &Fixture, setting: Setting) -> Rect {
+        // On its page first: the scroll only walks the page on screen.
+        menu.show_settings_tab(SettingsTab::of(setting));
         loop {
             menu.build(&fixture.ctx());
             let found = menu
@@ -10463,6 +10824,7 @@ mod tests {
     /// The anti-aliasing row, scrolled to on whichever kind of pointer
     /// is asked for, and the rect its `+` was recorded at.
     fn anti_aliasing_plus(menu: &mut Menu, fixture: &Fixture) -> Rect {
+        menu.show_settings_tab(SettingsTab::of(Setting::Msaa));
         loop {
             menu.build(&fixture.ctx());
             // The `+` is the right-hand of the pair, which is the one a
@@ -10929,7 +11291,9 @@ mod settings_layout_tests {
     use super::*;
 
     /// The panel the rows are laid out in; must match `build_settings`.
-    const PANEL: (f32, f32) = (-0.62, 0.76);
+    /// Its top is under the strip of pages since there were pages:
+    /// `0.76 - Menu::SETTINGS_TAB_HEIGHT`.
+    const PANEL: (f32, f32) = (-0.62, 0.675);
 
     #[test]
     fn the_window_shows_rows_a_person_can_read() {

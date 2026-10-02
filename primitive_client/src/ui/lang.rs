@@ -455,6 +455,21 @@ pub enum Msg {
     /// Pick up the next control in order.
     Done,
     SettingsHelp,
+    /// The settings screen's pages (`menu::SettingsTab`). The last page is
+    /// `Controls`, which already had its word.
+    TabGame,
+    TabGraphics,
+    TabLight,
+    TabDetail,
+    TabSound,
+    /// The row on the controls page that leads to the key bindings, and
+    /// the one that leads to the thumb controls on a phone.
+    KeyBindingsRow,
+    ArrangeControlsRow,
+    /// The button on such a row.
+    OpenPage,
+    /// The help line under the settings on a desktop, saying the pages turn.
+    SettingsTabsHelp,
     // ---- controls ----
     PressAKey,
     ResetToDefaults,
@@ -1506,6 +1521,15 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::DragToArrange, en: "drag a control where your thumb wants it", simple: "drag a button where you want it", ru: "перетащите кнопку туда, где удобно большому пальцу", pl: "przeciągnij przycisk tam, gdzie wygodnie kciukowi" },
     Line { msg: Msg::Done,         en: "DONE",         simple: "DONE",       ru: "ГОТОВО", pl: "GOTOWE" },
     Line { msg: Msg::SettingsHelp, en: "changes apply at once and are saved when you leave", simple: "changes happen right away and are kept when you leave", ru: "изменения применяются сразу и сохраняются при выходе", pl: "zmiany działają od razu i zapisują się przy wyjściu" },
+    Line { msg: Msg::TabGame,      en: "GAME",         simple: "GAME",       ru: "ИГРА",     pl: "GRA" },
+    Line { msg: Msg::TabGraphics,  en: "GRAPHICS",     simple: "PICTURE",    ru: "ГРАФИКА",  pl: "GRAFIKA" },
+    Line { msg: Msg::TabLight,     en: "LIGHT",        simple: "LIGHT",      ru: "СВЕТ",     pl: "ŚWIATŁO" },
+    Line { msg: Msg::TabDetail,    en: "DETAIL",       simple: "DETAIL",     ru: "ДЕТАЛИ",   pl: "SZCZEGÓŁY" },
+    Line { msg: Msg::TabSound,     en: "SOUND",        simple: "SOUND",      ru: "ЗВУК",     pl: "DŹWIĘK" },
+    Line { msg: Msg::KeyBindingsRow, en: "KEY BINDINGS", simple: "KEYS",     ru: "КЛАВИШИ",  pl: "KLAWISZE" },
+    Line { msg: Msg::ArrangeControlsRow, en: "BUTTONS ON THE SCREEN", simple: "BUTTONS ON THE SCREEN", ru: "КНОПКИ НА ЭКРАНЕ", pl: "PRZYCISKI NA EKRANIE" },
+    Line { msg: Msg::OpenPage,     en: "OPEN",         simple: "OPEN",       ru: "ОТКРЫТЬ",  pl: "OTWÓRZ" },
+    Line { msg: Msg::SettingsTabsHelp, en: "left and right turn the pages; changes apply at once", simple: "left and right change the page; changes happen right away", ru: "влево и вправо листают вкладки; изменения применяются сразу", pl: "w lewo i w prawo zmienia karty; zmiany działają od razu" },
 
     Line { msg: Msg::PressAKey,    en: "PRESS A KEY",  simple: "PRESS A KEY", ru: "НАЖМИТЕ...", pl: "NACIŚNIJ..." },
     Line { msg: Msg::ResetToDefaults, en: "RESET TO DEFAULTS", simple: "PUT KEYS BACK", ru: "СБРОСИТЬ КЛАВИШИ", pl: "PRZYWRÓĆ DOMYŚLNE" },
