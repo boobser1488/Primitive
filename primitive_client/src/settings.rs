@@ -1362,7 +1362,14 @@ pub const TRANSPARENT_LEAVES_STOPS: [i32; 9] =
     [0, 2, 3, 4, 6, 8, 12, 16, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE];
 
 fn default_relief_chunks() -> i32 {
-    crate::engine::lod::RELIEF_CHUNKS
+    // A phone opens on LOW, and LOW's line is two chunks for the plants'
+    // sake (see `Preset::Low`); a fresh settings file must agree with the
+    // preset it opens on, or the row reads CUSTOM before anyone touched it.
+    if cfg!(target_os = "android") {
+        2
+    } else {
+        crate::engine::lod::RELIEF_CHUNKS
+    }
 }
 
 fn default_grass_density() -> crate::engine::meadow::Density {
@@ -2110,7 +2117,15 @@ impl Preset {
                 lod_quality: Lod::Normal,
                 cloudiness: 0.45,
                 transparent_leaves_chunks: 6,
-                relief_chunks: 4,
+                // Two, not four: the plants' shapes (ferns, flower heads,
+                // clumps, the hop) are drawn inside this same line, and on
+                // the 1050 Ti they put 0.1-0.3 ms on the cut-out pass. By the
+                // Adreno's known ratio that is +1.8 ms in a meadow and up to
+                // +4 ms in a conifer wood -- a quarter of the frame LOW keeps
+                // at sixty. Halving the line takes three quarters of the
+                // shaped plants back to crosses, at the distance where a
+                // frond and a cross are the same few pixels.
+                relief_chunks: 2,
                 // The phone's: none of the meadow's cost has been measured on
                 // one, and LOW is the step that holds sixty frames there.
                 grass_density: Density::Off,
