@@ -24646,6 +24646,12 @@ mod meadow_repro;
 #[cfg(test)]
 #[path = "plants_repro.rs"]
 mod plants_repro;
+/// One fern from two blocks and eight, open and under leaves, before and
+/// after it was redrawn from a photograph. A child for the reason
+/// `lod_repro` is.
+#[cfg(test)]
+#[path = "fern_repro.rs"]
+mod fern_repro;
 
 /// Stones, sticks and flint lying on the ground, flat and with a thickness
 /// (`engine::relief`). A child for the reason `lod_repro` is.

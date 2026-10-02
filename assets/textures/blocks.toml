@@ -302,9 +302,10 @@ bilberry_bare = "plants/bilberry_bare.png"
 strawberry = "plants/strawberry.png"
 strawberry_bare = "plants/strawberry_bare.png"
 plantain = "plants/plantain.png"
-# A fern is drawn as its fronds (`plant_form::Form::Fern`), each a rib with
-# the two halves of the one frond in `side` hanging off it, as a palm's are;
-# the whole fern is the cross past the near line and the icon.
+# A fern is drawn as its fronds (`plant_form::Form::Fern`), each one strip
+# bent along its rachis wearing the frond in `side`, cut to its outline
+# (`plant_model::FROND_OUTLINE`); the whole fern is the cross past the near
+# line and the icon. Both drawn by `tools/draw_fern.py`.
 fern = { top = "plants/fern.png", side = "plants/fern_frond.png", item = "plants/fern.png" }
 sundew = "plants/sundew.png"
 # The second round (`types::BLOCK_TUMBLEWEED`). Every picture a recolour or a
