@@ -4544,6 +4544,159 @@ pub const RECIPES: &[Recipe] = &[
         returns: &[],
         failure: 0.0,
     },
+    // **Honing on horsetail** (`types::BLOCK_HORSETAIL`): every edge the
+    // whetstone keeps, kept on two bundles of scouring rush, which are spent
+    // doing it. The same gesture and the same name as the whetstone's rows,
+    // so the menu has one word for it; what differs is what comes back --
+    // the stone does, the rush does not. **The decision is the walk**: a
+    // whetstone is cut once and carried for good, the horsetail is at every
+    // stream and gone after the hone. Rejected: horsetail honing worse than
+    // the stone -- a hone that half worked would be a whetstone with a
+    // penalty, and a player would never choose it.
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_STONE_AXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_STONE_AXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_STONE_PICKAXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_STONE_PICKAXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_WEDGED_AXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_WEDGED_AXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_WEDGED_PICKAXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_WEDGED_PICKAXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_COPPER_KNIFE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_COPPER_KNIFE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_COPPER_AXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_COPPER_AXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_COPPER_PICKAXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_COPPER_PICKAXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_COPPER_SHOVEL, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_COPPER_SHOVEL, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_BRONZE_KNIFE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_BRONZE_KNIFE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_BRONZE_AXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_BRONZE_AXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_BRONZE_PICKAXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_BRONZE_PICKAXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_IRON_KNIFE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_IRON_KNIFE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_IRON_AXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_IRON_AXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_IRON_PICKAXE, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_IRON_PICKAXE, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_COPPER_SAW, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_COPPER_SAW, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_BRONZE_SAW, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_BRONZE_SAW, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_IRON_SAW, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_IRON_SAW, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "hone",
+        inputs: &[(crate::types::BLOCK_BRONZE_CHISEL, 1), (crate::types::BLOCK_HORSETAIL, 2)],
+        output: (crate::types::BLOCK_BRONZE_CHISEL, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
 ];
 
 /// Why a craft cannot happen, or that it can.
@@ -4934,10 +5087,11 @@ pub fn is_rework(recipe: &Recipe) -> bool {
 }
 
 fn is_hone(recipe: &Recipe) -> bool {
-    recipe
-        .inputs
-        .iter()
-        .any(|&(block, _)| crate::types::block_kind(block) == crate::types::BLOCK_WHETSTONE)
+    // A whetstone or a bundle of horsetail: the two things an edge is kept
+    // on (`types::BLOCK_HORSETAIL`).
+    recipe.inputs.iter().any(|&(block, _)| {
+        matches!(crate::types::block_kind(block), crate::types::BLOCK_WHETSTONE | crate::types::BLOCK_HORSETAIL)
+    })
 }
 
 /// Which stack a rework would take: for a hone the bluntest tool, and among
@@ -7944,6 +8098,37 @@ mod tests {
             "the sharp axe was worked instead"
         );
         assert_eq!(pack.count(crate::types::BLOCK_WHETSTONE), 1, "the whetstone was used up");
+    }
+
+    #[test]
+    fn horsetail_hones_an_edge_as_the_whetstone_does_and_is_spent_doing_it() {
+        use crate::inventory::Stack;
+        use crate::tools::{blunt_step, edge_swings, with_edge, BLUNTEST};
+        use crate::types::BLOCK_HORSETAIL;
+        let rush = RECIPES
+            .iter()
+            .find(|r| r.name == "hone" && r.output.0 == BLOCK_COPPER_AXE && r.inputs.iter().any(|i| i.0 == BLOCK_HORSETAIL))
+            .expect("no row hones a copper axe on horsetail");
+        let edge = edge_swings(BLOCK_COPPER_AXE).unwrap();
+        let mut pack = Inventory::new();
+        pack.put_in_slot(0, Stack::worn(with_edge(BLOCK_COPPER_AXE, BLUNTEST), 1, 3 * edge + 7));
+        pack.add(BLOCK_HORSETAIL, 3);
+        assert!(made(&mut pack, rush, Heat::NONE), "the blunt axe could not be honed on horsetail");
+        let axe = pack.slots().iter().flatten().find(|s| crate::types::block_kind(s.block) == BLOCK_COPPER_AXE).copied();
+        assert_eq!(axe.map(|s| blunt_step(s.block)), Some(0), "the axe is still blunt");
+        assert_eq!(pack.count(BLOCK_HORSETAIL), 1, "the hone did not spend two bundles");
+        // ...and a sharp one is not honed on it either: a hone is a hone.
+        assert_eq!(feasibility(&pack, rush, Heat::NONE), Feasibility::MissingIngredients);
+        // Every edge the whetstone keeps, horsetail keeps.
+        for stone in RECIPES.iter().filter(|r| r.name == "hone" && r.inputs.iter().any(|i| i.0 == crate::types::BLOCK_WHETSTONE)) {
+            assert!(
+                RECIPES.iter().any(|r| r.name == "hone"
+                    && r.output.0 == stone.output.0
+                    && r.inputs.iter().any(|i| i.0 == BLOCK_HORSETAIL)),
+                "{} is honed on a whetstone and not on horsetail",
+                crate::types::block_name(stone.output.0)
+            );
+        }
     }
 
     #[test]

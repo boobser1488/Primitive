@@ -6729,6 +6729,52 @@ pub(crate) fn collapse_unsupported(
             block_id: BLOCK_AIR,
         });
     }
+
+    // **And what hangs under it, all the way down.** Hanging moss, a bine of
+    // hop and a stalactite are held by the cell *above* them
+    // (`types::support_at`), and the run up from this cell could not see
+    // them: a leaf broken out of a crown left its moss hanging from the sky,
+    // and a bine of hop four cells long would have lost only its top. Each
+    // cell that lets go is the ceiling of the one under it, the cascade the
+    // run up keeps.
+    let mut ceiling = ground;
+    for level in (1..y).rev() {
+        let Some(block) = ctx.world.cached_block(x, level, z) else { break };
+        if !primitive_shared::types::needs_support(block)
+            || primitive_shared::types::support_at(block) != (0, 1, 0)
+            || primitive_shared::types::can_grow_on(block, ceiling)
+        {
+            break;
+        }
+        if !ctx.world.set_block(x, level, z, BLOCK_AIR) {
+            break;
+        }
+        spawn_block_drop(ctx, block, (x, level, z));
+        broken.push(BlockChange { global_x: x, global_y: level, global_z: z, block_id: BLOCK_AIR });
+        ceiling = BLOCK_AIR;
+    }
+
+    // **And a wild hive stuck to it.** A hive is held by the trunk beside it
+    // and by nothing under it (`types::hive_side`), so neither the run up nor
+    // the ring above -- which asks `needs_support`, and a hive is not propped,
+    // for the reason `felling::take_the_hives` gives -- took one: a log cut
+    // out of a standing trunk at the hive's height left the comb hanging in
+    // the air. What it held comes down where it hung, as a felled tree's does.
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let (nx, nz) = (x + dx, z + dz);
+        let Some(block) = ctx.world.cached_block(nx, y, nz) else { continue };
+        if primitive_shared::types::block_kind(block) != primitive_shared::types::BLOCK_WILD_HIVE {
+            continue;
+        }
+        if primitive_shared::types::hive_side(block).step() != (-dx, -dz) || felling::is_wood(ground) {
+            continue;
+        }
+        if !ctx.world.set_block(nx, y, nz, BLOCK_AIR) {
+            continue;
+        }
+        spawn_block_drop(ctx, block, (nx, y, nz));
+        broken.push(BlockChange { global_x: nx, global_y: y, global_z: nz, block_id: BLOCK_AIR });
+    }
     broken
 }
 
@@ -12939,6 +12985,18 @@ pub(crate) fn fell_tree(
             block_id: block,
         });
     }
+    // **What hung under the crown comes down with it**: a bine of hop or the
+    // moss under a crown the canopy box did not reach -- a bine hangs five
+    // cells down a trunk -- held by a leaf that is air now
+    // (`collapse_unsupported`, the run down).
+    let cleared: Vec<(i32, i32, i32)> =
+        changes.iter().filter(|c| c.block_id == BLOCK_AIR).map(|c| (c.global_x, c.global_y, c.global_z)).collect();
+    for (x, y, z) in cleared {
+        let below = ctx.world.cached_block(x, y - 1, z);
+        if below.is_some_and(|b| primitive_shared::types::support_at(b) == (0, 1, 0)) {
+            changes.extend(collapse_unsupported(ctx, x, y, z));
+        }
+    }
 
     // Everything that watches cells hears about every one of them, on
     // the same terms a player's edit gets.
@@ -13105,6 +13163,68 @@ pub(crate) fn drop_unheld_palm_crown(ctx: &Arc<Context>, broken: (i32, i32, i32)
         }
     }
 
+    let count = changes.len() as u32;
+    broadcast_changes(ctx, changes);
+    count
+}
+
+/// **Brings down a crown that the cell just emptied at `broken` left joined
+/// to no wood**, and says how many cells came down. Beside
+/// `drop_unheld_palm_crown` and called after it by the break path, for every
+/// other crown: see `felling::orphaned_crown` for which leaves those are.
+///
+/// What comes down is a felled crown's: the fruit shaken loose and a stick a
+/// handful of leaves (`felling::sticks_from`), at the cut -- and what hung
+/// under each leaf, the moss and the hop, with it (`collapse_unsupported`).
+pub(crate) fn drop_orphaned_crown(ctx: &Arc<Context>, broken: (i32, i32, i32)) -> u32 {
+    use primitive_shared::types::{block_drop, block_drop_count, picks_by_hand, BLOCK_AIR, BLOCK_STICK};
+
+    let falling = felling::orphaned_crown(broken, |x, y, z| ctx.world.cached_block(x, y, z));
+    if falling.is_empty() {
+        return 0;
+    }
+    let mut changes: Vec<BlockChange> = Vec::new();
+    let mut shaken: Vec<(primitive_shared::types::BlockId, u32)> = Vec::new();
+    for &(x, y, z) in &falling {
+        let was = ctx.world.cached_block(x, y, z);
+        if !ctx.world.set_block(x, y, z, BLOCK_AIR) {
+            continue;
+        }
+        if let Some((drop, fruit)) = was.filter(|&b| picks_by_hand(b)).and_then(|b| Some((block_drop(b)?, b))) {
+            let count = u32::from(block_drop_count(fruit));
+            match shaken.iter_mut().find(|(kind, _)| *kind == drop) {
+                Some((_, total)) => *total += count,
+                None => shaken.push((drop, count)),
+            }
+        }
+        changes.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: BLOCK_AIR });
+    }
+    let mut hanging = Vec::new();
+    for &(x, y, z) in &falling {
+        hanging.extend(collapse_unsupported(ctx, x, y, z));
+    }
+    changes.extend(hanging);
+    {
+        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+        for change in &changes {
+            sim.on_block_changed(change.global_x, change.global_y, change.global_z);
+        }
+    }
+    for change in &changes {
+        notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+    }
+    ctx.metrics.block_edits.fetch_add(changes.len() as u64, Ordering::Relaxed);
+    let at = (broken.0 as f32 + 0.5, broken.1 as f32 + 0.5, broken.2 as f32 + 0.5);
+    let sticks = felling::sticks_from(falling.len() as u32);
+    if sticks > 0 || !shaken.is_empty() {
+        let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+        if sticks > 0 {
+            items.spawn(BLOCK_STICK, sticks, primitive_shared::geometry::wide(at), (0.0, 0.0, 0.0), None, Instant::now());
+        }
+        for (drop, count) in shaken {
+            items.spawn(drop, count, primitive_shared::geometry::wide(at), (0.0, 0.0, 0.0), None, Instant::now());
+        }
+    }
     let count = changes.len() as u32;
     broadcast_changes(ctx, changes);
     count
@@ -21486,6 +21606,75 @@ mod butchering_tests {
         let_it_fall(&ctx);
         assert_eq!(ctx.metrics.block_edits.load(Ordering::Relaxed), 1, "the carcass was laid twice");
         assert!(on_the_ground(&ctx).is_empty(), "a heap came with the carcass");
+    }
+
+    #[test]
+    fn a_hive_comes_down_when_the_log_it_hangs_on_is_cut_out_of_the_trunk() {
+        use primitive_shared::types::{hive_against, BLOCK_LOG, BLOCK_WILD_HIVE};
+        let (ctx, _handle, _rx) = a_hunter();
+        // A trunk, and a hive on its east side -- stuck to the wall to its
+        // west, which is the trunk.
+        for y in FLOOR + 1..=FLOOR + 6 {
+            assert!(ctx.world.set_block(0, y, 0, BLOCK_LOG));
+        }
+        let at = (1, FLOOR + 4, 0);
+        let hive = hive_against(BLOCK_WILD_HIVE, primitive_shared::types::Facing::West);
+        assert_eq!(primitive_shared::types::hive_side(hive).step(), (-1, 0));
+        assert!(ctx.world.set_block(at.0, at.1, at.2, hive));
+        // The log at the hive's height cut out by hand, the trunk over it
+        // still standing: the comb has nothing left to stick to.
+        assert!(ctx.world.set_block(0, FLOOR + 4, 0, BLOCK_AIR));
+        collapse_unsupported(&ctx, 0, FLOOR + 4, 0);
+        assert_eq!(ctx.world.cached_block(at.0, at.1, at.2), Some(BLOCK_AIR), "the hive hung on in the air");
+    }
+
+    #[test]
+    fn a_bine_of_hop_comes_down_whole_when_the_leaf_it_hangs_from_goes() {
+        use primitive_shared::types::{BLOCK_HOP, BLOCK_LEAVES};
+        let (ctx, _handle, _rx) = a_hunter();
+        let top = FLOOR + 8;
+        assert!(ctx.world.set_block(0, top, 0, BLOCK_LEAVES));
+        for y in top - 4..top {
+            assert!(ctx.world.set_block(0, y, 0, BLOCK_HOP));
+        }
+        assert!(ctx.world.set_block(0, top, 0, BLOCK_AIR));
+        let fallen = collapse_unsupported(&ctx, 0, top, 0);
+        assert_eq!(fallen.len(), 4, "{} cells of a four-cell bine came down", fallen.len());
+        for y in top - 4..top {
+            assert_eq!(ctx.world.cached_block(0, y, 0), Some(BLOCK_AIR), "hop left hanging at y={y}");
+        }
+    }
+
+    #[test]
+    fn a_crown_cut_off_its_last_log_does_not_hang_in_the_air() {
+        use primitive_shared::types::{BLOCK_LEAVES, BLOCK_LOG};
+        let (ctx, _handle, _rx) = a_hunter();
+        let top = FLOOR + 6;
+        // In the middle of the one chunk the fixture loads, with the air
+        // round it cleared of whatever the generator put there.
+        let (cx, cz) = (8, 8);
+        for x in cx - 3..=cx + 3 {
+            for z in cz - 3..=cz + 3 {
+                for y in top - 2..=top + 3 {
+                    assert!(ctx.world.set_block(x, y, z, BLOCK_AIR));
+                }
+            }
+        }
+        // A crown on a trunk whose foot is gone already -- the logs taken from
+        // the top down, by somebody up a ladder -- and the last log now cut.
+        for x in cx - 1..=cx + 1 {
+            for z in cz - 1..=cz + 1 {
+                assert!(ctx.world.set_block(x, top + 1, z, BLOCK_LEAVES));
+            }
+        }
+        assert!(ctx.world.set_block(cx, top, cz, BLOCK_LOG));
+        assert!(ctx.world.set_block(cx, top, cz, BLOCK_AIR));
+        assert_eq!(drop_orphaned_crown(&ctx, (cx, top, cz)), 9);
+        for x in cx - 1..=cx + 1 {
+            for z in cz - 1..=cz + 1 {
+                assert_eq!(ctx.world.cached_block(x, top + 1, z), Some(BLOCK_AIR), "a leaf left at ({x}, {z})");
+            }
+        }
     }
 
     #[test]

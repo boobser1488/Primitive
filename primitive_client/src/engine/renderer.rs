@@ -24625,6 +24625,11 @@ mod flora_repro;
 #[cfg(test)]
 #[path = "meadow_repro.rs"]
 mod meadow_repro;
+/// The plants' shapes, the tall grass, the five new plants and the forest
+/// floor, before and after. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "plants_repro.rs"]
+mod plants_repro;
 
 /// Stones, sticks and flint lying on the ground, flat and with a thickness
 /// (`engine::relief`). A child for the reason `lod_repro` is.

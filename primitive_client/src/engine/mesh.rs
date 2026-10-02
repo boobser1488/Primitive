@@ -1985,6 +1985,8 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
                 | t::BLOCK_DRYING_RACK
                 | t::BLOCK_HIDE_FRAME
                 | t::BLOCK_BRACKET_FUNGUS
+                // ...and a pot of earth, which is a pot (`plant_model::pot`).
+                | t::BLOCK_PLANTER
         )
 }
 
@@ -3283,6 +3285,13 @@ pub fn build_mesh(
     // The turf's own blades, never in a coarse chunk: a coarse chunk is
     // a stand-in for ground a long way off, where a blade is not a pixel.
     let blades = !coarse && cache.meadow != crate::engine::meadow::Density::Off;
+    // **A plant's own shape -- a fern's fronds, a shrub's cubes, a flower's
+    // head -- inside the stones' full-detail line, and the cross past it**
+    // (`plant_model`). The same line rather than a fourth one, because it
+    // answers the same question -- is this near enough that a detail an eye
+    // has to be close to see is worth its triangles -- and a player who
+    // pulls the stones in on a weak machine has said what the answer is.
+    let plant_shapes = stone_detail == crate::engine::lod::StoneDetail::Full;
     let blade_pictures = crate::engine::meadow::Blades {
         green: textures.extra(crate::engine::texture::EXTRA_TURF_BLADES),
         dry: textures.extra(crate::engine::texture::EXTRA_TURF_BLADES_DRY),
@@ -3721,6 +3730,22 @@ pub fn build_mesh(
                     // of its cell (`types::lattice_box`), into the sprites'
                     // range: its picture is mostly holes, and the solid pass
                     // fills a hole with shade rather than letting it through.
+                    // **A pot of earth is a pot**: a voxel pot of clay with
+                    // its earth inside the rim (`plant_model::pot`), where
+                    // it was the cube of its row with the pot's picture on
+                    // every face.
+                    if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_PLANTER {
+                        let light = model_light(cache, cell, y, cover_table);
+                        crate::engine::plant_model::pot(
+                            [x as f32, y as f32, z as f32],
+                            textures.layer_for_face(id, crate::engine::texture::FACE_EAST),
+                            textures.layer_for_face(id, crate::engine::texture::FACE_TOP),
+                            light,
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
                     if primitive_shared::types::is_lattice(id) {
                         let light = model_light(cache, cell, y, cover_table);
                         let (min, max) = primitive_shared::types::lattice_box(id);
@@ -4204,9 +4229,15 @@ pub fn build_mesh(
                         // block over the grass. The light is still its own
                         // cell's, which is the air the plant stands in, and
                         // the shadow pass draws these same vertices.
+                        let at = [x as f32, y as f32 - cross_drop(cache, cell, y, id), z as f32];
+                        if plant_shapes
+                            && shaped_plant(cache, cell, [gx, y, gz], at, id, textures, tint, vertices, sprites)
+                        {
+                            continue;
+                        }
                         cross_block(
                             [gx, y, gz],
-                            [x as f32, y as f32 - cross_drop(cache, cell, y, id), z as f32],
+                            at,
                             id,
                             textures.layer_for_face(id, cross_face_in(id, cache.season)),
                             cache.light_near(cell, y, 0, 0, 0),
@@ -9678,6 +9709,68 @@ pub(crate) fn cross_face_in(id: BlockId, season: Option<primitive_shared::season
         Some(season) if primitive_shared::types::is_flower(id) && !primitive_shared::types::is_in_bloom(id, season) => 2,
         _ => cross_face(id),
     }
+}
+
+/// **A plant drawn in its own shape** (`plant_model`), if it has one: the
+/// pictures and the colours it is painted with, what hangs over and under a
+/// bine, and whether a flower is out of its season. `false` for a plant drawn
+/// as a cross, which is then drawn by `cross_block` as it always was.
+#[allow(clippy::too_many_arguments)]
+fn shaped_plant(
+    cache: &Neighbourhood,
+    cell: usize,
+    at_world: [i32; 3],
+    at: [f32; 3],
+    id: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    tint: u32,
+    vertices: &mut Vec<Vertex>,
+    sprites: &mut Vec<u32>,
+) -> bool {
+    use crate::engine::plant_model::{emit, shape, Art, Hanging};
+    use crate::engine::texture::{FACE_BOTTOM, FACE_EAST, FACE_TOP};
+    use primitive_shared::plant_form::{form, Form};
+    use primitive_shared::types::{block_kind, is_flower, is_in_bloom, is_plant_top, BLOCK_HOP};
+    let form = form(id);
+    if form == Form::Cross {
+        return false;
+    }
+    let y = at_world[1];
+    // **A flower out of its season is its leaves**, as the cross was
+    // (`cross_face_in`): the head is left off and the stalks stay.
+    let mut dabs = textures.dabs(id);
+    if is_flower(id) && cache.season.is_some_and(|season| !is_in_bloom(id, season)) {
+        dabs.blooms = 0;
+    }
+    let mut hanging = Hanging::default();
+    if block_kind(id) == BLOCK_HOP {
+        hanging.continues_below = block_kind(cache.block_near(cell, y, 0, -1, 0)) == BLOCK_HOP;
+        hanging.cells_above = (1..=4).take_while(|&up| block_kind(cache.block_near(cell, y, 0, up, 0)) == BLOCK_HOP).count() as u8;
+    }
+    let Some(drawn) = shape(at_world, id, form, &dabs, hanging) else {
+        return false;
+    };
+    // The frond of a bracken is its upper half's own picture; every other
+    // shape wears its row's side.
+    let shape_face = if is_plant_top(id) && matches!(form, Form::Fern(_)) { FACE_TOP } else { FACE_EAST };
+    let art = Art {
+        leaves: textures.layer_for_face(id, FACE_EAST),
+        shape: textures.layer_for_face(id, shape_face),
+        bloom: textures.layer_for_face(id, FACE_TOP),
+        tip: textures.layer_for_face(id, FACE_BOTTOM),
+        dabs,
+        tint,
+    };
+    let light = cache.light_near(cell, y, 0, 0, 0);
+    // A bine is held from above, the whole of it from the bough it hangs off:
+    // its reach is counted from there, so the strands of one bine swing as
+    // one rope (`Root::Top`).
+    let sway = (form == Form::Vine).then_some(Root::Top { height: 1.0 + f32::from(hanging.cells_above) });
+    if drawn.cross {
+        cross_block(at_world, at, id, art.leaves, light, tint, vertices, sprites);
+    }
+    emit(&drawn, at, &art, light, sway, vertices, sprites);
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -15870,7 +15963,10 @@ mod plant_tests {
             out.indices[out.leaf_end as usize..out.sprite_end as usize]
                 .iter()
                 .map(|&i| out.vertices[i as usize])
-                .filter(|v| v.uv & crate::engine::sway::COVER_BIT != 0)
+                // A blade is a whole-picture sprite; a flower's head is boxes
+                // on the fine coordinate (`plant_model`), whose bits can
+                // happen to read as the cover bit.
+                .filter(|v| v.uv & crate::engine::sway::COVER_BIT != 0 && v.uv & FINE_UV_BIT == 0)
                 .collect::<Vec<Vertex>>()
         };
         let all = blades(false);

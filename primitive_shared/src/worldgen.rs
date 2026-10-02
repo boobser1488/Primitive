@@ -1532,6 +1532,16 @@ mod surface_metal_tests;
 #[cfg(test)]
 mod hive_tests;
 
+/// The third round of the ground cover: high grass, the thicker meadow, the
+/// forest floor's litter and moss, the five plants of the empty countries,
+/// and hop. See its module note.
+mod flora;
+/// What the ground cover may stand on and in, held across the biomes: the
+/// "everything floats" audit. In its own file for `surface_metal_tests`'
+/// reason.
+#[cfg(test)]
+mod flora_tests;
+
 /// Leaves and the wood that holds them, in its own file for
 /// `surface_metal_tests`' reason.
 #[cfg(test)]
@@ -6995,6 +7005,10 @@ impl WorldGen {
                 // included, so both sides of a seam agree (`under_canopy`).
                 // Asked only in the four woods, and only once per column.
                 let shaded = biome.has_forest_floor() && under_canopy(blocks, lx, height, lz);
+                // **Hop on the trunks at a wood's edge**, before anything on
+                // the ground: it hangs from the crown and takes no cell a
+                // ground plant wants (`flora::hang_hop`).
+                self.hang_hop(blocks, (lx, height, lz), (gx, gz), biome);
                 // Bracken grows in the light wood and its clearing alike.
                 if rolled(0xB7AC, biome.bracken_spacing()) && tall(blocks, crate::types::BLOCK_BRACKEN) {
                     continue;
@@ -7045,6 +7059,13 @@ impl WorldGen {
                 // everywhere they meet it, and the rarer wins a cell. See
                 // `features::wild_plant`.
                 if let Some(plant) = self.wild_plant(biome, ground, (gx, gz), shaded, waterline) {
+                    blocks[air_index] = plant;
+                    continue;
+                }
+                // ...and **the third round** -- wormwood, camelthorn,
+                // horsetail, cloudberry, and the forest's moss -- on the
+                // second's terms and right behind it (`flora::third_plant`).
+                if let Some(plant) = self.third_plant(biome, ground, (gx, gz), shaded, waterline) {
                     blocks[air_index] = plant;
                     continue;
                 }
@@ -7119,10 +7140,19 @@ impl WorldGen {
                     continue;
                 }
 
+                // **High grass, before the tuft**: two cells of it where the
+                // meadow was never grazed (`flora::grows_high_grass`).
+                if self.grows_high_grass(biome, (gx, gz), shaded) && tall(blocks, crate::types::BLOCK_HIGH_GRASS) {
+                    continue;
+                }
+
                 // Not under a crown: see the forest floor above.
+                // ...and **a second roll** in the green open country, so the
+                // ground under a meadow is hidden (`flora::grows_second_tuft`).
                 if let Some(spacing) = biome.grass_spacing().filter(|_| !shaded) {
                     if crate::types::can_grow_on(BLOCK_TALL_GRASS, ground)
-                        && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x9A55)).is_multiple_of(spacing.max(2))
+                        && (hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x9A55)).is_multiple_of(spacing.max(2))
+                            || self.grows_second_tuft(biome, (gx, gz), shaded))
                     {
                         blocks[air_index] = BLOCK_TALL_GRASS;
                         continue;
@@ -7274,7 +7304,19 @@ impl WorldGen {
                 // *in* the litter, and before the stones -- which lie on top
                 // of it, and are rarer. See `types::BLOCK_LEAF_LITTER` and
                 // `Biome::leaf_litter_spacing`.
+                // **The litter of the wood overhead** in a landformed world:
+                // needles under a fir or a pine, birch leaves under a birch
+                // (`flora::litter_under`). Asked of the crown only here, and
+                // only under one.
                 if shaded {
+                    if let Some(litter) = flora::canopy_over(blocks, lx, height, lz)
+                        .and_then(|crown| self.litter_under(biome, crown, ground, (gx, gz)))
+                    {
+                        blocks[air_index] = litter;
+                        continue;
+                    }
+                }
+                if shaded && !self.grows_third_round() {
                     if let Some(spacing) = biome.leaf_litter_spacing() {
                         if crate::types::can_grow_on(crate::types::BLOCK_LEAF_LITTER, ground)
                             && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x001E_AF11)).is_multiple_of(spacing.max(2))

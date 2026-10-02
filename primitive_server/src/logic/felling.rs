@@ -1289,6 +1289,152 @@ pub fn unheld_palm_crown(
     falling
 }
 
+/// How far from a cut an orphaned crown is looked for, across and up: an
+/// old tree's crown is the widest thing the world grows.
+const ORPHAN_REACH: i32 = 9;
+
+/// **The leaves round `broken` that are joined to no wood any more**: a
+/// crown left in the air when the bough or the log it hung on was cut.
+///
+/// "Деревья оставляют летающую листву": felling (`fell`) takes a crown down
+/// with a trunk cut from the foot, and `unheld_palm_crown` a palm's; a bough
+/// broken off a branching tree, a trunk cut down from the top by somebody up
+/// a ladder, or the last log of a stump taken from under a crown the fall
+/// did not reach, all left their leaves hanging where they were. So **every
+/// break asks the leaves next to the cell what they still hang on**.
+///
+/// Each crown touching the cut is walked through its leaves -- across edges
+/// and corners, as a crown is seen -- and is **held** the moment a leaf of
+/// it touches wood (a log or a piece of branch), the walk reaches a chunk
+/// nobody has loaded, runs further than [`ORPHAN_REACH`] or grows past
+/// [`MOST_ORPHANED`]. Every leaf of a crown that is not held comes down.
+///
+/// Rejected: **Minecraft's decay**, a distance number in every leaf and a
+/// leaf a tick forgetting it -- a value stored in every canopy cell of the
+/// world, and a wood that thins for minutes after one cut. A crown that has
+/// lost its wood is decided by one walk on the cut that took it.
+pub fn orphaned_crown(
+    broken: (i32, i32, i32),
+    look: impl Fn(i32, i32, i32) -> Option<BlockId>,
+) -> Vec<(i32, i32, i32)> {
+    use primitive_shared::types::{is_canopy, is_palm_crown};
+    let (bx, by, bz) = broken;
+    let around = || (-1..=1).flat_map(|dy| (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| (dx, dy, dz))));
+    let leaf = |block: BlockId| is_canopy(block) && !is_palm_crown(block);
+    let wood = is_wood;
+    let mut seen: std::collections::HashSet<(i32, i32, i32)> = std::collections::HashSet::new();
+    let mut falling = Vec::new();
+    for (dx, dy, dz) in around() {
+        let start = (bx + dx, by + dy, bz + dz);
+        if start == broken || seen.contains(&start) || !look(start.0, start.1, start.2).is_some_and(leaf) {
+            continue;
+        }
+        seen.insert(start);
+        let mut crown = vec![start];
+        let mut frontier = vec![start];
+        let mut held = false;
+        'walk: while let Some((cx, cy, cz)) = frontier.pop() {
+            for (nx, ny, nz) in around() {
+                let near = (cx + nx, cy + ny, cz + nz);
+                if near == broken {
+                    continue;
+                }
+                let Some(block) = look(near.0, near.1, near.2) else {
+                    held = true;
+                    break 'walk;
+                };
+                if wood(block) {
+                    held = true;
+                    break 'walk;
+                }
+                if !leaf(block) || seen.contains(&near) {
+                    continue;
+                }
+                let far = (near.0 - bx).abs() > ORPHAN_REACH
+                    || (near.2 - bz).abs() > ORPHAN_REACH
+                    || (near.1 - by).abs() > ORPHAN_REACH;
+                if far || crown.len() >= MOST_ORPHANED {
+                    held = true;
+                    break 'walk;
+                }
+                seen.insert(near);
+                crown.push(near);
+                frontier.push(near);
+            }
+        }
+        if !held {
+            falling.extend(crown);
+        }
+    }
+    falling.sort_unstable();
+    falling
+}
+
+/// The most leaves one orphaned crown may hold before the walk gives up and
+/// calls it held: an old oak's crown, with room. A palm's star is smaller
+/// (`MOST_CROWN`); a broadleaf's is not.
+const MOST_ORPHANED: usize = 900;
+
+/// Wood a crown hangs on: a log standing or lying, a piece of branch, a
+/// palm's trunk.
+pub fn is_wood(block: BlockId) -> bool {
+    primitive_shared::wood::is_log(block) || is_branch(block) || block_kind(block) == BLOCK_PALM_TRUNK
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn world(cells: &[((i32, i32, i32), BlockId)]) -> impl Fn(i32, i32, i32) -> Option<BlockId> + '_ {
+        let map: HashMap<(i32, i32, i32), BlockId> = cells.iter().copied().collect();
+        move |x, y, z| Some(*map.get(&(x, y, z)).unwrap_or(&BLOCK_AIR))
+    }
+
+    /// A trunk four tall at the origin with a crown of leaves round its top.
+    fn tree() -> Vec<((i32, i32, i32), BlockId)> {
+        let mut cells: Vec<((i32, i32, i32), BlockId)> = (1..=4).map(|y| ((0, y, 0), BLOCK_LOG)).collect();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                for y in 4..=5 {
+                    if (x, z) != (0, 0) || y == 5 {
+                        cells.push(((x, y, z), BLOCK_LEAVES));
+                    }
+                }
+            }
+        }
+        cells
+    }
+
+    #[test]
+    fn a_crown_still_on_its_trunk_stays_up() {
+        let cells = tree();
+        // A leaf broken out of the crown leaves the crown on its trunk.
+        let mut without_leaf = cells.clone();
+        without_leaf.retain(|(at, _)| *at != (2, 4, 2));
+        assert!(orphaned_crown((2, 4, 2), world(&without_leaf)).is_empty());
+    }
+
+    #[test]
+    fn a_crown_whose_last_log_is_cut_comes_down_whole() {
+        // Cut down from the top: the logs gone one by one, the last of them
+        // the one the crown was on.
+        let cells: Vec<_> = tree().into_iter().filter(|(_, block)| *block != BLOCK_LOG).collect();
+        let falling = orphaned_crown((0, 4, 0), world(&cells));
+        assert_eq!(falling.len(), cells.len(), "{} of {} leaves came down", falling.len(), cells.len());
+    }
+
+    #[test]
+    fn a_neighbours_crown_touching_this_one_holds_both() {
+        let mut cells: Vec<_> = tree().into_iter().filter(|(_, block)| *block != BLOCK_LOG).collect();
+        // A second tree whose crown touches this one at the edge.
+        cells.push(((5, 4, 0), BLOCK_LOG));
+        cells.push(((4, 4, 0), BLOCK_LEAVES));
+        cells.push(((3, 4, 0), BLOCK_LEAVES));
+        assert!(orphaned_crown((0, 4, 0), world(&cells)).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

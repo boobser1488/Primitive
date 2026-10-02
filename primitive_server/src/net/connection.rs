@@ -1701,6 +1701,10 @@ async fn read_loop(
                 // ...and a palm's crown with its heart, or with the top of
                 // the trunk the heart sat on. See `drop_unheld_palm_crown`.
                 crate::drop_unheld_palm_crown(&ctx, (global_x, global_y, global_z));
+                // ...and any other crown the cut left joined to no wood: a
+                // bough taken off, a trunk cut down from the top. See
+                // `drop_orphaned_crown`.
+                crate::drop_orphaned_crown(&ctx, (global_x, global_y, global_z));
 
                 // Sand above or at this cell may now be unsupported.
                 // The falling blocks let go before the mechanics are told:

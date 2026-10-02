@@ -210,6 +210,26 @@ pub fn gnaw(stack: Stack) -> Option<Stack> {
     }
 }
 
+/// **The sprig of wormwood that turns a rat away**, if a container holds
+/// one: its slot, the first of them.
+///
+/// The cat and the trap were turned down above for being answers given once.
+/// A bitter herb laid in a chest is an answer given again: a rat that comes
+/// to it and is turned away **spends one sprig** (`logic::vermin::raid`), so
+/// a storeroom of dried meat keeps through as many nights as there are
+/// sprigs in the box, and then it is a dark box of meat again. Where the
+/// wormwood grows is the dry steppe (`types::BLOCK_WORMWOOD`): a light that
+/// burns out, or a walk to the steppe -- two answers, both to be given again.
+///
+/// Rejected: **wormwood that lasts until it dries** -- a clock on every
+/// sprig in every chest, read by nobody until the night it ran out, which is
+/// the "my chest is empty" this module was written against.
+pub fn repellent_slot(slots: &[Option<Stack>]) -> Option<usize> {
+    slots
+        .iter()
+        .position(|slot| slot.is_some_and(|stack| block_kind(stack.block) == crate::types::BLOCK_WORMWOOD && stack.count > 0))
+}
+
 /// Which slot of a container a rat goes for, and `None` when there is
 /// nothing in it worth the trip.
 ///
