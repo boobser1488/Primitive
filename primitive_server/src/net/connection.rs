@@ -1767,6 +1767,18 @@ async fn read_loop(
                 // written for an edit that was put back would be a mark on
                 // a cairn that is not there. See `crate::note_mark`.
                 crate::note_mark(&handle, (global_x, global_y, global_z), written);
+
+                // **The owner's rules hear the edit last**, for the cairn's
+                // reason: everything above could still have refused, and a
+                // rule that dropped a pebble for a stone that was put back
+                // would be a pebble out of nothing.
+                crate::game::rules::edited(
+                    &ctx,
+                    &handle,
+                    (global_x, global_y, global_z),
+                    was.unwrap_or(BLOCK_AIR),
+                    written,
+                );
             }
 
             ClientMessage::UpdateTransform {
@@ -2343,7 +2355,12 @@ async fn read_loop(
                 global_y,
                 global_z,
             } => {
+                // What was clicked, read before the game answers it: a fire
+                // put out or a carcass cut is a different block afterwards,
+                // and the rule asked about the one the player touched.
+                let clicked = ctx.world.cached_block(global_x, global_y, global_z).unwrap_or(BLOCK_AIR);
                 crate::use_block(&ctx, &handle, (global_x, global_y, global_z));
+                crate::game::rules::right_clicked(&ctx, &handle, (global_x, global_y, global_z), clicked);
             }
 
             // **Fishing.** The throw, the strike, the hand on the reel and
