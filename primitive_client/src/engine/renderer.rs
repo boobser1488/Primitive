@@ -1985,38 +1985,49 @@ fn player_skin(
     layout: &wgpu::BindGroupLayout,
     atlas: crate::engine::texture::AtlasSplit,
 ) -> wgpu::BindGroup {
-    const FILE: &str = "players/player.png";
-    let path = assets_dir.join("textures").join(FILE);
-    // A file on disk wins over the built-in copy, the same way a block
-    // texture does -- that is the whole of the resource-pack story and
-    // it costs one `if`.
-    let loaded = if path.is_file() {
-        image::open(&path).map(|img| img.to_rgba8()).ok()
-    } else {
-        None
-    };
-    let image = loaded
-        .or_else(|| {
-            crate::embedded::texture(FILE)
-                .and_then(|bytes| image::load_from_memory(bytes).ok())
-                .map(|img| img.to_rgba8())
+    // **Every skin and the garments' picture, as the layers of one array**
+    // (`player_model::SKINS`, `GARMENT_LAYER`): a figure says which it wears
+    // in its vertices (`SKIN_LAYER_SHIFT`), so eight people in eight skins
+    // are one draw, as one person was.
+    let files: Vec<&str> = crate::logic::player_model::SKIN_FILES
+        .iter()
+        .copied()
+        .chain(std::iter::once(crate::logic::player_model::GARMENT_FILE))
+        .collect();
+    let pictures: Vec<image::RgbaImage> = files
+        .iter()
+        .map(|file| {
+            let path = assets_dir.join("textures").join(file);
+            // A file on disk wins over the built-in copy, the same way a
+            // block texture does -- the whole of the resource-pack story.
+            let loaded = if path.is_file() { image::open(&path).map(|img| img.to_rgba8()).ok() } else { None };
+            loaded
+                .or_else(|| crate::embedded::texture(file).and_then(|bytes| image::load_from_memory(bytes).ok()).map(|img| img.to_rgba8()))
+                .unwrap_or_else(|| {
+                    eprintln!("warning: no player skin ({file}); a figure in it will be blank");
+                    // Not transparent and not black: a missing skin has to
+                    // look like a missing skin rather than like a lighting bug.
+                    image::RgbaImage::from_pixel(64, 32, image::Rgba([255, 0, 255, 255]))
+                })
         })
-        .unwrap_or_else(|| {
-            eprintln!("warning: no player skin ({FILE}); other players will be blank");
-            // Not transparent and not black: a missing skin has to look
-            // like a missing skin rather than like a lighting bug.
-            image::RgbaImage::from_pixel(64, 32, image::Rgba([255, 0, 255, 255]))
-        });
-
-    let (width, height) = (image.width().max(1), image.height().max(1));
+        .collect();
+    // One size for the array: the first picture's, and any other drawn to
+    // another size by a resource pack is fitted to it rather than refused.
+    let (width, height) = (pictures[0].width().max(1), pictures[0].height().max(1));
+    let pictures: Vec<image::RgbaImage> = pictures
+        .into_iter()
+        .map(|picture| {
+            if picture.dimensions() == (width, height) {
+                picture
+            } else {
+                image::imageops::resize(&picture, width, height, image::imageops::FilterType::Nearest)
+            }
+        })
+        .collect();
     let mip_level_count = 32 - width.max(height).leading_zeros();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("player skin"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
+        label: Some("player skins"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: pictures.len() as u32 },
         mip_level_count,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -2025,34 +2036,32 @@ fn player_skin(
         view_formats: &[],
     });
 
-    let mut level = image;
-    for mip in 0..mip_level_count {
-        queue.write_texture(
-            wgpu::ImageCopyTexture {
-                texture: &texture,
-                mip_level: mip,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &level,
-            wgpu::ImageDataLayout {
-                offset: 0,
-                bytes_per_row: Some(level.width() * 4),
-                rows_per_image: Some(level.height()),
-            },
-            wgpu::Extent3d {
-                width: level.width(),
-                height: level.height(),
-                depth_or_array_layers: 1,
-            },
-        );
-        if mip + 1 < mip_level_count {
-            level = image::imageops::resize(
+    for (layer, picture) in pictures.into_iter().enumerate() {
+        let mut level = picture;
+        for mip in 0..mip_level_count {
+            queue.write_texture(
+                wgpu::ImageCopyTexture {
+                    texture: &texture,
+                    mip_level: mip,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
                 &level,
-                (level.width() / 2).max(1),
-                (level.height() / 2).max(1),
-                image::imageops::FilterType::Triangle,
+                wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(level.width() * 4),
+                    rows_per_image: Some(level.height()),
+                },
+                wgpu::Extent3d { width: level.width(), height: level.height(), depth_or_array_layers: 1 },
             );
+            if mip + 1 < mip_level_count {
+                level = image::imageops::resize(
+                    &level,
+                    (level.width() / 2).max(1),
+                    (level.height() / 2).max(1),
+                    image::imageops::FilterType::Triangle,
+                );
+            }
         }
     }
 
@@ -2065,9 +2074,9 @@ fn player_skin(
         ..Default::default()
     });
 
-    // The skin in every one of the atlas's slots when the atlas is split:
-    // the layout is shared, so the group has to fill it, and the skin is
-    // only ever read at layer 0, which is the first array.
+    // The skins in every one of the atlas's slots when the atlas is split:
+    // the layout is shared, so the group has to fill it, and a skin is read
+    // at a layer under nine, which is always in the first array.
     let views = vec![&view; atlas.arrays as usize];
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("player skin bind group"),
@@ -2920,6 +2929,16 @@ impl GraphicsState {
     /// nothing at all afterwards.
     pub fn set_block_shade(&mut self, on: bool) {
         if crate::engine::opt::set_block_shade(on) {
+            self.rebuild_look();
+        }
+    }
+
+    /// Turns the ground's own variation on or off, the same way and for the
+    /// same reason as the blocks' shade: it is a constant in the shader
+    /// (`engine::opt::ground_variation`), so a player with it off pays for
+    /// none of it.
+    pub fn set_ground_variation(&mut self, on: bool) {
+        if crate::engine::opt::set_ground_variation(on) {
             self.rebuild_look();
         }
     }
@@ -8659,7 +8678,7 @@ pub(crate) mod offscreen_repro {
             let _ = picture.save(format!("{out}/{name}.png"));
         };
 
-        // The player model's boxes, placed by `player_model::place`, as
+        // The player model's boxes, placed by `player_model::Figure`, as
         // terrain quads wound outward and lit by the face they end up
         // turned to -- the winding and the face both asked of the world
         // position rather than assumed, because a posed limb is turned.
@@ -8670,7 +8689,8 @@ pub(crate) mod offscreen_repro {
             vertices: &mut Vec<Vertex>,
             indices: &mut Vec<u32>,
         ) {
-            use crate::logic::player_model::{place, PARTS};
+            use crate::logic::player_model::{rig, Figure, PARTS};
+            let figure = Figure::new(pose, &rig(pose), feet);
             const FACES: [[(f32, f32, f32); 4]; 6] = [
                 [(-1.0, 1.0, -1.0), (1.0, 1.0, -1.0), (1.0, 1.0, 1.0), (-1.0, 1.0, 1.0)],
                 [(-1.0, -1.0, -1.0), (-1.0, -1.0, 1.0), (1.0, -1.0, 1.0), (1.0, -1.0, -1.0)],
@@ -8679,11 +8699,11 @@ pub(crate) mod offscreen_repro {
                 [(-1.0, -1.0, 1.0), (-1.0, 1.0, 1.0), (1.0, 1.0, 1.0), (1.0, -1.0, 1.0)],
                 [(-1.0, -1.0, -1.0), (1.0, -1.0, -1.0), (1.0, 1.0, -1.0), (-1.0, 1.0, -1.0)],
             ];
-            for part in PARTS {
+            for (index, part) in PARTS.iter().enumerate() {
                 let [cx, cy, cz] = part.at;
                 let [w, h, d] = part.size;
                 let at = |sx: f32, sy: f32, sz: f32| {
-                    place(pose, feet, part.joint, part.pivot, Vec3::new(cx + sx * w / 2.0, cy + sy * h / 2.0, cz + sz * d / 2.0))
+                    figure.place(index, Vec3::new(cx + sx * w / 2.0, cy + sy * h / 2.0, cz + sz * d / 2.0))
                 };
                 let centre = at(0.0, 0.0, 0.0);
                 for face in FACES {
@@ -10361,6 +10381,17 @@ pub(crate) mod offscreen_repro {
             let plain = [base + 3, base, base + 1, base + 1, base + 2, base + 3];
             let six: &[u32] = if range.len() == 6 { &indices[range] } else { &plain };
             let corners: [Vertex; 4] = std::array::from_fn(|k| vertices[base as usize + k]);
+            // **A model's box is passed through as it is.** It carries a
+            // place in its picture rather than a count of cells
+            // (`FINE_UV_BIT`), it was never merged, and read as cells its
+            // coordinate is noise -- the lip of a cut of turf
+            // (`mesh::TurfLip`) came out of here as slivers across the field.
+            if corners[0].uv & crate::engine::mesh::FINE_UV_BIT != 0 {
+                let piece = out_v.len() as u32;
+                out_v.extend_from_slice(&corners);
+                out_i.extend(six.iter().map(|i| piece + (i - base)));
+                continue;
+            }
             let u_of = |v: &Vertex| v.uv & UV_MASK;
             let v_of = |v: &Vertex| (v.uv >> V_SHIFT) & UV_MASK;
             let width = corners.iter().map(u_of).max().unwrap_or(1).max(1);
@@ -15148,6 +15179,18 @@ pub(crate) mod offscreen_repro {
         };
         let textures = TextureManager::load(device, queue, assets, settings.anisotropy)
             .expect("textures load");
+        // **Without the lips of the cuts** (`mesh::TurfLip`), and the reason
+        // is what this reads rather than what the lips are. A lip stands a
+        // sixteenth proud of the brow, so the bank's silhouette has an
+        // overhang in it, and under an overhang the sky narrows to a wedge
+        // that tapers below a pixel: a few pixels with some sky in them that
+        // the walk out to the frame's edge cannot reach, which this counts as
+        // a crack and is not one. A lip cannot open a crack -- it is a box
+        // that overlaps the meadow by `BITE` rather than meeting it edge to
+        // edge -- and the one real hole it made, the square between two lips
+        // at an outside corner, is closed (`push_turf_lip`) and was found by
+        // this test before the lips were taken out of it.
+        crate::engine::mesh::NO_TURF_LIPS.with(|cell| cell.set(true));
         let (chunks, span, seat) = stepped_bank(false, false);
         let world = primitive_shared::worldgen::WorldGen::new(0);
         let mut light = primitive_shared::lighting::LightMap::new();
@@ -18055,7 +18098,7 @@ pub(crate) mod offscreen_repro {
     /// by a `discard`, which is the whole of what a leaf texture's
     /// alpha is for.
     #[allow(clippy::too_many_arguments)]
-    fn draw_terrain_as(
+    pub(crate) fn draw_terrain_as(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         textures: &TextureManager,
@@ -21008,7 +21051,7 @@ mod lighting_tools {
     /// the sky. Each replacement is asserted to find its text, so a shader
     /// edit that moves one fails the tool rather than timing Balanced
     /// twice under two names.
-    const ABLATIONS: [(&str, usize, &str, &str); 6] = [
+    const ABLATIONS: [(&str, usize, &str, &str); 7] = [
         ("without-shoulder", 0, "color = shoulder(color);", "color = color;"),
         ("without-fog-glow", 0, "if (LIGHTING >= 1u && t > 0.0) {", "if (false && t > 0.0) {"),
         ("without-split", 0, "if (LIGHTING >= 1u) {\n        let skylit", "if (false) {\n        let skylit"),
@@ -21020,6 +21063,10 @@ mod lighting_tools {
         // `what_a_jump_does_to_a_distant_plane` reads the boiling of a far
         // plain against. See `MOTTLE_ABLATION`.
         ("without-mottle", 0, "const BLOCK_VARIATION: f32 = 0.055;", "const BLOCK_VARIATION: f32 = 0.0;"),
+        // The ground's own variation compiled out, as the setting does it
+        // (`engine::opt::ground_variation`): what the lush and dry patches,
+        // the clover and the small mottle cost a frame of open ground.
+        ("without-ground", 0, "const GROUND_LOOK: bool = true;", "const GROUND_LOOK: bool = false;"),
     ];
 
     /// Which entry of [`ABLATIONS`] takes the blocks' own shade out.
@@ -24519,6 +24566,13 @@ mod look_repro;
 #[path = "terrain_repro.rs"]
 mod terrain_repro;
 
+/// The ground's own variation held to the world: the same at forty million
+/// blocks as at the same place in its period, and one field across the seams
+/// of chunks and quads. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "ground_repro.rs"]
+mod ground_repro;
+
 /// The planet photographed: the horizon's curve, the dunes, the ice, the
 /// date line and the overview from above, and what the curve costs. A child
 /// for the reason `lod_repro` is.
@@ -24571,6 +24625,11 @@ mod flora_repro;
 #[cfg(test)]
 #[path = "meadow_repro.rs"]
 mod meadow_repro;
+/// The plants' shapes, the tall grass, the five new plants and the forest
+/// floor, before and after. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "plants_repro.rs"]
+mod plants_repro;
 
 /// Stones, sticks and flint lying on the ground, flat and with a thickness
 /// (`engine::relief`). A child for the reason `lod_repro` is.
@@ -24749,6 +24808,12 @@ mod lean_to_repro;
 #[cfg(test)]
 #[path = "hive_repro.rs"]
 mod hive_repro;
+
+/// Every animal from the same angles, and the lean into a turn, through the
+/// real shader. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "animal_repro.rs"]
+mod animal_repro;
 
 /// **A raft on a lake with two people aboard**, through the game's own
 /// pipelines: the chunk mesher's lake and shore, the water through the
@@ -24954,7 +25019,7 @@ mod raft_repro {
         }
         let person = |id: u64, local: [f32; 3], facing: f32, posture: Posture| {
             let [x, y, z] = body.world_of(local);
-            PlayerState { id, x, y, z, yaw: facing, pitch: 0.0, on_ground: true, outfit: Outfit::BARE, posture, gesture: Default::default(), limp: 0, limp_left: false, arms: 0 }
+            PlayerState { id, x, y, z, yaw: facing, pitch: 0.0, on_ground: true, outfit: Outfit::BARE, posture, gesture: Default::default(), limp: 0, limp_left: false, arms: 0 , moved_at: 0, skin: 0}
         };
         let mut players = RemotePlayers::default();
         players.apply_snapshot(
@@ -25365,7 +25430,7 @@ mod raft_repro {
                 gesture: Default::default(),
                 limp: 0,
                 limp_left: false,
-                arms: 0,
+                arms: 0, moved_at: 0, skin: 0,
             }],
             None,
         );

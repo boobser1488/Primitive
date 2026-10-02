@@ -260,6 +260,16 @@ pub enum Screen {
     Controls,
     /// Who made what.
     Credits,
+    /// The skin, chosen with the figure standing in front of you.
+    ///
+    /// **Its own screen and not a row's plus and minus**, because a skin's
+    /// name says nothing -- "Weaver" is a word, the figure in her woven
+    /// tunic is the choice -- and the settings list has no room to stand a
+    /// person in. The middle of the screen is left empty and the frame
+    /// draws the player's own figure there, turning, through the same pass
+    /// that draws everybody else (`skin_preview`); the arrows are big
+    /// enough for a thumb, because on a phone this is where they choose.
+    Skin,
     /// What is extending the server this world is on: scripted plugins
     /// and native mods together, with what each one says about itself.
     ///
@@ -303,6 +313,14 @@ pub enum Screen {
     /// remembered -- see `net::trust`. Both fingerprints, and a yes that
     /// has to be pressed on purpose.
     KeyChanged { index: usize, remembered: String, offered: String },
+    /// The planet a world was just made on, from orbit: where to land.
+    /// What it shows is `Menu::orbit`, made with the world by `main.rs`.
+    ///
+    /// **After the form, not a row on it.** The planet cannot be looked at
+    /// until its seed, size and type are chosen, and a form that redrew a
+    /// globe every time the seed box took a digit would be reading a planet
+    /// per keystroke on a phone.
+    Orbit,
 }
 
 /// Two buttons side by side, brought back onto the glass.
@@ -618,6 +636,11 @@ fn masked(field: &TextField) -> TextField {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
     Username,
+    /// Which skin everybody else sees this player in
+    /// (`player_model::SKINS`). Under the name, because it is the other
+    /// half of who you are on a server; a row that opens its own screen,
+    /// because a skin is chosen by looking at it (`Screen::Skin`).
+    Skin,
     /// A whole graphics screen in one row. See `settings::Preset`.
     ///
     /// **First of the graphics rows, and the render distance moved down
@@ -759,9 +782,10 @@ impl Setting {
     /// moved from third place to just under the preset when the row arrived:
     /// it is the biggest thing the set changes, and it used to sit six rows
     /// above the set that changes it.
-    pub const ALL: [Setting; 32] = [
+    pub const ALL: [Setting; 33] = [
         Setting::Language,
         Setting::Username,
+        Setting::Skin,
         Setting::Fov,
         Setting::Sensitivity,
         Setting::UiScale,
@@ -798,6 +822,7 @@ impl Setting {
     pub fn msg(&self) -> Msg {
         match self {
             Setting::Username => Msg::Name,
+            Setting::Skin => Msg::Appearance,
             Setting::Preset => Msg::GraphicsPreset,
             Setting::RenderDistance => Msg::RenderDistance,
             Setting::Fov => Msg::FieldOfView,
@@ -851,6 +876,7 @@ impl Setting {
             // In the language itself: see `Language::name`.
             Setting::Language => settings.language.name().to_string(),
             Setting::Username => settings.username.clone(),
+            Setting::Skin => language.text(Msg::Skin(settings.chosen_skin())).to_string(),
             // **Read off the settings, never remembered.** This is the
             // whole of the promise that the row cannot lie: step any row
             // below it and the next time this one is drawn it works out
@@ -1135,6 +1161,13 @@ impl Setting {
             // Handled above, before the numeric ones.
             Setting::Language => {}
             Setting::Username => {}
+            // Round the eight and back, from whatever the name picked if
+            // nothing was chosen yet -- so the first press moves off the
+            // skin the player was already wearing and not off the first.
+            Setting::Skin => {
+                let skins = crate::logic::player_model::SKINS as i32;
+                settings.skin = Some((i32::from(settings.chosen_skin()) + delta).rem_euclid(skins) as u8);
+            }
             // The one row that writes other rows. `sanitize` at the end of
             // this function is what holds a table to the same clamps a
             // hand-edited file gets -- and a table that needed clamping
@@ -1438,6 +1471,17 @@ pub enum Action {
     StepEvents(i32),
     /// Roll a seed into the new-world form's seed box. See `random_seed`.
     RollSeed,
+    /// Land the world in this row of the list where the orbit's mark is,
+    /// and play it. Carried out by `main.rs`, which owns the saves folder
+    /// and starts the world.
+    Land(usize),
+    /// Leave the landing to the world's own search (`WorldGen::landing`),
+    /// and play it.
+    LandAnywhere(usize),
+    /// Roll a name into the new-world form's name box, in the player's
+    /// language. Carried out by `main.rs`, which knows the language --
+    /// `placenames::world_name`.
+    RollName,
 
     // ---- settings ----
     Tweak(Setting, i32),
@@ -1449,6 +1493,8 @@ pub enum Action {
     /// Put every binding back the way it shipped.
     ResetKeys,
     EditUsername,
+    /// Open the screen where the skin is chosen (`Screen::Skin`).
+    OpenSkin,
     CommitUsername,
 
     // ---- the door ----
@@ -1556,6 +1602,10 @@ pub struct Menu {
     /// is a kind of world in the list rather than a question asked after
     /// it. See `worldgen::PlanetSize`.
     pub world_planet: PlanetSize,
+    /// The planet being looked at from orbit, while `Screen::Orbit` is up --
+    /// and kept after, for the loading screen to show it turning. See
+    /// `ui::orbit`.
+    pub orbit: Option<crate::ui::orbit::Orbit>,
     /// How often the new world's ground moves on its own: off, rare (the
     /// default) or as in life. See `upheaval::Frequency` -- and
     /// `Worlds::set_ground_events`, which writes it beside the seed.
@@ -2049,6 +2099,7 @@ impl Menu {
             world_zone: Zone::Temperate,
             world_scale: Scale::default(),
             world_planet: PlanetSize::default(),
+            orbit: None,
             world_events: Frequency::default(),
             explaining: FormRow::default(),
             focus: Field::Name,
@@ -2132,6 +2183,10 @@ impl Menu {
         if let (Some(at), Some(scale)) = (position, self.drag_scale) {
             self.drag_control(at, scale);
         }
+        // The globe turns under a held mouse the same way.
+        if let (Some(at), Some(orbit)) = (position, self.orbit.as_mut()) {
+            orbit.drag(at);
+        }
     }
 
     /// Takes hold of whatever control is under the pointer.
@@ -2197,6 +2252,22 @@ impl Menu {
 
     pub fn tick(&mut self, dt: f32) {
         self.caret_phase = (self.caret_phase + dt).rem_euclid(1.0);
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.tick(dt);
+        }
+    }
+
+    /// A finger on the orbit's globe, from the moment it lands, before
+    /// `touch::Pointer` can turn it into a click -- the arrangement editor's
+    /// exception (`arranging_touch`), for its reason: the globe is dragged,
+    /// pinched and tapped, and `Pointer` decides on the lift and swallows a
+    /// finger that travelled. A finger that lands off the globe is not
+    /// taken, and goes on to press whatever button it is on.
+    pub fn orbit_touch(&mut self, id: crate::platform::TouchId, phase: crate::platform::TouchPhase, at: (f32, f32)) -> bool {
+        if self.screen != Screen::Orbit {
+            return false;
+        }
+        self.orbit.as_mut().is_some_and(|orbit| orbit.touch(id, phase, at))
     }
 
     fn caret_visible(&self) -> bool {
@@ -2246,6 +2317,12 @@ impl Menu {
     /// and every screen that grows a list later should start scrolling
     /// without anybody touching `main`.
     pub fn scroll(&mut self, rows: i32) {
+        if self.screen == Screen::Orbit {
+            if let Some(orbit) = self.orbit.as_mut() {
+                orbit.wheel(-rows as f32);
+            }
+            return;
+        }
         match self.screen {
             Screen::Worlds => self.scroll_worlds(rows),
             Screen::Settings => self.scroll_settings(rows),
@@ -2457,6 +2534,15 @@ impl Menu {
 
     /// A click at the current cursor position.
     pub fn click(&mut self) -> Option<Action> {
+        // On the orbit a press that is not on a button is on the globe: it
+        // turns it if it travels and picks a place if it does not (see
+        // `release_control`).
+        if self.screen == Screen::Orbit && self.hovered().is_none() {
+            if let (Some(at), Some(orbit)) = (self.cursor, self.orbit.as_mut()) {
+                orbit.press(at, None);
+            }
+            return None;
+        }
         let action = self.hovered().cloned()?;
         Some(self.apply(action))
     }
@@ -2527,6 +2613,15 @@ impl Menu {
                 }),
                 _ => None,
             },
+
+            Screen::Orbit => {
+                let world = self.orbit.as_ref().map(|orbit| orbit.world)?;
+                match key {
+                    Key::Escape => Some(self.apply(Action::LandAnywhere(world))),
+                    Key::Enter if self.orbit_can_land() => Some(self.apply(Action::Land(world))),
+                    _ => None,
+                }
+            }
 
             Screen::Servers => match key {
                 Key::Up => {
@@ -2652,6 +2747,12 @@ impl Menu {
 
             Screen::Credits => match key {
                 Key::Escape | Key::Enter => Some(self.apply(Action::Back)),
+                _ => None,
+            },
+            Screen::Skin => match key {
+                Key::Escape | Key::Enter => Some(self.apply(Action::Back)),
+                Key::Left { .. } => Some(Action::Tweak(Setting::Skin, -1)),
+                Key::Right { .. } => Some(Action::Tweak(Setting::Skin, 1)),
                 _ => None,
             },
 
@@ -3050,7 +3151,7 @@ impl Menu {
                     | Screen::Settings
                     | Screen::ServerPassword { .. }
                     | Screen::KeyChanged { .. } => (*self.came_from).clone(),
-                    Screen::TouchControls | Screen::Controls => Screen::Settings,
+                    Screen::TouchControls | Screen::Controls | Screen::Skin => Screen::Settings,
                     Screen::Extensions => (*self.came_from).clone(),
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
@@ -3228,6 +3329,10 @@ impl Menu {
             Action::OpenCredits => {
                 self.notice = None;
                 self.screen = Screen::Credits;
+            }
+            Action::OpenSkin => {
+                self.notice = None;
+                self.screen = Screen::Skin;
             }
 
             // ---- extensions ----
@@ -3818,7 +3923,33 @@ impl Menu {
                     placement.shown.hash(&mut h);
                 }
             }
-            Screen::Connecting { label } => label.hash(&mut h),
+            Screen::Connecting { label } => {
+                label.hash(&mut h);
+                // The planet turning behind the words, while there is one,
+                // and the tip under them (`ui::tips`).
+                if let Some(orbit) = &self.orbit {
+                    orbit.clock.to_bits().hash(&mut h);
+                    orbit.progress().to_bits().hash(&mut h);
+                }
+                crate::ui::tips::index_at(crate::ui::tips::clock()).hash(&mut h);
+            }
+            Screen::Orbit => {
+                // **The globe is the screen**, the arrangement editor's
+                // reason: it turns, forms and is picked on, and a menu
+                // rebuilt only when the selection moves would draw it
+                // standing still under a dragging finger.
+                if let Some(orbit) = &self.orbit {
+                    orbit.view.longitude.to_bits().hash(&mut h);
+                    orbit.view.latitude.to_bits().hash(&mut h);
+                    orbit.view.zoom.to_bits().hash(&mut h);
+                    orbit.picked.map(|(a, b)| (a.to_bits(), b.to_bits())).hash(&mut h);
+                    orbit.progress().to_bits().hash(&mut h);
+                    orbit.labels.len().hash(&mut h);
+                    if !orbit.is_formed() {
+                        orbit.clock.to_bits().hash(&mut h);
+                    }
+                }
+            }
             Screen::Failed { label, reason } => {
                 label.hash(&mut h);
                 reason.hash(&mut h);
@@ -4003,6 +4134,7 @@ impl Menu {
             Screen::TouchControls => self.build_touch_controls(&mut p, ctx),
             Screen::Controls => self.build_controls(&mut p, hover, ctx),
             Screen::Credits => self.build_credits(&mut p, hover, ctx),
+            Screen::Skin => self.build_skin(&mut p, hover, ctx),
             Screen::Extensions => self.build_extensions(&mut p, hover, ctx),
             Screen::Confirm {
                 question,
@@ -4013,6 +4145,7 @@ impl Menu {
                 self.build_confirm(&mut p, hover, ctx, question, &detail, confirm_label, *action)
             }
             Screen::Connecting { label } => self.build_connecting(&mut p, hover, ctx, &label),
+            Screen::Orbit => self.build_orbit(&mut p, hover, ctx),
             Screen::Failed { label, reason } => {
                 self.build_failed(&mut p, hover, ctx, &label, &reason)
             }
@@ -4413,15 +4546,27 @@ impl Menu {
             p.text(say(ctx, msg), label_x, label_y, rows.label_size, widgets::ink::faded());
             match index {
                 0 => {
+                    // **A die at the end of the name, the seed's twin**: one
+                    // to three invented place names out of the planet's own
+                    // vocabulary (`placenames::world_name`), and the box
+                    // opens on one already. A blank box that wanted a name
+                    // typed was the one thing between a phone and a new
+                    // world that needed the keyboard up; now it needs a
+                    // finger. Laid out exactly as the seed's button is, so
+                    // the two rows read as one pattern.
+                    let roll = layout.at(0.16).max(layout.finger()).min(rect.width() / 3.0);
+                    let field = Rect::new(rect.x0, rect.y0, rect.x1 - roll - layout.at(0.01), rect.y1);
+                    let button = Rect::new(rect.x1 - roll, rect.y0, rect.x1, rect.y1);
                     p.text_field(
-                        rect,
+                        field,
                         &self.name_input,
                         say(ctx, Msg::WorldNamePlaceholder),
                         self.focus == Field::Name,
                         self.caret_visible(),
                     );
-                    self.hot.push((rect, Action::Focus(Field::Name)));
-                    self.field_boxes.push((rect, Field::Name));
+                    self.hot.push((field, Action::Focus(Field::Name)));
+                    self.field_boxes.push((field, Field::Name));
+                    self.add_button(p, cursor, button, say(ctx, Msg::RollSeed), Action::RollName, true);
                 }
                 1 => {
                     // **What a blank field will actually do, as a
@@ -4646,7 +4791,14 @@ impl Menu {
         for (index, setting) in Setting::ALL.iter().skip(first).take(visible).copied().enumerate() {
             let row = rows.row(panel, index);
 
-            if setting.is_text() {
+            if setting == Setting::Skin {
+                p.well(row, p.theme().row);
+                p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), widgets::ink::text());
+                // Where the name field is on the row above: a skin is chosen
+                // by looking at it, so the row opens the screen that shows it.
+                let open = Rect::new(row.x1 - layout.at(0.78).max(controls), row.y0 + inset, row.x1 - edge, row.y1 - inset);
+                self.add_button(p, cursor, open, &setting.value(ctx.settings), Action::OpenSkin, true);
+            } else if setting.is_text() {
                 p.well(row, p.theme().row);
                 p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), widgets::ink::text());
                 // The name field ends where the buttons on every other
@@ -4910,6 +5062,9 @@ impl Menu {
 
     /// The finger has come off.
     pub fn release_control(&mut self) {
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.release();
+        }
         self.dragging = None;
         self.drag_scale = None;
         self.drag_finger = None;
@@ -5198,6 +5353,32 @@ impl Menu {
             0.75,
             widgets::ink::faded(),
         );
+    }
+
+    /// The skin screen: its name between two arrows, and DONE, along the
+    /// bottom -- the rest is left clear for the figure the frame stands
+    /// there (`skin_preview`). No backdrop: the scrim the other screens lay
+    /// over the world would lay it over the person being chosen.
+    fn build_skin(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        let layout = ctx.layout;
+        self.title(p, say(ctx, Msg::Appearance), 0.84);
+        let half_width = layout.panel_half_width(0.75);
+        let height = layout.at(0.15).max(layout.finger());
+        let middle = -0.6;
+        let panel = Rect::new(-half_width, middle - height / 2.0, half_width, middle + height / 2.0);
+        p.panel(panel);
+        let skin = ctx.settings.chosen_skin();
+        let scale = layout.at(1.2);
+        p.text_centred(say(ctx, Msg::Skin(skin)), 0.0, middle + scale * 0.03, scale, widgets::ink::text());
+        // Square arrows at the two ends of the panel, a finger across at
+        // the least.
+        let previous = Rect::new(panel.x0, panel.y0, panel.x0 + height, panel.y1);
+        let next = Rect::new(panel.x1 - height, panel.y0, panel.x1, panel.y1);
+        self.add_button(p, cursor, previous, "<", Action::Tweak(Setting::Skin, -1), true);
+        self.add_button(p, cursor, next, ">", Action::Tweak(Setting::Skin, 1), true);
+        let (x0, x1) = columns((panel.x0, panel.x1), 3, layout.at(BUTTON_GAP), 1, 1);
+        let y = panel.y0 - layout.at(0.05) - height / 2.0;
+        self.add_button(p, cursor, Rect::new(x0, y - height / 2.0, x1, y + height / 2.0), say(ctx, Msg::Done), Action::Back, true);
     }
 
     fn build_credits(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -6049,6 +6230,29 @@ impl Menu {
         // Three things on an otherwise empty screen, so `within` gives
         // it very nearly everything it asks for.
         let layout = ctx.layout;
+        let height = layout.at(0.10).max(layout.finger());
+        let aspect = layout.aspect();
+        let seconds = crate::ui::tips::clock();
+        let tip = crate::ui::tips::tip_at(seconds, self.world_selected as u32);
+        if let Some(orbit) = &self.orbit {
+            // **The planet goes on forming behind the load**: the screen
+            // after the orbit is the same planet, turning, under its own
+            // night and cloud, rather than a cut to a bar. See
+            // `orbit::paint_loading`.
+            crate::ui::orbit::paint_space(p, Rect::new(-aspect, -1.0, aspect, 1.0));
+            crate::ui::orbit::paint_loading(p, orbit, Rect::new(-aspect, -0.30, aspect, 0.98), orbit.clock);
+            p.text_centred(label, 0.0, -0.32, layout.at(1.0), widgets::ink::text());
+            crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, -0.46, (aspect * 1.6).min(2.4), layout.at(0.85));
+            self.add_button(
+                p,
+                cursor,
+                Rect::centred(0.0, -0.98 + 0.03 + height / 2.0, layout.at(0.6).min(layout.edge() * 2.0), height),
+                say(ctx, Msg::Cancel),
+                Action::Cancel,
+                true,
+            );
+            return;
+        }
         self.backdrop(p, ctx);
         self.title(p, say(ctx, Msg::Connecting), 0.42);
         let content = layout.within(0.20 + 0.70, 0.45);
@@ -6062,6 +6266,152 @@ impl Menu {
             Action::Cancel,
             true,
         );
+        // A tip under the button: see `ui::tips`.
+        crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, -0.20 - height / 2.0 - 0.12, (aspect * 1.6).min(2.4), content.at(0.85));
+    }
+
+    /// Whether the orbit's mark is somewhere a player can be put down:
+    /// on land, on a planet that has finished forming.
+    fn orbit_can_land(&self) -> bool {
+        self.orbit.as_ref().is_some_and(|orbit| {
+            orbit.is_formed()
+                && orbit.picked.is_some_and(|(lat, lon)| orbit.cell_at(lat, lon).is_some_and(|cell| cell.land))
+        })
+    }
+
+    /// The globe, and a panel beside it saying what the mark is on.
+    ///
+    /// **The globe takes what the panel leaves**, and the panel is as wide
+    /// as its buttons need and no wider: on a phone the buttons are a
+    /// finger tall and the writing half again as big, so the panel grows
+    /// and the planet gives way -- it is still the biggest thing on the
+    /// glass. A window taller than it is wide puts the panel under the
+    /// globe instead of beside it.
+    fn build_orbit(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        let layout = ctx.layout;
+        let language = ctx.settings.language;
+        let aspect = layout.aspect();
+        let screen = Rect::new(-aspect, -1.0, aspect, 1.0);
+        crate::ui::orbit::paint_space(p, screen);
+        let margin = 0.04;
+        let tall = aspect < 1.1;
+        let content = layout.content().max(1.0);
+        let button_height = layout.at(0.10).max(layout.finger());
+        let (panel, globe) = if tall {
+            let panel_height = (0.62 * content + 2.0 * button_height).min(1.0);
+            (
+                Rect::new(-aspect + margin, -1.0 + margin, aspect - margin, -1.0 + margin + panel_height),
+                Rect::new(-aspect, -1.0 + margin * 2.0 + panel_height, aspect, 1.0),
+            )
+        } else {
+            let width = (0.80 * content).min(aspect * 0.9).max(0.62);
+            (
+                Rect::new(aspect - margin - width, -1.0 + margin, aspect - margin, 1.0 - margin),
+                Rect::new(-aspect, -1.0, aspect - margin * 2.0 - width, 1.0),
+            )
+        };
+        let Some(world) = self.orbit.as_ref().map(|orbit| orbit.world) else {
+            return;
+        };
+        let can_land = self.orbit_can_land();
+        let label_scale = layout.at(0.8).max(0.8);
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.area = globe;
+            let light = if orbit.is_formed() { crate::ui::orbit::Light::PICKING } else { crate::ui::orbit::Light::FORMING };
+            crate::ui::orbit::paint_globe(p, orbit, orbit.view, orbit.clock, globe, light, Some(language), label_scale);
+        }
+        // The hint, at the top of the globe's side, on a plate: how to turn
+        // it, on this hardware. It sat on the bottom edge once, over the
+        // planet's rim and a star, and read as neither.
+        let hint = say(ctx, crate::ui::lang::by_input(Msg::OrbitHint, Msg::OrbitHintTouch));
+        let hint_size = widgets::fitted_scale(hint, widgets::size::note() * content, globe.width() * 0.92, 0.5);
+        let hint_width = widgets::measure(hint, hint_size);
+        let hint_height = widgets::line_height(hint_size);
+        let plate = Rect::centred(globe.centre_x(), 1.0 - margin - hint_height / 2.0 - 0.01, hint_width + 0.06, hint_height + 0.03);
+        p.quad(plate, crate::ui::orbit::style::PLATE);
+        p.text_centred(hint, globe.centre_x(), plate.y1 - 0.015, hint_size, widgets::ink::faded());
+
+        p.panel(panel);
+        let pad = layout.at(0.04);
+        let inner = panel.width() - pad * 2.0;
+        let mut y = panel.y1 - pad;
+        let line = |p: &mut Painter, text: &str, wanted: f32, colour: [f32; 4], y: &mut f32| {
+            let size = widgets::fitted_scale(text, wanted, inner, 0.45);
+            p.text(text, panel.x0 + pad, *y, size, colour);
+            *y -= widgets::line_height(size) * 1.15;
+        };
+        line(p, say(ctx, Msg::OrbitTitle), widgets::size::title() * content, widgets::ink::gold(), &mut y);
+        y -= 0.02;
+        let orbit = self.orbit.as_ref().expect("checked above");
+        if !orbit.is_formed() {
+            let progress = orbit.progress();
+            let text = if progress < 1.0 {
+                say(ctx, Msg::OrbitForming).replace("{}", &format!("{}", (progress * 100.0).round() as i32))
+            } else {
+                say(ctx, Msg::OrbitNaming).to_string()
+            };
+            line(p, &text, widgets::size::body() * content, widgets::ink::text(), &mut y);
+            let bar = Rect::new(panel.x0 + pad, y - 0.03, panel.x1 - pad, y);
+            p.quad(bar, crate::ui::orbit::style::WELL);
+            p.quad(Rect::new(bar.x0, bar.y0, bar.x0 + bar.width() * progress, bar.y1), crate::ui::orbit::style::PROGRESS);
+        } else if let Some((latitude, longitude)) = orbit.picked {
+            match orbit.cell_at(latitude, longitude) {
+                Some(cell) if cell.land => {
+                    let place = match orbit.continent_at(latitude, longitude) {
+                        Some(label) => label.name(language.tongue()).to_uppercase(),
+                        None => say(ctx, Msg::OrbitIsland).to_string(),
+                    };
+                    line(p, &place, 1.1 * content, widgets::ink::text(), &mut y);
+                    line(p, &crate::ui::names::biome(cell.biome, language), widgets::size::body() * content, widgets::ink::text(), &mut y);
+                    let weather = format!(
+                        "{}, {}",
+                        say(ctx, crate::ui::orbit::warmth(cell.temperature)),
+                        say(ctx, crate::ui::orbit::wetness(cell.rainfall))
+                    );
+                    line(p, &weather, widgets::size::body() * content, widgets::ink::faded(), &mut y);
+                    let (degrees, walk) = crate::ui::orbit::from_the_equator(latitude, orbit.size, language);
+                    line(p, &degrees, widgets::size::note() * content, widgets::ink::faded(), &mut y);
+                    if let Some(walk) = walk {
+                        line(p, &walk, widgets::size::note() * content, widgets::ink::faded(), &mut y);
+                    }
+                    // What is round it, a day's walk out, as far as the
+                    // overview knows (`orbit::nearby`).
+                    let near = crate::ui::orbit::nearby(orbit, latitude, longitude);
+                    if !near.is_empty() {
+                        y -= 0.01;
+                        line(p, say(ctx, Msg::OrbitNearby), widgets::size::note() * content, widgets::ink::text(), &mut y);
+                        let list = near.iter().map(|&msg| say(ctx, msg)).collect::<Vec<_>>().join(", ");
+                        for row in widgets::wrap(&list, chars_that_fit(inner, widgets::size::note() * content)) {
+                            line(p, &row, widgets::size::note() * content, widgets::ink::faded(), &mut y);
+                        }
+                    }
+                    // **A close look at the mark**, in whatever room is left
+                    // above the buttons: the same globe, as close as it
+                    // comes, centred on the place. The panel was two-thirds
+                    // empty, and this is the one picture that answers "is
+                    // it coast, is it hills" before the player commits.
+                    let floor = panel.y0 + pad + button_height * 2.0 + layout.at(0.02) + pad;
+                    let room = (y - floor - 0.02).min(inner);
+                    if room > 0.25 {
+                        let closeup = Rect::new(panel.centre_x() - room / 2.0, y - 0.01 - room, panel.centre_x() + room / 2.0, y - 0.01);
+                        p.quad(closeup, crate::ui::orbit::style::WELL);
+                        let view = crate::ui::orbit::View { longitude, latitude, zoom: crate::ui::orbit::MOST_ZOOM };
+                        crate::ui::orbit::paint_globe(p, orbit, view, orbit.clock, closeup, crate::ui::orbit::Light::PICKING, None, label_scale);
+                        p.border(closeup, 0.004, [0.0, 0.0, 0.0, 0.8]);
+                    }
+                }
+                _ => line(p, say(ctx, Msg::OrbitAtSea), widgets::size::body() * content, widgets::ink::danger(), &mut y),
+            }
+        } else {
+            line(p, say(ctx, Msg::OrbitPickLand), widgets::size::body() * content, widgets::ink::faded(), &mut y);
+        }
+
+        // The two answers at the foot of the panel, a finger tall each.
+        let gap = layout.at(0.02);
+        let skip = Rect::new(panel.x0 + pad, panel.y0 + pad, panel.x1 - pad, panel.y0 + pad + button_height);
+        let land = Rect::new(skip.x0, skip.y1 + gap, skip.x1, skip.y1 + gap + button_height);
+        self.add_button(p, cursor, land, say(ctx, Msg::OrbitLand), Action::Land(world), can_land);
+        self.add_button(p, cursor, skip, say(ctx, Msg::OrbitSkip), Action::LandAnywhere(world), true);
     }
 
     fn build_failed(
@@ -8009,6 +8359,64 @@ mod tests {
         }
     }
 
+    /// **The name row has its die where it is drawn, and the box beside it
+    /// still takes the finger** -- the seed row's arrangement, on the row
+    /// above it.
+    #[test]
+    fn the_name_row_rolls_a_name_where_its_die_is_drawn() {
+        for layout in [widgets::Layout::desktop(), widgets::Layout::touch_for_screen(PHONE, 1.5)] {
+            let fixture = Fixture::new();
+            let mut menu = Menu::new(ServerList::default());
+            menu.apply(Action::NewWorld);
+            let ctx = MenuContext { layout, ..fixture.ctx() };
+            let _ = menu.build(&ctx);
+            let die = hot_rect(&menu, &Action::RollName).expect("a die on the name row");
+            let field = hot_rect(&menu, &Action::Focus(Field::Name)).expect("the name box");
+            assert!(field.x1 <= die.x0, "the name box {field:?} runs under the die {die:?}");
+            assert!(die.height() >= layout.finger() - 1e-4 && die.width() >= layout.finger() - 1e-4, "{die:?} is under a finger");
+            for (rect, wanted) in [(die, Action::RollName), (field, Action::Focus(Field::Name))] {
+                menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+                assert_eq!(menu.hovered().cloned(), Some(wanted.clone()), "the middle of {rect:?} is not {wanted:?}");
+            }
+        }
+    }
+
+    /// **The orbit's answers are a finger big, pressed where they are
+    /// drawn, and never under the globe** -- on a desktop, a 16:9 phone, a
+    /// narrow 20:9 one and a window taller than wide. A press on the globe
+    /// is the globe's (it turns or picks); a press on a button is the
+    /// button's, and the two areas do not share a point.
+    #[test]
+    fn the_orbit_buttons_are_finger_sized_and_clear_of_the_globe() {
+        for layout in [
+            widgets::Layout::desktop(),
+            widgets::Layout::touch_for_screen(16.0 / 9.0, 1.5),
+            widgets::Layout::touch_for_screen(PHONE, 1.5),
+            widgets::Layout::touch_for_screen(0.6, 1.5),
+        ] {
+            let fixture = Fixture::new();
+            let mut menu = Menu::new(ServerList::default());
+            let mut orbit = crate::ui::orbit::Orbit::new_for_test(3);
+            orbit.picked = Some((0.0, 0.0));
+            menu.orbit = Some(orbit);
+            menu.screen = Screen::Orbit;
+            let ctx = MenuContext { layout, ..fixture.ctx() };
+            let _ = menu.build(&ctx);
+            let globe = menu.orbit.as_ref().expect("the orbit").area;
+            for wanted in [Action::Land(3), Action::LandAnywhere(3)] {
+                let rect = hot_rect(&menu, &wanted).unwrap_or_else(|| panic!("no {wanted:?} on the orbit"));
+                assert!(rect.height() >= layout.finger() - 1e-4, "{wanted:?} is {rect:?}, under a finger on {layout:?}");
+                assert!(
+                    rect.x1 <= globe.x0 || rect.x0 >= globe.x1 || rect.y1 <= globe.y0 || rect.y0 >= globe.y1,
+                    "{wanted:?} at {rect:?} is under the globe {globe:?}"
+                );
+                assert!(rect.x0 >= -layout.aspect() && rect.x1 <= layout.aspect() && rect.y0 >= -1.0 && rect.y1 <= 1.0, "{wanted:?} is off the glass");
+                menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+                assert_eq!(menu.hovered().cloned(), Some(wanted.clone()));
+            }
+        }
+    }
+
     /// **The roll button rolls, where it is drawn, and the seed box beside it
     /// still takes the finger.** On a desktop and on a phone: the button is a
     /// target of its own at the right of the seed row, clicking its middle
@@ -8135,7 +8543,9 @@ mod tests {
         // said the landforms' one word, eleven letters more -- with the
         // walk round it on the line under the form. No row moved; the
         // words in one did.
-        ("world_form", 1968, 10295989005060016543, 5535562114147491447),
+        // ...and the die at the end of the name box (`Action::RollName`), the
+        // seed row's twin: one button more, and the box narrower.
+        ("world_form", 2022, 10095226850879878775, 870540093489248519),
         // The rename form: the new-world form with four rows taken out,
         // laid out by the same `FormRows` so its box dodges a phone's
         // keyboard the same way. New, so there is nothing for it to
@@ -8216,7 +8626,10 @@ mod tests {
         // and only the thumb shortened again.
         // ...and the horizon's curve (`Setting::Curvature`), thirty-two:
         // below the fold too, so again only the thumb.
-        ("settings", 2526, 995697394076531770, 18430984034026568491),
+        // ...and the skin's row (`Setting::Skin`), third, under the name:
+        // a word and one wide button where a row of the list was before it
+        // moved down, and every row under it one place down.
+        ("settings", 2460, 4638806607918221443, 7057445395112420115),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --
@@ -8244,7 +8657,9 @@ mod tests {
         // Colour only, here and on `failed`: `widgets::ink::danger()` is a
         // coral now, because the old red measured 1.7:1 on a menu panel.
         ("confirm", 450, 15266355557631834072, 8920609385075100635),
-        ("connecting", 156, 3188982485829401401, 14128324850929428891),
+        // ...and a tip under CANCEL (`ui::tips`), the load's one line of
+        // advice.
+        ("connecting", 1926, 3029980091945766251, 11826065486339571931),
         ("failed", 324, 9000926687394646930, 1292434957536426927),
         ];
 
@@ -8602,6 +9017,7 @@ mod tests {
             scale: Scale::Landforms,
             planet: primitive_shared::worldgen::PlanetSize::default(),
             ground_events: primitive_shared::upheaval::Frequency::Rare,
+            landing: None,
             world_time: Some(93.5),
             bytes: 3_300_000,
             directory: std::path::PathBuf::from("saves/dom"),
@@ -8636,6 +9052,7 @@ mod tests {
             scale: Scale::Landforms,
             planet: primitive_shared::worldgen::PlanetSize::default(),
             ground_events: primitive_shared::upheaval::Frequency::Rare,
+            landing: None,
             world_time: None,
             bytes: 0,
             directory: std::path::PathBuf::new(),
@@ -9120,6 +9537,41 @@ mod tests {
         assert!(actions.contains(&Action::LeaveWorld));
     }
 
+    /// **The skin is chosen where the arrows are drawn**, by a finger the
+    /// size the screen promises: the row on the settings screen opens the
+    /// skin screen, each arrow is a finger across at the least and steps
+    /// the skin round the eight, and DONE goes back to the settings.
+    #[test]
+    fn the_skin_screen_opens_from_its_row_and_its_arrows_step_the_skin() {
+        let mut menu = menu_with(1);
+        menu.screen = Screen::Settings;
+        build(&mut menu);
+        assert!(menu.hot.iter().any(|(_, a)| *a == Action::OpenSkin), "the settings screen has no way to the skins");
+        menu.apply(Action::OpenSkin);
+        assert_eq!(menu.screen, Screen::Skin);
+        build(&mut menu);
+        let finger = widgets::Layout::desktop().finger();
+        for delta in [-1, 1] {
+            let (rect, _) = menu
+                .hot
+                .iter()
+                .find(|(_, a)| *a == Action::Tweak(Setting::Skin, delta))
+                .expect("an arrow")
+                .clone();
+            assert!(rect.width() >= finger * 0.99 && rect.height() >= finger * 0.99, "an arrow smaller than a finger: {rect:?}");
+        }
+        let mut settings = ClientSettings { username: "Ada".into(), ..ClientSettings::default() };
+        let worn = settings.chosen_skin();
+        Setting::Skin.step(&mut settings, 1);
+        assert_eq!(settings.chosen_skin(), (worn + 1) % crate::logic::player_model::SKINS as u8, "a step forward did not move on one skin");
+        for _ in 0..crate::logic::player_model::SKINS {
+            Setting::Skin.step(&mut settings, -1);
+        }
+        assert_eq!(settings.chosen_skin(), (worn + 1) % crate::logic::player_model::SKINS as u8, "eight steps back did not come round");
+        menu.apply(Action::Back);
+        assert_eq!(menu.screen, Screen::Settings, "DONE did not go back to the settings");
+    }
+
     #[test]
     fn every_screen_produces_geometry_and_a_way_out() {
         // A screen with no exit is a hang the player can only fix with
@@ -9132,6 +9584,7 @@ mod tests {
             Screen::Editing(None),
             Screen::Settings,
             Screen::Credits,
+            Screen::Skin,
             Screen::Confirm {
                 question: Msg::DeleteThisWorld,
                 detail: "Home".into(),
@@ -9604,6 +10057,7 @@ mod tests {
                 let has_control = menu.hot.iter().any(|(_, a)| match a {
                     Action::Tweak(s, _) => *s == setting,
                     Action::EditUsername | Action::CommitUsername => setting.is_text(),
+                    Action::OpenSkin => setting == Setting::Skin,
                     _ => false,
                 });
                 if has_control && !reachable.contains(&setting) {

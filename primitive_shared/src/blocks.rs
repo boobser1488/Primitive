@@ -11843,6 +11843,87 @@ pub const BLOCKS: &[BlockDef] = &[
     BlockDef { id: BLOCK_CORNFLOWER, name: "cornflower", drop: Some(BLOCK_CORNFLOWER), weight: 0.02, ..GRASS_ROW },
     BlockDef { id: BLOCK_BLUEBELL, name: "bluebell", drop: Some(BLOCK_BLUEBELL), weight: 0.02, ..GRASS_ROW },
     BlockDef { id: BLOCK_BUTTERCUP, name: "buttercup", drop: Some(BLOCK_BUTTERCUP), weight: 0.02, ..GRASS_ROW },
+    // ---- the third round (`types::BLOCK_HIGH_GRASS`) ----
+    //
+    // On the grass's row again, for the second round's reason. Every one is
+    // broken by hand: a stone age that gates a plant behind a tool starves
+    // before it teaches -- the camelthorn's thorns are a price, not a gate
+    // (`types::nettle_stings`).
+    //
+    // High grass: two cells of the tuft, the tall plants' bargain for its
+    // halves (`types::plant_partner`), and two strands for the two cells of
+    // stem (`types::block_drop_count`). Takes the climate's green, as the
+    // tuft does, and is never set down: what a player carries off is fibre.
+    BlockDef {
+        id: BLOCK_HIGH_GRASS,
+        name: "high_grass",
+        hardness: Some(0.3),
+        drop: Some(BLOCK_FIBER),
+        weight: 0.1,
+        drag: 0.9,
+        placeable: false,
+        foliage: true,
+        ..GRASS_ROW
+    },
+    // Hop: two strands a cell (`types::block_drop_count`), never set down
+    // -- a bine is not a thing you plant on a wall. Its own colours: the
+    // pale cones are how it is seen hanging in a crown.
+    BlockDef { id: BLOCK_HOP, name: "hop", hardness: Some(0.3), drop: Some(BLOCK_FIBER), weight: 0.08, placeable: false, ..GRASS_ROW },
+    // Wormwood and horsetail are picked whole and set down again, the herbs'
+    // terms (`BLOCK_YARROW`): the sprig is the thing a chest wants and the
+    // bundle the thing an edge wants.
+    BlockDef { id: BLOCK_WORMWOOD, name: "wormwood", hardness: Some(0.35), drop: Some(BLOCK_WORMWOOD), weight: 0.05, ..GRASS_ROW },
+    BlockDef { id: BLOCK_HORSETAIL, name: "horsetail", hardness: Some(0.25), drop: Some(BLOCK_HORSETAIL), weight: 0.03, ..GRASS_ROW },
+    // The cloudberry on the bilberry's terms: the fruit comes off with a
+    // break and the plant stays, bare, and grows it again in warm air.
+    BlockDef {
+        id: BLOCK_CLOUDBERRY,
+        name: "cloudberry",
+        hardness: Some(0.3),
+        drop: Some(BLOCK_CLOUDBERRIES),
+        leaves_behind: Some(BLOCK_CLOUDBERRY_BARE),
+        weight: 0.1,
+        placeable: false,
+        ..GRASS_ROW
+    },
+    BlockDef {
+        id: BLOCK_CLOUDBERRY_BARE,
+        name: "cloudberry_bare",
+        hardness: Some(0.25),
+        // Nothing, for the bilberry's reason: a plant that could be carried
+        // off would be a larder in a pack.
+        drop: None,
+        weight: 0.1,
+        placeable: false,
+        ..GRASS_ROW
+    },
+    BlockDef {
+        id: BLOCK_CLOUDBERRIES,
+        name: "cloudberries",
+        shape: Shape::Item,
+        opacity: 15,
+        hardness: None,
+        work: Work::Any,
+        drop: Some(BLOCK_CLOUDBERRIES),
+        weight: 0.05,
+        placeable: false,
+        ..GRASS_ROW
+    },
+    // Camelthorn: woody and thorny, slower by hand, set down again unburnt
+    // as the heather is.
+    BlockDef { id: BLOCK_CAMELTHORN, name: "camelthorn", hardness: Some(0.5), drop: Some(BLOCK_CAMELTHORN), weight: 0.12, ..GRASS_ROW },
+    // Forest moss lies flat, as lichen does, and pulled up it is the moss a
+    // wound is dressed with (`types::BLOCK_FOREST_MOSS`).
+    BlockDef {
+        id: BLOCK_FOREST_MOSS,
+        name: "forest_moss",
+        shape: Shape::Flat,
+        hardness: Some(0.15),
+        drop: Some(BLOCK_MOSS),
+        weight: 0.03,
+        placeable: false,
+        ..GRASS_ROW
+    },
     // ---- the fir and the saxaul ----
     //
     // Each wood's four rows are the oak's four rows with its own names on
@@ -13810,9 +13891,19 @@ mod tests {
         // ...and six: the bilberry and the wild strawberry are the bush's idea
         // on a forest floor and at its edge.
         // ...and seven: the dog rose is the bush's idea in winter.
+        // ...and eight: the cloudberry is the bilberry's idea in the tundra.
         assert_eq!(
             residues,
-            ["palm_coconuts", "apple_leaves_fruit", "berry_bush", "nest_eggs", "bilberry", "strawberry", "rosehip_bush"]
+            [
+                "palm_coconuts",
+                "apple_leaves_fruit",
+                "berry_bush",
+                "nest_eggs",
+                "bilberry",
+                "strawberry",
+                "rosehip_bush",
+                "cloudberry"
+            ]
         );
         // ...and what each leaves has to be a real block of the same
         // shape that can stand where it did, or picking would put a hole
@@ -13825,6 +13916,7 @@ mod tests {
             BLOCK_BILBERRY,
             BLOCK_STRAWBERRY,
             BLOCK_ROSEHIP_BUSH,
+            BLOCK_CLOUDBERRY,
         ] {
             let bare = definition(picked).leaves_behind.expect("checked above");
             assert_eq!(definition(bare).shape, definition(picked).shape);

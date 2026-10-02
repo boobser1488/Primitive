@@ -17,10 +17,13 @@
 //!   `last_seen` and is dropped after a timeout -- otherwise their box
 //!   would hang frozen in the world forever, and worse, keep acting as a
 //!   solid obstacle you'd walk into.
-//! - A figure is played back between snapshots on the tick each was built
-//!   on, a tick and a half behind the newest -- see `PLAYBACK_DELAY_TICKS`
-//!   for the chase this replaced, which moved legs and heads twenty times a
-//!   second whatever the frame rate.
+//! - A figure is played back between snapshots on the moment each place was
+//!   true -- its sender's own clock, brought onto the server's -- a little
+//!   behind the newest; see `PLAYBACK_MARGIN_MS` for the two chases this
+//!   replaced, which moved legs twenty times a second and then stopped the
+//!   whole figure dead on one frame in four.
+//! - The body's own movement -- the stride, the work, a blow -- is clocked
+//!   every frame by `player_pose::Animator` from the frame's own time.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -34,7 +37,7 @@ use primitive_shared::protocol::{Outfit, PlayerId, PlayerState, Posture};
 use crate::engine::item_model::ItemVertex;
 use crate::engine::mesh::Vertex;
 use crate::engine::texture::FaceLayers;
-use crate::logic::player_model::{PACES_PER_BLOCK, WALKING};
+use crate::logic::player_model::WALKING;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -81,6 +84,10 @@ pub const UNTEXTURED: [f32; 2] = [-1.0, -1.0];
 /// is not lit by it (see `outline_colour` in shader.wgsl).
 pub const OPEN_AIR: u32 = 15 | (3 << 8);
 
+/// The bits of `ActorVertex::light` above the light word, which carry the
+/// skin's layer (`player_model::SKIN_LAYER_SHIFT`).
+const SKIN_BITS: u32 = !((1 << crate::logic::player_model::SKIN_LAYER_SHIFT) - 1);
+
 impl ActorVertex {
     /// One corner of something that carries no picture: an outline, a
     /// crack, anything `logic::mining` draws.
@@ -115,173 +122,250 @@ impl ActorVertex {
 /// `ride`, the one thing here still eased this way.
 const INTERP_RATE_PER_SEC: f32 = 12.0;
 
-/// **How far behind the newest snapshot a figure is drawn, in server ticks.**
+/// **How a figure is played back between snapshots, and on whose clock.**
 ///
-/// "модель игрока рендерится будто в 30 фпс". A figure used to chase the
-/// latest snapshot at a fixed rate, with its gait's odometer, its facing and
-/// its look taken straight off each snapshot as it came in. So the legs and the
-/// head moved twenty times a second at any frame rate, and the body surged on
-/// every snapshot and slowed before the next: at 144 frames a second a stride
-/// of 0.021 to 0.039 m a frame, measured
-/// (`what_a_walking_remote_player_looks_like_frame_by_frame`).
+/// "модель игрока рендерится будто в 30 фпс", twice. The first time the
+/// figure chased the latest snapshot at a fixed rate and its legs and head
+/// were read straight off each one as it came, so everything moved twenty
+/// times a second; that became the snapshots *played back* a tick and a half
+/// late, on the tick each was built on. Measured with one perfect snapshot a
+/// tick, it was smooth -- and that is the one thing a real connection never
+/// delivers.
 ///
-/// Three ways to draw between snapshots were weighed:
+/// The second time ("и старая проблема -- анимация работает будто в 30 фпс и
+/// с задержками") was the wire itself. A client sends its place on the first
+/// frame a twentieth of a second has gone by, so every 50 to 67 ms; the
+/// server snapshots whatever it last heard every 50 ms on a clock of its own.
+/// One tick in four or so carried nothing new and the next carried two
+/// sends' worth, and a playback on the *tick* moved the figure at nothing and
+/// then at twice its pace: standing still on 8 to 22 frames a second, steps
+/// up to 2.4 times the mean, at sixty and at a hundred and forty-four
+/// (`what_another_player_s_walk_looks_like_over_the_wire`).
 ///
-/// * *Chase the latest faster.* The surge *is* the chase, and a quicker one
-///   is a bigger surge; the legs still step when a snapshot lands.
-/// * *Extrapolate from the last two.* Smooth while somebody walks straight,
-///   and wrong at every stop and turn: a figure that walks half a tick into a
-///   wall and comes back out of it.
-/// * **Play the snapshots back a little late (chosen)**, on the tick each was
-///   built on, as the animals are (`Entities::apply_snapshot`). A tick and a
-///   half behind the newest there is a snapshot on each side of the moment
-///   drawn, and position, gait and facing are all read between the same two.
-///   Seventy-five milliseconds at twenty hertz -- the chase it replaced
-///   trailed a walker by about eighty-three.
+/// Three ways were weighed:
 ///
-/// The half tick over the one a snapshot is apart is how late a snapshot can
-/// be before the figure waits for it.
-const PLAYBACK_DELAY_TICKS: f64 = 1.5;
+/// * *Send the place every tick, on the server's clock.* Two clocks still,
+///   and the client cannot see the server's.
+/// * *Smooth the playback with a spring.* It rounds the lurch off and adds
+///   its own lag on top of the playback's; a figure walking a corner still
+///   surges, softly.
+/// * **Play the samples back on the clock they were taken on (chosen).** The
+///   transform carries its sender's own clock (`UpdateTransform::sequence`),
+///   the server carries it on, brought onto its own clock
+///   (`PlayerState::moved_at`), and a snapshot that repeats the last place
+///   is recognised as a repeat and not as the player standing still for a
+///   tick. A place the server set itself -- a seat, a horse, a correction --
+///   is stamped with the tick, which is what the old playback assumed of all
+///   of them.
+///
+/// Each figure keeps its own playback clock, because each is on its own
+/// sender's rhythm: `PLAYBACK_MARGIN_MS` behind the newest sample plus the
+/// longest gap between samples lately seen (`Timeline::gap`), so the next
+/// sample has nearly always arrived before the clock reaches it.
+const PLAYBACK_MARGIN_MS: f64 = 45.0;
+
+/// The gap between samples assumed before any have been seen, and the most a
+/// gap is believed to be: past it the sender was standing still, and the gap
+/// is not a rhythm to wait for (`Timeline::sample`).
+const NOMINAL_GAP_MS: f64 = 60.0;
+const LONGEST_GAP_MS: f64 = 160.0;
 
 /// How much of the gap between the playback clock and where it should be is
-/// made up in a second.
-///
-/// The clock runs on the frame's `dt` and is measured against the snapshots
-/// as they arrive. Brought back gently rather than set: a snapshot read a
-/// frame late is not a reason to jump every figure a frame forward, and at two
-/// a second the correction is a per cent or two of a walking pace.
-const CATCH_UP_PER_SEC: f64 = 2.0;
+/// made up in a second: gently, so a snapshot read a frame late is not a
+/// reason to jump a figure a frame forward.
+const CATCH_UP_PER_SEC: f64 = 2.5;
 
-/// How far the playback clock may be off before it is set rather than eased:
-/// a new session, a stall, a server that stopped sending for a while.
-const SNAP_TICKS: f64 = 6.0;
+/// How far a figure's playback may be off before it is set rather than
+/// eased: a new session, a stall, a server that stopped sending, in ms.
+const SNAP_MS: f64 = 400.0;
 
-/// How many snapshots each figure keeps: the delay, and a burst of late ones
-/// read in one frame. Those the moment drawn has passed are dropped as it
-/// passes them.
-const HISTORY: usize = 8;
+/// How many samples each figure keeps.
+const HISTORY: usize = 10;
 
 /// A server tick, until the handshake has said: the default rate.
 const NOMINAL_TICK_SECONDS: f64 = 0.05;
 
-/// Further than this between two snapshots, per tick between them, is not a
-/// walk: a respawn, a teleport, somebody coming back into range. The figure is
-/// there at once rather than slid across the world, and none of it is strides.
-/// The animals' number (`entities::MAX_STRIDE`).
+/// Further than this between two samples, per tick between them, is not a
+/// walk: a respawn, a teleport, somebody coming back into range.
 const MAX_STRIDE: f32 = 3.0;
 
 /// How far a mounted player's snapshot seat may be from the horse they are
-/// put on, in blocks (`RemotePlayers::mount`): a gallop's worth of the two
-/// being eased apart and then some. The nearest horse wins inside it, so two
-/// horses ridden side by side each keep their own rider; outside it a rider
-/// is left where their snapshot is rather than handed to a stranger's horse.
+/// put on, in blocks (`RemotePlayers::mount`).
 const MOUNT_REACH: f64 = 2.0;
 
-/// How quickly the gait's speed follows the pace between the snapshots drawn,
-/// per second: about what it was when it was eased once a snapshot.
-const SPEED_EASE_PER_SEC: f32 = 10.0;
+/// How long, after the playback has run past the newest sample, the legs keep
+/// the pace they had, in ms: a late snapshot holds the body where it was and
+/// lets the stride carry on, rather than stopping the legs dead for the
+/// moment it takes to arrive and starting them again.
+const STRIDE_CARRIES_MS: f64 = 150.0;
 
-/// One snapshot of one player, kept to be played back. See
-/// `PLAYBACK_DELAY_TICKS`.
+/// One snapshot of one player, kept to be played back.
 #[derive(Clone, Copy, Debug)]
 struct Sample {
-    tick: u64,
+    /// When it was true, in ms on the playback's clock (`Timeline`).
+    at_ms: f64,
     at: glam::DVec3,
     yaw: f32,
     pitch: f32,
     on_ground: bool,
-    /// The gait's odometer here: ground covered since the figure was first
-    /// seen, so the distance between two samples is the strides between them.
-    walked: f32,
 }
 
-/// The short way round from one facing to another, in radians. A player who
-/// turns from 350 degrees to 10 has turned twenty, and easing the numbers
-/// directly spins them through the other three hundred and forty.
-fn shortest_turn(from: f32, to: f32) -> f32 {
-    use std::f32::consts::{PI, TAU};
-    let delta = (to - from).rem_euclid(TAU);
-    if delta > PI {
-        delta - TAU
-    } else {
-        delta
+/// One figure's clock, and the samples on it.
+#[derive(Clone, Debug, Default)]
+struct Timeline {
+    samples: VecDeque<Sample>,
+    /// The moment drawn, in ms on the samples' clock.
+    playback: Option<f64>,
+    /// How far `playback` was from where it should be when the last sample
+    /// arrived, less what has been made up since.
+    behind: f64,
+    /// The last stamp heard, raw, to unwrap the next against.
+    last_raw: Option<u32>,
+    /// The longest gap between samples lately seen, in ms, decaying.
+    gap: f64,
+    /// The pace between the last two samples drawn, held for a moment when
+    /// the playback outruns the newest (`STRIDE_CARRIES_MS`).
+    velocity: glam::DVec3,
+}
+
+impl Timeline {
+    /// A sample's moment on this clock: its stamp unwrapped against the
+    /// last, or the tick's moment where the server stamped nothing.
+    fn moment(&mut self, moved_at: u32, tick: u64, tick_seconds: f64) -> f64 {
+        if moved_at == 0 {
+            return tick as f64 * tick_seconds * 1000.0;
+        }
+        let at = match (self.last_raw, self.samples.back()) {
+            (Some(raw), Some(last)) => last.at_ms + f64::from(moved_at.wrapping_sub(raw) as i32),
+            _ => f64::from(moved_at),
+        };
+        self.last_raw = Some(moved_at);
+        at
+    }
+
+    /// A new sample. Returns whether it was new at all: a snapshot repeating
+    /// the last place at the last moment is the server saying nothing has
+    /// arrived since, not the player standing still for a tick.
+    fn sample(&mut self, sample: Sample) -> bool {
+        if let Some(last) = self.samples.back().copied() {
+            if sample.at_ms <= last.at_ms {
+                return false;
+            }
+            let gap = sample.at_ms - last.at_ms;
+            if gap > LONGEST_GAP_MS {
+                // **A standstill ended**: the last sample is from before the
+                // player stood still, and the walk began just before this
+                // one. Held there until a send's worth before it, or the
+                // whole of a long wait would be spent walking a step.
+                self.samples.push_back(Sample { at_ms: sample.at_ms - NOMINAL_GAP_MS, ..last });
+            } else {
+                self.gap = self.gap.max(gap);
+            }
+        }
+        self.samples.push_back(sample);
+        while self.samples.len() > HISTORY {
+            self.samples.pop_front();
+        }
+        let delay = self.gap.max(NOMINAL_GAP_MS * 0.5) + PLAYBACK_MARGIN_MS;
+        let wanted = sample.at_ms - delay;
+        match self.playback {
+            Some(playback) if (wanted - playback).abs() <= SNAP_MS => self.behind = wanted - playback,
+            _ => {
+                self.playback = Some(wanted);
+                self.behind = 0.0;
+            }
+        }
+        true
+    }
+
+    /// Start over at one sample: a jump, a posture taken, somebody new --
+    /// the clock as far behind it as it would be behind any.
+    fn restart(&mut self, sample: Sample) {
+        self.samples.clear();
+        self.samples.push_back(sample);
+        self.playback = Some(sample.at_ms - (self.gap.max(NOMINAL_GAP_MS * 0.5) + PLAYBACK_MARGIN_MS));
+        self.behind = 0.0;
+        self.velocity = glam::DVec3::ZERO;
+    }
+
+    /// The clock on by `dt`, and the moment it reaches: where, facing how,
+    /// moving how fast. **Held, not guessed, outside the samples it has.**
+    fn advance(&mut self, dt: f32) -> Option<(Sample, glam::DVec3)> {
+        let playback = self.playback.as_mut()?;
+        let made_up = self.behind * (1.0 - (-CATCH_UP_PER_SEC * f64::from(dt)).exp());
+        *playback += f64::from(dt) * 1000.0 + made_up;
+        self.behind -= made_up;
+        // The gap believed decays toward what the sender is doing now.
+        self.gap = (self.gap - f64::from(dt) * 40.0).max(NOMINAL_GAP_MS * 0.5);
+        let playback = *playback;
+        while self.samples.len() > 1 && self.samples[1].at_ms <= playback {
+            self.samples.pop_front();
+        }
+        let from = *self.samples.front()?;
+        let Some(&to) = self.samples.get(1).filter(|_| playback > from.at_ms) else {
+            // Past the newest: held there, the stride carrying on for a
+            // moment at the pace it had.
+            let late = playback - from.at_ms;
+            let velocity = if late < STRIDE_CARRIES_MS { self.velocity } else { glam::DVec3::ZERO };
+            return Some((from, velocity));
+        };
+        let span = (to.at_ms - from.at_ms).max(1e-3);
+        let t = ((playback - from.at_ms) / span).clamp(0.0, 1.0);
+        self.velocity = (to.at - from.at) / (span / 1000.0);
+        let yaw = from.yaw + crate::logic::player_pose::shortest_turn(from.yaw, to.yaw) * t as f32;
+        Some((
+            Sample {
+                at_ms: playback,
+                at: from.at.lerp(to.at, t),
+                yaw,
+                pitch: from.pitch + (to.pitch - from.pitch) * t as f32,
+                on_ground: if t < 0.5 { from.on_ground } else { to.on_ground },
+            },
+            self.velocity,
+        ))
     }
 }
-/// How fast another player's arm comes up into digging and goes back down,
-/// in fractions of the way a second. See `RemotePlayer::dig_raise`.
-const DIG_RAISE_PER_SEC: f32 = 6.0;
 
 /// Drop a player we haven't heard about for this long.
 const STALE_AFTER: Duration = Duration::from_secs(3);
 
 /// How many players `pose_for_a_photograph` should stand in front of the
-/// camera, if any.
-///
-/// Read once and remembered: this is asked every frame, and the process
-/// environment is a lock and a string parse that has no business in a
-/// frame loop.
+/// camera, if any. Read once and remembered: the environment is a lock and
+/// a string parse that has no business in a frame loop.
 fn posed_players() -> Option<u32> {
     static POSED: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *POSED.get_or_init(|| {
         std::env::var("PRIMITIVE_POSE_PLAYERS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u32>().ok())
-            // Capped, because the figures are placed in a rank and a
-            // typo with an extra zero would fill the horizon with them.
+            // Capped, because a typo with an extra zero fills the horizon.
             .map(|count| count.clamp(1, 16))
     })
 }
 
 /// One number out of the environment, for the pose knobs above.
 fn env_f32(name: &str) -> Option<f32> {
-    std::env::var(name)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite())
+    std::env::var(name).ok().and_then(|raw| raw.trim().parse::<f32>().ok()).filter(|v| v.is_finite())
 }
 
-/// What the posed rank is wearing and carrying.
-///
-/// **The photograph hook has to reach the clothes, or the clothes cannot
-/// be checked at all.** A player model is already the one thing nobody
-/// can see in singleplayer -- see `pose_for_a_photograph` -- and what is
-/// *on* that model is a second layer with the same problem and one more
-/// way to be wrong: a garment on the wrong limb, or a boot wearing the
-/// wrong band of the skin, is a fault no test of the geometry can see
-/// and no amount of reading can rule out.
+/// What the posed rank is wearing and carrying, by block name:
 ///
 /// ```text
 /// PRIMITIVE_POSE_WEARING=iron_helm,iron_cuirass,iron_greaves,iron_boots
 /// PRIMITIVE_POSE_HOLDING=stone_pickaxe
 /// ```
 ///
-/// Blocks by name, from `types::ALL_BLOCK_IDS`, because that is the name
-/// `blocks.toml` and `/give` already use and inventing a second one for
-/// a debugging hook would be a second thing to remember. A name nothing
-/// answers to is ignored rather than fatal: this runs inside a frame
-/// loop, and a typo in an environment variable is not worth a crash.
-///
-/// Read once and remembered, for the reason `posed_players` is.
+/// A name nothing answers to is ignored rather than fatal: a typo in an
+/// environment variable is not worth a crash in a frame loop.
 fn posed_outfit() -> Outfit {
     static OUTFIT: std::sync::OnceLock<Outfit> = std::sync::OnceLock::new();
     *OUTFIT.get_or_init(|| {
         let by_name = |name: &str| -> Option<primitive_shared::types::BlockId> {
             let name = name.trim();
-            primitive_shared::types::ALL_BLOCK_IDS
-                .iter()
-                .find(|(_, known)| *known == name)
-                .map(|&(id, _)| id)
+            primitive_shared::types::ALL_BLOCK_IDS.iter().find(|(_, known)| *known == name).map(|&(id, _)| id)
         };
         let mut outfit = Outfit::BARE;
-        for name in std::env::var("PRIMITIVE_POSE_WEARING")
-            .unwrap_or_default()
-            .split(',')
-        {
-            // Each garment goes in *its own* slot, on the same rule the
-            // server follows for a real one: where a thing is worn is a
-            // fact about the thing (`equipment::slot_of`), so the
-            // variable is a list of garments rather than four positions
-            // somebody has to get in the right order.
+        for name in std::env::var("PRIMITIVE_POSE_WEARING").unwrap_or_default().split(',') {
             let Some(block) = by_name(name) else { continue };
             if let Some(slot) = primitive_shared::equipment::slot_of(block) {
                 outfit.worn[slot.index()] = block;
@@ -294,184 +378,91 @@ fn posed_outfit() -> Outfit {
     })
 }
 
-/// What the posed rank's hands are doing, from the environment.
+/// What the posed rank's hands are doing, from the environment, frozen at a
+/// phase so a before and an after are the same picture:
 ///
 /// ```text
-/// PRIMITIVE_POSE_GESTURE=dig|strike|place|eat|drink|cast
+/// PRIMITIVE_POSE_GESTURE=dig|strike|place|eat|drink|cast|mow
 /// PRIMITIVE_POSE_PHASE=0.4      # how far into it, 0..1
 /// ```
-///
-/// For the reason the rest of `pose_for_a_photograph` exists: another
-/// player's gesture is only ever seen with a second person at a second
-/// machine, and a frozen phase is what makes a before and an after the same
-/// picture. Answers the gesture, the one-off under way and the digging clock.
-fn posed_gesture(
-    held: Option<primitive_shared::types::BlockId>,
-) -> (primitive_shared::protocol::Gesture, Option<(primitive_shared::protocol::Action, f32)>, f32) {
-    use primitive_shared::protocol::{Action, Gesture};
+fn posed_arm() -> Option<Arm> {
     let phase = env_f32("PRIMITIVE_POSE_PHASE").unwrap_or(0.4).clamp(0.0, 1.0);
-    let action = match std::env::var("PRIMITIVE_POSE_GESTURE").as_deref() {
-        Ok("dig") => {
-            let swing = crate::logic::hand::SWING_SECONDS;
-            return (Gesture { digging: true, ..Gesture::default() }, None, phase * swing);
-        }
-        Ok("strike") => Action::Strike,
-        Ok("place") => Action::Place,
-        Ok("eat") => Action::Eat,
-        Ok("drink") => Action::Drink,
-        Ok("cast") => Action::Cast,
-        _ => return (Gesture::default(), None, 0.0),
-    };
-    let gesture = Gesture { last: action, count: 1, digging: false };
-    (gesture, Some((action, phase * gesture_seconds(action, held))), 0.0)
+    Some(match std::env::var("PRIMITIVE_POSE_GESTURE").as_deref() {
+        Ok("dig") => Arm::Chop { phase, raised: 1.0 },
+        Ok("strike") => Arm::Swing(phase),
+        Ok("place") => Arm::Place(phase),
+        Ok("eat") => Arm::Eat(phase),
+        Ok("drink") => Arm::Drink(phase),
+        Ok("cast") => Arm::Cast(phase),
+        Ok("mow") => Arm::Mow(phase),
+        _ => return None,
+    })
 }
 
-/// How long a one-off gesture lasts on screen, with `held` in the hand.
-///
-/// **A blow is as long as it is in the hand of the player striking it**
-/// (`hand::blow_seconds`), so a spear's thrust is the same second on both
-/// screens; the rest are `player_model`'s, which says why they are that long.
-fn gesture_seconds(
-    action: primitive_shared::protocol::Action,
-    held: Option<primitive_shared::types::BlockId>,
-) -> f32 {
-    use crate::logic::player_model::{DRINK_SECONDS, EAT_SECONDS, PLACE_SECONDS};
-    use primitive_shared::protocol::Action;
-    match action {
-        Action::Strike => crate::logic::hand::blow_seconds(held),
-        Action::Place => PLACE_SECONDS,
-        Action::Eat => EAT_SECONDS,
-        Action::Drink => DRINK_SECONDS,
-        Action::Cast => crate::logic::hand::ROD_WHIP_SECONDS,
-        Action::Loose => crate::logic::player_model::LOOSE_SECONDS,
-        Action::Nothing => 0.0,
-    }
-}
+use crate::logic::player_pose::{Animator, Arm, Drive, Pose, Rig};
 
 pub struct RemotePlayer {
     /// What we're actually drawing and colliding against this frame: the
-    /// snapshots played back (Этап 4: "используйте интерполяцию для
-    /// сглаживания движений других игроков"; `PLAYBACK_DELAY_TICKS`).
+    /// samples played back (`Timeline`).
     pub interpolated_pos: glam::DVec3,
     /// Where the server last said they are. Not drawn -- the figure is played
-    /// back behind it -- but what a rider's place on a deck is found from
-    /// (`ride`).
+    /// back behind it -- but what a rider's place on a deck is found from.
     pub target_pos: glam::DVec3,
-    /// Facing and look as drawn this frame, between the two snapshots either
-    /// side of it.
+    /// Facing and look as drawn this frame.
     pub yaw: f32,
     pub pitch: f32,
     pub username: Option<String>,
     pub last_seen: Instant,
-    /// How far this player has walked, in blocks, ever.
-    ///
-    /// The gait's clock. Distance rather than time, so a player who
-    /// stops mid-stride keeps the leg where it was instead of the legs
-    /// scissoring on the spot -- which is the same argument
-    /// `animal_model` makes for animals, and the reason this is a
-    /// number and not a phase.
-    ///
-    /// **Read between snapshots**, like the position. It was added to when a
-    /// snapshot landed, and a leg that moves twenty times a second strobes.
-    pub walked: f32,
-    /// How fast they are going between the snapshots drawn, in blocks a
-    /// second. What decides how *far* a leg swings: a walk and a sprint are
-    /// the same cycle at different amplitudes.
-    pub speed: f32,
-    /// Whether the server had their feet on something.
-    ///
-    /// Already in every snapshot and, until now, thrown away here. It
-    /// is what stops a jumping player from pedalling through the air:
-    /// see `player_model::Pose::airborne`.
+    /// Whether their feet were on something, as played back.
     pub on_ground: bool,
-    /// How long this figure has been on screen, in seconds.
-    ///
-    /// The breath's clock, and the one thing in the model that is
-    /// driven by time rather than by distance. It has to be: breathing
-    /// is what a person does when they are *not* moving, so a clock is
-    /// the only thing left to hang it on.
-    pub age: f32,
-    /// What they have on and what is in their hand, as the last
-    /// snapshot said.
-    ///
-    /// Taken outright rather than eased, unlike the position and the
-    /// gait: a helmet is on or it is not, and there is no half-worn
-    /// state for an interpolator to be in.
+    /// What they have on and what is in their hand, as the last snapshot
+    /// said: taken outright, because a helmet is on or it is not.
     pub outfit: Outfit,
-    /// Standing, sitting or lying, as the last snapshot said. See
-    /// `protocol::Posture`: a sleeper used to be drawn standing upright in
-    /// the middle of their bed.
+    /// Standing, sitting, lying, swimming... as the last snapshot said.
     pub posture: primitive_shared::protocol::Posture,
-    /// What their hands are doing, as the last snapshot said. See
-    /// `protocol::Gesture`.
+    /// What their hands are doing, as the last snapshot said.
     pub gesture: primitive_shared::protocol::Gesture,
-    /// The one-off gesture being drawn, and how many seconds into it.
-    ///
-    /// Started when a snapshot's count moves on (`apply_snapshot`), advanced
-    /// by `tick`, and dropped when it has run its length -- a clock of the
-    /// client's own, so a blow is drawn whole at any frame rate whatever the
-    /// snapshots between its start and its end said.
-    pub motion: Option<(primitive_shared::protocol::Action, f32)>,
-    /// Seconds of swinging at a block so far, while they are: the digging
-    /// rhythm's clock. Zero once the arm is back down.
-    pub dug_for: f32,
-    /// How far the arm is up into the work, 0..1: eased towards 1 while the
-    /// snapshot says they are digging and back to 0 after. See `Arm::Chop`.
-    pub dig_raise: f32,
-    /// How badly they are limping, 0 to 1, as the last snapshot said.
-    ///
-    /// Taken outright rather than eased, like the outfit and the posture and
-    /// unlike the gait: a leg breaks in one moment and the pace it leaves
-    /// arrives in the same snapshot as the limp, so easing this one and not
-    /// the other would draw somebody walking soundly at an injured pace for a
-    /// quarter of a second. What moves gradually already moves gradually --
-    /// exhaustion fills over minutes, and this number follows it.
+    /// How badly they are limping, and on which leg.
     pub limp: f32,
-    /// ...and on which leg: see `protocol::PlayerState::limp_left`.
     pub limp_left: bool,
-    /// What their arms are doing with a shield or a bow, as the last
-    /// snapshot said (`protocol::Arms`), and the same eased for drawing --
-    /// a shield comes up over a fifth of a second on their screen, and it
-    /// should on this one.
+    /// A shield up or a bow drawn, as the last snapshot said.
     pub arms: primitive_shared::protocol::Arms,
-    pub guard: f32,
-    pub draw: f32,
-    /// A blow just taken: where, and seconds since. See `RemotePlayers::flinch`.
-    pub flinch: Option<(primitive_shared::injury::Part, f32)>,
-    /// The snapshots still to be drawn, oldest first, and the one just behind
-    /// the moment being drawn. Empty for a posed figure, which stands where it
-    /// was put.
-    samples: VecDeque<Sample>,
+    /// Which skin they chose.
+    pub skin: u8,
+    /// **The body's clocks** -- the stride, the work, the one-off under way,
+    /// the turn of the body toward the look -- stepped every frame from the
+    /// frame's own time. See `player_pose::Animator`.
+    animator: Animator,
+    /// The body drawn this frame, moved from the last by no more than a
+    /// frame may move it (`Animator::shown`).
+    pub rig: Rig,
+    /// A posed figure's fixed pose (`pose_for_a_photograph`), drawn as it is.
+    posed: Option<Pose>,
+    timeline: Timeline,
 }
 
 impl RemotePlayer {
-    /// Puts the figure where its snapshots say it was at `playback`, a server
-    /// tick and a fraction of one. See `PLAYBACK_DELAY_TICKS`.
-    ///
-    /// **Held, not guessed, outside the snapshots it has.** Before the first
-    /// is a figure that has just come into view; past the last is a snapshot
-    /// that is late, and a figure walked on into whatever it was about to
-    /// meet would have to walk back out of it.
-    fn follow(&mut self, playback: f64, dt: f32, tick_seconds: f64) {
-        while self.samples.len() > 1 && self.samples[1].tick as f64 <= playback {
-            self.samples.pop_front();
+    fn new(state: &PlayerState, target: glam::DVec3, username: Option<String>, now: Instant) -> Self {
+        RemotePlayer {
+            interpolated_pos: target,
+            target_pos: target,
+            yaw: state.yaw,
+            pitch: state.pitch,
+            username,
+            last_seen: now,
+            on_ground: state.on_ground,
+            outfit: state.outfit,
+            posture: state.posture,
+            gesture: state.gesture,
+            limp: f32::from(state.limp) / 255.0,
+            limp_left: state.limp_left,
+            arms: primitive_shared::protocol::Arms::from_wire(state.arms),
+            skin: state.skin,
+            animator: Animator::new(),
+            rig: Rig::default(),
+            posed: None,
+            timeline: Timeline::default(),
         }
-        let Some(&from) = self.samples.front() else {
-            return;
-        };
-        let to = self.samples.get(1).copied().filter(|_| playback > from.tick as f64).unwrap_or(from);
-        let span = to.tick.saturating_sub(from.tick) as f64;
-        let t = if span > 0.0 { ((playback - from.tick as f64) / span).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        self.interpolated_pos = from.at.lerp(to.at, f64::from(t));
-        self.yaw = from.yaw + shortest_turn(from.yaw, to.yaw) * t;
-        self.pitch = from.pitch + (to.pitch - from.pitch) * t;
-        self.walked = from.walked + (to.walked - from.walked) * t;
-        self.on_ground = from.on_ground;
-        // The pace between the two drawn, which is nothing while the figure
-        // waits on a late snapshot: it is standing still on screen, and legs
-        // walking on the spot would say otherwise.
-        let pace = if span > 0.0 { (to.walked - from.walked) / (span * tick_seconds) as f32 } else { 0.0 };
-        self.speed += (pace - self.speed) * (1.0 - (-SPEED_EASE_PER_SEC * dt).exp());
     }
 
     /// What is in their hand, as a block or nothing.
@@ -479,98 +470,63 @@ impl RemotePlayer {
         (self.outfit.holding != primitive_shared::types::BLOCK_AIR).then_some(self.outfit.holding)
     }
 
-    /// The right arm, out of the gesture on the wire.
-    ///
-    /// **A one-off before the digging**: a player can strike while their swing
-    /// at a block is still being reported, and the blow is the shorter and
-    /// rarer thing to see. **A strike with a spear in hand is a thrust** and
-    /// with anything else a swing, the same split the player's own hand makes.
-    /// The digging rhythm is `hand::blow_seconds(None)` whatever is held, for
-    /// the reason `Hand::update` gives: a block comes apart at a pick's pace.
-    fn arm(&self) -> Option<crate::logic::player_model::Arm> {
-        use crate::logic::player_model::Arm;
-        use primitive_shared::protocol::Action;
-        if let Some((action, elapsed)) = self.motion {
-            let held = self.held();
-            let phase = (elapsed / gesture_seconds(action, held).max(1e-3)).clamp(0.0, 1.0);
-            return match action {
-                Action::Strike if held.is_some_and(primitive_shared::types::is_weapon) => {
-                    Some(Arm::Thrust(phase))
-                }
-                Action::Strike => Some(Arm::Swing(phase)),
-                Action::Place => Some(Arm::Place(phase)),
-                Action::Eat => Some(Arm::Eat(phase)),
-                Action::Drink => Some(Arm::Drink(phase)),
-                Action::Cast => Some(Arm::Cast(phase)),
-                Action::Loose => Some(Arm::Loose(phase)),
-                Action::Nothing => None,
-            };
+    /// One frame: the playback on, and the body's clocks with it.
+    fn follow(&mut self, dt: f32) {
+        let mut velocity = glam::DVec3::ZERO;
+        if let Some((sample, moving)) = self.timeline.advance(dt) {
+            self.interpolated_pos = sample.at;
+            self.yaw = sample.yaw;
+            self.pitch = sample.pitch;
+            self.on_ground = sample.on_ground;
+            velocity = moving;
         }
-        // **Working a rod is drawing it back**, not chopping with it: the
-        // same flag on the wire, read by what is in the hand. See
-        // `Gesture::digging`.
-        if self.dig_raise > 0.0 && self.held().map(primitive_shared::types::block_kind) == Some(primitive_shared::types::BLOCK_FISHING_ROD) {
-            return Some(Arm::Wind(self.dig_raise));
+        if self.posed.is_some() {
+            return;
         }
-        if self.dig_raise > 0.0 {
-            let swing = crate::logic::hand::SWING_SECONDS;
-            return Some(Arm::Chop { phase: self.dug_for.rem_euclid(swing) / swing, raised: self.dig_raise });
-        }
-        None
-    }
-
-    /// One frame of the gesture clocks. See `motion` and `dug_for`.
-    fn advance_gesture(&mut self, dt: f32) {
-        if let Some((action, elapsed)) = self.motion {
-            let elapsed = elapsed + dt;
-            self.motion = (elapsed < gesture_seconds(action, self.held())).then_some((action, elapsed));
-        }
-        // Up into the work in about a sixth of a second and down out of it
-        // in the same: a blow's worth either way, so the first chop starts
-        // from the arm coming up and the last does not leave it in the air.
-        let wanted = if self.gesture.digging { 1.0 } else { 0.0 };
-        let step = DIG_RAISE_PER_SEC * dt;
-        self.dig_raise += (wanted - self.dig_raise).clamp(-step, step);
-        self.dug_for = if self.dig_raise > 0.0 { self.dug_for + dt } else { 0.0 };
-        // The shield up and the string drawn, eased as they are on their own
-        // screen (`hand::Hand::set_arms`): up in a fifth of a second, the
-        // draw following the wire's own number.
-        let k = 1.0 - (-12.0 * dt.clamp(0.0, 0.1)).exp();
-        let guard = if self.arms.guard { 1.0 } else { 0.0 };
-        self.guard += (guard - self.guard) * k;
-        self.draw += (self.arms.draw - self.draw) * k;
-        if let Some((part, age)) = self.flinch {
-            let age = age + dt;
-            self.flinch = (age < crate::logic::arms::FLINCH_SECONDS).then_some((part, age));
-        }
-    }
-
-    /// What the model needs to know, out of what the network knows.
-    pub fn pose(&self) -> crate::logic::player_model::Pose {
-        crate::logic::player_model::Pose {
+        let lying = self.posture == primitive_shared::protocol::Posture::Lying;
+        let drive = Drive {
             // A sleeper's snapshot yaw is the way their head lies along the
             // bed, and the lying figure's head is laid out behind it -- see
-            // `player_model::postured` -- so it is turned half round.
-            yaw: match self.posture {
-                primitive_shared::protocol::Posture::Lying => self.yaw + std::f32::consts::PI,
-                _ => self.yaw,
-            },
-            posture: self.posture,
+            // `player_model::Figure` -- so it is turned half round.
+            look_yaw: if lying { self.yaw + std::f32::consts::PI } else { self.yaw },
             pitch: self.pitch,
-            walked: self.walked,
-            speed: self.speed,
-            airborne: !self.on_ground,
-            // What the snapshot says their hands are doing, and nothing
-            // guessed from the world round them. See `arm`.
-            arm: self.arm(),
-            age: self.age,
+            velocity: glam::Vec2::new(velocity.x as f32, velocity.z as f32),
+            rise: velocity.y as f32,
+            on_ground: self.on_ground,
+            posture: self.posture,
             outfit: self.outfit,
+            working: self.gesture.digging,
+            guard: self.arms.guard,
+            shield: self.arms.shield(),
+            draw: self.arms.draw,
             limp: self.limp,
             limp_left: self.limp_left,
-            guard: self.guard,
-            shield: self.arms.shield(),
-            draw: self.draw,
-            flinch: self.flinch.map(|(part, age)| (part, age / crate::logic::arms::FLINCH_SECONDS)),
+            // **Down at the work when it is at their feet**: digging with the
+            // look steeply down is crouching to it, which is what somebody
+            // working at a turf or a plant does. The game has no crouch key,
+            // so this is the one crouch a watcher can be shown.
+            crouch: self.gesture.digging && self.pitch < -0.95,
+            skin: self.skin,
+        };
+        self.animator.step(dt, &drive);
+        self.rig = self.animator.shown(dt);
+    }
+
+    /// What the model needs to know, out of what the network knows: the
+    /// body's moment from its clocks, and what the last snapshot said they
+    /// have on and how they hold themselves -- taken outright, so a helmet put
+    /// on is on the next frame drawn and not the next frame stepped.
+    pub fn pose(&self) -> Pose {
+        if let Some(posed) = self.posed {
+            return posed;
+        }
+        Pose {
+            outfit: self.outfit,
+            posture: self.posture,
+            skin: self.skin,
+            limp: self.limp,
+            limp_left: self.limp_left,
+            ..self.animator.pose()
         }
     }
 }
@@ -581,26 +537,15 @@ pub struct RemotePlayers {
     names: HashMap<PlayerId, String>,
     /// Who is standing on a raft, and where on its deck, eased. See `ride`.
     riding: HashMap<PlayerId, (primitive_shared::protocol::EntityId, [f32; 3])>,
-    /// The moment every figure is drawn at, in server ticks. See
-    /// `PLAYBACK_DELAY_TICKS`.
-    playback: Option<f64>,
-    /// How far `playback` was from where it should be when the last snapshot
-    /// arrived, less what has been made up since (`CATCH_UP_PER_SEC`).
-    behind: f64,
     /// The newest tick a snapshot has been applied for. One at or before it
     /// is a duplicate or was overtaken, and is dropped.
     newest_tick: Option<u64>,
     /// How long a server tick is, out of the handshake.
     tick_seconds: Option<f64>,
     /// The player's *own* gesture count, as the last snapshot carried it,
-    /// and the one-off it last moved on for that nobody has taken yet.
-    ///
-    /// **The first-person hand's way of knowing a mouthful went down.** A
-    /// block set down, a meal and a drink are the server's to decide -- a
-    /// click on food the body cannot hold is nothing -- and the snapshot
-    /// already carries the answer for everybody else. The local player's
-    /// own row was skipped, so their hand did nothing at all while everybody
-    /// watching saw them eat. See `take_own_gesture`.
+    /// and the one-off it last moved on for that nobody has taken yet: the
+    /// first-person hand's way of knowing a mouthful went down. See
+    /// `take_own_gesture`.
     own_count: Option<u8>,
     own_pending: Option<primitive_shared::protocol::Action>,
 }
@@ -608,14 +553,10 @@ pub struct RemotePlayers {
 impl RemotePlayers {
     /// Puts everyone standing on a raft onto the raft as it is drawn.
     ///
-    /// **After `tick`, and it overrules it for riders.** `tick` eases a body
-    /// toward its last snapshot at its own rate and the entity table eases a
-    /// raft toward its last snapshot at another, so a rider on a raft going in
-    /// a straight line was drawn sliding toward the stern and catching up,
-    /// twenty times a second. A rider's place *on the deck* is what the
-    /// snapshot says (`riding::deck_place`), and that place is eased instead
-    /// -- so walking across a deck is smooth and standing still on one is
-    /// still -- and put onto the deck being drawn.
+    /// **After `tick`, and it overrules it for riders.** A rider's place
+    /// *on the deck* is what the snapshot says (`riding::deck_place`), and
+    /// that place is eased instead -- so walking across a deck is smooth and
+    /// standing still on one is still -- and put onto the deck being drawn.
     pub fn ride(&mut self, decks: &[crate::logic::riding::RaftPose], dt: f32) {
         let ease = (INTERP_RATE_PER_SEC * dt).clamp(0.0, 1.0);
         for (id, player) in self.players.iter_mut() {
@@ -640,16 +581,9 @@ impl RemotePlayers {
 
     /// Puts everyone on horseback onto the saddle of the horse as it is drawn
     /// (`Entities::ridden_horses`): their feet `horse::RIDER_LIFT` over its
-    /// feet, facing its way.
-    ///
-    /// **After `tick`, and it overrules it for riders**, as `ride` does for a
-    /// raft and for the same reason: the player and the horse are eased toward
-    /// their snapshots at two different rates, so a rider drawn at their own
-    /// eased position bobs a hand's breadth fore and aft of the saddle on
-    /// every snapshot. The server already put the rider exactly on the horse,
-    /// so there is nothing of the rider's own position to keep -- only which
-    /// horse, which is the nearest one with somebody on it to where the
-    /// snapshot says they sit, within `MOUNT_REACH`.
+    /// feet, facing its way. After `tick`, overruling it for riders: the
+    /// server already put the rider on the horse, so only which horse is
+    /// left to find -- the nearest with somebody on it, within `MOUNT_REACH`.
     pub fn mount(&mut self, horses: &[(glam::DVec3, f32)]) {
         let lift = glam::DVec3::Y * f64::from(primitive_shared::horse::RIDER_LIFT);
         for player in self.players.values_mut() {
@@ -670,9 +604,8 @@ impl RemotePlayers {
     }
 
     /// Records how fast the server this session is connected to ticks, out
-    /// of the handshake -- the length a snapshot's tick is played back over.
-    /// A rate that is not a sane positive number is ignored rather than
-    /// believed, for `Entities::set_tick_rate`'s reason.
+    /// of the handshake. A rate that is not a sane positive number is
+    /// ignored rather than believed.
     pub fn set_tick_rate(&mut self, hz: f32) {
         if hz.is_finite() && hz > 0.0 {
             self.tick_seconds = Some((1.0 / hz as f64).clamp(0.001, 1.0));
@@ -682,25 +615,15 @@ impl RemotePlayers {
     /// Applies one tick's worth of server truth: the snapshot built on
     /// server tick `tick`.
     ///
-    /// **On the tick, not the clock**, for the reason `Entities::apply_snapshot`
-    /// gives: the client drains its whole queue in one frame, so two snapshots
+    /// **On the moment each place was true, not on the clock it was read
+    /// at**: the client drains its whole queue in one frame, so two snapshots
     /// sent a twentieth of a second apart can be read a microsecond apart.
-    /// The moment each one describes is arithmetic on its tick. The gait's
-    /// speed used to be measured over the gap between readings, which is that
-    /// same mistake.
     pub fn apply_snapshot(&mut self, tick: u64, states: &[PlayerState], my_id: Option<PlayerId>) {
         if self.newest_tick.is_some_and(|newest| tick <= newest) {
             return;
         }
         self.newest_tick = Some(tick);
-        let wanted = tick as f64 - PLAYBACK_DELAY_TICKS;
-        match self.playback {
-            Some(playback) if (wanted - playback).abs() <= SNAP_TICKS => self.behind = wanted - playback,
-            _ => {
-                self.playback = Some(wanted);
-                self.behind = 0.0;
-            }
-        }
+        let tick_seconds = self.tick_seconds.unwrap_or(NOMINAL_TICK_SECONDS);
         let now = Instant::now();
         for state in states {
             if Some(state.id) == my_id {
@@ -716,111 +639,61 @@ impl RemotePlayers {
                 continue;
             }
             let target = glam::DVec3::new(state.x, state.y, state.z);
-            // `get_mut` first rather than the entry API: the common case
-            // is a known player, and the entry form would clone the
-            // username per player per snapshot just to throw it away.
-            if let Some(p) = self.players.get_mut(&state.id) {
-                let last = p.samples.back().copied();
-                // **A jump is not a walk, and lying down is not either.** Both
-                // start the figure over where the snapshot puts it. A respawn
-                // slid across the world is worse than a figure that is simply
-                // there, and lying down or getting up eased over a quarter
-                // second was a figure gliding across the mattress.
-                // Into the water and out of it is not a jump: a wader at the
-                // waist line crosses it back and forth, and starting the glide
-                // over at every crossing was a figure stuttering along a bank.
-                let swam = |posture| matches!(posture, Posture::Standing | Posture::Swimming);
-                let restart = (p.posture != state.posture && !(swam(p.posture) && swam(state.posture)))
-                    || last.is_none_or(|s| {
-                        let ticks = tick.saturating_sub(s.tick).clamp(1, 20) as f32;
-                        (target - s.at).length() > f64::from(MAX_STRIDE * ticks)
-                    });
-                let walked = match last {
-                    // The gait's odometer, and it counts the *ground* it
-                    // covered. Height is left out on purpose: a player
-                    // falling down a shaft has not taken a step, and legs
-                    // that cycled on the way down would be walking on air.
-                    Some(s) if !restart => s.walked + Vec3::new((target.x - s.at.x) as f32, 0.0, (target.z - s.at.z) as f32).length(),
-                    _ => p.walked,
-                };
-                if restart {
-                    p.samples.clear();
-                    p.interpolated_pos = target;
-                    p.yaw = state.yaw;
-                    p.pitch = state.pitch;
-                    p.on_ground = state.on_ground;
+            match self.players.get_mut(&state.id) {
+                Some(p) => {
+                    let at_ms = p.timeline.moment(state.moved_at, tick, tick_seconds);
+                    let sample = Sample { at_ms, at: target, yaw: state.yaw, pitch: state.pitch, on_ground: state.on_ground };
+                    let last = p.timeline.samples.back().copied();
+                    // **A jump is not a walk, and lying down is not either.**
+                    // Both start the figure over where the snapshot puts it:
+                    // a respawn slid across the world is worse than a figure
+                    // that is simply there. Into the water and out of it is
+                    // not a jump: a wader crosses the line back and forth.
+                    let swam = |posture| matches!(posture, Posture::Standing | Posture::Swimming);
+                    let restart = (p.posture != state.posture && !(swam(p.posture) && swam(state.posture)))
+                        || last.is_none_or(|s| {
+                            let ticks = ((at_ms - s.at_ms) / (tick_seconds * 1000.0)).clamp(1.0, 20.0) as f32;
+                            (target - s.at).length() > f64::from(MAX_STRIDE * ticks)
+                        });
+                    if restart {
+                        p.timeline.restart(sample);
+                        p.interpolated_pos = target;
+                        p.yaw = state.yaw;
+                        p.pitch = state.pitch;
+                        p.on_ground = state.on_ground;
+                    } else {
+                        p.timeline.sample(sample);
+                    }
+                    p.target_pos = target;
+                    p.outfit = state.outfit;
+                    p.posture = state.posture;
+                    p.limp = f32::from(state.limp) / 255.0;
+                    p.limp_left = state.limp_left;
+                    p.arms = primitive_shared::protocol::Arms::from_wire(state.arms);
+                    p.skin = state.skin;
+                    // A new one-off, from its beginning. Not on the first
+                    // snapshot of somebody: a count already standing when they
+                    // came into view is a blow struck before anybody here could
+                    // see it.
+                    if state.gesture.count != p.gesture.count && state.gesture.last != primitive_shared::protocol::Action::Nothing {
+                        let held = p.held();
+                        p.animator.begin(state.gesture.last, held);
+                    }
+                    p.gesture = state.gesture;
+                    p.last_seen = now;
                 }
-                p.samples.push_back(Sample {
-                    tick,
-                    at: target,
-                    yaw: state.yaw,
-                    pitch: state.pitch,
-                    on_ground: state.on_ground,
-                    walked,
-                });
-                while p.samples.len() > HISTORY {
-                    p.samples.pop_front();
+                None => {
+                    let mut player = RemotePlayer::new(state, target, self.names.get(&state.id).cloned(), now);
+                    let at_ms = player.timeline.moment(state.moved_at, tick, tick_seconds);
+                    player.timeline.restart(Sample { at_ms, at: target, yaw: state.yaw, pitch: state.pitch, on_ground: state.on_ground });
+                    self.players.insert(state.id, player);
                 }
-                p.target_pos = target;
-                p.outfit = state.outfit;
-                p.posture = state.posture;
-                p.limp = f32::from(state.limp) / 255.0;
-                p.limp_left = state.limp_left;
-                p.arms = primitive_shared::protocol::Arms::from_wire(state.arms);
-                // A new one-off, from its beginning. Not on the first snapshot
-                // of somebody (the branch below): a count already standing
-                // when they came into view is a blow struck before anybody
-                // here could see it, and drawing it would be a figure that
-                // swings at nothing the moment it appears.
-                if state.gesture.count != p.gesture.count
-                    && state.gesture.last != primitive_shared::protocol::Action::Nothing
-                {
-                    p.motion = Some((state.gesture.last, 0.0));
-                }
-                p.gesture = state.gesture;
-                p.last_seen = now;
-            } else {
-                self.players.insert(
-                    state.id,
-                    RemotePlayer {
-                        interpolated_pos: target,
-                        target_pos: target,
-                        yaw: state.yaw,
-                        pitch: state.pitch,
-                        username: self.names.get(&state.id).cloned(),
-                        last_seen: now,
-                        walked: 0.0,
-                        speed: 0.0,
-                        on_ground: state.on_ground,
-                        age: 0.0,
-                        outfit: state.outfit,
-                        posture: state.posture,
-                        gesture: state.gesture,
-                        motion: None,
-                        dug_for: 0.0,
-                        dig_raise: 0.0,
-                        limp: f32::from(state.limp) / 255.0,
-                        limp_left: state.limp_left,
-                        arms: primitive_shared::protocol::Arms::from_wire(state.arms),
-                        guard: 0.0,
-                        draw: 0.0,
-                        flinch: None,
-                        samples: VecDeque::from([Sample {
-                            tick,
-                            at: target,
-                            yaw: state.yaw,
-                            pitch: state.pitch,
-                            on_ground: state.on_ground,
-                            walked: 0.0,
-                        }]),
-                    },
-                );
             }
         }
     }
 
     /// A one-off the server has confirmed the local player made since this
-    /// was last asked, for the first-person hand to act out. See `own_count`.
+    /// was last asked, for the first-person hand to act out.
     pub fn take_own_gesture(&mut self) -> Option<primitive_shared::protocol::Action> {
         self.own_pending.take()
     }
@@ -841,67 +714,41 @@ impl RemotePlayers {
         self.names.get(&id).map(|s| s.as_str())
     }
 
-    /// Plays the snapshots on by one frame and forgets anyone who's gone
-    /// quiet.
+    /// Plays everybody on by one frame and forgets anyone who's gone quiet.
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.max(0.0);
-        let tick_seconds = self.tick_seconds.unwrap_or(NOMINAL_TICK_SECONDS);
-        if let Some(playback) = self.playback.as_mut() {
-            let made_up = self.behind * (1.0 - (-CATCH_UP_PER_SEC * dt as f64).exp());
-            *playback += dt as f64 / tick_seconds + made_up;
-            self.behind -= made_up;
-        }
-        let playback = self.playback;
         let now = Instant::now();
         for p in self.players.values_mut() {
-            if let Some(playback) = playback {
-                p.follow(playback, dt, tick_seconds);
-            }
-            p.age += dt;
-            p.advance_gesture(dt);
+            p.follow(dt);
         }
-        self.players
-            .retain(|_, p| now.duration_since(p.last_seen) < STALE_AFTER);
+        self.players.retain(|_, p| now.duration_since(p.last_seen) < STALE_AFTER);
     }
 
     /// **A rank of players standing in front of the camera, so the model
     /// can be photographed without a second person.**
     ///
-    /// A player model is the one thing in this game nobody can see in
-    /// singleplayer: there is no third-person view, and the local player
-    /// is never drawn. Checking a change to it therefore meant two
-    /// clients, two accounts and a hand on each mouse -- which is the
-    /// situation this repository's rule covers: when something is only
-    /// reachable by hand, the fix is the missing hook, not an experiment
-    /// nobody can repeat.
+    /// A player model is the one thing nobody can see in singleplayer, so
+    /// checking a change to it meant two clients and a hand on each mouse --
+    /// which is the situation this repository's rule covers: when something
+    /// is only reachable by hand, the fix is the missing hook.
     ///
     /// ```text
     /// PRIMITIVE_POSE_PLAYERS=4     # four of them, each turned a quarter further
     /// PRIMITIVE_POSE_SPEED=0       # ...standing rather than walking
     /// PRIMITIVE_POSE_STRIDE=0.25   # ...all at one point in the stride
+    /// PRIMITIVE_POSE_SKIN=3        # ...in one skin (else one each)
     /// ```
     ///
-    /// **Every pose is fixed rather than running**, and that is the
-    /// whole reason this is worth writing down: a gait advanced by the
-    /// frame clock puts the legs somewhere different in every
-    /// photograph, and then a before-and-after pair of shots differs by
-    /// the phase as well as by the change. Frozen, the same command
-    /// gives the same picture twice.
-    ///
-    /// Refreshed every frame because `tick` drops anyone who has gone
-    /// quiet for `STALE_AFTER` -- these arrive in no snapshot, so
-    /// without this they would appear for three seconds and vanish.
+    /// **Every pose is fixed rather than running**, so a before-and-after
+    /// pair of shots differs only by the change. Refreshed every frame
+    /// because `tick` drops anyone who has gone quiet.
     pub fn pose_for_a_photograph(&mut self, feet: Vec3, camera_yaw: f32) {
         let Some(count) = posed_players() else {
             return;
         };
-        // Four blocks out: far enough that a whole figure is in frame at
-        // any field of view the settings allow, near enough that the
-        // face is more than a smear.
         const DISTANCE: f32 = 4.0;
         const SPACING: f32 = 1.4;
         let (sin, cos) = camera_yaw.sin_cos();
-        // Yaw zero looks along +X -- see `Camera::forward`.
         let forward = Vec3::new(cos, 0.0, sin);
         let across = Vec3::new(-sin, 0.0, cos);
         let speed = env_f32("PRIMITIVE_POSE_SPEED").unwrap_or(WALKING);
@@ -909,138 +756,88 @@ impl RemotePlayers {
         for index in 0..count {
             let offset = (index as f32 - (count as f32 - 1.0) * 0.5) * SPACING;
             let at = feet + forward * DISTANCE + across * offset;
-            // A quarter turn further round for each: four of them show
-            // the front, both profiles and the back in one frame, which
-            // is the whole of "walk round it and check" done once.
-            let yaw = camera_yaw
-                + std::f32::consts::PI
-                + index as f32 * std::f32::consts::FRAC_PI_2;
-            // Spread round one stride, so a rank shows the cycle rather
-            // than four copies of one instant.
-            let stride = env_f32("PRIMITIVE_POSE_STRIDE")
-                .unwrap_or(index as f32 / count.max(1) as f32);
-            let walked = stride / PACES_PER_BLOCK;
+            // A quarter turn further round for each: the front, both profiles
+            // and the back in one frame.
+            let yaw = camera_yaw + std::f32::consts::PI + index as f32 * std::f32::consts::FRAC_PI_2;
+            let phase = env_f32("PRIMITIVE_POSE_STRIDE").unwrap_or(index as f32 / count.max(1) as f32);
+            let posture = match std::env::var("PRIMITIVE_POSE_POSTURE").as_deref() {
+                Ok("sitting") => Posture::Sitting,
+                Ok("lying") => Posture::Lying,
+                Ok("mounted") => Posture::Mounted,
+                Ok("swimming") => Posture::Swimming,
+                Ok("crawling") => Posture::Crawling,
+                _ => Posture::Standing,
+            };
             let outfit = posed_outfit();
-            let posed = posed_gesture(
-                (outfit.holding != primitive_shared::types::BLOCK_AIR).then_some(outfit.holding),
-            );
-            let posed = RemotePlayer {
-                interpolated_pos: at.as_dvec3(),
-                target_pos: at.as_dvec3(),
+            let skin = env_f32("PRIMITIVE_POSE_SKIN").map_or(index as u8, |skin| skin as u8);
+            let pose = Pose {
+                yaw: if posture == Posture::Lying { yaw + std::f32::consts::PI } else { yaw },
+                phase,
+                speed,
+                outfit,
+                posture,
+                arm: posed_arm(),
+                heft: crate::logic::hand::heft((outfit.holding != primitive_shared::types::BLOCK_AIR).then_some(outfit.holding)),
+                skin,
+                ..Pose::default()
+            };
+            let state = PlayerState {
+                id: PlayerId::MAX - index as u64,
+                x: f64::from(at.x),
+                y: f64::from(at.y),
+                z: f64::from(at.z),
                 yaw,
                 pitch: 0.0,
-                username: Some(format!("pose{index}")),
-                last_seen: now,
-                walked,
-                speed,
                 on_ground: true,
-                // A posed figure is not hurt: a limp is a thing the
-                // snapshot says, and a photograph has no snapshot.
-                limp: 0.0,
-                limp_left: false,
-                arms: primitive_shared::protocol::Arms::default(),
-                guard: 0.0,
-                draw: 0.0,
-                flinch: None,
-                // Fixed, like everything else about a posed figure: a
-                // breath advancing with the frame clock would put the
-                // shoulders somewhere different in every photograph.
-                age: 0.0,
                 outfit,
-                // `PRIMITIVE_POSE_POSTURE=sitting` or `lying` photographs
-                // the rank in that posture, on the same terms as the rest
-                // of this hook: nobody can sit down in front of their own
-                // camera, so without it a seated figure is only ever seen
-                // by a second player.
-                posture: match std::env::var("PRIMITIVE_POSE_POSTURE").as_deref() {
-                    Ok("sitting") => primitive_shared::protocol::Posture::Sitting,
-                    Ok("lying") => primitive_shared::protocol::Posture::Lying,
-                    // Astride, with nothing under them: the legs bent round
-                    // where a horse's barrel would be (`player_model::astride`).
-                    Ok("mounted") => primitive_shared::protocol::Posture::Mounted,
-                    _ => primitive_shared::protocol::Posture::Standing,
-                },
-                // `PRIMITIVE_POSE_GESTURE`, frozen at `PRIMITIVE_POSE_PHASE`
-                // for the reason the stride is. See `posed_gesture`.
-                gesture: posed.0,
-                motion: posed.1,
-                dug_for: posed.2,
-                dig_raise: if posed.0.digging { 1.0 } else { 0.0 },
-                samples: VecDeque::new(),
+                posture,
+                gesture: Default::default(),
+                limp: 0,
+                limp_left: false,
+                arms: 0,
+                moved_at: 0,
+                skin,
             };
-            // Counting down from the top of the range: a real id comes
-            // from the server and starts at one, so these cannot collide
-            // with anybody actually connected.
+            let mut posed = RemotePlayer::new(&state, at.as_dvec3(), Some(format!("pose{index}")), now);
+            posed.rig = crate::logic::player_pose::rig(&pose);
+            posed.posed = Some(pose);
+            // Counting down from the top of the range: a real id comes from
+            // the server and starts at one, so these cannot collide.
             self.players.insert(PlayerId::MAX - index as u64, posed);
         }
     }
 
-    /// Where everyone who can be walked into is.
-    ///
-    /// **Not a sleeper.** The collider is an upright box, and a body lying
-    /// across a bed is not one: it was a pillar standing in the middle of
-    /// the bed that nobody could see and everybody walked into. The bed
-    /// under them is solid already.
+    /// Where everyone who can be walked into is: not a sleeper, the dead or
+    /// the downed -- a body lying on the ground is not an upright box.
     pub fn iter_positions(&self) -> impl Iterator<Item = glam::DVec3> + '_ {
-        // ...and not the dead, for the same reason: a body lies on the ground.
-        // Nor the downed, who are crawling on it -- and who somebody is about
-        // to kneel over to help up, which a pillar would stop them reaching.
         self.players
             .values()
-            .filter(|p| {
-                !matches!(
-                    p.posture,
-                    primitive_shared::protocol::Posture::Lying
-                        | primitive_shared::protocol::Posture::Fallen
-                        | primitive_shared::protocol::Posture::Crawling
-                )
-            })
+            .filter(|p| !matches!(p.posture, Posture::Lying | Posture::Fallen | Posture::Crawling))
             .map(|p| p.interpolated_pos)
     }
 
-    /// Whether this player is on the ground and not yet dead, as the last
-    /// snapshot said -- the one a right click can help up
-    /// (`ClientMessage::HelpUp`).
+    /// Whether this player is on the ground and not yet dead -- the one a
+    /// right click can help up (`ClientMessage::HelpUp`).
     pub fn is_down(&self, id: PlayerId) -> bool {
-        self.players
-            .get(&id)
-            .is_some_and(|p| p.posture == primitive_shared::protocol::Posture::Crawling)
+        self.players.get(&id).is_some_and(|p| p.posture == Posture::Crawling)
     }
 
-    /// Everyone, whole. `iter_positions` is kept beside this because
-    /// the collider wants points and only the model wants the rest.
+    /// Everyone, whole.
     pub fn iter(&self) -> impl Iterator<Item = &RemotePlayer> + '_ {
         self.players.values()
     }
 
-    /// Who is under the crosshair, and how far off.
-    ///
-    /// The nearest one the ray reaches, so someone behind a player being
-    /// aimed at is not hit through them. `dir` must be normalised, since
-    /// the distance comes back in blocks and is compared against the
-    /// distance to whatever block is behind them.
-    ///
-    /// Drawn against the *interpolated* position rather than the last
-    /// snapshot -- the crosshair has to agree with what is on screen,
-    /// and the server's tolerance is what covers the difference between
-    /// that and where the server thinks they are. See
-    /// `primitive_shared::combat`.
+    /// Who is under the crosshair, and how far off: the nearest one the ray
+    /// reaches, drawn against the *played-back* position, because the
+    /// crosshair has to agree with what is on screen.
     pub fn aimed_at(&self, eye: glam::DVec3, dir: Vec3, range: f32) -> Option<(PlayerId, f32)> {
         self.players
             .iter()
-            // A dead player cannot be struck -- the server refuses it -- and
-            // a crosshair that turned red on the air over a body would say
-            // otherwise.
-            .filter(|(_, player)| player.posture != primitive_shared::protocol::Posture::Fallen)
+            // A dead player cannot be struck -- the server refuses it.
+            .filter(|(_, player)| player.posture != Posture::Fallen)
             .filter_map(|(&id, player)| {
-                let feet = player.interpolated_pos;
-                primitive_shared::geometry::ray_hits_player(
-                    eye.into(),
-                    (dir.x, dir.y, dir.z),
-                    feet.into(),
-                    range,
-                )
-                .map(|distance| (id, distance))
+                primitive_shared::geometry::ray_hits_player(eye.into(), (dir.x, dir.y, dir.z), player.interpolated_pos.into(), range)
+                    .map(|distance| (id, distance))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
@@ -1050,13 +847,11 @@ impl RemotePlayers {
     pub fn flinch(&mut self, id: PlayerId, part: primitive_shared::injury::Part, blocked: bool) {
         if let Some(player) = self.players.get_mut(&id) {
             let part = if blocked { primitive_shared::injury::Part::LeftArm } else { part };
-            player.flinch = Some((part, 0.0));
+            player.animator.flinch(part);
         }
     }
 
-    /// Whether nobody is drawn at all -- which is what lets the frame build
-    /// the figures on the clock rather than on every frame
-    /// (`figures_rebuild_due`).
+    /// Whether nobody is drawn at all.
     pub fn is_empty(&self) -> bool {
         self.players.is_empty()
     }
@@ -1116,16 +911,30 @@ pub fn build_actor_mesh_into(
         let (x, y, z) = body.cell;
         let first = vertices.len();
         let ground = Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
+        // **In the skin of the player whose body it is**, while they lie dead
+        // in its column -- the body *is* them (`body_in_column`). The cell
+        // itself carries no skin, so a body nobody is dead beside any more
+        // wears the first; a skin saved with the corpse is a change to the
+        // world's file, for a body somebody walks past once.
+        let skin = players
+            .iter()
+            .find(|p| {
+                p.posture == primitive_shared::protocol::Posture::Fallen
+                    && p.interpolated_pos.x.floor() as i32 == x
+                    && p.interpolated_pos.z.floor() as i32 == z
+            })
+            .map_or(0, |p| p.skin);
         crate::logic::player_model::append_lying(
             ground - origin,
             crate::logic::animal_model::carcass_yaw(x, y, z),
             &body.worn,
+            skin,
             vertices,
             indices,
         );
         let word = lit(glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.3, f64::from(z) + 0.5));
         for vertex in &mut vertices[first..] {
-            vertex.light = word;
+            vertex.light = word | (vertex.light & SKIN_BITS);
         }
     }
     for player in players.iter() {
@@ -1147,17 +956,17 @@ pub fn build_actor_mesh_into(
                 (feet - origin.as_dvec3()).as_vec3(),
                 player.yaw,
                 &player.outfit.worn,
+                player.skin,
                 vertices,
                 indices,
             );
         } else {
-            crate::logic::player_model::append(
+            crate::logic::player_model::append_rigged(
                 &player.pose(),
+                &player.rig,
                 (player.interpolated_pos - origin.as_dvec3()).as_vec3(),
                 // White: the skin is drawn as it should look, and a tint is
-                // a multiplier. The salmon pink this used to be was not a
-                // choice about colour at all -- it was the only way to see
-                // an untextured box.
+                // a multiplier.
                 [1.0, 1.0, 1.0],
                 vertices,
                 indices,
@@ -1165,9 +974,10 @@ pub fn build_actor_mesh_into(
         }
         // Written after the figure is built rather than threaded through it:
         // the model is a table of boxes that knows nothing of the world, and
-        // one light for a whole figure is what an animal gets too.
+        // one light for a whole figure is what an animal gets too. The skin's
+        // layer above the light is the model's, and kept.
         for vertex in &mut vertices[first..] {
-            vertex.light = word;
+            vertex.light = word | (vertex.light & SKIN_BITS);
         }
     }
 }
@@ -1199,8 +1009,9 @@ pub fn build_held_items_into(
     item_indices: &mut Vec<u32>,
 ) {
     for player in players.iter() {
-        crate::logic::player_model::append_held(
+        crate::logic::player_model::append_held_rigged(
             &player.pose(),
+            &player.rig,
             // The world position, not the one measured from the render
             // origin: the hand's light is sampled where the hand
             // actually is, and `append_held` does the subtraction
@@ -1218,6 +1029,7 @@ pub fn build_held_items_into(
         // ...and a shield held up in the other hand.
         crate::logic::player_model::append_shield(
             &player.pose(),
+            &player.rig,
             player.interpolated_pos,
             origin,
             layers,
@@ -1280,7 +1092,7 @@ mod tests {
             gesture: primitive_shared::protocol::Gesture::default(),
             limp: 0,
             limp_left: false,
-            arms: 0,
+            arms: 0, moved_at: 0, skin: 0,
         }
     }
 
@@ -1357,7 +1169,8 @@ mod tests {
         let pose = players.players.get(&7).expect("the player").pose();
         assert_eq!(pose.outfit, worn, "what they have on never reached the model");
         assert_eq!(pose.posture, primitive_shared::protocol::Posture::Sitting, "they were drawn standing");
-        assert!(pose.airborne, "a player off the ground was drawn with their feet down");
+        // (Off the ground is a standing figure's: see
+        // `a_player_off_the_ground_is_drawn_in_the_air`.)
         assert!((pose.pitch - (-0.4)).abs() < 1e-6, "they were drawn looking somewhere else");
         assert!(
             matches!(pose.arm, Some(crate::logic::player_model::Arm::Chop { .. })),
@@ -1386,7 +1199,6 @@ mod tests {
     /// loop steps them, against the same second of somebody standing there.
     #[test]
     fn a_remote_player_breaking_a_block_is_drawn_with_an_arm_that_moves() {
-        use crate::logic::player_model::{joint_angle, Joint};
         let arm_travel = |digging: bool| {
             let mut players = RemotePlayers::default();
             let mut digger = state(7, 0.0);
@@ -1397,14 +1209,15 @@ mod tests {
             for _ in 0..60 {
                 players.tick(1.0 / 60.0);
                 let figure = players.iter().next().expect("the digger is there");
-                let angle = joint_angle(Joint::ArmRight, &figure.pose());
+                // What the eye follows: the haft in the hand.
+                let angle = crate::logic::player_pose::haft_angle(&figure.rig);
                 low = low.min(angle);
                 high = high.max(angle);
             }
             high - low
         };
         let digging = arm_travel(true);
-        assert!(digging > 1.5, "a player digging moved their arm {digging} radians in a second");
+        assert!(digging > 0.8, "a player digging moved the haft {digging} radians in a second");
         let standing = arm_travel(false);
         assert!(standing < 0.1, "a player standing still moved their arm {standing} radians");
     }
@@ -1460,26 +1273,43 @@ mod tests {
     #[test]
     fn a_figure_is_drawn_between_the_two_snapshots_either_side_of_the_moment_shown() {
         // A walker a fifth of a block a tick, a frame a tick. Played back a
-        // tick and a half late, the frame after the fourth snapshot shows the
-        // moment half way between the third and the fourth -- neither of them.
+        // gap and a margin behind the newest (`PLAYBACK_MARGIN_MS`), the frame
+        // after the sixth snapshot shows a moment between two of them --
+        // neither of them, and not the newest.
         let mut players = RemotePlayers::default();
         players.set_tick_rate(20.0);
-        for tick in 1..=4u64 {
+        for tick in 1..=6u64 {
             players.apply_snapshot(tick, &[state(2, 0.2 * tick as f32)], Some(1));
             players.tick(0.05);
         }
         let x = players.iter_positions().next().unwrap().x;
-        assert!(x > 0.62 && x < 0.78, "expected a place between the third and fourth snapshots, got {x}");
+        assert!(x > 0.8 && x < 1.19, "expected a place behind the newest snapshot and past the fourth, got {x}");
+        assert!(((x / 0.2).fract() - 0.5).abs() < 0.45, "the figure stands on a snapshot at {x}");
 
         // ...and a respawn a field away is not slid across the field.
-        players.apply_snapshot(5, &[state(2, 60.0)], Some(1));
+        players.apply_snapshot(7, &[state(2, 60.0)], Some(1));
         players.tick(0.05);
         assert_eq!(players.iter_positions().next().unwrap().x, 60.0, "a jump was eased across the world");
 
         // A snapshot that was overtaken changes nothing.
-        players.apply_snapshot(3, &[state(2, -40.0)], Some(1));
+        players.apply_snapshot(5, &[state(2, -40.0)], Some(1));
         players.tick(0.05);
         assert_eq!(players.iter_positions().next().unwrap().x, 60.0, "an old snapshot was drawn");
+    }
+
+    /// A standing player off the ground is drawn in the air: legs drawn up,
+    /// not walking.
+    #[test]
+    fn a_player_off_the_ground_is_drawn_in_the_air() {
+        let mut players = RemotePlayers::default();
+        players.set_tick_rate(20.0);
+        players.apply_snapshot(1, &[PlayerState { on_ground: false, ..state(7, 0.0) }], None);
+        players.apply_snapshot(2, &[PlayerState { on_ground: false, y: 30.3, ..state(7, 0.0) }], None);
+        for _ in 0..12 {
+            players.tick(1.0 / 60.0);
+        }
+        let figure = players.iter().next().expect("the jumper");
+        assert!(figure.pose().air > 0.5, "a player off the ground was drawn with their feet down");
     }
 
     /// What each frame drew of a player walking along x at a walking pace and
@@ -1495,7 +1325,7 @@ mod tests {
     }
 
     fn walk_past(fps: f32, seconds: f32) -> Walk {
-        use crate::logic::player_model::{joint_angle, Joint};
+        use crate::logic::player_pose::{joint_angle, Joint};
         const SNAPSHOT: f32 = 0.05;
         let frame = 1.0 / fps;
         let mut players = RemotePlayers::default();
@@ -1615,7 +1445,7 @@ mod tests {
         use primitive_shared::types::BLOCK_STONE_PICKAXE;
         let light = LightMap::new();
         let layers = FaceLayers::empty_for_test();
-        for count in [1u64, 4, 16] {
+        for count in [1u64, 4, 10, 16] {
             let mut players = RemotePlayers::default();
             let states: Vec<PlayerState> = (0..count)
                 .map(|i| {
@@ -1745,7 +1575,13 @@ mod tests {
         dressed.outfit.holding = BLOCK_DIRT;
         players.apply_snapshot(2, &[dressed], Some(1));
         let (worn, _) = build_actor_mesh(&players);
-        assert!(worn.len() > bare.len(), "the cuirass was never drawn");
+        // A garment is worn on the body, in the garments' picture: the same
+        // boxes, some of them in another layer (`player_model::COVERS`).
+        let garment = |vertices: &[ActorVertex]| {
+            vertices.iter().filter(|v| v.light >> crate::logic::player_model::SKIN_LAYER_SHIFT == crate::logic::player_model::GARMENT_LAYER).count()
+        };
+        assert_eq!(garment(&bare), 0);
+        assert!(garment(&worn) > 0, "the cuirass was never drawn");
 
         // ...and the block in their hand goes down the world's own
         // pipeline rather than the actor one, which cannot reach the
@@ -1877,5 +1713,247 @@ mod tests {
         // Somebody standing beside a ridden horse is not put on it.
         let beside = &players.players[&2];
         assert!(beside.interpolated_pos.y < 30.5, "a player on their feet was lifted onto a horse");
+    }
+
+    /// What one frame of a watcher's screen drew of somebody walking past, on
+    /// a connection with real clocks in it. See `walk_over_the_wire`.
+    pub(crate) struct Wire {
+        /// How far the figure moved on each frame, in blocks.
+        pub(crate) steps: Vec<f32>,
+        /// How far behind the walker the figure was drawn, in seconds.
+        pub(crate) lags: Vec<f32>,
+    }
+
+    /// A deterministic wobble in -1..1, so a measurement is the same twice.
+    fn wobble(seed: &mut u64) -> f64 {
+        *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((*seed >> 33) as f64 / f64::from(1u32 << 31)) * 2.0 - 1.0
+    }
+
+    /// **Somebody walking past, over a connection with three clocks in it.**
+    ///
+    /// `walk_past` hands the figure one perfect snapshot a tick, and that is
+    /// the one thing a real connection never does. Here the walker's client
+    /// runs at `sender_fps`, each frame a little longer or shorter than the
+    /// last, and sends its place on the first frame a twentieth of a second
+    /// has gone by since the last time (`maybe_send_transform`); the server
+    /// ticks twenty times a second on its own clock, out of phase with that,
+    /// and snapshots whatever it last heard; and the snapshots reach the
+    /// watcher a network's delay later, a little more or less each time, where
+    /// the frame loop drains them and calls `tick`, as `lib.rs` does.
+    pub(crate) fn walk_over_the_wire(sender_fps: f64, watcher_fps: f64, seconds: f64) -> Wire {
+        walk_over_the_wire_stamped(sender_fps, watcher_fps, seconds, true)
+    }
+
+    /// `walk_over_the_wire`, told whether the server carries the walker's own
+    /// clock on (`PlayerState::moved_at`) or sends a zero -- which plays the
+    /// samples back on the tick, as everything was before, and is how one
+    /// binary measures both.
+    pub(crate) fn walk_over_the_wire_stamped(sender_fps: f64, watcher_fps: f64, seconds: f64, stamped: bool) -> Wire {
+        const TICK: f64 = 0.05;
+        const SEND: f64 = 0.05;
+        let pace = f64::from(WALKING);
+        let mut seed = 7u64;
+        // The walker's frames, and a transform on each one a twentieth of a
+        // second has passed since the last: (sent at, where).
+        let mut sent: Vec<(f64, f64)> = Vec::new();
+        let (mut t, mut last) = (0.0f64, None::<f64>);
+        while t < seconds + 1.0 {
+            if last.is_none_or(|l| t - l >= SEND) {
+                sent.push((t, pace * t));
+                last = Some(t);
+            }
+            t += (1.0 + 0.04 * wobble(&mut seed)) / sender_fps;
+        }
+        // Thirty milliseconds to the server, give or take ten.
+        let heard: Vec<(f64, f64, f64)> = sent.iter().map(|&(at, x)| (at + 0.03 + 0.01 * wobble(&mut seed), at, x)).collect();
+        // The server's ticks, on a clock of its own: what it last heard, sent
+        // on, forty milliseconds to the watcher give or take fifteen -- with
+        // the moment it was taken brought onto the server's clock as
+        // `players::Moved` brings it (milliseconds, from a thousand so no
+        // stamp is the zero that means "the tick").
+        let mut snapshots: Vec<(f64, u64, f64, u32)> = Vec::new();
+        let (mut tick, mut at) = (0u64, 0.017f64);
+        let mut moved = primitive_server_like::Moved::default();
+        while at < seconds + 1.0 {
+            tick += 1;
+            if let Some(&(arrived, sent_at, x)) = heard.iter().rfind(|h| h.0 <= at) {
+                let stamp = moved.heard((sent_at * 1000.0) as u32 + 1000, (arrived * 1000.0) as u32 + 1000);
+                snapshots.push((at + 0.04 + 0.015 * wobble(&mut seed), tick, x, if stamped { stamp } else { 0 }));
+            }
+            at += TICK;
+        }
+        snapshots.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut players = RemotePlayers::default();
+        players.set_tick_rate((1.0 / TICK) as f32);
+        let mut wire = Wire { steps: Vec::new(), lags: Vec::new() };
+        let (mut clock, mut next, mut drawn) = (0.0f64, 0usize, None::<f64>);
+        while clock < seconds {
+            while next < snapshots.len() && snapshots[next].0 <= clock {
+                let (_, tick, x, moved_at) = snapshots[next];
+                let walker = PlayerState { x, moved_at, ..state(7, 0.0) };
+                players.apply_snapshot(tick, &[walker], None);
+                next += 1;
+            }
+            let dt = (1.0 + 0.04 * wobble(&mut seed)) / watcher_fps;
+            players.tick(dt as f32);
+            clock += dt;
+            if let Some(figure) = players.iter().next() {
+                let x = figure.interpolated_pos.x;
+                if clock > 1.0 {
+                    if let Some(before) = drawn {
+                        wire.steps.push((x - before) as f32);
+                    }
+                    wire.lags.push(((pace * clock - x) / pace) as f32);
+                }
+                drawn = Some(x);
+            }
+        }
+        wire
+    }
+
+    /// The server's half of `PlayerState::moved_at`, as the measurement needs
+    /// it: the smallest gap between a transform being taken and arriving is
+    /// what brings the sender's clock onto the server's. A copy of
+    /// `primitive_server::net::players::Moved::heard` in miniature -- the
+    /// client cannot see the server's crate -- pinned to it by
+    /// `another_player_walks_on_every_frame_over_a_real_connection` agreeing
+    /// with the server's own test of the same.
+    mod primitive_server_like {
+        #[derive(Default)]
+        pub(super) struct Moved {
+            offset: Option<i64>,
+        }
+        impl Moved {
+            pub(super) fn heard(&mut self, sent: u32, now: u32) -> u32 {
+                let gap = i64::from(now) - i64::from(sent);
+                let offset = self.offset.map_or(gap, |o| o.min(gap));
+                self.offset = Some(offset);
+                (i64::from(sent) + offset) as u32
+            }
+        }
+    }
+
+    /// **Another player walks on every frame, over a real connection**: at
+    /// sixty and at a hundred and forty-four, with the walker at either, the
+    /// figure stands still on no more than one frame in two hundred while
+    /// they walk -- a snapshot the network held up longer than the playback
+    /// waits -- and no frame's step is more than half again the mean, where
+    /// the tick-by-tick playback stood still on 8 to 22 frames a second and
+    /// stepped up to 2.4 times the mean ("анимация работает будто в 30 фпс").
+    #[test]
+    fn another_player_walks_on_every_frame_over_a_real_connection() {
+        for (sender, watcher) in [(60.0, 60.0), (60.0, 144.0), (144.0, 144.0), (144.0, 60.0)] {
+            let wire = walk_over_the_wire(sender, watcher, 6.0);
+            let mean = wire.steps.iter().sum::<f32>() / wire.steps.len() as f32;
+            let still = wire.steps.iter().filter(|&&s| s < mean * 0.25).count();
+            let mut sorted = wire.steps.clone();
+            sorted.sort_by(|a, b| a.total_cmp(b));
+            let nearly_worst = sorted[sorted.len() * 99 / 100];
+            assert!(still * 200 <= wire.steps.len(), "walker at {sender}, watcher at {watcher}: the figure stood still on {still} frames of {}", wire.steps.len());
+            assert!(nearly_worst < mean * 1.5, "walker at {sender}, watcher at {watcher}: one frame in a hundred stepped {:.2} of the mean", nearly_worst / mean);
+            let lag = wire.lags.iter().sum::<f32>() / wire.lags.len() as f32;
+            assert!(lag < 0.25, "the figure is drawn {:.0} ms behind the walker", lag * 1e3);
+        }
+    }
+
+    /// **What another player's walk looks like over a real connection.**
+    ///
+    /// ```text
+    /// cargo test -p primitive_client --lib \
+    ///     what_another_player_s_walk_looks_like_over_the_wire -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_another_player_s_walk_looks_like_over_the_wire() {
+        for ((sender, watcher), stamped) in [(60.0, 60.0), (60.0, 144.0), (144.0, 144.0), (144.0, 60.0)]
+            .into_iter()
+            .flat_map(|rates| [(rates, false), (rates, true)])
+        {
+            let wire = walk_over_the_wire_stamped(sender, watcher, 6.0, stamped);
+            print!("{} ", if stamped { "after: " } else { "before:" });
+            let n = wire.steps.len() as f32;
+            let mean = wire.steps.iter().sum::<f32>() / n;
+            let (lo, hi) = wire.steps.iter().fold((f32::MAX, f32::MIN), |(a, b), &s| (a.min(s), b.max(s)));
+            let stalls = wire.steps.iter().filter(|&&s| s < mean * 0.25).count();
+            let cv = (wire.steps.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / n).sqrt() / mean;
+            let lag = wire.lags.iter().sum::<f32>() / wire.lags.len() as f32;
+            println!(
+                "[wire] walker {sender} fps, watcher {watcher} fps: step min/mean/max {lo:.4}/{mean:.4}/{hi:.4} m, cv {cv:.2}, frames standing still {stalls} of {n} ({:.1}/s), drawn {:.0} ms behind",
+                stalls as f32 / (n / watcher as f32),
+                lag * 1e3
+            );
+        }
+    }
+
+    /// **What another player's arm does while they dig, frame by frame**:
+    /// how far it is raised at the most and the least, the most it turns in
+    /// one frame, and where the haft in the hand points at the top of the
+    /// blow -- in degrees from straight down, forward positive.
+    ///
+    /// ```text
+    /// cargo test -p primitive_client --lib \
+    ///     what_another_player_s_arm_does_while_they_dig -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_another_player_s_arm_does_while_they_dig() {
+        use primitive_shared::protocol::Action;
+        for (what, held, strike) in [
+            ("digging, a stone pick", primitive_shared::types::BLOCK_STONE_PICKAXE, false),
+            ("digging, an iron pick", primitive_shared::types::BLOCK_IRON_PICKAXE, false),
+            ("striking, a stone axe", primitive_shared::types::BLOCK_STONE_AXE, true),
+        ] {
+            for fps in [60.0f32, 144.0] {
+                let mut players = RemotePlayers::default();
+                players.set_tick_rate(20.0);
+                let mut digger = state(7, 0.0);
+                digger.outfit.holding = held;
+                players.apply_snapshot(1, &[digger], None);
+                digger.gesture.digging = !strike;
+                let (mut low, mut high, mut jump) = (f32::MAX, f32::MIN, 0.0f32);
+                let (mut haft_low, mut haft_high) = (f32::MAX, f32::MIN);
+                let mut last: Option<f32> = None;
+                let mut tick = 1u64;
+                let mut clock = 0.0f32;
+                let mut next_strike = 0.0f32;
+                while clock < 3.0 {
+                    if strike && clock >= next_strike {
+                        digger.gesture.made(Action::Strike);
+                        next_strike += primitive_shared::combat::swing_seconds(Some(held));
+                    }
+                    tick += 1;
+                    players.apply_snapshot(tick, &[digger], None);
+                    let frames = (0.05 * fps).round() as u32;
+                    for _ in 0..frames {
+                        players.tick(1.0 / fps);
+                        clock += 1.0 / fps;
+                        // The arm as drawn this frame: the shoulder, and the
+                        // haft in the hand that the eye follows.
+                        let rig = players.iter().next().expect("the digger").rig;
+                        let angle = rig.shoulder[0][0];
+                        let haft = crate::logic::player_pose::haft_angle(&rig);
+                        if clock > 0.5 {
+                            low = low.min(angle);
+                            high = high.max(angle);
+                            haft_low = haft_low.min(haft);
+                            haft_high = haft_high.max(haft);
+                            if let Some(before) = last {
+                                jump = jump.max((haft - before).abs());
+                            }
+                        }
+                        last = Some(haft);
+                    }
+                }
+                println!(
+                    "[arm] {what} at {fps} fps: the shoulder between {:.0} and {:.0} degrees; the haft between {:.0} and {:.0} degrees from straight down, at most {:.1} degrees in one frame",
+                    low.to_degrees(),
+                    high.to_degrees(),
+                    haft_low.to_degrees(),
+                    haft_high.to_degrees(),
+                    jump.to_degrees(),
+                );
+            }
+        }
     }
 }

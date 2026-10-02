@@ -979,6 +979,24 @@ pub struct PlayerState {
     /// cheek from this (`player_model`), and the shot itself is the
     /// once-only [`Action::Loose`]. Appended on fifty-eight.
     pub arms: u8,
+    /// **When this place was theirs**, on the server's clock in milliseconds
+    /// (`players::Moved`): the moment their own client took the transform it
+    /// came from, or the tick, if the server moved them itself.
+    ///
+    /// "Анимация работает будто в 30 фпс": a client sends its place on the
+    /// first frame a twentieth of a second has passed -- every 50 to 67 ms
+    /// -- and the server snapshots it every 50 on a clock of its own, so a
+    /// tick carried nothing new as often as one in four and the next carried
+    /// two sends' worth. Played back tick by tick that is a figure that
+    /// stands still and then lurches, eight to twenty-two times a second
+    /// (`remote_players::what_another_player_s_walk_looks_like_over_the_wire`).
+    /// Played back on *this* clock, the samples are where they were when they
+    /// were true, and a repeat of the last one is recognised as a repeat.
+    /// Appended on sixty, which no release has spoken.
+    pub moved_at: u32,
+    /// Which of the skins they chose (`player_model::SKINS`). A number the
+    /// receiver does not have reads as the first.
+    pub skin: u8,
 }
 
 /// The reading of [`PlayerState::arms`].
@@ -1190,6 +1208,11 @@ pub enum Action {
     /// An arrow loosed: the string let go off a draw. The draw before it
     /// rides [`PlayerState::arms`]. Appended on fifty-eight.
     Loose,
+    /// Grass mown: a blade swept low across the body. The mow is one swing
+    /// at a turf (`garden::MOWN`), which the digging flag already shows as a
+    /// chop -- and a chop at the ground reads as somebody digging a hole, not
+    /// cutting hay. Appended on sixty.
+    Mow,
 }
 
 impl From<u8> for Action {
@@ -1201,6 +1224,7 @@ impl From<u8> for Action {
             4 => Action::Drink,
             5 => Action::Cast,
             6 => Action::Loose,
+            7 => Action::Mow,
             _ => Action::Nothing,
         }
     }
@@ -1679,8 +1703,14 @@ pub enum ClientMessage {
         yaw: f32,
         pitch: f32,
         on_ground: bool,
-        /// Monotonic per-client counter, so the server can detect
-        /// reordering/replay and measure the real update rate.
+        /// **The sender's own clock when it took this transform, in
+        /// milliseconds** -- strictly increasing, so the server still detects
+        /// reordering and replay with it (`AntiCheat::check_transform`) -- and
+        /// now also *when* the place was true, which is what another screen
+        /// plays the walk back on (`PlayerState::moved_at`). It was a counter
+        /// that said only "after the last one". A client that sends faster
+        /// than a millisecond is given one more than the last
+        /// (`stamp_transform`).
         sequence: u32,
     },
     Chat(String),
@@ -2469,6 +2499,12 @@ pub enum ClientMessage {
     FormClosed {
         id: crate::form::FormId,
     },
+    /// "This is the skin I wear" (`player_model::SKINS`), on joining and when
+    /// it is changed in the menu. Everybody else is told through
+    /// [`PlayerState::skin`]. Appended on sixty.
+    SetSkin {
+        skin: u8,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -2517,6 +2553,13 @@ pub enum ServerMessage {
         /// server sends to the copy beside its player with. Appended, on
         /// fifty-nine, which no release speaks.
         planet: Option<crate::worldgen::PlanetSize>,
+        /// Where the owner landed the world from orbit, degrees north and
+        /// east, or `None` for a world laid by its zone's own search: the
+        /// client's generator is cut from the planet at the same place
+        /// (`WorldGen::landed_at`), for the planet's reason -- a generator
+        /// cut elsewhere tints another country's foliage. Appended, on
+        /// fifty-nine, which no release speaks.
+        landing: Option<(f64, f64)>,
     },
     /// The answer to `ClientMessage::AmIAnOperator`.
     ///
@@ -3473,7 +3516,8 @@ impl ClientMessage {
             | ClientMessage::Handshake(_)
             | ClientMessage::Login { .. }
             | ClientMessage::FormSubmit { .. }
-            | ClientMessage::FormClosed { .. } => {}
+            | ClientMessage::FormClosed { .. }
+            | ClientMessage::SetSkin { .. } => {}
         }
     }
 }
@@ -3705,7 +3749,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture: Gesture::default(),
-                arms: 0,
+                arms: 0, moved_at: 0, skin: 0,
             }],
         };
         let bytes = bincode::serialize(&msg).unwrap();
@@ -3752,7 +3796,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture: Gesture::default(),
-                arms: 0,
+                arms: 0, moved_at: 0, skin: 0,
             }],
         };
         let bytes = bincode::serialize(&message).unwrap();
@@ -3803,7 +3847,7 @@ mod tests {
             limp: 0,
             limp_left: false,
             gesture: Gesture::default(),
-            arms: 0,
+            arms: 0, moved_at: 0, skin: 0,
         };
         let without = bincode::serialized_size(&(
             bare.id,
@@ -3823,6 +3867,10 @@ mod tests {
             // ...and so is `arms`, the shield up and the string drawn: a
             // byte of body language of its own, on the limp's terms.
             bare.arms,
+            // ...and when the place was true and which skin: four bytes and
+            // one beside the outfit, not in it (`moved_at`, `skin`).
+            bare.moved_at,
+            bare.skin,
         ))
         .unwrap();
         let with = bincode::serialized_size(&bare).unwrap();
@@ -3859,7 +3907,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture,
-                arms: 0,
+                arms: 0, moved_at: 0, skin: 0,
             }],
         };
         let ServerMessage::Snapshot { states, .. } =

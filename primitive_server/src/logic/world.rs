@@ -254,11 +254,27 @@ impl World {
         size: primitive_shared::worldgen::PlanetSize,
         max_cached_chunks: usize,
     ) -> Self {
+        Self::landed(seed, preset, zone, scale, size, None, max_cached_chunks)
+    }
+
+    /// The same, landed where the owner chose from orbit: see
+    /// `WorldGen::landed_at`. Every player of the world spawns round that
+    /// place, because it is the world's origin and the spawn search runs
+    /// round the origin.
+    pub fn landed(
+        seed: u32,
+        preset: primitive_shared::worldgen::Preset,
+        zone: primitive_shared::worldgen::Zone,
+        scale: primitive_shared::worldgen::Scale,
+        size: primitive_shared::worldgen::PlanetSize,
+        landing: Option<(f64, f64)>,
+        max_cached_chunks: usize,
+    ) -> Self {
         let mut shards = Vec::with_capacity(SHARD_COUNT);
         for _ in 0..SHARD_COUNT {
             shards.push(RwLock::new(Shard::default()));
         }
-        let gen = WorldGen::with_planet(seed, preset, zone, scale, size);
+        let gen = WorldGen::with_planet(seed, preset, zone, scale, size).landed_at_if(landing);
         // Found once, at startup: the search walks outwards over a few
         // thousand columns, and every join and every respawn asks for
         // the same answer.
@@ -322,6 +338,12 @@ impl World {
             return 0.0;
         }
         let (temperature, humidity) = self.climate_at(gx, gy, gz);
+        // **The ice sheet never dries** (`drought::dryness_in`). Its biome is
+        // asked only where the air is cold enough for ice, a sliver of the
+        // world, so the rest pays nothing for the question.
+        if temperature < primitive_shared::worldgen::CLIMATE_FREEZING {
+            return drought.severity_in(day, self.gen.biome_at(gx, gz), temperature, humidity);
+        }
         drought.severity(day, temperature, humidity)
     }
 
@@ -478,6 +500,12 @@ impl World {
     /// the handshake beside the scale, for the scale's reason.
     pub fn planet_size(&self) -> Option<primitive_shared::worldgen::PlanetSize> {
         self.gen.planet_size()
+    }
+
+    /// Where the owner landed this world from orbit, if they did. Sent in
+    /// the handshake beside the size, for its reason.
+    pub fn landing(&self) -> Option<(f64, f64)> {
+        self.gen.landed_place()
     }
 
     /// How this world closes east to west: a planet's lap and the range

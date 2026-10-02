@@ -205,6 +205,18 @@ const SETTLE_RATE: f32 = 1.2;
 /// `Entity::reach`.
 const REACH_RATE: f32 = 3.0;
 
+/// How long a body takes to come over into a lean and back out of it, in
+/// seconds: the time constant `Entity::leaning` follows `ground_lean` with.
+///
+/// **The lean is eased as an angle, not only as a turn rate.** `BANK_RATE`
+/// eases the turn, but the lean is full at about a tenth of a radian a second
+/// of turn for anything cantering (`animal_model::LEAN_MOST`), so every small
+/// correction of a heading -- one snapshot of a tenth of a radian -- tipped a
+/// running deer all the way over and back inside two frames. A quarter of a
+/// second is how long a running animal takes to get its weight across, and
+/// what a correction that short leaves of a lean is a hair.
+const LEAN_EASE: f32 = 0.25;
+
 /// The stride clock wraps after this many blocks of stride: a whole number
 /// of leg cycles (`animal_model::STRIDE` is two radians a block, so pi
 /// blocks is one cycle), for `animal_model::BEAT_WRAP`'s reason -- a float
@@ -322,6 +334,10 @@ struct Entity {
     /// stopped. A body has mass; it takes a moment to come over and a moment
     /// to come back, and `BANK_RATE` is that moment.
     banked: f32,
+    /// How far the body leans into its turn right now, in radians: the angle
+    /// `Motion::lean` is handed, following `animal_model::ground_lean` with a
+    /// lag of `LEAN_EASE`.
+    leaning: f32,
     /// Which way the last blow threw it: `+1` to its right, `-1` to its
     /// left. See `animal_model::STAGGER_ROLL`.
     ///
@@ -564,6 +580,7 @@ impl Entity {
             reach: Some(self.reach),
             wings: Some(self.spread),
             pose: self.pose,
+            lean: Some(self.leaning),
         }
     }
 }
@@ -1387,6 +1404,7 @@ impl Entities {
                     // Upright and untouched: an animal that comes into view
                     // is not mid-turn and has not been hit here.
                     banked: 0.0,
+                    leaning: 0.0,
                     flinch_side: 1.0,
                     blows: 0,
                     dying: 0.0,
@@ -1572,6 +1590,10 @@ impl Entities {
                 entity.swim += (wet - entity.swim).clamp(-SWIM_RATE * dt, SWIM_RATE * dt);
                 let reach = crate::logic::animal_model::reach_of(speed);
                 entity.reach += (reach - entity.reach).clamp(-REACH_RATE * dt, REACH_RATE * dt);
+                // The lean follows the eased turn with a lag of its own: see
+                // `LEAN_EASE` for why easing the turn alone was not enough.
+                let lean = crate::logic::animal_model::ground_lean(species, speed, entity.banked);
+                entity.leaning += (lean - entity.leaning) * (1.0 - (-dt / LEAN_EASE).exp());
                 // Settled: standing, at its ease -- not grazing, not alert.
                 let still = speed < crate::logic::animal_model::STANDING && attitude == Attitude::Easy;
                 let still = if still { 1.0 } else { 0.0 };
@@ -2834,7 +2856,7 @@ mod tests {
             let moved = ((at.x - last_draw.0).powi(2) + (at.z - last_draw.1).powi(2)).sqrt();
             last_draw = (at.x, at.z);
             let pace = if motion.speed < 0.6 { 0.0 } else { (motion.speed / 4.0).clamp(0.35, 1.0) };
-            let lean = (motion.turning * 0.16 * pace).clamp(-0.2, 0.2);
+            let lean = motion.lean.unwrap_or(0.0);
             let swing = (motion.walked * 2.0).sin() * 0.7 * pace;
             println!(
                 "{t:5.2} {frame_dt:6.4} {moved:7.4} {:7.3} {:8.3} {lean:8.3} {swing:8.3} {:6.2}",

@@ -509,6 +509,7 @@ impl Mining {
             let mut quads = Vec::new();
             crate::logic::animal_model::fallen_quads(
                 species,
+                primitive_shared::animals::butchering_stage(block),
                 glam::Vec3::new(at[0] + 0.5, at[1], at[2] + 0.5),
                 crate::logic::animal_model::carcass_yaw(cell.0, cell.1, cell.2),
                 &mut quads,

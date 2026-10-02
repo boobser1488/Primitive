@@ -2141,6 +2141,73 @@ pub const BLOCK_BLUEBELL: BlockId = 800;
 /// near the surface.
 pub const BLOCK_BUTTERCUP: BlockId = 801;
 
+// ---- the third round: the high grass, five plants for the empty country,
+// and the forest floor's moss ----
+//
+// Ids from 811, in the plants' range (810 is the carried pot). "Сделай 5 новых
+// видов растений ... для каждого вида местности, чтобы заполнить пустоту":
+// one plant for each kind of country that had least of its own, each drawn in
+// one of the shapes that are not a cross (`plant_form`), and each giving
+// something that is a choice rather than a number -- the rule the first two
+// rounds were held to.
+
+/// **High grass** (высокая трава): a meadow's grass grown to a man's chest,
+/// two cells tall (`is_tall_plant`), with seed heads at the top. Where a
+/// meadow was never grazed or mown -- the far side of a river, the edge of a
+/// wood -- the ground disappears under it. **One strand, always**, where a
+/// tuft gives one time in two (the server's `fibrous`): two cells of stem
+/// are a tuft's worth twice over, and a meadow that paid a cord a minute
+/// would have made the cord's price nothing. The bed's bargain for its halves.
+pub const BLOCK_HIGH_GRASS: BlockId = 811;
+/// **Wild hop** (хмель): a bine that climbs out of the crowns at the edge of
+/// a wood and hangs down the trunks and off the boughs, three to five cells
+/// of it. **Held from above**, as hanging moss is (`support_at`), so it goes
+/// when the leaf it hangs from goes, the cells under it with it.
+///
+/// What it gives is **two strands a cell** (`block_drop_count`): a hop bine
+/// is the toughest fibre in a wood, which is why it was retted for rope and
+/// sacking.
+/// The price is where it grows -- half of a column hangs out of reach, and
+/// the forest edge is not where the meadow's tufts are. Rejected: **cones for
+/// brewing**, a third ingredient for a mead that needs no keeping, which is
+/// the rennet `ferment` already turned down.
+pub const BLOCK_HOP: BlockId = 812;
+/// **Wormwood** (полынь): a silver, bitter-smelling shrublet of the dry
+/// steppe, drawn as a clump of small voxel bushes (`plant_form::Form::Clump`).
+/// Picked whole. **A sprig laid in a chest turns the rats away from it**
+/// (`vermin::repels`), and the bitterness is spent on the rats it turned:
+/// one sprig a visit. So a storeroom is kept by a light that burns out or by
+/// steppe wormwood that runs out -- two answers that both have to be given
+/// again, which is the only kind `vermin` allows.
+pub const BLOCK_WORMWOOD: BlockId = 813;
+/// **Horsetail** (хвощ): jointed green stems with a brown cone at the top,
+/// on the wet ground at the edge of fresh water and in wet woods. Its stems
+/// are full of silica -- "scouring rush" -- and **a bundle of them hones an
+/// edge** the way a whetstone does, and is used up doing it (`crafting`,
+/// "hone"). The whetstone keeps; the horsetail is at every stream.
+pub const BLOCK_HORSETAIL: BlockId = 814;
+/// **Cloudberry** (морошка): a low plant of the tundra and the bog with one
+/// amber berry over its leaves. **The north's only summer fruit**: it sets
+/// only in warm air (`growth::fruit_sets_above_c`), so in the country where
+/// nothing else is food a player plans the summer around it.
+pub const BLOCK_CLOUDBERRY: BlockId = 815;
+/// ...picked. Sets fruit again in warm air.
+pub const BLOCK_CLOUDBERRY_BARE: BlockId = 816;
+/// **Cloudberries**, off the plant: food as a handful of berries is, and
+/// kept as they are (`food`).
+pub const BLOCK_CLOUDBERRIES: BlockId = 817;
+/// **Camelthorn** (верблюжья колючка): a thorny grey-green shrublet of the
+/// desert and the dry savanna, roots forty metres down to the water. **The
+/// desert's brushwood**: it burns (`hearth::fuel_seconds`) where the saxaul
+/// wants an axe; and it pricks a bare hand that pulls it up, on the nettle's
+/// terms (`nettle_stings`) -- a knife, or the price.
+pub const BLOCK_CAMELTHORN: BlockId = 818;
+/// **A cushion of forest moss** (мох) on the floor of a wood: under firs and
+/// pines first, then birch, lying flat (`is_flat`). Pulled up by hand it is
+/// the moss a wound is dressed with (`BLOCK_MOSS`) -- the dressing that used
+/// to come only off a mossy stone, now lying where the woods are.
+pub const BLOCK_FOREST_MOSS: BlockId = 819;
+
 // **The arms: the bow, the arrow, the shield and the club** -- sixteen ids
 // from 870, kept beside the numbers that make them what they are in `arms`
 // and named here as every block is. See `arms` for why a fight needed them.
@@ -2690,6 +2757,10 @@ pub fn prop_box(id: BlockId) -> ([f32; 3], [f32; 3]) {
 /// pot really holds (`grows_in_a_pot`).
 pub const BLOCK_PLANTER: BlockId = 760;
 
+/// How high the earth stands in a pot, as a share of its cell: the rim is
+/// the two sixteenths over it. See `stand_drop` and the mesher's pot.
+pub const POT_EARTH: f32 = 14.0 / 16.0;
+
 /// **A pot with a plant in it, carried**: `BLOCK_PLANTER` and what stood in
 /// it, dug up together with the sprint key (`garden::uproots`). Never a block
 /// in the world -- put down, it is the pot again and the plant over it -- and
@@ -2982,7 +3053,7 @@ pub const PLANT_YOUNG: BlockId = 0b010 << VARIANT_SHIFT;
 /// Is this one of the plants two cells tall -- either half, or a shoot?
 #[inline]
 pub fn is_tall_plant(id: BlockId) -> bool {
-    matches!(block_kind(id), BLOCK_FIREWEED | BLOCK_CATTAIL | BLOCK_NETTLE | BLOCK_BRACKEN | BLOCK_ARUNDO)
+    matches!(block_kind(id), BLOCK_FIREWEED | BLOCK_CATTAIL | BLOCK_NETTLE | BLOCK_BRACKEN | BLOCK_ARUNDO | BLOCK_HIGH_GRASS)
 }
 
 /// Is this the upper half of a tall plant?
@@ -3030,7 +3101,9 @@ pub fn plant_partner(at: (i32, i32, i32), id: BlockId) -> Option<((i32, i32, i32
 /// price, not a trap.
 #[inline]
 pub fn nettle_stings(block: BlockId, held: Option<BlockId>) -> bool {
-    block_kind(block) == BLOCK_NETTLE
+    // ...and **a camelthorn**, whose thorns are the nettle's sting in the
+    // desert: the same choice between a knife and the price.
+    matches!(block_kind(block), BLOCK_NETTLE | BLOCK_CAMELTHORN)
         && !held.is_some_and(|tool| {
             let def = crate::blocks::definition(tool);
             def.tool.is_some() && def.work == crate::blocks::Work::Plant
@@ -5369,6 +5442,16 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_CORNFLOWER, "cornflower"),
     (BLOCK_BLUEBELL, "bluebell"),
     (BLOCK_BUTTERCUP, "buttercup"),
+    // The third round. See `BLOCK_HIGH_GRASS`.
+    (BLOCK_HIGH_GRASS, "high_grass"),
+    (BLOCK_HOP, "hop"),
+    (BLOCK_WORMWOOD, "wormwood"),
+    (BLOCK_HORSETAIL, "horsetail"),
+    (BLOCK_CLOUDBERRY, "cloudberry"),
+    (BLOCK_CLOUDBERRY_BARE, "cloudberry_bare"),
+    (BLOCK_CLOUDBERRIES, "cloudberries"),
+    (BLOCK_CAMELTHORN, "camelthorn"),
+    (BLOCK_FOREST_MOSS, "forest_moss"),
     // The fir and the saxaul. See `BLOCK_FIR_LOG` and `wood`.
     (BLOCK_FIR_LOG, "fir_log"),
     (BLOCK_FIR_NEEDLES, "fir_needles"),
@@ -5851,6 +5934,11 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     BLOCK_CORNFLOWER,
     BLOCK_BLUEBELL,
     BLOCK_BUTTERCUP,
+    // ...and the third round's on the same terms: the steppe's wormwood, the
+    // stream's horsetail and the desert's camelthorn.
+    BLOCK_WORMWOOD,
+    BLOCK_HORSETAIL,
+    BLOCK_CAMELTHORN,
     // A fire, laid but not lit. The burning one is deliberately absent:
     // fire is something you *start*, with flint and a spark, and a
     // player who could place a lit one would be carrying a burning
@@ -7600,6 +7688,13 @@ pub fn stand_drop(standing: BlockId, ground: BlockId, under: BlockId) -> f32 {
     if !is_cross(standing) || matches!(block_kind(standing), BLOCK_KELP | BLOCK_KELP_TOP) {
         return 0.0;
     }
+    // **A plant in a pot stands in the earth, inside the rim** -- two
+    // sixteenths under the top of the pot (`POT_EARTH`), where the clay of
+    // the rim stands up round its stem. On the rim it stood on nothing a
+    // player could see, over a ring of earth.
+    if block_kind(ground) == BLOCK_PLANTER {
+        return 1.0 - POT_EARTH;
+    }
     if is_plant_top(standing) && is_tall_plant(ground) && !is_plant_top(ground) {
         return stand_drop(ground, under, BLOCK_AIR);
     }
@@ -7700,7 +7795,10 @@ pub fn density(id: BlockId) -> f32 {
         // thing on the steppe and is why the wind can roll it.
         | BLOCK_TUMBLEWEED | BLOCK_LICHEN | BLOCK_HEATHER | BLOCK_ROSEHIP_BUSH | BLOCK_ROSEHIP_BARE
         | BLOCK_ROSEHIPS | BLOCK_YARROW | BLOCK_THISTLE | BLOCK_POPPY | BLOCK_CORNFLOWER | BLOCK_BLUEBELL
-        | BLOCK_BUTTERCUP => 250.0,
+        | BLOCK_BUTTERCUP
+        // ...and the third.
+        | BLOCK_HIGH_GRASS | BLOCK_HOP | BLOCK_WORMWOOD | BLOCK_HORSETAIL | BLOCK_CLOUDBERRY | BLOCK_CLOUDBERRY_BARE
+        | BLOCK_CLOUDBERRIES | BLOCK_CAMELTHORN | BLOCK_FOREST_MOSS => 250.0,
         // Fat floats, and only just -- which is the whole of why tallow
         // is skimmed off the top of a pot.
         BLOCK_FAT => 900.0,
@@ -8559,6 +8657,7 @@ pub fn pours(block: BlockId) -> bool {
             // the salt and the rack already made keep.
             | BLOCK_BERRIES
             | BLOCK_ROSEHIPS
+            | BLOCK_CLOUDBERRIES
             | BLOCK_NUTS
             | BLOCK_SALTED_MEAT
             | BLOCK_SALTED_FISH
@@ -8634,6 +8733,7 @@ pub fn ripens_into(id: BlockId) -> Option<BlockId> {
         BLOCK_STRAWBERRY_BARE => Some(BLOCK_STRAWBERRY),
         // ...and the dog rose, as the bush.
         BLOCK_ROSEHIP_BARE => Some(BLOCK_ROSEHIP_BUSH),
+        BLOCK_CLOUDBERRY_BARE => Some(BLOCK_CLOUDBERRY),
         // ...and a tall plant's shoot grows into the plant. This says what
         // the shoot's own cell becomes; the upper half it grows into the
         // cell over it is `growth`'s to write, because a table from one id to
@@ -8835,7 +8935,8 @@ pub fn support_at(id: BlockId) -> (i32, i32, i32) {
     // loss takes it down -- asked here like every other support, so the
     // generator, placing, breaking and the collapse pass all agree.
     // ...and so is a stalactite, by the rock of the roof it grew out of.
-    if block_kind(id) == BLOCK_HANGING_MOSS || block_kind(id) == BLOCK_STALACTITE {
+    // ...and so is a bine of hop, by the crown or the length of bine over it.
+    if matches!(block_kind(id), BLOCK_HANGING_MOSS | BLOCK_STALACTITE | BLOCK_HOP) {
         return (0, 1, 0);
     }
     // **A stake driven into a wall is held by that wall**, and one stood on
@@ -8940,9 +9041,36 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         // nothing else** -- not a shoot, not another plant's top, not the
         // same kind of plant grown beside it one cell down. Asked first, so
         // the soil rules below are only ever the lower half's.
-        BLOCK_FIREWEED | BLOCK_CATTAIL | BLOCK_NETTLE | BLOCK_BRACKEN | BLOCK_ARUNDO if plant & PLANT_TOP != 0 => {
+        BLOCK_FIREWEED | BLOCK_CATTAIL | BLOCK_NETTLE | BLOCK_BRACKEN | BLOCK_ARUNDO | BLOCK_HIGH_GRASS
+            if plant & PLANT_TOP != 0 =>
+        {
             whole == block_kind(plant)
         }
+        // **High grass roots where the tuft does**: turf and bare earth.
+        BLOCK_HIGH_GRASS => matches!(ground, BLOCK_GRASS | BLOCK_DIRT) && full_floor,
+        // ---- the third round (`BLOCK_HIGH_GRASS`) ----
+        //
+        // **A hop bine hangs from a crown, a bough or more of the bine**, the
+        // hanging moss's rule: `ground` is the cell *above* it
+        // (`support_at`). Not from a roof: a bine is held by a tree.
+        BLOCK_HOP => is_canopy(ground) || is_branch(ground) || crate::wood::is_log(ground) || ground == BLOCK_HOP,
+        // Wormwood: the dry steppe's turf and bare ground, and sandy soil.
+        BLOCK_WORMWOOD => {
+            matches!(ground, BLOCK_GRASS | BLOCK_DIRT | BLOCK_DRY_TURF | BLOCK_SANDY_SOIL) && full_floor
+        }
+        // Horsetail: wet ground -- mud, clay, a bank's turf and earth, peat.
+        BLOCK_HORSETAIL => {
+            matches!(ground, BLOCK_MUD | BLOCK_CLAY | BLOCK_GRASS | BLOCK_DIRT | BLOCK_PEAT) && full_floor
+        }
+        // Cloudberry: the bog's peat and the tundra's thin turf and frozen
+        // ground.
+        BLOCK_CLOUDBERRY | BLOCK_CLOUDBERRY_BARE => {
+            (matches!(ground, BLOCK_PEAT | BLOCK_GRASS | BLOCK_DIRT) || ground == BLOCK_PERMAFROST) && full_floor
+        }
+        // Camelthorn: sand, sandy soil and the savanna's dry turf.
+        BLOCK_CAMELTHORN => matches!(ground, BLOCK_SAND | BLOCK_SANDY_SOIL | BLOCK_DRY_TURF | BLOCK_DIRT) && full_floor,
+        // Forest moss: a wood's turf and earth and its fallen needles' peat.
+        BLOCK_FOREST_MOSS => matches!(ground, BLOCK_GRASS | BLOCK_DIRT | BLOCK_PEAT | BLOCK_MUD) && full_floor,
         // Fireweed, nettle and bracken root in turf and bare earth, as the
         // meadow's own plants do.
         BLOCK_FIREWEED | BLOCK_NETTLE | BLOCK_BRACKEN => matches!(ground, BLOCK_GRASS | BLOCK_DIRT) && full_floor,
@@ -9393,6 +9521,12 @@ pub fn is_opaque(id: BlockId) -> bool {
         // поставить с блоком, то грань блока будет пустая". The light is
         // unchanged by this: a step's opacity still stops all of it.
         && !is_step(id)
+        // ...and **a pot of earth is a pot** (`BLOCK_PLANTER`): a round-
+        // bellied thing of clay narrower than its cell (`mesh`'s
+        // `plant_model::pot`). Called opaque, it hid the faces of the turf
+        // round it and the ground under it, and was drawn as the cube that
+        // made a player say "the pot is a block with a picture on it".
+        && block_kind(id) != BLOCK_PLANTER
 }
 
 /// Drawn with alpha blending rather than in the opaque pass -- you can
@@ -10133,6 +10267,8 @@ pub fn block_drop_count(id: BlockId) -> u8 {
         // One would make it grass that hurts; two is a reason to go to the
         // riverbank with a blade.
         BLOCK_NETTLE => 2,
+        // **A cell of hop bine is two strands**: see `BLOCK_HOP`.
+        BLOCK_HOP => 2,
         // **A cairn is the six stones it was piled from**, so taking one
         // apart to move it costs nothing but the walk.
         BLOCK_CAIRN => 6,

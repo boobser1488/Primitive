@@ -102,10 +102,28 @@ fn grid_of(quads: &[Quad], own_grid: bool) -> Vec3 {
 
 /// Everything wrong with one model, described so a person can find the box.
 pub(super) fn off_the_grid(name: &str, vertices: &[Vertex], own_grid: bool) -> Vec<String> {
-    let quads = quads(vertices);
-    let grid = grid_of(&quads, own_grid);
+    off_the_grid_quads(name, &quads(vertices), own_grid)
+}
+
+/// The same, of another player's figure: its corners in sixteenths and its
+/// picture in texels of the skin sheet (`player_model::SHEET_WIDTH`), which is
+/// a place in a picture and never whole cells of one.
+fn actor_quads(vertices: &[crate::net::remote_players::ActorVertex]) -> Vec<Quad> {
+    use crate::logic::player_model::{SHEET_HEIGHT, SHEET_WIDTH};
+    vertices
+        .chunks_exact(4)
+        .map(|quad| Quad {
+            corners: [0, 1, 2, 3].map(|k| Vec3::from(quad[k].position) * 16.0),
+            uv: [0, 1, 2, 3].map(|k| [quad[k].uv[0] * SHEET_WIDTH, quad[k].uv[1] * SHEET_HEIGHT]),
+            fine: true,
+        })
+        .collect()
+}
+
+fn off_the_grid_quads(name: &str, quads: &[Quad], own_grid: bool) -> Vec<String> {
+    let grid = grid_of(quads, own_grid);
     let mut found = Vec::new();
-    for quad in &quads {
+    for quad in quads {
         // **A sprite is a picture, not a box**: a flame over a hearth is two
         // crossed quads each wearing its whole picture, as grass is, and it
         // has no sixteenths to lay on a grid.
@@ -194,6 +212,37 @@ fn every_face_of_every_model_is_on_the_texel_grid_and_one_texel_to_a_sixteenth()
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         crate::logic::animal_model::build_bones(species, Vec3::ZERO, 0.0, &layers, (15, 0), &mut vertices, &mut indices);
         found.extend(off_the_grid(&format!("{} bones", species.name()), &vertices, true));
+    }
+    report(found);
+}
+
+/// **Another player is voxels too**: every box of the figure on the texel
+/// grid, a texel to a sixteenth, bare and dressed and in every skin.
+///
+/// The player was the one model left out of this test, because it was built
+/// on a grid of thirty-seconds of its own height -- nine tenths of a
+/// sixteenth -- tied to the layout of its skin. Measured in sixteenths now
+/// (`player_model::TALL`), the figure is held to the same rule as every
+/// animal: its own grid, since a person is never anywhere in particular.
+#[test]
+fn every_face_of_a_player_is_on_the_texel_grid_and_one_texel_to_a_sixteenth() {
+    use crate::logic::player_model::{append, Pose, SKINS};
+    use primitive_shared::equipment::Slot;
+    use primitive_shared::types::{BLOCK_IRON_BOOTS, BLOCK_IRON_CUIRASS, BLOCK_IRON_GREAVES, BLOCK_IRON_HELM, BLOCK_RUCKSACK};
+    let mut dressed = primitive_shared::protocol::Outfit::BARE;
+    for block in [BLOCK_IRON_HELM, BLOCK_IRON_CUIRASS, BLOCK_IRON_GREAVES, BLOCK_IRON_BOOTS] {
+        let slot = primitive_shared::equipment::slot_of(block).expect("a garment");
+        dressed.worn[slot.index()] = block;
+    }
+    dressed.worn[Slot::Back.index()] = BLOCK_RUCKSACK;
+    let mut found = Vec::new();
+    for skin in 0..SKINS as u8 {
+        for (what, outfit) in [("bare", primitive_shared::protocol::Outfit::BARE), ("dressed", dressed)] {
+            let pose = Pose { skin, outfit, ..Pose::default() };
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            append(&pose, Vec3::ZERO, [1.0; 3], &mut vertices, &mut indices);
+            found.extend(off_the_grid_quads(&format!("a {what} player in skin {skin}"), &actor_quads(&vertices), true));
+        }
     }
     report(found);
 }

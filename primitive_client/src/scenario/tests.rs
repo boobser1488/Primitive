@@ -1053,7 +1053,12 @@ fn turf_is_mown_then_peels_to_earth_and_the_earth_comes_away_in_quarters() {
                 s.input.breaking = true;
             }
             seen.push(now);
-            tops.push(s.drawn_bounds(cell, cell).map(|(_, hi)| hi[1]));
+            // Not once the cell is air: what is drawn in it then is the lips
+            // of the turf round the hole (`mesh::TurfLip`), a sixteenth
+            // proud of each new cut, and their top is the meadow's.
+            if now != t::BLOCK_AIR {
+                tops.push(s.drawn_bounds(cell, cell).map(|(_, hi)| hi[1]));
+            }
             // Keep looking at what is left of it as it sinks.
             s.look_at(glam::DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.2, cell.2 as f64 + 0.5));
         }
@@ -5885,6 +5890,94 @@ fn on_glass_the_dig_up_button_is_there_only_at_a_plant_is_pressed_where_it_is_dr
     assert!(!touch.layout().buttons[slot].shown, "the dig-up button stayed after the plant was gone");
     assert_eq!(s.block((fern.0, fern.1 - 1, fern.2)).map(t::block_kind), Some(t::BLOCK_GRASS), "the held button went on into the turf");
     no_corrections(&s);
+}
+
+/// **The third round of plants, for two players**: high grass breaks as one
+/// plant and pays one strand, a bine of hop comes down when its leaf does, a
+/// cloudberry is picked and stays a plant, and a knife cuts camelthorn
+/// without the thorns -- each seen the same by the one who did not do it.
+#[test]
+fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_same() {
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let grass = (x0 + 2, g + 1, z);
+    let berry = (x0 + 2, g + 1, z + 2);
+    let thorn = (x0 + 4, g + 1, z + 2);
+    let leaf = (x0 + 4, g + 5, z - 2);
+    for (x, _, zz) in [grass, berry, thorn] {
+        host.server().place_block(x, g, zz, t::BLOCK_GRASS);
+    }
+    host.server().place_block(thorn.0, g, thorn.2, t::BLOCK_SAND);
+    host.server().place_block(grass.0, grass.1, grass.2, t::BLOCK_HIGH_GRASS);
+    host.server().place_block(grass.0, grass.1 + 1, grass.2, t::BLOCK_HIGH_GRASS | t::PLANT_TOP);
+    host.server().place_block(berry.0, berry.1, berry.2, t::BLOCK_CLOUDBERRY);
+    host.server().place_block(thorn.0, thorn.1, thorn.2, t::BLOCK_CAMELTHORN);
+    host.server().place_block(leaf.0, leaf.1, leaf.2, t::BLOCK_LEAVES);
+    for y in leaf.1 - 3..leaf.1 {
+        host.server().place_block(leaf.0, y, leaf.2, t::BLOCK_HOP);
+    }
+    // Beside each plant in turn, inside the reach a drop is picked up from.
+    host.stand_at(feet_on(x0 + 1, z));
+    friend.stand_at(feet_on(x0 + 6, z + 1));
+    let hop_low = (leaf.0, leaf.1 - 3, leaf.2);
+    assert!(
+        host.until_both(&mut friend, 8.0, |h, f| {
+            [h, f].iter().all(|p| p.block(berry) == Some(t::BLOCK_CLOUDBERRY) && p.block(hop_low) == Some(t::BLOCK_HOP))
+        }),
+        "the plants never reached both players"
+    );
+
+    // The host pulls the high grass up by its lower half: both halves go,
+    // for both, and one strand comes of it.
+    let fibre_before = host.inventory.count(t::BLOCK_FIBER);
+    host.look_at(plant_point(grass, t::BLOCK_HIGH_GRASS));
+    host.input.breaking = true;
+    let gone = host.until_both(&mut friend, 6.0, |h, _| h.block(grass) == Some(t::BLOCK_AIR));
+    host.input.breaking = false;
+    assert!(gone, "the host never pulled the high grass up");
+    let top = (grass.0, grass.1 + 1, grass.2);
+    assert!(
+        host.until_both(&mut friend, 3.0, |h, f| [h, f].iter().all(|p| p.block(grass) == Some(t::BLOCK_AIR) && p.block(top) == Some(t::BLOCK_AIR))),
+        "half a high grass was left standing: host {:?}, friend {:?}",
+        host.block(top),
+        friend.block(top)
+    );
+    assert!(
+        host.until_both(&mut friend, 4.0, |h, _| h.inventory.count(t::BLOCK_FIBER) == fibre_before + 1),
+        "high grass paid {} strands, not one",
+        host.inventory.count(t::BLOCK_FIBER) - fibre_before
+    );
+
+    // The host picks the cloudberry: the plant stays, bare, for both.
+    host.stand_at(feet_on(x0 + 1, z + 2));
+    host.look_at(plant_point(berry, t::BLOCK_CLOUDBERRY));
+    host.input.breaking = true;
+    let picked = host.until_both(&mut friend, 6.0, |h, _| h.block(berry) == Some(t::BLOCK_CLOUDBERRY_BARE));
+    host.input.breaking = false;
+    assert!(picked, "the host never picked the cloudberry: {:?}", host.block(berry));
+    assert!(
+        host.until_both(&mut friend, 3.0, |_, f| f.block(berry) == Some(t::BLOCK_CLOUDBERRY_BARE)),
+        "the friend never saw the cloudberry picked"
+    );
+    assert!(host.until_both(&mut friend, 4.0, |h, _| h.inventory.count(t::BLOCK_CLOUDBERRIES) > 0), "no cloudberries in the pack");
+
+    // The friend breaks the leaf the hop hangs from: the whole bine comes
+    // down, and the host sees it go.
+    friend.stand_at(feet_on(leaf.0, leaf.2 + 2));
+    friend.look_at_face(leaf, (0, 0, 1));
+    friend.input.breaking = true;
+    let leaf_gone = friend.until_both(&mut host, 8.0, |f, _| f.block(leaf) == Some(t::BLOCK_AIR));
+    friend.input.breaking = false;
+    assert!(leaf_gone, "the friend never broke the leaf");
+    assert!(
+        host.until_both(&mut friend, 3.0, |h, f| (leaf.1 - 3..leaf.1)
+            .all(|y| h.block((leaf.0, y, leaf.2)) == Some(t::BLOCK_AIR) && f.block((leaf.0, y, leaf.2)) == Some(t::BLOCK_AIR))),
+        "the bine was left hanging from nothing: host {:?}",
+        (leaf.1 - 3..leaf.1).map(|y| host.block((leaf.0, y, leaf.2))).collect::<Vec<_>>()
+    );
 }
 
 #[test]

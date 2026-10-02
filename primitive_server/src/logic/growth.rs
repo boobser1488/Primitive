@@ -388,7 +388,13 @@ pub fn fruit_sets_above_c(block: BlockId) -> Option<f32> {
     // ...and the dog rose, picked: its hips set with the berries' summer.
     if matches!(
         block_kind(block),
-        BLOCK_BILBERRY_BARE | BLOCK_STRAWBERRY_BARE | BLOCK_BARE_BUSH | primitive_shared::types::BLOCK_ROSEHIP_BARE
+        BLOCK_BILBERRY_BARE
+            | BLOCK_STRAWBERRY_BARE
+            | BLOCK_BARE_BUSH
+            | primitive_shared::types::BLOCK_ROSEHIP_BARE
+            // ...and the cloudberry, whose whole point is the north's short
+            // summer (`types::BLOCK_CLOUDBERRY`).
+            | primitive_shared::types::BLOCK_CLOUDBERRY_BARE
     ) {
         return Some(FRUIT_SET_C);
     }
@@ -529,6 +535,8 @@ fn ripening_seconds(block: BlockId) -> Option<f32> {
         BLOCK_BILBERRY_BARE | BLOCK_STRAWBERRY_BARE => REGROW_SECONDS,
         // ...and the dog rose, on the bush's clock.
         primitive_shared::types::BLOCK_ROSEHIP_BARE => REGROW_SECONDS,
+        // ...and the cloudberry.
+        primitive_shared::types::BLOCK_CLOUDBERRY_BARE => REGROW_SECONDS,
         // **A mussel is the slowest thing that comes back here**, and it is
         // the bush's clock multiplied rather than a number of its own, so
         // that the property which has to hold -- a mussel comes back slower
@@ -1554,8 +1562,19 @@ fn offspring(here: BlockId) -> Option<(BlockId, Wants)> {
         BLOCK_FERN => (BLOCK_FERN, Wants::Shade),
         BLOCK_BILBERRY | BLOCK_BILBERRY_BARE => (BLOCK_BILBERRY_BARE, Wants::Shade),
         BLOCK_BRACKEN => (plant_shoot(BLOCK_BRACKEN), Wants::Either),
-        kind @ (BLOCK_FIREWEED | BLOCK_NETTLE | BLOCK_CATTAIL | primitive_shared::types::BLOCK_ARUNDO) => {
-            (plant_shoot(kind), Wants::Open)
+        kind @ (BLOCK_FIREWEED
+        | BLOCK_NETTLE
+        | BLOCK_CATTAIL
+        | primitive_shared::types::BLOCK_ARUNDO
+        | primitive_shared::types::BLOCK_HIGH_GRASS) => (plant_shoot(kind), Wants::Open),
+        // The third round spreads as the herbs do: in the open, each on the
+        // ground `can_grow_on` gives it -- the steppe's, the stream's, the
+        // desert's, the bog's.
+        kind @ (primitive_shared::types::BLOCK_WORMWOOD
+        | primitive_shared::types::BLOCK_HORSETAIL
+        | primitive_shared::types::BLOCK_CAMELTHORN) => (kind, Wants::Open),
+        primitive_shared::types::BLOCK_CLOUDBERRY | primitive_shared::types::BLOCK_CLOUDBERRY_BARE => {
+            (primitive_shared::types::BLOCK_CLOUDBERRY_BARE, Wants::Open)
         }
         _ => return None,
     })
@@ -1564,7 +1583,8 @@ fn offspring(here: BlockId) -> Option<(BlockId, Wants)> {
 /// The ground cover that thins only by the crowd, not by its kind: grass,
 /// flowers and ferns are what a patch is made of. See `KIN`.
 fn is_ground_cover(id: BlockId) -> bool {
-    matches!(block_kind(id), BLOCK_TALL_GRASS | BLOCK_DRY_GRASS | BLOCK_FERN) || primitive_shared::types::is_flower(id)
+    matches!(block_kind(id), BLOCK_TALL_GRASS | BLOCK_DRY_GRASS | BLOCK_FERN | primitive_shared::types::BLOCK_HIGH_GRASS)
+        || primitive_shared::types::is_flower(id)
 }
 
 /// One plant for the `KIN` count, whichever state it is in.
@@ -1573,6 +1593,7 @@ fn kin_of(id: BlockId) -> BlockId {
         BLOCK_BILBERRY_BARE => BLOCK_BILBERRY,
         BLOCK_STRAWBERRY_BARE => BLOCK_STRAWBERRY,
         primitive_shared::types::BLOCK_ROSEHIP_BARE => primitive_shared::types::BLOCK_ROSEHIP_BUSH,
+        primitive_shared::types::BLOCK_CLOUDBERRY_BARE => primitive_shared::types::BLOCK_CLOUDBERRY,
         kind => kind,
     }
 }
@@ -1726,6 +1747,7 @@ fn frost_takes_the_berries(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) ->
         BLOCK_BERRY_BUSH => BLOCK_BARE_BUSH,
         BLOCK_BILBERRY => BLOCK_BILBERRY_BARE,
         BLOCK_STRAWBERRY => BLOCK_STRAWBERRY_BARE,
+        primitive_shared::types::BLOCK_CLOUDBERRY => primitive_shared::types::BLOCK_CLOUDBERRY_BARE,
         // **Not the dog rose.** Its hips hang on through the frost -- they
         // are sweeter after one -- and that is the whole of what the bush is
         // for: the one fruit a winter walk can still find

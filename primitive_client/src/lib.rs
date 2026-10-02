@@ -1277,6 +1277,41 @@ fn run(
         }
     }
 
+    // Dev affordance: `PRIMITIVE_ORBIT=<seed>[,<size>[,<lat>,<lon>]]` opens
+    // straight onto the view from orbit of that planet (`small`, `medium`,
+    // `large` or `earth`; medium if left out), with the mark at the place
+    // if one is given. **For the reason every hook here has one: a phone
+    // cannot be driven**, and this screen is otherwise three taps and a
+    // typed name deep. With `PRIMITIVE_SHOT` it is a picture of the real
+    // renderer drawing the globe, unattended. Its LAND and ANYWHERE belong
+    // to no world in the list and do nothing.
+    if let Ok(raw) = std::env::var("PRIMITIVE_ORBIT") {
+        let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+        let seed = parts.first().and_then(|s| s.parse::<u32>().ok()).unwrap_or(1337);
+        let size = parts
+            .get(1)
+            .and_then(|s| primitive_shared::worldgen::PlanetSize::parse(s))
+            .unwrap_or(primitive_shared::worldgen::PlanetSize::Medium);
+        let mut orbit = ui::orbit::Orbit::new(
+            usize::MAX,
+            seed,
+            primitive_shared::worldgen::Preset::Normal,
+            primitive_shared::worldgen::Zone::Temperate,
+            size,
+        );
+        if let (Some(lat), Some(lon)) =
+            (parts.get(2).and_then(|s| s.parse::<f32>().ok()), parts.get(3).and_then(|s| s.parse::<f32>().ok()))
+        {
+            orbit.picked = Some((lat, lon));
+            orbit.view.longitude = lon;
+            orbit.view.latitude = lat.clamp(-60.0, 60.0);
+            orbit.hold_still();
+        }
+        println!("[orbit] seed {seed}, {size:?}");
+        menu.orbit = Some(orbit);
+        menu.open(Screen::Orbit);
+    }
+
     // Dev affordance: `PRIMITIVE_AUTOCONNECT=<host:port>` joins a server
     // straight away, the way `PRIMITIVE_AUTOSTART` opens a world.
     //
@@ -1422,11 +1457,53 @@ fn run(
                     Action::PlayWorld(index) => {
                         if pending_connect.is_none() {
                             if let Some(world) = worlds.get(index).cloned() {
+                                // **A planet forms over its own load**: its
+                                // overview read on a thread while the server
+                                // starts and the first chunks arrive, drawn
+                                // turning behind the bar (`orbit::paint_loading`),
+                                // with the landing marked if it was chosen.
+                                if world.scale == primitive_shared::worldgen::Scale::Planet
+                                    && world.preset != primitive_shared::worldgen::Preset::Test
+                                {
+                                    let mut orbit = ui::orbit::Orbit::new(
+                                        index,
+                                        world.seed.unwrap_or(settings.singleplayer_seed),
+                                        world.preset,
+                                        world.zone,
+                                        world.planet,
+                                    );
+                                    orbit.picked = world.landing.map(|(lat, lon)| (lat as f32, lon as f32));
+                                    menu.orbit = Some(orbit);
+                                }
                                 menu.begin_connecting(world.name.clone());
                                 last_attempt = Attempt::Singleplayer(index);
                                 worlds.mark_played(index);
                                 pending_connect =
                                     Some(spawn_singleplayer(&runtime, &settings, world));
+                            }
+                        }
+                    }
+
+                    // **The landing, chosen from orbit, written before the
+                    // world is first played** -- it is where the world is
+                    // cut from the planet, so it can never change after
+                    // (`WorldGen::landed_at`) -- and then the world played,
+                    // as PLAY would. ANYWHERE writes nothing, and the zone's
+                    // own search lands it.
+                    Action::Land(index) | Action::LandAnywhere(index) => {
+                        if let (Action::Land(_), Some((latitude, longitude))) =
+                            (&action, menu.orbit.as_ref().and_then(|orbit| orbit.picked))
+                        {
+                            if let Err(e) = worlds.set_landing(index, (f64::from(latitude), f64::from(longitude))) {
+                                eprintln!("could not write the world's landing: {e}");
+                            }
+                        }
+                        if pending_connect.is_none() {
+                            if let Some(world) = worlds.get(index).cloned() {
+                                menu.begin_connecting(world.name.clone());
+                                last_attempt = Attempt::Singleplayer(index);
+                                worlds.mark_played(index);
+                                pending_connect = Some(spawn_singleplayer(&runtime, &settings, world));
                             }
                         }
                     }
@@ -1439,6 +1516,16 @@ fn run(
                         // started it on. In place, so no row moves under
                         // the selection: see `Worlds::refresh_facts`.
                         worlds.refresh_facts();
+                    }
+
+                    // **The form opens on a name, and the die rolls
+                    // another**, in the player's own alphabet: see
+                    // `placenames::world_name` and the name row in
+                    // `Menu::build_into`. Here because the menu does not
+                    // know the language until it draws.
+                    Action::NewWorld | Action::RollName => {
+                        let roll = u64::from(ui::menu::random_seed()) << 32 | u64::from(ui::menu::random_seed());
+                        menu.name_input.set_text(primitive_shared::placenames::world_name(roll, settings.language.tongue()));
                     }
 
                     Action::CreateWorld => {
@@ -1460,6 +1547,25 @@ fn run(
                                 menu.world_selected = index;
                                 menu.screen = Screen::Worlds;
                                 menu.notice = Some((format!("created {name}").into(), true));
+                                // **A planet is looked at before it is
+                                // landed on**: the view from orbit, its
+                                // overview read on a thread of its own
+                                // while the globe forms (`ui::orbit`). Any
+                                // other kind of world has no globe to show
+                                // and goes back to the list as it always
+                                // did.
+                                if menu.world_scale == primitive_shared::worldgen::Scale::Planet
+                                    && menu.world_preset != primitive_shared::worldgen::Preset::Test
+                                {
+                                    menu.orbit = Some(ui::orbit::Orbit::new(
+                                        index,
+                                        seed,
+                                        menu.world_preset,
+                                        menu.world_zone,
+                                        menu.world_planet,
+                                    ));
+                                    menu.open(Screen::Orbit);
+                                }
                             }
                             Err(reason) => {
                                 // Stay on the form: the player has just
@@ -1549,6 +1655,13 @@ fn run(
                     Action::Tweak(setting, delta) => {
                         setting.step(&mut settings, delta);
                         settings_dirty = true;
+                        // A new skin is everybody else's to see at once, not
+                        // at the next join.
+                        if setting == ui::menu::Setting::Skin {
+                            if let Some(handle) = net.as_ref() {
+                                handle.send(ClientMessage::SetSkin { skin: settings.chosen_skin() });
+                            }
+                        }
                         apply_settings(
                             &settings,
                             &mut graphics,
@@ -2158,7 +2271,11 @@ fn run(
                                         welcome.zone,
                                         welcome.scale,
                                         welcome.planet.unwrap_or_default(),
-                                    );
+                                    )
+                                    // ...and where it was landed from
+                                    // orbit, or the client's world is cut
+                                    // from another place on the planet.
+                                    .landed_at_if(welcome.landing);
                                     // The mesher colours foliage from
                                     // the same generator, so it has to
                                     // learn the new seed before the
@@ -2174,7 +2291,8 @@ fn run(
                                             welcome.zone,
                                             welcome.scale,
                                             welcome.planet.unwrap_or_default(),
-                                        ),
+                                        )
+                                        .landed_at_if(welcome.landing),
                                     );
                                     sky = Sky::new(welcome.time_of_day, welcome.day_length_seconds);
                                     sky.on_time_sync(welcome.time_of_day, welcome.world_days);
@@ -2271,6 +2389,10 @@ fn run(
                                     // Where the date line is, from the generator
                                     // just built: see `NetworkHandle::wrap`.
                                     handle.wrap = worldgen.wrap();
+                                    // The skin everybody else is to draw this
+                                    // player in, first thing: the server keeps
+                                    // none between sessions.
+                                    handle.send(ClientMessage::SetSkin { skin: settings.chosen_skin() });
                                     net = Some(handle);
                                     grab_cursor(&window, &mut input);
                                 }
@@ -2461,6 +2583,11 @@ fn run(
                         // there is nobody standing behind the menu
                         // holding anything, and nothing is raining on
                         // them. Every mesh field defaults to `None`.
+                        // ...except the player themselves, while their skin
+                        // is being chosen (`ui::menu::Screen::Skin`).
+                        let preview = (menu.screen == ui::menu::Screen::Skin).then(|| {
+                            dynamic.skin_preview(&mut graphics, settings.chosen_skin(), frame::scene::preview_age(), &camera, render_origin)
+                        });
                         graphics.render(
                             frame,
                             &camera,
@@ -2468,6 +2595,7 @@ fn run(
                             &Scene {
                                 hotbar: &ui_vertices,
                                 ui_changed: ui_rebuilt,
+                                actor_mesh: preview,
                                 ..Default::default()
                             },
                         );
@@ -2921,6 +3049,9 @@ fn run(
                         world_ready = true;
                         world_ready_since = Some(Instant::now());
                         println!("world ready -- spawning");
+                        // The planet the load was drawn over is done with:
+                        // let its overview go, and its thread with it.
+                        menu.orbit = None;
 
                         // **`PRIMITIVE_CHAT_SEND=<line>` says one line
                         // to the server the moment the world is there.**
@@ -3198,6 +3329,7 @@ fn run(
                             net,
                             &player,
                             &camera,
+                            now,
                             now,
                             player_update_interval,
                             &mut last_player_update_sent,
@@ -3645,6 +3777,8 @@ fn run(
                         &mut dirty_set,
                         &mut chunk_versions,
                         &mut dynamic,
+                        (paused && menu.screen == ui::menu::Screen::Skin)
+                            .then(|| (settings.chosen_skin(), frame::scene::preview_age())),
                     );
 
                     // Everything above was this frame's own work; what
@@ -5343,6 +5477,10 @@ fn maybe_send_transform(
     player: &Player,
     camera: &Camera,
     now: Instant,
+    // When the place being sent was true on the clock the body moves by --
+    // the frame's own, which in the game is `now` and in a scenario is the
+    // frame counter while `now` keeps the wall (see `Scenario::frame`).
+    taken_at: Instant,
     interval: Duration,
     last_sent_at: &mut Instant,
     last_sent_transform: &mut Option<(glam::DVec3, f32, f32)>,
@@ -5361,7 +5499,7 @@ fn maybe_send_transform(
         }
     }
 
-    *sequence = sequence.wrapping_add(1);
+    *sequence = stamp_transform(*sequence, taken_at);
     net.send(ClientMessage::UpdateTransform {
         x: current.0.x,
         y: current.0.y,
@@ -5374,6 +5512,25 @@ fn maybe_send_transform(
     debug_stats.network_messages_out_this_second += 1;
     *last_sent_at = now;
     *last_sent_transform = Some(current);
+}
+
+/// **The clock a transform is stamped with**: milliseconds since this
+/// process first asked, never less than one more than the last stamp
+/// (`UpdateTransform::sequence`).
+///
+/// What another screen plays the walk back on (`PlayerState::moved_at`),
+/// and still the strictly increasing number the anti-cheat refuses a replay
+/// by. It was a counter, which said that a transform came after the last
+/// and not when -- and a walk sampled every 50 to 67 ms by one clock and
+/// every 50 by the server's played back as a figure that stopped and
+/// lurched (`remote_players::PLAYBACK_MARGIN_MS`).
+pub(crate) fn stamp_transform(last: u32, now: Instant) -> u32 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(|| now);
+    let ms = now.saturating_duration_since(epoch).as_millis() as u32;
+    // From one, so a stamp is never the zero that means "the server's
+    // tick" to a watcher (`remote_players::Timeline::moment`).
+    ms.max(1).max(last.wrapping_add(1))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8343,6 +8500,7 @@ fn apply_settings(
     // the comment above gives: both rebuild the terrain pipelines, and two
     // changes applied in one pass should cost one rebuild rather than two.
     graphics.set_block_shade(settings.block_shade);
+    graphics.set_ground_variation(settings.ground_variation);
     graphics.set_shadows(settings.shadows);
     graphics.set_shadow_distance(settings.shadow_distance);
     graphics.set_plant_shadows(settings.plant_shadows);

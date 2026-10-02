@@ -267,30 +267,6 @@ fn what_the_planet_looks_like() {
     }
 }
 
-/// The colour a biome is drawn in on the map from above.
-fn colour(biome: Biome) -> [u8; 3] {
-    match biome {
-        Biome::Ocean => [38, 74, 130],
-        Biome::River => [58, 104, 168],
-        Biome::Beach => [222, 210, 160],
-        Biome::Desert => [226, 196, 120],
-        Biome::Savanna => [184, 170, 82],
-        Biome::Plains => [128, 170, 86],
-        Biome::Steppe => [170, 172, 96],
-        Biome::Hills => [110, 154, 80],
-        Biome::Forest => [54, 116, 50],
-        Biome::BirchForest => [86, 140, 74],
-        Biome::DeadForest => [140, 120, 92],
-        Biome::Swamp => [70, 104, 70],
-        Biome::Bog => [92, 96, 70],
-        Biome::Taiga => [52, 92, 72],
-        Biome::Tundra => [160, 164, 150],
-        Biome::Mountains => [130, 124, 116],
-        Biome::SnowyPeaks => [236, 240, 244],
-        Biome::IceSheet => [214, 230, 246],
-    }
-}
-
 /// **The whole planet from above, off `planet_overview` alone**: a degree a
 /// cell, the biome's colour shaded by the height, the sea darker with depth;
 /// then the temperature and the rainfall the same way. One map a size of
@@ -311,14 +287,8 @@ fn the_planet_from_above() {
         for row in 0..map.rows {
             for column in 0..map.columns {
                 let cell = map.at(column, row);
-                let [r, g, b] = colour(cell.biome);
-                let light = if cell.land {
-                    0.75 + 0.5 * ((cell.height - SEA_LEVEL) as f32 / 120.0).clamp(0.0, 1.0)
-                } else {
-                    0.5 + 0.5 * ((cell.height - (SEA_LEVEL - 40)) as f32 / 40.0).clamp(0.0, 1.0)
-                };
-                let shade = |c: u8| (f32::from(c) * light).clamp(0.0, 255.0) as u8;
-                biomes.put_pixel(column as u32, row as u32, image::Rgb([shade(r), shade(g), shade(b)]));
+                // One palette for every picture of the planet (`worldgen::overview_colour`).
+                biomes.put_pixel(column as u32, row as u32, image::Rgb(primitive_shared::worldgen::overview_colour(cell)));
                 let t = (cell.temperature * 255.0) as u8;
                 climate.put_pixel(column as u32, row as u32, image::Rgb([t, 60, 255 - t]));
                 let w = (cell.rainfall * 255.0) as u8;

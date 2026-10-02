@@ -1,0 +1,422 @@
+//! **The meadow, the forest floors, the water's edge and the steppe at eye
+//! level, and every plant up close**, photographed through the real terrain
+//! shader -- one tool for the before and the after of the plant shapes, the
+//! tall grass, the five new plants and the forest floor.
+//!
+//! ```text
+//! GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=before DRAW_SCENE_PASS_TIMING=40 \
+//!     cargo test --release -p primitive_client --lib \
+//!     what_the_plants_look_like -- --ignored --nocapture
+//! ```
+//!
+//! **Before and after are two binaries here, on purpose**, which is the
+//! comparison `flora_repro` argues against -- and the reason it is right this
+//! time is that what changed *is* the binary: the shapes are drawn by the
+//! mesher and what grows where is the generator, and neither can be taken
+//! back by hand out of one process the way a plant can be cut out of a chunk.
+//! So the file names carry `PLANTS_REPRO_TAG` and the lines it prints carry
+//! the numbers the two runs are compared on: the triangles a scene sends and
+//! the share of open turf a player can see bare.
+//!
+//! The plants up close are asked for **by name** (`block_name`), so the
+//! same file builds against a world that has not got them yet and draws an
+//! empty place where they will stand.
+//!
+//! With `DRAW_SCENE_PASS_TIMING=<repeats>` set, every scene also prints what
+//! its opaque and cut-out passes cost (`offscreen_repro::draw_scene`).
+//!
+//! **Give `GPU_REPRO_DIR` an absolute directory**: a test runs in the crate's
+//! own directory, and a relative one lands there.
+
+use super::*;
+use crate::engine::meadow::Density;
+use crate::engine::mesh::{build_mesh, MeshBuffers, Neighbourhood};
+use crate::engine::sky::Sky;
+use crate::logic::chunk_manager::ChunkManager;
+use crate::settings::ClientSettings;
+use glam::Vec3;
+use primitive_shared::lighting::LightMap;
+use primitive_shared::season::Season;
+use primitive_shared::types::{
+    block_kind, block_name, is_branch, is_canopy, is_cross, is_flat, is_leafy, is_liquid, is_palm_crown, BlockId,
+    Chunk, BLOCK_AIR, BLOCK_DIRT, BLOCK_GRASS, BLOCK_STONE, BLOCK_WATER, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z,
+    CHUNK_VOLUME,
+};
+use primitive_shared::worldgen::{Biome, Preset, Scale, WorldGen, Zone};
+
+const SIZE: (u32, u32) = (1280, 720);
+/// Chunks either side of the middle one.
+const HALF: i32 = 3;
+
+fn settings() -> ClientSettings {
+    let mut settings = ClientSettings { fov_degrees: 75.0, anisotropy: 16, ..ClientSettings::default() };
+    settings.grass_density = Density::default();
+    settings.sanitize();
+    settings
+}
+
+/// The middle of the largest, flattest patch of this biome near the world's
+/// zero (`flora_repro::find`'s rule).
+fn find(generator: &WorldGen, wanted: Biome) -> Option<(i32, i32)> {
+    let mut best: Option<((usize, i32), (i32, i32))> = None;
+    for gz in (-3000..3000).step_by(128) {
+        for gx in (-3000..3000).step_by(128) {
+            if generator.biome_at(gx, gz) != wanted {
+                continue;
+            }
+            let (mut count, mut low, mut high) = (0usize, i32::MAX, i32::MIN);
+            for dz in (-48..=48).step_by(12) {
+                for dx in (-48..=48).step_by(12) {
+                    count += usize::from(generator.biome_at(gx + dx, gz + dz) == wanted);
+                    let h = generator.height_at(gx + dx, gz + dz);
+                    (low, high) = (low.min(h), high.max(h));
+                }
+            }
+            let key = (count, -(high - low));
+            if best.is_none_or(|(held, _)| key > held) {
+                best = Some((key, (gx, gz)));
+            }
+        }
+    }
+    best.map(|(_, at)| at)
+}
+
+fn generate(generator: &WorldGen, at: (i32, i32)) -> Vec<Chunk> {
+    let (cx, cz) = (at.0.div_euclid(CHUNK_SIZE_X as i32), at.1.div_euclid(CHUNK_SIZE_Z as i32));
+    (-HALF..=HALF)
+        .flat_map(|dz| (-HALF..=HALF).map(move |dx| ChunkPos::new(cx + dx, cz + dz)))
+        .map(|pos| generator.generate_chunk(pos))
+        .collect()
+}
+
+fn manager(chunks: &[Chunk]) -> ChunkManager {
+    let mut manager = ChunkManager::new(128);
+    for chunk in chunks {
+        manager.insert(Chunk { pos: chunk.pos, blocks: chunk.blocks.clone() });
+    }
+    manager
+}
+
+fn meshes(textures: &TextureManager, generator: &WorldGen, chunks: &[Chunk], season: Season) -> Vec<(ChunkPos, MeshBuffers)> {
+    let positions: Vec<ChunkPos> = chunks.iter().map(|chunk| chunk.pos).collect();
+    let blocks = manager(chunks);
+    let mut light = LightMap::new();
+    for &pos in &positions {
+        light.load_chunk(&blocks, pos);
+    }
+    let layers = textures.face_layers();
+    positions
+        .iter()
+        .map(|&pos| {
+            let mut cache = Box::<Neighbourhood>::default();
+            cache.fill(pos, &blocks, &light);
+            cache.grow_blades(Density::default());
+            cache.in_season(season);
+            let mut out = MeshBuffers::default();
+            build_mesh(pos, &cache, &layers, generator, &mut out);
+            (pos, out)
+        })
+        .collect()
+}
+
+fn ground(blocks: &[BlockId], x: usize, z: usize) -> Option<usize> {
+    (1..CHUNK_SIZE_Y).rev().find(|&y| {
+        let b = blocks[Chunk::index(x, y, z)];
+        b != BLOCK_AIR && !is_cross(b) && !is_flat(b) && !is_leafy(b) && !is_branch(b) && !is_liquid(b)
+    })
+}
+
+/// A column of the patch to stand in, shaded or open as asked, with a
+/// clear look north along the floor; with `water`, one with water in that
+/// look -- the edge of a river or a pool.
+fn stand(chunks: &[Chunk], shaded: bool, water: bool) -> Option<Vec3> {
+    let clear = |b: BlockId| b == BLOCK_AIR || is_cross(b) || is_flat(b);
+    let side = 2 * HALF + 1;
+    let origin = chunks[0].pos;
+    // The whole patch as one map of columns, the middle chunk's first: the
+    // look north may cross a chunk's edge, and a river bank is not always in
+    // the middle chunk.
+    let at = |gx: i32, y: usize, gz: i32| -> BlockId {
+        let (cx, cz) = (gx.div_euclid(16) - origin.x, gz.div_euclid(16) - origin.z);
+        if !(0..side).contains(&cx) || !(0..side).contains(&cz) {
+            return BLOCK_AIR;
+        }
+        chunks[(cz * side + cx) as usize].blocks[Chunk::index(gx.rem_euclid(16) as usize, y, gz.rem_euclid(16) as usize)]
+    };
+    let column_ground = |gx: i32, gz: i32| -> Option<usize> {
+        (1..CHUNK_SIZE_Y).rev().find(|&y| {
+            let b = at(gx, y, gz);
+            b != BLOCK_AIR && !is_cross(b) && !is_flat(b) && !is_leafy(b) && !is_branch(b) && !is_liquid(b)
+        })
+    };
+    let middle = chunks[chunks.len() / 2].pos;
+    let (mx, mz) = (middle.x * 16 + 8, middle.z * 16 + 8);
+    let mut spots: Vec<(i32, i32)> = (-40..=40).flat_map(|dz| (-40..=40).map(move |dx| (mx + dx, mz + dz))).collect();
+    spots.sort_by_key(|&(x, z)| (x - mx).abs() + (z - mz).abs());
+    spots.into_iter().find_map(|(x, z)| {
+        let g = column_ground(x, z)?;
+        if g + 4 >= CHUNK_SIZE_Y {
+            return None;
+        }
+        let shade = (g + 2..(g + 29).min(CHUNK_SIZE_Y)).any(|y| {
+            let b = at(x, y, z);
+            is_canopy(b) && !is_palm_crown(b)
+        });
+        if shade != shaded || !(1..=2).all(|dy| clear(at(x, g + dy, z))) {
+            return None;
+        }
+        // A clear look north at eye height: the first five cells and the
+        // cells either side of the first two, so the camera is not pressed
+        // against a trunk.
+        if !(1..=5).all(|k| clear(at(x, g + 2, z - k)) && clear(at(x, g + 3, z - k))) {
+            return None;
+        }
+        if !(1..=2).all(|k| clear(at(x - 1, g + 2, z - k)) && clear(at(x + 1, g + 2, z - k))) {
+            return None;
+        }
+        let run = (1..=12).filter(|&k| clear(at(x, g + 2, z - k))).count();
+        let wet = (2..=9).any(|k| (g.saturating_sub(2)..=g + 1).any(|y| at(x, y, z - k) == BLOCK_WATER));
+        (run >= 10 && wet == water).then(|| Vec3::new(x as f32 + 0.5, g as f32 + 2.62, z as f32 + 0.5))
+    })
+}
+
+/// **Where the first "before" run stood**: the middle chunk only, a clear run
+/// north at eye height and nothing more asked. Kept so the "after" can be
+/// photographed from exactly where the "before" binary photographed --
+/// `PLANTS_REPRO_FIRST_EYES=1` -- since that binary cannot be asked again.
+fn first_stand(chunks: &[Chunk], shaded: bool, water: bool) -> Option<Vec3> {
+    let middle = &chunks[chunks.len() / 2];
+    let clear = |b: BlockId| b == BLOCK_AIR || is_cross(b) || is_flat(b);
+    let shaded_in = |blocks: &[BlockId], x: usize, g: usize, z: usize| {
+        (g + 2..(g + 29).min(CHUNK_SIZE_Y)).any(|y| {
+            let b = blocks[Chunk::index(x, y, z)];
+            is_canopy(b) && !is_palm_crown(b)
+        })
+    };
+    let mut spots: Vec<(usize, usize)> =
+        (1..CHUNK_SIZE_Z - 1).flat_map(|z| (1..CHUNK_SIZE_X - 1).map(move |x| (x, z))).collect();
+    spots.sort_by_key(|&(x, z)| (x as i32 - 8).abs() + (z as i32 - 12).abs());
+    spots.into_iter().find_map(|(x, z)| {
+        let blocks = &middle.blocks;
+        let g = ground(blocks, x, z)?;
+        if g + 3 >= CHUNK_SIZE_Y || shaded_in(blocks, x, g, z) != shaded {
+            return None;
+        }
+        if !(1..=2).all(|dy| clear(blocks[Chunk::index(x, g + dy, z)])) {
+            return None;
+        }
+        let run = (1..=10.min(z)).filter(|&k| clear(blocks[Chunk::index(x, g + 2, z - k)])).count();
+        let wet = (1..=8.min(z)).any(|k| (g.saturating_sub(2)..=g + 1).any(|y| blocks[Chunk::index(x, y, z - k)] == BLOCK_WATER));
+        (run >= 8 && wet == water)
+            .then(|| Vec3::new((middle.pos.x * 16) as f32 + x as f32 + 0.5, g as f32 + 2.62, (middle.pos.z * 16) as f32 + z as f32 + 0.5))
+    })
+}
+
+/// Of the turf a player could see the top of -- open ground with air or a
+/// plant over it -- the share with nothing standing on it, in the middle
+/// five chunks by five. What "the ground can't be seen" is measured by.
+fn bare_share(chunks: &[Chunk]) -> (f64, usize) {
+    let (mut bare, mut open) = (0usize, 0usize);
+    let side = 2 * HALF + 1;
+    for (i, chunk) in chunks.iter().enumerate() {
+        let (cx, cz) = (i as i32 % side, i as i32 / side);
+        if (cx - HALF).abs() > 2 || (cz - HALF).abs() > 2 {
+            continue;
+        }
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                let Some(g) = ground(&chunk.blocks, x, z) else { continue };
+                if g + 1 >= CHUNK_SIZE_Y || block_kind(chunk.blocks[Chunk::index(x, g, z)]) != BLOCK_GRASS {
+                    continue;
+                }
+                let over = chunk.blocks[Chunk::index(x, g + 1, z)];
+                if over == BLOCK_AIR {
+                    bare += 1;
+                    open += 1;
+                } else if is_cross(over) || is_flat(over) {
+                    open += 1;
+                }
+            }
+        }
+    }
+    (if open == 0 { 0.0 } else { bare as f64 / open as f64 }, open)
+}
+
+fn triangles(meshes: &[(ChunkPos, MeshBuffers)]) -> (usize, usize) {
+    meshes.iter().fold((0, 0), |(solid, rest), (_, m)| {
+        let total = m.indices.len() / 3;
+        let cut = (m.sprite_end as usize).saturating_sub(m.solid_index_count as usize) / 3;
+        (solid + total - cut, rest + cut)
+    })
+}
+
+/// A block by its name, or `None` in a build that does not have it yet.
+fn named(name: &str) -> Option<BlockId> {
+    (1..1024u16).find(|&id| block_name(id) == name)
+}
+
+/// Every plant asked for, on a lawn, in rows: the ground, then the plant,
+/// and the top half where the plant is two tall.
+fn lawn(rows: &[&[&str]]) -> Vec<Chunk> {
+    const GROUND: usize = 3;
+    let mut chunks = Vec::new();
+    for cz in -1..=1 {
+        for cx in -1..=1 {
+            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    blocks[Chunk::index(x, 0, z)] = BLOCK_STONE;
+                    blocks[Chunk::index(x, 1, z)] = BLOCK_DIRT;
+                    blocks[Chunk::index(x, 2, z)] = BLOCK_GRASS;
+                }
+            }
+            if (cx, cz) == (0, 0) {
+                for (r, row) in rows.iter().enumerate() {
+                    let z = 4 + 3 * r;
+                    for (i, name) in row.iter().enumerate() {
+                        let x = 1 + 2 * i;
+                        let Some(plant) = named(name) else {
+                            println!("no {name} in this build");
+                            continue;
+                        };
+                        place(&mut blocks, x, GROUND, z, plant);
+                    }
+                }
+            }
+            chunks.push(Chunk { pos: ChunkPos::new(cx, cz), blocks });
+        }
+    }
+    chunks
+}
+
+/// A plant into a lawn, as the world would hold it: two cells of a tall one,
+/// a pot under one that goes in a pot's place, a trunk and leaves for one
+/// that climbs.
+fn place(blocks: &mut [BlockId], x: usize, y: usize, z: usize, plant: BlockId) {
+    if block_name(plant) == "planter" {
+        blocks[Chunk::index(x, y, z)] = plant;
+        if let Some(flower) = named("poppy") {
+            blocks[Chunk::index(x, y + 1, z)] = flower;
+        }
+        return;
+    }
+    // A bine hangs from a leaf: three cells of it under one, off the ground.
+    if block_name(plant) == "hop" {
+        blocks[Chunk::index(x, y + 4, z)] = primitive_shared::types::BLOCK_LEAVES;
+        for dy in 1..4 {
+            blocks[Chunk::index(x, y + dy, z)] = plant;
+        }
+        return;
+    }
+    if let Some((above, top)) = primitive_shared::types::plant_partner((0, 0, 0), plant) {
+        blocks[Chunk::index(x, y, z)] = plant;
+        blocks[Chunk::index(x, y + above.1 as usize, z)] = top;
+        return;
+    }
+    blocks[Chunk::index(x, y, z)] = plant;
+}
+
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the meadow, the forest floors, the water's edge, the steppe and the plants"]
+fn what_the_plants_look_like() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = settings();
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let draw = |meshes: &[(ChunkPos, MeshBuffers)], eye: Vec3, yaw: f32, pitch: f32| {
+        let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        let sky = Sky::new(0.45, 900.0);
+        super::offscreen_repro::draw_scene(device, queue, &textures, &settings, &camera, &sky, meshes, SIZE, &shader, None, None, false, settings.msaa)
+    };
+    let save = |image: &image::RgbaImage, name: &str| {
+        image.save(format!("{out}/{name}_{tag}.png")).expect("write png");
+        println!("wrote {name}_{tag}.png");
+    };
+    let temperate = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Planet);
+    let dry = WorldGen::with_scale(1337, Preset::Normal, Zone::DryBelt, Scale::Planet);
+
+    // **One frame thrown away first**: the first scene drawn paid for the
+    // pipelines and the atlas's first touch, and its pass timing came out ten
+    // times the rest.
+    let warm = meshes(&textures, &temperate, &lawn(&[&["fern"]]), Season::Summer);
+    let _ = draw(&warm, Vec3::new(8.0, 5.0, 12.0), -90.0, -20.0);
+
+    let north = WorldGen::with_scale(1337, Preset::Normal, Zone::North, Scale::Planet);
+    let scenes: [(&str, &[&WorldGen], Biome, bool, bool); 10] = [
+        ("meadow", &[&temperate], Biome::Plains, false, false),
+        ("forest_broadleaf", &[&temperate], Biome::Forest, true, false),
+        ("forest_birch", &[&temperate], Biome::BirchForest, true, false),
+        ("forest_conifer", &[&north, &temperate], Biome::Taiga, true, false),
+        ("water_edge", &[&temperate], Biome::Plains, false, true),
+        ("swamp_edge", &[&temperate], Biome::Swamp, false, true),
+        ("steppe", &[&dry, &temperate], Biome::Steppe, false, false),
+        ("desert", &[&dry], Biome::Desert, false, false),
+        ("bog", &[&north], Biome::Bog, false, false),
+        ("tundra", &[&north], Biome::Tundra, false, false),
+    ];
+    // The first run's scenes and cameras, for an "after" taken where the
+    // first "before" was (`first_stand`).
+    let first = std::env::var("PLANTS_REPRO_FIRST_EYES").is_ok();
+    let first_scenes: [(&str, &[&WorldGen], Biome, bool, bool); 8] = [
+        ("meadow", &[&temperate], Biome::Plains, false, false),
+        ("forest_broadleaf", &[&temperate], Biome::Forest, true, false),
+        ("forest_birch", &[&temperate], Biome::BirchForest, true, false),
+        ("forest_conifer", &[&temperate], Biome::Taiga, true, false),
+        ("water_edge", &[&temperate], Biome::River, false, true),
+        ("swamp_edge", &[&temperate], Biome::Swamp, false, true),
+        ("steppe", &[&dry], Biome::Steppe, false, false),
+        ("desert", &[&dry], Biome::Desert, false, false),
+    ];
+    let scenes: &[(&str, &[&WorldGen], Biome, bool, bool)] = if first { &first_scenes } else { &scenes };
+    for &(name, generators, biome, shaded, water) in scenes {
+        let Some((generator, at)) = generators.iter().find_map(|g| find(g, biome).map(|at| (*g, at))) else {
+            println!("{name}: no {} near the world's zero", biome.name());
+            continue;
+        };
+        let chunks = generate(generator, at);
+        let stand = if first { first_stand } else { stand };
+        let Some(eye) = stand(&chunks, shaded, water).or_else(|| stand(&chunks, !shaded, water)) else {
+            println!("{name} at {at:?}: nowhere to stand");
+            continue;
+        };
+        let meshed = meshes(&textures, generator, &chunks, Season::Summer);
+        let (solid, cut) = triangles(&meshed);
+        let (bare, open) = bare_share(&chunks);
+        println!(
+            "[{tag}] {name} at {at:?}, eye {eye:?}: {solid} opaque + {cut} cut-out triangles; {:.1}% of {open} open turf bare",
+            bare * 100.0
+        );
+        save(&draw(&meshed, eye, -90.0, -10.0), name);
+    }
+
+    // Every plant up close: the old shapes and the new ones side by side.
+    let rows: [&[&str]; 3] = [
+        &["tall_grass", "high_grass", "fern", "bracken", "cattail", "fireweed", "yarrow", "thistle"],
+        &["heather", "bilberry", "berry_bush", "rosehip_bush", "wormwood", "camelthorn", "planter", "forest_moss"],
+        &["horsetail", "bluebell", "poppy", "cornflower", "cloudberry", "hop", "nettle", "flower"],
+    ];
+    // ...and the first run's rows, in the first run's places.
+    let first_rows: [&[&str]; 3] = [
+        &["tall_grass", "high_grass", "fern", "bracken", "cattail", "fireweed", "yarrow", "thistle"],
+        &["heather", "bilberry", "berry_bush", "rosehip_bush", "wormwood", "juniper", "camelthorn", "planter"],
+        &["horsetail", "meadowsweet", "bluebell", "poppy", "cloudberry", "hop", "nettle", "flower"],
+    ];
+    let plants = lawn(if first { &first_rows } else { &rows });
+    let meshed = meshes(&textures, &temperate, &plants, Season::Summer);
+    let (solid, cut) = triangles(&meshed);
+    println!("[{tag}] lawn: {solid} opaque + {cut} cut-out triangles");
+    save(&draw(&meshed, Vec3::new(8.0, 5.2, 17.5), -90.0, -18.0), "plants_row");
+    save(&draw(&meshed, Vec3::new(5.0, 4.4, 8.6), -90.0, -24.0), "plants_close_a");
+    save(&draw(&meshed, Vec3::new(10.0, 4.4, 11.6), -90.0, -24.0), "plants_close_b");
+    println!("pictures in {out}");
+}

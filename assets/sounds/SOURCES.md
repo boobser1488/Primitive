@@ -1026,17 +1026,6 @@ they came from is not lost.
 | `wild/hare_alarm_1.ogg` | 0.55-0.90 s |
 | `wild/hare_alarm_2.ogg` | 3.80-4.15 s |
 
-## Freesound 372076: Rabbit snarls and growls
-
-- Author: kessir (freesound.org)
-- Page: https://freesound.org/people/kessir/sounds/372076/
-- Download: https://cdn.freesound.org/previews/372/372076_4521595-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
-- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
-
-| file | cut from |
-|---|---|
-| `wild/hare_death_3.ogg` | 10.50-10.90 s |
-
 ## Freesound 372075: Rabbit oinks and squeaks
 
 - Author: kessir (freesound.org)

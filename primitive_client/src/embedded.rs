@@ -284,11 +284,19 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("animals/boar.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/boar.png"))),
     ("animals/wolf.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/wolf.png"))),
     ("animals/sheep.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/sheep.png"))),
-    // The player's skin. Not a block face and not an animal sheet: it
-    // is sampled by the actor pass out of a texture of its own, which is
-    // why it costs none of the block array's 256 layers. See
-    // `renderer::player_skin`.
-    ("players/player.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/player.png"))),
+    // The players' skins and the garments worn over them. Not block faces
+    // and not animal sheets: they are sampled by the actor pass out of an
+    // array of their own, which is why they cost none of the block array's
+    // layers. See `renderer::player_skin`; drawn by `tools/skins.py`.
+    ("players/skin_0.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_0.png"))),
+    ("players/skin_1.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_1.png"))),
+    ("players/skin_2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_2.png"))),
+    ("players/skin_3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_3.png"))),
+    ("players/skin_4.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_4.png"))),
+    ("players/skin_5.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_5.png"))),
+    ("players/skin_6.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_6.png"))),
+    ("players/skin_7.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_7.png"))),
+    ("players/garments.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments.png"))),
     // The wolf: a pelt, an eye, its flip, the coarse weave and a paw.
     // The rest of every head: a face, a muzzle, a nose and an ear each.
     ("effects/rain.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/effects/rain.png"))),
@@ -437,6 +445,22 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/tumbleweed.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/tumbleweed.png"))),
     ("plants/lichen.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/lichen.png"))),
     ("plants/heather.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/heather.png"))),
+    ("plants/high_grass_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/high_grass_top.png"))),
+    ("plants/high_grass.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/high_grass.png"))),
+    ("plants/fern_frond.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/fern_frond.png"))),
+    ("plants/heather_foliage.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/heather_foliage.png"))),
+    ("plants/bilberry_foliage.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/bilberry_foliage.png"))),
+    ("plants/wormwood_foliage.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/wormwood_foliage.png"))),
+    ("plants/camelthorn_foliage.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/camelthorn_foliage.png"))),
+    ("plants/hop_bine.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/hop_bine.png"))),
+    ("plants/hop_tip.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/hop_tip.png"))),
+    ("plants/wormwood.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/wormwood.png"))),
+    ("plants/camelthorn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/camelthorn.png"))),
+    ("plants/horsetail.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/horsetail.png"))),
+    ("plants/horsetail_stems.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/horsetail_stems.png"))),
+    ("plants/cloudberry.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/cloudberry.png"))),
+    ("plants/cloudberry_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/cloudberry_leaves.png"))),
+    ("food/cloudberries.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cloudberries.png"))),
     ("plants/rosehip_bush.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/rosehip_bush.png"))),
     ("food/rosehips.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/rosehips.png"))),
     ("plants/yarrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/yarrow.png"))),
@@ -1257,7 +1281,6 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("wild/hare_alarm_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_alarm_2.ogg"))),
     ("wild/hare_death_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_1.ogg"))),
     ("wild/hare_death_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_2.ogg"))),
-    ("wild/hare_death_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_3.ogg"))),
     ("wild/hare_hurt_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_1.ogg"))),
     ("wild/hare_hurt_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_2.ogg"))),
     ("wild/hare_hurt_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_3.ogg"))),

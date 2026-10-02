@@ -167,7 +167,10 @@ pub fn build(
         || hud::alarming(nourishment, breath, body)
         // ...and so does the red of a body on the ground,
         // whose clock is counting down on it.
-        || body.downed.is_some();
+        || body.downed.is_some()
+        // ...and a load, whose planet turns and whose tip changes on the
+        // clock alone (`ui::tips`, `orbit::paint_loading`).
+        || loading.is_some();
     // **A running bar every frame, not at the animation
     // rate.** The marker is what a blow is timed against,
     // and one drawn a thirtieth of a second stale is a
@@ -605,6 +608,34 @@ pub fn build(
                 death::grow_by(layout),
             );
         }
+    }
+    if loading.is_some() && !paused {
+        // **While the first chunks arrive**: the planet, if this world was
+        // just looked at from orbit or is being opened, turning above the
+        // bar the overlay draws at the middle of the screen, and a tip
+        // under it. Over the overlay's dim, which is drawn before this
+        // layer (`renderer`), so neither is dimmed.
+        let mut painter = widgets::Painter::onto(graphics.textures.font, std::mem::take(ui_vertices));
+        let seconds = ui::tips::clock();
+        if let Some(orbit) = menu.orbit.as_ref() {
+            ui::orbit::paint_loading(
+                &mut painter,
+                orbit,
+                widgets::Rect::new(-ui_aspect, 0.06, ui_aspect, 0.98),
+                seconds as f32,
+            );
+        }
+        let tip = ui::tips::tip_at(seconds, 0);
+        ui::tips::paint(
+            &mut painter,
+            tip,
+            settings.language,
+            0.0,
+            -0.12,
+            (ui_aspect * 1.6).min(2.4),
+            layout.at(0.85),
+        );
+        *ui_vertices = painter.into_vertices();
     }
     if let Some(info) = info
         .as_ref()

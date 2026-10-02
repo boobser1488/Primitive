@@ -759,14 +759,20 @@ pub fn voice_of(species: Species, cry: Cry) -> Option<Sfx> {
     if matches!(species, Species::Trout | Species::Pike | Species::Herring) {
         return voice_of(Species::Fish, cry);
     }
-    // **A crab is heard as a hare, and it has nothing to say until it is
-    // trodden on.** `idle_chance` gives it no calm voice at all: a beach at
-    // night is the surf, not a chorus. What is left is a blow and a death,
-    // and the smallest, shortest squeal in the bank is the nearest thing
-    // there is to a shell going under a foot. Not a throat, so not in
-    // [`throat_of`]: a shell has no size a squeal could be pitched to.
+    // **A crab has no voice, and nothing on a beach squeals when it is
+    // trodden on.** It was heard as a hare -- the smallest squeal in the
+    // bank -- and a shell giving out a mammal's cry was the "cubes with
+    // growling" the rework was asked to end. What a crab sounds like is its
+    // shell: a scuttle over sand when it runs, and a crunch of small hard
+    // pieces when it is struck or broken, which is gravel coming apart.
+    // `idle_chance` still gives it no calm voice at all: a beach at night is
+    // the surf, not a chorus. Not a throat, so not in [`throat_of`].
     if species == Species::Crab {
-        return voice_of(Species::Hare, cry);
+        return match cry {
+            Cry::Alarm => Some(Sfx::Material(Impact::Step, Material::Sand)),
+            Cry::Hurt | Cry::Death => Some(Sfx::Material(Impact::Break, Material::Gravel)),
+            Cry::Idle | Cry::Threat => None,
+        };
     }
     // **What a beaver and a frog say when they go is water, not a voice.**
     //
@@ -2294,10 +2300,10 @@ mod tests {
         // not a gap waiting for three more files.
         let holder = |species: Species, cry: Cry| match (species, cry) {
             (Species::Trout | Species::Pike | Species::Herring, _) => Species::Fish,
-            // ...and the rat and the crab, heard as a hare, and the monkey,
-            // heard as the fowl: see `voice_of` for what each borrows and
-            // why nothing was recorded for them.
-            (Species::Rat | Species::Crab, _) => Species::Hare,
+            // ...and the rat, heard as a hare, and the monkey, heard as the
+            // fowl: see `voice_of` for what each borrows and why nothing was
+            // recorded for them. (The crab is its shell, not a throat.)
+            (Species::Rat, _) => Species::Hare,
             (Species::Monkey, _) => Species::Fowl,
             // ...and the five of the woods and the water, each with the
             // throat nearest its own (`throat_of`). The beaver's and the

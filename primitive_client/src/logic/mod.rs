@@ -50,6 +50,7 @@ mod model_overlap;
 mod voxel_grid;
 pub mod physics;
 pub mod player_model;
+pub mod player_pose;
 pub mod posture;
 pub mod raft_model;
 pub mod riding;

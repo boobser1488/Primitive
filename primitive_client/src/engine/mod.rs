@@ -65,6 +65,7 @@ pub mod mesh;
 pub mod mesher;
 pub mod opt;
 pub mod particles;
+pub mod plant_model;
 pub mod relief;
 pub mod renderer;
 pub mod shadow;

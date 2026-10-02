@@ -18,6 +18,14 @@ pub struct ClientSettings {
     pub server_addr: String,
     /// Sent to the server in the handshake and shown to other players.
     pub username: String,
+    /// Which of the skins (`player_model::SKINS`) everybody else sees this
+    /// player in, chosen in the profile screen; `None` until one is.
+    ///
+    /// **Unchosen is not the first skin for everybody.** Two friends who
+    /// never opened the screen would be the same person on each other's
+    /// screens, which is the thing the skins are for; so an unchosen skin is
+    /// one picked by the name (`chosen_skin`), the same on every machine.
+    pub skin: Option<u8>,
     pub window_width: u32,
     pub window_height: u32,
     /// Start in fullscreen, and stay there next time.
@@ -464,6 +472,18 @@ pub struct ClientSettings {
     /// pipelines exactly as the lighting row does.
     #[serde(default = "default_block_shade")]
     pub block_shade: bool,
+    /// Whether the open ground wears its own large-scale variation -- lush
+    /// and dry patches tens of blocks across, clover, thin turf
+    /// (`ground_variation` in shader.wgsl) -- so that a meadow seen from a
+    /// hill is not a board of one tile repeated.
+    ///
+    /// **A setting for the reason `block_shade` is one**: it is work on
+    /// every fragment of the ground, which a desktop does not notice and a
+    /// phone, whose frame is spent on exactly that, has not been asked
+    /// about. Compiled into the shader (`engine::opt::ground_variation`),
+    /// and `PRIMITIVE_OPT_GROUND=0|1` decides it on a device without a menu.
+    #[serde(default = "default_ground_variation")]
+    pub ground_variation: bool,
     /// How much a coarse chunk is allowed to give up.
     ///
     /// The other half of the setting above, and the one that decides
@@ -1342,7 +1362,14 @@ pub const TRANSPARENT_LEAVES_STOPS: [i32; 9] =
     [0, 2, 3, 4, 6, 8, 12, 16, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE];
 
 fn default_relief_chunks() -> i32 {
-    crate::engine::lod::RELIEF_CHUNKS
+    // A phone opens on LOW, and LOW's line is two chunks for the plants'
+    // sake (see `Preset::Low`); a fresh settings file must agree with the
+    // preset it opens on, or the row reads CUSTOM before anyone touched it.
+    if cfg!(target_os = "android") {
+        2
+    } else {
+        crate::engine::lod::RELIEF_CHUNKS
+    }
 }
 
 fn default_grass_density() -> crate::engine::meadow::Density {
@@ -1588,6 +1615,15 @@ fn default_block_shade() -> bool {
     !cfg!(target_os = "android")
 }
 
+/// The ground varies everywhere but on a phone, **until a phone has been
+/// asked**. Measured on a desktop (see `ClientSettings::ground_variation`
+/// and `GROUND_LOOK` in shader.wgsl); the device's number is what moves this
+/// line, the way 1.87 ms moved `default_block_shade`'s. Until then a phone is
+/// on LOW, and LOW is the step that holds sixty frames there.
+fn default_ground_variation() -> bool {
+    !cfg!(target_os = "android")
+}
+
 /// The furthest the RENDER DISTANCE row goes, in chunks.
 ///
 /// **One owner, because two readers have to agree on it.** The row clamps
@@ -1608,6 +1644,7 @@ impl Default for ClientSettings {
             touch_layout: TouchLayout::default(),
             server_addr: "127.0.0.1:7878".to_string(),
             username: "player".to_string(),
+            skin: None,
             window_width: 1280,
             window_height: 720,
             fullscreen: false,
@@ -1688,6 +1725,7 @@ impl Default for ClientSettings {
             detail_distance: 0.7,
             lod_distance_chunks: default_lod_distance(),
             block_shade: default_block_shade(),
+            ground_variation: default_ground_variation(),
             lod_quality: crate::engine::lod::Quality::default(),
             cloudiness: 0.45,
             language: crate::ui::lang::Language::English,
@@ -1710,6 +1748,20 @@ impl Default for ClientSettings {
 }
 
 impl ClientSettings {
+    /// The skin this player wears: the one they chose, or one the name picks
+    /// (`skin`) -- a hash of the letters, so the same name is the same person
+    /// on every machine and two friends who chose nothing are told apart.
+    pub fn chosen_skin(&self) -> u8 {
+        let skins = crate::logic::player_model::SKINS as u32;
+        match self.skin {
+            Some(skin) if u32::from(skin) < skins => skin,
+            _ => {
+                let hash = self.username.bytes().fold(2_166_136_261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
+                (hash % skins) as u8
+            }
+        }
+    }
+
     /// Fog distances in blocks for a render distance: clear to
     /// `fog_start_share` of where the world ends, and complete exactly
     /// there.
@@ -1769,6 +1821,10 @@ impl ClientSettings {
     /// hand-edited file and from a button in the game deserve the same
     /// treatment, and duplicating the limits is how the two drift.
     pub fn sanitize(&mut self) {
+        // A skin past the eight there are is none chosen: the name picks.
+        if self.skin.is_some_and(|skin| usize::from(skin) >= crate::logic::player_model::SKINS) {
+            self.skin = None;
+        }
         self.clamp();
         self.keybinds.sanitize();
     }
@@ -1900,6 +1956,7 @@ pub struct Graphics {
     pub fire_shadows: crate::engine::lamp_shadow::FireShadows,
     pub lighting: crate::engine::lighting::Quality,
     pub block_shade: bool,
+    pub ground_variation: bool,
     pub sky_scale: u32,
     pub fog_enabled: bool,
     pub ambient_occlusion: f32,
@@ -2020,6 +2077,7 @@ impl Preset {
                 fire_shadows: FireShadows::All,
                 lighting: Light::Simple,
                 block_shade: true,
+                ground_variation: true,
                 sky_scale: 3,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2050,6 +2108,7 @@ impl Preset {
                 fire_shadows: FireShadows::All,
                 lighting: Light::Simple,
                 block_shade: false,
+                ground_variation: false,
                 sky_scale: 3,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2058,7 +2117,15 @@ impl Preset {
                 lod_quality: Lod::Normal,
                 cloudiness: 0.45,
                 transparent_leaves_chunks: 6,
-                relief_chunks: 4,
+                // Two, not four: the plants' shapes (ferns, flower heads,
+                // clumps, the hop) are drawn inside this same line, and on
+                // the 1050 Ti they put 0.1-0.3 ms on the cut-out pass. By the
+                // Adreno's known ratio that is +1.8 ms in a meadow and up to
+                // +4 ms in a conifer wood -- a quarter of the frame LOW keeps
+                // at sixty. Halving the line takes three quarters of the
+                // shaped plants back to crosses, at the distance where a
+                // frond and a cross are the same few pixels.
+                relief_chunks: 2,
                 // The phone's: none of the meadow's cost has been measured on
                 // one, and LOW is the step that holds sixty frames there.
                 grass_density: Density::Off,
@@ -2084,6 +2151,7 @@ impl Preset {
                 fire_shadows: FireShadows::Off,
                 lighting: Light::Simple,
                 block_shade: false,
+                ground_variation: false,
                 sky_scale: 4,
                 fog_enabled: true,
                 ambient_occlusion: 0.0,
@@ -2112,6 +2180,7 @@ impl Preset {
                 fire_shadows: FireShadows::Few,
                 lighting: Light::Balanced,
                 block_shade: true,
+                ground_variation: true,
                 sky_scale: 2,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2140,6 +2209,7 @@ impl Preset {
                 fire_shadows: FireShadows::All,
                 lighting: Light::High,
                 block_shade: true,
+                ground_variation: true,
                 sky_scale: 1,
                 fog_enabled: true,
                 ambient_occlusion: 0.6,
@@ -2208,6 +2278,7 @@ impl ClientSettings {
             fire_shadows: self.fire_shadows,
             lighting: self.lighting,
             block_shade: self.block_shade,
+            ground_variation: self.ground_variation,
             sky_scale: self.sky_scale,
             fog_enabled: self.fog_enabled,
             ambient_occlusion: self.ambient_occlusion,
@@ -2243,6 +2314,7 @@ impl ClientSettings {
             fire_shadows,
             lighting,
             block_shade,
+            ground_variation,
             sky_scale,
             fog_enabled,
             ambient_occlusion,
@@ -2266,6 +2338,7 @@ impl ClientSettings {
         self.fire_shadows = fire_shadows;
         self.lighting = lighting;
         self.block_shade = block_shade;
+        self.ground_variation = ground_variation;
         self.sky_scale = sky_scale;
         self.fog_enabled = fog_enabled;
         self.ambient_occlusion = ambient_occlusion;
@@ -2347,6 +2420,8 @@ impl ClientSettings {
             world_scale: world.scale,
             // ...and, on a planet, how long its lap is.
             world_planet: world.planet,
+            // ...and, if it was landed from orbit, where.
+            world_landing: world.landing,
             // ...and how often its ground moves, which the form asked.
             ground_events: world.ground_events,
             max_players: 4,
@@ -2912,6 +2987,7 @@ mod tests {
             scale: primitive_shared::worldgen::Scale::Earth,
             planet: primitive_shared::worldgen::PlanetSize::default(),
             ground_events: primitive_shared::upheaval::Frequency::Rare,
+            landing: None,
             world_time: None,
             bytes: 0,
             directory: std::path::PathBuf::from("saves/test"),

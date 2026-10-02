@@ -254,3 +254,75 @@ fn two_players_either_side_of_the_date_line_see_each_other_and_the_same_ground()
     no_corrections(&west);
     no_corrections(&east);
 }
+
+/// **The landing, played**: the planet looked at from orbit through the
+/// menu's own globe, a tap on land in the tropics -- far from the temperate
+/// country the world's zone would have landed it in -- and the world made
+/// from that answer, with two players. Both wake up round the mark, on dry
+/// ground, see each other, and are never corrected.
+///
+/// The tap goes through `Orbit::tap`, the same hit test a finger and a
+/// mouse reach, against the globe drawn turned to face the place; so a
+/// globe whose picking had drifted from its drawing lands the world
+/// somewhere the player never pointed.
+#[test]
+fn a_world_landed_from_orbit_wakes_both_players_where_the_mark_was() {
+    use crate::ui::orbit::{Orbit, View, COLUMNS, ROWS};
+    let gen = WorldGen::with_planet(SEED, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small);
+    let map = gen.planet_overview(COLUMNS, ROWS).expect("a planet");
+    // A tropical cell well inland, so the overview's coarse coast is not
+    // what is being tested.
+    let inland = |c: &primitive_shared::worldgen::PlanetCell| {
+        let (row, column) = (((90.0 - c.latitude) / 180.0 * ROWS as f32) as usize, ((c.longitude + 180.0) / 360.0 * COLUMNS as f32) as usize);
+        (-2i32..=2).all(|dy| {
+            (-2i32..=2).all(|dx| {
+                let r = (row as i32 + dy).clamp(0, ROWS as i32 - 1) as usize;
+                let k = (column as i32 + dx).rem_euclid(COLUMNS as i32) as usize;
+                map.at(k, r).land
+            })
+        })
+    };
+    let target = *map
+        .cells
+        .iter()
+        .find(|c| c.latitude.abs() < 20.0 && inland(c))
+        .expect("the planet has land in the tropics");
+    let mut orbit = Orbit::from_map(0, SEED, PlanetSize::Small, &map);
+    orbit.area = crate::ui::widgets::Rect::new(-1.0, -1.0, 1.0, 1.0);
+    orbit.view = View { longitude: target.longitude, latitude: target.latitude, zoom: 1.0 };
+    orbit.tap((0.0, 0.0));
+    let (latitude, longitude) = orbit.picked.expect("a tap in the middle of the globe picks");
+    assert!(
+        orbit.cell_at(latitude, longitude).is_some_and(|c| c.land),
+        "the tap at the middle of a globe turned to land picked the sea at {latitude},{longitude}"
+    );
+    let settings = primitive_server::settings::ServerSettings {
+        world_landing: Some((f64::from(latitude), f64::from(longitude))),
+        ..planet_settings()
+    };
+    let mut first = Scenario::with(settings);
+    let mut second = first.join("second");
+    let landed = WorldGen::with_planet(SEED, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small)
+        .landed_at(f64::from(latitude), f64::from(longitude));
+    for (who, s) in [("first", &first), ("second", &second)] {
+        let feet = s.feet();
+        let (lat, lon) = landed.coordinates_of(feet.x.floor() as i32, feet.z.floor() as i32).expect("a planet");
+        let off = primitive_shared::placenames::arc_degrees((lat as f32, lon as f32), (latitude, longitude));
+        // A small planet's degree is 182 blocks; the spawn search walks up
+        // to three thousand looking for gentle ground.
+        assert!(off < 8.0, "{who} woke at {lat:.1},{lon:.1}, {off:.1} degrees from the mark at {latitude:.1},{longitude:.1}");
+        assert!(lat.abs() < 30.0, "{who} woke at {lat:.1} north: the zone's temperate landing, not the mark");
+        let under = s.block(cell_of(feet - DVec3::new(0.0, 0.5, 0.0)));
+        assert!(
+            under.is_some_and(|b| b != t::BLOCK_AIR && !t::is_liquid(b)),
+            "{who} stands on {under:?}"
+        );
+    }
+    let see = first.until_both(&mut second, 10.0, |a, b| a.remote.iter_positions().count() > 0 && b.remote.iter_positions().count() > 0);
+    assert!(see, "the two players never saw each other");
+    // What the first player wakes up to, through the real renderer, when
+    // `PRIMITIVE_SCENARIO_SHOTS` asks.
+    first.shot("landed-from-orbit");
+    no_corrections(&first);
+    no_corrections(&second);
+}
