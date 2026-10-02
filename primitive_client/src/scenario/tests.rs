@@ -6342,3 +6342,100 @@ fn a_torch_put_on_a_wall_burns_there_and_comes_down_with_the_wall() {
     );
     no_corrections(&s);
 }
+
+// ---------------------------------------------------------------- the pack's way to the book
+
+/// **On a phone with no map, the pack is the way to the recipe book and
+/// back.** "Make the recipes and the map simply options in the inventory
+/// menu": a player who has made no map had no way to the book on glass at
+/// all, because the thumb button that opened the journal was MAP and stood
+/// only while a map was carried.
+///
+/// Played as a thumb plays it, on a 2400x1080 phone: the pack opened, the
+/// title band read for what it offers (RECIPES, and no MAP without a map),
+/// RECIPES pressed at the middle of where it is drawn -- grown onto the
+/// glass and read back the way the frame reads a finger -- the book drawn
+/// with a recipe this player knows on it, and Back (which is Escape on a
+/// phone) taking the player to the pack and not to the world. Then a map
+/// is given by the server, and MAP appears and opens the map.
+#[test]
+fn on_a_phone_with_no_map_the_pack_opens_the_recipe_book_and_back_leads_to_the_pack() {
+    use crate::ui::inventory_screen::{self as pack_screen, Button, Intent, InventoryScreen};
+    use crate::ui::journal::{self, Journal, Tab};
+    use crate::ui::lang::Language;
+    let mut s = Scenario::new();
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    s.give(t::BLOCK_STICK, 4);
+    s.give(t::BLOCK_FLINT, 2);
+    s.seconds(0.5);
+    crate::ui::widgets::as_a_phone(|| {
+        let layout = crate::ui::widgets::Layout::for_screen(2400.0 / 1080.0, 1.0);
+        pack_screen::lay_out_for(layout);
+        let scale = pack_screen::grow_by(layout);
+        // The journal as `lib.rs` keeps it: what the server says this
+        // player has held, and whether the pack it sent holds a map.
+        let mut journal = Journal::new();
+        journal.set_discovered(knowledge(&s));
+        journal.set_carries_map(primitive_shared::trail::carries_map(&s.inventory));
+        let mut pack = InventoryScreen::new();
+        pack.set_touch(true);
+        let press = |pack: &mut InventoryScreen, inventory: &crate::logic::inventory::Inventory, page: Tab| {
+            let carries = primitive_shared::trail::carries_map(inventory);
+            let rect = pack_screen::journal_button_rect(page, carries).unwrap_or_else(|| panic!("the pack offers no {page:?}"));
+            pack.set_cursor(Some(layout.hit((rect.centre_x() * scale, rect.centre_y() * scale), scale)));
+            pack.click(inventory, Button::Left, false)
+        };
+
+        // PACK on the glass.
+        pack.open_at(Some((0.0, 0.0)));
+        pack.sync(&s.inventory);
+        assert_eq!(pack_screen::journal_button_rect(Tab::Map, false), None, "MAP offered to a player with no map");
+
+        // RECIPES.
+        let Some(Intent::Journal(page)) = press(&mut pack, &s.inventory, Tab::Recipes) else {
+            panic!("RECIPES in the pack did not ask for the book");
+        };
+        assert_eq!(page, Tab::Recipes);
+        assert!(journal::open_from_the_pack(&mut journal, &mut pack, page), "the book would not open");
+        assert!(!pack.open && journal.page() == Some(Tab::Recipes), "the book is not what is up");
+
+        // The book, with something this player can read in it.
+        let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let entries = crate::ui::recipe_book::entries(journal.discovered(), Default::default(), "");
+        let first = entries.first().expect("a player holding sticks and flint knows of no recipe at all");
+        let name = crate::ui::names::recipe(primitive_shared::crafting::RECIPES[first.index].name, Language::English).into_owned();
+        let ((), written) = crate::ui::widgets::while_recording_text(|| {
+            let mut out = Vec::new();
+            let mark = crate::ui::map_screen::PlayerMark::default();
+            journal.build_into(font, &layers, &s.inventory, mark, 2400.0 / 1080.0, Language::English, &mut out);
+        });
+        assert!(
+            written.iter().any(|w| w.text == name || (w.text.ends_with("..") && name.starts_with(w.text.trim_end_matches('.')))),
+            "the book was opened and {name:?} is not written on it",
+        );
+
+        // Back -- Escape, which is what a phone's Back gesture is.
+        journal.close();
+        assert!(journal::back_from_the_journal(&mut journal, &mut pack), "Back from the book left the pack shut");
+        assert!(pack.open, "Back from the book went to the world, not to the pack it came from");
+    });
+
+    // A map, made or given: MAP is in the band now, and opens the map.
+    s.give(t::BLOCK_MAP, 1);
+    s.seconds(0.3);
+    crate::ui::widgets::as_a_phone(|| {
+        let layout = crate::ui::widgets::Layout::for_screen(2400.0 / 1080.0, 1.0);
+        pack_screen::lay_out_for(layout);
+        let mut journal = Journal::new();
+        journal.set_carries_map(primitive_shared::trail::carries_map(&s.inventory));
+        let mut pack = InventoryScreen::new();
+        pack.open_at(None);
+        let rect = pack_screen::journal_button_rect(Tab::Map, true).expect("a map in the pack and no MAP");
+        pack.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        assert_eq!(pack.click(&s.inventory, Button::Left, false), Some(Intent::Journal(Tab::Map)));
+        assert!(journal::open_from_the_pack(&mut journal, &mut pack, Tab::Map), "MAP would not open the map");
+        assert_eq!(journal.page(), Some(Tab::Map));
+    });
+    no_corrections(&s);
+}

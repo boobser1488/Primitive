@@ -138,7 +138,11 @@ pub fn touch_to_event(
                 == ui::journal::Outcome::Closed
             {
                 audio.play(audio::Sfx::Click);
-                grab_cursor(window, input);
+                // Back to the pack, for a visit that began there. See
+                // `journal::back_from_the_journal`.
+                if !ui::journal::back_from_the_journal(journal, inventory_screen) {
+                    grab_cursor(window, input);
+                }
             }
             send_journal_command(journal, net, debug_stats);
             return None;
@@ -788,7 +792,9 @@ pub fn on_key(
         match key {
             Some(KeyCode::Escape) => {
                 journal.close();
-                grab_cursor(window, input);
+                if !ui::journal::back_from_the_journal(journal, inventory_screen) {
+                    grab_cursor(window, input);
+                }
             }
             Some(KeyCode::Tab) => journal.switch_tab(),
             Some(KeyCode::Backspace) if journal.takes_text() => journal.backspace(),
@@ -808,7 +814,9 @@ pub fn on_key(
                 };
                 if let (false, Some(tab)) = (typed, tab) {
                     ask_if_operator(net);
-                    if !journal.toggle(tab) {
+                    if !journal.toggle(tab)
+                        && !ui::journal::back_from_the_journal(journal, inventory_screen)
+                    {
                         grab_cursor(window, input);
                     }
                 }
@@ -990,11 +998,17 @@ pub fn on_key(
                         Some(keybinds::Action::Give) => ui::journal::Tab::Give,
                         _ => ui::journal::Tab::Recipes,
                     };
-                    // One screen at a time, for the reason
-                    // the pack gives below.
-                    inventory_screen.close();
                     chat.close();
                     ask_if_operator(net);
+                    // **From the pack, the way its RECIPES and
+                    // MAP go**: the pack shuts for the page and
+                    // comes back when the page is put away
+                    // (`journal::open_from_the_pack`). A page
+                    // this player does not have leaves the pack
+                    // where it was -- it used to shut it anyway
+                    // and open nothing, which left a loose
+                    // mouse over the world.
+                    //
                     // Only a journal that actually opened
                     // takes the mouse. The give key of a
                     // player who is not an operator is
@@ -1003,7 +1017,12 @@ pub fn on_key(
                     // dead with no screen to show for it
                     // -- the player saw the mouse come
                     // loose "for a window" that never came.
-                    if journal.toggle(tab) {
+                    let opened = if inventory_screen.open {
+                        ui::journal::open_from_the_pack(journal, inventory_screen, tab)
+                    } else {
+                        journal.toggle(tab)
+                    };
+                    if opened {
                         release_cursor(window, input);
                         input.release_all();
                     }
@@ -1401,7 +1420,9 @@ pub fn on_mouse_button(
                 let mark = player_mark(player.position.as_vec3(), camera.yaw);
                 if journal.press(graphics.aspect(), mark) == ui::journal::Outcome::Closed {
                     audio.play(audio::Sfx::Click);
-                    grab_cursor(window, input);
+                    if !ui::journal::back_from_the_journal(journal, inventory_screen) {
+                        grab_cursor(window, input);
+                    }
                 }
                 send_journal_command(journal, net, debug_stats);
             } else {
@@ -1527,6 +1548,18 @@ pub fn on_mouse_button(
                 grab_cursor(window, input);
                 return None;
             }
+            // ...and so is turning to the book or the map, for the
+            // same reason: a way to the recipes that stopped working
+            // when the connection dropped would be a strange thing for
+            // a page that needs no server to be read. The cursor stays
+            // loose; the journal has it now.
+            if let Some(inventory_screen::Intent::Journal(tab)) = intent {
+                ask_if_operator(net);
+                if ui::journal::open_from_the_pack(journal, inventory_screen, tab) {
+                    audio.play(audio::Sfx::Click);
+                }
+                return None;
+            }
             if let (Some(intent), Some(net)) = (intent, net) {
                 use inventory_screen::Intent;
                 // Three sounds for a dozen gestures, and
@@ -1609,8 +1642,8 @@ pub fn on_mouse_button(
                     // connection was unwrapped: closing
                     // a screen is not something to tell
                     // a server about.
-                    Intent::Close => unreachable!(
-                        "closing the pack is handled before the server is asked"
+                    Intent::Close | Intent::Journal(_) => unreachable!(
+                        "closing the pack and leaving it for the journal are handled before the server is asked"
                     ),
                 });
                 debug_stats.network_messages_out_this_second += 1;

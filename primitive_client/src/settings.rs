@@ -677,7 +677,17 @@ fn laid_over_the_shipped(listed: &[Placement]) -> [Placement; TouchLayout::BUTTO
     // listed placement matched, in the order both were written. A second
     // act button (a file from the days there were two) is not one of
     // these: the one above is the one.
-    let mut leftovers = (0..listed.len()).filter(|&i| !used[i] && listed[i].emits != Emits::Act);
+    //
+    // **Nor is MAP, which no longer ships** (the book and the map are the
+    // pack's buttons now -- see the note where it stood in
+    // `TouchLayout::default`). Every file written while it shipped names
+    // it, and as a leftover it would be laid into the first slot nothing
+    // matched: in a file from before the shield, that is SHIELD's, and the
+    // shield button would have pressed `M`. It is dropped instead, which is
+    // what a retired button is.
+    let retired = Emits::Key(crate::platform::Key::KeyM);
+    let mut leftovers =
+        (0..listed.len()).filter(|&i| !used[i] && listed[i].emits != Emits::Act && listed[i].emits != retired);
     for (slot, button) in buttons.iter_mut().enumerate() {
         if matched[slot] {
             continue;
@@ -1147,32 +1157,17 @@ impl Default for TouchLayout {
                 in_wheel: true,
                 radius: WHEEL_BUTTON,
             },
-            // The journal -- the map and the recipe book on one button --
-            // on the top edge beside the wheel, and **not in it**.
-            //
-            // It went in the wheel first, by the rule above, and the wheel
-            // broke: a fourth member closes the angle between neighbours
-            // from forty-five degrees to thirty, the ring has to nearly
-            // double to keep them apart, and on the 2712x1220 phone it
-            // put F3 at (2210, 735) -- in the bottom-right corner, under
-            // the thumb that mines. `the_buttons_pressed_while_moving_are_the_ones_under_the_thumb`
-            // caught it.
-            //
-            // Replacing a member was the other way, and each of the three
-            // is somebody's only way to something on a phone. So the map
-            // costs one button of glass along the top edge, where the old
-            // row stood. It is the one out-of-the-world screen that earns
-            // that: the pause menu, the chat and the readout are wanted a
-            // few times an hour, and a map is looked at every few hundred
-            // steps of a walk back to a bag. An open wheel takes it off
-            // the glass while it is out -- see `yield_to_the_wheel`.
-            Spot {
-                emits: Emits::Key(Key::KeyM),
-                corner: Corner::TopRight,
-                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
-                in_wheel: false,
-                radius: BUTTON,
-            },
+            // **There was a MAP here**, on the top edge beside the wheel
+            // and not in it (a fourth member breaks the wheel -- it put F3
+            // under the mining thumb on a 2712x1220 phone). It was the
+            // journal's one door on a phone, and it stood on the glass only
+            // while a map was in the pack, so a player with no map had no
+            // way to the recipe book at all. The book and the map are
+            // buttons in the pack's title band now
+            // (`inventory_screen::journal_button_rect`), with or without a
+            // map, and that piece of the top edge is the world's again. A
+            // saved arrangement that still names MAP is read without it:
+            // see `laid_over_the_shipped`.
             // ## Shift, held -- "добавь эмуляцию shift путем удерживания"
             //
             // Shift is not one thing in this game. It sprints, it drops
@@ -1320,7 +1315,7 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 10;
+    pub const BUTTONS: usize = 9;
 
     /// Whether two arrangements are the same one.
     ///
@@ -2889,10 +2884,15 @@ mod tests {
         let slot = |emits: Emits| shipped.buttons.iter().position(|b| b.emits == emits).expect("shipped");
         let (act, guard) = (slot(Emits::Act), slot(Emits::Guard));
         // The eight that every one of these files begins with, the first
-        // moved so a positional mix-up would show.
-        let mut eight: Vec<Placement> = shipped.buttons.iter().copied().filter(|b| !matches!(b.emits, Emits::Act | Emits::Guard)).collect();
-        assert_eq!(eight.len(), 8);
-        eight[0].inset = (0.31, 0.29);
+        // moved so a positional mix-up would show: the seven that still
+        // ship, and MAP where it stood, after F3 -- every file from those
+        // days has it, and none of them may come out with it.
+        let mut seven: Vec<Placement> = shipped.buttons.iter().copied().filter(|b| !matches!(b.emits, Emits::Act | Emits::Guard)).collect();
+        assert_eq!(seven.len(), 7);
+        seven[0].inset = (0.31, 0.29);
+        let map = Placement { corner: Corner::TopRight, inset: (0.43, 0.13), emits: Emits::Key(crate::platform::Key::KeyM), ..shipped.buttons[0] };
+        let mut eight = seven.clone();
+        eight.insert(6, map);
         let dig = Placement { corner: Corner::TopRight, inset: (0.11, 0.21), emits: Emits::Act, ..shipped.buttons[act] };
         let bow = Placement { inset: (0.17, 0.13), ..shipped.buttons[act] };
         let shield = Placement { inset: (0.23, 0.19), ..shipped.buttons[guard] };
@@ -2914,7 +2914,8 @@ mod tests {
             read.touch_layout
         };
         let everyone_else_kept = |read: &TouchLayout, which: &str| {
-            for placement in &eight {
+            assert!(read.buttons.iter().all(|b| b.emits != map.emits), "{which}: the retired MAP came back on the glass");
+            for placement in &seven {
                 let at = read.buttons.iter().position(|b| b.emits == placement.emits).expect("kept");
                 assert!(read.buttons[at].same_as(placement), "{which}: {:?} lost its place", placement.emits);
             }

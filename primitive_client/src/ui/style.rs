@@ -688,6 +688,26 @@ pub fn place(local: &str, rect: Rect) -> Option<Rect> {
     at
 }
 
+/// [`place`], for an element of a named screen rather than of the screen
+/// being built: what a screen's hit test calls, which runs between builds
+/// with whatever scope the last build left behind.
+///
+/// **The same answer as `place` gives the drawing**, because it is the
+/// same lookup (`placed`) under the same full id -- the pack's RECIPES is
+/// `inventory.recipes` whether the frame is drawing it or a finger is
+/// pressing it. Recorded too while a recording is on, like `place`, so a
+/// screen may call this one function from both halves.
+pub fn place_in(screen: &str, local: &str, rect: Rect) -> Option<Rect> {
+    let id = format!("{screen}.{local}");
+    let at = placed(&id, rect);
+    PLACES.with(|cell| {
+        if let Some(list) = cell.borrow_mut().as_mut() {
+            list.push(Placed { id, base: rect, at });
+        }
+    });
+    at
+}
+
 fn placed(id: &str, rect: Rect) -> Option<Rect> {
     match style().element.get(id) {
         Some(o) if o.hidden => None,

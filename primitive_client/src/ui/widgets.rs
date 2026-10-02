@@ -115,6 +115,14 @@ fn button_text_pad() -> f32 {
     crate::ui::style::style().space.button_text
 }
 
+/// How wide a button `height` tall has to be for `text` to be lettered at
+/// the size [`Painter::button`] letters it at, with its air either side --
+/// so a button sized by this never has its word shrunk to fit.
+pub fn button_width_for(text: &str, height: f32) -> f32 {
+    let scale = button_label_scale(Rect::new(0.0, 0.0, 1.0e3, height), text, 1.0);
+    measure(text, scale) + button_text_pad() * 2.0
+}
+
 /// How far a button's label may shrink before it is left to overflow.
 ///
 /// Two thirds. Below that a label stops being legible, and an unreadable

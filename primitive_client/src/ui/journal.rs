@@ -6,9 +6,14 @@
 //! Because the first two are read together, and they answer one question
 //! between them: the book says what a thing costs and the map says where
 //! that comes from. A player who has to close one screen and remember a
-//! second key to open the next reads one of them. It is also one button on
-//! a phone rather than two, and the thumb controls have no room to give
-//! (see `settings::TouchLayout`).
+//! second key to open the next reads one of them.
+//!
+//! **On a phone it is reached from the pack**, by RECIPES and MAP in the
+//! pack's title band (`inventory_screen::journal_button_rect`), and every
+//! way out of a visit that began there goes back to the pack
+//! ([`back_from_the_journal`]). It used to be a thumb button of its own,
+//! MAP, on the glass only while a map was carried -- which left a player
+//! with no map no way to the book at all.
 //!
 //! **The ladder used to be the second of four** and it is the pack's
 //! `ПУТЬ` tab now. The argument, at length, is in `ui::ladder_screen`:
@@ -26,8 +31,7 @@
 //! because a fourth member breaks it (see the `Spot` note in
 //! `settings::TouchLayout::default`, and the F3 button it pushed under
 //! the mining thumb). A tab costs one word of the header row that is
-//! already drawn, works with the finger that already opens the journal,
-//! and inherits the way out, the drag-to-scroll and the close-by-tapping
+//! already drawn, is reached the way the book is, and inherits the way out, the drag-to-scroll and the close-by-tapping
 //! -beside that every page here has. A key of its own (`Action::Give`)
 //! opens it straight, so a desktop never pays the extra tap.
 //!
@@ -254,6 +258,24 @@ pub struct Journal {
     /// page exists -- see [`Journal::reachable`]. Set from the server's
     /// copy of the inventory, every time it arrives.
     carries_map: bool,
+    /// Whether this visit began in the pack, and so ends there.
+    ///
+    /// **The way back goes where the way in came from.** The book and the
+    /// map are buttons in the pack's title band now
+    /// (`inventory_screen::journal_button_rect`), and a phone player who
+    /// pressed RECIPES, read a recipe and tapped beside the page was
+    /// standing in the world again with the pack shut -- one step further
+    /// back than they came, and the pack is where the recipe gets made.
+    /// Every way out (Escape, Back, the tap beside the page, the key that
+    /// opened it) asks [`back_from_the_journal`] where to go, and it is the
+    /// pack for a visit that began there and the world for one that did
+    /// not, so the keys a desktop player has always pressed in the world
+    /// still put them back in it.
+    ///
+    /// Rejected: the pack always. M in the world opened the map and M put
+    /// it away again with the world under it, and a key that started
+    /// leaving a pack open behind it would be a key that changed meaning.
+    from_pack: bool,
 }
 
 /// How near one of your own marks you have to be to know where you are
@@ -460,6 +482,12 @@ impl Journal {
             self.close();
             false
         } else {
+            // A key pressed in the world begins a visit from the world; a
+            // key that turns the page of an open journal keeps the visit
+            // it is part of, and its way back with it.
+            if self.open.is_none() {
+                self.from_pack = false;
+            }
             self.open = Some(tab);
             self.forget_the_fingers();
             true
@@ -470,6 +498,22 @@ impl Journal {
         self.open = None;
         self.forget_the_fingers();
         self.cursor = None;
+    }
+
+    /// Which page is showing, if the journal is open.
+    ///
+    /// For the tests and the scenarios, which assert on which page a press
+    /// opened; the frame draws from `self` and never needs to ask.
+    #[cfg(test)]
+    pub fn page(&self) -> Option<Tab> {
+        self.open
+    }
+
+    /// Whether the way out of this visit is back into the pack. See
+    /// [`Journal::from_pack`]. For the tests, as `page` is.
+    #[cfg(test)]
+    pub fn returns_to_pack(&self) -> bool {
+        self.from_pack
     }
 
     /// Both fingers forgotten.
@@ -844,6 +888,8 @@ impl Journal {
         // ...and whether the give tab is in the row, or the header would
         // not be redrawn the moment the server answers.
         self.operator.hash(&mut h);
+        // ...and where the way out goes, which the phone's hint says.
+        self.from_pack.hash(&mut h);
         let Some(tab) = self.open else {
             return h.finish();
         };
@@ -920,7 +966,7 @@ impl Journal {
         // for the Back gesture and hoping. In the empty right-hand end of
         // the header, level with the tabs, in the quiet ink.
         if widgets::touch_layout() {
-            let hint = language.text(Msg::JournalCloseTouch);
+            let hint = language.text(if self.from_pack { Msg::JournalBackTouch } else { Msg::JournalCloseTouch });
             let last = shown
                 .last()
                 .and_then(|&tab| header_rect(Header::Tab(tab), &shown, aspect))
@@ -959,6 +1005,48 @@ impl Journal {
         }
         *out = p.into_vertices();
     }
+}
+
+/// Turns from the pack to a page of the journal: what RECIPES and MAP in
+/// the pack's title band do, and what the journal's keys do while the pack
+/// is open. Answers whether the journal opened.
+///
+/// **One screen at a time, and the pack is shut rather than left under
+/// the page.** Two screens open at once would be two owners of one
+/// cursor, and the frame's every arm decides who has a click by asking
+/// which one screen is up. What makes the pack come back is
+/// [`Journal::from_pack`], not the pack staying open behind the page.
+///
+/// A page this player does not have (MAP with no map, GIVE for anybody
+/// who is not an operator) is refused and the pack stays where it was --
+/// the pack never offers one, so this is the key's case, and a key that
+/// shut the pack to open nothing would be a key that only closes things.
+pub fn open_from_the_pack(journal: &mut Journal, pack: &mut crate::ui::inventory_screen::InventoryScreen, tab: Tab) -> bool {
+    if !journal.reachable(tab) {
+        return false;
+    }
+    pack.close();
+    journal.open = Some(tab);
+    journal.from_pack = true;
+    journal.forget_the_fingers();
+    true
+}
+
+/// The journal has just shut: answers whether the pack it was opened from
+/// is open again, which is whether the cursor stays loose. The caller
+/// gives the cursor back to the world when it is not.
+///
+/// The pack comes back on the page it was left on (`InventoryScreen::tab`
+/// is kept across a close), with the pointer seeded in the middle as the
+/// pack's own key seeds it, so the first click after coming back lands.
+/// See [`Journal::from_pack`] for why this is the way back and not the
+/// world.
+pub fn back_from_the_journal(journal: &mut Journal, pack: &mut crate::ui::inventory_screen::InventoryScreen) -> bool {
+    if journal.is_open() || !std::mem::take(&mut journal.from_pack) {
+        return false;
+    }
+    pack.open_at(Some((0.0, 0.0)));
+    true
 }
 
 const SCRIM: [f32; 4] = [0.02, 0.02, 0.03, 0.55];
@@ -1173,6 +1261,130 @@ mod tests {
             &mut out,
         );
         assert!(out.is_empty());
+    }
+
+
+    // ---- the way in from the pack, and the way back ----
+
+    use crate::ui::inventory_screen::InventoryScreen;
+
+    fn an_open_pack() -> InventoryScreen {
+        let mut pack = InventoryScreen::new();
+        pack.open_at(Some((0.0, 0.0)));
+        pack.set_tab(crate::ui::inventory_screen::Tab::Health);
+        pack
+    }
+
+    /// **RECIPES from the pack opens the book and every way out goes back
+    /// to the pack**, on the page it was left on: Escape (and a phone's
+    /// Back, which is Escape), a tap beside the page, and the book's own
+    /// key pressed again.
+    #[test]
+    fn the_book_opened_from_the_pack_goes_back_to_the_pack_by_every_way_out() {
+        let aspect = 2400.0 / 1080.0;
+        let panel = panel_rect(aspect);
+        let beside = ((panel.x1 + aspect) / 2.0, 0.0);
+        let player = PlayerMark::default();
+        for way in ["escape", "a tap beside the page", "the key again"] {
+            let mut journal = Journal::new();
+            let mut pack = an_open_pack();
+            assert!(open_from_the_pack(&mut journal, &mut pack, Tab::Recipes), "{way}: the book did not open");
+            assert!(!pack.open, "{way}: the pack stayed up under the book");
+            assert_eq!(journal.page(), Some(Tab::Recipes));
+            match way {
+                "escape" => journal.close(),
+                "a tap beside the page" => {
+                    journal.touch(1, TouchPhase::Started, beside, aspect, player);
+                    assert_eq!(journal.touch(1, TouchPhase::Ended, beside, aspect, player), Outcome::Closed);
+                }
+                _ => assert!(!journal.toggle(Tab::Recipes)),
+            }
+            assert!(back_from_the_journal(&mut journal, &mut pack), "{way}: the way out did not go back to the pack");
+            assert!(pack.open, "{way}: the pack is not up again");
+            assert_eq!(pack.tab(), crate::ui::inventory_screen::Tab::Health, "{way}: the pack came back on another page");
+            // ...once: a second close from the world is the world's.
+            assert!(!back_from_the_journal(&mut journal, &mut pack), "{way}: the way back was kept after it was used");
+        }
+    }
+
+    /// **A journal opened in the world closes to the world**, as M always
+    /// did -- including one opened by key after an earlier visit from the
+    /// pack, which must not inherit that visit's way back.
+    #[test]
+    fn a_journal_opened_in_the_world_closes_to_the_world() {
+        let mut journal = a_journal_with_a_map();
+        let mut pack = an_open_pack();
+        open_from_the_pack(&mut journal, &mut pack, Tab::Recipes);
+        journal.close();
+        assert!(back_from_the_journal(&mut journal, &mut pack));
+        pack.close();
+        // A visit from the pack that the server ended (the map lost with
+        // the body) leaves its flag behind; the next key in the world
+        // starts a visit of its own.
+        open_from_the_pack(&mut journal, &mut pack, Tab::Map);
+        journal.set_carries_map(false);
+        journal.set_carries_map(true);
+        assert!(journal.toggle(Tab::Map));
+        journal.close();
+        assert!(!back_from_the_journal(&mut journal, &mut pack), "a key pressed in the world put the pack up on the way out");
+        assert!(!pack.open);
+    }
+
+    /// **Turning the page keeps the way back**: from the pack's RECIPES to
+    /// the map by Tab or by its key, and out -- to the pack.
+    #[test]
+    fn turning_the_page_of_a_book_opened_from_the_pack_keeps_the_way_back() {
+        let mut journal = a_journal_with_a_map();
+        let mut pack = an_open_pack();
+        open_from_the_pack(&mut journal, &mut pack, Tab::Recipes);
+        journal.switch_tab();
+        assert_eq!(journal.page(), Some(Tab::Map), "Tab did not turn to the map");
+        assert!(journal.returns_to_pack(), "Tab forgot where the visit began");
+        assert!(journal.toggle(Tab::Recipes), "the book's key did not turn back to the book");
+        assert!(journal.returns_to_pack(), "the book's key forgot where the visit began");
+        journal.close();
+        assert!(back_from_the_journal(&mut journal, &mut pack));
+    }
+
+    /// **MAP without a map is refused and the pack stays up** -- the pack
+    /// never offers it then, so this is the key's case; a key that shut the
+    /// pack to open nothing would only close things.
+    #[test]
+    fn the_map_from_the_pack_with_no_map_is_refused_and_the_pack_stays() {
+        let mut journal = Journal::new();
+        let mut pack = an_open_pack();
+        assert!(!open_from_the_pack(&mut journal, &mut pack, Tab::Map));
+        assert!(pack.open, "a refused MAP shut the pack");
+        assert!(!journal.is_open());
+        assert!(open_from_the_pack(&mut journal, &mut pack, Tab::Recipes), "the book needs no map");
+    }
+
+    /// **The phone's hint says where the tap goes**: back, for a visit from
+    /// the pack; close, for one from the world.
+    #[test]
+    fn the_phones_way_out_hint_says_back_from_the_pack_and_close_from_the_world() {
+        let font = FontAtlas::for_size(32, 1_000);
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let aspect = 2400.0 / 1080.0;
+        widgets::as_a_phone(|| {
+            for (from_pack, want) in [(true, Msg::JournalBackTouch), (false, Msg::JournalCloseTouch)] {
+                let mut journal = Journal::new();
+                let mut pack = an_open_pack();
+                if from_pack {
+                    open_from_the_pack(&mut journal, &mut pack, Tab::Recipes);
+                } else {
+                    journal.toggle(Tab::Recipes);
+                }
+                let ((), written) = widgets::while_recording_text(|| {
+                    let mut out = Vec::new();
+                    journal.build_into(font, &layers, &Inventory::new(), PlayerMark::default(), aspect, Language::English, &mut out);
+                });
+                assert!(
+                    written.iter().any(|w| w.text == Language::English.text(want)),
+                    "from the pack: {from_pack}, and the hint is not {want:?}",
+                );
+            }
+        });
     }
 
     #[test]
