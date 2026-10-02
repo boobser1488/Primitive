@@ -170,6 +170,10 @@ mod player_anim_tests;
 // again. See `leave_tests`.
 #[cfg(test)]
 mod leave_tests;
+// The test world as a new player meets it: the paddock's horses, walked
+// to, saddled and ridden. See `testworld_tests`.
+#[cfg(test)]
+mod testworld_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

@@ -365,6 +365,587 @@ fn build_all(c: &mut Canvas) {
     coast_and_marsh(c, plot(-3, -1));
     // North of the hearths: the fires in the ground. See `fire_pits`.
     fire_pits(c, plot(0, -3));
+    // The outer ring's own corners, which were open field until the owner
+    // asked for "a test world with horses you can ride and the other things
+    // added lately". See the section note above `paddock`.
+    paddock(c, plot(1, -3));
+    riding_track(c);
+    wild_plants(c, plot(-1, -3));
+    torch_hut(c, plot(-2, -3));
+    caches_and_seals(c, plot(-3, -3));
+    archery(c, plot(-3, -2));
+    for (n, &(cx, cz)) in MENAGERIE_PLOTS.iter().enumerate() {
+        menagerie_pits(c, plot(cx, cz), n);
+    }
+    fishing_spot(c, plot(3, 3));
+    stations(c, plot(2, 3));
+    opuntia_bed(c, plot(3, 2));
+}
+
+// ---- the ring's corners: the horses, and what came with them ----
+//
+// **Why the outer ring and not nearer spawn.** The five-by-five round the
+// plaza has been full since the chair arrived, and the rule this file keeps
+// is that nothing old moves: the scenarios and the server's tests stand on
+// the old plots by coordinate (the water plot's plug, the house's beds, the
+// gallery's rows), and a plot that moved under them would be every one of
+// those tests rewritten to say a different thing. So the new plots take the
+// ring's corners, which were plain field, and the player is *turned* to face
+// them instead (`spawn_yaw`): forty-odd blocks is a short walk, and a walk
+// that starts facing the horses is a walk that starts.
+//
+// **What could not be built out of blocks is the server's**, on the chests'
+// first-run terms: the horses and the menagerie (`paddock_horses`,
+// `menagerie`) are animals, the stocked caches are a list nobody is sent
+// (`cache_stock`), and both are read by the server when a test world opens
+// without them.
+
+/// The paddock's middle, and where the horses live.
+fn paddock_middle() -> (i32, i32) {
+    plot(1, -3)
+}
+
+/// **A paddock with four broken horses in it**, a chest of tack at the gate,
+/// a stack of hay and a lean-to.
+///
+/// The fence is one course of dry stone between log posts, and it holds
+/// nothing in: a tame horse keeps within `KEPT_LEASH` of its home on the
+/// server's own rule, and the homes are laid along the back of the paddock
+/// so that the leash ends short of both gates. A fence that *had* to hold
+/// them would need a gate a horse cannot open and a rider can, which the
+/// game does not have; this one is there so the paddock reads as a paddock
+/// from the plaza, and so a rider leaving by the east gate is going
+/// somewhere.
+///
+/// Two gaps: south, toward spawn, for a player on foot, and east, onto the
+/// track (`riding_track`).
+fn paddock(c: &mut Canvas, (x, z): (i32, i32)) {
+    let (x0, x1, z0, z1) = (x - 6, x + 6, z - 6, z + 6);
+    c.walls((x0, GROUND_Y + 1, z0), (x1, GROUND_Y + 1, z1), BLOCK_COBBLESTONE);
+    for px in (x0..=x1).step_by(3) {
+        c.column(px, z0, 2, BLOCK_LOG);
+        c.column(px, z1, 2, BLOCK_LOG);
+    }
+    for pz in (z0..=z1).step_by(3) {
+        c.column(x0, pz, 2, BLOCK_LOG);
+        c.column(x1, pz, 2, BLOCK_LOG);
+    }
+    // The gates, three wide: wider than a horse with a rider leaning out.
+    c.fill((x - 1, GROUND_Y + 1, z1), (x + 1, GROUND_Y + 2, z1), BLOCK_AIR);
+    c.fill((x1, GROUND_Y + 1, z + 3), (x1, GROUND_Y + 2, z + 5), BLOCK_AIR);
+    // A lean-to over the north-west corner: a kept horse loses condition
+    // standing in the rain (`husbandry::EXPOSED_CONDITION_PER_DAY`), and a
+    // roof is the answer the game wants a player to see.
+    for (dx, dz) in [(-5, -5), (-2, -5), (-5, -3), (-2, -3)] {
+        c.column(x + dx, z + dz, 3, BLOCK_LOG);
+    }
+    c.fill((x - 5, GROUND_Y + 4, z - 5), (x - 2, GROUND_Y + 4, z - 3), BLOCK_PLANKS);
+    // A stack in reach of every home: what the horses eat through a night
+    // nobody is here for (`Keeping::winter_through`).
+    c.set(x + 4, GROUND_Y + 1, z - 5, crate::types::haystack_holding(crate::types::HAYSTACK_HOLDS));
+    c.set(x + 5, GROUND_Y + 1, z - 5, crate::types::haystack_holding(crate::types::HAYSTACK_HOLDS));
+    let (cx, cy, cz) = paddock_chest();
+    c.set(cx, cy, cz, BLOCK_CHEST);
+    // Two torches at the south gate, so the paddock is findable after dark.
+    standing_torch(c, x - 2, z1 + 1);
+    standing_torch(c, x + 2, z1 + 1);
+}
+
+/// The tack chest, inside the south gate on the left.
+fn paddock_chest() -> (i32, i32, i32) {
+    let (x, z) = paddock_middle();
+    (x - 3, GROUND_Y + 1, z + 5)
+}
+
+/// One horse of the paddock, as the server puts it there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaddockHorse {
+    /// Where its feet are, which is also its home.
+    pub at: (f32, f32, f32),
+    /// Facing south, toward the gate and the player coming through it.
+    pub yaw: f32,
+    pub saddled: bool,
+    pub bags: bool,
+}
+
+/// **The paddock's four horses: three saddled, one with bags as well, one
+/// bare.** Broken and tame, so a right click with an empty hand is a ride
+/// (`Animals::mount`) and not two days of gentling -- the breaking is its
+/// own thing to try, on a wild horse, anywhere else.
+///
+/// The bare one is the saddle's test: the chest at the gate has saddles in
+/// it, and putting one on is a right click with it in hand.
+pub fn paddock_horses() -> Vec<PaddockHorse> {
+    let (x, z) = paddock_middle();
+    let feet = (GROUND_Y + 1) as f32;
+    let south = std::f32::consts::FRAC_PI_2;
+    // Homes along the back, each more than a leash from both gates.
+    // The bare one in line with the south gate, which is where the saddle
+    // chest is and where a rider leaves for the plaza.
+    [(-3, -2, true, false), (0, -3, true, true), (3, -2, true, false), (0, 0, false, false)]
+        .into_iter()
+        .map(|(dx, dz, saddled, bags)| PaddockHorse {
+            at: ((x + dx) as f32 + 0.5, feet, (z + dz) as f32 + 0.5),
+            yaw: south,
+            saddled,
+            bags,
+        })
+        .collect()
+}
+
+/// **The way a new player in the test world faces: at the paddock.**
+///
+/// A camera starts looking north (`Camera::new`), which is what the plaza's
+/// chests were laid out in front of. The paddock is north and a little
+/// east, so this is a small turn rather than a new direction -- the chests
+/// stay in the lower half of the view and the horses are in the middle of
+/// it. In the camera's own convention: forward is `(cos yaw, sin yaw)` in
+/// x and z.
+pub fn spawn_yaw() -> f32 {
+    let (sx, sz) = spawn_column();
+    let (px, pz) = paddock_middle();
+    let (dx, dz) = (px as f32 - (sx as f32 + 0.5), pz as f32 - (sz as f32 + 0.5));
+    dz.atan2(dx)
+}
+
+/// **A loop of bare earth to ride round**, east of the paddock: two cells
+/// wide, round the two plots of the north-east corner, with a log to jump on
+/// the far straight and a ditch to jump on the near one -- the two things
+/// `horse::step` does that walking does not.
+///
+/// Bare earth rather than gravel because the lanes are gravel: a track that
+/// looked like a lane would be read as one more path between plots.
+fn riding_track(c: &mut Canvas) {
+    let (ax, _) = plot(2, -3);
+    let (bx, z) = plot(3, -3);
+    let (x0, x1, z0, z1) = (ax - 6, bx + 5, z - 6, z + 5);
+    for (from, to) in [
+        ((x0, z0), (x1, z0 + 1)),
+        ((x0, z1 - 1), (x1, z1)),
+        ((x0, z0), (x0 + 1, z1)),
+        ((x1 - 1, z0), (x1, z1)),
+    ] {
+        c.fill((from.0, GROUND_Y, from.1), (to.0, GROUND_Y, to.1), BLOCK_DIRT);
+    }
+    // The log across the far straight: one high, which a horse jumps under
+    // a rider and a walker climbs.
+    c.fill((ax + 4, GROUND_Y + 1, z0), (ax + 4, GROUND_Y + 1, z0 + 1), crate::types::oriented(BLOCK_LOG, Axis::Z));
+    // The ditch across the near one: one wide and two deep, which a horse
+    // clears at a canter and could not climb out of.
+    c.fill((bx, GROUND_Y - 1, z1 - 1), (bx, GROUND_Y, z1), BLOCK_AIR);
+    // A torch at each corner, outside the loop, for the night.
+    for (tx, tz) in [(x0 - 1, z0 - 1), (x1 + 1, z0 - 1), (x0 - 1, z1 + 1), (x1 + 1, z1 + 1)] {
+        standing_torch(c, tx, tz);
+    }
+}
+
+/// A standing torch, alight, on the field at `(x, z)`: its pole and its
+/// burning top. **Not registered with the server's torches** (`wildfire`),
+/// so it never burns down -- the test world's lamps are for seeing by, and
+/// one that went out after a quarter of an hour would be one more thing to
+/// fix before the thing under test.
+fn standing_torch(c: &mut Canvas, x: i32, z: i32) {
+    c.set(x, GROUND_Y, z, BLOCK_GRASS);
+    c.set(x, GROUND_Y + 1, z, crate::types::BLOCK_STANDING_TORCH);
+    c.set(x, GROUND_Y + 2, z, crate::types::BLOCK_STANDING_TORCH_LIT);
+}
+
+/// **The wild plants that came in the last rounds**, each on the ground it
+/// grows on and in the company it keeps: high grass in a meadow corner, a
+/// wood's edge with hop hanging out of its crown and moss and fern under
+/// it, a pond with horsetail round it, a patch of bog with cloudberries, a
+/// dry bank of wormwood and a strip of sand with camelthorn.
+fn wild_plants(c: &mut Canvas, (x, z): (i32, i32)) {
+    use crate::types::{
+        BLOCK_CAMELTHORN, BLOCK_CLOUDBERRY, BLOCK_FERN, BLOCK_FOREST_MOSS, BLOCK_HIGH_GRASS, BLOCK_HOP,
+        BLOCK_DRY_TURF, BLOCK_HORSETAIL, BLOCK_MUD, BLOCK_WORMWOOD, PLANT_TOP,
+    };
+    // High grass, two cells tall, a stand of it in the north-west corner.
+    for dx in -6..=-3 {
+        for dz in -6..=-4 {
+            c.set(x + dx, GROUND_Y + 1, z + dz, BLOCK_HIGH_GRASS);
+            c.set(x + dx, GROUND_Y + 2, z + dz, BLOCK_HIGH_GRASS | PLANT_TOP);
+        }
+    }
+    // The wood's edge: two oaks, with hop hanging off the crown of the
+    // eastern one on its open side, three cells of bine down from the leaf.
+    oak(c, x + 1, z - 3);
+    oak(c, x + 4, z - 4);
+    // `oak` puts its lowest leaves at GROUND_Y + 5, two either side of the
+    // trunk: the bine hangs from the outer edge of that row, each cell held
+    // by the one over it (`support_at`).
+    for dy in 1..=3 {
+        c.set(x + 6, GROUND_Y + 5 - dy, z - 4, BLOCK_HOP);
+        c.set(x + 6, GROUND_Y + 5 - dy, z - 3, BLOCK_HOP);
+    }
+    // Under them, the floor of a wood: moss and fern.
+    for (dx, dz) in [(0, -2), (2, -2), (3, -3), (2, -5), (5, -3)] {
+        c.set(x + dx, GROUND_Y + 1, z + dz, BLOCK_FOREST_MOSS);
+    }
+    for (dx, dz) in [(1, -1), (3, -2), (4, -5), (0, -4)] {
+        c.set(x + dx, GROUND_Y + 1, z + dz, BLOCK_FERN);
+    }
+    // A pond with a muddy rim, horsetail on the mud.
+    c.fill((x - 5, GROUND_Y - 1, z), (x - 3, GROUND_Y, z + 2), BLOCK_WATER);
+    for (dx, dz) in [(-6, 0), (-6, 1), (-6, 2), (-2, 0), (-2, 1), (-2, 2), (-5, 3), (-4, 3), (-3, 3)] {
+        c.set(x + dx, GROUND_Y, z + dz, BLOCK_MUD);
+        c.set(x + dx, GROUND_Y + 1, z + dz, BLOCK_HORSETAIL);
+    }
+    // The bog patch: peat, cloudberries on it.
+    c.fill((x + 1, GROUND_Y, z + 1), (x + 5, GROUND_Y, z + 3), BLOCK_PEAT);
+    for (dx, dz) in [(1, 1), (3, 1), (5, 1), (2, 2), (4, 2), (1, 3), (3, 3), (5, 3)] {
+        c.set(x + dx, GROUND_Y + 1, z + dz, BLOCK_CLOUDBERRY);
+    }
+    // A dry bank: wormwood on dry turf.
+    c.fill((x - 6, GROUND_Y, z + 5), (x - 2, GROUND_Y, z + 6), BLOCK_DRY_TURF);
+    for dx in (-6..=-2).step_by(2) {
+        c.set(x + dx, GROUND_Y + 1, z + 5, BLOCK_WORMWOOD);
+        c.set(x + dx + 1, GROUND_Y + 1, z + 6, BLOCK_WORMWOOD);
+    }
+    // A strip of sand: camelthorn.
+    c.fill((x + 1, GROUND_Y, z + 5), (x + 5, GROUND_Y, z + 6), BLOCK_SAND);
+    for dx in (1..=5).step_by(2) {
+        c.set(x + dx, GROUND_Y + 1, z + 5, BLOCK_CAMELTHORN);
+        c.set(x + dx, GROUND_Y + 1, z + 6, BLOCK_CAMELTHORN);
+    }
+}
+
+/// **A hut to spend the night in**: wattle walls, a bed, a hearth laid
+/// ready, a torch on the wall inside and another on the wall by the door, and
+/// standing torches on the path to it -- the lights the game has now, side
+/// by side, for the half of the test that only happens after dark.
+fn torch_hut(c: &mut Canvas, (x, z): (i32, i32)) {
+    use crate::types::{faced, BLOCK_WALL_TORCH};
+    let (x0, x1, z0, z1) = (x - 3, x + 3, z - 3, z + 3);
+    c.fill((x0, GROUND_Y, z0), (x1, GROUND_Y, z1), BLOCK_PLANKS);
+    c.walls((x0, GROUND_Y + 1, z0), (x1, GROUND_Y + 3, z1), BLOCK_LOG);
+    c.fill((x0, GROUND_Y + 4, z0), (x1, GROUND_Y + 4, z1), BLOCK_PLANKS);
+    // The door, south, toward the path.
+    c.fill((x, GROUND_Y + 1, z1), (x, GROUND_Y + 2, z1), BLOCK_AIR);
+    // The bed against the north wall, head to it.
+    c.set(x - 2, GROUND_Y + 1, z0 + 2, crate::types::bed_half(Facing::South, false));
+    c.set(x - 2, GROUND_Y + 1, z0 + 1, crate::types::bed_half(Facing::South, true));
+    let (hx, hy, hz) = hut_chest();
+    c.set(hx, hy, hz, BLOCK_CHEST);
+    c.set(x + 1, GROUND_Y + 1, z + 1, BLOCK_CAMPFIRE);
+    // A torch on the inside of the east wall, looking west into the room...
+    c.set(x1 - 1, GROUND_Y + 2, z, faced(BLOCK_WALL_TORCH, Facing::West));
+    // ...and one on the outside of the front wall beside the door, looking
+    // south down the path.
+    // `Facing::North`, because a wall torch's facing names the side its wall
+    // is on for the two along z (`types::wall_behind`): north of it is the
+    // front wall.
+    c.set(x + 1, GROUND_Y + 2, z1 + 1, faced(BLOCK_WALL_TORCH, Facing::North));
+    // The path, and the standing torches along it.
+    c.fill((x, GROUND_Y, z1 + 1), (x, GROUND_Y, z + 6), BLOCK_GRAVEL);
+    standing_torch(c, x - 2, z + 5);
+    standing_torch(c, x + 2, z + 5);
+    standing_torch(c, x - 5, z);
+    standing_torch(c, x + 5, z);
+}
+
+fn hut_chest() -> (i32, i32, i32) {
+    let (x, z) = plot(-2, -3);
+    (x + 2, GROUND_Y + 1, z - 2)
+}
+
+/// **Caches in the ground and jugs under seal.** Two open holes with a
+/// bundle and a pot standing in them, to fill and bury; two buried ones
+/// under a cairn each, to dig up; and the chest of what sealing takes.
+///
+/// A buried cache is not a block (`cache`): what lies under the cairns is
+/// the server's list (`cache_stock`), and the world here holds earth.
+fn caches_and_seals(c: &mut Canvas, (x, z): (i32, i32)) {
+    for (hole, holder) in open_caches() {
+        dig_cache_hole(c, hole);
+        c.set(hole.0, hole.1, hole.2, holder);
+    }
+    for (hole, _) in buried_caches() {
+        // The hole was dug, the holder put in, and the earth put back:
+        // which leaves exactly the field, and a cairn beside it so the spot
+        // can be found again -- the player's own way of marking one.
+        c.set(hole.0 + 1, GROUND_Y + 1, hole.2, crate::types::BLOCK_CAIRN);
+    }
+    let (cx, cy, cz) = seals_chest();
+    c.set(cx, cy, cz, BLOCK_CHEST);
+    // A table with the jugs to seal stood on it, beside the chest.
+    c.set(x + 3, GROUND_Y + 1, z + 3, BLOCK_TABLE);
+}
+
+/// A cache hole: one deep, walls on all four sides and a floor
+/// (`cache::is_hole`), which the field already is once the cell is air.
+fn dig_cache_hole(c: &mut Canvas, (x, y, z): (i32, i32, i32)) {
+    c.set(x, y, z, BLOCK_AIR);
+}
+
+/// The open caches: a hide bundle and a lidded pot, standing in their holes.
+fn open_caches() -> [((i32, i32, i32), BlockId); 2] {
+    let (x, z) = plot(-3, -3);
+    [
+        ((x - 3, GROUND_Y, z - 2), crate::cache::BLOCK_CACHE_BUNDLE),
+        ((x - 1, GROUND_Y, z - 2), crate::cache::BLOCK_CACHE_POT),
+    ]
+}
+
+/// The buried ones, and the holder each was buried in.
+fn buried_caches() -> [((i32, i32, i32), BlockId); 2] {
+    let (x, z) = plot(-3, -3);
+    [
+        ((x + 2, GROUND_Y, z - 2), crate::cache::BLOCK_CACHE_BUNDLE),
+        ((x + 4, GROUND_Y, z - 2), crate::cache::BLOCK_CACHE_POT),
+    ]
+}
+
+fn seals_chest() -> (i32, i32, i32) {
+    let (x, z) = plot(-3, -3);
+    (x + 1, GROUND_Y + 1, z + 3)
+}
+
+/// **What the caches hold, for the server.** The open ones are containers
+/// at their cell, as a chest is (`containers`); the buried ones go on the
+/// caches' list (`logic::caches`) and nowhere else. Read on the first-run
+/// terms the chests are: only when nothing is buried anywhere, so a player
+/// who dug them up has dug them up.
+///
+/// The pot holds meat and the bundle tools, so the difference between the
+/// two holders -- which one a boar smells (`cache::holds_the_smell`) -- is
+/// there to be tested on the first night.
+pub fn cache_stock() -> CacheStock {
+    let pack = |items: &[(BlockId, u32)]| {
+        let mut inventory = Inventory::chest();
+        for (slot, &(id, count)) in items.iter().enumerate() {
+            inventory.put_in_slot(slot, Stack::new(id, count.min(crate::types::stack_limit(id))));
+        }
+        inventory
+    };
+    let [(bundle_open, _), (pot_open, _)] = open_caches();
+    let [(bundle_buried, bundle), (pot_buried, pot)] = buried_caches();
+    CacheStock {
+        open: vec![
+            (bundle_open, pack(&[(BLOCK_FLINT, 4), (BLOCK_CORD, 2)])),
+            (pot_open, pack(&[(crate::types::BLOCK_GRAIN, 16)])),
+        ],
+        buried: vec![
+            (bundle_buried, bundle, pack(&[(BLOCK_STONE_AXE, 1), (BLOCK_FLINT_KNIFE, 1), (BLOCK_STICK, 8)])),
+            (pot_buried, pot, pack(&[(BLOCK_RAW_MEAT, 4), (crate::types::BLOCK_SALT, 4)])),
+        ],
+    }
+}
+
+/// The caches the server puts in a new test world. See `cache_stock`.
+pub struct CacheStock {
+    /// A holder standing in its hole: what is in it, at its cell.
+    pub open: Vec<((i32, i32, i32), Inventory)>,
+    /// Under the earth: the cell, the holder and what is in it.
+    pub buried: Vec<((i32, i32, i32), BlockId, Inventory)>,
+}
+
+/// **The archery butts**: three haystacks two high at four, eight and
+/// twelve blocks down a strip of gravel, and the chest of bows, arrows -- clean and
+/// poisoned -- and shields at the shooting line.
+///
+/// Haystacks for butts because an arrow in a stack of hay is where an arrow
+/// in a field ends up anyway, and a target that is a block of something
+/// already in the game needs nothing new drawn.
+fn archery(c: &mut Canvas, (x, z): (i32, i32)) {
+    // The strip runs north from the line at the south edge of the plot, and
+    // the butts stand four, eight and twelve up it -- a plot is not thirty
+    // blocks long, and the field past the north end is where a long shot
+    // goes on to land.
+    c.fill((x - 1, GROUND_Y, z - 6), (x + 1, GROUND_Y, z + 6), BLOCK_GRAVEL);
+    for dz in [2, -2, -6] {
+        c.set(x, GROUND_Y + 1, z + dz, crate::types::haystack_holding(crate::types::HAYSTACK_HOLDS));
+        c.set(x, GROUND_Y + 2, z + dz, crate::types::haystack_holding(crate::types::HAYSTACK_HOLDS));
+    }
+    for (cx, cy, cz) in [archery_chest(), archery_poison_chest()] {
+        c.set(cx, cy, cz, BLOCK_CHEST);
+    }
+    standing_torch(c, x - 3, z + 6);
+}
+
+fn archery_chest() -> (i32, i32, i32) {
+    let (x, z) = plot(-3, -2);
+    (x + 3, GROUND_Y + 1, z + 6)
+}
+
+/// The poisoned arrows' chest, beside the other: a stack that cannot be
+/// written as `(id, count)` goes in by hand (`chest_stock`).
+fn archery_poison_chest() -> (i32, i32, i32) {
+    let (x, z) = plot(-3, -2);
+    (x + 4, GROUND_Y + 1, z + 6)
+}
+
+/// The three plots of the menagerie along the south edge, nine pits apiece:
+/// two west of the aquarium and one east of it, the water's animals beside
+/// the sea's.
+///
+/// **Not the south-west corner**, which is open field only on the map: the
+/// ground gallery (`ground_gallery`, at `(-3, 2)`) has more rows than its
+/// plot, and its last ones stand in the next plot south. A pit dug there
+/// took the turf out from under three of its exhibits.
+const MENAGERIE_PLOTS: [(i32, i32); 3] = [(-1, 3), (-2, 3), (1, 3)];
+
+/// **The menagerie: every land animal, one to a pit.** Twenty-seven pits in
+/// three plots, three by three in each, each three cells square and two deep
+/// -- three for the four that would come for a person -- with turf walks one
+/// wide between them at the level of the field.
+///
+/// **Pits rather than pens** because a pen wall a sheep cannot jump is a
+/// wall a person cannot see over, and a menagerie is for looking at things.
+/// From the walk a player looks down on the animal, which is also the
+/// height an animal has to be at not to get out.
+///
+/// The animals are the server's (`menagerie`). Water in the pits of the
+/// five that live at it.
+fn menagerie_pits(c: &mut Canvas, (x, z): (i32, i32), plot_index: usize) {
+    for (n, species) in MENAGERIE.iter().skip(plot_index * 9).take(9).enumerate() {
+        let (lo_x, lo_z) = pit_corner((x, z), n);
+        let depth = pit_depth(*species);
+        let floor = GROUND_Y - depth;
+        c.fill((lo_x, floor + 1, lo_z), (lo_x + 2, GROUND_Y, lo_z + 2), BLOCK_AIR);
+        c.fill((lo_x, floor, lo_z), (lo_x + 2, floor, lo_z + 2), BLOCK_GRASS);
+        if lives_at_water(*species) {
+            c.set(lo_x, floor, lo_z, BLOCK_WATER);
+            c.set(lo_x + 1, floor, lo_z, BLOCK_WATER);
+        }
+        // **A perch for the one that flies home to a tree.** A grouse's home
+        // is a crown it finds (`nest_near`), and a pit with no tree in reach
+        // was a grouse that flew seventy blocks to the nearest one on its
+        // first fright and never came back. A sapling's worth in the corner,
+        // its crown over head height so the walks stay walks.
+        if *species == crate::animals::Species::Fowl {
+            c.fill((lo_x, floor + 1, lo_z), (lo_x, GROUND_Y + 2, lo_z), BLOCK_LOG);
+            c.fill((lo_x - 1, GROUND_Y + 3, lo_z - 1), (lo_x + 1, GROUND_Y + 3, lo_z + 1), BLOCK_LEAVES);
+        }
+        if *species == crate::animals::Species::Ostrich {
+            c.set(lo_x + 2, floor + 1, lo_z + 2, crate::types::ostrich_nest(crate::types::OSTRICH_CLUTCH));
+        }
+    }
+}
+
+/// The north-west corner of pit `n` (row-major, three to a row) of a plot.
+fn pit_corner((x, z): (i32, i32), n: usize) -> (i32, i32) {
+    let (col, row) = ((n % 3) as i32, (n / 3) as i32);
+    (x - 5 + 4 * col, z - 5 + 4 * row)
+}
+
+fn pit_depth(species: crate::animals::Species) -> i32 {
+    use crate::animals::Species;
+    if matches!(species, Species::Wolf | Species::Bear | Species::Lion | Species::Elk) {
+        3
+    } else {
+        2
+    }
+}
+
+fn lives_at_water(species: crate::animals::Species) -> bool {
+    use crate::animals::Species;
+    matches!(species, Species::Beaver | Species::Duck | Species::Frog | Species::Turtle | Species::Crab)
+}
+
+/// Who is in which pit, in the order the pits are laid: the grazers in the
+/// plot nearest spawn, the hunters and the small west of them, the water's
+/// and the snakes east of the aquarium. **Every species that walks**:
+/// the fish are in the aquarium, the gull flies where it likes, and the
+/// horse is in its paddock.
+const MENAGERIE: [crate::animals::Species; 27] = {
+    use crate::animals::Species::*;
+    [
+        Sheep, Boar, Deer, Elk, Zebra, Antelope, Hare, Fowl, Ostrich, //
+        Fox, Wolf, Bear, Lion, Monkey, Squirrel, Rat, Beaver, Duck, //
+        Frog, Turtle, Crab, GrassSnake, Adder, SandViper, Cobra, Python, RatSnake,
+    ]
+};
+
+/// **The menagerie's animals, for the server**: the species and where its
+/// feet go, in the middle of its pit. The server puts one of each there,
+/// kept, on any start that finds none of that species kept anywhere -- see
+/// the server's `stock_the_test_world_animals`.
+pub fn menagerie() -> Vec<(crate::animals::Species, (f32, f32, f32))> {
+    MENAGERIE
+        .iter()
+        .enumerate()
+        .map(|(i, &species)| {
+            let (px, pz) = plot(MENAGERIE_PLOTS[i / 9].0, MENAGERIE_PLOTS[i / 9].1);
+            let (lo_x, lo_z) = pit_corner((px, pz), i % 9);
+            let feet = (GROUND_Y - pit_depth(species) + 1) as f32;
+            (species, ((lo_x + 1) as f32 + 0.5, feet, (lo_z + 1) as f32 + 0.5))
+        })
+        .collect()
+}
+
+/// Where the ostrich's nest is, for the server to give the bird.
+pub fn ostrich_nest() -> (i32, i32, i32) {
+    let i = MENAGERIE.iter().position(|&s| s == crate::animals::Species::Ostrich).expect("an ostrich");
+    let (px, pz) = plot(MENAGERIE_PLOTS[i / 9].0, MENAGERIE_PLOTS[i / 9].1);
+    let (lo_x, lo_z) = pit_corner((px, pz), i % 9);
+    (lo_x + 2, GROUND_Y - pit_depth(crate::animals::Species::Ostrich) + 1, lo_z + 2)
+}
+
+/// **A fishing spot**: a pond three deep with a jetty of planks out over
+/// it, reeds at its edge, and the chest of rods and bait on the bank.
+fn fishing_spot(c: &mut Canvas, (x, z): (i32, i32)) {
+    c.fill((x - 5, GROUND_Y - 2, z - 5), (x + 3, GROUND_Y, z + 3), BLOCK_WATER);
+    c.fill((x - 5, GROUND_Y - 3, z - 5), (x + 3, GROUND_Y - 3, z + 3), BLOCK_SAND);
+    // The jetty, from the south bank, at the field's level.
+    c.fill((x - 1, GROUND_Y, z + 1), (x - 1, GROUND_Y, z + 3), BLOCK_PLANKS);
+    for dx in [-5, -3, 1, 3] {
+        c.set(x + dx, GROUND_Y, z - 6, BLOCK_SAND);
+        c.set(x + dx, GROUND_Y + 1, z - 6, BLOCK_REEDS);
+    }
+    let (cx, cy, cz) = fishing_chest();
+    c.set(cx, cy, cz, BLOCK_CHEST);
+    standing_torch(c, x + 1, z + 5);
+}
+
+fn fishing_chest() -> (i32, i32, i32) {
+    let (x, z) = plot(3, 3);
+    (x - 3, GROUND_Y + 1, z + 5)
+}
+
+/// **The workshops in one yard**: the bench, the mason's block, the wheel,
+/// the leather bench, the sawhorse and the anvil, in a row on paving; and the
+/// potting corner -- planters, a pot with a flower in it, and a bed of
+/// planters waiting for something. Every station is somewhere else in this
+/// world as an exhibit (the gallery); here they stand where a player would
+/// put them, a step apart, with the chest of what each one works.
+fn stations(c: &mut Canvas, (x, z): (i32, i32)) {
+    use crate::types::{
+        BLOCK_ANVIL, BLOCK_LEATHER_BENCH, BLOCK_MASON_BLOCK, BLOCK_POTTERS_WHEEL, BLOCK_SAWHORSE, BLOCK_WORKBENCH,
+    };
+    c.fill((x - 6, GROUND_Y, z - 4), (x + 6, GROUND_Y, z - 2), BLOCK_COBBLESTONE);
+    for (n, station) in [BLOCK_WORKBENCH, BLOCK_MASON_BLOCK, BLOCK_POTTERS_WHEEL, BLOCK_LEATHER_BENCH, BLOCK_SAWHORSE, BLOCK_ANVIL]
+        .into_iter()
+        .enumerate()
+    {
+        c.set(x - 5 + 2 * n as i32, GROUND_Y + 1, z - 3, station);
+    }
+    // A forge's fire to work the anvil by.
+    c.set(x + 6, GROUND_Y + 1, z - 3, BLOCK_CAMPFIRE_LIT);
+    let (cx, cy, cz) = stations_chest();
+    c.set(cx, cy, cz, BLOCK_CHEST);
+    // The potting corner.
+    c.fill((x - 6, GROUND_Y, z + 2), (x - 1, GROUND_Y, z + 5), BLOCK_COBBLESTONE);
+    for dx in [-6, -4, -2] {
+        c.set(x + dx, GROUND_Y + 1, z + 3, crate::garden::pot_at(1));
+        c.set(x + dx, GROUND_Y + 1, z + 5, crate::garden::pot_at(0));
+    }
+    c.set(x - 6, GROUND_Y + 2, z + 3, BLOCK_FLOWER);
+    c.set(x - 4, GROUND_Y + 2, z + 3, BLOCK_FLOWER);
+}
+
+fn stations_chest() -> (i32, i32, i32) {
+    let (x, z) = plot(2, 3);
+    (x + 3, GROUND_Y + 1, z + 3)
+}
+
+/// **Held for the opuntia**, which another branch is turning from a cactus
+/// into a tree: a bed of sand next to the savanna with nothing on it, and a
+/// cairn at its corner saying a thing is meant to stand here. When it lands,
+/// it goes in the middle of the bed; nothing else in this plot is anybody's.
+fn opuntia_bed(c: &mut Canvas, (x, z): (i32, i32)) {
+    c.fill((x - 2, GROUND_Y, z - 2), (x + 2, GROUND_Y, z + 2), BLOCK_SAND);
+    c.set(x - 3, GROUND_Y + 1, z - 3, crate::types::BLOCK_CAIRN);
 }
 
 /// **Fires in the ground**: the pit kiln at every stage the player's rules
@@ -2215,7 +2796,7 @@ pub fn chest_stock() -> Vec<((i32, i32, i32), Inventory)> {
     // walking the steps before it.
     /// Where a plot's chest stands and what goes in it.
     type PlotChest = ((i32, i32, i32), &'static [(BlockId, u32)]);
-    let plot_chests: [PlotChest; 4] = [
+    let plot_chests: Vec<PlotChest> = vec![
         (
             // The fires in the ground: every stage of a pit kiln, again.
             fire_pits_chest(),
@@ -2288,6 +2869,88 @@ pub fn chest_stock() -> Vec<((i32, i32, i32), Inventory)> {
                 (BLOCK_REEDS, 4),
             ],
         ),
+        // The paddock's tack: a saddle for the bare horse and spares, bags,
+        // what a horse eats, a knife to unbuckle with -- and the map, because
+        // the paddock is the first place a new player walks to and the map is
+        // the thing in the pack that has a button of its own.
+        (
+            paddock_chest(),
+            &[
+                (crate::types::BLOCK_SADDLE, 1),
+                (crate::types::BLOCK_SADDLE, 1),
+                (crate::types::BLOCK_SADDLEBAGS, 1),
+                (crate::types::BLOCK_HAY, 16),
+                (crate::types::BLOCK_APPLE, 8),
+                (crate::types::BLOCK_GRAIN, 16),
+                (BLOCK_FLINT_KNIFE, 1),
+                (crate::types::BLOCK_MAP, 1),
+                (crate::types::BLOCK_WATER_COMPASS, 1),
+            ],
+        ),
+        // The butts' chest: both bows, every arrowhead's arrow, and the
+        // three shields. The poisoned arrows are below, where a stack can
+        // carry its doses.
+        (
+            archery_chest(),
+            &[
+                (crate::arms::BLOCK_BOW, 1),
+                (crate::arms::BLOCK_COMPOSITE_BOW, 1),
+                (crate::arms::BLOCK_FLINT_ARROW, 16),
+                (crate::arms::BLOCK_BONE_ARROW, 16),
+                (crate::arms::BLOCK_COPPER_ARROW, 8),
+                (crate::arms::BLOCK_BRONZE_ARROW, 8),
+                (crate::arms::BLOCK_IRON_ARROW, 8),
+                (crate::arms::BLOCK_WOODEN_SHIELD, 1),
+                (crate::arms::BLOCK_HIDE_SHIELD, 1),
+                (crate::arms::BLOCK_BOUND_SHIELD, 1),
+                // Fly agaric, to smear the paste on more of them.
+                (crate::types::BLOCK_TOADSTOOL, 4),
+                (BLOCK_FLINT_FLAKE, 8),
+                (BLOCK_STICK, 8),
+                (BLOCK_FIBER, 8),
+            ],
+        ),
+        (
+            fishing_chest(),
+            &[
+                (crate::types::BLOCK_FISHING_ROD, 1),
+                (crate::types::BLOCK_FISHING_ROD, 1),
+                (crate::types::BLOCK_WORM, 16),
+                (crate::types::BLOCK_FISHING_FLY, 8),
+                (crate::types::BLOCK_COPPER_HOOK, 2),
+                (BLOCK_CORD, 4),
+            ],
+        ),
+        // What each station in the yard works, a few of each.
+        (
+            stations_chest(),
+            &[
+                (BLOCK_PLANKS, 32),
+                (BLOCK_LOG, 8),
+                (BLOCK_COBBLESTONE, 16),
+                (BLOCK_CLAY, 16),
+                (BLOCK_HIDE, 2),
+                (BLOCK_LEATHER, 4),
+                (crate::types::BLOCK_COPPER_INGOT, 8),
+                (crate::types::BLOCK_BRONZE_INGOT, 8),
+                (crate::types::BLOCK_IRON_INGOT, 4),
+                (BLOCK_COAL, 16),
+                (crate::types::BLOCK_PLANTER, 4),
+                (BLOCK_FLOWER, 4),
+                (BLOCK_ASH, 8),
+            ],
+        ),
+        // The hut's chest: what the night needs.
+        (
+            hut_chest(),
+            &[
+                (crate::types::BLOCK_TORCH, 4),
+                (crate::types::BLOCK_STANDING_TORCH, 4),
+                (crate::types::BLOCK_RESIN, 8),
+                (BLOCK_LOG, 8),
+                (BLOCK_FLINT, 2),
+            ],
+        ),
     ];
     for (at, set) in plot_chests {
         let mut chest = Inventory::chest();
@@ -2297,6 +2960,44 @@ pub fn chest_stock() -> Vec<((i32, i32, i32), Inventory)> {
         }
         stock.push((at, chest));
     }
+
+    // **The jugs under seal**, a chest of their own because a sealed stack
+    // is a stack with its seal written into it (`seal::sealed_with`), which
+    // the `(id, count)` lists above cannot say -- and the poisoned arrows,
+    // which carry their doses the same way (`arms::with_doses`).
+    let mut seals = Inventory::chest();
+    let jugs = [
+        (crate::types::BLOCK_JUG_WATER, crate::seal::Seal::Wax),
+        (crate::types::BLOCK_JUG_WATER, crate::seal::Seal::Clay),
+        (crate::types::BLOCK_JUG_MEAD, crate::seal::Seal::Resin),
+    ];
+    let mut slot = 0;
+    for (jug, seal) in jugs {
+        if let Ok(sealed) = crate::seal::sealed_with(&Stack::new(jug, 1), seal) {
+            seals.put_in_slot(slot, sealed);
+            slot += 1;
+        }
+    }
+    for (id, count) in [
+        (BLOCK_JUG, 4),
+        (BLOCK_JUG_WATER, 2),
+        (crate::types::BLOCK_BEESWAX, 4),
+        (crate::types::BLOCK_RESIN, 4),
+        (BLOCK_CLAY, 4),
+        (crate::types::BLOCK_GRAIN, 16),
+        (crate::types::BLOCK_HIDE, 2),
+        (BLOCK_CORD, 4),
+        (crate::cache::BLOCK_CACHE_BUNDLE, 1),
+        (crate::cache::BLOCK_CACHE_POT, 1),
+    ] {
+        seals.put_in_slot(slot, Stack::new(id, count.min(crate::types::stack_limit(id))));
+        slot += 1;
+    }
+    stock.push((seals_chest(), seals));
+    let mut poisoned = Inventory::chest();
+    poisoned.put_in_slot(0, Stack::new(crate::arms::with_doses(crate::arms::BLOCK_FLINT_ARROW, crate::arms::POISON_DOSES), 8));
+    poisoned.put_in_slot(1, Stack::new(crate::arms::with_doses(crate::arms::BLOCK_BONE_ARROW, crate::arms::POISON_DOSES), 8));
+    stock.push((archery_poison_chest(), poisoned));
 
     // The wardrobe last, and the server's tests count on that: they
     // take the final four chests as the wardrobe.
@@ -2696,6 +3397,122 @@ mod tests {
             BLOCK_BLOOMERY | BLOCK_BLOOMERY_LIT => 'b',
             BLOCK_AIR => ' ',
             _ => 'o',
+        }
+    }
+
+    /// Every column a player can walk to from spawn on the field's own
+    /// level, without climbing, jumping or dropping: a flood over the
+    /// built square, through cells with ground under them and two cells
+    /// of room above.
+    fn walkable_from_spawn() -> std::collections::HashSet<(i32, i32)> {
+        let reach = (PLOT_RADIUS + 1) * CHUNK_SIZE_X as i32;
+        let low = -PLOT_RADIUS * CHUNK_SIZE_X as i32;
+        let chunks: std::collections::HashMap<(i32, i32), Chunk> =
+            built_chunks().into_iter().map(|p| ((p.x, p.z), generate_chunk(p))).collect();
+        let at = |x: i32, y: i32, z: i32| {
+            let (pos, lx, lz) = ChunkPos::from_global(x, z);
+            chunks.get(&(pos.x, pos.z)).map(|c| c.get(lx, y as usize, lz))
+        };
+        let stands = |x: i32, z: i32| {
+            at(x, GROUND_Y, z).is_some_and(crate::types::is_collidable)
+                && at(x, GROUND_Y + 1, z).is_some_and(|b| !crate::types::is_collidable(b))
+                && at(x, GROUND_Y + 2, z).is_some_and(|b| !crate::types::is_collidable(b))
+        };
+        let (sx, sz) = spawn_column();
+        let mut seen = std::collections::HashSet::from([(sx, sz)]);
+        let mut queue = std::collections::VecDeque::from([(sx, sz)]);
+        while let Some((x, z)) = queue.pop_front() {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let next = (x + dx, z + dz);
+                if (low..reach).contains(&next.0) && (low..reach).contains(&next.1) && !seen.contains(&next) && stands(next.0, next.1) {
+                    seen.insert(next);
+                    queue.push_back(next);
+                }
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_tame_saddled_horse_stands_in_the_paddock_a_walk_from_spawn_with_a_saddle_in_the_chest_at_its_gate() {
+        let horses = paddock_horses();
+        assert!(horses.iter().any(|h| h.saddled), "no horse in the paddock is saddled");
+        assert!(horses.iter().any(|h| !h.saddled), "no bare horse to try a saddle on");
+        assert!(horses.iter().any(|h| h.bags), "no horse wears saddlebags");
+        let walk = walkable_from_spawn();
+        let (sx, sz) = spawn_column();
+        for horse in &horses {
+            let cell = (horse.at.0.floor() as i32, horse.at.2.floor() as i32);
+            assert_eq!(horse.at.1 as i32, GROUND_Y + 1, "a horse is not standing on the field");
+            assert!(walk.contains(&cell), "the horse at {cell:?} cannot be walked to from spawn");
+            // Near enough that the server brings it into the world while the
+            // player is still on the plaza (`UNPARK_DISTANCE`, sixty-four).
+            let far = ((cell.0 - sx) as f32).hypot((cell.1 - sz) as f32);
+            assert!(far < 60.0, "the horse at {cell:?} is {far:.0} blocks from spawn");
+        }
+        let stock = chest_stock();
+        let tack = &stock.iter().find(|(at, _)| *at == paddock_chest()).expect("the paddock's chest is not stocked").1;
+        let has = |id: BlockId| tack.slots().iter().flatten().any(|s| crate::types::block_kind(s.block) == id);
+        assert!(has(crate::types::BLOCK_SADDLE), "no saddle in the paddock's chest");
+        assert!(has(crate::types::BLOCK_SADDLEBAGS), "no saddlebags in the paddock's chest");
+        assert!(has(crate::types::BLOCK_MAP), "no map in the paddock's chest");
+        // ...and the chest itself is reachable: a cell beside it is walked to.
+        let (cx, _, cz) = paddock_chest();
+        assert!(
+            [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| walk.contains(&(cx + dx, cz + dz))),
+            "nobody can get to the paddock's chest"
+        );
+    }
+
+    #[test]
+    fn a_new_player_on_the_plaza_is_turned_to_face_the_paddock() {
+        let (sx, sz) = spawn_column();
+        let (px, pz) = paddock_middle();
+        let yaw = spawn_yaw();
+        // Along the look, as far as the paddock is: within its fence.
+        let far = ((px - sx) as f32).hypot((pz - sz) as f32);
+        let (lx, lz) = (sx as f32 + 0.5 + yaw.cos() * far, sz as f32 + 0.5 + yaw.sin() * far);
+        assert!((lx - px as f32).abs() <= PLOT_HALF as f32 && (lz - pz as f32).abs() <= PLOT_HALF as f32, "the look lands at ({lx:.0}, {lz:.0})");
+    }
+
+    #[test]
+    fn every_animal_of_the_menagerie_stands_in_a_pit_of_its_own_it_cannot_walk_out_of() {
+        let walk = walkable_from_spawn();
+        let animals = menagerie();
+        let kinds: std::collections::HashSet<_> = animals.iter().map(|(s, _)| s.name()).collect();
+        assert_eq!(kinds.len(), animals.len(), "a species is in two pits");
+        let cells: std::collections::HashSet<_> =
+            animals.iter().map(|(_, at)| (at.0.floor() as i32, at.2.floor() as i32)).collect();
+        assert_eq!(cells.len(), animals.len(), "two animals share a pit");
+        for (species, at) in animals {
+            let (x, y, z) = (at.0.floor() as i32, at.1 as i32, at.2.floor() as i32);
+            assert!(crate::types::is_collidable(block_at(x, y - 1, z)), "the {species:?} has no floor");
+            assert_eq!(block_at(x, y, z), BLOCK_AIR, "the {species:?} is standing in something");
+            assert!(y < GROUND_Y, "the {species:?} is not down a pit");
+            // ...and the rim it would have to climb is two or more cells.
+            assert!(GROUND_Y + 1 - y >= 2, "the {species:?}'s pit is a step deep");
+            // A visitor can walk to its rim.
+            assert!(
+                (-2..=2).any(|dx| (-2..=2).any(|dz| walk.contains(&(x + dx, z + dz)))),
+                "nobody can get to the {species:?}'s pit"
+            );
+        }
+        let nest = ostrich_nest();
+        assert_eq!(crate::types::block_kind(block_at(nest.0, nest.1, nest.2)), crate::types::BLOCK_OSTRICH_NEST);
+    }
+
+    #[test]
+    fn the_open_caches_stand_in_holes_and_the_buried_ones_lie_under_earth_by_a_cairn() {
+        let stock = cache_stock();
+        for (at, _) in &stock.open {
+            assert!(crate::cache::is_holder(block_at(at.0, at.1, at.2)), "no holder in the open cache at {at:?}");
+            assert!(crate::cache::is_hole(|x, y, z| Some(block_at(x, y, z)), *at), "the open cache at {at:?} is not in a hole");
+        }
+        for (at, holder, contents) in &stock.buried {
+            assert!(crate::cache::is_holder(*holder));
+            assert!(!contents.is_empty(), "the cache at {at:?} was buried empty");
+            assert!(crate::types::is_collidable(block_at(at.0, at.1, at.2)), "the buried cache at {at:?} is open to the sky");
+            assert_eq!(block_at(at.0 + 1, at.1 + 1, at.2), crate::types::BLOCK_CAIRN, "nothing marks the cache at {at:?}");
         }
     }
 
