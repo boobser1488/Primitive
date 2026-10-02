@@ -593,3 +593,96 @@ fn litter_on_a_floor_of_lips() {
     sheet.save(format!("{out}/litter_on_lips_{tag}.png")).expect("write png");
     println!("wrote litter_on_lips_{tag}.png");
 }
+
+/// **A wild hive the generator hung on a planet's tree**, from four sides at
+/// its own height. Written for "улей выглядит так, как будто должен быть
+/// прикреплён к первому слою дерева, остальные игнорируются": the synthetic
+/// trunk of `hive_repro` is a column of whole logs, and a generated tree is
+/// not.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=before \
+///     cargo test -p primitive_client --lib a_generated_hive_on_its_tree -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; finds a generated hive and walks round it"]
+fn a_generated_hive_on_its_tree() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let generator = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Planet);
+    let wanted = std::env::var("HIVES").ok().and_then(|n| n.parse().ok()).unwrap_or(2usize);
+    let mut found = Vec::new();
+    'search: for biome in [Biome::Forest, Biome::BirchForest] {
+        let Some(at) = find(&generator, biome) else { continue };
+        let (cx, cz) = (at.0.div_euclid(16), at.1.div_euclid(16));
+        for r in 0..12i32 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs().max(dz.abs()) != r {
+                        continue;
+                    }
+                    let pos = ChunkPos::new(cx + dx, cz + dz);
+                    let chunk = generator.generate_chunk(pos);
+                    for (i, &b) in chunk.blocks.iter().enumerate() {
+                        if primitive_shared::bees::is_hive(b) {
+                            let (x, y, z) = (i % CHUNK_SIZE_X, i / (CHUNK_SIZE_X * CHUNK_SIZE_Z), (i / CHUNK_SIZE_X) % CHUNK_SIZE_Z);
+                            assert_eq!(Chunk::index(x, y, z), i, "the index order this search assumes");
+                            found.push((pos, [pos.x * 16 + x as i32, y as i32, pos.z * 16 + z as i32], b));
+                            if found.len() >= wanted {
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    const VIEW: (u32, u32) = (640, 360);
+    for (n, (pos, cell, hive)) in found.into_iter().enumerate() {
+        println!("hive {n} at {cell:?}: {hive:#x}, toward {:?}", primitive_shared::types::hive_side(hive));
+        let chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(pos.x + dx, pos.z + dz)))
+            .map(|p| generator.generate_chunk(p))
+            .collect();
+        // The column the hive hangs on, printed: what the trunk is made of
+        // from the ground up.
+        let (sx, sz) = primitive_shared::types::hive_side(hive).step();
+        let trunk = [cell[0] + sx, cell[2] + sz];
+        let column = |y: i32| {
+            let p = ChunkPos::new(trunk[0].div_euclid(16), trunk[1].div_euclid(16));
+            chunks.iter().find(|c| c.pos == p).map_or(BLOCK_AIR, |c| {
+                c.blocks[Chunk::index(trunk[0].rem_euclid(16) as usize, y as usize, trunk[1].rem_euclid(16) as usize)]
+            })
+        };
+        for y in (cell[1] - 6)..=(cell[1] + 2) {
+            println!("  trunk y {y}: {} ({:#x})", block_name(column(y)), column(y));
+        }
+        let meshed = meshes(&textures, &generator, &chunks, Season::Summer);
+        let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+        let target = Vec3::new(cell[0] as f32 + 0.5, cell[1] as f32 + 0.3, cell[2] as f32 + 0.5);
+        for (i, yaw) in [-90.0f32, 0.0, 90.0, 180.0].into_iter().enumerate() {
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            let eye = target - Vec3::new(cos, 0.0, sin) * 3.2 + Vec3::new(0.0, -0.6, 0.0);
+            let mut camera = Camera::new(eye.as_dvec3(), VIEW.0 as f32 / VIEW.1 as f32);
+            camera.yaw = yaw.to_radians();
+            camera.pitch = 8.0f32.to_radians();
+            camera.fov_y_radians = 70.0f32.to_radians();
+            let sky = Sky::new(0.45, 900.0);
+            let frame = super::offscreen_repro::draw_scene(
+                device, queue, &textures, &settings, &camera, &sky, &meshed, VIEW, &shader, None, None, false, settings.msaa,
+            );
+            image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+        }
+        sheet.save(format!("{out}/hive_{n}_{tag}.png")).expect("write png");
+        println!("wrote hive_{n}_{tag}.png");
+    }
+}
