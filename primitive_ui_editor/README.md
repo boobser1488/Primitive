@@ -7,6 +7,15 @@
 
 ## Запуск
 
+**Отдельная программа.** В папке игры (`Primitive-<версия>`, архив
+`primitive_win64.zip`) рядом с `primitive_client.exe` лежит
+`primitive_ui_editor.exe` — открыть двойным щелчком. Он правит лист стиля
+той игры, что лежит рядом: `assets\ui\style.toml` возле игры; если такого
+файла ещё нет, редактор создаёт его из встроенного листа. Запущенная рядом
+игра подхватывает каждое сохранение за полсекунды.
+
+Из исходников:
+
 ```
 tools\ui-editor.bat                 (двойной щелчок)
 tools\ui-editor.ps1                 (из PowerShell)
@@ -14,9 +23,8 @@ cargo run --release -p primitive_ui_editor
 cargo run --release -p primitive_ui_editor -- путь\к\style.toml
 ```
 
-Без аргумента редактируется `assets/ui/style.toml` этого репозитория — тот
-же файл, который читает игра, запущенная через `cargo run`. Собранной игре
-(папка `dist`) укажите её копию: `... -- dist\...\assets\ui\style.toml`.
+Без аргумента из исходников редактируется `assets/ui/style.toml` этого
+репозитория — тот же файл, который читает игра, запущенная через `cargo run`.
 
 ## Что где
 
@@ -81,6 +89,11 @@ element's properties and the sheet's type sizes, rhythm, spacing, colours by
 meaning and materials. "Палец" (finger) mode outlines in red anything
 pressable smaller than the game's finger floor. A running desktop game
 reloads the saved sheet within half a second.
+
+It ships as a program of its own: `primitive_ui_editor.exe` sits beside
+`primitive_client.exe` in the packaged game and edits the sheet that game
+reads (`assets/ui/style.toml` beside it, written out from the built-in sheet
+the first time). From the sources:
 
 ```
 cargo run --release -p primitive_ui_editor [-- path/to/style.toml]
