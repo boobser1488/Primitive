@@ -1557,7 +1557,7 @@ pub use scale::Scale;
 /// climate the latitude and the ground make together, and the sand seas. See
 /// its module note.
 mod planet;
-pub use planet::{overview_colour, PlanetCell, PlanetMap, PlanetSize, WALKING_SPEED};
+pub use planet::{overview_colour, PlanetCell, PlanetMap, PlanetSize, NEAR_BUDGET, WALKING_SPEED};
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod planet_tests;
@@ -1589,6 +1589,25 @@ mod lips_tests;
 /// `WorldGen::clay_bed` and `Beds::at`.
 #[cfg(test)]
 mod clay_tests;
+
+/// **Where a planet's world is cut from its planet**: the planet column
+/// that is the world's (0, 0), the latitude the world reckons from, and the
+/// mark it was landed on, if any. The three numbers a search finds and
+/// nothing else of the generator depends on.
+///
+/// Stored beside the save by the server and sent to every client in
+/// `Welcome`, so that the search is made once in a world's life rather
+/// than at every start of the server and on every client's main thread --
+/// where, on the Earth-sized planet, it froze the window for minutes. And
+/// stored rather than searched again for a second reason: the search is
+/// allowed to change (it did: `landed_near`), and a world already played
+/// must not move under its own buildings when it does.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorldOrigin {
+    pub planet_origin: (i32, i32),
+    pub origin_degrees: i32,
+    pub landed: Option<(f64, f64)>,
+}
 
 #[derive(Clone)]
 pub struct WorldGen {
@@ -3267,6 +3286,72 @@ impl WorldGen {
             }
             _ => Self::with_planet(seed, preset, zone, scale, size).landed_at_if(landing),
         }
+    }
+
+    /// **A planet's world made now**: landed near the player's mark
+    /// (`landed_near`), or -- with no mark -- laid by the zone in a bounded
+    /// search (`settled_near_zone`). Never the unbounded searches of
+    /// `with_planet_landed`, which a save made before the origin was stored
+    /// still has to be cut with, once. Off a planet, `with_planet`.
+    pub fn laid_new(
+        seed: u32,
+        preset: Preset,
+        zone: Zone,
+        scale: Scale,
+        size: PlanetSize,
+        landing: Option<(f64, f64)>,
+    ) -> Self {
+        if scale != Scale::Planet {
+            return Self::with_planet(seed, preset, zone, scale, size);
+        }
+        let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false);
+        match landing {
+            Some((latitude, longitude)) => unlaid.landed_near(latitude, longitude),
+            None => unlaid.settled_near_zone(),
+        }
+    }
+
+    /// **The generator of a world whose origin is already known** -- read
+    /// back from the save, or sent by the server in `Welcome` -- with no
+    /// search at all. A planet's world is its seed, its size and these
+    /// three numbers; everything else `laid_at` derives is derived before
+    /// the origin is placed, so it comes out the same however the origin
+    /// was found. `a_world_rebuilt_from_its_origin_is_the_same_world` holds
+    /// that. Off a planet the origin is not stored and this is
+    /// `with_planet`.
+    pub fn with_origin(seed: u32, preset: Preset, zone: Zone, scale: Scale, size: PlanetSize, origin: WorldOrigin) -> Self {
+        if scale != Scale::Planet {
+            return Self::with_planet(seed, preset, zone, scale, size);
+        }
+        let mut laid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false);
+        laid.planet_origin = origin.planet_origin;
+        laid.origin_degrees = origin.origin_degrees;
+        laid.landed = origin.landed;
+        laid
+    }
+
+    /// **The generator a client builds from `Welcome`**: from the origin the
+    /// server sent, with no search -- or, from a server too old to send one,
+    /// the way that server cut it (`with_planet_landed`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn as_welcomed(
+        seed: u32,
+        preset: Preset,
+        zone: Zone,
+        scale: Scale,
+        size: PlanetSize,
+        landing: Option<(f64, f64)>,
+        origin: Option<WorldOrigin>,
+    ) -> Self {
+        match origin {
+            Some(origin) => Self::with_origin(seed, preset, zone, scale, size, origin),
+            None => Self::with_planet_landed(seed, preset, zone, scale, size, landing),
+        }
+    }
+
+    /// Where this world is cut from its planet: see [`WorldOrigin`].
+    pub fn origin(&self) -> WorldOrigin {
+        WorldOrigin { planet_origin: self.planet_origin, origin_degrees: self.origin_degrees, landed: self.landed }
     }
 
     /// **The planet with no world cut from it yet**, for questions asked in

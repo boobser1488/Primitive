@@ -403,6 +403,7 @@ async fn run_connection(
         day_length_seconds: ctx.settings.day_length_seconds,
         planet: ctx.world.planet_size(),
         landing: ctx.world.landing(),
+        origin: ctx.world.origin(),
     });
 
     // **A death the server never finished**, finished now: a body saved

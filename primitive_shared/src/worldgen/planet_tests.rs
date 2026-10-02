@@ -632,3 +632,82 @@ fn the_overview_does_not_depend_on_where_a_world_would_be_cut() {
     let b = searched.planet_overview_rows(64, 128, &rows).expect("a planet");
     assert!(a == b, "the overview of the planet changed with where a world would be laid on it");
 }
+
+#[test]
+fn every_latitude_band_lands_within_its_budget_on_the_earth_sized_planet() {
+    // The owner's own world was landed at 70.4° north, and `landed_at` read
+    // nine thousand columns there and found nothing: 108 s at every start.
+    // `landed_near` reads at most `NEAR_BUDGET`, from the equator to the
+    // ice, in the time a player waits for a loading bar.
+    let earth = WorldGen::planet_only(2126954344, Preset::Normal, Zone::Temperate, PlanetSize::Earth);
+    let lap = earth.lap().expect("a planet");
+    let band = (planet::planet_column_for_tests(lap, -72.0, 0.0).1, planet::planet_column_for_tests(lap, 72.0, 0.0).1);
+    let mut slowest = std::time::Duration::ZERO;
+    for latitude in [-72.0, -48.0, -24.0, 0.0, 24.0, 48.0, 70.4, 72.0, 85.0] {
+        for longitude in [-150.0, -30.0, 81.4] {
+            let mut read = 0usize;
+            let centre = planet::planet_column_for_tests(lap, f64::clamp(latitude, -72.0, 72.0), longitude);
+            let _ = planet::near_first(lap, centre, band, |x, z| {
+                read += 1;
+                (earth.coarse_ground(lap.wrap(x), z) > SEA_LEVEL + 1).then_some(())
+            });
+            assert!(read <= NEAR_BUDGET, "{latitude},{longitude}: {read} columns read");
+            let started = std::time::Instant::now();
+            let landed = WorldGen::laid_new(
+                2126954344,
+                Preset::Normal,
+                Zone::Temperate,
+                Scale::Planet,
+                PlanetSize::Earth,
+                Some((latitude, longitude)),
+            );
+            let took = started.elapsed();
+            slowest = slowest.max(took);
+            assert!(took < std::time::Duration::from_millis(1000), "landing at {latitude},{longitude} took {took:?}");
+            assert_eq!(landed.landed_place(), Some((f64::clamp(latitude, -72.0, 72.0), longitude)));
+        }
+    }
+    println!("the slowest landing on the Earth-sized planet: {slowest:?}");
+}
+
+#[test]
+fn a_world_laid_anywhere_on_the_earth_sized_planet_is_laid_in_bounded_time() {
+    // The zone's own coast search took 230 s here; ANYWHERE now asks the
+    // bounded pattern for the same kind of ground.
+    for zone in [Zone::Temperate, Zone::default()] {
+        let started = std::time::Instant::now();
+        let laid = WorldGen::laid_new(2126954344, Preset::Normal, zone, Scale::Planet, PlanetSize::Earth, None);
+        let took = started.elapsed();
+        println!("laid anywhere ({zone:?}) in {took:?}");
+        assert!(took < std::time::Duration::from_secs(2), "laid anywhere in {took:?}");
+        assert_eq!(laid.landed_place(), None);
+    }
+}
+
+#[test]
+fn a_world_rebuilt_from_its_origin_is_the_same_world_and_needs_no_search() {
+    // What a client does with `Welcome::origin`, and a server with the cut
+    // kept beside its save.
+    for landing in [Some((-12.0, 100.0)), Some((70.4, 81.4)), None] {
+        let cut = WorldGen::laid_new(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, landing);
+        let rebuilt = WorldGen::with_origin(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, cut.origin());
+        assert_eq!(rebuilt.origin(), cut.origin());
+        assert_eq!(rebuilt.spawn_column(), cut.spawn_column());
+        let pos = ChunkPos { x: -1, z: 2 };
+        assert!(rebuilt.generate_chunk(pos).blocks == cut.generate_chunk(pos).blocks, "landing {landing:?}");
+    }
+    // ...and on the Earth-sized planet it is a few noise tables, not a search.
+    let started = std::time::Instant::now();
+    let welcomed = WorldGen::as_welcomed(
+        2126954344,
+        Preset::Normal,
+        Zone::Temperate,
+        Scale::Planet,
+        PlanetSize::Earth,
+        Some((70.4, 81.4)),
+        Some(WorldOrigin { planet_origin: (3_000_000, 1_000_000), origin_degrees: 70, landed: Some((70.4, 81.4)) }),
+    );
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_millis(200), "a client built its generator from Welcome in {took:?}");
+    assert_eq!(welcomed.planet_origin(), (3_000_000, 1_000_000));
+}

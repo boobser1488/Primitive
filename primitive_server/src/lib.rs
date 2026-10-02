@@ -1825,7 +1825,15 @@ fn build_context_keyed(
     options: RunOptions,
     keep_key: bool,
 ) -> anyhow::Result<Arc<Context>> {
-    let world = Arc::new(World::landed(
+    let world_dir = if settings.world_dir.trim().is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(&settings.world_dir))
+    };
+    // The planet's cut and the spawn, read from beside the save or found
+    // once and kept there: see `world::laid_planet`. Not for a test
+    // context, whose default `world_dir` is a folder in the source tree.
+    let world = Arc::new(World::opened(
         settings.world_seed,
         settings.world_preset,
         settings.world_zone,
@@ -1833,12 +1841,8 @@ fn build_context_keyed(
         settings.world_planet,
         settings.world_landing,
         settings.max_cached_chunks,
+        world_dir.as_deref().filter(|_| keep_key),
     ));
-    let world_dir = if settings.world_dir.trim().is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(&settings.world_dir))
-    };
     if let Some(dir) = &world_dir {
         match world.load(dir) {
             Ok(0) if options.logging => println!("[world] no saved edits in {}", dir.display()),
