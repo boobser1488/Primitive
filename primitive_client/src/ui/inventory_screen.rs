@@ -115,25 +115,19 @@ const GRID_LABEL: f32 = 0.046;
 /// rule under *that*. Both of those controls are gone (see
 /// `Intent::Close` and the note under `tab_band` for the tidy button),
 /// and what a header band holds now is a title, which is
-/// `widgets::TITLE_BAND` and nothing else.
+/// `widgets::title_band()` and nothing else.
 ///
 /// The same on a phone as on a desktop, which is the point: nothing in
 /// it is pressed, so nothing in it has to be a finger tall, and a band
 /// that grew for a phone was a band that took a row of slots off the
 /// screen the phone had least room on.
-const HEADER_HEIGHT: f32 = widgets::TITLE_BAND;
-
-/// A relation between two constants, so it is checked where constants
-/// are: at compile time. A band shallower than [`widgets::TITLE_BAND`]
-/// leaves no room over its own rule, and `panel_header` then hangs the
-/// title as high as it can and lets the line come up through the word --
-/// which is what the player reported and what the band was doing at
-/// 0.100 against the 0.110 a title needs. As a runtime `assert!` clippy
-/// rightly calls it an assertion with a constant value.
-const _: () = assert!(
-    HEADER_HEIGHT >= widgets::TITLE_BAND,
-    "the pack's header band is shallower than the title in it",
-);
+///
+/// A function now, because the title's size is the style sheet's and the
+/// sheet is read at run time; the band is *derived* from the title rather
+/// than checked against it, so it cannot be shallower than it.
+fn header_height() -> f32 {
+    widgets::title_band()
+}
 /// Room under the grid for the one line of readout, and nothing else.
 ///
 /// It used to be three times this: four lines of control hints -- every
@@ -1148,10 +1142,11 @@ impl InventoryScreen {
         language: Language,
         out: &mut Vec<HotbarVertex>,
     ) {
+        crate::ui::style::set_scope("inventory");
         if !self.open {
             return;
         }
-        let mut p = Painter::onto(font, std::mem::take(out));
+        let mut p = Painter::onto_themed(font, std::mem::take(out), crate::ui::style::theme(crate::ui::style::Surface::Bag));
         p.scrim(widgets::SCRIM);
 
         let panel = panel_rect();
@@ -1169,7 +1164,7 @@ impl InventoryScreen {
         //
         // Across the page, not the panel: the rail runs up beside the
         // title rather than under it. See `page_rect`.
-        p.panel_header(page_rect(), language.text(self.title()), HEADER_HEIGHT, 0.0);
+        p.panel_header(page_rect(), language.text(self.title()), header_height(), 0.0);
         tab_rail(&mut p, layers, self.tab, self.cursor, inventory.backpack_open(), language);
 
         // ---- the health page, which shares nothing below this ----
@@ -1250,8 +1245,8 @@ impl InventoryScreen {
             // no caption of their own: the squares under it are one slot
             // wide, and no language names them that briefly.
             let room = slot_rect(HOTBAR_SLOTS + 1).x1 - top.x0;
-            let scale = widgets::fitted_scale(text, widgets::size::CAPTION, room, 0.7);
-            p.text(text, top.x0, widgets::caption_top_over(top.y1, scale), scale, widgets::INK_DIM);
+            let scale = widgets::fitted_scale(text, widgets::size::caption(), room, 0.7);
+            p.text(text, top.x0, widgets::caption_top_over(top.y1, scale), scale, widgets::ink::faded());
         }
         // **What is in hand decides what the four squares can say.** A
         // boot square with a hat in hand looked exactly like a boot
@@ -1323,8 +1318,8 @@ impl InventoryScreen {
             let text = language.text(Msg::Wounds);
             // No further than the squares' own caption beside it.
             let room = equipment_rect(0).x0 - figure.x0 - 0.012;
-            let scale = widgets::fitted_scale(text, widgets::size::CAPTION, room, 0.7);
-            p.text(text, figure.x0, widgets::caption_top_over(figure.y1, scale), scale, widgets::INK_DIM);
+            let scale = widgets::fitted_scale(text, widgets::size::caption(), room, 0.7);
+            p.text(text, figure.x0, widgets::caption_top_over(figure.y1, scale), scale, widgets::ink::faded());
             crate::ui::mannequin::draw(
                 &mut p,
                 figure,
@@ -1390,8 +1385,8 @@ impl InventoryScreen {
             // its first row is well below the caption line the worn
             // squares use and the two cannot collide.
             let room = slot_rect(SLOTS - 1).x1 - row.x0;
-            let scale = widgets::fitted_scale(text, widgets::size::CAPTION, room, 0.7);
-            p.text(text, row.x0, widgets::caption_top_over(row.y1, scale), scale, widgets::ACCENT);
+            let scale = widgets::fitted_scale(text, widgets::size::caption(), room, 0.7);
+            p.text(text, row.x0, widgets::caption_top_over(row.y1, scale), scale, widgets::ink::accent());
         }
 
         // **One line, and only what the pack itself decides.**
@@ -1411,11 +1406,11 @@ impl InventoryScreen {
             primitive_shared::load::speed_scale(weight) * 100.0,
         );
         let colour = if load >= 1.0 {
-            widgets::TEXT_BAD
+            widgets::ink::danger()
         } else if load > 0.6 {
-            widgets::ACCENT
+            widgets::ink::accent()
         } else {
-            widgets::INK_DIM
+            widgets::ink::faded()
         };
         // Under the belt, in the space the grid used to be centred in.
         // It is a readout *about the pack*, so it belongs in the pack's
@@ -1430,8 +1425,8 @@ impl InventoryScreen {
         // and the tails of "y" and "%" were being cut off by the bottom
         // bevel. A line's own height plus a margin above the floor
         // cannot be cut by it.
-        let baseline = panel.y0 + widgets::cell_height(widgets::size::BODY) + FOOTER_MARGIN;
-        p.text(&summary, grid_left(), baseline, widgets::size::BODY, colour);
+        let baseline = panel.y0 + widgets::cell_height(widgets::size::body()) + FOOTER_MARGIN;
+        p.text(&summary, grid_left(), baseline, widgets::size::body(), colour);
 
         // A finger's bar, over the page it is about. See `ui::split_bar`.
         if let (Some(bar), Some(from)) = (self.split_bar(inventory), self.held) {
@@ -1664,11 +1659,11 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     // "wetness 90%" is a page that has stopped meaning anything.
     let good_high = |fraction: f32| {
         if fraction < 0.25 {
-            widgets::TEXT_BAD
+            widgets::ink::danger()
         } else if fraction < 0.5 {
-            widgets::ACCENT
+            widgets::ink::accent()
         } else {
-            widgets::TEXT_GOOD
+            widgets::ink::good()
         }
     };
     let good_low = |fraction: f32| good_high(1.0 - fraction);
@@ -1676,11 +1671,11 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     let body = &vitals.body;
     let warmth_colour = match body.comfort {
         primitive_shared::body::Comfort::Freezing
-        | primitive_shared::body::Comfort::Scorching => widgets::TEXT_BAD,
+        | primitive_shared::body::Comfort::Scorching => widgets::ink::danger(),
         primitive_shared::body::Comfort::Cold | primitive_shared::body::Comfort::Warm => {
-            widgets::ACCENT
+            widgets::ink::accent()
         }
-        primitive_shared::body::Comfort::Comfortable => widgets::TEXT_GOOD,
+        primitive_shared::body::Comfort::Comfortable => widgets::ink::good(),
     };
     let percent = |fraction: f32| format!("{:.0}%", fraction.clamp(0.0, 1.0) * 100.0);
     let groups = f32::from(body.diet_groups.min(4)) / 4.0;
@@ -1727,11 +1722,11 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
             Msg::VitalRecovery,
             format!("x{:.2}", body.recovery),
             if body.recovery < 0.85 {
-                widgets::TEXT_BAD
+                widgets::ink::danger()
             } else if body.recovery < 1.0 {
-                widgets::ACCENT
+                widgets::ink::accent()
             } else {
-                widgets::TEXT_GOOD
+                widgets::ink::good()
             },
             // No bar: it is a multiplier around one rather than a
             // fraction of anything, and a bar under it would have to
@@ -1746,7 +1741,7 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     // was 0.82 -- a size nothing else in the game used -- which put the
     // readings a notch under the summary line on the page next door and
     // a notch over the caption above them.
-    let scale = widgets::size::BODY;
+    let scale = widgets::size::body();
     let line = widgets::cell_height(scale);
     // **The label column is measured, not remembered.** See
     // `VITAL_LABEL_MIN`: the fixed 0.50 was measured against Polish once
@@ -1793,7 +1788,7 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
             words_left,
             baseline,
             scale,
-            widgets::INK_DIM,
+            widgets::ink::faded(),
         );
         let bar_left = words_left + label_width;
         if let Some(fraction) = *fraction {
@@ -1840,8 +1835,8 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
         language.text(Msg::VitalInjuries),
         wounds_left,
         top,
-        widgets::size::CAPTION,
-        widgets::INK_DIM,
+        widgets::size::caption(),
+        widgets::ink::faded(),
     );
 
     // **Every line the same size, wrapped, and down to the panel's own
@@ -1865,11 +1860,11 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     // Wrapping rather than shrinking, because a sentence at half size
     // beside a word at full size is not a smaller line, it is a
     // different voice.
-    let note = widgets::size::NOTE;
+    let note = widgets::size::note();
     let step = widgets::cell_height(note) + 0.010;
     let floor = panel.y0 + FOOTER_MARGIN;
     let columns = ((room / widgets::measure("m", note)) as usize).max(8);
-    let mut y = top - widgets::cell_height(widgets::size::CAPTION) - 0.020;
+    let mut y = top - widgets::cell_height(widgets::size::caption()) - 0.020;
     let say = |p: &mut Painter, y: &mut f32, text: &str, colour: [f32; 4]| {
         for line in widgets::wrap(text, columns) {
             // Stops at the panel's floor rather than running through it.
@@ -1896,7 +1891,7 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
         y -= 0.008;
     }
     if !said_anything {
-        say(p, &mut y, language.text(Msg::NoWounds), widgets::TEXT_GOOD);
+        say(p, &mut y, language.text(Msg::NoWounds), widgets::ink::good());
     }
 
     // ---- the place, under the wounds ----
@@ -1926,9 +1921,9 @@ pub(crate) fn shelter_lines(body: &crate::ui::hud::BodyGauges, language: Languag
     let mut lines = Vec::new();
     if shelter.air_c.is_finite() {
         let colour = match primitive_shared::body::Comfort::of(shelter.air_c) {
-            primitive_shared::body::Comfort::Comfortable => widgets::TEXT_GOOD,
-            primitive_shared::body::Comfort::Freezing | primitive_shared::body::Comfort::Scorching => widgets::TEXT_BAD,
-            _ => widgets::ACCENT,
+            primitive_shared::body::Comfort::Comfortable => widgets::ink::good(),
+            primitive_shared::body::Comfort::Freezing | primitive_shared::body::Comfort::Scorching => widgets::ink::danger(),
+            _ => widgets::ink::accent(),
         };
         lines.push((format!("{} {:.0}C", language.text(Msg::ShelterAir), shelter.air_c), colour));
     }
@@ -1937,23 +1932,23 @@ pub(crate) fn shelter_lines(body: &crate::ui::hud::BodyGauges, language: Languag
     // the page says.
     if body.smoke >= 0.2 {
         let colour = if body.smoke >= primitive_shared::wildfire::SMOKE_CHOKES {
-            widgets::TEXT_BAD
+            widgets::ink::danger()
         } else {
-            widgets::ACCENT
+            widgets::ink::accent()
         };
         lines.push((language.text(Msg::ShelterSmoky).to_string(), colour));
     }
     if shelter.indoors && shelter.draught >= 0.25 {
-        lines.push((language.text(Msg::ShelterDraughty).to_string(), widgets::ACCENT));
+        lines.push((language.text(Msg::ShelterDraughty).to_string(), widgets::ink::accent()));
     }
     if shelter.roof_open {
-        lines.push((language.text(Msg::ShelterHoleTakesHeat).to_string(), widgets::INK_DIM));
+        lines.push((language.text(Msg::ShelterHoleTakesHeat).to_string(), widgets::ink::faded()));
     }
     if shelter.indoors {
         if shelter.keeps_out >= 0.85 {
-            lines.push((language.text(Msg::ShelterWallsWarm).to_string(), widgets::TEXT_GOOD));
+            lines.push((language.text(Msg::ShelterWallsWarm).to_string(), widgets::ink::good()));
         } else if shelter.keeps_out <= 0.6 {
-            lines.push((language.text(Msg::ShelterWallsThin).to_string(), widgets::ACCENT));
+            lines.push((language.text(Msg::ShelterWallsThin).to_string(), widgets::ink::accent()));
         }
     }
     lines
@@ -1983,7 +1978,7 @@ fn tab_rail(
     // and a tab's name comes up under the pointer. See `rail_note`.
     let (scale, words) = match rail() {
         Rail::Worded => rail_label(language),
-        Rail::Bare => (widgets::size::NOTE, Default::default()),
+        Rail::Bare => (widgets::size::note(), Default::default()),
     };
     for (index, tab) in ALL_TABS.iter().copied().enumerate() {
         let rect = tab_rect(index);
@@ -2076,7 +2071,7 @@ const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.55, 0.85, 1.0, 1.0];
 /// what the clipped-looking digits along the bottom of every slot were.
 fn count_origin(cell: Rect, label: &str) -> (f32, f32) {
     let inner = widgets::cell_inner(cell);
-    let scale = widgets::size::COUNT;
+    let scale = widgets::size::count();
     let pad = COUNT_SHADOW + widgets::PIXEL * scale;
     (
         (inner.x1 - pad - widgets::ink_width(label, scale)).max(inner.x0),
@@ -2466,7 +2461,7 @@ fn draw_slot_full(
     // back to four fifths of itself when three digits did not fit,
     // which is how a pack came to show `128` visibly smaller than the
     // `12` in the square beside it -- the player's "то слишком крупный,
-    // то наоборот", in one screenshot. `size::COUNT` is chosen so three
+    // то наоборот", in one screenshot. `size::count()` is chosen so three
     // digits fit and no fallback is needed; the test that holds it there
     // is `a_three_digit_count_fits_a_slot_without_being_shrunk`.
     let label = count.to_string();
@@ -2481,7 +2476,7 @@ fn draw_slot_full(
     // fills more of the square, it read as a number spilling out of it.
     // `nothing_written_on_the_pack_sits_on_the_edge_of_a_slot` is what
     // now says so.
-    let scale = widgets::size::COUNT;
+    let scale = widgets::size::count();
     let (x, y) = count_origin(cell, &label);
     // **A shadow rather than a plate.** The count used to sit on a dark
     // rectangle, which is a second thing in the slot; what every
@@ -2520,7 +2515,7 @@ pub(crate) fn held_stack(
     // a stack, drawn as a stack, and a number that changed size when it
     // was picked up would be the screen saying it had become something
     // else.
-    let scale = widgets::size::COUNT;
+    let scale = widgets::size::count();
     p.text(
         &label,
         rect.x1 - widgets::ink_width(&label, scale),
@@ -2540,9 +2535,8 @@ pub(crate) fn held_stack(
 /// pointer, and any screen may want one. Both halves moved to
 /// `widgets` -- see `Painter::note` -- and these are the names this file
 /// already used, kept so the screen reads as it did.
-use crate::ui::widgets::{
-    NOTE_BAD as TOOLTIP_BAD, NOTE_DIM as TOOLTIP_DIM, NOTE_GOOD as TOOLTIP_GOOD,
-    NOTE_INK as TOOLTIP_INK,
+use crate::ui::widgets::ink::{
+    danger as tooltip_bad, faded as tooltip_dim, good as tooltip_good, text as tooltip_ink,
 };
 
 /// The band a note may be drawn in: the panel, less the furniture at the
@@ -2567,7 +2561,7 @@ fn note_bounds() -> Rect {
 /// the chest and the hearth can have one without a second copy of the
 /// arithmetic that keeps it on screen.
 pub(crate) fn hover_note(p: &mut Painter, cursor: (f32, f32), text: &str, bounds: Rect) {
-    p.note(cursor, &[(text.to_string(), TOOLTIP_INK)], bounds);
+    p.note(cursor, &[(text.to_string(), tooltip_ink())], bounds);
 }
 
 #[allow(clippy::too_many_arguments)] // it is a note about everything on the screen
@@ -2601,7 +2595,7 @@ fn tooltip(
         let Some(name) = part_name(part, language) else {
             return;
         };
-        p.note(cursor, &[(name.to_string(), TOOLTIP_INK)], note_bounds());
+        p.note(cursor, &[(name.to_string(), tooltip_ink())], note_bounds());
         return;
     }
     let lines = match slot_place_at(cursor).and_then(|place| slot_in_place(tab, place)) {
@@ -2615,7 +2609,7 @@ fn tooltip(
             // `types::water_label` -- and for a tool whether it is steeled
             // and how blunt, which the picture cannot show: `tools::label`.
             let mut lines =
-                vec![(crate::ui::names::stack_line(block, count, language), TOOLTIP_INK)];
+                vec![(crate::ui::names::stack_line(block, count, language), tooltip_ink())];
             // ...and how well it was made, on a line of its own, for
             // anything anybody judged (`quality::Band`). **Nothing at all
             // for an unmarked piece**, which is every stone off the ground
@@ -2637,7 +2631,7 @@ fn tooltip(
             // to feed, has to be able to read without putting it down.
             if let Some(line) = inventory.slots().get(slot).copied().flatten().and_then(|stack| potted_line(&stack, language))
             {
-                lines.push((line, TOOLTIP_INK));
+                lines.push((line, tooltip_ink()));
             }
             lines
         }
@@ -2694,9 +2688,9 @@ fn quality_line(band: primitive_shared::quality::Band, language: Language) -> St
 fn quality_ink(band: primitive_shared::quality::Band) -> [f32; 4] {
     use primitive_shared::quality::Band;
     match band {
-        Band::Poor => TOOLTIP_BAD,
-        Band::Fine => TOOLTIP_GOOD,
-        Band::Plain | Band::Good => TOOLTIP_DIM,
+        Band::Poor => tooltip_bad(),
+        Band::Fine => tooltip_good(),
+        Band::Plain | Band::Good => tooltip_dim(),
     }
 }
 
@@ -2713,7 +2707,7 @@ fn recipe_lines(
     };
     use crate::ui::names;
 
-    let mut lines = vec![(names::recipe(r.name, language).into_owned(), TOOLTIP_INK)];
+    let mut lines = vec![(names::recipe(r.name, language).into_owned(), tooltip_ink())];
     // The cost, spelled out rather than drawn: a line of text is read
     // once, and the icons it replaces were being drawn for every recipe
     // on screen whether or not anyone was looking at them.
@@ -2726,7 +2720,7 @@ fn recipe_lines(
         })
         .collect::<Vec<_>>()
         .join("   ");
-    lines.push((cost, TOOLTIP_DIM));
+    lines.push((cost, tooltip_dim()));
     // The odds of the attempt eating its ingredients and making nothing
     // -- knapping, and nothing else (see `Recipe::failure`). In the
     // colour a refusal is drawn in, because that is what it is a
@@ -2735,23 +2729,23 @@ fn recipe_lines(
     // read in a fraction of a second: a red "50%" beside "knife head"
     // is understood, and the manual says the rest.
     if r.failure > 0.0 {
-        lines.push((format!("{:.0}%", r.failure * 100.0), TOOLTIP_BAD));
+        lines.push((format!("{:.0}%", r.failure * 100.0), tooltip_bad()));
     }
 
     lines.push(match feasibility(inventory, r, heat) {
         Feasibility::Ready => (
             format!("x{}", possible_crafts(inventory, r)),
-            TOOLTIP_GOOD,
+            tooltip_good(),
         ),
-        Feasibility::NoRoom => (language.text(Msg::NoRoom).to_string(), TOOLTIP_BAD),
+        Feasibility::NoRoom => (language.text(Msg::NoRoom).to_string(), tooltip_bad()),
         // A player holding everything the recipe wants and standing in
         // a field is being told to go and light a fire, which is a
         // completely different instruction from "find more tin" -- see
         // `Feasibility::NeedsFire`.
-        Feasibility::NeedsFire => (language.text(Msg::NeedFire).to_string(), TOOLTIP_BAD),
-        Feasibility::NeedsForge => (language.text(Msg::NeedKiln).to_string(), TOOLTIP_BAD),
+        Feasibility::NeedsFire => (language.text(Msg::NeedFire).to_string(), tooltip_bad()),
+        Feasibility::NeedsForge => (language.text(Msg::NeedKiln).to_string(), tooltip_bad()),
         Feasibility::NeedsBloomery => {
-            (language.text(Msg::NeedBloomery).to_string(), TOOLTIP_BAD)
+            (language.text(Msg::NeedBloomery).to_string(), tooltip_bad())
         }
         Feasibility::NeedsWorkshop(station) => {
             use primitive_shared::crafting::Station;
@@ -2761,7 +2755,7 @@ fn recipe_lines(
                 Station::Leather => Msg::NeedLeatherBench,
                 _ => Msg::NeedBench,
             };
-            (language.text(line).to_string(), TOOLTIP_BAD)
+            (language.text(line).to_string(), tooltip_bad())
         }
         // **Everything missing, and not the first thing missing.** It used
         // to be `missing_ingredient`, which names one -- so a player short
@@ -2779,7 +2773,7 @@ fn recipe_lines(
                 .collect::<Vec<_>>()
                 .join("   ");
             let text = if said.is_empty() { language.text(Msg::No).to_string() } else { said };
-            (format!("{} {text}", language.text(Msg::Need)), TOOLTIP_DIM)
+            (format!("{} {text}", language.text(Msg::Need)), tooltip_dim())
         }
     });
     lines
@@ -3263,7 +3257,7 @@ fn panel_rect() -> Rect {
         // phone; the tabs are down the side now, and the panel is that
         // much shorter -- which is where the rail's width was paid back,
         // see `rail_share`.
-        content_top() + HEADER_HEIGHT,
+        content_top() + header_height(),
     )
 }
 
@@ -3600,7 +3594,7 @@ fn rail_label(language: Language) -> (f32, [Vec<String>; 4]) {
         }
         Some(out)
     };
-    let mut scale = widgets::size::NOTE;
+    let mut scale = widgets::size::note();
     while scale > RAIL_TEXT_FLOOR {
         if let Some(lines) = lay_out(scale) {
             return (scale, lines);
@@ -3775,11 +3769,11 @@ fn crafting_panel(
     // word over the same kind of grid.
     let first = recipe_rect(scroll, scroll);
     // The count is a second line about the heading beside it, so it is
-    // written at the size every second line is (`size::NOTE`). It was
+    // written at the size every second line is (`size::note()`). It was
     // 0.62 -- a size nothing else on the screen used -- which is why
     // `СОЗДАНИЕ` and `1-20 из 23` read as two labels from two different
     // screens sharing one row.
-    let label_scale = widgets::size::NOTE;
+    let label_scale = widgets::size::note();
     let counted = recipes_overflow(offered.len()).then(|| {
         format!("{}-{} {} {}",
             scroll + 1,
@@ -3813,19 +3807,19 @@ fn crafting_panel(
     // promise. If the pair ever comes out too small to read, the answer
     // is a shorter word in `lang.rs`, not a bigger number here.
     let wanted = counted.as_ref().map_or(0.0, |c| widgets::measure(c, label_scale) + counted_gap)
-        + widgets::measure(heading, widgets::size::CAPTION);
+        + widgets::measure(heading, widgets::size::caption());
     let squeeze = if wanted > recipe_grid_width() {
         recipe_grid_width() / wanted
     } else {
         1.0
     };
     let label_scale = label_scale * squeeze;
-    let heading_scale = widgets::size::CAPTION * squeeze;
+    let heading_scale = widgets::size::caption() * squeeze;
     // Its own height above the row: `top` is the top of the text and the
     // glyphs hang down from it, so anything less writes the word across the
     // slots it names.
     let caption_top = widgets::caption_top_over(first.y1, heading_scale);
-    p.text(heading, first.x0, caption_top, heading_scale, widgets::INK_DIM);
+    p.text(heading, first.x0, caption_top, heading_scale, widgets::ink::faded());
     // How far down a longer table this is, when there is one.
     //
     // **On the heading's baseline, not on one of its own.** It was
@@ -3842,7 +3836,7 @@ fn crafting_panel(
             recipe_left() + recipe_grid_width() - width,
             caption_top - drop,
             label_scale,
-            widgets::INK_DIM,
+            widgets::ink::faded(),
         );
     }
 
@@ -5370,7 +5364,7 @@ mod tests {
     /// band asks the server for anything at all. A band with a control
     /// in it is a band that has to be a finger tall on a phone, which is
     /// how the title came to be floating in an empty stripe with the
-    /// scored line through it -- see [`HEADER_HEIGHT`].
+    /// scored line through it -- see [`header_height`].
     #[test]
     fn nothing_in_the_header_band_is_pressed() {
         let inventory = stocked();
@@ -5387,7 +5381,7 @@ mod tests {
                 // rather than anything in the band answering.
                 let band = Rect::new(
                     panel.x0 + widgets::PANEL_BORDER,
-                    panel.y1 - HEADER_HEIGHT,
+                    panel.y1 - header_height(),
                     panel.x1 - widgets::PANEL_BORDER,
                     panel.y1 - widgets::PANEL_BORDER,
                 );
@@ -5784,7 +5778,7 @@ mod tests {
     /// The column used to be a written-down 0.50 whose comment said it
     /// had been measured against Polish. It had been, once, at a size
     /// the page no longer writes at: `roznorodnosc jedzenia` is 0.68
-    /// across at `size::BODY`, so the Polish page drew its longest label
+    /// across at `size::body()`, so the Polish page drew its longest label
     /// straight through the bar. A number somebody measured by hand is a
     /// number that goes stale silently; this is what stops it.
     #[test]
@@ -5925,7 +5919,7 @@ mod tests {
     /// So `Painter::rule` records itself now (see
     /// `widgets::Furniture::Rule`), the title is centred in the room
     /// above its rule rather than in the band that contains it, and
-    /// `widgets::TITLE_BAND` is the depth that leaves such a room.
+    /// `widgets::title_band()` is the depth that leaves such a room.
     ///
     /// The ink, not the cell: a heading in capitals puts nothing in the
     /// bottom two rows of its own box, and a rule two thirds of a pixel
@@ -6160,7 +6154,7 @@ mod tests {
         }
     }
 
-    /// **Three digits fit a slot at `size::COUNT`, with room for the
+    /// **Three digits fit a slot at `size::count()`, with room for the
     /// shadow.**
     ///
     /// What holds that number down. It used to be 0.72 with "and if it
@@ -6182,7 +6176,7 @@ mod tests {
         // every digit in it is the same width, but saying so out loud is
         // what makes the assertion mean what it says.
         let widest = "888";
-        let scale = widgets::size::COUNT;
+        let scale = widgets::size::count();
         let (x, y) = count_origin(cell, widest);
         // Both copies: the dark one is drawn down and to the right of
         // the bright one, so it is the one that reaches the lip first.
@@ -6190,7 +6184,7 @@ mod tests {
         let cell_h = widgets::cell_height(scale);
         assert!(
             x >= inner.x0 && x + COUNT_SHADOW + ink <= inner.x1,
-            "a three-digit count no longer fits the floor of a slot at size::COUNT: \
+            "a three-digit count no longer fits the floor of a slot at size::count(): \
              {x}..{} against {}..{}",
             x + COUNT_SHADOW + ink,
             inner.x0,
@@ -6205,7 +6199,7 @@ mod tests {
         // rightly calls it an assertion with a constant value.
         const _: () = assert!(
             primitive_shared::inventory::MAX_STACK < 1000,
-            "a stack of four digits: size::COUNT has to come down, or the corner has to grow",
+            "a stack of four digits: size::count() has to come down, or the corner has to grow",
         );
     }
 

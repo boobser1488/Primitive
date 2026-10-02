@@ -43,6 +43,7 @@ pub mod recipe_book;
 pub mod server_form;
 pub mod sleep;
 pub mod split_bar;
+pub mod style;
 pub mod station_screen;
 pub mod snapshot;
 pub mod widgets;

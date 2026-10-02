@@ -120,7 +120,9 @@ pub fn build(
     });
     let debug_panel_shown =
         info.is_some() && debug_stats.console_enabled && debug_panel_allowed;
+    crate::ui::style::poll();
     let key = UiKey {
+        style: crate::ui::style::generation(),
         in_game: true,
         aspect: graphics.aspect().to_bits(),
         loading: loading.is_some(),

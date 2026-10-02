@@ -1685,10 +1685,14 @@ pub fn sky_hint(painter: &mut Painter, text: &str) {
         Rect::new(-ink / 2.0 - 0.014, SKY_HINT_TOP - cap - 0.004, ink / 2.0 + 0.014, SKY_HINT_TOP + 0.012),
         SAIL_DIAL_BG,
     );
-    painter.text_centred(text, 0.0, SKY_HINT_TOP, SKY_HINT_SCALE, widgets::TEXT);
+    painter.text_centred(text, 0.0, SKY_HINT_TOP, SKY_HINT_SCALE, widgets::ink::text());
 }
 
-const FIRST_MINUTE_SCALE: f32 = widgets::size::CAPTION;
+/// The caption size, fixed here rather than read from the style sheet:
+/// the HUD is placed by constants derived from its text sizes (see
+/// `NOTICE_Y`), and a sheet that could move a size under a constant
+/// would put this line across the gauges it was derived to clear.
+const FIRST_MINUTE_SCALE: f32 = 0.80;
 /// Air between the notice's plate and this one.
 const FIRST_MINUTE_CLEARANCE: f32 = 0.022;
 /// **One fact about the world, for a player who has nothing at all.**
@@ -1720,7 +1724,7 @@ pub fn first_minute_line(painter: &mut Painter, text: &str) {
         Rect::new(-ink / 2.0 - 0.014, FIRST_MINUTE_TOP - cell - 0.004, ink / 2.0 + 0.014, FIRST_MINUTE_TOP + 0.012),
         SAIL_DIAL_BG,
     );
-    painter.text_centred(text, 0.0, FIRST_MINUTE_TOP, FIRST_MINUTE_SCALE, widgets::TEXT);
+    painter.text_centred(text, 0.0, FIRST_MINUTE_TOP, FIRST_MINUTE_SCALE, widgets::ink::text());
 }
 
 /// The top of the first two minutes' line, which is what `Painter::text`
@@ -2363,7 +2367,7 @@ fn notice(painter: &mut Painter, text: &str, fade: f32) {
         -width / 2.0,
         rect.centre_y() + widgets::cell_height(NOTICE_SCALE) / 2.0 - 0.004,
         NOTICE_SCALE,
-        dim(widgets::TEXT),
+        dim(widgets::ink::text()),
     );
 }
 

@@ -82,8 +82,12 @@ const CLOSE_WIDTH: f32 = 0.34;
 /// 1.0 and 0.78 -- an anvil's title a third smaller than a rung's and
 /// its note a hair bigger than a tooltip's, for no reason either number
 /// could give. See `widgets::size`.
-const TITLE_SCALE: f32 = widgets::size::TITLE;
-const NOTE_SCALE: f32 = widgets::size::NOTE;
+fn title_scale() -> f32 {
+    widgets::size::title()
+}
+fn note_scale() -> f32 {
+    widgets::size::note()
+}
 
 /// What the frame loop should do about a gesture on this screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,11 +377,12 @@ impl StationScreen {
 
     /// Everything on the screen, appended to the overlay.
     pub fn build_into(&self, font: FontAtlas, layers: &FaceLayers, language: Language, out: &mut Vec<HotbarVertex>) {
+        crate::ui::style::set_scope("station");
         let Some(open) = self.open.as_ref() else {
             return;
         };
         let panel = Panel::for_game(open.game);
-        let mut p = Painter::onto(font, std::mem::take(out));
+        let mut p = Painter::onto_themed(font, std::mem::take(out), crate::ui::style::theme(crate::ui::style::Surface::World));
         p.scrim(widgets::SCRIM);
         // **The deep panel and an amber heading from the left edge**, which
         // is what the pack, the chest, the hearth and the death notice are.
@@ -399,7 +404,8 @@ impl StationScreen {
                 Game::Whet => Msg::HoningTitle,
             })),
         };
-        p.text(&title, panel.frame.x0 + PAD, panel.title_top, TITLE_SCALE, widgets::ACCENT);
+        let (scale, ink) = crate::ui::style::text_of("title", title_scale(), widgets::ink::accent());
+        p.text(&title, panel.frame.x0 + PAD, panel.title_top, scale, ink);
         p.button(panel.close, language.text(Msg::Cancel), self.cursor.is_some_and(|at| panel.close.contains(at.0, at.1)), true);
 
         match open.run.as_ref() {
@@ -430,7 +436,7 @@ impl StationScreen {
             // down a left edge, and this is the same list. The hit area
             // is the whole slab and did not move.
             let scale = widgets::button_label_scale(words, &label, 1.0);
-            p.label_left(words, &label, 0.0, scale, widgets::INK);
+            p.label_left(words, &label, 0.0, scale, widgets::ink::text());
             // **The picture of what comes off it, beside the words.** Three
             // rows at the wheel say "unfired" three times, and a player
             // scanning for the jug reads a shape faster than a word -- the
@@ -467,11 +473,11 @@ impl StationScreen {
             None => language.text(Msg::StationPickJob).to_string(),
         };
         let colour = match open.result {
-            Some((Verdict::Fine, _)) => widgets::TEXT_GOOD,
-            Some((Verdict::Ruined, _)) => widgets::TEXT_BAD,
-            _ => widgets::INK_DIM,
+            Some((Verdict::Fine, _)) => widgets::ink::good(),
+            Some((Verdict::Ruined, _)) => widgets::ink::danger(),
+            _ => widgets::ink::faded(),
         };
-        p.text_centred(&note, panel.frame.centre_x(), panel.note_top, NOTE_SCALE, colour);
+        p.text_centred(&note, panel.frame.centre_x(), panel.note_top, note_scale(), colour);
     }
 
     fn draw_run(&self, p: &mut Painter, panel: &Panel, open: &Open, run: &Run, language: Language) {
@@ -484,19 +490,19 @@ impl StationScreen {
         let centre = minigame::target(run.seed, step);
         let low = (centre - open.tolerance).clamp(0.0, 1.0);
         let high = (centre + open.tolerance).clamp(0.0, 1.0);
-        p.quad(panel.along(low, high), widgets::TEXT_GOOD);
+        p.quad(panel.along(low, high), widgets::ink::good());
         // ...and the heart of it, which is what a fine blow needs.
         let heart = open.tolerance * (1.0 - 0.55);
         p.quad(
             panel.along((centre - heart).clamp(0.0, 1.0), (centre + heart).clamp(0.0, 1.0)),
-            widgets::ACCENT,
+            widgets::ink::accent(),
         );
         // The marker. Drawn last so it is never hidden by the spot it is
         // crossing -- the one thing on this screen the eye is actually
         // tracking.
         let marker = minigame::marker_at(game, at);
         let half = MARKER_HALF_WIDTH;
-        p.quad(panel.along((marker - half).max(0.0), (marker + half).min(1.0)), widgets::INK);
+        p.quad(panel.along((marker - half).max(0.0), (marker + half).min(1.0)), widgets::ink::text());
         // How many blows are left, as pips rather than a number: a count that
         // has to be *read* is a count nobody reads while a marker is moving.
         for blow in 0..game.presses() {
@@ -505,14 +511,14 @@ impl StationScreen {
             // The blows to come in the dim ink, not in `WELL_DARK`: a dark
             // pip on the dark panel measured next to nothing, and three
             // blows left read as no pips at all.
-            p.quad(pip, if struck { widgets::ACCENT } else { widgets::INK_DIM });
+            p.quad(pip, if struck { widgets::ink::accent() } else { widgets::ink::faded() });
         }
         p.text_centred(
             language.text(crate::ui::lang::by_input(Msg::StationStrike, Msg::StationStrikeTouch)),
             panel.frame.centre_x(),
             panel.note_top,
-            NOTE_SCALE,
-            widgets::INK_DIM,
+            note_scale(),
+            widgets::ink::faded(),
         );
     }
 }
@@ -620,8 +626,8 @@ impl Panel {
         // rather than repeated, so a taller pip cannot silently overrun the
         // line beneath.
         let run = BAR_HEIGHT + PIP_DROP + PIP_HEIGHT;
-        let heading = PAD + widgets::cell_height(TITLE_SCALE) + ROWS_UNDER_TITLE;
-        let footing = PAD + ROW_HEIGHT * 0.7 + 0.03 + widgets::cell_height(NOTE_SCALE) + BAND_BREATH;
+        let heading = PAD + widgets::cell_height(title_scale()) + ROWS_UNDER_TITLE;
+        let footing = PAD + ROW_HEIGHT * 0.7 + 0.03 + widgets::cell_height(note_scale()) + BAND_BREATH;
         let height = (heading + list.max(run) + footing).min(PANEL_HALF_HEIGHT * 2.0);
 
         let frame = Rect::centred(0.0, 0.0, PANEL_HALF_WIDTH * 2.0, height);
@@ -633,7 +639,7 @@ impl Panel {
         // heading band is the same height either way; only which end of it
         // the word is hung from changed.
         let title_top = frame.y1 - PAD;
-        let rows_top = title_top - widgets::cell_height(TITLE_SCALE) - ROWS_UNDER_TITLE;
+        let rows_top = title_top - widgets::cell_height(title_scale()) - ROWS_UNDER_TITLE;
         let close = Rect::new(
             frame.x1 - PAD - CLOSE_WIDTH,
             frame.y0 + PAD,
@@ -645,7 +651,7 @@ impl Panel {
         // enough -- "Бейте мышью или пробелом по метке" is half again as long
         // as the English -- ran straight through it. Measured off the button's
         // own top edge, so the two cannot drift apart.
-        let note_top = close.y1 + 0.03 + widgets::cell_height(NOTE_SCALE);
+        let note_top = close.y1 + 0.03 + widgets::cell_height(note_scale());
         // The bar sits in the middle of the band the list would have used,
         // rather than at y = 0. It was at zero because the panel was
         // centred there and the two happened to agree; with the panel sized

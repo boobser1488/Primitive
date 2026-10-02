@@ -484,7 +484,7 @@ impl GiveScreen {
             let chosen = section == self.section;
             p.button(rect, language.text(section.label()), hovered(rect) || chosen, true);
             if chosen {
-                p.border(rect, 0.004, ACCENT);
+                p.border(rect, 0.004, accent());
             }
         }
         for amount in AMOUNTS {
@@ -492,7 +492,7 @@ impl GiveScreen {
             let chosen = amount == self.amount();
             p.button(rect, &format!("x{amount}"), hovered(rect) || chosen, true);
             if chosen {
-                p.border(rect, 0.004, ACCENT);
+                p.border(rect, 0.004, accent());
             }
         }
         // The field only where there are keys to type into it with --
@@ -505,11 +505,11 @@ impl GiveScreen {
             if field.width() > 0.2 {
                 p.well(field, WELL);
                 let (text, colour) = if self.query.is_empty() {
-                    (language.text(Msg::RecipesSearch).to_string(), widgets::TEXT_DIM)
+                    (language.text(Msg::RecipesSearch).to_string(), widgets::ink::faded())
                 } else {
-                    (format!("{}_", self.query), widgets::TEXT)
+                    (format!("{}_", self.query), widgets::ink::text())
                 };
-                p.label_left(field, &widgets::fit(&text, widgets::size::BODY, field.width() - 0.04), 0.02, widgets::size::BODY, colour);
+                p.label_left(field, &widgets::fit(&text, widgets::size::body(), field.width() - 0.04), 0.02, widgets::size::body(), colour);
             }
         }
 
@@ -521,8 +521,8 @@ impl GiveScreen {
                 language.text(Msg::RecipesNoMatch),
                 list.x0 + 0.04,
                 list.y1 - 0.06,
-                widgets::size::BODY,
-                widgets::TEXT_DIM,
+                widgets::size::body(),
+                widgets::ink::faded(),
             );
         }
         let first = self.scroll * columns(body);
@@ -541,7 +541,7 @@ impl GiveScreen {
             );
             let room = rect.x1 - icon.x1 - 0.03;
             let label = Rect::new(icon.x1 + 0.018, rect.y0, rect.x1, rect.y1);
-            p.label_left(label, &widgets::fit(&crate::ui::names::identified(name, language), widgets::size::BODY, room), 0.0, widgets::size::BODY, widgets::TEXT);
+            p.label_left(label, &widgets::fit(&crate::ui::names::identified(name, language), widgets::size::body(), room), 0.0, widgets::size::body(), widgets::ink::text());
         }
 
         // ...and what the server said, which is the half of this screen
@@ -549,23 +549,23 @@ impl GiveScreen {
         let status = status_rect(body);
         p.well(status, WELL);
         let (text, ink) = self.status_line(language);
-        p.label_left(status, &widgets::fit(&text, widgets::size::NOTE, status.width() - 0.06), 0.03, widgets::size::NOTE, ink);
+        p.label_left(status, &widgets::fit(&text, widgets::size::note(), status.width() - 0.06), 0.03, widgets::size::note(), ink);
     }
 
     /// What the bar at the bottom says, and in what ink.
     fn status_line(&self, language: Language) -> (String, [f32; 4]) {
         match &self.status {
-            Status::Idle => (language.text(Msg::GiveHint).to_string(), widgets::TEXT_DIM),
-            Status::Asking => (language.text(Msg::GiveAsking).to_string(), widgets::TEXT_DIM),
+            Status::Idle => (language.text(Msg::GiveHint).to_string(), widgets::ink::faded()),
+            Status::Asking => (language.text(Msg::GiveAsking).to_string(), widgets::ink::faded()),
             Status::Given { name, count } => (
                 format!("{} {count}x {}", language.text(Msg::GiveGiven), crate::ui::names::identified(name, language)),
-                widgets::TEXT_GOOD,
+                widgets::ink::good(),
             ),
-            Status::PackFull => (language.text(Msg::GivePackFull).to_string(), widgets::TEXT_BAD),
-            Status::Denied => (language.text(Msg::GiveDenied).to_string(), widgets::TEXT_BAD),
+            Status::PackFull => (language.text(Msg::GivePackFull).to_string(), widgets::ink::danger()),
+            Status::Denied => (language.text(Msg::GiveDenied).to_string(), widgets::ink::danger()),
             Status::Refused(line) => (
                 format!("{} {line}", language.text(Msg::GiveRefused)),
-                widgets::TEXT_BAD,
+                widgets::ink::danger(),
             ),
         }
     }
@@ -605,7 +605,9 @@ fn read_reply(text: &str) -> Status {
     }
 }
 
-const ACCENT: [f32; 4] = [0.95, 0.72, 0.30, 1.0];
+fn accent() -> [f32; 4] {
+    crate::ui::widgets::ink::accent()
+}
 const WELL: [f32; 4] = [0.08, 0.075, 0.07, 0.96];
 const HOVER: [f32; 4] = [0.16, 0.15, 0.14, 1.0];
 
@@ -867,7 +869,7 @@ mod tests {
         for language in Language::ALL {
             let (line, ink) = screen.status_line(*language);
             assert!(!line.is_empty(), "the refusal says nothing in {language:?}");
-            assert_eq!(ink, widgets::TEXT_BAD, "a refusal must not read as good news");
+            assert_eq!(ink, widgets::ink::danger(), "a refusal must not read as good news");
         }
     }
 

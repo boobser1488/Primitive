@@ -1875,6 +1875,9 @@ impl TextureManager {
         // the table for the life of the process, and the glyph sheets a
         // few hundred lines below are that first call.
         crate::engine::font::use_assets_dir(assets_dir);
+        // ...and the style sheet, for the same reason: it is read by the
+        // first screen drawn. See `ui::style`.
+        crate::ui::style::use_assets_dir(assets_dir);
 
         // A file on disk wins over the built-in copy, so a folder of
         // replacement textures next to the executable works. Without

@@ -97,7 +97,7 @@ const HALF_GAP: f32 = 0.060;
 const LABEL_HEIGHT: f32 = 0.058;
 /// Room for the title, above the top label.
 ///
-/// **[`widgets::TITLE_BAND`], which is the smallest band that holds a
+/// **[`widgets::title_band()`], which is the smallest band that holds a
 /// title, and this used to be under it.** It was 0.082 -- the way out
 /// plus air -- and 0.082 leaves 0.031 above the rule for a line of text
 /// 0.049 tall, so the scored line was drawn through the bottom of
@@ -111,8 +111,8 @@ const LABEL_HEIGHT: f32 = 0.058;
 /// so the band is back to being what it is called: room for a line of
 /// text. Every hundredth that buys comes back as a bigger slot, which
 /// is the arithmetic spelled out on [`FOOTER_HEIGHT`].
-const fn header_height() -> f32 {
-    widgets::TITLE_BAND
+fn header_height() -> f32 {
+    widgets::title_band()
 }
 
 /// Room under the lower grid for the readout and one line of hint.
@@ -161,7 +161,9 @@ const FLAME: [f32; 4] = [0.90, 0.45, 0.10, 1.0];
 const SUN: [f32; 4] = [0.93, 0.80, 0.35, 1.0];
 const PROGRESS: [f32; 4] = [0.93, 0.93, 0.93, 1.0];
 
-const HINT_SCALE: f32 = widgets::size::NOTE;
+fn hint_scale() -> f32 {
+    widgets::size::note()
+}
 /// The one line of instruction the screen still prints.
 ///
 /// Kept short on purpose: the panel is exactly as wide as ten slots,
@@ -1207,11 +1209,11 @@ impl ChestScreen {
         }
         // A flame beside the word, from the same sheet the fire in the
         // world is drawn with.
-        let label_top = widgets::caption_top_over(fuel.y1, widgets::size::CAPTION);
+        let label_top = widgets::caption_top_over(fuel.y1, widgets::size::caption());
         let flame_icon = crate::ui::inventory_screen::icon_beside(
             p,
             (fuel.x0, label_top),
-            widgets::cell_height(widgets::size::CAPTION) * 1.05,
+            widgets::cell_height(widgets::size::caption()) * 1.05,
             layers.flame(0),
         );
         // The same size as the captions over the other groups, and fitted
@@ -1224,14 +1226,14 @@ impl ChestScreen {
         // smudged glyph. A gap in letters grows with the text on a phone
         // instead of staying two pixels wide at every size.
         let fuel_word = language.text(Msg::HearthFuel);
-        let word_x = flame_icon.x1 + widgets::measure("m", widgets::size::CAPTION) * 0.5;
+        let word_x = flame_icon.x1 + widgets::measure("m", widgets::size::caption()) * 0.5;
         let room = (ash.x1 - fuel.x0) / 2.0 - 0.01 - (word_x - fuel.x0);
         p.text(
             fuel_word,
             word_x,
             label_top,
-            widgets::fitted_scale(fuel_word, widgets::size::CAPTION, room, 0.7),
-            widgets::INK_DIM,
+            widgets::fitted_scale(fuel_word, widgets::size::caption(), room, 0.7),
+            widgets::ink::faded(),
         );
 
         // ---- the heat ----
@@ -1262,7 +1264,7 @@ impl ChestScreen {
             let x = inside.x0 + inside.width() * (fire.needs / GAUGE_TOP_C).clamp(0.0, 1.0);
             p.quad(
                 Rect::new(x - NEEDS_MARK / 2.0, heat.y0, x + NEEDS_MARK / 2.0, heat.y1),
-                widgets::INK,
+                widgets::ink::text(),
             );
         }
         // The caption quiet and the reading under it not: `yellow` is the
@@ -1276,11 +1278,11 @@ impl ChestScreen {
             language.text(Msg::HearthHeat),
             heat.x0,
             heat_label_top(),
-            widgets::size::CAPTION,
-            widgets::INK_DIM,
+            widgets::size::caption(),
+            widgets::ink::faded(),
         );
         let word = language.text(glow_msg(glow));
-        p.text(word, heat.x0, heat_word_top(), heat_word_scale(word), widgets::INK);
+        p.text(word, heat.x0, heat_word_top(), heat_word_scale(word), widgets::ink::text());
 
         // ...and the arrow, filling towards the results.
         //
@@ -1343,7 +1345,7 @@ impl ChestScreen {
         // `arrow.centre_x()` is what this used to be, and even in
         // English "not burning -- strike it with flint" was already
         // wide enough to be drawn straight over an ingredient slot.
-        p.text_centred(&say, 0.0, hearth_status_y(), widgets::size::NOTE, colour);
+        p.text_centred(&say, 0.0, hearth_status_y(), widgets::size::note(), colour);
     }
 
     /// The rack half of the screen: a frame, a tray, and the sky.
@@ -1425,8 +1427,8 @@ impl ChestScreen {
             language.text(Msg::RackWeather),
             gauge.x0,
             gauge.y0 - 0.010,
-            widgets::size::CAPTION,
-            widgets::INK_DIM,
+            widgets::size::caption(),
+            widgets::ink::faded(),
         );
 
         // ...and the arrow, filling towards the tray. The same track and
@@ -1496,9 +1498,9 @@ impl ChestScreen {
         p.text_centred(
             &reading,
             arrow.centre_x(),
-            arrow.y1 + widgets::cell_height(widgets::size::NOTE) + 0.012,
-            widgets::size::NOTE,
-            widgets::INK,
+            arrow.y1 + widgets::cell_height(widgets::size::note()) + 0.012,
+            widgets::size::note(),
+            widgets::ink::text(),
         );
 
         // One line under it saying what is going on, because every way a
@@ -1521,11 +1523,11 @@ impl ChestScreen {
             language.text(say),
             0.0,
             rack_status_y(),
-            widgets::size::NOTE,
+            widgets::size::note(),
             if curing && rate > 0.0 {
-                widgets::TEXT_GOOD
+                widgets::ink::good()
             } else {
-                widgets::TEXT_BAD
+                widgets::ink::danger()
             },
         );
     }
@@ -1561,16 +1563,16 @@ impl ChestScreen {
             &format!("{held} / {JUG_UNITS}"),
             rect.centre_x(),
             vessel_reading_y(),
-            widgets::size::BODY,
-            widgets::INK,
+            widgets::size::body(),
+            widgets::ink::text(),
         );
         let full = held >= JUG_UNITS;
         p.text_centred(
             language.text(if full { Msg::VesselFull } else { Msg::VesselEmpty }),
             0.0,
             vessel_status_y(),
-            widgets::size::NOTE,
-            if full { widgets::TEXT_BAD } else { widgets::INK_DIM },
+            widgets::size::note(),
+            if full { widgets::ink::danger() } else { widgets::ink::faded() },
         );
     }
 
@@ -1637,7 +1639,7 @@ impl ChestScreen {
                     arrow.centre_x(),
                     arrow.y0 + widgets::cell_height(scale) + 0.004,
                     scale,
-                    if lots > 0 { widgets::INK_DIM } else { widgets::TEXT_BAD },
+                    if lots > 0 { widgets::ink::faded() } else { widgets::ink::danger() },
                 );
             }
         }
@@ -1674,10 +1676,11 @@ impl ChestScreen {
         language: Language,
         out: &mut Vec<HotbarVertex>,
     ) {
+        crate::ui::style::set_scope("chest");
         if !self.is_open() {
             return;
         }
-        let mut p = Painter::onto(font, std::mem::take(out));
+        let mut p = Painter::onto_themed(font, std::mem::take(out), crate::ui::style::theme(crate::ui::style::Surface::World));
         p.scrim(widgets::SCRIM);
 
         let layout = self.layout();
@@ -1768,13 +1771,13 @@ impl ChestScreen {
                 label,
                 top_left.x0,
                 caption_top(side),
-                widgets::size::CAPTION,
+                widgets::size::caption(),
                 // The quiet tier: this names a region, and the amber
                 // title above already says which screen it is. Three
                 // steps -- title, contents, the words naming a half --
                 // is what makes the screen scannable without reading
                 // it. Drawn in full ink, all three were one step.
-                widgets::INK_DIM,
+                widgets::ink::faded(),
             );
 
             // The strip behind the player's bottom row, marking the ten
@@ -1889,7 +1892,7 @@ impl ChestScreen {
                 // desktop, so it would letter them at its floor of 0.55
                 // and shrink four readable words for no reason.
                 let scale = widgets::fitted_scale(label, 0.72, rect.width() - 0.024, 0.7);
-                p.label_in(rect, label, scale, widgets::INK);
+                p.label_in(rect, label, scale, widgets::ink::text());
             }
         }
 
@@ -1957,8 +1960,8 @@ impl ChestScreen {
             &summary,
             grid_left(),
             panel.y0 + 0.108,
-            widgets::fitted_scale(&summary, widgets::size::BODY, grid_width(), 0.7),
-            widgets::INK,
+            widgets::fitted_scale(&summary, widgets::size::body(), grid_width(), 0.7),
+            widgets::ink::text(),
         );
         // The stall's own line: the owner is pricing and the buyer is
         // trading, and the chest's shift-click hint is neither.
@@ -1972,8 +1975,8 @@ impl ChestScreen {
             hint,
             grid_left(),
             panel.y0 + 0.056,
-            widgets::fitted_scale(hint, HINT_SCALE, grid_width(), 0.5),
-            widgets::INK_DIM,
+            widgets::fitted_scale(hint, hint_scale(), grid_width(), 0.5),
+            widgets::ink::faded(),
         );
 
         // A finger's bar, over the squares beside the one it is about.
@@ -2282,7 +2285,7 @@ fn work_tray(layout: Layout) -> Option<Rect> {
 }
 
 /// A caption over a group of slots on a working half, at the size every
-/// stone screen writes one (`widgets::size::CAPTION`).
+/// stone screen writes one (`widgets::size::caption()`).
 ///
 /// `flush_right` hangs the word off the group's right edge instead of its
 /// left. **The results sit at the right of the panel**, and a word written
@@ -2295,10 +2298,10 @@ fn work_tray(layout: Layout) -> Option<Rect> {
 /// shares with the caption at the other end, so the two cannot meet in the
 /// middle whichever language is the longer.
 fn caption_over(p: &mut Painter, group: Rect, text: &str, flush_right: bool, room: f32) {
-    let scale = widgets::fitted_scale(text, widgets::size::CAPTION, room, 0.7);
+    let scale = widgets::fitted_scale(text, widgets::size::caption(), room, 0.7);
     let top = widgets::caption_top_over(group.y1, scale);
     let x = if flush_right { group.x1 - widgets::ink_width(text, scale) } else { group.x0 };
-    p.text(text, x, top, scale, widgets::INK_DIM);
+    p.text(text, x, top, scale, widgets::ink::faded());
 }
 
 /// Where the word naming a grid is written: above its top row, always.
@@ -2317,7 +2320,7 @@ fn caption_over(p: &mut Painter, group: Rect, text: &str, flush_right: bool, roo
 /// which is what the first cut of this screen got wrong on every
 /// heading it had.
 fn caption_top(side: Side) -> f32 {
-    widgets::caption_top_over(slot_rect(side, HOTBAR_SLOTS).y1, widgets::size::CAPTION)
+    widgets::caption_top_over(slot_rect(side, HOTBAR_SLOTS).y1, widgets::size::caption())
 }
 
 /// The tray around one grid, down to whatever it has at the bottom.
@@ -2619,7 +2622,7 @@ fn flame_rect() -> Rect {
 /// into the margin under the arrow, which is where it used to be and
 /// why it used to reach the slot beside it.
 fn hearth_status_y() -> f32 {
-    flame_rect().y0 - 0.010 - widgets::cell_height(widgets::size::NOTE) - 0.014
+    flame_rect().y0 - 0.010 - widgets::cell_height(widgets::size::note()) - 0.014
 }
 
 /// The hottest the heat gauge shows, in degrees.
@@ -2659,18 +2662,18 @@ fn heat_label_top() -> f32 {
 /// Where the colour of the fire is written: under HEAT, inside the same row.
 /// How large the colour word under `HEAT` is written.
 ///
-/// `size::BODY` -- it is the thing a player came to this corner to read
+/// `size::body()` -- it is the thing a player came to this corner to read
 /// -- fitted down when the word will not go in the column. That column
 /// is the one stretch of the fuel row nothing else uses and it cannot be
 /// widened (see `heat_rect`), and `очень горячий` is half again longer
 /// than `yellow`: English reads at the full size and Russian comes down
 /// a notch rather than running over the gauge.
 pub(crate) fn heat_word_scale(word: &str) -> f32 {
-    widgets::fitted_scale(word, widgets::size::BODY, heat_rect().width(), 0.7)
+    widgets::fitted_scale(word, widgets::size::body(), heat_rect().width(), 0.7)
 }
 
 fn heat_word_top() -> f32 {
-    heat_label_top() - widgets::cell_height(widgets::size::CAPTION) - 0.010
+    heat_label_top() - widgets::cell_height(widgets::size::caption()) - 0.010
 }
 
 /// The word for a heat colour.
@@ -2732,29 +2735,29 @@ fn hearth_status(
     let lit = fire.fuel_left > 0.0;
     let say = |msg: Msg| language.text(msg).to_string();
     if !lit && fire.degrees <= 0.0 {
-        return (say(Msg::HearthUnlit), widgets::TEXT_BAD);
+        return (say(Msg::HearthUnlit), widgets::ink::danger());
     }
     if is_charring(contents, fire.degrees) {
-        return (say(Msg::HearthCharring), widgets::TEXT_BAD);
+        return (say(Msg::HearthCharring), widgets::ink::danger());
     }
     if lit && fire.wet {
-        return (say(Msg::HearthRained), widgets::TEXT_BAD);
+        return (say(Msg::HearthRained), widgets::ink::danger());
     }
     let too_cool = fire.needs > 0.0 && fire.degrees < fire.needs;
     if !lit && (fire.needs <= 0.0 || too_cool) {
-        return (say(Msg::HearthCooling), widgets::INK);
+        return (say(Msg::HearthCooling), widgets::ink::text());
     }
     if too_cool {
         let needs = language.text(glow_msg(Glow::of(fire.needs)));
         return (
             format!("{} {needs}", language.text(Msg::HearthTooCool)),
-            widgets::TEXT_BAD,
+            widgets::ink::danger(),
         );
     }
     if fire.progress > 0.0 {
-        return (say(Msg::HearthWorking), widgets::TEXT_GOOD);
+        return (say(Msg::HearthWorking), widgets::ink::good());
     }
-    (say(Msg::HearthIdle), widgets::TEXT_GOOD)
+    (say(Msg::HearthIdle), widgets::ink::good())
 }
 
 // ---- the rack layout ----
@@ -2789,7 +2792,7 @@ const STATUS_HEIGHT: f32 = 0.052;
 /// off the arrow's middle put half of it over the frame slot and the
 /// other half out past the tray.
 fn rack_status_y() -> f32 {
-    rack_gauge_rect().y0 - 0.010 - widgets::cell_height(widgets::size::NOTE) - 0.014
+    rack_gauge_rect().y0 - 0.010 - widgets::cell_height(widgets::size::note()) - 0.014
 }
 
 /// The top of the rack's half. Measured up from the pack, exactly the
@@ -3199,8 +3202,8 @@ pub fn stall_slot_rect(slot: usize) -> Option<Rect> {
 /// Small and whole beats large and cut off, for the one word on the screen
 /// the buyer came to read.
 fn stall_caption(p: &mut Painter, row_top: f32, text: &str) {
-    let scale = widgets::fitted_scale(text, widgets::size::CAPTION, grid_width(), 0.35);
-    p.text(text, grid_left(), widgets::caption_top_over(row_top, scale), scale, widgets::INK_DIM);
+    let scale = widgets::fitted_scale(text, widgets::size::caption(), grid_width(), 0.35);
+    p.text(text, grid_left(), widgets::caption_top_over(row_top, scale), scale, widgets::ink::faded());
 }
 
 /// The arrow between a row's goods and its price: a shaft and a stepped
@@ -3211,7 +3214,7 @@ fn trade_arrow(p: &mut Painter, cell: Rect) {
     let x0 = cell.x0 + CELL * 0.15;
     let x1 = cell.x1 - CELL * 0.15;
     let head = ARROW_HEIGHT * 0.9;
-    p.quad(Rect::new(x0, y - ARROW_HEIGHT * 0.2, x1 - head, y + ARROW_HEIGHT * 0.2), widgets::INK_DIM);
+    p.quad(Rect::new(x0, y - ARROW_HEIGHT * 0.2, x1 - head, y + ARROW_HEIGHT * 0.2), widgets::ink::faded());
     const STEPS: usize = 4;
     for step in 0..STEPS {
         let fraction = step as f32 / STEPS as f32;
@@ -3219,7 +3222,7 @@ fn trade_arrow(p: &mut Painter, cell: Rect) {
         let sx = x1 - head + head * fraction;
         p.quad(
             Rect::new(sx, y - ARROW_HEIGHT * 0.5 + inset, sx + head / STEPS as f32 + 0.002, y + ARROW_HEIGHT * 0.5 - inset),
-            widgets::INK_DIM,
+            widgets::ink::faded(),
         );
     }
 }
@@ -3418,7 +3421,7 @@ mod bulk_tests {
             // `caption_top` is the top of the line and the glyphs hang
             // down from it, so clearing the row means the *bottom* of
             // the line clears it.
-            let bottom = caption - widgets::cell_height(widgets::size::CAPTION);
+            let bottom = caption - widgets::cell_height(widgets::size::caption());
             assert!(
                 bottom >= top_row.y1,
                 "{side:?}: the caption reaches down to {bottom:.3}, into a row \
@@ -3497,7 +3500,7 @@ mod bulk_tests {
             let mut lines = vec![(
                 language.text(Msg::HearthHeat),
                 heat_label_top(),
-                widgets::size::CAPTION,
+                widgets::size::caption(),
             )];
             for glow in Glow::ALL {
                 let word = language.text(glow_msg(glow));
@@ -3605,7 +3608,7 @@ mod bulk_tests {
     #[test]
     fn the_hearth_status_line_never_covers_a_slot_however_long_the_words_are() {
         use primitive_shared::hearth::USED_SLOTS;
-        const SCALE: f32 = widgets::size::NOTE;
+        let scale_note = widgets::size::note();
         let slots: Vec<Rect> = (0..USED_SLOTS).filter_map(hearth_slot_rect).collect();
         assert!(!slots.is_empty(), "a hearth with no slots at all");
         let top = hearth_status_y();
@@ -3617,8 +3620,8 @@ mod bulk_tests {
             // colour glued on -- is the longest thing the line says.
             for text in every_hearth_status(*language) {
                 let text = text.as_str();
-                let half = widgets::ink_width(text, SCALE) / 2.0;
-                let line = Rect::new(-half, top - widgets::cell_height(SCALE), half, top);
+                let half = widgets::ink_width(text, scale_note) / 2.0;
+                let line = Rect::new(-half, top - widgets::cell_height(scale_note), half, top);
                 for (slot, rect) in slots.iter().enumerate() {
                     let overlaps = line.x0 < rect.x1
                         && line.x1 > rect.x0
@@ -5199,7 +5202,7 @@ mod layout_guards {
     /// whose floor is a scored line four texels thick, and every one of
     /// these screens had a band too shallow to leave the line anywhere
     /// else to be. `CHEST` and `KILN` sat on their rules. See
-    /// `widgets::TITLE_BAND`.
+    /// `widgets::title_band()`.
     #[test]
     fn no_container_writes_a_line_over_a_scored_rule() {
         let mut seen = 0;
@@ -5361,17 +5364,17 @@ mod layout_guards {
     /// **Every header band on a container screen holds its title.**
     ///
     /// The arithmetic behind the two guards above, asserted where it can
-    /// be read: a band shallower than [`widgets::TITLE_BAND`] has no
+    /// be read: a band shallower than [`widgets::title_band()`] has no
     /// room above its rule for a line of text, and `panel_header` will
     /// then put the title as high as it can and let the rule come up
     /// through it.
     #[test]
     fn a_header_band_is_deep_enough_for_the_title_in_it() {
         assert!(
-            header_height() >= widgets::TITLE_BAND - 1e-6,
+            header_height() >= widgets::title_band() - 1e-6,
             "a container's header band is {} deep against a title that needs {}",
             header_height(),
-            widgets::TITLE_BAND,
+            widgets::title_band(),
         );
     }
 }

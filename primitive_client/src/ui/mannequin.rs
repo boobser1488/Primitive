@@ -147,10 +147,7 @@ fn state_word(kind: Kind, wound: Wound) -> Msg {
     }
 }
 
-const NOTE_INK: [f32; 4] = crate::ui::widgets::Theme::DARK.ink;
-const NOTE_DIM: [f32; 4] = crate::ui::widgets::Theme::DARK.ink_dim;
-const NOTE_GOOD: [f32; 4] = [0.52, 0.88, 0.55, 1.0];
-const NOTE_BAD: [f32; 4] = [1.00, 0.48, 0.42, 1.0];
+use crate::ui::widgets::ink::{danger as note_bad, faded as note_dim, good as note_good, text as note_ink};
 
 /// The lines a tooltip over a part says: its name, then a line per wound,
 /// worst first, each in the colour of whether it needs something.
@@ -164,9 +161,9 @@ pub fn lines(part: Part, injuries: &Injuries, language: Language) -> Vec<(String
     wounds.sort_by(|a, b| {
         primitive_shared::injury::danger(b.0, b.1).total_cmp(&primitive_shared::injury::danger(a.0, a.1))
     });
-    let mut out = vec![(language.text(part_name(part)).to_string(), NOTE_INK)];
+    let mut out = vec![(language.text(part_name(part)).to_string(), note_ink())];
     if wounds.is_empty() {
-        out.push((language.text(Msg::NoWounds).to_string(), NOTE_DIM));
+        out.push((language.text(Msg::NoWounds).to_string(), note_dim()));
         return out;
     }
     for (kind, wound) in wounds {
@@ -179,11 +176,11 @@ pub fn lines(part: Part, injuries: &Injuries, language: Language) -> Vec<(String
                 language.text(state_word(kind, wound)),
             ),
             if needs {
-                NOTE_BAD
+                note_bad()
             } else if wound.is_dressed() {
-                NOTE_GOOD
+                note_good()
             } else {
-                NOTE_DIM
+                note_dim()
             },
         ));
     }
@@ -314,7 +311,7 @@ pub fn draw(
         let edge = match (hovered == Some(part), dressing.is_some(), helps) {
             (_, true, true) => (0.005, WOULD_HELP),
             (true, true, false) => (0.004, WOULD_NOT),
-            (true, false, _) => (0.004, crate::ui::widgets::ACCENT),
+            (true, false, _) => (0.004, crate::ui::widgets::ink::accent()),
             _ => (0.0025, OUTLINE),
         };
         p.border(rect, edge.0, edge.1);
@@ -468,7 +465,7 @@ mod tests {
         body.inflict(Part::LeftArm, Kind::Cut, 0.8);
         let open = lines(Part::LeftArm, &body, english);
         assert!(open[1].0.contains(say(Msg::WoundBleeding)), "{open:?}");
-        assert_eq!(open[1].1, NOTE_BAD, "an open cut was not drawn as a thing to act on");
+        assert_eq!(open[1].1, note_bad(), "an open cut was not drawn as a thing to act on");
 
         body.treat(Part::LeftArm, BLOCK_BANDAGE).expect("fits");
         let dressed = lines(Part::LeftArm, &body, english);

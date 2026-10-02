@@ -111,7 +111,9 @@ pub const CONTROL_COLUMN: f32 = 0.28;
 
 /// Air either side of a button's label, so a fitted word does not sit
 /// against the bevel.
-const BUTTON_TEXT_PAD: f32 = 0.018;
+fn button_text_pad() -> f32 {
+    crate::ui::style::style().space.button_text
+}
 
 /// How far a button's label may shrink before it is left to overflow.
 ///
@@ -134,8 +136,11 @@ const BUTTON_DESIGN_HEIGHT: f32 = 0.100;
 ///
 /// The full cell plus a little: the cell already includes the descender
 /// rows, so consecutive lines cannot collide, and the extra is leading.
+///
+/// The leading is the sheet's (`[rhythm] leading`), so every screen's
+/// lines stand the same distance apart -- see `ui::style`.
 pub fn line_height(scale: f32) -> f32 {
-    PIXEL * scale * (GLYPH_HEIGHT as f32 + 2.0)
+    PIXEL * scale * (GLYPH_HEIGHT as f32 + crate::ui::style::style().rhythm.leading)
 }
 
 /// The size a button letters `text` at on `rect`, at an interface `content`
@@ -144,16 +149,16 @@ pub fn line_height(scale: f32) -> f32 {
 /// on a button -- a picture beside the words -- can ask how wide the words
 /// will be, rather than keeping a copy of this arithmetic that drifts.
 pub fn button_label_scale(rect: Rect, text: &str, content: f32) -> f32 {
-    let usable = (rect.width() - BUTTON_TEXT_PAD * 2.0).max(0.0);
+    let usable = (rect.width() - button_text_pad() * 2.0).max(0.0);
     // **Never under the smallest size the interface writes in** while the
     // button is tall enough to hold it. The floor was 0.55, under
-    // `size::NOTE` -- so a desktop's short buttons (the pack's tabs, TIDY,
+    // `size::note()` -- so a desktop's short buttons (the pack's tabs, TIDY,
     // TAKE ALL) were lettered smaller than the tooltip beside them, a sixth
     // tier nobody chose; the pack's tab words came out smaller than the
     // caption over the grid under them. The height check keeps a switch on
     // a settings row from being written taller than itself.
     let holds = rect.height() * 0.8 / (PIXEL * crate::engine::font::GLYPH_HEIGHT as f32);
-    let floor = size::NOTE.min(holds).max(0.55);
+    let floor = size::note().min(holds).max(0.55);
     let tall_enough = (rect.height() / BUTTON_DESIGN_HEIGHT).max(floor).min(content.max(floor));
     fitted_scale(text, tall_enough, usable, BUTTON_TEXT_FLOOR)
 }
@@ -320,6 +325,20 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// This theme with its writing taken from the style sheet: the
+    /// surfaces are the theme's, the inks are the sheet's roles.
+    ///
+    /// **Why the inks moved and the surfaces did not.** The audit found
+    /// three near-whites for one job -- the stone's ink, the menu's ink
+    /// and `TEXT` -- and two quiet inks, one warm and one blue. A player
+    /// reads them as three programs. The surfaces are different on
+    /// purpose (`Theme`'s own note) and each was chosen backwards from a
+    /// contrast; the writing on them is one role and is now one colour.
+    pub fn styled(self) -> Theme {
+        use crate::ui::style::{ink, Ink};
+        Theme { ink: ink(Ink::Text), ink_dim: ink(Ink::Faded), accent: ink(Ink::Accent), ..self }
+    }
+
     /// The world's own screens: a slab of stone with wells cut in it.
     ///
     /// **Lit like the rest of the game, which it was not.** The first
@@ -627,24 +646,28 @@ pub const PANEL_BORDER: f32 = 0.030;
 /// The size a panel's title is written at.
 ///
 /// Named because two other numbers are derived from it -- the band it
-/// needs ([`TITLE_BAND`]) and the room the rule under it may not take --
+/// needs ([`title_band()`]) and the room the rule under it may not take --
 /// and a title drawn at a size only [`Painter::panel_header`] knew was
 /// a title whose band had to be re-measured by hand every time it moved.
-pub const TITLE_SCALE: f32 = 1.05;
+pub fn title_scale() -> f32 {
+    size::title()
+}
 
 /// How thick the rule under a title is.
 ///
 /// [`Painter::rule`] draws two skin texels either side of the line it is
 /// given, so a rule occupies four of them and a band that did not count
 /// them is a band whose rule is drawn through its own title. That is
-/// exactly what every screen in the game was doing: see [`TITLE_BAND`].
+/// exactly what every screen in the game was doing: see [`title_band()`].
 pub const RULE_THICKNESS: f32 = 4.0 * SKIN_TEXEL;
 
 /// Air between the foot of a title and the rule under it.
 ///
 /// Two texels -- a stitch. Nothing: the point of it is that the rule is
 /// visibly a separate thing from the word, rather than an underscore.
-const TITLE_AIR: f32 = 2.0 * SKIN_TEXEL;
+fn title_air() -> f32 {
+    crate::ui::style::style().rhythm.title_air * SKIN_TEXEL
+}
 
 /// The shallowest header band that can hold a title.
 ///
@@ -662,8 +685,9 @@ const TITLE_AIR: f32 = 2.0 * SKIN_TEXEL;
 /// than this has no such room to give. Derived rather than typed,
 /// because three of its four terms are numbers that have each moved
 /// once already.
-pub const TITLE_BAND: f32 =
-    PANEL_BORDER + cell_height(TITLE_SCALE) + TITLE_AIR + RULE_THICKNESS;
+pub fn title_band() -> f32 {
+    PANEL_BORDER + cell_height(title_scale()) + title_air() + RULE_THICKNESS
+}
 
 /// What a skin quad's tint is multiplied by.
 ///
@@ -913,45 +937,67 @@ pub const BUTTON: [f32; 4] = Theme::STONE.button;
 pub const TRAY: [f32; 4] = Theme::STONE.tray;
 pub const BUTTON_HOVER: [f32; 4] = Theme::STONE.button_hover;
 
-/// What is written on stone, and what is written over the world.
-///
-/// Two inks, and the difference matters: a panel is light, so text on it
-/// is dark; the chat and the debug readout are drawn over the sky, so
-/// they stay pale. Reversing either is the fastest way to make an
-/// interface unreadable.
-pub const INK: [f32; 4] = Theme::STONE.ink;
-pub const INK_DIM: [f32; 4] = Theme::STONE.ink_dim;
-/// A heading on stone -- now the same amber the menus use.
-///
-/// It was "the dark gold of a title in a book, not a glow", and a book
-/// is lit from the front. These panels are not: they hang in a dark
-/// world, and dark gold on grey stone measured 2.24:1, which is not a
-/// heading colour, it is a heading nobody can see. See `Theme::STONE`.
-pub const ACCENT: [f32; 4] = Theme::STONE.accent;
+// Something is wrong, and something is working (`ink::danger`,
+// `ink::good`).
+//
+// **Lifted for the surfaces they are written on today, which are not
+// the ones they were picked for.** `[0.62, 0.13, 0.13]` and
+// `[0.16, 0.42, 0.11]` were a dark red and a dark green for printing
+// on pale stone. Both skins went dark (`Theme::STONE`, `Theme::DARK`)
+// and these stayed where they were. Measured on what they sit on now,
+// the red came to 1.6:1 on a hearth's panel and 1.7:1 on a menu's,
+// the green to 2.2:1 and 2.4:1 -- so the rack's "rain has stopped it",
+// the kiln's "working", a stopped mod's name and "this cannot be
+// undone" were lines that were on the screen and could not be read.
+// Chat had already found this out and kept a red of its own for it
+// (`chat::REFUSED`); every other screen was still using this one.
+//
+// A coral rather than a red, and that is the price rather than a taste:
+// small text at 4.5:1 on the lightest surface it is printed on (a menu
+// row) needs a luminance of about 0.78, and a colour that bright cannot
+// also be a deep red. The hue is kept; the saturation is what gave. See
+// `a_warning_and_an_all_clear_read_on_every_surface_they_are_printed_on`.
 
-pub const TEXT: [f32; 4] = [0.94, 0.94, 0.94, 1.0];
-pub const TEXT_DIM: [f32; 4] = [0.72, 0.72, 0.72, 1.0];
-/// Something is wrong, and something is working.
+/// **The colours text is written in, by what they mean** -- read from
+/// the style sheet (`[colour]` in `assets/ui/style.toml`).
 ///
-/// **Lifted for the surfaces they are written on today, which are not
-/// the ones they were picked for.** `[0.62, 0.13, 0.13]` and
-/// `[0.16, 0.42, 0.11]` were a dark red and a dark green for printing
-/// on pale stone. Both skins went dark (`Theme::STONE`, `Theme::DARK`)
-/// and these stayed where they were. Measured on what they sit on now,
-/// the red came to 1.6:1 on a hearth's panel and 1.7:1 on a menu's,
-/// the green to 2.2:1 and 2.4:1 -- so the rack's "rain has stopped it",
-/// the kiln's "working", a stopped mod's name and "this cannot be
-/// undone" were lines that were on the screen and could not be read.
-/// Chat had already found this out and kept a red of its own for it
-/// (`chat::REFUSED`); every other screen was still using this one.
+/// These were eleven constants -- `TEXT`, `INK`, `NOTE_INK` and their
+/// quieter twins among them -- of which three were near-whites a hair
+/// apart and two were the quiet line in a warm grey and a blue one. The
+/// reasons each was lifted to the value it had are in the history; what
+/// the audit found was that a screen's body text was a different white
+/// from the screen beside it, and the fix is one role per meaning.
 ///
-/// A coral rather than a red, and that is the price rather than a taste:
-/// small text at 4.5:1 on the lightest surface it is printed on (a menu
-/// row) needs a luminance of about 0.78, and a colour that bright cannot
-/// also be a deep red. The hue is kept; the saturation is what gave. See
-/// `a_warning_and_an_all_clear_read_on_every_surface_they_are_printed_on`.
-pub const TEXT_BAD: [f32; 4] = [1.00, 0.74, 0.64, 1.0];
-pub const TEXT_GOOD: [f32; 4] = [0.58, 0.88, 0.52, 1.0];
+/// Notes on the dark plate beside the pointer (`NOTE_*`) are the same
+/// roles: the plate is the deepest surface the interface has, so
+/// anything that reads on a panel reads on it.
+pub mod ink {
+    use crate::ui::style::{self, Ink};
+    /// Body text on the game's dark materials.
+    pub fn text() -> [f32; 4] {
+        style::ink(Ink::Text)
+    }
+    /// The quieter line.
+    pub fn faded() -> [f32; 4] {
+        style::ink(Ink::Faded)
+    }
+    /// A heading, a chosen row, a full stack.
+    pub fn accent() -> [f32; 4] {
+        style::ink(Ink::Accent)
+    }
+    /// Something is wrong. A coral, not a red: see the contrast tests.
+    pub fn danger() -> [f32; 4] {
+        style::ink(Ink::Danger)
+    }
+    /// Something is working.
+    pub fn good() -> [f32; 4] {
+        style::ink(Ink::Good)
+    }
+    /// The game's name over the wallpaper.
+    pub fn gold() -> [f32; 4] {
+        style::ink(Ink::Gold)
+    }
+}
 
 pub const SCRIM: [f32; 4] = [0.03, 0.03, 0.04, 0.62];
 
@@ -973,18 +1019,11 @@ pub const NOTE_BACK: [f32; 4] = [0.050, 0.043, 0.036, 0.97];
 pub const NOTE_FRAME: [f32; 4] = Theme::STONE.light;
 /// The hairline round a note.
 pub const NOTE_EDGE: f32 = 0.002;
-/// **A note is dark, so it is written in the dark skin's ink.**
-///
-/// A panel is pale stone and everything printed on it is near-black -- a
-/// note that inherited the panel's ink was black text on a black box: a
-/// line that was *there*, and unreadable, which is the worst of both.
-pub const NOTE_INK: [f32; 4] = Theme::DARK.ink;
-pub const NOTE_DIM: [f32; 4] = Theme::DARK.ink_dim;
-pub const NOTE_GOOD: [f32; 4] = [0.52, 0.88, 0.55, 1.0];
-pub const NOTE_BAD: [f32; 4] = [1.00, 0.48, 0.42, 1.0];
 /// A note is a second line about something else on the screen, so it is
 /// written at the size every second line is. See [`size`].
-pub const NOTE_SCALE: f32 = size::NOTE;
+pub fn note_scale() -> f32 {
+    size::note()
+}
 
 /// **Every size any of the world's screens writes at, and there are
 /// five.**
@@ -1024,17 +1063,34 @@ pub const NOTE_SCALE: f32 = size::NOTE;
 /// Fitting is still allowed and still right: `fitted_scale` takes one of
 /// these as its ceiling and comes down only when a word genuinely will
 /// not fit a column. What is not allowed is *starting* anywhere else.
+///
+/// ## Where the numbers are now
+///
+/// In `assets/ui/style.toml`, under `[type]` -- see `ui::style`. These
+/// are functions rather than constants because the sheet is read at run
+/// time and re-read when it changes. The reasons above are why the sheet
+/// has these roles; the sheet is where their sizes are decided.
+///
+/// **Title is one role now, and it was two.** `size::TITLE` was 1.30
+/// and the title `panel_header` wrote was a separate `title_scale()` of
+/// 1.05, so the anvil's name stood a quarter taller than the pack's --
+/// two screens of one game naming themselves in two sizes, found by the
+/// style audit. Both read `Text::Title`.
 pub mod size {
     /// The one word naming a screen or a pane: `INVENTORY`, `BRONZE
     /// AGE`. There is one of these on a screen, and it is the only text
     /// bigger than the writing under it.
-    pub const TITLE: f32 = 1.30;
+    pub fn title() -> f32 {
+        crate::ui::style::size(crate::ui::style::Text::Title)
+    }
 
     /// **The default.** Anything a player reads as language: an item's
     /// name, a row of a list, a sentence about a wound, the line saying
     /// what the pack weighs. If you are unsure which size something is,
     /// it is this one.
-    pub const BODY: f32 = 0.90;
+    pub fn body() -> f32 {
+        crate::ui::style::size(crate::ui::style::Text::Body)
+    }
 
     /// The small word naming a group of slots -- `WORN`, `WOUNDS`,
     /// `CRAFTING`, `STORED`. Smaller than body text on purpose: it is a
@@ -1043,12 +1099,16 @@ pub mod size {
     ///
     /// 0.80 is the largest that still hangs inside the band the pack
     /// leaves over its trays.
-    pub const CAPTION: f32 = 0.80;
+    pub fn caption() -> f32 {
+        crate::ui::style::size(crate::ui::style::Text::Caption)
+    }
 
     /// A second line: a status, a unit, a reason, a tooltip, the
     /// `1-20 of 23` beside a caption. Always subordinate to something
     /// else on the same screen, and never the only thing said.
-    pub const NOTE: f32 = 0.72;
+    pub fn note() -> f32 {
+        crate::ui::style::size(crate::ui::style::Text::Note)
+    }
 
     /// The number stamped in the corner of a slot.
     ///
@@ -1060,7 +1120,9 @@ pub mod size {
     /// under a thousand units, so three digits is the whole of what has
     /// to fit; `a_three_digit_count_fits_a_slot_without_being_shrunk`
     /// is what holds this number down.
-    pub const COUNT: f32 = 0.70;
+    pub fn count() -> f32 {
+        crate::ui::style::size(crate::ui::style::Text::Count)
+    }
 }
 
 /// How far the baseline sits below the `top` [`Painter::text`] is given.
@@ -2266,7 +2328,7 @@ impl Painter {
         Self {
             vertices: Vec::new(),
             font,
-            theme: Theme::STONE,
+            theme: Theme::STONE.styled(),
             skin: skin(),
             content: 1.0,
         }
@@ -2287,7 +2349,7 @@ impl Painter {
         Self {
             vertices,
             font,
-            theme: Theme::STONE,
+            theme: Theme::STONE.styled(),
             skin: skin(),
             content: 1.0,
         }
@@ -2302,7 +2364,7 @@ impl Painter {
         Self {
             vertices,
             font,
-            theme,
+            theme: theme.styled(),
             skin: skin(),
             content: 1.0,
         }
@@ -2322,6 +2384,11 @@ impl Painter {
     #[allow(dead_code)]
     pub fn theme(&self) -> Theme {
         self.theme
+    }
+
+    /// How much bigger than the desktop this painter letters its widgets.
+    pub fn content(&self) -> f32 {
+        self.content
     }
 
     pub fn into_vertices(self) -> Vec<HotbarVertex> {
@@ -2670,7 +2737,7 @@ impl Painter {
         if lines.is_empty() {
             return;
         }
-        let scale = NOTE_SCALE;
+        let scale = note_scale();
         let width = lines
             .iter()
             .map(|(text, _)| ink_width(text, scale))
@@ -2933,19 +3000,28 @@ impl Painter {
         // is for.
         //
         // The `min` is for a caller whose band is shallower than
-        // [`TITLE_BAND`], where the rule's own top would be above the
+        // [`title_band()`], where the rule's own top would be above the
         // band's ceiling: the room for words is then nothing rather than
         // a rectangle turned inside out, and the title comes out at the
         // top of the band instead of at the wrong end of the panel.
         // There is a test on each screen saying no caller is in that
         // position.
         let words = Rect::new(band.x0, (rule_y + RULE_THICKNESS / 2.0).min(band.y1), band.x1, band.y1);
-        let cap = PIXEL * TITLE_SCALE * CAP_HEIGHT as f32;
+        // **Through the style sheet**: the title's size and colour are
+        // its role's, and an override on `<screen>.title` moves or
+        // restyles it on this screen alone.
+        let (scale, accent) = crate::ui::style::text_of("title", title_scale(), self.theme.accent);
+        let cap = PIXEL * scale * CAP_HEIGHT as f32;
+        let at = Rect::new(band.x0 + 0.008 + indent, words.centre_y() - cap / 2.0, band.x1, words.centre_y() + cap / 2.0);
+        let Some(at) = crate::ui::style::place("title", at) else {
+            self.rule(band.x0, band.x1, rule_y, self.theme.dark);
+            return band.y0;
+        };
         self.text(
             title,
-            band.x0 + 0.008 + indent,
-            words.centre_y() + cap / 2.0,
-            TITLE_SCALE,
+            at.x0,
+            at.y1,
+            scale,
             // **The accent, not the ink**, which is what the accent is
             // for: "the one colour that is not grey -- a heading, a
             // chosen row, a full stack". Written in ink, the title of a
@@ -2956,7 +3032,7 @@ impl Painter {
             // old stone the accent was a 2.24:1 brown that would have
             // been *less* readable than the ink; now that it is the
             // menu's amber, a heading can look like one.
-            self.theme.accent,
+            accent,
         );
         // A scored line under the title, sitting wholly inside the band.
         //
@@ -3432,7 +3508,7 @@ impl Painter {
         let half = PIXEL * scale * CAP_HEIGHT as f32 / 2.0;
         self.quad(
             Rect::new(x, rect.centre_y() - half, x + PIXEL * scale, rect.centre_y() + half),
-            ACCENT,
+            ink::accent(),
         );
     }
 }
@@ -3676,7 +3752,7 @@ mod tests {
     #[test]
     fn a_warning_and_an_all_clear_read_on_every_surface_they_are_printed_on() {
         for (name, theme) in [("stone", Theme::STONE), ("dark", Theme::DARK)] {
-            for (what, ink) in [("TEXT_BAD", TEXT_BAD), ("TEXT_GOOD", TEXT_GOOD)] {
+            for (what, ink) in [("ink::danger()", ink::danger()), ("ink::good()", ink::good())] {
                 for (on_name, on) in [
                     ("panel", theme.panel),
                     ("tray", theme.tray),
@@ -4105,7 +4181,7 @@ mod tests {
     /// ## What it allows
     ///
     /// A named size, a variable, or a call. `fitted_scale(word,
-    /// size::CAPTION, room, 0.7)` is *right*: the ceiling is one of the
+    /// size::caption(), room, 0.7)` is *right*: the ceiling is one of the
     /// five and the floor is how far a long word may come down before it
     /// is left to overflow. What it refuses is a scale argument that
     /// *starts* with a digit, which is the shape every one of the
@@ -4190,7 +4266,7 @@ mod tests {
         // ...and the scan itself has to be doing something, or a
         // refactor that renamed `text` would make this pass forever.
         assert!(
-            sources.iter().any(|(_, s)| s.contains("size::CAPTION")),
+            sources.iter().any(|(_, s)| s.contains("size::caption()")),
             "the scan found no named sizes at all: has `Painter::text` been renamed?",
         );
     }
@@ -4239,7 +4315,7 @@ mod tests {
     #[test]
     fn text_starts_where_it_is_asked_to() {
         let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
-        p.text("AB", -0.4, 0.0, 1.0, TEXT);
+        p.text("AB", -0.4, 0.0, 1.0, ink::text());
         let min = p.vertices.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
         assert!((min + 0.4).abs() < 1e-6, "text drifted to {min}");
     }
@@ -4254,7 +4330,7 @@ mod tests {
         // is part of the word.
         for text in ["HELLO", "MM", "NUN", "i", "Server 1"] {
             let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
-            p.text_centred(text, 0.0, 0.0, 1.0, TEXT);
+            p.text_centred(text, 0.0, 0.0, 1.0, ink::text());
             let min = p.vertices.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
             let max = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
 
@@ -4273,11 +4349,11 @@ mod tests {
         // quad per lit pixel -- about twelve a character -- which made
         // the debug panel forty thousand vertices a frame.
         let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
-        p.text("AB", 0.0, 0.0, 1.0, TEXT);
+        p.text("AB", 0.0, 0.0, 1.0, ink::text());
         assert_eq!(p.vertices.len(), 12, "two characters is two quads");
 
         let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
-        p.text("A B", 0.0, 0.0, 1.0, TEXT);
+        p.text("A B", 0.0, 0.0, 1.0, ink::text());
         assert_eq!(p.vertices.len(), 12, "a space should draw nothing");
     }
 
@@ -4286,7 +4362,7 @@ mod tests {
         // Drawing nothing must not mean occupying nothing, or every
         // aligned column of text collapses.
         let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
-        p.text("A B", 0.0, 0.0, 1.0, TEXT);
+        p.text("A B", 0.0, 0.0, 1.0, ink::text());
         let max = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
         assert!((max - measure("A B", 1.0)).abs() < 1e-4, "got {max}");
     }
@@ -4311,7 +4387,7 @@ mod tests {
         let cell = PIXEL * f32::from(GLYPH_WIDTH as u8);
         for text in ["Server 1", "i", "gyp", "127.0.0.1:7878"] {
             let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
-            p.text_centred(text, 0.0, 0.0, 1.0, TEXT);
+            p.text_centred(text, 0.0, 0.0, 1.0, ink::text());
             let min = p.vertices.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
             let max = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
             assert!(
@@ -4391,7 +4467,7 @@ mod tests {
         let rect = Rect::centred(0.0, 0.0, 1.8, 0.11);
         let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
         // Deliberately full of descenders and tall capitals.
-        p.row_labels(rect, 0.025, "Jumpy gqpy World", TEXT, "seed 9   3 d ago", TEXT_DIM, 1.0);
+        p.row_labels(rect, 0.025, "Jumpy gqpy World", ink::text(), "seed 9   3 d ago", ink::faded(), 1.0);
 
         let top = p.vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
         let bottom = p.vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
@@ -4404,18 +4480,18 @@ mod tests {
         let rect = Rect::centred(0.0, 0.0, 1.8, 0.11);
         let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
         // 'y' descends on the first line, 'd' ascends on the second.
-        p.row_labels(rect, 0.025, "yyy", TEXT, "ddd", TEXT_DIM, 1.0);
+        p.row_labels(rect, 0.025, "yyy", ink::text(), "ddd", ink::faded(), 1.0);
         let mid = rect.centre_y();
         let upper_bottom = p
             .vertices
             .iter()
-            .filter(|v| v.tint == TEXT)
+            .filter(|v| v.tint == ink::text())
             .map(|v| v.position[1])
             .fold(f32::MAX, f32::min);
         let lower_top = p
             .vertices
             .iter()
-            .filter(|v| v.tint == TEXT_DIM)
+            .filter(|v| v.tint == ink::faded())
             .map(|v| v.position[1])
             .fold(f32::MIN, f32::max);
         assert!(upper_bottom >= lower_top, "the descenders overlap the line below");
@@ -4426,7 +4502,7 @@ mod tests {
     fn a_long_name_is_truncated_rather_than_running_out_of_the_panel() {
         let rect = Rect::centred(0.0, 0.0, 0.6, 0.11);
         let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
-        p.row_labels(rect, 0.025, &"W".repeat(80), TEXT, &"a".repeat(80), TEXT_DIM, 1.0);
+        p.row_labels(rect, 0.025, &"W".repeat(80), ink::text(), &"a".repeat(80), ink::faded(), 1.0);
         let right = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
         assert!(right <= rect.x1, "text runs {} past the row", right - rect.x1);
     }

@@ -867,7 +867,7 @@ impl Journal {
         let Some(tab) = self.open else {
             return;
         };
-        let mut p = Painter::onto_themed(font, std::mem::take(out), widgets::Theme::DARK);
+        let mut p = Painter::onto_themed(font, std::mem::take(out), crate::ui::style::theme(crate::ui::style::Surface::Reading));
         p.scrim(SCRIM);
         let panel = panel_rect(aspect);
         p.panel(panel);
@@ -886,7 +886,7 @@ impl Journal {
             });
             p.button(rect, label, hovered || this == tab, true);
             if this == tab {
-                p.quad(Rect::new(rect.x0 + 0.01, rect.y0 - 0.012, rect.x1 - 0.01, rect.y0 - 0.004), ACCENT);
+                p.quad(Rect::new(rect.x0 + 0.01, rect.y0 - 0.012, rect.x1 - 0.01, rect.y0 - 0.004), accent());
             }
         }
         // **Where the way out is, said once, on a phone.** A desktop's help
@@ -897,15 +897,15 @@ impl Journal {
         if widgets::touch_layout() {
             let hint = language.text(Msg::JournalCloseTouch);
             let last = header_rect(Header::Tab(Tab::Give), aspect);
-            let scale = widgets::size::CAPTION;
+            let scale = widgets::size::caption();
             let cap = widgets::PIXEL * scale * crate::engine::font::CAP_HEIGHT as f32;
             let x = (panel.x1 - 0.03 - widgets::measure(hint, scale)).max(last.x1 + 0.03);
-            p.text(hint, x, last.centre_y() + cap / 2.0, scale, widgets::TEXT_DIM);
+            p.text(hint, x, last.centre_y() + cap / 2.0, scale, widgets::ink::faded());
         }
 
         let body = body_rect(aspect);
         let footer_middle = panel.y0 + FOOTER / 2.0;
-        let help_scale = widgets::size::NOTE;
+        let help_scale = widgets::size::note();
         let cap = widgets::PIXEL * help_scale * crate::engine::font::CAP_HEIGHT as f32;
         match tab {
             Tab::Map => {
@@ -913,17 +913,17 @@ impl Journal {
                 map_screen::legend(&mut p, body.x0, footer_middle, language);
                 let help = language.text(by_input(Msg::MapHelp, Msg::MapHelpTouch));
                 let width = widgets::measure(help, help_scale);
-                p.text(help, body.x1 - width, footer_middle + cap / 2.0, help_scale, widgets::TEXT_DIM);
+                p.text(help, body.x1 - width, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
             }
             Tab::Recipes => {
                 self.book.paint(&mut p, layers, inventory, &self.discovered, body, self.cursor, language);
                 let help = language.text(by_input(Msg::RecipesHelp, Msg::RecipesHelpTouch));
-                p.text(help, body.x0, footer_middle + cap / 2.0, help_scale, widgets::TEXT_DIM);
+                p.text(help, body.x0, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
             }
             Tab::Give => {
                 self.give.paint(&mut p, layers, body, self.cursor, language);
                 let help = language.text(by_input(Msg::GiveHelp, Msg::GiveHelpTouch));
-                p.text(help, body.x0, footer_middle + cap / 2.0, help_scale, widgets::TEXT_DIM);
+                p.text(help, body.x0, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
             }
         }
         *out = p.into_vertices();
@@ -931,7 +931,9 @@ impl Journal {
 }
 
 const SCRIM: [f32; 4] = [0.02, 0.02, 0.03, 0.55];
-const ACCENT: [f32; 4] = [0.95, 0.72, 0.30, 1.0];
+fn accent() -> [f32; 4] {
+    crate::ui::widgets::ink::accent()
+}
 
 // ---- no compass ----
 //
