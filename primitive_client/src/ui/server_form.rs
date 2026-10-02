@@ -621,7 +621,9 @@ impl ServerForm {
         let band_scale = layout.content() * 0.75;
         let words = format!("{}: {}", language.text(Msg::ServerWindowBadge), self.from);
         let words = widgets::fit(&words, band_scale, plan.band.width() - layout.at(0.04));
-        p.label_left(plan.band, &words, layout.at(0.02), band_scale, widgets::ink::text());
+        // Light writing whatever the window is made of: the band is the
+        // server's own dark blue, not the page.
+        p.label_left(plan.band, &words, layout.at(0.02), band_scale, crate::ui::style::ink_on(crate::ui::style::Ink::Text, false));
 
         for row in &plan.rows {
             let element = &self.elements[row.element];

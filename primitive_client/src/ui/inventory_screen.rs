@@ -1196,7 +1196,7 @@ impl InventoryScreen {
         // and why the answer could not be "more space between the
         // columns".
         for tray in [pack_tray(), recipe_tray()] {
-            p.well(tray, widgets::TRAY);
+            p.well(tray, p.theme().tray);
         }
 
         crafting_panel(
@@ -1219,7 +1219,7 @@ impl InventoryScreen {
         // play: the bar at the bottom of the screen, drawn here in the
         // same place, at the same size, with a box round it. A caption
         // under it says nothing the box has not already said.
-        p.slab(belt_strip(), widgets::BUTTON);
+        p.slab(belt_strip(), p.theme().button);
         // **After the strip, not before it.** The gap this line is drawn
         // in is exactly the margin the belt strip keeps on its left, so a
         // line drawn first is a line the strip paints over for the
@@ -1227,7 +1227,7 @@ impl InventoryScreen {
         // quarters of the way down reads as a mistake rather than as a
         // boundary. Over the strip, the belt visibly begins at the line,
         // which is the truth: everything right of it is the pack.
-        p.quad(body_divider(), widgets::PANEL_DARK);
+        p.quad(body_divider(), p.theme().dark);
 
         // ---- what the player has on ----
         //
@@ -1794,7 +1794,7 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
         if let Some(fraction) = *fraction {
             let floor = baseline - line + (line - VITAL_BAR_HEIGHT) / 2.0;
             let track = Rect::new(bar_left, floor, bar_left + VITAL_BAR, floor + VITAL_BAR_HEIGHT);
-            p.well(track, widgets::PANEL_DARK);
+            p.well(track, p.theme().dark);
             let filled = fraction.clamp(0.0, 1.0);
             if filled > 0.0 {
                 p.quad(
@@ -1973,7 +1973,7 @@ fn tab_rail(
 ) {
     // The recess first: the dark strip of the sketch, a well the tabs
     // stand in, the whole height of the panel.
-    p.well(rail_rect(), widgets::WELL);
+    p.well(rail_rect(), p.theme().well);
     // No words on a bare rail: the page's name is in the title instead,
     // and a tab's name comes up under the pointer. See `rail_note`.
     let (scale, words) = match rail() {
@@ -2369,7 +2369,7 @@ fn draw_slot_full(
     // **A slot is a cell cut into the panel**, and it is one picture
     // now: a seam, a lip, a floor with a vignette in it. See
     // `Painter::cell`, and the skin block at the top of `widgets`.
-    p.cell(cell, widgets::WELL);
+    p.cell(cell, p.theme().well);
 
     // What the pointer is over, and what has been picked up, are drawn
     // *inside* the cell rather than as an outline around it: a second
@@ -3857,14 +3857,14 @@ fn crafting_panel(
         );
         // A groove with a stone thumb in it, like everything else on
         // this panel.
-        p.well(track, widgets::WELL);
+        p.well(track, p.theme().well);
         let span = top - bottom;
         let fraction = visible_recipes() as f32 / offered.len() as f32;
         let travel = span * (1.0 - fraction);
         let offset = travel * scroll as f32
             / offered.len().saturating_sub(visible_recipes()).max(1) as f32;
         let thumb = Rect::new(track.x0, top - offset - span * fraction, track.x1, top - offset);
-        p.slab(thumb, widgets::BUTTON);
+        p.slab(thumb, p.theme().button);
     }
 
     for (place, &index) in offered.iter().enumerate().take(last).skip(scroll) {

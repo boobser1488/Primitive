@@ -51,14 +51,23 @@ good = "#c8f1bf"            # something is working
 gold = "#ffea9e"            # the game's name over the wallpaper
 system = "#dde7fa"          # a line from the server or the client
 
+# ...and the same roles on paper, the one light material: dark inks.
+[colour.on_light]
+text = "#291f16"
+faded = "#4d4235"
+accent = "#6f290d"
+danger = "#7c1d16"
+good = "#164516"
+
 # ---- what each kind of screen is drawn on ----
-# stone: the world's slab; dark: the menu's.
+# stone: the world's slab   dark: the menu's   paper: parchment, dark ink
+# leather: tanned hide      metal: iron and bronze plate
 [material]
 menu = "dark"
 world = "stone"
-reading = "dark"
-bag = "stone"
-system = "dark"
+reading = "paper"
+bag = "leather"
+system = "metal"
 
 # ---- per-element overrides ----
 # Keyed by the element's id, "<screen>.<element>". The editor shows the

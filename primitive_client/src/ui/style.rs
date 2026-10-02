@@ -152,6 +152,12 @@ pub enum Surface {
 pub enum Material {
     Stone,
     Dark,
+    /// Parchment: the one light material, written on in dark ink.
+    Paper,
+    /// Tanned hide: the pack.
+    Leather,
+    /// Iron and bronze plate: the settings.
+    Metal,
 }
 
 impl Material {
@@ -159,6 +165,9 @@ impl Material {
         match self {
             Material::Stone => Theme::STONE,
             Material::Dark => Theme::DARK,
+            Material::Paper => Theme::PAPER,
+            Material::Leather => Theme::LEATHER,
+            Material::Metal => Theme::METAL,
         }
     }
 }
@@ -262,6 +271,20 @@ pub struct Colours {
     pub good: Colour,
     pub gold: Colour,
     pub system: Colour,
+    /// The same roles on a light material (paper): dark inks.
+    pub on_light: OnLight,
+}
+
+/// Writing on paper. Every role a light surface can carry, each dark
+/// enough for 4.5:1 on the palest surface paper has.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnLight {
+    pub text: Colour,
+    pub faded: Colour,
+    pub accent: Colour,
+    pub danger: Colour,
+    pub good: Colour,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -457,9 +480,46 @@ pub fn size(role: Text) -> f32 {
     style().size(role)
 }
 
-/// Shorthand for the colour of a role in the sheet in force.
+/// The colour of a role in the sheet in force, for the surface being
+/// written on: dark on paper, light everywhere else.
+///
+/// **The cascade CSS would give, done the cheap way.** Every screen asks
+/// for "body text" (`widgets::ink::text`) without knowing what it is
+/// drawn on, and a few hundred call sites do. The painter that is drawing
+/// knows, and says so when it is made (`writing_on`); this answers by it.
+/// Rejected: threading the surface through every call that names an ink
+/// -- two hundred edits, and the first one forgotten is pale writing on
+/// pale paper, which is exactly the failure the cascade exists to stop.
 pub fn ink(role: Ink) -> [f32; 4] {
-    style().ink(role)
+    ink_on(role, ON_LIGHT.with(std::cell::Cell::get))
+}
+
+/// The colour of a role on a light or a dark surface.
+pub fn ink_on(role: Ink, light: bool) -> [f32; 4] {
+    let sheet = style();
+    if !light {
+        return sheet.ink(role);
+    }
+    let c = &sheet.colour.on_light;
+    match role {
+        Ink::Text => c.text.0,
+        Ink::Faded | Ink::System => c.faded.0,
+        Ink::Accent | Ink::Gold => c.accent.0,
+        Ink::Danger => c.danger.0,
+        Ink::Good => c.good.0,
+    }
+}
+
+thread_local! {
+    /// Whether the painter being drawn with is on a light material.
+    static ON_LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Says what the next writing on this thread is drawn on. Called by every
+/// painter as it is made, so a screen is written for its own material
+/// and the screen built after it starts afresh.
+pub fn writing_on(light: bool) {
+    ON_LIGHT.with(|cell| cell.set(light));
 }
 
 /// The theme a surface is drawn in, its ink taken from the sheet.
@@ -728,10 +788,54 @@ mod tests {
     fn every_surface_writes_in_the_sheets_inks() {
         for surface in [Surface::Menu, Surface::World, Surface::Reading, Surface::Bag, Surface::System] {
             let theme = theme(surface);
-            assert_eq!(theme.ink, ink(Ink::Text), "{surface:?} writes body text in its own white");
-            assert_eq!(theme.ink_dim, ink(Ink::Faded), "{surface:?} has its own quiet ink");
-            assert_eq!(theme.accent, ink(Ink::Accent), "{surface:?} has its own accent");
+            let light = theme.is_light();
+            assert_eq!(theme.ink, ink_on(Ink::Text, light), "{surface:?} writes body text in its own colour");
+            assert_eq!(theme.ink_dim, ink_on(Ink::Faded, light), "{surface:?} has its own quiet ink");
+            assert_eq!(theme.accent, ink_on(Ink::Accent, light), "{surface:?} has its own accent");
         }
+    }
+
+    /// **Body text at 4.5:1 on every surface of every material**, and the
+    /// warnings with it -- the owner asked for paper, leather and metal,
+    /// and a material that cannot carry its writing is a texture, not an
+    /// interface.
+    #[test]
+    fn every_material_carries_its_writing_at_body_contrast() {
+        use crate::ui::widgets::contrast;
+        for material in [Material::Stone, Material::Dark, Material::Paper, Material::Leather, Material::Metal] {
+            let theme = material.theme();
+            let light = theme.is_light();
+            for (role, floor) in [(Ink::Text, 4.5), (Ink::Faded, 3.0), (Ink::Accent, 4.5), (Ink::Danger, 4.5), (Ink::Good, 4.5)] {
+                let ink = ink_on(role, light);
+                for (name, on) in [
+                    ("panel", theme.panel),
+                    ("well", theme.well),
+                    ("row", theme.row),
+                    ("tray", theme.tray),
+                    ("field", theme.field),
+                    ("button", theme.button),
+                ] {
+                    // A quiet line and a coloured one are never written on a
+                    // pressed or a hovered button: `ink` is.
+                    if role != Ink::Text && name.starts_with("button") {
+                        continue;
+                    }
+                    let ratio = contrast(ink, on);
+                    assert!(ratio >= floor, "{material:?}: {role:?} on {name} is {ratio:.2}:1, under {floor}:1");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_painter_on_paper_writes_body_text_dark_and_the_next_screen_starts_afresh() {
+        use crate::ui::widgets::{Painter, Theme};
+        let font = crate::engine::texture::FontAtlas::for_test();
+        let paper = Painter::onto_themed(font, Vec::new(), Theme::PAPER);
+        assert_eq!(crate::ui::widgets::ink::text(), ink_on(Ink::Text, true));
+        drop(paper);
+        let _hud = Painter::onto(font, Vec::new());
+        assert_eq!(crate::ui::widgets::ink::text(), ink_on(Ink::Text, false), "the paper's ink leaked into the next screen");
     }
 
     /// The biggest text on a screen, which on a panel is its title.

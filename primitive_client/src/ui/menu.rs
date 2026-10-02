@@ -33,8 +33,6 @@ use crate::ui::lang::{Language, Msg};
 use primitive_shared::upheaval::Frequency;
 use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
 
-/// The skin every screen in this file is drawn in. See `widgets::Theme`.
-const MENU: widgets::Theme = widgets::Theme::DARK;
 
 /// How dark the world behind a menu is pushed.
 ///
@@ -3983,6 +3981,9 @@ impl Menu {
             Screen::Settings | Screen::Controls | Screen::TouchControls | Screen::Extensions => {
                 crate::ui::style::Surface::System
             }
+            // A server's window is a page to read, and wears the reading
+            // material -- its blue rim still says whose it is.
+            Screen::ServerForm => crate::ui::style::Surface::Reading,
             _ => crate::ui::style::Surface::Menu,
         };
         let mut p = Painter::onto_themed(ctx.font, std::mem::take(out), crate::ui::style::theme(surface))
@@ -4134,9 +4135,9 @@ impl Menu {
             let rect = Rect::new(panel.x0 + pad, y, panel.x1 - pad - gutter, y + row_height);
             let selected = index == self.world_selected;
 
-            p.well(rect, if selected { MENU.row_selected } else { MENU.row });
+            p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
             if selected || self.is_hovered(rect, cursor) {
-                p.border(rect, 0.003, if selected { widgets::ink::accent() } else { MENU.dark });
+                p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
             }
             // **What the world *is*, not what its file is.** The row
             // used to be a seed and "3 d ago", which answers neither of
@@ -4646,7 +4647,7 @@ impl Menu {
             let row = rows.row(panel, index);
 
             if setting.is_text() {
-                p.well(row, MENU.row);
+                p.well(row, p.theme().row);
                 p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), widgets::ink::text());
                 // The name field ends where the buttons on every other
                 // row begin, so the right-hand edge of the screen is one
@@ -5122,7 +5123,7 @@ impl Menu {
             // away is a click that rebinds something the player cannot
             // see.
             let row = rows.row(panel, index);
-            p.well(row, MENU.row);
+            p.well(row, p.theme().row);
             p.label_left(row, action.label(ctx.settings.language), layout.at(0.025), layout.at(0.95), widgets::ink::text());
 
             let button = Rect::new(
@@ -5142,7 +5143,7 @@ impl Menu {
             // the only way to notice is to look here.
             let unbound = ctx.settings.keybinds.key(action).is_none();
             if unbound && !listening {
-                p.well(button, MENU.field);
+                p.well(button, p.theme().field);
                 p.border(button, 0.003, widgets::ink::danger());
                 p.label_in(button, "--", layout.at(0.95), widgets::ink::danger());
                 self.hot.push((button, Action::RebindKey(action)));
@@ -5343,9 +5344,9 @@ impl Menu {
                 let rect = Rect::new(list.x0, y, list.x1 - gutter, y + row_height);
                 let selected = index == self.extension_selected;
                 let hovered = self.is_hovered(rect, cursor);
-                p.well(rect, if selected { MENU.row_selected } else { MENU.row });
+                p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
                 if selected || hovered {
-                    p.border(rect, 0.003, if selected { widgets::ink::accent() } else { MENU.dark });
+                    p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
                 }
                 let item = &self.extensions.items()[index];
                 let name = item.name.clone();
@@ -5740,12 +5741,12 @@ impl Menu {
         let right = Rect::new(rect.x1 - arrow, rect.y0, rect.x1, rect.y1);
         let middle = Rect::new(left.x1, rect.y0, right.x0, rect.y1);
 
-        p.well(middle, MENU.field);
+        p.well(middle, p.theme().field);
         if self.is_hovered(middle, cursor) {
             // The same quiet frame a hovered list row gets, in the lit
             // edge rather than the dark one: this is a dark well, and a
             // dark line on it is no line.
-            p.border(middle, 0.003, MENU.light);
+            p.border(middle, 0.003, p.theme().light);
         }
         // Written the size a field on this row would write it, and fitted
         // to the room between the arrows rather than trusted to be short.
@@ -5877,9 +5878,9 @@ impl Menu {
             let selected = index == self.selected;
             let hovered = self.is_hovered(rect, cursor);
 
-            p.well(rect, if selected { MENU.row_selected } else { MENU.row });
+            p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
             if selected || hovered {
-                p.border(rect, 0.003, if selected { widgets::ink::accent() } else { MENU.dark });
+                p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
             }
             p.row_labels(
                 rect,
@@ -8073,6 +8074,9 @@ mod tests {
         // the sheet's one ink, where the menu's own white, the stone's
         // and `TEXT` had been three. Nothing moved; the letters are one
         // white instead of three.
+        // ...and the settings, the controls and the extensions moved again,
+        // alone: they are the system screens, drawn in metal now
+        // (`[material] system`).
         const GOLDEN: &[(&str, usize, u64, u64)] = &[
         ("main", 552, 13211915381958015075, 15841197760314122907),
         // Five rows since the extensions screen got a way in, and a
@@ -8212,7 +8216,7 @@ mod tests {
         // and only the thumb shortened again.
         // ...and the horizon's curve (`Setting::Curvature`), thirty-two:
         // below the fold too, so again only the thumb.
-        ("settings", 2526, 995697394076531770, 4488708538119303803),
+        ("settings", 2526, 995697394076531770, 18430984034026568491),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --
@@ -8232,11 +8236,11 @@ mod tests {
         // ...and RAISE SHIELD (`keybinds::Action::Guard`, V), one more row
         // below the fold: the count is the window's, and the scrollbar's
         // thumb shortens, which moves the shape.
-        ("controls", 1884, 3019811330946457750, 7217295846761520743),
+        ("controls", 1884, 3019811330946457750, 15690376298886616519),
         // Shape only: BACK is the middle third of the panel (`columns`).
         ("credits", 648, 4653236891393317696, 6384021605715585251),
         // Shape only, as the credits.
-        ("extensions", 378, 11642442880375712349, 274985244805076339),
+        ("extensions", 378, 11642442880375712349, 6591037710668620099),
         // Colour only, here and on `failed`: `widgets::ink::danger()` is a
         // coral now, because the old red measured 1.7:1 on a menu panel.
         ("confirm", 450, 15266355557631834072, 8920609385075100635),

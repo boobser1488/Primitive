@@ -335,9 +335,102 @@ impl Theme {
     /// purpose (`Theme`'s own note) and each was chosen backwards from a
     /// contrast; the writing on them is one role and is now one colour.
     pub fn styled(self) -> Theme {
-        use crate::ui::style::{ink, Ink};
-        Theme { ink: ink(Ink::Text), ink_dim: ink(Ink::Faded), accent: ink(Ink::Accent), ..self }
+        use crate::ui::style::{ink_on, Ink};
+        let light = self.is_light();
+        Theme {
+            ink: ink_on(Ink::Text, light),
+            ink_dim: ink_on(Ink::Faded, light),
+            accent: ink_on(Ink::Accent, light),
+            ..self
+        }
     }
+
+    /// Whether this is a surface dark writing goes on -- paper -- rather
+    /// than one light writing goes on, which is every other material.
+    ///
+    /// By the panel's luminance, at the point where pale ink and dark ink
+    /// on it would read equally well: a material is light or dark by what
+    /// it *does* to the writing, not by a flag someone has to remember to
+    /// set when they add one.
+    pub fn is_light(&self) -> bool {
+        let [r, g, b, _] = self.panel;
+        0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18
+    }
+
+    /// **Paper, for things to read**: the journal, the map, a server's
+    /// window. The only light material, so the only one written in dark
+    /// ink -- see [`Theme::is_light`] and `style::ink_on`.
+    ///
+    /// Parchment rather than white: a white page in a dark world is the
+    /// glare `STONE`'s note describes, and a page the colour of tanned
+    /// skin is what a stone-age page was. Each surface is a step darker
+    /// than the one it is cut into, so a slot still reads as a recess;
+    /// every one is measured against the dark inks in
+    /// `every_material_carries_its_writing_at_body_contrast`.
+    pub const PAPER: Theme = Theme {
+        panel: [0.600, 0.500, 0.340, 1.0],
+        light: [0.820, 0.730, 0.540, 1.0],
+        dark: [0.300, 0.230, 0.140, 1.0],
+        well: [0.520, 0.430, 0.290, 1.0],
+        well_dark: [0.330, 0.260, 0.160, 1.0],
+        well_light: [0.760, 0.670, 0.480, 1.0],
+        button: [0.540, 0.450, 0.300, 1.0],
+        button_hover: [0.640, 0.550, 0.390, 1.0],
+        tray: [0.560, 0.465, 0.315, 1.0],
+        disabled: [0.500, 0.440, 0.340, 1.0],
+        field: [0.680, 0.590, 0.430, 1.0],
+        row: [0.570, 0.475, 0.320, 1.0],
+        row_selected: [0.500, 0.550, 0.340, 1.0],
+        ink: [0.022, 0.014, 0.008, 1.0],
+        ink_dim: [0.075, 0.055, 0.035, 1.0],
+        accent: [0.160, 0.022, 0.004, 1.0],
+    };
+
+    /// **Tanned leather, for the pack and what is carried in it.** Warmer
+    /// and deeper than the stone, so the bag reads as a bag and not as
+    /// the slab a chest is made of -- the two screens are open side by
+    /// side often enough that they have to be told apart at a glance.
+    pub const LEATHER: Theme = Theme {
+        panel: [0.110, 0.068, 0.040, 1.0],
+        light: [0.250, 0.160, 0.095, 1.0],
+        dark: [0.035, 0.020, 0.012, 1.0],
+        well: [0.045, 0.028, 0.017, 1.0],
+        well_dark: [0.020, 0.012, 0.008, 1.0],
+        well_light: [0.240, 0.150, 0.090, 1.0],
+        button: [0.135, 0.085, 0.050, 1.0],
+        button_hover: [0.170, 0.110, 0.065, 1.0],
+        tray: [0.080, 0.050, 0.030, 1.0],
+        disabled: [0.090, 0.060, 0.040, 1.0],
+        field: [0.040, 0.026, 0.016, 1.0],
+        row: [0.120, 0.075, 0.045, 1.0],
+        row_selected: [0.100, 0.130, 0.065, 1.0],
+        ink: [0.95, 0.94, 0.91, 1.0],
+        ink_dim: [0.72, 0.71, 0.68, 1.0],
+        accent: [1.00, 0.78, 0.28, 1.0],
+    };
+
+    /// **Hammered iron and bronze, for the settings and the other system
+    /// screens** -- the machinery of the game rather than a thing in its
+    /// world. Cool where the others are warm, so a player never mistakes
+    /// the settings for an inventory.
+    pub const METAL: Theme = Theme {
+        panel: [0.105, 0.110, 0.115, 0.97],
+        light: [0.300, 0.290, 0.250, 1.0],
+        dark: [0.030, 0.032, 0.036, 1.0],
+        well: [0.045, 0.048, 0.052, 1.0],
+        well_dark: [0.020, 0.022, 0.025, 1.0],
+        well_light: [0.240, 0.235, 0.210, 1.0],
+        button: [0.125, 0.130, 0.136, 1.0],
+        button_hover: [0.160, 0.168, 0.176, 1.0],
+        tray: [0.080, 0.084, 0.088, 1.0],
+        disabled: [0.090, 0.094, 0.098, 1.0],
+        field: [0.040, 0.043, 0.047, 1.0],
+        row: [0.110, 0.115, 0.120, 1.0],
+        row_selected: [0.100, 0.140, 0.100, 1.0],
+        ink: [0.95, 0.94, 0.91, 1.0],
+        ink_dim: [0.72, 0.71, 0.68, 1.0],
+        accent: [1.00, 0.78, 0.28, 1.0],
+    };
 
     /// The world's own screens: a slab of stone with wells cut in it.
     ///
@@ -912,8 +1005,6 @@ fn spans(from: f32, to: f32, u_from: f32, u_to: f32, tile: Option<f32>) -> Vec<(
     }
 }
 
-/// The stone the panels are cut from.
-pub const PANEL: [f32; 4] = Theme::STONE.panel;
 /// How thick a bevel is. Three pixels at a 720-tall window: the size a
 /// bevel has been in this kind of interface since the first one.
 pub const BEVEL: f32 = 0.008;
@@ -924,7 +1015,6 @@ pub const BEVEL: f32 = 0.008;
 /// *outside* its own panel, and the test that checks nothing else does
 /// has to know about it.
 pub const SHADOW_OFFSET: f32 = 0.010;
-pub const PANEL_DARK: [f32; 4] = Theme::STONE.dark;
 
 /// A slot: a well *cut into* the stone, so its bevel runs the other way.
 pub const WELL: [f32; 4] = Theme::STONE.well;
@@ -2325,6 +2415,7 @@ impl Default for Painter {
 
 impl Painter {
     pub fn new(font: crate::engine::texture::FontAtlas) -> Self {
+        crate::ui::style::writing_on(Theme::STONE.is_light());
         Self {
             vertices: Vec::new(),
             font,
@@ -2346,6 +2437,7 @@ impl Painter {
         font: crate::engine::texture::FontAtlas,
         vertices: Vec<HotbarVertex>,
     ) -> Self {
+        crate::ui::style::writing_on(Theme::STONE.is_light());
         Self {
             vertices,
             font,
@@ -2361,6 +2453,7 @@ impl Painter {
         vertices: Vec<HotbarVertex>,
         theme: Theme,
     ) -> Self {
+        crate::ui::style::writing_on(theme.is_light());
         Self {
             vertices,
             font,
@@ -2381,7 +2474,6 @@ impl Painter {
 
     /// What this painter is drawing with, for a screen that needs a
     /// colour the widgets do not offer.
-    #[allow(dead_code)]
     pub fn theme(&self) -> Theme {
         self.theme
     }
@@ -2939,7 +3031,7 @@ impl Painter {
             ),
             SHADOW,
         );
-        self.slab(rect, PANEL);
+        self.slab(rect, self.theme.panel);
     }
 
     /// `indent` pushes the title right to make room for something.
@@ -4587,7 +4679,7 @@ mod tests {
         ] {
             for piece in Piece::ALL {
                 let mut p = with_skin(A_SKIN, Painter::default);
-                assert!(p.nine(rect, piece, PANEL, Some(FIELD_TILE)));
+                assert!(p.nine(rect, piece, Theme::STONE.panel, Some(FIELD_TILE)));
                 let vertices = p.into_vertices();
                 assert!(!vertices.is_empty(), "{piece:?} drew nothing");
                 let (x0, y0, x1, y1) = drawn_bounds(&vertices);
