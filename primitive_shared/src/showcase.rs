@@ -2515,17 +2515,15 @@ mod tests {
                         if !crate::types::needs_support(standing) {
                             continue;
                         }
-                        // The cell that holds it: the one below, except for
-                        // moss, which hangs from the leaf above it
-                        // (`types::support_at`). The brackets on this field
-                        // are laid on top of their logs, which the cell below
-                        // is the answer for.
-                        // ...and the stalactite, which hangs from its roof.
-                        let (sx, sy, sz) = if crate::types::support_at(standing).1 == 1 {
-                            crate::types::support_at(standing)
-                        } else {
-                            (0, -1, 0)
-                        };
+                        // The cell that holds it, as `types::support_at` names
+                        // it: the one below, the leaf over hanging moss, the
+                        // roof over a stalactite -- and **the bark behind a
+                        // bracket**. This asked the cell below for a bracket,
+                        // because the grove's two were laid on top of their
+                        // log; facing north with air behind them, they were
+                        // the "fungus on nothing" of a player's screenshot,
+                        // and this test passed them.
+                        let (sx, sy, sz) = crate::types::support_at(standing);
                         let (hx, hy, hz) = (lx as i32 + sx, y as i32 + sy, lz as i32 + sz);
                         let inside = (0..CHUNK_SIZE_X as i32).contains(&hx)
                             && (0..CHUNK_SIZE_Z as i32).contains(&hz)

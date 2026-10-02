@@ -32,14 +32,15 @@
 //!   at the water's edge, **cloudberry** on the bog and the tundra, **hop** on
 //!   the trunks at the edge of a wood.
 //!
-//! ## Only in a world drawn by the landforms
+//! ## Only on a planet
 //!
 //! For `features::wild_plant`'s reason: an older world's new chunks come out
 //! of the generator it was made with, to the block
-//! (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`). A
-//! planet is drawn by the landforms, and every column is hashed round its
-//! lap (`wrap_x`), so a meadow does not change at the seam where the world
-//! closes on itself.
+//! (`the_planet_moves_no_older_worlds_ground_in_any_zone`). A world made now
+//! is a planet (`Scale::Planet`); a landformed world made last week is an
+//! older world and keeps its meadows as they grew. Every column is hashed
+//! round the lap (`wrap_x`), so a meadow does not change at the seam where
+//! the world closes on itself.
 //!
 //! ## Rejected
 //!
@@ -137,7 +138,7 @@ fn litter_wood(leaves: BlockId) -> usize {
 impl WorldGen {
     /// Whether this world grows the third round at all. See the module note.
     pub(super) fn grows_third_round(&self) -> bool {
-        self.scale.landformed()
+        self.scale == Scale::Planet
     }
 
     /// **A third round plant for a column**, or `None`: the four of open

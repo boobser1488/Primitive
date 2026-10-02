@@ -156,6 +156,18 @@ fn floating_leaves(patch: &Patch) -> Vec<(i32, i32, i32)> {
     floating
 }
 
+/// A planet world for a biome, in the zone `tests::world_for` lays it in: the
+/// third round grows on planets only (`flora`).
+fn planet_for(seed: u32, biome: Biome) -> WorldGen {
+    let zone = match biome {
+        Biome::Savanna => Zone::Tropics,
+        Biome::Desert => Zone::DryBelt,
+        Biome::Taiga | Biome::Tundra | Biome::Bog | Biome::SnowyPeaks => Zone::North,
+        _ => Zone::Temperate,
+    };
+    WorldGen::with_scale(seed, Preset::Normal, zone, Scale::Planet)
+}
+
 /// Everything wrong with one sample, as lines a person can read.
 fn faults(patch: &Patch) -> Vec<String> {
     let mut faults = Vec::new();
@@ -221,10 +233,11 @@ fn faults(patch: &Patch) -> Vec<String> {
 
 /// **Nothing the generator grows, hangs or lays floats, stands on what cannot
 /// hold it, or stands on what was built**, in a chunk of every biome a player
-/// walks, each judged with its neighbours -- and in one more of the five
-/// biomes most of a world is, on a planet, which is what a world made now is
-/// (`Scale::Planet`). One of each and not more: each sample is nine chunks
-/// made, and the test was a quarter of an hour of the suite at two.
+/// walks on a planet, which is what a world made now is (`Scale::Planet`),
+/// each judged with its neighbours -- and in one more of the five biomes most
+/// of a world is, drawn by the landforms. One of each and not more: each
+/// sample is nine chunks made, and the test was a quarter of an hour of the
+/// suite at two.
 #[test]
 fn nothing_the_generator_grows_or_hangs_floats_or_stands_on_what_cannot_hold_it() {
     use Biome::*;
@@ -232,9 +245,9 @@ fn nothing_the_generator_grows_or_hangs_floats_or_stands_on_what_cannot_hold_it(
     let mut all = Vec::new();
     for biome in [Plains, Forest, BirchForest, Taiga, Swamp, Bog, Tundra, Steppe, Savanna, Desert, Hills, River, Mountains, Beach, DeadForest] {
         let gen = super::tests::world_for(4242, biome);
-        let planet = WorldGen::with_scale(4242, Preset::Normal, Zone::Temperate, Scale::Planet);
-        let on_the_planet = matches!(biome, Plains | Forest | Taiga | Steppe | Desert);
-        for (gen, want, label) in [(&gen, 1, "landforms"), (&planet, usize::from(on_the_planet), "planet")] {
+        let planet = planet_for(4242, biome);
+        let on_the_landforms = matches!(biome, Plains | Forest | Taiga | Steppe | Desert);
+        for (gen, want, label) in [(&planet, 1, "planet"), (&gen, usize::from(on_the_landforms), "landforms")] {
             if want == 0 {
                 continue;
             }
@@ -274,7 +287,7 @@ fn nothing_the_test_world_lays_floats_or_stands_on_what_cannot_hold_it() {
 /// (`flora::grows_second_tuft`, `grows_high_grass`).
 #[test]
 fn a_meadow_hides_its_ground() {
-    let gen = super::tests::world_for(4242, Biome::Plains);
+    let gen = planet_for(4242, Biome::Plains);
     let (mut bare, mut open) = (0usize, 0usize);
     for chunk in super::tests::chunks_in(&gen, Biome::Plains, 6) {
         for z in 0..CHUNK_SIZE_Z {
@@ -305,7 +318,7 @@ fn the_litter_under_a_crown_is_that_woods_own() {
     use crate::types::{furniture_wood, BLOCK_LEAF_LITTER};
     let mut checked = 0;
     for biome in [Biome::Taiga, Biome::BirchForest, Biome::Forest] {
-        let gen = super::tests::world_for(4242, biome);
+        let gen = planet_for(4242, biome);
         for chunk in super::tests::chunks_in(&gen, biome, 3) {
             let blocks = &chunk.blocks;
             for z in 0..CHUNK_SIZE_Z {
@@ -347,7 +360,7 @@ fn each_plant_of_the_third_round_grows_in_its_own_country() {
         (BLOCK_HIGH_GRASS, Biome::Plains),
         (BLOCK_HOP, Biome::Forest),
     ] {
-        let gen = super::tests::world_for(4242, biome);
+        let gen = planet_for(4242, biome);
         let count: usize = super::tests::chunks_in(&gen, biome, 12).iter().map(|c| super::tests::count_of(c, plant)).sum();
         assert!(count > 0, "twelve chunks of {} and not one {}", biome.name(), block_name(plant));
     }

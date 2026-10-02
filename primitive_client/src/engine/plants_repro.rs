@@ -42,7 +42,7 @@ use primitive_shared::types::{
     Chunk, BLOCK_AIR, BLOCK_DIRT, BLOCK_GRASS, BLOCK_STONE, BLOCK_WATER, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z,
     CHUNK_VOLUME,
 };
-use primitive_shared::worldgen::{Biome, Preset, WorldGen, Zone};
+use primitive_shared::worldgen::{Biome, Preset, Scale, WorldGen, Zone};
 
 const SIZE: (u32, u32) = (1280, 720);
 /// Chunks either side of the middle one.
@@ -342,8 +342,8 @@ fn what_the_plants_look_like() {
         image.save(format!("{out}/{name}_{tag}.png")).expect("write png");
         println!("wrote {name}_{tag}.png");
     };
-    let temperate = WorldGen::with_zone(1337, Preset::Normal, Zone::Temperate);
-    let dry = WorldGen::with_zone(1337, Preset::Normal, Zone::DryBelt);
+    let temperate = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Planet);
+    let dry = WorldGen::with_scale(1337, Preset::Normal, Zone::DryBelt, Scale::Planet);
 
     // **One frame thrown away first**: the first scene drawn paid for the
     // pipelines and the atlas's first touch, and its pass timing came out ten
@@ -351,7 +351,7 @@ fn what_the_plants_look_like() {
     let warm = meshes(&textures, &temperate, &lawn(&[&["fern"]]), Season::Summer);
     let _ = draw(&warm, Vec3::new(8.0, 5.0, 12.0), -90.0, -20.0);
 
-    let north = WorldGen::with_zone(1337, Preset::Normal, Zone::North);
+    let north = WorldGen::with_scale(1337, Preset::Normal, Zone::North, Scale::Planet);
     let scenes: [(&str, &[&WorldGen], Biome, bool, bool); 10] = [
         ("meadow", &[&temperate], Biome::Plains, false, false),
         ("forest_broadleaf", &[&temperate], Biome::Forest, true, false),
