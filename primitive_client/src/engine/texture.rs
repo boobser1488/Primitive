@@ -419,12 +419,6 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "effects/flame.3.png",
     "effects/flame.4.png",
     "effects/flame.5.png",
-    // The skin on a loaded drying rack. Its own picture rather than a
-    // crop of an animal's hide tile: the slab is the one face of the
-    // model a player actually looks at, and a featureless crop of coat
-    // read as a sheet of cardboard. This one is *drawn for the slab* --
-    // laced edges and all -- so it wears the whole picture, uncropped.
-    "hide/stretched_hide.png",
     // **The torch's own fire, and it is a second drawing on purpose.**
     // The hearth's fire above is drawn to the full width of its bottom
     // row, because in the world it fills the cell inside a ring of
@@ -435,15 +429,28 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // which carries the measurement.
     //
     // One sheet and not two: the hearth needs a second because its fire
-    // is two quads crossing on the cell's diagonals, and this is a
-    // single billboard in the hand with no second silhouette to
-    // disagree with.
+    // is two quads crossing on the cell's diagonals, and the torch's is
+    // one box whose far side is already a second silhouette.
+    //
+    // **Straight after the hearth's fire, and that is the mechanism.** The
+    // shader animates one run of layers (`animated`), and these used to
+    // come after the rack's hide, outside it: the hand picked a frame on
+    // the CPU, and a torch standing in a chunk mesh, where nothing is
+    // rebuilt to pick one, could not flicker at all. Filed here they are
+    // the run's third sheet (`ANIMATED_LAYERS`), and every torch
+    // flickers wherever it is drawn for one compare in the shader.
     "effects/torch_flame.0.png",
     "effects/torch_flame.1.png",
     "effects/torch_flame.2.png",
     "effects/torch_flame.3.png",
     "effects/torch_flame.4.png",
     "effects/torch_flame.5.png",
+    // The skin on a loaded drying rack. Its own picture rather than a
+    // crop of an animal's hide tile: the slab is the one face of the
+    // model a player actually looks at, and a featureless crop of coat
+    // read as a sheet of cardboard. This one is *drawn for the slab* --
+    // laced edges and all -- so it wears the whole picture, uncropped.
+    "hide/stretched_hide.png",
     // **Furniture's own materials** (`mesh::Material`): planed boards with
     // the grain along them, a squared post with the grain up it, a wrought
     // strap with its rivets, and a skin with the hair on for a blanket. A
@@ -683,13 +690,13 @@ pub const EXTRA_SNOW: usize = 1;
 /// The first of `FLAME_FRAMES` pictures of fire. The rest follow it.
 pub const EXTRA_FLAME: usize = 2;
 /// A skin stretched and laced on a frame: what the drying rack's slab
-/// wears. Appended after the flame run, which must stay contiguous.
+/// wears. After the torch's fire, which follows the hearth's: the
+/// animated run must stay contiguous (`ANIMATED_LAYERS`).
 ///
 /// An index into `EXTRA_TEXTURES`, not a layer: the derived second
-/// sheet of fire takes `FLAME_FRAMES` layers between the two and no
-/// entry in the list at all, which is why this is eight and not
-/// fourteen.
-pub const EXTRA_STRETCHED_HIDE: usize = 8;
+/// sheet of fire takes `FLAME_FRAMES` layers in the array and no entry
+/// in the list at all.
+pub const EXTRA_STRETCHED_HIDE: usize = EXTRA_TORCH_FLAME + FLAME_FRAMES as usize;
 /// A skin laced in a frame and cured: what a hide frame's slab wears once it has
 /// dried. Before the turf's two blades and mown turf's top, which are the last
 /// entries before the interface's own run.
@@ -731,12 +738,19 @@ pub const UI_SKIN_PIECES: usize = 17;
 /// hearth's are -- but no second sheet is derived from them, so unlike
 /// `EXTRA_FLAME` this index and its layer differ only by the six the
 /// hearth's derived sheet took.
-pub const EXTRA_TORCH_FLAME: usize = 9;
+pub const EXTRA_TORCH_FLAME: usize = EXTRA_FLAME + FLAME_FRAMES as usize;
+
+/// **How many layers the shader animates**: the hearth's two sheets and
+/// the torch's one, back to back from the first frame of the hearth's
+/// (`animated` in shader.wgsl finds a layer's sheet by dividing). What the
+/// renderer hands the shader as `anim.w`, and the number every picture of a
+/// fire has to fall inside to flicker.
+pub const ANIMATED_LAYERS: u32 = FLAME_FRAMES * (FLAME_SHEETS + 1);
 /// The first of furniture's four materials, in `EXTRA_TEXTURES` order:
 /// timber, post, iron, fur. After the torch's run, which is where the list
 /// ends; see `mesh::Material::layer`.
 /// The moss overlay, before the furniture's materials in `EXTRA_TEXTURES`.
-pub const EXTRA_MOSS: usize = EXTRA_TORCH_FLAME + FLAME_FRAMES as usize;
+pub const EXTRA_MOSS: usize = EXTRA_STRETCHED_HIDE + 1;
 pub const EXTRA_FURNITURE: usize = EXTRA_MOSS + 1;
 
 /// What a wood's run of furniture pictures holds, in order. See
@@ -3946,6 +3960,28 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn the_torch_s_fire_is_the_last_sheet_of_the_run_the_shader_animates() {
+        // **The bug this is for**: the torch's frames were filed after the
+        // rack's hide, outside the run `animated` advances, so the fire on
+        // a standing torch -- in a chunk mesh, where nothing picks a frame
+        // on the CPU -- stood still. The run is the hearth's two sheets and
+        // then the torch's, back to back, and `ANIMATED_LAYERS` covers all
+        // three.
+        let layers = extra_layers_for_test(1);
+        let hearth = layers[EXTRA_FLAME];
+        let torch = layers[EXTRA_TORCH_FLAME];
+        assert_eq!(torch, hearth + FLAME_FRAMES * FLAME_SHEETS, "the torch's fire is not straight after the hearth's two sheets");
+        for frame in 0..FLAME_FRAMES as usize {
+            let layer = layers[EXTRA_TORCH_FLAME + frame];
+            assert!(layer < hearth + ANIMATED_LAYERS, "frame {frame} of the torch's fire is past what the shader animates");
+        }
+        assert!(
+            layers[EXTRA_STRETCHED_HIDE] >= hearth + ANIMATED_LAYERS,
+            "the rack's hide is inside the animated run, and would flicker through the fire's frames"
+        );
+    }
 
     #[test]
     fn the_fire_is_one_drawn_sheet_of_frames_and_one_derived_from_it() {

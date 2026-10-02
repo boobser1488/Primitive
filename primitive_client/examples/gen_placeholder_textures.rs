@@ -1180,6 +1180,12 @@ const KNAPPED: &[Drawn] = &[
     ("tools/torch.png", generate_torch_ready),
     ("tools/torch_lit.png", generate_torch_lit),
     ("tools/torch_spent.png", generate_torch_spent),
+    // ...and the stuff of its head, as a material for the model
+    // (`mesh::torch_head`): fibre, resin, embers and char.
+    ("tools/torch_wad.png", generate_torch_wad_ready),
+    ("tools/torch_wad_resin.png", generate_torch_wad_resin),
+    ("tools/torch_wad_lit.png", generate_torch_wad_lit),
+    ("tools/torch_wad_spent.png", generate_torch_wad_spent),
     ("tools/flint_flake.png", generate_flake),
     ("tools/worked_stick.png", generate_worked_stick),
     ("tools/flint_knife_head.png", generate_knife_head),
@@ -1603,6 +1609,84 @@ enum Torch {
     Ready,
     Lit,
     Spent,
+}
+
+/// **The head of a torch as a material**, for the boxes `mesh::torch_head`
+/// builds rather than for a picture of the whole thing.
+///
+/// A box wears the piece of its picture that lies under it (`mesh::push_box`,
+/// one texel to a sixteenth), and the head is built standing on the bottom
+/// of its cell, so **the rows of this picture are the heights of the head**:
+/// row 15 is the cord the head is lashed on with, rows 11 to 14 the wad with
+/// a second turn of cord at row 13, and everything above is the wad's top
+/// and its crown. Drawn that way the cord lands on the binding and the band
+/// on the wad in the hand, on a pole and on the ground alike, because the
+/// head is the same boxes in all three.
+///
+/// The palettes are `generate_torch`'s, so the model and the icon in the
+/// pack are plainly one torch: straw fibre, the dark twisted cord, embers
+/// glowing through, char that is not quite black.
+fn generate_torch_wad(state: Option<Torch>) -> RgbaImage {
+    // `None` is the standing torch's resin: a lump of it gone amber and dark
+    // where it has run, bound on with the same cord.
+    let (body, lit, dark): ([u8; 3], [u8; 3], [u8; 3]) = match state {
+        Some(Torch::Ready) => ([198, 176, 108], [224, 206, 148], [152, 132, 74]),
+        None => ([150, 92, 38], [196, 132, 56], [104, 60, 24]),
+        Some(Torch::Lit) => ([200, 104, 34], [252, 206, 96], [120, 52, 22]),
+        Some(Torch::Spent) => ([92, 78, 66], [118, 102, 88], [66, 56, 48]),
+    };
+    let (cord, cord_dark): ([u8; 3], [u8; 3]) = match state {
+        // Scorched, not burnt away: the cord is under the fibre, and a torch
+        // whose binding had gone would have dropped its head.
+        Some(Torch::Lit) | Some(Torch::Spent) => ([84, 60, 38], [56, 40, 26]),
+        _ => ([140, 106, 62], [104, 76, 44]),
+    };
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let roll = hash(0x7AD0 + state.map_or(9, |s| s as u32), x, y);
+            let colour = if y == 15 || y == 13 {
+                // A twist every other texel, so the cord reads as cord and
+                // not as a painted stripe.
+                if (x + y / 2) % 2 == 0 { cord } else { cord_dark }
+            } else if state == Some(Torch::Lit) && roll.is_multiple_of(7) {
+                // An ember glowing through the fibre.
+                lit
+            } else {
+                // Strands along the stick: a column lit or shaded as a
+                // whole, broken by noise so it is fibre and not stripes.
+                match (hash(0x5EED, x, 0) % 4 + roll % 3) % 4 {
+                    0 => lit,
+                    1 => dark,
+                    _ => body,
+                }
+            };
+            let noise = (roll % 13) as i32 - 6;
+            put_opaque(
+                &mut img,
+                x as i32,
+                y as i32,
+                [clamp_u8(colour[0] as i32 + noise), clamp_u8(colour[1] as i32 + noise), clamp_u8(colour[2] as i32 + noise)],
+            );
+        }
+    }
+    img
+}
+
+fn generate_torch_wad_ready() -> RgbaImage {
+    generate_torch_wad(Some(Torch::Ready))
+}
+
+fn generate_torch_wad_resin() -> RgbaImage {
+    generate_torch_wad(None)
+}
+
+fn generate_torch_wad_lit() -> RgbaImage {
+    generate_torch_wad(Some(Torch::Lit))
+}
+
+fn generate_torch_wad_spent() -> RgbaImage {
+    generate_torch_wad(Some(Torch::Spent))
 }
 
 fn generate_torch_ready() -> RgbaImage {

@@ -1741,7 +1741,13 @@ impl Entities {
                     model.0.clear();
                     model.1.clear();
                     crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
-                    let (low, high) = crate::engine::mesh::extent(&model.0);
+                    // A torch lies on its side (`mesh::lies_down_when_dropped`).
+                    let laid = if crate::engine::mesh::lies_down_when_dropped(block) {
+                        glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)
+                    } else {
+                        glam::Mat4::IDENTITY
+                    };
+                    let (low, high) = crate::engine::mesh::extent_through(&model.0, laid);
                     let phase = *id as f32 * 0.7 + self.age(now);
                     // It stands and does not tip over: a barrel has a floor to
                     // stand on, which a plate does not. The hover goes as it
@@ -1757,7 +1763,8 @@ impl Entities {
                     let transform = glam::Mat4::from_translation(floor)
                         * glam::Mat4::from_rotation_y(-yaw)
                         * glam::Mat4::from_scale(Vec3::splat(scale))
-                        * glam::Mat4::from_translation(-Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5));
+                        * glam::Mat4::from_translation(-Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5))
+                        * laid;
                     crate::engine::mesh::place_carried(
                         &model.0,
                         &model.1,

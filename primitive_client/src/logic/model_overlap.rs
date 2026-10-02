@@ -195,6 +195,16 @@ pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
             mesh::log_pile_block([0.0; 3], primitive_shared::pit::log_pile(logs), &layers, 0x0F, v, i)
         });
     }
+    // A standing torch's two cells as the world draws them: the carried one
+    // above is the pole and a head of resin, and the fire is only ever lit
+    // on a top.
+    for top in [t::BLOCK_STANDING_TORCH_LIT, t::BLOCK_STANDING_TORCH_OUT] {
+        build(format!("{} in the world", t::block_name(top)), &mut |v, i| {
+            let mut flames = Vec::new();
+            mesh::standing_torch_block([0.0; 3], top, &layers, 0x0F, v, i, &mut flames);
+            i.extend(flames);
+        });
+    }
     build("bracket fungus".to_string(), &mut |v, i| {
         mesh::bracket_block([0.0; 3], t::BLOCK_BRACKET_FUNGUS, &layers, 0x0F, v, i)
     });

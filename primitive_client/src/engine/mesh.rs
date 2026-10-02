@@ -3678,17 +3678,8 @@ pub fn build_mesh(
                             model_light(cache, cell, y, cover_table),
                             vertices,
                             indices,
+                            sprites,
                         );
-                        if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_STANDING_TORCH_LIT {
-                            flame_block(
-                                [gx, y, gz],
-                                [x as f32, y as f32 + TORCH_FLAME_RISE, z as f32],
-                                textures,
-                                cache.light_near(cell, y, 0, 0, 0),
-                                vertices,
-                                sprites,
-                            );
-                        }
                         continue;
                     }
 
@@ -7788,22 +7779,225 @@ pub(crate) fn log_pile_block(
     }
 }
 
-// ---- the standing torch ----
+// ---- the torch ----
+//
+// **One head, on every torch there is.** A torch is a stick with a wad bound
+// to its end, and the game has two: the one carried in the hand
+// (`types::BLOCK_TORCH`, three states) and the standing one driven into the
+// ground (`types::BLOCK_STANDING_TORCH`, a pole and a top). Both are drawn
+// with [`torch_head`], from the same boxes and the same pictures, so the fire
+// on a pole at the camp, in the hand, in somebody else's hand and lying in
+// the grass is one fire -- and a change to the head is a change to all four.
+//
+// What it replaced, and why it was not kept:
+//
+// * **The hand torch was its icon given a texel of thickness**, with the
+//   flame a flat quad laid over the head. Turned to the edge -- a swing,
+//   anybody else holding it seen from the side -- it was a sliver of a stick
+//   and a sliver of fire; and dropped, it was a sticker on the grass.
+// * **The standing torch was a pole and a box of embers with the hearth's
+//   own two crossed quads on top**: a campfire's flame, drawn to fill a cell
+//   inside a ring of stones, standing most of a cell wide on a wad five
+//   sixteenths across, with no binding at all. Its wad also sat half a texel
+//   off the grid (5.5 to 10.5), which `on_the_grid` rounded to a wad six
+//   across.
+//
+// Rejected: **a model file** (`assets/models`) for the head. The head is the
+// same in five states and three places, and what differs between them --
+// which picture, whether there is fire, whether the wad has burnt to a stub --
+// is the block's state, which a file cannot read.
 
-/// How far up its top cell a standing torch's flame stands: its foot on
-/// the wad (`FLAME_FOOT` is where a hearth's flame starts in its own cell).
-const TORCH_FLAME_RISE: f32 = 0.28;
+/// Where a hand torch's head sits on its stick, in sixteenths: the binding
+/// starts here. **The icon's own layout** (`tools/torch.png`: seven texels of
+/// stick, the cord at row eight), because the hand holds the model exactly
+/// where it held the icon (`hand::held_transform`) -- a head anywhere else
+/// would be a torch held by a different place than every pose was tuned for.
+pub(crate) const HAND_TORCH_FOOT: f32 = 7.0;
 
-/// A standing torch's cell, in its cell's space: the pole, and on the top
-/// cell the wad of resin bound round its end -- black when it has burnt
-/// out.
+/// The head's boxes, in sixteenths, standing on its foot at nought.
+///
+/// **Four across on a stick two across**, the icon's proportions, and the
+/// binding as wide as the wad: on the texel grid a ring round a stick two
+/// wide is four wide or nothing, and the cord reads as cord by its picture
+/// (`generate_torch_wad`, rows thirteen and fifteen), not by standing proud.
+pub(crate) const TORCH_BINDING: ([f32; 3], [f32; 3]) = ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0]);
+pub(crate) const TORCH_WAD: ([f32; 3], [f32; 3]) = ([6.0, 1.0, 6.0], [10.0, 5.0, 10.0]);
+/// ...the knot of fibre on top of a fresh one, which the fire takes first...
+const TORCH_CROWN: ([f32; 3], [f32; 3]) = ([7.0, 5.0, 7.0], [9.0, 7.0, 9.0]);
+/// ...and what is left of the wad once it has burnt: half as tall, with a
+/// lump of char where the crown was.
+const TORCH_STUB: ([f32; 3], [f32; 3]) = ([6.0, 1.0, 6.0], [10.0, 3.0, 10.0]);
+const TORCH_STUB_KNOT: ([f32; 3], [f32; 3]) = ([7.0, 3.0, 7.0], [9.0, 4.0, 9.0]);
+
+/// **The fire, as three boxes stepped in like a flame narrows, and not as
+/// two cards.** Each is `(from, to, lift)` in sixteenths over the head's
+/// foot: built where it is, lifted by `lift` into place.
+///
+/// * **Why boxes**: crossed cards are a flame from the diagonals and a cross
+///   of two lines from straight above or at the end of a swing; a box is the
+///   same width from every side, and its far faces show through the cut-out
+///   of the near ones, which is what makes it read as a volume.
+/// * **Why stepped**: one box six across and twelve tall was the first try,
+///   and photographed (`what_torches_look_like`) it was an orange column on
+///   a stick -- a candle, not a fire. Six across at the foot, four in the
+///   middle and two at the tip is the taper a flame has, on the texel grid.
+/// * **Built where their picture is and lifted into place**, because a box
+///   wears the piece of its picture that lies under it (`face_uv`): the
+///   foot wears the bottom rows of the torch's drawing of fire (six across,
+///   the white core in the middle), the middle the hearth's fire a few rows
+///   up, and the tip the drawing's tongue. Built where it stands, the foot
+///   would wear the drawing's middle and the tip its empty top row.
+/// * **Two drawings, not one**: the middle wears the hearth's fire on its
+///   own sheet (`FaceLayers::flame`), so it flickers out of step with the
+///   foot and the tip and the flame never pulses as one block.
+///
+/// All three are animated by the shader and by nothing else (`animated` in
+/// shader.wgsl; `texture::ANIMATED_LAYERS`), so a torch costs no work a frame
+/// anywhere it is drawn. The foot is two texels down the wad, outside it -- a
+/// fire wraps what it burns; each step stands on the one below and is
+/// narrower than it, so no two faces share a plane
+/// (`no_two_faces_of_any_model_fight_over_one_plane`).
+const TORCH_FIRE_FOOT: ([f32; 3], [f32; 3], f32) = ([5.0, 0.0, 5.0], [11.0, 4.0, 11.0], 3.0);
+const TORCH_FIRE_MIDDLE: ([f32; 3], [f32; 3], f32) = ([6.0, 5.0, 6.0], [10.0, 8.0, 10.0], 2.0);
+const TORCH_FIRE_TIP: ([f32; 3], [f32; 3], f32) = ([7.0, 9.0, 7.0], [9.0, 11.0, 9.0], 1.0);
+
+/// What a torch's head is in this state. `None` for everything that is not
+/// a torch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TorchHead {
+    /// A hand torch wadded with fibre, not yet lit.
+    Fibre,
+    /// A standing torch's lump of resin, as it is carried before it is set
+    /// up (the top a pole is set up with is lit at once).
+    Resin,
+    /// Alight: embers through the wad, and the fire on it.
+    Lit,
+    /// Burnt out: a stub of char on a scorched binding.
+    Spent,
+}
+
+impl TorchHead {
+    pub(crate) fn of(block: BlockId) -> Option<TorchHead> {
+        use primitive_shared::types as t;
+        match t::block_kind(block) {
+            t::BLOCK_TORCH => Some(TorchHead::Fibre),
+            t::BLOCK_TORCH_LIT | t::BLOCK_STANDING_TORCH_LIT => Some(TorchHead::Lit),
+            t::BLOCK_TORCH_SPENT | t::BLOCK_STANDING_TORCH_OUT => Some(TorchHead::Spent),
+            t::BLOCK_STANDING_TORCH => Some(TorchHead::Resin),
+            _ => None,
+        }
+    }
+
+    /// The row whose picture the wad wears (`blocks.toml`: each torch row's
+    /// `all` is its head's material, and its `item` the icon).
+    fn picture(self) -> BlockId {
+        use primitive_shared::types as t;
+        match self {
+            TorchHead::Fibre => t::BLOCK_TORCH,
+            TorchHead::Resin => t::BLOCK_STANDING_TORCH,
+            TorchHead::Lit => t::BLOCK_TORCH_LIT,
+            TorchHead::Spent => t::BLOCK_TORCH_SPENT,
+        }
+    }
+}
+
+/// **A torch's head**, its binding's foot at `at`: the cord, the wad, and on
+/// a lit one the fire, which goes into `flames` -- the cut-out pass in the
+/// world, where the tongue's empty texels are let through.
+///
+/// **A lit wad is drawn at full fire**, as the flame is: it is embers, and
+/// embers lit by the room would go dark in exactly the dark a torch is for.
+/// The binding is lit by the room, so the glow stops at the cord.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn torch_head(
+    at: [f32; 3],
+    head: TorchHead,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    flames: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let full = primitive_shared::types::MAX_LIGHT;
+    let wad = textures.layer_for_face(head.picture(), 0);
+    let lifted = |by: f32| [at[0], at[1] + by * T, at[2]];
+    // Faces buried in the box above or below: the binding's top under the
+    // wad, and the wad's bottom on the binding.
+    const TOP: u8 = 1 << 0;
+    const BOTTOM: u8 = 1 << 1;
+    push_box_open(at, TORCH_BINDING.0, TORCH_BINDING.1, 0, wad, true, sky, block_light, TOP, vertices, indices);
+    match head {
+        TorchHead::Spent => {
+            push_box_open(at, TORCH_STUB.0, TORCH_STUB.1, 0, wad, true, sky, block_light, BOTTOM, vertices, indices);
+            push_box(at, TORCH_STUB_KNOT.0, TORCH_STUB_KNOT.1, 0, wad, true, sky, block_light, vertices, indices);
+        }
+        TorchHead::Fibre | TorchHead::Resin => {
+            push_box_open(at, TORCH_WAD.0, TORCH_WAD.1, 0, wad, true, sky, block_light, BOTTOM, vertices, indices);
+            push_box(at, TORCH_CROWN.0, TORCH_CROWN.1, 0, wad, true, sky, block_light, vertices, indices);
+        }
+        TorchHead::Lit => {
+            push_box_open(at, TORCH_WAD.0, TORCH_WAD.1, 0, wad, true, sky, full, BOTTOM, vertices, indices);
+            let tongue = textures.extra(crate::engine::texture::EXTRA_TORCH_FLAME);
+            // The foot is open at both ends -- its floor is inside the wad's
+            // shoulders and its roof under the middle -- and the middle at
+            // its floor; only the tip has a lid, which is the flame's top.
+            for ((from, to, lift), picture, open) in [
+                (TORCH_FIRE_FOOT, tongue, TOP | BOTTOM),
+                (TORCH_FIRE_MIDDLE, textures.flame(1), BOTTOM),
+                (TORCH_FIRE_TIP, tongue, BOTTOM),
+            ] {
+                push_box_open(lifted(lift), from, to, 0, picture, true, sky, full, open, vertices, flames);
+            }
+        }
+    }
+}
+
+/// **A hand torch as a model**: a stick two sixteenths across and the head
+/// on its end, standing on the bottom of its cell -- laid out on the icon
+/// (`HAND_TORCH_FOOT`), so held through the icon's own transform it is
+/// where the icon was. See [`torch_head`].
+///
+/// The stick wears the oak's bark, as the standing torch's pole does: one
+/// stick, whichever torch it is.
+pub(crate) fn hand_torch_model(
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let Some(head) = TorchHead::of(block) else {
+        return;
+    };
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let bark = textures.layer_for_face(primitive_shared::types::BLOCK_LOG, 2);
+    // Open at the top: it ends inside the binding.
+    push_box_open([0.0; 3], [7.0, 0.0, 7.0], [9.0, HAND_TORCH_FOOT, 9.0], 0, bark, true, sky, block_light, 1, vertices, indices);
+    let mut flames = Vec::new();
+    torch_head([0.0, HAND_TORCH_FOOT * T, 0.0], head, textures, light, vertices, indices, &mut flames);
+    indices.extend(flames);
+}
+
+/// A standing torch's cell, in its cell's space: the pole in the lower cell,
+/// and in the top one the head (`torch_head`) standing on the pole's end,
+/// with its fire into `flames`.
 ///
 /// **Two sixteenths across**, a haft's thickness (`BLOCK_WORKED_STICK`): the
 /// pole is two hafts end to end, and a post as thick as a fence rail would
-/// be a lamp-post, not a torch. The wad is five across and four tall, which
-/// from standing height is the knot a torch head is. Pictures the world
-/// already wears -- bark for the pole, the row's own top for the wad -- so
-/// the torch costs the atlas its icon and nothing else.
+/// be a lamp-post, not a torch. The pole wears the bark the world already
+/// has.
+///
+/// **The head stands on the floor of the top cell, and that is where the
+/// light is.** The light map lights a torch from its top cell, and a lamp's
+/// shadows are cast from that cell's middle (`lamp_shadow`); the fire runs
+/// from three sixteenths up the cell to twelve, so its middle is the cell's
+/// to within a texel.
+/// It used to stand on four sixteenths of pole with the hearth's flame lifted
+/// over that, from half the cell to a quarter of the way into the cell above:
+/// a flame whose middle was most of a quarter of a block off the light it was
+/// drawn as the source of.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn standing_torch_block(
     at: [f32; 3],
     block: BlockId,
@@ -7811,18 +8005,35 @@ pub(crate) fn standing_torch_block(
     light: u8,
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
+    flames: &mut Vec<u32>,
 ) {
     use primitive_shared::types::{block_kind, BLOCK_LOG, BLOCK_STANDING_TORCH};
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let pole = textures.layer_for_face(BLOCK_LOG, 2);
     if block_kind(block) == BLOCK_STANDING_TORCH {
+        let pole = textures.layer_for_face(BLOCK_LOG, 2);
         push_box(at, [7.0, 0.0, 7.0], [9.0, 16.0, 9.0], 0, pole, true, sky, block_light, vertices, indices);
         return;
     }
-    push_box(at, [7.0, 0.0, 7.0], [9.0, 4.0, 9.0], 0, pole, true, sky, block_light, vertices, indices);
-    // The wad, off the top cell's own row: resin alight or a black knot.
-    let wad = textures.layer_for_face(block, 0);
-    push_box(at, [5.5, 4.0, 5.5], [10.5, 8.0, 10.5], 0, wad, true, sky, block_light, vertices, indices);
+    if let Some(head) = TorchHead::of(block) {
+        torch_head(at, head, textures, light, vertices, indices, flames);
+    }
+}
+
+/// A standing torch as it is carried: the pole, and on it the head of the
+/// top it names -- resin, for the item itself.
+fn standing_torch_model(
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let mut flames = Vec::new();
+    standing_torch_block([0.0; 3], primitive_shared::types::BLOCK_STANDING_TORCH, textures, light, vertices, indices, &mut flames);
+    if let Some(head) = TorchHead::of(block) {
+        torch_head([0.0, 1.0, 0.0], head, textures, light, vertices, indices, &mut flames);
+    }
+    indices.extend(flames);
 }
 
 // ---- the door ----
@@ -8905,6 +9116,9 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         || t::is_step(block)
         // ...and a cache's bundle or pot (`cache_block`).
         || primitive_shared::cache::is_holder(block)
+        // ...and every torch, which is one head on two sticks (`torch_head`).
+        || t::is_torch(block)
+        || primitive_shared::wildfire::is_standing_torch(block)
         || matches!(
             kind,
             t::BLOCK_JUG
@@ -9014,6 +9228,10 @@ pub(crate) fn carried_model(
         // height and keeps both cut ends, because nothing nought wide can
         // bury them.
         branch_block([0.0; 3], block, ([Some(0), Some(0), None, None, None, None], ALONE), textures, OPEN_SKY, vertices, indices);
+    } else if t::is_torch(block) {
+        hand_torch_model(block, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::wildfire::is_standing_torch(block) {
+        standing_torch_model(block, textures, OPEN_SKY, vertices, indices);
     } else if t::is_campfire(block) {
         hearth_box(block, textures, vertices, indices);
         if matches!(kind, t::BLOCK_CAMPFIRE_LIT | t::BLOCK_FIREPIT_LIT) {
@@ -9140,10 +9358,24 @@ fn hearth_box(
 
 /// The smallest and largest corner of a model, per axis.
 pub(crate) fn extent(vertices: &[Vertex]) -> (glam::Vec3, glam::Vec3) {
+    extent_through(vertices, glam::Mat4::IDENTITY)
+}
+
+/// ...and of the model put through `transform` first.
+pub(crate) fn extent_through(vertices: &[Vertex], transform: glam::Mat4) -> (glam::Vec3, glam::Vec3) {
     vertices.iter().fold((glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)), |(low, high), v| {
-        let p = glam::Vec3::from_array(v.position);
+        let p = transform.transform_point3(glam::Vec3::from_array(v.position));
         (low.min(p), high.max(p))
     })
+}
+
+/// Whether a carried model lies on its side when it is dropped rather than
+/// standing on its floor: **a torch**, which is a stick. Stood on its end it
+/// is a stake somebody drove into the grass, and at the size a dropped thing
+/// is drawn (`entities::MODEL_DRAWN`, by the longest side) a stick on end is
+/// a hair of a thing; on its side it is a torch somebody let go of.
+pub(crate) fn lies_down_when_dropped(block: BlockId) -> bool {
+    primitive_shared::types::is_torch(block) || primitive_shared::wildfire::is_standing_torch(block)
 }
 
 /// A model from [`carried_model`], put somewhere: every corner through
@@ -11911,7 +12143,142 @@ mod frontier_tests {
                 log_pile_block([0.0; 3], primitive_shared::pit::log_pile(logs), &layers, 0xFF, v, i)
             });
         }
+        for (name, vertices, _) in every_torch() {
+            models.push((name, vertices));
+        }
         models
+    }
+
+    /// Every torch as it is drawn, with its indices: each hand torch and the
+    /// standing torch as they are carried, and the standing torch's cells as
+    /// the world draws them, the fire's indices after the rest.
+    fn every_torch() -> Vec<(String, Vec<Vertex>, Vec<u32>)> {
+        use primitive_shared::types as t;
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let mut out = Vec::new();
+        for block in [t::BLOCK_TORCH, t::BLOCK_TORCH_LIT, t::BLOCK_TORCH_SPENT, t::BLOCK_STANDING_TORCH] {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            assert!(carried_model(block, &layers, &mut v, &mut i), "{} has no model to carry", t::block_name(block));
+            out.push((format!("carried {}", t::block_name(block)), v, i));
+        }
+        for block in [t::BLOCK_STANDING_TORCH, t::BLOCK_STANDING_TORCH_LIT, t::BLOCK_STANDING_TORCH_OUT] {
+            let (mut v, mut i, mut flames) = (Vec::new(), Vec::new(), Vec::new());
+            standing_torch_block([0.0; 3], block, &layers, 0x0F, &mut v, &mut i, &mut flames);
+            i.extend(flames);
+            out.push((format!("{} in the world", t::block_name(block)), v, i));
+        }
+        out
+    }
+
+    /// Whether a quad wears one of the pictures the shader animates: fire.
+    fn is_fire(layers: &crate::engine::texture::FaceLayers, quad: &[Vertex]) -> bool {
+        let first = layers.flame(0);
+        (first..first + crate::engine::texture::ANIMATED_LAYERS).contains(&quad[0].tex_layer())
+    }
+
+    /// The smallest and largest corner of these quads.
+    fn bounds<'a>(quads: impl Iterator<Item = &'a [Vertex]>) -> (glam::Vec3, glam::Vec3) {
+        let flat: Vec<Vertex> = quads.flat_map(|q| q.iter().copied()).collect();
+        extent(&flat)
+    }
+
+    #[test]
+    fn a_torch_s_fire_stands_on_its_head_wherever_it_is_drawn() {
+        // **The reports this exists for**: the fire in the hand drawn
+        // "not on the torch" (a quad a plate's thickness proud of the icon,
+        // nine pixels beside the head it was meant to cover -- see
+        // `hand::flame_tile_on_sprite`), and the standing torch wearing the
+        // hearth's flame: a fire drawn to fill a ring of stones, most of a
+        // cell wide over a wad five sixteenths across. So, on every lit
+        // torch there is: the fire is centred on the wad to the hair, its
+        // foot is down among the wad's fibre and its tip well above it.
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let mut lit = 0;
+        for (name, vertices, _) in every_torch() {
+            let fire: Vec<&[Vertex]> = vertices.chunks_exact(4).filter(|q| is_fire(&layers, q)).collect();
+            // The wad of a lit torch is the one part drawn at full fire that
+            // is not fire: embers.
+            let wad: Vec<&[Vertex]> = vertices
+                .chunks_exact(4)
+                .filter(|q| !is_fire(&layers, q) && (q[0].light() >> 4) & 15 == u32::from(primitive_shared::types::MAX_LIGHT))
+                .collect();
+            if fire.is_empty() {
+                assert!(wad.is_empty(), "{name}: embers with no fire on them");
+                continue;
+            }
+            lit += 1;
+            assert!(!wad.is_empty(), "{name}: a fire with no glowing wad under it");
+            let (flame_low, flame_high) = bounds(fire.iter().copied());
+            let (wad_low, wad_high) = bounds(wad.iter().copied());
+            for axis in [0, 2] {
+                let apart = (flame_low[axis] + flame_high[axis]) * 0.5 - (wad_low[axis] + wad_high[axis]) * 0.5;
+                assert!(apart.abs() < 1e-4, "{name}: the fire stands {apart} off the middle of the wad along axis {axis}");
+            }
+            assert!(
+                flame_low.y > wad_low.y && flame_low.y < wad_high.y,
+                "{name}: the fire's foot at {} is not down in the wad ({} to {})",
+                flame_low.y,
+                wad_low.y,
+                wad_high.y
+            );
+            assert!(flame_high.y > wad_high.y + 6.0 * T, "{name}: the fire stands no taller than the wad it burns on");
+        }
+        assert_eq!(lit, 2, "the lit hand torch and the lit standing torch are not both here");
+    }
+
+    #[test]
+    fn a_torch_in_the_hand_and_a_torch_on_a_pole_wear_one_head() {
+        // **One definition, and this is what holds it to being one.** The
+        // hand torch and the standing torch were drawn by two pieces of code
+        // that agreed on nothing -- a sprite with a quad of torch fire, and
+        // a pole with a box of embers and the hearth's fire -- so a torch
+        // looked like a different object in the hand from on the pole it was
+        // bound to. Both are `torch_head` now; this compares what they emit,
+        // corner for corner, so a second head cannot creep back in.
+        use primitive_shared::types as t;
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        // The hand torch's stick: five faces, its top open in the binding.
+        const STICK: usize = 5 * 4;
+        for (held, set_up) in [(t::BLOCK_TORCH_LIT, t::BLOCK_STANDING_TORCH_LIT), (t::BLOCK_TORCH_SPENT, t::BLOCK_STANDING_TORCH_OUT)] {
+            let (mut hand, mut hand_indices) = (Vec::new(), Vec::new());
+            assert!(carried_model(held, &layers, &mut hand, &mut hand_indices));
+            let (mut pole, mut pole_indices, mut flames) = (Vec::new(), Vec::new(), Vec::new());
+            standing_torch_block([0.0; 3], set_up, &layers, 0x0F, &mut pole, &mut pole_indices, &mut flames);
+            let head = &hand[STICK..];
+            assert_eq!(head.len(), pole.len(), "{}: the hand's head and the pole's are not the same boxes", t::block_name(held));
+            for (a, b) in head.iter().zip(pole.iter()) {
+                let lowered = [a.position[0], a.position[1] - HAND_TORCH_FOOT * T, a.position[2]];
+                for (low, pole) in lowered.iter().zip(b.position.iter()) {
+                    assert!((low - pole).abs() < 1e-5, "{}: a corner of the head is not where the pole's is", t::block_name(held));
+                }
+                assert_eq!((a.uv, a.packed), (b.uv, b.packed), "{}: the head wears another picture or light on the pole", t::block_name(held));
+            }
+            // ...and it stands on the end of its stick in both.
+            let stick_top = bounds(hand[..STICK].chunks_exact(4)).1.y;
+            let binding_foot = bounds(head.chunks_exact(4)).0.y;
+            assert!((stick_top - binding_foot).abs() < 2.0 * BITE * T + 1e-5, "{}: the head floats off its stick", t::block_name(held));
+        }
+    }
+
+    #[test]
+    fn a_standing_torch_burns_in_the_middle_of_the_cell_its_light_comes_from() {
+        // The light map lights a standing torch from its top cell and a
+        // lamp's shadows are thrown from that cell's middle (`lamp_shadow`).
+        // The fire used to stand from half that cell to a quarter of a block
+        // into the one above it: shadows cast from a point most of a quarter
+        // of a block under the flame that was drawn. Within a texel now.
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let (mut v, mut i, mut flames) = (Vec::new(), Vec::new(), Vec::new());
+        standing_torch_block([0.0; 3], primitive_shared::types::BLOCK_STANDING_TORCH_LIT, &layers, 0x0F, &mut v, &mut i, &mut flames);
+        let (low, high) = bounds(v.chunks_exact(4).filter(|q| is_fire(&layers, q)));
+        let middle = (low + high) * 0.5;
+        for axis in 0..3 {
+            assert!(
+                (middle[axis] - 0.5).abs() <= T + 1e-4,
+                "the fire's middle is {middle:?}, not the middle of the cell its light comes from"
+            );
+        }
+        assert!(low.y >= 0.0 && high.y <= 1.0, "the fire reaches out of its own cell: {low:?} to {high:?}");
     }
 
     /// How many quads one log of a pile is drawn with: the core's six and

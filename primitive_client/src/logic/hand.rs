@@ -1334,12 +1334,24 @@ impl Hand {
             let mut model = (Vec::new(), Vec::new());
             crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            let transform = group
-                * Mat4::from_translation(ITEM_CENTRE)
-                * Mat4::from_rotation_y(BLOCK_YAW)
-                * Mat4::from_rotation_x(BLOCK_PITCH)
-                * Mat4::from_scale(Vec3::splat(MODEL_SPAN / (high - low).max_element().max(1.0 / 16.0)))
-                * Mat4::from_translation(-(low + high) * 0.5);
+            // **A torch is held where its icon was held**: the model is laid
+            // out on the icon's own sixteen texels (`mesh::HAND_TORCH_FOOT`),
+            // so the icon's transform -- upright, lifted, a third again, and
+            // the swing every pose of it was tuned against -- puts the stick
+            // in the fist and the head where the player is used to it. The
+            // cell's 0..1 is the sprite's -0.5..0.5.
+            let sprite = primitive_shared::types::is_torch(block).then(|| models.and_then(|m| m.item_model(block))).flatten();
+            let transform = match sprite {
+                Some(sprite) => held_transform(group, block, sprite) * Mat4::from_translation(Vec3::splat(-0.5)),
+                None => {
+                    group
+                        * Mat4::from_translation(ITEM_CENTRE)
+                        * Mat4::from_rotation_y(BLOCK_YAW)
+                        * Mat4::from_rotation_x(BLOCK_PITCH)
+                        * Mat4::from_scale(Vec3::splat(MODEL_SPAN / (high - low).max_element().max(1.0 / 16.0)))
+                        * Mat4::from_translation(-(low + high) * 0.5)
+                }
+            };
             let mut placed = Vec::with_capacity(model.0.len());
             let mut placed_indices = Vec::with_capacity(model.1.len());
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, light, &mut placed, &mut placed_indices);
@@ -2375,15 +2387,21 @@ mod tests {
             hand.strike(None);
             hand.update(phase * SWING_SECONDS, false, 0.0, true, None);
 
+            // **The icon's way of holding a torch**, which `carried_models:
+            // false` keeps for a before-and-after: held as a model the fire
+            // is boxes on the head (`mesh::torch_head`), and
+            // `a_torch_s_fire_stands_on_its_head_wherever_it_is_drawn` holds
+            // that one.
             let build = |flame: Option<u32>| {
                 let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-                hand.build_into(
+                hand.build_into_as(
                     true,
                     Some(torch),
                     &layers,
                     Some(&textures),
                     (15, 15),
                     flame,
+                    false,
                     &mut vertices,
                     &mut indices,
                 );

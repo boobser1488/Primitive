@@ -3923,8 +3923,7 @@ impl GraphicsState {
                 self.textures.flame_layer() as f32,
                 crate::engine::texture::FLAME_FRAMES as f32,
                 crate::engine::texture::FLAME_FPS,
-                (crate::engine::texture::FLAME_FRAMES
-                    * crate::engine::texture::FLAME_SHEETS) as f32,
+                crate::engine::texture::ANIMATED_LAYERS as f32,
             ],
             hand_view_proj: glam::Mat4::perspective_rh(
                 HAND_FOV_Y,
@@ -16780,8 +16779,7 @@ pub(crate) mod offscreen_repro {
             textures.flame_layer() as f32,
             crate::engine::texture::FLAME_FRAMES as f32,
             crate::engine::texture::FLAME_FPS,
-            (crate::engine::texture::FLAME_FRAMES
-                * crate::engine::texture::FLAME_SHEETS) as f32,
+            crate::engine::texture::ANIMATED_LAYERS as f32,
         ];
 
         let globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -20073,7 +20071,7 @@ mod shadow_tools {
                 world.textures.flame_layer() as f32,
                 crate::engine::texture::FLAME_FRAMES as f32,
                 crate::engine::texture::FLAME_FPS,
-                (crate::engine::texture::FLAME_FRAMES * crate::engine::texture::FLAME_SHEETS) as f32,
+                crate::engine::texture::ANIMATED_LAYERS as f32,
             ];
             let (sun_colour, fill) = (sky.sun_color(), sky.fill_color());
             globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];
@@ -25207,7 +25205,7 @@ mod raft_repro {
                     textures.flame_layer() as f32,
                     crate::engine::texture::FLAME_FRAMES as f32,
                     crate::engine::texture::FLAME_FPS,
-                    (crate::engine::texture::FLAME_FRAMES * crate::engine::texture::FLAME_SHEETS) as f32,
+                    crate::engine::texture::ANIMATED_LAYERS as f32,
                 ];
                 let (sun_colour, fill) = (sky.sun_color_for(quality), sky.fill_color_for(quality));
                 globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];
@@ -25609,7 +25607,7 @@ mod raft_repro {
                     textures.flame_layer() as f32,
                     crate::engine::texture::FLAME_FRAMES as f32,
                     crate::engine::texture::FLAME_FPS,
-                    (crate::engine::texture::FLAME_FRAMES * crate::engine::texture::FLAME_SHEETS) as f32,
+                    crate::engine::texture::ANIMATED_LAYERS as f32,
                 ];
                 let (sun_colour, fill) = (sky.sun_color_for(quality), sky.fill_color_for(quality));
                 globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];

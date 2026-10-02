@@ -556,7 +556,7 @@ fn what_particles_look_like_where_they_are() {
             textures.flame_layer() as f32,
             crate::engine::texture::FLAME_FRAMES as f32,
             crate::engine::texture::FLAME_FPS,
-            (crate::engine::texture::FLAME_FRAMES * crate::engine::texture::FLAME_SHEETS) as f32,
+            crate::engine::texture::ANIMATED_LAYERS as f32,
         ];
         let (sun_colour, fill) = (sky.sun_color_for(quality), sky.fill_color_for(quality));
         globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];
