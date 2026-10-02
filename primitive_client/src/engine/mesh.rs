@@ -1996,6 +1996,9 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // (`dripstone_block`), and a stalactite covers nothing under it at
         // all.
         || primitive_shared::dripstone::is_dripstone(id)
+        // ...and a prickly pear is its pads (`opuntia_block`), a clump in
+        // the air of its cell with the sand showing round its foot.
+        || t::block_kind(id) == t::BLOCK_CACTUS
         // A thing set down is drawn as nothing here and as an item lying on
         // the floor by the frame (`entities::build_set_down_into`): its
         // eighth of a cube hid the grass under every knife, a square of sky.
@@ -3918,6 +3921,26 @@ pub fn build_mesh(
                             [x as f32, y as f32, z as f32],
                             id,
                             |dx, dy, dz| cache.block_near(cell, y, dx, dy, dz),
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+
+                    // **A prickly pear is its pads**, instead of the cube its
+                    // row describes. See `opuntia_block`.
+                    if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_CACTUS {
+                        let cactus = |dy: i32| {
+                            primitive_shared::types::block_kind(cache.block_near(cell, y, 0, dy, 0))
+                                == primitive_shared::types::BLOCK_CACTUS
+                        };
+                        opuntia_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            (gx, y, gz),
+                            (!cactus(-1), cactus(1)),
                             textures,
                             model_light(cache, cell, y, cover_table),
                             vertices,
@@ -8339,6 +8362,81 @@ pub(crate) fn dripstone_block(
     let rock = textures.layer_for_face(block, 2);
     for (from, to) in primitive_shared::dripstone::tiers(block) {
         push_box(at, from, to, 0, rock, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// **A prickly pear: its pads, and its flowers or its fruit** -- exactly
+/// `opuntia::pieces`, the boxes the collider and the aim are measured from.
+///
+/// The three pictures are the row's three faces (`blocks.toml`): the pad on
+/// the sides, the flower on the top, the fruit on the bottom. A clump is never
+/// drawn as the cube those faces describe, so the faces are free to be its
+/// three materials -- and not three entries in `EXTRA_TEXTURES`, whose
+/// numbering every new picture there has to be fitted into. The stem a grown
+/// clump stands on wears the saxaul's bark: grey-brown and cracked, the
+/// desert's own wood, and a layer the atlas already has.
+///
+/// **Every face wears the part of its picture under it** (`push_box`'s
+/// `cropped`): the pad picture is spines on areoles laid out on the texel
+/// grid, so a pad wears the areoles where it stands in the cell and a pad's
+/// edge, two texels thick, wears two texels of them -- the spines are in the
+/// picture, not in a box of their own per spine.
+///
+/// `cell` is the world cell, for the turn the cell gives the clump
+/// (`opuntia::turn_of`); `(rooted, crowned)` say whether the clump stands on
+/// the ground (and so on a stem) and whether another stands on it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn opuntia_block(
+    at: [f32; 3],
+    block: BlockId,
+    cell: (i32, i32, i32),
+    (rooted, crowned): (bool, bool),
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::opuntia::{pieces, Matter};
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let kind = primitive_shared::types::BLOCK_CACTUS;
+    for piece in pieces(block, cell, rooted, crowned) {
+        let layer = match piece.matter {
+            Matter::Pad => textures.layer_for_face(kind, 2),
+            Matter::Bark => textures.layer_for_face(primitive_shared::types::BLOCK_SAXAUL_LOG, 2),
+            Matter::Flower => textures.layer_for_face(kind, 0),
+            Matter::Fruit => textures.layer_for_face(kind, 1),
+        };
+        push_box(at, piece.from, piece.to, 0, layer, true, sky, block_light, vertices, indices);
+    }
+}
+
+#[cfg(test)]
+mod opuntia_tests {
+    use super::*;
+    use primitive_shared::opuntia::{at_stage, Stage};
+
+    #[test]
+    fn a_prickly_pear_is_drawn_from_the_floor_of_its_cell_in_every_turn_with_no_gap_under_it() {
+        // "The lowest pad may hover above the sand" -- asked of the vertices
+        // the mesher emits, not of the table they came from: whatever the
+        // stage and whichever way the cell turns the clump, the lowest of
+        // them is the floor of the cell, give or take the hair every box is
+        // grown by (`BITE`), and so the top of the sand under it.
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        for stage in Stage::ALL {
+            for cell in [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (5, 1, 9), (-7, 4, 2)] {
+                for place in [(true, false), (false, true)] {
+                    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+                    opuntia_block([0.0; 3], at_stage(stage), cell, place, &layers, 0xFF, &mut vertices, &mut indices);
+                    let (lo, _) = extent(&vertices);
+                    assert!(
+                        lo.y <= 0.0 && lo.y > -0.01,
+                        "{stage:?} at {cell:?} {place:?}: its lowest vertex is at {} of a cell",
+                        lo.y
+                    );
+                }
+            }
+        }
     }
 }
 

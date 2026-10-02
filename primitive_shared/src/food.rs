@@ -187,6 +187,8 @@ pub fn group(block: BlockId) -> Option<Group> {
         // Rose hips are fruit, whatever they keep like.
         crate::types::BLOCK_ROSEHIPS => Some(Group::Plant),
         crate::types::BLOCK_CLOUDBERRIES => Some(Group::Plant),
+        // ...and the prickly pear's two: its fruit, and its pad off the fire.
+        crate::types::BLOCK_PRICKLY_PEAR | crate::types::BLOCK_ROASTED_PAD => Some(Group::Plant),
         // ...and nuts, which are the forager's whether a hazel dropped them
         // or a squirrel buried them.
         crate::types::BLOCK_NUTS => Some(Group::Plant),
@@ -301,6 +303,15 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         crate::types::BLOCK_ROSEHIPS => Some(1.5),
         // A cloudberry is a berry: the tundra's handful, the bush's worth.
         crate::types::BLOCK_CLOUDBERRIES => Some(2.0),
+        // **A tuna is a berry's worth of food and a mouthful of water**
+        // (`water_in`): what it is for is the thirst, in the one place
+        // there is no river. Fed like a fruit, not like a meal.
+        crate::types::BLOCK_PRICKLY_PEAR => Some(2.0),
+        // **A roasted pad is a root's meal, a little less**: it is mostly
+        // water and fibre, and the fire is what made it food at all. Under
+        // the roasted root, so the desert does not out-feed the meadow; over
+        // the fruit, so a pad eaten is a real meal given up for a plant.
+        crate::types::BLOCK_ROASTED_PAD => Some(5.0),
         // **A berry's worth, and it never goes off** (it is on no clock in
         // `rot_per_step`): a handful of nuts is a small meal in any month,
         // which is exactly why a squirrel buries them and why a player digs
@@ -611,6 +622,10 @@ pub fn rot_per_step(block: BlockId) -> u8 {
         | crate::types::BLOCK_BOWL_MILK
         | BLOCK_BERRIES
         | crate::types::BLOCK_CLOUDBERRIES
+        // ...and the prickly pear's fruit and its roast, picked fruit and a
+        // roast as the rest are.
+        | crate::types::BLOCK_PRICKLY_PEAR
+        | crate::types::BLOCK_ROASTED_PAD
         | BLOCK_ROOT
         | BLOCK_MUSHROOM
         // An apple keeps as long as a berry does and no longer: it is
@@ -977,11 +992,19 @@ pub fn after_eating_made(have: f32, block: BlockId, quality: crate::quality::Qua
 pub fn water_in(block: BlockId) -> Option<f32> {
     match block_kind(block) {
         crate::types::BLOCK_COCONUT => Some(COCONUT_WATER),
+        // **...and the prickly pear, the desert's**: a tuna is mostly juice,
+        // and a stand in fruit is the one water in the erg. A little under a
+        // coconut's, and three to a clump, so a stand is a drink and not a
+        // well -- and only in the weeks it fruits (`opuntia::FLOWERS_C`).
+        crate::types::BLOCK_PRICKLY_PEAR => Some(PRICKLY_PEAR_WATER),
         // A jug of mead is most of a jug of water: it is one.
         crate::types::BLOCK_JUG_MEAD => Some(MEAD_WATER),
         _ => None,
     }
 }
+
+/// The water in one prickly pear. See `water_in`.
+pub const PRICKLY_PEAR_WATER: f32 = 250.0;
 
 /// The water in a jug of mead: two thirds of a jug of water
 /// (`body::JUG_HYDRATION`), the honey having taken the room of the rest.

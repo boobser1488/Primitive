@@ -408,7 +408,13 @@ type Drawn = (&'static str, fn() -> RgbaImage);
 const PLANTS: &[Drawn] = &[
     ("plants/grass_mesh.png", generate_grass_mesh),
     ("plants/stick.png", generate_stick),
-    ("plants/cactus.png", generate_cactus),
+    // The prickly pear's three materials and its pad in the pack (`opuntia`).
+    ("plants/opuntia_pad.png", generate_opuntia_pad),
+    ("plants/opuntia_flower.png", generate_opuntia_flower),
+    ("plants/opuntia_fruit.png", generate_opuntia_fruit),
+    ("plants/opuntia_pad_item.png", generate_opuntia_pad_item),
+    ("food/prickly_pear.png", generate_prickly_pear),
+    ("food/roasted_pad.png", generate_roasted_pad),
     ("plants/fiber.png", generate_fiber),
     ("terrain/pebble.png", generate_pebble),
     ("tools/flint.png", generate_flint),
@@ -1025,60 +1031,57 @@ fn generate_flint() -> RgbaImage {
     img
 }
 
-/// A cactus: a ribbed green column. Opaque, unlike the plants -- it is a
-/// block you walk into.
-///
-/// **Two ribs, at x = 3 and x = 12, with a spine on each every fifth row.**
-/// That is where the picture on disk has always had them and where
-/// `generate_cactus_top` reads them from, so the top's grooves run in from
-/// its edges exactly where the flank's end. This function used to rule a
-/// rib every fifth column instead, and nobody saw it because the file it
-/// would have written was never overwritten: the flank in the code and the
-/// flank in the game disagreed, and regenerating it would have broken the
-/// one detail the top was drawn to match.
-///
-/// **What it adds is the flesh between the ribs.** The flank was one green
-/// with noise in it -- eleven colours within eight levels of each other --
-/// and a stand of cacti read as painted posts. Each lobe is lit beside the
-/// rib on its left and shaded against the rib on its right, light from the
-/// upper left like everything else in this file, so a rib is a groove
-/// between two swellings rather than a line ruled on a board. The mean is
-/// the old flank's, so a cactus does not step lighter against its own top.
-fn generate_cactus() -> RgbaImage {
-    const FLESH: [u8; 3] = [58, 116, 60];
-    const LIT: [u8; 3] = [72, 134, 72];
-    const SHADE: [u8; 3] = [49, 101, 51];
-    const RIB: [u8; 3] = [43, 93, 47];
-    const SPINE: [u8; 3] = [210, 212, 174];
-    const RIBS: [u32; 2] = [3, 12];
+// ---- the prickly pear ----
+//
+// **Three materials and three icons, and no column any more.** The cactus
+// was a ribbed green post (`cactus.png` and its top); it is a clump of flat
+// pads now (`primitive_shared::opuntia`), drawn as boxes that each wear the
+// part of a picture under them. So the pad picture is a *material*: flesh
+// with the areoles laid out on the texel grid, which a pad of any size and
+// its two-texel edge both wear without stretching. The flower and the fruit
+// are the same idea in yellow and in red-purple. The three icons are the
+// pack's own drawings, outlined and lit from the upper left like the rest.
 
+/// The opuntia's flesh: **pale sage, almost glaucous** -- the waxy grey-green
+/// of *Opuntia ficus-indica* in sun (#8FAF7A). The first drawing was the old
+/// column's saturated green, and a stand of it read as a hedge of lettuce
+/// beside the photographs the owner sent.
+const PAD_FLESH: [u8; 3] = [143, 175, 122];
+/// An areole's tuft of glochids: a pale yellow-brown dot. Ficus-indica is
+/// nearly spineless, so the dot is all there is.
+const AREOLE: [u8; 3] = [204, 188, 128];
+/// The shade under an areole, a texel below and to the right of it: the
+/// pad's own shaded flesh (#6E8C5E).
+const AREOLE_PIT: [u8; 3] = [110, 140, 94];
+
+/// Where the areoles are: a quincunx every four texels, which is how they
+/// stand on a pad -- in offset rows, never a square grid.
+fn is_areole(x: u32, y: u32) -> bool {
+    (x % 4 == 1 && y % 4 == 1) || (x % 4 == 3 && y % 4 == 3)
+}
+
+/// A pad's flesh with its areoles. Tiles, because a pad wears the piece of it
+/// under each face (`mesh::opuntia_block`).
+fn generate_opuntia_pad() -> RgbaImage {
     let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
     for y in 0..RESOLUTION {
         for x in 0..RESOLUTION {
-            // `by` texels to the right of rib `r`, round the tile's edge:
-            // the lobe between x = 12 and x = 3 is the one that crosses it.
-            let past = |r: u32, by: u32| (r + by) % RESOLUTION == x;
-            let (colour, grained) = if RIBS.contains(&x) {
-                if y % 5 == 0 {
-                    (SPINE, false)
-                } else {
-                    (RIB, true)
-                }
-            } else if RIBS.iter().any(|&r| past(r, 1) || past(r, 2)) {
-                (LIT, true)
-            } else if RIBS.iter().any(|&r| past(r, RESOLUTION - 1)) {
-                (SHADE, true)
+            let (px, py) = ((x + RESOLUTION - 1) % RESOLUTION, (y + RESOLUTION - 1) % RESOLUTION);
+            let colour = if is_areole(x, y) {
+                AREOLE
+            } else if is_areole(px, py) {
+                AREOLE_PIT
             } else {
-                (FLESH, true)
+                PAD_FLESH
             };
-            let noise = if grained { (hash(0x5EED, x, y) % 7) as i32 - 3 } else { 0 };
+            let noise = (hash(0x0B07, x, y) % 9) as i32 - 4;
             img.put_pixel(
                 x,
                 y,
                 Rgba([
-                    clamp_u8(colour[0] as i32 + noise),
-                    clamp_u8(colour[1] as i32 + noise),
-                    clamp_u8(colour[2] as i32 + noise),
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
                     255,
                 ]),
             );
@@ -1086,6 +1089,133 @@ fn generate_cactus() -> RgbaImage {
     }
     img
 }
+
+/// A flower's petals: a clear yellow with paler and deeper texels, the
+/// centre's orange scattered through it so a cup two texels across still
+/// shows one.
+fn generate_opuntia_flower() -> RgbaImage {
+    const PETAL: [u8; 3] = [238, 198, 56];
+    const PALE: [u8; 3] = [250, 226, 104];
+    const HEART: [u8; 3] = [216, 150, 44];
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let colour = match hash(0xF10E, x, y) % 7 {
+                0 => HEART,
+                1 | 2 => PALE,
+                _ => PETAL,
+            };
+            img.put_pixel(x, y, Rgba([colour[0], colour[1], colour[2], 255]));
+        }
+    }
+    img
+}
+
+/// A ripe tuna's skin: red-purple, with a pale tuft of glochids here and
+/// there -- the reason a bare hand regrets picking one.
+fn generate_opuntia_fruit() -> RgbaImage {
+    const SKIN: [u8; 3] = [156, 38, 84];
+    const DEEP: [u8; 3] = [122, 26, 64];
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let colour = if x % 5 == 2 && y % 5 == 2 {
+                AREOLE
+            } else if hash(0x7A7A, x, y).is_multiple_of(4) {
+                DEEP
+            } else {
+                SKIN
+            };
+            let noise = (hash(0x7A7B, x, y) % 7) as i32 - 3;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
+                    255,
+                ]),
+            );
+        }
+    }
+    img
+}
+
+/// An icon of an oval: inside the ellipse round (`cx`, `cy`) with radii
+/// `rx`, `ry` (texel centres), a one-texel outline, and each inside texel
+/// painted by `paint(x, y, lit)` -- `lit` from 1 at the upper left to -1 at
+/// the lower right, the light every icon here is drawn in.
+fn oval_icon(cx: f32, cy: f32, rx: f32, ry: f32, outline: [u8; 3], paint: impl Fn(u32, u32, f32) -> [u8; 3]) -> RgbaImage {
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    let inside = |x: i32, y: i32| {
+        let (dx, dy) = ((x as f32 + 0.5 - cx) / rx, (y as f32 + 0.5 - cy) / ry);
+        dx * dx + dy * dy <= 1.0
+    };
+    for y in 0..RESOLUTION as i32 {
+        for x in 0..RESOLUTION as i32 {
+            if inside(x, y) {
+                let lit = (-(x as f32 + 0.5 - cx) / rx - (y as f32 + 0.5 - cy) / ry) * 0.7;
+                let c = paint(x as u32, y as u32, lit.clamp(-1.0, 1.0));
+                img.put_pixel(x as u32, y as u32, Rgba([c[0], c[1], c[2], 255]));
+            } else if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| inside(x + dx, y + dy)) {
+                img.put_pixel(x as u32, y as u32, Rgba([outline[0], outline[1], outline[2], 255]));
+            }
+        }
+    }
+    img
+}
+
+/// `colour` lit by `lit` (see `oval_icon`), `by` levels either way.
+fn lit_by(colour: [u8; 3], lit: f32, by: f32) -> [u8; 3] {
+    colour.map(|c| clamp_u8(i32::from(c) + (lit * by) as i32))
+}
+
+/// A pad in the pack: one oval pad standing on its end, with its areoles.
+fn generate_opuntia_pad_item() -> RgbaImage {
+    oval_icon(8.0, 8.5, 5.0, 7.0, [34, 64, 36], |x, y, lit| {
+        if is_areole(x + 1, y) {
+            AREOLE
+        } else {
+            lit_by(PAD_FLESH, lit, 26.0)
+        }
+    })
+}
+
+/// A prickly pear: an egg of red-purple with a flat, dimpled top -- where the
+/// flower was -- and a few pale tufts of glochids.
+fn generate_prickly_pear() -> RgbaImage {
+    const SKIN: [u8; 3] = [168, 40, 90];
+    let mut img = oval_icon(8.0, 9.0, 4.5, 6.0, [70, 12, 36], |x, y, lit| {
+        if (x + 2 * y).is_multiple_of(5) && (x + y).is_multiple_of(2) {
+            AREOLE
+        } else {
+            lit_by(SKIN, lit, 34.0)
+        }
+    });
+    // The navel: the flower's scar, a dark dimple in the flat top.
+    for x in 7..=8 {
+        img.put_pixel(x, 3, Rgba([92, 22, 46, 255]));
+    }
+    img
+}
+
+/// A pad off the embers: the flesh gone olive and brown, the spines burnt to
+/// dark points, and the bars of the fire across it.
+fn generate_roasted_pad() -> RgbaImage {
+    const ROAST: [u8; 3] = [128, 124, 58];
+    const CHAR: [u8; 3] = [62, 48, 26];
+    oval_icon(8.0, 8.5, 5.0, 7.0, [44, 36, 18], |x, y, lit| {
+        if (x + y).is_multiple_of(5) {
+            CHAR
+        } else if is_areole(x + 1, y) {
+            [88, 70, 40]
+        } else {
+            lit_by(ROAST, lit, 22.0)
+        }
+    })
+}
+
 
 // ---- ore, metal and tools ----
 //
@@ -5967,7 +6097,8 @@ fn generate_boots() -> RgbaImage {
 // ============================================================
 //
 // **These were on disk and in nobody's table.** Cobblestone, coal, the
-// top of a cactus and the three birch faces were written by a version of
+// top of a cactus (gone with the column: see the prickly pear) and the
+// three birch faces were written by a version of
 // this program that no longer exists, and the birch's leaves by nobody
 // anybody can name: the files stayed, the code that made them went, and
 // so there was no place to fix them. That is the
@@ -5987,7 +6118,6 @@ fn generate_boots() -> RgbaImage {
 const REDRAWN: &[Drawn] = &[
     ("terrain/cobblestone.png", generate_cobblestone),
     ("metal/coal.png", generate_coal),
-    ("plants/cactus_top.png", generate_cactus_top),
     ("terrain/birch_log_side.png", generate_birch_log_side),
     ("terrain/birch_log_top.png", generate_birch_log_top),
     ("terrain/birch_planks.png", generate_birch_planks),
@@ -6160,85 +6290,6 @@ fn generate_coal() -> RgbaImage {
     // one is a silhouette.
     for &(x, y) in &[(4, 5), (5, 5), (6, 6), (5, 6)] {
         put_opaque(&mut img, x, y, GLINT);
-    }
-    img
-}
-
-/// The top of a cactus.
-///
-/// It was a rectangle of one green -- the single flattest texel in the
-/// game, and the one the player is looking straight down at while they
-/// stand next to the plant.
-///
-/// **Its ribs line up with the sides.** `cactus.png` carries its two
-/// dark ribs at x = 3 and x = 12 with a pale spine every fifth row, so
-/// the top carries the same two ribs running in from all four edges and
-/// the same spines where they reach the rim. That is the detail that
-/// makes a cactus one object instead of five squares agreeing about a
-/// colour: walk round it and the groove you were following does not
-/// jump.
-fn generate_cactus_top() -> RgbaImage {
-    const FLESH: [u8; 3] = [66, 126, 68];
-    const CROWN: [u8; 3] = [78, 140, 78];
-    const RIB: [u8; 3] = [43, 93, 47];
-    const RIM: [u8; 3] = [50, 104, 52];
-    const SPINE: [u8; 3] = [210, 212, 174];
-    /// Where the ribs are, read off `cactus.png` rather than chosen.
-    const RIBS: [i32; 2] = [3, 12];
-
-    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
-    for y in 0..RESOLUTION as i32 {
-        for x in 0..RESOLUTION as i32 {
-            // How far in from the nearest edge. The top of a cactus is
-            // domed, so the middle is the part turned to the sky and it
-            // is the lighter one.
-            let depth = x.min(y).min(15 - x).min(15 - y);
-            let grain = (hash(0xCAC7, x as u32, y as u32) % 7) as i32 - 3;
-            let base = if depth == 0 {
-                RIM
-            } else if depth >= 5 {
-                CROWN
-            } else {
-                FLESH
-            };
-            put_opaque(
-                &mut img,
-                x,
-                y,
-                [
-                    clamp_u8(base[0] as i32 + grain),
-                    clamp_u8(base[1] as i32 + grain * 2),
-                    clamp_u8(base[2] as i32 + grain),
-                ],
-            );
-        }
-    }
-    // The ribs, running in from each edge and stopping short of the
-    // middle: a rib is a groove down the flank, and the flanks are what
-    // the edges of this face are.
-    //
-    // Three texels deep, not five. Five met in the middle and turned the
-    // face into a window frame -- eight lines crossing a green square,
-    // which is a *grid*, and a grid is the one thing a plant must not
-    // look like. The groove has to say where it comes from and then stop.
-    for rib in RIBS {
-        for depth in 0..3i32 {
-            for &(x, y) in &[
-                (rib, depth),
-                (rib, 15 - depth),
-                (depth, rib),
-                (15 - depth, rib),
-            ] {
-                put_opaque(&mut img, x, y, RIB);
-            }
-        }
-    }
-    // The spines, where the ribs meet the rim -- the same pale as the
-    // ones on the flank, in the places the flank's rows would put them.
-    for rib in RIBS {
-        for &(x, y) in &[(rib, 0), (rib, 15), (0, rib), (15, rib)] {
-            put_opaque(&mut img, x, y, SPINE);
-        }
     }
     img
 }

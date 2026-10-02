@@ -8253,6 +8253,19 @@ fn pick_by_hand(
         };
         return finish_pick(ctx, handle, at, block, primitive_shared::types::BLOCK_MUSSELS, count, left);
     }
+    // **A prickly pear's fruit, off its rims** (`opuntia::pick`): the fruit,
+    // and the clump left standing bare. A pick of its own because the break
+    // gives the pads as well -- cutting a clump is its end, picking is not --
+    // and the row's drop is the pad. A bare hand is pricked for it, the
+    // nettle's bargain (`sting_from_nettle`): a knife takes the fruit off
+    // without holding it.
+    if let Some((fruit, count, left)) = primitive_shared::opuntia::pick(block) {
+        finish_pick(ctx, handle, at, block, fruit, count, left);
+        if ctx.world.cached_block(at.0, at.1, at.2) == Some(left) {
+            sting_from_nettle(handle, block, held);
+        }
+        return;
+    }
     // Moss is a pick of its own: what comes off is a wad of moss and what is
     // left is the block without it, where breaking it would give the log.
     let (fruit, count, left) = match primitive_shared::ground::scraped(block) {
@@ -17553,7 +17566,14 @@ pub(crate) fn sting_from_nettle(
         if state.vitals.is_dead() || state.vitals.health() <= NETTLE_STING * 2.0 {
             false
         } else {
-            !matches!(state.vitals.hurt(NETTLE_STING, "was stung by nettles"), survival::Outcome::Unchanged)
+            // Named by what did it: a death line, if it ever were one, that
+            // blamed nettles for a cactus would be a lie about the desert.
+            let how = if primitive_shared::types::block_kind(broken) == primitive_shared::types::BLOCK_CACTUS {
+                "was pricked by a prickly pear"
+            } else {
+                "was stung by nettles"
+            };
+            !matches!(state.vitals.hurt(NETTLE_STING, how), survival::Outcome::Unchanged)
         }
     };
     if stung {
@@ -18756,9 +18776,10 @@ mod support_tests {
 
     #[test]
     fn the_collapse_stops_at_the_first_thing_that_can_hold_itself_up() {
-        // A stick lies on anything solid, so a stick sitting on top of a
-        // cactus keeps standing until the cactus under it goes -- and
-        // then it goes too, because air holds nothing.
+        // The run stops at the first thing that holds: a cactus on its sand
+        // keeps standing, and nothing stacked over it is asked about -- and
+        // with the sand gone it goes and so does what was on it, because air
+        // holds nothing.
         assert_eq!(unsupported_run(BLOCK_SAND, &[BLOCK_CACTUS, BLOCK_STICK]), 0);
         assert_eq!(unsupported_run(BLOCK_AIR, &[BLOCK_CACTUS, BLOCK_STICK]), 2);
     }

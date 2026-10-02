@@ -1008,9 +1008,15 @@ pub const BLOCKS: &[BlockDef] = &[
         shape: Shape::Cube,
         thickness: LAYERS_PER_BLOCK,
         matter: Matter::Solid,
-        opacity: 15,
+        // **Pads, not a cube** (`opuntia`): light goes past a clump as it goes
+        // past a bush. Fifteen was the column's, and on a model narrower than
+        // its cell it was a dark cube of shadow round a few green leaves --
+        // and an opaque row is a row the mesher culls its neighbours against.
+        opacity: 0,
         emission: 0,
-        hardness: Some(1.25),
+        // A pad is cut through like a thick leaf: quicker than the column's
+        // woody stem, and quicker again with a knife (`Work::Plant`).
+        hardness: Some(0.8),
         felled: None,
         needs: Tier::Hand,
         work: Work::Plant,
@@ -11906,6 +11912,33 @@ pub const BLOCKS: &[BlockDef] = &[
         work: Work::Any,
         drop: Some(BLOCK_CLOUDBERRIES),
         weight: 0.05,
+        placeable: false,
+        ..GRASS_ROW
+    },
+    // **A prickly pear's fruit and its roasted pad**, food as the cloudberry
+    // and the roasted root are. A tuna is heavier than a handful of berries:
+    // it is a fist of juice (`food::water_in`).
+    BlockDef {
+        id: BLOCK_PRICKLY_PEAR,
+        name: "prickly_pear",
+        shape: Shape::Item,
+        opacity: 15,
+        hardness: None,
+        work: Work::Any,
+        drop: Some(BLOCK_PRICKLY_PEAR),
+        weight: 0.12,
+        placeable: false,
+        ..GRASS_ROW
+    },
+    BlockDef {
+        id: BLOCK_ROASTED_PAD,
+        name: "roasted_pad",
+        shape: Shape::Item,
+        opacity: 15,
+        hardness: None,
+        work: Work::Any,
+        drop: Some(BLOCK_ROASTED_PAD),
+        weight: 0.1,
         placeable: false,
         ..GRASS_ROW
     },

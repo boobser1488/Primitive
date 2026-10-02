@@ -25,7 +25,10 @@ pub const BLOCK_COBBLESTONE: BlockId = 11;
 /// A tuft of grass: drawn as two crossed planes, walked through rather
 /// than over. See `is_cross`.
 pub const BLOCK_TALL_GRASS: BlockId = 12;
-/// Desert cactus. A solid block that happens to grow.
+/// **The prickly pear** (опунция): flat pads joined edge to edge, grown a pad
+/// at a time, flowering and fruiting in the hot weeks. The id the old column
+/// cactus had, so every desert in every save is still one: its variant is the
+/// stage, and nought -- every old cell -- is a grown clump. See `opuntia`.
 pub const BLOCK_CACTUS: BlockId = 13;
 /// Sticks. A fallen branch, so it *lies* on the ground rather than
 /// standing in its cell like a plant -- see `is_flat`. It stood upright
@@ -2207,6 +2210,13 @@ pub const BLOCK_CAMELTHORN: BlockId = 818;
 /// the moss a wound is dressed with (`BLOCK_MOSS`) -- the dressing that used
 /// to come only off a mossy stone, now lying where the woods are.
 pub const BLOCK_FOREST_MOSS: BlockId = 819;
+/// **A prickly pear's fruit** (tuna): red-purple, sweet and mostly juice --
+/// food and water at once (`food::water_in`), off a clump in fruit
+/// (`opuntia::pick`). Picked with a bare hand it pricks (`nettle_stings`).
+pub const BLOCK_PRICKLY_PEAR: BlockId = 820;
+/// **A pad roasted on the embers** -- nopal, its spines burnt off: the pad's
+/// other use, and the reason cutting a clump is a choice (`opuntia`).
+pub const BLOCK_ROASTED_PAD: BlockId = 821;
 
 // **The arms: the bow, the arrow, the shield and the club** -- sixteen ids
 // from 870, kept beside the numbers that make them what they are in `arms`
@@ -3103,7 +3113,10 @@ pub fn plant_partner(at: (i32, i32, i32), id: BlockId) -> Option<((i32, i32, i32
 pub fn nettle_stings(block: BlockId, held: Option<BlockId>) -> bool {
     // ...and **a camelthorn**, whose thorns are the nettle's sting in the
     // desert: the same choice between a knife and the price.
-    matches!(block_kind(block), BLOCK_NETTLE | BLOCK_CAMELTHORN)
+    // ...and **a prickly pear**, whose glochids -- the fine barbed hairs on
+    // every pad and fruit -- are the same bargain again: cut or picked with a
+    // blade, nothing; reached into with a bare hand, a prick (`opuntia`).
+    matches!(block_kind(block), BLOCK_NETTLE | BLOCK_CAMELTHORN | BLOCK_CACTUS)
         && !held.is_some_and(|tool| {
             let def = crate::blocks::definition(tool);
             def.tool.is_some() && def.work == crate::blocks::Work::Plant
@@ -5452,6 +5465,8 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_CLOUDBERRIES, "cloudberries"),
     (BLOCK_CAMELTHORN, "camelthorn"),
     (BLOCK_FOREST_MOSS, "forest_moss"),
+    (BLOCK_PRICKLY_PEAR, "prickly_pear"),
+    (BLOCK_ROASTED_PAD, "roasted_pad"),
     // The fir and the saxaul. See `BLOCK_FIR_LOG` and `wood`.
     (BLOCK_FIR_LOG, "fir_log"),
     (BLOCK_FIR_NEEDLES, "fir_needles"),
@@ -6877,6 +6892,11 @@ pub fn placed(held: BlockId, yaw: f32, clicked: (i32, i32, i32)) -> BlockId {
     // seconds. The bit is free on every kind that gets wet, in the world as
     // in the pack; on every other kind `wet` leaves it alone.
     let held = crate::wood::seasoned(held);
+    // **A pad goes in as a cutting** (`opuntia::as_planted`): what is in the
+    // pack is a pad, and what grows from one starts at the beginning.
+    if block_kind(held) == BLOCK_CACTUS {
+        return crate::opuntia::as_planted(held);
+    }
     let laid = match Axis::of_normal(clicked.0, clicked.1, clicked.2) {
         Some(axis) => oriented(held, axis),
         None => held,
@@ -7563,6 +7583,11 @@ pub fn has_full_top(id: BlockId) -> bool {
         && !is_prop(id)
         && !crate::bees::is_hive(id)
         && !crate::wildfire::is_standing_torch(id)
+        // ...and a prickly pear, which is pads in the air of its cell: snow
+        // laid on one at the height of its cell would be a sheet over the
+        // pads. What stands on a clump is another clump, and that is
+        // `can_grow_on`'s to say.
+        && block_kind(id) != BLOCK_CACTUS
 }
 
 /// **The height a coating lying on this block rests at**, in the block's own
@@ -8728,6 +8753,10 @@ pub fn ripens_into(id: BlockId) -> Option<BlockId> {
         BLOCK_MUSSEL_BED | BLOCK_MUSSEL_ROCK if crate::shore::mussels_in(id) < crate::shore::BED_FULL => {
             Some(crate::shore::bed_holding(crate::shore::mussels_in(id) + 1))
         }
+        // ...and a prickly pear, a pad at a time and then into flower and
+        // fruit (`opuntia::next`); the warmth each step wants is
+        // `opuntia::grows_above_c`.
+        BLOCK_CACTUS => crate::opuntia::next(id),
         // ...and the two berries of the forest floor, picked, as the bush.
         BLOCK_BILBERRY_BARE => Some(BLOCK_BILBERRY),
         BLOCK_STRAWBERRY_BARE => Some(BLOCK_STRAWBERRY),
@@ -8773,6 +8802,10 @@ pub fn picks_by_hand(id: BlockId) -> bool {
         || (block_kind(id) == BLOCK_OSTRICH_NEST && eggs_in_nest(id) > 0)
         // ...and a squirrel's cache, scraped open with the fingers.
         || block_kind(id) == BLOCK_SQUIRREL_CACHE
+        // ...and a prickly pear in fruit: the fruit comes off and the clump
+        // stays to fruit again (`opuntia::pick`). Only in fruit -- a clump
+        // with nothing on it is cut, and cutting it is its end.
+        || crate::opuntia::fruit_held(id) > 0
 }
 
 /// How many eggs an ostrich lays in one scrape.
@@ -9107,7 +9140,14 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         // the green kind, and a dry tuft on a lawn is a tuft in the wrong
         // place.
         BLOCK_DRY_GRASS => matches!(ground, BLOCK_SANDY_SOIL | BLOCK_DIRT | BLOCK_DRY_TURF) && full_floor,
-        BLOCK_CACTUS => matches!(ground, BLOCK_SAND | BLOCK_CACTUS) && full_floor,
+        // **A prickly pear roots in sand, and stands on a clump of its own
+        // kind** -- the crown of the one under it (`opuntia::pads`), which is
+        // not a whole floor and is not asked to be: a stand three cells tall
+        // is one plant. Before the opuntia it asked a whole top of the cactus
+        // under it, which the column was.
+        // ...and on the savanna's sandy soil, where it stands among the dry
+        // grass (`worldgen::Biome::cactus_spacing`).
+        BLOCK_CACTUS => (matches!(ground, BLOCK_SAND | BLOCK_SANDY_SOIL) && full_floor) || block_kind(whole) == BLOCK_CACTUS,
         // Turf and bare soil, like the tuft: a bush and a flower are
         // rooted in the same ground a meadow is.
         BLOCK_BERRY_BUSH | BLOCK_BARE_BUSH | BLOCK_FLOWER => {
@@ -9762,6 +9802,11 @@ pub fn is_known_block(id: BlockId) -> bool {
     if crate::dripstone::is_dripstone(kind) {
         return (id & VARIANT_MASK) >> VARIANT_SHIFT < BlockId::from(crate::dripstone::SIZES);
     }
+    // ...and a prickly pear spends it on its stage, six of the eight
+    // (`opuntia::Stage`); the other two are a client's invention.
+    if kind == BLOCK_CACTUS {
+        return crate::opuntia::stage(id).is_some();
+    }
     // ...and a fish trap spends it on how many fish are in it, which stops
     // at what a trap holds (`trap_catch`); a fifth fish is a claim.
     // ...and a barrel of grain spends it on its level, which is never
@@ -10286,6 +10331,11 @@ pub fn block_drop_count(id: BlockId) -> u8 {
         // **A squirrel's cache is a squirrel's week**: three handfuls, which
         // is a meal for somebody who dug up two. See `BLOCK_SQUIRREL_CACHE`.
         BLOCK_SQUIRREL_CACHE => 3,
+        // **A clump cut is its pads**, one each, the woody foot left in the
+        // sand (`opuntia::pads_held`): what a pad is worth is a meal or a new
+        // plant, and a clump that gave one would make the stand a single
+        // cutting.
+        BLOCK_CACTUS => crate::opuntia::pads_held(id).max(1),
         _ => 1,
     }
 }
@@ -10329,6 +10379,12 @@ pub fn also_drops(id: BlockId) -> Option<(BlockId, u8)> {
         // its root and the leaves on it, and the leaves are a strand. Here
         // rather than as a count, because the two are two kinds.
         BLOCK_CATTAIL => Some((BLOCK_FIBER, 1)),
+        // ...and **a prickly pear in fruit cut down drops its fruit beside its
+        // pads**: the fruit was on it, and a cut that deleted the harvest would
+        // make picking first the only right answer rather than the cheaper one.
+        BLOCK_CACTUS if crate::opuntia::fruit_held(id) > 0 => {
+            Some((BLOCK_PRICKLY_PEAR, crate::opuntia::fruit_held(id)))
+        }
         _ => None,
     }
 }

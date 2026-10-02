@@ -660,6 +660,14 @@ pub fn block_box(block: BlockId, bx: i32, by: i32, bz: i32) -> Option<([f32; 3],
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
     }
+    // **A prickly pear is the box round its pads** (`opuntia::body`), which
+    // stand the way the cell turns them: the whole cell was a metre of air a
+    // body stopped against beside a cutting a hand high.
+    if block_kind(block) == crate::types::BLOCK_CACTUS {
+        let (min, max) = crate::opuntia::body(block, (bx, by, bz));
+        let (x, y, z) = (bx as f32, by as f32, bz as f32);
+        return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
+    }
     // A pile of logs is the box round its logs: one log is a third of the
     // cell across, and the whole cell would be a metre of air a placement
     // beside a body is refused for.
@@ -905,6 +913,10 @@ pub fn block_box_for_aim(
     // swing through it, and draw the breaking cracks in the air where the
     // door used to be shut.
     if crate::types::is_door(block) {
+        return block_box(block, bx, by, bz);
+    }
+    // ...and a prickly pear round its pads, for the same reason.
+    if block_kind(block) == crate::types::BLOCK_CACTUS {
         return block_box(block, bx, by, bz);
     }
     // ...and a pile of logs round its logs, for the same reason: a lone log

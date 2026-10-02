@@ -411,6 +411,13 @@ pub fn fruit_sets_above_c(block: BlockId) -> Option<f32> {
     if primitive_shared::bees::is_hive(block) && ripens_into(block).is_some() {
         return Some(primitive_shared::bees::BEES_FLY_C);
     }
+    // ...and a prickly pear, a pad at a time in warm air and into flower only
+    // in hot (`opuntia::grows_above_c`): the second line is its season. Asked
+    // here and not as a crop -- a frost does not kill a clump, it takes its
+    // fruit (`frost_takes_the_berries`).
+    if let Some(needs) = primitive_shared::opuntia::grows_above_c(block) {
+        return Some(needs);
+    }
     (block == BLOCK_APPLE_LEAVES_PICKED).then_some(FRUIT_SET_C)
 }
 
@@ -553,6 +560,12 @@ fn ripening_seconds(block: BlockId) -> Option<f32> {
         }
         BLOCK_FIREWEED | BLOCK_CATTAIL | BLOCK_NETTLE | BLOCK_BRACKEN => REGROW_SECONDS,
         primitive_shared::types::BLOCK_ARUNDO => REGROW_SECONDS,
+        // **A prickly pear, a pad on the bush's clock**, counted only in warm
+        // air (`fruit_sets_above_c`): a cutting is a grown clump in three of
+        // the bush's waits, most of a desert summer's week of play, and a
+        // grown clump flowers and fruits in two more -- the same wait a bush
+        // makes for its berries, on a plant that also has to be grown first.
+        primitive_shared::types::BLOCK_CACTUS => REGROW_SECONDS,
         // **Millet ripens in six tenths of wheat's time**, which is the
         // other half of its bargain: it wants warm air (`min_growing_c`),
         // and in warm air it is the quick crop. Not half -- a grain that
@@ -1371,6 +1384,9 @@ impl Growth {
         if built_near(world, at) || crowded(world, at, child) {
             return None;
         }
+        if block_kind(child) == primitive_shared::types::BLOCK_CACTUS && !room_for_a_pad(world, at, under) {
+            return None;
+        }
         let fits = match (wants, sky_over(world, at)) {
             (_, Sky::Roofed) => false,
             (Wants::Open, sky) => sky == Sky::Open,
@@ -1576,6 +1592,12 @@ fn offspring(here: BlockId) -> Option<(BlockId, Wants)> {
         primitive_shared::types::BLOCK_CLOUDBERRY | primitive_shared::types::BLOCK_CLOUDBERRY_BARE => {
             (primitive_shared::types::BLOCK_CLOUDBERRY_BARE, Wants::Open)
         }
+        // **A grown prickly pear drops a pad**, which roots where it lies: on
+        // the sand beside it, or up on a clump of its own (`spread` keeps the
+        // stand to a clump). A pad that is still growing has none to spare.
+        primitive_shared::types::BLOCK_CACTUS if primitive_shared::opuntia::is_grown(here) => {
+            (primitive_shared::opuntia::CUTTING, Wants::Open)
+        }
         _ => return None,
     })
 }
@@ -1637,6 +1659,47 @@ fn crowded(world: &dyn BlockWorld, at: Cell, child: BlockId) -> bool {
     (-2..=2).any(|cz| (-2..=2).any(|cx| patch(cx, cz) >= CROWD))
 }
 
+/// How many cells of prickly pear one stand may be, counted in the box
+/// `KIN_REACH` across and a level either side of the new pad.
+///
+/// **Five**: a clump of three or four cells, and a pad on top -- a stand a
+/// player walks round, not a hedge across the erg. `crowded` does not count
+/// it (a clump is not a cross), so it is counted here.
+const OPUNTIA_STAND: usize = 5;
+
+/// How tall a stand of prickly pear grows, in cells.
+const OPUNTIA_TALLEST: i32 = 3;
+
+/// Whether a pad dropped at `at`, onto `under`, may root: on the sand beside
+/// a clump, or on the crown of a grown clump with fewer than
+/// `OPUNTIA_TALLEST - 1` cells of stand under it -- and not into a stand
+/// that is already `OPUNTIA_STAND` cells.
+fn room_for_a_pad(world: &dyn BlockWorld, at: Cell, under: BlockId) -> bool {
+    use primitive_shared::types::BLOCK_CACTUS;
+    if block_kind(under) == BLOCK_CACTUS {
+        if !primitive_shared::opuntia::is_grown(under) {
+            return false;
+        }
+        let stacked = (1..OPUNTIA_TALLEST)
+            .take_while(|dy| world.block(at.0, at.1 - dy, at.2).is_some_and(|b| block_kind(b) == BLOCK_CACTUS))
+            .count() as i32;
+        if stacked >= OPUNTIA_TALLEST - 1 {
+            return false;
+        }
+    }
+    let mut stand = 0;
+    for dy in -1..=1 {
+        for dz in -KIN_REACH..=KIN_REACH {
+            for dx in -KIN_REACH..=KIN_REACH {
+                stand += usize::from(
+                    world.block(at.0 + dx, at.1 + dy, at.2 + dz).is_some_and(|b| block_kind(b) == BLOCK_CACTUS),
+                );
+            }
+        }
+    }
+    stand < OPUNTIA_STAND
+}
+
 /// Whether this is something a player put there.
 ///
 /// **Anything that is not the world's own ground, water, wood or growth.**
@@ -1685,6 +1748,9 @@ fn is_built(id: BlockId) -> bool {
             | BLOCK_BIRCH_LOG
             | primitive_shared::types::BLOCK_FIR_LOG
             | primitive_shared::types::BLOCK_SAXAUL_LOG
+            // A prickly pear is the desert's own growth, not a build: called
+            // one, it refused every pad it dropped beside itself.
+            | primitive_shared::types::BLOCK_CACTUS
     )
 }
 
@@ -1748,6 +1814,16 @@ fn frost_takes_the_berries(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) ->
         BLOCK_BILBERRY => BLOCK_BILBERRY_BARE,
         BLOCK_STRAWBERRY => BLOCK_STRAWBERRY_BARE,
         primitive_shared::types::BLOCK_CLOUDBERRY => primitive_shared::types::BLOCK_CLOUDBERRY_BARE,
+        // ...and a prickly pear's fruit, and its flowers: a frost takes both,
+        // and the clump stands bare until a hot spell flowers it again.
+        primitive_shared::types::BLOCK_CACTUS
+            if matches!(
+                primitive_shared::opuntia::stage(world.block(at.0, at.1, at.2)?),
+                Some(primitive_shared::opuntia::Stage::Flowering | primitive_shared::opuntia::Stage::Fruiting)
+            ) =>
+        {
+            primitive_shared::opuntia::at_stage(primitive_shared::opuntia::Stage::Grown)
+        }
         // **Not the dog rose.** Its hips hang on through the frost -- they
         // are sweeter after one -- and that is the whole of what the bush is
         // for: the one fruit a winter walk can still find
@@ -3392,5 +3468,126 @@ mod tests {
             growth.step(&early, &EvenSoil, MOWN_REGROW_SECONDS * 0.05, 64);
         }
         assert!(is_mown(early.get(turf.0, turf.1, turf.2)), "a mown meadow grew back in half its wait");
+    }
+
+    // ---- the prickly pear ----
+
+    fn world_with_a_prickly_pear(stage: primitive_shared::opuntia::Stage) -> TestWorld {
+        let world = TestWorld::default();
+        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_SAND);
+        world.put(AT.0, AT.1, AT.2, primitive_shared::opuntia::at_stage(stage));
+        world
+    }
+
+    fn opuntia_here(world: &TestWorld) -> Option<primitive_shared::opuntia::Stage> {
+        primitive_shared::opuntia::stage(here(world))
+    }
+
+    #[test]
+    fn a_planted_pad_grows_a_pad_at_a_time_in_warm_air_and_waits_out_the_cool() {
+        use primitive_shared::opuntia::{Stage, PAD_GROWS_C};
+        // **A pad a player sets in the sand becomes a clump** -- the whole of
+        // how a stand is made -- a pad per wait, in warm air only: a cool
+        // spell stops the clock and does not kill it.
+        let world = world_with_a_prickly_pear(Stage::Cutting);
+        let air = Air::at(PAD_GROWS_C - 3.0);
+        let mut growth = Growth::seeded(41);
+        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 3.0);
+        assert_eq!(opuntia_here(&world), Some(Stage::Cutting), "a pad grew in air too cool for it");
+        assert_eq!(growth.ripening(), 1, "the cool took the pad off the clock");
+        air.0.set(PAD_GROWS_C + 2.0);
+        for want in [Stage::Pair, Stage::Young, Stage::Grown] {
+            grow_for(&mut growth, &world, &air, REGROW_SECONDS * 1.3);
+            assert_eq!(opuntia_here(&world), Some(want), "the pad did not grow its next pad in a wait");
+        }
+    }
+
+    #[test]
+    fn a_grown_clump_flowers_and_fruits_only_in_the_heat_and_stops_at_its_fruit() {
+        use primitive_shared::opuntia::{Stage, FLOWERS_C, PAD_GROWS_C};
+        // Warm enough to grow pads, not to flower: a temperate summer's day.
+        let world = world_with_a_prickly_pear(Stage::Grown);
+        let air = Air::at(PAD_GROWS_C + 4.0);
+        let mut growth = Growth::seeded(42);
+        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 4.0);
+        assert_eq!(opuntia_here(&world), Some(Stage::Grown), "a clump flowered out of season");
+        // The desert's summer.
+        air.0.set(FLOWERS_C + 6.0);
+        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 1.3);
+        assert_eq!(opuntia_here(&world), Some(Stage::Flowering), "the heat did not flower the clump");
+        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 1.3);
+        assert_eq!(opuntia_here(&world), Some(Stage::Fruiting), "the flowers did not set fruit");
+        // ...and a clump in fruit waits to be picked: nothing further, and off
+        // the clock.
+        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 6.0);
+        assert_eq!(opuntia_here(&world), Some(Stage::Fruiting), "a clump grew past its fruit");
+        assert_eq!(growth.ripening(), 0, "a clump in fruit is still on the clock");
+    }
+
+    #[test]
+    fn a_frost_takes_a_clumps_fruit_and_leaves_the_clump_standing() {
+        use primitive_shared::opuntia::Stage;
+        for stage in [Stage::Flowering, Stage::Fruiting] {
+            let world = world_with_a_prickly_pear(stage);
+            assert!(frost_takes_the_berries(&world, &Air::at(FROST_C - 2.0), AT).is_some(), "{stage:?} came through a frost");
+            assert_eq!(opuntia_here(&world), Some(Stage::Grown), "the frost took more than the fruit");
+        }
+        let bare = world_with_a_prickly_pear(Stage::Grown);
+        assert!(frost_takes_the_berries(&bare, &Air::at(FROST_C - 2.0), AT).is_none());
+        assert_eq!(opuntia_here(&bare), Some(Stage::Grown), "a frost killed a clump");
+    }
+
+    #[test]
+    fn a_grown_clump_drops_pads_into_a_stand_no_taller_than_three_and_no_thicker_than_five() {
+        use primitive_shared::opuntia::{at_stage, is_grown, Stage};
+        use primitive_shared::types::BLOCK_CACTUS;
+        // A desert floor of sand round a grown clump, asked to drop a pad
+        // many more times than the sampler would ever ask it: it spreads, as
+        // a clump does, and stops at a stand.
+        let world = TestWorld::default();
+        for dz in -4..=4 {
+            for dx in -4..=4 {
+                world.put(AT.0 + dx, AT.1 - 1, AT.2 + dz, BLOCK_SAND);
+            }
+        }
+        world.put(AT.0, AT.1, AT.2, at_stage(Stage::Grown));
+        let mut growth = Growth::seeded(43);
+        let dropped = (0..4000).filter_map(|_| growth.spread(&world, &EvenSoil, AT)).count();
+        assert!(dropped > 0, "a grown clump never dropped a pad");
+        let mut stand = 0;
+        for dy in -1..=3 {
+            for dz in -4..=4 {
+                for dx in -4..=4 {
+                    let b = world.get(AT.0 + dx, AT.1 + dy, AT.2 + dz);
+                    if block_kind(b) != BLOCK_CACTUS {
+                        continue;
+                    }
+                    stand += 1;
+                    let under = world.get(AT.0 + dx, AT.1 + dy - 1, AT.2 + dz);
+                    assert!(primitive_shared::types::can_grow_on(b, under), "a pad rooted on {under:#x}, which does not hold it");
+                    assert!(
+                        block_kind(under) != BLOCK_CACTUS || is_grown(under),
+                        "a pad rooted on a clump that is still growing"
+                    );
+                }
+            }
+        }
+        assert!(stand <= OPUNTIA_STAND, "a stand of {stand} cells, where a clump stops at {OPUNTIA_STAND}");
+
+        // ...and a stand already as tall as a stand grows puts nothing on top.
+        let tall = TestWorld::default();
+        tall.put(AT.0, AT.1 - 1, AT.2, BLOCK_SAND);
+        for dy in 0..OPUNTIA_TALLEST {
+            tall.put(AT.0, AT.1 + dy, AT.2, at_stage(Stage::Grown));
+        }
+        let top = (AT.0, AT.1 + OPUNTIA_TALLEST - 1, AT.2);
+        for _ in 0..4000 {
+            growth.spread(&tall, &EvenSoil, top);
+        }
+        assert_eq!(
+            block_kind(tall.get(AT.0, AT.1 + OPUNTIA_TALLEST, AT.2)),
+            BLOCK_AIR,
+            "a stand grew a cell taller than {OPUNTIA_TALLEST}"
+        );
     }
 }

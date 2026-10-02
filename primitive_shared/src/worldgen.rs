@@ -2351,11 +2351,18 @@ impl Biome {
         }
     }
 
-    /// One cactus per this many columns. Desert only: a cactus anywhere
-    /// else is a joke the world only gets to make once.
+    /// One stand of prickly pear per this many columns (`opuntia`).
+    ///
+    /// **The desert, and the dry savanna thinly.** An opuntia is a plant of
+    /// dry ground and hot summers, and on the savanna's sandy soil it stands
+    /// among the dry grass -- rarer than in the erg, so the fruit is a reason
+    /// to go on into the desert rather than the thing that makes the
+    /// savanna enough. Anywhere wetter or colder a cactus is a joke the world
+    /// only gets to make once.
     fn cactus_spacing(self) -> Option<u32> {
         match self {
             Biome::Desert => Some(55),
+            Biome::Savanna => Some(160),
             _ => None,
         }
     }
@@ -6870,15 +6877,37 @@ impl WorldGen {
                         && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xCAC7)).is_multiple_of(spacing.max(4))
                         && !(biome == Biome::Desert && self.sand_sea(gx, gz) > planet::SAND_BARE)
                     {
-                        let tall =
-                            1 + (hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xC0C0)) % 3) as i32;
+                        // **A stand of grown clumps, one to three cells**, each
+                        // on the crown of the one under it -- the column's
+                        // heights, so a world generated before the opuntia and
+                        // one after stand the same number of cells. Half are
+                        // one clump; the top of a taller stand is a pad or two
+                        // still growing, the way a stand adds to itself
+                        // (`opuntia`). Never in flower or fruit: that is the
+                        // season's to give, and a world generated in winter
+                        // with fruit on it would be a summer nobody had.
+                        let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xC0C0));
+                        let tall = match roll % 6 {
+                            0..=2 => 1,
+                            3 | 4 => 2,
+                            _ => 3,
+                        };
                         for step in 0..tall {
                             let y = above + step;
                             let index = Chunk::index(lx as usize, y as usize, lz as usize);
                             if blocks[index] != BLOCK_AIR {
                                 break;
                             }
-                            blocks[index] = BLOCK_CACTUS;
+                            let growing = step == tall - 1 && tall > 1 && (roll / 6).is_multiple_of(2);
+                            blocks[index] = if growing {
+                                crate::opuntia::at_stage(if (roll / 12).is_multiple_of(2) {
+                                    crate::opuntia::Stage::Pair
+                                } else {
+                                    crate::opuntia::Stage::Young
+                                })
+                            } else {
+                                BLOCK_CACTUS
+                            };
                         }
                         continue;
                     }
@@ -17166,7 +17195,9 @@ mod tests {
                     for z in 0..CHUNK_SIZE_Z {
                         for x in 0..CHUNK_SIZE_X {
                             let block = chunk.get(x, y, z);
-                            if !crate::types::is_cross(block) && block != BLOCK_CACTUS {
+                            // By kind: a stand's top is a clump still growing,
+                            // a variant of its own (`opuntia::Stage`).
+                            if !crate::types::is_cross(block) && crate::types::block_kind(block) != BLOCK_CACTUS {
                                 continue;
                             }
                             assert!(y > 0, "a plant grew out of the world's floor");
@@ -17225,6 +17256,52 @@ mod tests {
             }
         }
         assert_eq!(in_the_meadow, 0, "a cactus on meadow ground");
+    }
+
+    #[test]
+    fn a_deserts_prickly_pears_stand_in_clumps_on_sand_never_floating_and_never_out_of_season() {
+        // **What the generator lays is what the plant could have grown**: a
+        // stand of one to three clumps, each on sand or on the clump under it
+        // (`types::can_grow_on`, which the collapse also asks -- a clump the
+        // generator floated would fall the moment anything touched it), and
+        // no flower or fruit, which are the season's to give
+        // (`opuntia::grows_above_c`) and a world made in winter must not have.
+        use crate::opuntia::{stage, Stage};
+        let desert = world_for(7, Biome::Desert);
+        let mut clumps = 0;
+        for chunk in chunks_in(&desert, Biome::Desert, 12) {
+            for y in 1..CHUNK_SIZE_Y - 3 {
+                for z in 0..CHUNK_SIZE_Z {
+                    for x in 0..CHUNK_SIZE_X {
+                        let block = chunk.get(x, y, z);
+                        if crate::types::block_kind(block) != BLOCK_CACTUS {
+                            continue;
+                        }
+                        clumps += 1;
+                        let under = chunk.get(x, y - 1, z);
+                        assert!(crate::types::can_grow_on(block, under), "a prickly pear on {}", crate::types::block_name(under));
+                        assert!(
+                            matches!(stage(block), Some(Stage::Grown | Stage::Pair | Stage::Young)),
+                            "the generator laid {:?}",
+                            stage(block)
+                        );
+                        let stand = (y.saturating_sub(3)..=y)
+                            .rev()
+                            .take_while(|&yy| crate::types::block_kind(chunk.get(x, yy, z)) == BLOCK_CACTUS)
+                            .count();
+                        assert!(stand <= 3, "a stand {stand} cells tall");
+                        if crate::types::block_kind(under) != BLOCK_CACTUS {
+                            assert!(
+                                crate::ground::as_common(under) == crate::types::BLOCK_SAND,
+                                "the foot of a desert stand is on {}",
+                                crate::types::block_name(under)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(clumps > 0, "a dozen desert chunks and not one prickly pear");
     }
 
     #[test]

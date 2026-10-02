@@ -31,31 +31,40 @@ fn chunks_round(gen: &WorldGen) -> i32 {
 /// were taken off the tree before any of it was written -- three chunks of
 /// each older scale in each of the three zones `an_old_worlds_new_chunks_are_
 /// the_old_generators_to_the_block` does not cover.
+///
+/// **The dry belt's first two prints were taken again for the prickly pear**
+/// (`opuntia`), which changed what the generator puts on the sand: a stand's
+/// height, a growing pad on top of a tall one, and a stand on the savanna's
+/// sandy soil. The tropics and the north did not move, nor did the dry
+/// belt's third chunk -- the cacti are all that moved.
 #[test]
 fn the_planet_moves_no_older_worlds_ground_in_any_zone() {
     let chunks = [(0, 0), (7, -11), (-300, 41)];
     let held: [(Scale, Zone, [u64; 3]); 9] = [
         (Scale::Regional, Zone::Tropics, [0xf8a4df6958c42ada, 0x9110379792d68c83, 0xc9b8683a8d45b653]),
-        (Scale::Regional, Zone::DryBelt, [0x616c5d912c1c4b11, 0x687c65baeded47dc, 0x4161ccd3bfdd0c2c]),
+        (Scale::Regional, Zone::DryBelt, [0x86a058edc5311601, 0x69e3fe00bd33fa75, 0x4161ccd3bfdd0c2c]),
         (Scale::Regional, Zone::North, [0x621a01cf5545fbb6, 0x09a4220881aa25cf, 0xee27ede8d6395d36]),
         (Scale::Earth, Zone::Tropics, [0xd4477c8368bdc438, 0xf855776ce6d63860, 0xd893f4a3f239c3c2]),
-        (Scale::Earth, Zone::DryBelt, [0x82a8883480d4c121, 0xc27a33a13c587471, 0x4899b650b6bea702]),
+        (Scale::Earth, Zone::DryBelt, [0x2ea6eb609c53891c, 0x867bb88394c571f5, 0x4899b650b6bea702]),
         (Scale::Earth, Zone::North, [0x0cfae14d90b3c74e, 0x0b68361f60349d98, 0x1ee51442aa16989c]),
         (Scale::Landforms, Zone::Tropics, [0x67602c29b4adf7a3, 0x551229b70fb7ac0e, 0x467bc5e6ddade0cc]),
-        (Scale::Landforms, Zone::DryBelt, [0xc2460fa6b9444250, 0x89a6e79314228746, 0x7178cd14c4e7b3d3]),
+        (Scale::Landforms, Zone::DryBelt, [0xdbec8d9338d063c1, 0x46aa11c9448cd69a, 0x7178cd14c4e7b3d3]),
         (Scale::Landforms, Zone::North, [0x830e0244a5362c51, 0xd2a033d2f18928b1, 0xaaf356a944a4d5da]),
     ];
+    // Every print that moved, all at once: a content change that moves
+    // several (the prickly pear moved the dry belt's) is read in one run.
+    let mut moved = Vec::new();
     for (scale, zone, prints) in held {
         let gen = WorldGen::with_scale(4242, Preset::Normal, zone, scale);
         assert_eq!(gen.circumference(), None, "{scale:?} grew a lap");
         for (&(x, z), print) in chunks.iter().zip(prints) {
-            assert_eq!(
-                fingerprint(&gen.generate_chunk(ChunkPos::new(x, z))),
-                print,
-                "{scale:?} {zone:?} chunk {x},{z} is not the ground it was"
-            );
+            let now = fingerprint(&gen.generate_chunk(ChunkPos::new(x, z)));
+            if now != print {
+                moved.push(format!("{scale:?} {zone:?} chunk {x},{z}: held {print:#018x}, now {now:#018x}"));
+            }
         }
     }
+    assert!(moved.is_empty(), "ground that is not the ground it was:\n  {}", moved.join("\n  "));
 }
 
 /// The planet-frame rows a test walks the seam at: one at each of a spread

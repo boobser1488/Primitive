@@ -63,6 +63,7 @@ pub mod discovery;
 pub mod downed;
 pub mod drought;
 pub mod dripstone;
+pub mod opuntia;
 pub mod spikes;
 pub mod equipment;
 pub mod ferment;

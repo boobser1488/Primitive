@@ -686,3 +686,190 @@ fn a_generated_hive_on_its_tree() {
         println!("wrote hive_{n}_{tag}.png");
     }
 }
+
+/// **A desert's cacti where a player meets them**: the cactus nearest the
+/// middle of the widest desert near the dry-belt world's zero, from seven
+/// steps south at a standing player's eye with the reporting player's lens,
+/// and then from four sides at two steps. Written for the prickly pear,
+/// and written against nothing but the cactus's id, so the binary from
+/// before the opuntia photographs the column from the same places.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=before \
+///     cargo test -p primitive_client --lib a_desert_of_cacti -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a desert's cacti"]
+fn a_desert_of_cacti() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let dry = WorldGen::with_scale(1337, Preset::Normal, Zone::DryBelt, Scale::Planet);
+    let at = find(&dry, Biome::Desert).expect("no desert near the dry belt's zero");
+    let chunks = generate(&dry, at);
+    let side = 2 * HALF + 1;
+    let origin = chunks[0].pos;
+    let block = |gx: i32, y: usize, gz: i32| -> BlockId {
+        let (cx, cz) = (gx.div_euclid(16) - origin.x, gz.div_euclid(16) - origin.z);
+        if !(0..side).contains(&cx) || !(0..side).contains(&cz) || y >= CHUNK_SIZE_Y {
+            return BLOCK_AIR;
+        }
+        chunks[(cz * side + cx) as usize].blocks[Chunk::index(gx.rem_euclid(16) as usize, y, gz.rem_euclid(16) as usize)]
+    };
+    const CACTUS: BlockId = 13;
+    let middle = chunks[chunks.len() / 2].pos;
+    let (mx, mz) = (middle.x * 16 + 8, middle.z * 16 + 8);
+    let mut feet = Vec::new();
+    for gz in mz - 40..mz + 40 {
+        for gx in mx - 40..mx + 40 {
+            for y in 1..CHUNK_SIZE_Y {
+                if block_kind(block(gx, y, gz)) == CACTUS && block_kind(block(gx, y - 1, gz)) != CACTUS {
+                    feet.push((gx, y, gz));
+                }
+            }
+        }
+    }
+    feet.sort_by_key(|&(x, _, z)| (x - mx).abs() + (z - mz).abs());
+    let Some(&(cx, cy, cz)) = feet.first() else {
+        println!("not one cactus in the desert at {at:?}");
+        return;
+    };
+    let tall = (cy..CHUNK_SIZE_Y).take_while(|&y| block_kind(block(cx, y, cz)) == CACTUS).count();
+    println!("[{tag}] desert at {at:?}: {} stands of cactus; the nearest at {:?}, {tall} cells", feet.len(), (cx, cy, cz));
+    let meshed = meshes(&textures, &dry, &chunks, Season::Summer);
+    let ground_under = |gx: i32, gz: i32| -> f32 {
+        (1..CHUNK_SIZE_Y)
+            .rev()
+            .find(|&y| {
+                let b = block(gx, y, gz);
+                b != BLOCK_AIR && !is_cross(b) && !is_flat(b) && block_kind(b) != CACTUS
+            })
+            .map_or(cy as f32, |y| y as f32 + 1.0)
+    };
+    let target = Vec3::new(cx as f32 + 0.5, cy as f32 + 0.6 * tall as f32, cz as f32 + 0.5);
+    let shoot = |eye: Vec3, yaw: f32, pitch: f32, fov: f32, view: (u32, u32)| {
+        let mut camera = Camera::new(eye.as_dvec3(), view.0 as f32 / view.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = fov.to_radians();
+        let sky = Sky::new(0.45, 900.0);
+        super::offscreen_repro::draw_scene(device, queue, &textures, &settings, &camera, &sky, &meshed, view, &shader, None, None, false, settings.msaa)
+    };
+    // From where a player walking up to it stands: seven steps south.
+    let eye = Vec3::new(target.x, ground_under(cx, cz + 7) + 1.62, cz as f32 + 7.5);
+    let pitch = ((target.y - eye.y) / 7.0).atan().to_degrees();
+    let wide = shoot(eye, -90.0, pitch, settings.fov_degrees, SIZE);
+    wide.save(format!("{out}/desert_cacti_{tag}.png")).expect("write png");
+    println!("wrote desert_cacti_{tag}.png");
+    // ...and from four sides at two and a half steps, through a loupe.
+    const VIEW: (u32, u32) = (640, 360);
+    let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+    for (i, yaw) in [-90.0f32, 0.0, 90.0, 180.0].into_iter().enumerate() {
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        let back = 1.6 + 0.6 * tall as f32;
+        let eye = target - Vec3::new(cos, 0.0, sin) * back + Vec3::new(0.0, 0.5, 0.0);
+        let frame = shoot(eye, yaw, -12.0, 50.0, VIEW);
+        image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+    }
+    sheet.save(format!("{out}/desert_cactus_sides_{tag}.png")).expect("write png");
+    println!("wrote desert_cactus_sides_{tag}.png");
+}
+
+/// **Every stage of a prickly pear, alone on sand, from four sides** -- a
+/// cutting, two pads, three, a grown clump, in flower, in fruit, and a stand
+/// of three clumps -- and the whole row from a standing player's eye. The
+/// close-ups of the opuntia (`primitive_shared::opuntia`): the pads on the
+/// texel grid, joined at their edges, the flowers and the fruit on the rims.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=after \
+///     cargo test -p primitive_client --lib every_stage_of_a_prickly_pear -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs every stage of a prickly pear"]
+fn every_stage_of_a_prickly_pear() {
+    use primitive_shared::opuntia::{at_stage, Stage};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let generator = WorldGen::with_scale(1337, Preset::Normal, Zone::DryBelt, Scale::Planet);
+    // A lawn turned to sand: the ground a prickly pear stands on.
+    let sand = |mut chunks: Vec<Chunk>| {
+        for chunk in &mut chunks {
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    chunk.blocks[Chunk::index(x, 2, z)] = primitive_shared::types::BLOCK_SAND;
+                }
+            }
+        }
+        chunks
+    };
+    let shoot = |meshed: &[(ChunkPos, MeshBuffers)], eye: Vec3, yaw: f32, pitch: f32, fov: f32, view: (u32, u32)| {
+        let mut camera = Camera::new(eye.as_dvec3(), view.0 as f32 / view.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = fov.to_radians();
+        let sky = Sky::new(0.45, 900.0);
+        super::offscreen_repro::draw_scene(device, queue, &textures, &settings, &camera, &sky, meshed, view, &shader, None, None, false, settings.msaa)
+    };
+    let stages: [(&str, &[BlockId]); 7] = [
+        ("cutting", &[at_stage(Stage::Cutting)]),
+        ("pair", &[at_stage(Stage::Pair)]),
+        ("young", &[at_stage(Stage::Young)]),
+        ("grown", &[at_stage(Stage::Grown)]),
+        ("flowering", &[at_stage(Stage::Flowering)]),
+        ("fruiting", &[at_stage(Stage::Fruiting)]),
+        ("stand", &[at_stage(Stage::Grown), at_stage(Stage::Fruiting), at_stage(Stage::Young)]),
+    ];
+    // The row, from where a player walking up to it stands.
+    let mut row = sand(lawn(&[]));
+    let middle = row.iter_mut().find(|c| c.pos == ChunkPos::new(0, 0)).expect("middle chunk");
+    for (i, (_, cells)) in stages.iter().enumerate() {
+        for (dy, &cell) in cells.iter().enumerate() {
+            middle.blocks[Chunk::index(1 + 2 * i, 3 + dy, 8)] = cell;
+        }
+    }
+    let meshed = meshes(&textures, &generator, &row, Season::Summer);
+    shoot(&meshed, Vec3::new(7.5, 4.8, 13.0), -90.0, -12.0, settings.fov_degrees, SIZE)
+        .save(format!("{out}/opuntia_row_{tag}.png"))
+        .expect("write png");
+    println!("wrote opuntia_row_{tag}.png");
+    // ...and each alone, walked round at a step and a half through a loupe.
+    const VIEW: (u32, u32) = (640, 360);
+    for (name, cells) in stages {
+        let mut chunks = sand(lawn(&[]));
+        let middle = chunks.iter_mut().find(|c| c.pos == ChunkPos::new(0, 0)).expect("middle chunk");
+        for (dy, &cell) in cells.iter().enumerate() {
+            middle.blocks[Chunk::index(8, 3 + dy, 8)] = cell;
+        }
+        let meshed = meshes(&textures, &generator, &chunks, Season::Summer);
+        let tall = cells.len() as f32;
+        let target = Vec3::new(8.5, 3.0 + 0.5 * tall, 8.5);
+        let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+        for (i, yaw) in [-90.0f32, 0.0, 90.0, 180.0].into_iter().enumerate() {
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            let back = 1.2 + 1.0 * tall;
+            let eye = target - Vec3::new(cos, 0.0, sin) * back + Vec3::new(0.0, 0.6, 0.0);
+            let frame = shoot(&meshed, eye, yaw, -18.0, 50.0, VIEW);
+            image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+        }
+        sheet.save(format!("{out}/opuntia_{name}_{tag}.png")).expect("write png");
+        println!("wrote opuntia_{name}_{tag}.png");
+    }
+}
