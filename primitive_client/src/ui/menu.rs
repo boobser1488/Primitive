@@ -8414,7 +8414,9 @@ mod tests {
         // said the landforms' one word, eleven letters more -- with the
         // walk round it on the line under the form. No row moved; the
         // words in one did.
-        ("world_form", 1968, 10295989005060016543, 14186169145955202643),
+        // ...and the die at the end of the name box (`Action::RollName`), the
+        // seed row's twin: one button more, and the box narrower.
+        ("world_form", 2022, 10095226850879878775, 4005597838852576179),
         // The rename form: the new-world form with four rows taken out,
         // laid out by the same `FormRows` so its box dodges a phone's
         // keyboard the same way. New, so there is nothing for it to
@@ -8523,7 +8525,9 @@ mod tests {
         // Colour only, here and on `failed`: `widgets::TEXT_BAD` is a
         // coral now, because the old red measured 1.7:1 on a menu panel.
         ("confirm", 450, 15266355557631834072, 14706216186102587939),
-        ("connecting", 156, 3188982485829401401, 4459260551965797891),
+        // ...and a tip under CANCEL (`ui::tips`), the load's one line of
+        // advice.
+        ("connecting", 1926, 3029980091945766251, 8237077067330096579),
         ("failed", 324, 9000926687394646930, 126400074752713907),
         ];
 

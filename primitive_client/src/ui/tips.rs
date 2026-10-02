@@ -78,6 +78,12 @@ pub fn index_at(seconds: f64) -> u64 {
 /// read off, so a load that starts in the menu and ends in the world goes on
 /// with the tip it was showing rather than starting again.
 pub fn clock() -> f64 {
+    // A test's screens are drawn at the first tip, always: a golden
+    // fingerprint of the connecting screen taken at whatever second the
+    // test binary had reached would be a different screen every run.
+    if cfg!(test) {
+        return 0.0;
+    }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
