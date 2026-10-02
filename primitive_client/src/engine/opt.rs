@@ -46,6 +46,7 @@
 //! | `PRIMITIVE_OPT_DEPTH16=1` | a 16-bit depth buffer instead of a 32-bit float one |
 //! | `PRIMITIVE_OPT_CHEAP_LIGHT=1` | the light's arithmetic, ablated; its varyings still read |
 //! | `PRIMITIVE_OPT_BLOCK_SHADE=1` | the blocks' own shade on (or `=0` off) whatever the settings say |
+//! | `PRIMITIVE_OPT_GROUND=1` | the ground's own large-scale variation on (or `=0` off) whatever the settings say |
 //!
 //! The last three change nothing about how the game draws -- they are the
 //! three settings the frame is most sensitive to, made reachable without a
@@ -335,7 +336,7 @@ pub fn mip_bias() -> f32 {
 /// does nothing: one list means one test
 /// (`the_shader_still_carries_every_line_a_switch_replaces`) covers all of
 /// them.
-const SWITCH_LINES: [&str; 7] = [
+const SWITCH_LINES: [&str; 8] = [
     "const MIP_BIAS: f32 = 0.0;",
     "const SKIP_TEXTURE: bool = false;",
     "const SKIP_MOTTLE: bool = false;",
@@ -343,6 +344,7 @@ const SWITCH_LINES: [&str; 7] = [
     "const SKIP_FOG: bool = false;",
     "const DECAL_SCALE: f32 = 1.0;",
     "const CHEAP_LIGHT: bool = false;",
+    "const GROUND_LOOK: bool = true;",
 ];
 
 /// The line in `shader.wgsl` the bias replaces.
@@ -373,6 +375,9 @@ pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str
         // substituted the same way because the answer has to be a constant
         // in the shader either way. See `block_shade`.
         (!block_shade(), SWITCH_LINES[2], "const SKIP_MOTTLE: bool = true;"),
+        // ...and the ground's variation, the second thing a player owns
+        // here, for the same reason. See `ground_variation`.
+        (!ground_variation(), SWITCH_LINES[7], "const GROUND_LOOK: bool = false;"),
     ] {
         if on {
             out = rewrite(out, line, replacement);
@@ -645,6 +650,37 @@ pub fn set_block_shade(on: bool) -> bool {
     block_shade() != before
 }
 
+/// **Whether the open ground wears its own variation** -- the lush and dry
+/// patches, the clover and the thin turf of `ground_variation` in
+/// shader.wgsl. The second thing in this module the player owns, and it
+/// works exactly as `block_shade` does: the settings hand it over, it is a
+/// constant compiled into the shader, and `GraphicsState::set_ground_
+/// variation` rebuilds the pipelines when it moves.
+///
+/// `PRIMITIVE_OPT_GROUND=1` turns it on and `=0` off whatever the settings
+/// say -- on a phone, where it is off until a device has priced it, that is
+/// the only way to see and time it without a hand on the screen.
+pub fn ground_variation() -> bool {
+    match *GROUND_OVERRIDE.get_or_init(|| tristate("PRIMITIVE_OPT_GROUND")) {
+        Some(forced) => forced,
+        None => GROUND.load(std::sync::atomic::Ordering::Relaxed),
+    }
+}
+
+/// What `PRIMITIVE_OPT_GROUND` says, if it says anything.
+static GROUND_OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+
+/// What the settings say, until they say otherwise. See `BLOCK_SHADE`.
+static GROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(!cfg!(target_os = "android"));
+
+/// Hands the setting over, and says whether the shader would come out
+/// different. See `set_block_shade`.
+pub fn set_ground_variation(on: bool) -> bool {
+    let before = ground_variation();
+    GROUND.store(on, std::sync::atomic::Ordering::Relaxed);
+    ground_variation() != before
+}
+
 /// **A 16-bit depth buffer in place of the 32-bit float one.**
 ///
 /// Colour and depth are 8 bytes a pixel of tile memory on a tile-based
@@ -738,6 +774,9 @@ pub fn announce() {
         // needs whichever of the two this run was.
         (!block_shade(), "block-shade off"),
         (block_shade() && cfg!(target_os = "android"), "block-shade on"),
+        // Said either way, for the reason the shade is.
+        (!ground_variation(), "ground off"),
+        (ground_variation() && cfg!(target_os = "android"), "ground on"),
     ] {
         if set {
             on.push(name.into());
@@ -776,10 +815,15 @@ mod tests {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
         let source = include_str!("shader.wgsl");
         for line in SWITCH_LINES {
-            let flipped = line
-                .replace("bool = false", "bool = true")
-                .replace("f32 = 1.0", "f32 = 32.0")
-                .replace("f32 = 0.0", "f32 = -0.5");
+            // A switch that is on in the file (`GROUND_LOOK`, a setting
+            // that ships on) flips the other way.
+            let flipped = if line.contains("bool = true") {
+                line.replace("bool = true", "bool = false")
+            } else {
+                line.replace("bool = false", "bool = true")
+                    .replace("f32 = 1.0", "f32 = 32.0")
+                    .replace("f32 = 0.0", "f32 = -0.5")
+            };
             assert_ne!(flipped, line, "{line:?} has no other value to take");
             let text = source.replacen(line, &flipped, 1);
             for arrays in [1u32, 4] {
