@@ -2924,6 +2924,16 @@ impl GraphicsState {
         }
     }
 
+    /// Turns the ground's own variation on or off, the same way and for the
+    /// same reason as the blocks' shade: it is a constant in the shader
+    /// (`engine::opt::ground_variation`), so a player with it off pays for
+    /// none of it.
+    pub fn set_ground_variation(&mut self, on: bool) {
+        if crate::engine::opt::set_ground_variation(on) {
+            self.rebuild_look();
+        }
+    }
+
     /// The shaders and every pipeline made from them, built again.
     ///
     /// Out of line because two settings now ask for it and a second copy
@@ -10361,6 +10371,17 @@ pub(crate) mod offscreen_repro {
             let plain = [base + 3, base, base + 1, base + 1, base + 2, base + 3];
             let six: &[u32] = if range.len() == 6 { &indices[range] } else { &plain };
             let corners: [Vertex; 4] = std::array::from_fn(|k| vertices[base as usize + k]);
+            // **A model's box is passed through as it is.** It carries a
+            // place in its picture rather than a count of cells
+            // (`FINE_UV_BIT`), it was never merged, and read as cells its
+            // coordinate is noise -- the lip of a cut of turf
+            // (`mesh::TurfLip`) came out of here as slivers across the field.
+            if corners[0].uv & crate::engine::mesh::FINE_UV_BIT != 0 {
+                let piece = out_v.len() as u32;
+                out_v.extend_from_slice(&corners);
+                out_i.extend(six.iter().map(|i| piece + (i - base)));
+                continue;
+            }
             let u_of = |v: &Vertex| v.uv & UV_MASK;
             let v_of = |v: &Vertex| (v.uv >> V_SHIFT) & UV_MASK;
             let width = corners.iter().map(u_of).max().unwrap_or(1).max(1);
@@ -15148,6 +15169,18 @@ pub(crate) mod offscreen_repro {
         };
         let textures = TextureManager::load(device, queue, assets, settings.anisotropy)
             .expect("textures load");
+        // **Without the lips of the cuts** (`mesh::TurfLip`), and the reason
+        // is what this reads rather than what the lips are. A lip stands a
+        // sixteenth proud of the brow, so the bank's silhouette has an
+        // overhang in it, and under an overhang the sky narrows to a wedge
+        // that tapers below a pixel: a few pixels with some sky in them that
+        // the walk out to the frame's edge cannot reach, which this counts as
+        // a crack and is not one. A lip cannot open a crack -- it is a box
+        // that overlaps the meadow by `BITE` rather than meeting it edge to
+        // edge -- and the one real hole it made, the square between two lips
+        // at an outside corner, is closed (`push_turf_lip`) and was found by
+        // this test before the lips were taken out of it.
+        crate::engine::mesh::NO_TURF_LIPS.with(|cell| cell.set(true));
         let (chunks, span, seat) = stepped_bank(false, false);
         let world = primitive_shared::worldgen::WorldGen::new(0);
         let mut light = primitive_shared::lighting::LightMap::new();
@@ -18055,7 +18088,7 @@ pub(crate) mod offscreen_repro {
     /// by a `discard`, which is the whole of what a leaf texture's
     /// alpha is for.
     #[allow(clippy::too_many_arguments)]
-    fn draw_terrain_as(
+    pub(crate) fn draw_terrain_as(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         textures: &TextureManager,
@@ -21008,7 +21041,7 @@ mod lighting_tools {
     /// the sky. Each replacement is asserted to find its text, so a shader
     /// edit that moves one fails the tool rather than timing Balanced
     /// twice under two names.
-    const ABLATIONS: [(&str, usize, &str, &str); 6] = [
+    const ABLATIONS: [(&str, usize, &str, &str); 7] = [
         ("without-shoulder", 0, "color = shoulder(color);", "color = color;"),
         ("without-fog-glow", 0, "if (LIGHTING >= 1u && t > 0.0) {", "if (false && t > 0.0) {"),
         ("without-split", 0, "if (LIGHTING >= 1u) {\n        let skylit", "if (false) {\n        let skylit"),
@@ -21020,6 +21053,10 @@ mod lighting_tools {
         // `what_a_jump_does_to_a_distant_plane` reads the boiling of a far
         // plain against. See `MOTTLE_ABLATION`.
         ("without-mottle", 0, "const BLOCK_VARIATION: f32 = 0.055;", "const BLOCK_VARIATION: f32 = 0.0;"),
+        // The ground's own variation compiled out, as the setting does it
+        // (`engine::opt::ground_variation`): what the lush and dry patches,
+        // the clover and the small mottle cost a frame of open ground.
+        ("without-ground", 0, "const GROUND_LOOK: bool = true;", "const GROUND_LOOK: bool = false;"),
     ];
 
     /// Which entry of [`ABLATIONS`] takes the blocks' own shade out.
@@ -24519,6 +24556,13 @@ mod look_repro;
 #[path = "terrain_repro.rs"]
 mod terrain_repro;
 
+/// The ground's own variation held to the world: the same at forty million
+/// blocks as at the same place in its period, and one field across the seams
+/// of chunks and quads. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "ground_repro.rs"]
+mod ground_repro;
+
 /// The planet photographed: the horizon's curve, the dunes, the ice, the
 /// date line and the overview from above, and what the curve costs. A child
 /// for the reason `lod_repro` is.
@@ -24754,6 +24798,12 @@ mod lean_to_repro;
 #[cfg(test)]
 #[path = "hive_repro.rs"]
 mod hive_repro;
+
+/// Every animal from the same angles, and the lean into a turn, through the
+/// real shader. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "animal_repro.rs"]
+mod animal_repro;
 
 /// **A raft on a lake with two people aboard**, through the game's own
 /// pipelines: the chunk mesher's lake and shore, the water through the

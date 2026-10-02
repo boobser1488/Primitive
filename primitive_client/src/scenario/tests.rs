@@ -1053,7 +1053,12 @@ fn turf_is_mown_then_peels_to_earth_and_the_earth_comes_away_in_quarters() {
                 s.input.breaking = true;
             }
             seen.push(now);
-            tops.push(s.drawn_bounds(cell, cell).map(|(_, hi)| hi[1]));
+            // Not once the cell is air: what is drawn in it then is the lips
+            // of the turf round the hole (`mesh::TurfLip`), a sixteenth
+            // proud of each new cut, and their top is the meadow's.
+            if now != t::BLOCK_AIR {
+                tops.push(s.drawn_bounds(cell, cell).map(|(_, hi)| hi[1]));
+            }
             // Keep looking at what is left of it as it sinks.
             s.look_at(glam::DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.2, cell.2 as f64 + 0.5));
         }

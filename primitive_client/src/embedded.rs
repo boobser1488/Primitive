@@ -1273,7 +1273,6 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("wild/hare_alarm_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_alarm_2.ogg"))),
     ("wild/hare_death_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_1.ogg"))),
     ("wild/hare_death_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_2.ogg"))),
-    ("wild/hare_death_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_3.ogg"))),
     ("wild/hare_hurt_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_1.ogg"))),
     ("wild/hare_hurt_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_2.ogg"))),
     ("wild/hare_hurt_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_3.ogg"))),
