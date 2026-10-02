@@ -515,12 +515,32 @@ mod tests {
         );
         let layout = widgets::Layout::for_screen(2712.0 / 1220.0, 1.5);
         let mut tapped = 0;
-        for screen in [Screen::CreatingWorld, Screen::Editing(None), Screen::Settings] {
+        for screen in [
+            Screen::CreatingWorld,
+            Screen::Editing(None),
+            Screen::Settings,
+            Screen::ServerPassword { index: 0, wrong: false },
+            Screen::ServerForm,
+        ] {
             let mut menu = Menu::new(ServerList::default());
             let mut chat = Chat::new();
             menu.screen = screen.clone();
             if matches!(screen, Screen::Settings) {
                 menu.begin_username_edit("player".into());
+            }
+            // A server's window with two boxes on it: a name and a
+            // password, the shape of every login there is.
+            if matches!(screen, Screen::ServerForm) {
+                use primitive_shared::form::{FormElement, InputKind};
+                menu.receive_form(&primitive_shared::protocol::ServerMessage::OpenForm {
+                    id: "login".into(),
+                    title: "Sign in".into(),
+                    elements: vec![
+                        FormElement::Input { label: "Name".into(), kind: InputKind::Plain, value: String::new(), max_chars: 20 },
+                        FormElement::Input { label: "Password".into(), kind: InputKind::Secret, value: String::new(), max_chars: 20 },
+                        FormElement::Button { label: "Enter".into() },
+                    ],
+                });
             }
             let ctx = MenuContext {
                 version: "test",
@@ -547,6 +567,13 @@ mod tests {
                     Field::Name => menu.name_input.set_text(filled),
                     Field::Address => menu.address_input.set_text(filled),
                     Field::Seed => menu.seed_input.set_text(filled),
+                    Field::Password => menu.password_input.set_text(filled),
+                    Field::Form(index) => menu
+                        .server_form
+                        .as_mut()
+                        .and_then(|form| form.text_mut(index))
+                        .expect("a box the window drew")
+                        .set_text(filled),
                 }
                 menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
                 let mut out = Vec::new();
@@ -578,9 +605,11 @@ mod tests {
                 tapped += 1;
             }
         }
-        // Two on the world form, two on the server form, one on the
-        // settings row. A field that stops being reachable by finger is
-        // a field a phone cannot fill in.
-        assert_eq!(tapped, 5, "the forms offer a different set of fields now");
+        // Two on the world form, three on the server form (its password
+        // since the door), one on the settings row, one on the screen that
+        // asks for the server's password and two on a server's own window.
+        // A field that stops being reachable by finger is a field a phone
+        // cannot fill in.
+        assert_eq!(tapped, 9, "the forms offer a different set of fields now");
     }
 }

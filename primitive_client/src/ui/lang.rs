@@ -1100,6 +1100,27 @@ pub enum Msg {
     /// The act button with no role yet -- the layout editor, where the one
     /// button stands for both. See `settings::Emits::Act`.
     ThumbAct,
+    // ---- the planets: the size of the world, and the curve of it ----
+    /// The new-world form's scale row on a planet of each size. See
+    /// `worldgen::PlanetSize`.
+    PlanetSmall,
+    PlanetMedium,
+    PlanetLarge,
+    PlanetEarth,
+    /// ...and the line under it: how long the walk round the equator is,
+    /// held to the size by `every_planet_says_how_long_the_walk_round_it_is`.
+    PlanetSmallHelp,
+    PlanetMediumHelp,
+    PlanetLargeHelp,
+    PlanetEarthHelp,
+    /// The landforms on the plane, which their old line called a planet.
+    ScaleEndless,
+    ScaleEndlessHelp,
+    /// The settings row for the horizon's curve, and its two steps past
+    /// OFF. See `engine::curvature::Curvature`.
+    Curvature,
+    CurvatureAsIs,
+    CurvatureStrong,
     /// The finger's bar under a sealed jug: break the seal.
     Unseal,
     // ---- the ground moving on its own (`upheaval::Frequency`) ----
@@ -1111,6 +1132,30 @@ pub enum Msg {
     GroundStillHelp,
     GroundRareHelp,
     GroundLifelikeHelp,
+    // ---- the door: the sealed connection, passwords, a server's windows ----
+    /// The band under a server window's title, before the server's name:
+    /// this window is the server's and not the game's. See
+    /// `ui::server_form`.
+    ServerWindowBadge,
+    /// The server password box on the add/edit server form.
+    ServerPassword,
+    ServerPasswordHint,
+    /// The screen that asks for it, and what it says.
+    AskServerPassword,
+    ServerAsksPassword,
+    ServerPasswordWrong,
+    /// Its two ways in: once, or kept in `keyring.toml`.
+    EnterOnce,
+    EnterAndRemember,
+    /// The screen shown when a server's key is not the one remembered.
+    KeyChangedTitle,
+    KeyChangedWhy,
+    KeyWas,
+    KeyNow,
+    TrustNewKey,
+    /// Why the server sent the player away at its door.
+    NotVerified,
+    TooManyAttempts,
 }
 
 /// One line of interface text, in every language at once.
@@ -2029,6 +2074,20 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
+    // The planets. See `worldgen::PlanetSize` and `engine::curvature`.
+    Line { msg: Msg::PlanetSmall,  en: "PLANET: SMALL",  simple: "SMALL PLANET",  ru: "ПЛАНЕТА: МАЛАЯ",   pl: "PLANETA: MAŁA" },
+    Line { msg: Msg::PlanetMedium, en: "PLANET: MEDIUM", simple: "MIDDLE PLANET", ru: "ПЛАНЕТА: СРЕДНЯЯ", pl: "PLANETA: ŚREDNIA" },
+    Line { msg: Msg::PlanetLarge,  en: "PLANET: LARGE",  simple: "BIG PLANET",    ru: "ПЛАНЕТА: БОЛЬШАЯ", pl: "PLANETA: DUŻA" },
+    Line { msg: Msg::PlanetEarth,  en: "PLANET: THE EARTH 1:1", simple: "AS BIG AS THE EARTH", ru: "ПЛАНЕТА: ЗЕМЛЯ 1:1", pl: "PLANETA: ZIEMIA 1:1" },
+    Line { msg: Msg::PlanetSmallHelp, en: "about 4 hours on foot round the equator without a stop: every climate within a day's walk", simple: "you can walk all the way round in about 4 hours, and every kind of weather is close", ru: "около 4 часов пешком вокруг экватора без остановки: все пояса климата в дне ходьбы", pl: "około 4 godzin pieszo dookoła równika bez postoju: każdy klimat w dzień marszu" },
+    Line { msg: Msg::PlanetMediumHelp, en: "about a day and a half on foot round the equator without a stop", simple: "about a day and a half of walking to go all the way round", ru: "около полутора суток пешком вокруг экватора без остановки", pl: "około półtorej doby pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::PlanetLargeHelp, en: "about 11 days on foot round the equator without a stop", simple: "about 11 days of walking to go all the way round", ru: "около 11 суток пешком вокруг экватора без остановки", pl: "około 11 dób pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::PlanetEarthHelp, en: "the Earth's own size: about 108 days on foot round the equator without a stop", simple: "as big as the real Earth: about 108 days of walking to go all the way round", ru: "размер настоящей Земли: около 108 суток пешком вокруг экватора без остановки", pl: "rozmiar prawdziwej Ziemi: około 108 dób pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::ScaleEndless, en: "ENDLESS LAND", simple: "LAND WITH NO END", ru: "БЕСКРАЙНЯЯ ЗЕМЛЯ", pl: "ZIEMIA BEZ KRAŃCA" },
+    Line { msg: Msg::ScaleEndlessHelp, en: "the same country on a plane that never closes -- for a world begun before the planets", simple: "the same land, but it goes on for ever and never comes round", ru: "та же страна на плоскости без края -- для мира, начатого до планет", pl: "ten sam kraj na płaszczyźnie bez końca -- dla świata sprzed planet" },
+    Line { msg: Msg::Curvature,    en: "CURVE OF THE HORIZON", simple: "ROUND HORIZON", ru: "КРИВИЗНА ГОРИЗОНТА", pl: "KRZYWIZNA HORYZONTU" },
+    Line { msg: Msg::CurvatureAsIs, en: "AS IT IS",     simple: "TRUE",       ru: "КАК ЕСТЬ", pl: "JAK JEST" },
+    Line { msg: Msg::CurvatureStrong, en: "STRONGER",   simple: "MORE",       ru: "СИЛЬНЕЕ",  pl: "MOCNIEJ" },
     // The cache and the seal. See `cache` and `seal`.
     Line { msg: Msg::Unseal, en: "OPEN", simple: "OPEN", ru: "ВСКРЫТЬ", pl: "OTWÓRZ" },
     Line { msg: Msg::Notice(Notice::NothingToSeal), en: "there is nothing in the jug to seal", simple: "the jug is empty - nothing to seal", ru: "в кувшине нечего запечатывать", pl: "w dzbanie nie ma czego pieczętować" },
@@ -2050,6 +2109,22 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::DroughtBites), en: "drought: the grass is yellowing, a field with no water near it will die, shallow water is going down", simple: "drought - fields with no water die, grass and fire burn fast", ru: "засуха: трава желтеет, поле без воды рядом погибнет, мелкая вода уходит", pl: "susza: trawa żółknie, pole bez wody w pobliżu zginie, płytka woda opada" },
     Line { msg: Msg::Notice(Notice::DroughtBroke), en: "the drought has broken", simple: "the drought is over", ru: "засуха кончилась", pl: "susza się skończyła" },
     Line { msg: Msg::Notice(Notice::CacheGoesInAHole), en: "a cache goes into a hole: earth or stone under it and on all four sides", simple: "dig a hole first - one block deep, closed on all four sides", ru: "тайник кладут в ямку: чтобы снизу и со всех четырёх сторон была земля или камень", pl: "skrytkę kładzie się do dołka: ziemia lub kamień pod spodem i ze wszystkich czterech stron" },
+    // The door. See `ui::server_form` and `net::trust`.
+    Line { msg: Msg::ServerWindowBadge, en: "window from the server, not the game", simple: "this window comes from the server, not the game", ru: "окно сервера, а не игры", pl: "okno serwera, nie gry" },
+    Line { msg: Msg::ServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },
+    Line { msg: Msg::ServerPasswordHint, en: "only if the server has one", simple: "only if the server asks for one", ru: "только если сервер его просит", pl: "tylko jeśli serwer go wymaga" },
+    Line { msg: Msg::AskServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },
+    Line { msg: Msg::ServerAsksPassword, en: "this server asks for a password", simple: "this server wants a password before you can join", ru: "этот сервер просит пароль", pl: "ten serwer prosi o hasło" },
+    Line { msg: Msg::ServerPasswordWrong, en: "that is not this server's password", simple: "that password is wrong", ru: "пароль не подошёл", pl: "to nie jest hasło tego serwera" },
+    Line { msg: Msg::EnterOnce, en: "ENTER", simple: "JOIN", ru: "ВОЙТИ", pl: "WEJDŹ" },
+    Line { msg: Msg::EnterAndRemember, en: "ENTER, REMEMBER", simple: "JOIN, REMEMBER IT", ru: "ВОЙТИ И ЗАПОМНИТЬ", pl: "WEJDŹ I ZAPAMIĘTAJ" },
+    Line { msg: Msg::KeyChangedTitle, en: "SERVER KEY CHANGED", simple: "THIS SERVER LOOKS DIFFERENT", ru: "КЛЮЧ СЕРВЕРА СМЕНИЛСЯ", pl: "KLUCZ SERWERA SIĘ ZMIENIŁ" },
+    Line { msg: Msg::KeyChangedWhy, en: "Another computer may be pretending to be this server. Trust the new key only if the server's owner says they changed it.", simple: "This may not be the same server. Say yes only if the server's owner told you they changed it.", ru: "Возможно, другой компьютер выдаёт себя за этот сервер. Доверяйте новому ключу, только если владелец сервера сказал, что сменил его.", pl: "Inny komputer może podszywać się pod ten serwer. Zaufaj nowemu kluczowi tylko, jeśli właściciel serwera mówi, że go zmienił." },
+    Line { msg: Msg::KeyWas, en: "remembered", simple: "before", ru: "был", pl: "zapamiętany" },
+    Line { msg: Msg::KeyNow, en: "now", simple: "now", ru: "сейчас", pl: "teraz" },
+    Line { msg: Msg::TrustNewKey, en: "TRUST NEW KEY", simple: "TRUST IT", ru: "ДОВЕРЯТЬ", pl: "UFAJ" },
+    Line { msg: Msg::NotVerified, en: "the server did not let you in: its sign-in window was not answered", simple: "the server did not let you in", ru: "сервер не впустил: окно входа осталось без ответа", pl: "serwer nie wpuścił: okno logowania zostało bez odpowiedzi" },
+    Line { msg: Msg::TooManyAttempts, en: "too many wrong passwords; try again in", simple: "too many wrong passwords; wait and try again in", ru: "слишком много неверных паролей; попробуйте снова через", pl: "za dużo błędnych haseł; spróbuj ponownie za" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as

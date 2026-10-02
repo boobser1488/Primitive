@@ -69,6 +69,30 @@ noise = "0.8"
 # `primitive_modapi::manifest` for why not TOML.
 libloading = "0.8"
 ron = "0.8"
+# The connection's encryption: the Noise protocol framework, one pattern
+# (`Noise_NX_25519_ChaChaPoly_BLAKE2s`), pure Rust. See
+# `primitive_shared::secure` for why Noise and not TLS.
+#
+# **Not the default features**, and the reason is one word in snow's
+# manifest: its `std` feature names `ring/std` without a `?`, which turns
+# `ring` -- C and assembly, built by a C compiler for every target --
+# into a dependency of a crate that never calls it. On a phone that is a
+# second cross-compiler in the build for nothing. The four pieces named
+# here are the whole of the one pattern the game speaks.
+snow = { version = "0.10", default-features = false, features = [
+    "use-chacha20poly1305",
+    "use-blake2",
+    "use-curve25519",
+    "use-getrandom",
+] }
+# A server key's fingerprint and a device key's stored hash. The same
+# BLAKE2s snow already carries, so no second hash function is linked.
+blake2 = { version = "0.10", default-features = false }
+# Fresh randomness for keys, salts and device keys -- the version snow
+# already links, so the graph carries one.
+getrandom = "0.3"
+# Passwords, hashed with argon2id. See `primitive_server::logic::credentials`.
+argon2 = "0.5"
 
 # Release builds are what players get, so they are tuned for the game
 # rather than for build time: one codegen unit and fat LTO across the

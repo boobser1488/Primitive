@@ -220,8 +220,11 @@ fn faults(patch: &Patch) -> Vec<String> {
 }
 
 /// **Nothing the generator grows, hangs or lays floats, stands on what cannot
-/// hold it, or stands on what was built**, in two chunks of every biome a
-/// player walks, each judged with its neighbours.
+/// hold it, or stands on what was built**, in a chunk of every biome a player
+/// walks, each judged with its neighbours -- and in one more of the five
+/// biomes most of a world is, on a planet, which is what a world made now is
+/// (`Scale::Planet`). One of each and not more: each sample is nine chunks
+/// made, and the test was a quarter of an hour of the suite at two.
 #[test]
 fn nothing_the_generator_grows_or_hangs_floats_or_stands_on_what_cannot_hold_it() {
     use Biome::*;
@@ -229,15 +232,22 @@ fn nothing_the_generator_grows_or_hangs_floats_or_stands_on_what_cannot_hold_it(
     let mut all = Vec::new();
     for biome in [Plains, Forest, BirchForest, Taiga, Swamp, Bog, Tundra, Steppe, Savanna, Desert, Hills, River, Mountains, Beach, DeadForest] {
         let gen = super::tests::world_for(4242, biome);
-        for centre in places(&gen, biome, 2) {
-            let patch = Patch::around(&gen, centre);
-            seen += 1;
-            for fault in faults(&patch) {
-                all.push(format!("{}: {fault}", biome.name()));
+        let planet = WorldGen::with_scale(4242, Preset::Normal, Zone::Temperate, Scale::Planet);
+        let on_the_planet = matches!(biome, Plains | Forest | Taiga | Steppe | Desert);
+        for (gen, want, label) in [(&gen, 1, "landforms"), (&planet, usize::from(on_the_planet), "planet")] {
+            if want == 0 {
+                continue;
+            }
+            for centre in places(gen, biome, want) {
+                let patch = Patch::around(gen, centre);
+                seen += 1;
+                for fault in faults(&patch) {
+                    all.push(format!("{label} {}: {fault}", biome.name()));
+                }
             }
         }
     }
-    assert!(seen >= 20, "only {seen} samples found");
+    assert!(seen >= 15, "only {seen} samples found");
     assert!(all.is_empty(), "{} faults, the first of them:\n{}", all.len(), all.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
 }
 

@@ -263,8 +263,16 @@ fn lawn(rows: &[&[&str]]) -> Vec<Chunk> {
 fn place(blocks: &mut [BlockId], x: usize, y: usize, z: usize, plant: BlockId) {
     if block_name(plant) == "planter" {
         blocks[Chunk::index(x, y, z)] = plant;
-        if let Some(fern) = named("bilberry") {
-            blocks[Chunk::index(x, y + 1, z)] = fern;
+        if let Some(flower) = named("poppy") {
+            blocks[Chunk::index(x, y + 1, z)] = flower;
+        }
+        return;
+    }
+    // A bine hangs from a leaf: three cells of it under one, off the ground.
+    if block_name(plant) == "hop" {
+        blocks[Chunk::index(x, y + 4, z)] = primitive_shared::types::BLOCK_LEAVES;
+        for dy in 1..4 {
+            blocks[Chunk::index(x, y + dy, z)] = plant;
         }
         return;
     }
@@ -305,6 +313,12 @@ fn what_the_plants_look_like() {
     let temperate = WorldGen::with_zone(1337, Preset::Normal, Zone::Temperate);
     let dry = WorldGen::with_zone(1337, Preset::Normal, Zone::DryBelt);
 
+    // **One frame thrown away first**: the first scene drawn paid for the
+    // pipelines and the atlas's first touch, and its pass timing came out ten
+    // times the rest.
+    let warm = meshes(&textures, &temperate, &lawn(&[&["fern"]]), Season::Summer);
+    let _ = draw(&warm, Vec3::new(8.0, 5.0, 12.0), -90.0, -20.0);
+
     let north = WorldGen::with_zone(1337, Preset::Normal, Zone::North);
     let scenes: [(&str, &[&WorldGen], Biome, bool, bool); 10] = [
         ("meadow", &[&temperate], Biome::Plains, false, false),
@@ -341,8 +355,8 @@ fn what_the_plants_look_like() {
     // Every plant up close: the old shapes and the new ones side by side.
     let rows: [&[&str]; 3] = [
         &["tall_grass", "high_grass", "fern", "bracken", "cattail", "fireweed", "yarrow", "thistle"],
-        &["heather", "bilberry", "berry_bush", "rosehip_bush", "wormwood", "juniper", "camelthorn", "planter"],
-        &["horsetail", "meadowsweet", "bluebell", "poppy", "cloudberry", "hop", "nettle", "flower"],
+        &["heather", "bilberry", "berry_bush", "rosehip_bush", "wormwood", "camelthorn", "planter", "forest_moss"],
+        &["horsetail", "bluebell", "poppy", "cornflower", "cloudberry", "hop", "nettle", "flower"],
     ];
     let plants = lawn(&rows);
     let meshed = meshes(&textures, &temperate, &plants, Season::Summer);

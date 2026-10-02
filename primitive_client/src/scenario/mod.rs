@@ -146,6 +146,10 @@ mod tests;
 // server seeing the same blow. See `combat_tests`.
 #[cfg(test)]
 mod combat_tests;
+// The planet's date line: a walk, a throw and a ride over it, and two
+// players either side of it. See `planet_tests`.
+#[cfg(test)]
+mod planet_tests;
 // The cache in the ground and the sealed jug, between two players. See
 // `cache_tests`.
 #[cfg(test)]
@@ -154,6 +158,10 @@ mod cache_tests;
 // `ground_tests`.
 #[cfg(test)]
 mod ground_tests;
+// The door: two people on phones, each with a password, and one of them
+// typing the other's name. See `door_tests`.
+#[cfg(test)]
+mod door_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -429,9 +437,17 @@ impl Scenario {
             let server = primitive_server::start(settings, options)
                 .await
                 .expect("the server did not start");
-            let connection = network::connect(&server.address().to_string(), "scenario")
-                .await
-                .expect("the server refused the scenario");
+            // Sealed, as every connection is, and trusting exactly the key
+            // of the server it just started -- the way a singleplayer
+            // world is joined (`spawn_singleplayer`).
+            let connection = network::connect(
+                &server.address().to_string(),
+                &network::Login::named("scenario"),
+                network::Trust::Exactly(server.public_key()),
+                None,
+            )
+            .await
+            .expect("the server refused the scenario");
             (server, connection)
         });
         Self::connected(
@@ -469,7 +485,12 @@ impl Scenario {
             .expect("runtime");
         let address = server.address().to_string();
         let connection = runtime
-            .block_on(network::connect(&address, name))
+            .block_on(network::connect(
+                &address,
+                &network::Login::named(name),
+                network::Trust::Exactly(server.public_key()),
+                None,
+            ))
             .expect("the server refused the second player");
         // **The guest joins the world's clock, not a new one.** Its
         // frames are the same frames; a second counter starting at zero
@@ -487,6 +508,22 @@ impl Scenario {
         clock: std::sync::Arc<WorldClock>,
     ) -> Self {
         let welcome = connection.welcome;
+        let mut connection_handle = connection.handle;
+        // **The date line, as the game learns it**: from a generator built
+        // off the `Welcome`, as `lib.rs` builds its own (`NetworkHandle::wrap`).
+        // Only for a planet -- a plane's wrap is the identity, and building a
+        // generator here would be a second landing search in every scenario
+        // for nothing.
+        if let Some(size) = welcome.planet {
+            connection_handle.wrap = primitive_shared::worldgen::WorldGen::with_planet(
+                welcome.world_seed,
+                welcome.preset,
+                welcome.zone,
+                welcome.scale,
+                size,
+            )
+            .wrap();
+        }
         let spawn = DVec3::new(welcome.spawn.0, welcome.spawn.1, welcome.spawn.2);
         let settings = ClientSettings::default();
         let player = Player::new(spawn, settings.move_speed);
@@ -497,7 +534,7 @@ impl Scenario {
             runtime,
             server: Some(server),
             name: name.to_string(),
-            net: connection.handle,
+            net: connection_handle,
             welcome,
             chunks: ChunkManager::new(RENDER_DISTANCE),
             light: LightMap::new(),
@@ -1164,13 +1201,21 @@ impl Scenario {
     /// The arms of `drain_network` a scenario reads. See the module note.
     fn drain(&mut self) {
         while let Ok(incoming) = self.net.to_game.try_recv() {
+            // Moved to the copies beside the player as `drain_network` moves
+            // them (`primitive_shared::wrap`): a scenario that walks over the
+            // date line has to see what the game sees there.
             let message = match incoming {
-                network::Incoming::Chunk(chunk) => {
+                network::Incoming::Chunk(mut chunk) => {
+                    let near = (self.player.position.x.floor() as i32).div_euclid(primitive_shared::types::CHUNK_SIZE_X as i32);
+                    chunk.pos.x = self.net.wrap.near_chunk(chunk.pos.x, near);
                     self.explored.note_chunk(chunk.pos);
                     self.chunks.insert(*chunk);
                     continue;
                 }
-                network::Incoming::Message(message) => message,
+                network::Incoming::Message(mut message) => {
+                    message.unwrap_near(self.net.wrap, self.player.position.x);
+                    message
+                }
             };
             match &message {
                 ServerMessage::BlockUpdate(change) => self.apply(*change),

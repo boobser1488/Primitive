@@ -36,7 +36,10 @@
 //!
 //! For `features::wild_plant`'s reason: an older world's new chunks come out
 //! of the generator it was made with, to the block
-//! (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`).
+//! (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`). A
+//! planet is drawn by the landforms, and every column is hashed round its
+//! lap (`wrap_x`), so a meadow does not change at the seam where the world
+//! closes on itself.
 //!
 //! ## Rejected
 //!
@@ -134,7 +137,7 @@ fn litter_wood(leaves: BlockId) -> usize {
 impl WorldGen {
     /// Whether this world grows the third round at all. See the module note.
     pub(super) fn grows_third_round(&self) -> bool {
-        self.scale == Scale::Landforms
+        self.scale.landformed()
     }
 
     /// **A third round plant for a column**, or `None`: the four of open
@@ -151,6 +154,7 @@ impl WorldGen {
         if !self.grows_third_round() {
             return None;
         }
+        let gx = self.wrap_x(gx);
         if shaded {
             let spacing = moss_spacing(biome)?;
             return (can_grow_on(BLOCK_FOREST_MOSS, ground)
@@ -192,6 +196,7 @@ impl WorldGen {
         if !matches!(biome, Biome::Plains | Biome::Hills | Biome::Forest | Biome::BirchForest | Biome::River | Biome::Swamp) {
             return false;
         }
+        let gx = self.wrap_x(gx);
         let seed = self.seed.wrapping_add(0x4196_0000);
         let uncut = hash2(gx.div_euclid(PATCH), gz.div_euclid(PATCH), seed ^ 0x0C07).is_multiple_of(UNCUT_SHARE);
         let spacing = if uncut { UNCUT_SPACING } else { STRAY_SPACING };
@@ -204,7 +209,7 @@ impl WorldGen {
         self.grows_third_round()
             && !shaded
             && matches!(biome, Biome::Plains | Biome::Hills | Biome::Forest | Biome::BirchForest | Biome::Swamp)
-            && hash2(gx, gz, self.seed.wrapping_add(0x2DF7_0000)).is_multiple_of(SECOND_TUFT_SPACING)
+            && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x2DF7_0000)).is_multiple_of(SECOND_TUFT_SPACING)
     }
 
     /// **The litter under a crown of `crown`**: the wood's own -- needles
@@ -215,7 +220,7 @@ impl WorldGen {
             return None;
         }
         let litter = in_wood(BLOCK_LEAF_LITTER, litter_wood(crown));
-        (can_grow_on(litter, ground) && hash2(gx, gz, self.seed.wrapping_add(0x001E_AF11)).is_multiple_of(2))
+        (can_grow_on(litter, ground) && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x001E_AF11)).is_multiple_of(2))
             .then_some(litter)
     }
 
@@ -228,7 +233,7 @@ impl WorldGen {
         if !self.grows_third_round() || !matches!(biome, Biome::Forest | Biome::BirchForest | Biome::Swamp) {
             return;
         }
-        let roll = hash2(gx, gz, self.seed.wrapping_add(0x4090_0000));
+        let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x4090_0000));
         if !roll.is_multiple_of(5) {
             return;
         }

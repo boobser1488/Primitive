@@ -382,8 +382,13 @@ impl Items {
     pub fn step(&mut self, world: &World, dt: f32, now: Instant) {
         let mut any_moving = false;
         let wind = self.wind;
+        // Back into the world's range after the move, as the animals are:
+        // an item or a tumbleweed that rolled over the date line lies at the
+        // west end of it (`primitive_shared::wrap`). The identity on a plane.
+        let wrap = world.wrap();
         for item in &mut self.items {
             step_one(item, world, dt, wind);
+            item.position.0 = wrap.wrap(item.position.0);
             any_moving |= !item.resting;
         }
         // A world of settled piles is the common case, and rebuilding

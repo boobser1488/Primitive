@@ -40,6 +40,7 @@ pub mod map_screen;
 pub mod menu;
 pub mod names;
 pub mod recipe_book;
+pub mod server_form;
 pub mod sleep;
 pub mod split_bar;
 pub mod station_screen;

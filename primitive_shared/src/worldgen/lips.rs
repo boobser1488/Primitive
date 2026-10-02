@@ -179,7 +179,7 @@
 //! made whole and every feature kept on its step (`the_landforms_draw_the_
 //! ground_they_drew_before_they_were_made_cheaper`).
 
-use super::{Column, ColumnCache, Scale, WorldGen, FEATURE_MARGIN};
+use super::{Column, ColumnCache, WorldGen, FEATURE_MARGIN};
 use crate::dig::{self, SLICES};
 use crate::ground::{self, Form};
 use crate::types::{
@@ -346,9 +346,9 @@ impl WorldGen {
         if EVEN_LIPS.with(std::cell::Cell::get) {
             return (1.0, 0.0);
         }
-        let field = super::fbm(&self.grain_noise, f64::from(gx) + 911.0, f64::from(gz) - 4_127.0, BEND_FREQUENCY, 2);
+        let field = self.fbm(&self.grain_noise, f64::from(gx) + 911.0, f64::from(gz) - 4_127.0, BEND_FREQUENCY, 2);
         let bend = (BEND * (field * 3.0).clamp(-1.0, 1.0)).exp2();
-        let roll = super::hash2(gx, gz, self.seed.wrapping_add(0x11B5)) & 0xFFFF;
+        let roll = super::hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x11B5)) & 0xFFFF;
         let jitter = (f64::from(roll) / 65_535.0 * 2.0 - 1.0) * JITTER;
         (bend, jitter)
     }
@@ -421,7 +421,7 @@ impl WorldGen {
     /// Lowers the top block at the edge of every gentle rise in the chunk.
     /// See the module note.
     pub(super) fn lay_lips(&self, blocks: &mut [BlockId], columns: &ColumnCache, origin_x: i32, origin_z: i32) {
-        if self.scale != Scale::Landforms {
+        if !self.scale.landformed() {
             return;
         }
         #[cfg(test)]

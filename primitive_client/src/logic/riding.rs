@@ -980,7 +980,9 @@ mod tests {
 
         impl Client {
             pub fn join(runtime: &tokio::runtime::Runtime, address: &str, name: &str) -> Self {
-                let connection = runtime.block_on(network::connect(address, name)).expect("connect");
+                let connection = runtime
+                    .block_on(network::connect(address, &network::Login::named(name), network::Trust::Remembered(None), None))
+                    .expect("connect");
                 let welcome = connection.welcome;
                 let mut entities = Entities::default();
                 entities.set_tick_rate(welcome.tick_rate_hz);

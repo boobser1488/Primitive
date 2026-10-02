@@ -263,6 +263,12 @@ fn an_old_worlds_new_chunks_are_the_old_generators_to_the_block() {
 /// exactly the plants' prints, which is how the two changes were told apart
 /// when they met in one merge.
 ///
+/// **All eight taken again when the third round came** (`flora`): high
+/// grass, the tuft's second roll, the litter of the wood overhead, moss,
+/// hop, and the five plants of the empty countries. All decoration on the
+/// columns the ground cover rolls for; the Regional and Earth prints above
+/// did not move.
+///
 /// **And held twice when the country got its places** -- the tors, the
 /// combes and the river terraces (`landforms`, "What makes a place a place").
 /// With them off (`PLACES_OFF`) all eight are the numbers they were before,
@@ -274,14 +280,14 @@ fn an_old_worlds_new_chunks_are_the_old_generators_to_the_block() {
 #[test]
 fn the_landforms_draw_the_ground_they_drew_before_they_were_made_cheaper() {
     let before_places: [((i32, i32), u64); 8] = [
-        ((0, 0), 0xe082_1f40_a51d_abf1),
-        ((5, -3), 0xaf82_5fc2_b1cb_867f),
-        ((-40, 90), 0xb49a_0dbe_b0b5_760e),
-        ((313, -77), 0xcd7a_cc7b_c6ed_1b47),
-        ((-1875, -1875), 0x2712_ef67_eff9_605b),
-        ((-1868, -1872), 0x3655_b833_aca0_b0a9),
-        ((-1864, -1864), 0xcd58_ff9d_03e6_df63),
-        ((-1873, -1866), 0x38a7_9737_6768_0261),
+        ((0, 0), 0x20d6_091c_a2b9_bf28),
+        ((5, -3), 0x9b64_2691_9aeb_3539),
+        ((-40, 90), 0xdd91_5a2d_6aff_488e),
+        ((313, -77), 0xf573_534a_cb48_cb25),
+        ((-1875, -1875), 0x6f66_2032_283e_9a23),
+        ((-1868, -1872), 0x2aba_fea6_c7ef_bd43),
+        ((-1864, -1864), 0xa081_ad12_37f9_bf41),
+        ((-1873, -1866), 0x7f8e_06ad_b42e_3b1b),
     ];
     let with_places: [((i32, i32), u64); 8] = WITH_PLACES;
     let gen = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Landforms);
@@ -305,14 +311,14 @@ fn the_landforms_draw_the_ground_they_drew_before_they_were_made_cheaper() {
 /// The eight prints of `the_landforms_draw_the_ground_they_drew_before_they_
 /// were_made_cheaper` with the places in them.
 const WITH_PLACES: [((i32, i32), u64); 8] = [
-    ((0, 0), 0xe082_1f40_a51d_abf1),
-    ((5, -3), 0xaf82_5fc2_b1cb_867f),
-    ((-40, 90), 0xb49a_0dbe_b0b5_760e),
-    ((313, -77), 0xcd7a_cc7b_c6ed_1b47),
-    ((-1875, -1875), 0x2712_ef67_eff9_605b),
-    ((-1868, -1872), 0x8c4d_4c71_c0b8_41f4),
-    ((-1864, -1864), 0x937d_049a_31e5_3055),
-    ((-1873, -1866), 0x9c4f_b5d0_0d95_2b00),
+    ((0, 0), 0x20d6_091c_a2b9_bf28),
+    ((5, -3), 0x9b64_2691_9aeb_3539),
+    ((-40, 90), 0xdd91_5a2d_6aff_488e),
+    ((313, -77), 0xf573_534a_cb48_cb25),
+    ((-1875, -1875), 0x6f66_2032_283e_9a23),
+    ((-1868, -1872), 0x3348_18a7_c9db_9906),
+    ((-1864, -1864), 0xd41d_c613_e50d_e29f),
+    ((-1873, -1866), 0xffd4_e5e3_afb5_a1ae),
 ];
 
 /// **The lips are laid the same every time**: the chunks above, as they are
@@ -350,10 +356,13 @@ fn the_landforms_lay_the_same_lips_every_time() {
         // ...and all four once more where the wild plants met the places in
         // one merge: the plants stand on the lips as the tufts do
         // (`features::wild_plant`), so a print holds both.
-        ((0, 0), 0x1e78_3a9f_6b6b_c8e1),
-        ((5, -3), 0x1834_a3eb_4720_358f),
-        ((-1875, -1875), 0x76c4_859b_f1d8_3a0e),
-        ((-1868, -1872), 0x0ecd_e178_14da_9fec),
+        //
+        // ...and all four again for the third round of the ground cover
+        // (`flora`), which stands on the lips as the rest does.
+        ((0, 0), 0x4086_678f_bfc3_c470),
+        ((5, -3), 0x6bf5_a756_3aad_b8d1),
+        ((-1875, -1875), 0x51dd_a3ca_f0c8_011a),
+        ((-1868, -1872), 0x69aa_c0a3_9710_2daa),
     ];
     let gen = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Landforms);
     for ((x, z), print) in held {
@@ -671,7 +680,12 @@ fn what_the_landforms_cost_a_chunk() {
     // ...and once more with the clay's two rules off (`worldgen::CLAY_OFF`),
     // which is what the alluvial bed and the deep parting cost, measured in
     // the same binary as the ground with them in it.
-    let mut spent = [[0f64; 2]; 7];
+    // ...and the planet, twice: the small one and the Earth-sized one, the
+    // same landforms over a lapped noise, with the climate's belts, the rain
+    // shadow and the sand seas on top. The chunks are the same numbers, so
+    // the ground under them is a different country -- what is timed is the
+    // generator's arithmetic, not one hillside against itself.
+    let mut spent = [[0f64; 2]; 9];
     for _round in 0..5 {
         for (index, (scale, lips, stepped, clay, (places, even))) in [
             (Scale::Earth, true, false, true, (true, false)),
@@ -681,6 +695,8 @@ fn what_the_landforms_cost_a_chunk() {
             (Scale::Landforms, true, false, false, (true, false)),
             (Scale::Landforms, true, false, true, (false, false)),
             (Scale::Landforms, true, false, true, (true, true)),
+            (Scale::Planet, true, false, true, (true, false)),
+            (Scale::Planet, true, false, true, (true, false)),
         ]
         .into_iter()
         .enumerate()
@@ -692,7 +708,8 @@ fn what_the_landforms_cost_a_chunk() {
                     super::CLAY_OFF.with(|off| off.set(!clay));
                     super::PLACES_OFF.with(|off| off.set(!places));
                     super::lips::EVEN_LIPS.with(|e| e.set(even));
-                    let gen = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, scale);
+                    let size = if index == 7 { PlanetSize::Small } else { PlanetSize::Earth };
+                    let gen = WorldGen::with_planet(1337, Preset::Normal, Zone::Temperate, scale, size);
                     let clock = Instant::now();
                     for dz in 0..12 {
                         for dx in 0..12 {
@@ -707,9 +724,9 @@ fn what_the_landforms_cost_a_chunk() {
             }
         }
     }
-    for (index, name) in ["earth", "landforms", "no lips", "stepped", "no clay", "no places", "even lips"].iter().enumerate() {
+    for (index, name) in ["earth", "landforms", "no lips", "stepped", "no clay", "no places", "even lips", "small planet", "earth planet"].iter().enumerate() {
         println!(
-            "{name:>9}: {:.2} ms a chunk round the origin, {:.2} ms in hill country",
+            "{name:>12}: {:.2} ms a chunk round the origin, {:.2} ms in hill country",
             spent[index][0] * 1000.0 / (5.0 * 144.0),
             spent[index][1] * 1000.0 / (5.0 * 144.0)
         );

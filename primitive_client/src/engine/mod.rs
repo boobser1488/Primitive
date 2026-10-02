@@ -47,6 +47,7 @@ pub mod breeze;
 pub mod capture;
 pub mod camera;
 pub mod critters;
+pub mod curvature;
 pub mod pebble_art;
 pub mod font;
 pub mod fog;

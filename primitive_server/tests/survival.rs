@@ -12,8 +12,10 @@ use primitive_server::settings::ServerSettings;
 use primitive_server::survival::MAX_HEALTH;
 use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
-use tokio::net::TcpStream;
+use primitive_shared::protocol::{ClientMessage, ServerMessage};
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -35,7 +37,7 @@ fn test_settings() -> ServerSettings {
 }
 
 struct Client {
-    socket: TcpStream,
+    socket: Sealed,
     spawn: (f32, f32, f32),
     sequence: u32,
     /// This connection's player id, which is what another client has to
@@ -49,16 +51,9 @@ impl Client {
     }
 
     async fn connect_as(address: &str, username: &str) -> Self {
-        let mut socket = TcpStream::connect(address).await.expect("connect");
-        write_message(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                username: username.to_string(),
-            },
-        )
+        let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named(username))
         .await
-        .expect("hello");
+        .expect("connect");
 
         let (spawn, id) = match read_message::<_, ServerMessage>(&mut socket)
             .await
