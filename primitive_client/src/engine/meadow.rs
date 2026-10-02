@@ -204,7 +204,17 @@ pub(crate) struct Turf {
     /// Whether a tall plant or a bush stands beside the cell over the turf
     /// ([`shades_the_turf`]), which grows it [`SHADED_SHARE`] of a lawn.
     pub shaded: bool,
+    /// Which of the eight cells round it are the same lawn -- turf growing
+    /// blades, its top at this one's height, open air over it -- and so may
+    /// take the half of a clump that leans over the seam. One bit each, in
+    /// [`REACH`] order. See [`grow`] for what nought here used to cost.
+    pub reach: u8,
 }
+
+/// The eight cells round a turf, as `(dx, dz)`, in the order of the bits of
+/// [`Turf::reach`]: the four sides, -x, +x, -z, +z, and then the four
+/// corners.
+pub const REACH: [(i32, i32); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
 
 /// What share of its blades a turf beside a tall plant or a bush grows.
 ///
@@ -275,11 +285,39 @@ pub(crate) fn grow(turf: &Turf, density: Density, pictures: Blades, vertices: &m
         let height = HEIGHT.0 + (HEIGHT.1 - HEIGHT.0) * unit(0);
         let width = WIDTH.0 + (WIDTH.1 - WIDTH.0) * unit(8);
         let half = width * 0.5;
-        // **Inside the cell, whatever the turn**: a clump turned any way
-        // reaches no further than its half width from its middle, so the
-        // middle is kept that far in. A blade through the side of the next
-        // block is the fault `cross_planes` insets its tufts against.
-        let middle = [half + (1.0 - width) * unit(16), half + (1.0 - width) * unit(24)];
+        // **Across the seam where the lawn goes on, inside the cell where it
+        // does not.** A clump turned any way reaches no further than its
+        // half width from its middle. Every clump used to be kept that far in
+        // from all four edges, so not one blade in the meadow ever crossed
+        // the line between two blocks, and the band either side of it -- a
+        // fifth to a half of a block, on a clump two thirds of a block wide
+        // -- was the bare turf of both: "стыки между блоками остаются без
+        // травы", a grid of bare lines across every lawn, drawn by the
+        // blades that were meant to hide the grid. Where the cell across a
+        // side is the same lawn at the same height (`Turf::reach`), the
+        // middle may go right up to that side, and the half that leans over
+        // it stands on the neighbour's turf, which is where a blade
+        // standing there would have stood anyway. Against anything else --
+        // a wall, a drop, a lip a quarter lower, a flower's cell -- it is
+        // still kept in: a blade through the side of the next block is the
+        // fault `cross_planes` insets its tufts against, and a blade over a
+        // drop stands in the air.
+        let open = |bit: usize| turf.reach & (1 << bit) != 0;
+        let span = |low: bool, high: bool, roll: f32| {
+            let from = if low { 0.0 } else { half };
+            let to = if high { 1.0 } else { 1.0 - half };
+            from + (to - from) * roll
+        };
+        let mut middle = [span(open(0), open(1), unit(16)), span(open(2), open(3), unit(24))];
+        // ...and at a corner the diagonal cell has a say as well: a clump in
+        // the corner of a lawn whose diagonal is a wall reaches into it
+        // between two open sides. Pulled back along z, which is enough --
+        // a middle kept in along either axis cannot reach the diagonal.
+        let lean = |c: f32| if c < half { 0 } else if c > 1.0 - half { 1 } else { 2 };
+        let (sx, sz) = (lean(middle[0]), lean(middle[1]));
+        if sx < 2 && sz < 2 && !open(4 + sx + 2 * sz) {
+            middle[1] = middle[1].clamp(half, 1.0 - half);
+        }
         let turn = unit(4) * std::f32::consts::FRAC_PI_2;
         let (sin, cos) = turn.sin_cos();
         let top = reach_bits(height) | COVER_BIT;
@@ -309,7 +347,7 @@ mod tests {
         let (mut vertices, mut sprites) = (Vec::new(), Vec::new());
         for x in 0..16 {
             for z in 0..16 {
-                let turf = Turf { cell: [x, 40, z], top: [x as f32, 41.0, z as f32], ground, light: sky, tint: 7, shaded: false };
+                let turf = Turf { cell: [x, 40, z], top: [x as f32, 41.0, z as f32], ground, light: sky, tint: 7, shaded: false, reach: 0xFF };
                 grow(&turf, density, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
             }
         }
@@ -366,6 +404,7 @@ mod tests {
                         light: 15,
                         tint: 7,
                         shaded: shade,
+                        reach: 0xFF,
                     };
                     grow(&turf, Density::Thick, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
                     *count += sprites.len();
@@ -379,29 +418,99 @@ mod tests {
     }
 
     #[test]
-    fn every_blade_stands_inside_its_own_cell() {
-        for x in -20..20 {
-            for z in -20..20 {
-                let (mut vertices, mut sprites) = (Vec::new(), Vec::new());
-                let turf = Turf {
-                    cell: [x, 40, z],
-                    top: [x as f32, 41.0, z as f32],
-                    ground: types::BLOCK_GRASS,
-                    light: 15,
-                    tint: 7,
-                    shaded: false,
-                };
-                grow(&turf, Density::Lush, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
-                for v in &vertices {
-                    let (fx, fz) = (v.position[0] - x as f32, v.position[2] - z as f32);
-                    assert!(
-                        (-1e-4..=1.0 + 1e-4).contains(&fx) && (-1e-4..=1.0 + 1e-4).contains(&fz),
-                        "a blade of the cell ({x}, {z}) at {:?}",
-                        v.position
-                    );
+    fn a_blade_leans_over_a_seam_only_into_the_same_lawn() {
+        // Each of the 256 ways round a turf can be: every vertex of its
+        // blades has to stand in its own cell or in one of the cells round it
+        // that `reach` says is the same lawn -- never through the side of a
+        // wall, over a drop or into a flower's cell (`cross_planes`' fault).
+        // On a vertex that lies exactly on a seam, either cell will do.
+        for reach in 0..=255u8 {
+            for x in -6..6 {
+                for z in -6..6 {
+                    let (mut vertices, mut sprites) = (Vec::new(), Vec::new());
+                    let turf = Turf {
+                        cell: [x, 40, z],
+                        top: [x as f32, 41.0, z as f32],
+                        ground: types::BLOCK_GRASS,
+                        light: 15,
+                        tint: 7,
+                        shaded: false,
+                        reach,
+                    };
+                    grow(&turf, Density::Lush, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
+                    for v in &vertices {
+                        let (fx, fz) = (v.position[0] - x as f32, v.position[2] - z as f32);
+                        let cells = |f: f32| -> Vec<i32> {
+                            [-1, 0, 1].into_iter().filter(|&c| f >= c as f32 - 1e-4 && f <= c as f32 + 1.0 + 1e-4).collect()
+                        };
+                        let allowed = cells(fx).into_iter().flat_map(|cx| cells(fz).into_iter().map(move |cz| (cx, cz))).any(
+                            |(cx, cz)| {
+                                (cx, cz) == (0, 0)
+                                    || REACH.iter().position(|&d| d == (cx, cz)).is_some_and(|bit| reach & (1 << bit) != 0)
+                            },
+                        );
+                        assert!(allowed, "a blade of the cell ({x}, {z}) with reach {reach:#010b} at {:?}", v.position);
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_seams_of_a_lawn_are_as_grown_over_as_the_middle_of_its_blocks() {
+        // "Стыки между блоками остаются без травы." Every clump used to be
+        // kept a half width in from all four sides of its cell, so no blade
+        // ever crossed the line between two blocks of one meadow, and the
+        // band along every seam was bare: a grid of brown lines drawn by the
+        // blades that were laid to hide the grid. Measured here as the
+        // property, not the picture: across a lawn, how many blades' feet
+        // span each sixteenth of a cell, from one side of it to the other.
+        // The sixteenth at the seam has to be grown over about as thickly as
+        // the one in the middle.
+        let coverage = |reach: u8| {
+            let mut spans = [0usize; 16];
+            for x in 0..32 {
+                for z in 0..32 {
+                    let (mut vertices, mut sprites) = (Vec::new(), Vec::new());
+                    let turf = Turf {
+                        cell: [x, 40, z],
+                        top: [x as f32, 41.0, z as f32],
+                        ground: types::BLOCK_GRASS,
+                        light: 15,
+                        tint: 7,
+                        shaded: false,
+                        reach,
+                    };
+                    grow(&turf, Density::Thick, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
+                    // The two feet of each quad: its first two vertices.
+                    for quad in vertices.chunks_exact(4) {
+                        let (a, b) = (quad[0].position[0], quad[1].position[0]);
+                        let (lo, hi) = (a.min(b), a.max(b));
+                        for (k, span) in spans.iter_mut().enumerate() {
+                            // The middle of the k-th sixteenth, in this cell
+                            // and as the cells either side see it.
+                            let at = (k as f32 + 0.5) / 16.0;
+                            *span += [-1.0, 0.0, 1.0]
+                                .iter()
+                                .filter(|&&c| (lo..=hi).contains(&(x as f32 + c + at)))
+                                .count();
+                        }
+                    }
+                }
+            }
+            spans
+        };
+        let lawn = coverage(0xFF);
+        let walled = coverage(0);
+        println!("[seams] blades over each sixteenth of a cell, a lawn {lawn:?}, walled in {walled:?}");
+        let (seam, middle) = (lawn[0].min(lawn[15]), lawn[7].max(lawn[8]));
+        assert!(
+            seam * 10 >= middle * 7,
+            "the seam of a lawn is grown over by {seam} blades against {middle} in the middle of a block: {lawn:?}"
+        );
+        // ...and the control: kept in on every side, as against a wall, the
+        // seam is bare -- the reading finds the fault, or it finds nothing.
+        assert!(walled[0] * 4 < walled[7], "kept off every side, the seam still has blades: {walled:?}");
     }
 
     #[test]

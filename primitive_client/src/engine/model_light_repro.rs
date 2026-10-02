@@ -2177,6 +2177,7 @@ fn the_hand_looks_the_same_wherever_the_render_origin_stands() {
         );
     }
     rig.origin.set(ORIGIN);
+}
 
 /// **Every torch in the game, photographed**: a standing torch alight and
 /// one burnt out against a stone wall, the hand torch dropped in each of its

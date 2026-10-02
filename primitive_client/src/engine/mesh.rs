@@ -105,7 +105,8 @@ pub struct Vertex {
     /// bit  20      the top of open ground (`GROUND_UV_BIT`)
     /// bit  21      a plant rooted in it (`ROOTED_UV_BIT`)
     /// bit  22      the cut of a turf (`CUT_UV_BIT`)
-    /// bits 23..28  spare (a fine coordinate uses 0..27, see `FINE_UV_BIT`)
+    /// bit  23      sampled where it lies in the world (`WORLD_UV_BIT`)
+    /// bits 24..28  spare (a fine coordinate uses 0..27, see `FINE_UV_BIT`)
     /// bits 29..30  the layer's tenth and eleventh bits (`LAYER_TOP_SHIFT`)
     /// bit  31      `FINE_UV_BIT`
     /// ```
@@ -356,6 +357,33 @@ pub const ROOTED_UV_BIT: u32 = 1 << 21;
 /// by side are never one picture stamped twice. Marked by layer, after the
 /// faces are made, as the ground is (`mark_ground`).
 pub const CUT_UV_BIT: u32 = 1 << 22;
+/// "This upward face wears its picture where it lies in the world": the
+/// vertex shader takes the coordinate from the corner's own x and z instead
+/// of from the cells in this word. Must match `WORLD_UV_BIT` in shader.wgsl.
+///
+/// **For the top of a lip (`TurfLip`), which is a sixteenth wide and has to
+/// be the meadow.** It needs two things at once that the word had never
+/// given one face: the ground's variation, which only a plain coordinate
+/// can carry (`GROUND_UV_BIT`), and a place in the picture a sixteenth of a
+/// cell from the next whole cell, which only a fine one can. Written as a
+/// plain coordinate, the top of every lip wore the whole sixteen rows of
+/// the meadow's picture squeezed into its one sixteenth -- and turned a
+/// quarter on a lip along x -- which a sampler minifies sixteen to one
+/// across the brow and not at all along it: a streaked, smeared line
+/// laid along the top of every bank, step and pit, a hair above the grass
+/// it was meant to continue ("на ребре земляного блока есть бортик -- у
+/// него проблема с текстурой сверху"). With this bit the strip wears the
+/// sixteenth of the picture that lies under it, as though the meadow's own
+/// top went on a texel past its block, which is what the lip is.
+///
+/// **Rejected: a fine coordinate and no variation** -- the strip in the
+/// picture's own green beside a meadow tinted lush or dry, a line drawn
+/// along every bank the other way. **Rejected: the world coordinate for
+/// every top of open ground** -- the same picture on a plain top, since no
+/// ground turns its picture (`blocks::Definition::turns`), but every merged
+/// rectangle of the world would then trust that, and a ground that one day
+/// does turn would lose it without a word.
+pub const WORLD_UV_BIT: u32 = 1 << 23;
 
 #[cfg(test)]
 thread_local! {
@@ -363,6 +391,10 @@ thread_local! {
     /// "before" of a picture taken in this binary
     /// (`ground_repro::what_a_cut_of_turf_looks_like`).
     pub(crate) static NO_TURF_LIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a tool to mesh on this thread as the meadow was before its
+    /// blades crossed the seams and before a lip's top wore the meadow's own
+    /// texels -- the "before" of `seams_repro`, taken in the same binary.
+    pub(crate) static SEAMS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// **The lip of a cut of turf**: the sod mat standing a sixteenth proud of
@@ -3138,8 +3170,9 @@ fn mark_ground(vertex: &mut Vertex, textures: &FaceLayers, bit: u32) {
 /// Draws one [`TurfLip`]: the mat a sixteenth proud of the cut along its top
 /// sixteenth, and the strands hanging from it, into the solid range.
 ///
-/// The mat wears the turf's own top on top -- written as a plain coordinate
-/// and marked as ground (`GROUND_UV_BIT`), so the brow takes the meadow's
+/// The mat wears the turf's own top on top -- written as a plain coordinate,
+/// sampled where it lies (`WORLD_UV_BIT`) and marked as ground
+/// (`GROUND_UV_BIT`), so the brow takes the meadow's
 /// lush and dry patches with the meadow and is not a line of the picture's
 /// own green along every bank -- the turf's blades (`FaceLayers::turf_edge`)
 /// on its front and ends, whose top row is the blades' tips, and the cut
@@ -3186,11 +3219,22 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
     );
     let (from, to) = shape(low_end, high_end, 15.0, 16.0);
     push_box_moved(at, from, to, 0, None, layers, true, sky, block, lip.tint, inner, vertices, indices);
+    // The top: a plain coordinate, for the ground's mark, that the shader
+    // replaces by where the corner lies (`WORLD_UV_BIT`). The cells written
+    // are nought; nothing reads them.
+    #[cfg(test)]
+    let as_before = SEAMS_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let as_before = false;
     for vertex in &mut vertices[first..] {
         if (vertex.light() >> 10) & 7 == 0 {
-            let u = (vertex.position[along] - at[along]).round().clamp(0.0, 1.0);
-            let v = ((vertex.position[axis] - at[axis] - out_from / 16.0) * 16.0).round().clamp(0.0, 1.0);
-            vertex.uv = (vertex.uv & LAYER_TOP_MASK) | (u as u32) | ((v as u32) << V_SHIFT) | GROUND_UV_BIT;
+            vertex.uv = (vertex.uv & LAYER_TOP_MASK) | GROUND_UV_BIT | WORLD_UV_BIT;
+            if as_before {
+                // The whole picture across the sixteenth, as it was.
+                let u = (vertex.position[along] - at[along]).round().clamp(0.0, 1.0);
+                let v = ((vertex.position[axis] - at[axis] - out_from / 16.0) * 16.0).round().clamp(0.0, 1.0);
+                vertex.uv = (vertex.uv & LAYER_TOP_MASK) | (u as u32) | ((v as u32) << V_SHIFT) | GROUND_UV_BIT;
+            }
         }
     }
     // What hangs: moss where the turf grew wet, blades on a meadow, straw on
@@ -3418,6 +3462,30 @@ pub fn build_mesh(
                             id,
                             under,
                         );
+                        // Which cells round it are the same lawn, for the
+                        // clumps that lean over a seam (`meadow::grow`):
+                        // turf that grows blades, open to the air, its top
+                        // where this one's is. The drop is asked with the
+                        // air under it, which is all a turf's own top reads.
+                        let mut reach = 0u8;
+                        #[cfg(test)]
+                        let reach_seams = !SEAMS_AS_BEFORE.with(std::cell::Cell::get);
+                        #[cfg(not(test))]
+                        let reach_seams = true;
+                        for (bit, &(dx, dz)) in crate::engine::meadow::REACH.iter().enumerate() {
+                            let beside = cache.block_near(cell, y, dx, 0, dz);
+                            if reach_seams
+                                && crate::engine::meadow::may_grow_on(beside)
+                                && cache.block_near(cell, y, dx, 1, dz) == BLOCK_AIR
+                                && primitive_shared::types::stand_drop(
+                                    primitive_shared::types::BLOCK_TALL_GRASS,
+                                    beside,
+                                    BLOCK_AIR,
+                                ) == drop
+                            {
+                                reach |= 1 << bit;
+                            }
+                        }
                         crate::engine::meadow::grow(
                             &crate::engine::meadow::Turf {
                                 cell: [gx, y, gz],
@@ -3426,6 +3494,7 @@ pub fn build_mesh(
                                 light: cache.light_near(cell, y, 0, 1, 0),
                                 tint: pack_tint(cooled_by_altitude(temperature, y + 1), humidity),
                                 shaded,
+                                reach,
                             },
                             cache.meadow,
                             blade_pictures,
@@ -10838,6 +10907,61 @@ mod tests {
     }
 
     #[test]
+    fn the_top_of_every_lip_wears_the_meadow_where_it_lies_and_never_the_whole_picture_squeezed() {
+        // "На ребре земляного блока есть бортик -- у него проблема с
+        // текстурой сверху." The top of a lip (`TurfLip`) is a sixteenth of a
+        // block across, and it was written as a plain coordinate running
+        // nought to one across that sixteenth -- the whole sixteen rows of the
+        // meadow's picture squeezed into one, turned a quarter on a lip along
+        // x: a streaked line along every brow. The plain coordinate stays, for
+        // the ground's mark; what the shader samples has to come from where
+        // the corner lies (`WORLD_UV_BIT`), on all four sides of a cell, and
+        // the cells written must not still say a whole picture across it.
+        use super::transparency_tests::cache_of;
+        use primitive_shared::types::{BLOCK_DIRT, BLOCK_GRASS};
+        const AT: (i32, i32, i32) = (8, 4, 8);
+        let textures = FaceLayers::by_kind_for_test();
+        // One turf standing alone a block above the ground: a lip on each of
+        // its four sides, and the corners closed by the x lips.
+        let alone = |x: i32, y: i32, z: i32| match (x, y, z) {
+            c if c == AT => BLOCK_GRASS,
+            (_, y, _) if y < AT.1 => BLOCK_DIRT,
+            _ => BLOCK_AIR,
+        };
+        let mut out = MeshBuffers::default();
+        build_mesh(ChunkPos::new(0, 0), &cache_of(alone), &textures, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
+        let top = (AT.1 + 1) as f32;
+        let mut sides = std::collections::HashSet::new();
+        for quad in out.vertices.chunks_exact(4) {
+            let up = quad.iter().all(|v| (v.light() >> 10) & 7 == 0 && (v.position[1] - top).abs() < 0.01);
+            let (x, z) = (quad.iter().map(|v| v.position[0]).sum::<f32>() / 4.0, quad.iter().map(|v| v.position[2]).sum::<f32>() / 4.0);
+            let outside = !(AT.0 as f32..=AT.0 as f32 + 1.0).contains(&x) || !(AT.2 as f32..=AT.2 as f32 + 1.0).contains(&z);
+            if !up || !outside {
+                continue;
+            }
+            let side = |c: f32, cell: i32| i32::from(c > cell as f32 + 1.0) - i32::from(c < cell as f32);
+            sides.insert((side(x, AT.0), side(z, AT.2)));
+            for v in quad {
+                assert_eq!(v.uv & FINE_UV_BIT, 0, "the top of a lip at {:?} is a fine coordinate, which has no room for the ground's mark", v.position);
+                assert_ne!(v.uv & GROUND_UV_BIT, 0, "the top of a lip at {:?} is not marked as the meadow", v.position);
+                assert_ne!(v.uv & WORLD_UV_BIT, 0, "the top of a lip at {:?} is not sampled where it lies", v.position);
+                assert_eq!(v.uv(), [0.0, 0.0], "the top of a lip at {:?} still writes cells of a picture across a sixteenth", v.position);
+            }
+        }
+        assert_eq!(sides.len(), 4, "a turf alone did not show the tops of four lips: {sides:?}");
+        // ...and the bit is the lips' alone: a whole top of the meadow is
+        // still the cells the merge counted. Of plain coordinates only -- a
+        // fine one and a water face use the bit for something else.
+        assert!(
+            out.vertices
+                .iter()
+                .filter(|v| v.uv & (FINE_UV_BIT | WORLD_UV_BIT) == WORLD_UV_BIT && v.packed & TRANSLUCENT_BIT == 0)
+                .all(|v| (v.light() >> 10) & 7 == 0 && v.uv & GROUND_UV_BIT != 0),
+            "something that is not the top of a lip is sampled where it lies"
+        );
+    }
+
+    #[test]
     fn the_cut_of_turf_is_marked_for_its_fringe_and_nothing_else_is() {
         // `cut_fringe` in shader.wgsl hangs the mat's roots and moss from the
         // faces the mesher marks (`CUT_UV_BIT`): the open sides wearing the
@@ -10989,6 +11113,7 @@ mod tests {
             ("GROUND_UV_BIT", GROUND_UV_BIT),
             ("ROOTED_UV_BIT", ROOTED_UV_BIT),
             ("CUT_UV_BIT", CUT_UV_BIT),
+            ("WORLD_UV_BIT", WORLD_UV_BIT),
         ] {
             assert_eq!(declared(name), ours, "{name} disagrees between mesh.rs and shader.wgsl");
         }

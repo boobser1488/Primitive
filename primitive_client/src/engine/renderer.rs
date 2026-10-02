@@ -24590,6 +24590,12 @@ mod ground_repro;
 #[path = "planet_repro.rs"]
 mod planet_repro;
 
+/// A meadow's seams between its blocks and the lips of its cuts, from where a
+/// player stands. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "seams_repro.rs"]
+mod seams_repro;
+
 /// The eye swept through a whole y, for lines level with it while jumping.
 #[cfg(test)]
 #[path = "jump_lines_repro.rs"]
