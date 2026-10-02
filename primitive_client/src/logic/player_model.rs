@@ -595,24 +595,27 @@ pub(crate) fn rider_foot() -> Vec3 {
     figure.place(SHIN_RIGHT, Vec3::new(PARTS[SHIN_RIGHT].at[0], 0.0, 0.0))
 }
 
-/// The fire on a held torch's sprite, drawn through the sprite's own
-/// `transform`: the rectangle `hand::flame_tile_on_sprite` measures, on both
-/// faces of the plate. See the caller in `append_held`.
-pub(crate) fn push_held_flame(transform: Mat4, flame: u32, item_vertices: &mut Vec<ItemVertex>, item_indices: &mut Vec<u32>) {
-    use crate::logic::hand::RESOLUTION;
-    let tile = crate::logic::hand::flame_tile_on_sprite();
-    let proud = crate::engine::item_model::THICKNESS * 0.5 + 0.01;
-    for z in [proud, -proud] {
-        let at = |x: f32, y: f32| transform.transform_point3(Vec3::new(x / RESOLUTION - 0.5, 0.5 - y / RESOLUTION, z));
-        let corners = [at(tile[0], tile[3]), at(tile[2], tile[3]), at(tile[2], tile[1]), at(tile[0], tile[1])];
-        let base = item_vertices.len() as u32;
-        let face = crate::engine::item_model::nearest_face((corners[1] - corners[0]).cross(corners[2] - corners[1]));
-        let packed = (flame << 16) | crate::engine::mesh::pack_light(15, 15, 3, face);
-        for (corner, uv) in corners.iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]) {
-            item_vertices.push(ItemVertex { position: corner.to_array(), uv, packed });
-        }
-        item_indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+/// A torch in somebody's hand, as its model laid on its icon's `transform`
+/// (`mesh::HAND_TORCH_FOOT`: the cell's 0..1 is the sprite's -0.5..0.5).
+/// False, and nothing drawn, for anything that is not a torch.
+pub(crate) fn append_held_torch(
+    transform: Mat4,
+    block: BlockId,
+    layers: &FaceLayers,
+    lit: (u8, u8),
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) -> bool {
+    if !primitive_shared::types::is_torch(block) {
+        return false;
     }
+    let mut torch = (Vec::new(), Vec::new());
+    if !crate::engine::mesh::carried_model(block, layers, &mut torch.0, &mut torch.1) {
+        return false;
+    }
+    let laid = transform * Mat4::from_translation(Vec3::splat(-0.5));
+    crate::engine::mesh::place_carried(&torch.0, &torch.1, laid, lit, vertices, indices);
+    true
 }
 
 // ---- what is in the other player's hand ----
@@ -684,7 +687,9 @@ impl Grip {
     /// a garment is worn out rather than swung, and goes in the palm.
     pub fn of(block: BlockId, has_sprite: bool) -> Grip {
         use primitive_shared::types as t;
-        if !has_sprite || crate::engine::mesh::has_carried_model(block) {
+        // A torch has a model and is still a haft: its model is laid out on
+        // its icon, and held the way the icon is (`append_held_rigged`).
+        if !has_sprite || (crate::engine::mesh::has_carried_model(block) && !t::is_torch(block)) {
             Grip::Block
         } else if t::is_weapon(block) {
             Grip::Spear
@@ -872,12 +877,14 @@ pub fn append_held_rigged(
     match sprite.map(|model| (Grip::of(block, true), model)) {
         Some((grip, model)) if grip != Grip::Block => {
             let transform = held_sprite_transform(pose, rig, feet, Vec3::ZERO, grip, model);
-            // **A torch somebody else is holding burns**, on both faces of
-            // the plate a hair proud of each, at full light.
-            if let (Some(textures), true) = (models, primitive_shared::types::is_lit_torch(block)) {
-                use crate::engine::texture::{FLAME_FPS, FLAME_FRAMES};
-                let flame = textures.torch_flame_layer() + (pose.age * FLAME_FPS) as u32 % FLAME_FRAMES;
-                push_held_flame(transform, flame, item_vertices, item_indices);
+            // **A torch somebody else is holding is the torch's model**, held
+            // through its icon's transform -- the model is laid out on the
+            // icon (`mesh::HAND_TORCH_FOOT`) -- and its fire burns on the head
+            // in boxes the shader animates (`mesh::torch_head`). It was the
+            // icon with a flat quad of fire a hair proud of each face, which
+            // from beside the holder was a line of fire and a line of stick.
+            if append_held_torch(transform, block, layers, lit, vertices, indices) {
+                return;
             }
             model.append_transformed(
                 item_vertices,

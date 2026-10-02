@@ -435,6 +435,12 @@ struct Rig<'a> {
     /// Where the render origin stands. `ORIGIN` unless a picture is about
     /// the origin itself -- `what_the_hand_holds_wherever_the_origin_stands`.
     origin: std::cell::Cell<Vec3>,
+    /// The torch in the photographer's own hand, in light levels
+    /// (`FrameParams::carried_light`): nought unless a picture asks for it.
+    carried_light: std::cell::Cell<f32>,
+    /// Seconds on the clock the fire is animated by (`sky_params.z`): a
+    /// fixed forty unless a picture wants another frame of the flicker.
+    clock: std::cell::Cell<f32>,
 }
 
 impl<'a> Rig<'a> {
@@ -593,6 +599,8 @@ impl<'a> Rig<'a> {
             height,
             resolution: textures.resolution as f32,
             flame_layer: textures.flame_layer() as f32,
+            carried_light: std::cell::Cell::new(0.0),
+            clock: std::cell::Cell::new(40.0),
             globals_buffer,
             globals_bind,
             texture_bind,
@@ -638,9 +646,9 @@ impl<'a> Rig<'a> {
         globals.fog_color = [fog.color.x, fog.color.y, fog.color.z, 1.0];
         globals.fog_params = [fog.start, fog.end, settings.ambient_light, aspect];
         globals.extra = [settings.block_light_boost, settings.ambient_occlusion, 0.0, 1.0];
-        globals.texture_params = [self.resolution, 1.0, 0.0, 0.0];
+        globals.texture_params = [self.resolution, 1.0, self.carried_light.get(), 0.0];
         globals.inv_view_proj = view_proj.inverse().to_cols_array_2d();
-        globals.sky_params = [time_of_day, settings.cloudiness, 40.0, 0.0];
+        globals.sky_params = [time_of_day, settings.cloudiness, self.clock.get(), 0.0];
         let origin = self.origin.get();
         globals.render_origin = [origin.x, origin.y, origin.z, 0.0];
         globals.hand_view_proj = glam::Mat4::perspective_rh(HAND_FOV_Y, aspect, 0.01, 4.0).to_cols_array_2d();
@@ -648,7 +656,7 @@ impl<'a> Rig<'a> {
             self.flame_layer,
             crate::engine::texture::FLAME_FRAMES as f32,
             crate::engine::texture::FLAME_FPS,
-            (crate::engine::texture::FLAME_FRAMES * crate::engine::texture::FLAME_SHEETS) as f32,
+            crate::engine::texture::ANIMATED_LAYERS as f32,
         ];
         let (sun_colour, fill) = (sky.sun_color_for(quality), sky.fill_color_for(quality));
         globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];
@@ -2169,4 +2177,166 @@ fn the_hand_looks_the_same_wherever_the_render_origin_stands() {
         );
     }
     rig.origin.set(ORIGIN);
+
+/// **Every torch in the game, photographed**: a standing torch alight and
+/// one burnt out against a stone wall, the hand torch dropped in each of its
+/// three states beside the standing torch's own item, somebody holding one
+/// alight, and one in the photographer's own hand -- at noon and at night,
+/// from two paces and from eight.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/primitive-shots/torch \
+///     cargo test -p primitive_client --lib what_torches_look_like -- --ignored --nocapture
+/// ```
+///
+/// `TORCH_TAG` names the run (`before`, `after`), and `TORCH_HELD=sprite`
+/// holds and drops the hand torch the way it was before it had a model
+/// (`carried_models: false`), so the hand's before-and-after is one binary.
+/// There is no wall torch to photograph: a torch is never placed on a wall
+/// (`blocks.rs`, the torch rows), and the standing torch is the placed one.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs every torch to GPU_REPRO_DIR"]
+fn what_torches_look_like() {
+    use primitive_shared::protocol::{Gesture, Outfit, PlayerState, Posture};
+    use primitive_shared::types::{
+        BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH_OUT, BLOCK_TORCH, BLOCK_TORCH_LIT,
+        BLOCK_TORCH_SPENT,
+    };
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("TORCH_TAG").unwrap_or_else(|_| "now".to_string());
+    let carried_models = std::env::var("TORCH_HELD").map_or(true, |held| held != "sprite");
+    std::fs::create_dir_all(&out).expect("output directory");
+    // The player's own anisotropy.
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let mut extra = vec![
+        (6, 4, 8, BLOCK_STANDING_TORCH),
+        (6, 5, 8, BLOCK_STANDING_TORCH_LIT),
+        (8, 4, 8, BLOCK_STANDING_TORCH),
+        (8, 5, 8, BLOCK_STANDING_TORCH_OUT),
+    ];
+    // A stone wall behind them, so a flame is seen against something.
+    for x in 4..=10 {
+        for y in 4..=6 {
+            extra.push((x, y, 6, BLOCK_COBBLESTONE));
+        }
+    }
+    let world = world_with(device, queue, &textures, &extra);
+    let layers = textures.face_layers();
+
+    let item = |id: u64, x: f32, z: f32, block: BlockId| EntityState {
+        id,
+        x: f64::from(x),
+        y: f64::from(GROUND + 0.15),
+        z: f64::from(z),
+        kind: EntityKind::Item { block, count: 1 },
+    };
+    let drops = vec![
+        item(1, 5.5, 10.5, BLOCK_TORCH),
+        item(2, 6.5, 10.5, BLOCK_TORCH_LIT),
+        item(3, 7.5, 10.5, BLOCK_TORCH_SPENT),
+        item(4, 8.7, 10.5, BLOCK_STANDING_TORCH),
+    ];
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &drops);
+    entities.apply_snapshot(2, &drops);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // Somebody facing +X with a lit torch in the right hand (+Z side).
+    let holder_feet = Vec3::new(12.5, GROUND, 9.5);
+    let mut players = RemotePlayers::default();
+    {
+        let mut outfit = Outfit::BARE;
+        outfit.holding = BLOCK_TORCH_LIT;
+        let state = PlayerState {
+            id: 7,
+            x: f64::from(holder_feet.x),
+            y: f64::from(holder_feet.y),
+            z: f64::from(holder_feet.z),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            outfit,
+            posture: Posture::Standing,
+            gesture: Gesture::default(),
+            limp: 0,
+            limp_left: false,
+            arms: 0,
+            moved_at: 0,
+            skin: 0,
+        };
+        players.set_tick_rate(20.0);
+        players.apply_snapshot(1, &[state], None);
+        players.apply_snapshot(2, &[state], None);
+        for _ in 0..60 {
+            players.tick(1.0 / 120.0);
+        }
+    }
+
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    let chest = holder_feet + Vec3::new(0.0, 1.05, 0.0);
+    let views: [(&str, Vec3, Vec3); 6] = [
+        ("close", Vec3::new(7.0, 5.9, 10.9), Vec3::new(7.0, 5.0, 8.0)),
+        ("far", Vec3::new(7.5, 6.0, 17.0), Vec3::new(7.5, 5.0, 8.5)),
+        ("head", Vec3::new(7.4, 5.7, 9.4), Vec3::new(6.5, 5.35, 8.5)),
+        ("drops", Vec3::new(7.1, 5.2, 12.0), Vec3::new(7.1, 4.1, 10.5)),
+        ("holder_front", chest + Vec3::new(2.2, 0.35, 0.3), chest + Vec3::new(0.0, 0.2, 0.2)),
+        ("holder_side", chest + Vec3::new(0.2, 0.3, 2.3), chest + Vec3::new(0.0, 0.2, 0.0)),
+    ];
+    let mut sheet_shots = Vec::new();
+    for (when, time, carried) in [("noon", 0.5f32, 0.0f32), ("night", 0.0, 12.0)] {
+        rig.carried_light.set(carried);
+        for (view, eye, at) in views {
+            let mut g = Geometry::default();
+            entities.build_meshes_as(
+                ORIGIN,
+                &layers,
+                &world.light,
+                Some(&textures),
+                carried_models,
+                &mut g.entity.0,
+                &mut g.entity.1,
+                &mut g.item.0,
+                &mut g.item.1,
+            );
+            crate::net::remote_players::build_held_items_into(
+                &players,
+                ORIGIN,
+                &layers,
+                &world.light,
+                Some(&textures),
+                &mut g.entity.0,
+                &mut g.entity.1,
+                &mut g.item.0,
+                &mut g.item.1,
+            );
+            crate::net::remote_players::build_actor_mesh_into(&players, None, ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            crate::logic::hand::Hand::new().build_into_as(
+                true,
+                Some(BLOCK_TORCH_LIT),
+                &layers,
+                Some(&textures),
+                crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light),
+                Some(textures.torch_flame_layer() + 2),
+                carried_models,
+                &mut g.hand.0,
+                &mut g.hand.1,
+            );
+            let models = models(device, &g);
+            rig.frame(Look::After, Quality::Balanced, time > 0.2, &world, &models, (eye, at), time);
+            let shot = rig.read();
+            shot.save(format!("{out}/{view}_{when}_{tag}.png")).expect("write png");
+            if view == "close" {
+                hand_corner(&shot).save(format!("{out}/hand_{when}_{tag}.png")).expect("write png");
+            }
+            sheet_shots.push(shot);
+        }
+    }
+    let refs: Vec<&image::RgbaImage> = sheet_shots.iter().collect();
+    sheet(&refs).save(format!("{out}/sheet_{tag}.png")).expect("write png");
+    println!("pictures in {out}");
 }

@@ -252,9 +252,15 @@ stone_pick_head = "tools/stone_pick_head.png"
 # the campfire's own six frames drawn over the head, which is why a
 # carried fire costs no layer of its own and cannot drift from the fire
 # it came from.
-torch = "tools/torch.png"
-torch_lit = "tools/torch_lit.png"
-torch_spent = "tools/torch_spent.png"
+#
+# Each row's `all` is the stuff of its head and `item` the icon: held,
+# dropped or set up on a pole, a torch is a model (`mesh::torch_head`), and
+# its wad wears fibre, embers or char -- drawn as a material whose rows are
+# the head's heights (`generate_torch_wad`), so the cord lands on the
+# binding wherever the head is.
+torch = { all = "tools/torch_wad.png", item = "tools/torch.png" }
+torch_lit = { all = "tools/torch_wad_lit.png", item = "tools/torch_lit.png" }
+torch_spent = { all = "tools/torch_wad_spent.png", item = "tools/torch_spent.png" }
 
 flint_knife = "tools/flint_knife.png"
 stone_axe = "tools/stone_axe.png"
@@ -1137,12 +1143,13 @@ burning_planks = "fire/burning_planks.png"
 charred_log = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/charred_log_side.png" }
 charred_planks = "fire/charred_planks.png"
 # The standing torch is a model (`mesh::standing_torch_block`): its pole
-# wears the oak's bark and costs nothing, and each top's own `all` is its
-# wad -- alight, the campfire's embers; burnt out, a knot of char. Only the
-# icon is new: the hand torch's picture with its wad gone to resin.
-standing_torch = { all = "terrain/log_side.png", item = "tools/standing_torch.png" }
-standing_torch_lit = { all = "fire/campfire_lit_top.png", item = "tools/standing_torch.png" }
-standing_torch_out = { all = "fire/charred_log_top.png", item = "tools/standing_torch.png" }
+# wears the oak's bark and costs nothing, and its head is the hand torch's
+# (`mesh::torch_head`) -- the same embers and the same char, the same files
+# and so the same layers. The pole's own row carries the one picture only it
+# has: the lump of resin it is carried with before it is set up.
+standing_torch = { all = "tools/torch_wad_resin.png", item = "tools/standing_torch.png" }
+standing_torch_lit = { all = "tools/torch_wad_lit.png", item = "tools/standing_torch.png" }
+standing_torch_out = { all = "tools/torch_wad_spent.png", item = "tools/standing_torch.png" }
 # Snow lying on a meadow: the snow's own picture, so no new layer.
 snow_cover = "terrain/snow.png"
 # Fallen leaves: brown leaves scattered on nothing, so the earth shows

@@ -546,18 +546,35 @@ fn an_empty_hand_draws_nothing_at_all() {
     assert!(vertices.is_empty() && items.is_empty());
 }
 
-/// The flame on somebody else's torch: on both faces of the plate, in the
-/// flame's own layer, at full light.
+/// **A torch somebody else holds is the torch, and it burns at the top.** It
+/// was the icon with a flat quad of fire a hair proud of each face, which
+/// from beside the holder was a line of stick and a line of fire. Now it is
+/// the model (`mesh::torch_head`) laid on the icon's own transform: the stick
+/// in the fist, the fire above it, and all of it in the terrain's format --
+/// none of it down the sprite pass.
 #[test]
-fn a_torch_somebody_else_holds_burns_on_both_faces_of_its_head() {
+fn a_torch_somebody_else_holds_is_its_model_with_the_fire_above_the_fist() {
+    use primitive_shared::types::BLOCK_TORCH_LIT;
+    let pose = holding(BLOCK_TORCH_LIT);
+    let model = sprite("tools/torch_lit.png");
+    let transform = held_sprite_transform(&pose, &rig(&pose), Vec3::ZERO, Vec3::ZERO, Grip::of(BLOCK_TORCH_LIT, true), &model);
+    let layers = FaceLayers::empty_for_test();
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-    push_held_flame(Mat4::IDENTITY, 321, &mut vertices, &mut indices);
-    assert_eq!((vertices.len(), indices.len()), (8, 12));
-    for v in &vertices {
-        assert_eq!(v.packed >> 16, 321);
-        assert_eq!(v.packed & 0xff, 0xff);
-    }
-    assert!(vertices[0].position[2] > 0.0 && vertices[4].position[2] < 0.0);
+    assert!(append_held_torch(transform, BLOCK_TORCH_LIT, &layers, (15, 0), &mut vertices, &mut indices));
+    let first = layers.flame(0);
+    let fire: Vec<Vec3> = vertices
+        .iter()
+        .filter(|v| (first..first + crate::engine::texture::ANIMATED_LAYERS).contains(&v.tex_layer()))
+        .map(|v| Vec3::from(v.position))
+        .collect();
+    assert!(!fire.is_empty(), "the torch is held with no fire on it");
+    let fire = fire.iter().sum::<Vec3>() / fire.len() as f32;
+    let fist = hand_point(&pose, Vec3::ZERO);
+    assert!(fire.y > fist.y + 0.1, "the fire at {fire} is not above the fist at {fist}");
+    let nearest = vertices.iter().map(|v| (Vec3::from(v.position) - fist).length()).fold(f32::MAX, f32::min);
+    assert!(nearest < 0.2, "the torch is {nearest} from the fist that holds it");
+    let (mut none, mut none_indices) = (Vec::new(), Vec::new());
+    assert!(!append_held_torch(transform, primitive_shared::types::BLOCK_STICK, &layers, (15, 0), &mut none, &mut none_indices));
 }
 
 /// **A seated figure sits**: let down onto the seat, its thighs out in front
