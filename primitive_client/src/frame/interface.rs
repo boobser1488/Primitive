@@ -286,7 +286,7 @@ pub fn build(
             widgets::anchor::BOTTOM(ui_aspect),
             ui_scale,
         );
-        widgets::scale_about(&mut ui_vertices[gauges.range.clone()], gauges.anchor, ui_scale);
+        widgets::scale_about(&mut ui_vertices[gauges.range.clone()], gauges.anchor, gauges.growth(ui_scale));
         widgets::scale_about(
             &mut ui_vertices[gauges.range.end..],
             widgets::anchor::BOTTOM(ui_aspect),

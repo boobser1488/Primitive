@@ -640,14 +640,20 @@ pub const GAUGE_PANEL: Rect = Rect { x0: PANEL_LEFT, y0: PANEL_BOTTOM, x1: PANEL
 
 /// How far in from the corner of the glass the panel stands on a phone.
 const PHONE_CORNER: f32 = 0.04;
+/// ...and from the right edge on a desktop, level with the belt's floor.
+const DESKTOP_CORNER: f32 = 0.04;
 
 /// Where the gauge panel is on this screen, in the interface's own space
 /// before INTERFACE SIZE, and the point INTERFACE SIZE grows it about.
 /// `None` for the rectangle when the style sheet hides it.
 ///
-/// **On a desktop, where it is authored**, grown about the bottom of the
-/// screen with the belt beside it, so the two stay side by side at every
-/// size. **On a phone, in the top-left corner**, grown about that corner:
+/// **On a desktop, in the bottom-right corner**, on the belt's floor and
+/// grown about that corner. It was authored beside the belt, and the owner
+/// asked for it further right ("на пк перенеси правее"): beside the belt it
+/// read as a second belt, and a wide window left it hanging in the middle
+/// of the glass with half a screen of nothing to its right. In the corner
+/// it stays there at every width and every INTERFACE SIZE. **On a phone,
+/// in the top-left corner**, grown about that corner:
 /// the bottom right is the thumbs' (see the note at `PANEL_PAD`), the
 /// bottom left the stick's, the top right the wheel and the map, and the
 /// top middle the sail and the compass.
@@ -661,7 +667,9 @@ pub fn gauge_panel(aspect: f32, touch: bool) -> (Option<Rect>, (f32, f32)) {
         let (x0, y1) = (-aspect + PHONE_CORNER, 1.0 - PHONE_CORNER);
         (Rect::new(x0, y1 - h, x0 + w, y1), (-aspect, 1.0))
     } else {
-        (GAUGE_PANEL, widgets::anchor::BOTTOM(aspect))
+        let (w, h) = (GAUGE_PANEL.width(), GAUGE_PANEL.height());
+        let x1 = aspect - DESKTOP_CORNER;
+        (Rect::new(x1 - w, GAUGE_PANEL.y0, x1, GAUGE_PANEL.y0 + h), (aspect, -1.0))
     };
     crate::ui::style::set_scope("hud");
     let at = crate::ui::style::place("gauges", base);
@@ -2350,7 +2358,9 @@ pub fn build_into(
             v.position[1] += dy;
         }
     }
-    GaugesDrawn { range: from..out.len(), anchor }
+    // On a desktop the panel's left edge, for `GaugesDrawn::growth`.
+    let left = (!widgets::touch_layout()).then_some(placed.map(|at| at.x0)).flatten();
+    GaugesDrawn { range: from..out.len(), anchor, left }
 }
 
 /// The gauges' run of vertices at the end of what [`build_into`] wrote, and
@@ -2360,6 +2370,32 @@ pub fn build_into(
 pub struct GaugesDrawn {
     pub range: std::ops::Range<usize>,
     pub anchor: (f32, f32),
+    /// The panel's left edge before growing, on a desktop, where it stands
+    /// in the corner the belt grows toward. `None` on a phone.
+    pub left: Option<f32>,
+}
+
+impl GaugesDrawn {
+    /// How much to grow the panel at INTERFACE SIZE `scale`: as much as
+    /// everything else, unless that would put it on the belt.
+    ///
+    /// **The belt grows about the bottom middle and the panel about the
+    /// right corner, so a big enough interface walks them into each
+    /// other** -- on a 16:9 window from about 1.4. Beside the belt, where
+    /// it was authored, the panel had the same trouble the other way: it
+    /// ran off the glass. Held to the room that is left, the panel stays a
+    /// whole panel on the glass and clear of the belt at every size, a
+    /// little smaller than the rest only where there is no room.
+    pub fn growth(&self, scale: f32) -> f32 {
+        match self.left {
+            Some(x0) => {
+                let room = self.anchor.0 - x0;
+                let most = (self.anchor.0 - crate::ui::hotbar::RIGHT * scale - PANEL_GAP) / room;
+                scale.min(most).max(0.5)
+            }
+            None => scale,
+        }
+    }
 }
 
 // ---- alarms ----
@@ -2487,6 +2523,48 @@ fn notice(painter: &mut Painter, text: &str, fade: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::build_into`], with the gauges put back where they are
+    /// authored (`GAUGE_PANEL`).
+    ///
+    /// **Most of these tests are about the stack's own layout** -- strips
+    /// inside the panel, marks in their column, the notice above the belt
+    /// -- and were written against the authored rectangle. Where the panel
+    /// then stands on the glass is `gauge_panel`'s business and has tests
+    /// of its own; moving it into the desktop's corner must not be what
+    /// turns twenty layout tests red. Shadowing the glob import keeps every
+    /// call site as it was.
+    #[allow(clippy::too_many_arguments)]
+    fn build_into(
+        font: FontAtlas,
+        health: f32,
+        max_health: f32,
+        recent_health: f32,
+        stamina: f32,
+        exhausted: bool,
+        breath: f32,
+        nourishment: f32,
+        body: BodyGauges,
+        inventory: &Inventory,
+        notice: Option<(&str, f32)>,
+        attention: &mut Attention,
+        now: std::time::Instant,
+        aspect: f32,
+        out: &mut Vec<HotbarVertex>,
+    ) -> GaugesDrawn {
+        let drawn = super::build_into(
+            font, health, max_health, recent_health, stamina, exhausted, breath, nourishment, body, inventory,
+            notice, attention, now, aspect, out,
+        );
+        if let (Some(at), _) = gauge_panel(aspect, widgets::touch_layout()) {
+            let (dx, dy) = (GAUGE_PANEL.x0 - at.x0, GAUGE_PANEL.y0 - at.y0);
+            for v in &mut out[drawn.range.clone()] {
+                v.position[0] += dx;
+                v.position[1] += dy;
+            }
+        }
+        drawn
+    }
     use primitive_shared::types::BLOCK_STONE;
 
     #[test]
@@ -3136,15 +3214,26 @@ mod tests {
     /// 1, the narrowest a desktop gets -- authored in a space whose width
     /// is the aspect, and grown about the bottom middle with the belt.
     #[test]
-    fn the_gauge_panel_stands_beside_the_belt_on_its_floor() {
+    fn the_gauge_panel_stands_in_the_right_corner_on_the_belt_s_floor_clear_of_it() {
         use crate::ui::hotbar;
-        // Off the belt by more than a hairline, and on a 4:3 window:
-        // relations between constants, so asserted at compile time.
-        const { assert!(GAUGE_PANEL.x0 >= hotbar::RIGHT + 0.02) };
-        assert!((GAUGE_PANEL.y0 - (hotbar::BOTTOM - hotbar::PAD)).abs() < 1e-6, "the panel stands at {}, the belt at {}", GAUGE_PANEL.y0, hotbar::BOTTOM - hotbar::PAD);
-        const { assert!(GAUGE_PANEL.x1 < 4.0 / 3.0) };
-        let (at, _) = gauge_panel(16.0 / 9.0, false);
-        assert_eq!(at, Some(GAUGE_PANEL), "a desktop with the shipped sheet moved the panel");
+        let sizes = [1.0f32, 1.25, 1.5, 1.65];
+        for aspect in [4.0f32 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
+            let (at, anchor) = gauge_panel(aspect, false);
+            let at = at.expect("the shipped sheet shows the gauges");
+            assert!((at.x1 - (aspect - DESKTOP_CORNER)).abs() < 1e-6, "not in the corner at {aspect}: {at:?}");
+            assert!((at.y0 - (hotbar::BOTTOM - hotbar::PAD)).abs() < 1e-6, "off the belt's floor at {aspect}");
+            assert_eq!(anchor, (aspect, -1.0), "grown about somewhere other than its corner");
+            // Clear of the belt by more than a hairline even on the
+            // narrowest desktop, at the largest INTERFACE SIZE -- the belt
+            // grows about the bottom middle, the panel about its corner.
+            let drawn = GaugesDrawn { range: 0..0, anchor, left: Some(at.x0) };
+            for &scale in &sizes {
+                let belt_right = hotbar::RIGHT * scale;
+                let panel_left = aspect + (at.x0 - aspect) * drawn.growth(scale);
+                assert!(panel_left >= belt_right + PANEL_GAP - 1e-5, "the panel is on the belt at {aspect}, size {scale}");
+                assert!(drawn.growth(scale) <= scale, "the panel grew past everything else");
+            }
+        }
     }
 
     /// **On a phone the panel is clear of every thumb control**, the stick

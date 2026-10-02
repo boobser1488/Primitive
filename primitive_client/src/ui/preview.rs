@@ -647,7 +647,7 @@ fn hud(font: FontAtlas, aspect: f32, scale: f32) -> Vec<HotbarVertex> {
     );
     let bottom = crate::ui::widgets::anchor::BOTTOM(aspect);
     crate::ui::widgets::scale_about(&mut v[..gauges.range.start], bottom, scale);
-    crate::ui::widgets::scale_about(&mut v[gauges.range.clone()], gauges.anchor, scale);
+    crate::ui::widgets::scale_about(&mut v[gauges.range.clone()], gauges.anchor, gauges.growth(scale));
     v
 }
 
