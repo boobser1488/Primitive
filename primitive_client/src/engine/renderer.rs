@@ -18088,7 +18088,7 @@ pub(crate) mod offscreen_repro {
     /// by a `discard`, which is the whole of what a leaf texture's
     /// alpha is for.
     #[allow(clippy::too_many_arguments)]
-    fn draw_terrain_as(
+    pub(crate) fn draw_terrain_as(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         textures: &TextureManager,
@@ -24793,6 +24793,12 @@ mod lean_to_repro;
 #[cfg(test)]
 #[path = "hive_repro.rs"]
 mod hive_repro;
+
+/// Every animal from the same angles, and the lean into a turn, through the
+/// real shader. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "animal_repro.rs"]
+mod animal_repro;
 
 /// **A raft on a lake with two people aboard**, through the game's own
 /// pipelines: the chunk mesher's lake and shore, the water through the
