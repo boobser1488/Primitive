@@ -741,7 +741,7 @@ impl LookPipelines {
         // The sky. Only the globals bind group -- it samples nothing.
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky shader"),
-            source: wgpu::ShaderSource::Wgsl(lighting.specialise(include_str!("sky.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(lighting.specialise(include_str!("sky.wgsl")))),
         });
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky pipeline"),
@@ -1076,7 +1076,7 @@ impl PassPipelines {
         // holes in each other.
         let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("particle shader"),
-            source: wgpu::ShaderSource::Wgsl(atlas.specialise(include_str!("particles.wgsl").into())),
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(atlas.specialise(include_str!("particles.wgsl").into()))),
         });
         let particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("particle pipeline"),
@@ -3983,7 +3983,8 @@ impl GraphicsState {
         // White under the speck hunt, because the thing being counted is
         // whatever the terrain fails to paint over. See
         // `FrameParams::speck_hunt`.
-        let clear = if params.speck_hunt { Vec3::ONE } else { params.fog_color };
+        // Graded, as the sky and the fog it stands in for are (`engine::grade`).
+        let clear = if params.speck_hunt { Vec3::ONE } else { crate::engine::grade::grade(params.fog_color) };
         let mut draw_calls = 0u32;
         // How many indices the solid pass sent, for the F3 line: the
         // number `solid_ranges_facing` exists to lower.
@@ -16855,7 +16856,8 @@ pub(crate) mod offscreen_repro {
         });
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("menu backdrop sky shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("sky.wgsl").into()),
+            // Graded or not with the frame: see `engine::opt::graded`.
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(include_str!("sky.wgsl").into())),
         });
 
         let chunk_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -17098,11 +17100,14 @@ pub(crate) mod offscreen_repro {
                         // The fog colour, which is what the frame clears
                         // to: terrain fades into exactly what is behind
                         // it. See `FrameParams::fog_color`.
-                        load: wgpu::LoadOp::Clear(backdrop.unwrap_or(wgpu::Color {
-                            r: fog.color.x as f64,
-                            g: fog.color.y as f64,
-                            b: fog.color.z as f64,
-                            a: 1.0,
+                        load: wgpu::LoadOp::Clear(backdrop.unwrap_or_else(|| {
+                            let clear = crate::engine::grade::grade(fog.color);
+                            wgpu::Color {
+                                r: clear.x as f64,
+                                g: clear.y as f64,
+                                b: clear.z as f64,
+                                a: 1.0,
+                            }
                         })),
                         store: wgpu::StoreOp::Store,
                     },
@@ -24548,6 +24553,13 @@ mod lod_bands_repro;
 #[cfg(test)]
 #[path = "look_repro.rs"]
 mod look_repro;
+
+/// The grade photographed: five seats a player stands in, with it and
+/// without it, through the real passes. A child for the reason `lod_repro`
+/// is.
+#[cfg(test)]
+#[path = "grade_repro.rs"]
+mod grade_repro;
 
 /// A grassy slope of the landforms near, middle and far under a low sun,
 /// through the real passes: how the lips read. A child for the reason

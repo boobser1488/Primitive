@@ -1190,7 +1190,9 @@ impl ShadowMap {
         let text: std::borrow::Cow<'static, str> = include_str!("shader.wgsl").into();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk shader, for the shadow pipelines"),
-            source: wgpu::ShaderSource::Wgsl(atlas.specialise(lighting.specialise(&text))),
+            // Graded like the ordinary receivers, or a sunny day with shadows on
+            // would be the one picture `PRIMITIVE_OPT_GRADE=0` could not reach.
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(atlas.specialise(lighting.specialise(&text)))),
         });
 
         let caster_primitive = |cull_mode: Option<wgpu::Face>| wgpu::PrimitiveState {
