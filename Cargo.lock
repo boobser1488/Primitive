@@ -1708,6 +1708,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "primitive_ui_editor"
+version = "1.5.2"
+dependencies = [
+ "image",
+ "pollster",
+ "primitive_client",
+ "toml_edit 0.22.27",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "1.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
