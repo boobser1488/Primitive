@@ -2353,7 +2353,21 @@ fn vs_held(in: HeldVertexInput) -> ModelVertexOutput {
         // every time the player looked down. See `model_openness`.
         model_openness(normal.y, f32((light >> 8u) & 3u) / 3.0),
     );
-    v.shade_cell = vec3<f32>(0.0);
+    // **At the eye, and not at nought.** `shade_lit_sky` takes the air's
+    // depth from `shade_cell - camera_pos` -- that, and not
+    // `view_distance`, is what it measures the haze by -- and nought is
+    // the render origin, which a walking player stands anywhere from none
+    // to sixty-four blocks from (`ORIGIN_STEP`). The hand was hazed by how
+    // far the player had walked since the origin last moved: greyed toward
+    // the sky's fill and, once the grade brought the air's own light in,
+    // paled toward the horizon -- a stone axe the colour of slate at
+    // sixty blocks, a cobblestone in a pitch-dark cave glowing milky, and
+    // all of it snapping back to its colour the frame the origin caught
+    // up. "Освещение или что-то другое странно влияет на предметы в
+    // руках." The eye is where the hand is for every other term here
+    // (`view_distance` above), so the ray every term reads is nought.
+    // `the_hand_looks_the_same_wherever_the_render_origin_stands`.
+    v.shade_cell = globals.camera_pos.xyz;
     v.mottled = 0u;
     let at = globals.camera_pos.xyz - vec3<f32>(0.0, HELD_BELOW_EYE, 0.0);
     return modelled(v, (globals.shadow_view_proj * vec4<f32>(at, 1.0)).xyz, in.tint.rgb);

@@ -432,6 +432,9 @@ struct Rig<'a> {
     target_view: wgpu::TextureView,
     sample_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
+    /// Where the render origin stands. `ORIGIN` unless a picture is about
+    /// the origin itself -- `what_the_hand_holds_wherever_the_origin_stands`.
+    origin: std::cell::Cell<Vec3>,
 }
 
 impl<'a> Rig<'a> {
@@ -604,12 +607,13 @@ impl<'a> Rig<'a> {
             target_view,
             sample_view,
             depth_view,
+            origin: std::cell::Cell::new(ORIGIN),
         }
     }
 
     fn view_proj(&self, (eye, at): (Vec3, Vec3)) -> glam::Mat4 {
         glam::Mat4::perspective_rh(FOV_DEGREES.to_radians(), self.width as f32 / self.height as f32, 0.05, 1000.0)
-            * glam::Mat4::look_at_rh(eye - ORIGIN, at - ORIGIN, Vec3::Y)
+            * glam::Mat4::look_at_rh(eye - self.origin.get(), at - self.origin.get(), Vec3::Y)
     }
 
     /// One frame, in the order `render` draws one: the shadow map, solid
@@ -624,7 +628,7 @@ impl<'a> Rig<'a> {
         let sun = sky.sun_direction();
         let fog = crate::engine::fog::Fog::for_frame(&settings, &sky, RENDER_DISTANCE, true, None);
         let aspect = self.width as f32 / self.height as f32;
-        let eye_rel = eye - ORIGIN;
+        let eye_rel = eye - self.origin.get();
         let view_proj = self.view_proj(camera);
 
         let mut globals: Globals = bytemuck::Zeroable::zeroed();
@@ -637,7 +641,8 @@ impl<'a> Rig<'a> {
         globals.texture_params = [self.resolution, 1.0, 0.0, 0.0];
         globals.inv_view_proj = view_proj.inverse().to_cols_array_2d();
         globals.sky_params = [time_of_day, settings.cloudiness, 40.0, 0.0];
-        globals.render_origin = [ORIGIN.x, ORIGIN.y, ORIGIN.z, 0.0];
+        let origin = self.origin.get();
+        globals.render_origin = [origin.x, origin.y, origin.z, 0.0];
         globals.hand_view_proj = glam::Mat4::perspective_rh(HAND_FOV_Y, aspect, 0.01, 4.0).to_cols_array_2d();
         globals.anim = [
             self.flame_layer,
@@ -654,7 +659,7 @@ impl<'a> Rig<'a> {
         let light = shadows
             .then(|| crate::engine::shadow::strength(sun, 0.0))
             .filter(|strength| *strength > 0.0)
-            .map(|strength| LightView::new(sun, eye, ORIGIN, crate::engine::shadow::RADIUS, step.map.resolution, strength));
+            .map(|strength| LightView::new(sun, eye, self.origin.get(), crate::engine::shadow::RADIUS, step.map.resolution, strength));
         if let Some(light) = &light {
             (globals.shadow_view_proj, globals.shadow_params, globals.shadow_bias) = light.globals(step.map.resolution);
         }
@@ -670,7 +675,7 @@ impl<'a> Rig<'a> {
             })
             .collect();
         order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let offsets: Vec<[f32; 4]> = order.iter().map(|(_, min, _)| [min[0] - ORIGIN.x, -ORIGIN.y, min[2] - ORIGIN.z, 0.0]).collect();
+        let offsets: Vec<[f32; 4]> = order.iter().map(|(_, min, _)| [min[0] - origin.x, -origin.y, min[2] - origin.z, 0.0]).collect();
         self.queue.write_buffer(&self.chunk_offsets, 0, bytemuck::cast_slice(&offsets));
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -691,7 +696,7 @@ impl<'a> Rig<'a> {
                 cast_leaves: true,
                 plants: Default::default(),
             }
-            .draw(&mut encoder, light, eye, ORIGIN, Some(&models.entity), None);
+            .draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), None);
         }
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color {
@@ -873,7 +878,7 @@ fn hand_corner(shot: &image::RgbaImage) -> image::RgbaImage {
 /// pictures, not a replacement for looking at them: the square can catch
 /// the background at a silhouette's edge.
 fn probe(rig: &Rig, shot: &image::RgbaImage, camera: (Vec3, Vec3), point: Vec3) -> Option<[f64; 4]> {
-    let clip = rig.view_proj(camera) * (point - ORIGIN).extend(1.0);
+    let clip = rig.view_proj(camera) * (point - rig.origin.get()).extend(1.0);
     if clip.w <= 0.0 {
         return None;
     }
@@ -2024,3 +2029,144 @@ fn belt_picture(vertices: &[crate::ui::hotbar::HotbarVertex], pictures: &HashMap
 /// of this file for its rig, its world and its grass.
 #[path = "player_anim_repro.rs"]
 mod player_anim_repro;
+
+/// **What is in the hand, wherever the render origin happens to stand.**
+/// Written for "освещение или что-то другое странно влияет на предметы в
+/// руках", the night after the grade and the air's light went in.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/primitive-shots/hud-fix \
+///     cargo test -p primitive_client --lib what_the_hand_holds_wherever_the_origin_stands -- --ignored --nocapture
+/// HELD_TAG=before PRIMITIVE_OPT_GRADE=0 <the same>      # the grade off
+/// ```
+///
+/// The render origin moves in whole blocks and only once the camera is
+/// `ORIGIN_STEP` (64) from it, so a walking player is anywhere from nought
+/// to sixty-four blocks from it on any frame. Nothing about the picture may
+/// depend on that number, and the hand -- built in view space, with no
+/// world position at all -- is the thing most likely to let it in. So each
+/// held thing is photographed from one eye, once with the origin under it
+/// (the frame after a move) and once sixty blocks off (the frame before
+/// one), at noon, dusk, night and in a cave; the two must be the same
+/// picture. A sheet per light: near origin above, far below.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs held things with the render origin near and far, to GPU_REPRO_DIR"]
+fn what_the_hand_holds_wherever_the_origin_stands() {
+    use primitive_shared::types::{BLOCK_COOKED_MEAT, BLOCK_STONE_AXE, BLOCK_TORCH_LIT};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("HELD_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let layers = textures.face_layers();
+    let (eye, at) = (Vec3::new(12.4, 5.62, 11.8), Vec3::new(12.4, 4.6, 6.0));
+    let near = eye.floor();
+    // Sixty blocks, inside the sixty-four the origin waits for.
+    let far = near - Vec3::new(44.0, 0.0, 40.0);
+    let held = [("axe", BLOCK_STONE_AXE), ("stone", BLOCK_COBBLESTONE), ("torch", BLOCK_TORCH_LIT), ("meat", BLOCK_COOKED_MEAT)];
+    // (name, time of day, the light at the eye: sky, block)
+    let lights = [("noon", 0.5f32, (15u8, 0u8)), ("dusk", 0.755, (15, 0)), ("night", 0.95, (15, 0)), ("cave", 0.5, (0, 2))];
+    let mut worst = 0u8;
+    for (when, t, light) in lights {
+        let mut rows: Vec<image::RgbaImage> = Vec::new();
+        for (where_, origin) in [("near", near), ("far", far)] {
+            rig.origin.set(origin);
+            for (name, block) in held {
+                let mut g = Geometry::default();
+                let flame = primitive_shared::types::is_lit_torch(block).then(|| textures.torch_flame_layer());
+                crate::logic::hand::Hand::new().build_into_as(
+                    true,
+                    Some(block),
+                    &layers,
+                    Some(&textures),
+                    light,
+                    flame,
+                    true,
+                    &mut g.hand.0,
+                    &mut g.hand.1,
+                );
+                let models = models(device, &g);
+                rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, at), t);
+                let corner = hand_corner(&rig.read());
+                corner.save(format!("{out}/held_{name}_{when}_{where_}_{tag}.png")).expect("write png");
+                rows.push(corner);
+            }
+        }
+        // How far apart the same held thing came out, near against far.
+        let half = rows.len() / 2;
+        for k in 0..half {
+            let (a, b) = (&rows[k], &rows[k + half]);
+            let differ = a.pixels().zip(b.pixels()).map(|(p, q)| (0..3).map(|c| p.0[c].abs_diff(q.0[c])).max().unwrap_or(0)).max().unwrap_or(0);
+            println!("{when} {}: near and far differ by up to {differ} levels", held[k].0);
+            worst = worst.max(differ);
+        }
+        let refs: Vec<&image::RgbaImage> = rows.iter().collect();
+        sheet(&refs).save(format!("{out}/held_sheet_{when}_{tag}.png")).expect("write png");
+    }
+    println!("worst near/far difference {worst}; pictures in {out}");
+}
+
+/// **The hand does not know where the render origin is.** The hand is built
+/// in view space and sits at the eye, and the render origin is anywhere from
+/// nought to sixty-four blocks from the eye depending on how far the player
+/// has walked since it last moved -- so nothing about the hand may change
+/// with it.
+///
+/// Written for "освещение странно влияет на предметы в руках": `vs_held` left
+/// `shade_cell` at nought, which is the origin, and the air in `shade_lit_sky`
+/// measures its depth from `shade_cell`. A held axe was hazed by the walk
+/// since the origin moved -- greyed and, with the grade, paled toward the
+/// horizon -- up to 64 levels of 255 at sixty blocks, worst in a dark cave,
+/// where the hand glowed milky. Photographed by
+/// `what_the_hand_holds_wherever_the_origin_stands`.
+///
+/// The test compares the hand's corner of the frame from one eye, with the
+/// origin under the eye and sixty blocks off, in daylight and in a cave. The
+/// ground behind the hand is drawn too and moves with the origin by float
+/// rounding alone, so a few stray pixels are allowed and a hazed hand --
+/// thousands of pixels -- is not.
+#[test]
+fn the_hand_looks_the_same_wherever_the_render_origin_stands() {
+    use primitive_shared::types::BLOCK_STONE_AXE;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (480, 270), 1);
+    let layers = textures.face_layers();
+    let (eye, at) = (Vec3::new(12.4, 5.62, 11.8), Vec3::new(12.4, 4.6, 6.0));
+    let mut g = Geometry::default();
+    for light in [(15u8, 0u8), (0, 2)] {
+        g.hand.0.clear();
+        g.hand.1.clear();
+        crate::logic::hand::Hand::new().build_into_as(true, Some(BLOCK_STONE_AXE), &layers, Some(&textures), light, None, true, &mut g.hand.0, &mut g.hand.1);
+        let models = models(device, &g);
+        let shots: Vec<image::RgbaImage> = [eye.floor(), eye.floor() - Vec3::new(44.0, 0.0, 40.0)]
+            .into_iter()
+            .map(|origin| {
+                rig.origin.set(origin);
+                rig.frame(Look::After, Quality::Balanced, false, &world, &models, (eye, at), 0.5);
+                hand_corner(&rig.read())
+            })
+            .collect();
+        let apart = shots[0]
+            .pixels()
+            .zip(shots[1].pixels())
+            .filter(|(p, q)| (0..3).any(|c| p.0[c].abs_diff(q.0[c]) > 4))
+            .count();
+        let total = (shots[0].width() * shots[0].height()) as usize;
+        assert!(
+            apart * 200 < total,
+            "light {light:?}: {apart} of {total} pixels of the hand's corner changed when the render origin \
+             moved sixty blocks from the eye -- something the hand is lit or hazed by is measured from the origin"
+        );
+    }
+    rig.origin.set(ORIGIN);
+}
