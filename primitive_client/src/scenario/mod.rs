@@ -1236,7 +1236,21 @@ impl Scenario {
                 }
                 ServerMessage::PositionCorrection { x, y, z, reason } => {
                     let at = DVec3::new(*x, *y, *z);
-                    let asked_for = |wanted: Option<DVec3>| wanted.is_some_and(|w| w.distance(at) < 0.01);
+                    // **Asked for means the same place, not the same
+                    // numbers.** A planet's x is only known to a lap: the
+                    // server answers a teleport in its own range and the
+                    // message has just been unwrapped near where the player
+                    // *was*, so a `stand_at` to the west end of the range
+                    // from a spawn nearer its east end comes back a lap
+                    // east of what was asked. Compared as numbers, it never
+                    // matched -- the date-line scenario went red the day
+                    // the plate continents moved the spawn two kilometres
+                    // east of the range's middle, and nothing about the
+                    // teleport was wrong.
+                    let wrap = self.net.wrap;
+                    let asked_for = |wanted: Option<DVec3>| {
+                        wanted.is_some_and(|w| DVec3::new(wrap.near(w.x, at.x), w.y, w.z).distance(at) < 0.01)
+                    };
                     if asked_for(self.expected_move) {
                         self.expected_move = None;
                         self.grace = Some((at, self.frames + 60));
