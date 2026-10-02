@@ -197,6 +197,26 @@ const INPUT_EDGE: [f32; 4] = [0.45, 0.50, 0.60, 1.0];
 fn system() -> [f32; 4] {
     crate::ui::style::ink(crate::ui::style::Ink::System)
 }
+/// The dark copy behind a shut log's letters. See `build_into`.
+const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.80];
+
+/// The colour every speaker's name is written in: the sheet's accent.
+fn name_ink() -> [f32; 4] {
+    crate::ui::style::ink(crate::ui::style::Ink::Accent)
+}
+
+/// Where the `<name>` a said line opens with ends, if this row opens one.
+///
+/// Only a bracket closing within a name's length counts, so a row that
+/// merely starts with a `<` someone typed is not coloured as a name.
+fn name_end(text: &str) -> Option<usize> {
+    if !text.starts_with('<') {
+        return None;
+    }
+    let close = text.find("> ")?;
+    (close <= 34).then_some(close + 1)
+}
+
 /// The player's own line, come back from the server.
 ///
 /// Warm against the cool blue the server speaks in, and never used for
@@ -956,24 +976,44 @@ impl Chat {
         self.max_scroll.set(rows.len().saturating_sub(room.max(1)));
 
         let indent = if open { stamp_width() } else { 0.0 };
+        // **A shut log is letters with a shadow, not a stack of boxes.**
+        // Every line used to stand on a plate cut to its own length, so a
+        // glance at the chat over the world was a ragged column of dark
+        // bars -- the "heavy boxes" the owner asked to lose. A shut log
+        // is glanced at; a dark copy one font pixel down and right is
+        // what keeps a pale letter readable over snow or sky (the same
+        // argument as `Painter::label_in_two_tones`), and it costs one
+        // quad a glyph where a plate cost one a line plus the glance.
+        // An *open* log keeps its plates: it is being read, line after
+        // line, and there the steadier ground is worth the weight.
+        let shadow_step = widgets::PIXEL * text_scale();
         let row_at = |p: &mut Painter, y: f32, text: &str, colour: [f32; 4], alpha: f32| {
             let ink = widgets::ink_width(text, text_scale());
-            p.quad(
-                Rect::new(
-                    left - 0.008,
-                    y - 0.006,
-                    left + indent + ink + 0.010,
-                    y + LINE_HEIGHT - 0.008,
-                ),
-                dim(plate, alpha),
-            );
-            p.text(
-                text,
-                left + indent,
-                y + widgets::cell_height(text_scale()) - 0.004,
-                text_scale(),
-                dim(colour, alpha),
-            );
+            if open {
+                p.quad(
+                    Rect::new(
+                        left - 0.008,
+                        y - 0.006,
+                        left + indent + ink + 0.010,
+                        y + LINE_HEIGHT - 0.008,
+                    ),
+                    dim(plate, alpha),
+                );
+            }
+            let top = y + widgets::cell_height(text_scale()) - 0.004;
+            let x = left + indent;
+            p.text(text, x + shadow_step, top - shadow_step, text_scale(), dim(SHADOW, alpha));
+            // A speaker's name in the one accent every name is written in,
+            // so a conversation reads as who-said-what at a glance; the
+            // words after it keep the ink that says whose line it is.
+            match name_end(text) {
+                Some(end) if colour != system() => {
+                    p.text(&text[..end], x, top, text_scale(), dim(name_ink(), alpha));
+                    let after = x + widgets::measure(&text[..end], text_scale());
+                    p.text(&text[end..], after, top, text_scale(), dim(colour, alpha));
+                }
+                _ => p.text(text, x, top, text_scale(), dim(colour, alpha)),
+            }
         };
 
         if more_below {
@@ -1931,6 +1971,23 @@ mod tests {
     /// for the HUD's banner, because a log of one's own mistakes buried the
     /// conversation, and what a player reads back here is people and
     /// the server's replies -- which still must not look like each other.
+    #[test]
+    fn a_shut_log_draws_no_box_behind_its_lines_and_names_the_speaker_in_the_accent() {
+        let now = now();
+        let mut chat = Chat::new();
+        chat.said("Ada", false, "the copper is in the hills", now);
+        let mut v = Vec::new();
+        chat.build_into(crate::engine::texture::FontAtlas::for_test(), 16.0 / 9.0, false, Language::English, now, &mut v);
+        assert!(
+            !v.iter().any(|vertex| vertex.tint == PLATE),
+            "a shut log still stands its lines on plates"
+        );
+        assert!(v.iter().any(|vertex| vertex.tint == name_ink()), "the speaker's name is not in the accent");
+        assert!(v.iter().any(|vertex| vertex.tint == SHADOW), "the letters have no shadow to read by over snow");
+        assert_eq!(name_end("<Ada> hi"), Some(5));
+        assert_eq!(name_end("<3 you"), None);
+    }
+
     #[test]
     fn the_kinds_of_line_are_told_apart_by_their_ink() {
         assert_ne!(Kind::System.colour(), Kind::Said.colour());
