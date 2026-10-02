@@ -3138,9 +3138,11 @@ mod tests {
     #[test]
     fn the_gauge_panel_stands_beside_the_belt_on_its_floor() {
         use crate::ui::hotbar;
-        assert!(GAUGE_PANEL.x0 >= hotbar::RIGHT + 0.02, "the panel at {} touches the belt ending at {}", GAUGE_PANEL.x0, hotbar::RIGHT);
+        // Off the belt by more than a hairline, and on a 4:3 window:
+        // relations between constants, so asserted at compile time.
+        const { assert!(GAUGE_PANEL.x0 >= hotbar::RIGHT + 0.02) };
         assert!((GAUGE_PANEL.y0 - (hotbar::BOTTOM - hotbar::PAD)).abs() < 1e-6, "the panel stands at {}, the belt at {}", GAUGE_PANEL.y0, hotbar::BOTTOM - hotbar::PAD);
-        assert!(GAUGE_PANEL.x1 < 4.0 / 3.0, "the panel ends at {}, off a 4:3 window", GAUGE_PANEL.x1);
+        const { assert!(GAUGE_PANEL.x1 < 4.0 / 3.0) };
         let (at, _) = gauge_panel(16.0 / 9.0, false);
         assert_eq!(at, Some(GAUGE_PANEL), "a desktop with the shipped sheet moved the panel");
     }
