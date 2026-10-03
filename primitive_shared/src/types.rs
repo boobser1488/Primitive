@@ -12784,20 +12784,29 @@ mod tool_tests {
         // reachable with bare hands, or the difficulty is a dead end
         // rather than a difficulty.
         //
-        // Stones and sticks lie on the ground; deadfall is gathered;
-        // planks come from that log; and four stones knap into cobble.
+        // Stones and sticks lie on the ground; deadfall is gathered; an
+        // axe head is pecked from loose stones; planks are split from that
+        // log with the axe; and cobble is cut from rock with the pick --
+        // stones are no longer pressed into it by hand (`crafting`'s
+        // retired rows).
+        use crate::crafting::{is_retired, RECIPES};
         for id in [BLOCK_PEBBLE, BLOCK_STICK, BLOCK_TALL_GRASS, BLOCK_LEAVES] {
             assert!(is_breakable(id), "{} cannot be collected", block_name(id));
         }
         assert!(is_breakable(oriented(BLOCK_LOG, Axis::X)));
-        let makes_planks = crate::crafting::RECIPES
-            .iter()
-            .any(|r| r.output.0 == BLOCK_PLANKS && r.inputs.iter().all(|&(b, _)| b == BLOCK_LOG));
-        assert!(makes_planks, "no way from a log to planks");
-        let makes_cobble = crate::crafting::RECIPES
-            .iter()
-            .any(|r| r.output.0 == BLOCK_COBBLESTONE);
-        assert!(makes_cobble, "no way from loose stones to a building block");
+        let live = || RECIPES.iter().filter(|r| !is_retired(r));
+        assert!(
+            live().any(|r| r.output.0 == BLOCK_STONE_AXE_HEAD && r.inputs.iter().all(|&(b, _)| b == BLOCK_PEBBLE)),
+            "no way from loose stones to an axe head"
+        );
+        let makes_planks = live().any(|r| {
+            r.output.0 == BLOCK_PLANKS && r.inputs.iter().all(|&(b, _)| b == BLOCK_LOG || b == BLOCK_STONE_AXE)
+        });
+        assert!(makes_planks, "no way from a log and a stone axe to planks");
+        assert!(
+            break_seconds_with(BLOCK_STONE, Some(BLOCK_WEDGED_PICKAXE)).is_some() && block_drop(BLOCK_STONE) == Some(BLOCK_COBBLESTONE),
+            "no way from rock to a building block"
+        );
     }
 
     #[test]
