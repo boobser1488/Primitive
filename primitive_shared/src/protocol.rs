@@ -625,6 +625,7 @@ pub type PlayerId = u64;
 /// learn who is joining.
 /// 61 appends `Welcome::origin`: the world's cut, found once by the
 /// server, so that no client searches for it.
+/// ...and `Notice::TooHeavyToMove` appended (the load). 61 still.
 pub const PROTOCOL_VERSION: u32 = 61;
 
 /// How many skins a player figure can wear. The pictures are the client's

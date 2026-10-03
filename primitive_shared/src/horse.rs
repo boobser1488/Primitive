@@ -190,9 +190,10 @@ pub const BAGS_SLOTS: usize = 12;
 pub const EASY_LOAD_KG: f32 = 40.0;
 /// Kilos at which it is down to a walk, whatever it is asked.
 ///
-/// A hundred and sixty: nearly twice what a person carries
-/// (`load::CARRY_CAPACITY_KG`), so a laden horse still brings home more than
-/// its rider could -- slowly.
+/// A hundred and sixty: half as much again as a person can move under at
+/// all (`load::CARRY_CAPACITY_KG`), and four times what they can carry at a
+/// walk without stopping, so a laden horse still brings home more than its
+/// rider could -- slowly.
 pub const HEAVY_LOAD_KG: f32 = 160.0;
 
 /// How much of its pace a horse keeps under `kg` in its bags: one up to

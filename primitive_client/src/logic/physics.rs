@@ -923,7 +923,12 @@ impl Player {
         // to walk through is the same idea and is folded in the same
         // way.
         let underfoot = self.surface_drag(chunks) * self.wade_drag() * self.stake_drag(chunks);
-        let base = self.move_speed * self.speed_scale.clamp(0.05, 1.0) * underfoot;
+        // **Down to nothing**, where the floor was a twentieth: a load past
+        // what a body can carry (`load::speed_scale`) and a staggering one
+        // out of breath both stand the player still, and a floor was a
+        // quarter of a tonne walked home at a crawl. A NaN is no scale.
+        let scale = if self.speed_scale.is_nan() { 1.0 } else { self.speed_scale.clamp(0.0, 1.0) };
+        let base = self.move_speed * scale * underfoot;
         let speed = if sprinting && !self.swimming {
             base * SPRINT_MULTIPLIER
         } else {

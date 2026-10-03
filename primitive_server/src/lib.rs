@@ -10637,11 +10637,30 @@ fn send_nourishment(handle: &Arc<players::PlayerHandle>) {
     handle.send(ServerMessage::Nourishment { fraction });
 }
 
-/// Recomputes what a player is carrying, which is what a fall costs.
+/// Recomputes what a player is carrying, which is what a fall costs and
+/// whether they can move at all.
+///
+/// **The armour is in it**, as it is in the client's pace: worn iron is
+/// carried iron. Counted on one side only, a player in full mail with a
+/// hundred kilos in the pack was walked by the client and held by the
+/// server -- a rubber band nobody could explain.
+///
+/// **Crossing the line is said** (`Notice::TooHeavyToMove`): a player who
+/// picks up one stone too many stops dead, and without a word that reads as
+/// the game freezing rather than as a load. Said on the way over only, not
+/// every time the pack is weighed while it stays over.
 fn refresh_carried_weight(handle: &Arc<players::PlayerHandle>) {
+    use primitive_shared::load::{burden, Burden};
     let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-    let kilograms = state.inventory.total_weight();
+    let before = burden(state.vitals.carried_weight());
+    let kilograms = state.inventory.total_weight() + state.equipment.weight();
     state.vitals.set_carried_weight(kilograms);
+    let after = burden(state.vitals.carried_weight());
+    state.anticheat.set_rooted(after == Burden::Immovable);
+    drop(state);
+    if after == Burden::Immovable && before != Burden::Immovable {
+        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::TooHeavyToMove });
+    }
 }
 
 /// Moves what was poured into a jug into the container store at the cell

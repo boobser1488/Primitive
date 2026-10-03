@@ -1899,6 +1899,14 @@ async fn read_loop(
                     // vitals that downed it so the two cannot disagree.
                     let crawling = state.vitals.is_downed();
                     state.anticheat.set_crawling(crawling);
+                    // ...and a body under more than it can move with is
+                    // judged as rooted (`AntiCheat::set_rooted`), weighed
+                    // here off the server's own pack and armour so a stack
+                    // just thrown down frees the very next step.
+                    let carried = state.inventory.total_weight() + state.equipment.weight();
+                    state.anticheat.set_rooted(
+                        primitive_shared::load::burden(carried) == primitive_shared::load::Burden::Immovable,
+                    );
                     let verdict = state
                         .anticheat
                         .check_transform(x, y, z, on_ground, sequence, &ctx.world);
@@ -2002,7 +2010,7 @@ async fn read_loop(
                         // server is holding, so there is nothing here for
                         // a client to assert or for the two sides to
                         // disagree about.
-                        let carried = state.inventory.total_weight();
+                        let carried = state.inventory.total_weight() + state.equipment.weight();
                         state.vitals.set_carried_weight(carried);
                         state.vitals.set_on_spike(on_spike);
                         if state.flying {

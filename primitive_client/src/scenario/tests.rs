@@ -6549,3 +6549,66 @@ fn on_a_phone_with_no_map_the_pack_opens_the_recipe_book_and_back_leads_to_the_p
     });
     no_corrections(&s);
 }
+
+/// **The load is stages a player feels, and the last one is a standstill.**
+/// Fifty kilos of stone and the jump key does nothing; a hundred and twenty
+/// and the walk does nothing either, the server says why the moment the line
+/// is crossed, and throwing the stone down is all it takes to walk again --
+/// with the server's own budget holding a body that does not move, and never
+/// once correcting one that honestly did not.
+#[test]
+fn a_pack_past_what_a_body_can_carry_stands_the_player_still_until_the_stone_is_put_down() {
+    use primitive_shared::load;
+    let mut s = Scenario::new();
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    s.face(0.0);
+    s.seconds(0.5);
+    let stone = t::BLOCK_COBBLESTONE;
+    let each = t::block_weight(stone);
+
+    // Fifty kilos: a walk, no jump.
+    let heavy = (50.0 / each).ceil() as u32;
+    s.give(stone, heavy);
+    assert_eq!(load::burden(s.inventory.total_weight()), load::Burden::Heavy);
+    let ground = s.feet().y;
+    s.hold(Action::Jump);
+    s.seconds(0.6);
+    s.release_all();
+    assert!(s.feet().y < ground + 0.1, "a player jumped under {:.0} kg", s.inventory.total_weight());
+    let before = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(1.5);
+    s.release_all();
+    assert!((s.feet() - before).length() > 2.0, "fifty kilos stopped a walk");
+
+    // A hundred and twenty: told, and stood still.
+    let more = (120.0 / each).ceil() as u32 - heavy;
+    s.give(stone, more);
+    assert_eq!(load::burden(s.inventory.total_weight()), load::Burden::Immovable);
+    assert!(
+        s.until(2.0, |s| s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::TooHeavyToMove }))),
+        "nobody said why the player cannot move"
+    );
+    // The last walk's stride run out first.
+    s.seconds(0.5);
+    let stuck = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(2.0);
+    s.release_all();
+    let moved = (s.feet() - stuck).length();
+    assert!(moved < 0.1, "a player walked {moved:.2} blocks under {:.0} kg", s.inventory.total_weight());
+
+    // Thrown ahead, and walked away from the other way.
+    while let Some(slot) = slot_of(&s, stone) {
+        s.send(ClientMessage::DropSlot { slot: slot as u8, whole_stack: true });
+        s.seconds(0.3);
+    }
+    assert!(s.until(3.0, |s| s.inventory.count(stone) == 0), "the stone never left the pack");
+    s.face(std::f32::consts::PI);
+    let freed = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(1.5);
+    s.release_all();
+    assert!((s.feet() - freed).length() > 3.0, "the player was still held with the pack emptied");
+    no_corrections(&s);
+}
