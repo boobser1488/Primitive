@@ -48,6 +48,7 @@
 //! | `PRIMITIVE_OPT_BLOCK_SHADE=1` | the blocks' own shade on (or `=0` off) whatever the settings say |
 //! | `PRIMITIVE_OPT_GROUND=1` | the ground's own large-scale variation on (or `=0` off) whatever the settings say |
 //! | `PRIMITIVE_OPT_GRADE=0` | the colour grade and the fog's new colour off, for the "before" of a before-and-after |
+//! | `PRIMITIVE_OPT_CUTOUT_PREPASS=3` | the cut-out within 3 chunks drawn depth first, then shaded over its depth; for a tile-based GPU (no gain on a desktop, see the cut-out pass in `renderer::render`) |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //!
 //! The last three change nothing about how the game draws -- they are the
@@ -544,6 +545,21 @@ pub fn crown_insides(line: i32) -> i32 {
     OVERRIDE.get_or_init(|| number("PRIMITIVE_OPT_CROWN_INSIDES")).unwrap_or(line)
 }
 
+/// How far out, in chunks, the cut-out geometry is drawn with a depth
+/// prepass: its alpha-tested depth first (`fs_cutout_depth`), then the
+/// shading draw over it with `LessEqual` and no depth write, so a pixel of
+/// canopy is shaded once rather than once per leaf face the discard let
+/// through. `0` is no prepass, which is the frame before it.
+///
+/// A number rather than a flag because the trade changes with distance:
+/// every triangle in the line is sent twice, and the far canopy is small
+/// and mostly fails the depth test already, while the near one is where
+/// the layers stack. See the cut-out pass in `renderer::render`.
+pub fn cutout_prepass(default: i32) -> i32 {
+    static OVERRIDE: OnceLock<Option<i32>> = OnceLock::new();
+    OVERRIDE.get_or_init(|| number("PRIMITIVE_OPT_CUTOUT_PREPASS")).unwrap_or(default)
+}
+
 /// The render distance, in chunks, given what the settings say.
 ///
 /// **The other way to send fewer triangles, and the device has to say
@@ -826,6 +842,9 @@ pub fn announce() {
     }
     if view_distance(i32::MIN) != i32::MIN {
         on.push(format!("view {} chunks", view_distance(i32::MIN)));
+    }
+    if cutout_prepass(i32::MIN) != i32::MIN {
+        on.push(format!("cutout prepass {} chunks", cutout_prepass(i32::MIN)));
     }
     if crown_insides(i32::MIN) != i32::MIN {
         on.push(format!("crown insides {} chunks", crown_insides(i32::MIN)));

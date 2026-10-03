@@ -982,6 +982,9 @@ pub struct ShadowMap {
     /// The terrain's own two pipelines, reading the shadow.
     pub solid: wgpu::RenderPipeline,
     pub cutout: wgpu::RenderPipeline,
+    /// `cutout` over the depth `renderer::CutoutPrepass::depth` laid down:
+    /// `LessEqual`, no depth write. See `opt::cutout_prepass`.
+    pub cutout_shade: wgpu::RenderPipeline,
     /// Where each caster chunk is, one entry per draw -- the shadow
     /// pass's own copy of `chunk_offsets`, because it draws a different
     /// set of chunks from the camera's in a different order.
@@ -1315,7 +1318,7 @@ impl ShadowMap {
             bind_group_layouts: &[globals_layout, texture_layout, &layout],
             push_constant_ranges: &[],
         });
-        let receiver = |label: &str, entry: &str, cull_mode: Option<wgpu::Face>| {
+        let receiver = |label: &str, entry: &str, cull_mode: Option<wgpu::Face>, write: bool, compare: wgpu::CompareFunction| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&receiver_layout),
@@ -1344,8 +1347,8 @@ impl ShadowMap {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: depth_format,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_write_enabled: write,
+                    depth_compare: compare,
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -1357,8 +1360,16 @@ impl ShadowMap {
                 multiview: None,
             })
         };
-        let solid = receiver("shadowed chunk pipeline", "fs_solid_shadowed", Some(wgpu::Face::Back));
-        let cutout = receiver("shadowed cutout pipeline", "fs_cutout_shadowed", None);
+        let less = wgpu::CompareFunction::Less;
+        let solid = receiver("shadowed chunk pipeline", "fs_solid_shadowed", Some(wgpu::Face::Back), true, less);
+        let cutout = receiver("shadowed cutout pipeline", "fs_cutout_shadowed", None, true, less);
+        let cutout_shade = receiver(
+            "shadowed cutout over its depth",
+            "fs_cutout_shadowed",
+            None,
+            false,
+            wgpu::CompareFunction::LessEqual,
+        );
 
         let offsets = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow caster offsets"),
@@ -1385,6 +1396,7 @@ impl ShadowMap {
             plant_caster,
             solid,
             cutout,
+            cutout_shade,
             offsets,
             indirect,
             lamp_cells,

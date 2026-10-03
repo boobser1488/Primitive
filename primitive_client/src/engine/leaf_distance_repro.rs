@@ -385,3 +385,98 @@ fn what_the_cut_out_pass_is_made_of_at_ultra() {
         );
     }
 }
+
+/// **A canopy shaded over its own depth is the canopy drawn in one go**
+/// (`opt::cutout_prepass`).
+///
+/// The prepass is only a saving if it is invisible, and it has one way to
+/// be visible: the shading draw passes where its depth is `LessEqual` to
+/// what the depth draw laid down, so if the two draws put a fragment at
+/// different depths -- a compiler contracting the same arithmetic two ways
+/// for two pipelines -- the leaf behind is shaded instead, or nothing is,
+/// and the crown has holes in it. `@invariant` on the clip position is what
+/// rules that out; this is what checks it, on a real wood looked up into
+/// from its floor, where every pixel is several leaf faces deep.
+///
+/// The few pixels allowed are the cut-out's own ties: two faces at exactly
+/// one depth (a picked apple beside its leaf), where the one-go draw keeps
+/// the first drawn and the shading draw the last.
+#[test]
+fn a_canopy_shaded_over_its_own_depth_is_the_canopy_drawn_in_one_go() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let settings = {
+        let mut settings = ClientSettings { anisotropy: 16, fov_degrees: 95.0, render_distance_chunks: 2, ..ClientSettings::default() };
+        settings.sanitize();
+        settings
+    };
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let generator = WorldGen::new(1337);
+    // The oak wood `find_wood` finds for this seed, written down rather
+    // than searched for: the search is three thousand blocks of biome
+    // lookups, and this runs with every test.
+    let (gx, gz): (i32, i32) = (-2872, 968);
+    let centre = ChunkPos::new(gx.div_euclid(16), gz.div_euclid(16));
+    let ring: Vec<ChunkPos> = (-2..=2).flat_map(|dz| (-2..=2).map(move |dx| ChunkPos::new(centre.x + dx, centre.z + dz))).collect();
+    let mut chunks = ChunkManager::new(4);
+    for pos in &ring {
+        chunks.insert(generator.generate_chunk(*pos));
+    }
+    let mut light = LightMap::new();
+    for pos in &ring {
+        light.load_chunk(&chunks, *pos);
+    }
+    let mut cache = Neighbourhood::default();
+    let meshes: Vec<(ChunkPos, MeshBuffers)> = ring
+        .iter()
+        .filter(|pos| (pos.x - centre.x).abs() <= 1 && (pos.z - centre.z).abs() <= 1)
+        .map(|pos| {
+            let mut buffers = MeshBuffers::default();
+            cache.fill(*pos, &chunks, &light);
+            build_mesh(*pos, &cache, &textures.face_layers(), &generator, &mut buffers);
+            (*pos, buffers)
+        })
+        .collect();
+    assert!(
+        meshes.iter().any(|(_, m)| m.leaf_end > m.solid_index_count + 600),
+        "the wood has no canopy here, so this proves nothing"
+    );
+    let ground = generator.height_at(gx, gz) as f32 + 1.0;
+    let mut camera = Camera::new(Vec3::new(gx as f32 + 0.5, ground + 1.62, gz as f32 + 0.5).as_dvec3(), 16.0 / 9.0);
+    camera.pitch = 0.6;
+    camera.fov_y_radians = settings.fov_degrees.to_radians();
+    let sky = Sky::new(0.32, 900.0);
+    let draw = |prepass: bool| {
+        super::offscreen_repro::CUTOUT_PREPASS_HERE.with(|c| c.set(prepass));
+        let picture = super::offscreen_repro::draw_scene(
+            device,
+            queue,
+            &textures,
+            &settings,
+            &camera,
+            &sky,
+            &meshes,
+            // A width whose rows are a multiple of 256 bytes, which a readback needs.
+            (512, 288),
+            include_str!("shader.wgsl"),
+            None,
+            None,
+            false,
+            4,
+        );
+        super::offscreen_repro::CUTOUT_PREPASS_HERE.with(|c| c.set(false));
+        picture
+    };
+    let (one_go, two_goes) = (draw(false), draw(true));
+    let differ = one_go
+        .pixels()
+        .zip(two_goes.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
+        .count();
+    let total = (one_go.width() * one_go.height()) as usize;
+    println!("the prepass moved {differ} of {total} pixels");
+    assert!(differ * 1000 <= total, "the prepass moved {differ} of {total} pixels: the canopy has holes or doubled faces");
+}

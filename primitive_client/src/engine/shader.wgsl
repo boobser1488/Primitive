@@ -359,7 +359,15 @@ fn swayed(in: VertexInput) -> vec3<f32> {
     return bent;
 }
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    // **Invariant, because the cut-out is drawn twice over the same
+    // depth.** With `opt::cutout_prepass` the near leaves lay their depth
+    // down first and are shaded in a second draw that only passes where
+    // its depth matches (`CompareFunction::LessEqual`, no write); a
+    // compiler free to contract the two entry points' arithmetic
+    // differently would put the second draw a rounding behind the first,
+    // and the leaf would be a hole. `ShadowedVertexOutput` says the same,
+    // since the shadowed shading pass is drawn over the plain prepass.
+    @invariant @builtin(position) clip_position: vec4<f32>,
     // **Centroid, because the frame is multisampled.** With several
     // samples per pixel a pixel on the edge of a face is covered by
     // some of them and not others, and the fragment shader still runs
@@ -2682,6 +2690,26 @@ fn fs_cutout(in: VertexOutput) -> @location(0) vec4<f32> {
     return shade(in, sampled, cell_px);
 }
 
+// **The cut-out's depth alone**, for `opt::cutout_prepass`: the same
+// alpha decision `fs_cutout` makes -- the same function, so the two
+// cannot disagree about a texel -- and no colour (the pipeline writes
+// none). The shading draw that follows passes only where its depth
+// matches what this laid down, so each pixel of a canopy is shaded once
+// instead of once for every leaf face behind it that the discard let
+// through before the nearer one arrived. The speck hunt keeps its holes
+// shut here too, or the prepass would open them under it.
+@fragment
+fn fs_cutout_depth(in: VertexOutput) -> @location(0) vec4<f32> {
+    if (globals.texture_params.w > 0.5 || SKIP_TEXTURE) {
+        return vec4<f32>(0.0);
+    }
+    let sampled = sample_cutout(in.uv, in.tex_layer);
+    if (sampled.a < ALPHA_CUTOFF) {
+        discard;
+    }
+    return vec4<f32>(0.0);
+}
+
 // The cracks on the block being mined.
 //
 // **This does not draw anything. It decides how much darker the block
@@ -3282,7 +3310,8 @@ const LAMBERT_FLOOR: f32 = 0.35;
 // ordinary one must not grow: an extra interpolant is paid for on every
 // fragment of the frame, shadows or not.
 struct ShadowedVertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    // Invariant for `VertexOutput`'s reason: see there.
+    @invariant @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(perspective, centroid) uv: vec2<f32>,
     @location(1) @interpolate(flat) tex_layer: u32,
     @location(2) view_distance: f32,
