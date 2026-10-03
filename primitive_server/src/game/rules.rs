@@ -40,17 +40,65 @@
 //! would have gone deeper is skipped and named on the console, once. Deep
 //! enough for a rule that gives a pebble that is then eaten; shallow enough
 //! that the loop costs four calls and a line, not the game.
+//!
+//! ## Rules that may say no (`before_*`)
+//!
+//! A `before_*` rule answers [`allow()`] or [`refuse("why")`](refuse), and is
+//! asked **after the game's own checks and before anything is spent or
+//! written** -- the same place in each path a plugin's veto sits, or just
+//! after it. After, because a rule that refused a break the anticheat was
+//! about to refuse anyway would show the player the rule's reason for what
+//! was really a cheat; before anything is spent, because a refusal that
+//! came after the tool's wear or the flint's would be a refusal that cost
+//! something. The player is told the way the game tells them every other
+//! refusal: the reason in the banner (`ServerMessage::Error`, the one
+//! message that carries words of the server's choosing -- the rule's
+//! author writes them in the language of their own server) and, for an
+//! edit, the cell sent back as it really is, so the client's prediction is
+//! put straight.
+//!
+//! The first rule that refuses wins and the rest are not asked: a second
+//! "no" changes nothing, and asking it would be a second banner over the
+//! first. A rule skipped for nesting too deep (see below) allows -- a guard
+//! against a loop must never be the thing that locks a player out of the
+//! world.
+//!
+//! The rejected alternative was a `bool`. `false` does not say *why*, and a
+//! refusal nobody explains is a block that will not break and a player who
+//! files a bug; the `Refuse` carries its words or it does not compile.
 
 use std::cell::Cell;
 use std::panic::Location;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use primitive_shared::protocol::PlayerId;
 
-use super::{Block, Player, Pos, G};
+use super::{Animal, Block, Player, Pos, G};
 use crate::logic::plugins::Value;
 use crate::net::players::PlayerHandle;
 use crate::Context;
+
+// ------------------------------------------------------------ answers
+
+/// What a `before_*` rule answers: let it happen, or not and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// Let it happen. / Разрешить.
+    Allow,
+    /// Do not, and tell the player this. / Запретить и сказать игроку почему.
+    Refuse(String),
+}
+
+/// Разрешить. / Let it happen: the last line of a `before_*` rule.
+pub fn allow() -> Decision {
+    Decision::Allow
+}
+
+/// Запретить, сказав игроку почему. / Refuse, with the words the player is
+/// shown: `return refuse("Камень берётся только киркой");`.
+pub fn refuse(why: impl Into<String>) -> Decision {
+    Decision::Refuse(why.into())
+}
 
 // ------------------------------------------------------------ events
 
@@ -146,9 +194,137 @@ pub struct Chat {
     pub text: String,
 }
 
+/// A player is about to break a block: past the anticheat, the plugins and
+/// the tool rule, nothing spent yet. Asked on **every swing that takes
+/// something off it** -- a block dug in slices is asked at each slice and
+/// at the last, because a rule about what is in the hand has to be able to
+/// stop the first quarter, not only the end.
+#[derive(Debug, Clone)]
+pub struct BeforeBreak {
+    pub player: Player,
+    pub at: (i32, i32, i32),
+    /// What is there, whole (a stone with a quarter dug off is `stone`).
+    pub block: Block,
+    /// What is in their hand -- the tool the game itself judged.
+    pub holding: Block,
+}
+
+/// A player is about to put a block down: past every check of the game's,
+/// nothing spent yet.
+#[derive(Debug, Clone)]
+pub struct BeforePlace {
+    pub player: Player,
+    pub at: (i32, i32, i32),
+    /// What they are putting down.
+    pub block: Block,
+}
+
+/// A player is about to make something: they have what it takes and are
+/// where it is made. Asked once for the click, however many it makes.
+#[derive(Debug, Clone)]
+pub struct BeforeCraft {
+    pub player: Player,
+    /// The recipe's name, as `crafting::RECIPES` has it: `"planks"`.
+    pub recipe: &'static str,
+    /// What comes out of it.
+    pub output: Block,
+    /// How many times the click asked for.
+    pub times: u32,
+}
+
+/// A player made something, and it is in their pack.
+#[derive(Debug, Clone)]
+pub struct Crafted {
+    pub player: Player,
+    pub recipe: &'static str,
+    pub output: Block,
+    /// How many *came out*, in all: a recipe that makes four planks run
+    /// twice is eight. A knapping blow that shattered made none.
+    pub count: u32,
+}
+
+/// A player is about to eat something that is food: past the mods, nothing
+/// eaten yet.
+#[derive(Debug, Clone)]
+pub struct BeforeEat {
+    pub player: Player,
+    pub food: Block,
+}
+
+/// What a blow is aimed at.
+#[derive(Debug, Clone)]
+pub enum Target {
+    Animal(Animal),
+    Player(Player),
+}
+
+/// A player's swing is about to land on somebody or something: the
+/// weapon's rhythm already spent (a refused swing is a swing, as a missed
+/// one is), the target not touched yet.
+#[derive(Debug, Clone)]
+pub struct BeforeAttack {
+    pub player: Player,
+    pub target: Target,
+}
+
+/// An animal was hurt, by a player's blow or by a rule.
+#[derive(Debug, Clone)]
+pub struct AnimalHurt {
+    pub animal: Animal,
+    /// What the blow was worth: the game's number for the swing, or what
+    /// the rule asked for.
+    pub damage: f32,
+    /// Who struck it, if a player did.
+    pub by: Option<Player>,
+    /// Whether that blow killed it. `animal_died` follows when the body
+    /// has fallen.
+    pub killed: bool,
+}
+
+/// A player walked from one cell into the next.
+#[derive(Debug, Clone)]
+pub struct MovedCell {
+    pub player: Player,
+    pub from: (i32, i32, i32),
+    pub to: (i32, i32, i32),
+}
+
+/// A player lay down to sleep.
+#[derive(Debug, Clone)]
+pub struct Slept {
+    pub player: Player,
+    /// The bed, or whatever they are lying on.
+    pub at: (i32, i32, i32),
+}
+
+/// A player got up out of bed -- by choice, at a wolf, at a blow.
+#[derive(Debug, Clone)]
+pub struct Woke {
+    pub player: Player,
+}
+
+/// The season turned.
+#[derive(Debug, Clone)]
+pub struct SeasonChanged {
+    /// `"spring"`, `"summer"`, `"autumn"`, `"winter"`.
+    pub season: &'static str,
+    /// The one before.
+    pub was: &'static str,
+}
+
+/// A fire caught: a hearth struck alight, a firepit laid and lit, or a
+/// rule's `g.fire().light`.
+#[derive(Debug, Clone)]
+pub struct FireLit {
+    /// Who lit it, if a player did.
+    pub player: Option<Player>,
+    pub at: (i32, i32, i32),
+}
+
 // ------------------------------------------------------------ the list
 
 type Hook<E> = Rule<dyn Fn(&G, &E) + Send + Sync>;
+type Gate<E> = Rule<dyn Fn(&G, &E) -> Decision + Send + Sync>;
 type Beat = Rule<dyn Fn(&G) + Send + Sync>;
 type Command = Rule<dyn Fn(&G, &Player, &[&str]) + Send + Sync>;
 
@@ -175,11 +351,36 @@ pub struct On {
     animal_died: Vec<Hook<AnimalDied>>,
     right_click_block: Vec<Hook<RightClick>>,
     chat: Vec<Hook<Chat>>,
+    crafted: Vec<Hook<Crafted>>,
+    animal_hurt: Vec<Hook<AnimalHurt>>,
+    player_moved_cell: Vec<Hook<MovedCell>>,
+    slept: Vec<Hook<Slept>>,
+    woke: Vec<Hook<Woke>>,
+    season_changed: Vec<Hook<SeasonChanged>>,
+    fire_lit: Vec<Hook<FireLit>>,
+    before_break: Vec<Gate<BeforeBreak>>,
+    before_place: Vec<Gate<BeforePlace>>,
+    before_craft: Vec<Gate<BeforeCraft>>,
+    before_eat: Vec<Gate<BeforeEat>>,
+    before_attack: Vec<Gate<BeforeAttack>>,
     every_second: Vec<Beat>,
     every_tick: Vec<Beat>,
     commands: Vec<(String, Command)>,
     /// A test's loaded dice. See [`On::loaded_dice`].
     pub(crate) dice: Option<f32>,
+    /// The season the last once-a-second look saw, for `season_changed`.
+    ///
+    /// **The one piece of memory in this module**, and it is here rather
+    /// than on the server's clock because nothing but a rule asks "did it
+    /// just turn": the seasons themselves are a pure function of the world's
+    /// time (`season::Season::at`). Kept with the rules so a new set of
+    /// rules starts by looking, not by announcing a change that happened
+    /// before it was installed.
+    season: Mutex<Option<primitive_shared::season::Season>>,
+    /// Recipes switched off by a rule, by name (`g.recipes().disable`).
+    /// Kept with the rules for the season's reason: installing a fresh set
+    /// is the game as it ships, every recipe on.
+    pub(crate) disabled_recipes: Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// Writes the registration methods, which are all the same three lines.
@@ -190,6 +391,18 @@ macro_rules! hooks {
         $(#[$doc])*
         #[track_caller]
         pub fn $name(&mut self, rule: impl Fn(&G, &$event) + Send + Sync + 'static) -> &mut Self {
+            self.$name.push(Rule { at: Location::caller(), run: Box::new(rule) });
+            self
+        }
+    )*};
+}
+
+/// The same for the rules that answer: `|g, e| -> Decision`.
+macro_rules! gates {
+    ($($(#[$doc:meta])* $name:ident: $event:ty;)*) => {$(
+        $(#[$doc])*
+        #[track_caller]
+        pub fn $name(&mut self, rule: impl Fn(&G, &$event) -> Decision + Send + Sync + 'static) -> &mut Self {
             self.$name.push(Rule { at: Location::caller(), run: Box::new(rule) });
             self
         }
@@ -232,6 +445,33 @@ impl On {
         right_click_block: RightClick;
         /// `|g, e|` with `e.player` and `e.text`.
         chat: Chat;
+        /// Сделал предмет. / Made something: `e.player`, `e.recipe`, `e.output`, `e.count`.
+        crafted: Crafted;
+        /// Животное ранено. / An animal was hurt: `e.animal`, `e.damage`, `e.by`, `e.killed`.
+        animal_hurt: AnimalHurt;
+        /// Перешёл в соседнюю клетку. / Walked into another cell: `e.player`, `e.from`, `e.to`.
+        player_moved_cell: MovedCell;
+        /// Лёг спать. / Lay down to sleep: `e.player`, `e.at`.
+        slept: Slept;
+        /// Встал с постели. / Got up out of bed: `e.player`.
+        woke: Woke;
+        /// Сменился сезон. / The season turned: `e.season`, `e.was`.
+        season_changed: SeasonChanged;
+        /// Загорелся огонь. / A fire caught: `e.player` (`Option`), `e.at`.
+        fire_lit: FireLit;
+    }
+
+    gates! {
+        /// Можно ли сломать? / May this be broken: `e.player`, `e.at`, `e.block`, `e.holding` → `allow()` / `refuse("...")`.
+        before_break: BeforeBreak;
+        /// Можно ли поставить? / May this be put down: `e.player`, `e.at`, `e.block` → `allow()` / `refuse("...")`.
+        before_place: BeforePlace;
+        /// Можно ли сделать? / May this be made: `e.player`, `e.recipe`, `e.output`, `e.times` → `allow()` / `refuse("...")`.
+        before_craft: BeforeCraft;
+        /// Можно ли съесть? / May this be eaten: `e.player`, `e.food` → `allow()` / `refuse("...")`.
+        before_eat: BeforeEat;
+        /// Можно ли ударить? / May this blow land: `e.player`, `e.target` → `allow()` / `refuse("...")`.
+        before_attack: BeforeAttack;
     }
 
     /// `|g|`, once a second -- the plugins' tick, on the same beat.
@@ -291,6 +531,18 @@ impl On {
             && self.animal_died.is_empty()
             && self.right_click_block.is_empty()
             && self.chat.is_empty()
+            && self.crafted.is_empty()
+            && self.animal_hurt.is_empty()
+            && self.player_moved_cell.is_empty()
+            && self.slept.is_empty()
+            && self.woke.is_empty()
+            && self.season_changed.is_empty()
+            && self.fire_lit.is_empty()
+            && self.before_break.is_empty()
+            && self.before_place.is_empty()
+            && self.before_craft.is_empty()
+            && self.before_eat.is_empty()
+            && self.before_attack.is_empty()
             && self.every_second.is_empty()
             && self.every_tick.is_empty()
             && self.commands.is_empty()
@@ -344,6 +596,12 @@ impl Drop for Calling {
 }
 
 fn call(at: &'static Location<'static>, run: impl FnOnce()) {
+    call_for(at, (), run);
+}
+
+/// [`call`], for a rule that answers: `skipped` is what a rule too deep to
+/// be called is taken to have said.
+fn call_for<R>(at: &'static Location<'static>, skipped: R, run: impl FnOnce() -> R) -> R {
     let depth = DEPTH.with(Cell::get);
     if depth >= DEEPEST {
         complain_once(
@@ -353,11 +611,11 @@ fn call(at: &'static Location<'static>, run: impl FnOnce()) {
                  A rule that does what it listens for -- hurts a player from player_hurt -- does it for ever"
             ),
         );
-        return;
+        return skipped;
     }
     let _restore = Calling { depth, current: CURRENT.with(|c| c.replace(Some(at))) };
     DEPTH.with(|d| d.set(depth + 1));
-    run();
+    run()
 }
 
 /// Says on the console that a rule asked for something that cannot be,
@@ -411,6 +669,27 @@ fn hear<E>(
     }
 }
 
+/// Asks every rule in one list whether something may happen. `None` is
+/// yes; `Some(why)` is the first refusal, and nobody after it is asked.
+/// See the module note for both.
+fn ask<E>(ctx: &Arc<Context>, list: impl Fn(&On) -> &Vec<Gate<E>>, event: impl FnOnce() -> Option<E>) -> Option<String> {
+    let on = installed(ctx)?;
+    let rules = list(&on);
+    if rules.is_empty() {
+        return None;
+    }
+    let event = event()?;
+    let g = G::with_dice(ctx, on.dice);
+    for rule in rules {
+        if let Decision::Refuse(why) = call_for(rule.at, Decision::Allow, || (rule.run)(&g, &event)) {
+            // An empty reason is still a refusal, and a banner with nothing
+            // in it is a refusal the player cannot see: said as something.
+            return Some(if why.trim().is_empty() { "—".to_string() } else { why });
+        }
+    }
+    None
+}
+
 fn hear_plain(ctx: &Arc<Context>, list: impl Fn(&On) -> &Vec<Beat>) {
     let Some(on) = installed(ctx) else { return };
     let g = G::with_dice(ctx, on.dice);
@@ -443,7 +722,10 @@ pub(crate) fn hook(ctx: &Arc<Context>, hook: &str, args: &[Value]) -> bool {
     };
     let who = |n: usize| int(n).and_then(|id| player(ctx, id.max(0) as PlayerId));
     match hook {
-        "on_tick" => hear_plain(ctx, |on| &on.every_second),
+        "on_tick" => {
+            season_turned(ctx);
+            hear_plain(ctx, |on| &on.every_second);
+        }
         "on_join" => hear(ctx, |on| &on.player_joined, || Some(Joined { player: who(0)? })),
         "on_leave" => hear(ctx, |on| &on.player_left, || {
             Some(Left { id: int(0)?.max(0) as PlayerId, name: text(1) })
@@ -536,4 +818,157 @@ pub(crate) fn right_clicked(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at: 
     hear(ctx, |on| &on.right_click_block, || {
         Some(RightClick { player: Player::of(ctx, Arc::clone(handle)), at, block: Block(block) })
     });
+}
+
+// ------------------------------------------------------------ the answering points
+
+/// Says a rule's refusal to the player who was refused: in the banner,
+/// where the game's own refusals go (`ServerMessage::Error`'s arm on the
+/// client).
+pub(crate) fn tell_refused(handle: &PlayerHandle, why: &str) {
+    handle.send(primitive_shared::protocol::ServerMessage::Error(primitive_shared::protocol::sanitize_chat(why)));
+}
+
+/// May this player break this block? From `SetBlock` and from every slice
+/// of a dig, after the game's own checks. `Some(why)` is no.
+pub(crate) fn may_break(
+    ctx: &Arc<Context>,
+    handle: &Arc<PlayerHandle>,
+    at: (i32, i32, i32),
+    block: u16,
+    holding: Option<u16>,
+) -> Option<String> {
+    ask(ctx, |on| &on.before_break, || {
+        Some(BeforeBreak {
+            player: Player::of(ctx, Arc::clone(handle)),
+            at,
+            block: Block(primitive_shared::dig::whole(block)),
+            holding: Block(holding.unwrap_or(primitive_shared::types::BLOCK_AIR)),
+        })
+    })
+}
+
+/// May this player put this block here? From `SetBlock`, after the game's
+/// own checks and before the block is spent.
+pub(crate) fn may_place(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at: (i32, i32, i32), block: u16) -> Option<String> {
+    ask(ctx, |on| &on.before_place, || {
+        Some(BeforePlace { player: Player::of(ctx, Arc::clone(handle)), at, block: Block(block) })
+    })
+}
+
+/// May this player make this? From `craft_for`, once a click. A recipe a
+/// rule switched off (`g.recipes().disable`) is refused here too, with the
+/// words it was switched off with -- before the rules are asked, because
+/// a recipe that is not there is not a question.
+pub(crate) fn may_craft(
+    ctx: &Arc<Context>,
+    handle: &Arc<PlayerHandle>,
+    recipe: &'static primitive_shared::crafting::Recipe,
+    times: u32,
+) -> Option<String> {
+    if let Some(why) = super::items::disabled_reason(ctx, recipe.name) {
+        return Some(why);
+    }
+    ask(ctx, |on| &on.before_craft, || {
+        Some(BeforeCraft {
+            player: Player::of(ctx, Arc::clone(handle)),
+            recipe: recipe.name,
+            output: Block(recipe.output.0),
+            times,
+        })
+    })
+}
+
+/// May this player eat this? From `eat_from_slot`, after the mods.
+pub(crate) fn may_eat(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, food: u16) -> Option<String> {
+    ask(ctx, |on| &on.before_eat, || Some(BeforeEat { player: Player::of(ctx, Arc::clone(handle)), food: Block(food) }))
+}
+
+/// May this player's blow land on this animal? From `attack_animal`, with
+/// the swing's time already spent.
+pub(crate) fn may_strike_animal(
+    ctx: &Arc<Context>,
+    handle: &Arc<PlayerHandle>,
+    animal: primitive_shared::protocol::EntityId,
+) -> Option<String> {
+    ask(ctx, |on| &on.before_attack, || {
+        Some(BeforeAttack { player: Player::of(ctx, Arc::clone(handle)), target: Target::Animal(Animal::find(ctx, animal)?) })
+    })
+}
+
+/// ...and on this player. From `melee_attack`.
+pub(crate) fn may_strike_player(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, target: PlayerId) -> Option<String> {
+    ask(ctx, |on| &on.before_attack, || {
+        Some(BeforeAttack { player: Player::of(ctx, Arc::clone(handle)), target: Target::Player(player(ctx, target)?) })
+    })
+}
+
+// ------------------------------------------------------------ the newer event points
+
+/// Made, from `craft_for`, after the pack was sent.
+pub(crate) fn crafted(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, recipe: &'static primitive_shared::crafting::Recipe, made: u32) {
+    hear(ctx, |on| &on.crafted, || {
+        Some(Crafted {
+            player: Player::of(ctx, Arc::clone(handle)),
+            recipe: recipe.name,
+            output: Block(recipe.output.0),
+            count: made.saturating_mul(recipe.output.1),
+        })
+    });
+}
+
+/// Hurt, from a player's blow (`attack_animal`) or a rule's
+/// (`Animal::hurt`). `species` is passed rather than looked up, because a
+/// blow that killed has already taken the animal off the living.
+pub(crate) fn animal_hurt(
+    ctx: &Arc<Context>,
+    by: Option<&Arc<PlayerHandle>>,
+    id: primitive_shared::protocol::EntityId,
+    species: primitive_shared::animals::Species,
+    damage: f32,
+    killed: bool,
+) {
+    hear(ctx, |on| &on.animal_hurt, || {
+        Some(AnimalHurt {
+            animal: Animal::known(ctx, id, species),
+            damage,
+            by: by.map(|h| Player::of(ctx, Arc::clone(h))),
+            killed,
+        })
+    });
+}
+
+/// Walked into a new cell, from the transform the anticheat accepted.
+pub(crate) fn moved_cell(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, from: (i32, i32, i32), to: (i32, i32, i32)) {
+    hear(ctx, |on| &on.player_moved_cell, || Some(MovedCell { player: Player::of(ctx, Arc::clone(handle)), from, to }));
+}
+
+/// Asleep, from `lie_down` once the body is on the bed.
+pub(crate) fn slept(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at: (i32, i32, i32)) {
+    hear(ctx, |on| &on.slept, || Some(Slept { player: Player::of(ctx, Arc::clone(handle)), at }));
+}
+
+/// Out of bed, from `stand_up` -- the one place every way of getting up
+/// goes through.
+pub(crate) fn woke(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>) {
+    hear(ctx, |on| &on.woke, || Some(Woke { player: Player::of(ctx, Arc::clone(handle)) }));
+}
+
+/// Alight, from the strike, the firepit and `g.fire().light`.
+pub(crate) fn fire_lit(ctx: &Arc<Context>, by: Option<&Arc<PlayerHandle>>, at: (i32, i32, i32)) {
+    hear(ctx, |on| &on.fire_lit, || Some(FireLit { player: by.map(|h| Player::of(ctx, Arc::clone(h))), at }));
+}
+
+/// Once a second, before the `every_second` rules: has the season turned
+/// since the last look? Nothing at all unless a rule listens.
+fn season_turned(ctx: &Arc<Context>) {
+    let Some(on) = installed(ctx) else { return };
+    if on.season_changed.is_empty() {
+        return;
+    }
+    let now = primitive_shared::season::Season::at(ctx.clock.world_days());
+    let was = on.season.lock().unwrap_or_else(|e| e.into_inner()).replace(now);
+    if let Some(was) = was.filter(|&was| was != now) {
+        hear(ctx, |on| &on.season_changed, || Some(SeasonChanged { season: now.name(), was: was.name() }));
+    }
 }

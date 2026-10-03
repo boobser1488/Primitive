@@ -720,6 +720,9 @@ impl Soundscape {
         let Some(block) = frame.chunks.block_at(cell.0, cell.1, cell.2) else {
             return;
         };
+        // The owner's hook hears the blow here, on the knock it is heard by:
+        // one clock for the arm, the sound and the rule (`game::blow_landed`).
+        crate::game::blow_landed(cell, block);
         audio.play_at_block(
             Sfx::Material(Impact::Dig, Material::of(block)),
             cell,

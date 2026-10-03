@@ -106,6 +106,9 @@ fn the_view_lent_to_the_owners_hook_says_where_the_player_is_and_what_they_look_
         player: &s.player,
         settings: &s.settings,
         health: s.health,
+        slot: s.input.hotbar_slot,
+        holding: s.inventory.block_in(s.input.hotbar_slot).unwrap_or(t::BLOCK_AIR),
+        stamina: 1.0,
     };
     assert_eq!(view.cell(), (x0, GROUND + 1, z));
     assert!((view.position() - s.feet()).length() < 1e-9);

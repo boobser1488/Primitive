@@ -71,9 +71,17 @@ use primitive_shared::types::{self, BlockId, BLOCK_AIR};
 use crate::net::players::PlayerHandle;
 use crate::Context;
 
+pub mod animals;
+pub mod body;
+pub mod items;
+pub mod land;
 pub mod rules;
 
-pub use rules::On;
+pub use animals::{Animal, Animals};
+pub use body::{Body, Equipment, Inventory};
+pub use items::{Item, Items, RecipeInfo, Recipes};
+pub use land::{Fire, Plants, Stage};
+pub use rules::{allow, refuse, Decision, On, Target};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -139,6 +147,36 @@ impl<'a> G<'a> {
     /// Rain, and how warm it is anywhere.
     pub fn weather(&self) -> Weather<'a> {
         Weather { ctx: self.ctx }
+    }
+
+    /// Животные: найти, ранить, приручить, спугнуть. / The animals: find,
+    /// hurt, tame, frighten -- `g.animals().near(pos, 8.0)`.
+    pub fn animals(&self) -> Animals<'a> {
+        Animals { ctx: self.ctx }
+    }
+
+    /// Растения: стадия, рост, урожай. / What grows: its stage, a step of
+    /// growth, the harvest -- `g.plants().grow(x, y, z)`.
+    pub fn plants(&self) -> Plants<'a> {
+        Plants { ctx: self.ctx }
+    }
+
+    /// Огонь: зажечь, потушить, горит ли. / Hearths: light one, put one
+    /// out, ask if one burns -- `g.fire().light(x, y, z)`.
+    pub fn fire(&self) -> Fire<'a> {
+        Fire { ctx: self.ctx }
+    }
+
+    /// Рецепты: найти, выключить, включить. / The recipes: look one up,
+    /// switch one off or on -- `g.recipes().disable("planks", "...")`.
+    pub fn recipes(&self) -> Recipes<'a> {
+        Recipes { ctx: self.ctx }
+    }
+
+    /// Предметы: вес, сытость, прочность, инструмент ли. / What a thing is:
+    /// its weight, food value, durability, tool tier -- `g.items().get("stone")`.
+    pub fn items(&self) -> Items {
+        Items
     }
 
     /// Puts an animal into the world: `g.spawn("sheep", (10.5, 70.0, 3.5))`.
@@ -681,6 +719,24 @@ impl Player {
     pub fn holding(&self) -> Block {
         let state = self.state();
         Block(state.inventory.block_in(state.selected_slot).unwrap_or(BLOCK_AIR))
+    }
+
+    /// Рюкзак (копия на момент вопроса). / The pack, as it is now: slots,
+    /// counts, the first empty slot -- `player.inventory().first_empty()`.
+    pub fn inventory(&self) -> Inventory {
+        Inventory::of(&self.handle)
+    }
+
+    /// Что надето. / What they wear, slot by slot: `player.equipment().worn("chest")`.
+    pub fn equipment(&self) -> Equipment {
+        Equipment::of(&self.handle)
+    }
+
+    /// Тело: голод, жажда, тепло, усталость, промокание. / The body:
+    /// hunger, thirst, warmth, tiredness, wet -- read and set, and the
+    /// client told: `player.body().set_hunger(0.5)`.
+    pub fn body(&self) -> Body {
+        Body { handle: Arc::clone(&self.handle) }
     }
 
     /// Says something to this player alone, in the chat.

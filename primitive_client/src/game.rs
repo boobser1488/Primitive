@@ -68,6 +68,96 @@ enum Asked {
 
 thread_local! {
     static MAILBOX: RefCell<Vec<Asked>> = const { RefCell::new(Vec::new()) };
+    /// The edits this client asked for and has not heard back about: a cell,
+    /// and `Some(block)` for a placement or `None` for a break. What tells a
+    /// `BlockUpdate` that *confirms* this player's edit from one that is
+    /// somebody else's, or the server putting a refused one back.
+    static ASKED: RefCell<Vec<((i32, i32, i32), Option<BlockId>, Instant)>> = const { RefCell::new(Vec::new()) };
+    /// What was in the hand at the last frame, for `on_hotbar_changed`.
+    static HAND: std::cell::Cell<Option<(usize, BlockId)>> = const { std::cell::Cell::new(None) };
+    /// The interface language, as the last frame had it, for [`item_name`].
+    static LANGUAGE: std::cell::Cell<Language> = const { std::cell::Cell::new(Language::Russian) };
+}
+
+/// How long an edit asked for is waited on before it is forgotten. A
+/// confirmation is a round trip; ten seconds is a server that dropped it.
+const ASKED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Remembers an edit this client asked for. From `request_break` and the
+/// placement's `SetBlock` -- the two places a player's edit leaves.
+pub(crate) fn asked(cell: (i32, i32, i32), placing: Option<BlockId>) {
+    let now = Instant::now();
+    ASKED.with(|a| {
+        let mut a = a.borrow_mut();
+        a.retain(|&(at, _, when)| at != cell && now.duration_since(when) < ASKED_FOR);
+        // Bounded for `post`'s reason: a server that never answers must
+        // not grow this for ever.
+        if a.len() >= 64 {
+            a.remove(0);
+        }
+        a.push((cell, placing, now));
+    });
+}
+
+/// A cell changed on the server's word: `old` is what this client had there
+/// (read before the change is applied), `new` what the server says. If it
+/// is the edit this player asked for, the owner's hook hears it --
+/// `on_break_confirmed` or `on_place_confirmed`. **Called where the change
+/// is applied** (`drain_network`'s `BlockUpdate` arms and the scenario's
+/// `apply`), the same line the chips and the noise of a break come from, so
+/// the hook and what the player sees and hears cannot disagree.
+pub(crate) fn block_changed(cell: (i32, i32, i32), old: Option<BlockId>, new: BlockId) {
+    use primitive_shared::types::{block_kind, is_air};
+    let waiting = ASKED.with(|a| a.borrow().iter().find(|(at, _, _)| *at == cell).map(|&(_, placing, _)| placing));
+    let Some(placing) = waiting else { return };
+    let confirmed = match placing {
+        // A break is confirmed by the cell becoming something else -- air,
+        // or what a picked bush leaves (`blocks::BlockDef::leaves_behind`).
+        // The cell sent back as it was is a refusal, and not a break.
+        None => old.is_some_and(|old| !is_air(old) && old != new),
+        Some(block) => !is_air(new) && block_kind(new) == block_kind(block),
+    };
+    ASKED.with(|a| a.borrow_mut().retain(|(at, _, _)| *at != cell));
+    if !confirmed {
+        return;
+    }
+    match (placing, old) {
+        (None, Some(old)) => crate::my_client::on_break_confirmed(cell, old),
+        _ => crate::my_client::on_place_confirmed(cell, new),
+    }
+}
+
+/// A swing landed on a block. **From the soundscape's own dig knock**
+/// (`Soundscape::digging`), the one moment the dig sound and the arm's
+/// blow already share -- a second clock for the hook would drift off the
+/// arm the way the first knock did (`hand::impact_at`).
+pub(crate) fn blow_landed(cell: (i32, i32, i32), block: BlockId) {
+    crate::my_client::on_blow(cell, block);
+}
+
+/// Health went down by `amount`, on the server's word. From the `Health`
+/// arm, where the bar's ghost and the screen's kick are started.
+pub(crate) fn damaged(amount: f32) {
+    if amount > 0.0 && amount.is_finite() {
+        crate::my_client::on_damage(amount);
+    }
+}
+
+/// What a thing is called, in the language the player chose:
+/// `game::item_name("stone")` is «Камень» on a Russian screen. The name for
+/// a line a rule shows (`hud::notice`). An unknown name is said back as it
+/// was asked, readable, rather than as nothing.
+pub fn item_name(name: &str) -> String {
+    item_name_in(name, LANGUAGE.with(std::cell::Cell::get))
+}
+
+/// [`item_name`] in a language of the caller's choosing.
+pub fn item_name_in(name: &str, language: Language) -> String {
+    let id = name.trim().to_ascii_lowercase().replace(' ', "_");
+    match primitive_shared::types::ALL_BLOCK_IDS.iter().find(|(_, n)| *n == id) {
+        Some(&(block, _)) => crate::ui::names::block(block, language).into_owned(),
+        None => crate::ui::lang::readable(&id),
+    }
 }
 
 fn post(asked: Asked) {
@@ -161,6 +251,11 @@ pub struct View<'a> {
     pub(crate) player: &'a Player,
     pub(crate) settings: &'a ClientSettings,
     pub(crate) health: f32,
+    /// The hotbar slot selected and what is in it (`BLOCK_AIR` for nothing).
+    pub(crate) slot: usize,
+    pub(crate) holding: BlockId,
+    /// Stamina, 0..1, as this client keeps it (`logic::stamina`).
+    pub(crate) stamina: f32,
 }
 
 /// A block the player is looking at.
@@ -210,6 +305,27 @@ impl View<'_> {
         self.settings
     }
 
+    /// Выбранная ячейка хотбара. / Which hotbar slot is selected.
+    pub fn hotbar_slot(&self) -> usize {
+        self.slot
+    }
+
+    /// Что в руке (воздух — пусто). / What is in the hand; air for nothing.
+    pub fn holding(&self) -> BlockId {
+        self.holding
+    }
+
+    /// Выносливость 0..1. / Stamina, 0 (spent) to 1 (fresh).
+    ///
+    /// **The client's own number**, because the client is where stamina is
+    /// kept: spent by the swing and the sprint frame by frame, and refilled
+    /// at the rate the server's word on the body allows. The server keeps
+    /// none (`primitive_server::game::Body`'s note says why), so this is the
+    /// only place a rule can read it.
+    pub fn stamina(&self) -> f32 {
+        self.stamina
+    }
+
     /// The interface language. For a line in two languages:
     /// `if view.language() == Language::Russian { "Темнеет" } else { "Dusk" }`.
     pub fn language(&self) -> Language {
@@ -221,6 +337,16 @@ impl View<'_> {
 /// last frame shown -- in the banner, the log and the speakers a server's
 /// notice uses. `chat` is `None` where there is no log (a scenario).
 pub(crate) fn frame(view: &View, notice: &mut Option<(String, Instant)>, mut chat: Option<&mut Chat>, audio: &Audio) {
+    LANGUAGE.with(|l| l.set(view.settings.language));
+    // The hand, compared with the last frame's: a new slot, or the same
+    // slot with something else in it (a tool that broke, the last of a
+    // stack eaten). Not on the first frame, which is not a change.
+    let hand = (view.slot, view.holding);
+    if let Some(was) = HAND.with(|h| h.replace(Some(hand))) {
+        if was != hand {
+            crate::my_client::on_hotbar_changed(view.slot, view.holding);
+        }
+    }
     crate::my_client::every_frame(view);
     let asked = MAILBOX.with(|m| std::mem::take(&mut *m.borrow_mut()));
     let now = Instant::now();

@@ -1004,6 +1004,9 @@ impl Scenario {
                 player: &self.player,
                 settings: &self.settings,
                 health: self.health,
+                slot: self.input.hotbar_slot,
+                holding: self.inventory.block_in(self.input.hotbar_slot).unwrap_or(primitive_shared::types::BLOCK_AIR),
+                stamina: self.stamina.fraction(),
             },
             &mut self.notice,
             None,
@@ -1341,8 +1344,16 @@ impl Scenario {
                 ServerMessage::EquipmentState { equipment } => self.equipment = equipment.clone(),
                 ServerMessage::Injuries { injuries } => self.body.injuries = *injuries,
                 ServerMessage::Health { current, max } => {
-                    self.health = if *max > 0.0 { current / max } else { 0.0 };
+                    let now = if *max > 0.0 { current / max } else { 0.0 };
+                    // The owner's `on_damage`, in points as the game's own
+                    // arm reckons them -- this harness keeps a fraction.
+                    crate::game::damaged((self.health - now) * max);
+                    self.health = now;
                 }
+                // **A refusal is the banner**, as `drain_network`'s `Error`
+                // arm has it: what an owner's rule refused with is read by a
+                // scenario where the player would read it.
+                ServerMessage::Error(text) => self.notice = Some((text.clone(), Instant::now())),
                 ServerMessage::Downed { down } => self.body.downed = *down,
                 ServerMessage::Died { cause } => {
                     self.body.downed = None;
@@ -1469,6 +1480,8 @@ impl Scenario {
 
     fn apply(&mut self, change: primitive_shared::protocol::BlockChange) {
         self.mining.confirm_placement(&change, self.now());
+        let at = (change.global_x, change.global_y, change.global_z);
+        crate::game::block_changed(at, self.chunks.block_at(at.0, at.1, at.2), change.block_id);
         self.explored.note_edit(change.global_x, change.global_z);
         // The chips and the noise, read off the cell before it changes, in
         // `drain_network`'s order: a mow is a thing a player has to *see*
