@@ -16,8 +16,8 @@
 //!
 //! * [`Form::Cross`] -- the X, for every plant but two: grasses, flowers,
 //!   shrubs, the tall plants' stalks and heads.
-//! * [`Form::Fern`] -- fronds rising out of the middle and arching over,
-//!   each one strip bent twice along its rachis and wearing the frond
+//! * [`Form::Fern`] -- fronds leaving the middle at a slant, nearly
+//!   straight and bent gently at the end, each one strip wearing the frond
 //!   picture, the pinnae drawn in it (`plant_model::fern`).
 //! * [`Form::Vine`] -- strands hanging down the cell, joined to the cell above
 //!   and below so a bine is one rope from the bough it hangs from.
@@ -45,7 +45,9 @@
 //! so a server-side test can hold the world's plants to it, but nothing a
 //! player collides with, aims at or breaks changes. Every shape is built
 //! inside the box `plant_spot::Spot::bounds` already gives the plant, so the
-//! crosshair and the cracks stay where they were.
+//! crosshair and the cracks stay where they were -- but a fern's fronds,
+//! which stand out over the cells round it while its aim box stays its own
+//! (`plant_model`'s note says why).
 //!
 //! ## Rejected
 //!
@@ -70,18 +72,13 @@ pub enum Form {
 pub struct Fern {
     /// The fewest fronds a crown has; a hash adds up to two.
     pub fronds: u8,
-    /// How high the arch of the most upright frond rises over where it
-    /// leaves, as a share of the plant's height above that; a frond lying
-    /// wider stands lower.
-    pub rise: f32,
-    /// How far out a frond's arch leans before it bends over, as a share of
-    /// its length, for the most upright frond: near nought leaves the crown
-    /// straight up, as a fern's young fronds do; a half leaves it at a slant,
-    /// as a bracken's held-out frond does.
-    pub climb: f32,
-    /// How far down the tip comes, as a share of the arch's height: the
-    /// photograph's frond hangs its tip below the top of its curve.
-    pub tip: f32,
+    /// The lowest and the steepest a frond leaves its crown at, in degrees
+    /// over level; each frond of a clump takes its own between them.
+    pub slant: [f32; 2],
+    /// How long a frond is along its rachis, as a share of the plant's
+    /// height: about a block for a fern, which is knee high
+    /// ("папоротник слишком маленький").
+    pub length: f32,
     /// How high up the plant the fronds leave, as a share of its height: a
     /// bracken's are held up on its own stalk, which is drawn up to them,
     /// and open almost flat.
@@ -99,8 +96,8 @@ pub fn form(block: BlockId) -> Form {
         return Form::Cross;
     }
     match block_kind(block) {
-        BLOCK_FERN => Form::Fern(Fern { fronds: 4, rise: 0.48, climb: 0.35, tip: 0.55, lift: 0.0 }),
-        BLOCK_BRACKEN if top => Form::Fern(Fern { fronds: 4, rise: 0.4, climb: 0.45, tip: 0.55, lift: 0.35 }),
+        BLOCK_FERN => Form::Fern(Fern { fronds: 4, slant: [38.0, 60.0], length: 1.0, lift: 0.0 }),
+        BLOCK_BRACKEN if top => Form::Fern(Fern { fronds: 4, slant: [12.0, 30.0], length: 0.8, lift: 0.35 }),
         BLOCK_HOP => Form::Vine,
         _ => Form::Cross,
     }
