@@ -116,6 +116,26 @@ impl Horseback {
         }
     }
 
+    /// The reins' two axes off the walk's wish: `forward` and `turn` its
+    /// parts along and across the look, `strength` how hard a thumb pushes
+    /// (`InputState::stick_speed`, 1 on keys).
+    ///
+    /// **Stretched to the square**, so the larger of the two is the whole of
+    /// the push. The wish is a direction of unit length, which is right for
+    /// a body on foot -- forward and sideways at once is one step, not two --
+    /// and wrong for reins, where they are two hands: W and D together read
+    /// as 0.71 of each, so a rider who touched the turn key at a gallop was
+    /// slowed to 7.8 blocks a second (`horse::step`'s `pace * forward`, under
+    /// the 11 of a gallop) and turned at 0.71 of the rate besides. A rider
+    /// steering round a bend at full tilt is what a gallop is for.
+    pub fn axes(forward: f32, turn: f32, strength: f32) -> (f32, f32) {
+        let most = forward.abs().max(turn.abs());
+        if most.is_nan() || most <= 1e-4 {
+            return (0.0, 0.0);
+        }
+        (forward / most * strength, turn / most * strength)
+    }
+
     /// The reins the keys ask for: `forward` and `turn` in -1..1 off the
     /// movement keys or the stick, `gallop` the sprint key, `walk` the walk
     /// key, `jump` the jump key's press.
@@ -310,6 +330,24 @@ mod tests {
         ride.predict(Reins::SLACK, &flat, 0.016);
         assert!(ride.rein_message(t0 + REIN_RESEND).is_some(), "letting go was not sent");
         assert!(ride.rein_message(t0 + REIN_RESEND * 3).is_none(), "slack reins sent forever");
+    }
+
+    #[test]
+    fn forward_and_a_turn_key_together_are_the_whole_of_each_and_a_half_pushed_stick_is_half() {
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(Horseback::axes(half, half, 1.0), (1.0, 1.0), "W and D are not a full gallop and a full turn");
+        assert_eq!(Horseback::axes(1.0, 0.0, 0.5), (0.5, 0.0), "a half-pushed stick rides at full");
+        assert_eq!(Horseback::axes(0.0, 0.0, 1.0), (0.0, 0.0));
+        // Under a rider holding both, the gallop is the gallop.
+        let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+        let (forward, turn) = Horseback::axes(half, half, 1.0);
+        let reins = Horseback::reins_from_keys(forward, turn, true, false, false);
+        let mut top: f32 = 0.0;
+        for _ in 0..240 {
+            ride.predict(reins, &flat, 1.0 / 60.0);
+            top = top.max(ride.body.speed());
+        }
+        assert!(top > horse::GALLOP * 0.95, "steering at a gallop held the horse to {top:.1}");
     }
 
     #[test]

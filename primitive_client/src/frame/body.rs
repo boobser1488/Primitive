@@ -190,15 +190,22 @@ pub fn step(
             let (forward, turn) = if frozen {
                 (0.0, 0.0)
             } else {
-                (
-                    wish_dir.dot(camera.forward_horizontal()) * input.stick_speed(),
-                    wish_dir.dot(camera.right_horizontal()) * input.stick_speed(),
+                logic::horseback::Horseback::axes(
+                    wish_dir.dot(camera.forward_horizontal()),
+                    wish_dir.dot(camera.right_horizontal()),
+                    input.stick_speed(),
                 )
             };
             let reins = logic::horseback::Horseback::reins_from_keys(
                 forward,
                 turn,
-                !frozen && input.action_down(&settings.keybinds, keybinds::Action::Sprint),
+                // **The stick at its rim is the spur**, as it is the sprint
+                // on foot (`stick_sprinting`). Read off the sprint key alone,
+                // a phone -- which has no such key under the thumb that
+                // steers -- could trot a horse and never gallop it.
+                !frozen
+                    && (input.action_down(&settings.keybinds, keybinds::Action::Sprint)
+                        || input.stick_sprinting()),
                 !frozen && input.action_down(&settings.keybinds, keybinds::Action::Rein),
                 !frozen && input.action_pressed(&settings.keybinds, keybinds::Action::Jump),
             );
