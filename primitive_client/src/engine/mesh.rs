@@ -395,6 +395,10 @@ thread_local! {
     /// blades crossed the seams and before a lip's top wore the meadow's own
     /// texels -- the "before" of `seams_repro`, taken in the same binary.
     pub(crate) static SEAMS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a tool to mesh on this thread with the top of a lowered block
+    /// of loose ground cut and chipped, as it was -- the "before" of
+    /// `sand_lip_repro`, taken in the same binary.
+    pub(crate) static GROUND_LIPS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// **The lip of a cut of turf**: the sod mat standing a sixteenth proud of
@@ -5156,9 +5160,38 @@ pub fn build_mesh(
                         // draw every rise of every meadow as a quarry. Its
                         // sides take the crop above like any bite, which
                         // keeps the turf side's fringe and the soil under it.
+                        //
+                        // **Nor on the top of a lowered block of open
+                        // ground** -- sand, gravel, bare earth, every rock's
+                        // sand and gravel (`FaceLayers::is_ground`): the
+                        // generator lays those as lips down every dune and
+                        // bank (`worldgen::lips`), and their tops were drawn
+                        // as a face a pick had opened. That was "у слоёв
+                        // песка отличается текстура от обычного": the chip
+                        // marks over the picture, and -- because a chipped
+                        // face carries a fine coordinate, which has no room
+                        // for `GROUND_UV_BIT` -- none of the ground's own
+                        // variation, so every lip of a beach was a tile of
+                        // the bare picture in a field of mottled sand. The
+                        // top of a bite as wide as its cell is the same
+                        // picture either way, so it takes the plain
+                        // coordinate and the ground's mark like the block
+                        // beside it. A spade's floor dug into sand is the
+                        // same id as a lip and is drawn the same, and that
+                        // is right too: loose ground shows no chip marks,
+                        // which are the pick's in rock.
+                        #[cfg(test)]
+                        let ground_as_before = GROUND_LIPS_AS_BEFORE.with(std::cell::Cell::get);
+                        #[cfg(not(test))]
+                        let ground_as_before = false;
+                        let open_ground = !ground_as_before
+                            && face_index == 0
+                            && bite_crop == Some([1.0, 1.0])
+                            && textures.is_ground(layer);
                         let cut = bite_crop.is_some()
                             && primitive_shared::dig::cut_face(id) == Some(FACE_OUTWARD[face_index])
-                            && !primitive_shared::dig::is_turf_lip(id);
+                            && !primitive_shared::dig::is_turf_lip(id)
+                            && !open_ground;
                         // **The side of shallow water is cut, not squeezed.**
                         // Water was left out of `side_crop`, so a side two
                         // eighths deep wore the whole picture pressed into
@@ -11110,6 +11143,85 @@ mod tests {
             };
             assert!(proud(&riser, false).is_empty(), "the riser of {turf} wears a lip");
         }
+    }
+
+    /// **A layer of sand is drawn as the sand beside it.** "У слоёв песка
+    /// отличается текстура от обычного": the generator lowers the top block
+    /// of a dune or a bank by quarters (`worldgen::lips`), and the top of
+    /// every such lip of sand was drawn as a face a pick had opened -- chip
+    /// marks over the picture, and a fine coordinate, which has no room for
+    /// the ground's own variation (`GROUND_UV_BIT`), so a lip was a tile of
+    /// the bare picture in a beach of mottled sand.
+    ///
+    /// So for every kind of open ground that lies in lips -- sand, gravel,
+    /// bare earth, a rock's sand -- the top of a lip at each of its three
+    /// heights is held to the top of the whole block beside it: the same
+    /// picture, a plain coordinate, the ground's mark, no chip marks. And a
+    /// lowered block of rock still shows the pick, which is the other half:
+    /// the chips were not lost, only taken off what a spade digs.
+    #[test]
+    fn the_top_of_a_layer_of_sand_is_the_sand_beside_it_picture_and_variation() {
+        use super::transparency_tests::cache_of;
+        use primitive_shared::dig;
+        use primitive_shared::types::{BLOCK_DIRT, BLOCK_GRAVEL, BLOCK_SAND, BLOCK_STONE};
+        let textures = FaceLayers::by_kind_for_test();
+        const Y: i32 = 4;
+        let rock_sand = primitive_shared::ground::ROCKS[0].sand;
+        for ground in [BLOCK_SAND, BLOCK_GRAVEL, BLOCK_DIRT, rock_sand] {
+            // A floor of the ground at y = 4, with three lips in a row down
+            // the middle of it at x = 6, 8 and 10.
+            let floor = move |x: i32, y: i32, z: i32| match (x, y, z) {
+                (6, Y, 8) => dig::lowered(ground, 3),
+                (8, Y, 8) => dig::lowered(ground, 2),
+                (10, Y, 8) => dig::lowered(ground, 1),
+                (_, y, _) if y == Y => ground,
+                (_, y, _) if y < Y => BLOCK_STONE,
+                _ => BLOCK_AIR,
+            };
+            let mut out = MeshBuffers::default();
+            build_mesh(ChunkPos::new(0, 0), &cache_of(floor), &textures, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
+            let up = |v: &Vertex| (v.light() >> 10) & 7 == 0;
+            let whole: Vec<&Vertex> = out
+                .vertices
+                .iter()
+                .filter(|v| up(v) && (v.position[1] - (Y + 1) as f32).abs() < 0.01)
+                .collect();
+            assert!(!whole.is_empty(), "no top of whole {ground} was drawn");
+            let picture = whole[0].tex_layer();
+            assert!(
+                whole.iter().all(|v| v.uv & GROUND_UV_BIT != 0 && v.uv & FINE_UV_BIT == 0),
+                "the whole {ground}'s own top is not marked as ground"
+            );
+            for (x, quarters) in [(6, 3u8), (8, 2), (10, 1)] {
+                let height = Y as f32 + f32::from(quarters) / f32::from(dig::SLICES);
+                let lip: Vec<&Vertex> = out
+                    .vertices
+                    .iter()
+                    .filter(|v| up(v) && (v.position[1] - height).abs() < 0.01)
+                    .filter(|v| (v.position[0] - x as f32).abs() < 1.01 && (v.position[2] - 8.5).abs() < 0.51)
+                    .collect();
+                assert_eq!(lip.len(), 4, "the lip of {ground} {quarters} quarters high has no top of its own");
+                for v in lip {
+                    assert_eq!(v.tex_layer(), picture, "the lip of {ground} wears another picture than the {ground} beside it");
+                    assert_eq!(v.uv & CHIPPED_BIT, 0, "the lip of {ground} {quarters} quarters high wears the pick's chip marks");
+                    assert_eq!(v.uv & FINE_UV_BIT, 0, "the lip of {ground} is a fine coordinate, with no room for the ground's mark");
+                    assert_ne!(v.uv & GROUND_UV_BIT, 0, "the lip of {ground} {quarters} quarters high lost the ground's variation");
+                }
+            }
+        }
+        // ...and rock lowered from the top still shows the pick.
+        let quarried = |x: i32, y: i32, z: i32| match (x, y, z) {
+            (8, Y, 8) => dig::lowered(BLOCK_STONE, 2),
+            (_, y, _) if y <= Y => BLOCK_STONE,
+            _ => BLOCK_AIR,
+        };
+        let mut out = MeshBuffers::default();
+        build_mesh(ChunkPos::new(0, 0), &cache_of(quarried), &textures, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
+        let floor = Y as f32 + 0.5;
+        assert!(
+            out.vertices.iter().filter(|v| (v.light() >> 10) & 7 == 0 && (v.position[1] - floor).abs() < 0.01).all(|v| v.uv & CHIPPED_BIT != 0),
+            "a floor quarried into stone lost its chip marks"
+        );
     }
 
     #[test]
