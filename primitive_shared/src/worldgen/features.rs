@@ -84,7 +84,7 @@ use crate::types::{
     BLOCK_ASH, BLOCK_BERRY_BUSH, BLOCK_BIRCH_LOG, BLOCK_BRACKET_FUNGUS, BLOCK_BUSH_LEAVES,
     BLOCK_COBBLESTONE, BLOCK_DIRT, BLOCK_FLINT, BLOCK_FLINT_FLAKE, BLOCK_GRANITE, BLOCK_GRASS,
     BLOCK_GRAVEL, BLOCK_LIMESTONE, BLOCK_LOG, BLOCK_MUSHROOM, BLOCK_PEBBLE, BLOCK_SANDSTONE,
-    BLOCK_STICK, BLOCK_STONE, BLOCK_TOADSTOOL, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z,
+    BLOCK_STICK, BLOCK_STONE, BLOCK_TOADSTOOL, CHUNK_SIZE_X, CHUNK_SIZE_Z,
 };
 
 /// The five kinds of find. See the module note for what each is for.
@@ -370,7 +370,7 @@ impl WorldGen {
         }
         let (x, z, roll) = candidate(self, kind, cx, cz);
         let middle = column(self, x, z);
-        if !dry(&middle) || middle.height + 8 >= CHUNK_SIZE_Y as i32 {
+        if !dry(&middle) || middle.height + 8 >= self.top() {
             return None;
         }
         // **Not where a ruin is**, which clears its room and would sweep

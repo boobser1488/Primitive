@@ -3452,6 +3452,7 @@ pub fn build_mesh(
                         humidity,
                         ground_wetness[column],
                         y,
+                        world.lapse_stretch(),
                     );
                     crate::engine::water::WaterTint { chill, silt, depth: 1.0 }.code()
                 } else {
@@ -3459,7 +3460,7 @@ pub fn build_mesh(
                 };
                 let tint = if is_foliage(id) {
                     let [temperature, humidity] = sampled_climate();
-                    pack_tint(cooled_by_altitude(temperature, y), humidity)
+                    pack_tint(cooled_by_altitude(temperature, y, world.lapse_stretch()), humidity)
                 } else {
                     // ...or what is on its surface, for the few blocks that
                     // carry that in their variant. See `surface_tint`.
@@ -3522,7 +3523,7 @@ pub fn build_mesh(
                                 top: [x as f32, (y + 1) as f32 - drop, z as f32],
                                 ground: id,
                                 light: cache.light_near(cell, y, 0, 1, 0),
-                                tint: pack_tint(cooled_by_altitude(temperature, y + 1), humidity),
+                                tint: pack_tint(cooled_by_altitude(temperature, y + 1, world.lapse_stretch()), humidity),
                                 shaded,
                                 reach,
                             },
@@ -17436,7 +17437,7 @@ mod plant_tests {
         let world = WorldGen::new(99);
         let tint_at = |gx: i32, gz: i32| {
             let (t, h) = world.climate_column(gx, gz);
-            pack_tint(cooled_by_altitude(t, 30), h)
+            pack_tint(cooled_by_altitude(t, 30, 1.0), h)
         };
         let samples: std::collections::HashSet<u32> = (-20..20)
             .map(|step| tint_at(step * 400, step * 260))
@@ -17455,7 +17456,7 @@ mod plant_tests {
         let world = WorldGen::new(5);
         let (temperature, _) = world.climate_column(0, 0);
         assert!(
-            cooled_by_altitude(temperature, 60) <= cooled_by_altitude(temperature, 20),
+            cooled_by_altitude(temperature, 60, 1.0) <= cooled_by_altitude(temperature, 20, 1.0),
             "altitude made the world warmer"
         );
     }

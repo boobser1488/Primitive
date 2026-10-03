@@ -1529,8 +1529,12 @@ pub fn overview_colour(cell: &PlanetCell) -> [u8; 3] {
         Biome::SnowyPeaks => [236, 240, 244],
         Biome::IceSheet => [214, 230, 246],
     };
+    // Lighter over two hundred blocks, not a hundred and twenty: a home
+    // range stands 135 over its country now and a belt's crest 250, and a
+    // ramp that was full at 120 drew both the same white-grey, so the belts
+    // that are the planet's great ranges did not read as greater from orbit.
     let light = if cell.land {
-        0.75 + 0.5 * ((cell.height - super::SEA_LEVEL) as f32 / 120.0).clamp(0.0, 1.0)
+        0.75 + 0.5 * ((cell.height - super::SEA_LEVEL) as f32 / 200.0).clamp(0.0, 1.0)
     } else {
         0.5 + 0.5 * ((cell.height - (super::SEA_LEVEL - 40)) as f32 / 40.0).clamp(0.0, 1.0)
     };

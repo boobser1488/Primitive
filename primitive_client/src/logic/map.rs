@@ -224,6 +224,43 @@ impl Ground {
     }
 }
 
+/// **A column's height as the map keeps it: one byte for a world 384 tall.**
+/// Every block up to [`BYTE_EXACT_BELOW`], and a step for every three above
+/// it, so the top of the world is 255.
+///
+/// It was the height itself while the world was 256 tall, and the comment
+/// beside it said a taller world would wrap its mountains into valleys --
+/// clamped, it would have flattened every summit over 255 into a table. A
+/// second byte a column was the other way, and it is a megabyte and a half
+/// more in a map file a long walk makes five megabytes of, for the
+/// difference between a slope read to a block and to three where nobody
+/// lives. The shading reads the heights back through [`byte_height`], so a
+/// slope up there is as bright as it is steep.
+pub fn height_byte(y: i32) -> u8 {
+    let y = y.clamp(0, CHUNK_SIZE_Y as i32 - 1);
+    if y < BYTE_EXACT_BELOW {
+        y as u8
+    } else {
+        (BYTE_EXACT_BELOW + (y - BYTE_EXACT_BELOW) / 3).min(255) as u8
+    }
+}
+
+/// The height a map byte stands for: the inverse of [`height_byte`], to
+/// the middle of the three blocks a byte above the line covers.
+pub fn byte_height(byte: u8) -> f32 {
+    let byte = i32::from(byte);
+    if byte < BYTE_EXACT_BELOW {
+        byte as f32
+    } else {
+        (BYTE_EXACT_BELOW + (byte - BYTE_EXACT_BELOW) * 3) as f32 + 1.0
+    }
+}
+
+/// Where the map stops keeping a height to the block. See [`height_byte`].
+const BYTE_EXACT_BELOW: i32 = 192;
+
+const _: () = assert!(BYTE_EXACT_BELOW + (CHUNK_SIZE_Y as i32 - 1 - BYTE_EXACT_BELOW) / 3 <= 255);
+
 /// One chunk, seen from above.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Tile {
@@ -279,10 +316,7 @@ pub fn survey(chunk: &PackedChunk) -> Tile {
                 if let Some(ground) = Ground::of(block) {
                     let index = lz * SIDE + lx;
                     tile.ground[index] = ground as u8;
-                    // The world is 256 tall, so a height is a byte by
-                    // construction; clamped anyway, because a taller world
-                    // would otherwise wrap its mountains into valleys.
-                    tile.height[index] = y.clamp(0, 255) as u8;
+                    tile.height[index] = height_byte(y);
                     break;
                 }
             }
@@ -342,7 +376,11 @@ const MAGIC: &[u8; 4] = b"PMAP";
 /// and 2 are still read -- 2's marks are skipped -- because a player's
 /// survey is the one thing on the client that took hours to make, and a
 /// new build that blanked it would be a new build that cost them the walk.
-const FORMAT: u32 = 3;
+///
+/// **4 is the same layout with the heights as [`height_byte`] writes them**,
+/// for the world grown to 384. A 1..3 file's heights are the heights
+/// themselves, all under 256, and are put through it as they are read.
+const FORMAT: u32 = 4;
 /// One tile on disk: its position, then the two arrays.
 const RECORD: usize = 8 + COLUMNS * 2;
 
@@ -636,6 +674,11 @@ impl ExploredMap {
             let mut tile = Tile::blank();
             tile.ground.copy_from_slice(&record[8..8 + COLUMNS]);
             tile.height.copy_from_slice(&record[8 + COLUMNS..]);
+            if format < 4 {
+                for height in tile.height.iter_mut() {
+                    *height = height_byte(i32::from(*height));
+                }
+            }
             tiles.insert(ChunkPos::new(x, z), Box::new(tile));
         }
         Some(tiles)
@@ -785,6 +828,36 @@ mod tests {
         let tile = survey(&chunk);
         assert_eq!(tile.at(5, 9), (Ground::Grass, 60), "the cairn hid the meadow it stands on");
         assert_eq!(tile.at(6, 9), (Ground::Grass, 60), "the blaze hid the meadow it stands on");
+    }
+
+    #[test]
+    fn a_summit_over_the_old_top_of_the_world_is_still_higher_than_its_shoulder_on_the_map() {
+        // Clamped to a byte, everything over 255 was one height: a peak was
+        // a table and its slopes went dark. See `height_byte`.
+        let chunk = chunk_with(300, |lx, _| if lx == 0 { vec![BLOCK_STONE; 40] } else { vec![BLOCK_STONE] });
+        let tile = survey(&chunk);
+        let (summit, shoulder) = (tile.at(0, 0).1, tile.at(1, 0).1);
+        assert!(summit > shoulder, "a summit at 339 and a shoulder at 300 read {summit} and {shoulder}");
+        assert!((byte_height(summit) - 339.0).abs() <= 2.0, "339 reads back as {}", byte_height(summit));
+        for y in 0..CHUNK_SIZE_Y as i32 {
+            assert!((byte_height(height_byte(y)) - y as f32).abs() <= 2.0, "{y} reads back as {}", byte_height(height_byte(y)));
+            assert!(height_byte(y + 1) >= height_byte(y), "the bytes fall at {y}");
+        }
+    }
+
+    #[test]
+    fn a_map_file_from_a_world_256_tall_reads_its_heights_as_they_were() {
+        // Its bytes are heights, and a format 4 byte over 192 is not.
+        let mut map = ExploredMap::new();
+        map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Rock, 240));
+        let mut bytes = map.to_bytes();
+        // A format 3 file wrote the height itself.
+        let start = 12 + 8 + COLUMNS;
+        bytes[start..start + COLUMNS].fill(240);
+        bytes[4..8].copy_from_slice(&3u32.to_le_bytes());
+        let tiles = ExploredMap::from_bytes(&bytes).expect("a format 3 map was refused");
+        let (_, height) = tiles[&ChunkPos::new(0, 0)].at(3, 3);
+        assert!((byte_height(height) - 240.0).abs() <= 2.0, "a ridge at 240 reads back as {}", byte_height(height));
     }
 
     #[test]

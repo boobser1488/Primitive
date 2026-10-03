@@ -103,6 +103,13 @@
 //!   height. Memory came back only through section packing, which a world of
 //!   tall mountains would spend again.
 //!
+//!   **Taken in part since, from 256 to 384** (`types::CHUNK_SIZE_Y`), when
+//!   the section packing, the skyline-bounded mesher and a light pass that
+//!   skips the open sky had made a storey of air cost next to nothing --
+//!   measured there. Only a planet builds in it: its belts' crests stand
+//!   200 to 250 over the sea where they were folded under 194. The argument
+//!   above still holds for the rest of the way to four kilometres.
+//!
 //! ## Old worlds keep their country
 //!
 //! A save is the player's edits, not chunks (`edits.bin`): every chunk is
@@ -1026,6 +1033,23 @@ const ROLLING_SPAN: f64 = 8.0;
 /// term at its peak reaches past the world's ceiling; a peak clamped at
 /// `MAX_HEIGHT` is a table, and a folded one is still a peak.
 const CEILING_FROM: f64 = (SEA_LEVEL + 130) as f64;
+/// ...and where a planet's is, since the world is 384 tall
+/// (`types::CHUNK_SIZE_Y`): two hundred over the sea, and over it a block
+/// asked for is three tenths of a block (`PLANET_FOLD`), not a half.
+///
+/// **Measured, not chosen.** A belt's range is 240 tall with 34 of uplift
+/// under it, and the hard rock's gain (`hardness`, up to 1.4) multiplies
+/// the lot: the tallest crest on seed 1337 asked for 446 blocks, and
+/// folded at 294 by half it stood at 370 -- six under the limit, a summit
+/// with no room for its own snow. Folded here it stands at 326, 262 over
+/// the sea and fifty under the limit; a belt's ordinary crests stand 200
+/// to 250 over the sea, and a home range's 120 to 160 are not folded.
+///
+/// **A planet's only, and only with its relief** (`ranges::reworked`):
+/// Earth and landforms worlds were made, and saved, under the old fold,
+/// and `PRIMITIVE_PLANET_RELIEF=0` is the planet as it was, to the block.
+const PLANET_CEILING_FROM: f64 = (SEA_LEVEL + 200) as f64;
+const PLANET_FOLD: f64 = 0.3;
 
 impl WorldGen {
     /// How much of a mountain country this is: 0 a lowland, 1 the crest of a
@@ -1075,10 +1099,12 @@ impl WorldGen {
 
     /// The highest ground folded under the ceiling. See `CEILING_FROM`.
     pub(super) fn soft_ceiling(&self, height: f64) -> f64 {
-        if self.scale == Scale::Regional || height <= CEILING_FROM {
+        let (from, fold) =
+            if self.scale == Scale::Planet && super::ranges::reworked() { (PLANET_CEILING_FROM, PLANET_FOLD) } else { (CEILING_FROM, 0.5) };
+        if self.scale == Scale::Regional || height <= from {
             height
         } else {
-            CEILING_FROM + (height - CEILING_FROM) * 0.5
+            from + (height - from) * fold
         }
     }
 }

@@ -175,7 +175,10 @@ pub fn shade(ground: Ground, height: u8, north: u8) -> [f32; 4] {
     if ground == Ground::Water {
         return [r, g, b, 1.0];
     }
-    let rise = (height as f32 - north as f32) * 0.07;
+    // Through the heights the bytes stand for: over 192 a byte is three
+    // blocks (`map::height_byte`), and a slope read off the bytes would be
+    // a third as bright as it is steep.
+    let rise = (crate::logic::map::byte_height(height) - crate::logic::map::byte_height(north)) * 0.07;
     let factor = 1.0 + (rise.clamp(-0.28, 0.28) * 25.0).round() / 25.0;
     [(r * factor).min(1.0), (g * factor).min(1.0), (b * factor).min(1.0), 1.0]
 }

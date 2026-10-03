@@ -80,7 +80,7 @@ use noise::NoiseFn;
 
 use crate::types::{
     BlockId, Chunk, BLOCK_AIR, BLOCK_CLAY, BLOCK_COBBLESTONE, BLOCK_DIRT, BLOCK_GRANITE, BLOCK_GRASS, BLOCK_GRAVEL, BLOCK_ICE, BLOCK_MUD,
-    BLOCK_SAND, BLOCK_WATER, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z,
+    BLOCK_SAND, BLOCK_WATER, CHUNK_SIZE_X, CHUNK_SIZE_Z,
 };
 
 use super::scale::RiverOrder;
@@ -444,7 +444,7 @@ impl WorldGen {
                 let stone = if column.rock == BLOCK_GRANITE { BLOCK_GRANITE } else { BLOCK_COBBLESTONE };
                 // Awash or a block proud of the water, one in two.
                 let top = SEA_LEVEL + ((roll >> 8) & 1) as i32;
-                for y in column.height + 1..=top.min(CHUNK_SIZE_Y as i32 - 1) {
+                for y in column.height + 1..=top.min(self.top() - 1) {
                     let index = Chunk::index(lx as usize, y as usize, lz as usize);
                     if matches!(blocks[index], BLOCK_WATER | BLOCK_ICE | BLOCK_AIR) {
                         blocks[index] = stone;

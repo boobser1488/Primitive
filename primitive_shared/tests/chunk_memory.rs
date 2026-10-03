@@ -199,3 +199,101 @@ fn what_a_client_world_costs_in_memory() {
         generator_bytes as f64 / MB
     );
 }
+
+/// **What one more storey of sky costs**, for the world going from 256
+/// blocks tall to 384: the same two places weighed by the same arithmetic
+/// before and after, so the two printouts differ in the column and nothing
+/// else.
+///
+/// ```text
+/// cargo test --release -p primitive_shared --test chunk_memory -- --ignored --nocapture what_a_taller_world_costs
+/// ```
+///
+/// * `night` is the benchmark world (regional, seed 4242) round its spawn:
+///   an old world, whose ground did not move, so whatever changed in it is
+///   the price of the empty storey alone.
+/// * `range` is the planet of seed 1337 round a crest of its ranges
+///   (`ranges_tests::what_the_planet_ground_costs_a_chunk`'s): the ground
+///   the height was added for, which after the change stands taller.
+///
+/// Render distance twelve, the desktop default. Generation and the isolated
+/// light pass are timed on one thread over the nearest 64 chunks, the
+/// fastest of three rounds; memory is counted by the allocator over the
+/// whole disc; the wire is a chunk's bincode, the message the server sends.
+#[test]
+#[ignore = "a measurement, not an assertion -- run it explicitly, in release"]
+fn what_a_taller_world_costs() {
+    use primitive_shared::types::{CHUNK_SIZE_X, CHUNK_SIZE_Z, CHUNK_VOLUME};
+    use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
+    const NEAR: usize = 64;
+    const VIEW: i32 = 12;
+    /// A place to weigh: its name, its world, and the column to stand on
+    /// (the world's spawn when there is none).
+    type Scene = (&'static str, WorldGen, Option<(i32, i32)>);
+    let scenes: [Scene; 2] = [
+        ("night", WorldGen::new(4242), None),
+        (
+            "range",
+            WorldGen::with_planet(1337, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Earth),
+            Some((-8_924, -6_586)),
+        ),
+    ];
+    println!("CHUNK_SIZE_Y = {CHUNK_SIZE_Y}");
+    for (name, gen, at) in scenes {
+        let (sx, sz) = at.unwrap_or_else(|| gen.spawn_column());
+        let centre = ChunkPos::from_global(sx, sz).0;
+        let positions: Vec<ChunkPos> = disc(centre)
+            .into_iter()
+            .filter(|p| (p.x - centre.x).pow(2) + (p.z - centre.z).pow(2) <= VIEW * VIEW)
+            .collect();
+        let count = positions.len();
+        let near: Vec<ChunkPos> = positions.iter().copied().take(NEAR).collect();
+
+        let mut generate = f64::MAX;
+        let mut lighting = f64::MAX;
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let made: Vec<Chunk> = near.iter().map(|&p| gen.generate_chunk(p)).collect();
+            generate = generate.min(started.elapsed().as_secs_f64());
+            let started = std::time::Instant::now();
+            for chunk in &made {
+                std::hint::black_box(compute_isolated(&chunk.blocks));
+            }
+            lighting = lighting.min(started.elapsed().as_secs_f64());
+        }
+
+        let chunks: Vec<Chunk> = in_parallel(positions.clone(), |pos| gen.generate_chunk(pos));
+        let wire: usize = chunks.iter().map(|c| bincode::serialize(c).expect("a chunk serialises").len()).sum();
+        let top = chunks
+            .iter()
+            .map(|c| (0..CHUNK_VOLUME).rev().find(|&i| c.blocks[i] != BLOCK_AIR).map_or(0, |i| i / (CHUNK_SIZE_X * CHUNK_SIZE_Z)))
+            .max()
+            .unwrap_or(0);
+        let isolated: Vec<(ChunkPos, Vec<u8>)> =
+            in_parallel(chunks.iter().collect(), |chunk: &Chunk| (chunk.pos, compute_isolated(&chunk.blocks)));
+        let packed: Vec<PackedChunk> = chunks.iter().map(PackedChunk::pack).collect();
+        drop(chunks);
+        let store = Store(packed.into_iter().map(|c| (c.pos, Arc::new(c))).collect());
+        let mut light = LightMap::new();
+        for (pos, data) in isolated {
+            light.insert_precomputed(&store, pos, data);
+        }
+        let with_light = live();
+        drop(light);
+        let light_bytes = with_light - live();
+        let with_store = live();
+        drop(store);
+        let store_bytes = with_store - live();
+
+        println!(
+            "{name}: {count} chunks at {VIEW}, highest block y={top} | generate {:.2} ms/chunk, isolated light {:.2} ms/chunk (one thread) | \
+             blocks {:.0} B/chunk + light {:.0} B/chunk = {:.1} MB | wire {:.0} B/chunk",
+            generate * 1000.0 / NEAR as f64,
+            lighting * 1000.0 / NEAR as f64,
+            store_bytes as f64 / count as f64,
+            light_bytes as f64 / count as f64,
+            (store_bytes + light_bytes) as f64 / MB,
+            wire as f64 / count as f64,
+        );
+    }
+}

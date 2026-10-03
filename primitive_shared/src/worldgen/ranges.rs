@@ -125,13 +125,38 @@ const HALF_WIDTH: f64 = 0.22;
 /// How tall a range stands over the country at its foot, in blocks: the
 /// lowest province's, and how much more the most mountainous one's.
 ///
-/// At home (`HIGHLAND_AT_HOME`) the two make ninety: about the old relief's
-/// tallest, so a range is where the old ground's highest hills were, and
-/// the snow line (`surface_temperature`'s lapse) lies over its summits and
-/// not its saddles. A mountain belt's ranges stand half again as tall, and
-/// the ceiling folds the tallest (`soft_ceiling`).
-const RANGE_LOW: f64 = 36.0;
-const RANGE_SPAN: f64 = 120.0;
+/// **At home (`HIGHLAND_AT_HOME`) the two make a hundred and thirty-five,
+/// and a mountain belt's ranges two hundred and forty**, with the belt's
+/// own uplift under them (`BELT_UPLIFT`). It was ninety and a hundred and
+/// fifty-six, in a world 256 tall where everything over 194 was folded to
+/// half, and the owner's word for the result was hills: "сделай высоту мира
+/// больше, чтобы горы были реальными". The world is 384 tall now
+/// (`types::CHUNK_SIZE_Y`) and the fold starts at 264
+/// (`scale::PLANET_CEILING_FROM`), so these heights stand as asked and only
+/// a belt's hardest crests are folded.
+///
+/// The spacing did not change, so **the flanks are half again as steep**:
+/// the massif's profile is `(1 - u)^PROFILE` over the same half width, and a
+/// home range's flank by its crest is a slope of about one in two where it
+/// was one in three -- a climb, and faces enough for the benches to stand
+/// cliffs in and the scree to lie under. The foot is still level
+/// (`PROFILE` has no slope at `u = 1`) and the piedmont still a few
+/// hundredths, so the foothills a player walks out from are as walkable as
+/// they were; the passes (`SADDLE_FLOOR`) are a tenth of the range, so a
+/// pass over a home range is a climb of twenty or so.
+///
+/// Rejected: **a wider range at the same slope.** A massif half again as wide
+/// has room for a real height at the old steepness, and takes the plain
+/// between two ranges with it -- the spacing is what keeps a plain a plain
+/// (`RANGE_SPACING`), and a range that grows sideways grows into it.
+const RANGE_LOW: f64 = 50.0;
+const RANGE_SPAN: f64 = 190.0;
+
+/// How many times taller the ranges stand than they did in the world 256
+/// tall: 135 against 90 at home, 240 against 156 on a belt. The lapse rate
+/// and the mountain line are stretched by it (`WorldGen::lapse_stretch`),
+/// so a range taller by half is not a range whiter by half.
+pub(super) const RELIEF_GROWTH: f64 = 1.5;
 
 /// How far a range's line swings, in spacings, and over how many spacings:
 /// the `landforms::BEND_DEPTH` argument -- under one wavelength of swing a
@@ -167,6 +192,21 @@ const ASYMMETRY_WAVELENGTH: f64 = 6_000.0;
 /// what lets a range meet the plain without a wall.
 const PROFILE: f64 = 1.8;
 
+/// **The added height is a horn, not a fatter massif**: the share of a
+/// range's height (`HORN_SHARE`) that the 384-tall world gave it stands on
+/// a profile of `(1 - u)^HORN`, all of it in the upper half of the flank.
+///
+/// Measured: with the whole of the new height on the old profile, every
+/// flank grew steep half again as far down, and the share of a planet's
+/// land a field can be laid on fell from 72..79 per cent to 58..75
+/// (`most_of_the_land_is_ground_a_field_can_be_laid_on`, which went red at
+/// sixty-five). That is the wrong place for the height: a real massif is
+/// concave, a gentle foot and a steep summit block over it, and the
+/// valleys between ranges are where people farm. As a horn, the lower
+/// flank keeps the old range's slope and the climb steepens toward the top.
+const HORN: f64 = 4.5;
+const HORN_SHARE: f64 = 1.0 - 1.0 / RELIEF_GROWTH;
+
 /// How far the piedmont reaches, in half widths from the crest, and how
 /// tall it stands against the range: the apron of a range's outwash is a
 /// slope of a few hundredths, an eighth of the range over a half width.
@@ -179,7 +219,14 @@ const PIEDMONT_HEIGHT: f64 = 0.13;
 /// **Leaned by the province** (`RANGE_LEAN`): a mountain belt's threshold is
 /// under nought, so both systems stand together and cross; a lowland's is
 /// over half the field's reach, so ranges are a rarity there.
-const RANGE_COUNTRY: (f64, f64) = (0.10, 0.12);
+///
+/// **Thirteen hundredths, and it was ten**, since the ranges stood half
+/// again as tall: a taller range is steep over more of its flank, and the
+/// share of the land a field can be laid on fell two points at every belt
+/// (`most_of_the_land_is_ground_a_field_can_be_laid_on`, 65 per cent at ten
+/// degrees against a floor of 65). A little less range country gave one of
+/// them back, and the horn (`HORN`) the other.
+const RANGE_COUNTRY: (f64, f64) = (0.13, 0.12);
 const RANGE_LEAN: f64 = 0.65;
 /// The range-country field's own spacing, in blocks. See the module note.
 pub(super) const RANGE_COUNTRY_SPACING: f64 = 15_000.0;
@@ -259,6 +306,10 @@ impl WorldGen {
             return Relief { height: apron, massif: 0.0, piedmont };
         }
         let massif = (1.0 - u).powf(PROFILE);
+        // The height the taller world added stands as a horn on the massif
+        // (`HORN`): see there.
+        let horn = (1.0 - u).powf(HORN);
+        let shape = massif * (1.0 - HORN_SHARE) + horn * HORN_SHARE;
         // The spurs and the ravines between them: a wave along the crest,
         // its troughs cut into the middle of the flank.
         let wander = lap.noise2(&self.hill_noise, x, z, 1.0 / (SPUR_SPACING * 1.6), (-4_441.0 - salt, 1_999.0 + salt));
@@ -269,7 +320,7 @@ impl WorldGen {
         // The rock of the crest: the old crease field, on the massif only,
         // where its knolls are peaks on a line and not a net on a plain.
         let rock = 0.78 + 0.32 * self.ridges(gx, gz).powi(2);
-        Relief { height: crest * massif * cut * rock + apron * (1.0 - massif), massif: massif * crest, piedmont }
+        Relief { height: crest * shape * cut * rock + apron * (1.0 - massif), massif: massif * crest, piedmont }
     }
 
     /// Which way across the country the wave of the ranges at a column runs,

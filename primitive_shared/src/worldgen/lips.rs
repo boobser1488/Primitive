@@ -185,7 +185,7 @@ use crate::ground::{self, Form};
 use crate::types::{
     block_axis, block_kind, can_grow_on, is_bough, is_branch, is_cross, is_flat, piece_log, Axis, BlockId, Chunk, BLOCK_AIR,
     BLOCK_BUSH_LEAVES, BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_GRASS, BLOCK_PERMAFROST, BLOCK_SANDY_SOIL, CHUNK_SIZE_X,
-    CHUNK_SIZE_Y, CHUNK_SIZE_Z,
+    CHUNK_SIZE_Z,
 };
 
 /// How far along each way a column looks for the edge of its terrace.
@@ -448,7 +448,7 @@ impl WorldGen {
                     continue;
                 }
                 let height = columns.at(lx, lz).height;
-                if height < 0 || height + 1 >= CHUNK_SIZE_Y as i32 {
+                if height < 0 || height + 1 >= self.top() {
                     continue;
                 }
                 // **The foot of a rise keeps what the rise needs of it.** A
@@ -486,7 +486,7 @@ impl WorldGen {
                 }
                 // What stands on it decides what the cell becomes: the lip,
                 // or the foot of the thing itself. See the module note.
-                let over_that = if height + 2 < CHUNK_SIZE_Y as i32 {
+                let over_that = if height + 2 < self.top() {
                     blocks[Chunk::index(lx as usize, height as usize + 2, lz as usize)]
                 } else {
                     BLOCK_AIR
