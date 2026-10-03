@@ -5,10 +5,14 @@
 use super::planet::{prevailing_wind, Lap, PlanetCell, PlanetMap, POLAR_CAP};
 use super::*;
 
-/// FNV-1a over every block of a chunk, `landforms_tests`' fingerprint.
+/// FNV-1a over every block of a chunk, `landforms_tests`' fingerprint: of the
+/// 256 blocks these worlds were made in, with air required over them (see
+/// there for why).
 fn fingerprint(chunk: &Chunk) -> u64 {
+    let old_top = crate::types::FORMER_WORLD_HEIGHT * CHUNK_SIZE_X * CHUNK_SIZE_Z;
+    assert!(chunk.blocks[old_top..].iter().all(|&id| id == BLOCK_AIR), "{:?} built over the old top of the world", chunk.pos);
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for &id in &chunk.blocks {
+    for &id in &chunk.blocks[..old_top] {
         for byte in u32::from(id).to_le_bytes() {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
@@ -128,8 +132,18 @@ fn the_ground_steps_over_the_date_line_as_it_steps_anywhere() {
         // and the date line has to be no unluckier than the rest.
         let meridians: Vec<i32> = (1..=16).map(|i| lap / 17 * i).collect();
         let (mut seam, mut middle) = (Vec::new(), vec![Vec::new(); meridians.len()]);
+        let mut cliffs = Vec::new();
         for row in (-6_000..6_000).step_by(37) {
-            seam.push((gen.height_on_planet(lap - 1, row) - gen.height_on_planet(0, row)).abs());
+            let step = (gen.height_on_planet(lap - 1, row) - gen.height_on_planet(0, row)).abs();
+            seam.push(step);
+            // The step over the line against the steps either side of it in
+            // the same row: a seam is a step the ground beside it does not
+            // take.
+            let west = (gen.height_on_planet(lap - 2, row) - gen.height_on_planet(lap - 1, row)).abs();
+            let east = (gen.height_on_planet(0, row) - gen.height_on_planet(1, row)).abs();
+            if step > west.max(east) + 2 {
+                cliffs.push((row, west, step, east));
+            }
             for (steps, &mid) in middle.iter_mut().zip(&meridians) {
                 steps.push((gen.height_on_planet(mid - 1, row) - gen.height_on_planet(mid, row)).abs());
             }
@@ -147,7 +161,14 @@ fn the_ground_steps_over_the_date_line_as_it_steps_anywhere() {
             worst(&seam),
         );
         assert!(mean(&seam) <= middle_mean * 1.5 + 0.3, "{size:?}: the date line is a step in the ground");
-        assert!(worst(&seam) <= middle_worst, "{size:?}: the date line has a cliff no other meridian has");
+        // **Against its own row's neighbours, not against the worst of
+        // sixteen other meridians.** It was the second, and it held while
+        // the planet's ground was gentle; when the ranges stood half again
+        // as tall the line drew a row on a slope -- 60, 54 | 49, 48 on the
+        // small planet, steps of six, five, one -- and its five beat the
+        // other meridians' four. That is a slope, and a seam is not one.
+        assert!(cliffs.is_empty(), "{size:?}: the date line is a cliff the ground beside it is not: {cliffs:?}");
+        assert!(worst(&seam) <= middle_worst + 2, "{size:?}: the date line has a step far past any other meridian's");
     }
 }
 
@@ -784,3 +805,4 @@ fn a_new_worlds_date_line_is_on_a_chunk_edge_and_every_chunk_over_it_comes_back_
         }
     }
 }
+

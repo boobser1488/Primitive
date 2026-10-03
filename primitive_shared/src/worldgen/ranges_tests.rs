@@ -548,3 +548,106 @@ fn the_edge_of_the_ice_is_a_lobed_front_on_the_ground() {
     println!("the most changes onto and off the ice along sixteen kilometres of one parallel: {best}");
     assert!(best >= 6, "the ice's edge crosses a parallel only {best} times in sixteen kilometres");
 }
+
+/// **Where to stand to photograph a range**, from the plain and from its
+/// peak: the highest column within half a kilometre of a crest, and the
+/// lowest dry, level column a kilometre or so out from it, with the yaw
+/// and pitch from each to the other in the convention `PRIMITIVE_LOOK`
+/// reads (yaw 0 along +x, 90 along +z; pitch up). Prints the origin to
+/// write into a save's `origin.txt`, so the game's coordinates are these.
+///
+/// ```text
+/// cargo test --release -p primitive_shared --lib -- --ignored --nocapture probe_where_to_photograph_a_range
+/// ```
+#[test]
+#[ignore = "a probe: run it in release"]
+fn probe_where_to_photograph_a_range() {
+    let gen = planet(1337, PlanetSize::Earth);
+    // The tallest summit within eight kilometres of the spawn that has warm,
+    // green country at its foot: a range a player walks to, not one in the
+    // tundra. (`PRIMITIVE_PROBE_AT=x,z` names a crest instead.)
+    let (cx, cz) = std::env::var("PRIMITIVE_PROBE_AT")
+        .ok()
+        .and_then(|at| {
+            let (x, z) = at.split_once(',')?;
+            Some((x.trim().parse::<i32>().ok()?, z.trim().parse::<i32>().ok()?))
+        })
+        .unwrap_or_else(|| {
+            let (sx, sz) = gen.spawn_column();
+            let mut best = (sx, sz, i32::MIN);
+            for dz in (-8_000..=8_000).step_by(96) {
+                for dx in (-8_000..=8_000).step_by(96) {
+                    let (x, z) = (sx + dx, sz + dz);
+                    let h = gen.height_at(x, z);
+                    if h <= best.2 || h < SEA_LEVEL + 120 {
+                        continue;
+                    }
+                    let green = (0..8).any(|k| {
+                        let a = f64::from(k) * std::f64::consts::TAU / 8.0;
+                        let (fx, fz) = (x + (a.cos() * 320.0) as i32, z + (a.sin() * 320.0) as i32);
+                        matches!(gen.biome_at(fx, fz), Biome::Forest | Biome::Plains | Biome::BirchForest | Biome::Steppe)
+                    });
+                    // Inland: no sea within a kilometre, so the range is a
+                    // range and not a coast standing up out of the water.
+                    let inland = (0..12).all(|k| {
+                        let a = f64::from(k) * std::f64::consts::TAU / 12.0;
+                        gen.height_at(x + (a.cos() * 1_000.0) as i32, z + (a.sin() * 1_000.0) as i32) > SEA_LEVEL + 3
+                    });
+                    if green && inland {
+                        best = (x, z, h);
+                    }
+                }
+            }
+            (best.0, best.1)
+        });
+    let mut peak = (cx, cz, gen.height_at(cx, cz));
+    for dz in (-512..=512).step_by(4) {
+        for dx in (-512..=512).step_by(4) {
+            let h = gen.height_at(cx + dx, cz + dz);
+            if h > peak.2 {
+                peak = (cx + dx, cz + dz, h);
+            }
+        }
+    }
+    // Inside the render distance of the highest preset (24 chunks, 384
+    // blocks) or the peak is not even loaded: the low, open ground nearest
+    // the foot of the massif.
+    let mut plain: Option<(i32, i32, i32)> = None;
+    for step in 0..72 {
+        let angle = f64::from(step) * std::f64::consts::TAU / 72.0;
+        for reach in (240..=340).step_by(10) {
+            let (x, z) = (peak.0 + (angle.cos() * f64::from(reach)) as i32, peak.1 + (angle.sin() * f64::from(reach)) as i32);
+            let h = gen.height_at(x, z);
+            if h <= SEA_LEVEL + 2 || slope16(&gen, x, z) > 0.3 {
+                continue;
+            }
+            if plain.is_none_or(|p| h < p.2) {
+                plain = Some((x, z, h));
+            }
+        }
+    }
+    let plain = plain.expect("a plain round the range");
+    let look = |from: (i32, i32, i32), to: (i32, i32, i32)| {
+        let (dx, dz) = (f64::from(to.0 - from.0), f64::from(to.1 - from.1));
+        let yaw = dz.atan2(dx).to_degrees();
+        let pitch = f64::from(to.2 - from.2).atan2(dx.hypot(dz)).to_degrees();
+        (yaw, pitch)
+    };
+    let origin = gen.origin();
+    println!("CHUNK_SIZE_Y {CHUNK_SIZE_Y}");
+    println!("origin.txt: {} {} {}", origin.planet_origin.0, origin.planet_origin.1, origin.origin_degrees);
+    let (yaw, pitch) = look(plain, peak);
+    println!("peak  {} {} y={}", peak.0, peak.1, peak.2);
+    println!("plain {} {} y={}  look from the plain: \"{yaw:.0} {pitch:.0}\"", plain.0, plain.1, plain.2);
+    let (yaw, pitch) = look(peak, plain);
+    println!("look from the peak: \"{yaw:.0} {pitch:.0}\"");
+    // The walk from the plain to the summit, a line every sixty-four blocks.
+    let steps = 24;
+    for i in 0..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        let x = plain.0 + (f64::from(peak.0 - plain.0) * t) as i32;
+        let z = plain.1 + (f64::from(peak.1 - plain.1) * t) as i32;
+        println!("  {x:>6} {z:>6}  y={:>3}  slope {:.2}  {}", gen.height_at(x, z), slope16(&gen, x, z), gen.biome_at(x, z).name());
+    }
+}
+

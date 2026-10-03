@@ -1010,7 +1010,7 @@ impl WorldGen {
                     continue;
                 }
                 let super::Column { height, water, rock, .. } = columns.at(lx, lz);
-                if height < water || height + 1 >= super::CHUNK_SIZE_Y as i32 {
+                if height < water || height + 1 >= self.top() {
                     continue;
                 }
                 // How near the nearest hole is, in columns, which is what

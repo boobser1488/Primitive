@@ -1,10 +1,88 @@
 use serde::{Deserialize, Serialize};
 
-// Этап 2: real 3D chunks, per the plan's "16x16x16" example. Height is
-// now 64 (Этап 5 terrain needs real vertical room -- 16 was fine for a
-// flat world but way too short for hills).
 pub const CHUNK_SIZE_X: usize = 16;
-pub const CHUNK_SIZE_Y: usize = 256;
+/// **How tall the world is: 384 blocks**, the sea at 64.
+///
+/// It was 64 once, then 256, and grew again for "сделай высоту мира больше,
+/// чтобы горы были реальными": a planet's mountain belts stand 150 to 250
+/// blocks over the sea now, where under 256 they had to be folded down past
+/// 194 (`scale::CEILING_FROM`) and a range was at best a tall hill.
+///
+/// ## The three ways it could have gone
+///
+/// * **A taller column (this).** What it was feared to cost and what it
+///   costs, measured the same way before and after
+///   (`tests/chunk_memory.rs`, `what_a_taller_world_costs`, release):
+///
+///   ```text
+///                          256 high       384 high
+///   night  generate        6.71           6.60 ms/chunk
+///          isolated light  0.99           0.36 ms/chunk (see below)
+///          blocks + light  25.3           25.8 KB/chunk
+///          on the wire     15.0           15.0 KB/chunk
+///   range  generate       12.76          13.52 ms/chunk
+///          isolated light  0.62           0.18 ms/chunk
+///          blocks + light  25.2           28.3 KB/chunk
+///          on the wire     12.6           12.7 KB/chunk
+///
+///   regional seed 1337, the constant alone changed
+///   (`mesh::perf_probe::measure_real_terrain`, release, best of two):
+///          generate        7.62           8.00 ms/chunk
+///          light map       0.33           0.35 ms/chunk
+///          mesh            3.77           3.79 ms/chunk, the same
+///                                         24 132 vertices a chunk
+///
+///   in the game, before and after one binary each, interleaved:
+///          RAM at 12 chunks, `night`      678 / 677 MB private
+///          RAM on the Low preset          346 / 339 MB
+///          RAM at 12 chunks, the range    607 / 650 MB (the mountain)
+///          Ultra, `night`                 93 / 102 fps, 1790k tris both
+///          Ultra, under the range         130 / 112 fps, 2237k / 2799k
+///                                         tris -- the mountain again
+///   ```
+///
+///   (`night` is an old world, whose ground did not move: what changed
+///   there is the price of the empty storey. `range` is a planet's range,
+///   whose summit stands at 262 after against 198 before, so its extra
+///   bytes and its extra 0.8 ms are mountain, not sky.) The light pass
+///   came out *faster*, because the first measurement after the change
+///   said it had gone from 0.99 to 1.53 ms for nothing but air, and it
+///   now fills the open sky in one write (`lighting::compute_isolated`).
+///
+///   Almost nothing, and for reasons that were already in the code: a
+///   chunk is kept sixteen blocks of height at a time (`packed`), and a
+///   section of sky is one value -- eight more of them are eight headers;
+///   it travels run-length encoded, and the sky over it is one run; the
+///   mesher stops at the chunk's own skyline (`Neighbourhood::fill`), and
+///   so do the lighting's sweep and the map's survey. A vertex carries its
+///   position as three floats and the merge key carries none of it, so
+///   there is no bit of y to run out of anywhere above the shader. A save
+///   is edits keyed by `Chunk::index`, which is y-major, so every index a
+///   1.5 world wrote names the same cell in a taller chunk.
+/// * **Sections streamed on their own** -- 16-high pieces sent, lit and
+///   meshed only near the ground or the player. The way to a world
+///   thousands of blocks tall, and a rewrite of storage, streaming,
+///   lighting (sunlight would have to come down through sections nobody
+///   has loaded), the mesher's neighbourhood, the wire and the saves.
+///   Rejected for this height: the sky it would save is already free.
+/// * **The same 256 with the sea let down** -- 64 to 48 buys sixteen
+///   blocks, a tenth of a range, and moves every old world's coast.
+///
+/// What it does cost: a flat `Chunk` -- the generator's, the network
+///   decoder's -- is 196 KB where it was 131, and each mesh worker's
+///   padded neighbourhood is 373 KB where it was 249; both are transient.
+///   The sun's shadow map's depth range reaches the new top
+///   (`shadow::WORLD_TOP`).
+///
+/// **Older worlds are byte for byte the ground they were**: below
+/// [`FORMER_WORLD_HEIGHT`] every cell of a Regional, Earth or Landforms
+/// chunk is the cell it was, and above it is air -- the generator clamps
+/// their ground to the old top, not the new one
+/// (`WorldGen::max_height`), and the fingerprint tests hold both halves.
+pub const CHUNK_SIZE_Y: usize = 384;
+/// The height every world had before [`CHUNK_SIZE_Y`] grew to 384, and the
+/// one every world but a planet still builds under. See there.
+pub const FORMER_WORLD_HEIGHT: usize = 256;
 pub const CHUNK_SIZE_Z: usize = 16;
 pub const CHUNK_VOLUME: usize = CHUNK_SIZE_X * CHUNK_SIZE_Y * CHUNK_SIZE_Z;
 

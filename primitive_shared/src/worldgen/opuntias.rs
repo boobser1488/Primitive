@@ -14,7 +14,7 @@
 //! ground, the water or the other trees are made by.
 
 use super::{hash2, planet, put_block, Biome, ColumnCache, WorldGen};
-use crate::types::{is_branch, BLOCK_SAND, BLOCK_SANDY_SOIL, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+use crate::types::{is_branch, BLOCK_SAND, BLOCK_SANDY_SOIL, CHUNK_SIZE_X, CHUNK_SIZE_Z};
 
 /// How far round a chunk roots are rolled, in columns: enough that the
 /// clearance between two trees (`CLEARANCE`) is judged by every chunk alike.
@@ -92,7 +92,7 @@ impl WorldGen {
                 // The ground a shrub roots in, and nothing else: no tree on a
                 // rock face, under a lake or over a cave's mouth.
                 let soil = matches!(crate::ground::as_common(column.surface.top), BLOCK_SAND | BLOCK_SANDY_SOIL);
-                if !soil || ground < column.water || ground + TALLEST >= CHUNK_SIZE_Y as i32 {
+                if !soil || ground < column.water || ground + TALLEST >= self.top() {
                     continue;
                 }
                 if self.is_cave(gx, ground, gz) || self.ruin_claims(gx, gz) {

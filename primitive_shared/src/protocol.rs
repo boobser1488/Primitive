@@ -626,7 +626,16 @@ pub type PlayerId = u64;
 /// 61 appends `Welcome::origin`: the world's cut, found once by the
 /// server, so that no client searches for it.
 /// ...and `Notice::TooHeavyToMove` appended (the load). 61 still.
-pub const PROTOCOL_VERSION: u32 = 61;
+///
+/// **62: the world is 384 blocks tall** (`types::CHUNK_SIZE_Y`). Not one
+/// message changed shape, and that is why it is a bump: a chunk's runs
+/// (`types::rle_blocks`) now add up to 98 304 cells, and a 61 client
+/// refuses any chunk over its own 65 536 -- every chunk it is sent, with an
+/// error about a malformed packet and a world that never appears. Told at
+/// `Hello` instead, it says the server is newer, which is the truth. And a
+/// 62 client at a 61 server would take each 256-tall chunk as short and
+/// drop it the same way.
+pub const PROTOCOL_VERSION: u32 = 62;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

@@ -159,6 +159,13 @@ fn probe_river_ends() {
 /// FNV-1a written out rather than `DefaultHasher`, whose output the standard
 /// library does not promise across releases: a toolchain update would turn
 /// this red with not one block of any world changed.
+///
+/// **Of the 256 blocks every one of these worlds was made in**, and air
+/// required above them. The prints were taken while the world was 256 tall;
+/// hashing the new sky as well would change every print with not one block
+/// of ground moved, and a test that has to be retaken for nothing is one
+/// whose next retake nobody reads. So the ground is held to the old prints
+/// and the sky to being sky (`types::FORMER_WORLD_HEIGHT`).
 fn fingerprint(gen: &WorldGen, pos: ChunkPos) -> u64 {
     fingerprint_as(gen, pos, |id| id)
 }
@@ -166,8 +173,16 @@ fn fingerprint(gen: &WorldGen, pos: ChunkPos) -> u64 {
 /// The same, of every block as `seen` reads it.
 fn fingerprint_as(gen: &WorldGen, pos: ChunkPos, seen: impl Fn(BlockId) -> BlockId) -> u64 {
     let chunk = gen.generate_chunk(pos);
+    let old_top = crate::types::FORMER_WORLD_HEIGHT;
+    for y in old_top..CHUNK_SIZE_Y {
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                assert_eq!(chunk.get(x, y, z), BLOCK_AIR, "{pos:?} built at {x},{y},{z}, over the old top of the world");
+            }
+        }
+    }
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for y in 0..CHUNK_SIZE_Y {
+    for y in 0..old_top {
         for z in 0..CHUNK_SIZE_Z {
             for x in 0..CHUNK_SIZE_X {
                 for byte in u32::from(seen(chunk.get(x, y, z))).to_le_bytes() {

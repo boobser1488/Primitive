@@ -76,7 +76,7 @@ use crate::types::{
     BLOCK_FIBER, BLOCK_FLINT, BLOCK_FLINT_FLAKE, BLOCK_FLINT_KNIFE, BLOCK_GRANITE, BLOCK_GRAVEL,
     BLOCK_HIDE, BLOCK_JUG, BLOCK_LEATHER, BLOCK_LIMESTONE, BLOCK_LOG, BLOCK_PEBBLE, BLOCK_PLANKS,
     BLOCK_SAND, BLOCK_SANDSTONE, BLOCK_SEEDS, BLOCK_SINEW, BLOCK_SNOW, BLOCK_STICK,
-    BLOCK_STONE_AXE, BLOCK_STRIPPED_LOG, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z,
+    BLOCK_STONE_AXE, BLOCK_STRIPPED_LOG, CHUNK_SIZE_X, CHUNK_SIZE_Z,
 };
 
 /// Side of a region cell, in blocks: one ruin candidate per cell.
@@ -589,7 +589,7 @@ impl WorldGen {
         if ring.iter().any(|(_, _, here)| (here.height - floor).abs() > MAX_FALL + 1) {
             return Err(Refused::Bank); // the lip of a bank: the rubble would hang
         }
-        if floor + ROOM + 2 >= CHUNK_SIZE_Y as i32 {
+        if floor + ROOM + 2 >= self.top() {
             return Err(Refused::Ceiling);
         }
 
@@ -1513,7 +1513,7 @@ pub fn ruins_in(gen: &WorldGen, from: (i32, i32), to: (i32, i32)) -> Vec<Ruin> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{block_axis, is_leafy, is_liquid, Chunk};
+    use crate::types::{block_axis, is_leafy, is_liquid, Chunk, CHUNK_SIZE_Y};
     use std::collections::HashMap;
 
     /// A few ruins off several seeds, with the site each was built from.

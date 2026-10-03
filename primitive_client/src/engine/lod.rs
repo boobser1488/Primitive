@@ -1323,7 +1323,7 @@ mod tests {
                                 centre.z * CHUNK_SIZE_Z as i32 + lz as i32,
                             );
                             tints.insert(crate::engine::mesh::pack_tint(
-                                primitive_shared::worldgen::cooled_by_altitude(t, y as i32),
+                                primitive_shared::worldgen::cooled_by_altitude(t, y as i32, generator.lapse_stretch()),
                                 h,
                             ));
                         }

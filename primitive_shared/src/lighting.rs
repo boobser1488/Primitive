@@ -856,6 +856,22 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
     let mut sky_queue: VecDeque<usize> = VecDeque::new();
     let mut block_queue: VecDeque<usize> = VecDeque::new();
 
+    // **The open sky over the chunk's highest block is fifteen, written in
+    // one fill, and no pass below walks it.** Measured when the world went
+    // from 256 to 384 tall: the sweep and the seeding walked every plane of
+    // air cell by cell, and the benchmark world's isolated pass went from
+    // 0.99 ms a chunk to 1.53 for a hundred and twenty-eight planes of
+    // nothing. Sunlight falls through air without loss (`sky_below`), no
+    // cell of a plane of air at fifteen has a darker neighbour beside it to
+    // seed, and air emits nothing -- so above the skyline every answer is
+    // known before it is asked.
+    const PLANE: usize = CHUNK_SIZE_X * CHUNK_SIZE_Z;
+    let skyline = (0..CHUNK_SIZE_Y)
+        .rev()
+        .find(|&y| blocks[y * PLANE..(y + 1) * PLANE].iter().any(|&id| id != BLOCK_AIR))
+        .map_or(0, |y| y + 1);
+    data[skyline * PLANE..].fill(MAX_LIGHT);
+
     // Direct sunlight, top down. Levels only: what gets *queued* is
     // decided afterwards, and it is far less than this.
     //
@@ -878,7 +894,7 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
         const COLUMNS: usize = CHUNK_SIZE_X * CHUNK_SIZE_Z;
         let mut level = [MAX_LIGHT; COLUMNS];
         let mut alive = COLUMNS;
-        for y in (0..CHUNK_SIZE_Y).rev() {
+        for y in (0..skyline).rev() {
             if alive == 0 {
                 break;
             }
@@ -919,7 +935,7 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
     // innermost reads one byte from each of 64 cache lines per column and
     // then does it again for the next one. Every cell is visited either
     // way; only the order changes.
-    for y in 0..CHUNK_SIZE_Y {
+    for y in 0..skyline {
         let plane = y * CHUNK_SIZE_X * CHUNK_SIZE_Z;
         for lz in 0..CHUNK_SIZE_Z {
             for lx in 0..CHUNK_SIZE_X {
@@ -935,7 +951,7 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
         }
     }
 
-    for (idx, &id) in blocks.iter().enumerate() {
+    for (idx, &id) in blocks[..skyline * PLANE].iter().enumerate() {
         let emission = light_emission(id);
         if emission > 0 {
             data[idx] = (data[idx] & 0x0F) | (emission << 4);

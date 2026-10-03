@@ -288,13 +288,15 @@ pub const CLIMATE_DRY: f32 = ((DESERT_HUMIDITY + 1.0) * 0.5) as f32;
 /// decides what grows and nothing else.
 pub const CLIMATE_WET: f32 = ((WET + 1.0) * 0.5) as f32;
 
-/// Applies the lapse rate to a 0..1 temperature at a given height.
+/// Applies the lapse rate to a 0..1 temperature at a given height, in a
+/// world whose high ground is `stretch` times as tall as it was
+/// (`WorldGen::lapse_stretch`: one everywhere but a planet).
 ///
 /// Public so the client can take the four noise samples once per column
 /// and still get the same answer per cell that `climate_at` would give.
 #[inline]
-pub fn cooled_by_altitude(temperature: f32, gy: i32) -> f32 {
-    let altitude = felt_altitude(gy - SEA_LEVEL) as f32;
+pub fn cooled_by_altitude(temperature: f32, gy: i32, stretch: f64) -> f32 {
+    let altitude = felt_altitude(gy - SEA_LEVEL, stretch) as f32;
     (temperature - altitude * CLIMATE_LAPSE_PER_BLOCK).clamp(0.0, 1.0)
 }
 
@@ -334,11 +336,12 @@ pub fn water_climate_of(
     humidity: f32,
     ground_wetness: f32,
     surface_y: i32,
+    stretch: f64,
 ) -> (f32, f32) {
     // A lake is as cold as the air over it, lapse rate and all: a tarn
     // under a peak is colder than the lake in the valley below it even
     // where the climate map reads one country.
-    let chill = 1.0 - cooled_by_altitude(temperature, surface_y);
+    let chill = 1.0 - cooled_by_altitude(temperature, surface_y, stretch);
     let above = (surface_y - SEA_LEVEL).max(0) as f32;
     // **Peat wants rain and flat ground together.** Rain alone is a
     // rainforest, whose rivers run clear; what makes water brown is a
@@ -422,13 +425,23 @@ fn ramp(edge0: f32, edge1: f32, x: f32) -> f32 {
 /// read by both `cooled_by_altitude` (the air a player feels and the
 /// colour of the leaves) and `surface_temperature` (which biome it is),
 /// because the two disagreeing is how a snowy peak grows green leaves.
+///
+/// **And the high part is stretched with the relief** (`stretch`,
+/// `WorldGen::lapse_stretch`): the same argument a second time. A
+/// planet's ranges stood half again as tall when the world went to 384
+/// blocks, and at the old rate the new height would all have been snow --
+/// measured on the first range photographed, white from forty-seven
+/// blocks over the sea to a summit at a hundred and ninety-seven. Cooled
+/// over the height it now has, a range is as much forest, rock and snow,
+/// in the same order, as it was. One is the old curve to the bit: a
+/// division by one is exact.
 #[inline]
-pub fn felt_altitude(above_sea: i32) -> f64 {
+pub fn felt_altitude(above_sea: i32, stretch: f64) -> f64 {
     const LOWLAND: i32 = 22;
     let above = above_sea.max(0);
     let low = above.min(LOWLAND) as f64;
     let high = (above - LOWLAND).max(0) as f64;
-    low + high * 0.5
+    low + high * 0.5 / stretch
 }
 
 /// One loose stone per this many columns, everywhere.
@@ -1151,7 +1164,24 @@ const SEA_BOULDER_GRID: i32 = 9;
 const DIRT_DEPTH: i32 = 4;
 /// The highest a column is allowed to reach. Two below the ceiling, so a
 /// tree rooted at the limit still has somewhere to put its canopy.
+///
+/// A planet's limit. Every older world keeps [`FORMER_MAX_HEIGHT`]: see
+/// `WorldGen::max_height`.
 const MAX_HEIGHT: i32 = CHUNK_SIZE_Y as i32 - 8;
+/// ...and the limit of every world that is not a planet: the same eight
+/// under the top the world had before it was 384 tall
+/// (`types::FORMER_WORLD_HEIGHT`).
+///
+/// **The one place the taller world could have moved an old world's
+/// ground**, and so the one place it is told not to. An Earth or
+/// landforms mountain belt sums past the old ceiling and was clamped at
+/// 248; clamped at 376 instead, those summits would stand up out of
+/// ground every save of those worlds has already been regenerated under.
+/// The other bounds near the top -- a tree's room, a canopy's cap -- bind
+/// only on ground within thirty blocks of this, which the lapse rate has
+/// made bare snowy peaks in every world that has them, where no tree,
+/// nest, ruin or palm is placed.
+const FORMER_MAX_HEIGHT: i32 = crate::types::FORMER_WORLD_HEIGHT as i32 - 8;
 const MIN_HEIGHT: i32 = BEDROCK_TOP + 2;
 
 /// The widest canopy any tree has.
@@ -4300,7 +4330,7 @@ impl WorldGen {
     /// lapse rate applied. This is what puts snow on a peak that sits in
     /// an otherwise temperate region.
     fn surface_temperature(&self, gx: i32, gz: i32, height: i32) -> f64 {
-        let altitude = felt_altitude(height - SEA_LEVEL);
+        let altitude = felt_altitude(height - SEA_LEVEL, self.lapse_stretch());
         self.temperature(gx, gz) - altitude * LAPSE_PER_BLOCK
     }
 
@@ -4376,7 +4406,7 @@ impl WorldGen {
     pub fn climate_at(&self, gx: i32, gy: i32, gz: i32) -> (f32, f32) {
         let (px, pz) = self.on_planet(gx, gz);
         let (temperature, humidity) = self.climate_column_on_planet(px, pz);
-        (cooled_by_altitude(temperature, gy), humidity)
+        (cooled_by_altitude(temperature, gy, self.lapse_stretch()), humidity)
     }
 
     /// How good the soil is here, in three grades.
@@ -4466,7 +4496,7 @@ impl WorldGen {
     /// sampling in front of it and nothing else.
     pub fn water_climate(&self, gx: i32, gz: i32, surface_y: i32) -> (f32, f32) {
         let (temperature, humidity) = self.climate_column(gx, gz);
-        water_climate_of(temperature, humidity, self.ground_wetness(gx, gz, surface_y), surface_y)
+        water_climate_of(temperature, humidity, self.ground_wetness(gx, gz, surface_y), surface_y, self.lapse_stretch())
     }
 
     /// **What the ground itself adds to the rain**, in the 0..1 units
@@ -4721,7 +4751,50 @@ impl WorldGen {
         // reaching an ice sheet does. Nought on a plane.
         let cap = self.polar_cap(gx, gz);
         let height = if cap > 0.0 { height + (land_height - height) * cap } else { height };
-        (height.round() as i32).clamp(MIN_HEIGHT, MAX_HEIGHT)
+        (height.round() as i32).clamp(MIN_HEIGHT, self.max_height())
+    }
+
+    /// The top of this world, one past its highest cell: the whole chunk
+    /// on a planet, [`FORMER_WORLD_HEIGHT`](crate::types::FORMER_WORLD_HEIGHT)
+    /// in every older world.
+    ///
+    /// **Every "is there room above" the generator asks, asks this** and
+    /// not `CHUNK_SIZE_Y`: a ruin's tower, a nest's canopy, a boulder on a
+    /// summit. Those answers decided what an old world put on its highest
+    /// ground -- a tower clipped at 254, a feature refused at 248 -- and the
+    /// same questions put to a 384-tall chunk would answer otherwise on
+    /// ground an old world already has. The checks that only keep an index
+    /// inside the array still read `CHUNK_SIZE_Y`, which is never less.
+    pub(crate) fn top(&self) -> i32 {
+        if self.scale == Scale::Planet {
+            CHUNK_SIZE_Y as i32
+        } else {
+            crate::types::FORMER_WORLD_HEIGHT as i32
+        }
+    }
+
+    /// How many times taller this world's high ground is than the relief
+    /// the lapse rate and the mountain line were measured on: one, but on a
+    /// planet drawn with its ranges (`ranges::RELIEF_GROWTH`). Read by
+    /// [`felt_altitude`] and the mountain line, and public because the
+    /// client's leaves and water ask [`cooled_by_altitude`] for it.
+    pub fn lapse_stretch(&self) -> f64 {
+        if self.scale == Scale::Planet && ranges::reworked() {
+            ranges::RELIEF_GROWTH
+        } else {
+            1.0
+        }
+    }
+
+    /// The highest this world's ground may stand: [`MAX_HEIGHT`] on a
+    /// planet, [`FORMER_MAX_HEIGHT`] in every older world, whose ground
+    /// must not move (see there).
+    fn max_height(&self) -> i32 {
+        if self.scale == Scale::Planet {
+            MAX_HEIGHT
+        } else {
+            FORMER_MAX_HEIGHT
+        }
     }
 
     /// How low the valley of every river pulls the country, a little over the
@@ -5647,7 +5720,12 @@ impl WorldGen {
         // **Higher in hill country**, by as much as the downs stand: a down
         // is turf to its crown, and one whose crown crossed the line would be
         // a bald patch of "mountains" on every hilltop of the downs.
-        let mountain_line = SEA_LEVEL + 42 + (hill * 20.0) as i32;
+        //
+        // **Stretched with a planet's relief** (`lapse_stretch`), for this
+        // note's own reason: its ranges stood half again as tall when the
+        // world went to 384, and a line left at forty-two bared their whole
+        // new flank of its woods.
+        let mountain_line = SEA_LEVEL + (42.0 * self.lapse_stretch()) as i32 + (hill * 20.0) as i32;
         if height > mountain_line {
             return if temperature < -0.60 {
                 Biome::SnowyPeaks
@@ -6928,7 +7006,7 @@ impl WorldGen {
         // ordinary column and every cell in an ocean one, and writes
         // exactly the same chunk: the loop below has no branch that puts
         // anything but `BLOCK_AIR` above that line.
-        let filled_to = height.max(water).min(CHUNK_SIZE_Y as i32 - 1);
+        let filled_to = height.max(water).min(self.top() - 1);
 
         // Walking the index rather than recomputing it. The vertical
         // stride is a constant, so a column is a stride walk and the two
@@ -7136,7 +7214,7 @@ impl WorldGen {
                 if biome == Biome::Swamp
                     && height < water
                     && water - height <= 2
-                    && water + 1 < CHUNK_SIZE_Y as i32
+                    && water + 1 < self.top()
                     && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x1111)).is_multiple_of(LILY_SPACING)
                 {
                     let on = Chunk::index(lx as usize, water as usize, lz as usize);
@@ -7146,7 +7224,7 @@ impl WorldGen {
                     }
                     continue;
                 }
-                if height < water || above + 3 >= CHUNK_SIZE_Y as i32 {
+                if height < water || above + 3 >= self.top() {
                     continue;
                 }
                 let ground_index = Chunk::index(lx as usize, height as usize, lz as usize);
@@ -8076,10 +8154,10 @@ impl WorldGen {
                         // A lone stalagmite needs a roof: rock, somewhere
                         // straight over it, before the reach runs out.
                         let mut up = y + 1;
-                        while up < CHUNK_SIZE_Y as i32 && y + ROOF_REACH >= up && blocks[at(lx, up, lz)] == BLOCK_AIR {
+                        while up < self.top() && y + ROOF_REACH >= up && blocks[at(lx, up, lz)] == BLOCK_AIR {
                             up += 1;
                         }
-                        let roofed = up < CHUNK_SIZE_Y as i32
+                        let roofed = up < self.top()
                             && y + ROOF_REACH >= up
                             && is_rock(block_kind(blocks[at(lx, up, lz)]));
                         if roofed {
@@ -8140,7 +8218,7 @@ impl WorldGen {
                     continue;
                 }
                 let Column { height, .. } = columns.at(lx, lz);
-                let top = (height + CANOPY_CEILING).min(CHUNK_SIZE_Y as i32 - 2);
+                let top = (height + CANOPY_CEILING).min(self.top() - 2);
                 // Down from the sky to the first leaf. Anything above a
                 // leaf other than air stops it -- a nest under a second
                 // canopy is a nest in the dark.
@@ -8453,7 +8531,7 @@ impl WorldGen {
                     set(blocks, lx, y, lz, BLOCK_COBBLESTONE);
                 }
                 set(blocks, lx, floor, lz, BLOCK_COBBLESTONE);
-                for y in floor + 1..CHUNK_SIZE_Y as i32 - 1 {
+                for y in floor + 1..self.top() - 1 {
                     set(blocks, lx, y, lz, BLOCK_AIR);
                 }
             }
@@ -8469,7 +8547,7 @@ impl WorldGen {
         // somebody cut.
         for lz in FROM - 2..=TO + 2 {
             for lx in FROM - 2..=TO + 2 {
-                for y in floor + 1..CHUNK_SIZE_Y as i32 - 1 {
+                for y in floor + 1..self.top() - 1 {
                     let Some(cell) = read_block(blocks, lx, y, lz) else {
                         continue;
                     };
@@ -8486,7 +8564,7 @@ impl WorldGen {
         // How tall a course may go without leaving the world. A tower on
         // high ground would otherwise write above the chunk and be
         // silently clipped -- which reads as a tower somebody sawed off.
-        let ceiling = CHUNK_SIZE_Y as i32 - 2;
+        let ceiling = self.top() - 2;
         let up_to = |from: i32, want: i32| (from + want).min(ceiling);
 
         // **Five kinds, and the kind is the roll's other half.** One
@@ -10127,7 +10205,7 @@ impl WorldGen {
             crate::ground::as_common(surface.top),
             BLOCK_SAND | BLOCK_GRASS | BLOCK_DIRT | crate::types::BLOCK_SANDY_SOIL | crate::types::BLOCK_DRY_TURF
         );
-        if ground < water || !rooted || ground + PALM_TALLEST + 3 >= CHUNK_SIZE_Y as i32 {
+        if ground < water || !rooted || ground + PALM_TALLEST + 3 >= self.top() {
             return None;
         }
         if self.warmth_on_planet(gx, gz) <= TROPICAL || self.ruin_claims(gx, gz) || self.is_cave(gx, ground, gz) {
@@ -10334,7 +10412,7 @@ impl WorldGen {
                     }
                     continue;
                 }
-                let top = (height + 12).min(CHUNK_SIZE_Y as i32 - 1);
+                let top = (height + 12).min(self.top() - 1);
                 // From four up, not three: the moss hangs in the cell under
                 // the leaf, and that cell has to leave a clear one above the
                 // plants on the ground. From three, a low crown hung its moss
