@@ -16,11 +16,12 @@
 //! send" is a scenario passing on the one the game does not use. Now the
 //! game and the harness call this.
 //!
-//! What is *not* here is the part that needs the rest of the client: a
-//! body on the ground reaching for a dressing, a hand held out to
-//! somebody lying down, a raft, a horse, an animal, a map. Those are in
-//! `events::on_mouse_button`, above the call to this, because each of
-//! them is about an entity or a screen rather than about a block.
+//! The horse and the animal in front of the block are here too
+//! (`right_click_on_an_animal`), for the same reason. What is *not* here is
+//! the part that needs the rest of the client: a body on the ground
+//! reaching for a dressing, a hand held out to somebody lying down, a raft,
+//! a map. Those are in `events::on_mouse_button`, above the call to this,
+//! because each of them is about a screen or a body rather than a block.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -44,6 +45,93 @@ use crate::{
 };
 use primitive_shared::protocol::ClientMessage;
 use primitive_shared::types::{BlockId, ChunkPos};
+
+/// **A right click on an animal in front of the block**, which takes it
+/// before the block does. Answers whether it was taken.
+///
+/// * **A horse, with nothing to tend it in hand**: a leg up, or -- with the
+///   rein key held -- a hand into its saddlebags. Whether it will have you is
+///   the server's (`ClientMessage::Mount`), and a wild horse says so; feed, a
+///   saddle or the bags in hand go on to the tending below instead.
+/// * **Any animal, with something to tend it with in hand** -- feed, a knife,
+///   a bowl, tack (`husbandry::is_tending_tool`) -- and nothing else does: a
+///   player walking planks past a sheep is building, not asking it anything.
+///   What the click does is the server's (`ClientMessage::TendAnimal`).
+///
+/// **Out of `events::on_mouse_button` so that the scenarios play it.** The
+/// harness used to send `Mount` and `TendAnimal` itself, and so every
+/// scenario about a horse or a ewe passed whatever the click did: a horse
+/// the crosshair could not find, a feed the dispatch handed to the block
+/// behind the sheep, would have been a game nobody could tame anything in
+/// and a suite that stayed green.
+#[allow(clippy::too_many_arguments)]
+pub fn right_click_on_an_animal(
+    held: Option<BlockId>,
+    riding: bool,
+    settings: &ClientSettings,
+    net: Option<&network::NetworkHandle>,
+    camera: &Camera,
+    input: &input::InputState,
+    chunks: &ChunkManager,
+    entities: &logic::entities::Entities,
+    debug_stats: &mut DebugStats,
+) -> bool {
+    let Some(net) = net else {
+        return false;
+    };
+    let tending = held.is_some_and(primitive_shared::husbandry::is_tending_tool);
+    let aimed = entities
+        .aimed_at(camera.position, camera.forward(), INTERACT_RANGE)
+        .filter(|&(_, distance)| physics::raycast_block(chunks, camera.position, camera.forward(), distance).is_none());
+    let Some((animal, _)) = aimed else {
+        return false;
+    };
+    if !tending && !riding && entities.species_of(animal) == Some(primitive_shared::animals::Species::Horse) {
+        let bags = input.action_down(&settings.keybinds, keybinds::Action::Rein);
+        net.send(if bags {
+            ClientMessage::OpenBags { horse: animal }
+        } else {
+            ClientMessage::Mount { horse: animal }
+        });
+        debug_stats.network_messages_out_this_second += 1;
+        return true;
+    }
+    if tending && primitive_shared::protocol::entity_source(animal) == Some(primitive_shared::protocol::EntitySource::Animal) {
+        net.send(ClientMessage::TendAnimal { animal });
+        debug_stats.network_messages_out_this_second += 1;
+        return true;
+    }
+    false
+}
+
+/// **Is there a horse at hand**, for the act button on the glass
+/// (`platform::touch::HorseAtHand`): ridden, or -- on foot -- in the
+/// crosshair, in reach, with nothing between, wearing saddlebags. The same
+/// test the click makes (`right_click_on_an_animal`), so the button is there
+/// exactly when its tap would reach the bags.
+pub fn horse_at_hand(
+    riding: bool,
+    camera: &Camera,
+    chunks: &ChunkManager,
+    entities: &logic::entities::Entities,
+) -> crate::platform::touch::HorseAtHand {
+    use crate::platform::touch::HorseAtHand;
+    if riding {
+        return HorseAtHand::Riding;
+    }
+    let bags = entities
+        .aimed_at(camera.position, camera.forward(), INTERACT_RANGE)
+        .filter(|&(_, distance)| physics::raycast_block(chunks, camera.position, camera.forward(), distance).is_none())
+        .is_some_and(|(id, _)| {
+            entities.species_of(id) == Some(primitive_shared::animals::Species::Horse)
+                && entities.tack_of(id).is_some_and(|tack| tack & primitive_shared::horse::TACK_BAGS != 0)
+        });
+    if bags {
+        HorseAtHand::Bags
+    } else {
+        HorseAtHand::None
+    }
+}
 
 /// One right click, once the entities in front of the block have had
 /// their say.

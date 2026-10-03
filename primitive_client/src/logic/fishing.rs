@@ -521,6 +521,56 @@ impl Hold {
         self.was_down = false;
     }
 
+    /// **A tap on glass**, which has no release (`InputState::glass`): with
+    /// no line out, the wind-up, which goes on to the strongest throw by
+    /// itself (`glass_frame`) exactly as a held mouse button's does; with
+    /// one out, the strike -- the reel-in with the modifier; and with a fish
+    /// on, the reel taken up or let off, a tap each. One thumb plays the
+    /// fish: tap to pull in the pauses, tap again to give line on the run.
+    ///
+    /// **The throw waits for the wind-up, and not only for show.** The
+    /// server throws along the look it last had from this client
+    /// (`ClientMessage::CastLine` carries the power and nothing else), and a
+    /// player on a phone turns and taps in one breath: thrown on the tap, the
+    /// line went where they had been looking a moment before -- onto the
+    /// grass, "short of the water", from the bank of a pond the client had
+    /// just seen it land in.
+    pub fn tap(&mut self, rod: bool, line_out: bool, fighting: bool, giving_way: bool) -> Vec<Order> {
+        self.was_down = false;
+        if !rod {
+            self.winding = None;
+            return Vec::new();
+        }
+        if !line_out {
+            self.reeling = false;
+            self.winding.get_or_insert(0.0);
+            return Vec::new();
+        }
+        self.winding = None;
+        if fighting {
+            self.reeling = !self.reeling;
+            return vec![Order::Reel(self.reeling)];
+        }
+        self.reeling = false;
+        vec![if giving_way { Order::In } else { Order::Strike }]
+    }
+
+    /// One frame of the rod on glass: a wind-up a tap began goes on to the
+    /// full throw (`tap`). Nothing else happens between taps.
+    pub fn glass_frame(&mut self, dt: f32, rod: bool) -> Vec<Order> {
+        let Some(held) = self.winding.filter(|_| rod) else {
+            self.winding = None;
+            return Vec::new();
+        };
+        let held = held + dt;
+        if held >= primitive_shared::fishing::CAST_CHARGE_SECONDS {
+            self.winding = None;
+            return vec![Order::Cast(1.0)];
+        }
+        self.winding = Some(held);
+        Vec::new()
+    }
+
     /// One frame of it. `down` is the use button, `rod` is a rod in hand,
     /// `line_out` is a cast of this client's in the water, `fighting` is a
     /// fish on it, `giving_way` is the sprint key.
@@ -798,6 +848,25 @@ mod tests {
         interrupted.cancel();
         assert!(interrupted.step(0.05, false, true, false, false, false).is_empty(), "closing a screen threw the line");
         assert_eq!(interrupted.charge(), None);
+    }
+
+    #[test]
+    fn on_glass_a_tap_throws_strikes_and_takes_the_reel_up_and_off_a_tap_at_a_time() {
+        let mut glass = Hold::default();
+        let wound = |glass: &mut Hold| {
+            let mut orders = glass.tap(true, false, false, false);
+            for _ in 0..60 {
+                orders.extend(glass.glass_frame(0.05, true));
+            }
+            orders
+        };
+        assert_eq!(wound(&mut glass), vec![Order::Cast(1.0)], "a tap did not throw, or threw twice");
+        assert_eq!(glass.tap(true, true, false, false), vec![Order::Strike], "a second tap did not strike");
+        assert_eq!(glass.tap(true, true, true, false), vec![Order::Reel(true)]);
+        assert_eq!(glass.tap(true, true, true, false), vec![Order::Reel(false)], "the reel could not be let off");
+        assert_eq!(glass.tap(true, true, false, true), vec![Order::In]);
+        assert_eq!(wound(&mut glass), vec![Order::Cast(1.0)], "the line came in and would not go out again");
+        assert!(glass.tap(false, false, false, false).is_empty(), "a tap with no rod threw");
     }
 
     #[test]

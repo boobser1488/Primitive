@@ -495,7 +495,10 @@ pub fn touch_to_event(
             // arms (`frame::arms::Thumbs`), the careful dig with mining
             // (`Touch::is_uprooting`). They have nothing to send down this
             // path.
-            settings::Emits::Guard | settings::Emits::Act => return None,
+            settings::Emits::Guard => return None,
+            // ...except as the rein and the bags, which are the rein key:
+            // see `act_on_the_glass`.
+            settings::Emits::Act => return act_on_the_glass(pressed, touch, input, keybinds),
             settings::Emits::Mine => platform::Event::MouseButton {
                 button: MouseButton::Left,
                 pressed,
@@ -520,6 +523,65 @@ pub fn touch_to_event(
         }
     };
     Some(event)
+}
+
+/// **The use button's state, for what reads it as a level** -- the rod
+/// (`logic::fishing::Hold`) and the bow on a desktop (`frame::arms`).
+///
+/// **On glass a press is a tap and nothing else** (`InputState::glass`): a
+/// tap in the look area arrives as a press with no release at all
+/// (`touch::Touch::take_place`). It used to set `using` like a mouse's press,
+/// and nothing ever cleared it -- so after a phone's first tap the button was
+/// held for the rest of the session: the rod threw once and then never saw
+/// another press (no strike, no second cast), and a fish on the line was
+/// reeled without a let-up until it broke the line.
+pub fn use_button(input: &mut input::InputState, pressed: bool, in_the_world: bool, glass: bool) {
+    input.glass = glass;
+    if glass {
+        input.using = false;
+        input.use_tapped |= pressed && in_the_world;
+    } else {
+        input.using = pressed && in_the_world;
+    }
+}
+
+/// **The act button as the rein or the bags** (`touch::ActOnGlass::Rein`,
+/// `ActOnGlass::Bags`): the rein key, down for as long as the thumb is.
+///
+/// The key is put down here, on the press, and not sent as a key event:
+/// `Hit::Released` for the act button comes after the role is already
+/// forgotten (`Touch::act_now`), so the lift is the frame's to notice
+/// (`thumb_off_the_rein`), which also catches the thumb a screen opening
+/// takes away. As the bags, the press is the right click as well: on a
+/// keyboard the bags open to the rein key held *and* a click
+/// (`interact::right_click_on_an_animal`), and a phone has one thumb free
+/// for both.
+pub fn act_on_the_glass(
+    pressed: bool,
+    touch: &platform::touch::Touch,
+    input: &mut input::InputState,
+    keybinds: &keybinds::Keybinds,
+) -> Option<platform::Event> {
+    use platform::touch::ActOnGlass;
+    let role = touch.act_now();
+    if !pressed || !matches!(role, ActOnGlass::Rein | ActOnGlass::Bags) {
+        return None;
+    }
+    let key = keybinds.key(keybinds::Action::Rein)?;
+    input.set_key(key, true);
+    input.rein_thumb = true;
+    (role == ActOnGlass::Bags).then_some(platform::Event::MouseButton { button: MouseButton::Right, pressed: true })
+}
+
+/// Lets the rein key up once no thumb holds the act button as the rein: see
+/// `act_on_the_glass`. Once a frame, after the glass has had its touches.
+pub fn thumb_off_the_rein(touch: &platform::touch::Touch, input: &mut input::InputState, keybinds: &keybinds::Keybinds) {
+    if input.rein_thumb && !touch.is_reining() {
+        if let Some(key) = keybinds.key(keybinds::Action::Rein) {
+            input.set_key(key, false);
+        }
+        input.rein_thumb = false;
+    }
 }
 
 /// **A key, and what it is allowed to mean.**
@@ -1335,14 +1397,14 @@ pub fn on_mouse_button(
     // is, for `breaking`'s reason: a button released over a
     // menu must not leave the rod winding for ever.
     if button == MouseButton::Right {
-        input.using = pressed
-            && input.mouse_grabbed
+        let in_the_world = input.mouse_grabbed
             && !paused
             && !inventory_screen.open
             && !chest_screen.is_open()
             && !station_screen.is_open()
             && !journal.is_open()
             && !chat.is_typing();
+        use_button(input, pressed, in_the_world, touch_controls);
     }
     // Clicking while typing is a misclick, not a swing:
     // the cursor is loose because the chat box has it.
@@ -1811,53 +1873,21 @@ pub fn on_mouse_button(
             }
         }
         let held = inventory.block_in(input.hotbar_slot);
-        // **A horse takes a click with nothing to tend it in
-        // hand**: a leg up, or -- with the rein key held --
-        // a hand into its saddlebags. Whether it will have
-        // you is the server's (`ClientMessage::Mount`), and a
-        // wild horse says so; feed, a saddle or the bags in
-        // hand go on to the tending below instead.
-        if let Some(net) = net {
-            let tending = held.is_some_and(primitive_shared::husbandry::is_tending_tool);
-            let aimed = entities.aimed_at(camera.position, camera.forward(), INTERACT_RANGE);
-            if let Some((horse, distance)) = aimed.filter(|_| !tending && entities.horseback.is_none()) {
-                if entities.species_of(horse) == Some(primitive_shared::animals::Species::Horse)
-                    && physics::raycast_block(chunks, camera.position, camera.forward(), distance).is_none()
-                {
-                    let bags = input.action_down(&settings.keybinds, keybinds::Action::Rein);
-                    net.send(if bags {
-                        ClientMessage::OpenBags { horse }
-                    } else {
-                        ClientMessage::Mount { horse }
-                    });
-                    debug_stats.network_messages_out_this_second += 1;
-                    return None;
-                }
-            }
-        }
-        // **An animal takes the click next, with something to
-        // tend it with in hand** -- feed, a knife, a bowl
-        // (`husbandry::is_tending_tool`) -- and nothing else
-        // does: a player walking planks past a sheep is
-        // building, not asking it anything. What the click
-        // does is the server's (`ClientMessage::TendAnimal`).
-        if let (Some(held), Some(net)) = (held, net) {
-            if primitive_shared::husbandry::is_tending_tool(held) {
-                if let Some((animal, distance)) =
-                    entities.aimed_at(camera.position, camera.forward(), INTERACT_RANGE)
-                {
-                    let is_animal = primitive_shared::protocol::entity_source(animal)
-                        == Some(primitive_shared::protocol::EntitySource::Animal);
-                    if is_animal
-                        && physics::raycast_block(chunks, camera.position, camera.forward(), distance)
-                            .is_none()
-                    {
-                        net.send(ClientMessage::TendAnimal { animal });
-                        debug_stats.network_messages_out_this_second += 1;
-                        return None;
-                    }
-                }
-            }
+        // A horse, then any animal, before the block behind it: see
+        // `interact::right_click_on_an_animal`, which the scenarios
+        // play too.
+        if crate::frame::interact::right_click_on_an_animal(
+            held,
+            entities.horseback.is_some(),
+            settings,
+            net,
+            camera,
+            input,
+            chunks,
+            entities,
+            debug_stats,
+        ) {
+            return None;
         }
         // **A map in the hand opens the map**, whatever is
         // in front of it: it is a sheet of hide, there is

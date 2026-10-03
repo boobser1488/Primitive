@@ -323,6 +323,16 @@ pub enum Notice {
     /// player who cannot walk knows why and that putting something down is
     /// the way out.
     TooHeavyToMove,
+    // ---- appended: keeping (`Animals::tend`) ----
+    /// News: the feed just taken was the one that made the animal tame.
+    ///
+    /// **A ewe fed tame used to say nothing.** The grain left the hand three
+    /// times and the third time was like the first two, so the one moment a
+    /// keeper waits a day and a half for went by unmarked, and the only way
+    /// to learn it had happened was to walk away and see whether she ran.
+    /// The horse always had its word (`HorseTakesFood`); this is the sheep's
+    /// and the boar's.
+    AnimalTamed,
 }
 
 impl Notice {
@@ -499,6 +509,7 @@ impl Notice {
         Notice::DroughtBroke,
         Notice::CacheGoesInAHole,
         Notice::TooHeavyToMove,
+        Notice::AnimalTamed,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -560,6 +571,8 @@ impl Notice {
                 | Notice::DroughtBroke
                 // Nothing refused: the pack got heavier.
                 | Notice::TooHeavyToMove
+                // Nothing refused: the feed went in, and this is what it did.
+                | Notice::AnimalTamed
         )
     }
 }
@@ -631,7 +644,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::TooHeavyToMove as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::AnimalTamed as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

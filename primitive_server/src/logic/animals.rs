@@ -5633,6 +5633,11 @@ impl Animals {
                 if animal.mind != Mind::Flee {
                     animal.mind = Mind::Idle;
                 }
+                // **Her young comes with her**: see `keep_young_of`.
+                let mother = tamed.then_some((animal.young, *keep));
+                if let Some((young, mother)) = mother {
+                    self.keep_young_of(young, mother);
+                }
                 Tended::Fed { tamed, gentled }
             }
             Err(refused) => {
@@ -5647,6 +5652,32 @@ impl Animals {
                     husbandry::Refused::NotItsFood => Notice::DoesNotEatThat,
                 })
             }
+        }
+    }
+
+    /// **Her young comes with her**: the young one at the side of a mother
+    /// who has just become tame is kept as one born to her is
+    /// (`Keeping::born_to`). A young one already grown, or kept already, is
+    /// left as it is.
+    ///
+    /// A wild ewe met with a lamb at foot used to be tamed and the lamb not:
+    /// it went on running from people, and she -- who keeps to her young
+    /// before anything (`keep_family`, the last word every tick) -- stood in
+    /// the field facing wherever it had bolted to and would not follow the
+    /// grain a step. The lamb's flight was a neighbour's alarm besides, which
+    /// is what set the flock going.
+    fn keep_young_of(&mut self, young: Option<EntityId>, mother: husbandry::Keeping) {
+        let Some(young) = young.and_then(|young| self.animals.iter_mut().find(|a| a.id == young)) else {
+            return;
+        };
+        if !youth::is_young(young.growth) || young.keep.is_some_and(|k| k.tame) {
+            return;
+        }
+        young.keep = Some(husbandry::Keeping::born_to(&mother));
+        young.target = None;
+        young.threat_at = None;
+        if young.mind == Mind::Flee {
+            young.mind = Mind::Idle;
         }
     }
 
@@ -5836,6 +5867,18 @@ impl Animals {
             keep.break_in(at);
             broke = true;
         }
+        // A broken mare's foal is kept with her, as a tamed ewe's lamb is
+        // (`keep_young_of`): a foal left wild bolts from the rider and its
+        // mother stands facing where it went (`keep_family`).
+        if broke {
+            let (young, mother) = (animal.young, animal.keep);
+            if let Some(mother) = mother {
+                self.keep_young_of(young, mother);
+            }
+        }
+        let Some(animal) = self.animals.iter_mut().find(|a| a.id == id) else {
+            return Mounting::Refused(Notice::AnimalGone);
+        };
         let fettle = fettle_of(animal.keep.as_ref(), animal.gear.as_deref());
         let (x, y, z) = animal.position;
         let body = horse::Mount::standing(x, y, z, animal.yaw, fettle.most_wind);
@@ -6584,7 +6627,16 @@ fn think(
     // Only for the things that run, and only from a standing start --
     // an animal already fleeing has somewhere to be, and a boar does
     // not take its lead from other boars.
-    if !animal.fights() && animal.mind != Mind::Flee {
+    //
+    // **...and not a tame one.** What a neighbour bolts from is a person
+    // (`Neighbours::alarm` is read off animals running with a `target`), and
+    // a tame animal has nothing to fear from one. It used to go with them: a
+    // ewe fed tame and led off with grain in hand saw a wild ewe of the
+    // meadow run from her keeper, ran with it, and was re-startled by the
+    // same runner at every thought until the two were forty blocks off --
+    // a flock that empties its pen the first time a stranger's sheep goes
+    // past it.
+    if !animal.fights() && animal.mind != Mind::Flee && !animal.keep.is_some_and(|k| k.tame) {
         if let Some(heading) = seen.alarm {
             bolt(animal, world, heading, seen);
             return;
@@ -6783,7 +6835,16 @@ fn think(
     };
     let mut deferred = false;
     let mut maybe = None;
-    let from_player = running_from.or_else(|| match notice(world, animal, senses, acuity) {
+    // **A tame animal does not run from people**, whatever else set it
+    // running. A wolf puts it in `Mind::Flee`, which `tend_thought` steps
+    // aside for, and from there this is the ordinary prey's rule: without
+    // this it found the nearest person and bolted from *them* at the next
+    // thought, and the one after that, so the wolf's fright became a fright
+    // of the keeper walking up to see what happened. A wolf is still a wolf
+    // (`from_beast` below).
+    let tame = animal.keep.is_some_and(|k| k.tame);
+    let running_from = running_from.filter(|_| !tame);
+    let from_player = running_from.or_else(|| if tame { None } else { match notice(world, animal, senses, acuity) {
         Some((id, at, distance, Perception::Sure)) => Some((Some(id), at, distance)),
         // **A second maybe in a row is enough.** It looked up at the last one
         // and the thing is still there: it goes. A player who froze when the
@@ -6798,7 +6859,7 @@ fn think(
             None
         }
         _ => None,
-    });
+    } });
     match from_player {
         // It has lost you, or been lost. Either way the run is over and
         // the next one starts from scratch.
@@ -11355,6 +11416,29 @@ fn gasp(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
 /// what the server adds is the authority -- a stale rein runs out
 /// (`REINS_TIMEOUT`), and the wind, hunger and load are the server's own
 /// keeping and gear (`fettle_of`), never the client's word.
+/// Where a ridden horse's feet are, for the animal it is again the moment
+/// nobody is on it.
+///
+/// **On the surface, not a hair into it.** `horse::step` lands a body by
+/// halving the fall against `horse::fits`, which forgives a ten-thousandth of
+/// overlap, so a horse at rest under a rider stands at 68.9999 on a block
+/// whose top is 69. The animal's own `fits` forgives nothing: handed that
+/// height when the rider got down, it read the horse as inside the turf,
+/// `resting_height` floored it to 68, and the horse stood buried to the
+/// fetlocks -- and, got on again, did not move at all, because `horse::step`
+/// will not move a body that does not fit where it stands. A broken horse
+/// that would not go a step after its first dismount. Every top a body
+/// stands on is a whole sixteenth, so the sliver is taken up to the one just
+/// above; a body anywhere else is left where it is.
+fn standing_height(body: &horse::Mount) -> f64 {
+    let up = (body.y * 16.0).ceil() / 16.0;
+    if body.on_ground && up - body.y < 1e-3 {
+        up
+    } else {
+        body.y
+    }
+}
+
 fn carry(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) {
     let fettle = fettle_of(animal.keep.as_ref(), animal.gear.as_deref());
     let Some(ride) = animal.ride.as_mut() else {
@@ -11368,7 +11452,7 @@ fn carry(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) {
     // Spent by the jump it made, or run out: see `Ride::jump_for`.
     ride.jump_for = if !was_up && !ride.body.on_ground && ride.body.vy > 0.0 { 0.0 } else { (ride.jump_for - dt).max(0.0) };
     let body = ride.body;
-    animal.position = (body.x, body.y, body.z);
+    animal.position = (body.x, standing_height(&body), body.z);
     animal.yaw = body.yaw;
     animal.wants_yaw = body.yaw;
     animal.velocity = (body.vx, body.vy, body.vz);
@@ -18676,6 +18760,35 @@ mod horse_tests {
         ride(&mut animals, &world, horse, None, 3.0);
         let (_, body, _) = animals.ridden_by(RIDER).expect("fell off");
         assert!(body.speed() < 0.1, "a horse nobody was asking went on at {}", body.speed());
+    }
+
+    /// **Got down from, a horse stands on the turf and not in it, and goes
+    /// again when it is got on.** It stood a ten-thousandth into the ground
+    /// under its rider (`horse::fits` forgives that much), was floored a
+    /// whole block into it the moment the rider got down, and never moved
+    /// under a rider again. See `standing_height`.
+    #[test]
+    fn a_horse_got_down_from_stands_on_the_turf_and_goes_again_when_it_is_got_on() {
+        let world = meadow(120);
+        let mut animals = Animals::seeded(15);
+        let horse = saddled_horse(&mut animals);
+        assert!(matches!(animals.mount(horse, RIDER, beside(&animals, horse)), Mounting::Riding { .. }));
+        ride(&mut animals, &world, horse, gallop(), 2.0);
+        ride(&mut animals, &world, horse, None, 3.0);
+        animals.dismount(horse, RIDER).expect("was riding");
+        for _ in 0..40 {
+            animals.step(&world, &watcher(), 0.05, NOON);
+        }
+        let feet = animals.find(horse).expect("the horse").position;
+        assert!((feet.1 - 21.0).abs() < 1e-3, "a horse got down from stands at {} on turf whose top is 21", feet.1);
+        let before = animals.find(horse).expect("the horse").position;
+        assert!(matches!(animals.mount(horse, RIDER, beside(&animals, horse)), Mounting::Riding { .. }), "not got on again");
+        let fastest = ride(&mut animals, &world, horse, gallop(), 2.0);
+        let after = animals.find(horse).expect("the horse").position;
+        assert!(
+            fastest > horse::TROT && (after.0 - before.0).hypot(after.2 - before.2) > 5.0,
+            "got on again, the horse went {fastest:.1} and from {before:?} to {after:?}"
+        );
     }
 
     #[test]

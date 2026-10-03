@@ -9807,10 +9807,14 @@ pub(crate) fn tend_animal(
             handle.send(ServerMessage::Notice { what: why });
             return;
         }
-        animals::Tended::Fed { gentled, .. } => {
+        animals::Tended::Fed { gentled, tamed } => {
             state.inventory.take_from(slot, 1);
             if gentled {
                 handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::HorseTakesFood });
+            }
+            // The feed that tamed it is said: see `Notice::AnimalTamed`.
+            if tamed {
+                handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::AnimalTamed });
             }
         }
         // The saddle or the bags in the hand went onto the horse.

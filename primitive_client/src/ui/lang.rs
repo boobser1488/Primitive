@@ -1244,6 +1244,11 @@ pub enum Msg {
     ThumbGuard,
     /// The bow's button on the glass.
     ThumbDraw,
+    /// The rein's button on the glass, in the saddle. See
+    /// `platform::touch::ActOnGlass::Rein`.
+    ThumbRein,
+    /// The saddlebags' button on the glass, at a horse wearing them.
+    ThumbBags,
     /// A bow drawn with no arrow in the pack.
     NoArrows,
     /// The act button with no role yet -- the layout editor, where the one
@@ -2339,6 +2344,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Guard,        en: "RAISE SHIELD", simple: "HOLD UP THE SHIELD", ru: "ПОДНЯТЬ ЩИТ", pl: "PODNIEŚ TARCZĘ" },
     Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
+    Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },
+    Line { msg: Msg::ThumbBags,    en: "BAGS",         simple: "BAGS",       ru: "СУМЫ",  pl: "JUKI" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
     // The planets. See `worldgen::PlanetSize` and `engine::curvature`.
@@ -2377,6 +2384,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::DroughtBroke), en: "the drought has broken", simple: "the drought is over", ru: "засуха кончилась", pl: "susza się skończyła" },
     Line { msg: Msg::Notice(Notice::CacheGoesInAHole), en: "a cache goes into a hole: earth or stone under it and on all four sides", simple: "dig a hole first - one block deep, closed on all four sides", ru: "тайник кладут в ямку: чтобы снизу и со всех четырёх сторон была земля или камень", pl: "skrytkę kładzie się do dołka: ziemia lub kamień pod spodem i ze wszystkich czterech stron" },
     Line { msg: Msg::Notice(Notice::TooHeavyToMove), en: "too heavy to move: put something down - a horse or a raft carries more", simple: "too heavy! drop some things to walk again", ru: "слишком тяжело, не сдвинуться: сбросьте часть ноши - больше увезёт лошадь или плот", pl: "za ciężko, nie da się ruszyć: odłóż coś - więcej uniesie koń albo tratwa" },
+    Line { msg: Msg::Notice(Notice::AnimalTamed), en: "it eats from your hand and stays: it is tame now, and home is here", simple: "it is tame now - it will follow food and live here", ru: "ест с руки и не уходит: теперь ручной, и его дом здесь", pl: "je z ręki i zostaje: jest teraz oswojony, a jego dom jest tutaj" },
     // The door. See `ui::server_form` and `net::trust`.
     Line { msg: Msg::ServerWindowBadge, en: "window from the server, not the game", simple: "this window comes from the server, not the game", ru: "окно сервера, а не игры", pl: "okno serwera, nie gry" },
     Line { msg: Msg::ServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },

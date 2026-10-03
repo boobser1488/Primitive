@@ -1393,24 +1393,28 @@ pub fn cast_target(
     // right way round -- a cast from a bank reaches.
     let (sin, cos) = CAST_ELEVATION.sin_cos();
     let speed = (range * GRAVITY / (2.0 * sin * cos)).sqrt();
-    let velocity = (
-        dir.0 / flat * speed * cos,
-        speed * sin,
-        dir.2 / flat * speed * cos,
-    );
-    // Up, over and down again, and a little further in case the water is
-    // below the bank: the walk ends at the first thing it meets anyway.
-    let flight = 2.0 * velocity.1 / GRAVITY + 1.0;
-    let steps = ((flight * speed / ARC_STEP) as i32).clamp(16, 600);
+    let rise = speed * sin;
+    // Up, over and down again, and on down in case the water is below the
+    // bank: the walk ends at the first thing it meets anyway.
+    let flight = 2.0 * rise / GRAVITY + 2.0;
+    let steps = ((flight * speed / ARC_STEP) as i32).clamp(16, 900);
     let dt = flight / steps as f32;
+    // **The line is `range` long, and the float goes no further out than
+    // that**: past it, the line has run out and the float drops where it is.
+    // The arc used to go on down to the water wherever that was, and from a
+    // bank at the water's level -- the eye a block and a half over it, the
+    // throw at twenty degrees -- a full throw came down sixteen and a half
+    // blocks out: past the line's own leash (`CAST_HOLDS`), so the line was
+    // taken in the moment it landed. The wind-up lets go by itself at full
+    // strength, so that was the throw of every player who simply held the
+    // button, and of every tap on a phone.
+    let (fx, fz) = (dir.0 / flat, dir.2 / flat);
+    let out_speed = speed * cos;
     let mut cell = (eye.0.floor() as i32, eye.1.floor() as i32, eye.2.floor() as i32);
     for step in 0..steps {
         let t = dt * step as f32;
-        let at = (
-            eye.0 + velocity.0 * t,
-            eye.1 + velocity.1 * t - 0.5 * GRAVITY * t * t,
-            eye.2 + velocity.2 * t,
-        );
+        let out = (out_speed * t).min(range);
+        let at = (eye.0 + fx * out, eye.1 + rise * t - 0.5 * GRAVITY * t * t, eye.2 + fz * out);
         let next = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
         if next == cell {
             continue;
@@ -2194,6 +2198,29 @@ mod tests {
         // assertion that says so: a float at the far end of a full cast is
         // still a line in the water.
         assert!(cast_holds((0.0, 21.0, 0.0), (0, 20, CAST_FARTHEST as i32)));
+    }
+
+    #[test]
+    fn a_full_throw_over_a_wide_lake_comes_down_inside_the_lines_own_leash_from_a_low_bank_and_a_high_one() {
+        // A lake whose surface is the top of y = 20, as wide as anybody
+        // could throw over.
+        let lake = |x: i32, y: i32, z: i32| {
+            Some(if (-40..40).contains(&x) && (2..80).contains(&z) && y <= 20 && y > 14 {
+                BLOCK_WATER
+            } else if y > 20 || (z >= 2 && y > 14) {
+                BLOCK_AIR
+            } else {
+                BLOCK_STONE
+            })
+        };
+        for bank in [0.0f32, 1.0, 4.0] {
+            // Standing on the bank `bank` blocks over the water, looking out.
+            let eye = (0.5, 21.0 + bank + 1.6, 1.5);
+            let at = cast_target(eye, (0.0, -0.3, 1.0), 1.0, lake).expect("a full throw found no lake");
+            let out = (at.2 as f32 + 0.5 - eye.2).abs();
+            assert!(out <= CAST_FARTHEST + 0.75, "from a bank {bank} up, a full throw came down {out:.1} blocks out");
+            assert!(cast_holds(eye, at), "from a bank {bank} up, a full throw to {at:?} is past the line's leash");
+        }
     }
 
     #[test]

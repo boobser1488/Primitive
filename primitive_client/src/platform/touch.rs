@@ -1448,6 +1448,9 @@ pub struct Touch {
     /// reason; the layout's copy of what it makes of the act button is what
     /// is drawn and pressed.
     uproot_here: bool,
+    /// Whether there is a horse at hand, as the game last said
+    /// (`set_horse_here`), for the wheel's reason.
+    horse_here: HorseAtHand,
     /// The finger on the act button and the role it pressed, held until it
     /// lifts. See [`Touch::act_now`].
     act_hold: Option<(TouchId, ActOnGlass)>,
@@ -1495,15 +1498,49 @@ pub enum ActOnGlass {
     /// Both at once, which only the editor means.
     #[default]
     Either,
+    /// **In the saddle: the rein**, which is the rein key (C on a keyboard,
+    /// `keybinds::Action::Rein`) under a thumb. Held with the stick pushed,
+    /// a walk; tapped with the horse standing, down off it.
+    ///
+    /// A phone had no rein at all, and so a rider on glass could neither
+    /// walk a horse nor ever get off one: the rein key was the only way down
+    /// (`frame::body`), and there is no C on a phone. A player who sat on a
+    /// horse on a phone was on it until they quit the game.
+    Rein,
+    /// **On foot, the crosshair on a horse wearing saddlebags: the bags.**
+    /// A tap is the rein key held and the right click at once, which is
+    /// what opens them on a keyboard (`interact::right_click_on_an_animal`)
+    /// -- one thumb, because a phone's two would be the stick and this.
+    Bags,
+}
+
+/// Which of the horse's two roles the act button has, if either: the game's
+/// answer to "is there a horse at hand", handed down the way the hands are
+/// (`Holding`), because this layer does not know what a horse is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HorseAtHand {
+    #[default]
+    None,
+    /// The player is riding one.
+    Riding,
+    /// On foot, looking at one that wears saddlebags.
+    Bags,
 }
 
 /// What the act button is for what is at hand: the bow first, because a
 /// bow in the hand is a choice the player made and a plant in the crosshair
 /// is only where they happen to be looking -- and a careful dig with a bow
 /// in the hand would be a dig with no hand free for it.
-pub fn act_for(bow: bool, uproot_here: bool) -> ActOnGlass {
+///
+/// **The horse before the plant**: a rider cannot dig, and a horse in the
+/// crosshair is nearer the hand than the fern under its hooves.
+pub fn act_for(bow: bool, horse: HorseAtHand, uproot_here: bool) -> ActOnGlass {
     if bow {
         ActOnGlass::Bow
+    } else if horse == HorseAtHand::Riding {
+        ActOnGlass::Rein
+    } else if horse == HorseAtHand::Bags {
+        ActOnGlass::Bags
     } else if uproot_here {
         ActOnGlass::Uproot
     } else {
@@ -1592,7 +1629,7 @@ impl Touch {
     pub fn act_now(&self) -> ActOnGlass {
         match self.act_hold {
             Some((_, role)) => role,
-            None => act_for(self.holding.bow, self.uproot_here),
+            None => act_for(self.holding.bow, self.horse_here, self.uproot_here),
         }
     }
 
@@ -1668,6 +1705,23 @@ impl Touch {
         }
         self.uproot_here = here;
         self.relayout();
+    }
+
+    /// Tells the glass whether there is a horse at hand (`HorseAtHand`), and
+    /// re-lays the controls at once if that changed, for `set_uproot_here`'s
+    /// reason.
+    pub fn set_horse_here(&mut self, horse: HorseAtHand) {
+        if self.horse_here == horse {
+            return;
+        }
+        self.horse_here = horse;
+        self.relayout();
+    }
+
+    /// Whether a thumb is on the act button as the rein or the bags: the
+    /// rein key, held (`frame::events::act_on_the_glass`).
+    pub fn is_reining(&self) -> bool {
+        matches!(self.act_now(), ActOnGlass::Rein | ActOnGlass::Bags) && self.act_held()
     }
 
     /// Whether a thumb is holding the act button as the careful dig **and**
@@ -3616,6 +3670,32 @@ mod tests {
             assert_eq!(touch.handle(1, TouchPhase::Ended, button.centre.0, button.centre.1, moment(100)), Hit::Released(slot));
             assert!(!touch.is_drawing() && !touch.is_uprooting(), "{said}: still acting after the lift");
         }
+    }
+
+    #[test]
+    fn the_act_button_is_the_rein_in_the_saddle_and_the_bags_at_a_laden_horse_and_the_bow_before_both() {
+        // The order: the bow, the horse, the plant.
+        for (bow, horse, plant, role) in [
+            (true, HorseAtHand::Riding, true, ActOnGlass::Bow),
+            (false, HorseAtHand::Riding, true, ActOnGlass::Rein),
+            (false, HorseAtHand::Bags, true, ActOnGlass::Bags),
+            (false, HorseAtHand::None, true, ActOnGlass::Uproot),
+            (false, HorseAtHand::None, false, ActOnGlass::Off),
+        ] {
+            assert_eq!(act_for(bow, horse, plant), role, "bow {bow}, horse {horse:?}, plant {plant}");
+        }
+        // On the glass and held as the rein for as long as the thumb is on it.
+        let mut touch = Touch::default();
+        touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.0);
+        touch.set_horse_here(HorseAtHand::Riding);
+        let slot = touch.layout().buttons.iter().position(|b| b.emits == crate::settings::Emits::Act).expect("an act button");
+        let button = touch.layout().buttons[slot];
+        assert!(button.shown, "no rein on the glass in the saddle");
+        let t0 = std::time::Instant::now();
+        assert_eq!(touch.handle(1, TouchPhase::Started, button.centre.0, button.centre.1, t0), Hit::Pressed(slot));
+        assert!(touch.is_reining(), "a thumb on REIN is not reining");
+        touch.handle(1, TouchPhase::Ended, button.centre.0, button.centre.1, t0);
+        assert!(!touch.is_reining(), "the rein outlived the thumb");
     }
 
     #[test]

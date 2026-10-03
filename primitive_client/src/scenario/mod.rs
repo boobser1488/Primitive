@@ -185,6 +185,10 @@ mod ambience_tests;
 // a sapling grown and felled, a bush picked and filled. See `farming_tests`.
 #[cfg(test)]
 mod farming_tests;
+// Keeping a ewe, breaking and riding a horse, a laden horse outliving a
+// restart, and a rod: every click the game's own. See `keeping_tests`.
+#[cfg(test)]
+mod keeping_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -830,12 +834,25 @@ impl Scenario {
     /// refused to play.
     ///
     /// Now it is [`crate::frame::interact::right_click_on_the_world`],
-    /// which is the function the game calls. What stays outside it is
-    /// what is about an entity rather than a block -- a raft, a horse,
-    /// an animal, somebody lying on the ground -- and no scenario plays
-    /// those through here.
+    /// which is the function the game calls -- after
+    /// [`crate::frame::interact::right_click_on_an_animal`], in the game's
+    /// order, so a click at a horse or a ewe is the click a player makes.
+    /// What stays outside it is a raft and somebody lying on the ground.
     pub fn use_aimed(&mut self) {
         let held = self.inventory.block_in(self.input.hotbar_slot);
+        if crate::frame::interact::right_click_on_an_animal(
+            held,
+            self.horseback.is_some(),
+            &self.settings,
+            Some(&self.net),
+            &self.camera,
+            &self.input,
+            &self.chunks,
+            &self.sim,
+            &mut self.debug,
+        ) {
+            return;
+        }
         crate::frame::interact::right_click_on_the_world(
             // No second finger on a test's glass: the modifier a
             // scenario means is the sprint key it is holding.
@@ -1042,6 +1059,7 @@ impl Scenario {
 
         // Everybody else, played back the way `run` plays them.
         self.remote.tick(FRAME);
+        self.sim.tick_at(now, FRAME);
         // The view's own motion, for what the ground does to it: no stride
         // (a scenario's walk is not what is being looked at), the shaking.
         self.shake.update(FRAME, 0.0, self.player.grounded, false);
@@ -1108,12 +1126,15 @@ impl Scenario {
         // stepped.
         if let Some(mut horseback) = self.horseback.take() {
             let wish = if frozen { Vec3::ZERO } else { crate::wish_direction(&self.input, &self.camera, &self.settings.keybinds) };
-            let forward = wish.dot(self.camera.forward_horizontal()) * self.input.stick_speed();
-            let turn = wish.dot(self.camera.right_horizontal()) * self.input.stick_speed();
+            let (forward, turn) = crate::logic::horseback::Horseback::axes(
+                wish.dot(self.camera.forward_horizontal()),
+                wish.dot(self.camera.right_horizontal()),
+                self.input.stick_speed(),
+            );
             let reins = crate::logic::horseback::Horseback::reins_from_keys(
                 forward,
                 turn,
-                !frozen && self.input.action_down(&self.settings.keybinds, Action::Sprint),
+                !frozen && (self.input.action_down(&self.settings.keybinds, Action::Sprint) || self.input.stick_sprinting()),
                 !frozen && self.input.action_down(&self.settings.keybinds, Action::Rein),
                 !frozen && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump)),
             );
@@ -1474,10 +1495,17 @@ impl Scenario {
                 ServerMessage::Upheaval { told } => {
                     crate::logic::ground::told(told, self.player.position, &mut self.shake, &mut self.particles, &self.audio);
                 }
-                ServerMessage::Entities { states, .. } => {
+                ServerMessage::Entities { tick, states } => {
                     if let Some(riding) = self.horseback.as_mut() {
                         riding.server_saw(states);
                     }
+                    // **...and into the frame's own table**, on the frame's
+                    // clock, as `drain_network` puts them: what the crosshair
+                    // finds an animal in (`Entities::aimed_at`). Left empty,
+                    // a right click at a ewe found nothing to feed, and the
+                    // scenarios about keeping animals had to send the wire
+                    // message themselves -- passing whatever the click did.
+                    self.sim.apply_snapshot_at(*tick, states, self.now());
                     for state in states {
                         self.entities.insert(state.id, *state);
                     }
