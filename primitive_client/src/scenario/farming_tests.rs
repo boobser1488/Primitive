@@ -297,3 +297,73 @@ fn a_berry_bush_picked_by_one_friend_is_bare_for_both_and_fills_again_for_both()
     no_corrections(&host);
     no_corrections(&friend);
 }
+
+/// The notice on this player's screen, if any, and when it was put there.
+fn notice_now(s: &Scenario) -> Option<(String, std::time::Instant)> {
+    s.notice.clone()
+}
+
+/// **A tool that cannot do the job says why**, once and not every frame: a
+/// lashed stone axe at a standing trunk names the wedged axe, a hoe at stone
+/// says what it tills, and a seed on turf asks for a furrow. Each of these
+/// was a click or a held button that did nothing and said nothing.
+#[test]
+fn an_axe_that_cannot_fell_a_tree_a_hoe_at_stone_and_a_seed_on_turf_each_say_why() {
+    use crate::ui::lang::Msg;
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let trunk = (x0 + 2, GROUND + 1, z);
+    for dy in 0..4 {
+        s.server().place_block(trunk.0, trunk.1 + dy, trunk.2, t::BLOCK_LOG);
+    }
+    s.server().place_block(trunk.0, trunk.1 + 4, trunk.2, t::BLOCK_LEAVES);
+    let stone = (x0 + 1, GROUND, z + 2);
+    s.server().place_block(stone.0, stone.1, stone.2, t::BLOCK_STONE);
+    let turf = (x0 + 1, GROUND, z - 2);
+    s.server().place_block(turf.0, turf.1, turf.2, t::BLOCK_GRASS);
+    s.server().place_block(turf.0, turf.1 + 1, turf.2, t::BLOCK_AIR);
+    s.stand_at(feet_on(x0, z));
+    assert!(s.until(5.0, |s| s.block(trunk) == Some(t::BLOCK_LOG) && s.block(stone) == Some(t::BLOCK_STONE)), "the ground never arrived");
+    let said = |s: &Scenario, msg: Msg| notice_now(s).is_some_and(|(text, _)| text == s.settings.language.text(msg));
+
+    // ---- the lashed stone axe at a standing trunk ----
+    s.give(t::BLOCK_STONE_AXE, 1);
+    s.select(t::BLOCK_STONE_AXE);
+    s.look_at_face(trunk, (-1, 0, 0));
+    s.input.breaking = true;
+    s.frames(10);
+    assert!(said(&s, Msg::TreeNeedsWedgedAxe), "the axe said nothing at the tree: {:?}", notice_now(&s));
+    let first = notice_now(&s).map(|(_, at)| at);
+    s.seconds(2.0);
+    assert_eq!(notice_now(&s).map(|(_, at)| at), first, "the refusal was said again inside its wait: it would spam");
+    s.input.breaking = false;
+    assert_eq!(s.block(trunk), Some(t::BLOCK_LOG), "the trunk came apart with a lashed axe");
+
+    // ...and the wedged axe has nothing to say: it cuts.
+    s.notice = None;
+    s.give(t::BLOCK_WEDGED_AXE, 1);
+    s.select(t::BLOCK_WEDGED_AXE);
+    s.look_at_face(trunk, (-1, 0, 0));
+    s.input.breaking = true;
+    s.frames(30);
+    s.input.breaking = false;
+    assert!(notice_now(&s).is_none(), "the wedged axe was refused: {:?}", notice_now(&s));
+
+    // ---- a hoe at stone ----
+    s.give(t::BLOCK_HOE, 1);
+    s.select(t::BLOCK_HOE);
+    s.look_at_face(stone, (0, 1, 0));
+    s.use_aimed();
+    assert!(said(&s, Msg::HoeWantsSoil), "the hoe at stone said nothing: {:?}", notice_now(&s));
+
+    // ---- a seed on turf ----
+    s.give(t::BLOCK_SEEDS, 2);
+    s.select(t::BLOCK_SEEDS);
+    s.look_at_face(turf, (0, 1, 0));
+    s.use_aimed();
+    assert!(said(&s, Msg::SowInAFurrow), "the seed on turf said nothing: {:?}", notice_now(&s));
+    s.frames(20);
+    assert_eq!(s.block((turf.0, turf.1 + 1, turf.2)), Some(t::BLOCK_AIR), "a seed was sown on turf");
+    no_corrections(&s);
+}

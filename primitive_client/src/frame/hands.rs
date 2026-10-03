@@ -49,6 +49,10 @@ pub struct Worked {
     pub struck: bool,
     /// What the blow is struck *with*: its rhythm and half its noise.
     pub held: Option<BlockId>,
+    /// Why the block under the crosshair will not come apart with that, to
+    /// be said this frame (`mining::why_it_will_not_break`, held to one
+    /// saying a while by `Mining::refuse`).
+    pub refused: Option<crate::ui::lang::Msg>,
 }
 
 /// One frame of the hands.
@@ -198,12 +202,15 @@ pub fn step(
     // the right click's is not: see `aimed_block_to_mine` for
     // the player report that was, and for why one ray cannot
     // answer both gestures.
-    let aim = if can_mine && !struck {
-        aimed_block_to_mine(chunks, camera).filter(|(_, block)| {
-            primitive_shared::types::is_breakable_with(*block, held_tool)
-        })
-    } else {
-        None
+    let aimed = if can_mine && !struck { aimed_block_to_mine(chunks, camera) } else { None };
+    let aim = aimed.filter(|(_, block)| primitive_shared::types::is_breakable_with(*block, held_tool));
+    // ...and **said why**, when it is the tool's fault and the button is down:
+    // a swing that never lands, with nothing said, reads as the game not
+    // working (`mining::why_it_will_not_break`).
+    let refused = match aimed {
+        Some((_, block)) if aim.is_none() && input.breaking => mining_mod::why_it_will_not_break(block, held_tool)
+            .and_then(|why| mining.refuse(why, now)),
+        _ => None,
     };
     // Digging is work, and it comes out of the same tank
     // running and jumping do. An exhausted player digs
@@ -408,5 +415,5 @@ pub fn step(
         hand.freeze(phase);
     }
 
-    Worked { can_mine, aim, struck, held: held_now }
+    Worked { can_mine, aim, struck, held: held_now, refused }
 }

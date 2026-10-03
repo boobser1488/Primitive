@@ -359,6 +359,25 @@ pub fn right_click_on_the_world(
     // **A cut takes the knife's time.** Held here and
     // sent when it is done (`Cut`), not sent on the
     // click; a second click while cutting is nothing.
+    // **A hoe that has nothing to till here says so** (`tends`): at stone,
+    // sand or a floor it was a click into nothing, and at turf with
+    // something standing over it the server refused it without a word.
+    if let (Some(hoe), Some(((x, y, z), block))) = (held, aimed) {
+        // Only where the hoe would otherwise till or be set down: a hoe at a
+        // bush still picks it, at a bed still lies down.
+        if primitive_shared::types::is_hoe(hoe) && matches!(claim, UseGesture::Tend | UseGesture::Place) {
+            let why = if !primitive_shared::ground::tills(block) {
+                ui::lang::Msg::HoeWantsSoil
+            } else {
+                ui::lang::Msg::HoeWantsOpenSky
+            };
+            let open = chunks.block_at(x, y + 1, z).is_some_and(primitive_shared::types::is_air);
+            if claim != UseGesture::Tend || !open {
+                *notice = Some((settings.language.text(why).to_string(), Instant::now()));
+                return;
+            }
+        }
+    }
     if let (UseGesture::Butcher, Some((cell, block))) = (claim, aimed) {
         if cut.is_none() {
             *cut = Some(Cut { cell, block, slot: input.hotbar_slot, started: Instant::now() });
@@ -448,7 +467,7 @@ pub fn right_click_on_the_world(
     // own cooldown, and the server rate-limits edits
     // anyway.
     if let Some(net) = net {
-        try_place_block(
+        if let Some(why) = try_place_block(
             chunks,
             camera,
             input,
@@ -458,6 +477,8 @@ pub fn right_click_on_the_world(
             inventory,
             mining,
             debug_stats,
-        );
+        ) {
+            *notice = Some((settings.language.text(why).to_string(), Instant::now()));
+        }
     }
 }

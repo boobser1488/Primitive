@@ -3569,6 +3569,10 @@ fn run(
                         &mut meal_sent,
                         &mut debug_stats,
                     );
+                    // The swing the tool in the hand cannot finish, said.
+                    if let Some(why) = worked.refused {
+                        notice = Some((settings.language.text(why).to_string(), now));
+                    }
 
                     // What the world sounds like this frame, read off
                     // everything above it. See `frame::sound`.
@@ -5392,18 +5396,12 @@ fn try_place_block(
     // because nothing has happened yet.
     mining: &mut mining::Mining,
     debug_stats: &mut DebugStats,
-) {
-    let Some((hit, before)) =
-        physics::raycast_block(chunks, camera.position, camera.forward(), INTERACT_RANGE)
-    else {
-        return;
-    };
+) -> Option<ui::lang::Msg> {
+    let (hit, before) = physics::raycast_block(chunks, camera.position, camera.forward(), INTERACT_RANGE)?;
     // An empty slot places nothing. There is no fallback block: the bar
     // shows what you are carrying, and a slot with nothing in it means
     // exactly that.
-    let Some(block_id) = inventory.block_in(input.hotbar_slot) else {
-        return;
-    };
+    let block_id = inventory.block_in(input.hotbar_slot)?;
     // **Building in stages is asked first** (`build`): a handful onto a
     // heap, a brick onto its wall, a rod into a stake. The cell aimed at if
     // the thing held goes *on* it, the cell in front of it if a new heap or
@@ -5432,7 +5430,7 @@ fn try_place_block(
                 along_x: forward.z.abs() >= forward.x.abs(),
             });
             debug_stats.network_messages_out_this_second += 1;
-            return;
+            return None;
         }
     }
     // **A lit torch against the side of a block goes on the wall**
@@ -5447,7 +5445,7 @@ fn try_place_block(
     // it here means right-clicking with one selected does nothing at
     // all, rather than producing an error message a round trip later.
     if !primitive_shared::types::is_placeable(block_id) {
-        return;
+        return None;
     }
     // A tuft of grass is something you build *through*, not against.
     //
@@ -5479,9 +5477,7 @@ fn try_place_block(
     let occupying = chunks
         .block_at(target.0, target.1, target.2)
         .unwrap_or(BLOCK_AIR);
-    if primitive_shared::types::layer_placement(occupying, block_id).is_none() {
-        return;
-    }
+    primitive_shared::types::layer_placement(occupying, block_id)?;
 
     // ...and nothing that needs the ground goes in the air. Refused
     // here as well as on the server so the block never flickers into
@@ -5494,7 +5490,16 @@ fn try_place_block(
             .block_at(target.0 + dx, target.1 + dy, target.2 + dz)
             .unwrap_or(BLOCK_AIR);
         if !primitive_shared::types::can_grow_on(block_id, holding) {
-            return;
+            // **Said, not only refused**: a seed held at turf was a click
+            // that did nothing, and the one thing it wanted -- a furrow --
+            // was not on the screen.
+            use primitive_shared::types::{block_kind, BLOCK_COTTON_SEEDS, BLOCK_FARMLAND, BLOCK_MILLET, BLOCK_SEEDS};
+            let sown = matches!(block_kind(block_id), BLOCK_SEEDS | BLOCK_COTTON_SEEDS | BLOCK_MILLET);
+            return Some(if sown && block_kind(holding) != BLOCK_FARMLAND {
+                ui::lang::Msg::SowInAFurrow
+            } else {
+                ui::lang::Msg::WillNotGrowThere
+            });
         }
     }
 
@@ -5509,7 +5514,7 @@ fn try_place_block(
             chunks.block_at(x, y - 1, z).is_some_and(primitive_shared::types::has_full_top)
         };
         if !floored(target) {
-            return;
+            return None;
         }
         let feet = (player.position.x, player.position.y, player.position.z);
         for (cell, shape) in primitive_shared::lean_to::partners(target, block_id) {
@@ -5517,7 +5522,7 @@ fn try_place_block(
                 .block_at(cell.0, cell.1, cell.2)
                 .is_some_and(|b| primitive_shared::types::layer_placement(b, shape).is_some());
             if !free || (cell.1 == target.1 && !floored(cell)) || block_overlaps_player(feet, cell.0, cell.1, cell.2, shape) {
-                return;
+                return None;
             }
         }
     }
@@ -5526,11 +5531,11 @@ fn try_place_block(
         let under = chunks.block_at(head_at.0, head_at.1 - 1, head_at.2).unwrap_or(BLOCK_AIR);
         let free = there.is_some_and(|b| primitive_shared::types::layer_placement(b, head).is_some());
         if !free || !primitive_shared::types::can_grow_on(head, under) {
-            return;
+            return None;
         }
         let feet = (player.position.x, player.position.y, player.position.z);
         if block_overlaps_player(feet, head_at.0, head_at.1, head_at.2, head) {
-            return;
+            return None;
         }
     }
 
@@ -5543,11 +5548,11 @@ fn try_place_block(
             .block_at(top_at.0, top_at.1, top_at.2)
             .is_some_and(|b| primitive_shared::types::layer_placement(b, top).is_some());
         if !free {
-            return;
+            return None;
         }
         let feet = (player.position.x, player.position.y, player.position.z);
         if block_overlaps_player(feet, top_at.0, top_at.1, top_at.2, top) {
-            return;
+            return None;
         }
     }
 
@@ -5557,7 +5562,7 @@ fn try_place_block(
     // flickers into view only to be taken back a round trip later.
     let feet = (player.position.x, player.position.y, player.position.z);
     if block_overlaps_player(feet, target.0, target.1, target.2, block_id) {
-        return;
+        return None;
     }
     for other in others {
         if block_overlaps_player(
@@ -5567,7 +5572,7 @@ fn try_place_block(
             target.2,
             block_id,
         ) {
-            return;
+            return None;
         }
     }
 
@@ -5585,6 +5590,7 @@ fn try_place_block(
     mining.await_placement(target, block_id);
     game::asked(target, Some(block_id));
     debug_stats.network_messages_out_this_second += 1;
+    None
 }
 
 /// Asks for anything newly in range (batched into one message) and drops

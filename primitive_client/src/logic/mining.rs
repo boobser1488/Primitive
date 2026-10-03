@@ -34,6 +34,7 @@ use std::time::Instant;
 use primitive_shared::types::{break_seconds_with, BlockId};
 
 use crate::net::remote_players::ActorVertex;
+use crate::ui::lang::Msg;
 
 /// Half-thickness of the selection outline.
 const OUTLINE_THICKNESS: f32 = 0.012;
@@ -110,6 +111,48 @@ pub struct Mining {
     finished_carefully: bool,
     /// The turf this hold of the button has mown. See `update`.
     mown_this_hold: Vec<(i32, i32, i32)>,
+    /// The last refusal said, and when: see `refuse`.
+    refusal_said: Option<(Msg, Instant)>,
+}
+
+/// How long the same refusal waits before it is said again, in seconds:
+/// a hold of the button against a trunk says it once, and so does a
+/// second and a third click, but a player who has gone away and come back
+/// to the same tree with the same axe is told again.
+pub const REFUSAL_REPEAT_SECS: f32 = 6.0;
+
+/// **Why the thing in the hand cannot take this apart**, if the reason is
+/// the tool's: the tier the block needs and the tool it is gated by.
+///
+/// The swing used to say nothing at all. A block the tool cannot finish is
+/// not aimed at for mining (`frame::hands`), so the bar never starts and the
+/// cracks never appear -- rather than filling and achieving nothing, which is
+/// right -- and nothing said why. A player with a lashed stone axe at a
+/// standing tree saw a swing that did not land, and the one thing that
+/// fells it, the wedged axe (`blocks::Tier::Stone`'s note), was nowhere on
+/// the screen.
+///
+/// `None` for what nothing breaks (water, bedrock) and for what the tool can
+/// break: those are not refusals.
+pub fn why_it_will_not_break(block: BlockId, held: Option<BlockId>) -> Option<Msg> {
+    use primitive_shared::blocks::{definition, Tier, Work};
+    let def = definition(block);
+    def.hardness?;
+    if break_seconds_with(block, held).is_some() {
+        return None;
+    }
+    let tier = primitive_shared::types::tool_tier_against(block, held);
+    if tier >= def.needs {
+        return None;
+    }
+    Some(match (def.work, def.needs) {
+        (Work::Wood, Tier::Flint) if primitive_shared::wood::is_tree_wood(block) => Msg::TreeNeedsWedgedAxe,
+        (Work::Stone, Tier::Stone) => Msg::RockNeedsPick,
+        (Work::Stone, Tier::Flint) => Msg::RockNeedsWedgedPick,
+        (Work::Stone, Tier::Copper) => Msg::RockNeedsCopperPick,
+        (Work::Stone, Tier::Bronze) => Msg::RockNeedsBronzePick,
+        _ => Msg::NeedsBetterTool,
+    })
 }
 
 /// How many cells one hold of the button remembers mowing: a sweep across a
@@ -142,6 +185,22 @@ fn mow_box(cell: (i32, i32, i32), block: BlockId) -> Option<Corners> {
 impl Mining {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A refusal to say, if `why` has not been said in the last
+    /// `REFUSAL_REPEAT_SECS` -- or something else has been since. Asked every
+    /// frame the button is held at a block the tool cannot finish; answers
+    /// once.
+    pub fn refuse(&mut self, why: Msg, now: Instant) -> Option<Msg> {
+        let fresh = self
+            .refusal_said
+            .is_none_or(|(said, at)| said != why || now.duration_since(at).as_secs_f32() > REFUSAL_REPEAT_SECS);
+        if fresh {
+            self.refusal_said = Some((why, now));
+            Some(why)
+        } else {
+            None
+        }
     }
 
     /// What the player is currently aimed at, if anything.
