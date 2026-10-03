@@ -5634,7 +5634,7 @@ impl Animals {
                     animal.mind = Mind::Idle;
                 }
                 // **Her young comes with her**: see `keep_young_of`.
-                let mother = tamed.then(|| (animal.young, *keep));
+                let mother = tamed.then_some((animal.young, *keep));
                 if let Some((young, mother)) = mother {
                     self.keep_young_of(young, mother);
                 }
