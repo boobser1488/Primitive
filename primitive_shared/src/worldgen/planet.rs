@@ -388,6 +388,22 @@ impl Lap {
         frequency.max(MIN_CELLS / f64::from(self.circumference))
     }
 
+    /// The frequency a field is read at on this lap (`frequency`), for a
+    /// field that has to agree with another the lap folded
+    /// (`landforms::drained_field_on_a_lap`).
+    pub(super) fn folded(self, frequency: f64) -> f64 {
+        self.frequency(frequency)
+    }
+
+    /// How much of a field's own pace survives on this lap: its frequency
+    /// over the one it is read at, 1 where nothing was folded and under it
+    /// where `MIN_CELLS` sped the field up. A field whose *slope* matters,
+    /// and not only where its lobes lie, scales its amplitude by this to keep
+    /// the slope it was drawn with (`landforms::drained_field_on_a_lap`).
+    pub(super) fn pace(self, frequency: f64) -> f64 {
+        frequency / self.frequency(frequency)
+    }
+
     /// The fastest a field read at `frequency` can turn over on this lap,
     /// for a cull that bounds a field's slope by its frequency
     /// (`scale::RIVER_SLOPE_BOUND`): the folded frequency, a cell's worth of

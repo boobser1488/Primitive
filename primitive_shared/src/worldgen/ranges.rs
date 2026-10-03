@@ -107,6 +107,19 @@ pub(super) fn reworked() -> bool {
     *ON.get_or_init(|| !std::env::var("PRIMITIVE_PLANET_RELIEF").is_ok_and(|v| v.trim() == "0"))
 }
 
+/// Whether a planet's rivers are drawn to reach the sea: through the ranges
+/// (`WorldGen::water_gap`), out through the strand (`PLANET_RIVER_SHORE`),
+/// past the rocky coasts' platform (`coasts::rocky_coast_height`) and with
+/// their courses held to the slope they were drawn with on a small lap
+/// (`landforms::drained_field_on_a_lap`). True unless
+/// **`PRIMITIVE_PLANET_RIVERS=0`**, read once for the life of the process --
+/// `reworked`'s kind of hook, for its reason: the before of a picture is one
+/// switch away in the same binary.
+pub(super) fn rivers_reach_the_sea() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("PRIMITIVE_PLANET_RIVERS").is_ok_and(|v| v.trim() == "0"))
+}
+
 /// How far apart the crests of one system of ranges are, in blocks, and how
 /// much of that a range's own half width is.
 ///
@@ -243,6 +256,10 @@ pub(super) struct Relief {
     /// How much of a range's massif this is, 0 .. 1: 1 on a crest, falling
     /// to 0 at its foot. Young ground: the benches and the roughness read it.
     pub massif: f64,
+    /// How much of a river's gap through the ranges this is, 0 .. 1
+    /// (`water_gap`): the ranges above are already let down by it, and the
+    /// belt's uplift, which is not the ranges', reads it to come down too.
+    pub gap: f64,
     /// How much of a range's piedmont this is, 0 .. 1, the massif included:
     /// the foothills read it.
     pub piedmont: f64,
@@ -303,7 +320,7 @@ impl WorldGen {
         let piedmont = smoothstep(PIEDMONT_REACH, 0.9, u);
         let apron = PIEDMONT_HEIGHT * crest * smoothstep(PIEDMONT_REACH, 1.0, u);
         if u >= 1.0 {
-            return Relief { height: apron, massif: 0.0, piedmont };
+            return Relief { height: apron, massif: 0.0, gap: 0.0, piedmont };
         }
         let massif = (1.0 - u).powf(PROFILE);
         // The height the taller world added stands as a horn on the massif
@@ -320,7 +337,7 @@ impl WorldGen {
         // The rock of the crest: the old crease field, on the massif only,
         // where its knolls are peaks on a line and not a net on a plain.
         let rock = 0.78 + 0.32 * self.ridges(gx, gz).powi(2);
-        Relief { height: crest * shape * cut * rock + apron * (1.0 - massif), massif: massif * crest, piedmont }
+        Relief { height: crest * shape * cut * rock + apron * (1.0 - massif), massif: massif * crest, gap: 0.0, piedmont }
     }
 
     /// Which way across the country the wave of the ranges at a column runs,
@@ -353,6 +370,31 @@ pub(super) const OPEN_UNWORN: f64 = 0.35;
 /// foothills keep them all, which is what makes them foothills.
 pub(super) const OPEN_HILLS: f64 = 0.5;
 
+/// How wide a river's gap through a range is, in the river's own half
+/// widths from its line: the floor, where the range is let down all the way,
+/// and the wall beyond it, over which the range comes back to its height.
+///
+/// **A floor of twice the channel**, so the water and a strip of bank each
+/// side lie on the open country's ground, and the valley that eases the
+/// country down to the river (`RiverOrder::valley`) has a floor to ease.
+/// **Walls of five half widths more**: a hundred and sixty blocks for a river,
+/// over which a home range of a hundred and thirty-five climbs at about one
+/// in one at its steepest -- a gorge, with the benches standing faces in it
+/// -- and seven hundred for a great river, whose gap is a wide valley through
+/// the range rather than a slot, as the great gaps are.
+const GAP_FLOOR: f64 = 2.0;
+const GAP_WALL: f64 = 5.0;
+
+/// The blocks between the samples a gap reads its river's slope from:
+/// `RIVER_GRADIENT_STEP`'s twelve, which the river's own cut reads.
+const GAP_GRADIENT_STEP: f64 = 12.0;
+
+/// How many blocks a range and a belt must stand over the country before a
+/// column is worth asking about gaps: under it, nothing a river is stopped by
+/// -- the shortest river fades out eighty over the sea, and a range under
+/// eight is the piedmont's last apron.
+const GAP_WORTH: f64 = 8.0;
+
 /// How much a mountain belt of the province lifts the whole country it
 /// crosses, valleys and all, in blocks at its crest.
 ///
@@ -367,8 +409,10 @@ const BELT_UPLIFT_FROM: (f64, f64) = (0.62, 0.92);
 
 impl WorldGen {
     /// The ranges at a column of a planet drawn with this module's relief,
-    /// or `None` in every other world (`reworked`).
-    pub(super) fn planet_ranges(&self, gx: i32, gz: i32, highland: f64) -> Option<Relief> {
+    /// or `None` in every other world (`reworked`). `land` is how much of the
+    /// relief the column takes for standing out of the sea (`land_before_rivers`):
+    /// under the sea no river runs, and no gap is asked for.
+    pub(super) fn planet_ranges(&self, gx: i32, gz: i32, highland: f64, land: f64) -> Option<Relief> {
         let lap = self.lap()?;
         if !reworked() {
             return None;
@@ -381,7 +425,93 @@ impl WorldGen {
         // decision the dunes are for was gone
         // (`a_sand_sea_lies_in_ridges_across_the_wind_with_corridors_between`).
         let open = 1.0 - smoothstep(super::planet::SAND_DESERT, 0.5, self.sand_sea(gx, gz));
-        Some(Relief { height: relief.height * open, massif: relief.massif * open, piedmont: relief.piedmont * open })
+        // **And none across a river** (`water_gap`): asked only where there is
+        // something standing to let down, since it costs six samples of the
+        // river fields and the open country is most of the land.
+        let standing = relief.height * open + self.belt_uplift(highland);
+        let gap = if land > 0.0 && standing > GAP_WORTH && rivers_reach_the_sea() { self.water_gap(lap, gx, gz) } else { 0.0 };
+        let open = open * (1.0 - gap);
+        Some(Relief { height: relief.height * open, massif: relief.massif * open, gap, piedmont: relief.piedmont * open })
+    }
+
+    /// **How far into a river's gap through a range a column is**, 0 .. 1: 1
+    /// on the gorge's floor, either side of a river or great river's line,
+    /// falling to nought up its walls (`GAP_FLOOR`, `GAP_WALL`).
+    ///
+    /// ## Why a range lets a river through
+    ///
+    /// A river here is a line laid across the country (`landforms::drained_field`)
+    /// and the ranges are lines laid across it at their own strike, neither
+    /// knowing of the other -- and every channel is cut only where the land is
+    /// low (`RiverOrder::fades`). So wherever a range stood across a river's
+    /// line the river stopped at its foot, and a river with a range across it
+    /// both ways was a trench of standing water closed at both ends. Measured
+    /// (`probe_why_a_planets_rivers_stop`, four seeds a size): 17, 62 and 34
+    /// per cent of the medium, large and Earth-sized planets' rivers reached
+    /// neither the sea nor a wider river, and **of the 82 ends that stopped,
+    /// 78 were a range's flank** with low country again a few hundred metres to
+    /// a few kilometres on, the other side of the crest; two were a belt's
+    /// uplift with a range's foothills on it, and two the ice cap. The
+    /// landforms, which have no ranges, lose one river in seventy-five.
+    ///
+    /// A real river older than the range it crosses keeps its course while the
+    /// range rises under it and cuts down as fast -- the water gaps of the
+    /// Appalachians, the Danube's Iron Gates, the Indus through the Himalaya
+    /// -- and that is the shape drawn here: the range let down to the open
+    /// country's own ground along the river's line, so the cut finds low land
+    /// there and the channel runs on through, between walls that rise to the
+    /// range's full height over a couple of hundred blocks.
+    ///
+    /// **What it costs**: three samples of each of two river fields, only
+    /// where a range or a belt stands eight blocks or more over dry country
+    /// (`GAP_WORTH`), and one where the field is far from every line.
+    /// Measured with `what_the_planet_ground_costs_a_chunk` (an optimised
+    /// build, the least of three rounds, the before with
+    /// `PRIMITIVE_PLANET_RIVERS=0`, before and after in turn twice): 12.5 ms
+    /// a chunk round the landing to 13.2, 16.1 round a range to 16.6 --
+    /// the gaps and the mouths together.
+    ///
+    /// ## Rejected
+    ///
+    /// * **Turning the river to run along the range**, as most real rivers
+    ///   in range country do. A river here is the zero of a closed-form field
+    ///   and has no idea where the range is; bending it round one is a
+    ///   question about the whole basin uphill of every column, which a
+    ///   chunk made without its neighbours cannot ask (the module note's
+    ///   argument against simulated erosion, again).
+    /// * **A lake where a range closes a river off.** Every channel holds its
+    ///   water at the sea's level, so the stranded reach already *was* a lake
+    ///   at that level -- a ditch a few dozen wide and fifty kilometres long,
+    ///   which nobody would call one. A basin lake needs water standing over
+    ///   the sea, and that is the lakes' business (`lake_site`), not a river's.
+    /// * **Moving the passes (`SADDLE_FLOOR`) onto the rivers**: the crest's
+    ///   own height let down where a river crosses. A pass is a tenth of the
+    ///   range, still over the river's line by thirteen to twenty-four blocks
+    ///   at home and more on a belt, and it lowers the crest only -- the flanks
+    ///   either side of it stand where the river has to go.
+    pub(super) fn water_gap(&self, lap: Lap, gx: i32, gz: i32) -> f64 {
+        let (x, z) = (f64::from(gx), f64::from(gz));
+        let step = GAP_GRADIENT_STEP;
+        let mut gap: f64 = 0.0;
+        // The rivers and the great rivers: the orders that have to reach the
+        // sea. A brook runs only near the river it feeds and rises in the hills
+        // like a brook (`landforms::tributary_reach`).
+        for order in self.river_orders().iter().filter(|order| order.feeds.is_none()) {
+            let floor = order.half_width * GAP_FLOOR;
+            let reach = floor + order.half_width * GAP_WALL;
+            let field = self.river_field(order, x, z);
+            // `river`'s cull: no field this far from nought is within `reach`.
+            if field.abs() > super::scale::RIVER_SLOPE_BOUND * lap.steepest_frequency(order.frequency) * reach {
+                continue;
+            }
+            let (east, south) = (self.river_field(order, x + step, z), self.river_field(order, x, z + step));
+            let slope = ((east - field) / step).hypot((south - field) / step);
+            if slope <= f64::EPSILON {
+                continue;
+            }
+            gap = gap.max(smoothstep(reach, floor, field.abs() / slope));
+        }
+        gap
     }
 
     /// How much a mountain belt lifts its country. See `BELT_UPLIFT`.

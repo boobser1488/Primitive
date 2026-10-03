@@ -279,25 +279,65 @@ fn sweep_every_planet_size_and_latitude() {
 }
 
 /// **A planet's rivers run out to the sea too**, not only the landforms'
-/// that `rivers_run_out_to_the_sea_and_never_in_a_ring` follows: the same
-/// walk along each order's own line, on each size of planet.
+/// that `rivers_run_out_to_the_sea_and_never_in_a_ring` follows: the great
+/// rivers and rivers met round the origin of four worlds of every size of
+/// planet, each followed both ways along its own line, reach the sea, run
+/// into a wider river or are still running when the walk gives up -- all but
+/// one in twenty, the landforms' own bound -- and none runs in a ring.
+///
+/// **It failed for a year of ranges nobody had walked a river through.**
+/// Measured before the gaps (`ranges::water_gap`): 3 of 48 stranded on the
+/// small planet (all of them rings under the polar ice, which is no river
+/// at all -- `river_ends` no longer starts a walk there), 8 of 47 on the
+/// medium, 23 of 37 on the large and 10 of 29 on the Earth-sized; of the
+/// ends that stopped, all but four were a range's flank with low country
+/// again past its crest (`probe_why_a_planets_rivers_stop`). After: none.
+///
+/// The brooks are not followed: a brook rises in the hills by design
+/// (`landforms::tributary_reach`), and a walk along one is a step of a few
+/// blocks over a hundred kilometres. And each line is followed thirty of its
+/// spacings rather than the landforms' sixty -- eight hundred kilometres of
+/// a great river, still far past anything a player walks -- and each size on
+/// a thread of its own, because the large planet alone is half a minute of
+/// debug arithmetic.
 #[test]
-#[ignore = "a measurement: a planet's rivers, followed to their ends"]
-fn probe_a_planets_river_ends() {
-    use super::landforms_tests::{river_ends, End};
-    for size in PlanetSize::ALL {
-        let (mut rivers, mut stranded, mut rings) = (0u32, 0u32, 0u32);
-        for seed in [1337u32, 4242, 99, 7] {
-            let gen = WorldGen::with_planet(seed, Preset::Normal, Zone::Temperate, Scale::Planet, *size);
-            for (order, ends) in river_ends(&gen, 60.0) {
-                rings += u32::from(ends.contains(&End::Ring));
-                if order < 2 {
-                    rivers += 1;
-                    stranded += u32::from(!ends.iter().any(|end| matches!(end, End::Sea | End::Joins | End::Far)));
-                }
-            }
-        }
-        println!("{size:?}: {stranded} of {rivers} rivers reach neither the sea nor a wider river; {rings} lines in a ring");
+fn a_planets_rivers_run_out_to_the_sea_on_every_size_of_planet() {
+    // **Seeds a world of every size is made from quickly.** Making the
+    // Earth-sized planet of seed 99 or 7 is close to a minute of debug
+    // arithmetic before a river is walked -- its landing search, the same
+    // before the gaps as after -- and the probes below, which are run by
+    // hand, keep the four the river ends were first measured on.
+    const WALKED_SEEDS: [u32; 4] = [1337, 4242, 3, 31337];
+    const SMALL_SEEDS: [u32; 8] = [1337, 4242, 3, 31337, 1, 11, 77, 2024];
+    use super::landforms_tests::{river_ends_where, End};
+    let tallies: Vec<(PlanetSize, u32, u32)> = std::thread::scope(|scope| {
+        let walks: Vec<_> = PlanetSize::ALL
+            .iter()
+            .map(|&size| {
+                scope.spawn(move || {
+                    let (mut rivers, mut stranded) = (0u32, 0u32);
+                    // The small planet's lines round an origin are few --
+                    // its great rivers are a lap's few parallels -- so it
+                    // walks twice the worlds, which cost it next to nothing.
+                    let seeds: &[u32] = if size == PlanetSize::Small { &SMALL_SEEDS } else { &WALKED_SEEDS };
+                    for &seed in seeds {
+                        let gen = WorldGen::with_planet(seed, Preset::Normal, Zone::Temperate, Scale::Planet, size);
+                        for (order, start, [(a, _), (b, _)]) in river_ends_where(&gen, 30.0, 2) {
+                            assert!(a != End::Ring && b != End::Ring, "{size:?} seed {seed}: an order-{order} river from {start:?} runs in a ring");
+                            rivers += 1;
+                            stranded += u32::from(![a, b].iter().any(|end| matches!(end, End::Sea | End::Joins | End::Far)));
+                        }
+                    }
+                    (size, rivers, stranded)
+                })
+            })
+            .collect();
+        walks.into_iter().map(|walk| walk.join().expect("a size's walk panicked")).collect()
+    });
+    println!("rivers stranded: {tallies:?}");
+    for (size, rivers, stranded) in tallies {
+        assert!(rivers >= 20, "{size:?}: only {rivers} rivers found to follow");
+        assert!(stranded * 20 <= rivers, "{size:?}: {stranded} of {rivers} rivers reach neither the sea nor a wider river");
     }
 }
 
@@ -318,4 +358,136 @@ fn probe_polar_landings() {
         }
     }
     sweep(cases);
+}
+
+#[test]
+#[ignore = "a measurement: why a planet's stranded rivers stop"]
+fn probe_why_a_planets_rivers_stop() {
+    use super::landforms_tests::{ground_for, line_beyond, river_ends_where, End};
+    for size in PlanetSize::ALL {
+        let mut classes: std::collections::BTreeMap<&str, u32> = Default::default();
+        let (mut rivers, mut stranded) = (0u32, 0u32);
+        for seed in [1337u32, 4242, 99, 7] {
+            let gen = WorldGen::with_planet(seed, Preset::Normal, Zone::Temperate, Scale::Planet, *size);
+            for (index, _start, ends) in river_ends_where(&gen, 60.0, 2) {
+                if index >= 2 {
+                    continue;
+                }
+                rivers += 1;
+                if ends.iter().any(|(end, _)| matches!(end, End::Sea | End::Joins | End::Far)) {
+                    continue;
+                }
+                stranded += 1;
+                let order = &gen.river_orders()[index];
+                for (k, (end, at)) in ends.iter().enumerate() {
+                    let (gx, gz) = (at.0.round() as i32, at.1.round() as i32);
+                    let land = ground_for(&gen, order, gx, gz) - SEA_LEVEL as f64;
+                    let highland = gen.highland(gx, gz);
+                    let ranged = gen.planet_ranges(gx, gz, highland, 1.0).unwrap_or_default();
+                    let belt = gen.belt_uplift(highland);
+                    let cap = gen.polar_cap(gx, gz);
+                    let lat = gen.degrees_north(gz);
+                    let way = if k == 0 { 1.0 } else { -1.0 };
+                    let beyond = line_beyond(&gen, order, *at, way, 60);
+                    let step = (0.02 / order.frequency).clamp(6.0, 400.0);
+                    let (mut top, mut massif, mut back, mut sea_after) = (land, ranged.massif, None, None);
+                    for (i, p) in beyond.iter().enumerate() {
+                        let (px, pz) = (p.0.round() as i32, p.1.round() as i32);
+                        let h = gen.land_before_rivers(px, pz).0 - SEA_LEVEL as f64;
+                        if back.is_none() {
+                            top = top.max(h);
+                            let hl = gen.highland(px, pz);
+                            massif = massif.max(gen.planet_ranges(px, pz, hl, 1.0).map_or(0.0, |r| r.massif));
+                            if h < order.fades.1 {
+                                back = Some(i as f64 * step);
+                            }
+                        } else if sea_after.is_none() && h < 0.5 {
+                            sea_after = Some(i as f64 * step);
+                        }
+                    }
+                    let class = if *end == End::Ring {
+                        "ring"
+                    } else if cap > 0.0 || lat.abs() > 70.0 {
+                        "ice"
+                    } else if massif > 0.05 && back.is_some() {
+                        "range wall, low ground beyond"
+                    } else if massif > 0.05 {
+                        "range country, high beyond"
+                    } else if belt > 5.0 {
+                        "belt uplift"
+                    } else if back.is_some() {
+                        "rise without a range, low beyond"
+                    } else {
+                        "upland without a range"
+                    };
+                    *classes.entry(class).or_default() += 1;
+                    println!(
+                        "{size:?} seed {seed} order {index} end {k} {end:?} at ({gx},{gz}) lat {lat:.1}: land +{land:.0} highland {highland:.2} range h{:.0} massif {:.2} piedmont {:.2} belt {belt:.0} cap {cap:.2}; beyond: top +{top:.0} massif {massif:.2} low again after {back:?} sea after {sea_after:?} -> {class}",
+                        ranged.height, ranged.massif, ranged.piedmont
+                    );
+                }
+            }
+        }
+        println!("== {size:?}: {stranded} of {rivers} stranded; ends by cause {classes:?}");
+    }
+}
+
+/// **What a river meets where it reaches the sea**: every river and great
+/// river that `river_ends` follows to the sea, walked along its own line
+/// three blocks at a time from a kilometre and a half inland to the open
+/// water, over the ground as it is drawn (`height_on_planet`, the rocky
+/// coasts' lift and all). A mouth is open when the water runs on from the
+/// river's channel into the sea; shut when a dry sill lies across it.
+#[test]
+#[ignore = "a measurement: river mouths"]
+fn probe_a_planets_river_mouths() {
+    use super::landforms_tests::{line_stepped, river_ends_where, End};
+    for size in PlanetSize::ALL {
+        let (mut mouths, mut shut, mut rocky_shut, mut rocky) = (0u32, 0u32, 0u32, 0u32);
+        for seed in [1337u32, 4242, 99, 7] {
+            let gen = WorldGen::with_planet(seed, Preset::Normal, Zone::Temperate, Scale::Planet, *size);
+            for (index, _start, ends) in river_ends_where(&gen, 60.0, 2) {
+                if index >= 2 {
+                    continue;
+                }
+                let order = &gen.river_orders()[index];
+                for (k, (end, at)) in ends.iter().enumerate() {
+                    if *end != End::Sea {
+                        continue;
+                    }
+                    let way = if k == 0 { 1.0 } else { -1.0 };
+                    // Back inland, then out: one line from inland to sea.
+                    let mut line: Vec<(f64, f64)> = line_stepped(&gen, order, *at, -way, 500, 3.0);
+                    line.reverse();
+                    line.push(*at);
+                    line.extend(line_stepped(&gen, order, *at, way, 300, 3.0));
+                    let heights: Vec<i32> = line.iter().map(|p| gen.height_on_planet(p.0.round() as i32, p.1.round() as i32)).collect();
+                    // The sea: the first sample from which thirty in a row
+                    // were under the water before any river was cut -- the
+                    // sea's own water and not the river's channel.
+                    let under: Vec<bool> = line.iter().map(|p| gen.land_before_rivers(p.0.round() as i32, p.1.round() as i32).0 < SEA_LEVEL as f64 - 0.5).collect();
+                    let Some(sea) = (0..under.len().saturating_sub(30)).find(|&i| under[i..i + 30].iter().all(|&u| u)) else {
+                        continue;
+                    };
+                    mouths += 1;
+                    let wet = |i: usize| heights[i] < SEA_LEVEL;
+                    // How far the water runs back inland from the sea, unbroken.
+                    let inland = (0..sea).rev().take_while(|&i| wet(i)).count();
+                    // ...and whether there is a river's water further in.
+                    let river_beyond = (0..sea.saturating_sub(inland)).any(|i| (i..(i + 8).min(sea)).all(wet));
+                    let (sx, sz) = (at.0.round() as i32, at.1.round() as i32);
+                    let rock = gen.coast_at(sx, sz).rock;
+                    rocky += u32::from(rock > 0.5);
+                    if inland < 60 && river_beyond {
+                        shut += 1;
+                        rocky_shut += u32::from(rock > 0.5);
+                        let sill_from = sea - inland;
+                        let sill: Vec<i32> = (sill_from.saturating_sub(40)..sill_from).rev().take_while(|&i| !wet(i)).map(|i| heights[i] - SEA_LEVEL).collect();
+                        println!("{size:?} seed {seed} order {index} mouth at ({sx},{sz}) rock {rock:.2}: water runs {} blocks in from the sea, then a sill {} blocks long, up to +{}", inland * 3, sill.len() * 3, sill.iter().max().unwrap_or(&0));
+                    }
+                }
+            }
+        }
+        println!("== {size:?}: {shut} of {mouths} mouths shut by a sill ({rocky_shut} of {rocky} on a rocky coast)");
+    }
 }

@@ -171,9 +171,18 @@ fn probe_coasts() {
 /// Measured when it was written (`probe_coasts`): rocky coast 31 and 38% of
 /// the Earth-sized planet's shores on two seeds, 47 and 57% of the small
 /// one's; beaches 36 and 39% on the Earth-sized.
+///
+/// **The small planet's floor is one beach in a hundred, and it was three.**
+/// Three was one seed's luck: over eight seeds of the small planet the
+/// sweep finds 12 beaches in 640 shores, none at all on three of them, and
+/// seed 7 stood at four in eighty. When the rivers were let through the
+/// ranges and out through the strand (`ranges::water_gap`,
+/// `PLANET_RIVER_SHORE`) the small planet's great rivers moved, the eight
+/// seeds found 11 in 640, and seed 7 one in eighty -- the same small
+/// planet, read off a different handful of shores.
 #[test]
 fn a_planets_coasts_are_rock_and_beach_in_measure() {
-    for (seed, size, beaches) in [(7u32, PlanetSize::Earth, 0.25), (7, PlanetSize::Small, 0.03)] {
+    for (seed, size, beaches) in [(7u32, PlanetSize::Earth, 0.25), (7, PlanetSize::Small, 0.01)] {
         let gen = planet(seed, size);
         let found = shores(&gen, 30_000, 613, 200, 80);
         assert!(found.len() >= 60, "{size:?}: only {} shores in the sweep", found.len());
@@ -363,3 +372,4 @@ fn probe_places_to_photograph() {
         }
     }
 }
+
