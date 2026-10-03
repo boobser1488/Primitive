@@ -2490,6 +2490,12 @@ fn run(
                                     // Where the date line is, from the generator
                                     // just built: see `NetworkHandle::wrap`.
                                     handle.wrap = worldgen.wrap();
+                                    // Asked once at the door as well as at every
+                                    // journal and F3: a panel switched on from
+                                    // the settings shows its position lines to
+                                    // the host of a world without a key being
+                                    // pressed (`ui::debug::may_know_position`).
+                                    ask_if_operator(Some(&handle));
                                     net = Some(handle);
                                     grab_cursor(&window, &mut input);
                                 }
