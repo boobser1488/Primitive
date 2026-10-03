@@ -502,6 +502,7 @@ impl Orbit {
                 biome: Biome::Plains,
                 temperature: 0.5,
                 rainfall: 0.5,
+                rocky: false,
             })
             .collect();
         orbit.take_rows(&rows, &cells);

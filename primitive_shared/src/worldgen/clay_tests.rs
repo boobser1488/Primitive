@@ -7,6 +7,13 @@
 //! with more rock over it, one that climbs a mountain: each of those is a
 //! way the clay stops reading as geology and starts reading as a paint job,
 //! and each has a test here.
+//!
+//! **On a planet the alluvial bed is a stack** (`WorldGen::alluvium_at`):
+//! beds of clay one to four thick with partings of silt and sand between,
+//! lying level through a bank, so a face cut into a floodplain shows how it
+//! was laid. The tests at the end hold that, and that a walk along a
+//! planet's rivers and lakes finds the bed beside them. Every older scale
+//! keeps its one band, and the tests above are about that band.
 
 use super::*;
 use crate::types::block_kind;
@@ -34,11 +41,21 @@ fn spread_chunks(gen: &WorldGen, across: i32, step: i32) -> Vec<Chunk> {
     out
 }
 
-/// How thick a bed this column carries, asked the way the generator asks.
+/// How thick a bed this world column carries, asked the way the generator
+/// asks -- of the planet's own column, which is where everything under
+/// `height_at` works (`on_planet`; the same column in a world that is not
+/// cut from a planet).
 fn bed_at(gen: &WorldGen, gx: i32, gz: i32) -> i32 {
     let height = gen.height_at(gx, gz);
-    let biome = gen.biome_from(gx, gz, height);
-    gen.clay_bed(gx, gz, height, gen.water_level_at(gx, gz), gen.uphill_at(gx, gz), biome)
+    let (px, pz) = gen.on_planet(gx, gz);
+    let biome = gen.biome_from(px, pz, height);
+    gen.clay_bed(px, pz, height, gen.water_level_at(px, pz), gen.uphill_at(gx, gz), biome)
+}
+
+/// The water standing over a world column, sea or lake.
+fn water_at(gen: &WorldGen, gx: i32, gz: i32) -> i32 {
+    let (px, pz) = gen.on_planet(gx, gz);
+    gen.water_level_at(px, pz)
 }
 
 /// The beds a column was built with -- the same call `build_column_tile`
@@ -525,4 +542,236 @@ fn probe_clay_banks() {
         }
     }
     println!("only {found} brinks within six hundred blocks of the origin");
+}
+
+/// A planet, as a new world is made.
+fn planet(seed: u32, size: PlanetSize) -> WorldGen {
+    WorldGen::with_planet(seed, Preset::Normal, Zone::Temperate, Scale::Planet, size)
+}
+
+/// Fresh water a sweep finds on a planet: river and lake columns on a coarse
+/// grid round the origin, each the deepest of its little patch so a channel
+/// is found in its middle rather than at its edge.
+fn fresh_water(gen: &WorldGen, reach: i32, step: i32, most: usize) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    for gx in (-reach..reach).step_by(step as usize) {
+        for gz in (-reach..reach).step_by(step as usize) {
+            let height = gen.height_at(gx, gz);
+            let water = water_at(gen, gx, gz);
+            if height >= water {
+                continue;
+            }
+            let biome = gen.biome_at(gx, gz);
+            if biome == Biome::Ocean || biome == Biome::IceSheet {
+                continue;
+            }
+            // **A river or a lake, not a sea the classifier calls one**: the
+            // planet's open water far from a continent's coast field reads
+            // `River` too, and a thousand blocks of it is not a bank anybody
+            // walks. Fresh water here is water with dry ground across it
+            // within a stone's throw both ways along one line.
+            let dry = |dx: i32, dz: i32| {
+                (1..=40).step_by(3).any(|d| {
+                    let (x, z) = (gx + dx * d, gz + dz * d);
+                    gen.height_at(x, z) >= water_at(gen, x, z)
+                })
+            };
+            if !((dry(1, 0) && dry(-1, 0)) || (dry(0, 1) && dry(0, -1))) {
+                continue;
+            }
+            out.push((gx, gz));
+            if out.len() >= most {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// Whether a column within `reach` blocks of a point of fresh water carries
+/// an alluvial bed: eight ways out, a block at a time.
+fn bed_near(gen: &WorldGen, (gx, gz): (i32, i32), reach: i32) -> Option<i32> {
+    for d in 1..=reach {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
+            let (x, z) = (gx + dx * d, gz + dz * d);
+            if gen.height_at(x, z) >= water_at(gen, x, z) && bed_at(gen, x, z) > 0 {
+                return Some(d);
+            }
+        }
+    }
+    None
+}
+
+/// How much of a planet's fresh water has clay in the ground beside it, and
+/// how thick. Not an assertion: what the planet's alluvium is tuned from.
+///
+/// ```text
+/// cargo test -p primitive_shared --lib -- --ignored --nocapture probe_planet_clay
+/// ```
+#[test]
+#[ignore = "prints how much of a planet's fresh water has clay beside it"]
+fn probe_planet_clay() {
+    for size in [PlanetSize::Small, PlanetSize::Earth] {
+        for seed in [7u32, 1337, 4242] {
+            let gen = planet(seed, size);
+            let water = fresh_water(&gen, 6_000, 37, 300);
+            let near: Vec<Option<i32>> = water.iter().map(|&at| bed_near(&gen, at, 32)).collect();
+            let found = near.iter().flatten().count();
+            let mut thick = std::collections::BTreeMap::new();
+            for &(gx, gz) in water.iter().take(120) {
+                for d in 1..=24 {
+                    let bed = bed_at(&gen, gx + d, gz);
+                    if bed > 0 {
+                        *thick.entry(bed).or_insert(0u32) += 1;
+                    }
+                }
+            }
+            println!(
+                "{size:?} seed {seed}: {} points of fresh water, {found} with a bed within 32 blocks ({:.0}%); thicknesses beside them {thick:?}",
+                water.len(),
+                found as f64 * 100.0 / water.len().max(1) as f64
+            );
+        }
+    }
+}
+
+
+/// **On a planet, a walk along fresh water finds clay.** The owner's measure:
+/// a player looking along a river finds clay within a few minutes. So from
+/// points of river and lake water found on a coarse grid, the ground within
+/// thirty-two blocks -- a bank and the floodplain behind it -- has to carry
+/// a bed at most of them, on more than one seed and on both a small planet
+/// and the Earth's.
+///
+/// Measured when it was written (`probe_planet_clay`): three quarters to four
+/// fifths of the points, on every seed tried. Half is the floor: below it, a
+/// walk of a few hundred blocks along a river passes several reaches with
+/// none, which is "not in a few minutes".
+#[test]
+fn a_planets_rivers_and_lakes_have_clay_in_the_ground_beside_them() {
+    for (seed, size) in [(7u32, PlanetSize::Small), (4242, PlanetSize::Small), (7, PlanetSize::Earth)] {
+        let gen = planet(seed, size);
+        let water = fresh_water(&gen, 6_000, 41, 120);
+        assert!(water.len() >= 60, "{size:?} seed {seed}: only {} points of fresh water to look beside", water.len());
+        let found = water.iter().filter(|&&at| bed_near(&gen, at, 32).is_some()).count();
+        assert!(
+            found * 2 >= water.len(),
+            "{size:?} seed {seed}: only {found} of {} points of fresh water have a clay bed within 32 blocks",
+            water.len()
+        );
+    }
+}
+
+/// **A planet's alluvium is beds of clay with partings between them, and the
+/// beds lie level across a face.** Read off `alluvium_at` itself over a block
+/// of country and a range of heights, because what is asserted is the shape
+/// of the sequence -- which the chunks below show only where a bed happens to
+/// be thick:
+///
+/// * a run of clay is one to four cells, the owner's one to four;
+/// * a parting is one or two cells -- two only where a period's last bed was
+///   cut short at its top;
+/// * the partings are both sand and silt, neither all of them;
+/// * two columns side by side are the same at nearly every height, which is
+///   what makes the beds stripes in a bank and not confetti.
+#[test]
+fn the_planets_alluvium_runs_one_to_four_of_clay_between_partings_and_lies_level() {
+    use crate::types::BLOCK_GLEY;
+    let gen = planet(7, PlanetSize::Small);
+    let (low, high) = (SEA_LEVEL - 30, SEA_LEVEL + 30);
+    let (mut sand, mut silt, mut same, mut asked) = (0, 0, 0, 0);
+    for gx in (-2_000..2_000).step_by(97) {
+        for gz in (-2_000..2_000).step_by(89) {
+            let column: Vec<BlockId> = (low..high).map(|y| gen.alluvium_at(gx, y, gz, BLOCK_STONE)).collect();
+            let next: Vec<BlockId> = (low..high).map(|y| gen.alluvium_at(gx + 1, y, gz, BLOCK_STONE)).collect();
+            same += column.iter().zip(&next).filter(|(a, b)| a == b).count();
+            asked += column.len();
+            // Runs, the cut ones at both ends of the range left out.
+            let mut runs: Vec<(BlockId, usize)> = Vec::new();
+            for &id in &column {
+                let parting = if id == BLOCK_CLAY { BLOCK_CLAY } else { BLOCK_GLEY };
+                match runs.last_mut() {
+                    Some((kind, n)) if *kind == parting => *n += 1,
+                    _ => runs.push((parting, 1)),
+                }
+                sand += usize::from(id == BLOCK_SAND);
+                silt += usize::from(id == BLOCK_GLEY);
+            }
+            for &(kind, n) in &runs[1..runs.len() - 1] {
+                if kind == BLOCK_CLAY {
+                    assert!((1..=4).contains(&n), "a bed of clay {n} thick at ({gx}, {gz}): {column:?}");
+                } else {
+                    assert!((1..=2).contains(&n), "a parting {n} thick at ({gx}, {gz}): {column:?}");
+                }
+            }
+        }
+    }
+    let partings = sand + silt;
+    println!("{sand} cells of sand and {silt} of silt in the partings; neighbours agree at {same} of {asked}");
+    assert!(sand * 10 > partings && silt * 10 > partings, "the partings are {sand} sand and {silt} silt: one of them is missing");
+    assert!(same * 10 > asked * 9, "neighbouring columns agree at only {same} of {asked} heights: the beds are not level");
+}
+
+/// **What a planet's chunks hold under a floodplain is the stack, and the
+/// sand in it never hangs.** Read over the blocks of real chunks beside fresh
+/// water: wherever a column carries a bed five or more deep, the cells over
+/// its rock are clay with at least one parting in them more often than not --
+/// the stratification a dug face shows -- and no cell of sand anywhere in a
+/// bed has air or water under it, which is the one way a parting could come
+/// out of the generator as a block that falls the moment it is touched.
+#[test]
+fn the_planets_alluvium_is_beds_of_clay_with_partings_between() {
+    use crate::types::BLOCK_GLEY;
+    let gen = planet(4242, PlanetSize::Small);
+    let alluvial = |id: BlockId| matches!(id, BLOCK_CLAY | BLOCK_GLEY | BLOCK_SAND);
+    let (mut thick, mut stratified, mut sand_cells) = (0, 0, 0);
+    let mut seen = std::collections::HashSet::new();
+    for (gx, gz) in fresh_water(&gen, 6_000, 41, 200) {
+        let pos = ChunkPos::new((gx + 6).div_euclid(16), gz.div_euclid(16));
+        if !seen.insert(pos) {
+            continue;
+        }
+        let chunk = gen.generate_chunk(pos);
+        let (ox, oz) = (pos.x * 16, pos.z * 16);
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                let (cx, cz) = (ox + x as i32, oz + z as i32);
+                let bed = bed_at(&gen, cx, cz);
+                if bed == 0 {
+                    continue;
+                }
+                let height = gen.height_at(cx, cz);
+                let at = |y: i32| block_kind(chunk.get(x, y as usize, z));
+                if top_of(&chunk, x, z) != Some(height as usize) || at(height) == BLOCK_CLAY {
+                    continue;
+                }
+                // The first rock under the surface, and the bed lying on it.
+                let Some(rock) = (1..height).rev().find(|&y| is_rock(at(y))) else { continue };
+                let cells: Vec<BlockId> = (rock + 1..=rock + bed).map(at).collect();
+                if !cells.iter().all(|&id| alluvial(id)) {
+                    continue;
+                }
+                for (k, &id) in cells.iter().enumerate() {
+                    if id == BLOCK_SAND {
+                        sand_cells += 1;
+                        let under = if k == 0 { at(rock) } else { cells[k - 1] };
+                        assert!(under != BLOCK_AIR && under != BLOCK_WATER, "sand hangs over {under} at ({cx}, {}, {cz})", rock + 1 + k as i32);
+                    }
+                }
+                if bed >= 5 {
+                    thick += 1;
+                    let clay = cells.iter().filter(|&&id| id == BLOCK_CLAY).count();
+                    if clay > 0 && clay < cells.len() {
+                        stratified += 1;
+                    }
+                }
+            }
+        }
+        if thick >= 400 {
+            break;
+        }
+    }
+    println!("{stratified} of {thick} thick beds show a parting; {sand_cells} cells of sand in them");
+    assert!(thick >= 100, "only {thick} columns of thick alluvium beside the water of a small planet");
+    assert!(stratified * 5 >= thick * 3, "only {stratified} of {thick} beds five or more deep show a parting");
 }

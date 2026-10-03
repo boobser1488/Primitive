@@ -25164,6 +25164,13 @@ mod ground_repro;
 #[path = "planet_repro.rs"]
 mod planet_repro;
 
+/// The generator's ground photographed: the sand's layers beside whole sand,
+/// a planet's clay beds in a bank, its rocky coasts. A child for the reason
+/// `lod_repro` is.
+#[cfg(test)]
+#[path = "gen_repro.rs"]
+mod gen_repro;
+
 /// A meadow's seams between its blocks and the lips of its cuts, from where a
 /// player stands. A child for the reason `lod_repro` is.
 #[cfg(test)]
