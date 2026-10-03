@@ -74,9 +74,10 @@ pub fn report_fatal(context: &str, error: &dyn std::fmt::Display) {
     eprintln!("\n{}", banner(&message));
 }
 
-fn banner(message: &str) -> String {
+pub(crate) fn banner(message: &str) -> String {
     format!(
-        "Primitive has stopped.\n\n  {message}\n\nWritten to {}\n",
+        "{} has stopped.\n\n  {message}\n\nWritten to {}\n",
+        crate::brand::NAME,
         log_path().display()
     )
 }
@@ -102,7 +103,8 @@ fn write_log(kind: &str, message: &str) {
 
     let _ = writeln!(
         file,
-        "---- {kind} | Primitive {} | {} {} ----\n{message}",
+        "---- {kind} | {} {} | {} {} ----\n{message}",
+        crate::brand::NAME,
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,

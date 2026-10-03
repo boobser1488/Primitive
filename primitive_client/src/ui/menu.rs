@@ -2305,13 +2305,16 @@ impl Menu {
     /// vertical stack of them.
     fn focus_actions(&self) -> Vec<Action> {
         match self.screen {
-            Screen::Main => vec![
+            Screen::Main => [
                 Action::OpenWorlds,
                 Action::OpenServers,
                 Action::OpenSettings,
                 Action::OpenCredits,
                 Action::Quit,
-            ],
+            ]
+            .into_iter()
+            .filter(|action| crate::brand::CREDITS || *action != Action::OpenCredits)
+            .collect(),
             Screen::Paused => vec![
                 Action::Resume,
                 Action::OpenSettings,
@@ -3461,10 +3464,13 @@ impl Menu {
                 self.screen = Screen::Worlds;
             }
 
-            Action::OpenCredits => {
+            // Nothing draws the button in the unbranded build; this is the
+            // door shut behind it, so no key or script can open the names.
+            Action::OpenCredits if crate::brand::CREDITS => {
                 self.notice = None;
                 self.screen = Screen::Credits;
             }
+            Action::OpenCredits => {}
 
             // ---- extensions ----
             Action::OpenExtensions => {
@@ -6134,7 +6140,9 @@ impl Menu {
             // has always been.
             Backdrop::Bare => p.scrim(MENU_SCRIM),
         }
-        self.title_at(p, "PRIMITIVE", column.centre, 0.62);
+        // The game's name, or "VOXEL GAME" in the build without one
+        // (`brand`).
+        self.title_at(p, crate::brand::TITLE, column.centre, 0.62);
         // Fitted to the column: "мир из блоков" is short, but a column is
         // narrower than the glass the line was written for.
         let subtitle = say(ctx, Msg::Subtitle);
@@ -6167,6 +6175,10 @@ impl Menu {
             (say(ctx, Msg::Quit), Action::Quit),
         ]
         .into_iter()
+        // No CREDITS in the build with no authors on it (`brand`). Left
+        // out before `enumerate`, so each index is still its place in
+        // `focus_actions`, which leaves it out the same way.
+        .filter(|(_, action)| crate::brand::CREDITS || *action != Action::OpenCredits)
         .enumerate()
         {
             let rect = Rect::centred(column.centre, y, width, height);
@@ -6777,12 +6789,20 @@ impl Menu {
 /// A table rather than a formatted // of text: the screen lays it out
 /// in two columns, and a credit whose role is not spelled out is not
 /// really a credit.
-pub const CREDITS: &[(Msg, &str)] = &[
-    (Msg::RoleTextures, "NYukichi.I"),
-    (Msg::RoleCode, "Claude (Anthropic)"),
-    (Msg::RoleCode, "George Perry Floyd Jr"),
-    (Msg::RoleEngine, "Rust, wgpu, tokio"),
-];
+///
+/// **Empty in the unbranded build**, and not merely unreachable: the
+/// button is gone there too (`brand::CREDITS`), but a name left in this
+/// table would still be in the binary for anyone who looks.
+pub const CREDITS: &[(Msg, &str)] = if crate::brand::CREDITS {
+    &[
+        (Msg::RoleTextures, "NYukichi.I"),
+        (Msg::RoleCode, "Claude (Anthropic)"),
+        (Msg::RoleCode, "George Perry Floyd Jr"),
+        (Msg::RoleEngine, "Rust, wgpu, tokio"),
+    ]
+} else {
+    &[]
+};
 
 /// Where the main menu stands: a column at the left of the glass, on a
 /// band of its own, with the world it opens over left clear on the right.
@@ -7784,8 +7804,17 @@ mod tests {
     /// Every screen the golden test pins, by the name it is reported
     /// under.
     fn golden_screens() -> Vec<(&'static str, Screen)> {
-        vec![
-            ("main", Screen::Main),
+        // The main menu is pinned in the build with the name on it: the
+        // unbranded one letters another title over one button fewer, and
+        // `brand` checks that instead.
+        // So is the credits screen, which has no names to draw there.
+        let named = if crate::brand::UNBRANDED {
+            vec![]
+        } else {
+            vec![("main", Screen::Main), ("credits", Screen::Credits)]
+        };
+        named.into_iter().chain([
+            ("paused", Screen::Paused),
             ("paused", Screen::Paused),
             ("worlds", Screen::Worlds),
             ("world_form", Screen::CreatingWorld),
@@ -7794,7 +7823,6 @@ mod tests {
             ("server_form", Screen::Editing(None)),
             ("settings", Screen::Settings),
             ("controls", Screen::Controls),
-            ("credits", Screen::Credits),
             // Pinned in the state a fresh menu is really in -- nothing
             // asked yet, so one sentence and a BACK button. The screen
             // with a list on it is checked by
@@ -7819,7 +7847,8 @@ mod tests {
                     reason: "connection refused".to_string(),
                 },
             ),
-        ]
+        ])
+        .collect()
     }
 
     /// Everything a screen offered to be pressed, at this layout.
@@ -11209,7 +11238,9 @@ mod tests {
             let mut out = Vec::new();
             menu.build_into(&ctx, &mut out);
             let margin = MenuColumn::MARGIN.max(layout.finger() * 1.5);
-            assert_eq!(menu.hot.len(), 5, "the main menu offers five things");
+            // Four in the unbranded build, which has no CREDITS (`brand`).
+            let offered = if crate::brand::CREDITS { 5 } else { 4 };
+            assert_eq!(menu.hot.len(), offered, "the main menu offers {offered} things");
             for (rect, action) in menu.hot.clone() {
                 assert!(rect.x1 <= 0.0, "{action:?} reaches past the middle at {rect:?}");
                 assert!(rect.x0 >= -layout.aspect() + margin - 1e-4, "{action:?} is in the left margin at {rect:?}");
@@ -11270,6 +11301,22 @@ mod tests {
         assert_eq!(menu.button_focus, Some(0));
     }
 
+    /// The build with no authors on it has no way to them either: no
+    /// button, no place in the arrow keys' walk, and the action does
+    /// nothing if something sends it anyway (`brand::CREDITS`).
+    #[cfg(feature = "unbranded")]
+    #[test]
+    fn the_unbranded_main_menu_has_no_way_into_the_credits() {
+        let mut menu = Menu::new(ServerList::default());
+        assert!(!point_at(&mut menu, &Action::OpenCredits));
+        assert!(!menu.focus_actions().contains(&Action::OpenCredits));
+        assert_eq!(menu.focus_actions().last(), Some(&Action::Quit));
+        assert!(point_at(&mut menu, &Action::Quit), "QUIT is still pressed where it is drawn");
+        menu.apply(Action::OpenCredits);
+        assert_eq!(menu.screen, Screen::Main);
+    }
+
+    #[cfg(not(feature = "unbranded"))]
     #[test]
     fn the_main_menu_has_a_way_into_the_credits() {
         let mut menu = Menu::new(ServerList::default());

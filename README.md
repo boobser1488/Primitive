@@ -217,6 +217,43 @@ cargo test -p dypt   # словарь языка в игре: имена, дог
 cargo run -p primitive_server --example verify_flight              # ...и через настоящий сокет
 ```
 
+### Две сборки: Primitive и «Voxel Game»
+
+Обычная сборка — это Primitive, и она не меняется. Вторая — та же игра
+без названия и без авторов: везде, где игрок прочёл бы «Primitive», стоит
+«Voxel Game», а кнопки и экрана **CREDITS** нет вовсе (и имён в бинарнике
+тоже — таблица титров в этой сборке пустая).
+
+```powershell
+powershell -File package.ps1 -Zip              # dist\Primitive-<версия>, dist\primitive_win64.zip
+powershell -File package.ps1 -Zip -Unbranded   # dist\VoxelGame-<версия>, dist\voxel_game_win64.zip
+```
+
+```bash
+./package-android.sh                # dist/primitive-<версия>-android-arm64.apk
+./package-android.sh --unbranded    # dist/voxel-game-<версия>-android-arm64.apk
+```
+
+Что делает `-Unbranded` / `--unbranded`:
+
+- собирает с `--features unbranded` в **свою** папку `target-unbranded`,
+  так что обычная сборка после неё не пересобирается с нуля (и наоборот);
+- Windows: файлы называются `voxel_game.exe`, `voxel_game_server.exe`,
+  `voxel_game_ui_editor.exe`; рядом `GUIDE.md` с заменённым названием и без
+  раздела о сборке из исходников, `LICENSE-APACHE` и короткий нейтральный
+  `NOTICE` — только чужие компоненты. `LICENSE`, `NOTICE` и `LICENSE-ASSETS`
+  этой игры **не кладутся**: они называют автора. В плагинах убраны строки
+  `author`. В конце скрипт перечитывает всё, что положил, и падает, если
+  где-то осталось «primitive» или имя автора;
+- Android: подпись под иконкой «Voxel Game», пакет `com.voxelgame.game`
+  (ставится рядом с обычной игрой, а не поверх неё), свой отладочный ключ
+  `android-debug-unbranded.keystore` с именем «Voxel Game Debug».
+
+Что намеренно осталось с прежним именем, потому что игрок его не видит:
+имена крейтов и `libprimitive.so`, Java-класс
+`com.primitive.game.PrimitiveActivity`, переменные `PRIMITIVE_*`, тег
+logcat. Всё, что видит игрок, идёт через `primitive_client/src/brand.rs`.
+
 ## Управление
 
 | Клавиша | Действие |

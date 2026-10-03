@@ -81,12 +81,13 @@ fn write_species(dir: &Path, species: Species) -> anyhow::Result<PathBuf> {
 
     let mut obj = String::new();
     obj.push_str(&format!(
-        "# {name}, exported from Primitive.\n\
+        "# {name}, exported from {game}.\n\
          # One unit is one metre; the feet are on y = 0 and it faces -Z.\n\
          # Generated from the same table the game meshes from -- see\n\
          # `logic::animal_model`.\n\
          mtllib {mtl_name}\n\
-         o {name}\n"
+         o {name}\n",
+        game = crate::brand::NAME,
     ));
 
     // `.obj` indices are one-based and run across the whole file, so

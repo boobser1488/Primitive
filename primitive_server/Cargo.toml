@@ -36,6 +36,11 @@ plugins = ["dep:rhai"]
 # folder they can see. The feature stays separable because a build
 # without it links no `libloading` at all, which is what Android wants.
 mods = ["dep:libloading", "dep:primitive_modapi"]
+# The default `server_name` says "Voxel Game" instead of "Primitive".
+# Asked for by `primitive_client/unbranded`, which is where it is
+# explained; on its own here so the standalone server of an unbranded
+# release is built with it too.
+unbranded = []
 
 [dependencies]
 primitive_shared = { path = "../primitive_shared" }

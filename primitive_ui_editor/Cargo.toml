@@ -6,6 +6,11 @@ license.workspace = true
 description = "The interface editor for Primitive: assets/ui/style.toml, by pointing at it"
 publish = false
 
+[features]
+# The editor's window title, from the game's own `brand` -- see
+# `primitive_client/unbranded`.
+unbranded = ["primitive_client/unbranded"]
+
 [dependencies]
 # The game's own screens, built and painted by the game's own code -- the
 # editor draws nothing of the game itself. See `primitive::editor_api`.

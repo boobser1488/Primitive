@@ -308,11 +308,19 @@ impl Gpu {
     }
 }
 
+/// The window's title: the game's name as the build has it
+/// (`primitive::editor_api::brand` -- "Voxel Game" in the unbranded
+/// one), and a star while the sheet has unsaved changes.
+fn window_title(dirty: bool) -> String {
+    let star = if dirty { " *" } else { "" };
+    format!("{} — редактор интерфейса{star}", primitive::editor_api::brand::NAME)
+}
+
 fn run(mut app: App) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     let window = Arc::new(
         winit::window::WindowBuilder::new()
-            .with_title("Primitive — редактор интерфейса")
+            .with_title(window_title(false))
             .with_inner_size(winit::dpi::LogicalSize::new(1600.0, 900.0))
             .build(&event_loop)
             .map_err(|e| e.to_string())?,
@@ -410,8 +418,7 @@ fn run(mut app: App) -> Result<(), String> {
                     let size = window.inner_size();
                     let mut frame = Frame::new(size.width.max(1), size.height.max(1));
                     app.draw(&mut frame);
-                    let title = if app.sheet.dirty() { "Primitive — редактор интерфейса *" } else { "Primitive — редактор интерфейса" };
-                    window.set_title(title);
+                    window.set_title(&window_title(app.sheet.dirty()));
                     gpu.present(&frame);
                 }
                 _ => {}

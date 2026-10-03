@@ -288,11 +288,17 @@ fn default_pregenerate_radius() -> i32 {
     4
 }
 
+/// What a server is called when nobody has named it: the game's own name,
+/// which an unbranded build (`--features unbranded`) does not carry. The
+/// client's `brand::NAME` is the same word and a test there says so -- the
+/// feature is forwarded from the client, so they are built together.
+pub const DEFAULT_SERVER_NAME: &str = if cfg!(feature = "unbranded") { "Voxel Game" } else { "Primitive" };
+
 impl Default for ServerSettings {
     fn default() -> Self {
         Self {
             bind_addr: "0.0.0.0:7878".to_string(),
-            server_name: "Primitive".to_string(),
+            server_name: DEFAULT_SERVER_NAME.to_string(),
             world_seed: 1337,
             world_preset: primitive_shared::worldgen::Preset::Normal,
             world_zone: primitive_shared::worldgen::Zone::Temperate,
