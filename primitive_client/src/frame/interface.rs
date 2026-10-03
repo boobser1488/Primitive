@@ -666,7 +666,7 @@ pub fn build(
         // fits itself to the window instead -- see
         // `debug::panel_into`.
         ui::debug::panel_into(
-            &debug_stats.overlay_lines(info),
+            &debug_stats.overlay_lines(info, ui::debug::may_know_position(journal.is_operator())),
             ui_aspect,
             graphics.textures.font,
             ui_vertices,

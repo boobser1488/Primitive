@@ -384,6 +384,12 @@ impl Journal {
     /// rather than left looking at a menu that will now refuse them: the
     /// server is the authority on this, and the screen follows it in both
     /// directions.
+    /// Whether the server last said this player runs it. Read by the F3
+    /// panel too, which shows where the player is only to an operator.
+    pub fn is_operator(&self) -> bool {
+        self.operator
+    }
+
     pub fn set_operator(&mut self, yes: bool) {
         self.operator = yes;
         if !yes && self.open == Some(Tab::Give) {

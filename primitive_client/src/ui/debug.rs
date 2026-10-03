@@ -108,6 +108,17 @@ fn latitude_label(latitude: Option<f32>) -> String {
 
 /// Everything the title bar and F3 dump want to show, gathered in one
 /// place so the call sites don't turn into ten-argument functions.
+/// Whether the F3 panel may say where the player is.
+///
+/// Only an operator's, or a debug build's: the panel's coordinates and
+/// latitude were a map with a dot on it for every player who pressed a
+/// key, in a game whose ways are found by landmarks and whose coasts are
+/// meant to be lost. The frame rate, the GPU and the streaming lines are
+/// not knowledge of the world and stay for everyone.
+pub fn may_know_position(operator: bool) -> bool {
+    operator || cfg!(debug_assertions)
+}
+
 pub struct FrameInfo {
     pub position: Vec3,
     pub chunk: ChunkPos,
@@ -318,24 +329,15 @@ impl DebugStats {
         sorted[idx]
     }
 
-    pub fn title(&self, info: &FrameInfo) -> String {
-        format!(
-            "Primitive | {:.0} FPS | {:.1},{:.1},{:.1} | chunk {},{} | {} | {} chunks | \
-             {} players | {} | sun {:.0}% | [{}]{} (F3 stats)",
-            self.fps(),
-            info.position.x,
-            info.position.y,
-            info.position.z,
-            info.chunk.x,
-            info.chunk.z,
-            if info.grounded { "grounded" } else { "airborne" },
-            info.loaded_chunks,
-            info.remote_players,
-            info.clock,
-            info.sun_intensity * 100.0,
-            info.selected_block,
-            if info.underwater { " underwater" } else { "" },
-        )
+    /// The window's title: the game's name and nothing else.
+    ///
+    /// It used to carry the frame rate, the player's coordinates, chunk,
+    /// clock and sun always, F3 or not -- a map with a dot on it and a
+    /// watch, in a game whose ways are found by landmarks and whose time
+    /// is read off the sky. Whoever measures has the F3 panel and its
+    /// console line.
+    pub fn title(&self) -> &'static str {
+        "Primitive"
     }
 
     /// The lines of the on-screen F3 panel.
@@ -344,10 +346,14 @@ impl DebugStats {
     /// where am I, is it running smoothly, is the world still streaming
     /// -- because those are readable even when the panel is glanced at
     /// rather than read.
-    pub fn overlay_lines(&self, info: &FrameInfo) -> Vec<String> {
+    ///
+    /// `position` is whether the player may be told where they are (see
+    /// [`may_know_position`]): without it the lines that carry coordinates
+    /// or a latitude are left out and the performance lines stay.
+    pub fn overlay_lines(&self, info: &FrameInfo, position: bool) -> Vec<String> {
         let frames = self.frame_times.len().max(1) as f32;
         let average = self.frame_times.iter().sum::<Duration>().as_secs_f32() * 1000.0 / frames;
-        vec![
+        let lines = vec![
             format!(
                 "{:.0} fps   {:.1} ms avg   p95 {:.1}   p99 {:.1}   still {:.0}%",
                 self.fps(),
@@ -470,7 +476,26 @@ impl DebugStats {
                     _ => "",
                 }
             ),
-        ]
+        ];
+        if position {
+            return lines;
+        }
+        // Index-free, so a line added above cannot shift which ones go:
+        // the three that say where -- the coordinates, the mined cell's
+        // coordinates, the latitude -- are rebuilt without it.
+        lines
+            .into_iter()
+            .filter(|line| !line.starts_with("xyz "))
+            .map(|line| {
+                if line.starts_with("health ") {
+                    format!("health {:.0}/{:.0}   carrying {}", info.health, info.max_health, info.carried)
+                } else if line.starts_with("seed ") {
+                    format!("seed {}   biome {}", info.seed, info.biome)
+                } else {
+                    line
+                }
+            })
+            .collect()
     }
 
     /// Call once per frame; only actually prints once a second when
@@ -814,7 +839,7 @@ mod tests {
         // out cannot be compared with one from another machine.
         let mut stats = DebugStats::default();
         stats.record_frame(Duration::from_millis(16));
-        let lines = stats.overlay_lines(&sample_info());
+        let lines = stats.overlay_lines(&sample_info(), true);
         let gpu_line = lines
             .iter()
             .find(|line| line.contains("gpu ") && line.contains("aniso"))
@@ -831,7 +856,7 @@ mod tests {
     fn the_panel_says_which_side_of_the_equator_the_player_is_on() {
         // On the biome's line: the biome says what is here, the latitude
         // says which way the desert and the snow are.
-        let lines = DebugStats::default().overlay_lines(&sample_info());
+        let lines = DebugStats::default().overlay_lines(&sample_info(), true);
         assert!(
             lines.iter().any(|line| line.ends_with("biome plains   lat 45N")),
             "got {lines:?}"
@@ -850,9 +875,31 @@ mod tests {
     fn the_overlay_reports_position_and_frame_rate_on_the_first_lines() {
         let mut stats = DebugStats::default();
         stats.record_frame(Duration::from_millis(16));
-        let lines = stats.overlay_lines(&sample_info());
+        let lines = stats.overlay_lines(&sample_info(), true);
         assert!(lines[0].contains("fps"), "got {:?}", lines[0]);
         assert!(lines[1].contains("1.2") && lines[1].contains("40.0"), "got {:?}", lines[1]);
+    }
+
+    #[test]
+    fn a_player_who_is_not_an_operator_is_shown_the_frame_but_not_where_they_stand() {
+        let mut info = sample_info();
+        info.mining = Some(((11, 12, 13), 0.5));
+        let lines = DebugStats::default().overlay_lines(&info, false);
+        assert!(lines.iter().any(|line| line.contains("fps")), "the frame rate went too: {lines:?}");
+        assert!(lines.iter().any(|line| line.starts_with("chunks ")), "the streaming line went too");
+        for line in &lines {
+            assert!(!line.contains("40.0") && !line.contains("xyz"), "a coordinate is still shown: {line:?}");
+            assert!(!line.contains("lat "), "the latitude is still shown: {line:?}");
+            assert!(!line.contains("11, 12, 13"), "the mined cell is a coordinate too: {line:?}");
+        }
+        assert!(lines.iter().any(|line| line.contains("biome plains")), "the biome is seen by looking");
+    }
+
+    #[test]
+    fn the_window_title_is_the_game_and_not_a_map() {
+        let title = DebugStats::default().title();
+        assert!(title.starts_with("Primitive"), "{title}");
+        assert!(!title.contains(',') && !title.contains("chunk") && !title.contains("sun"), "{title}");
     }
 
     #[test]
@@ -861,7 +908,7 @@ mod tests {
         // anything else comes out as a box.
         let mut stats = DebugStats::default();
         stats.record_frame(Duration::from_millis(16));
-        for line in stats.overlay_lines(&sample_info()) {
+        for line in stats.overlay_lines(&sample_info(), true) {
             assert!(
                 line.chars().all(|c| c.is_ascii_graphic() || c == ' '),
                 "unrenderable line: {line:?}"
@@ -872,6 +919,6 @@ mod tests {
     #[test]
     fn the_overlay_survives_a_frame_with_no_history() {
         let stats = DebugStats::default();
-        assert!(!stats.overlay_lines(&sample_info()).is_empty());
+        assert!(!stats.overlay_lines(&sample_info(), true).is_empty());
     }
 }

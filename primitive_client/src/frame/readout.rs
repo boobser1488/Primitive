@@ -230,7 +230,7 @@ pub fn gather(
     });
     if let Some(info) = info.as_ref() {
         if title_due {
-            window.set_title(&debug_stats.title(info));
+            window.set_title(debug_stats.title());
             *last_title_update = now;
             *menu_title_set = false;
         }
