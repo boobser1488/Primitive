@@ -5633,6 +5633,11 @@ impl Animals {
                 if animal.mind != Mind::Flee {
                     animal.mind = Mind::Idle;
                 }
+                // **Her young comes with her**: see `keep_young_of`.
+                let mother = tamed.then(|| (animal.young, *keep));
+                if let Some((young, mother)) = mother {
+                    self.keep_young_of(young, mother);
+                }
                 Tended::Fed { tamed, gentled }
             }
             Err(refused) => {
@@ -5647,6 +5652,32 @@ impl Animals {
                     husbandry::Refused::NotItsFood => Notice::DoesNotEatThat,
                 })
             }
+        }
+    }
+
+    /// **Her young comes with her**: the young one at the side of a mother
+    /// who has just become tame is kept as one born to her is
+    /// (`Keeping::born_to`). A young one already grown, or kept already, is
+    /// left as it is.
+    ///
+    /// A wild ewe met with a lamb at foot used to be tamed and the lamb not:
+    /// it went on running from people, and she -- who keeps to her young
+    /// before anything (`keep_family`, the last word every tick) -- stood in
+    /// the field facing wherever it had bolted to and would not follow the
+    /// grain a step. The lamb's flight was a neighbour's alarm besides, which
+    /// is what set the flock going.
+    fn keep_young_of(&mut self, young: Option<EntityId>, mother: husbandry::Keeping) {
+        let Some(young) = young.and_then(|young| self.animals.iter_mut().find(|a| a.id == young)) else {
+            return;
+        };
+        if !youth::is_young(young.growth) || young.keep.is_some_and(|k| k.tame) {
+            return;
+        }
+        young.keep = Some(husbandry::Keeping::born_to(&mother));
+        young.target = None;
+        young.threat_at = None;
+        if young.mind == Mind::Flee {
+            young.mind = Mind::Idle;
         }
     }
 
@@ -5836,6 +5867,18 @@ impl Animals {
             keep.break_in(at);
             broke = true;
         }
+        // A broken mare's foal is kept with her, as a tamed ewe's lamb is
+        // (`keep_young_of`): a foal left wild bolts from the rider and its
+        // mother stands facing where it went (`keep_family`).
+        if broke {
+            let (young, mother) = (animal.young, animal.keep);
+            if let Some(mother) = mother {
+                self.keep_young_of(young, mother);
+            }
+        }
+        let Some(animal) = self.animals.iter_mut().find(|a| a.id == id) else {
+            return Mounting::Refused(Notice::AnimalGone);
+        };
         let fettle = fettle_of(animal.keep.as_ref(), animal.gear.as_deref());
         let (x, y, z) = animal.position;
         let body = horse::Mount::standing(x, y, z, animal.yaw, fettle.most_wind);
@@ -6584,7 +6627,16 @@ fn think(
     // Only for the things that run, and only from a standing start --
     // an animal already fleeing has somewhere to be, and a boar does
     // not take its lead from other boars.
-    if !animal.fights() && animal.mind != Mind::Flee {
+    //
+    // **...and not a tame one.** What a neighbour bolts from is a person
+    // (`Neighbours::alarm` is read off animals running with a `target`), and
+    // a tame animal has nothing to fear from one. It used to go with them: a
+    // ewe fed tame and led off with grain in hand saw a wild ewe of the
+    // meadow run from her keeper, ran with it, and was re-startled by the
+    // same runner at every thought until the two were forty blocks off --
+    // a flock that empties its pen the first time a stranger's sheep goes
+    // past it.
+    if !animal.fights() && animal.mind != Mind::Flee && !animal.keep.is_some_and(|k| k.tame) {
         if let Some(heading) = seen.alarm {
             bolt(animal, world, heading, seen);
             return;
@@ -6783,7 +6835,16 @@ fn think(
     };
     let mut deferred = false;
     let mut maybe = None;
-    let from_player = running_from.or_else(|| match notice(world, animal, senses, acuity) {
+    // **A tame animal does not run from people**, whatever else set it
+    // running. A wolf puts it in `Mind::Flee`, which `tend_thought` steps
+    // aside for, and from there this is the ordinary prey's rule: without
+    // this it found the nearest person and bolted from *them* at the next
+    // thought, and the one after that, so the wolf's fright became a fright
+    // of the keeper walking up to see what happened. A wolf is still a wolf
+    // (`from_beast` below).
+    let tame = animal.keep.is_some_and(|k| k.tame);
+    let running_from = running_from.filter(|_| !tame);
+    let from_player = running_from.or_else(|| if tame { None } else { match notice(world, animal, senses, acuity) {
         Some((id, at, distance, Perception::Sure)) => Some((Some(id), at, distance)),
         // **A second maybe in a row is enough.** It looked up at the last one
         // and the thing is still there: it goes. A player who froze when the
@@ -6798,7 +6859,7 @@ fn think(
             None
         }
         _ => None,
-    });
+    } });
     match from_player {
         // It has lost you, or been lost. Either way the run is over and
         // the next one starts from scratch.
