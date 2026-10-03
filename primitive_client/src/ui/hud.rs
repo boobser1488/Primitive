@@ -118,7 +118,13 @@ const READOUT_GAP: f32 = 0.020;
 /// larger maximum no longer has spare width to run into -- the stack
 /// ends at the end of the hotbar -- so its figure is lettered smaller
 /// instead, once, against the widest string that maximum can produce.
-const READOUT_RESERVE: f32 = 0.134;
+///
+/// A thousandth wider since the font went to sixteen by sixteen: the
+/// advance is what it was, but the blank column a measurement leaves off
+/// the last letter is a new font pixel now, three fifths of an old one,
+/// so `20/20` measures 0.1223 where it measured 0.1206 -- and the room was
+/// 0.122.
+const READOUT_RESERVE: f32 = 0.135;
 
 /// Air inside a well, left and right of the figure.
 const READOUT_PAD: f32 = 0.006;

@@ -34,7 +34,7 @@
 pub const BLOCKS_TOML: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/blocks.toml"));
 
-/// The font sheet: one 6x9 cell per character, in `font::ORDER`.
+/// The font sheet: one 16x16 cell per character, in `font::ORDER`.
 ///
 /// Its own constant rather than a row of `TEXTURES`, because it is not a
 /// texture -- nothing samples it, no block names it, and it does not
@@ -43,13 +43,6 @@ pub const BLOCKS_TOML: &str =
 pub const FONT_SHEET: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../assets/fonts/primitive.png"
-));
-
-/// The display face -- the hand titles are written in (`font::display_glyph`).
-/// Compiled in for `FONT_SHEET`'s reason.
-pub const DISPLAY_SHEET: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../assets/fonts/display.png"
 ));
 
 /// Every texture, by the filename `blocks.toml` refers to it by.

@@ -93,11 +93,32 @@
 //! at all (`hud::READOUT_WELL` measures 9.63:1 against 3.4:1 for the
 //! same glyphs over stone).
 
-use crate::engine::font::{text_width, CAP_HEIGHT, GLYPH_HEIGHT, GLYPH_SPACING, GLYPH_WIDTH};
+use crate::engine::font::{text_width, ABOVE, CAP_HEIGHT, GLYPH_HEIGHT, GLYPH_SPACING, GLYPH_WIDTH};
 use crate::ui::hotbar::{HotbarVertex, UNTEXTURED};
 
 /// Height of one font pixel at scale 1.0.
-pub const PIXEL: f32 = 0.0052;
+///
+/// **Three fifths of what it was, so that text stayed the size it was.**
+/// The font went from a six-by-nine cell to sixteen by sixteen
+/// (`engine::font`), with ten pixels to the advance where there had been
+/// six. A font pixel of `0.0052 * 6 / 10` puts the advance at exactly the
+/// old 0.0312 -- so every string measures what it measured, every label
+/// that fitted its button fits it, every column of figures lines up where
+/// it did, and not one layout in the game had to be told. The capitals
+/// come out at eleven new pixels against seven old: 0.0343 against
+/// 0.0364, a sixteenth shorter, and the x-height (eight of sixteen against
+/// five of nine) a shade taller.
+///
+/// Rejected: matching the cap height instead. Every line would have been
+/// six per cent wider, and the long Russian and Polish labels are exactly
+/// the ones that were already fitted to their buttons with nothing to
+/// spare (`fitted_scale`, `BUTTON_TEXT_FLOOR`) -- six per cent is the
+/// difference between `ОДИНОЧНАЯ ИГРА` fitting and being shrunk.
+///
+/// A font pixel is now smaller than a screen pixel at the smallest sizes
+/// on a 720-line window, which the old one never was: see `hotbar.wgsl`
+/// for how a one-pixel stroke is kept from vanishing there.
+pub const PIXEL: f32 = 0.0052 * 6.0 / 10.0;
 
 /// How much of a settings row its buttons take up, measured from the
 /// right edge.
@@ -720,11 +741,14 @@ pub fn cell_inner(rect: Rect) -> Rect {
 
 /// How big one texel of the skin is on the screen.
 ///
-/// One font pixel: the stitching, the lip and the letters are then all
-/// drawn at the same size, and a screen made bigger by INTERFACE SIZE
-/// grows all three together (the whole vertex list is multiplied about
-/// the middle -- see `scale_about`).
-pub const SKIN_TEXEL: f32 = PIXEL;
+/// What a font pixel was before the font went to sixteen by sixteen
+/// (`PIXEL`): the stitching and the lip were drawn at the letters' own
+/// size then, and they keep that size -- a panel's frame is a fact about
+/// leather and stone, not about type, and three-fifths stitches would
+/// have turned every frame in the game into a dotted line. A screen made
+/// bigger by INTERFACE SIZE still grows both together (the whole vertex
+/// list is multiplied about the middle -- see `scale_about`).
+pub const SKIN_TEXEL: f32 = 0.0052;
 
 /// How much of a panel's edge its frame takes, on the screen.
 ///
@@ -1324,10 +1348,10 @@ pub fn dump_to_png(vertices: &[HotbarVertex], width: u32, height: u32, path: &st
             Some(&c) => {
                 let rows = crate::engine::font::glyph(c);
                 let cell_w = (x1 - x0).max(1) as f32 / crate::engine::font::GLYPH_WIDTH as f32;
-                let cell_h = (y1 - y0).max(1) as f32 / crate::engine::font::GLYPH_HEIGHT as f32;
-                for (row, bits) in rows.iter().enumerate() {
+                let cell_h = (y1 - y0).max(1) as f32 / crate::engine::font::CELL as f32;
+                for row in 0..crate::engine::font::CELL {
                     for column in 0..crate::engine::font::GLYPH_WIDTH {
-                        if bits & (0b100000 >> column) == 0 {
+                        if !crate::engine::font::lit(&rows, row, column) {
                             continue;
                         }
                         let px0 = x0 + (column as f32 * cell_w) as i64;
@@ -2271,28 +2295,6 @@ pub struct Painter {
     /// raises the ceiling and nothing else: at 1.0 the arithmetic is
     /// what it always was. See `Layout::content`.
     content: f32,
-    /// Which face `text` writes in. Body unless a title asked otherwise.
-    face: Face,
-}
-
-/// Which of the font's two faces a line is written in.
-///
-/// **Display is for writing that is big**: a screen's name, a panel's
-/// title, a heading -- the roles the style sheet calls `display`, `title`
-/// and `heading`. It is the hand the owner asked for, "handwritten and
-/// old" (`engine::font::DISPLAY_WIDTH`), and it is kept off everything
-/// else on purpose: at the note size on a phone a hairline cross-stroke is
-/// a missing one, and the body face is the one that was drawn to be read
-/// there.
-///
-/// A switch on the painter rather than a parameter on `text`, because
-/// `text` has forty callers and three of them write titles; the three
-/// set the face around the one line they write (`Painter::in_face`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Face {
-    #[default]
-    Body,
-    Display,
 }
 
 /// One line of text a painter drew, with the box it occupies.
@@ -2471,7 +2473,6 @@ impl Painter {
             theme: Theme::STONE.styled(),
             skin: skin(),
             content: 1.0,
-            face: Face::Body,
         }
     }
 
@@ -2494,7 +2495,6 @@ impl Painter {
             theme: Theme::STONE.styled(),
             skin: skin(),
             content: 1.0,
-            face: Face::Body,
         }
     }
 
@@ -2511,20 +2511,7 @@ impl Painter {
             theme: theme.styled(),
             skin: skin(),
             content: 1.0,
-            face: Face::Body,
         }
-    }
-
-    /// Runs `body` with text written in `face`, and puts the face back.
-    ///
-    /// Scoped rather than a setter, so a title cannot leave every line
-    /// after it in the display face because one early return skipped the
-    /// line that would have put it back.
-    pub fn in_face<R>(&mut self, face: Face, body: impl FnOnce(&mut Self) -> R) -> R {
-        let was = std::mem::replace(&mut self.face, face);
-        let out = body(self);
-        self.face = was;
-        out
     }
 
     /// The same, lettering its widgets for a screen this much bigger
@@ -3173,7 +3160,7 @@ impl Painter {
             self.rule(band.x0, band.x1, rule_y, self.theme.dark);
             return band.y0;
         };
-        self.in_face(Face::Display, |p| p.text(
+        self.text(
             title,
             at.x0,
             at.y1,
@@ -3189,7 +3176,7 @@ impl Painter {
             // been *less* readable than the ink; now that it is the
             // menu's amber, a heading can look like one.
             accent,
-        ));
+        );
         // A scored line under the title, sitting wholly inside the band.
         //
         // **Above the line the caller is given, never on it.** What this
@@ -3224,46 +3211,26 @@ impl Painter {
         }
         let px = PIXEL * scale;
         let advance = (GLYPH_WIDTH + GLYPH_SPACING) as f32 * px;
-        let (w, h) = (GLYPH_WIDTH as f32 * px, GLYPH_HEIGHT as f32 * px);
+        // The quad is the glyph's whole column of the cell: from the two
+        // rows of marks over the cap line (`font::ABOVE`) down through the
+        // descenders. `top` stays the cap line, which is what every caller
+        // has always meant by it -- the marks over `Ё` and `Ś` hang into
+        // the leading above rather than pushing the line down.
+        let (w, above, below) = (GLYPH_WIDTH as f32 * px, ABOVE as f32 * px, GLYPH_HEIGHT as f32 * px);
         let mut x = left;
-        let display = if self.face == Face::Display { self.font.display } else { None };
-        // The display cell's margin, in interface units: one display pixel,
-        // which is half a body one (`font::DISPLAY_MARGIN`).
-        let margin = px * crate::engine::font::DISPLAY_MARGIN as f32 / 2.0;
 
         for c in text.chars() {
-            // **The display face, where it is asked for and the atlas has
-            // it**: the same footprint as the body glyph, grown by the
-            // margin its lean and wander move into. The advance is the
-            // body's, so nothing measured in the body face moves.
-            if let Some((layer, u0, v0)) = display.filter(|_| c != ' ').and_then(|d| d.place(c)) {
-                let d = display.expect("placed in it");
-                let (u1, v1) = (u0 + d.u_max, v0 + d.v_max);
-                let rect = Rect::new(x - margin, top - h - margin, x + w + margin, top + margin);
-                for (position, uv) in [
-                    ([rect.x0, rect.y0], [u0, v1]),
-                    ([rect.x1, rect.y0], [u1, v1]),
-                    ([rect.x1, rect.y1], [u1, v0]),
-                    ([rect.x0, rect.y0], [u0, v1]),
-                    ([rect.x1, rect.y1], [u1, v0]),
-                    ([rect.x0, rect.y1], [u0, v0]),
-                ] {
-                    self.vertices.push(HotbarVertex { position, uv, tex_layer: layer, tint: colour });
-                }
-                x += advance;
-                continue;
-            }
             // A space has nothing lit, so drawing it is a quad that can
             // only cost bandwidth. Text is mostly spaces in a column of
             // aligned labels.
             if c != ' ' {
                 // Where the glyph sits: a layer, and a corner within it.
-                // Glyphs share a layer now -- see `FontAtlas` for why --
-                // so the quad's texture coordinates start at that corner
+                // Glyphs share a layer -- see `FontAtlas` for why -- so
+                // the quad's texture coordinates start at that corner
                 // rather than at the origin.
                 let (layer, u0, v0) = self.font.place(c);
                 let (u1, v1) = (u0 + self.font.u_max, v0 + self.font.v_max);
-                let rect = Rect::new(x, top - h, x + w, top);
+                let rect = Rect::new(x, top - below, x + w, top + above);
                 for (position, uv) in [
                     ([rect.x0, rect.y0], [u0, v1]),
                     ([rect.x1, rect.y0], [u1, v1]),

@@ -463,7 +463,7 @@ impl FormRows {
                 panel.x1 - pad,
                 field_y0 + self.field,
             );
-            let cap = widgets::PIXEL * self.label_size * 7.0;
+            let cap = widgets::cap_height(self.label_size);
             (panel.x0 + pad, field.centre_y() + cap / 2.0, field)
         } else {
             let field = Rect::new(panel.x0 + pad, field_y0, panel.x1 - pad, field_y0 + self.field);
@@ -6105,9 +6105,7 @@ impl Menu {
         let height = widgets::cell_height(scale);
         let half = widgets::ink_width(text, scale) / 2.0;
         if let Some(at) = crate::ui::style::place("title", Rect::new(x - half, y - height, x + half, y)) {
-            // In the display face -- the hand (`widgets::Face`). Measured
-            // in the body face as everything is: the two share a footprint.
-            p.in_face(widgets::Face::Display, |p| p.text_centred(text, at.centre_x(), at.y1, scale, colour));
+            p.text_centred(text, at.centre_x(), at.y1, scale, colour);
         }
     }
 
@@ -6140,10 +6138,7 @@ impl Menu {
         let subtitle = say(ctx, Msg::Subtitle);
         let heading = crate::ui::style::size(crate::ui::style::Text::Heading);
         let heading = widgets::fitted_scale(subtitle, heading, column.width, 0.7);
-        // A heading, so the hand as well.
-        p.in_face(widgets::Face::Display, |p| {
-            p.text_centred(subtitle, column.centre, 0.44, heading, widgets::ink::faded())
-        });
+        p.text_centred(subtitle, column.centre, 0.44, heading, widgets::ink::faded());
 
         // The band between the subtitle and the version line, and what
         // five buttons and four gaps come to inside it. See
@@ -8750,13 +8745,21 @@ mod tests {
         // ...and the settings, the controls and the extensions moved again,
         // alone: they are the system screens, drawn in metal now
         // (`[material] system`).
+        // **Every shape fingerprint moved, and no count and no colour
+        // did**: the font went to sixteen by sixteen (`engine::font`). A
+        // letter is still one quad, so the counts hold; it is drawn in the
+        // same ink, so the colours hold; and its quad is ten new font
+        // pixels by sixteen, reaching two rows over the cap line, where it
+        // was six old ones by nine -- the same advance to the thousandth
+        // (`widgets::PIXEL`), so every button, row and panel is exactly
+        // where it was and only the letters' own corners moved.
         const GOLDEN: &[(&str, usize, u64, u64)] = &[
         // **Shape alone, on purpose**: the column moved to the left of the
         // glass (`MenuColumn`) -- the title, the subtitle, the five buttons
         // and the version line all centred on the column's middle instead
         // of on zero. Same count and same colours: over the bare backdrop
         // the screen still wears the one flat scrim.
-        ("main", 552, 5052571951330787713, 15841197760314122907),
+        ("main", 552, 5211202709815662655, 15841197760314122907),
         // Five rows since the extensions screen got a way in, and a
         // key to the gauges under the title since a player asked what
         // the bar under the temperature was. See `Menu::gauge_legend`.
@@ -8774,7 +8777,7 @@ mod tests {
         // the key is now a colour key as well as a list of names. See
         // `gauge_legend`, and `hud::GAUGE_LEGEND` for the table both
         // halves read.
-        ("paused", 1152, 13024866501460846824, 8513047029759611839),
+        ("paused", 1152, 14836836498976436532, 8513047029759611839),
         // Shape only: the three buttons and BACK stand on columns cut from
         // the panel (see `columns`) instead of widths of their own.
         // 744 since the list grew up: RENAME and COPY fill the two
@@ -8783,7 +8786,7 @@ mod tests {
         // a seed and an age, the panel is as tall as the worlds in it
         // (rule 2 in `widgets`) with the title following it down, and an
         // unchosen world's name is written in the bright ink.
-        ("worlds", 744, 7660126314126665684, 12399996314466520663),
+        ("worlds", 744, 9474174097369742639, 12399996314466520663),
         // Two placeholders where there were none, and the seed row no
         // longer writing its fallback into the field as if it were a
         // value: the vertex count is the writing that is now there and
@@ -8815,20 +8818,20 @@ mod tests {
         // words in one did.
         // ...and the die at the end of the name box (`Action::RollName`), the
         // seed row's twin: one button more, and the box narrower.
-        ("world_form", 2022, 10095226850879878775, 870540093489248519),
+        ("world_form", 2022, 6229788948342727054, 870540093489248519),
         // The rename form: the new-world form with four rows taken out,
         // laid out by the same `FormRows` so its box dodges a phone's
         // keyboard the same way. New, so there is nothing for it to
         // have moved from.
-        ("rename_world", 786, 8079040803799444616, 5778931749966489211),
+        ("rename_world", 786, 12921102392496241355, 5778931749966489211),
         // Shape only, as the world list.
-        ("servers", 726, 10814275185546909310, 12222862724755283607),
+        ("servers", 726, 3716843901705347057, 12222862724755283607),
         // Shape only: SAVE and CANCEL on the panel's two halves.
         // A third row, on purpose: the server's own password, drawn as
         // stars (see `Menu::build_form`). The panel grew downwards by one
         // pitch and the title went up to make room; nothing else on the
         // screen changed shape.
-        ("server_form", 1230, 13843537690704586250, 16413588977031481227),
+        ("server_form", 1230, 4295255603188020245, 16413588977031481227),
         // Twenty rows since the detail-distance row was added (see
         // `Setting::LodDistance`), and once again the only thing that
         // moved is the scrollbar thumb: the same vertex count, because
@@ -8912,7 +8915,7 @@ mod tests {
         // vertices, and the tabs are a colour the screen did not have.
         // `the_desktop_settings_screen_is_laid_out_exactly_where_it_always_was`
         // says where everything went, number by number.
-        ("settings", 1914, 17416095359844062633, 14074294943751202111),
+        ("settings", 1914, 3091502173504764904, 14074294943751202111),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --
@@ -8932,18 +8935,18 @@ mod tests {
         // ...and RAISE SHIELD (`keybinds::Action::Guard`, V), one more row
         // below the fold: the count is the window's, and the scrollbar's
         // thumb shortens, which moves the shape.
-        ("controls", 1884, 3019811330946457750, 15690376298886616519),
+        ("controls", 1884, 17390779875934138558, 15690376298886616519),
         // Shape only: BACK is the middle third of the panel (`columns`).
-        ("credits", 648, 4653236891393317696, 6384021605715585251),
+        ("credits", 648, 16190351403520522078, 6384021605715585251),
         // Shape only, as the credits.
-        ("extensions", 378, 11642442880375712349, 6591037710668620099),
+        ("extensions", 378, 10804147285688997127, 6591037710668620099),
         // Colour only, here and on `failed`: `widgets::ink::danger()` is a
         // coral now, because the old red measured 1.7:1 on a menu panel.
-        ("confirm", 450, 15266355557631834072, 8920609385075100635),
+        ("confirm", 450, 9184632828895522294, 8920609385075100635),
         // ...and a tip under CANCEL (`ui::tips`), the load's one line of
         // advice.
-        ("connecting", 1926, 3029980091945766251, 11826065486339571931),
-        ("failed", 324, 9000926687394646930, 1292434957536426927),
+        ("connecting", 1926, 17927761691726161092, 11826065486339571931),
+        ("failed", 324, 4127804580090476399, 1292434957536426927),
         ];
 
         for (name, screen) in golden_screens() {
@@ -11830,7 +11833,7 @@ mod controls_list_tests {
 #[cfg(test)]
 mod controls_shots {
     use super::*;
-    use crate::engine::font::{glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
+    use crate::engine::font::{glyph, lit, CELL, GLYPH_WIDTH};
     use crate::engine::texture::{FontAtlas, GLYPHS};
     use crate::ui::hotbar::{HotbarVertex, UNTEXTURED};
 
@@ -11885,17 +11888,18 @@ mod controls_shots {
         tint: [f32; 4],
     ) {
         let (w, h) = (r.2 - r.0, r.3 - r.1);
-        for (row, bits) in glyph(c).iter().enumerate() {
+        let rows = glyph(c);
+        for row in 0..CELL {
             for column in 0..GLYPH_WIDTH {
-                if bits & (1 << (GLYPH_WIDTH - 1 - column)) == 0 {
+                if !lit(&rows, row, column) {
                     continue;
                 }
                 let px0 = r.0 + w * column as f32 / GLYPH_WIDTH as f32;
-                let py1 = r.3 - h * row as f32 / GLYPH_HEIGHT as f32;
+                let py1 = r.3 - h * row as f32 / CELL as f32;
                 fill(
                     pixels,
                     shot,
-                    (px0, py1 - h / GLYPH_HEIGHT as f32, px0 + w / GLYPH_WIDTH as f32, py1),
+                    (px0, py1 - h / CELL as f32, px0 + w / GLYPH_WIDTH as f32, py1),
                     tint,
                 );
             }

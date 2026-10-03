@@ -1011,7 +1011,10 @@ mod tests {
                 assert!(!glyphs.is_empty(), "{label} was not written");
                 let x0 = glyphs.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
                 let x1 = glyphs.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max) - PIXEL * scale;
-                let top = glyphs.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
+                // A glyph's quad reaches the two rows of capital marks over
+                // the cap line (`font::ABOVE`); the cap line is under them.
+                let top = glyphs.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max)
+                    - PIXEL * scale * crate::engine::font::ABOVE as f32;
                 let cap_centre = top - PIXEL * scale * CAP_HEIGHT as f32 / 2.0;
                 let off_x = ((x0 + x1) / 2.0 - rect.centre_x()).abs() * screen_px;
                 let off_y = (cap_centre - rect.centre_y()).abs() * screen_px;
