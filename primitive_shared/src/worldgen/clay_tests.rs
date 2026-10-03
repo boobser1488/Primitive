@@ -41,11 +41,21 @@ fn spread_chunks(gen: &WorldGen, across: i32, step: i32) -> Vec<Chunk> {
     out
 }
 
-/// How thick a bed this column carries, asked the way the generator asks.
+/// How thick a bed this world column carries, asked the way the generator
+/// asks -- of the planet's own column, which is where everything under
+/// `height_at` works (`on_planet`; the same column in a world that is not
+/// cut from a planet).
 fn bed_at(gen: &WorldGen, gx: i32, gz: i32) -> i32 {
     let height = gen.height_at(gx, gz);
-    let biome = gen.biome_from(gx, gz, height);
-    gen.clay_bed(gx, gz, height, gen.water_level_at(gx, gz), gen.uphill_at(gx, gz), biome)
+    let (px, pz) = gen.on_planet(gx, gz);
+    let biome = gen.biome_from(px, pz, height);
+    gen.clay_bed(px, pz, height, gen.water_level_at(px, pz), gen.uphill_at(gx, gz), biome)
+}
+
+/// The water standing over a world column, sea or lake.
+fn water_at(gen: &WorldGen, gx: i32, gz: i32) -> i32 {
+    let (px, pz) = gen.on_planet(gx, gz);
+    gen.water_level_at(px, pz)
 }
 
 /// The beds a column was built with -- the same call `build_column_tile`
@@ -547,11 +557,11 @@ fn fresh_water(gen: &WorldGen, reach: i32, step: i32, most: usize) -> Vec<(i32, 
     for gx in (-reach..reach).step_by(step as usize) {
         for gz in (-reach..reach).step_by(step as usize) {
             let height = gen.height_at(gx, gz);
-            let water = gen.water_level_at(gx, gz);
+            let water = water_at(gen, gx, gz);
             if height >= water {
                 continue;
             }
-            let biome = gen.biome_from(gx, gz, height);
+            let biome = gen.biome_at(gx, gz);
             if biome == Biome::Ocean || biome == Biome::IceSheet {
                 continue;
             }
@@ -563,7 +573,7 @@ fn fresh_water(gen: &WorldGen, reach: i32, step: i32, most: usize) -> Vec<(i32, 
             let dry = |dx: i32, dz: i32| {
                 (1..=40).step_by(3).any(|d| {
                     let (x, z) = (gx + dx * d, gz + dz * d);
-                    gen.height_at(x, z) >= gen.water_level_at(x, z)
+                    gen.height_at(x, z) >= water_at(gen, x, z)
                 })
             };
             if !((dry(1, 0) && dry(-1, 0)) || (dry(0, 1) && dry(0, -1))) {
@@ -584,7 +594,7 @@ fn bed_near(gen: &WorldGen, (gx, gz): (i32, i32), reach: i32) -> Option<i32> {
     for d in 1..=reach {
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
             let (x, z) = (gx + dx * d, gz + dz * d);
-            if gen.height_at(x, z) >= gen.water_level_at(x, z) && bed_at(gen, x, z) > 0 {
+            if gen.height_at(x, z) >= water_at(gen, x, z) && bed_at(gen, x, z) > 0 {
                 return Some(d);
             }
         }
