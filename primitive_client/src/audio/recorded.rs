@@ -627,7 +627,7 @@ pub fn decode(bytes: &[u8], gain: f32, device_rate: u32) -> Result<Clip, String>
     if samples.is_empty() {
         return Err("no audio in the stream".to_string());
     }
-    Ok(Clip { samples, sample_rate: rate }.resampled(device_rate))
+    Ok(Clip { samples, sample_rate: rate }.ready_for(device_rate))
 }
 
 /// Which variant plays next, given how many there are, which one played

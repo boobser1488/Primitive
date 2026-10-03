@@ -38,13 +38,20 @@ impl Clip {
         self.samples.len() as f32 / self.sample_rate.max(1) as f32
     }
 
-    /// Resamples to `rate`, linearly.
+    /// Resamples to `rate`, through the cubic in [`hermite`].
     ///
     /// Every recording is stored at the rate it was cut at (24 kHz for the
     /// newer ones, 44.1 or 48 for the older) and the device runs at
-    /// whatever it runs at, so this runs once per file at startup. Linear
-    /// interpolation is audibly imperfect on a pure tone and invisible on
-    /// foley, rain and animals, which is all there is.
+    /// whatever it runs at, so this runs once per file at startup.
+    ///
+    /// **It was linear**, on the argument that a straight line is audibly
+    /// imperfect only on a pure tone. Most of the recordings are 24 kHz
+    /// going up to 44.1 or 48, and upsampling by a straight line leaves an
+    /// image of everything above 6 kHz folded up into the octave above
+    /// it -- on rain, wind and a fire, which are nearly all treble, that
+    /// is a fizz laid over the sound. The cubic leaves a fraction of it
+    /// (see `cubic_resampling_follows_the_curve_better_than_a_straight_line`)
+    /// for a handful of multiplies, paid once, at load.
     pub fn resampled(&self, rate: u32) -> Clip {
         if rate == self.sample_rate || self.samples.is_empty() {
             return self.clone();
@@ -54,14 +61,53 @@ impl Clip {
         let mut samples = Vec::with_capacity(out_len);
         for i in 0..out_len {
             let at = i as f64 * ratio;
-            let index = at as usize;
+            let index = (at as usize).min(self.samples.len() - 1);
             let frac = (at - index as f64) as f32;
-            let a = self.samples.get(index).copied().unwrap_or(0) as f32;
-            let b = self.samples.get(index + 1).copied().unwrap_or(0) as f32;
-            samples.push((a + (b - a) * frac) as i16);
+            let value = hermite(&self.samples, index, frac);
+            samples.push(value.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16);
         }
         Clip { samples, sample_rate: rate }
     }
+
+    /// Resampled for the device, and with its two ends taken to zero.
+    ///
+    /// **Thirty-seven of the 610 recordings start away from zero** --
+    /// cut at the front of a hit, which is where a hit should be cut --
+    /// by up to 1.5% of full scale. A voice starting on that sample is a
+    /// step, and a step is a click on top of the sound. A millisecond's
+    /// ramp in is shorter than any attack the ear can hear as one, and
+    /// two out makes the same promise at the far end for a resource
+    /// pack's file, which nobody has measured.
+    pub fn ready_for(&self, rate: u32) -> Clip {
+        let mut clip = self.resampled(rate);
+        let len = clip.samples.len();
+        let fade_in = ((rate as usize) / 1000).min(len / 4).max(1);
+        let fade_out = ((rate as usize) / 500).min(len / 4).max(1);
+        for (n, sample) in clip.samples.iter_mut().take(fade_in).enumerate() {
+            *sample = (f32::from(*sample) * n as f32 / fade_in as f32) as i16;
+        }
+        for (n, sample) in clip.samples.iter_mut().rev().take(fade_out).enumerate() {
+            *sample = (f32::from(*sample) * n as f32 / fade_out as f32) as i16;
+        }
+        clip
+    }
+}
+
+/// The cubic through the four samples around `index + frac`, in the
+/// clip's own `i16` units: Catmull-Rom, the four-point Hermite every
+/// resampler that is not a filter bank uses. Off the end of the clip
+/// counts as silence, and the sample before the first repeats it -- a
+/// clip's first sample is where it starts, not a step up from zero.
+#[inline]
+pub fn hermite(samples: &[i16], index: usize, frac: f32) -> f32 {
+    let x0 = f32::from(samples[index.saturating_sub(1)]);
+    let x1 = f32::from(samples[index]);
+    let x2 = f32::from(samples.get(index + 1).copied().unwrap_or(0));
+    let x3 = f32::from(samples.get(index + 2).copied().unwrap_or(0));
+    let c1 = 0.5 * (x2 - x0);
+    let c2 = x0 - 2.5 * x1 + 2.0 * x2 - 0.5 * x3;
+    let c3 = 0.5 * (x3 - x0) + 1.5 * (x1 - x2);
+    ((c3 * frac + c2) * frac + c1) * frac + x1
 }
 
 /// The random number generator: which variant plays, how much a pitch is
@@ -138,6 +184,44 @@ mod tests {
     fn the_same_seed_gives_the_same_numbers_and_a_different_one_does_not() {
         assert_eq!(noise(7, 400), noise(7, 400), "a seeded pick has to be reproducible");
         assert_ne!(noise(7, 400), noise(8, 400));
+    }
+
+    #[test]
+    fn cubic_resampling_follows_the_curve_better_than_a_straight_line() {
+        // A 5 kHz tone cut at 24 kHz, the way most of the recordings are,
+        // played at 44.1.
+        let tone = |rate: f32, n: usize| 12_000.0 * (n as f32 * 5_000.0 / rate * std::f32::consts::TAU).sin();
+        let samples: Vec<i16> = (0..2_400).map(|n| tone(24_000.0, n) as i16).collect();
+        let clip = Clip { samples: samples.clone(), sample_rate: 24_000 };
+        let cubic = clip.resampled(44_100);
+        let ratio = 24_000.0 / 44_100.0;
+        let (mut cubic_error, mut line_error) = (0.0f64, 0.0f64);
+        for (i, got) in cubic.samples.iter().enumerate().take(4_000).skip(10) {
+            let at = i as f64 * ratio;
+            let index = at as usize;
+            let frac = (at - index as f64) as f32;
+            let line = f32::from(samples[index]) + (f32::from(samples[index + 1]) - f32::from(samples[index])) * frac;
+            let truth = tone(44_100.0, i);
+            cubic_error += f64::from(f32::from(*got) - truth).powi(2);
+            line_error += f64::from(line - truth).powi(2);
+        }
+        assert!(
+            cubic_error < line_error * 0.3,
+            "the cubic was off by {:.0} where a line was off by {:.0}",
+            cubic_error.sqrt(),
+            line_error.sqrt()
+        );
+    }
+
+    #[test]
+    fn a_clip_ready_to_play_starts_and_ends_at_silence() {
+        let clip = Clip { samples: vec![10_000; 4_410], sample_rate: 44_100 };
+        let ready = clip.ready_for(44_100);
+        assert_eq!(ready.samples[0], 0);
+        assert!(ready.samples[ready.samples.len() - 1].abs() < 300);
+        // ...and nothing in between moves by more than a ramp's step.
+        let worst = ready.samples.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap_or(0);
+        assert!(worst <= 10_000 / 44 + 1, "a ready clip still stepped by {worst}");
     }
 
     #[test]
