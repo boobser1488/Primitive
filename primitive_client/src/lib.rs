@@ -2374,6 +2374,10 @@ fn run(
                                     // world's climate until something
                                     // happened to dirty it.
                                     mesher.set_world(worldgen.clone());
+                                    // ...and the sky over it is this seed's
+                                    // (`engine::stars`), or every world
+                                    // would share the first one's stars.
+                                    graphics.set_star_seed(world_seed);
                                     sky = Sky::new(welcome.time_of_day, welcome.day_length_seconds);
                                     sky.on_time_sync(welcome.time_of_day, welcome.world_days);
                                     player = Player::new(
@@ -3651,6 +3655,10 @@ fn run(
                     // The curve of the horizon: the planet's own radius, or
                     // the stronger step's, or flat (`engine::curvature`).
                     params.curvature = settings.curvature.drop_per_square_block(worldgen.planet_size().map(|size| size.radius()));
+                    // The stars as they stand at the player's latitude, for
+                    // the same reason as the curve: only this caller knows
+                    // the planet (`engine::stars`).
+                    params.stars = sky.star_uniform(worldgen.latitude_degrees(player.position.z.floor() as i32));
                     let loading = if world_ready {
                         None
                     } else {
@@ -4646,6 +4654,9 @@ fn frame_params(
         // Flat here, and set by the one caller that knows the planet
         // (`engine::curvature`): the menu's backdrop has no world to be round.
         curvature: 0.0,
+        // The equator's sky, and set again by the caller that knows where on
+        // the planet the player stands; the menu's backdrop has no latitude.
+        stars: sky.star_uniform(None),
     }
 }
 

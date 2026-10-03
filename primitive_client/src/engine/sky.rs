@@ -466,6 +466,49 @@ impl Sky {
         [direction.x, direction.y, direction.z, self.night_floor() - 1.0]
     }
 
+    /// The direction the moon's face is lit from, as the sky shader lights
+    /// it (`moon_face::face`): leaning from the moon toward the sun, by
+    /// exactly the angle the month puts between them.
+    ///
+    /// **Not the sun's own direction, though that is where the light comes
+    /// from.** The moon rides the sun's circle, and that circle is tilted a
+    /// quarter toward the south, so the angle between the two in the sky
+    /// is not the month's angle: at the full moon it is 152 degrees, not
+    /// 180, and lit from the real sun a full moon kept a dark sliver down
+    /// one edge -- six per cent of its face, on the one night it has to be
+    /// whole. Lit from here, the share of the face that is lit is
+    /// `moon::illumination` to the pixel, and the lit side still faces the
+    /// sun.
+    pub fn moon_light(&self) -> Vec3 {
+        let to_moon = -self.moon_direction();
+        let to_sun = -self.sun_direction();
+        let elongation = primitive_shared::moon::phase(self.world_days()) * std::f32::consts::TAU;
+        let toward_sun = (to_sun - to_moon * to_sun.dot(to_moon)).normalize_or(to_moon.any_orthonormal_vector());
+        // The sine's size and not its sign: waning or waxing, the lit side
+        // is the sun's side.
+        to_moon * elongation.cos() + toward_sun * elongation.sin().abs()
+    }
+
+    /// The night sky as the sky shader reads it (`Globals::stars`): the
+    /// three rows of `stars::sky_frame` -- the first carrying tonight's
+    /// moonlight in w, which puts the faint stars and the band out -- and
+    /// `moon_light` with how much of the moon is lit.
+    ///
+    /// `latitude_degrees` is the player's (`WorldGen::latitude_degrees`);
+    /// none, as in the test world, is the equator, where the pole is on the
+    /// horizon -- the sky this game had before it had latitudes.
+    pub fn star_uniform(&self, latitude_degrees: Option<f32>) -> [[f32; 4]; 4] {
+        let frame = crate::engine::stars::sky_frame(self.time_of_day, self.world_days(), latitude_degrees.unwrap_or(0.0));
+        let (x, y, z) = (frame.row(0), frame.row(1), frame.row(2));
+        let light = self.moon_light();
+        [
+            [x.x, x.y, x.z, self.moonlight()],
+            [y.x, y.y, y.z, 0.0],
+            [z.x, z.y, z.z, 0.0],
+            [light.x, light.y, light.z, primitive_shared::moon::illumination(self.world_days())],
+        ]
+    }
+
     /// How strongly skylight is scaled right now.
     /// What the sky is doing, as the server last said.
     ///

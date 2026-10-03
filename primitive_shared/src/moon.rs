@@ -10,15 +10,22 @@
 //!
 //! ## Why the month is eight days
 //!
-//! The year is twelve days (`season`), so a real month of twenty-nine and a
-//! half would be longer than the year, and a player who plays an evening
-//! would only ever know one phase of it. A month of one day would change the
-//! moon's shape inside a single night, which is the thing being fixed. Eight
-//! turns the moon a phase every night -- full, then waning, a moonless night,
-//! then waxing -- so an evening's play sees it change and a player can plan
-//! a trip for the bright nights. It also rises later each night by an eighth
-//! of a turn, three hours, which is how a real moon is told apart from a lamp
-//! nailed to the sky.
+//! A real month of twenty-nine and a half days would be three quarters of
+//! the forty-day year (`season::YEAR_DAYS`), and a player who plays an
+//! evening would only ever know one phase of it. A month of one day would
+//! change the moon's shape inside a single night, which is the thing being
+//! fixed. Eight turns the moon a phase every night -- full, then waning, a
+//! moonless night, then waxing -- so an evening's play sees it change and a
+//! player can plan a trip for the bright nights. It also rises later each
+//! night by an eighth of a turn, three hours, which is how a real moon is
+//! told apart from a lamp nailed to the sky.
+//!
+//! **And it divides the year.** Five months to the forty days, so the moons
+//! fall on the same days of every year: the full moon of midwinter is a date
+//! a player can learn, and a calendar that drifted by a fraction of a month a
+//! year would give the year a sixth, partial month nobody could name. (This
+//! note said the year was twelve days when it was written; the year grew to
+//! forty and eight still divides it, which is why the month did not move.)
 //!
 //! Every function takes `world_time`, the world's age in days with the hour
 //! in the fraction -- `season`'s clock -- so the client and the server read
@@ -63,6 +70,13 @@ mod tests {
         // Full on the second night of a world, new on the sixth.
         assert!((phase(1.0) - 0.5).abs() < 1e-5 && illumination(1.0) > 0.999, "the full moon is not on day 1");
         assert!(illumination(5.0) < 1e-3, "the new moon is not on day 5");
+    }
+
+    #[test]
+    fn the_year_is_a_whole_number_of_months() {
+        let months = crate::season::YEAR_DAYS / CYCLE_DAYS;
+        assert!((months - months.round()).abs() < 1e-6, "a year is {months} months, so the moons drift through the calendar");
+        assert!((phase(0.0) - phase(crate::season::YEAR_DAYS)).abs() < 1e-5, "next year's moon is not this year's on the same day");
     }
 
     #[test]

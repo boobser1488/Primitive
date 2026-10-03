@@ -72,6 +72,12 @@ pub mod renderer;
 pub mod shadow;
 pub mod sway;
 pub mod sky;
+// The moon's picture and the shader's arithmetic again, for the tests: the
+// shader carries the picture packed (`MOON_ROWS` in sky.wgsl), so nothing
+// outside a test has to read it. See the module.
+#[cfg(test)]
+pub mod moon_face;
+pub mod stars;
 pub mod texture;
 pub mod water;
 
