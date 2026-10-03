@@ -117,3 +117,57 @@ fn a_finger_sized_floor_is_drawn_on_the_phone_and_not_on_the_desktop() {
     app.touch = false;
     assert_eq!(red(&mut app), 0, "the desktop has no finger floor");
 }
+
+/// The numbers after `"key": [` on a line of the dump.
+fn four_after(line: &str, key: &str) -> [f32; 4] {
+    let from = line.find(&format!("\"{key}\": [")).unwrap_or_else(|| panic!("no {key} in {line}")) + key.len() + 5;
+    let to = from + line[from..].find(']').unwrap();
+    let v: Vec<f32> = line[from..to].split(',').map(|n| n.trim().parse().unwrap()).collect();
+    [v[0], v[1], v[2], v[3]]
+}
+
+/// **The Python editor outlines what the game placed.** Every rectangle
+/// in a dumped JSON is, in pixels, the one `style::while_recording_places`
+/// answered while the screen was built -- including on a screen the frame
+/// grows (the pack) and one grown about a corner (the HUD) -- and an
+/// offset of `units_per_px` moves an element exactly one pixel, which is
+/// the sum every drag in `tools/ui_editor` is made of.
+#[test]
+fn the_dump_describes_the_rectangles_the_screen_placed_and_a_pixel_is_units_per_px() {
+    use primitive::editor_api::preview;
+    use primitive::editor_api::style::{self, Style};
+    use primitive::editor_api::Language;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    preview::wear_the_skin();
+    let (w, h) = (1920, 1080);
+    for shot in [Shot::Main, Shot::Inventory, Shot::Hud, Shot::SettingsPage(Default::default())] {
+        let sheet = Style::parse(DEFAULT_SHEET).unwrap();
+        style::publish(sheet.clone());
+        let built = preview::build(shot, Language::English, w, h, 1.0, false);
+        let json = crate::dump::describe(shot, &built, &sheet, (w, h, false), "en");
+        let lines: Vec<&str> = json.lines().filter(|l| l.contains("\"id\": ")).collect();
+        assert_eq!(lines.len(), built.places.len(), "{shot:?}: the dump lost elements");
+        for (line, placed) in lines.iter().zip(&built.places) {
+            assert!(line.contains(&format!("\"id\": \"{}\"", placed.id)), "{shot:?}: {line} is not {}", placed.id);
+            let want = crate::dump::to_px(placed.at.unwrap(), (w, h));
+            let got = four_after(line, "rect");
+            for i in 0..4 {
+                assert!((want[i] - got[i]).abs() < 0.01, "{shot:?} {}: dumped {got:?}, placed {want:?}", placed.id);
+            }
+        }
+
+        // Ten pixels right and four up, written the way the Python editor
+        // writes them, land the element ten pixels right and four up.
+        let units: f64 = json.lines().find_map(|l| l.trim().strip_prefix("\"units_per_px\": ")).unwrap().trim_end_matches(',').parse().unwrap();
+        let id = built.places[0].id.clone();
+        let before = crate::dump::to_px(built.places[0].at.unwrap(), (w, h));
+        let moved = format!("{DEFAULT_SHEET}\n[element.\"{id}\"]\noffset = [{}, {}]\n", 10.0 * units, 4.0 * units);
+        let sheet = Style::parse(&moved).unwrap();
+        style::publish(sheet.clone());
+        let built = preview::build(shot, Language::English, w, h, 1.0, false);
+        let after = crate::dump::to_px(built.places.iter().find(|p| p.id == id).unwrap().at.unwrap(), (w, h));
+        assert!((after[0] - before[0] - 10.0).abs() < 0.05, "{shot:?}: {id} moved {} px right", after[0] - before[0]);
+        assert!((before[1] - after[1] - 4.0).abs() < 0.05, "{shot:?}: {id} moved {} px up", before[1] - after[1]);
+        style::publish(Style::parse(DEFAULT_SHEET).unwrap());
+    }
+}

@@ -1,0 +1,5 @@
+# The editor's own Python, made by ui-editor.ps1 on first run: never committed.
+.venv/
+# Pictures and descriptions primitive_ui_editor --dump drew; drawn again on demand.
+.cache/
+__pycache__/
