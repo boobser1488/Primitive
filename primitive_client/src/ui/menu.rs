@@ -6122,12 +6122,10 @@ impl Menu {
         let column = MenuColumn::of(layout);
         match ctx.background {
             // The scene is the one thing behind this screen worth seeing,
-            // so only the band under the words is veiled -- at exactly the
-            // veil the whole glass used to wear, which is what keeps every
-            // word on it at the contrast
-            // `every_word_over_the_menu_scene_is_readable_at_its_worst`
-            // measured them at.
-            Backdrop::Scene(place) => column.band(p, veil_for(place)),
+            // so it is left alone right of the column, and the column
+            // stands on a solid slab of the menu's own panel -- see
+            // `MenuColumn::band` for why it is not a veil any more.
+            Backdrop::Scene(_) => column.band(p),
             // No scene: nothing to keep clear, and the flat dark the menu
             // has always been.
             Backdrop::Bare => p.scrim(MENU_SCRIM),
@@ -6793,10 +6791,11 @@ pub const CREDITS: &[(Msg, &str)] = &[
 /// screen reads as a place with a sign standing in it, which is what the
 /// live backdrop was built to be.
 ///
-/// **The band is veiled at exactly what the whole glass was**, so every
-/// word on it is as readable as the test that derived the veil measured
-/// it (`every_word_over_the_menu_scene_is_readable_at_its_worst`); nothing
-/// is written on the right to need it.
+/// **The band is a solid slab of the menu's panel** with its frame on the
+/// right (`MenuColumn::band`): every word is read against that panel, and
+/// nothing is written on the right to need anything at all. It was a veil
+/// with a soft edge until the owner asked for nothing translucent under
+/// the menu.
 ///
 /// ## The margin, and why it is a guess on a phone
 ///
@@ -6816,7 +6815,16 @@ pub const CREDITS: &[(Msg, &str)] = &[
 ///   is already seen round a centred column, dimmed rather than covered.
 /// * **A panel with a frame.** A framed box at the left reads as a dialog
 ///   that has slid off-centre; a band from the edge reads as the edge of
-///   the menu, and its soft right edge lets the scene through.
+///   the menu. The band keeps the frame on its one visible edge, and only
+///   that edge.
+/// * **A veiled band whose right edge fades into the scene**, which is what
+///   this was: the owner's words were that there should be no translucent
+///   transition under the elements. A fade is the scene and the menu both
+///   half-present in one strip, and it read as smoke rather than as a
+///   material.
+/// * **Text shadow over the bare scene, and no slab.** The title and the
+///   version line would read; the buttons would be stone slabs floating in
+///   the sky with nothing joining them into one menu.
 /// * **The column centred in the left half.** On a 22:9 phone that is a
 ///   column floating in the middle of nowhere a thumb rests; against the
 ///   edge it is where the left thumb already is.
@@ -6827,17 +6835,17 @@ struct MenuColumn {
     centre: f32,
     /// How wide the buttons are -- what the centred column always had.
     width: f32,
-    /// Where the band's solid part ends and its feather begins.
+    /// Where the slab under the column ends: its framed right edge.
     edge: f32,
+    /// The left edge of the glass, which the slab runs off.
+    glass_left: f32,
 }
 
 impl MenuColumn {
     /// Air between the left edge of the glass and the column, on a desktop.
     const MARGIN: f32 = 0.14;
-    /// Air between the column and the band's edge.
+    /// Air between the column and the slab's edge.
     const PAD: f32 = 0.10;
-    /// How far the band fades to nothing past its edge.
-    const FEATHER: f32 = 0.18;
 
     fn of(layout: widgets::Layout) -> Self {
         let margin = Self::MARGIN.max(layout.finger() * 1.5);
@@ -6850,29 +6858,40 @@ impl MenuColumn {
         let room = (layout.aspect() - margin).max(0.2);
         let width = (layout.panel_half_width(0.45) * 2.0).min(room);
         let left = -layout.aspect() + margin;
-        Self { centre: left + width / 2.0, width, edge: left + width + Self::PAD }
+        Self { centre: left + width / 2.0, width, edge: left + width + Self::PAD, glass_left: -layout.aspect() }
     }
 
-    /// The band behind the column: solid from the left edge of the glass
-    /// to `edge`, then fading out over `FEATHER` in even steps.
+    /// The slab behind the column: the menu's own panel, solid, from off
+    /// the left edge of the glass to `edge`, where its frame is the one
+    /// edge that shows.
+    ///
+    /// **Opaque and hard-edged, because the owner asked for nothing
+    /// see-through under the menu.** It was a veil at 0.85 with its right
+    /// edge fading over sixteen steps into the scene -- a soft dark smear
+    /// down the left of the glass, the one translucent transition left on
+    /// a screen otherwise made of stone and hide. The slab is the material
+    /// every other panel in the game is cut from, its frame and stitching
+    /// included (`Painter::slab`), at full alpha: the words on it are read
+    /// against the panel and nothing else, which is the contrast every menu
+    /// panel is already held to (`small_text_is_readable_against_everything_it_is_drawn_on`),
+    /// and the scene to the right of the frame is the scene, untouched.
+    ///
+    /// Bigger than the glass on three sides by a frame's width, so the
+    /// frame's top, bottom and left fall off the screen and only the right
+    /// edge -- the edge of the menu -- is drawn. That is what keeps it a
+    /// side of the screen rather than the framed box "A panel with a frame"
+    /// rejects in the type's notes.
     ///
     /// **Placed through the style sheet as `main.band`**, so the editor
     /// can widen or narrow it like any button.
-    fn band(&self, p: &mut Painter, colour: [f32; 4]) {
-        let Some(solid) = crate::ui::style::place("band", Rect::new(-8.0, -8.0, self.edge, 8.0)) else {
+    fn band(&self, p: &mut Painter) {
+        let over = widgets::PANEL_BORDER;
+        let authored = Rect::new(self.glass_left - over, -1.0 - over, self.edge, 1.0 + over);
+        let Some(slab) = crate::ui::style::place("band", authored) else {
             return;
         };
-        p.quad(solid, colour);
-        // Steps rather than a gradient: the interface has no gradient
-        // primitive, and sixteen steps of a few pixels each are below what
-        // the eye resolves as bands at any size this is drawn at.
-        const STEPS: usize = 16;
-        let step = Self::FEATHER / STEPS as f32;
-        for index in 0..STEPS {
-            let x0 = solid.x1 + step * index as f32;
-            let fade = 1.0 - (index as f32 + 0.5) / STEPS as f32;
-            p.quad(Rect::new(x0, solid.y0, x0 + step, solid.y1), [colour[0], colour[1], colour[2], colour[3] * fade]);
-        }
+        let [r, g, b, _] = p.theme().panel;
+        p.slab(slab, [r, g, b, 1.0]);
     }
 }
 
@@ -11228,6 +11247,41 @@ mod tests {
             for v in &out {
                 assert!(v.position[0] <= right_third, "something is drawn over the scene's right third at {:?}", v.position);
             }
+        }
+    }
+
+    #[test]
+    fn nothing_under_the_main_menu_over_a_scene_is_see_through() {
+        // **The owner's ask, held**: no translucent transition under the
+        // column. It used to stand on a veil at 0.85 whose right edge faded
+        // into the scene over sixteen steps; it stands on a solid slab now
+        // (`MenuColumn::band`). So on the main menu over a scene nothing is
+        // drawn part-transparent at all, and the slab reaches from off the
+        // glass's left edge to its own frame, top to bottom.
+        for layout in [
+            widgets::Layout::desktop(),
+            widgets::Layout::touch_for_screen(16.0 / 9.0, 1.5),
+            widgets::Layout::touch_for_screen(PHONE, 1.0),
+        ] {
+            let fixture = Fixture::new();
+            let mut menu = Menu::new(ServerList::default());
+            let ctx = MenuContext {
+                layout,
+                background: Backdrop::Scene(crate::logic::menu_scene::Place::Shore),
+                ..fixture.ctx()
+            };
+            let mut out = Vec::new();
+            menu.build_into(&ctx, &mut out);
+            for v in &out {
+                let alpha = v.tint[3];
+                assert!(alpha == 0.0 || alpha == 1.0, "a quad at {:?} is drawn at alpha {alpha}", v.position);
+            }
+            let column = MenuColumn::of(layout);
+            let xs = out.iter().map(|v| v.position[0]);
+            let ys = out.iter().map(|v| v.position[1]);
+            assert!(xs.clone().fold(f32::MAX, f32::min) < -layout.aspect(), "the slab stops short of the glass's left edge");
+            assert!(ys.clone().fold(f32::MAX, f32::min) < -1.0 && ys.fold(f32::MIN, f32::max) > 1.0, "the slab does not run top to bottom");
+            assert!(xs.fold(f32::MIN, f32::max) <= column.edge + 1e-5, "something is drawn past the slab's edge");
         }
     }
 
