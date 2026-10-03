@@ -31,6 +31,14 @@ pub struct InputState {
     /// left button, held, as one finger. Always false on a desktop, where the
     /// keys themselves are read.
     pub uprooting: bool,
+    /// **The use button is a tap on glass**: a press with no release ever
+    /// coming (`touch::Touch::take_place`), so `using` is never set and the
+    /// press is `use_tapped` instead. Set by the use button's own event
+    /// (`frame::events::use_button`), from the touch controls' setting.
+    pub glass: bool,
+    /// A tap of the use button on glass this frame: an edge, cleared at the
+    /// frame's end. See `glass`.
+    pub use_tapped: bool,
     /// Where a thumb is pushing, if there is a thumb.
     ///
     /// `(right, forward)`, each in -1..=1, and `None` on anything with
@@ -173,6 +181,7 @@ impl InputState {
         self.mouse_dx = 0.0;
         self.mouse_dy = 0.0;
         self.pressed_this_frame.clear();
+        self.use_tapped = false;
     }
 }
 

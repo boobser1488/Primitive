@@ -522,6 +522,26 @@ pub fn touch_to_event(
     Some(event)
 }
 
+/// **The use button's state, for what reads it as a level** -- the rod
+/// (`logic::fishing::Hold`) and the bow on a desktop (`frame::arms`).
+///
+/// **On glass a press is a tap and nothing else** (`InputState::glass`): a
+/// tap in the look area arrives as a press with no release at all
+/// (`touch::Touch::take_place`). It used to set `using` like a mouse's press,
+/// and nothing ever cleared it -- so after a phone's first tap the button was
+/// held for the rest of the session: the rod threw once and then never saw
+/// another press (no strike, no second cast), and a fish on the line was
+/// reeled without a let-up until it broke the line.
+pub fn use_button(input: &mut input::InputState, pressed: bool, in_the_world: bool, glass: bool) {
+    input.glass = glass;
+    if glass {
+        input.using = false;
+        input.use_tapped |= pressed && in_the_world;
+    } else {
+        input.using = pressed && in_the_world;
+    }
+}
+
 /// **A key, and what it is allowed to mean.**
 ///
 /// The order the tests are asked in is the whole of this function, and
@@ -1335,14 +1355,14 @@ pub fn on_mouse_button(
     // is, for `breaking`'s reason: a button released over a
     // menu must not leave the rod winding for ever.
     if button == MouseButton::Right {
-        input.using = pressed
-            && input.mouse_grabbed
+        let in_the_world = input.mouse_grabbed
             && !paused
             && !inventory_screen.open
             && !chest_screen.is_open()
             && !station_screen.is_open()
             && !journal.is_open()
             && !chat.is_typing();
+        use_button(input, pressed, in_the_world, touch_controls);
     }
     // Clicking while typing is a misclick, not a swing:
     // the cursor is loose because the chat box has it.

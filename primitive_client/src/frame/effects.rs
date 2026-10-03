@@ -333,14 +333,20 @@ pub fn line_frame(
     if !input.mouse_grabbed {
         rod_hold.cancel();
     }
-    for order in rod_hold.step(
-        dt,
-        input.using && input.mouse_grabbed,
-        holding_rod,
-        fishing_float.is_some(),
-        fighting,
-        giving_way,
-    ) {
+    // On glass the button is a tap with no release (`InputState::glass`), and
+    // the rod is played a tap at a time (`Hold::tap`).
+    let orders = if input.glass {
+        let mut orders = if input.use_tapped && input.mouse_grabbed {
+            rod_hold.tap(holding_rod, fishing_float.is_some(), fighting, giving_way)
+        } else {
+            Vec::new()
+        };
+        orders.extend(rod_hold.glass_frame(dt, holding_rod));
+        orders
+    } else {
+        rod_hold.step(dt, input.using && input.mouse_grabbed, holding_rod, fishing_float.is_some(), fighting, giving_way)
+    };
+    for order in orders {
         use logic::fishing::Order;
         let message = match order {
             Order::Cast(power) => {
