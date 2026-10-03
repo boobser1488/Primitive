@@ -19,7 +19,7 @@ pub(super) enum End {
 /// and channel already in it, as `cut_rivers` hands it over. A brook runs on
 /// down a river's valley side where the land before the river stood too high
 /// for one, and a line followed over the uncut land would stop there.
-fn ground_for(gen: &WorldGen, order: &scale::RiverOrder, gx: i32, gz: i32) -> f64 {
+pub(super) fn ground_for(gen: &WorldGen, order: &scale::RiverOrder, gx: i32, gz: i32) -> f64 {
     let mut height = gen.land_before_rivers(gx, gz).0;
     for wider in gen.river_orders().iter().take_while(|wider| wider.frequency < order.frequency) {
         let cut = gen.river(wider, gx, gz, height);
@@ -34,7 +34,9 @@ fn ground_for(gen: &WorldGen, order: &scale::RiverOrder, gx: i32, gz: i32) -> f6
 /// The line is the order's own field's zero (`river_field`), walked along its
 /// tangent a step at a time and pulled back onto the zero by Newton after
 /// every step -- the same line `WorldGen::river` cuts, before any fade.
-fn follow(gen: &WorldGen, order: &scale::RiverOrder, start: (f64, f64), way: f64, reach: f64) -> End {
+///
+/// Returns where the walk was when it ended, too.
+pub(super) fn follow_to(gen: &WorldGen, order: &scale::RiverOrder, start: (f64, f64), way: f64, reach: f64) -> (End, (f64, f64)) {
     let field = |x: f64, z: f64| gen.river_field(order, x, z);
     let d = 4.0;
     let gradient = |x: f64, z: f64| {
@@ -72,8 +74,15 @@ fn follow(gen: &WorldGen, order: &scale::RiverOrder, start: (f64, f64), way: f64
             let gx = (gen.river_field(wider, at.0 + e, at.1) - f) / e;
             let gz = (gen.river_field(wider, at.0, at.1 + e) - f) / e;
             if f.abs() / (gx * gx + gz * gz).sqrt().max(1e-12) < wider.half_width * 0.5 {
-                return End::Joins;
+                return (End::Joins, at);
             }
+        }
+        // Onto a planet's ice sheet: the river ends where the ice begins
+        // (`terrain_height` fades every channel out over the cap), and an ice
+        // sheet is where a river rises, not where it drains to. Nought on a
+        // plane, so the landforms' walks are the walks they were.
+        if gen.polar_cap(at.0.round() as i32, at.1.round() as i32) > 0.5 {
+            return (End::Source, at);
         }
         let land = ground_for(gen, order, at.0.round() as i32, at.1.round() as i32);
         // Down at the water's level: the sea, if this is the coast. Inland it
@@ -82,34 +91,52 @@ fn follow(gen: &WorldGen, order: &scale::RiverOrder, start: (f64, f64), way: f64
         if land < SEA_LEVEL as f64 + 0.5 {
             let continent = gen.continent(at.0.round() as i32, at.1.round() as i32);
             if spline(CONTINENT_SPLINE, continent) <= SEA_LEVEL as f64 + 2.5 {
-                return End::Sea;
+                return (End::Sea, at);
             }
         }
         if land > SEA_LEVEL as f64 + order.fades.0 {
-            return End::Source;
+            return (End::Source, at);
         }
         // ...and a tributary run out of the reach of what it feeds has risen.
         if gen.tributary_reach(order, at.0, at.1) <= 0.0 {
-            return End::Source;
+            return (End::Source, at);
         }
         if walked > 20.0 * step && ((at.0 - first.0).powi(2) + (at.1 - first.1).powi(2)).sqrt() < 2.0 * step {
-            return End::Ring;
+            return (End::Ring, at);
         }
     }
-    End::Far
+    (End::Far, at)
 }
 
 /// Both ends of the lines of every order that pass near a handful of points
 /// round a world's origin, counted by how they end.
 pub(super) fn river_ends(gen: &WorldGen, reach_in_spacings: f64) -> Vec<(usize, [End; 2])> {
+    river_ends_where(gen, reach_in_spacings, usize::MAX).into_iter().map(|(order, _, ends)| (order, ends.map(|(end, _)| end))).collect()
+}
+
+/// `river_ends`, with where each line was found and where each end is, of
+/// the widest `orders` orders only: a walk along a brook is the longest of
+/// the three, a step of a few blocks, and a test of the rivers alone need
+/// not pay for it.
+#[allow(clippy::type_complexity)]
+pub(super) fn river_ends_where(gen: &WorldGen, reach_in_spacings: f64, orders: usize) -> Vec<(usize, (f64, f64), [(End, (f64, f64)); 2])> {
     let origin = gen.on_planet(0, 0);
     let mut ends = Vec::new();
-    for (index, order) in gen.river_orders().iter().enumerate() {
+    for (index, order) in gen.river_orders().iter().enumerate().take(orders) {
         let spacing = 0.5 / order.frequency;
         let reach = spacing * reach_in_spacings;
         // Six places this order actually has water, found by walking out
         // from the origin along six bearings: a line followed from where no
         // channel is cut says nothing about the rivers anybody meets.
+        // **No channel's middle lies this far from the field's nought**: the
+        // middle is within half a bank's widest edge of the line, and the
+        // line is at least the field over its steepest slope away
+        // (`scale::RIVER_SLOPE_BOUND`). One sample of the field, asked first,
+        // turns away all but a few of the points a walk out passes -- the
+        // same points `river` would have found dry -- and it was nearly all
+        // of what a planet's walk cost.
+        let frequency = gen.lap().map_or(order.frequency, |lap| lap.steepest_frequency(order.frequency));
+        let far = scale::RIVER_SLOPE_BOUND * frequency * 0.5 * order.half_width * banks::WIDEST;
         for k in 0..6 {
             let angle = f64::from(k) * 1.047 + 0.3;
             let step = (order.half_width * 0.4).max(2.0);
@@ -118,19 +145,67 @@ pub(super) fn river_ends(gen: &WorldGen, reach_in_spacings: f64) -> Vec<(usize, 
                 .take_while(|&r| r < spacing * 20.0)
                 .map(|r| (f64::from(origin.0) + angle.cos() * r, f64::from(origin.1) + angle.sin() * r))
                 .find(|&(x, z)| {
+                    if gen.river_field(order, x.round(), z.round()).abs() > far {
+                        return false;
+                    }
                     let (gx, gz) = (x.round() as i32, z.round() as i32);
                     let (_, island) = gen.land_before_rivers(gx, gz);
                     // Out of the mountain belts: a great river's stretch
                     // between two ranges is a gorge lake of the range's own,
                     // and the question here is the lowland's water.
-                    !island && gen.highland(gx, gz) < 0.6 && gen.river(order, gx, gz, ground_for(gen, order, gx, gz)).channel > 0.5
+                    // ...and off a planet's ice, under which no channel is
+                    // drawn (`terrain_height`): a line followed from there is
+                    // a river nobody can find, and on the small planet the
+                    // lines round the pole close into rings under the cap.
+                    !island
+                        && gen.highland(gx, gz) < 0.6
+                        && gen.polar_cap(gx, gz) <= 0.0
+                        && gen.river(order, gx, gz, ground_for(gen, order, gx, gz)).channel > 0.5
                 });
             if let Some(start) = found {
-                ends.push((index, [follow(gen, order, start, 1.0, reach), follow(gen, order, start, -1.0, reach)]));
+                ends.push((index, start, [follow_to(gen, order, start, 1.0, reach), follow_to(gen, order, start, -1.0, reach)]));
             }
         }
     }
     ends
+}
+
+/// Walks an order's line on from a point, ignoring every end, and hands
+/// back each step's point.
+pub(super) fn line_beyond(gen: &WorldGen, order: &scale::RiverOrder, from: (f64, f64), way: f64, steps: usize) -> Vec<(f64, f64)> {
+    line_stepped(gen, order, from, way, steps, (0.02 / order.frequency).clamp(6.0, 400.0))
+}
+
+/// `line_beyond` at a step of the caller's.
+pub(super) fn line_stepped(gen: &WorldGen, order: &scale::RiverOrder, from: (f64, f64), way: f64, steps: usize, step: f64) -> Vec<(f64, f64)> {
+    let field = |x: f64, z: f64| gen.river_field(order, x, z);
+    let d = 4.0;
+    let gradient = |x: f64, z: f64| ((field(x + d, z) - field(x - d, z)) / (2.0 * d), (field(x, z + d) - field(x, z - d)) / (2.0 * d));
+    let settle = |(mut x, mut z): (f64, f64)| {
+        for _ in 0..4 {
+            let (gx, gz) = gradient(x, z);
+            let g2 = gx * gx + gz * gz;
+            if g2 <= 0.0 {
+                break;
+            }
+            let f = field(x, z);
+            x -= f * gx / g2;
+            z -= f * gz / g2;
+        }
+        (x, z)
+    };
+    let mut at = from;
+    let mut out = Vec::new();
+    // The way the walk was going at its end: the tangent's sign is whatever
+    // `follow_to` used, so decide it by which side moves away from where the
+    // walk came from -- the caller passes the same `way`.
+    for _ in 0..steps {
+        let (gx, gz) = gradient(at.0, at.1);
+        let norm = (gx * gx + gz * gz).sqrt().max(1e-12);
+        at = settle((at.0 - gz / norm * step * way, at.1 + gx / norm * step * way));
+        out.push(at);
+    }
+    out
 }
 
 #[test]

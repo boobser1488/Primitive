@@ -641,16 +641,41 @@ impl WorldGen {
         shift: f64,
         (course, phase): (f64, f64),
     ) -> f64 {
-        let frequency = order.frequency;
+        // **On a lap that folds the order, the course turns over as fast as
+        // its noise does, and the bend no faster than it was drawn.** A small
+        // lap reads every slow field at six cells a lap or faster
+        // (`planet::MIN_CELLS`), so on the small planet a great river's octaves
+        // turned over five times faster than the wave they are meant to lose
+        // to (`COURSE_WAVE`), and its bend forty times faster than
+        // `BEND_WAVELENGTHS` says at the same depth -- a slope of twenty where
+        // the argument that no course folds needs one under one. The courses
+        // closed into rings: a great river round a lowland that came back to
+        // where it started, found once the ranges stopped cutting the walk
+        // short (`ranges::water_gap`). So the wave is read at the frequency
+        // the lap reads the noise at, which keeps the small planet's great
+        // rivers as many as the noise drew them, and the bend is let down by
+        // how much faster the lap reads it (`Lap::pace`), which keeps its
+        // slope; the medium planet's great river's bend is the other field
+        // this touches.
+        //
+        // Rejected first: **the noise let down by its pace as well**, the wave
+        // left at the order's own frequency. No rings -- and one great river
+        // across the whole small planet where the noise had drawn five, and
+        // with their floodplains went a tenth of the flat land at ten degrees
+        // (`most_of_the_land_is_ground_a_field_can_be_laid_on`, 63 per cent)
+        // and the beaches at their mouths
+        // (`a_planets_coasts_are_rock_and_beach_in_measure`).
+        let reworked = super::ranges::rivers_reach_the_sea();
+        let frequency = if reworked { lap.folded(order.frequency) } else { order.frequency };
         let (x, z) = self.meandered(order, x, z, shift);
         let (sin, cos) = match self.drain.iter().find(|(known, _)| *known == course) {
             Some(&(_, turned)) => turned,
             None => (course + self.drain_turn()).sin_cos(),
         };
         let spacing = 1.0 / frequency;
-        let bend = lap.noise2(&self.warp_noise, x, z, 1.0 / (spacing * BEND_WAVELENGTHS), (shift * 2.0, -shift * 2.0))
-            * spacing
-            * BEND_DEPTH;
+        let bend_frequency = 1.0 / (spacing * BEND_WAVELENGTHS);
+        let pace = if reworked { lap.pace(bend_frequency) } else { 1.0 };
+        let bend = lap.noise2(&self.warp_noise, x, z, bend_frequency, (shift * 2.0, -shift * 2.0)) * spacing * BEND_DEPTH * pace;
         let across_x = lap.closed_wavenumber(frequency * sin);
         let x = x.rem_euclid(f64::from(lap.circumference()));
         let wave = (TAU * (across_x * x + frequency * (z * cos + bend) + phase)).sin();

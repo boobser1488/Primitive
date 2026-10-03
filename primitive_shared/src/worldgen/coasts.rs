@@ -69,7 +69,9 @@
 //! coast comes out through a gap in the cliffs, which is what an estuary in
 //! cliffs is. And the lift stands only where the land has started up out of
 //! the sea, so a river crossing a flat at the water's level, which the cut
-//! never deepened, crosses it still.
+//! deepens only to a block or two, crosses it still -- and the platform is
+//! kept off a river's line where the cut has not reached at all
+//! (`rocky_coast_height`).
 //!
 //! **And the shore itself is rock** (`WorldGen::rocky_shore`): the platform
 //! and the surf in front of it are the bare bed of the country, shingle where
@@ -147,6 +149,11 @@ const PLATFORM_LIP: f64 = 1.5;
 const FACE: f64 = 2.0;
 /// How wide one stretch of platform is before the next is a different width.
 const PLATFORM_SPACING: f64 = 90.0;
+
+/// How far either side of a river's line the platform is kept off a mouth,
+/// in the river's half widths: the channel and as much again, so the water
+/// that comes out is not met by a ledge at its edge.
+const MOUTH_REACH: f64 = 2.0;
 
 /// How far apart the corners are that the rockiness, the cliff and the
 /// platform are worked out at. See `WorldGen::coast_at`.
@@ -340,9 +347,8 @@ impl WorldGen {
         // Earth-sized planet's -- keeps its flat as a strand in front of a
         // cliff standing back where the ground begins to rise, which is a
         // raised beach under an old sea cliff; and it keeps every river that
-        // crosses the flat, which the cut never deepened there (`river` does
-        // not cut ground under half a block over the sea) and a lift would
-        // have dammed.
+        // crosses the flat, which the cut deepens there by a block or two at
+        // most (`PLANET_RIVER_SHORE`) and a lift would have dammed.
         let face = smoothstep(coast.width, coast.width + FACE, coast.distance)
             * smoothstep(SEA_LEVEL as f64 + 0.2, SEA_LEVEL as f64 + 1.2, land);
         // Out of the rivers' way, so a river comes out through the cliffs.
@@ -352,11 +358,46 @@ impl WorldGen {
         // held up to the sea's own level -- a shelf of rock awash at the foot
         // of the cliff rather than a slope of sand into the water. Not across
         // a river's mouth, which would dam it.
-        if coast.rock > 0.5 && open > 0.5 && coast.distance > -PLATFORM_LIP && coast.distance < coast.width {
+        //
+        // **...and not across one the cut never reached.** `valley` is nought
+        // where the ground was already under the water, because a river is not
+        // cut there (`PLANET_RIVER_SHORE`) -- and that is exactly the surf a
+        // platform is raised out of. So the platform stood across a mouth as a
+        // bar of rock at the sea's level, the river's water on one side and
+        // the sea's on the other: one of the two mouths in two hundred and
+        // eight that `probe_a_planets_river_mouths` found still shut once the
+        // cut ran out to the water. Asked only of a column the platform would lift.
+        if coast.rock > 0.5
+            && open > 0.5
+            && coast.distance > -PLATFORM_LIP
+            && coast.distance < coast.width
+            && !(lifted < SEA_LEVEL as f64 && self.in_a_river_mouth(gx, gz))
+        {
             lifted.max(SEA_LEVEL as f64)
         } else {
             lifted
         }
+    }
+
+    /// Whether a column lies on a river's line, within its channel and a
+    /// bank's width more, whatever the ground under it -- for the platform,
+    /// which must not close a mouth. The cull is `river`'s.
+    fn in_a_river_mouth(&self, gx: i32, gz: i32) -> bool {
+        let Some(lap) = self.lap.filter(|_| super::ranges::rivers_reach_the_sea()) else {
+            return false;
+        };
+        let (x, z) = (f64::from(gx), f64::from(gz));
+        self.river_orders().iter().any(|order| {
+            let reach = order.half_width * MOUTH_REACH;
+            let field = self.river_field(order, x, z);
+            if field.abs() > super::scale::RIVER_SLOPE_BOUND * lap.steepest_frequency(order.frequency) * reach {
+                return false;
+            }
+            let step = 12.0;
+            let (east, south) = (self.river_field(order, x + step, z), self.river_field(order, x, z + step));
+            let slope = ((east - field) / step).hypot((south - field) / step);
+            slope > f64::EPSILON && field.abs() / slope < reach && self.tributary_reach(order, x, z) > 0.0
+        })
     }
 
     /// **What a rocky shore is made of**, for a column of the beach or the

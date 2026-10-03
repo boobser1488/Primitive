@@ -511,6 +511,29 @@ const RIVER_HALF_WIDTH: f64 = 7.0;
 /// still be local.
 const RIVER_GRADIENT_STEP: f64 = 12.0;
 
+/// Over the sea's level, in blocks: the ground a river is cut into at none
+/// of its depth at the first, and all of it from the second -- every older
+/// world's, and a planet's.
+///
+/// **A planet's river is cut down through the strand to the sea.** The
+/// older fade starts half a block over the water, and ground under that
+/// rounds to the sea's own level -- dry by a block -- so a river crossing a
+/// flat at the water's edge, and every river's last few blocks where the
+/// fade had left a cut too shallow to hold water, came out against a sill of
+/// sand or rock between its channel and the sea. Measured
+/// (`probe_a_planets_river_mouths`, four seeds a size): 6 mouths shut in 206,
+/// by a sill a block or so over the water and three to a hundred and twenty
+/// blocks long. Started a block and
+/// a half under the water and full by two over it, the cut takes the
+/// channel's middle under the sea's level all the way out, and the mouth is
+/// open water.
+///
+/// The older worlds keep theirs: their ground is held to the block
+/// (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`, and the
+/// landforms' own prints).
+const RIVER_SHORE: (f64, f64) = (0.5, 4.0);
+const PLANET_RIVER_SHORE: (f64, f64) = (-1.5, 2.0);
+
 /// Side of the square each lake site is drawn in, in blocks.
 ///
 /// Lakes are placed on a jittered grid rather than found with a noise
@@ -4575,7 +4598,7 @@ impl WorldGen {
         // costs five samples of the river field to estimate its slope.
         // Skipping them where the answer is already zero is most of what
         // rivers cost across a chunk.
-        if land_height < SEA_LEVEL as f64 + 0.5 || land_height > SEA_LEVEL as f64 + order.fades.0 {
+        if land_height < SEA_LEVEL as f64 + self.river_shore().0 || land_height > SEA_LEVEL as f64 + order.fades.0 {
             return banks::RiverCut::NONE;
         }
         // Distance to the field's zero contour, in *blocks*.
@@ -4667,11 +4690,7 @@ impl WorldGen {
         let valley_across = (distance / order.valley).min(1.0);
         let valley = 1.0 - smoothstep(0.0, 1.0, valley_across);
         // Not in the sea (there is nothing to cut), and not up a hill.
-        let on_land = smoothstep(
-            SEA_LEVEL as f64 + 0.5,
-            SEA_LEVEL as f64 + 4.0,
-            land_height,
-        );
+        let on_land = self.river_on_land(land_height);
         // A long fade rather than a short one: where a river runs out of
         // low country it should shallow out over a stretch, not stop.
         // Scaled with the relief, from 34 and 10: river country is the
@@ -4686,6 +4705,23 @@ impl WorldGen {
         let mask = on_land * lowland;
         let mask = if order.feeds.is_some() { mask * feeding } else { mask };
         banks::RiverCut { channel: channel * mask, valley: valley * mask, mask, bank }
+    }
+
+    /// Where a river's cut fades out toward the sea, over the sea's level.
+    /// See `PLANET_RIVER_SHORE`.
+    fn river_shore(&self) -> (f64, f64) {
+        if self.lap.is_some() && ranges::rivers_reach_the_sea() {
+            PLANET_RIVER_SHORE
+        } else {
+            RIVER_SHORE
+        }
+    }
+
+    /// How much of a river's cut the ground at this height takes for being
+    /// near the sea, 0 .. 1. See `river_shore`.
+    fn river_on_land(&self, height: f64) -> f64 {
+        let (from, to) = self.river_shore();
+        smoothstep(SEA_LEVEL as f64 + from, SEA_LEVEL as f64 + to, height)
     }
 
     /// The height of the ground at a column of *this world*. See
@@ -4858,7 +4894,7 @@ impl WorldGen {
         // **A planet's ranges** (`ranges`), and nothing in any other world:
         // the chains the relief stands in, and how much of their massif and
         // their foothills a column is in.
-        let ranged = self.planet_ranges(gx, gz, highland);
+        let ranged = self.planet_ranges(gx, gz, highland, land);
         // On a planet the young ground is the ranges' own, and only a share
         // of the erosion field's patches -- which turned the crease field on
         // all over the land, and were the hills everywhere. See `ranges`.
@@ -4894,7 +4930,10 @@ impl WorldGen {
         // same ridge field -- so a high range is taller and exactly as far
         // between its ridges, which is what keeps its slopes a real range's.
         let relief = match ranged {
-            Some(r) => (r.height + self.belt_uplift(highland)) * land,
+            // The belt's uplift let down through a river's gap with the
+            // ranges on it (`ranges::water_gap`): a gap floor standing on a
+            // belt thirty blocks up is a channel cut half the way down.
+            Some(r) => (r.height + self.belt_uplift(highland) * (1.0 - r.gap)) * land,
             None => self.ridges(gx, gz).powi(2) * self.relief_amplitude(highland) * land * unworn,
         };
 
@@ -5115,7 +5154,7 @@ impl WorldGen {
         for order in self.river_orders() {
             let cut = self.river(order, gx, gz, height);
             if cut.valley > 0.0 {
-                let on_land = smoothstep(SEA_LEVEL as f64 + 0.5, SEA_LEVEL as f64 + 4.0, height);
+                let on_land = self.river_on_land(height);
                 valley = valley.max((cut.valley / on_land.max(1e-3)).min(1.0));
             }
             height = self.cut_order(order, gx, gz, height, &cut);

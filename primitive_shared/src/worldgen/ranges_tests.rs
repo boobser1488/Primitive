@@ -109,6 +109,139 @@ fn slope16(gen: &WorldGen, gx: i32, gz: i32) -> f64 {
     f64::from(along.max(across)) / 16.0
 }
 
+/// The ground round a world column as a picture, `side` blocks a side at
+/// `step` blocks a pixel: the height in colour -- water blue, lowland green,
+/// upland brown, the heights grey and white -- under a light from the
+/// north-west.
+fn relief_picture(gen: &WorldGen, (cx, cz): (i32, i32), side: i32, step: i32) -> image::RgbImage {
+    let n = (side / step) as usize;
+    let mut heights = vec![0i32; (n + 1) * (n + 1)];
+    let mut water = vec![false; (n + 1) * (n + 1)];
+    for j in 0..=n {
+        for i in 0..=n {
+            let (gx, gz) = (cx - side / 2 + i as i32 * step, cz - side / 2 + j as i32 * step);
+            let h = gen.height_at(gx, gz);
+            heights[j * (n + 1) + i] = h;
+            water[j * (n + 1) + i] = h < gen.water_level_at(gx, gz);
+        }
+    }
+    let mut picture = image::RgbImage::new(n as u32, n as u32);
+    for j in 0..n {
+        for i in 0..n {
+            let h = heights[j * (n + 1) + i];
+            let dx = f64::from(heights[j * (n + 1) + i + 1] - h) / f64::from(step);
+            let dz = f64::from(heights[(j + 1) * (n + 1) + i] - h) / f64::from(step);
+            // A light from the north-west and above.
+            let shade = (0.75 - 0.9 * (dx * 0.7 + dz * 0.7)).clamp(0.25, 1.25);
+            let over = f64::from(h - SEA_LEVEL);
+            let [r, g, b] = if water[j * (n + 1) + i] {
+                [60.0, 100.0, 170.0]
+            } else if over < 30.0 {
+                let t = over / 30.0;
+                [90.0 + 60.0 * t, 150.0 - 10.0 * t, 70.0]
+            } else if over < 80.0 {
+                let t = (over - 30.0) / 50.0;
+                [150.0 - 20.0 * t, 140.0 - 30.0 * t, 70.0 + 30.0 * t]
+            } else {
+                let t = ((over - 80.0) / 80.0).min(1.0);
+                [130.0 + 110.0 * t, 110.0 + 130.0 * t, 100.0 + 140.0 * t]
+            };
+            let c = |v: f64| (v * shade).clamp(0.0, 255.0) as u8;
+            picture.put_pixel(i as u32, j as u32, image::Rgb([c(r), c(g), c(b)]));
+        }
+    }
+    picture
+}
+
+/// **Rivers through the ranges and out to the sea, photographed**: on the
+/// Earth-sized planet of seed 1337, the first place a river and the first a
+/// great river cross where a range stands (`water_gap`), and the first three
+/// mouths the walks of `a_planets_rivers_run_out_to_the_sea_on_every_size_of_planet`
+/// reach, a rocky one first if there is one -- each a relief map
+/// (`relief_picture`). The before is the same binary with
+/// `PRIMITIVE_PLANET_RIVERS=0`; the places are found the same way in both,
+/// off the rivers' lines and the ranges before any gap, which the switch does
+/// not move -- or pinned with `PRIMITIVE_RIVER_SPOTS=<x>,<z>;...`, as the after
+/// prints them.
+///
+/// ```text
+/// PRIMITIVE_PROBE_DIR=<dir> PRIMITIVE_PROBE_TAG=after \
+///   cargo test --release -p primitive_shared --lib -- --ignored --nocapture probe_rivers_through_ranges_and_out_to_sea
+/// ```
+#[test]
+#[ignore = "a picture: run it in release"]
+fn probe_rivers_through_ranges_and_out_to_sea() {
+    use super::landforms_tests::{line_stepped, river_ends_where, End};
+    let gen = planet(1337, PlanetSize::Earth);
+    let lap = gen.lap().expect("a planet");
+    let pinned: Option<Vec<(String, (i32, i32))>> = std::env::var("PRIMITIVE_RIVER_SPOTS").ok().map(|spots| {
+        spots
+            .split(';')
+            .filter_map(|spot| {
+                let (name, at) = spot.split_once('=')?;
+                let (x, z) = at.split_once(',')?;
+                Some((name.trim().to_string(), (x.trim().parse().ok()?, z.trim().parse().ok()?)))
+            })
+            .collect()
+    });
+    let spots = pinned.unwrap_or_else(|| {
+        let walks = river_ends_where(&gen, 30.0, 2);
+        let mut spots = Vec::new();
+        // A gap: along each order's lines from where they were found, the
+        // first place the line crosses a range standing a hundred over the
+        // country before any gap -- on land, and across it: a run of such
+        // ground two to ten steps long, not a line laid along a crest.
+        for (want, name) in [(1usize, "gorge-river"), (0, "gap-great-river")] {
+            let order = &gen.river_orders()[want];
+            let high = |p: &(f64, f64)| {
+                let (gx, gz) = (p.0.round() as i32, p.1.round() as i32);
+                let highland = gen.highland(gx, gz);
+                let country = gen.slow_field(gx, gz, super::scale::SLOW_RANGES);
+                gen.land_before_rivers(gx, gz).0 > f64::from(SEA_LEVEL) + 3.0 && gen.ranges(lap, gx, gz, country, highland).height > 100.0
+            };
+            let found = walks.iter().filter(|(index, _, _)| *index == want).find_map(|(_, start, _)| {
+                [1.0, -1.0].into_iter().find_map(|way| {
+                    let line = line_stepped(&gen, order, *start, way, 4_000, 60.0);
+                    let flags: Vec<bool> = line.iter().map(high).collect();
+                    let mut i = 0;
+                    while i < flags.len() {
+                        let run = flags[i..].iter().take_while(|&&f| f).count();
+                        if (2..=10).contains(&run) {
+                            return Some(line[i + run / 2]);
+                        }
+                        i += run.max(1);
+                    }
+                    None
+                })
+            });
+            if let Some(p) = found {
+                spots.push((name.to_string(), gen.wrap_off_planet(p.0.round() as i32, p.1.round() as i32)));
+            }
+        }
+        // Mouths, a rocky one first.
+        let mut mouths: Vec<(bool, (i32, i32))> = walks
+            .iter()
+            .flat_map(|(_, _, ends)| ends.iter().filter(|(end, _)| *end == End::Sea).map(|(_, at)| (at.0.round() as i32, at.1.round() as i32)))
+            .map(|(px, pz)| (gen.coast_at(px, pz).rock > 0.5, gen.wrap_off_planet(px, pz)))
+            .collect();
+        mouths.sort_by_key(|(rocky, _)| !rocky);
+        for (k, (rocky, at)) in mouths.into_iter().take(3).enumerate() {
+            spots.push((format!("mouth-{k}{}", if rocky { "-rocky" } else { "" }), at));
+        }
+        spots
+    });
+    println!(
+        "[probe] PRIMITIVE_RIVER_SPOTS=\"{}\"",
+        spots.iter().map(|(name, (x, z))| format!("{name}={x},{z}")).collect::<Vec<_>>().join(";")
+    );
+    for (name, at) in spots {
+        let (side, step) = if name.starts_with("mouth") { (768, 1) } else { (2_048, 2) };
+        let path = probe_out(&format!("rivers-{name}"));
+        relief_picture(&gen, at, side, step).save(&path).expect("write png");
+        println!("[probe] {}", path.display());
+    }
+}
+
 /// **A map of the ground round a new player's landing, four kilometres a
 /// side**: the height in colour -- water blue, lowland green, upland brown,
 /// the heights grey and white -- under a light from the north-west, two
@@ -139,44 +272,7 @@ fn probe_a_relief_map() {
     println!("[probe] the range country at {},{}", crest.0, crest.1);
     for (seed, size, (cx, cz)) in [(1337u32, PlanetSize::Earth, (0, 0)), (1337, PlanetSize::Earth, crest)] {
         let gen = planet(seed, size);
-        const SIDE: i32 = 4_096;
-        const STEP: i32 = 2;
-        let n = (SIDE / STEP) as usize;
-        let mut heights = vec![0i32; (n + 1) * (n + 1)];
-        let mut water = vec![false; (n + 1) * (n + 1)];
-        for j in 0..=n {
-            for i in 0..=n {
-                let (gx, gz) = (cx - SIDE / 2 + i as i32 * STEP, cz - SIDE / 2 + j as i32 * STEP);
-                let h = gen.height_at(gx, gz);
-                heights[j * (n + 1) + i] = h;
-                water[j * (n + 1) + i] = h < gen.water_level_at(gx, gz);
-            }
-        }
-        let mut picture = image::RgbImage::new(n as u32, n as u32);
-        for j in 0..n {
-            for i in 0..n {
-                let h = heights[j * (n + 1) + i];
-                let dx = f64::from(heights[j * (n + 1) + i + 1] - h) / f64::from(STEP);
-                let dz = f64::from(heights[(j + 1) * (n + 1) + i] - h) / f64::from(STEP);
-                // A light from the north-west and above.
-                let shade = (0.75 - 0.9 * (dx * 0.7 + dz * 0.7)).clamp(0.25, 1.25);
-                let over = f64::from(h - SEA_LEVEL);
-                let [r, g, b] = if water[j * (n + 1) + i] {
-                    [60.0, 100.0, 170.0]
-                } else if over < 30.0 {
-                    let t = over / 30.0;
-                    [90.0 + 60.0 * t, 150.0 - 10.0 * t, 70.0]
-                } else if over < 80.0 {
-                    let t = (over - 30.0) / 50.0;
-                    [150.0 - 20.0 * t, 140.0 - 30.0 * t, 70.0 + 30.0 * t]
-                } else {
-                    let t = ((over - 80.0) / 80.0).min(1.0);
-                    [130.0 + 110.0 * t, 110.0 + 130.0 * t, 100.0 + 140.0 * t]
-                };
-                let c = |v: f64| (v * shade).clamp(0.0, 255.0) as u8;
-                picture.put_pixel(i as u32, j as u32, image::Rgb([c(r), c(g), c(b)]));
-            }
-        }
+        let picture = relief_picture(&gen, (cx, cz), 4_096, 2);
         let path = probe_out(&format!("relief-{seed}-{cx}_{cz}"));
         picture.save(&path).expect("write png");
         println!("[probe] {}", path.display());
