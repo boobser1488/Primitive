@@ -951,19 +951,19 @@ pub fn health_bar_in(
     // **Or the state, in a word**, which is what the game says unless the
     // numbers were asked for (`ui::words`): "20/20" is a gauge on a
     // machine, and a body knows it is hurt, not that it has fourteen
-    // points of twenty. Fitted against the longest of the four words in
-    // this language, so the well's writing does not change size as the
-    // state does.
+    // points of twenty. The short forms (`words::health_short`), no wider
+    // than the figure was, and fitted against the longest of the four in
+    // this language so the writing does not change size as the state does.
     let maximum = max.round() as i32;
     match words {
         Some(language) => {
             use crate::ui::lang::Msg;
-            let widest = [Msg::StateWhole, Msg::StateHurt, Msg::StateBadlyHurt, Msg::StateDying]
+            let widest = [Msg::HudWhole, Msg::HudHurt, Msg::HudBadlyHurt, Msg::HudDying]
                 .into_iter()
                 .map(|msg| language.text(msg))
                 .max_by_key(|text| text.chars().count())
                 .unwrap_or("");
-            let label = language.text(crate::ui::words::health(current / max));
+            let label = language.text(crate::ui::words::health_short(current / max));
             readout(painter, track, HEALTH_TEXT_SCALE, widest, label);
         }
         None => {

@@ -680,6 +680,12 @@ pub enum Msg {
     ChanceLuck,
     ChanceUnlikely,
     DetailedNumbers,
+    /// The health state as the HUD's well writes it: the body page's four
+    /// words cut to what fits where "20/20" stood (`ui::words::health_short`).
+    HudWhole,
+    HudHurt,
+    HudBadlyHurt,
+    HudDying,
     /// The line under a torch in the pack: which wad it has. See
     /// `types::TARRED`.
     TorchFibre,
@@ -1754,6 +1760,10 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ChanceLuck, en: "down to luck", simple: "may fail", ru: "как повезёт", pl: "jak szczęście dopisze" },
     Line { msg: Msg::ChanceUnlikely, en: "unlikely", simple: "likely fails", ru: "вряд ли", pl: "raczej nie wyjdzie" },
     Line { msg: Msg::DetailedNumbers, en: "DETAILED NUMBERS", simple: "SHOW NUMBERS", ru: "ПОДРОБНЫЕ ЦИФРЫ", pl: "DOKŁADNE LICZBY" },
+    Line { msg: Msg::HudWhole, en: "fine", simple: "fine", ru: "цел", pl: "cały" },
+    Line { msg: Msg::HudHurt, en: "hurt", simple: "hurt", ru: "ранен", pl: "ranny" },
+    Line { msg: Msg::HudBadlyHurt, en: "bad", simple: "bad", ru: "тяжко", pl: "źle" },
+    Line { msg: Msg::HudDying, en: "dying", simple: "dying", ru: "гибну", pl: "ginę" },
     Line { msg: Msg::TorchFibre, en: "a twist of grass: two minutes, dim, drowns in rain", simple: "grass wad: burns a short time, rain puts it out", ru: "пучок травы: пара минут, тускло, гаснет под дождём", pl: "wiecheć trawy: dwie minuty, słabo, gaśnie w deszczu" },
     Line { msg: Msg::TorchTarred, en: "tarred: burns an evening, sheds rain, hangs on a wall", simple: "fat or tar wad: burns long, can go on a wall", ru: "просмолён: горит весь вечер, не боится дождя, вешается на стену", pl: "smołowana: płonie cały wieczór, nie boi się deszczu, wisi na ścianie" },
     Line { msg: Msg::VitalHealth,  en: "health",       simple: "how hurt",   ru: "здоровье", pl: "zdrowie" },

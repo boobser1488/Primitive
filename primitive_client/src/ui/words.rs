@@ -41,6 +41,22 @@ pub fn health(fraction: f32) -> Msg {
     }
 }
 
+/// The same four states, in the words the HUD's health well has room for.
+///
+/// **Short forms, because the well is where "20/20" stood**: five letters
+/// at the size the figure was drawn at. The body page's words ("тяжело
+/// ранен", "при смерти") fitted into it came out at a third of the size --
+/// a pixel of the font to a pixel of the screen, which is a smudge -- so
+/// the HUD says the same state in the shortest word that still says it.
+pub fn health_short(fraction: f32) -> Msg {
+    match health(fraction) {
+        Msg::StateWhole => Msg::HudWhole,
+        Msg::StateHurt => Msg::HudHurt,
+        Msg::StateBadlyHurt => Msg::HudBadlyHurt,
+        _ => Msg::HudDying,
+    }
+}
+
 /// The stomach, from the nourishment bar: fed, hungry, weak with hunger.
 ///
 /// Weak only at empty, because that is where the body starts to pay
@@ -237,6 +253,10 @@ pub const VITAL_WORDS: &[Msg] = &[
 /// row.
 #[cfg(test)]
 pub const OTHER_WORDS: &[Msg] = &[
+    Msg::HudWhole,
+    Msg::HudHurt,
+    Msg::HudBadlyHurt,
+    Msg::HudDying,
     Msg::LoadLight,
     Msg::LoadHeavy,
     Msg::LoadVeryHeavy,
@@ -311,6 +331,21 @@ mod tests {
         for (at, line) in changes.iter().zip(lines) {
             assert!((at - line - 0.1).abs() < 1e-3, "the word changed at {at} kg, not past {line}");
         }
+    }
+
+    #[test]
+    fn the_huds_health_word_is_no_wider_than_the_figure_it_replaced() {
+        // "20/20" is five letters, and the well is fitted to it; a longer
+        // word is drawn smaller than the figure was, and a third of the
+        // size is a smudge.
+        for language in Language::ALL {
+            for msg in [Msg::HudWhole, Msg::HudHurt, Msg::HudBadlyHurt, Msg::HudDying] {
+                let text = language.text(msg);
+                assert!(text.chars().count() <= 5, "{msg:?} in {language:?} is {text:?}, wider than \"20/20\"");
+            }
+        }
+        assert_eq!(health_short(1.0), Msg::HudWhole);
+        assert_eq!(health_short(0.05), Msg::HudDying);
     }
 
     #[test]

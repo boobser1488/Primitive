@@ -427,7 +427,6 @@ fn tint(block: BlockId, lead: bool) -> [f32; 4] {
 
 /// The right-hand pane: one recipe, read out in full.
 #[allow(clippy::too_many_arguments)] // a page, its pictures, a pack, the knowledge, a row, a place, a language
-#[allow(clippy::too_many_arguments)]
 fn read_out(
     p: &mut Painter,
     layers: &FaceLayers,
