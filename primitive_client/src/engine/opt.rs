@@ -48,6 +48,7 @@
 //! | `PRIMITIVE_OPT_BLOCK_SHADE=1` | the blocks' own shade on (or `=0` off) whatever the settings say |
 //! | `PRIMITIVE_OPT_GROUND=1` | the ground's own large-scale variation on (or `=0` off) whatever the settings say |
 //! | `PRIMITIVE_OPT_GRADE=0` | the colour grade and the fog's new colour off, for the "before" of a before-and-after |
+//! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //!
 //! The last three change nothing about how the game draws -- they are the
 //! three settings the frame is most sensitive to, made reachable without a
@@ -531,6 +532,18 @@ pub fn lod_distance(setting: i32) -> i32 {
     }
 }
 
+/// How far out a see-through crown keeps its inside, in chunks, given the
+/// line the game draws at (`lod::CROWN_INSIDES_CHUNKS`).
+///
+/// **The before of a before-and-after on one build**: `=1000` keeps every
+/// see-through crown's inside to the edge of the world, which is the frame
+/// the ULTRA step drew before the line. Read once, because the mesher asks
+/// it of every chunk it dispatches.
+pub fn crown_insides(line: i32) -> i32 {
+    static OVERRIDE: OnceLock<Option<i32>> = OnceLock::new();
+    OVERRIDE.get_or_init(|| number("PRIMITIVE_OPT_CROWN_INSIDES")).unwrap_or(line)
+}
+
 /// The render distance, in chunks, given what the settings say.
 ///
 /// **The other way to send fewer triangles, and the device has to say
@@ -813,6 +826,9 @@ pub fn announce() {
     }
     if view_distance(i32::MIN) != i32::MIN {
         on.push(format!("view {} chunks", view_distance(i32::MIN)));
+    }
+    if crown_insides(i32::MIN) != i32::MIN {
+        on.push(format!("crown insides {} chunks", crown_insides(i32::MIN)));
     }
     for (set, name) in [
         (no_texture(), "no-texture"),

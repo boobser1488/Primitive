@@ -1450,8 +1450,11 @@ fn face_visible(
     //
     // Only in a coarse chunk or past the see-through canopy line -- the
     // two places the canopy is drawn solid, where there is no hole in a
-    // leaf to look into a crown through. With both settings at their
-    // "everywhere" ends nothing here changes at all.
+    // leaf to look into a crown through -- and, third, past
+    // `lod::CROWN_INSIDES_CHUNKS` in a see-through chunk, where the holes
+    // are still cut but are under a pixel and averaged shut by the mips, so
+    // no line of sight reaches the inside either. That third place is what
+    // ULTRA's "see-through everywhere" paid most of its cut-out pass for.
     if shell_crowns && leaves_against_leaves {
         return false;
     }
@@ -1879,6 +1882,12 @@ pub struct Neighbourhood {
     /// after `fill` by the dispatch, cleared by `fill` -- so, like the
     /// stones, a snapshot nobody told draws the canopy see-through.
     leaves_solid: bool,
+    /// Whether this chunk's see-through crowns are built without their
+    /// insides: cut out like any see-through crown, with only the faces
+    /// toward something that is not a leaf (`lod::crowns_keep_insides_at`).
+    /// Set after `fill` by the dispatch, cleared by `fill`, like
+    /// `leaves_solid` -- a snapshot nobody told keeps the insides.
+    hollow_crowns: bool,
     /// How thick the turf's own blades are drawn in this chunk
     /// (`engine::meadow`), or `Off` past the player's blade line. Set after
     /// `fill` by the dispatch, which knows the distance
@@ -2608,6 +2617,13 @@ impl Neighbourhood {
         self.leaves_solid = solid;
     }
 
+    /// Builds this chunk's see-through crowns without their insides, for a
+    /// chunk past `lod::CROWN_INSIDES_CHUNKS`. The leaves are still cut out:
+    /// this takes away geometry, not holes.
+    pub fn hollow_crowns(&mut self, hollow: bool) {
+        self.hollow_crowns = hollow;
+    }
+
     /// Lays the turf's own blades over this chunk at `density`, or none. See
     /// `meadow::meshes_blades_at` for which chunks.
     pub fn grow_blades(&mut self, density: crate::engine::meadow::Density) {
@@ -2715,6 +2731,7 @@ impl Default for Neighbourhood {
             swung_lids: Vec::new(),
             stone_detail: crate::engine::lod::StoneDetail::Full,
             leaves_solid: false,
+            hollow_crowns: false,
             meadow: crate::engine::meadow::Density::Off,
             season: None,
         }
@@ -2776,8 +2793,9 @@ impl Neighbourhood {
         // ...and a far chunk's flat stones do not follow the snapshot to a
         // near one.
         self.stone_detail = crate::engine::lod::StoneDetail::Full;
-        // ...nor its solid crowns.
+        // ...nor its solid crowns, nor its hollow ones.
         self.leaves_solid = false;
+        self.hollow_crowns = false;
         // ...nor a near chunk's blades, nor the season it was told.
         self.meadow = crate::engine::meadow::Density::Off;
         self.season = None;
@@ -3330,8 +3348,10 @@ pub fn build_mesh(
         cache.stone_detail
     };
     // A crown's inside, or only its outside: see `face_visible` and
-    // `MeshBuffers::leaves_solid`.
-    let shell_crowns = coarse || cache.leaves_solid;
+    // `MeshBuffers::leaves_solid`. A hollow crown is the outside alone and
+    // still cut out (`lod::crowns_keep_insides_at`), so it joins the rule
+    // here and nowhere else -- `leaves_solid` above is what decides the pass.
+    let shell_crowns = coarse || cache.leaves_solid || cache.hollow_crowns;
     // The turf's own blades, never in a coarse chunk: a coarse chunk is
     // a stand-in for ground a long way off, where a blade is not a pixel.
     let blades = !coarse && cache.meadow != crate::engine::meadow::Density::Off;
@@ -17084,6 +17104,80 @@ mod plant_tests {
                 "the solid crown lost its wall at {axis} = {wall}"
             );
         }
+    }
+
+    #[test]
+    fn a_hollow_crown_is_still_cut_out_and_keeps_every_face_toward_the_air() {
+        // **Past `lod::CROWN_INSIDES_CHUNKS` a see-through crown loses its
+        // inside and nothing else.** The faces between two of its own leaf
+        // cells go -- 42% of a canopy's triangles, and ULTRA drew them to the
+        // edge of the world through a pass that pays per triangle -- while
+        // the leaves stay in the cut-out range (a crown that said it was
+        // solid would lose its holes and its ragged silhouette) and every
+        // face that looks at air is still there, all of its area: a missing
+        // one is a hole in the canopy with the sky behind it.
+        let inside = |v: i32, lo: i32, hi: i32| (lo..hi).contains(&v);
+        let crown = |x: i32, y: i32, z: i32| {
+            if inside(x, 2, 6) && inside(y, 10, 14) && inside(z, 2, 6) {
+                BLOCK_LEAVES
+            } else {
+                BLOCK_AIR
+            }
+        };
+        let full = mesh_of(&cache_of(crown));
+        let mut cache = cache_of(crown);
+        cache.hollow_crowns(true);
+        let hollow = mesh_of(&cache);
+        assert!(!hollow.leaves_solid, "a hollow crown said it was solid, and would lose its holes");
+
+        let leaf_quads = |mesh: &MeshBuffers| {
+            mesh.indices[mesh.solid_index_count as usize..mesh.leaf_end as usize].chunks(6).map(|q| q.to_vec()).collect::<Vec<_>>()
+        };
+        // The area a mesh's leaf quads cover on one wall of the crown, in
+        // square blocks: four by four, whole, or the canopy has a hole.
+        let area_on = |mesh: &MeshBuffers, axis: usize, wall: f32| -> f32 {
+            leaf_quads(mesh)
+                .iter()
+                .filter(|q| q.iter().all(|&i| (mesh.vertices[i as usize].position[axis] - wall).abs() < 0.01))
+                .map(|q| {
+                    let corners: Vec<[f32; 3]> = q.iter().map(|&i| mesh.vertices[i as usize].position).collect();
+                    let span = |a: usize| {
+                        let (lo, hi) = corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c[a]), hi.max(c[a])));
+                        hi - lo
+                    };
+                    let (u, v) = match axis {
+                        0 => (1, 2),
+                        1 => (0, 2),
+                        _ => (0, 1),
+                    };
+                    span(u) * span(v)
+                })
+                .sum()
+        };
+        for (axis, wall) in [(0, 2.0), (0, 6.0), (1, 10.0), (1, 14.0), (2, 2.0), (2, 6.0)] {
+            assert!(
+                (area_on(&hollow, axis, wall) - 16.0).abs() < 0.01,
+                "the hollow crown's wall at {axis} = {wall} covers {} of 16 square blocks",
+                area_on(&hollow, axis, wall)
+            );
+        }
+        let on_wall = |mesh: &MeshBuffers, quad: &[u32]| {
+            (0..3).any(|axis| {
+                let (lo, hi) = if axis == 1 { (10.0, 14.0) } else { (2.0, 6.0) };
+                [lo, hi].iter().any(|wall: &f32| quad.iter().all(|&i| (mesh.vertices[i as usize].position[axis] - wall).abs() < 0.01))
+            })
+        };
+        assert!(
+            leaf_quads(&full).iter().any(|q| !on_wall(&full, q)),
+            "the crown nobody told has no inside to lose, so this test proves nothing"
+        );
+        for quad in leaf_quads(&hollow) {
+            assert!(on_wall(&hollow, &quad), "a hollow crown still draws a face inside itself");
+        }
+        assert!(
+            hollow.leaf_end - hollow.solid_index_count < full.leaf_end - full.solid_index_count,
+            "losing the inside cost no triangles"
+        );
     }
 
     #[test]
