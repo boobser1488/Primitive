@@ -181,6 +181,10 @@ mod testworld_tests;
 
 #[cfg(test)]
 mod ambience_tests;
+// The farm worked by two friends: a field tilled, sown, reaped and dressed,
+// a sapling grown and felled, a bush picked and filled. See `farming_tests`.
+#[cfg(test)]
+mod farming_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
