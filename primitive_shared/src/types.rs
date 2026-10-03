@@ -9295,6 +9295,19 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         || (is_flat(plant) && coating_rests_at(ground).is_some());
     // The whole id, for the one rule that asks what exactly is underneath:
     // the upper half of a tall plant stands on its own grown lower half.
+    //
+    // **An ore at the surface is the rock it is in.** The generator writes a
+    // vein into the column's rock where the rock is (`WorldGen::ore_at`), the
+    // top of an outcrop included, and grows the mountain's lichen and fescue
+    // on the rock it laid -- so a tuft stood on a face of copper that every
+    // rule below refused: three tufts in a hundred and forty-four new worlds
+    // (`worldgen::sweep_tests`). Lichen on a malachite stain is what an
+    // outcrop looks like; nothing grows on ore that would not on stone.
+    let ground = if matches!(block_kind(ground), BLOCK_COAL_ORE | BLOCK_COPPER_ORE | BLOCK_TIN_ORE | BLOCK_IRON_ORE) {
+        BLOCK_STONE
+    } else {
+        ground
+    };
     let whole = ground;
     // **The ground as what it stands in for** (`ground::as_common`): a cactus
     // roots in quartzite sand as in sand, a fern in loam as in dirt. The ten
