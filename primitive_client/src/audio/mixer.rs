@@ -18,6 +18,9 @@
 //! * A voice holds an `Arc<Clip>`, so the clip cannot be freed under it
 //!   -- and the bank holds one too, so dropping the `Arc` on the audio
 //!   thread never actually frees anything.
+//! * The music is not composed here: it is copied out of a ring the
+//!   composer's own thread keeps a second and a half ahead (see
+//!   `ahead`, and the crackle it ended).
 //! * Volumes and the underwater flag are atomics, read once per buffer.
 //! * New sounds arrive through a queue guarded by a `Mutex` that the
 //!   callback takes with `try_lock`. If the game thread happens to be
@@ -39,10 +42,13 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use super::ahead::{self, Tap};
 use super::bank::Bank;
-use super::music::{Composer, Mood};
-use super::clip::{Clip, Rng};
+use super::music::Mood;
+use super::clip::{hermite, Clip, Rng};
+use super::watch::Watch;
 
 /// How many clips can sound at once.
 ///
@@ -50,6 +56,38 @@ use super::clip::{Clip, Rng};
 /// collapsing next to a fire in a storm. Past it the quietest voice is
 /// dropped, which is both the cheapest choice and the right one.
 const MAX_VOICES: usize = 32;
+
+/// Room for voices that have been stolen and are still fading out.
+///
+/// **A stolen voice used to be removed between one sample and the
+/// next**, which is a step the size of whatever it was playing -- a click
+/// at exactly the moment the most is going on. It is now given
+/// [`STEAL_FADE`] to go, and needs somewhere to be while it does.
+const STEAL_ROOM: usize = 8;
+
+/// How long a stolen voice takes to go, in seconds.
+const STEAL_FADE: f32 = 0.005;
+
+/// The level nothing leaving the mixer exceeds.
+///
+/// Below full scale so that the `i16` and `u16` conversions and a
+/// resampling device downstream have somewhere to put an overshoot.
+const CEILING: f32 = 0.9;
+
+/// How fast the limiter lets go once a peak has passed, in seconds.
+///
+/// Long enough that the gain does not follow the waveform -- a gain that
+/// moves within a cycle is distortion by another name -- and short
+/// enough that a thunderclap does not duck the next second of rain.
+const LIMITER_RELEASE: f32 = 0.15;
+
+/// How long the limiter holds its gain after a peak before letting go,
+/// in seconds: longer than half a cycle of the lowest note anything here
+/// plays. Without it the gain crept back up between two peaks of a bass
+/// tone and was pulled down again at the next -- measured, 2.3% of
+/// movement inside every cycle of a 110 Hz pile-up, which is the
+/// waveshaping this replaced, done more slowly.
+const LIMITER_HOLD: f32 = 0.025;
 
 /// How many un-started sounds may pile up before new ones are dropped.
 ///
@@ -125,6 +163,18 @@ pub struct Shared {
     /// Shown in the debug overlay; if it is ever non-zero, audio has
     /// stopped rather than got busy.
     pub dropped: AtomicU32,
+    /// How many times the device ran dry because a callback was late,
+    /// and for how many milliseconds in all -- see `watch` for why
+    /// `dropped` could never see this, and for how it is noticed.
+    pub underruns: AtomicU32,
+    pub lost_ms: AtomicU32,
+    /// The heaviest callback so far, in per cent of the time its own
+    /// frames last. Past a hundred, the callback alone missed its
+    /// deadline.
+    pub heaviest: AtomicU32,
+    /// Frames of music the callback wanted before the composer had
+    /// written them -- see `ahead`.
+    pub music_starved: AtomicU64,
 }
 
 #[inline]
@@ -152,7 +202,22 @@ impl Shared {
             listener_at: Default::default(),
             listener: Default::default(),
             dropped: AtomicU32::new(0),
+            underruns: AtomicU32::new(0),
+            lost_ms: AtomicU32::new(0),
+            heaviest: AtomicU32::new(0),
+            music_starved: AtomicU64::new(0),
         }
+    }
+
+    /// Whether the game is off the screen. Read by the composer's thread,
+    /// which has nothing to write for while nobody is listening.
+    pub fn is_suspended(&self) -> bool {
+        self.suspended.load(Ordering::Relaxed)
+    }
+
+    /// The mood the game last asked for.
+    pub fn mood(&self) -> Mood {
+        mood_of(self.mood.load(Ordering::Relaxed))
     }
 
     /// Tells the sound whether there is anybody to hear it.
@@ -267,10 +332,22 @@ struct Voice {
     step: f64,
     left: f32,
     right: f32,
+    /// Where a stolen voice's fade has got to, and how fast it falls --
+    /// zero for a voice nobody has stolen. See [`STEAL_ROOM`].
+    level: f32,
+    fall: f32,
 }
 
 impl Voice {
-    /// One sample, linearly interpolated, or `None` when it has run out.
+    /// One sample, or `None` when it has run out.
+    ///
+    /// **Four-point Hermite rather than linear.** Every pitch here is
+    /// jittered by a few per cent, so every voice is resampled on the way
+    /// out and the interpolation is heard on all of them. A straight line
+    /// between two samples is a filter with a lumpy top end and images of
+    /// the treble folded back under it -- grit on a fire's crackle, a
+    /// faint hiss on rain. The cubic through four samples costs a few
+    /// multiplies more and puts those images well below the line's.
     #[inline]
     fn next(&mut self) -> Option<(f32, f32)> {
         let index = self.at as usize;
@@ -278,12 +355,14 @@ impl Voice {
         if index + 1 >= samples.len() {
             return None;
         }
+        if self.fall > 0.0 {
+            self.level -= self.fall;
+            if self.level <= 0.0 {
+                return None;
+            }
+        }
         let frac = (self.at - index as f64) as f32;
-        let a = samples[index] as f32;
-        let b = samples[index + 1] as f32;
-        // The clips are `i16`; this is the one place that scale is
-        // undone.
-        let sample = (a + (b - a) * frac) * (1.0 / i16::MAX as f32);
+        let sample = hermite(samples, index, frac) * (self.level / i16::MAX as f32);
         self.at += self.step;
         Some((sample * self.left, sample * self.right))
     }
@@ -291,7 +370,66 @@ impl Voice {
     /// How loud this voice is overall, for the stealing rule.
     #[inline]
     fn loudness(&self) -> f32 {
-        self.left.max(self.right)
+        self.left.max(self.right) * self.level
+    }
+}
+
+/// A peak limiter on everything leaving the mixer.
+///
+/// ## Why not the curve that was here
+///
+/// The sum used to go through a soft clipper -- a Pade `tanh`, chosen
+/// because a hard `clamp` made a fire beside a gravel collapse buzz. It
+/// did not buzz; it bent *everything*. A curve that keeps loud material
+/// inside the rails has to start bending well below them, and that one
+/// took 7% off a sample at half scale: a footstep over rain over the
+/// music was being distorted at levels nowhere near full, which is the
+/// rasp the owner heard under the clicks. A waveshaper is distortion by
+/// construction; the only question is how much.
+///
+/// A limiter turns the *gain* down instead, and a gain that moves
+/// slowly is not heard as anything but "quieter for a moment". It is
+/// exactly linear until a peak would pass [`CEILING`], drops at once to
+/// keep that peak under it, holds for [`LIMITER_HOLD`] and recovers over
+/// [`LIMITER_RELEASE`].
+/// Without look-ahead the first peak of a pile-up is flattened for one
+/// half-cycle, which is the price of adding no latency; everything after
+/// it is clean.
+pub(crate) struct Limiter {
+    gain: f32,
+    recover: f32,
+    hold: u32,
+    held: u32,
+}
+
+impl Limiter {
+    pub(crate) fn new(rate: f32) -> Limiter {
+        Limiter {
+            gain: 1.0,
+            recover: 1.0 - (-1.0 / (LIMITER_RELEASE * rate)).exp(),
+            hold: (LIMITER_HOLD * rate) as u32,
+            held: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn run(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let peak = left.abs().max(right.abs());
+        let room = if peak > CEILING { CEILING / peak } else { 1.0 };
+        if room < 1.0 && room < self.gain * 1.01 {
+            // At or near the limit: a peak, which (re)starts the hold.
+            self.gain = self.gain.min(room);
+            self.held = self.hold;
+        } else if self.held > 0 {
+            self.held -= 1;
+        } else {
+            self.gain += (room - self.gain) * self.recover;
+        }
+        // The clamp is for a NaN or an infinity, which the gain above
+        // cannot fix and a speaker must not be handed.
+        let left = (left * self.gain).clamp(-CEILING, CEILING);
+        let right = (right * self.gain).clamp(-CEILING, CEILING);
+        (left, right)
     }
 }
 
@@ -299,7 +437,16 @@ impl Voice {
 pub struct Mixer {
     shared: Arc<Shared>,
     voices: Vec<Voice>,
-    music: Composer,
+    /// The composer's output, written ahead on its own thread -- see
+    /// `ahead` for why it is not composed here any more.
+    music: Tap,
+    limiter: Limiter,
+    watch: Watch,
+    /// The two buses' gains as the last buffer ended. A slider moved
+    /// between buffers is ramped across the next one rather than
+    /// stepped -- a step in gain on a sounding signal is a click.
+    sfx_was: f32,
+    music_was: f32,
     /// State of the underwater filter, per channel, and how much of it
     /// is currently mixed in. Ramped rather than switched: a filter that
     /// appears between one buffer and the next is a click.
@@ -317,8 +464,12 @@ impl Mixer {
         let rc = 1.0 / (std::f32::consts::TAU * SUBMERGED_CUTOFF);
         Mixer {
             shared: shared.clone(),
-            voices: Vec::with_capacity(MAX_VOICES),
-            music: Composer::new(rate, seed),
+            voices: Vec::with_capacity(MAX_VOICES + STEAL_ROOM),
+            music: ahead::start(shared.clone(), rate, seed),
+            limiter: Limiter::new(rate),
+            watch: Watch::new(rate),
+            sfx_was: 0.0,
+            music_was: 0.0,
             low_left: 0.0,
             low_right: 0.0,
             submerged: 0.0,
@@ -335,6 +486,20 @@ impl Mixer {
     /// which is wrong for a 5.1 setup and right for the far more common
     /// case of a device that reports four channels and uses two.
     pub fn fill(&mut self, out: &mut [f32], channels: usize) {
+        let channels = channels.max(1);
+        let frames = out.len() / channels;
+        self.watch.arrive(Instant::now(), frames);
+        self.mix(out, channels);
+        self.watch.leave(Instant::now(), frames);
+        // Published once a buffer, for the F3 line.
+        let shared = &self.shared;
+        shared.underruns.store(self.watch.underruns, Ordering::Relaxed);
+        shared.lost_ms.store((self.watch.lost * 1000.0) as u32, Ordering::Relaxed);
+        shared.heaviest.store((self.watch.heaviest * 100.0) as u32, Ordering::Relaxed);
+        shared.music_starved.store(self.music.starved, Ordering::Relaxed);
+    }
+
+    fn mix(&mut self, out: &mut [f32], channels: usize) {
         // **Silence while the game is not on the screen**, and silence
         // written out rather than merely not added: the buffer handed
         // to a callback is whatever was last in that memory, so a
@@ -346,6 +511,9 @@ impl Mixer {
         // where it was when the player took the call.
         if self.shared.suspended.load(Ordering::Relaxed) {
             out.fill(0.0);
+            // Silence on purpose is not the device running dry, and a
+            // stream paused under the flag stops calling altogether.
+            self.watch.restart();
             return;
         }
         self.drain_queue();
@@ -353,8 +521,6 @@ impl Mixer {
         let master = load_f32(&self.shared.master);
         let sfx_gain = load_f32(&self.shared.sfx) * master;
         let music_gain = load_f32(&self.shared.music) * master;
-        self.music
-            .set_mood(mood_of(self.shared.mood.load(Ordering::Relaxed)));
         let submerged_target = if self.shared.submerged.load(Ordering::Relaxed) {
             1.0
         } else {
@@ -364,31 +530,46 @@ impl Mixer {
         // about how long going under actually takes.
         let ramp = 4.0 / self.rate;
 
-        let channels = channels.max(1);
+        // **The music is not read while it is turned off**, so the piece
+        // waits where it was, as it did when the composer ran here and
+        // was simply not called. The composer's thread finds the ring
+        // full and sleeps.
+        let music_on = music_gain > 0.0001 || self.music_was > 0.0001;
+        let frames = (out.len() / channels).max(1) as f32;
+        let sfx_slope = (sfx_gain - self.sfx_was) / frames;
+        let music_slope = (music_gain - self.music_was) / frames;
+        let (mut sfx, mut music) = (self.sfx_was, self.music_was);
+
         for frame in out.chunks_mut(channels) {
+            sfx += sfx_slope;
+            music += music_slope;
             let (mut left, mut right) = self.voice_frame();
-            left *= sfx_gain;
-            right *= sfx_gain;
+            left *= sfx;
+            right *= sfx;
 
             // Only the sound effects are muffled. Music is not coming
             // from the world, so putting it under water with everything
             // else would be a filter on the soundtrack of a film.
+            //
+            // The filter runs whether or not it is heard, so that going
+            // under starts it from the sound of now rather than from
+            // whatever it held the last time the player swam -- a stale
+            // state faded in is a thump.
             self.submerged += (submerged_target - self.submerged).clamp(-ramp, ramp);
+            self.low_left += self.alpha * (left - self.low_left);
+            self.low_right += self.alpha * (right - self.low_right);
             if self.submerged > 0.0001 {
-                self.low_left += self.alpha * (left - self.low_left);
-                self.low_right += self.alpha * (right - self.low_right);
                 left += (self.low_left - left) * self.submerged;
                 right += (self.low_right - right) * self.submerged;
             }
 
-            if music_gain > 0.0001 {
+            if music_on {
                 let (music_left, music_right) = self.music.next();
-                left += music_left * music_gain;
-                right += music_right * music_gain;
+                left += music_left * music;
+                right += music_right * music;
             }
 
-            let left = soft_clip(left);
-            let right = soft_clip(right);
+            let (left, right) = self.limiter.run(left, right);
 
             match channels {
                 1 => frame[0] = (left + right) * 0.5,
@@ -401,6 +582,8 @@ impl Mixer {
                 }
             }
         }
+        self.sfx_was = sfx_gain;
+        self.music_was = music_gain;
     }
 
     /// Sums every active voice and retires the ones that have finished.
@@ -431,8 +614,10 @@ impl Mixer {
         let Ok(mut queue) = self.shared.queue.try_lock() else {
             return;
         };
+        let fall = 1.0 / (STEAL_FADE * self.rate).max(1.0);
         for start in queue.drain(..) {
-            if self.voices.len() >= MAX_VOICES {
+            let sounding = self.voices.iter().filter(|v| v.fall == 0.0).count();
+            if sounding >= MAX_VOICES {
                 // Steal the quietest, which is the one whose loss is
                 // least likely to be noticed. If the new sound is
                 // quieter than everything already playing, it is the one
@@ -441,6 +626,7 @@ impl Mixer {
                     .voices
                     .iter()
                     .enumerate()
+                    .filter(|(_, v)| v.fall == 0.0)
                     .fold((0, f32::MAX), |(at, min), (i, v)| {
                         let l = v.loudness();
                         if l < min {
@@ -452,7 +638,14 @@ impl Mixer {
                 if loudness >= start.gain {
                     continue;
                 }
-                self.voices.swap_remove(quietest);
+                // Faded, not removed -- see `STEAL_ROOM`.
+                self.voices[quietest].fall = fall;
+            }
+            if self.voices.len() >= MAX_VOICES + STEAL_ROOM {
+                // Every spare slot is a voice still fading. Only a
+                // queue of dozens of sounds in one buffer gets here, and
+                // the newest of them is the one to lose.
+                continue;
             }
             // Equal-power panning, as in the music: the cheap square-root
             // law, which is inaudibly different from the cosine one and
@@ -466,22 +659,11 @@ impl Mixer {
                 step,
                 left: start.gain * (0.5 - pan * 0.5).sqrt(),
                 right: start.gain * (0.5 + pan * 0.5).sqrt(),
+                level: 1.0,
+                fall: 0.0,
             });
         }
     }
-}
-
-/// Keeps the sum of a lot of sounds inside the rails without the flat
-/// top that hard clipping gives it.
-///
-/// A Padé approximant of `tanh`: two multiplies and a divide, monotone,
-/// and exactly linear near zero -- so quiet material is untouched and
-/// only an actual pile-up gets squeezed. Hard `clamp` was tried first
-/// and a fire next to a gravel collapse buzzed.
-#[inline]
-fn soft_clip(x: f32) -> f32 {
-    let x = x.clamp(-3.0, 3.0);
-    x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
 }
 
 #[cfg(test)]
@@ -524,16 +706,96 @@ mod tests {
         }
     }
 
+    fn sine(rate: f32, freq: f32, amplitude: f32, seconds: f32) -> Vec<f32> {
+        (0..(rate * seconds) as usize)
+            .map(|n| amplitude * (n as f32 * freq / rate * std::f32::consts::TAU).sin())
+            .collect()
+    }
+
+    /// Anything under the ceiling goes through untouched -- not nearly,
+    /// exactly. The curve this replaced took 7% off a sample at half
+    /// scale, which is a rasp on every loud moment rather than on the
+    /// rare pile-up it was for.
     #[test]
-    fn soft_clip_is_transparent_when_it_can_be() {
-        assert!((soft_clip(0.0) - 0.0).abs() < 1e-6);
-        for x in [-0.3f32, -0.1, 0.05, 0.2] {
-            assert!((soft_clip(x) - x).abs() < 0.01, "{x} was bent");
+    fn the_limiter_leaves_anything_under_the_ceiling_exactly_alone() {
+        let rate = 48_000.0;
+        let mut limiter = Limiter::new(rate);
+        for x in sine(rate, 220.0, CEILING * 0.99, 0.5) {
+            let (l, r) = limiter.run(x, -x);
+            assert_eq!(l, x);
+            assert_eq!(r, -x);
         }
-        // ...and never lets anything out of range.
-        for x in [-40.0f32, -3.0, 3.0, 40.0] {
-            assert!(soft_clip(x).abs() <= 1.0, "{x} escaped");
+    }
+
+    /// A pile-up three times too loud comes out under the ceiling, and --
+    /// after its first half-cycle -- as the same waveform, quieter: the
+    /// gain holds still across a cycle rather than bending the wave.
+    /// After a pile-up the level comes back: a limiter that held on would
+    /// leave the game quieter for the rest of the session.
+    #[test]
+    fn the_limiter_lets_go_once_the_pile_up_has_passed() {
+        let rate = 48_000.0;
+        let mut limiter = Limiter::new(rate);
+        for x in sine(rate, 200.0, 3.0, 0.2) {
+            limiter.run(x, x);
         }
+        assert!(limiter.gain < 0.5);
+        for x in sine(rate, 200.0, 0.3, 1.5) {
+            limiter.run(x, x);
+        }
+        assert!(limiter.gain > 0.99, "a second and a half later the gain was {}", limiter.gain);
+    }
+
+    #[test]
+    fn the_limiter_turns_a_pile_up_down_rather_than_bending_it() {
+        let rate = 48_000.0;
+        let mut limiter = Limiter::new(rate);
+        let input = sine(rate, 110.0, 2.7, 1.0);
+        let output: Vec<f32> = input.iter().map(|x| limiter.run(*x, *x).0).collect();
+        assert!(output.iter().all(|y| y.abs() <= CEILING));
+        // Over the last tenth of a second, output over input is one
+        // number wherever the input is far enough from zero to divide by.
+        let tail = input.len() - rate as usize / 10;
+        let ratios: Vec<f32> = input[tail..]
+            .iter()
+            .zip(&output[tail..])
+            .filter(|(x, _)| x.abs() > 0.5)
+            .map(|(x, y)| y / x)
+            .collect();
+        let low = ratios.iter().copied().fold(f32::MAX, f32::min);
+        let high = ratios.iter().copied().fold(f32::MIN, f32::max);
+        assert!(high / low < 1.01, "the gain moved {:.1}% inside a cycle", 100.0 * (high / low - 1.0));
+    }
+
+    /// A voice stolen for a louder one goes over a few milliseconds
+    /// rather than between two samples.
+    #[test]
+    fn a_stolen_voice_fades_rather_than_vanishing() {
+        let rate = 48_000u32;
+        let shared = test_shared(rate);
+        shared.set_volumes(1.0, 1.0, 0.0);
+        // A steady tone as every voice, so that any step in the sum is
+        // somebody leaving.
+        let tone: Vec<i16> = sine(rate as f32, 100.0, 300.0, 1.0).iter().map(|s| *s as i16).collect();
+        let clip = Arc::new(Clip { samples: tone, sample_rate: rate });
+        for _ in 0..MAX_VOICES {
+            shared.push(Start { clip: clip.clone(), gain: 0.02, pan: 0.0, pitch: 1.0 });
+        }
+        let mut mixer = Mixer::new(shared.clone(), rate as f32, 1);
+        let mut before = vec![0.0f32; 2 * 480];
+        mixer.fill(&mut before, 2);
+        // One more, louder, which has to take a voice. Silent, so that
+        // all the output can do is lose the stolen one.
+        let hush = Arc::new(Clip { samples: vec![0; rate as usize], sample_rate: rate });
+        shared.push(Start { clip: hush, gain: 1.0, pan: 0.0, pitch: 1.0 });
+        let mut after = vec![0.0f32; 2 * 960];
+        mixer.fill(&mut after, 2);
+        let joined: Vec<f32> = before.iter().chain(&after).step_by(2).copied().collect();
+        // What 32 tones at 100 Hz move by in a sample on their own...
+        let natural = 32.0 * 0.02 * 300.0 / i16::MAX as f32 * std::f32::consts::TAU * 100.0 / rate as f32;
+        let worst = joined.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(worst < natural * 1.2, "a stolen voice stepped the sum by {worst} (the tones move {natural})");
+        assert!(mixer.voices.len() <= MAX_VOICES, "the stolen voice never finished going");
     }
 
     #[test]

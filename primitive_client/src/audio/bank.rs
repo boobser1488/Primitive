@@ -1602,7 +1602,7 @@ fn read_wav(path: &Path, device_rate: u32) -> Result<Clip, String> {
         .collect();
 
     let clip = Clip { samples: mono, sample_rate: spec.sample_rate.max(1) };
-    Ok(clip.resampled(device_rate))
+    Ok(clip.ready_for(device_rate))
 }
 
 #[cfg(test)]

@@ -64,15 +64,20 @@
 //! player is listening to. The rests are what make the music an event
 //! rather than a floor.
 //!
-//! ## It runs on the audio thread
+//! ## It runs on a thread of its own, a second and a half ahead
 //!
-//! [`Composer::next`] produces one stereo frame and is called for every
-//! sample, inside the device callback. That is the reason for every
-//! shape in this file: a fixed voice array rather than a `Vec`, an
-//! eight-byte random generator rather than a shared one, no allocation,
-//! no locks, no `Instant::now`. The note scheduling happens on the
-//! sample where a note falls due, so a bar of music costs the same as a
-//! bar of silence plus six oscillators.
+//! [`Composer::next`] produces one stereo frame. It used to be called
+//! for every sample *inside the device callback*, and that is where the
+//! owner's stutters and crackles came from: cheap on average, past the
+//! callback's deadline in a debug build or beside a compile -- see
+//! `ahead` for the measurements and the ring it writes into now.
+//!
+//! The shapes that rule left behind are kept, because they are still
+//! right for a thread that has to keep up with a speaker: a fixed voice
+//! array rather than a `Vec`, an eight-byte random generator rather than
+//! a shared one, no allocation, no locks. The note scheduling happens on
+//! the sample where a note falls due, so a bar of music costs the same
+//! as a bar of silence plus six oscillators.
 
 use super::clip::Rng;
 
@@ -867,6 +872,14 @@ impl Delay {
         }
     }
 
+    /// Forgets everything it was echoing. See the one caller.
+    fn clear(&mut self) {
+        self.left.fill(0.0);
+        self.right.fill(0.0);
+        self.damp_left = 0.0;
+        self.damp_right = 0.0;
+    }
+
     #[inline]
     fn run(&mut self, input: f32, amount: f32) -> (f32, f32) {
         let tail_left = self.left[self.at_left];
@@ -1050,7 +1063,24 @@ impl Composer {
                         // had just been faded out its full loudness
                         // again for the length of its release.
                         self.voices = [Voice::IDLE; Composer::VOICES];
+                        // **And the echo with them.** The delay is fed
+                        // before the fade, so it still holds the last
+                        // tenth of a second at full level; `silence` is
+                        // about to put the gain back to one, and that
+                        // tenth of a second came back out of the silence
+                        // at 8% of the music's peak, after every mood
+                        // change. Emptied here, where the gain is zero
+                        // and emptying it cannot be heard.
+                        self.delay.clear();
                         self.silence();
+                        // **Briefly**, as the note on `Phase::Fading`
+                        // has always said: `silence` books the long rest
+                        // that follows a piece that ended by itself, so a
+                        // walk into a cave was answered by three seconds
+                        // of fade and then up to a minute and a half of
+                        // nothing. The same three seconds a mood change
+                        // during a rest is given.
+                        self.rest_left = self.rest_left.min(self.rate * 3.0);
                     }
                 }
             }
@@ -2314,6 +2344,34 @@ mod tests {
         assert!(loudest < 1e-4, "the rest is still sounding at {loudest:.5}");
     }
 
+    /// **A mood change fades the music out and nothing comes back.** The
+    /// fade is a gain on the output, and the echo was fed *before* that
+    /// gain -- so the delay lines still held the last tenth of a second at
+    /// full level when the fade reached zero, and the moment `silence` put
+    /// the gain back to one for the next piece, that tenth of a second
+    /// came back out of nowhere as an echo of music that had already gone.
+    #[test]
+    fn nothing_echoes_back_after_a_mood_change_has_faded_out() {
+        let rate = 22_050.0;
+        let mut composer = Composer::new(rate, 9);
+        composer.wanted = Mood::Storm;
+        composer.start_piece();
+        // Well into the piece, with the drone and a voice sounding.
+        for _ in 0..(rate as usize * 20) {
+            composer.next();
+        }
+        composer.set_mood(Mood::Cave);
+        while composer.phase == Phase::Fading {
+            composer.next();
+        }
+        let mut loudest = 0.0f32;
+        for _ in 0..(rate as usize / 2) {
+            let (left, right) = composer.next();
+            loudest = loudest.max(left.abs()).max(right.abs());
+        }
+        assert!(loudest < 1e-4, "an echo came back at {loudest:.5} after the fade");
+    }
+
     /// Changing mood mid-piece must fade rather than cut, and must
     /// actually arrive at the new mood.
     #[test]
@@ -2326,15 +2384,16 @@ mod tests {
         }
         composer.set_mood(Mood::Cave);
         assert_eq!(composer.phase, Phase::Fading);
-        // Long enough for the fade, the rest it schedules and the start
-        // of the next piece.
-        for _ in 0..(RATE as usize * 120) {
+        // The three-second fade and a short rest -- not the minute and a
+        // half a piece that ended by itself is followed by.
+        let mut waited = 0;
+        while composer.phase != Phase::Playing && waited < RATE as usize * 120 {
             composer.next();
-            if composer.phase == Phase::Playing {
-                break;
-            }
+            waited += 1;
         }
         assert_eq!(composer.playing, Mood::Cave);
+        let seconds = waited as f32 / RATE;
+        assert!(seconds < 7.0, "the cave's music took {seconds:.0} s to begin");
     }
 }
 

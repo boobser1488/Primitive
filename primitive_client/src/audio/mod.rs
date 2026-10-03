@@ -11,7 +11,10 @@
 //! | `bank`   | every sound there is, and what material a block is     |
 //! | `recorded` | which recording plays for which sound, and decoding   |
 //! | `music`  | the composer, which writes as it plays                 |
+//! | `ahead`  | the composer's own thread, a second and a half ahead   |
 //! | `mixer`  | the audio thread: voices, panning, the master bus      |
+//! | `watch`  | noticing that the device ran dry                       |
+//! | `priority` | asking the system to run the sound before a compiler |
 //! | `soundscape` | what the *game* sounds like: footsteps, ambience   |
 //!
 //! ## Recorded effects, generated music
@@ -51,12 +54,17 @@
 //! `Option<Audio>` threaded through the frame loop and no way to forget
 //! to check it.
 
+pub mod ahead;
 pub mod bank;
 pub mod mixer;
 pub mod music;
 pub mod recorded;
 pub mod soundscape;
 pub mod clip;
+#[cfg(test)]
+pub mod glitch;
+pub mod priority;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -137,7 +145,7 @@ impl Audio {
             .default_output_config()
             .map_err(|e| format!("no usable output format: {e}"))?;
         let sample_format = supported.sample_format();
-        let config: cpal::StreamConfig = supported.into();
+        let config = supported.config();
         let rate = config.sample_rate.0;
         let channels = config.channels as usize;
 
@@ -184,52 +192,9 @@ impl Audio {
         // the clock: two runs on the same machine hear the same first
         // piece, which is what makes "the music did something odd"
         // reportable.
-        let mut mixer = Mixer::new(shared.clone(), rate as f32, (rate as u64) << 4 | channels as u64);
+        let mixer = Mixer::new(shared.clone(), rate as f32, (rate as u64) << 4 | channels as u64);
 
-        let on_error = |e| eprintln!("sound device error: {e}");
-
-        // The scratch buffer for the formats that are not `f32`. Sized
-        // on the first callback and never again -- the device asks for
-        // the same length every time.
-        let mut scratch: Vec<f32> = Vec::new();
-
-        let stream = match sample_format {
-            cpal::SampleFormat::F32 => device.build_output_stream(
-                &config,
-                move |data: &mut [f32], _| mixer.fill(data, channels),
-                on_error,
-                None,
-            ),
-            cpal::SampleFormat::I16 => device.build_output_stream(
-                &config,
-                move |data: &mut [i16], _| {
-                    scratch.resize(data.len(), 0.0);
-                    mixer.fill(&mut scratch, channels);
-                    for (out, sample) in data.iter_mut().zip(&scratch) {
-                        *out = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                    }
-                },
-                on_error,
-                None,
-            ),
-            cpal::SampleFormat::U16 => device.build_output_stream(
-                &config,
-                move |data: &mut [u16], _| {
-                    scratch.resize(data.len(), 0.0);
-                    mixer.fill(&mut scratch, channels);
-                    for (out, sample) in data.iter_mut().zip(&scratch) {
-                        // Unsigned is signed with the zero point moved
-                        // to the middle of the range.
-                        let signed = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i32;
-                        *out = (signed + i16::MAX as i32 + 1) as u16;
-                    }
-                },
-                on_error,
-                None,
-            ),
-            other => return Err(format!("unsupported sample format {other:?}")),
-        }
-        .map_err(|e| format!("could not open the output stream: {e}"))?;
+        let stream = open_stream(&device, &config, sample_format, mixer, true, |_| {})?;
 
         stream
             .play()
@@ -428,22 +393,31 @@ impl Audio {
         if !self.is_running() {
             return "silent".to_string();
         }
-        let dropped = self
-            .shared
-            .as_ref()
-            .map(|s| s.dropped.load(Ordering::Relaxed))
-            .unwrap_or(0);
-        format!(
-            "{} {} Hz x{}{}",
-            self.device_name,
-            self.sample_rate,
-            self.channels,
-            if dropped > 0 {
-                format!("   {dropped} dropped")
-            } else {
-                String::new()
-            }
-        )
+        let Some(shared) = self.shared.as_ref() else {
+            return "silent".to_string();
+        };
+        let dropped = shared.dropped.load(Ordering::Relaxed);
+        let underruns = shared.underruns.load(Ordering::Relaxed);
+        let starved = shared.music_starved.load(Ordering::Relaxed);
+        let mut line = format!("{} {} Hz x{}", self.device_name, self.sample_rate, self.channels);
+        if dropped > 0 {
+            line += &format!("   {dropped} dropped");
+        }
+        // **The two counts a player's crackle shows up in**, and the only
+        // two: the device ran dry (a late callback), or the music did (a
+        // late composer). Both zero and still crackling is something
+        // after the game -- a driver, a Bluetooth link.
+        if underruns > 0 {
+            line += &format!(
+                "   {underruns} underruns ({} ms)",
+                shared.lost_ms.load(Ordering::Relaxed)
+            );
+        }
+        if starved > 0 {
+            line += &format!("   music starved {} ms", starved * 1000 / u64::from(self.sample_rate.max(1)));
+        }
+        line += &format!("   cb {}%", shared.heaviest.load(Ordering::Relaxed));
+        line
     }
 }
 
@@ -479,6 +453,84 @@ pub fn placement(offset: Vec3, right: Vec3) -> (f32, f32) {
         0.0
     };
     (gain, pan.clamp(-1.0, 1.0))
+}
+
+/// Builds the device stream around a mixer, in whichever sample format
+/// the device speaks.
+///
+/// `raise` lifts the callback's thread on its first call -- see
+/// `priority` for the cpal bug that makes that the game's job, and for
+/// what it was worth -- and `after` sees every buffer once it is mixed:
+/// nothing in the game; the bench in `glitch` uses it to keep the speaker
+/// silent.
+///
+/// **The buffer is the driver's own.** Asking WASAPI for forty
+/// milliseconds instead of its default (about twenty-two) was tried as a
+/// fix for the same crackle and measured beside the others, under a load
+/// on every core: 14 underruns a minute with it, 12 without -- nothing,
+/// against none at all once the thread was raised. A larger buffer only
+/// moves the line a starved thread has to cross, and adds its length to
+/// every footstep's latency; a raised thread is not starved.
+pub(crate) fn open_stream(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    sample_format: cpal::SampleFormat,
+    mut mixer: Mixer,
+    raise: bool,
+    mut after: impl FnMut(&mut [f32]) + Send + 'static,
+) -> Result<cpal::Stream, String> {
+    let channels = config.channels as usize;
+    let mut first = true;
+    let mut callback = move |data: &mut [f32]| {
+        if first {
+            // Once, so it is not a cost any later callback pays.
+            first = false;
+            if raise {
+                priority::raise_for_device();
+            }
+        }
+        mixer.fill(data, channels);
+        after(data);
+    };
+    let on_error = |e| eprintln!("sound device error: {e}");
+    // The scratch buffer for the formats that are not `f32`. Sized
+    // on the first callback and never again -- the device asks for
+    // the same length every time.
+    let mut scratch: Vec<f32> = Vec::new();
+    let built = match sample_format {
+        cpal::SampleFormat::F32 => {
+            device.build_output_stream(config, move |data: &mut [f32], _| callback(data), on_error, None)
+        }
+        cpal::SampleFormat::I16 => device.build_output_stream(
+            config,
+            move |data: &mut [i16], _| {
+                scratch.resize(data.len(), 0.0);
+                callback(&mut scratch);
+                for (out, sample) in data.iter_mut().zip(&scratch) {
+                    *out = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                }
+            },
+            on_error,
+            None,
+        ),
+        cpal::SampleFormat::U16 => device.build_output_stream(
+            config,
+            move |data: &mut [u16], _| {
+                scratch.resize(data.len(), 0.0);
+                callback(&mut scratch);
+                for (out, sample) in data.iter_mut().zip(&scratch) {
+                    // Unsigned is signed with the zero point moved
+                    // to the middle of the range.
+                    let signed = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i32;
+                    *out = (signed + i16::MAX as i32 + 1) as u16;
+                }
+            },
+            on_error,
+            None,
+        ),
+        other => return Err(format!("unsupported sample format {other:?}")),
+    };
+    built.map_err(|e| format!("could not open the output stream: {e}"))
 }
 
 /// Within this many blocks a sound is at its full level.
