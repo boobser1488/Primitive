@@ -18,8 +18,8 @@ use crate::types::{
 };
 
 /// A chunk and its eight neighbours, read by world coordinates.
-struct Patch {
-    centre: ChunkPos,
+pub(super) struct Patch {
+    pub(super) centre: ChunkPos,
     chunks: Vec<Chunk>,
 }
 
@@ -29,7 +29,7 @@ impl Patch {
     }
 
     /// The same, out of any generator: the test world's as well.
-    fn made(centre: ChunkPos, make: impl Fn(ChunkPos) -> Chunk) -> Patch {
+    pub(super) fn made(centre: ChunkPos, make: impl Fn(ChunkPos) -> Chunk) -> Patch {
         let chunks = (-1..=1)
             .flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(centre.x + dx, centre.z + dz)))
             .map(make)
@@ -38,7 +38,7 @@ impl Patch {
     }
 
     /// The block at a world cell, air off the patch.
-    fn get(&self, gx: i32, y: i32, gz: i32) -> BlockId {
+    pub(super) fn get(&self, gx: i32, y: i32, gz: i32) -> BlockId {
         if !(0..CHUNK_SIZE_Y as i32).contains(&y) {
             return BLOCK_AIR;
         }
@@ -169,7 +169,7 @@ fn planet_for(seed: u32, biome: Biome) -> WorldGen {
 }
 
 /// Everything wrong with one sample, as lines a person can read.
-fn faults(patch: &Patch) -> Vec<String> {
+pub(super) fn faults(patch: &Patch) -> Vec<String> {
     let mut faults = Vec::new();
     let middle = patch.middle();
     let (mx, mz) = (patch.centre.x * CHUNK_SIZE_X as i32, patch.centre.z * CHUNK_SIZE_Z as i32);

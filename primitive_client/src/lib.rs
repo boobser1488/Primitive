@@ -8976,6 +8976,21 @@ fn tends(block: BlockId, held: BlockId) -> bool {
     if primitive_shared::garden::dose(held).is_some() && block_kind(block) == primitive_shared::types::BLOCK_PLANTER {
         return true;
     }
+    // **A hoe at ground it tills, and a peg at timber it fastens**: the two
+    // implements (`types::is_implement`), worked where they are aimed and
+    // never set down. Neither was asked here, so a right click with either
+    // fell through to a placement, which refuses an item -- and nothing went
+    // to the server at all: the hoe turned no turf, in a game whose first
+    // field starts with it, and the peg pegged no board. The server's half
+    // (`use_block`, the hoe and the peg) was there the whole time; the
+    // farming scenario (`scenario::farming_tests`) is what found the click
+    // never reached it.
+    if primitive_shared::types::is_hoe(held) {
+        return primitive_shared::ground::tills(block);
+    }
+    if block_kind(held) == primitive_shared::types::BLOCK_PEG {
+        return primitive_shared::types::pegged_form(block).is_some();
+    }
     match block_kind(held) {
         _ if is_knife(held) => standing_trunk,
         BLOCK_ASH => dressed(block).is_some() || primitive_shared::wildfire::is_dressed(block),
@@ -9984,6 +9999,21 @@ mod use_gesture_tests {
         }
         // A torch at a standing torch alight is lit from it, as at any fire.
         assert_eq!(use_gesture(Some(BLOCK_STANDING_TORCH_LIT), Some(BLOCK_TORCH)), UseGesture::Hearth);
+    }
+
+    /// **A hoe at turf and a peg at a board are worked where they are
+    /// aimed**: a right click with either was a placement, which an item
+    /// cannot be, and so nothing at all.
+    #[test]
+    fn a_hoe_at_turf_and_a_peg_at_a_board_are_used_on_the_block_and_not_placed() {
+        use primitive_shared::types::{BLOCK_COPPER_HOE, BLOCK_DIRT, BLOCK_GRASS, BLOCK_HOE, BLOCK_PEG, BLOCK_PLANKS};
+        for hoe in [BLOCK_HOE, BLOCK_COPPER_HOE] {
+            assert_eq!(use_gesture(Some(BLOCK_GRASS), Some(hoe)), UseGesture::Tend);
+            assert_eq!(use_gesture(Some(BLOCK_DIRT), Some(hoe)), UseGesture::Tend);
+            assert_ne!(use_gesture(Some(BLOCK_STONE), Some(hoe)), UseGesture::Tend, "a hoe tills no stone");
+        }
+        assert_eq!(use_gesture(Some(BLOCK_PLANKS), Some(BLOCK_PEG)), UseGesture::Tend);
+        assert_ne!(use_gesture(Some(BLOCK_GRASS), Some(BLOCK_PEG)), UseGesture::Tend, "a peg fastens no turf");
     }
 
     /// An unlit torch at a burning fire lights, rather than opening the

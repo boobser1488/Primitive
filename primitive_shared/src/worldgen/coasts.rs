@@ -210,7 +210,9 @@ impl WorldGen {
     /// hundred blocks or more, so sixteen apart and read between is the same
     /// coast, at four remembered corners a column: 10.6 ms against 9.8 with
     /// the coasts off, the least of four runs each on a busy machine
-    /// (`coasts_tests::what_a_rocky_coast_costs_a_chunk`).
+    /// (`coasts_tests::what_a_rocky_coast_costs_a_chunk`). Twelve now, the
+    /// ring round the cell as well, for the slope's sake (below) -- lookups in
+    /// the same store, the corners themselves no more often worked out.
     ///
     /// **The distance from the water** is the coast spline (`coast_profile`)
     /// read between the corners, over the slope of what was read. The spline
@@ -234,21 +236,54 @@ impl WorldGen {
         let side = f64::from(COAST_LATTICE);
         let (fx, fz) = (f64::from(gx.rem_euclid(COAST_LATTICE)) / side, f64::from(gz.rem_euclid(COAST_LATTICE)) / side);
         let key = self.key();
-        let corners = COAST_CORNERS.with(|store| {
+        // The four corners of the cell and the ring of eight round them: the
+        // ring is what each corner's slope is read from.
+        let ring = COAST_CORNERS.with(|store| {
             let mut store = store.borrow_mut();
             let mut at = |x: i32, z: i32| *store.get_or_insert((key, x, z), || self.coast_corner(x, z));
-            [at(cx, cz), at(cx + 1, cz), at(cx, cz + 1), at(cx + 1, cz + 1)]
+            let mut ring = [[None; 4]; 4];
+            for (j, row) in ring.iter_mut().enumerate() {
+                for (i, cell) in row.iter_mut().enumerate() {
+                    let (dx, dz) = (i as i32 - 1, j as i32 - 1);
+                    // The four corners of the square of sixteen are not read.
+                    if (dx == -1 || dx == 2) && (dz == -1 || dz == 2) {
+                        continue;
+                    }
+                    *cell = Some(at(cx + dx, cz + dz));
+                }
+            }
+            ring
         });
+        let corner = |i: usize, j: usize| ring[j][i].expect("a corner of the cell or its ring");
+        let corners = [corner(1, 1), corner(2, 1), corner(1, 2), corner(2, 2)];
         let between = |pick: fn(&CoastCorner) -> f32| {
             let [a, b, c, d] = corners.map(|corner| f64::from(pick(&corner)));
             let (top, bottom) = (a + (b - a) * fx, c + (d - c) * fx);
             top + (bottom - top) * fz
         };
         let base = between(|c| c.base);
-        let [ba, bb, bc, bd] = corners.map(|corner| f64::from(corner.base));
-        let climb_x = ((bb - ba) * (1.0 - fz) + (bd - bc) * fz) / side;
-        let climb_z = ((bc - ba) * (1.0 - fx) + (bd - bb) * fx) / side;
-        let climb = climb_x.hypot(climb_z);
+        // **The slope at each corner, and the slope read between them.** The
+        // slope was the cell's own -- the difference of its corners over
+        // sixteen -- which is one number across a cell and another across the
+        // next, so the distance it divides changed in a step at every line of
+        // the lattice, and the face (`rocky_coast_height`) came up a whole
+        // cliff on one side of a line and not on the other: straight walls of
+        // five to eight blocks running due north or east along chunk edges,
+        // the line a chunk ends on, which is where a player looks for a seam
+        // (`sweep_tests`). Read at the corners from their neighbours either
+        // side, and between the corners as everything else is, it is the
+        // same slope on both sides of every line.
+        let slope_at = |i: usize, j: usize| {
+            let base = |i: usize, j: usize| f64::from(corner(i, j).base);
+            ((base(i + 1, j) - base(i - 1, j)) / (2.0 * side), (base(i, j + 1) - base(i, j - 1)) / (2.0 * side))
+        };
+        let slopes = [slope_at(1, 1), slope_at(2, 1), slope_at(1, 2), slope_at(2, 2)];
+        let mix = |pick: fn(&(f64, f64)) -> f64| {
+            let [a, b, c, d] = slopes.map(|slope| pick(&slope));
+            let (top, bottom) = (a + (b - a) * fx, c + (d - c) * fx);
+            top + (bottom - top) * fz
+        };
+        let climb = mix(|s| s.0).hypot(mix(|s| s.1));
         let distance = if climb > 1e-6 {
             base / climb
         } else if base > 0.0 {

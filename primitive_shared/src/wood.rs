@@ -110,6 +110,18 @@ pub fn is_log(id: BlockId) -> bool {
     WOODS.iter().any(|w| w.log == kind)
 }
 
+/// Is this part of a standing tree's wood -- a log, a bough or a branch of
+/// any bark, a palm's trunk, a prickly pear's -- the things a body standing on
+/// it is standing up a tree? For the spawn (`World::spawn_point` on the
+/// server), which must not put a new player in a crown.
+#[inline]
+pub fn is_tree_wood(id: BlockId) -> bool {
+    is_log(id)
+        || crate::types::is_bough(id)
+        || crate::types::is_branch(id)
+        || matches!(block_kind(id), crate::types::BLOCK_PALM_TRUNK | crate::types::BLOCK_CACTUS_LOG)
+}
+
 // ---- seasoning ----
 //
 // **A log off a standing tree is green**, half its weight water, and it
