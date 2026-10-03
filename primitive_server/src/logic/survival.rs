@@ -251,22 +251,56 @@ pub const REGEN_DELAY_SECS: f32 = 6.0;
 /// scratch -- more traffic than the player movement it accompanies.
 const REPORT_EPSILON: f32 = 0.05;
 
-/// Damage from falling `distance` blocks while carrying `kilograms`.
+/// How deep water has to be, in cells under the feet, to take any of a
+/// fall: two. A puddle, a stream, a cell of water over rock is a landing on
+/// the rock under it.
+pub const DEEP_ENOUGH_TO_LAND_IN: u32 = 2;
+/// How deep water has to be to take a fall whole: four cells.
+pub const DEEP_ENOUGH_TO_DIVE_INTO: u32 = 4;
+/// The height past which no depth of water saves anybody, in blocks: the
+/// surface is as hard as the ground at that speed. The water's help fades
+/// to nothing over the [`WATER_FADES_OVER`] blocks below it, so a block
+/// higher is never a cliff edge between unhurt and dead.
+pub const WATER_STOPS_SAVING: f32 = 25.0;
+/// See [`WATER_STOPS_SAVING`].
+pub const WATER_FADES_OVER: f32 = 7.0;
+
+/// How much of a fall of `distance` blocks water `depth` cells deep takes,
+/// 0 (none) to 1 (all of it).
 ///
-/// Landing in water costs nothing: that is the whole reason players dig
-/// a pool at the bottom of a shaft, and taking it away would make water
-/// purely decorative.
+/// **It used to be all of it, from any height into any water** -- a cell of
+/// water on the floor of a hundred-block shaft was a feather bed, and a
+/// player who knew it built one at the bottom of every mine. Now the water
+/// has to be deep enough to slow a body ([`DEEP_ENOUGH_TO_LAND_IN`]), takes
+/// more the deeper it is ([`DEEP_ENOUGH_TO_DIVE_INTO`] takes it all), and
+/// from high enough ([`WATER_STOPS_SAVING`]) takes nothing: hitting water
+/// fast is hitting a wall. A pool at the bottom of a shaft is still the
+/// answer -- a deep one, and from a sane height.
+pub fn water_cushion(distance: f32, depth: u32) -> f32 {
+    if depth < DEEP_ENOUGH_TO_LAND_IN || !distance.is_finite() {
+        return 0.0;
+    }
+    let deep = ((depth - DEEP_ENOUGH_TO_LAND_IN + 1) as f32
+        / (DEEP_ENOUGH_TO_DIVE_INTO - DEEP_ENOUGH_TO_LAND_IN + 1) as f32)
+        .min(1.0);
+    let fade = ((WATER_STOPS_SAVING - distance) / WATER_FADES_OVER).clamp(0.0, 1.0);
+    deep * fade
+}
+
+/// Damage from falling `distance` blocks into water `water_depth` cells
+/// deep (0 for a landing on anything else) while carrying `kilograms`.
 ///
-/// Weight multiplies what is left. That is what stops a deep mine from
-/// being a straight drop down the shaft with a full pack: the trip down
-/// is free, the trip down *loaded* is not.
-pub fn fall_damage(distance: f32, landed_in_liquid: bool, kilograms: f32) -> f32 {
-    if landed_in_liquid || !distance.is_finite() {
+/// The water takes its share first ([`water_cushion`]); weight multiplies
+/// what is left. That is what stops a deep mine from being a straight drop
+/// down the shaft with a full pack: the trip down is free, the trip down
+/// *loaded* is not.
+pub fn fall_damage(distance: f32, water_depth: u32, kilograms: f32) -> f32 {
+    if !distance.is_finite() {
         return 0.0;
     }
     let past = (distance - SAFE_FALL_BLOCKS).max(0.0);
     let base = past * DAMAGE_PER_BLOCK + past * past * DAMAGE_PER_BLOCK_SQUARED;
-    base * primitive_shared::load::fall_multiplier(kilograms)
+    base * (1.0 - water_cushion(distance, water_depth)) * primitive_shared::load::fall_multiplier(kilograms)
 }
 
 /// What happened to a player's health this update, if anything worth
@@ -680,22 +714,32 @@ impl Vitals {
 
     /// Folds one accepted transform into the fall tracker.
     ///
-    /// `landed_in_liquid` is only consulted on the frame the player
-    /// touches down, and the caller is expected to have checked the
-    /// block at the player's feet.
-    pub fn on_transform(&mut self, y: f32, on_ground: bool, landed_in_liquid: bool) -> Outcome {
+    /// `water_depth` is how many cells of water there are from the feet
+    /// down -- 0 out of water -- and the caller is expected to have counted
+    /// them in its own world.
+    pub fn on_transform(&mut self, y: f32, on_ground: bool, water_depth: u32) -> Outcome {
         if self.dead {
             return Outcome::Unchanged;
         }
 
-        // Water cancels a fall in progress, not just the landing: a
-        // player who dives into a lake and swims to the bottom has not
-        // fallen the whole way, and charging them for it would make
-        // deep water lethal.
-        if landed_in_liquid {
-            self.fall_peak_y = None;
+        // **Deep water ends a fall where the body meets it**, and charges
+        // what the water does not take (`water_cushion`): a player who dives
+        // into a lake and swims to the bottom has not fallen the whole way,
+        // and one who drops into a deep pool from a sane height is unhurt.
+        // Shallow water is not water here at all -- the fall goes on to the
+        // bottom of it, which is rock, and is charged there as a landing.
+        if water_depth >= DEEP_ENOUGH_TO_LAND_IN {
             self.airborne = !on_ground;
-            return Outcome::Unchanged;
+            let Some(peak) = self.fall_peak_y.take() else {
+                return Outcome::Unchanged;
+            };
+            let damage = fall_damage(peak - y, water_depth, self.carried_kg);
+            if damage <= 0.0 {
+                return Outcome::Unchanged;
+            }
+            let roll = self.next_roll();
+            self.injuries.fall(damage, roll);
+            return self.hurt(damage, "fell from a great height");
         }
 
         if !on_ground {
@@ -718,7 +762,7 @@ impl Vitals {
             return Outcome::Unchanged;
         }
 
-        let damage = fall_damage(peak - y, false, self.carried_kg);
+        let damage = fall_damage(peak - y, 0, self.carried_kg);
         // **A drop onto a spike cuts**, from two blocks rather than the
         // three a fall starts to hurt at -- the ledge a player drops off onto
         // rock for free costs a bandage onto dripstone. A leg, the roll's,
@@ -2911,14 +2955,14 @@ mod tests {
 
         // A short drop hurts and breaks nothing.
         vitals.set_health(MAX_HEALTH);
-        vitals.on_transform(30.0, false, false);
-        vitals.on_transform(24.0, true, false);
+        vitals.on_transform(30.0, false, 0);
+        vitals.on_transform(24.0, true, 0);
         assert!(!vitals.injuries().leg_broken(), "a six block fall broke a leg");
 
         // ...and a long one breaks it.
         vitals.set_health(MAX_HEALTH);
-        vitals.on_transform(40.0, false, false);
-        vitals.on_transform(24.0, true, false);
+        vitals.on_transform(40.0, false, 0);
+        vitals.on_transform(24.0, true, 0);
         let leg = broken_leg(&vitals).expect("a sixteen block fall left the legs alone");
         let limping = primitive_shared::body::FRACTURE_SPEED;
         assert!((vitals.rest_speed_factor() - limping).abs() < 1e-5, "a broken leg cost nothing to walk on");
@@ -3535,9 +3579,9 @@ mod tests {
 
     #[test]
     fn a_short_drop_is_free() {
-        assert_eq!(fall_damage(0.0, false, 0.0), 0.0);
-        assert_eq!(fall_damage(SAFE_FALL_BLOCKS, false, 0.0), 0.0);
-        assert_eq!(fall_damage(SAFE_FALL_BLOCKS - 1.0, false, 0.0), 0.0);
+        assert_eq!(fall_damage(0.0, 0, 0.0), 0.0);
+        assert_eq!(fall_damage(SAFE_FALL_BLOCKS, 0, 0.0), 0.0);
+        assert_eq!(fall_damage(SAFE_FALL_BLOCKS - 1.0, 0, 0.0), 0.0);
     }
 
     #[test]
@@ -3546,9 +3590,9 @@ mod tests {
         // do *more* than double the damage, or height is a linear cost
         // and the difference between a ledge and a cliff is arithmetic
         // rather than a decision.
-        let five = fall_damage(5.0 + SAFE_FALL_BLOCKS, false, 0.0);
-        let ten = fall_damage(10.0 + SAFE_FALL_BLOCKS, false, 0.0);
-        let twenty = fall_damage(20.0 + SAFE_FALL_BLOCKS, false, 0.0);
+        let five = fall_damage(5.0 + SAFE_FALL_BLOCKS, 0, 0.0);
+        let ten = fall_damage(10.0 + SAFE_FALL_BLOCKS, 0, 0.0);
+        let twenty = fall_damage(20.0 + SAFE_FALL_BLOCKS, 0, 0.0);
         assert!(five > 0.0);
         assert!(ten > five * 2.0, "twice the drop did not more than double the damage");
         assert!(twenty > ten * 2.0);
@@ -3560,32 +3604,71 @@ mod tests {
         // write them down: they are what "more fall damage" actually
         // means, and a change to either constant that quietly moves the
         // fatal cliff to forty blocks would pass every other test here.
-        assert!(fall_damage(6.0, false, 0.0) < MAX_HEALTH * 0.25, "a six-block drop should scratch");
-        let half = fall_damage(12.0, false, 0.0);
+        assert!(fall_damage(6.0, 0, 0.0) < MAX_HEALTH * 0.25, "a six-block drop should scratch");
+        let half = fall_damage(12.0, 0, 0.0);
         assert!(
             (MAX_HEALTH * 0.35..MAX_HEALTH * 0.75).contains(&half),
             "twelve blocks took {half} of {MAX_HEALTH}"
         );
         assert!(
-            fall_damage(18.0, false, 0.0) >= MAX_HEALTH,
+            fall_damage(18.0, 0, 0.0) >= MAX_HEALTH,
             "eighteen blocks should be the end of it"
         );
     }
 
     #[test]
-    fn water_breaks_any_fall() {
-        assert_eq!(fall_damage(60.0, true, 0.0), 0.0);
-        // Even a full pack does not stop water working.
-        assert_eq!(
-            fall_damage(60.0, true, primitive_shared::load::CARRY_CAPACITY_KG),
-            0.0
-        );
+    fn deep_water_breaks_a_fall_and_a_puddle_over_rock_does_not() {
+        let drop = 15.0;
+        let on_rock = fall_damage(drop, 0, 0.0);
+        assert!(on_rock > 0.0);
+        assert_eq!(fall_damage(drop, 1, 0.0), on_rock, "a cell of water over rock softened the landing");
+        let two = fall_damage(drop, 2, 0.0);
+        let three = fall_damage(drop, 3, 0.0);
+        assert!(two < on_rock && three < two, "deeper water took no more: {two} then {three}");
+        assert_eq!(fall_damage(drop, DEEP_ENOUGH_TO_DIVE_INTO, 0.0), 0.0, "a deep pool from fifteen blocks hurt");
+        // Even a full pack does not stop deep water working.
+        assert_eq!(fall_damage(drop, 10, primitive_shared::load::CARRY_CAPACITY_KG), 0.0);
+    }
+
+    #[test]
+    fn from_high_enough_water_is_as_hard_as_the_ground() {
+        let high = WATER_STOPS_SAVING + 1.0;
+        assert_eq!(fall_damage(high, 20, 0.0), fall_damage(high, 0, 0.0), "a sea saved a body from {high} blocks");
+        // ...and the help fades on the way there rather than stopping dead.
+        let mut last = 0.0;
+        for tenth in 150..=260 {
+            let drop = tenth as f32 / 10.0;
+            let hurt = fall_damage(drop, 10, 0.0);
+            assert!(hurt >= last, "a higher dive into the same sea hurt less at {drop}");
+            assert!(hurt - last < 3.0, "the water's help fell off a cliff at {drop}: {last} to {hurt}");
+            last = hurt;
+        }
+    }
+
+    #[test]
+    fn a_dive_into_a_deep_pool_is_unhurt_and_into_a_shallow_one_is_a_landing_on_its_floor() {
+        let fall = |depth: u32| {
+            let mut vitals = Vitals::new();
+            vitals.on_transform(40.0, false, 0);
+            // The surface at 28: twelve blocks.
+            let outcome = vitals.on_transform(28.0, false, depth);
+            if depth >= DEEP_ENOUGH_TO_LAND_IN {
+                return (outcome, vitals.health());
+            }
+            // Shallow: through it to the floor a block down.
+            let outcome = vitals.on_transform(27.0, true, 0);
+            (outcome, vitals.health())
+        };
+        let (_, deep) = fall(DEEP_ENOUGH_TO_DIVE_INTO);
+        assert_eq!(deep, MAX_HEALTH, "a deep pool hurt");
+        let (outcome, shallow) = fall(1);
+        assert!(shallow < MAX_HEALTH, "a cell of water broke a twelve-block fall: {outcome:?}");
     }
 
     #[test]
     fn a_loaded_landing_hurts_more() {
-        let light = fall_damage(20.0, false, 0.0);
-        let heavy = fall_damage(20.0, false, primitive_shared::load::CARRY_CAPACITY_KG);
+        let light = fall_damage(20.0, 0, 0.0);
+        let heavy = fall_damage(20.0, 0, primitive_shared::load::CARRY_CAPACITY_KG);
         assert!(heavy > light, "weight did not make the landing worse");
         assert!(
             heavy <= light * 2.0 + 1e-4,
@@ -3640,22 +3723,22 @@ mod tests {
         // world becomes a chore rather than height becoming dangerous.
         // The safe distance is deliberately unchanged.
         for drop in [0.0, 1.0, 2.0, SAFE_FALL_BLOCKS] {
-            assert_eq!(fall_damage(drop, false, 0.0), 0.0, "a {drop}-block drop cost health");
+            assert_eq!(fall_damage(drop, 0, 0.0), 0.0, "a {drop}-block drop cost health");
         }
         // ...and one step past it is a scratch rather than a cliff.
-        assert!(fall_damage(SAFE_FALL_BLOCKS + 1.0, false, 0.0) < 2.0);
+        assert!(fall_damage(SAFE_FALL_BLOCKS + 1.0, 0, 0.0) < 2.0);
     }
 
     /// Walks a player through a fall: leave the ground, rise, drop, land.
     fn take_a_fall(vitals: &mut Vitals, from: f32, to: f32) -> Outcome {
-        vitals.on_transform(from, false, false);
+        vitals.on_transform(from, false, 0);
         // A few sampled points on the way down.
         let mut y = from;
         while y > to {
             y -= 2.0;
-            vitals.on_transform(y.max(to), false, false);
+            vitals.on_transform(y.max(to), false, 0);
         }
-        vitals.on_transform(to, true, false)
+        vitals.on_transform(to, true, 0)
     }
 
     #[test]
@@ -3746,22 +3829,26 @@ mod tests {
         // for standing still.
         let mut vitals = Vitals::new();
         for _ in 0..100 {
-            assert_eq!(vitals.on_transform(10.0, true, false), Outcome::Unchanged);
+            assert_eq!(vitals.on_transform(10.0, true, 0), Outcome::Unchanged);
         }
         assert_eq!(vitals.health(), MAX_HEALTH);
     }
 
     #[test]
-    fn a_fall_into_water_is_free_even_from_the_sky() {
+    fn a_fall_into_a_deep_lake_is_free_from_a_ledge_and_not_from_the_sky() {
+        // From a ledge ten blocks up: the surface takes it, and settling to
+        // the bottom eight blocks down is a swim and not a second fall.
         let mut vitals = Vitals::new();
-        vitals.on_transform(60.0, false, false);
-        vitals.on_transform(30.0, false, false);
-        // Hits the water surface...
-        vitals.on_transform(20.0, false, true);
-        // ...and settles on the bottom.
-        let outcome = vitals.on_transform(12.0, true, false);
+        vitals.on_transform(30.0, false, 0);
+        vitals.on_transform(20.0, false, 8);
+        let outcome = vitals.on_transform(12.0, true, 0);
         assert_eq!(outcome, Outcome::Unchanged);
-        assert_eq!(vitals.health(), MAX_HEALTH, "water did not break the fall");
+        assert_eq!(vitals.health(), MAX_HEALTH, "a deep lake did not break a ten-block fall");
+        // From forty: the same lake is as hard as the ground.
+        let mut vitals = Vitals::new();
+        vitals.on_transform(60.0, false, 0);
+        vitals.on_transform(20.0, false, 8);
+        assert!(vitals.health() < MAX_HEALTH || vitals.is_downed() || vitals.is_dead(), "water broke a forty-block fall");
     }
 
     #[test]
@@ -3769,9 +3856,9 @@ mod tests {
         // `clear_fall` is what the anti-cheat's rubber-band and the
         // `/tp` command both rely on.
         let mut vitals = Vitals::new();
-        vitals.on_transform(50.0, false, false);
+        vitals.on_transform(50.0, false, 0);
         vitals.clear_fall();
-        let outcome = vitals.on_transform(5.0, true, false);
+        let outcome = vitals.on_transform(5.0, true, 0);
         assert_eq!(outcome, Outcome::Unchanged);
         assert_eq!(vitals.health(), MAX_HEALTH);
     }
@@ -3804,7 +3891,7 @@ mod tests {
         assert!(!vitals.is_dead());
         assert_eq!(vitals.health(), MAX_HEALTH);
         // And no fall is left in progress from before the death.
-        assert_eq!(vitals.on_transform(0.0, true, false), Outcome::Unchanged);
+        assert_eq!(vitals.on_transform(0.0, true, 0), Outcome::Unchanged);
     }
 
     #[test]

@@ -2230,8 +2230,11 @@ fn hearths(c: &mut Canvas, (x, z): (i32, i32)) {
 /// Three blocks is nothing, six is a scratch, twelve is half of you and
 /// eighteen is all of it -- so the landings are at three, six, twelve
 /// and eighteen, and there is a pool at the foot of one side, because
-/// "water cancels a fall entirely" is the other half of the rule and
-/// needs somewhere to be tried.
+/// "deep water takes a fall from a sane height" is the other half of the
+/// rule and needs somewhere to be tried -- four cells deep, the depth that
+/// takes a fall whole (`survival::DEEP_ENOUGH_TO_DIVE_INTO` on the server),
+/// and eighteen blocks is under the height past which no water saves
+/// anybody.
 fn tower(c: &mut Canvas, (x, z): (i32, i32)) {
     const TOP: i32 = 18;
     c.fill(
@@ -2255,15 +2258,17 @@ fn tower(c: &mut Canvas, (x, z): (i32, i32)) {
             BLOCK_PLANKS,
         );
     }
-    // The pool to jump into: three cells deep, and off to one side of
-    // the tower so that missing it is possible.
+    // The pool to jump into: four cells deep -- it was three, which took
+    // the whole of any fall when any water did and takes two thirds of one
+    // now -- and off to one side of the tower so that missing it is
+    // possible.
     c.fill(
-        (x + 4, GROUND_Y - 2, z - 2),
+        (x + 4, GROUND_Y - 3, z - 2),
         (x + 7, GROUND_Y, z + 2),
         BLOCK_AIR,
     );
     c.fill(
-        (x + 4, GROUND_Y - 2, z - 2),
+        (x + 4, GROUND_Y - 3, z - 2),
         (x + 7, GROUND_Y, z + 2),
         BLOCK_WATER,
     );
@@ -3158,6 +3163,7 @@ mod tests {
             );
         }
         assert_eq!(block_at(x + 7, GROUND_Y, z), BLOCK_WATER);
+        assert_eq!(block_at(x + 7, GROUND_Y - 3, z), BLOCK_WATER, "the pool is too shallow to take a fall");
     }
 
     #[test]

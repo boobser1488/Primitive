@@ -633,7 +633,7 @@ pub(crate) fn deck(
         let at = state.position;
         state.anticheat.reset_to(at);
         // A jump from a cliff onto a deck is still a fall.
-        state.vitals.on_transform((world[1]) as f32, on_ground, false)
+        state.vitals.on_transform((world[1]) as f32, on_ground, 0)
     };
     crate::report_vitals(ctx, handle, outcome);
 }

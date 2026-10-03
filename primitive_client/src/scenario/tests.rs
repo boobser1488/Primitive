@@ -6626,3 +6626,35 @@ fn a_pack_past_what_a_body_can_carry_stands_the_player_still_until_the_stone_is_
     assert!((s.feet() - freed).length() > 3.0, "the player was still held with the pack emptied");
     no_corrections(&s);
 }
+
+/// **Deep water takes a fall, and a puddle over the ground does not.** Two
+/// drops of twelve blocks side by side on the field: one into a pool four
+/// cells deep, which the player climbs out of whole, and one onto a single
+/// cell of water lying on the turf, which is a landing on the turf and
+/// costs what twelve blocks cost. It used to be that any water at all was a
+/// feather bed, from any height.
+#[test]
+fn a_twelve_block_drop_into_a_deep_pool_is_unhurt_and_onto_a_puddle_is_not() {
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let drop = |pool_depth: i32| {
+        let mut s = Scenario::new();
+        s.stand_at(feet_on(x0, z));
+        s.seconds(0.3);
+        if pool_depth > 1 {
+            s.fill((x0 + 3, g - pool_depth + 1, z - 2), (x0 + 7, g, z + 2), t::BLOCK_WATER);
+        } else {
+            s.fill((x0 + 3, g + 1, z - 2), (x0 + 7, g + 1, z + 2), t::BLOCK_WATER);
+        }
+        s.seconds(0.5);
+        let surface = if pool_depth > 1 { g + 1 } else { g + 2 };
+        s.stand_at((x0 as f64 + 5.5, f64::from(surface + 12), z as f64 + 0.5));
+        assert!(s.until(6.0, |s| s.player.in_water || s.player.grounded), "never came down");
+        s.seconds(2.0);
+        let health = s.health;
+        no_corrections(&s);
+        health
+    };
+    assert!(drop(4) >= 0.999, "a deep pool hurt a twelve-block fall: {}", drop(4));
+    assert!(drop(1) < 0.8, "a puddle on the turf broke a twelve-block fall");
+}

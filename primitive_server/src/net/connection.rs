@@ -1969,10 +1969,21 @@ async fn read_loop(
                     // `is_liquid` because the question is the honest one
                     // and the day a drop past half a block ever means
                     // something, this is already asking it.
-                    let landed_in_liquid = ctx
-                        .world
-                        .cached_block(x.floor() as i32, y.floor() as i32, z.floor() as i32)
-                        .is_some_and(|block| primitive_shared::fluid::covers(block, 0.5));
+                    //
+                    // **And how deep it is**, counted down from the feet: a
+                    // fall into water is broken by its depth
+                    // (`survival::water_cushion`), and a cell of it over rock
+                    // breaks nothing. Counted only as far as the depth that
+                    // takes a fall whole, so a lake costs four lookups.
+                    let water_depth = {
+                        let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+                        let wet = |dy: i32| {
+                            ctx.world
+                                .cached_block(bx, by - dy, bz)
+                                .is_some_and(|block| primitive_shared::fluid::covers(block, 0.5))
+                        };
+                        (0..crate::logic::survival::DEEP_ENOUGH_TO_DIVE_INTO as i32).take_while(|&dy| wet(dy)).count() as u32
+                    };
                     // ...and whether the feet came down on the point of a
                     // stalagmite, out of the server's own world for the same
                     // reason: a drop onto one cuts (`dripstone`). Read before
@@ -2023,7 +2034,7 @@ async fn read_loop(
                             state.vitals.clear_fall();
                             crate::logic::survival::Outcome::Unchanged
                         } else {
-                            state.vitals.on_transform(y as f32, on_ground, landed_in_liquid)
+                            state.vitals.on_transform(y as f32, on_ground, water_depth)
                         }
                     };
                     // **A fall that hurt tips out every open jug of water in
