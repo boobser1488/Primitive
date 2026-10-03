@@ -218,7 +218,7 @@ pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
     // turned every way: the pads are joined edge to edge so that none of
     // them shares a plane with another (`opuntia::pads`).
     for stage in primitive_shared::opuntia::Stage::ALL {
-        for place in [(true, false, false), (true, true, false), (false, false, false), (false, true, false), (true, false, true), (true, true, true)] {
+        for place in [(true, false, None), (true, true, None), (false, false, None), (false, true, None), (true, false, Some(0)), (true, false, Some(2)), (true, false, Some(3)), (true, false, Some(4))] {
             for cell in [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (0, 0, 5), (7, 3, 1)] {
                 let block = primitive_shared::opuntia::at_stage(stage);
                 build(format!("prickly pear {stage:?} {place:?} at {cell:?}"), &mut |v, i| {

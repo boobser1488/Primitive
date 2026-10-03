@@ -260,6 +260,20 @@ pub struct Pad {
     /// How far its top stands to one side of its foot, in sixteenths: the
     /// pads of a clump fan out from the one they grow on.
     pub lean: f32,
+    /// ...and how far it stands out of its own plane, along the axis it is
+    /// thin in: a pad leaning away from the limb it grows on, or a woody
+    /// segment of a limb going out at an angle (`crown_pieces`).
+    pub tilt: f32,
+    /// How thick it is, in sixteenths: [`PAD_THICKNESS`] for a green pad, more
+    /// for an old one gone woody and round.
+    pub thick: f32,
+}
+
+impl Pad {
+    /// A green pad standing straight up in the middle of its cell, for the
+    /// struct-update syntax the shapes are written in.
+    pub const UPRIGHT: Pad =
+        Pad { thin_x: false, along: 8.0, depth: 8.0, foot: 0.0, width: 6.0, height: 8.0, lean: 0.0, tilt: 0.0, thick: PAD_THICKNESS };
 }
 
 /// How thick a pad is: two sixteenths. A real pad is a thumb thick on a leaf
@@ -292,7 +306,7 @@ impl Pad {
     /// never under one: the joint it grows from is two texels wide, the
     /// round top it flowers from four.
     pub fn rows(&self) -> Vec<([f32; 3], [f32; 3])> {
-        let mut spans: Vec<(f32, f32, f32, f32)> = Vec::new(); // (y0, y1, lo, hi)
+        let mut spans: Vec<(f32, f32, f32, f32, f32)> = Vec::new(); // (y0, y1, lo, hi, depth)
         let rows = self.height as i32;
         for r in 0..rows {
             let t = (r as f32 + 0.5) / self.height;
@@ -301,15 +315,17 @@ impl Pad {
             let middle = self.middle_of(r as f32);
             let (lo, hi) = (middle - half, middle + half);
             let y = self.foot + r as f32;
+            let depth = self.depth + (self.tilt * (r as f32 + 0.5) / self.height).round();
             match spans.last_mut() {
-                Some(last) if last.2 == lo && last.3 == hi && last.1 == y => last.1 = y + 1.0,
-                _ => spans.push((y, y + 1.0, lo, hi)),
+                Some(last) if last.2 == lo && last.3 == hi && last.4 == depth && last.1 == y => last.1 = y + 1.0,
+                _ => spans.push((y, y + 1.0, lo, hi, depth)),
             }
         }
-        let (d0, d1) = (self.depth - PAD_THICKNESS / 2.0, self.depth + PAD_THICKNESS / 2.0);
         spans
             .into_iter()
-            .map(|(y0, y1, lo, hi)| {
+            .map(|(y0, y1, lo, hi, depth)| {
+                let d0 = depth - (self.thick / 2.0).floor();
+                let d1 = d0 + self.thick;
                 if self.thin_x {
                     ([d0, y0, lo], [d1, y1, hi])
                 } else {
@@ -345,35 +361,28 @@ pub const OVER_THE_TOP: f32 = 4.0;
 /// What stands on a clump stands on the middle of its cell's top, which the
 /// second pad's rim reaches the edge of in every turn: the foot of the clump
 /// above and the rim under it meet edge to edge.
-///
-/// `wide`: the clump is a tree's crown, on the end of a limb, and fans its
-/// two upper pads out far past its cell (`OVER_THE_SIDE`) -- see
-/// [`crown_pieces`].
-pub fn pads(stage: Stage, wide: bool) -> Vec<Pad> {
-    let lean = if wide { CROWN_LEAN } else { 2.0 };
+pub fn pads(stage: Stage) -> Vec<Pad> {
+    let lean = 2.0;
     let mut pads = Vec::with_capacity(3);
     let grown = matches!(stage, Stage::Grown | Stage::Flowering | Stage::Fruiting);
-    // A crown stands straight on its limb, whose wood runs up to the floor of
-    // the clump's cell (`branch::joins`): a stem of its own on top of that was
-    // a cell of stick under every fan.
-    let base = if grown && !wide { TRUNK } else { 0.0 };
-    let upper = if wide { 8.0 } else { 6.0 };
+    let base = if grown { TRUNK } else { 0.0 };
+    let upper = 6.0;
     // A cutting is the pad that was cut off a clump; the clump's first pad
     // is the one that has thickened into the stem's.
     pads.push(if stage == Stage::Cutting {
-        Pad { thin_x: false, along: 8.0, depth: 8.0, foot: 0.0, width: 5.0, height: 8.0, lean: 0.0 }
+        Pad { width: 5.0, ..Pad::UPRIGHT }
     } else {
-        Pad { thin_x: false, along: 8.0, depth: 8.0, foot: base, width: 6.0, height: 8.0, lean: 0.0 }
+        Pad { foot: base, ..Pad::UPRIGHT }
     });
     if stage.pads() >= 2 {
         // Off the west half of the first pad's top, turned square to it and
         // fanning north.
-        pads.push(Pad { thin_x: true, along: 8.0, depth: 6.0, foot: base + 8.0, width: 5.0, height: upper, lean: -lean });
+        pads.push(Pad { thin_x: true, depth: 6.0, foot: base + 8.0, width: 5.0, height: upper, lean: -lean, ..Pad::UPRIGHT });
     }
     if stage.pads() >= 3 {
         // Off the east half, a texel in front of the first pad's plane --
         // a clump's pads are never all in one plane -- fanning east.
-        pads.push(Pad { thin_x: false, along: 10.0, depth: 9.0, foot: base + 8.0, width: 5.0, height: upper, lean });
+        pads.push(Pad { along: 10.0, depth: 9.0, foot: base + 8.0, width: 5.0, height: upper, lean, ..Pad::UPRIGHT });
     }
     pads
 }
@@ -431,35 +440,11 @@ type RimBox = ([f32; 2], [f32; 2], [f32; 2], Matter);
 /// pad's top row, two to a rim. A crowned clump carries none: its rims are
 /// under the clump above, where a fruit would stand in its pads.
 pub fn pieces(id: BlockId, cell: (i32, i32, i32), rooted: bool, crowned: bool) -> Vec<Piece> {
-    pieces_fanned(id, cell, rooted, crowned, false)
-}
-
-/// How far a crown's upper pads lean out, in sixteenths over their height:
-/// five, against a shrub's two, so the fan on a limb's end reaches a third of
-/// a cell past its own on either side.
-const CROWN_LEAN: f32 = 5.0;
-
-/// How far a crown's fan may reach past the sides of its cell, in
-/// sixteenths. **A tree's crown is pads, and pads overlap**: held inside its
-/// cell, every fan on a limb's end was a narrow tuft and the tree a bare
-/// candelabra with a sprig on each candle ("the crown reads as sticks").
-/// Only the drawing reaches out -- the body and the aim are the narrow
-/// clump's ([`body`]) -- and a crown's cells stand two apart on the limbs
-/// (`tree_cells`), so the reach is into air.
-pub const OVER_THE_SIDE: f32 = 4.0;
-
-/// [`pieces`] for a clump that is a tree's crown, standing on a limb of its
-/// wood (`tree_cells`): the same clump, its upper pads fanned wide.
-pub fn crown_pieces(id: BlockId, cell: (i32, i32, i32), crowned: bool) -> Vec<Piece> {
-    pieces_fanned(id, cell, true, crowned, true)
-}
-
-fn pieces_fanned(id: BlockId, cell: (i32, i32, i32), rooted: bool, crowned: bool, wide: bool) -> Vec<Piece> {
     let Some(stage) = stage(id) else {
         return Vec::new();
     };
     let quarters = turn_of(cell);
-    let pads = pads(stage, wide);
+    let pads = pads(stage);
     let mut out = Vec::new();
     let mut put = |from: [f32; 3], to: [f32; 3], matter: Matter| {
         let (from, to) = turn_box(from, to, quarters);
@@ -514,6 +499,268 @@ fn pieces_fanned(id: BlockId, cell: (i32, i32, i32), rooted: bool, crowned: bool
     out
 }
 
+// ---- the crown of a tree ----
+//
+// **A tree's crown is one cell's drawing, and it is big.** The first tree
+// (round one) was right-angled limbs of wood with a fan of three pads on each
+// tip, and it read as a candelabra: "rectilinear T-forks at right angles,
+// thin one-pad sprigs at the tips". A real tree opuntia's limbs *are* pads --
+// chains of them gone woody from the bottom up -- leaving the trunk at thirty
+// to sixty degrees, each segment set a little differently, ending in fans of
+// green paddles in every plane, the whole a rounded pale mass wider than the
+// trunk. None of that fits the grid of cells limbs are built in: a limb of
+// cells goes straight out or straight up. So the clump on top of the trunk
+// draws the crown -- limbs of segments, fans and all -- the way a palm's top
+// piece draws its fronds, sized by the trunk under it ([`crown_size`]); the
+// trunk stays pieces of wood, which is what is felled, walked into and grown.
+//
+// Rejected: *limbs of pad cells*, each segment a clump standing on the last
+// -- a clump stands on the cell straight under it (`types::can_grow_on`), so
+// a chain of them is a column; and *more limb pieces*, the candelabra again.
+//
+// **Every pad of the crown is laid where nothing already is.** A crown of
+// thirty pads in five planes crosses itself everywhere it is laid by rule, and
+// two boxes through each other share the level faces of their rows -- the
+// shimmer `model_overlap` exists to catch. So the candidates are laid in order
+// (limbs, then their fans, then the pads along them) and a candidate any of
+// whose boxes would pass through one already laid is left out, whole -- a
+// limb stops at its last segment that fitted. Deterministic, so a crown is
+// the same crown every time it is meshed; boxes that only touch are kept,
+// because touching is how a pad grows on another (`mesh::BITE` buries the
+// pair of faces between them).
+
+/// How big a tree's crown is drawn, 0 to 4, from the width of the trunk's
+/// top piece under it: the young tree's thin stem carries a shrub's fan, the
+/// grown tree a crown three cells across, the old giant one of five. Read off
+/// the wood because the crown is a clump like any other; what it stands on is
+/// all that says whose crown it is (`tree_cells` sizes each stage's top).
+pub fn crown_size(trunk_top: BlockId) -> Option<u8> {
+    let width = crate::types::branch_width(trunk_top)?;
+    (crate::types::piece_log(trunk_top) == Some(crate::types::BLOCK_CACTUS_LOG)).then_some(match width {
+        0..=6 => 0,
+        7..=8 => 1,
+        9..=10 => 2,
+        11..=12 => 3,
+        _ => 4,
+    })
+}
+
+/// How far a crown's drawing may reach past the sides of its cell, and over
+/// its top, in sixteenths: the giant's, with room. Only the drawing -- the
+/// crown's body and aim are its clump's ([`body`]), and the generator keeps
+/// trees apart (`worldgen::opuntias`), so the reach is into air.
+pub const CROWN_SIDE: f32 = 48.0;
+/// See [`CROWN_SIDE`].
+pub const CROWN_TOP: f32 = 64.0;
+
+/// What a crown of each size is made of: (limbs, segments a limb, a
+/// segment's rise, pads in a fan, pads along a limb, tiers of pads on pads).
+type Crown = (usize, usize, f32, usize, usize, usize);
+const CROWNS: [Crown; 5] =
+    [(0, 0, 0.0, 4, 0, 1), (2, 1, 7.0, 3, 0, 2), (3, 2, 7.0, 4, 1, 2), (4, 2, 8.0, 5, 2, 3), (5, 3, 8.0, 5, 2, 3)];
+
+/// The ways a pad that would pass through one already laid is moved before
+/// it is given up: up a texel, out of its plane a texel or two either way.
+/// **The deterministic offset** -- a crown is dense because a pad that does
+/// not fit where the rule put it is tried a texel off, and the same pad lands
+/// the same place on every mesh.
+const NUDGES: [(f32, f32); 8] = [(0.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (0.0, 2.0), (0.0, -2.0), (1.0, 1.0), (1.0, -1.0)];
+
+/// A small hash for a crown's own rolls.
+fn roll(cell: (i32, i32, i32), salt: u32) -> u32 {
+    let mut h = (cell.0 as u32).wrapping_mul(0x27D4_EB2D)
+        ^ (cell.1 as u32).wrapping_mul(0x1656_67B1)
+        ^ (cell.2 as u32).wrapping_mul(0x9E37_79B1)
+        ^ salt.wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 13;
+    h
+}
+
+/// A pad grown out from `foot` toward `(dx, dz)` (a unit direction), rising
+/// `rise` and going `out` across, in whichever plane holds most of that
+/// direction -- so the lean is mostly in the pad's own plane, a paddle seen
+/// from the side, and the rest of it is its tilt.
+fn grown_toward(foot: [f32; 3], (dx, dz): (f32, f32), rise: f32, out: f32, width: f32, thick: f32) -> Pad {
+    let thin_x = dz.abs() > dx.abs();
+    let (along, depth, lean, tilt) = if thin_x {
+        (foot[2], foot[0], dz * out, dx * out)
+    } else {
+        (foot[0], foot[2], dx * out, dz * out)
+    };
+    Pad {
+        thin_x,
+        along: along.round(),
+        depth: depth.round(),
+        foot: foot[1].round(),
+        width,
+        height: rise,
+        lean: lean.round(),
+        tilt: tilt.round(),
+        thick,
+    }
+}
+
+/// Where the middle of a pad's top row stands, in the cell's frame.
+fn top_of(pad: &Pad) -> [f32; 3] {
+    let (y, along) = pad.rim();
+    let depth = pad.depth + (pad.tilt * (pad.height - 0.5) / pad.height).round();
+    if pad.thin_x {
+        [depth, y, along]
+    } else {
+        [along, y, depth]
+    }
+}
+
+/// Every box of a tree's crown of size `size` (see [`crown_size`]) on the
+/// clump in `id` at `cell`: woody limbs of segments, fans of pads at their
+/// ends and along them, and the clump's flowers or fruit on the rims of the
+/// highest pads. See the section note for how it keeps from shimmering.
+pub fn crown_pieces(id: BlockId, cell: (i32, i32, i32), size: u8) -> Vec<Piece> {
+    let Some(stage) = stage(id) else {
+        return Vec::new();
+    };
+    let (limbs, segments, rise, fan, along_limb, tiers) = CROWNS[usize::from(size.min(4))];
+    let mut laid: Vec<Piece> = Vec::new();
+    let through = |laid: &[Piece], from: [f32; 3], to: [f32; 3]| {
+        laid.iter().any(|p| (0..3).all(|k| p.from[k].max(from[k]) < p.to[k].min(to[k])))
+    };
+    let inside = |from: [f32; 3], to: [f32; 3]| {
+        from[1] >= 0.0
+            && to[1] <= 16.0 + CROWN_TOP
+            && [0, 2].iter().all(|&k| from[k] >= -CROWN_SIDE && to[k] <= 16.0 + CROWN_SIDE)
+    };
+    // Lays a pad where it first fits of its nudges (`NUDGES`), and says
+    // where, if anywhere.
+    let lay = |laid: &mut Vec<Piece>, pad: &Pad, matter: Matter| -> Option<Pad> {
+        for (up, aside) in NUDGES {
+            let pad = Pad { foot: pad.foot + up, depth: pad.depth + aside, ..*pad };
+            let rows = pad.rows();
+            if rows.iter().all(|&(from, to)| inside(from, to) && !through(laid, from, to)) {
+                laid.extend(rows.into_iter().map(|(from, to)| Piece { from, to, matter }));
+                return Some(pad);
+            }
+        }
+        None
+    };
+    let mut bearing: Vec<Pad> = Vec::new();
+    let fan_at = |laid: &mut Vec<Piece>, bearing: &mut Vec<Pad>, end: [f32; 3], heading: f32, salt: u32| {
+        // A fan: pads in a ring round the end, each leaning out from it in
+        // its own direction and its own plane, the first ones up the middle.
+        for k in 0..fan {
+            let r = roll(cell, salt.wrapping_add(k as u32));
+            let angle = heading + (k as f32 - (fan as f32 - 1.0) / 2.0) * 0.9 + (r % 7) as f32 * 0.05;
+            let (dx, dz) = (angle.cos(), angle.sin());
+            let spread = if k == 0 { 1.0 } else { 3.0 };
+            let foot = [end[0] + dx * spread, end[1], end[2] + dz * spread];
+            // Paddles eight wide: wider ones fit fewer to a fan (each must
+            // find air of its own), and the crown came out thinner.
+            let height = 8.0 + (r >> 4 & 1) as f32;
+            // Drooping: the outer pads lean out further over the same height.
+            let out = 4.0 + (k % 3) as f32 * 1.5;
+            let Some(mut pad) = lay(laid, &grown_toward(foot, (dx, dz), height, out, 8.0, PAD_THICKNESS), Matter::Pad) else {
+                continue;
+            };
+            bearing.push(pad);
+            // ...and pads on its rim, a tier at a time, each leaning further
+            // out: the rounded mass a crown is, not a ring of single leaves.
+            for tier in 1..tiers {
+                let turn = angle + if (r >> (6 + tier)) & 1 == 0 { 0.5 } else { -0.5 };
+                let child = grown_toward(top_of(&pad), (turn.cos(), turn.sin()), 7.0, 4.0 + tier as f32, 7.0, PAD_THICKNESS);
+                match lay(laid, &child, Matter::Pad) {
+                    Some(laid_child) => {
+                        bearing.push(laid_child);
+                        pad = laid_child;
+                    }
+                    None => break,
+                }
+            }
+        }
+    };
+    if limbs == 0 {
+        fan_at(&mut laid, &mut bearing, [8.0, 0.0, 8.0], roll(cell, 1) as f32, 10);
+    }
+    for i in 0..limbs {
+        let r = roll(cell, 100 + i as u32);
+        let heading = (i as f32 + 0.5) / limbs as f32 * std::f32::consts::TAU + (r % 9) as f32 * 0.06;
+        let mut end = [8.0 + 3.0 * heading.cos(), 0.0, 8.0 + 3.0 * heading.sin()];
+        let mut grew = 0;
+        for s in 0..segments {
+            // Thirty to sixty degrees off the vertical, each segment set a
+            // little differently from the one under it, and the lower ones
+            // woody: round, thick and barked.
+            let lean = 0.6 + ((r >> (4 + s)) % 5) as f32 * 0.12;
+            let turn = heading + ((r >> (8 + s)) % 3) as f32 * 0.15 - 0.15;
+            let (dx, dz) = (turn.cos(), turn.sin());
+            let woody = s + 1 < segments || segments == 1;
+            let (width, thick, matter) = if woody { (5.0, 4.0, Matter::Bark) } else { (6.0, PAD_THICKNESS, Matter::Pad) };
+            let Some(pad) = lay(&mut laid, &grown_toward(end, (dx, dz), rise, rise * lean, width, thick), matter) else {
+                break;
+            };
+            end = top_of(&pad);
+            grew += 1;
+            // A pad along the upper limb, out to its side.
+            if s + 1 == segments && along_limb > 0 {
+                for side in [1.0f32, -1.0].iter().take(along_limb) {
+                    let side_angle = heading + side * 1.4;
+                    let mid = [end[0] - dx * 2.0, end[1] - rise / 2.0, end[2] - dz * 2.0];
+                    let pad = grown_toward(mid, (side_angle.cos(), side_angle.sin()), 6.0, 3.0, 6.0, PAD_THICKNESS);
+                    if let Some(pad) = lay(&mut laid, &pad, Matter::Pad) {
+                        bearing.push(pad);
+                    }
+                }
+            }
+        }
+        if grew > 0 {
+            fan_at(&mut laid, &mut bearing, end, heading, 200 + 16 * i as u32);
+        }
+    }
+    // The flowers and the fruit, on the highest rims: as many as the clump
+    // carries (`FRUIT_ON_A_CLUMP`), two to a rim.
+    let on_rims = match stage {
+        Stage::Flowering => Some(Matter::Flower),
+        Stage::Fruiting => Some(Matter::Fruit),
+        _ => None,
+    };
+    if let Some(matter) = on_rims {
+        bearing.sort_by(|a, b| (b.foot + b.height).total_cmp(&(a.foot + a.height)));
+        let mut left = usize::from(FRUIT_ON_A_CLUMP);
+        for pad in &bearing {
+            if left == 0 {
+                break;
+            }
+            let (top, middle) = pad.rim();
+            let c = pad.depth + (pad.tilt * (pad.height - 0.5) / pad.height).round();
+            for k in 0..ON_A_RIM {
+                if left == 0 {
+                    break;
+                }
+                let a0 = middle - 2.0 + 3.0 * k as f32;
+                let boxes: &[RimBox] = match matter {
+                    Matter::Fruit => &[([0.0, 2.0], [0.0, 3.0], [-1.0, 1.0], Matter::Fruit)],
+                    _ => &[([0.0, 2.0], [0.0, 1.0], [-1.0, 1.0], Matter::Pad), ([0.0, 2.0], [1.0, 3.0], [-2.0, 2.0], Matter::Flower)],
+                };
+                let placed: Vec<Piece> = boxes
+                    .iter()
+                    .map(|&(along, up, across, what)| {
+                        let (a, b) = (a0 + along[0], a0 + along[1]);
+                        let (y0, y1) = (top + up[0], top + up[1]);
+                        let (d0, d1) = (c + across[0], c + across[1]);
+                        let (from, to) = if pad.thin_x { ([d0, y0, a], [d1, y1, b]) } else { ([a, y0, d0], [b, y1, d1]) };
+                        Piece { from, to, matter: what }
+                    })
+                    .collect();
+                if placed.iter().all(|p| inside(p.from, p.to) && !through(&laid, p.from, p.to)) {
+                    laid.extend(placed);
+                    left -= 1;
+                }
+            }
+        }
+    }
+    laid
+}
+
 /// The box round a clump, in cells from the corner of its cell: what a body
 /// walks into and what the crosshair stops at. Its stem and pads only -- a
 /// flower is not something to bump into -- and inside its own cell: the fan
@@ -559,10 +806,10 @@ pub fn body(id: BlockId, cell: (i32, i32, i32)) -> ([f32; 3], [f32; 3]) {
 // **The life**: a pad planted grows into a shrub (`Stage`); a shrub left on
 // the sand lifts onto a stem of wood (`lift`, the server's growth); the stem
 // grows a stage at a time, on the young tree's clock and only in warm air,
-// into a tree of three or four cells with two to four limbs, after which it
-// is grown. The generator also plants old giants ([`GIANT`]) -- five cells of
-// trunk and two tiers of limbs -- which nothing grows into: a landmark is
-// found, not farmed.
+// into a stout trunk two or three cells tall under a crown of woody limbs and
+// fans of pads ([`crown_pieces`]), after which it is grown. The generator
+// also plants old giants ([`GIANT`]) -- four cells of trunk under the largest
+// crown -- which nothing grows into: a landmark is found, not farmed.
 
 /// One cell of a tree: an offset from the ground under its root, and what
 /// stands there.
@@ -577,93 +824,41 @@ fn wood(width16: u8) -> BlockId {
     crate::types::piece_in(crate::types::BLOCK_CACTUS_LOG, width16)
 }
 
-/// The four ways a limb leaves the trunk.
-const OUT: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
-
 /// Every cell of a prickly pear tree at `stage`, crown first and wood after,
 /// or `None` past the last; `variant` is the column's young-tree roll
-/// (`worldgen::young_tree_variant`) and `rise` the ground round the root, as
-/// for every tree (a limb grows only with a cell of air under it).
+/// (`worldgen::young_tree_variant`). `rise`, the ground round the root, is
+/// asked for every tree's sake and not needed here: a prickly pear's limbs
+/// are drawn by its crown ([`crown_pieces`]), not grown as cells over air.
 ///
-/// * **0**, a shrub lifted onto a stem: one piece six across, the clump on it.
-/// * **1**, two pieces of stem on a foot of eight, still the clump on top.
-/// * **2**, three on a foot of ten, and its first limb.
-/// * **3**, the tree: three or four pieces on a foot of twelve
-///   (`worldgen::GROWN_FOOT`, so the server knows it is grown), two to four
-///   limbs.
-/// * [`GIANT`]: five on a foot of sixteen, limbs in two tiers.
+/// **A trunk of wood and one clump on it**, the clump drawing the crown at
+/// the size the trunk's top says (`crown_size`):
 ///
-/// **Every limb goes two cells out and then up**, and the trunk's top piece
-/// has no limb beside it: a piece with nothing beside it runs up into the
-/// clump over it (`branch::joins`), and one with a limb beside it would stop
-/// at the middle of its cell with the clump floating half a cell over it. Two
-/// out, because a piece beside the trunk joins it -- up from the first cell
-/// out would be a limb grown into the trunk's side.
+/// * **0**, a shrub lifted onto a stem: one piece six across.
+/// * **1**, two pieces on a foot of eight -- a young plant, its first limbs.
+/// * **2**, two on a foot of ten, a crown two cells across.
+/// * **3**, the tree: two or three pieces on a foot of fourteen, over
+///   `worldgen::GROWN_FOOT` so the server knows it is grown.
+/// * [`GIANT`]: four on a foot of sixteen -- stout to the ground -- under a
+///   crown of five limbs.
+///
+/// **Stout at the foot**: an old opuntia's trunk is as thick as the crown is
+/// heavy, and the first tree's tapering pole read as a perforated log.
 pub fn tree_cells(stage: u8, variant: u32, rise: impl Fn(i32, i32) -> i32) -> Option<Vec<TreeCell>> {
-    let clump = at_stage(Stage::Grown);
-    let (stem, limbs, tiers, up): (&[u8], usize, usize, i32) = match stage {
-        0 => (&[6], 0, 1, 1),
-        1 => (&[8, 6], 0, 1, 1),
-        2 => (&[10, 8, 6], 1, 1, 1),
-        3 if variant.is_multiple_of(2) => (&[12, 10, 8], 2 + ((variant >> 3) % 3) as usize, 1, 1),
-        3 => (&[12, 10, 8, 6], 2 + ((variant >> 3) % 3) as usize, 1, 1),
-        GIANT => (&[16, 14, 12, 10, 8], 4, 2, 2),
+    let _ = rise;
+    let stem: &[u8] = match stage {
+        0 => &[6],
+        1 => &[8, 8],
+        2 => &[10, 10],
+        3 if variant.is_multiple_of(2) => &[14, 12],
+        3 => &[14, 12, 12],
+        GIANT => &[16, 16, 14, 14],
         _ => return None,
     };
-    let height = stem.len() as i32;
-    let mut crown: Vec<TreeCell> = Vec::new();
-    let mut trunk: Vec<TreeCell> = Vec::new();
+    let mut cells: Vec<TreeCell> = vec![((0, stem.len() as i32 + 1, 0), at_stage(Stage::Grown))];
     for (i, &width) in stem.iter().enumerate() {
-        trunk.push(((0, i as i32 + 1, 0), wood(width)));
+        cells.push(((0, i as i32 + 1, 0), wood(width)));
     }
-    crown.push(((0, height + 1, 0), clump));
-    // An old giant carries a second clump on its crown: a fan on a fan.
-    if stage == GIANT {
-        crown.push(((0, height + 2, 0), clump));
-    }
-    let first = (variant >> 5) as usize;
-    for i in 0..limbs {
-        let (dx, dz) = OUT[(first + i) % 4];
-        // The tiers: a giant's limbs alternate between the two pieces under
-        // its top; everyone else's leave from the piece under the top.
-        let level = height - 1 - (i % tiers) as i32;
-        if level < 2 {
-            continue;
-        }
-        let over_air = |(x, y, z): (i32, i32, i32)| y >= rise(x, z) + 2;
-        let along = [(dx, level, dz), (2 * dx, level, 2 * dz)];
-        if !along.iter().all(|&at| over_air(at)) {
-            continue;
-        }
-        let width = if stage == GIANT { 8 } else { 6 };
-        for at in along {
-            trunk.push((at, wood(width)));
-        }
-        // **A grown limb forks at its end** into a T, a cell either side,
-        // and each arm of the T rises to a crown: one crown a limb was a
-        // candelabra with a sprig on each candle. The T lies at the limb's
-        // own level, so the crowns sit a cell lower than a single tip's would
-        // -- a crown on a cell-tall stick of its own read as a sprig too.
-        let (px, pz) = (dz, dx);
-        let forks = stage >= 3 && [1, -1].iter().all(|&s| over_air((2 * dx + s * px, level, 2 * dz + s * pz)));
-        if forks {
-            for s in [1, -1] {
-                let (fx, fz) = (2 * dx + s * px, 2 * dz + s * pz);
-                trunk.push(((fx, level, fz), wood(4)));
-                for k in 1..=up {
-                    trunk.push(((fx, level + k, fz), wood(4)));
-                }
-                crown.push(((fx, level + up + 1, fz), clump));
-            }
-        } else {
-            for k in 1..=up {
-                trunk.push(((2 * dx, level + k, 2 * dz), wood(4)));
-            }
-            crown.push(((2 * dx, level + up + 1, 2 * dz), clump));
-        }
-    }
-    crown.extend(trunk);
-    Some(crown)
+    Some(cells)
 }
 
 /// Whether this clump may lift onto a stem -- the tree's stage 0, rooted
@@ -723,10 +918,16 @@ mod tests {
             for (rooted, crowned) in PLACES {
                 for cell in every_cell() {
                     let drawn = pieces(at_stage(s), cell, rooted, crowned).into_iter().map(|p| (p, 0.0));
-                    let crown = crown_pieces(at_stage(s), cell, crowned).into_iter().map(|p| (p, OVER_THE_SIDE));
-                    for (p, side) in drawn.chain(crown) {
+                    let _ = crowned;
+                    let crowns = (0..=4).flat_map(|size| crown_pieces(at_stage(s), cell, size)).map(|p| (p, true));
+                    for (p, crown) in drawn.map(|(p, _)| (p, false)).chain(crowns) {
                         for (k, (from, to)) in p.from.into_iter().zip(p.to).enumerate() {
-                            let (floor, ceiling) = if k == 1 { (0.0, 16.0 + OVER_THE_TOP) } else { (-side, 16.0 + side) };
+                            let (floor, ceiling) = match (k, crown) {
+                                (1, false) => (0.0, 16.0 + OVER_THE_TOP),
+                                (1, true) => (0.0, 16.0 + CROWN_TOP),
+                                (_, false) => (0.0, 16.0),
+                                (_, true) => (-CROWN_SIDE, 16.0 + CROWN_SIDE),
+                            };
                             assert!(from.fract() == 0.0 && to.fract() == 0.0, "{s:?} {p:?} off the grid");
                             assert!(from >= floor && to <= ceiling, "{s:?} {p:?} out of its cell");
                             assert!(to - from >= 1.0, "{s:?} {p:?} thinner than a texel");
@@ -813,7 +1014,8 @@ mod tests {
         for s in Stage::ALL {
             for (rooted, crowned) in PLACES {
                 // A shrub's clump, and the same clump as a crown on wood.
-                for ps in [pieces(at_stage(s), (5, 9, -4), rooted, crowned), crown_pieces(at_stage(s), (5, 9, -4), crowned)] {
+                let crowns = (0..=4).map(|size| crown_pieces(at_stage(s), (5, 9, -4), size));
+                for ps in std::iter::once(pieces(at_stage(s), (5, 9, -4), rooted, crowned)).chain(crowns) {
                     for (i, a) in ps.iter().enumerate() {
                         for b in &ps[i + 1..] {
                             for k in [0, 2] {
@@ -914,31 +1116,80 @@ mod tests {
         }
     }
 
+    /// Some cells, for the crowns' own rolls.
+    const CROWN_CELLS: [(i32, i32, i32); 6] = [(0, 70, 0), (13, 64, -7), (-200, 71, 55), (584, 72, 1610), (7, 3, 1), (1000, 90, -1000)];
+
     #[test]
-    fn a_grown_tree_has_two_to_four_limbs_and_a_giant_four_over_a_trunk_of_five() {
-        for variant in 0..64u32 {
-            let limbs = |stage: u8| {
-                let cells = tree_cells(stage, variant, flat).unwrap();
-                // A limb is a piece beside the trunk; its end forks.
-                let tips = cells.iter().filter(|&&((x, _, z), id)| x.abs() + z.abs() == 1 && crate::types::is_branch(id)).count();
-                let trunk = cells.iter().filter(|&&((x, _, z), id)| (x, z) == (0, 0) && crate::types::is_branch(id)).count();
-                (tips, trunk)
-            };
-            let (tips, trunk) = limbs(3);
-            assert!((2..=4).contains(&tips) && (3..=4).contains(&trunk), "a grown tree of {trunk} with {tips} limbs");
-            let crowns = tree_cells(3, variant, flat).unwrap().iter().filter(|&&(_, id)| crate::types::block_kind(id) == BLOCK_CACTUS).count();
-            assert!(crowns > tips, "a grown tree whose limbs did not fork: {crowns} crowns on {tips} limbs");
-            assert_eq!(limbs(GIANT), (4, 5));
+    fn no_box_of_a_crown_passes_through_another() {
+        // **The mechanism the crown keeps from shimmering by**: thirty pads
+        // in five planes laid by rule cross each other, and two boxes through
+        // each other share the level faces of their rows. Every box is laid
+        // where nothing already is (`crown_pieces`), so no two overlap --
+        // touching, which is how a pad grows on another, is all they do.
+        for s in Stage::ALL {
+            for size in 0..=4 {
+                for cell in CROWN_CELLS {
+                    let ps = crown_pieces(at_stage(s), cell, size);
+                    for (i, a) in ps.iter().enumerate() {
+                        for b in &ps[i + 1..] {
+                            let through = (0..3).all(|k| a.from[k].max(b.from[k]) < a.to[k].min(b.to[k]));
+                            assert!(!through, "{s:?} size {size} at {cell:?}: {a:?} passes through {b:?}");
+                        }
+                    }
+                }
+            }
         }
     }
 
     #[test]
-    fn a_limb_grows_only_over_air() {
-        // Ground two higher all round the root: no limb can grow two cells
-        // out with a cell of air under it, so a grown tree is its trunk and
-        // its crown, and nothing is written into the hill.
-        let cells = tree_cells(3, 0x40, |_, _| 2).unwrap();
-        assert!(cells.iter().all(|&((x, _, z), _)| (x, z) == (0, 0)), "a limb grew into the hill: {cells:?}");
+    fn a_grown_crown_is_a_dense_mass_over_two_cells_across_on_limbs_that_leave_at_an_angle() {
+        // "From eight blocks the crown should read as a rounded mass of pale
+        // paddles wider than the trunk": the grown tree's crown is many pads,
+        // spread wider than a cell either side of its trunk, on woody limbs
+        // that go out as they go up -- not straight up, not straight out.
+        for cell in CROWN_CELLS {
+            let ps = crown_pieces(at_stage(Stage::Grown), cell, 3);
+            let pads = ps.iter().filter(|p| p.matter == Matter::Pad).count();
+            let bark = ps.iter().filter(|p| p.matter == Matter::Bark).count();
+            let (lo, hi) = ps.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.from[0].min(p.from[2])), hi.max(p.to[0].max(p.to[2]))));
+            assert!(pads >= 60, "a grown crown at {cell:?} of {pads} rows of pad");
+            assert!(bark > 0, "a grown crown at {cell:?} with no woody limb");
+            assert!(hi - lo >= 34.0, "a grown crown at {cell:?} {} texels across", hi - lo);
+            // The woody limbs together go out at least half as far as they go
+            // up: leaning, not a column of bark over the trunk.
+            let span = |k: usize| {
+                let woody = ps.iter().filter(|p| p.matter == Matter::Bark);
+                woody.clone().map(|p| p.to[k]).fold(f32::MIN, f32::max) - woody.map(|p| p.from[k]).fold(f32::MAX, f32::min)
+            };
+            assert!(span(0).max(span(2)) * 2.0 >= span(1), "the limbs at {cell:?} stand straight up");
+        }
+        let giant = crown_pieces(at_stage(Stage::Grown), (3, 4, 5), 4).len();
+        let tree = crown_pieces(at_stage(Stage::Grown), (3, 4, 5), 3).len();
+        assert!(giant > tree, "a giant's crown is no bigger than a tree's");
+    }
+
+    #[test]
+    fn a_crown_in_fruit_carries_its_fruit_in_rows_on_its_rims() {
+        for cell in CROWN_CELLS {
+            for size in 1..=4 {
+                let fruit = crown_pieces(at_stage(Stage::Fruiting), cell, size).iter().filter(|p| p.matter == Matter::Fruit).count();
+                assert_eq!(fruit, usize::from(FRUIT_ON_A_CLUMP), "a crown of size {size} at {cell:?} draws {fruit} fruit");
+            }
+        }
+    }
+
+    #[test]
+    fn a_crowns_size_is_read_off_the_trunk_it_stands_on_and_grows_with_the_tree() {
+        let tops: Vec<Option<u8>> = [0, 1, 2, 3, GIANT]
+            .iter()
+            .map(|&stage| {
+                let cells = tree_cells(stage, 1, flat).unwrap();
+                let top = cells.iter().filter(|(_, id)| crate::types::is_branch(*id)).max_by_key(|((_, y, _), _)| *y).unwrap().1;
+                crown_size(top)
+            })
+            .collect();
+        assert_eq!(tops, [Some(0), Some(1), Some(2), Some(3), Some(4)]);
+        assert_eq!(crown_size(crate::types::piece_in(crate::types::BLOCK_LOG, 12)), None, "an oak's limb carries a prickly pear's crown");
     }
 
     #[test]

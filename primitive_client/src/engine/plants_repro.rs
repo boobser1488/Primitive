@@ -949,11 +949,11 @@ fn the_prickly_pear_tree() {
     ];
     const VIEW: (u32, u32) = (640, 360);
     let sheet_of = |meshed: &[(ChunkPos, MeshBuffers)], tall: f32| {
-        let target = Vec3::new(8.5, 3.0 + 0.45 * tall, 8.5);
+        let target = Vec3::new(8.5, 3.0 + 0.6 * tall, 8.5);
         let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
         for (i, yaw) in [-90.0f32, 0.0, 90.0, 180.0].into_iter().enumerate() {
             let (sin, cos) = yaw.to_radians().sin_cos();
-            let back = 2.0 + 1.1 * tall;
+            let back = 2.5 + 1.3 * tall;
             let eye = target - Vec3::new(cos, 0.0, sin) * back + Vec3::new(0.0, 0.8, 0.0);
             let frame = shoot(meshed, eye, yaw, -10.0, 60.0, VIEW);
             image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
@@ -961,7 +961,9 @@ fn the_prickly_pear_tree() {
         sheet
     };
     for (name, cells) in &shapes {
-        let tall = cells.iter().map(|((_, y, _), _)| *y).max().unwrap_or(1) as f32;
+        // The crown is drawn over the clump's cell by up to two and a half
+        // cells (`opuntia::CROWN_TOP`), so a tree is framed that much taller.
+        let tall = cells.iter().map(|((_, y, _), _)| *y).max().unwrap_or(1) as f32 + if cells.len() > 1 { 1.5 } else { 0.0 };
         let meshed = meshes(&textures, &dry, &sand_with(cells), Season::Summer);
         sheet_of(&meshed, tall).save(format!("{out}/{name}_{tag}.png")).expect("write png");
         println!("wrote {name}_{tag}.png");

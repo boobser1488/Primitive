@@ -3747,6 +3747,6 @@ mod tests {
             .flat_map(|dz| (-3..=3).flat_map(move |dx| (0..8).map(move |dy| (dx, dy, dz))))
             .filter(|&(dx, dy, dz)| block_kind(world.get(AT.0 + dx, AT.1 + dy, AT.2 + dz)) == primitive_shared::types::BLOCK_CACTUS)
             .count();
-        assert!(crown >= 3, "a grown prickly pear with {crown} clumps of pads");
+        assert_eq!(crown, 1, "a grown prickly pear with {crown} crowns: its crown is the one clump on its trunk");
     }
 }

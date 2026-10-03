@@ -16,12 +16,14 @@
 use super::{hash2, planet, put_block, Biome, ColumnCache, WorldGen};
 use crate::types::{is_branch, BLOCK_SAND, BLOCK_SANDY_SOIL, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
 
-/// How far a prickly pear tree reaches from its root, in columns: a limb two
-/// out (`opuntia::tree_cells`), for the young, the grown and the giant alike.
+/// How far round a chunk roots are rolled, in columns: enough that the
+/// clearance between two trees (`CLEARANCE`) is judged by every chunk alike.
+/// A tree's own cells are one column -- its crown is drawn, not laid
+/// (`opuntia::crown_pieces`).
 const REACH: i32 = 2;
 
-/// How tall the tallest shape stands over its ground: a giant's five pieces,
-/// two of limb and two clumps over them, with a cell to spare.
+/// How tall the tallest shape stands over its ground: a giant's four pieces,
+/// its crown's clump and the crown drawn over it, with a cell to spare.
 const TALLEST: i32 = 10;
 
 /// One prickly pear tree per this many columns, or `None` where none grows.
@@ -45,9 +47,10 @@ fn spacing(biome: Biome) -> Option<u32> {
 /// and two would be neither.
 const GIANT_ONE_IN: u32 = 9;
 
-/// How far apart two prickly pear trees' roots must be: two reaches and a
-/// cell between their crowns.
-const CLEARANCE: i32 = 2 * REACH + 1;
+/// How far apart two prickly pear trees' roots must be: a giant's crown is
+/// drawn over two cells either side of its trunk (`opuntia::CROWN_SIDE`), and
+/// two crowns through each other would be two trees in one.
+const CLEARANCE: i32 = 7;
 
 impl WorldGen {
     /// The roll a column's prickly pear tree is decided by, on its own salt.
@@ -69,7 +72,7 @@ impl WorldGen {
                 }
                 // **One tree to a patch**: a root with a rolled neighbour
                 // nearer than two trees' reach and a lower roll gives way, so
-                // no two crowns grow into each other's limbs. Asked of the
+                // no two crowns are drawn through each other. Asked of the
                 // rolls alone -- every chunk that can see either root reaches
                 // the same verdict.
                 let crowded = (-CLEARANCE..=CLEARANCE).any(|dz| {
@@ -96,7 +99,7 @@ impl WorldGen {
                     continue;
                 }
                 // **Mostly young**: two in five a lifted shrub or a short
-                // stem, one in five with its first limb, two in five grown --
+                // stem, one in five a thicker one, two in five grown --
                 // and in the desert, one grown tree in nine an old giant.
                 let age = (roll / spacing) % 5;
                 let stage = match age {
