@@ -789,6 +789,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("ui/rule.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rule.png"))),
     ("ui/rail_on.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rail_on.png"))),
     ("ui/rail_off.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rail_off.png"))),
+    ("ui/stomach.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/stomach.png"))),
+    ("ui/drop.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/drop.png"))),
     // The arms: bows, arrows and their heads in five materials, the three
     // shields and the club. See `primitive_shared::arms`.
     ("arms/flint_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/flint_arrow.png"))),

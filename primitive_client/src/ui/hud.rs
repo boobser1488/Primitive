@@ -12,7 +12,7 @@
 use crate::ui::hotbar::{slot_centre, HotbarVertex, BOTTOM, SLOT};
 use crate::logic::inventory::Inventory;
 use crate::engine::texture::FontAtlas;
-use crate::ui::widgets::{self, Painter, Rect};
+use crate::ui::widgets::{self, Painter, Piece, Rect};
 
 // ---- health bar ----
 //
@@ -412,6 +412,19 @@ pub const ICON_STAMINA: Icon = Icon([0b00011, 0b00110, 0b01111, 0b00100, 0b01000
 pub const ICON_FOOD: Icon = Icon([0b00000, 0b10001, 0b11111, 0b11111, 0b01110]);
 /// Thirst: a drop.
 pub const ICON_WATER: Icon = Icon([0b00100, 0b00100, 0b01110, 0b11111, 0b01110]);
+/// Hunger's and thirst's marks as the owner asked for them: a stomach
+/// and a drop of water, sixteen by sixteen (`tools/draw_vital_icons.py`).
+///
+/// **Pictures where the other five are cells**, because these two are
+/// the meters a player watches every minute of a game and the ones whose
+/// five-cell marks were the weakest: hunger had to be a bowl at five
+/// cells (see `ICON_FOOD`), and a bowl is what you eat *from*, not what
+/// is empty. A stomach is the thing itself, and it needs sixteen texels
+/// to be one. The others stay cells -- a heart, a bolt, a moon read at
+/// five -- and the thermometer is drawn on its own grid.
+pub const PICTURE_FOOD: Option<Piece> = Some(Piece::Stomach);
+pub const PICTURE_WATER: Option<Piece> = Some(Piece::Drop);
+
 /// Air: a bubble with a smaller one leaving it. **Hollow on purpose** --
 /// a filled circle at this size is a dot, and a dot is not a bubble.
 pub const ICON_AIR: Icon = Icon([0b01100, 0b10010, 0b10010, 0b01100, 0b00001]);
@@ -450,6 +463,11 @@ pub struct Gauge {
     /// every one of those is the same hue held back rather than a
     /// different one, so a low meter still reads as *that* meter.
     pub ink: [f32; 4],
+    /// A picture drawn in place of `icon` wherever the skin is on: the
+    /// stomach for hunger and the drop for thirst (`draw_mark`). The
+    /// five-cell `icon` stays as what a painter with no pictures draws,
+    /// which is every test, and as the drop the bleeding mark borrows.
+    pub picture: Option<Piece>,
 }
 
 /// The seven meters, **in the order they are stacked on screen**, top
@@ -461,13 +479,13 @@ pub struct Gauge {
 /// lay it against what they can see. A legend in a different order from
 /// the thing it explains is worse than no legend at all.
 pub const GAUGE_LEGEND: &[Gauge] = &[
-    Gauge { icon: ICON_WARMTH, name: crate::ui::lang::Msg::GaugeWarmth, ink: WARMING_FILL },
-    Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL },
-    Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL },
-    Gauge { icon: ICON_WATER, name: crate::ui::lang::Msg::GaugeWater, ink: WATER_FILL },
-    Gauge { icon: ICON_HEALTH, name: crate::ui::lang::Msg::GaugeHealth, ink: HEALTH_FILL },
-    Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL },
-    Gauge { icon: ICON_FOOD, name: crate::ui::lang::Msg::GaugeFood, ink: FED_FILL },
+    Gauge { icon: ICON_WARMTH, name: crate::ui::lang::Msg::GaugeWarmth, ink: WARMING_FILL, picture: None },
+    Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL, picture: None },
+    Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL, picture: None },
+    Gauge { icon: ICON_WATER, name: crate::ui::lang::Msg::GaugeWater, ink: WATER_FILL, picture: PICTURE_WATER },
+    Gauge { icon: ICON_HEALTH, name: crate::ui::lang::Msg::GaugeHealth, ink: HEALTH_FILL, picture: None },
+    Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL, picture: None },
+    Gauge { icon: ICON_FOOD, name: crate::ui::lang::Msg::GaugeFood, ink: FED_FILL, picture: PICTURE_FOOD },
 ];
 
 /// How tall -- and wide -- a mark beside a meter is drawn.
@@ -505,6 +523,21 @@ const ICON_SHADOW: [f32; 4] = [0.02, 0.02, 0.03, 0.85];
 /// twenty-five.
 pub fn draw_icon(painter: &mut Painter, icon: Icon, centre: (f32, f32), size: f32) {
     draw_icon_inked(painter, icon, centre, size, ICON_INK);
+}
+
+/// A meter's mark: its picture where it has one and the painter has the
+/// skin, and its five cells in `ink` otherwise.
+///
+/// The picture is drawn in its own colours, without the cells' shadow:
+/// it carries its own dark outline, which is what the shadow is for.
+pub fn draw_mark(painter: &mut Painter, icon: Icon, picture: Option<Piece>, centre: (f32, f32), size: f32, ink: [f32; 4]) {
+    if let Some(piece) = picture {
+        let rect = Rect::new(centre.0 - size / 2.0, centre.1 - size / 2.0, centre.0 + size / 2.0, centre.1 + size / 2.0);
+        if painter.mark(rect, piece) {
+            return;
+        }
+    }
+    draw_icon_inked(painter, icon, centre, size, ink);
 }
 
 /// ...in a colour of its own, over the same shadow. For the two marks that
@@ -569,13 +602,15 @@ pub fn draw_icon_inked(painter: &mut Painter, icon: Icon, centre: (f32, f32), si
 /// legible over snow or a cave, and it is unchanged -- and it is the
 /// same move the pause screen's key makes, for the same reason.
 fn band_icon(painter: &mut Painter, track: Rect, icon: Icon, ink: [f32; 4]) {
-    draw_icon_inked(
-        painter,
-        icon,
-        (BAR_LEFT - ICON_GAP - ICON_SIZE / 2.0, track.centre_y()),
-        ICON_SIZE,
-        ink,
-    );
+    band_mark(painter, track, icon, None, ink);
+}
+
+/// ...or its picture, for the two meters that have one (`PICTURE_FOOD`,
+/// `PICTURE_WATER`). In the meter's own colours rather than the strip's:
+/// a stomach is pink and a drop is blue whatever the strip is saying,
+/// and the strip beside it is where "running low" is said.
+fn band_mark(painter: &mut Painter, track: Rect, icon: Icon, picture: Option<Piece>, ink: [f32; 4]) {
+    draw_mark(painter, icon, picture, (BAR_LEFT - ICON_GAP - ICON_SIZE / 2.0, track.centre_y()), ICON_SIZE, ink);
 }
 
 /// A drop of blood, while a cut is bleeding. The water's drop, in red --
@@ -1057,7 +1092,7 @@ pub fn nourishment_bar(painter: &mut Painter, fraction: f32) {
         );
     }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_FOOD, fill);
+    band_mark(painter, track, ICON_FOOD, PICTURE_FOOD, fill);
 }
 
 /// Writes the stack size into each occupied hotbar slot.
@@ -1328,7 +1363,7 @@ pub fn hydration_bar(painter: &mut Painter, fraction: f32) {
         );
     }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_WATER, fill);
+    band_mark(painter, track, ICON_WATER, PICTURE_WATER, fill);
 }
 
 /// The tiredness strip, above the water bar.
@@ -3143,6 +3178,28 @@ mod tests {
         let tube = (middle - TUBE_CELLS / 2)..=(middle + TUBE_CELLS / 2);
         const { assert!(BULB_CELLS % 2 == 1 && TUBE_CELLS % 2 == 1, "a tube on an even grid has no middle row to leave from") };
         assert!(tube.clone().all(|r| width(BULB[r]) >= width(BULB[0]) + 2), "the tube leaves the bulb where it is narrow");
+    }
+
+    /// Hunger and thirst are marked with the stomach and the drop wherever
+    /// the pictures are on, in the HUD and in the pause screen's key alike,
+    /// and with their five cells where they are not.
+    #[test]
+    fn hunger_and_thirst_are_marked_with_a_stomach_and_a_drop() {
+        const SKIN: u32 = 300;
+        let skin = widgets::Skin::at(SKIN);
+        let layers = |draw: &dyn Fn(&mut Painter)| {
+            let mut p = widgets::with_skin(SKIN, painter);
+            draw(&mut p);
+            p.into_vertices().iter().filter_map(|v| skin.piece_of(v.tex_layer)).collect::<Vec<_>>()
+        };
+        assert!(layers(&|p| nourishment_bar(p, 0.5)).contains(&Piece::Stomach), "hunger's strip has no stomach");
+        assert!(layers(&|p| hydration_bar(p, 0.5)).contains(&Piece::Drop), "thirst's strip has no drop");
+        let key: Vec<_> = GAUGE_LEGEND.iter().filter_map(|g| g.picture).collect();
+        assert_eq!(key, vec![Piece::Drop, Piece::Stomach], "the key draws other pictures than the strips");
+        // Without the skin, the cells: a mark is never simply missing.
+        let mut bare = painter();
+        nourishment_bar(&mut bare, 0.5);
+        assert!(bare.into_vertices().iter().all(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED));
     }
 
     #[test]

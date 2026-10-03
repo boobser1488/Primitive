@@ -638,6 +638,13 @@ pub enum Piece {
     RailOn,
     /// ...and one that is not, shut on the right by a dark line.
     RailOff,
+    /// Hunger's mark: a stomach, sixteen texels, drawn whole
+    /// (`Painter::mark`). Not a surface like the rest of the run -- a
+    /// picture -- and here because the skin is where the interface's own
+    /// pictures live. See `tools/draw_vital_icons.py`.
+    Stomach,
+    /// Thirst's: a drop of water.
+    Drop,
 }
 
 impl Piece {
@@ -649,7 +656,7 @@ impl Piece {
     /// `texture::EXTRA_TEXTURES`, and the harness that turns a vertex
     /// list back into pixels without a card (`ui::preview`, which the
     /// interface editor paints with).
-    pub const ALL: [Piece; 17] = [
+    pub const ALL: [Piece; 19] = [
         Piece::Panel,
         Piece::Tray,
         Piece::Well,
@@ -667,6 +674,8 @@ impl Piece {
         Piece::Rule,
         Piece::RailOn,
         Piece::RailOff,
+        Piece::Stomach,
+        Piece::Drop,
     ];
 
     /// The file it is drawn in, under `assets/textures/`.
@@ -2611,6 +2620,24 @@ impl Painter {
                 tint,
             });
         }
+    }
+
+    /// One of the interface's marks (`Piece::Stomach`, `Piece::Drop`),
+    /// whole, over `rect`, in its own colours.
+    ///
+    /// Untinted, unlike every surface of the skin: a surface is a grey
+    /// picture the theme colours (`skin_tint`), and a mark is a drawing
+    /// whose colours are the drawing -- a pink stomach multiplied by the
+    /// leather's brown would be a brown stomach. Answers whether it drew,
+    /// so a painter with no skin (every test, `Skin::NONE`) can fall back
+    /// to the five-cell mark it had before there were pictures.
+    #[must_use]
+    pub fn mark(&mut self, rect: Rect, piece: Piece) -> bool {
+        let Some(layer) = self.skin.layer(piece) else {
+            return false;
+        };
+        self.picture(rect, layer, (0.0, 0.0, 1.0, 1.0), [1.0, 1.0, 1.0, 1.0]);
+        true
     }
 
     /// A whole picture stretched over a rectangle.

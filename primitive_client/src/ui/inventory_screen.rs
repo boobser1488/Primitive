@@ -1740,6 +1740,13 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     // wants is the one the strip turns when it is nearly empty. Same
     // hue, right end of it.
     type Row = (Msg, String, [f32; 4], Option<f32>, Option<(crate::ui::hud::Icon, [f32; 4])>);
+    // The two meters with a picture for a mark draw it here too (the
+    // stomach and the drop, `hud::draw_mark`); the rest draw their cells.
+    let picture = |label: Msg| match label {
+        Msg::VitalHunger => crate::ui::hud::PICTURE_FOOD,
+        Msg::VitalThirst => crate::ui::hud::PICTURE_WATER,
+        _ => None,
+    };
     let rows: [Row; 10] = [
         (Msg::VitalHealth, percent(vitals.health), good_high(vitals.health), Some(vitals.health), Some((crate::ui::hud::ICON_HEALTH, crate::ui::hud::HEALTH_FILL))),
         (Msg::VitalHunger, percent(vitals.nourishment), good_high(vitals.nourishment), Some(vitals.nourishment), Some((crate::ui::hud::ICON_FOOD, crate::ui::hud::FED_FILL))),
@@ -1809,9 +1816,10 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
         // low beside its own label.
         let middle = baseline - widgets::PIXEL * scale * crate::engine::font::CAP_HEIGHT as f32 / 2.0;
         if let Some((icon, ink)) = *meter {
-            crate::ui::hud::draw_icon_inked(
+            crate::ui::hud::draw_mark(
                 p,
                 icon,
+                picture(*label),
                 (left + VITAL_MARK / 2.0, middle),
                 VITAL_MARK,
                 ink,

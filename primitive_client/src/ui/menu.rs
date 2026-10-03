@@ -6756,7 +6756,7 @@ impl Menu {
             // the violet strip over the hotbar. It costs nothing -- the
             // shadow underneath is what makes a mark legible over a
             // world, and it is unchanged.
-            hud::draw_icon_inked(p, gauge.icon, (x + side / 2.0, centre_y), side, gauge.ink);
+            hud::draw_mark(p, gauge.icon, gauge.picture, (x + side / 2.0, centre_y), side, gauge.ink);
             x += (ICON + AFTER_ICON) * scale;
             let name = say(ctx, gauge.name);
             p.text(name, x, centre_y + cap / 2.0, scale, widgets::ink::text());

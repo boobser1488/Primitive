@@ -2703,7 +2703,10 @@ fn through_the_card(
         view_formats: &[],
     });
     for (index, piece) in pieces.iter().enumerate() {
-        let picture = skin_picture(*piece);
+        // The marks are drawn on sixteen texels where a surface is drawn on
+        // thirty-two, and the atlas doubles them the way it doubles a
+        // block's picture (`texture::resize_to`, nearest); so does this.
+        let picture = &image::imageops::resize(skin_picture(*piece), side, side, image::imageops::FilterType::Nearest);
         assert_eq!(picture.width(), side, "{piece:?} is not the skin's resolution");
         queue.write_texture(
             wgpu::ImageCopyTexture {
