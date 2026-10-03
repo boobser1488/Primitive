@@ -335,3 +335,45 @@ fn a_world_landed_from_orbit_wakes_both_players_where_the_mark_was() {
     no_corrections(&first);
     no_corrections(&second);
 }
+
+/// **What a new player wakes up to**, landed from orbit at the equator, in
+/// the dry belt, in the temperate west and east, in the north, at the pole
+/// (which comes down off the ice, `landed_near`) and on the date line, on a
+/// planet of each middle size: four directions from the spawn through the
+/// real renderer. A diagnostic, not a check:
+///
+/// ```text
+/// PRIMITIVE_SCENARIO_SHOTS=<absolute dir> cargo test -p primitive_client --lib scenario::planet_tests::pictures_of_where_new_worlds_wake_their_player -- --ignored
+/// ```
+#[test]
+#[ignore = "pictures"]
+fn pictures_of_where_new_worlds_wake_their_player() {
+    let landings: [(&str, PlanetSize, (f64, f64)); 7] = [
+        ("equator", PlanetSize::Medium, (0.0, 20.0)),
+        ("dry_belt", PlanetSize::Medium, (24.0, -40.0)),
+        ("temperate_west", PlanetSize::Large, (48.0, -100.0)),
+        ("temperate_east", PlanetSize::Earth, (48.0, 120.0)),
+        ("north", PlanetSize::Large, (63.0, 30.0)),
+        ("pole", PlanetSize::Earth, (85.0, 0.0)),
+        ("date_line", PlanetSize::Medium, (-30.0, -179.95)),
+    ];
+    for (name, size, landing) in landings {
+        let settings = primitive_server::settings::ServerSettings {
+            world_landing: Some(landing),
+            world_planet: size,
+            ..planet_settings()
+        };
+        let mut s = Scenario::with(settings);
+        s.seconds(2.0);
+        let feet = s.feet();
+        for (i, yaw) in [0.0f32, 1.5708, 3.1416, 4.7124].into_iter().enumerate() {
+            s.face(yaw);
+            s.camera.pitch = -0.12;
+            s.frames(2);
+            s.camera.pitch = -0.12;
+            s.shot(&format!("worldgen/{name}_{:?}_{i}", size));
+        }
+        let under = s.block(cell_of(feet - DVec3::new(0.0, 0.5, 0.0)));
+        println!("{name} {size:?} {landing:?}: feet {feet:?} on {:?}", under.map(t::block_name));
+    }
+}
