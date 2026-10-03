@@ -2,7 +2,7 @@ use super::*;
 
 /// Where a river's line ends when it is followed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
+pub(super) enum End {
     /// At the coast: the land under the line has come down to the sea.
     Sea,
     /// In high country, where the order fades out: a source.
@@ -101,7 +101,7 @@ fn follow(gen: &WorldGen, order: &scale::RiverOrder, start: (f64, f64), way: f64
 
 /// Both ends of the lines of every order that pass near a handful of points
 /// round a world's origin, counted by how they end.
-fn river_ends(gen: &WorldGen, reach_in_spacings: f64) -> Vec<(usize, [End; 2])> {
+pub(super) fn river_ends(gen: &WorldGen, reach_in_spacings: f64) -> Vec<(usize, [End; 2])> {
     let origin = gen.on_planet(0, 0);
     let mut ends = Vec::new();
     for (index, order) in gen.river_orders().iter().enumerate() {

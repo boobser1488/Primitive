@@ -366,7 +366,8 @@ fn pictures_of_where_new_worlds_wake_their_player() {
         let mut s = Scenario::with(settings);
         s.seconds(2.0);
         let feet = s.feet();
-        for (i, yaw) in [0.0f32, 1.5708, 3.1416, 4.7124].into_iter().enumerate() {
+        for i in 0..4 {
+            let yaw = i as f32 * std::f32::consts::FRAC_PI_2;
             s.face(yaw);
             s.camera.pitch = -0.12;
             s.frames(2);

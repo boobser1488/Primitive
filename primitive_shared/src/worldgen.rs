@@ -1616,6 +1616,11 @@ mod landforms;
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod landforms_tests;
+/// Many worlds at once -- every size of planet, landed at every latitude --
+/// held to the promises a player meets in the first minute. Apart for
+/// `surface_metal_tests`' reason.
+#[cfg(test)]
+mod sweep_tests;
 /// The top block at the edge of a gentle rise, lowered a quarter at a time,
 /// so a slope is a ramp and not a stair. See its module note.
 mod lips;
@@ -6714,6 +6719,12 @@ impl WorldGen {
         // all the same -- and, being a bowl dug into flat country, is
         // exactly what a search for the flattest ground would pick.
         if height < self.water_level_at(gx, gz) {
+            return None;
+        }
+        // Nor the ice cap, sheet or floe: a place to walk to, not to wake up
+        // on (`planet::CAP_EDGE`). Nought off a planet and short of the
+        // sixties, so no older world's spawn is asked anything new.
+        if self.polar_cap(gx, gz) > 0.0 {
             return None;
         }
         // Nor an island in the ocean, which is a voyage and not a start: the

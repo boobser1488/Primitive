@@ -734,7 +734,54 @@ impl WorldGen {
         let (px, pz) = planet_column(lap, latitude, longitude);
         let dry = |x: i32, z: i32| self.coarse_ground(lap.wrap(x), z) > super::SEA_LEVEL + 1;
         let band = (planet_column(lap, -72.0, 0.0).1, planet_column(lap, 72.0, 0.0).1);
-        let found = near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at);
+        let mut found = near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at);
+        // **And then off the ice, toward the equator.** The clamp to
+        // seventy-two above was the whole of keeping a landing off the cap
+        // when the cap was a parallel at seventy-six; since the cap follows
+        // the land (`CAP_EDGE`) a continent is a sheet down to the sixties,
+        // and the sheet's flat top stands two over the sea -- "dry" to the
+        // read above. A mark at the top of the globe on the Earth-sized
+        // planet was moved eighteen degrees east onto the sheet's edge, where
+        // the exact ground is the sea under pack ice; the spawn search then
+        // read every column for three kilometres round (11.6 s of a debug
+        // build, at every new world) for ground fit to wake on, found none,
+        // and woke the player on a floe at the origin.
+        //
+        // Walked down the meridian rather than asked of the search above:
+        // "dry and off the ice" as the search's own question was tried, and
+        // its circles, a few hundred kilometres between samples that far
+        // out, step over the strip of tundra in front of the sheet -- the
+        // Earth-sized planet's landing at the pole came down at thirty-seven
+        // degrees, in a birch wood. The ice's front is a line across every
+        // meridian, so the meridian finds it, an eighth of a degree at a
+        // time, and the ground in front of the ice is what a landing in the
+        // far north is for. Nothing changes for a landing that was not on
+        // the ice.
+        //
+        // **Where the sheet's front is the sea**, as an ice-capped island's
+        // is, the meridian finds only water, and only then is the search's
+        // own circles asked for dry ground off the ice -- far, perhaps, but
+        // ground; a floe at the origin is no start at all.
+        let on_ice = |x: i32, z: i32| self.polar_cap(lap.wrap(x), z) > 0.0;
+        if on_ice(found.0, found.1) {
+            let equator = planet_column(lap, 0.0, 0.0).1;
+            let toward = (equator - found.1).signum();
+            // An eighth of a degree a step, and thirty-five degrees at the
+            // most -- an ice continent ringed by a southern ocean has its
+            // nearest ground off the ice that far up the meridian -- and no
+            // further: on a small planet a step is a degree and more, and a
+            // walk with no end crossed the equator.
+            let step = (lap.blocks_per_degree() / 8.0).max(256.0);
+            let steps = (35.0 * lap.blocks_per_degree() / step).ceil() as i32;
+            let step = step as i32;
+            let walked = (1..=steps)
+                .map(|i| (found.0, found.1 + toward * step * i))
+                .find(|&(x, z)| dry(x, z) && !on_ice(x, z))
+                .or_else(|| near_first(lap, (px, pz), band, |x, z| (dry(x, z) && !on_ice(x, z)).then_some(())).map(|(at, ())| at));
+            if let Some(off) = walked {
+                found = off;
+            }
+        }
         let chunk_x = crate::types::CHUNK_SIZE_X as i32;
         let chunk_z = crate::types::CHUNK_SIZE_Z as i32;
         self.planet_origin = (lap.wrap(found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
