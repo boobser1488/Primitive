@@ -4232,6 +4232,10 @@ async fn tick_loop(ctx: Arc<Context>) {
                         // nothing. See `survival::Effort::swimming`.
                         swimming: head_under_water(&ctx, state.position),
                     };
+                    // The stages of an empty stomach and skin are counted
+                    // in the world's days (`food::STARVATION_GRACE_DAYS`,
+                    // `body::Thirst`), so the body is told how long one is.
+                    state.vitals.set_day_length(ctx.clock.day_length_seconds());
                     state.vitals.digest(effort, tick_duration.as_secs_f32())
                 };
                 if !matches!(starving, survival::Outcome::Unchanged) {
@@ -7224,7 +7228,7 @@ fn maker_of(
     accuracy: Option<f32>,
 ) -> primitive_shared::quality::Maker {
     primitive_shared::quality::Maker {
-        fatigue: state.vitals.fatigue(),
+        fatigue: state.vitals.felt_fatigue(),
         comfort: state.vitals.comfort_level(),
         health: (state.vitals.health() / logic::survival::MAX_HEALTH).clamp(0.0, 1.0),
         // The bar the other way up: `nourishment_fraction` is 1 when full
@@ -9831,13 +9835,16 @@ fn send_body(handle: &Arc<players::PlayerHandle>) {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let temperature_c = state.vitals.temperature();
         let hydration = state.vitals.hydration_fraction();
-        state.body_reported = (temperature_c, hydration, state.vitals.fatigue());
+        // The tiredness the body *feels* (`Vitals::felt_fatigue`): a body
+        // weak from thirst walks and reads as worn out, and the client
+        // predicts the pace from this number.
+        state.body_reported = (temperature_c, hydration, state.vitals.felt_fatigue());
         state.recovery_reported = state.vitals.recovery();
         (
             temperature_c,
             state.vitals.comfort(),
             hydration,
-            state.vitals.fatigue(),
+            state.vitals.felt_fatigue(),
             state.vitals.recovery(),
             // **Read on this message's gate, not on one of their own.**
             // Wetness, grime and the diet count are read by the pack

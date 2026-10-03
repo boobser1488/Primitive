@@ -99,10 +99,33 @@ pub const JUMP_DRAIN: f32 = 0.1;
 /// there is still plenty of bar left to see it happen.
 pub const REGEN_THRESHOLD: f32 = 0.7;
 
-/// **Starving is a roll every five seconds, not a rate.** Once the bar is
-/// empty, every `STARVATION_ROLL_SECONDS` of it rolls `STARVATION_CHANCE`
-/// and a success takes `STARVATION_DAMAGE` -- "минус 1 раз в 5 секунд с
-/// шансом 1 из 5", in the player's words.
+// ---- an empty stomach ----
+//
+// **Weak first, and hurt only days later.** An empty bar used to start the
+// rolls below at once, which put a well-fed player eight minutes from death
+// by hunger -- and a person lives weeks without food. Now an empty stomach
+// is at once a weaker body: blows at [`STARVING_STRENGTH`], the breath back
+// at [`STARVING_RECOVERY`], and the body's own heat down by
+// [`STARVING_CHILL_C`] in the cold -- which is what makes a hungry night
+// out a dangerous one. Only after [`STARVATION_GRACE_DAYS`] of it, counted
+// in the world's days, does the hunger start taking health, by the rolls
+// below; the downed state and a mouthful of anything are still the rescue.
+// The bar drains as fast as it did: a day's food is a day's food.
+
+/// Game days of an empty stomach before it takes health.
+pub const STARVATION_GRACE_DAYS: f32 = 4.0;
+/// What an empty stomach leaves of a blow.
+pub const STARVING_STRENGTH: f32 = 0.75;
+/// What an empty stomach leaves of the breath's recovery.
+pub const STARVING_RECOVERY: f32 = 0.7;
+/// Degrees an empty stomach takes off the body's own heat in the cold: the
+/// furnace with nothing in it (`body::METABOLIC_LIFT_C` is twelve).
+pub const STARVING_CHILL_C: f32 = 4.0;
+
+/// **Starving is a roll every five seconds, not a rate.** Once the grace
+/// is spent (`STARVATION_GRACE_DAYS`), every `STARVATION_ROLL_SECONDS` of
+/// it rolls `STARVATION_CHANCE` and a success takes `STARVATION_DAMAGE` --
+/// "минус 1 раз в 5 секунд с шансом 1 из 5", in the player's words.
 ///
 /// It was 0.22 health a second, steadily: a full player dead a minute and
 /// a half after the bar emptied, one point every four and a half seconds,

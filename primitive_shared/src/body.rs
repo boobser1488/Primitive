@@ -691,12 +691,74 @@ pub const HEAT_THIRST_MULTIPLIER: f32 = 1.6;
 /// it to show and for it to start costing them.
 pub const PARCHED: f32 = 0.25;
 
-/// Damage per second on an empty skin.
-///
-/// Faster than starving, because dehydration is: a person survives weeks
-/// without food and days without water, and the game's proportions
-/// should not say the opposite.
-pub const DEHYDRATION_PER_SECOND: f32 = 0.7;
+// ---- an empty skin: thirst, weakness, a faint ----
+//
+// **Stages in game days, and no damage until the last.** An empty skin
+// used to take 0.7 health a second: a full body dead half a minute after
+// the bar emptied, which is drowning, not thirst. A person goes a day
+// thirsty and working, a second day weak, and then falls -- and that is
+// the shape now, counted in the world's days (`day_length_seconds`), so a
+// server with a longer day is a longer thirst:
+//
+// * **thirst** from the moment the bar is empty: the breath comes back
+//   slower ([`THIRST_RECOVERY`]);
+// * **weakness** after [`THIRST_WEAKNESS_DAYS`]: slower and weaker as well
+//   -- the body reads as worn out ([`WEAK_FATIGUE`]) and every blow is
+//   [`WEAK_STRENGTH`] of itself;
+// * **a faint** after [`THIRST_FAINT_DAYS`]: down on the ground
+//   (`downed::Cause::Thirst`), and a drink -- carried to the body or
+//   crawled to -- is what gets it up; nothing, and it is death.
+//
+// The bar itself drains as fast as it did: the rates are a person's, and
+// a jug is still the difference between crossing a desert and turning
+// back. What changed is what an empty one costs and how soon.
+
+/// Game days of an empty skin before the body is weak.
+pub const THIRST_WEAKNESS_DAYS: f32 = 0.5;
+/// Game days of an empty skin before the body falls.
+pub const THIRST_FAINT_DAYS: f32 = 1.25;
+/// What an empty skin leaves of the breath's recovery.
+pub const THIRST_RECOVERY: f32 = 0.6;
+/// ...and once weak, of the recovery again: weaker still.
+pub const WEAK_RECOVERY: f32 = 0.5;
+/// What weakness leaves of a blow -- a swing at a person, an animal or a
+/// rock face's worth of force.
+pub const WEAK_STRENGTH: f32 = 0.7;
+/// The tiredness a weak body feels at least, whatever the clock of the day
+/// says: what slows the walk and the healing (`survival::tiredness_factor`)
+/// and what the client draws and predicts the pace from. Felt, not kept:
+/// a drink takes it away, where only sleep takes away the real thing.
+pub const WEAK_FATIGUE: f32 = 0.9;
+
+/// The stage of an empty skin. See the note above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Thirst {
+    /// There is water in the skin.
+    Watered,
+    /// Empty, under [`THIRST_WEAKNESS_DAYS`].
+    Thirsty,
+    /// Empty past [`THIRST_WEAKNESS_DAYS`].
+    Weak,
+    /// Empty past [`THIRST_FAINT_DAYS`]: on the ground.
+    Faint,
+}
+
+impl Thirst {
+    /// The stage after `dry_seconds` of an empty skin, in a world whose
+    /// day is `day_seconds` long. Zero dry seconds is watered.
+    pub fn after(dry_seconds: f32, day_seconds: f32) -> Thirst {
+        let day = if day_seconds.is_finite() && day_seconds > 0.0 { day_seconds } else { 1800.0 };
+        if !dry_seconds.is_finite() || dry_seconds <= 0.0 {
+            Thirst::Watered
+        } else if dry_seconds < THIRST_WEAKNESS_DAYS * day {
+            Thirst::Thirsty
+        } else if dry_seconds < THIRST_FAINT_DAYS * day {
+            Thirst::Weak
+        } else {
+            Thirst::Faint
+        }
+    }
+}
 
 /// How much of a full skin one drink from a jug restores.
 pub const JUG_HYDRATION: f32 = 900.0;

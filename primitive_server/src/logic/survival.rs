@@ -417,6 +417,16 @@ pub struct Vitals {
     /// slept through in one step rolls exactly as often as the same night
     /// lived tick by tick.
     starving_owed: f32,
+    /// Seconds the stomach has been empty, and the skin. What decides the
+    /// stage of each (`food::STARVATION_GRACE_DAYS`, `body::Thirst`);
+    /// cleared by a mouthful and a drink. Not saved: a relog on an empty
+    /// stomach starts the clock again, which costs nothing a player could
+    /// arrange to gain -- the bar itself is saved, and it is still empty.
+    hungry_for: f32,
+    dry_for: f32,
+    /// How long the world's day is, in seconds, for the stages above.
+    /// Set by the tick loop (`set_day_length`); half an hour until it is.
+    day_seconds: f32,
     /// Seconds of a night at home still keeping the hunger down
     /// (`comfort::RESTED_SECONDS`, `rest_at_home`). Not saved: see the note
     /// on `RESTED_SECONDS` for why a relog costs the morning and nothing else.
@@ -553,6 +563,9 @@ impl Vitals {
                 .unwrap_or(0),
             drip_owed: 0.0,
             starving_owed: 0.0,
+            hungry_for: 0.0,
+            dry_for: 0.0,
+            day_seconds: 1800.0,
             rested_for: 0.0,
             hunger_rolls: 0,
             hunger_seed: std::time::SystemTime::now()
@@ -1283,8 +1296,14 @@ impl Vitals {
 
     /// What a broken arm leaves of a swing, at a person or at an animal.
     /// See `injury::BROKEN_ARM_STRENGTH`.
+    ///
+    /// ...and what thirst and hunger leave of it: a weak body
+    /// (`body::WEAK_STRENGTH`) and an empty stomach
+    /// (`food::STARVING_STRENGTH`) both swing softer, and the two multiply.
     pub fn strength_factor(&self) -> f32 {
-        self.injuries.strength_factor()
+        let weak = if self.thirst() >= body::Thirst::Weak { body::WEAK_STRENGTH } else { 1.0 };
+        let starving = if self.is_starving() { food::STARVING_STRENGTH } else { 1.0 };
+        self.injuries.strength_factor() * weak * starving
     }
 
     /// How tired the player is, 0..1.
@@ -1350,7 +1369,7 @@ impl Vitals {
     /// than switched, so a player watching their health crawl can see
     /// it get worse and connect it to the meter that is filling.
     pub fn rest_regen_factor(&self) -> f32 {
-        tiredness_factor(self.fatigue, body::EXHAUSTED_REGEN)
+        tiredness_factor(self.felt_fatigue(), body::EXHAUSTED_REGEN)
     }
 
     /// ...and to how fast they move.
@@ -1366,7 +1385,7 @@ impl Vitals {
         // the honest compound and also the reading a player expects:
         // nothing here cancels anything else out.
         let limp = self.injuries.speed_factor();
-        tiredness_factor(self.fatigue, body::EXHAUSTED_SPEED) * limp
+        tiredness_factor(self.felt_fatigue(), body::EXHAUSTED_SPEED) * limp
     }
 
     /// How badly this player walks, 0 sound to 1 barely walking: the number
@@ -1485,12 +1504,18 @@ impl Vitals {
         self.nourishment = (before - drain).max(0.0);
         if self.nourishment > 0.0 {
             self.starving_owed = 0.0;
+            self.hungry_for = 0.0;
             return Outcome::Unchanged;
         }
-        // Nothing left to take from, so it comes out of health -- for the
-        // part of the step the stomach was really empty (`empty_for`), a
-        // roll per five seconds of it (`food::STARVATION_ROLL_SECONDS`).
-        self.starving_owed += Self::empty_for(before, drain, dt);
+        // **Days of it before it hurts** (`food::STARVATION_GRACE_DAYS`):
+        // until then an empty stomach is a weaker body and nothing more --
+        // see `is_starving` for what it takes. Past the grace it comes out
+        // of health, for the part of the step past it, a roll per five
+        // seconds (`food::STARVATION_ROLL_SECONDS`).
+        let grace = food::STARVATION_GRACE_DAYS * self.day_seconds;
+        let was = self.hungry_for;
+        self.hungry_for += Self::empty_for(before, drain, dt);
+        self.starving_owed += (self.hungry_for - was.max(grace)).max(0.0);
         let mut taken = 0.0;
         while self.starving_owed >= food::STARVATION_ROLL_SECONDS {
             self.starving_owed -= food::STARVATION_ROLL_SECONDS;
@@ -1670,8 +1695,21 @@ impl Vitals {
     /// What comfort does to regeneration and stamina recovery right now.
     /// The one number of it the client is told, because stamina is the
     /// client's to predict.
+    ///
+    /// **Thirst and hunger come off it too**, because this is the number the
+    /// client predicts the breath by: an empty skin brings the breath back
+    /// at `body::THIRST_RECOVERY` of its pace (`WEAK_RECOVERY` once weak),
+    /// an empty stomach at `food::STARVING_RECOVERY`, and the two multiply.
+    /// Held to the comfort range's floor so the client's sanitising clamp
+    /// (`Stamina::set_recovery`) never has to cut it.
     pub fn recovery(&self) -> f32 {
-        comfort::recovery(self.comfort_level)
+        let thirst = match self.thirst() {
+            body::Thirst::Watered => 1.0,
+            body::Thirst::Thirsty => body::THIRST_RECOVERY,
+            body::Thirst::Weak | body::Thirst::Faint => body::WEAK_RECOVERY,
+        };
+        let hunger = if self.is_starving() { food::STARVING_RECOVERY } else { 1.0 };
+        (comfort::recovery(self.comfort_level) * thirst * hunger).max(comfort::SLOWEST_RECOVERY)
     }
 
     pub fn grime(&self) -> f32 {
@@ -1810,7 +1848,14 @@ impl Vitals {
         } else {
             self.wetness
         };
-        let target = body::felt_under_sky(exposure, insulation, shade, self.wetness);
+        let mut target = body::felt_under_sky(exposure, insulation, shade, self.wetness);
+        // **An empty stomach is a colder body** in the cold: the furnace
+        // with nothing in it (`food::STARVING_CHILL_C`). Only below the
+        // neutral line, where the body's own heat is what is holding it
+        // up; a starving body in a desert is not cooler for it.
+        if self.is_starving() && target < body::NEUTRAL_C {
+            target -= food::STARVING_CHILL_C;
+        }
         let rate = body::adjust_rate_under_sky(exposure, insulation, shade, self.wetness);
         self.body_c = body::step_temperature(self.body_c, target, rate, dt);
 
@@ -1866,13 +1911,55 @@ impl Vitals {
         let before = self.hydration;
         self.hydration = (before - rate * dt).max(0.0);
         if self.hydration > 0.0 {
+            self.dry_for = 0.0;
             return Outcome::Unchanged;
         }
-        // Only the seconds spent dry, for the reason `digest` gives.
-        self.ail(
-            body::DEHYDRATION_PER_SECOND * Self::empty_for(before, rate * dt, dt),
-            "died of thirst",
-        )
+        // Only the seconds spent dry, for the reason `digest` gives -- and
+        // they are a clock, not a damage rate (`body::Thirst`). The felt
+        // tiredness of a weak body changes the gauges, so a step that
+        // crosses into weakness is a change the caller reports.
+        let stage = self.thirst();
+        self.dry_for += Self::empty_for(before, rate * dt, dt);
+        match self.thirst() {
+            // **The faint**: down, on the thirst's own clock, with a drink
+            // as the rescue (`downed::Cause::Thirst`). Exactly the health
+            // that is left, so it is a fall and never an overkill.
+            body::Thirst::Faint if !self.is_downed() => self.ail(self.health.max(f32::MIN_POSITIVE), "died of thirst"),
+            now if now != stage => Outcome::Changed,
+            _ => Outcome::Unchanged,
+        }
+    }
+
+    /// The world's day length, in seconds, which the hunger's and the
+    /// thirst's stages are counted in. Nonsense is ignored.
+    pub fn set_day_length(&mut self, seconds: f32) {
+        if seconds.is_finite() && seconds > 0.0 {
+            self.day_seconds = seconds;
+        }
+    }
+
+    /// The stage of the skin: watered, thirsty, weak or faint.
+    pub fn thirst(&self) -> body::Thirst {
+        body::Thirst::after(self.dry_for, self.day_seconds)
+    }
+
+    /// Whether the stomach is empty: weaker blows, slower breath, a colder
+    /// body (`food::STARVING_STRENGTH` and its neighbours) from the first
+    /// second, and health only after the grace.
+    pub fn is_starving(&self) -> bool {
+        !self.dead && self.nourishment <= 0.0
+    }
+
+    /// The tiredness the body *feels*: the clock of the day's, or a weak
+    /// body's (`body::WEAK_FATIGUE`), whichever is worse. What the pace,
+    /// the healing and the client's gauges read; the saved meter is
+    /// `fatigue`, which only sleep takes down.
+    pub fn felt_fatigue(&self) -> f32 {
+        if self.thirst() >= body::Thirst::Weak {
+            self.fatigue.max(body::WEAK_FATIGUE)
+        } else {
+            self.fatigue
+        }
     }
 
     /// Drinks. Returns whether anything actually happened.
@@ -1893,6 +1980,8 @@ impl Vitals {
             return false;
         }
         self.hydration = (self.hydration + amount).min(body::MAX_HYDRATION);
+        // A drink ends the thirst's clock: weakness goes with the water.
+        self.dry_for = 0.0;
         // A drink raises a body downed by thirst or by a bad stomach. Here,
         // in the one function every drink passes through -- a jug, a river,
         // a coconut -- and never the sea, which does not reach it.
@@ -2054,7 +2143,7 @@ impl Vitals {
     pub fn needs_body_report(&self, last: (f32, f32, f32)) -> bool {
         (self.body_c - last.0).abs() > 1.0
             || (self.hydration_fraction() - last.1).abs() > 0.05
-            || (self.fatigue - last.2).abs() > 0.02
+            || (self.felt_fatigue() - last.2).abs() > 0.02
             // ...and always when the *word* changes, however small the
             // step that crossed the threshold was. The client draws the
             // gauge from the number and the message from the word, and a
@@ -2473,6 +2562,9 @@ mod hunger_tests {
         let mut vitals = Vitals::new();
         vitals.set_hunger_seed(5);
         vitals.set_nourishment(0.0);
+        // A one-second day, so the days of grace are seconds and what is
+        // under test is the rolls after them.
+        vitals.set_day_length(1.0);
         let mut cause = None;
         // An hour at 20 Hz: the rolls are chance, so long enough for any
         // seed. See `food::STARVATION_ROLL_SECONDS`.
@@ -2501,6 +2593,8 @@ mod hunger_tests {
             let mut vitals = Vitals::new();
             vitals.set_hunger_seed(seed);
             vitals.set_nourishment(0.0);
+            // The grace in seconds: see the test above.
+            vitals.set_day_length(1.0);
             let mut seconds = 0.0;
             while !vitals.is_dead() && seconds < 3600.0 {
                 vitals.digest(Effort::IDLE, 0.05);
@@ -2519,6 +2613,7 @@ mod hunger_tests {
         let mut vitals = Vitals::new();
         vitals.set_hunger_seed(3);
         vitals.set_nourishment(0.0);
+        vitals.set_day_length(1.0);
         let mut last = vitals.health();
         let mut since_last_hit = f32::INFINITY;
         for _ in 0..(600.0 / 0.05) as usize {
@@ -2952,11 +3047,14 @@ mod tests {
                 v.set_warmth(body::SCALDING + 6.0, 0.0);
                 v.warm(body::Exposure::air(80.0), 0.0, 0.0, 0.0, 1.0);
             }),
+            // Both on a one-second day, so their days of grace are seconds.
             ("hunger", |v| {
+                v.set_day_length(1.0);
                 v.set_nourishment(0.0);
                 v.digest(Effort::IDLE, 60.0);
             }),
             ("thirst", |v| {
+                v.set_day_length(1.0);
                 v.set_hydration(0.0);
                 v.drink_down(body::Exertion::RESTING, 60.0);
             }),
@@ -2981,6 +3079,99 @@ mod tests {
                 "{what} took health and left the body mending through it",
             );
         }
+    }
+
+    #[test]
+    fn an_empty_stomach_is_a_weaker_colder_body_for_days_before_it_takes_health() {
+        // Half-hour days, the server's own, a second at a time.
+        let day = 1800.0;
+        let mut vitals = Vitals::new();
+        vitals.set_day_length(day);
+        vitals.set_hunger_seed(7);
+        let fed_recovery = vitals.recovery();
+        vitals.set_nourishment(0.0);
+        assert!(vitals.is_starving());
+        assert!(vitals.strength_factor() < 1.0, "an empty stomach swung as hard as a full one");
+        assert!(vitals.recovery() < fed_recovery, "an empty stomach got its breath back as fast");
+        let mut seconds = 0.0;
+        while seconds < (food::STARVATION_GRACE_DAYS - 0.1) * day {
+            vitals.digest(Effort::IDLE, 1.0);
+            seconds += 1.0;
+        }
+        assert_eq!(vitals.health(), MAX_HEALTH, "hunger took health inside its days of grace");
+        // ...and past them it does, before long.
+        let mut past = 0.0;
+        while vitals.health() >= MAX_HEALTH && past < 0.5 * day {
+            vitals.digest(Effort::IDLE, 1.0);
+            past += 1.0;
+        }
+        assert!(vitals.health() < MAX_HEALTH, "half a day past the grace and hunger took nothing");
+        // A mouthful ends all of it.
+        vitals.set_nourishment(5.0);
+        assert!(!vitals.is_starving() && vitals.strength_factor() == 1.0);
+    }
+
+    #[test]
+    fn a_starving_body_is_colder_in_the_cold_and_no_cooler_in_the_heat() {
+        let cold = body::Exposure::air(0.0);
+        let (mut fed, mut hungry) = (Vitals::new(), Vitals::new());
+        hungry.set_nourishment(0.0);
+        for _ in 0..600 {
+            fed.warm(cold, 0.0, 0.0, 0.0, 1.0);
+            hungry.warm(cold, 0.0, 0.0, 0.0, 1.0);
+        }
+        assert!(hungry.temperature() < fed.temperature() - 1.0, "an empty stomach kept a body as warm: {} and {}", hungry.temperature(), fed.temperature());
+    }
+
+    #[test]
+    fn an_empty_skin_is_thirst_then_weakness_then_a_faint_and_a_drink_gets_the_body_up() {
+        use primitive_shared::downed::Cause;
+        let day = 1800.0;
+        let mut vitals = Vitals::new();
+        vitals.set_day_length(day);
+        let watered = vitals.recovery();
+        vitals.set_hydration(0.0);
+        let mut dry = |vitals: &mut Vitals, days: f32| {
+            let mut left = days * day;
+            while left > 0.0 && !vitals.is_downed() {
+                vitals.drink_down(body::Exertion::RESTING, 1.0);
+                left -= 1.0;
+            }
+        };
+        // Thirsty: the breath comes back slower, and nothing else.
+        dry(&mut vitals, 0.4);
+        assert_eq!(vitals.thirst(), body::Thirst::Thirsty);
+        assert_eq!(vitals.health(), MAX_HEALTH, "thirst took health before the body even weakened");
+        assert!(vitals.recovery() < watered, "a thirsty body got its breath back as fast");
+        assert_eq!(vitals.strength_factor(), 1.0);
+        // Weak: slower and softer, and the body reads as worn out.
+        dry(&mut vitals, 0.3);
+        assert_eq!(vitals.thirst(), body::Thirst::Weak);
+        assert_eq!(vitals.health(), MAX_HEALTH);
+        assert!(vitals.felt_fatigue() >= body::WEAK_FATIGUE, "a weak body did not feel worn out");
+        assert!(vitals.rest_speed_factor() < 1.0, "a weak body walked at a walk");
+        assert!(vitals.strength_factor() < 1.0, "a weak body swung as hard");
+        assert_eq!(vitals.fatigue(), 0.0, "the weakness was written into the slept-off meter");
+        // A faint, on the thirst's own clock.
+        dry(&mut vitals, 1.0);
+        assert!(vitals.is_downed(), "a day and a quarter dry and the body still stands");
+        assert_eq!(vitals.downed().map(|d| d.cause), Some(Cause::Thirst));
+        assert!(!vitals.is_dead());
+        // A drink, and up -- and the weakness goes with the water.
+        assert!(vitals.drink(body::DRINK_HYDRATION));
+        vitals.step_downed(0.05);
+        assert!(!vitals.is_downed(), "a drink did not raise a body downed by thirst");
+        assert_eq!(vitals.thirst(), body::Thirst::Watered);
+        assert!(vitals.felt_fatigue() < body::WEAK_FATIGUE);
+    }
+
+    #[test]
+    fn the_stages_of_thirst_are_counted_in_the_worlds_days() {
+        // A day twice as long is a thirst twice as long.
+        assert_eq!(body::Thirst::after(1000.0, 1800.0), body::Thirst::Weak);
+        assert_eq!(body::Thirst::after(1000.0, 3600.0), body::Thirst::Thirsty);
+        assert_eq!(body::Thirst::after(0.0, 1800.0), body::Thirst::Watered);
+        assert_eq!(body::Thirst::after(f32::NAN, 1800.0), body::Thirst::Watered);
     }
 
     #[test]
