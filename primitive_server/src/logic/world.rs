@@ -581,13 +581,52 @@ impl World {
     ///
     /// So the column is *read*, and the first place the player fits with
     /// a floor under them is the answer.
+    ///
+    /// **And not up a tree.** "The first place the player fits with a floor
+    /// under them" over a trunk is the top of the trunk: a new player of
+    /// three worlds in a hundred and forty-four woke ten to twelve blocks up
+    /// a pine, a fir or an oak's bough, in the crown, with a fall to the
+    /// ground as the first thing the world offered (`sweep_tests`, the
+    /// worldgen sweep). The column is the generator's choice and trees are
+    /// planted after it, so a column whose floor is wood is traded for the
+    /// nearest one a few blocks off whose floor is not -- a step, not a
+    /// different spawn. A tower somebody built of stone is still stood on.
     pub fn spawn_point(&self) -> (f32, f32, f32) {
-        let (gx, gz) = self.spawn_column;
+        let (gx, gz) = self.clear_of_trees(self.spawn_column);
         (
             gx as f32 + 0.5,
             self.standing_height(gx, gz),
             gz as f32 + 0.5,
         )
+    }
+
+    /// How far round the spawn column a column out of the trees is looked
+    /// for: a tree's own foot is at most a few blocks across.
+    const OUT_OF_THE_TREES: i32 = 4;
+
+    /// The spawn column, or the nearest within `OUT_OF_THE_TREES` whose
+    /// standing place is not on wood. See `spawn_point`.
+    fn clear_of_trees(&self, (gx, gz): (i32, i32)) -> (i32, i32) {
+        let up_a_tree = |x: i32, z: i32| {
+            let column = self.read_column(x, z);
+            let ground = (self.gen.spawn_y(x, z) as i32).max(0);
+            Self::standing_in(&column, ground)
+                .and_then(|gy| column.get((gy - 1).max(0) as usize).copied())
+                .is_some_and(primitive_shared::wood::is_tree_wood)
+        };
+        if !up_a_tree(gx, gz) {
+            return (gx, gz);
+        }
+        for r in 1..=Self::OUT_OF_THE_TREES {
+            for i in -r..=r {
+                for (x, z) in [(gx + i, gz - r), (gx + i, gz + r), (gx - r, gz + i), (gx + r, gz + i)] {
+                    if !up_a_tree(x, z) {
+                        return (x, z);
+                    }
+                }
+            }
+        }
+        (gx, gz)
     }
 
     /// A position the player will not be standing inside something at.
