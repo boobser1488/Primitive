@@ -99,6 +99,11 @@ fn a_new_player_walks_into_the_test_worlds_paddock_saddles_the_bare_horse_and_ri
     let saddled = s.until(3.0, |s| s.server().horse_gear(horse).is_some_and(|g| g.saddle));
     assert!(saddled, "the saddle did not go on: {:?}", s.heard.iter().rev().take(4).collect::<Vec<_>>());
 
+    // **Turned away from the gate**, the worst a grazing horse can be
+    // found: the ride below has to steer it round, which is what a rider
+    // does and what the scenario used to get away without.
+    s.server().face_animal(horse, -std::f32::consts::FRAC_PI_2);
+    s.seconds(0.3);
     s.send(ClientMessage::Mount { horse });
     let on = s.until(3.0, |s| s.horseback.as_ref().is_some_and(|h| h.horse == horse));
     assert!(on, "never got on the horse: {:?}", s.heard.iter().rev().take(4).collect::<Vec<_>>());
@@ -109,15 +114,26 @@ fn a_new_player_walks_into_the_test_worlds_paddock_saddles_the_bare_horse_and_ri
     // way: to the middle of the gap first, so the horse's shoulders clear
     // its posts whichever side of the paddock it was standing, then on.
     //
+    // **Steered with the turn keys, as a rider steers** (`Horseback::
+    // reins_from_keys`): forward is the horse's own forward, and the look is
+    // the rider's head, not the bit. This used to point the camera at the
+    // gate and hold forward, which steered nothing -- the wish straight down
+    // the look has no turn in it -- and passed only while the horse
+    // happened to be facing the gate the moment it was mounted, which is
+    // how the server lays it down (`showcase::paddock_horses`, facing
+    // south). A horse that had grazed a quarter turn before the player
+    // reached it rode off wherever its nose pointed.
+    //
     // Ten blocks of riding, counted along the way it went rather than as
     // the crow flies: the horse grazes within a leash of its home, and
     // where it stood decides how much of the ride is the turn for the gate.
     let mut covered = 0.0;
     let mut last = s.feet();
-    for (target, within) in [((gate_x, gate_z - 3.5), 0.6), ((gate_x, gate_z + 7.0), 0.6)] {
-        s.hold(Action::Forward);
+    // A walk inside the paddock, where the turn for the gate is tight; a
+    // trot once it is through.
+    for (target, within, walk) in [((gate_x, gate_z - 3.5), 0.8, true), ((gate_x, gate_z + 7.0), 0.8, false)] {
         let mut there = false;
-        for _ in 0..(10.0 / FRAME) as usize {
+        for _ in 0..(12.0 / FRAME) as usize {
             let feet = s.feet();
             covered += (feet - last).length();
             last = feet;
@@ -125,8 +141,21 @@ fn a_new_player_walks_into_the_test_worlds_paddock_saddles_the_bare_horse_and_ri
                 there = true;
                 break;
             }
-            let yaw = toward(&s, target.0, target.1);
-            s.face(yaw);
+            let heading = s.horseback.as_ref().expect("fell off").body.yaw;
+            let bearing = toward(&s, target.0, target.1);
+            let off = (bearing - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            // The rider looks where the horse is going, so left and right
+            // are the horse's.
+            s.face(heading);
+            let side = s.camera.right_horizontal().dot(Vec3::new(bearing.cos(), 0.0, bearing.sin()));
+            s.release_all();
+            s.hold(Action::Forward);
+            if walk {
+                s.hold(Action::Rein);
+            }
+            if off.abs() > 0.08 {
+                s.hold(if side > 0.0 { Action::Right } else { Action::Left });
+            }
             s.frame();
         }
         s.release_all();
