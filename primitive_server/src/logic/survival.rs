@@ -1938,6 +1938,14 @@ impl Vitals {
         }
     }
 
+    /// Counts the stomach as empty for all its days of grace already, so the
+    /// next empty second takes health. For a test about what starving does
+    /// once it does.
+    #[cfg(test)]
+    pub fn spend_the_grace(&mut self) {
+        self.hungry_for = food::STARVATION_GRACE_DAYS * self.day_seconds;
+    }
+
     /// The stage of the skin: watered, thirsty, weak or faint.
     pub fn thirst(&self) -> body::Thirst {
         body::Thirst::after(self.dry_for, self.day_seconds)

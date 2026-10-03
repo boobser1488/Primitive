@@ -16993,6 +16993,8 @@ fn sleep_until(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHandle>], until
             // ...and the night's hunger and thirst, at the resting
             // rate. A sleeping body is the cheapest a body gets and it
             // is not free.
+            // The stages are counted in the world's days, as in the tick.
+            state.vitals.set_day_length(ctx.clock.day_length_seconds());
             let hunger = state.vitals.digest(survival::Effort::IDLE, seconds);
             let thirst = state
                 .vitals
@@ -22400,9 +22402,12 @@ mod butchering_tests {
         assert!(handle.state.lock().unwrap().sleeping_in.is_some(), "a fed player could not lie down");
         {
             // Nearly spent, and hurt a while ago rather than just now, so
-            // nothing about the night wakes them before it is over.
+            // nothing about the night wakes them before it is over -- and
+            // days into an empty stomach already, so the night's hunger is
+            // the kind that takes health (`food::STARVATION_GRACE_DAYS`).
             let mut state = handle.state.lock().unwrap();
             state.vitals.hurt(survival::MAX_HEALTH - 0.5, "a test");
+            state.vitals.spend_the_grace();
         }
         while rx.try_recv().is_ok() {}
 
