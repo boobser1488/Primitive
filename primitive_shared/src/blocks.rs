@@ -12017,6 +12017,51 @@ pub const BLOCKS: &[BlockDef] = &[
         placeable: false,
         ..GRASS_ROW
     },
+    // **Cactus wood, and the prickly pear's limbs.** A ribbed, porous
+    // skeleton, half the weight of a saxaul log and nowhere near as hard:
+    // broken by hand, slowly -- the dead wood of an opuntia is what a
+    // desert walker snaps for a fire without a blade. Every limb and the
+    // trunk are pieces on the trees' own rows; a trunk drops cactus wood
+    // where an oak's drops a log.
+    BlockDef {
+        id: BLOCK_CACTUS_LOG,
+        name: "cactus_log",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: Some(3.0),
+        felled: Some(1.5),
+        needs: Tier::Hand,
+        work: Work::Wood,
+        tool: None,
+        drop: Some(BLOCK_CACTUS_LOG),
+        leaves_behind: None,
+        weight: 0.5,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: true,
+        foliage: false,
+        orientable: true,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    BlockDef { id: BLOCK_CACTUS_TWIG, name: "cactus_twig", hardness: Some(0.4), ..TWIG_ROW },
+    BlockDef {
+        id: BLOCK_CACTUS_BOUGH,
+        name: "cactus_bough",
+        hardness: Some(3.0),
+        needs: Tier::Hand,
+        weight: 0.4,
+        drop: Some(BLOCK_CACTUS_LOG),
+        ..BOUGH_ROW
+    },
     // Camelthorn: woody and thorny, slower by hand, set down again unburnt
     // as the heather is.
     BlockDef { id: BLOCK_CAMELTHORN, name: "camelthorn", hardness: Some(0.5), drop: Some(BLOCK_CAMELTHORN), weight: 0.12, ..GRASS_ROW },

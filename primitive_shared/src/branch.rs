@@ -94,7 +94,11 @@ pub fn joins(near: impl Fn(i32, i32, i32) -> BlockId) -> (Joins, Beside) {
     if joins[1].is_none() && has_full_top(near(0, -1, 0)) {
         joins[1] = Some(16);
     }
-    if joins[0].is_none() && joins[1].is_some() && joins[2..].iter().all(Option::is_none) && is_leafy(near(0, 1, 0)) {
+    // ...and into a clump of a prickly pear's pads, which is its crown
+    // (`opuntia`, "the tree"): a limb's end stopping at the middle of its
+    // cell left the clump on it standing on half a cell of air.
+    let crown = |b: BlockId| is_leafy(b) || crate::types::block_kind(b) == crate::types::BLOCK_CACTUS;
+    if joins[0].is_none() && joins[1].is_some() && joins[2..].iter().all(Option::is_none) && crown(near(0, 1, 0)) {
         joins[0] = Some(0);
     }
     let mut beside = ALONE;

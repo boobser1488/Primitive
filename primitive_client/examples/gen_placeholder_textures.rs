@@ -415,6 +415,9 @@ const PLANTS: &[Drawn] = &[
     ("plants/opuntia_pad_item.png", generate_opuntia_pad_item),
     ("food/prickly_pear.png", generate_prickly_pear),
     ("food/roasted_pad.png", generate_roasted_pad),
+    // ...and the wood an old one's trunk and limbs are (`BLOCK_CACTUS_LOG`).
+    ("terrain/cactus_wood_side.png", generate_cactus_wood_side),
+    ("terrain/cactus_wood_top.png", generate_cactus_wood_top),
     ("plants/fiber.png", generate_fiber),
     ("terrain/pebble.png", generate_pebble),
     ("tools/flint.png", generate_flint),
@@ -1214,6 +1217,93 @@ fn generate_roasted_pad() -> RgbaImage {
             lit_by(ROAST, lit, 22.0)
         }
     })
+}
+
+
+/// **Cactus wood, from the side**: the corky grey-brown bark an old
+/// opuntia's trunk wears -- irregular ridges running up it, wandering and
+/// splitting, darker furrows between, and here and there the pale scar of an
+/// areole the trunk was a pad once. The first drawing was a grid of dark
+/// slots on brown and read as a perforated log.
+fn generate_cactus_wood_side() -> RgbaImage {
+    const CORK: [u8; 3] = [132, 118, 98];
+    const RIDGE: [u8; 3] = [158, 144, 122];
+    const FURROW: [u8; 3] = [92, 80, 66];
+    const SCAR: [u8; 3] = [188, 174, 140];
+    // Where each furrow runs: a column per furrow, wandering a texel either
+    // way as it goes up, on a hash of the row so it tiles top to bottom.
+    let furrows: [u32; 4] = [1, 5, 9, 13];
+    let wander = |f: usize, y: u32| -> i32 { (hash(0x00CA_C710 + f as u32, 0, y / 3) % 3) as i32 - 1 };
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let near = furrows
+                .iter()
+                .enumerate()
+                .map(|(f, &fx)| ((x as i32 - (fx as i32 + wander(f, y))).rem_euclid(RESOLUTION as i32)).min((fx as i32 + wander(f, y) - x as i32).rem_euclid(RESOLUTION as i32)))
+                .min()
+                .unwrap_or(4);
+            let mut colour = match near {
+                0 => FURROW,
+                2 => RIDGE,
+                _ => CORK,
+            };
+            // A few old areole scars, where the bark was a pad.
+            if [(3u32, 4u32), (11, 11), (7, 14)].contains(&(x, y)) {
+                colour = SCAR;
+            }
+            let noise = (hash(0x00CA_C70D, x, y) % 9) as i32 - 4;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
+                    255,
+                ]),
+            );
+        }
+    }
+    img
+}
+
+/// **Cactus wood, cut across**: a ring of the old ribs round a pale pith, the
+/// hollow tube a trunk of ribs is. Read where a felled log shows its end.
+fn generate_cactus_wood_top() -> RgbaImage {
+    const WOOD: [u8; 3] = [168, 150, 118];
+    const HOLE: [u8; 3] = [118, 102, 80];
+    const PITH: [u8; 3] = [196, 178, 140];
+    const BARK: [u8; 3] = [112, 100, 82];
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
+            let r = (dx * dx + dy * dy).sqrt();
+            let angle = dy.atan2(dx);
+            let colour = if r > 7.0 {
+                BARK
+            } else if r < 2.0 {
+                PITH
+            } else if (4.0..6.0).contains(&r) && ((angle * 8.0 / std::f32::consts::PI).rem_euclid(2.0) < 1.0) {
+                HOLE
+            } else {
+                WOOD
+            };
+            let noise = (hash(0x00CA_C70E, x, y) % 7) as i32 - 3;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
+                    255,
+                ]),
+            );
+        }
+    }
+    img
 }
 
 

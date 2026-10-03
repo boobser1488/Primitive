@@ -873,3 +873,198 @@ fn every_stage_of_a_prickly_pear() {
         println!("wrote opuntia_{name}_{tag}.png");
     }
 }
+
+/// **The prickly pear as a tree** (`primitive_shared::opuntia`, "the tree"):
+/// a shrub on the sand, the lifted shrub and the two young stems, the grown
+/// tree, an old giant, a grown tree in flower and in fruit -- each alone on
+/// sand from four sides -- then a grown tree before and after it is felled at
+/// its foot (the server's own `felling::fell`), and a desert of them from a
+/// standing player's eye with the reporting player's lens.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir PLANTS_REPRO_TAG=tree \
+///     cargo test -p primitive_client --lib the_prickly_pear_tree -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the prickly pear tree"]
+fn the_prickly_pear_tree() {
+    use primitive_shared::opuntia::{at_stage, tree_cells, Stage, GIANT};
+    type Cells = Vec<((i32, i32, i32), BlockId)>;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("PLANTS_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = ClientSettings { fov_degrees: 95.0, anisotropy: 16, ..settings() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let dry = WorldGen::with_scale(1337, Preset::Normal, Zone::DryBelt, Scale::Planet);
+    let shoot = |meshed: &[(ChunkPos, MeshBuffers)], eye: Vec3, yaw: f32, pitch: f32, fov: f32, view: (u32, u32)| {
+        let mut camera = Camera::new(eye.as_dvec3(), view.0 as f32 / view.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = fov.to_radians();
+        let sky = Sky::new(0.45, 900.0);
+        super::offscreen_repro::draw_scene(device, queue, &textures, &settings, &camera, &sky, meshed, view, &shader, None, None, false, settings.msaa)
+    };
+    // A lawn turned to sand, the tree's root at (8, 3, 8) in the middle chunk.
+    let sand_with = |cells: &[((i32, i32, i32), BlockId)]| {
+        let mut chunks = lawn(&[]);
+        for chunk in &mut chunks {
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    chunk.blocks[Chunk::index(x, 2, z)] = primitive_shared::types::BLOCK_SAND;
+                }
+            }
+        }
+        let middle = chunks.iter_mut().find(|c| c.pos == ChunkPos::new(0, 0)).expect("middle chunk");
+        for &((dx, dy, dz), id) in cells {
+            let (x, y, z) = (8 + dx, 2 + dy, 8 + dz);
+            if (0..16).contains(&x) && (0..16).contains(&z) && y >= 0 {
+                middle.blocks[Chunk::index(x as usize, y as usize, z as usize)] = id;
+            }
+        }
+        chunks
+    };
+    let in_season = |cells: Cells, stage: Stage| -> Cells {
+        cells
+            .into_iter()
+            .map(|(at, id)| (at, if block_kind(id) == primitive_shared::types::BLOCK_CACTUS { at_stage(stage) } else { id }))
+            .collect()
+    };
+    let flat = |_: i32, _: i32| 0;
+    let variant = 0x61;
+    let shapes: Vec<(&str, Cells)> = vec![
+        ("shrub", vec![((0, 1, 0), at_stage(Stage::Grown))]),
+        ("young_0_lifted", tree_cells(0, variant, flat).unwrap()),
+        ("young_1_stem", tree_cells(1, variant, flat).unwrap()),
+        ("young_2_first_limb", tree_cells(2, variant, flat).unwrap()),
+        ("tree", tree_cells(3, variant, flat).unwrap()),
+        ("giant", tree_cells(GIANT, variant, flat).unwrap()),
+        ("tree_flowering", in_season(tree_cells(3, variant, flat).unwrap(), Stage::Flowering)),
+        ("tree_fruiting", in_season(tree_cells(3, variant, flat).unwrap(), Stage::Fruiting)),
+    ];
+    const VIEW: (u32, u32) = (640, 360);
+    let sheet_of = |meshed: &[(ChunkPos, MeshBuffers)], tall: f32| {
+        let target = Vec3::new(8.5, 3.0 + 0.6 * tall, 8.5);
+        let mut sheet = image::RgbaImage::new(VIEW.0 * 2, VIEW.1 * 2);
+        for (i, yaw) in [-90.0f32, 0.0, 90.0, 180.0].into_iter().enumerate() {
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            let back = 2.5 + 1.3 * tall;
+            let eye = target - Vec3::new(cos, 0.0, sin) * back + Vec3::new(0.0, 0.8, 0.0);
+            let frame = shoot(meshed, eye, yaw, -10.0, 60.0, VIEW);
+            image::imageops::replace(&mut sheet, &frame, i64::from(VIEW.0 * (i as u32 % 2)), i64::from(VIEW.1 * (i as u32 / 2)));
+        }
+        sheet
+    };
+    for (name, cells) in &shapes {
+        // The crown is drawn over the clump's cell by up to two and a half
+        // cells (`opuntia::CROWN_TOP`), so a tree is framed that much taller.
+        let tall = cells.iter().map(|((_, y, _), _)| *y).max().unwrap_or(1) as f32 + if cells.len() > 1 { 1.5 } else { 0.0 };
+        let meshed = meshes(&textures, &dry, &sand_with(cells), Season::Summer);
+        sheet_of(&meshed, tall).save(format!("{out}/{name}_{tag}.png")).expect("write png");
+        println!("wrote {name}_{tag}.png");
+    }
+
+    // A grown tree before and after it is felled at its foot, as the server
+    // fells it: the plan's cells cleared and its timber laid.
+    let tree = tree_cells(3, variant, flat).unwrap();
+    let before = sand_with(&tree);
+    let middle_of = |chunks: &[Chunk]| chunks.iter().position(|c| c.pos == ChunkPos::new(0, 0)).expect("middle chunk");
+    let standing = before[middle_of(&before)].blocks.clone();
+    let look = |x: i32, y: i32, z: i32| -> Option<BlockId> {
+        if !(0..16).contains(&x) || !(0..16).contains(&z) || !(0..CHUNK_SIZE_Y as i32).contains(&y) {
+            return Some(BLOCK_AIR);
+        }
+        let id = standing[Chunk::index(x as usize, y as usize, z as usize)];
+        Some(if (x, y, z) == (8, 3, 8) { BLOCK_AIR } else { id })
+    };
+    let plan = primitive_server::logic::felling::fell((8, 3, 8), look, Some((4, 8)));
+    let mut after: Vec<Chunk> = before.iter().map(|c| Chunk { pos: c.pos, blocks: c.blocks.clone() }).collect();
+    {
+        let i = middle_of(&after);
+        let blocks = &mut after[i].blocks;
+        blocks[Chunk::index(8, 3, 8)] = BLOCK_AIR;
+        for &(x, y, z) in &plan.cleared {
+            if (0..16).contains(&x) && (0..16).contains(&z) {
+                blocks[Chunk::index(x as usize, y as usize, z as usize)] = BLOCK_AIR;
+            }
+        }
+        for &((x, y, z), id) in &plan.laid {
+            if (0..16).contains(&x) && (0..16).contains(&z) {
+                blocks[Chunk::index(x as usize, y as usize, z as usize)] = id;
+            }
+        }
+        // ...and anything left standing on air, as the collapse takes it.
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 3..CHUNK_SIZE_Y - 1 {
+                    let id = blocks[Chunk::index(x, y, z)];
+                    if block_kind(id) == primitive_shared::types::BLOCK_CACTUS && blocks[Chunk::index(x, y - 1, z)] == BLOCK_AIR {
+                        blocks[Chunk::index(x, y, z)] = BLOCK_AIR;
+                    }
+                }
+            }
+        }
+    }
+    println!("[{tag}] felled: {} cleared, {} laid, {} spare of {:#x}", plan.cleared.len(), plan.laid.len(), plan.spare, plan.wood);
+    let mut pair = image::RgbaImage::new(VIEW.0 * 2, VIEW.1);
+    for (i, chunks) in [&before, &after].into_iter().enumerate() {
+        let meshed = meshes(&textures, &dry, chunks, Season::Summer);
+        let frame = shoot(&meshed, Vec3::new(8.5, 5.5, 16.5), -90.0, -14.0, 70.0, VIEW);
+        image::imageops::replace(&mut pair, &frame, i64::from(VIEW.0 * i as u32), 0);
+    }
+    pair.save(format!("{out}/felling_{tag}.png")).expect("write png");
+    println!("wrote felling_{tag}.png");
+
+    // A desert of them: the tallest tree root near the middle of the widest
+    // desert near the dry belt's zero, from nine steps south at a standing eye.
+    let at = find(&dry, Biome::Desert).expect("no desert near the dry belt's zero");
+    let chunks = generate(&dry, at);
+    let side = 2 * HALF + 1;
+    let origin = chunks[0].pos;
+    let block = |gx: i32, y: usize, gz: i32| -> BlockId {
+        let (cx, cz) = (gx.div_euclid(16) - origin.x, gz.div_euclid(16) - origin.z);
+        if !(0..side).contains(&cx) || !(0..side).contains(&cz) || y >= CHUNK_SIZE_Y {
+            return BLOCK_AIR;
+        }
+        chunks[(cz * side + cx) as usize].blocks[Chunk::index(gx.rem_euclid(16) as usize, y, gz.rem_euclid(16) as usize)]
+    };
+    let cactus_wood = |b: BlockId| primitive_shared::types::piece_log(b) == Some(primitive_shared::types::BLOCK_CACTUS_LOG);
+    let middle = chunks[chunks.len() / 2].pos;
+    let (mx, mz) = (middle.x * 16 + 8, middle.z * 16 + 8);
+    let mut roots = Vec::new();
+    for gz in mz - 44..mz + 44 {
+        for gx in mx - 44..mx + 44 {
+            for y in 1..CHUNK_SIZE_Y {
+                if cactus_wood(block(gx, y, gz)) && !cactus_wood(block(gx, y - 1, gz)) && block(gx, y - 1, gz) != BLOCK_AIR {
+                    let tall = (y..CHUNK_SIZE_Y).take_while(|&yy| cactus_wood(block(gx, yy, gz))).count();
+                    roots.push((tall, gx, y, gz));
+                }
+            }
+        }
+    }
+    println!("[{tag}] desert at {at:?}: {} prickly pear trees", roots.len());
+    roots.sort_by_key(|&(tall, x, _, z)| (std::cmp::Reverse(tall.min(3)), (x - mx).abs() + (z - mz).abs()));
+    let Some(&(_, cx, cy, cz)) = roots.first() else {
+        println!("not one prickly pear tree in the desert at {at:?}");
+        return;
+    };
+    let meshed = meshes(&textures, &dry, &chunks, Season::Summer);
+    let ground_under = |gx: i32, gz: i32| -> f32 {
+        (1..CHUNK_SIZE_Y)
+            .rev()
+            .find(|&y| {
+                let b = block(gx, y, gz);
+                b != BLOCK_AIR && !is_cross(b) && !is_flat(b) && block_kind(b) != primitive_shared::types::BLOCK_CACTUS && !is_branch(b)
+            })
+            .map_or(cy as f32, |y| y as f32 + 1.0)
+    };
+    let eye = Vec3::new(cx as f32 + 0.5, ground_under(cx, cz + 9) + 1.62, cz as f32 + 9.5);
+    let pitch = ((cy as f32 + 2.5 - eye.y) / 9.0).atan().to_degrees();
+    shoot(&meshed, eye, -90.0, pitch, settings.fov_degrees, SIZE).save(format!("{out}/desert_{tag}.png")).expect("write png");
+    println!("wrote desert_{tag}.png");
+}

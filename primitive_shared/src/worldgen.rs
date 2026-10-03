@@ -1492,6 +1492,10 @@ pub use branches::{
     stem_of, tree_stage_cells, young_tree_variant, BRANCH_REACH, GROWN_FOOT, TREE_STAGES,
 };
 
+/// Prickly pear trees on the sand. A child for `branches`' reason; its own
+/// pass so the change it is keeps out of the passes the ground is made by.
+mod opuntias;
+
 /// The ruins of the first settlers, wherever there is dry level ground.
 /// A child for `branches`' reason: it builds with this file's column
 /// tiles, root hash and `put_block`.
@@ -6810,6 +6814,9 @@ impl WorldGen {
         if self.preset.grows_branches() {
             self.place_small_trees(&mut blocks, origin_x, origin_z, &columns);
         }
+        // Prickly pear trees on the sand, after the trees they stand beside
+        // and before the shrubs, which keep clear of them. See `opuntias`.
+        self.place_opuntias(&mut blocks, origin_x, origin_z, &columns);
         // **After every tree, and that is the whole reason it is its
         // own pass.** A nest has to have sky over it, and whether a
         // cell has sky over it is not known until the last canopy in
@@ -17641,7 +17648,9 @@ mod tests {
                             .take_while(|&yy| crate::types::block_kind(chunk.get(x, yy, z)) == BLOCK_CACTUS)
                             .count();
                         assert!(stand <= 3, "a stand {stand} cells tall");
-                        if crate::types::block_kind(under) != BLOCK_CACTUS {
+                        // ...or on a limb of a prickly pear tree, whose crown it is.
+                        let on_wood = crate::types::piece_log(under) == Some(crate::types::BLOCK_CACTUS_LOG);
+                        if crate::types::block_kind(under) != BLOCK_CACTUS && !on_wood {
                             assert!(
                                 crate::ground::as_common(under) == crate::types::BLOCK_SAND,
                                 "the foot of a desert stand is on {}",
@@ -17653,6 +17662,49 @@ mod tests {
             }
         }
         assert!(clumps > 0, "a dozen desert chunks and not one prickly pear");
+    }
+
+    #[test]
+    fn a_desert_grows_prickly_pear_trees_rooted_in_its_sand() {
+        // **Young, grown and now and then a giant** (`opuntias`): trees, not
+        // only shrubs, and every one standing on the sand it grew in -- a
+        // trunk on rock or on air is a tree the generator invented.
+        let desert = world_for(7, Biome::Desert);
+        let cactus_wood = |b: BlockId| crate::types::piece_log(b) == Some(crate::types::BLOCK_CACTUS_LOG);
+        let mut roots = 0;
+        for chunk in chunks_in(&desert, Biome::Desert, 24) {
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    for y in 1..CHUNK_SIZE_Y {
+                        let (block, under) = (chunk.get(x, y, z), chunk.get(x, y - 1, z));
+                        // A root: wood with no wood under it and ground --
+                        // the limbs stand over air, or over the grass the
+                        // ground cover grew under them.
+                        let plant = crate::types::is_cross(under)
+                            || crate::types::is_flat(under)
+                            || crate::types::is_leafy(under)
+                            || block_kind(under) == BLOCK_CACTUS
+                            // ...or over a boulder laid after the trees, under
+                            // a limb: a rock is never a root's ground.
+                            || crate::ground::rock_of(under).is_some();
+                        if !cactus_wood(block) || cactus_wood(under) || under == BLOCK_AIR || plant {
+                            continue;
+                        }
+                        roots += 1;
+                        // A trunk on a slope stands on its own log a cell
+                        // down, the root flare (`lips`), and that on the sand.
+                        let under = if block_kind(under) == crate::types::BLOCK_CACTUS_LOG { chunk.get(x, y - 2, z) } else { under };
+                        assert_eq!(
+                            crate::ground::as_common(under),
+                            crate::types::BLOCK_SAND,
+                            "a prickly pear tree rooted in {}",
+                            crate::types::block_name(under)
+                        );
+                    }
+                }
+            }
+        }
+        assert!(roots > 0, "two dozen desert chunks and not one prickly pear tree");
     }
 
     #[test]

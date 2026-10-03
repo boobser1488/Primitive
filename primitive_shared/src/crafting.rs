@@ -454,6 +454,18 @@ pub const RECIPES: &[Recipe] = &[
         failure: 0.0,
     },
     Recipe {
+        // **Cactus wood snapped into sticks** (`types::BLOCK_CACTUS_LOG`):
+        // three, where two oak boards give four -- the ribs are hollow, and a
+        // stick of them is half air. What makes a felled prickly pear worth
+        // carrying home when it is not burnt where it fell.
+        name: "cactus sticks",
+        inputs: &[(crate::types::BLOCK_CACTUS_LOG, 1)],
+        output: (BLOCK_STICK, 3),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
         // Thatch: a use for the fibre a field is full of, and the only
         // way to get dirt without digging it.
         //

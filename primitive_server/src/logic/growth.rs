@@ -905,7 +905,7 @@ impl Growth {
         }
         let sown = self.sample(world, soil);
 
-        let mut grown = self.grow_young_trees(world, dt);
+        let mut grown = self.grow_young_trees(world, soil, dt);
         grown.extend(self.rest_furrows(world, dt));
         grown.extend(self.regrow_turf(world, soil, dt));
         grown.extend(sown);
@@ -1131,7 +1131,7 @@ impl Growth {
         grown
     }
 
-    fn grow_young_trees(&mut self, world: &dyn BlockWorld, dt: f32) -> Vec<BlockChange> {
+    fn grow_young_trees(&mut self, world: &dyn BlockWorld, soil: &dyn Soil, dt: f32) -> Vec<BlockChange> {
         let mut ready = Vec::new();
         self.young.retain(|&at, left| {
             *left -= dt;
@@ -1143,10 +1143,17 @@ impl Growth {
         });
         let mut changes = Vec::new();
         for at in ready {
-            changes.extend(grow_young_tree(world, at));
+            // **A prickly pear grows only in warm air** -- the pads' own line
+            // (`opuntia::PAD_GROWS_C`): a stage that came due on a cold night
+            // waits for the next wait rather than growing.
+            let cold = is_opuntia_root(world, at)
+                && !soil.air_c(at.0, at.1, at.2).is_some_and(|air| air.is_finite() && air >= primitive_shared::opuntia::PAD_GROWS_C);
+            if !cold {
+                changes.extend(grow_young_tree(world, at));
+            }
             if young_root(world, at) {
                 let jitter = self.rng.range(1.0 - REGROW_JITTER, 1.0 + REGROW_JITTER);
-                self.young.insert(at, TREE_STAGE_SECONDS * jitter);
+                self.young.insert(at, tree_stage_seconds(world, at) * jitter);
             }
         }
         changes
@@ -1171,7 +1178,7 @@ impl Growth {
         if is_branch(block) && young_root(world, at) {
             if !self.young.contains_key(&at) {
                 let jitter = self.rng.range(1.0 - REGROW_JITTER, 1.0 + REGROW_JITTER);
-                self.young.insert(at, TREE_STAGE_SECONDS * jitter);
+                self.young.insert(at, tree_stage_seconds(world, at) * jitter);
             }
             return;
         }
@@ -1334,6 +1341,15 @@ impl Growth {
         let Some(here) = world.block(at.0, at.1, at.2) else {
             return Vec::new();
         };
+        // **A shrub lifts onto a stem**, now and then, before it is asked to
+        // spread: the roll's lowest share is the lift's (`LIFT_ONE_IN`).
+        if primitive_shared::opuntia::lifts(here) && roll * LIFT_ONE_IN < 1.0 {
+            let lifted = lift_a_shrub(world, soil, at);
+            if !lifted.is_empty() {
+                self.pending.push(at);
+                return lifted;
+            }
+        }
         if offspring(here).is_some() {
             if roll * SPREAD_ONE_IN < 1.0 {
                 return self.spread(world, soil, at).into_iter().collect();
@@ -1902,9 +1918,76 @@ fn young_root(world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
         .filter(|&b| block_kind(b) != primitive_shared::types::BLOCK_PALM_TRUNK)
         .and_then(branch_width)
         .is_some_and(|width| width < GROWN_FOOT)
-        && world
-            .block(x, y - 1, z)
-            .is_some_and(|under| matches!(block_kind(under), BLOCK_GRASS | BLOCK_DIRT))
+        && world.block(x, y - 1, z).is_some_and(|under| {
+            matches!(block_kind(under), BLOCK_GRASS | BLOCK_DIRT)
+                // ...and a prickly pear's on the sand it grew in.
+                || (is_opuntia_root(world, (x, y, z))
+                    && matches!(primitive_shared::ground::as_common(under), BLOCK_SAND | BLOCK_SANDY_SOIL))
+        })
+}
+
+/// Whether the piece at a cell is a prickly pear's wood (`opuntia`, "the
+/// tree").
+fn is_opuntia_root(world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
+    world
+        .block(x, y, z)
+        .and_then(primitive_shared::types::piece_log)
+        .is_some_and(|log| log == primitive_shared::types::BLOCK_CACTUS_LOG)
+}
+
+/// How long a young tree at a root waits between shapes, in seconds.
+///
+/// **A prickly pear twice an oak's**: a shrub that became a tree in an
+/// evening would be a farm for cactus wood, and an opuntia is a slow plant --
+/// the pads come fast, the trunk takes years. Counted only in warm air
+/// besides (`grow_young_trees`), so in a desert's winter it does not grow.
+fn tree_stage_seconds(world: &dyn BlockWorld, at: Cell) -> f32 {
+    if is_opuntia_root(world, at) {
+        TREE_STAGE_SECONDS * OPUNTIA_TREE_SLOWER
+    } else {
+        TREE_STAGE_SECONDS
+    }
+}
+
+/// See [`tree_stage_seconds`].
+const OPUNTIA_TREE_SLOWER: f32 = 2.0;
+
+/// One sampled bare shrub in how many lifts onto a stem, if it may.
+///
+/// **Rare**: the sampler touches a shrub near a player every half-minute or
+/// so, so at four hundred a shrub watched over lifts in a few hours of play,
+/// and a stand of shrubs turns into a stand of young trees over days. A shrub
+/// a player planted is a tree only if they wait for it.
+const LIFT_ONE_IN: f32 = 400.0;
+
+/// A grown shrub on the sand lifted onto a stem of wood: the tree's stage 0
+/// (`opuntia::tree_cells`), rooted where the shrub stood, the clump on top of
+/// the stem. Only under open sky, in warm air, with the cell over it free;
+/// says what changed, and nothing if it did not.
+///
+/// Rejected: *the shrub's ripening clock* (`types::ripens_into`). That table
+/// turns one cell into one cell, and this is two -- the stem where the clump
+/// was and the clump a cell up -- which is the young tree's kind of change.
+fn lift_a_shrub(world: &dyn BlockWorld, soil: &dyn Soil, (x, y, z): Cell) -> Vec<BlockChange> {
+    let (Some(here), Some(under), Some(over)) = (world.block(x, y, z), world.block(x, y - 1, z), world.block(x, y + 1, z)) else {
+        return Vec::new();
+    };
+    let on_sand = matches!(primitive_shared::ground::as_common(under), BLOCK_SAND | BLOCK_SANDY_SOIL);
+    let warm = soil.air_c(x, y, z).is_some_and(|air| air.is_finite() && air >= primitive_shared::opuntia::PAD_GROWS_C);
+    if !primitive_shared::opuntia::lifts(here) || !on_sand || over != BLOCK_AIR || !warm || sky_over(world, (x, y + 1, z)) != Sky::Open {
+        return Vec::new();
+    }
+    let rise = ground_rise(world, (x, y, z));
+    let Some(cells) = primitive_shared::opuntia::tree_cells(0, young_tree_variant(x, z), rise) else {
+        return Vec::new();
+    };
+    let mut changes = Vec::new();
+    for ((dx, dy, dz), id) in cells {
+        let at = (x + dx, y - 1 + dy, z + dz);
+        world.set(at.0, at.1, at.2, id);
+        changes.push(BlockChange { global_x: at.0, global_y: at.1, global_z: at.2, block_id: id });
+    }
+    changes
 }
 
 /// Grows the young tree rooted at `(x, y, z)` into its next shape, if there
@@ -1940,18 +2023,27 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
     // The ground round the root, for the limbs. See `ground_rise`.
     let rise = ground_rise(world, (x, y, z));
     // The leaf of the wood whose bark the foot is in: a birch's, a willow's.
-    let bark_leaves = world
-        .block(x, y, z)
-        .and_then(primitive_shared::types::piece_log)
-        .and_then(primitive_shared::wood::wood_of)
-        .map_or(BLOCK_LEAVES, |wood| wood.leaves);
+    // ...and a prickly pear's wood wears pads (`opuntia`, "the tree").
+    let opuntia = is_opuntia_root(world, (x, y, z));
+    let bark_leaves = if opuntia {
+        primitive_shared::types::BLOCK_CACTUS
+    } else {
+        world
+            .block(x, y, z)
+            .and_then(primitive_shared::types::piece_log)
+            .and_then(primitive_shared::wood::wood_of)
+            .map_or(BLOCK_LEAVES, |wood| wood.leaves)
+    };
+    // The shapes to read the stem against: every tree's stem but the prickly
+    // pear's is the oak's in any leaf, and the prickly pear's are its own.
+    let shapes = if opuntia { bark_leaves } else { BLOCK_LEAVES };
     let Some(stage) = (0..TREE_STAGES - 1).find(|&s| {
-        tree_stage_cells(s, variant, BLOCK_LEAVES, rise).is_some_and(|cells| stem_of(&cells) == (stem, foot))
+        tree_stage_cells(s, variant, shapes, rise).is_some_and(|cells| stem_of(&cells) == (stem, foot))
     }) else {
         return Vec::new();
     };
     let place = |(dx, dy, dz): (i32, i32, i32)| (x + dx, y - 1 + dy, z + dz);
-    let Some(old) = tree_stage_cells(stage, variant, BLOCK_LEAVES, rise) else {
+    let Some(old) = tree_stage_cells(stage, variant, shapes, rise) else {
         return Vec::new();
     };
     // The leaf it grows: whatever leaf its present shape wears, so an apple
@@ -1973,6 +2065,11 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
     ) else {
         return Vec::new();
     };
+    // **A clump of pads is the shape's whatever its season**: one in flower
+    // or fruit where the old shape had a bare one is still the old shape's,
+    // to be grown over or taken away -- compared as ids, a clump in fruit was
+    // a foreign block in the tree's way and the tree never grew again.
+    let same = |a: BlockId, b: BlockId| a == b || (block_kind(a) == primitive_shared::types::BLOCK_CACTUS && block_kind(b) == primitive_shared::types::BLOCK_CACTUS);
     // Later cells win, as they do when a tree is written: wood over leaf.
     let old: HashMap<Cell, BlockId> = old.into_iter().map(|(at, id)| (place(at), id)).collect();
     let new: HashMap<Cell, BlockId> = new.into_iter().map(|(at, id)| (place(at), id)).collect();
@@ -1984,7 +2081,7 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
         if !is_branch(id) {
             continue;
         }
-        let ours = old.get(&(px, py, pz)).is_some_and(|&was| was == there);
+        let ours = old.get(&(px, py, pz)).is_some_and(|&was| same(was, there));
         if !(there == BLOCK_AIR || is_leafy(there) || is_cross(there) || ours) {
             return Vec::new();
         }
@@ -2011,7 +2108,7 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
         });
     };
     for (&at, &id) in &old {
-        if !new.contains_key(&at) && world.block(at.0, at.1, at.2) == Some(id) {
+        if !new.contains_key(&at) && world.block(at.0, at.1, at.2).is_some_and(|there| same(id, there)) {
             put(at, BLOCK_AIR);
         }
     }
@@ -3589,5 +3686,67 @@ mod tests {
             BLOCK_AIR,
             "a stand grew a cell taller than {OPUNTIA_TALLEST}"
         );
+    }
+
+    // ---- the prickly pear tree ----
+
+    fn sand_round_the_root() -> TestWorld {
+        let world = TestWorld::default();
+        for dz in -7..=7 {
+            for dx in -7..=7 {
+                world.put(AT.0 + dx, AT.1 - 1, AT.2 + dz, BLOCK_SAND);
+            }
+        }
+        world
+    }
+
+    #[test]
+    fn a_bare_shrub_on_the_sand_lifts_onto_a_stem_in_warm_air_and_not_in_the_cold_or_in_fruit() {
+        use primitive_shared::opuntia::{at_stage, Stage, PAD_GROWS_C};
+        let world = sand_round_the_root();
+        world.put(AT.0, AT.1, AT.2, at_stage(Stage::Grown));
+        assert!(lift_a_shrub(&world, &Air::at(PAD_GROWS_C - 4.0), AT).is_empty(), "a shrub lifted in the cold");
+        world.put(AT.0, AT.1, AT.2, at_stage(Stage::Fruiting));
+        assert!(lift_a_shrub(&world, &Air::at(PAD_GROWS_C + 8.0), AT).is_empty(), "a shrub in fruit lifted out of its season");
+        world.put(AT.0, AT.1, AT.2, at_stage(Stage::Grown));
+        let lifted = lift_a_shrub(&world, &Air::at(PAD_GROWS_C + 8.0), AT);
+        assert!(!lifted.is_empty(), "a bare shrub in warm air never lifted");
+        assert!(is_branch(world.get(AT.0, AT.1, AT.2)), "the shrub's cell is not a stem");
+        assert_eq!(world.get(AT.0, AT.1 + 1, AT.2), at_stage(Stage::Grown), "the clump is not on the stem");
+        assert!(young_root(&world, AT), "a lifted shrub is not a young tree the server grows");
+    }
+
+    #[test]
+    fn a_lifted_shrub_grows_slowly_into_a_grown_prickly_pear_tree_only_in_warm_air_and_stops() {
+        use primitive_shared::opuntia::PAD_GROWS_C;
+        let world = sand_round_the_root();
+        let variant = young_tree_variant(AT.0, AT.2);
+        for ((dx, dy, dz), id) in primitive_shared::opuntia::tree_cells(0, variant, |_, _| 0).unwrap() {
+            world.put(AT.0 + dx, AT.1 - 1 + dy, AT.2 + dz, id);
+        }
+        let planted = stem_at(&world);
+        let air = Air::at(PAD_GROWS_C - 4.0);
+        let mut growth = Growth::seeded(51);
+        growth.on_block_changed(AT.0, AT.1, AT.2);
+        growth.step(&world, &air, 0.0, 64);
+        for _ in 0..6 {
+            growth.step(&world, &air, TREE_STAGE_SECONDS * OPUNTIA_TREE_SLOWER * 1.3, 64);
+        }
+        assert_eq!(stem_at(&world), planted, "a prickly pear grew in the cold");
+        // ...and an oak's wait is not enough for it.
+        air.0.set(PAD_GROWS_C + 8.0);
+        growth.step(&world, &air, TREE_STAGE_SECONDS * 1.2, 64);
+        assert_eq!(stem_at(&world), planted, "a prickly pear grew on an oak's clock");
+        for _ in 0..(TREE_STAGES as usize + 3) {
+            growth.step(&world, &air, TREE_STAGE_SECONDS * OPUNTIA_TREE_SLOWER * 1.3, 64);
+        }
+        let (_, foot) = stem_at(&world);
+        assert!(foot >= GROWN_FOOT, "after every stage the prickly pear stands on a foot of {foot}");
+        assert!(growth.young.is_empty(), "a grown prickly pear is still on the clock");
+        let crown = (-3..=3)
+            .flat_map(|dz| (-3..=3).flat_map(move |dx| (0..8).map(move |dy| (dx, dy, dz))))
+            .filter(|&(dx, dy, dz)| block_kind(world.get(AT.0 + dx, AT.1 + dy, AT.2 + dz)) == primitive_shared::types::BLOCK_CACTUS)
+            .count();
+        assert_eq!(crown, 1, "a grown prickly pear with {crown} crowns: its crown is the one clump on its trunk");
     }
 }
