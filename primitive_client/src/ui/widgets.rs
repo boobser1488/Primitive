@@ -2271,6 +2271,28 @@ pub struct Painter {
     /// raises the ceiling and nothing else: at 1.0 the arithmetic is
     /// what it always was. See `Layout::content`.
     content: f32,
+    /// Which face `text` writes in. Body unless a title asked otherwise.
+    face: Face,
+}
+
+/// Which of the font's two faces a line is written in.
+///
+/// **Display is for writing that is big**: a screen's name, a panel's
+/// title, a heading -- the roles the style sheet calls `display`, `title`
+/// and `heading`. It is the hand the owner asked for, "handwritten and
+/// old" (`engine::font::DISPLAY_WIDTH`), and it is kept off everything
+/// else on purpose: at the note size on a phone a hairline cross-stroke is
+/// a missing one, and the body face is the one that was drawn to be read
+/// there.
+///
+/// A switch on the painter rather than a parameter on `text`, because
+/// `text` has forty callers and three of them write titles; the three
+/// set the face around the one line they write (`Painter::in_face`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Face {
+    #[default]
+    Body,
+    Display,
 }
 
 /// One line of text a painter drew, with the box it occupies.
@@ -2449,6 +2471,7 @@ impl Painter {
             theme: Theme::STONE.styled(),
             skin: skin(),
             content: 1.0,
+            face: Face::Body,
         }
     }
 
@@ -2471,6 +2494,7 @@ impl Painter {
             theme: Theme::STONE.styled(),
             skin: skin(),
             content: 1.0,
+            face: Face::Body,
         }
     }
 
@@ -2487,7 +2511,20 @@ impl Painter {
             theme: theme.styled(),
             skin: skin(),
             content: 1.0,
+            face: Face::Body,
         }
+    }
+
+    /// Runs `body` with text written in `face`, and puts the face back.
+    ///
+    /// Scoped rather than a setter, so a title cannot leave every line
+    /// after it in the display face because one early return skipped the
+    /// line that would have put it back.
+    pub fn in_face<R>(&mut self, face: Face, body: impl FnOnce(&mut Self) -> R) -> R {
+        let was = std::mem::replace(&mut self.face, face);
+        let out = body(self);
+        self.face = was;
+        out
     }
 
     /// The same, lettering its widgets for a screen this much bigger
@@ -3136,7 +3173,7 @@ impl Painter {
             self.rule(band.x0, band.x1, rule_y, self.theme.dark);
             return band.y0;
         };
-        self.text(
+        self.in_face(Face::Display, |p| p.text(
             title,
             at.x0,
             at.y1,
@@ -3152,7 +3189,7 @@ impl Painter {
             // been *less* readable than the ink; now that it is the
             // menu's amber, a heading can look like one.
             accent,
-        );
+        ));
         // A scored line under the title, sitting wholly inside the band.
         //
         // **Above the line the caller is given, never on it.** What this
@@ -3189,8 +3226,33 @@ impl Painter {
         let advance = (GLYPH_WIDTH + GLYPH_SPACING) as f32 * px;
         let (w, h) = (GLYPH_WIDTH as f32 * px, GLYPH_HEIGHT as f32 * px);
         let mut x = left;
+        let display = if self.face == Face::Display { self.font.display } else { None };
+        // The display cell's margin, in interface units: one display pixel,
+        // which is half a body one (`font::DISPLAY_MARGIN`).
+        let margin = px * crate::engine::font::DISPLAY_MARGIN as f32 / 2.0;
 
         for c in text.chars() {
+            // **The display face, where it is asked for and the atlas has
+            // it**: the same footprint as the body glyph, grown by the
+            // margin its lean and wander move into. The advance is the
+            // body's, so nothing measured in the body face moves.
+            if let Some((layer, u0, v0)) = display.filter(|_| c != ' ').and_then(|d| d.place(c)) {
+                let d = display.expect("placed in it");
+                let (u1, v1) = (u0 + d.u_max, v0 + d.v_max);
+                let rect = Rect::new(x - margin, top - h - margin, x + w + margin, top + margin);
+                for (position, uv) in [
+                    ([rect.x0, rect.y0], [u0, v1]),
+                    ([rect.x1, rect.y0], [u1, v1]),
+                    ([rect.x1, rect.y1], [u1, v0]),
+                    ([rect.x0, rect.y0], [u0, v1]),
+                    ([rect.x1, rect.y1], [u1, v0]),
+                    ([rect.x0, rect.y1], [u0, v0]),
+                ] {
+                    self.vertices.push(HotbarVertex { position, uv, tex_layer: layer, tint: colour });
+                }
+                x += advance;
+                continue;
+            }
             // A space has nothing lit, so drawing it is a quad that can
             // only cost bandwidth. Text is mostly spaces in a column of
             // aligned labels.

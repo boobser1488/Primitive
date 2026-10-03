@@ -148,7 +148,8 @@ impl Canvas {
                     key(quad.iter().map(|v| v.uv[0]).fold(f32::MAX, f32::min)),
                     key(quad.iter().map(|v| v.uv[1]).fold(f32::MAX, f32::min)),
                 )) {
-                    Some(&c) => self.draw_glyph(c, x0, y0, x1, y1, tint),
+                    Some(&(c, false)) => self.draw_glyph(c, x0, y0, x1, y1, tint),
+                    Some(&(c, true)) => self.draw_display_glyph(c, x0, y0, x1, y1, tint),
                     // A block icon: a plate through its own tint, so a
                     // garment comes out its garment's colour and an empty
                     // square's ghost comes out faint (see the history in
@@ -160,6 +161,23 @@ impl Canvas {
                         self.fill(x0, y0, x1, y0 + 0.004, lip);
                     }
                 },
+            }
+        }
+    }
+
+    /// A display-face glyph (`font::display_glyph`), over the whole quad
+    /// its margin grew -- the same rows the atlas was drawn from.
+    fn draw_display_glyph(&mut self, c: char, x0: f32, y0: f32, x1: f32, y1: f32, tint: [f32; 4]) {
+        use crate::engine::font::{DISPLAY_HEIGHT, DISPLAY_WIDTH};
+        let Some(rows) = crate::engine::font::display_glyph(c) else { return };
+        let (w, h) = ((x1 - x0) / DISPLAY_WIDTH as f32, (y1 - y0) / DISPLAY_HEIGHT as f32);
+        for (row, bits) in rows.iter().enumerate() {
+            for column in 0..DISPLAY_WIDTH {
+                if bits & (1 << (DISPLAY_WIDTH - 1 - column)) != 0 {
+                    let px0 = x0 + w * column as f32;
+                    let py1 = y1 - h * row as f32;
+                    self.fill(px0, py1 - h, px0 + w, py1, tint);
+                }
             }
         }
     }
@@ -289,14 +307,18 @@ pub fn edge(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
 }
 
 /// Which character each (layer, u, v) is, so text can be drawn back.
-fn glyph_lookup(font: FontAtlas) -> std::collections::HashMap<(u32, i32, i32), char> {
-    GLYPHS
-        .chars()
-        .map(|c| {
-            let (layer, u, v) = font.place(c);
-            ((layer, key(u), key(v)), c)
-        })
-        .collect()
+///
+/// The flag says which face: a display glyph is told apart by its layer,
+/// which comes after every body one (`texture::DisplayAtlas`).
+fn glyph_lookup(font: FontAtlas) -> std::collections::HashMap<(u32, i32, i32), (char, bool)> {
+    let body = GLYPHS.chars().map(|c| {
+        let (layer, u, v) = font.place(c);
+        ((layer, key(u), key(v)), (c, false))
+    });
+    let display = font.display.into_iter().flat_map(|d| {
+        GLYPHS.chars().filter_map(move |c| d.place(c).map(|(layer, u, v)| ((layer, key(u), key(v)), (c, true))))
+    });
+    body.chain(display).collect()
 }
 
 /// UVs come back through a float; a rounded key compares them safely.
