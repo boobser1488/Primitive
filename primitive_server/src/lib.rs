@@ -965,6 +965,30 @@ impl Server {
         Some(state.vitals.health())
     }
 
+    /// `set_player_nourishment` and `hurt_player` for the player called
+    /// `name`. **Those two are "the one connected player"**, the first handle
+    /// the registry hands back, which with two players on the server is
+    /// whichever it hands back first: a two-player scenario that starved and
+    /// downed "the player" starved and downed the friend instead, and asked
+    /// the friend's screen why the player was not crawling.
+    pub fn set_nourishment_named(&self, name: &str, value: f32) {
+        let Some(handle) = self.named(name) else {
+            return;
+        };
+        handle.state.lock().unwrap_or_else(|e| e.into_inner()).vitals.set_nourishment(value);
+        send_nourishment(&handle);
+    }
+
+    /// See `set_nourishment_named`.
+    pub fn hurt_named(&self, name: &str, amount: f32, cause: &str) {
+        let Some(handle) = self.named(name) else {
+            return;
+        };
+        let outcome = handle.state.lock().unwrap_or_else(|e| e.into_inner()).vitals.hurt(amount, cause);
+        report_vitals(&self.ctx, &handle, outcome);
+        send_downed(&handle);
+    }
+
     /// Where the player called `name` stands, as the server has them.
     pub fn position_named(&self, name: &str) -> Option<(f64, f64, f64)> {
         let handle = self.named(name)?;
