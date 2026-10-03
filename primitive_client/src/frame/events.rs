@@ -1873,53 +1873,21 @@ pub fn on_mouse_button(
             }
         }
         let held = inventory.block_in(input.hotbar_slot);
-        // **A horse takes a click with nothing to tend it in
-        // hand**: a leg up, or -- with the rein key held --
-        // a hand into its saddlebags. Whether it will have
-        // you is the server's (`ClientMessage::Mount`), and a
-        // wild horse says so; feed, a saddle or the bags in
-        // hand go on to the tending below instead.
-        if let Some(net) = net {
-            let tending = held.is_some_and(primitive_shared::husbandry::is_tending_tool);
-            let aimed = entities.aimed_at(camera.position, camera.forward(), INTERACT_RANGE);
-            if let Some((horse, distance)) = aimed.filter(|_| !tending && entities.horseback.is_none()) {
-                if entities.species_of(horse) == Some(primitive_shared::animals::Species::Horse)
-                    && physics::raycast_block(chunks, camera.position, camera.forward(), distance).is_none()
-                {
-                    let bags = input.action_down(&settings.keybinds, keybinds::Action::Rein);
-                    net.send(if bags {
-                        ClientMessage::OpenBags { horse }
-                    } else {
-                        ClientMessage::Mount { horse }
-                    });
-                    debug_stats.network_messages_out_this_second += 1;
-                    return None;
-                }
-            }
-        }
-        // **An animal takes the click next, with something to
-        // tend it with in hand** -- feed, a knife, a bowl
-        // (`husbandry::is_tending_tool`) -- and nothing else
-        // does: a player walking planks past a sheep is
-        // building, not asking it anything. What the click
-        // does is the server's (`ClientMessage::TendAnimal`).
-        if let (Some(held), Some(net)) = (held, net) {
-            if primitive_shared::husbandry::is_tending_tool(held) {
-                if let Some((animal, distance)) =
-                    entities.aimed_at(camera.position, camera.forward(), INTERACT_RANGE)
-                {
-                    let is_animal = primitive_shared::protocol::entity_source(animal)
-                        == Some(primitive_shared::protocol::EntitySource::Animal);
-                    if is_animal
-                        && physics::raycast_block(chunks, camera.position, camera.forward(), distance)
-                            .is_none()
-                    {
-                        net.send(ClientMessage::TendAnimal { animal });
-                        debug_stats.network_messages_out_this_second += 1;
-                        return None;
-                    }
-                }
-            }
+        // A horse, then any animal, before the block behind it: see
+        // `interact::right_click_on_an_animal`, which the scenarios
+        // play too.
+        if crate::frame::interact::right_click_on_an_animal(
+            held,
+            entities.horseback.is_some(),
+            settings,
+            net,
+            camera,
+            input,
+            chunks,
+            entities,
+            debug_stats,
+        ) {
+            return None;
         }
         // **A map in the hand opens the map**, whatever is
         // in front of it: it is a sheet of hide, there is
