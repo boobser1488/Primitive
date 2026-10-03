@@ -3973,7 +3973,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                                         == primitive_shared::weather::Weather::Storm;
                                     let chance = primitive_shared::types::torch_rain_chance(held, storm)
                                         * tick_duration.as_secs_f32();
-                                    let seed = ctx.clock.tick() ^ (u64::from(handle.id)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                                    let seed = ctx.clock.tick() ^ handle.id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
                                     primitive_shared::injury::roll(seed) < chance
                                 })
                                 && state.inventory.put_out_torch(slot);
