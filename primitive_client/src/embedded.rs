@@ -45,6 +45,13 @@ pub const FONT_SHEET: &[u8] = include_bytes!(concat!(
     "/../assets/fonts/primitive.png"
 ));
 
+/// The display face -- the hand titles are written in (`font::display_glyph`).
+/// Compiled in for `FONT_SHEET`'s reason.
+pub const DISPLAY_SHEET: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../assets/fonts/display.png"
+));
+
 /// Every texture, by the filename `blocks.toml` refers to it by.
 ///
 /// PNGs only -- `blocks.toml` itself has its own constant above.

@@ -95,7 +95,14 @@
 //!
 //! The *ornament* the owner asked for belongs in a display face for
 //! titles, on a bigger grid, where there is room for it -- not in the
-//! body face, which has to stay clean at the note size.
+//! body face, which has to stay clean at the note size. **There is one
+//! now** (`display_glyph`, drawn by `tools/draw_display_font.py`): the
+//! owner's second ask, "handwritten and old", is a broad pen's contrast,
+//! a lean and a wandering line at twice this resolution on this same
+//! footprint. The body face got only what five pixels can carry of it --
+//! a pen's turn at a capital's top-left corner and a flick off the foot
+//! of a lone stem (`l`, `i`) -- because every confusable pair below has to
+//! stay as far apart as it was.
 //!
 //! `tools/draw_font.py` is the rule set that did it, run once over the
 //! sheet; the sheet is still the source. Rejected: an open-licence pixel
@@ -214,6 +221,7 @@ static SHEET: OnceLock<Vec<[u8; GLYPH_HEIGHT]>> = OnceLock::new();
 /// but complain: the table is fixed for the life of the process, and a
 /// font that changed halfway through would be worse than either.
 pub fn use_assets_dir(assets_dir: &Path) {
+    use_display_in(assets_dir);
     let path = assets_dir.join("fonts").join(SHEET_FILE);
     if !path.is_file() {
         return;
@@ -331,6 +339,108 @@ pub fn glyph(c: char) -> [u8; GLYPH_HEIGHT] {
 /// Width in pixels of a rendered string.
 pub fn text_width(text: &str) -> usize {
     text.chars().count() * (GLYPH_WIDTH + GLYPH_SPACING)
+}
+
+// ---- the display face ----
+
+/// The display face's cell: a body cell at twice the resolution (12x18),
+/// with a pixel of margin on every side for the slant and the wander to
+/// move into. Must match `tools/draw_display_font.py`.
+///
+/// ## Why a second face, and why this shape
+///
+/// The owner asked for letters that look "handwritten and old". A hand
+/// is contrast -- thick downstrokes, hairline cross-strokes -- and a lean,
+/// and neither fits a five-pixel letter that has to stay readable at the
+/// note size on a phone. So the hand is a second face, for the writing
+/// that is big: a screen's name, a panel's title, a heading
+/// (`widgets::Face::Display`).
+///
+/// **It stands on the body cell's footprint exactly.** One body pixel is
+/// two display pixels, so a display glyph is drawn into the same quad a
+/// body glyph would be (grown by the half-pixel margin), advances by the
+/// same six body pixels, and is measured by the same `text_width`. Nothing
+/// that lays text out or hit-tests it can tell which face drew it -- which
+/// is the property "Proportional widths" above refuses to give up, kept.
+///
+/// Rejected: a display face on its own grid (wider letters, a taller cap).
+/// Every title would then need its own measuring, and the title is the
+/// element the style sheet moves most; a title whose box was measured in
+/// one face and drawn in another is the bug that buys.
+pub const DISPLAY_WIDTH: usize = 14;
+pub const DISPLAY_HEIGHT: usize = 20;
+/// Display pixels of margin round the body footprint, on each side.
+pub const DISPLAY_MARGIN: usize = 1;
+
+/// The display face's file, inside `assets/fonts/`. ASCII, for
+/// `SHEET_FILE`'s reason.
+pub const DISPLAY_FILE: &str = "display.png";
+
+/// One row of a display glyph: bit `DISPLAY_WIDTH - 1` is the leftmost.
+pub type DisplayRows = [u16; DISPLAY_HEIGHT];
+
+static DISPLAY_SHEET: OnceLock<Vec<DisplayRows>> = OnceLock::new();
+
+/// Turns a display sheet into rows of bits, by `decode_sheet`'s rules.
+fn decode_display(bytes: &[u8]) -> anyhow::Result<Vec<DisplayRows>> {
+    let image = image::load_from_memory(bytes)?.to_rgba8();
+    let wanted = ORDER.chars().count();
+    let rows = wanted.div_ceil(SHEET_COLUMNS);
+    anyhow::ensure!(
+        image.width() as usize == SHEET_COLUMNS * DISPLAY_WIDTH
+            && image.height() as usize >= rows * DISPLAY_HEIGHT,
+        "a display sheet is {} by at least {} pixels; this one is {}x{}",
+        SHEET_COLUMNS * DISPLAY_WIDTH,
+        rows * DISPLAY_HEIGHT,
+        image.width(),
+        image.height(),
+    );
+    Ok((0..wanted)
+        .map(|index| {
+            let origin_x = (index % SHEET_COLUMNS) * DISPLAY_WIDTH;
+            let origin_y = (index / SHEET_COLUMNS) * DISPLAY_HEIGHT;
+            let mut glyph = [0u16; DISPLAY_HEIGHT];
+            for (row, bits) in glyph.iter_mut().enumerate() {
+                for column in 0..DISPLAY_WIDTH {
+                    if image.get_pixel((origin_x + column) as u32, (origin_y + row) as u32).0[3] != 0 {
+                        *bits |= 1 << (DISPLAY_WIDTH - 1 - column);
+                    }
+                }
+            }
+            glyph
+        })
+        .collect())
+}
+
+/// The display face from an assets folder, if there is one there -- the
+/// same bargain `use_assets_dir` makes for the body face.
+fn use_display_in(assets_dir: &Path) {
+    let path = assets_dir.join("fonts").join(DISPLAY_FILE);
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    match decode_display(&bytes) {
+        Ok(sheet) => {
+            let _ = DISPLAY_SHEET.set(sheet);
+        }
+        Err(e) => eprintln!("warning: {} is not a display sheet ({e}); using the built-in one", path.display()),
+    }
+}
+
+fn display_sheet() -> &'static [DisplayRows] {
+    DISPLAY_SHEET.get_or_init(|| match decode_display(crate::embedded::DISPLAY_SHEET) {
+        Ok(sheet) => sheet,
+        Err(e) => {
+            eprintln!("the display face compiled into this build will not decode ({e})");
+            Vec::new()
+        }
+    })
+}
+
+/// A character in the display face, or `None` where the face has no
+/// picture for it -- and then the body face draws it, which is a smaller
+/// hand rather than a box.
+pub fn display_glyph(c: char) -> Option<DisplayRows> {
+    let index = ORDER.chars().position(|g| g == c)?;
+    display_sheet().get(index).copied()
 }
 
 #[cfg(test)]
@@ -578,6 +688,49 @@ mod tests {
                 assert_eq!(a & b, *b, "{stroked:?} has lost row {row} of {base:?}");
             }
             assert_ne!(stroked_rows, base_rows, "{stroked:?} has no stroke");
+        }
+    }
+
+    #[test]
+    fn every_character_the_font_promises_is_drawn_in_the_display_face_too() {
+        // A title in a language whose letters the hand skipped would come
+        // out in two faces at once -- the hand, and the body face filling
+        // its holes -- which reads as a printing fault.
+        for c in ORDER.chars().filter(|c| *c != ' ') {
+            let rows = display_glyph(c).unwrap_or_else(|| panic!("{c:?} has no display glyph"));
+            assert!(rows.iter().any(|r| *r != 0), "{c:?} is blank in the display face");
+        }
+        assert!(display_glyph(' ').is_some_and(|rows| rows.iter().all(|r| *r == 0)));
+    }
+
+    #[test]
+    fn no_display_letter_reaches_the_next_one() {
+        // A display glyph is drawn a body cell apart from its neighbour --
+        // twelve display pixels -- with a pixel of margin either side. Ink
+        // kept to columns 1..=12 of its fourteen can never meet the ink of
+        // the letter after it, which starts at that letter's column 1:
+        // the lean moves every letter by the same amount, so it cannot
+        // close a gap either.
+        for c in ORDER.chars() {
+            let Some(rows) = display_glyph(c) else { continue };
+            for (row, bits) in rows.iter().enumerate() {
+                let outside = (1u16 << (DISPLAY_WIDTH - 1)) | 1;
+                assert_eq!(bits & outside, 0, "{c:?} has ink at the edge of its cell on row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_display_face_stands_on_the_body_faces_line() {
+        // Both faces are drawn into one footprint, so their baselines must
+        // agree or a title in the hand sits off the rule under it. A
+        // capital's lowest ink is on the baseline, give or take the one
+        // pixel of wander the hand is allowed.
+        let baseline = DISPLAY_MARGIN + CAP_HEIGHT * 2 - 1;
+        for c in ORDER.chars().filter(|c| c.is_alphabetic() && c.is_uppercase() && !"ĄĘДЦЩ".contains(*c)) {
+            let rows = display_glyph(c).expect("a display glyph");
+            let lowest = rows.iter().rposition(|r| *r != 0).expect("ink");
+            assert!(lowest.abs_diff(baseline) <= 1, "{c:?} stands on row {lowest}, not about {baseline}");
         }
     }
 

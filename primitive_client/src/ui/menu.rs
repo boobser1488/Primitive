@@ -2551,7 +2551,9 @@ impl Menu {
         }
     }
 
-    /// The page on screen.
+    /// The page on screen -- for the tests and the snapshot tool; the
+    /// game itself only ever turns the page.
+    #[cfg(test)]
     pub fn settings_tab(&self) -> SettingsTab {
         self.settings_tab
     }
@@ -6103,7 +6105,9 @@ impl Menu {
         let height = widgets::cell_height(scale);
         let half = widgets::ink_width(text, scale) / 2.0;
         if let Some(at) = crate::ui::style::place("title", Rect::new(x - half, y - height, x + half, y)) {
-            p.text_centred(text, at.centre_x(), at.y1, scale, colour);
+            // In the display face -- the hand (`widgets::Face`). Measured
+            // in the body face as everything is: the two share a footprint.
+            p.in_face(widgets::Face::Display, |p| p.text_centred(text, at.centre_x(), at.y1, scale, colour));
         }
     }
 
@@ -6136,7 +6140,10 @@ impl Menu {
         let subtitle = say(ctx, Msg::Subtitle);
         let heading = crate::ui::style::size(crate::ui::style::Text::Heading);
         let heading = widgets::fitted_scale(subtitle, heading, column.width, 0.7);
-        p.text_centred(subtitle, column.centre, 0.44, heading, widgets::ink::faded());
+        // A heading, so the hand as well.
+        p.in_face(widgets::Face::Display, |p| {
+            p.text_centred(subtitle, column.centre, 0.44, heading, widgets::ink::faded())
+        });
 
         // The band between the subtitle and the version line, and what
         // five buttons and four gaps come to inside it. See

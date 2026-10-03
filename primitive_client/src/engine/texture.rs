@@ -1456,6 +1456,97 @@ pub struct FontAtlas {
     /// step from one glyph's corner to the next one's.
     stride_u: f32,
     stride_v: f32,
+    /// The display face, packed after the body glyphs by the same rules,
+    /// or `None` where the pack's tiles are too small to hold one of its
+    /// cells -- and then titles are written in the body face, which is
+    /// what they were written in before there was a display face.
+    pub display: Option<DisplayAtlas>,
+}
+
+/// Where the display face (`font::display_glyph`) sits in the array: a
+/// `FontAtlas` of its own cells, laid out the same way.
+#[derive(Debug, Clone, Copy)]
+pub struct DisplayAtlas {
+    pub base: u32,
+    /// Fraction of the layer one display cell covers, margin included.
+    pub u_max: f32,
+    pub v_max: f32,
+    per_layer: u32,
+    columns: u32,
+    stride_u: f32,
+    stride_v: f32,
+}
+
+impl DisplayAtlas {
+    /// A display cell plus the same gutter a body cell has, for the mip
+    /// chain's sake (`font::CELL_WIDTH`).
+    const CELL: (u32, u32) = (
+        crate::engine::font::DISPLAY_WIDTH as u32 + 2,
+        crate::engine::font::DISPLAY_HEIGHT as u32 + 1,
+    );
+
+    /// How the display cells are laid out at a resolution, or `None` where
+    /// not one fits.
+    fn grid(resolution: u32) -> Option<(u32, u32)> {
+        let (columns, rows) = (resolution / Self::CELL.0, resolution / Self::CELL.1);
+        (columns > 0 && rows > 0).then_some((columns, rows))
+    }
+
+    /// Layers the display face takes at a resolution: nothing where it
+    /// does not fit.
+    pub fn layers(resolution: u32) -> usize {
+        Self::grid(resolution).map_or(0, |(columns, rows)| {
+            GLYPHS.chars().count().div_ceil((columns * rows) as usize)
+        })
+    }
+
+    fn for_size(resolution: u32, base: u32) -> Option<Self> {
+        let (columns, rows) = Self::grid(resolution)?;
+        Some(Self {
+            base,
+            u_max: crate::engine::font::DISPLAY_WIDTH as f32 / resolution as f32,
+            v_max: crate::engine::font::DISPLAY_HEIGHT as f32 / resolution as f32,
+            per_layer: columns * rows,
+            columns,
+            stride_u: Self::CELL.0 as f32 / resolution as f32,
+            stride_v: Self::CELL.1 as f32 / resolution as f32,
+        })
+    }
+
+    /// The layer holding a character's display glyph, and where in it the
+    /// cell starts; `None` for a character the font does not have.
+    #[inline]
+    pub fn place(&self, c: char) -> Option<(u32, f32, f32)> {
+        let index = GLYPHS.chars().position(|g| g == c)? as u32;
+        let slot = index % self.per_layer;
+        Some((
+            self.base + index / self.per_layer,
+            (slot % self.columns) as f32 * self.stride_u,
+            (slot / self.columns) as f32 * self.stride_v,
+        ))
+    }
+}
+
+/// One layer of the display face, drawn the way `glyph_sheet` draws one
+/// of the body face.
+fn display_sheet(glyphs: &[char], resolution: u32) -> RgbaImage {
+    use crate::engine::font::{DISPLAY_HEIGHT, DISPLAY_WIDTH};
+    let mut img = RgbaImage::new(resolution, resolution);
+    let Some((columns, _)) = DisplayAtlas::grid(resolution) else { return img };
+    let (stride_x, stride_y) = DisplayAtlas::CELL;
+    for (slot, &c) in glyphs.iter().enumerate() {
+        let Some(rows) = crate::engine::font::display_glyph(c) else { continue };
+        let slot = slot as u32;
+        let (origin_x, origin_y) = ((slot % columns) * stride_x, (slot / columns) * stride_y);
+        for (row_index, row) in rows.iter().enumerate().take(DISPLAY_HEIGHT) {
+            for column in 0..DISPLAY_WIDTH {
+                if row & (1 << (DISPLAY_WIDTH - 1 - column)) != 0 {
+                    img.put_pixel(origin_x + column as u32, origin_y + row_index as u32, image::Rgba([255, 255, 255, 255]));
+                }
+            }
+        }
+    }
+    img
 }
 
 impl FontAtlas {
@@ -1469,14 +1560,17 @@ impl FontAtlas {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn for_size(resolution: u32, base: u32) -> Self {
         let (columns, rows) = Self::grid(resolution);
+        let per_layer = (columns * rows).max(1);
+        let body_layers = GLYPHS.chars().count().div_ceil(per_layer as usize) as u32;
         Self {
             base,
             u_max: crate::engine::font::GLYPH_WIDTH as f32 / resolution as f32,
             v_max: crate::engine::font::GLYPH_HEIGHT as f32 / resolution as f32,
-            per_layer: (columns * rows).max(1),
+            per_layer,
             columns,
             stride_u: crate::engine::font::CELL_WIDTH as f32 / resolution as f32,
             stride_v: crate::engine::font::CELL_HEIGHT as f32 / resolution as f32,
+            display: DisplayAtlas::for_size(resolution, base + body_layers),
         }
     }
 
@@ -1525,6 +1619,10 @@ impl FontAtlas {
             columns: 1,
             stride_u: 1.0,
             stride_v: 1.0,
+            // No display face: a test that maps a quad back to its
+            // character does it by layer, and the goldens pin the menu in
+            // the face every test has always read.
+            display: None,
         }
     }
 }
@@ -2303,6 +2401,14 @@ impl TextureManager {
         for sheet in glyphs.chunks(per_layer) {
             images.push(glyph_sheet(sheet, resolution));
         }
+        // ...and the display face after it, by the same rules: see
+        // `font::DISPLAY_WIDTH`. Nothing on a terrain vertex names it.
+        let display_base = images.len() as u32;
+        if let Some((d_columns, d_rows)) = DisplayAtlas::grid(resolution) {
+            for sheet in glyphs.chunks((d_columns * d_rows) as usize) {
+                images.push(display_sheet(sheet, resolution));
+            }
+        }
 
         let layer_count = images.len() as u32;
 
@@ -2468,6 +2574,7 @@ impl TextureManager {
                 // readings of this table a texel apart at every
                 // resolution but sixteen. See `font::CELL_WIDTH`.
                 stride_u: crate::engine::font::CELL_WIDTH as f32 / resolution as f32,
+                display: DisplayAtlas::for_size(resolution, display_base),
                 stride_v: crate::engine::font::CELL_HEIGHT as f32 / resolution as f32,
             },
             face_layers,
@@ -3609,7 +3716,8 @@ mod tests {
         }
 
         let (columns, rows) = FontAtlas::grid(resolution);
-        let glyph_layers = GLYPHS.chars().count().div_ceil((columns * rows).max(1) as usize);
+        let glyph_layers = GLYPHS.chars().count().div_ceil((columns * rows).max(1) as usize)
+            + DisplayAtlas::layers(resolution);
 
         // **The animals, counted the way `load` counts them.** They were
         // once left out of this sum, and the check passed at two hundred
@@ -4124,6 +4232,31 @@ mod tests {
     }
 
     #[test]
+    fn the_display_face_packs_after_the_body_face_and_every_glyph_has_a_place_of_its_own() {
+        // At the stock resolution the display face fits, starts on the
+        // layer after the body face's last, and no two characters share a
+        // corner of a layer -- the body face's own test, asked again.
+        let atlas = FontAtlas::for_size(32, 100);
+        let display = atlas.display.expect("a display cell fits a 32x32 tile");
+        let body_last = GLYPHS.chars().map(|c| atlas.place(c).0).max().expect("glyphs");
+        assert_eq!(display.base, body_last + 1, "the display face does not follow the body face");
+        let mut seen = std::collections::HashSet::new();
+        for c in GLYPHS.chars() {
+            let (layer, u, v) = display.place(c).expect("every glyph has a display place");
+            assert!(u + display.u_max <= 1.0 + 1e-6 && v + display.v_max <= 1.0 + 1e-6, "{c:?} runs off its layer");
+            assert!(seen.insert((layer, u.to_bits(), v.to_bits())), "{c:?} shares a display place");
+        }
+        assert_eq!(
+            GLYPHS.chars().map(|c| display.place(c).expect("placed").0).max().expect("glyphs") + 1 - display.base,
+            DisplayAtlas::layers(32) as u32,
+            "the layers counted for the budget are not the layers used",
+        );
+        // ...and a pack too small for a display cell writes titles in the
+        // body face rather than in clipped halves of letters.
+        assert!(FontAtlas::for_size(16, 100).display.is_none());
+    }
+
+    #[test]
     fn packing_the_font_puts_every_glyph_somewhere_of_its_own() {
         // Glyphs share a layer now, so "somewhere" is a layer *and* a
         // corner -- and two characters landing on the same corner of the
@@ -4136,6 +4269,7 @@ mod tests {
             columns: 2,
             stride_u: 0.5,
             stride_v: 1.0,
+            display: None,
         };
         let mut seen = std::collections::HashSet::new();
         for c in GLYPHS.chars() {

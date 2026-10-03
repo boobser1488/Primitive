@@ -120,6 +120,39 @@ def descender_foot(g):
             g[8][x + step] = True
 
 
+def pen_corner(g):
+    """The top-left corner of a capital, taken off where a bar meets a
+    stem: the corner a pen goes *round* rather than stops at.
+
+    **The second pass, for "handwritten and old".** A square corner is a
+    stamp; a pen that comes down the stem and out along the bar leaves a
+    turn. One pixel, at one corner, and only where the bar and the stem
+    both carry on from it -- so the stem still reaches the cap line through
+    the bar and the letter is still the letter: `Е` is not `С`, because its
+    stem is whole under the turn.
+    """
+    # Not on a letter with a stem down the right as well (`П`, `B`, `D`):
+    # rounded on one shoulder only, `П` came a pixel nearer `Л` than the
+    # review allows (`the_book_hand_keeps_confusable_letters_apart`).
+    if g[0][0] and g[0][1] and g[0][2] and g[1][0] and g[2][0] and not g[1][1] and not g[1][4]:
+        g[0][0] = False
+
+
+def exit_flick(g):
+    """A small letter's lone stem standing on the baseline leaves it with a
+    flick to the right -- the pen lifting off (`l`, `i`, `ł`).
+
+    Only a stem in the middle of the cell, with air on both sides of its
+    foot: a stem at the left edge is `h`'s and `n`'s, and a foot there is
+    what turned "the" into "tbe" (`the_book_hand_does_not_make_a_small_letter_into_another`).
+    """
+    lit = [x for x in range(5) if g[6][x]]
+    if len(lit) == 1 and 1 <= lit[0] <= 2:
+        x = lit[0]
+        if g[5][x] and g[4][x] and free(g, 6, x + 1) and free(g, 5, x + 1) and free(g, 6, x - 1)                 and free(g, 5, x - 1) and free(g, 7, x) and free(g, 7, x + 1):
+            g[6][x + 1] = True
+
+
 def restyle(im):
     for i, ch in enumerate(ORDER):
         if not ch.isalpha():
@@ -128,9 +161,11 @@ def restyle(im):
         if ch.isupper():
             capital_terminals(g)
             slab_foot(g)
+            pen_corner(g)
         else:
             ascender_flag(g)
             descender_foot(g)
+            exit_flick(g)
         assert not any(g[y][5] for y in range(H)), f"{ch} has ink in the gap column"
         write(im, i, g)
 
