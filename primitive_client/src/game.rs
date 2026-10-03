@@ -79,6 +79,30 @@ thread_local! {
     static LANGUAGE: std::cell::Cell<Language> = const { std::cell::Cell::new(Language::Russian) };
 }
 
+/// What the owner's client hooks were called with, in a test build: the
+/// scenarios ask this rather than the hooks themselves, which are the
+/// owner's file and ship empty. Recorded at the call, so a test that sees
+/// `Blow` here has seen `my_client::on_blow` called with it.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Heard {
+    Blow((i32, i32, i32), BlockId),
+    Broke((i32, i32, i32), BlockId),
+    Placed((i32, i32, i32), BlockId),
+    Damage(f32),
+    Hand(usize, BlockId),
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HEARD: RefCell<Vec<Heard>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn note(heard: Heard) {
+    HEARD.with(|h| h.borrow_mut().push(heard));
+}
+
 /// How long an edit asked for is waited on before it is forgotten. A
 /// confirmation is a round trip; ten seconds is a server that dropped it.
 const ASKED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
@@ -122,8 +146,16 @@ pub(crate) fn block_changed(cell: (i32, i32, i32), old: Option<BlockId>, new: Bl
         return;
     }
     match (placing, old) {
-        (None, Some(old)) => crate::my_client::on_break_confirmed(cell, old),
-        _ => crate::my_client::on_place_confirmed(cell, new),
+        (None, Some(old)) => {
+            #[cfg(test)]
+            note(Heard::Broke(cell, old));
+            crate::my_client::on_break_confirmed(cell, old);
+        }
+        _ => {
+            #[cfg(test)]
+            note(Heard::Placed(cell, new));
+            crate::my_client::on_place_confirmed(cell, new);
+        }
     }
 }
 
@@ -132,6 +164,8 @@ pub(crate) fn block_changed(cell: (i32, i32, i32), old: Option<BlockId>, new: Bl
 /// blow already share -- a second clock for the hook would drift off the
 /// arm the way the first knock did (`hand::impact_at`).
 pub(crate) fn blow_landed(cell: (i32, i32, i32), block: BlockId) {
+    #[cfg(test)]
+    note(Heard::Blow(cell, block));
     crate::my_client::on_blow(cell, block);
 }
 
@@ -139,6 +173,8 @@ pub(crate) fn blow_landed(cell: (i32, i32, i32), block: BlockId) {
 /// arm, where the bar's ghost and the screen's kick are started.
 pub(crate) fn damaged(amount: f32) {
     if amount > 0.0 && amount.is_finite() {
+        #[cfg(test)]
+        note(Heard::Damage(amount));
         crate::my_client::on_damage(amount);
     }
 }
@@ -344,6 +380,8 @@ pub(crate) fn frame(view: &View, notice: &mut Option<(String, Instant)>, mut cha
     let hand = (view.slot, view.holding);
     if let Some(was) = HAND.with(|h| h.replace(Some(hand))) {
         if was != hand {
+            #[cfg(test)]
+            note(Heard::Hand(view.slot, view.holding));
             crate::my_client::on_hotbar_changed(view.slot, view.holding);
         }
     }

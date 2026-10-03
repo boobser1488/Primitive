@@ -53,6 +53,21 @@
 //! is there for the day something is missing from this file, and the fix
 //! for that day is to add the call here.
 //!
+//! ### Which calls can wait, and on what
+//!
+//! Every call can wait for the length of somebody else's hold on the lock
+//! it takes -- the tick's on the animals, the fires' on themselves -- which
+//! is a fraction of a millisecond. What costs real time is a short list,
+//! and it is the list `docs/MECHANICS_RU.md` gives the owner: `World::light`
+//! (one chunk's flood fill), `G::run` (a whole command), `Animals::all` and
+//! `Animals::near` (every animal, copied), and the calls that change the
+//! world and announce it (`Plants::harvest`, `Fire::light`, `set_block`).
+//! A rule runs on the thread of whatever set it off -- a player's
+//! connection for `before_break`, the tick for `every_tick` -- so a slow
+//! rule is that player's slow swing, or everybody's slow tick, and never a
+//! hang. The same holds for the sections in `animals`, `land`, `items` and
+//! `body`: each holds a name or a copy, never a guard.
+//!
 //! ## Names, not numbers
 //!
 //! Blocks and items are asked for by the names in

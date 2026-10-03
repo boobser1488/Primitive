@@ -3175,6 +3175,41 @@ mod tests {
         );
     }
 
+    /// **The owner's `on_blow` is the dig knock**, not a clock beside it: a
+    /// swing that lands on a block is heard by the hook at the very call the
+    /// knock is played from, and a swing at the air is not a blow on
+    /// anything. Here rather than in a scenario because the harness does
+    /// not run the ear (`frame::sound`) -- it has no sky and no critters.
+    #[test]
+    fn a_swing_that_lands_is_heard_by_the_owners_hook_on_the_knock_and_one_at_the_air_is_not() {
+        let chunks = flat_world(8);
+        let player = crate::logic::physics::Player::new(glam::DVec3::new(4.5, 8.0, 4.5), 4.0);
+        let camera = Camera::new(glam::DVec3::new(4.5, 9.6, 4.5), 1.0);
+        let sky = Sky::new(0.5, 600.0);
+        let audio = Audio::silent();
+        let mut ear = Soundscape::new();
+        let frame = |digging, swinging, dt| Frame {
+            dt,
+            player: &player,
+            camera: &camera,
+            chunks: &chunks,
+            sky: &sky,
+            weather: Weather::Clear,
+            health_fraction: 1.0,
+            in_world: true,
+            digging,
+            swinging,
+            held: None,
+        };
+        crate::game::HEARD.with(|h| h.borrow_mut().clear());
+        ear.digging(&audio, &frame(None, false, 0.0));
+        ear.digging(&audio, &frame(None, true, 10.0));
+        assert!(crate::game::HEARD.with(|h| h.borrow().is_empty()), "a swing at the air was a blow on something");
+        ear.digging(&audio, &frame(Some((4, 7, 4)), false, 10.0));
+        let heard = crate::game::HEARD.with(|h| std::mem::take(&mut *h.borrow_mut()));
+        assert_eq!(heard, vec![crate::game::Heard::Blow((4, 7, 4), BLOCK_STONE)]);
+    }
+
     /// The ground under the feet is the first solid thing *below* them,
     /// not whatever shares their cell.
     #[test]

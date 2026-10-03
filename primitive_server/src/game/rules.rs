@@ -211,6 +211,13 @@ pub struct BeforeBreak {
 
 /// A player is about to put a block down: past every check of the game's,
 /// nothing spent yet.
+///
+/// **The ordinary placement only** (`SetBlock`). A wall laid course by
+/// course (`Build`), a log piled, a thing set down on a floor and earth
+/// heaped over a cache are gestures of their own with paths of their own,
+/// and are not asked yet -- nor, for `before_break`, is a plant dug up
+/// whole with its root (`Uproot`). Each is one call at its own refusal
+/// point, the day a rule needs it.
 #[derive(Debug, Clone)]
 pub struct BeforePlace {
     pub player: Player,
