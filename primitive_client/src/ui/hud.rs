@@ -12,7 +12,7 @@
 use crate::ui::hotbar::{slot_centre, HotbarVertex, BOTTOM, SLOT};
 use crate::logic::inventory::Inventory;
 use crate::engine::texture::FontAtlas;
-use crate::ui::widgets::{self, Painter, Rect};
+use crate::ui::widgets::{self, Painter, Piece, Rect};
 
 // ---- health bar ----
 //
@@ -118,7 +118,13 @@ const READOUT_GAP: f32 = 0.020;
 /// larger maximum no longer has spare width to run into -- the stack
 /// ends at the end of the hotbar -- so its figure is lettered smaller
 /// instead, once, against the widest string that maximum can produce.
-const READOUT_RESERVE: f32 = 0.134;
+///
+/// A thousandth wider since the font went to sixteen by sixteen: the
+/// advance is what it was, but the blank column a measurement leaves off
+/// the last letter is a new font pixel now, three fifths of an old one,
+/// so `20/20` measures 0.1223 where it measured 0.1206 -- and the room was
+/// 0.122.
+const READOUT_RESERVE: f32 = 0.135;
 
 /// Air inside a well, left and right of the figure.
 const READOUT_PAD: f32 = 0.006;
@@ -406,6 +412,19 @@ pub const ICON_STAMINA: Icon = Icon([0b00011, 0b00110, 0b01111, 0b00100, 0b01000
 pub const ICON_FOOD: Icon = Icon([0b00000, 0b10001, 0b11111, 0b11111, 0b01110]);
 /// Thirst: a drop.
 pub const ICON_WATER: Icon = Icon([0b00100, 0b00100, 0b01110, 0b11111, 0b01110]);
+/// Hunger's and thirst's marks as the owner asked for them: a stomach
+/// and a drop of water, sixteen by sixteen (`tools/draw_vital_icons.py`).
+///
+/// **Pictures where the other five are cells**, because these two are
+/// the meters a player watches every minute of a game and the ones whose
+/// five-cell marks were the weakest: hunger had to be a bowl at five
+/// cells (see `ICON_FOOD`), and a bowl is what you eat *from*, not what
+/// is empty. A stomach is the thing itself, and it needs sixteen texels
+/// to be one. The others stay cells -- a heart, a bolt, a moon read at
+/// five -- and the thermometer is drawn on its own grid.
+pub const PICTURE_FOOD: Option<Piece> = Some(Piece::Stomach);
+pub const PICTURE_WATER: Option<Piece> = Some(Piece::Drop);
+
 /// Air: a bubble with a smaller one leaving it. **Hollow on purpose** --
 /// a filled circle at this size is a dot, and a dot is not a bubble.
 pub const ICON_AIR: Icon = Icon([0b01100, 0b10010, 0b10010, 0b01100, 0b00001]);
@@ -444,6 +463,11 @@ pub struct Gauge {
     /// every one of those is the same hue held back rather than a
     /// different one, so a low meter still reads as *that* meter.
     pub ink: [f32; 4],
+    /// A picture drawn in place of `icon` wherever the skin is on: the
+    /// stomach for hunger and the drop for thirst (`draw_mark`). The
+    /// five-cell `icon` stays as what a painter with no pictures draws,
+    /// which is every test, and as the drop the bleeding mark borrows.
+    pub picture: Option<Piece>,
 }
 
 /// The seven meters, **in the order they are stacked on screen**, top
@@ -455,13 +479,13 @@ pub struct Gauge {
 /// lay it against what they can see. A legend in a different order from
 /// the thing it explains is worse than no legend at all.
 pub const GAUGE_LEGEND: &[Gauge] = &[
-    Gauge { icon: ICON_WARMTH, name: crate::ui::lang::Msg::GaugeWarmth, ink: WARMING_FILL },
-    Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL },
-    Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL },
-    Gauge { icon: ICON_WATER, name: crate::ui::lang::Msg::GaugeWater, ink: WATER_FILL },
-    Gauge { icon: ICON_HEALTH, name: crate::ui::lang::Msg::GaugeHealth, ink: HEALTH_FILL },
-    Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL },
-    Gauge { icon: ICON_FOOD, name: crate::ui::lang::Msg::GaugeFood, ink: FED_FILL },
+    Gauge { icon: ICON_WARMTH, name: crate::ui::lang::Msg::GaugeWarmth, ink: WARMING_FILL, picture: None },
+    Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL, picture: None },
+    Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL, picture: None },
+    Gauge { icon: ICON_WATER, name: crate::ui::lang::Msg::GaugeWater, ink: WATER_FILL, picture: PICTURE_WATER },
+    Gauge { icon: ICON_HEALTH, name: crate::ui::lang::Msg::GaugeHealth, ink: HEALTH_FILL, picture: None },
+    Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL, picture: None },
+    Gauge { icon: ICON_FOOD, name: crate::ui::lang::Msg::GaugeFood, ink: FED_FILL, picture: PICTURE_FOOD },
 ];
 
 /// How tall -- and wide -- a mark beside a meter is drawn.
@@ -499,6 +523,21 @@ const ICON_SHADOW: [f32; 4] = [0.02, 0.02, 0.03, 0.85];
 /// twenty-five.
 pub fn draw_icon(painter: &mut Painter, icon: Icon, centre: (f32, f32), size: f32) {
     draw_icon_inked(painter, icon, centre, size, ICON_INK);
+}
+
+/// A meter's mark: its picture where it has one and the painter has the
+/// skin, and its five cells in `ink` otherwise.
+///
+/// The picture is drawn in its own colours, without the cells' shadow:
+/// it carries its own dark outline, which is what the shadow is for.
+pub fn draw_mark(painter: &mut Painter, icon: Icon, picture: Option<Piece>, centre: (f32, f32), size: f32, ink: [f32; 4]) {
+    if let Some(piece) = picture {
+        let rect = Rect::new(centre.0 - size / 2.0, centre.1 - size / 2.0, centre.0 + size / 2.0, centre.1 + size / 2.0);
+        if painter.mark(rect, piece) {
+            return;
+        }
+    }
+    draw_icon_inked(painter, icon, centre, size, ink);
 }
 
 /// ...in a colour of its own, over the same shadow. For the two marks that
@@ -563,13 +602,15 @@ pub fn draw_icon_inked(painter: &mut Painter, icon: Icon, centre: (f32, f32), si
 /// legible over snow or a cave, and it is unchanged -- and it is the
 /// same move the pause screen's key makes, for the same reason.
 fn band_icon(painter: &mut Painter, track: Rect, icon: Icon, ink: [f32; 4]) {
-    draw_icon_inked(
-        painter,
-        icon,
-        (BAR_LEFT - ICON_GAP - ICON_SIZE / 2.0, track.centre_y()),
-        ICON_SIZE,
-        ink,
-    );
+    band_mark(painter, track, icon, None, ink);
+}
+
+/// ...or its picture, for the two meters that have one (`PICTURE_FOOD`,
+/// `PICTURE_WATER`). In the meter's own colours rather than the strip's:
+/// a stomach is pink and a drop is blue whatever the strip is saying,
+/// and the strip beside it is where "running low" is said.
+fn band_mark(painter: &mut Painter, track: Rect, icon: Icon, picture: Option<Piece>, ink: [f32; 4]) {
+    draw_mark(painter, icon, picture, (BAR_LEFT - ICON_GAP - ICON_SIZE / 2.0, track.centre_y()), ICON_SIZE, ink);
 }
 
 /// A drop of blood, while a cut is bleeding. The water's drop, in red --
@@ -605,26 +646,18 @@ pub fn wound_marks(painter: &mut Painter, injuries: &primitive_shared::injury::I
     }
 }
 
-/// The cap height of the degrees, which is what decides how far their
-/// well stands proud of the strip it is written on.
-const TEMP_CAP: f32 =
-    widgets::PIXEL * TEMP_TEXT_SCALE * crate::engine::font::CAP_HEIGHT as f32;
+/// How far above -- and below -- the temperature's strip its thermometer
+/// reaches: the bulb, which is a meter's mark wide and so a mark tall,
+/// against a strip that is thinner than a mark.
+///
+/// It was the well the degrees were written in, which stood proud by
+/// more; the thermometer has no figure (see `temperature_gauge`).
+const THERMOMETER_PROUD: f32 = (ICON_SIZE - STAMINA_HEIGHT) / 2.0;
 
-/// How far above -- and below -- its strip that well reaches, the
-/// hairline round it included.
-const TEMP_WELL_PROUD: f32 =
-    (TEMP_CAP + 2.0 * WELL_PAD - STAMINA_HEIGHT) / 2.0 + BAR_EDGE_WIDTH;
-
-// This arithmetic assumes the writing is what decides the well's
-// height, which is what `readout` takes the larger of. Make the strips
-// deep enough to swallow the degrees and it goes the other way -- the
-// well becomes the strip, `TEMP_WELL_PROUD` turns negative, and
-// `STACK_TOP` starts reporting a stack shorter than the one drawn.
-const _: () = assert!(TEMP_CAP + 2.0 * WELL_PAD > STAMINA_HEIGHT);
-// ...and that proud edge has to stay inside the gap it grows into, or
-// the degrees are printed on the breath meter. The neighbour's own
-// hairline is already counted in `TEMP_WELL_PROUD`.
-const _: () = assert!(TEMP_WELL_PROUD < STAMINA_GAP);
+// The bulb is a mark, so it clears its neighbours exactly as the marks
+// do (`ICON_SIZE < STAMINA_HEIGHT + STAMINA_GAP`, asserted with them) --
+// and the tube is inside its strip.
+const _: () = assert!(THERMOMETER_PROUD > 0.0 && THERMOMETER_PROUD < STAMINA_GAP);
 
 /// The top of everything the meters draw.
 ///
@@ -632,7 +665,7 @@ const _: () = assert!(TEMP_WELL_PROUD < STAMINA_GAP);
 /// that has to stay clear of the gauges measures from here rather than
 /// from a number somebody once looked at, which is what
 /// [`NOTICE_Y`] used to do.
-const STACK_TOP: f32 = band_above(BANDS_ABOVE - 1).1 + TEMP_WELL_PROUD;
+const STACK_TOP: f32 = band_above(BANDS_ABOVE - 1).1 + THERMOMETER_PROUD;
 
 /// The gauge panel as it is authored: right of the belt, round the
 /// whole stack. Everything in it is drawn here and moved as one.
@@ -780,29 +813,23 @@ const SCORCHING_FILL: [f32; 4] = [0.96, 0.32, 0.18, 1.0];
 const COOLING_FILL: [f32; 4] = [0.34, 0.48, 0.66, 1.0];
 const WARMING_FILL: [f32; 4] = [0.68, 0.46, 0.22, 1.0];
 
-/// The five tones of the temperature track, coldest first.
-///
-/// Dark enough to stay a background -- the reading is drawn over them
-/// and has to win -- and tinted enough that which half of the scale the
-/// marker is sitting in is readable without finding the middle first.
-const ZONE_COLD_HARM: [f32; 4] = [0.10, 0.16, 0.28, 0.90];
-const ZONE_DRIFT_COLD: [f32; 4] = [0.08, 0.11, 0.17, 0.88];
-const ZONE_COMFORT: [f32; 4] = [0.11, 0.13, 0.11, 0.88];
-const ZONE_DRIFT_HOT: [f32; 4] = [0.18, 0.12, 0.08, 0.88];
-const ZONE_HOT_HARM: [f32; 4] = [0.28, 0.13, 0.07, 0.90];
+/// The mercury of a body inside the comfortable band: silver, which is
+/// what mercury is. Only the pack's body page ever shows it -- the strip
+/// over the hotbar is not drawn while a player is comfortable -- and there
+/// it sits between the blues and the oranges as the colour of "neither".
+const COMFORT_FILL: [f32; 4] = [0.80, 0.82, 0.80, 1.0];
 
-/// How wide the marker on that track is.
+/// The thermometer's glass: the rim of the bulb and the tube, and the
+/// two notches either side of the comfortable band.
 ///
-/// Wide enough to be a mark rather than a hairline at the size a phone
-/// draws this, and narrow enough that where it sits is still a reading.
-const MARK_WIDTH: f32 = 0.008;
-
-/// The degrees written at the end of the gauge.
-///
-/// Smaller than the health figure on purpose. Health is a number a
-/// player reads; this is one they glance at, and at the same weight it
-/// would compete with health from two strips away.
-const TEMP_TEXT_SCALE: f32 = 0.55;
+/// Pale and cool, so the glass reads as glass against the gauge panel's
+/// dark leather and the mercury inside it is the only warm or cold thing
+/// in the picture.
+const GLASS: [f32; 4] = [0.74, 0.78, 0.82, 1.0];
+/// The glint on the bulb, one cell up and to the left of its middle.
+const GLINT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// The tube where the mercury has not reached: the strips' own track.
+const TUBE_EMPTY: [f32; 4] = STAMINA_TRACK;
 
 const COUNT_SCALE: f32 = 0.62;
 const COUNT_TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -1065,7 +1092,7 @@ pub fn nourishment_bar(painter: &mut Painter, fraction: f32) {
         );
     }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_FOOD, fill);
+    band_mark(painter, track, ICON_FOOD, PICTURE_FOOD, fill);
 }
 
 /// Writes the stack size into each occupied hotbar slot.
@@ -1336,7 +1363,7 @@ pub fn hydration_bar(painter: &mut Painter, fraction: f32) {
         );
     }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_WATER, fill);
+    band_mark(painter, track, ICON_WATER, PICTURE_WATER, fill);
 }
 
 /// The tiredness strip, above the water bar.
@@ -1439,117 +1466,166 @@ fn temperature_is_worth_showing(celsius: f32) -> bool {
 /// for most of a game. A gauge that read "fine" all evening would be a
 /// gauge nobody looks at on the one night it says otherwise.
 ///
-/// ## What it draws, and why it is not a bar any more
+/// ## A thermometer, because the owner asked for one
 ///
-/// A bar filling from the middle -- which is what this was -- answers
-/// "how far from comfortable", and nothing else. That is one of the two
-/// questions a cold player has; the other is "how much further before
-/// this starts hurting", and a length with no landmarks on it cannot
-/// answer that one at all.
+/// It was a strip of five tones -- freezing, the drift, comfort, the
+/// drift, scalding -- with a marker on it and the degrees written in a
+/// well at its end. That carried both of a cold player's questions ("how
+/// bad", "how far before it hurts"), and it carried them as a diagram
+/// that had to be learned. A thermometer is the one picture of a
+/// temperature everybody already reads: the bulb sits where the meter's
+/// mark sits, the tube runs along the strip, and the mercury climbs it.
+/// The two questions are still answered -- how far up the tube is how
+/// warm, and the two notches on the glass are the edges of comfort, so
+/// mercury short of the first is cold and past the second is hot -- and
+/// the colour of the mercury says which way and how badly, blue whitening
+/// towards freezing and orange reddening towards scalding (the state the
+/// server names, `Comfort`, and the drift before it, held back).
 ///
-/// So the track is the whole scale, freezing to scalding, in five
-/// tones: the comfortable band in the middle, a dimmer shade either
-/// side of it for the drift, and a darker one at each end where the
-/// damage is. The reading is a marker somewhere on that, with the run
-/// from the edge of comfort out to it filled in -- so one picture
-/// carries both answers, position for how bad it is and length for how
-/// far it has come.
+/// **No figure any more.** The degrees in their well were the one number
+/// on the HUD a player glanced at rather than read, and the thermometer
+/// says the same at a glance; the exact reading is on the pack's body
+/// page, beside the same thermometer. What the figure was *for* -- seeing
+/// that a coat is helping -- the mercury shows as it moves.
 ///
-/// ## And why the number is written at the end of it
-///
-/// Because `body` says the scale is in degrees for a reason -- "a
-/// number a player half-recognises is worth more than an abstract
-/// 0..1" -- and nothing in the game ever showed it. A player could see
-/// they were cold and had no way to find out whether the coat they just
-/// put on was helping. Two degrees of recovery is invisible on any bar
-/// this size and obvious as a number.
-///
-/// Written without a degree sign: the font has no glyph for one (see
-/// `texture::GLYPHS`), and a missing glyph draws as a hole.
+/// The alarm is the one every meter that is doing damage gets
+/// (`hurting`): past either harm line the strip flashes, over the tube.
 pub fn temperature_gauge(painter: &mut Painter, body: BodyGauges) {
-    use primitive_shared::body::{self, Comfort};
-
     if !temperature_is_worth_showing(body.temperature_c) {
         return;
     }
-    let cold = body.temperature_c < body::COMFORT_LOW;
-
-    // Its own band, clear of the water bar under it and the breath
-    // meter between them -- so the three never overlap even when a
-    // player is drowning in a cold lake, which is precisely when all of
-    // them are on screen at once.
     let (y0, y1) = band_above(3);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
+    // As long as the strips under it, the sealed end and all: with no
+    // figure of its own the thermometer has no reason to stop short of
+    // the readout column the way the strip with the degrees once did.
+    let cell = ICON_SIZE / BULB_CELLS as f32;
+    thermometer(
+        painter,
+        (BAR_LEFT - ICON_GAP - ICON_SIZE / 2.0, (y0 + y1) / 2.0),
+        ICON_SIZE,
+        (BAR_LEFT, BAR_LEFT + BAR_WIDTH - 2.0 * cell),
+        body.temperature_c,
+        body.comfort,
+    );
+}
 
-    // The scale itself, in five tones. Drawn first: it is the ground
-    // the reading sits on.
-    //
-    // Laid over `METER_SPAN` and not the whole track, for the reason
-    // the health segments are: the degrees are written in the column at
-    // the end, and a scale running under its own reading is a scale
-    // whose hot end cannot be read.
-    let at = |celsius: f32| track.x0 + METER_SPAN * temperature_at(celsius);
-    for (from, to, tone) in [
-        (SCALE_LOW, body::CHILLED, ZONE_COLD_HARM),
-        (body::CHILLED, body::COMFORT_LOW, ZONE_DRIFT_COLD),
-        (body::COMFORT_LOW, body::COMFORT_HIGH, ZONE_COMFORT),
-        (body::COMFORT_HIGH, body::OVERHEATED, ZONE_DRIFT_HOT),
-        (body::OVERHEATED, SCALE_HIGH, ZONE_HOT_HARM),
-    ] {
-        painter.quad(Rect::new(at(from), track.y0, at(to), track.y1), tone);
-    }
-
-    // The reading: the run from the edge of comfort out to where the
-    // body actually is, and a marker at the end of it.
-    let fill = match body.comfort {
+/// The mercury's colour: which way the body is going, and how far.
+///
+/// Two ends of one axis rather than unrelated colours: cold is blue and
+/// colder is whiter-blue, hot is orange and hotter is nearer red, and the
+/// drift out of comfort before the server names it is the same two hues
+/// held back. A drift that looked as loud as freezing would teach a
+/// player to ignore both.
+pub fn mercury(celsius: f32, comfort: primitive_shared::body::Comfort) -> [f32; 4] {
+    use primitive_shared::body::{self, Comfort};
+    match comfort {
         Comfort::Freezing => FREEZING_FILL,
         Comfort::Cold => COLD_FILL,
         Comfort::Scorching => SCORCHING_FILL,
         Comfort::Warm => HOT_FILL,
-        // Outside the band, but not far enough out for the server to
-        // have named it. This is the drift, and it is the state the
-        // gauge now exists to show.
-        Comfort::Comfortable if cold => COOLING_FILL,
-        Comfort::Comfortable => WARMING_FILL,
-    };
-    let edge = at(if cold {
-        body::COMFORT_LOW
-    } else {
-        body::COMFORT_HIGH
-    });
-    let here = at(body.temperature_c);
-    let (from, to) = if cold { (here, edge) } else { (edge, here) };
-    if to > from {
-        painter.quad(
-            Rect::new(from, track.y0, to, track.y1),
-            [fill[0], fill[1], fill[2], 0.55],
-        );
+        Comfort::Comfortable if celsius < body::COMFORT_LOW => COOLING_FILL,
+        Comfort::Comfortable if celsius > body::COMFORT_HIGH => WARMING_FILL,
+        Comfort::Comfortable => COMFORT_FILL,
     }
-    // The marker, kept inside the track at both ends: half of it would
-    // otherwise hang off the edge exactly when the reading matters
-    // most. The only fully opaque thing on the strip.
-    let half = MARK_WIDTH * 0.5;
-    let centre = here.clamp(track.x0 + half, track.x0 + METER_SPAN - half);
-    painter.quad(
-        Rect::new(centre - half, track.y0, centre + half, track.y1),
-        fill,
-    );
-    painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_WARMTH, fill);
+}
 
-    // The figure, in the same column the health gauge writes its own
-    // in, so the two line up rather than each finding its own margin.
-    //
-    // The widest it can be is four characters: the harm thresholds are
-    // inside two digits at both ends and the cold one is signed.
-    let label = format!("{:.0}C", body.temperature_c);
-    readout(
-        painter,
-        track,
-        TEMP_TEXT_SCALE,
-        "-12C",
-        &label,
-    );
+/// How many cells across -- and down -- the bulb is.
+const BULB_CELLS: usize = 9;
+
+/// The bulb, a row of cells at a time: `#` glass, `o` mercury, `*` the
+/// glint. Nine across so it has a middle row for the tube to leave from,
+/// round enough at nine to read as a bulb and not as a square with its
+/// corners off.
+const BULB: [&str; BULB_CELLS] = [
+    "...###...",
+    ".##ooo##.",
+    ".#o*ooo#.",
+    "#ooooooo#",
+    "#ooooooo#",
+    "#ooooooo#",
+    ".#ooooo#.",
+    ".##ooo##.",
+    "...###...",
+];
+
+/// The tube is five cells deep: glass, three of mercury, glass -- the
+/// middle five rows of the bulb, so the two are one piece of glass.
+const TUBE_CELLS: usize = 5;
+
+/// Draws a thermometer lying on its side: the bulb centred on `bulb_at`,
+/// `bulb` across, and a tube from it to the right end of `scale` -- which
+/// is where `FREEZING` and `SCALDING` fall -- with the mercury run up the
+/// tube to `celsius`.
+///
+/// **Public because the pack's body page draws the same one**, beside the
+/// exact degrees. One drawing in two places, for the reason
+/// `GAUGE_LEGEND` gives: two pictures of one instrument stop agreeing the
+/// first time one of them is touched.
+///
+/// Pixel art at the size it is drawn, the way the meters' marks are: a
+/// grid of cells a ninth of the bulb, every edge on that grid, so at any
+/// size it is the same picture made of bigger or smaller squares.
+pub fn thermometer(
+    painter: &mut Painter,
+    bulb_at: (f32, f32),
+    bulb: f32,
+    scale: (f32, f32),
+    celsius: f32,
+    comfort: primitive_shared::body::Comfort,
+) {
+    use primitive_shared::body;
+    let fill = mercury(celsius, comfort);
+    let cell = bulb / BULB_CELLS as f32;
+    let (cx, cy) = bulb_at;
+    let left = cx - bulb / 2.0;
+    let top = cy + bulb / 2.0;
+    let tube_top = cy + cell * TUBE_CELLS as f32 / 2.0;
+    let tube_bottom = cy - cell * TUBE_CELLS as f32 / 2.0;
+    // Where a temperature falls along the scale, kept inside the tube.
+    let at = |c: f32| scale.0 + (scale.1 - scale.0) * temperature_at(c);
+    let end = scale.1 + cell;
+
+    // The tube first, so the bulb's glass is laid over its left end and
+    // the two read as one piece: the empty bore, the mercury in it from
+    // the bulb's middle up to the reading, and the glass above and below.
+    painter.quad(Rect::new(cx, tube_bottom + cell, end, tube_top - cell), TUBE_EMPTY);
+    let level = at(celsius).max(cx);
+    painter.quad(Rect::new(cx, tube_bottom + cell, level, tube_top - cell), fill);
+    painter.quad(Rect::new(cx, tube_top - cell, end, tube_top), GLASS);
+    painter.quad(Rect::new(cx, tube_bottom, end, tube_bottom + cell), GLASS);
+    // The sealed end.
+    painter.quad(Rect::new(end, tube_bottom, end + cell, tube_top), GLASS);
+
+    // The comfortable band, as two notches through the glass and a cell
+    // past it either way: inside them is comfort, and which side of them
+    // the mercury stops on is which way the body is going.
+    for edge in [body::COMFORT_LOW, body::COMFORT_HIGH] {
+        let x = at(edge);
+        painter.quad(Rect::new(x - cell / 2.0, tube_top - cell, x + cell / 2.0, tube_top + cell), GLASS);
+        painter.quad(Rect::new(x - cell / 2.0, tube_bottom - cell, x + cell / 2.0, tube_bottom + cell), GLASS);
+    }
+
+    // The bulb, a run of cells at a time. Always full: the bulb is where
+    // the mercury lives, and an empty one would be a broken thermometer.
+    for (row, cells) in BULB.iter().enumerate() {
+        let y1 = top - cell * row as f32;
+        let bytes = cells.as_bytes();
+        let mut column = 0;
+        while column < BULB_CELLS {
+            let what = bytes[column];
+            let start = column;
+            while column < BULB_CELLS && bytes[column] == what {
+                column += 1;
+            }
+            let ink = match what {
+                b'#' => GLASS,
+                b'o' => fill,
+                b'*' => GLINT,
+                _ => continue,
+            };
+            painter.quad(Rect::new(left + cell * start as f32, y1 - cell, left + cell * column as f32, y1), ink);
+        }
+    }
 }
 
 // ## Why the controls are frames and not slabs
@@ -3029,30 +3105,16 @@ mod tests {
         );
     }
 
-    /// The degrees written at the end of the gauge fit where they are
-    /// put, and nothing the gauge draws runs under them.
+    /// The thermometer is as long as the strips it is stacked with, and
+    /// no longer.
     ///
-    /// Same argument as the health figure's own reserve: a number that
-    /// runs past the end of the hotbar is a heads-up display hanging
-    /// off the side of the screen, and it only happens at the widths
-    /// nobody typed into the test. What changed is which end it would
-    /// happen at -- the reading used to sit beside the strip with the
-    /// screen's own margin to spill into, and now it sits in a column
-    /// the strip stops short of.
+    /// It used to stop short of the readout column, where its degrees
+    /// were written; with no figure it runs the strips' full width -- and
+    /// a tube past their right end would be the one meter sticking out of
+    /// the panel. Drawn, not reasoned about: at `SCALDING` the mercury is
+    /// as long as it gets.
     #[test]
-    fn the_temperature_reading_fits_beside_its_gauge() {
-        // The widest it gets: three characters of below-zero body
-        // temperature and the unit.
-        let widest = widgets::ink_width("-12C", TEMP_TEXT_SCALE);
-        let ends_at = READOUT_LEFT + READOUT_PAD + widest;
-        assert!(
-            ends_at <= GAUGE_PANEL.x1 - PANEL_PAD,
-            "the reading ends at {ends_at}, past the panel's {}",
-            GAUGE_PANEL.x1 - PANEL_PAD,
-        );
-        // ...and the scale itself keeps out of the column. Drawn, not
-        // reasoned about: the hot end of the track is exactly where the
-        // marker would be at `SCALDING`.
+    fn the_thermometer_is_as_long_as_the_strips_under_it() {
         let mut p = painter();
         temperature_gauge(
             &mut p,
@@ -3062,16 +3124,82 @@ mod tests {
                 ..Default::default()
             },
         );
-        let zones: f32 = p
-            .vertices
-            .chunks(6)
-            .filter(|quad| quad[0].tint == ZONE_HOT_HARM)
-            .map(|quad| quad.iter().fold(f32::MIN, |h, v| h.max(v.position[0])))
-            .fold(f32::MIN, f32::max);
+        let right = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
+        let strips_end = BAR_LEFT + BAR_WIDTH;
         assert!(
-            zones <= READOUT_LEFT - READOUT_GAP + 1e-6,
-            "the scale reaches {zones}, into a readout column starting at {READOUT_LEFT}",
+            (right - strips_end).abs() < 1e-5,
+            "the thermometer ends at {right}, the strips at {strips_end}",
         );
+    }
+
+    /// The mercury climbs as the body warms, and is the colour of where
+    /// it is.
+    #[test]
+    fn the_mercury_climbs_with_the_temperature_and_says_which_way() {
+        use primitive_shared::body::{self, Comfort};
+        let level = |c: f32| {
+            let mut p = painter();
+            temperature_gauge(&mut p, BodyGauges { temperature_c: c, comfort: Comfort::of(c), ..Default::default() });
+            let fill = mercury(c, Comfort::of(c));
+            // The mercury in the tube: the quad of its colour that is
+            // longer than the bulb is wide.
+            p.vertices
+                .chunks(6)
+                .filter(|q| q[0].tint == fill)
+                .map(|q| q.iter().fold(f32::MIN, |m, v| m.max(v.position[0])))
+                .fold(f32::MIN, f32::max)
+        };
+        let mut previous = f32::MIN;
+        for c in [body::FREEZING, body::CHILLED, body::COMFORT_LOW - 0.5, body::COMFORT_HIGH + 0.5, body::OVERHEATED, body::SCALDING] {
+            let here = level(c);
+            assert!(here > previous, "at {c} degrees the mercury stands at {here}, not above {previous}");
+            previous = here;
+        }
+        // Cold is blue and hot is not, and the alarm states are the loud ends.
+        let blue = |c: [f32; 4]| c[2] > c[0];
+        assert!(blue(mercury(body::FREEZING - 1.0, Comfort::Freezing)) && blue(mercury(body::COMFORT_LOW - 0.5, Comfort::Comfortable)));
+        assert!(!blue(mercury(body::SCALDING + 1.0, Comfort::Scorching)) && !blue(mercury(body::COMFORT_HIGH + 0.5, Comfort::Comfortable)));
+        assert_ne!(mercury(body::FREEZING, Comfort::Freezing), mercury(body::CHILLED, Comfort::Cold), "freezing looks like merely cold");
+    }
+
+    /// The bulb is a round thing with a middle, and its middle five rows
+    /// are the tube's: one piece of glass, not a disc with a pipe stuck on.
+    #[test]
+    fn the_bulb_is_round_and_the_tube_leaves_it_from_the_middle() {
+        assert!(BULB.iter().all(|row| row.len() == BULB_CELLS));
+        // Glass all the way round: every row starts and ends in glass.
+        for row in BULB {
+            let ink = row.trim_matches('.');
+            assert!(ink.starts_with('#') && ink.ends_with('#'), "the bulb's rim is broken on {row:?}");
+        }
+        // Widest across the middle rows, which are where the tube attaches.
+        let width = |row: &str| row.trim_matches('.').len();
+        let middle = BULB_CELLS / 2;
+        let tube = (middle - TUBE_CELLS / 2)..=(middle + TUBE_CELLS / 2);
+        const { assert!(BULB_CELLS % 2 == 1 && TUBE_CELLS % 2 == 1, "a tube on an even grid has no middle row to leave from") };
+        assert!(tube.clone().all(|r| width(BULB[r]) >= width(BULB[0]) + 2), "the tube leaves the bulb where it is narrow");
+    }
+
+    /// Hunger and thirst are marked with the stomach and the drop wherever
+    /// the pictures are on, in the HUD and in the pause screen's key alike,
+    /// and with their five cells where they are not.
+    #[test]
+    fn hunger_and_thirst_are_marked_with_a_stomach_and_a_drop() {
+        const SKIN: u32 = 300;
+        let skin = widgets::Skin::at(SKIN);
+        let layers = |draw: &dyn Fn(&mut Painter)| {
+            let mut p = widgets::with_skin(SKIN, painter);
+            draw(&mut p);
+            p.into_vertices().iter().filter_map(|v| skin.piece_of(v.tex_layer)).collect::<Vec<_>>()
+        };
+        assert!(layers(&|p| nourishment_bar(p, 0.5)).contains(&Piece::Stomach), "hunger's strip has no stomach");
+        assert!(layers(&|p| hydration_bar(p, 0.5)).contains(&Piece::Drop), "thirst's strip has no drop");
+        let key: Vec<_> = GAUGE_LEGEND.iter().filter_map(|g| g.picture).collect();
+        assert_eq!(key, vec![Piece::Drop, Piece::Stomach], "the key draws other pictures than the strips");
+        // Without the skin, the cells: a mark is never simply missing.
+        let mut bare = painter();
+        nourishment_bar(&mut bare, 0.5);
+        assert!(bare.into_vertices().iter().all(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED));
     }
 
     #[test]
@@ -3100,13 +3228,6 @@ mod tests {
         assert!(
             usual <= room,
             "the usual reading is {usual} wide against {room} of room",
-        );
-        // ...and the degrees beside it, which are written smaller and
-        // may carry a minus sign.
-        let coldest = widgets::ink_width("-12C", TEMP_TEXT_SCALE);
-        assert!(
-            coldest <= room,
-            "the coldest reading is {coldest} wide against {room} of room",
         );
         // A server with a bigger maximum used to overflow into spare
         // width to the right of the bar; there is none now, because the
@@ -3289,18 +3410,17 @@ mod tests {
         }
     }
 
-    /// A figure stays inside the gap around its strip.
+    /// The top strip stands exactly as proud as `STACK_TOP` says.
     ///
-    /// The degrees are written bigger than the strip they belong to is
-    /// tall -- the cap height alone is half again `STAMINA_HEIGHT` --
-    /// so their well stands proud of it on both sides. That the proud
+    /// The thermometer's bulb is a mark tall and its strip is thinner, so
+    /// the bulb stands proud of the strip on both sides. That the proud
     /// edge fits the gap is asserted at build time, beside the
     /// constants. What cannot be asserted there is that the thing
     /// actually *drawn* stands exactly that proud -- and it is that
     /// number, through `STACK_TOP`, which everything above the gauges
     /// is placed against.
     #[test]
-    fn a_figure_stays_inside_the_gap_around_its_strip() {
+    fn the_top_strip_stands_exactly_as_proud_as_the_stack_top_says() {
         let mut p = painter();
         temperature_gauge(
             &mut p,
@@ -3314,10 +3434,10 @@ mod tests {
         let (strip_low, strip_high) = band_above(BANDS_ABOVE - 1);
         assert!(
             (high - STACK_TOP).abs() < 1e-6
-                && (high - strip_high - TEMP_WELL_PROUD).abs() < 1e-6,
+                && (high - strip_high - THERMOMETER_PROUD).abs() < 1e-6,
             "the top strip is drawn {low}..{high} against a band \
-             {strip_low}..{strip_high} and a well said to stand \
-             {TEMP_WELL_PROUD} proud",
+             {strip_low}..{strip_high} and a bulb said to stand \
+             {THERMOMETER_PROUD} proud",
         );
         // ...and the health figure's well is not proud at all: its
         // gauge is deep enough to hold it, so the well is exactly the

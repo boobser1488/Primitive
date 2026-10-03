@@ -1,0 +1,167 @@
+"""Draws the marks for hunger and thirst: a stomach and a drop of water.
+
+    python tools/draw_vital_icons.py            # writes assets/textures/ui/{stomach,drop}.png
+    python tools/draw_vital_icons.py --sheet out.png    # both at 8x, and at the HUD's 12 px
+
+**Why pictures, after five-by-five marks.** The meters' marks were drawn
+on a five-cell grid because that was all the room a mark beside a strip
+had (`hud::ICON_GRID`), and at five cells hunger had to be a *bowl* --
+the first cut, a haunch, was the same blob as the drop and the
+thermometer. The owner asked for the two things a body actually runs out
+of: a stomach and a drop of water, sixteen by sixteen, in the game's
+own hand. A stomach does not exist at five cells; at sixteen it is a
+bag with a tube in at the top and out at the side, which is what makes
+it a stomach and not a bean.
+
+**How they are drawn: a silhouette, and a rule for the light.** Each is a
+mask -- a picture of the stomach's outline, the drop's circle-and-cone --
+and everything else is one recipe, the one the game's items use
+(`.claude/skills/pixel-textures`): an outline a pixel wide in the darkest
+tone, light from the upper left (`0.55 * depth - 0.35 * x - 0.45 * y`) cut
+into a four-step palette, a darker rim along the bottom, and one glint.
+One recipe for both is why they sit beside each other as a pair rather
+than as two artists' work. No lone dots, no arcs: the glint is a pair of
+pixels, and the shading is steps.
+
+**Why the outline is the darkest thing in them.** At the HUD's size a mark
+is twelve pixels for sixteen texels, over a dark leather panel, and over
+the world on a phone; a silhouette with a hard dark edge and a pale core
+survives being shrunk, and one shaded softly to its edge turns into a
+smudge of its average colour.
+"""
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "assets" / "textures" / "ui"
+N = 16
+
+# The stomach: the bag fat at the lower left, the gullet coming down into
+# its top right, the lesser curve cut into its right side, and the outlet
+# leaving at the lower right and turning up. `#` is inside.
+STOMACH = """
+................
+..........####..
+..........####..
+..........####..
+.....#########..
+...##########...
+..#########.....
+.#########......
+.##########.....
+############....
+#############...
+###############.
+.##############.
+.###########....
+..#########.....
+....#####.......
+"""
+
+STOMACH_PALETTE = [  # outline, dark, mid, light, glint
+    (78, 26, 34), (150, 58, 66), (194, 92, 94), (224, 134, 124), (248, 196, 180),
+]
+DROP_PALETTE = [
+    (18, 38, 82), (38, 88, 162), (66, 136, 210), (118, 184, 236), (226, 242, 255),
+]
+
+
+def drop_mask():
+    """A circle at the bottom and a cone to a point at the top, the
+    tangents of the one meeting the sides of the other."""
+    cx, cy, r = 7.5, 10.0, 5.6
+    tip = (7.5, 0.6)
+    mask = [[False] * N for _ in range(N)]
+    for y in range(N):
+        for x in range(N):
+            px, py = x + 0.5, y + 0.5
+            in_circle = (px - cx) ** 2 + (py - cy) ** 2 <= r * r
+            # The cone: half-width growing from the tip to the circle's
+            # radius at the circle's centre line, narrower near the tip.
+            t = (py - tip[1]) / (cy - tip[1])
+            in_cone = 0.0 <= t <= 1.0 and abs(px - cx) <= r * t ** 0.85
+            mask[y][x] = in_circle or in_cone
+    return mask
+
+
+def from_art(art):
+    rows = [r for r in art.split() if r]
+    assert len(rows) == N and all(len(r) == N for r in rows), "a mark is sixteen by sixteen"
+    return [[c == "#" for c in r] for r in rows]
+
+
+def shade(mask, palette, glint):
+    inside = [(x, y) for y in range(N) for x in range(N) if mask[y][x]]
+    xs = [x for x, _ in inside]
+    ys = [y for _, y in inside]
+    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    rx, ry = (max(xs) - min(xs)) / 2 + 0.5, (max(ys) - min(ys)) / 2 + 0.5
+
+    def outside(x, y):
+        return not (0 <= x < N and 0 <= y < N and mask[y][x])
+
+    # How deep a pixel is: steps to the nearest outside pixel, up to three.
+    def depth(x, y):
+        for d in range(1, 4):
+            for dy in range(-d, d + 1):
+                for dx in range(-d, d + 1):
+                    if max(abs(dx), abs(dy)) == d and outside(x + dx, y + dy):
+                        return d
+        return 4
+
+    im = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    for x, y in inside:
+        if any(outside(x + dx, y + dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+            colour = palette[0]
+        else:
+            nz = min(depth(x, y) / 3.0, 1.0)
+            light = 0.55 * nz - 0.35 * (x - cx) / rx - 0.45 * (y - cy) / ry
+            # The bottom rim, a step darker whatever the light says.
+            if outside(x, y + 2):
+                light -= 0.35
+            step = 1 if light < 0.15 else 2 if light < 0.55 else 3
+            colour = palette[step]
+        im.putpixel((x, y), colour + (255,))
+    for x, y in glint:
+        assert mask[y][x], f"the glint at {(x, y)} is off the picture"
+        im.putpixel((x, y), palette[4] + (255,))
+    return im
+
+
+def stomach():
+    im = shade(from_art(STOMACH), STOMACH_PALETTE, [(4, 7), (5, 6)])
+    # One fold of the lining along the bag, in the dark tone: two straight
+    # steps, not a curve. Without it the bag at twelve pixels was a pink
+    # potato with a stalk; the fold is what says "organ".
+    for x, y in [(4, 11), (5, 11), (6, 10), (7, 10), (8, 10)]:
+        im.putpixel((x, y), STOMACH_PALETTE[1] + (255,))
+    return im
+
+
+def drop():
+    return shade(drop_mask(), DROP_PALETTE, [(5, 8), (5, 9)])
+
+
+def sheet(path):
+    """Both at 8x, and both at twelve pixels over the gauge panel's dark --
+    the size a desktop's HUD draws them -- each pixel the average of the
+    texels under it, which is roughly what the mip chain gives."""
+    pictures = [stomach(), drop()]
+    big = Image.new("RGBA", (N * 8 * 2 + 24, N * 8 + 16 + 40), (52, 46, 40, 255))
+    for i, p in enumerate(pictures):
+        big.alpha_composite(p.resize((N * 8, N * 8), Image.NEAREST), (8 + i * (N * 8 + 8), 8))
+        for k, size in enumerate((12, 18, 24)):
+            small = p.resize((size, size), Image.BOX)
+            big.alpha_composite(small, (8 + i * (N * 8 + 8) + k * 30, N * 8 + 14))
+    big.save(path)
+
+
+if __name__ == "__main__":
+    if "--sheet" in sys.argv:
+        sheet(sys.argv[sys.argv.index("--sheet") + 1])
+    else:
+        stomach().save(OUT / "stomach.png")
+        drop().save(OUT / "drop.png")
+        print("wrote", OUT / "stomach.png", OUT / "drop.png")

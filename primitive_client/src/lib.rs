@@ -63,7 +63,7 @@ mod ui;
 /// A narrow door rather than `pub mod ui`, so the interface's internals
 /// stay free to change without a second crate noticing.
 pub mod editor_api {
-    pub use crate::engine::font::{glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
+    pub use crate::engine::font::{glyph, lit, CELL, GLYPH_WIDTH};
     // The game's own rule for where its assets are, so the editor beside a
     // game edits the sheet that game reads, not a copy it never looks at.
     pub use crate::engine::texture::resolve_assets_dir;

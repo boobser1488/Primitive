@@ -10,7 +10,7 @@
 //! window would then be the one place in this repository that does not
 //! draw with the game's letters. The cost is that the panel is plain.
 
-use primitive::editor_api::{glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
+use primitive::editor_api::{glyph, lit, CELL, GLYPH_WIDTH};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PxRect {
@@ -71,14 +71,24 @@ impl Frame {
         self.fill(PxRect::new(r.x + r.w, r.y, t, r.h), c);
     }
 
-    /// Writes `text` in the game's font, `scale` window pixels a font pixel.
+    /// Writes `text` in the game's font, `scale` window pixels to a pixel
+    /// of the *old* six-by-nine font.
+    ///
+    /// Every size and every measurement in this editor (`6.0 * scale` a
+    /// letter, `9.0 * scale` a line) was written for that font, and the
+    /// game's own interface kept its advance when the face went to sixteen
+    /// by sixteen (`widgets::PIXEL`): ten new pixels are six old ones. So
+    /// the editor does the same, here, once, rather than in thirty sizes.
     pub fn text(&mut self, x: f32, y: f32, text: &str, c: [u8; 4], scale: f32) {
+        let scale = scale * 6.0 / GLYPH_WIDTH as f32;
         let mut cx = x;
         for ch in text.chars() {
+            // The whole cell, the marks over a capital included: `y` is
+            // the cell's top, two rows over the cap line.
             let rows = glyph(ch);
-            for (row, bits) in rows.iter().enumerate().take(GLYPH_HEIGHT) {
+            for row in 0..CELL {
                 for col in 0..GLYPH_WIDTH {
-                    if bits & (1 << (GLYPH_WIDTH - 1 - col)) != 0 {
+                    if lit(&rows, row, col) {
                         self.fill(PxRect::new(cx + col as f32 * scale, y + row as f32 * scale, scale, scale), c);
                     }
                 }

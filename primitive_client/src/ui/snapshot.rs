@@ -2332,8 +2332,12 @@ fn ui_audit_snapshot() {
         nourishment: 0.2,
         stamina: 0.5,
         body: crate::ui::hud::BodyGauges {
-            temperature_c: 33.0,
-            comfort: primitive_shared::body::Comfort::of(33.0),
+            // Cold -- past `CHILLED`, short of freezing -- so the HUD's
+            // thermometer is on the picture: at 33 degrees, which this
+            // was, the body is comfortable and the gauge hides, and
+            // "every gauge in a bad state" had one gauge missing.
+            temperature_c: 15.0,
+            comfort: primitive_shared::body::Comfort::of(15.0),
             hydration: 0.15,
             fatigue: 0.8,
             injuries: snapshot_wounds(),
@@ -2699,7 +2703,10 @@ fn through_the_card(
         view_formats: &[],
     });
     for (index, piece) in pieces.iter().enumerate() {
-        let picture = skin_picture(*piece);
+        // The marks are drawn on sixteen texels where a surface is drawn on
+        // thirty-two, and the atlas doubles them the way it doubles a
+        // block's picture (`texture::resize_to`, nearest); so does this.
+        let picture = &image::imageops::resize(skin_picture(*piece), side, side, image::imageops::FilterType::Nearest);
         assert_eq!(picture.width(), side, "{piece:?} is not the skin's resolution");
         queue.write_texture(
             wgpu::ImageCopyTexture {
@@ -3169,6 +3176,51 @@ fn orbit_snapshot() {
 /// screens agree with each other", and that is only answerable with all
 /// of them in one folder under one name scheme. `tools/ui_audit.sh` runs
 /// it at the three window shapes the owner plays on.
+/// The HUD's thermometer at six temperatures, one under another, three
+/// times its size: what a glance at the corner of the screen gets across
+/// the whole scale, freezing to scalding.
+///
+/// ```text
+/// UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib ///     thermometer_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes a PNG of the thermometer across its scale"]
+fn thermometer_snapshot() {
+    use crate::ui::hud::{temperature_gauge, BodyGauges};
+    use crate::ui::widgets::{Painter, Rect, Theme};
+    use primitive_shared::body::Comfort;
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let aspect = width() as f32 / height() as f32;
+    let mut all = Vec::new();
+    let temperatures = [10.0, 17.0, 24.0, 30.0, 36.0, 41.0, 46.0];
+    for (row, celsius) in temperatures.into_iter().enumerate() {
+        let mut p = Painter::onto(font, Vec::new());
+        temperature_gauge(&mut p, BodyGauges { temperature_c: celsius, comfort: Comfort::of(celsius), ..BodyGauges::default() });
+        let mut v = p.into_vertices();
+        let (x0, y1) = v.iter().fold((f32::MAX, f32::MIN), |(x, y), q| (x.min(q.position[0]), y.max(q.position[1])));
+        // Left of the glass, a row a strip apart, then three times the size.
+        let (to_x, to_y) = (-aspect + 0.15, 0.85 - row as f32 * 0.24);
+        for q in &mut v {
+            q.position[0] += to_x - x0;
+            q.position[1] += to_y - y1;
+        }
+        crate::ui::widgets::scale_about(&mut v, (to_x, to_y), 3.0);
+        let mut label = Painter::onto(font, Vec::new());
+        label.text(&format!("{celsius:.0}°C  {:?}", Comfort::of(celsius)), to_x, to_y - 0.11, 0.8, [0.9, 0.9, 0.9, 1.0]);
+        all.extend(v);
+        all.extend(label.into_vertices());
+    }
+    // The gauge panel's own dark under all of it, so the glass is seen on
+    // what it is seen on.
+    let mut ground = Painter::onto(font, Vec::new());
+    ground.quad(Rect::new(-aspect, -1.0, aspect, 1.0), Theme::DARK.well);
+    let mut v = ground.into_vertices();
+    v.extend(all);
+    write(&format!("{out}/thermometer.png"), &v, font);
+}
+
 #[test]
 #[ignore = "a tool: writes PNGs of every screen for the style audit"]
 fn style_audit_snapshot() {

@@ -985,6 +985,21 @@ impl CutoutPrepass {
 /// caller already holds: the overlay's and the sky blit's, because
 /// `GraphicsState::new` builds the scene blit from the second of them
 /// and the startup path should compile each file once.
+/// `hotbar.wgsl` with the layer the font starts at written in.
+///
+/// The shader reads a glyph differently from a picture (four reads a
+/// pixel, at level 0 -- see the file), so it has to know which layers are
+/// glyphs. That is one number, fixed when the atlas is built, and a
+/// constant in the source costs nothing per vertex -- where a flag on every
+/// vertex would have been a bit every harness that maps a quad back to its
+/// letter by layer had to learn to mask off.
+pub(crate) fn ui_shader_source(font_base: u32) -> String {
+    const PLACEHOLDER: &str = "const FONT_BASE: u32 = 4294967295u;";
+    let source = include_str!("hotbar.wgsl");
+    debug_assert!(source.contains(PLACEHOLDER), "hotbar.wgsl lost the line its font base is written over");
+    source.replacen(PLACEHOLDER, &format!("const FONT_BASE: u32 = {font_base}u;"), 1)
+}
+
 struct PassPipelines {
     sky_blit_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
@@ -1004,6 +1019,7 @@ impl PassPipelines {
         overlay_shader: &wgpu::ShaderModule,
         multisample: wgpu::MultisampleState,
         atlas: crate::engine::texture::AtlasSplit,
+        font_base: u32,
     ) -> Self {
         let sky_blit_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1105,7 +1121,7 @@ impl PassPipelines {
 
         let hotbar_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hotbar shader"),
-            source: wgpu::ShaderSource::Wgsl(atlas.specialise(include_str!("hotbar.wgsl").into())),
+            source: wgpu::ShaderSource::Wgsl(atlas.specialise(ui_shader_source(font_base).into())),
         });
         let hotbar_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2688,6 +2704,7 @@ impl GraphicsState {
             &overlay_shader,
             multisample,
             textures.split,
+            textures.font.base,
         );
 
         let hotbar_capacity = MAX_HOTBAR_VERTICES;
@@ -2886,6 +2903,7 @@ impl GraphicsState {
             }),
             wgpu::MultisampleState { count, mask: !0, alpha_to_coverage_enabled: false },
             self.textures.split,
+            self.textures.font.base,
         );
         self.sky_blit_pipeline = sky_blit_pipeline;
         self.overlay_pipeline = overlay_pipeline;

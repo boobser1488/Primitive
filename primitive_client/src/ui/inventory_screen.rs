@@ -1740,13 +1740,22 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     // wants is the one the strip turns when it is nearly empty. Same
     // hue, right end of it.
     type Row = (Msg, String, [f32; 4], Option<f32>, Option<(crate::ui::hud::Icon, [f32; 4])>);
+    // The two meters with a picture for a mark draw it here too (the
+    // stomach and the drop, `hud::draw_mark`); the rest draw their cells.
+    let picture = |label: Msg| match label {
+        Msg::VitalHunger => crate::ui::hud::PICTURE_FOOD,
+        Msg::VitalThirst => crate::ui::hud::PICTURE_WATER,
+        _ => None,
+    };
     let rows: [Row; 10] = [
         (Msg::VitalHealth, percent(vitals.health), good_high(vitals.health), Some(vitals.health), Some((crate::ui::hud::ICON_HEALTH, crate::ui::hud::HEALTH_FILL))),
         (Msg::VitalHunger, percent(vitals.nourishment), good_high(vitals.nourishment), Some(vitals.nourishment), Some((crate::ui::hud::ICON_FOOD, crate::ui::hud::FED_FILL))),
         (Msg::VitalThirst, percent(body.hydration), good_high(body.hydration), Some(body.hydration), Some((crate::ui::hud::ICON_WATER, crate::ui::hud::WATER_FILL))),
         (Msg::VitalStamina, percent(vitals.stamina), good_high(vitals.stamina), Some(vitals.stamina), Some((crate::ui::hud::ICON_STAMINA, crate::ui::hud::STAMINA_FILL))),
         (Msg::VitalTiredness, percent(body.fatigue), good_low(body.fatigue), Some(body.fatigue), Some((crate::ui::hud::ICON_REST, crate::ui::hud::WEARY_FILL))),
-        (Msg::VitalWarmth, format!("{:.0}C", body.temperature_c), warmth_colour, None, Some((crate::ui::hud::ICON_WARMTH, warmth_colour))),
+        // No bar: a thermometer, drawn where the bar would be (below).
+        // The degrees carry their sign now that the font has one.
+        (Msg::VitalWarmth, format!("{:.0}°C", body.temperature_c), warmth_colour, None, Some((crate::ui::hud::ICON_WARMTH, warmth_colour))),
         (Msg::VitalWetness, percent(body.wetness), good_low(body.wetness), Some(body.wetness), None),
         (Msg::VitalDirt, percent(body.grime), good_low(body.grime), Some(body.grime), None),
         // Out of four, which is how many groups there are -- the rule
@@ -1807,9 +1816,10 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
         // low beside its own label.
         let middle = baseline - widgets::PIXEL * scale * crate::engine::font::CAP_HEIGHT as f32 / 2.0;
         if let Some((icon, ink)) = *meter {
-            crate::ui::hud::draw_icon_inked(
+            crate::ui::hud::draw_mark(
                 p,
                 icon,
+                picture(*label),
                 (left + VITAL_MARK / 2.0, middle),
                 VITAL_MARK,
                 ink,
@@ -1826,6 +1836,26 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
             widgets::ink::faded(),
         );
         let bar_left = words_left + label_width;
+        // **Warmth is the HUD's thermometer**, in the bar's place: the
+        // bulb at the bar's left end and the tube along it, the mercury
+        // run up to the body's temperature and coloured by it, and the
+        // comfortable band notched on the glass (`hud::thermometer`). It
+        // had no bar at all -- a temperature is not a fraction of
+        // anything -- and the thermometer is the picture of a temperature
+        // that needs no maximum, with the exact degrees beside it.
+        if *label == Msg::VitalWarmth {
+            let centre = baseline - line + line / 2.0;
+            let bulb = VITAL_MARK;
+            let cell = bulb / 9.0;
+            crate::ui::hud::thermometer(
+                p,
+                (bar_left + bulb / 2.0, centre),
+                bulb,
+                (bar_left + bulb, bar_left + VITAL_BAR - 2.0 * cell),
+                body.temperature_c,
+                body.comfort,
+            );
+        }
         if let Some(fraction) = *fraction {
             let floor = baseline - line + (line - VITAL_BAR_HEIGHT) / 2.0;
             let track = Rect::new(bar_left, floor, bar_left + VITAL_BAR, floor + VITAL_BAR_HEIGHT);
@@ -1960,7 +1990,7 @@ pub(crate) fn shelter_lines(body: &crate::ui::hud::BodyGauges, language: Languag
             primitive_shared::body::Comfort::Freezing | primitive_shared::body::Comfort::Scorching => widgets::ink::danger(),
             _ => widgets::ink::accent(),
         };
-        lines.push((format!("{} {:.0}C", language.text(Msg::ShelterAir), shelter.air_c), colour));
+        lines.push((format!("{} {:.0}°C", language.text(Msg::ShelterAir), shelter.air_c), colour));
     }
     // A fifth: the fog is already grey at it, and the breath goes at half
     // (`wildfire::SMOKE_CHOKES`), which is too late to be the first thing
@@ -7843,7 +7873,7 @@ mod touch_layout_tests {
         };
         let said = shelter_lines(&field, Language::English);
         assert_eq!(said.len(), 1, "a field said more than its air: {said:?}");
-        assert!(said[0].0.contains("12C"));
+        assert!(said[0].0.contains("12°C"), "the air is not written in degrees: {said:?}");
 
         let hut = crate::ui::hud::BodyGauges {
             shelter: Reading { air_c: 4.0, indoors: true, draught: 0.5, keeps_out: 0.55, roof_open: true },

@@ -23,7 +23,7 @@
 //! would be held to nothing, and an editor whose picture drifted from the
 //! game's would be moving buttons on a screen nobody plays.
 
-use crate::engine::font::{glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
+use crate::engine::font::{glyph, lit, CELL, GLYPH_WIDTH};
 use crate::engine::texture::{FaceLayers, FontAtlas, GLYPHS};
 use crate::ui::hotbar::{HotbarVertex, UNTEXTURED};
 use crate::ui::lang::Language;
@@ -148,8 +148,7 @@ impl Canvas {
                     key(quad.iter().map(|v| v.uv[0]).fold(f32::MAX, f32::min)),
                     key(quad.iter().map(|v| v.uv[1]).fold(f32::MAX, f32::min)),
                 )) {
-                    Some(&(c, false)) => self.draw_glyph(c, x0, y0, x1, y1, tint),
-                    Some(&(c, true)) => self.draw_display_glyph(c, x0, y0, x1, y1, tint),
+                    Some(&c) => self.draw_glyph(c, x0, y0, x1, y1, tint),
                     // A block icon: a plate through its own tint, so a
                     // garment comes out its garment's colour and an empty
                     // square's ghost comes out faint (see the history in
@@ -165,34 +164,54 @@ impl Canvas {
         }
     }
 
-    /// A display-face glyph (`font::display_glyph`), over the whole quad
-    /// its margin grew -- the same rows the atlas was drawn from.
-    fn draw_display_glyph(&mut self, c: char, x0: f32, y0: f32, x1: f32, y1: f32, tint: [f32; 4]) {
-        use crate::engine::font::{DISPLAY_HEIGHT, DISPLAY_WIDTH};
-        let Some(rows) = crate::engine::font::display_glyph(c) else { return };
-        let (w, h) = ((x1 - x0) / DISPLAY_WIDTH as f32, (y1 - y0) / DISPLAY_HEIGHT as f32);
-        for (row, bits) in rows.iter().enumerate() {
-            for column in 0..DISPLAY_WIDTH {
-                if bits & (1 << (DISPLAY_WIDTH - 1 - column)) != 0 {
-                    let px0 = x0 + w * column as f32;
-                    let py1 = y1 - h * row as f32;
-                    self.fill(px0, py1 - h, px0 + w, py1, tint);
-                }
-            }
-        }
-    }
-
+    /// One glyph over its quad, **the way `hotbar.wgsl` draws it**: four
+    /// samples a pixel, a quarter of a pixel either side of its centre,
+    /// each reading the nearest font pixel, and the share of them that
+    /// land on ink is how much of the tint the pixel takes.
+    ///
+    /// It used to fill each font pixel as a rectangle rounded to whole
+    /// screen pixels, which was the truth while a font pixel was always
+    /// more than a screen pixel. Since the font went to sixteen by sixteen
+    /// it is not, at the note size on a 720-line window -- and a rounded
+    /// rectangle less than a pixel wide is either a whole pixel or none,
+    /// so this harness showed letters with strokes missing that the game
+    /// draws grey. A picture of the interface that disagrees with the
+    /// interface about whether a letter can be read is worse than none.
     fn draw_glyph(&mut self, c: char, x0: f32, y0: f32, x1: f32, y1: f32, tint: [f32; 4]) {
         let rows = glyph(c);
-        let (w, h) = (x1 - x0, y1 - y0);
-        for (row, bits) in rows.iter().enumerate() {
-            for column in 0..GLYPH_WIDTH {
-                if bits & (1 << (GLYPH_WIDTH - 1 - column)) == 0 {
+        let (left, top) = self.to_pixel((x0, y1));
+        let (right, bottom) = self.to_pixel((x1, y0));
+        let (across, down) = ((right - left).max(1e-3), (bottom - top).max(1e-3));
+        let (w, h) = (self.width as i32, self.height as i32);
+        let (px0, px1) = ((left.floor() as i32).max(0), (right.ceil() as i32).min(w));
+        let (py0, py1) = ((top.floor() as i32).max(0), (bottom.ceil() as i32).min(h));
+        let alpha = tint[3].clamp(0.0, 1.0);
+        for y in py0..py1 {
+            for x in px0..px1 {
+                // The card only shades a pixel whose centre is inside the
+                // quad, and so does this.
+                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                if cx < left || cx >= right || cy < top || cy >= bottom {
                     continue;
                 }
-                let px0 = x0 + w * column as f32 / GLYPH_WIDTH as f32;
-                let py1 = y1 - h * row as f32 / GLYPH_HEIGHT as f32;
-                self.fill(px0, py1 - h / GLYPH_HEIGHT as f32, px0 + w / GLYPH_WIDTH as f32, py1, tint);
+                let mut ink = 0u32;
+                for (ox, oy) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
+                    let column = ((cx + ox - left) / across * GLYPH_WIDTH as f32).floor();
+                    let row = ((cy + oy - top) / down * CELL as f32).floor();
+                    if column >= 0.0 && row >= 0.0 && lit(&rows, row as usize, column as usize) && (column as usize) < GLYPH_WIDTH {
+                        ink += 1;
+                    }
+                }
+                if ink == 0 {
+                    continue;
+                }
+                let a = alpha * ink as f32 / 4.0;
+                let at = (y * w + x) as usize;
+                let under = self.pixels[at];
+                for channel in 0..3 {
+                    let over = tint[channel].clamp(0.0, 1.0);
+                    self.pixels[at][channel] = under[channel] * (1.0 - a) + over * a;
+                }
             }
         }
     }
@@ -307,18 +326,14 @@ pub fn edge(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
 }
 
 /// Which character each (layer, u, v) is, so text can be drawn back.
-///
-/// The flag says which face: a display glyph is told apart by its layer,
-/// which comes after every body one (`texture::DisplayAtlas`).
-fn glyph_lookup(font: FontAtlas) -> std::collections::HashMap<(u32, i32, i32), (char, bool)> {
-    let body = GLYPHS.chars().map(|c| {
-        let (layer, u, v) = font.place(c);
-        ((layer, key(u), key(v)), (c, false))
-    });
-    let display = font.display.into_iter().flat_map(|d| {
-        GLYPHS.chars().filter_map(move |c| d.place(c).map(|(layer, u, v)| ((layer, key(u), key(v)), (c, true))))
-    });
-    body.chain(display).collect()
+fn glyph_lookup(font: FontAtlas) -> std::collections::HashMap<(u32, i32, i32), char> {
+    GLYPHS
+        .chars()
+        .map(|c| {
+            let (layer, u, v) = font.place(c);
+            ((layer, key(u), key(v)), c)
+        })
+        .collect()
 }
 
 /// UVs come back through a float; a rounded key compares them safely.

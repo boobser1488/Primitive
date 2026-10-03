@@ -33,6 +33,14 @@ var block_sampler: sampler;
 
 const UNTEXTURED: u32 = 4294967295u;
 
+// Where the font starts in the texture array (`texture::FontAtlas::base`).
+// Every layer from here on is a glyph, and nothing else in the interface
+// samples one. The renderer writes the real number over this line
+// (`renderer::ui_shader_source`); as it stands -- the same value as
+// UNTEXTURED -- no layer is text, which is what a harness that draws only
+// the skin through this file wants.
+const FONT_BASE: u32 = 4294967295u;
+
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
@@ -58,10 +66,48 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     return out;
 }
 
+// A glyph, read four times a pixel.
+//
+// **Why text is not sampled the way a picture is.** The font went from six
+// by nine to sixteen by sixteen at the same size on the screen, so a font
+// pixel is three fifths of what it was -- and at the note size on a 720-line
+// window that is 0.8 of a screen pixel. One nearest-texel read a pixel then
+// steps *over* a fifth of the font's rows and columns, and a font of
+// one-pixel strokes loses whole strokes: the bar of an `e`, the foot of an
+// `n`, a different one every time the line moves. Four reads at the corners
+// of the middle of the pixel cannot all miss a stroke a texel wide while a
+// texel is wider than half a pixel, and the share of them that hit is the
+// share of the pixel the stroke covers -- a grey stroke rather than a
+// missing one. Magnified, the same four reads give a letter whose every
+// pixel is the same width on the screen, where one read gave columns of
+// two widths at any size that is not a whole multiple.
+//
+// Level 0, always: the mip chain is for the world. A glyph's mip is the
+// average of a letter and the gap beside it, which is a smudge.
+//
+// The derivatives arrive from the caller, worked out before anything
+// branches on the layer: a derivative is only defined where every pixel of
+// the quad around it is still running the same code.
+fn glyph_coverage(uv: vec2<f32>, layer: i32, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    let a = textureSampleLevel(block_textures, block_sampler, uv - dx - dy, layer, 0.0).a;
+    let b = textureSampleLevel(block_textures, block_sampler, uv + dx - dy, layer, 0.0).a;
+    let c = textureSampleLevel(block_textures, block_sampler, uv - dx + dy, layer, 0.0).a;
+    let d = textureSampleLevel(block_textures, block_sampler, uv + dx + dy, layer, 0.0).a;
+    return (a + b + c + d) * 0.25;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // A quarter of this pixel's step across the texture, either way.
+    let dx = dpdx(in.uv) * 0.25;
+    let dy = dpdy(in.uv) * 0.25;
     if (in.tex_layer == UNTEXTURED) {
         return in.tint;
+    }
+    if (in.tex_layer >= FONT_BASE) {
+        // Ink is white on nothing, so the tint is the colour and the
+        // coverage is all the texture has to say.
+        return vec4<f32>(in.tint.rgb, glyph_coverage(in.uv, i32(in.tex_layer), dx, dy) * in.tint.a);
     }
     let sampled = textureSample(block_textures, block_sampler, in.uv, i32(in.tex_layer));
     return vec4<f32>(sampled.rgb * in.tint.rgb, sampled.a * in.tint.a);

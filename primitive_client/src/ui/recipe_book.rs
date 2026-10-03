@@ -446,10 +446,7 @@ fn read_out(
     let big = 0.12;
     item_picture(p, Rect::new(left, top - big, left + big, top), layers, recipe.output.0, tint(recipe.output.0, false));
     let title = format!("{} x{}", crate::ui::names::recipe(recipe.name, language), recipe.output.1);
-    // The page's title, in the display face (`widgets::Face`).
-    p.in_face(widgets::Face::Display, |p| {
-        p.text(&widgets::fit(&title, widgets::size::title(), room - big - 0.03), left + big + 0.03, top - 0.03, widgets::size::title(), widgets::ink::text())
-    });
+    p.text(&widgets::fit(&title, widgets::size::title(), room - big - 0.03), left + big + 0.03, top - 0.03, widgets::size::title(), widgets::ink::text());
     if missing.is_some() {
         p.text(
             &widgets::fit(language.text(Msg::RecipeLead), widgets::size::note(), room - big - 0.03),

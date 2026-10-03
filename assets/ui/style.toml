@@ -13,7 +13,8 @@
 # it being saved. A file that does not parse is reported on the console
 # and ignored; the game keeps the sheet it had.
 #
-# Sizes are multiples of the font's own pixel (a 6x9 cell). Distances
+# Sizes are multiples of the font's own pixel (a 16x16 cell, ten to the
+# advance -- the same width a letter always had). Distances
 # are in interface units: the screen is 2.0 tall, and x runs from
 # -aspect to +aspect. Colours are "#rrggbb" (or "#rrggbbaa"), sRGB, as
 # a colour picker gives them.
@@ -31,9 +32,9 @@ overlay = 0.78     # text over the world with no panel: chat, notices
 
 # ---- the rhythm: how lines stand under each other ----
 [rhythm]
-leading = 2.0          # font pixels of air between two lines
+leading = 4.33         # font pixels of air between two lines (keeps the old pitch)
 title_air = 2.0        # font pixels between a panel title and its rule
-title_to_body = 16.0   # font pixels from a title's baseline to the first line under it
+title_to_body = 26.7   # font pixels from a title's baseline to the first line under it
 
 # ---- spacing ----
 [space]
