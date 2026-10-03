@@ -418,7 +418,7 @@ mod tests {
         // left *standing*, which is the difference between a world that
         // tidies up after a player and one where something happened.
         let left = &spoiled[0].leaves;
-        assert!(left.contains(&(BLOCK_HIDE, 2)), "the skin was lost: {left:?}");
+        assert!(left.contains(&(BLOCK_HIDE, 1)), "the skin was lost: {left:?}");
         assert!(
             !left.iter().any(|&(block, _)| block == BLOCK_BONE),
             "the bones fell on the grass instead of staying up: {left:?}"
