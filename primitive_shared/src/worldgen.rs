@@ -3056,6 +3056,44 @@ const CLAY_BED_FREQUENCY: f64 = 0.009;
 /// two stack: the peat keeps its depth and the clay lies under it.
 const CLAY_BED_SOIL: i32 = 2;
 
+/// **A planet's alluvium, at its thickest** -- the beds of clay and the
+/// partings between them, together. See `WorldGen::alluvium_at`.
+///
+/// Eight, and twice [`CLAY_BED_MAX`] for the reason the stack exists: a face
+/// four deep holds one bed and one parting, which is a stripe and not a
+/// sequence. Eight holds two or three beds, which is the most a bank cut by
+/// a river this size ever shows, and it is taken out of the rock under the
+/// soil like the band was -- the ground stands where it stood.
+const ALLUVIUM_MAX: i32 = 8;
+/// See [`ALLUVIUM_MAX`]: the bed's swell past its edge, twice the band's, so
+/// it wedges out over the same few columns the band did and reaches the
+/// same share of its depth where the field is high.
+const ALLUVIUM_SWELL: f64 = 16.0;
+/// How many heights one roll of the beds covers. See `alluvium_at`.
+///
+/// Sixteen: two to five beds and their partings, more than any bank shows,
+/// so nobody reads the period -- and a power of two, so it is a shift.
+const ALLUVIUM_PERIOD: i32 = 16;
+/// How far the whole stack is lifted or dropped across the country, in
+/// blocks, and over how far that turns. Two blocks over a couple of hundred:
+/// a face thirty long dips by a block, the valley over has its beds two
+/// higher, and no two columns side by side ever disagree by more than one.
+const ALLUVIUM_DIP: f64 = 2.5;
+const ALLUVIUM_DIP_FREQUENCY: f64 = 0.006;
+/// How wide a lens of sand in a parting is, about forty blocks, and how far
+/// up its field a parting has to read to be sand rather than silt.
+///
+/// Measured rather than chosen to look right: with the lean below, a little
+/// under half the parting cells come out sand (46% over four kilometres of
+/// a small planet), so a face of three partings nearly always shows both --
+/// and silt is still the commoner, which is what a floodplain's partings are.
+const ALLUVIUM_LENS_FREQUENCY: f64 = 0.025;
+const ALLUVIUM_SAND: f64 = 0.08;
+/// How much each parting's own roll moves it toward or away from sand, so a
+/// stack does not have all its sand in one parting and all its silt in the
+/// next wherever the lens field stands.
+const ALLUVIUM_LEAN: f64 = 0.5;
+
 /// The deep clay: a parting of it lying on top of the sandstone, under the
 /// limestone. See `Beds::at`.
 ///
@@ -3109,6 +3147,19 @@ fn clay_off() -> bool {
     {
         false
     }
+}
+
+/// Whether a planet's alluvium is laid as a stack of beds (`alluvium_at`):
+/// true unless **`PRIMITIVE_ALLUVIUM=0`**, which lays the one band of clay
+/// every world had before it, to the block. Read once for the life of the
+/// process, so no chunk of one world is laid both ways.
+///
+/// `ranges::reworked`'s kind of hook and for its reason: the "before" of a
+/// picture of a bank is one variable away in the same binary, instead of an
+/// older tree nobody checks out again.
+fn alluvium_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("PRIMITIVE_ALLUVIUM").is_ok_and(|v| v.trim() == "0"))
 }
 
 /// How steep a column is, from the heights of its four neighbours.
@@ -4123,7 +4174,98 @@ impl WorldGen {
         if strength <= CLAY_BED_EDGE {
             return 0;
         }
-        (1 + ((strength - CLAY_BED_EDGE) * CLAY_BED_SWELL) as i32).min(CLAY_BED_MAX)
+        // **A planet's alluvium is a stack of beds, not one** (`alluvium_at`),
+        // so it is laid deeper: the same field and the same edge, so it wedges
+        // out where it always did, swelling twice as fast to twice the depth.
+        // Every older scale keeps the band it had, to the block.
+        let (swell, most) = if self.scale == Scale::Planet && alluvium_on() {
+            (ALLUVIUM_SWELL, ALLUVIUM_MAX)
+        } else {
+            (CLAY_BED_SWELL, CLAY_BED_MAX)
+        };
+        (1 + ((strength - CLAY_BED_EDGE) * swell) as i32).min(most)
+    }
+
+    /// **What one cell of a planet's alluvium is**: clay, or the silt or sand
+    /// parting between two beds of it. `below` is the cell under it as the
+    /// column has already been written, for the one rule that needs it.
+    ///
+    /// ## Why the bed is a stack
+    ///
+    /// The owner's words: real clay lies in beds and lenses with silt and sand
+    /// between them, and a dug face should show the layering. What a
+    /// floodplain is made of is one flood laid on the last: the fast water of
+    /// a flood drops sand, the slackening water silt, and the still water that
+    /// stands after it the clay -- so a bank cut into one is a stripe of clay,
+    /// a seam of something paler, clay again. One band of clay four deep is
+    /// what a *pond* leaves, and every bank of every river read as that pond.
+    ///
+    /// ## How it is laid
+    ///
+    /// **By height, the same for every column, bent a little.** The beds are
+    /// the floods, and a flood laid its sheet over the whole floor of the
+    /// valley at once, so which bed a cell is in is a question about how high
+    /// it is, asked identically in every column -- that is what makes a bed
+    /// run along a bank face instead of being a speckle. A slow field lifts
+    /// and drops the whole stack by a block or two over tens of blocks
+    /// (`ALLUVIUM_DIP`), so a long face shows the beds dipping gently, which
+    /// is how a real one looks, and two valleys a kilometre apart do not show
+    /// the same stripes at the same heights.
+    ///
+    /// **The heights are cut into periods** of [`ALLUVIUM_PERIOD`], each
+    /// rolled from the seed alone: a parting at its foot, then beds of clay
+    /// one to four thick, each capped by a parting, until the period is full.
+    /// A period starts with a parting so a bed of clay can never run across
+    /// the line between two periods -- the four-layer ceiling is the owner's
+    /// one to four, and it holds by construction rather than by luck.
+    ///
+    /// **Sand or silt, by a field across the country** and a lean each
+    /// parting rolls: sand where the river ran closer and faster, silt where
+    /// it spread out, so the same parting is sand along one reach of bank and
+    /// silt along the next -- a lens, which is what a sand parting is.
+    ///
+    /// **Sand never hangs.** Sand falls, and a parting with a cave cut under
+    /// it would be sand standing on nothing in a fresh chunk. Where the cell
+    /// beneath is open, the parting is silt instead, which stays where it is
+    /// put; see `the_planets_alluvium_is_beds_of_clay_with_partings_between`.
+    ///
+    /// Rejected: **a parting by a hash per cell** -- the cheapest stripe there
+    /// is, and a stripe of nothing: two neighbours would not agree, and a face
+    /// would be confetti. Rejected too: **the sequence counted down from the
+    /// top of each column's bed** -- every column's first layer would be the
+    /// same material, so the stripes would follow the ground's surface like a
+    /// carpet laid over the bank instead of lying level through it.
+    fn alluvium_at(&self, gx: i32, y: i32, gz: i32, below: BlockId) -> BlockId {
+        let dip = self.fbm(&self.strata_noise, gx as f64 + 6_143.0, gz as f64 - 2_707.0, ALLUVIUM_DIP_FREQUENCY, 2);
+        let level = y + (dip * ALLUVIUM_DIP).round() as i32;
+        let period = level.div_euclid(ALLUVIUM_PERIOD);
+        let mut at = level.rem_euclid(ALLUVIUM_PERIOD);
+        let roll = hash2(period, 0x5117, self.seed.wrapping_add(0xA11D));
+        // Walk the period's beds up from its foot: a parting, then a bed of
+        // clay, then a parting, ... Sixteen cells is at most eight steps.
+        let mut parting = 0u32;
+        let mut bits = roll;
+        loop {
+            if at == 0 {
+                break;
+            }
+            at -= 1;
+            let bed = 1 + (bits & 3) as i32;
+            bits = bits.rotate_right(2) ^ 0x2C1B_3C6D;
+            if at < bed {
+                return BLOCK_CLAY;
+            }
+            at -= bed;
+            parting += 1;
+        }
+        // A parting: which one decides its lean toward sand.
+        let lean = (hash2(period, parting as i32, self.seed.wrapping_add(0x5A4D)) % 1000) as f64 / 1000.0 - 0.5;
+        let reach = self.fbm(&self.strata_noise, gx as f64 - 8_311.0 + parting as f64 * 97.0, gz as f64 + 1_229.0, ALLUVIUM_LENS_FREQUENCY, 2);
+        if reach + ALLUVIUM_LEAN * lean > ALLUVIUM_SAND && below != BLOCK_AIR && below != BLOCK_WATER {
+            BLOCK_SAND
+        } else {
+            crate::types::BLOCK_GLEY
+        }
     }
 
     /// Is there gravel here?
@@ -6782,7 +6924,17 @@ impl WorldGen {
                 // down: the mud was laid *on* this rock, and a bed that
                 // pushed would raise the floodplain over its own river. See
                 // `clay_bed`.
-                BLOCK_CLAY
+                //
+                // **On a planet a stack of beds** with partings between them
+                // (`alluvium_at`). The cell under this one is already
+                // written -- the loop climbs -- which is what lets a sand
+                // parting refuse to stand over a cave.
+                if self.scale == Scale::Planet && alluvium_on() {
+                    let below = if y > 0 { blocks[index - stride] } else { BLOCK_STONE };
+                    self.alluvium_at(gx, y, gz, below)
+                } else {
+                    BLOCK_CLAY
+                }
             } else if y >= column.granite_from || rock_top - y < column.rock_depth {
                 // The upper rock, and the granite line over everything.
                 // See `stratum`. The granite test first, because it is
