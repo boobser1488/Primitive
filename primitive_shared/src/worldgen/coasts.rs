@@ -330,7 +330,7 @@ impl WorldGen {
     /// shore. The rock itself is the column's own, laid by the caller once
     /// the stratum is known, as a tor's is.
     pub(super) fn rocky_shore(&self, gx: i32, gz: i32, height: i32, biome: Biome, surface: Surface) -> Option<Surface> {
-        if !matches!(biome, Biome::Beach | Biome::Ocean) || height < SEA_LEVEL - 3 || height > SEA_LEVEL + 2 {
+        if !matches!(biome, Biome::Beach | Biome::Ocean) || !(SEA_LEVEL - 3..=SEA_LEVEL + 2).contains(&height) {
             return None;
         }
         // Only what was sand: the shelf's silt, a clay bay and the gravel
