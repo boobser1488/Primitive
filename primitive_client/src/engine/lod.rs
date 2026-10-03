@@ -336,14 +336,11 @@ pub fn leaves_see_through_at(distance_chunks: f32, leaf_chunks: i32, current: bo
 /// cut out -- its holes, its ragged silhouette -- but only its outside is
 /// built, the rule a solid shell has always had (`mesh::face_visible`).
 ///
-/// **Why there is a line at all: the inside of a crown is the dearest thing
-/// on the ULTRA step, and nobody can see it far off.** The owner's broadleaf
-/// wood at ULTRA (1920x1080, MSAA 8, GTX 1050 Ti) sent 1.68 million
-/// triangles through the cut-out pass, and that pass was not paying for
-/// pixels: half the resolution took 6.73 ms to 6.64, one sample instead of
-/// eight 6.73 to 6.12, the flat-colour speck hunt to 5.71 -- it pays per
-/// triangle, with no back faces to throw away, since the pass culls
-/// nothing. ULTRA's leaves are see-through *everywhere*, so every crown to
+/// **Why there is a line at all: ULTRA paid for the inside of every crown
+/// in the world, and nobody can see it far off.** The owner's broadleaf wood
+/// at ULTRA (1920x1080, MSAA 8, soft shadows, GTX 1050 Ti) sent 1.68 million
+/// triangles through the cut-out pass, which draws both sides of every
+/// quad. ULTRA's leaves are see-through *everywhere*, so every crown out to
 /// the edge of a twenty-four chunk world carried its inside.
 ///
 /// **What it takes and what it changes**, on a patch of oak wood 33 chunks
@@ -355,6 +352,15 @@ pub fn leaves_see_through_at(distance_chunks: f32, leaf_chunks: i32, current: bo
 /// the crowns 0.12% of the pixels move, all on the horizon under the fog, by
 /// six levels in 255 on average -- a speck of sky where two sub-pixel holes
 /// happened to line up through a crown that is now hollow.
+///
+/// **And what it is worth, which is less than the triangles promise.** In
+/// the owner's wood the pass went from 7.09 ms to 6.42 on one binary, for
+/// 16% of its triangles: the far crowns are small and mostly fail the depth
+/// test. The pass is mostly *fragments* -- on the same seat, the flat-colour
+/// speck hunt takes it to 3.22 ms, half the resolution to 4.34, one sample
+/// instead of eight to 4.88, and the leaves sent through the solid pass
+/// instead (`transparent_leaves_chunks = 0`) to 2.92 -- so the next saving is
+/// in what a near leaf fragment costs, not in how many far ones there are.
 ///
 /// **Six, because it is where a hole stops being a hole.** The leaf picture
 /// is 32 texels a block and a hole in it two or three of them; at 95 degrees

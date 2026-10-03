@@ -225,9 +225,10 @@ fn what_a_wood_looks_like_at_every_leaf_distance() {
 /// ```
 ///
 /// Written for "листва очень не оптимизирована". The owner's ULTRA wood sent
-/// 1.68 million triangles through the cut-out pass and the pass did not care
-/// about pixels (half the resolution: 6.73 ms to 6.64), so the question is
-/// which triangles. One patch of the oak wood, sixteen chunks either side,
+/// 1.68 million triangles through the cut-out pass, and this says which. (The
+/// pass turned out to be mostly fragments all the same -- see
+/// `lod::CROWN_INSIDES_CHUNKS` for the ablations -- so the triangle lines
+/// say what geometry is there, and the timings what it costs.) One patch of the oak wood, sixteen chunks either side,
 /// meshed per chunk the way `dispatch_meshing` meshes it at ULTRA -- leaves
 /// see-through everywhere, stones and plant shapes to eight chunks -- and then
 /// once per thing that could be taken away, so the triangle lines name the
