@@ -860,6 +860,23 @@ pub enum Msg {
     // Said in place of setting a thing down where the server would refuse
     // it (`set_down_cell`): the side of a block, water, a drift.
     SetDownWhere,
+    /// A swing that the tier in the hand cannot finish, said instead of a
+    /// swing that silently never starts (`mining::why_it_will_not_break`):
+    /// a standing tree, and rock by the pick it wants.
+    TreeNeedsWedgedAxe,
+    RockNeedsPick,
+    RockNeedsWedgedPick,
+    RockNeedsCopperPick,
+    RockNeedsBronzePick,
+    NeedsBetterTool,
+    /// A hoe at ground it does not till, or at turf with something over it
+    /// (`lib::tends`, the server's `use_block`).
+    HoeWantsSoil,
+    HoeWantsOpenSky,
+    /// A seed at anything but a furrow, and a plant at ground it cannot
+    /// root in (`try_place_block`).
+    SowInAFurrow,
+    WillNotGrowThere,
     /// The rack of two by two refused a skin: it is the larder now, and the
     /// hide frame is where a skin goes (`ServerMessage::RackRefused`).
     LarderRefusesSkins,
@@ -1881,6 +1898,16 @@ pub const STRINGS: &[Line] = &[
 
     Line { msg: Msg::FishingTooSmall,   en: "no fish live in water this small", simple: "this water is too small for fish", ru: "в такой маленькой воде рыба не живёт", pl: "w tak małej wodzie nie ma ryb" },
     Line { msg: Msg::FishingTooShallow, en: "too shallow: the float would lie on the bottom", simple: "too shallow to fish here -- find deeper water", ru: "слишком мелко: поплавок ляжет на дно", pl: "za płytko: spławik leżałby na dnie" },
+    Line { msg: Msg::TreeNeedsWedgedAxe, en: "a standing tree will not fall to that: it takes a wedged axe", simple: "you need a strong stone axe (wedged axe) to cut a tree down", ru: "стоящее дерево этим не свалить: нужен расклиненный топор", pl: "stojącego drzewa tym nie zetniesz: potrzebny topór klinowany" },
+    Line { msg: Msg::RockNeedsPick,       en: "this rock wants a pick", simple: "you need a pick for this rock", ru: "этот камень берётся только киркой", pl: "tę skałę bierze się tylko kilofem" },
+    Line { msg: Msg::RockNeedsWedgedPick, en: "this rock wants a wedged pick", simple: "you need a strong stone pick (wedged pick) for this", ru: "этот камень берётся только расклиненной киркой", pl: "tę skałę bierze tylko kilof klinowany" },
+    Line { msg: Msg::RockNeedsCopperPick, en: "this rock wants a copper pick", simple: "you need a copper pick for this", ru: "этот камень берётся только медной киркой", pl: "tę skałę bierze tylko miedziany kilof" },
+    Line { msg: Msg::RockNeedsBronzePick, en: "this rock wants a bronze pick", simple: "you need a bronze pick for this", ru: "этот камень берётся только бронзовой киркой", pl: "tę skałę bierze tylko brązowy kilof" },
+    Line { msg: Msg::NeedsBetterTool,     en: "that will not take this apart: it wants a better tool", simple: "you need a better tool for this", ru: "этим это не разобрать: нужен инструмент получше", pl: "tym tego nie rozbierzesz: potrzebne lepsze narzędzie" },
+    Line { msg: Msg::HoeWantsSoil,        en: "a hoe turns turf and bare earth, not this", simple: "the hoe only works on grass and soil", ru: "мотыга пашет дёрн и голую землю, а не это", pl: "motyka orze darń i gołą ziemię, nie to" },
+    Line { msg: Msg::HoeWantsOpenSky,     en: "nothing grows under that: clear the ground above first", simple: "take away what is on top first", ru: "под этим ничего не вырастет: сначала освободите место сверху", pl: "pod tym nic nie wyrośnie: najpierw zrób miejsce nad ziemią" },
+    Line { msg: Msg::SowInAFurrow,        en: "seed goes into tilled earth: turn the ground with a hoe first", simple: "dig the soil with a hoe first, then plant", ru: "семена сеют в пашню: сначала вспашите землю мотыгой", pl: "ziarno sieje się w zaoraną ziemię: najpierw przekop ją motyką" },
+    Line { msg: Msg::WillNotGrowThere,    en: "this will not take root there", simple: "this cannot grow there", ru: "здесь это не приживётся", pl: "to się tu nie przyjmie" },
     Line { msg: Msg::SetDownWhere,      en: "things are set down on top of solid ground, in an empty place", simple: "put it on top of firm ground, where nothing else is", ru: "класть можно только сверху на твёрдую опору, в пустое место", pl: "kłaść można tylko na twarde podłoże, w puste miejsce" },
     Line { msg: Msg::LarderRefusesSkins, en: "this rack is for meat and fish: a hide is stretched on a hide frame", simple: "only meat and fish go here -- put the skin on a hide frame", ru: "эта сушилка для мяса и рыбы: шкуру натягивают на раму", pl: "ta suszarnia jest na mięso i ryby: skórę naciąga się na ramę" },
     Line { msg: Msg::FrameRefusesFood,   en: "a hide frame takes skins: meat and fish hang on the drying rack", simple: "only skins go on this frame -- hang food on the big drying rack", ru: "рама только для шкур: мясо и рыбу вешают на сушилку", pl: "rama jest tylko na skóry: mięso i ryby wiesza się na suszarni" },

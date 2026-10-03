@@ -1215,7 +1215,7 @@ impl Scenario {
     }
 
     fn step_hands(&mut self) {
-        crate::frame::hands::step(
+        let worked = crate::frame::hands::step(
             FRAME,
             self.now(),
             self.world_ready,
@@ -1248,6 +1248,10 @@ impl Scenario {
             &mut self.meal_sent,
             &mut self.debug,
         );
+        // ...and the refusal it says, as `run` puts it on the screen.
+        if let Some(why) = worked.refused {
+            self.notice = Some((self.settings.language.text(why).to_string(), self.now()));
+        }
     }
 
     /// **One frame of the line and the rod**, through the frame's own
