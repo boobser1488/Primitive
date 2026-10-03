@@ -1746,7 +1746,7 @@ async fn read_loop(
                     ctx.wildfire
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .light_torch((global_x, global_y, global_z), primitive_shared::wildfire::torch_seconds_from_wear(wear));
+                        .light_torch((global_x, global_y, global_z), primitive_shared::wildfire::torch_seconds_from_wear(spent_block, wear));
                 }
 
                 // **A tree comes down with its own base.** Before the

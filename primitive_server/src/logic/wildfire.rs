@@ -1016,8 +1016,9 @@ mod tests {
         // BLOCK_WALL_TORCH`): it burns for what the hand left it, not for a
         // fresh wad, and goes out where it is -- the same wall, the same way
         // out of it. A torch adopted with no clock (a save from before the
-        // clock, a torch the generator might write) gets the hand torch's
-        // whole forty-five seconds, not a pole's twenty minutes.
+        // clock, a torch the generator might write) gets a tarred hand
+        // torch's whole fifteen minutes -- only a tarred torch goes on a
+        // wall -- and not a pole's twenty.
         use primitive_shared::types::{faced, Facing, BLOCK_WALL_TORCH, BLOCK_WALL_TORCH_OUT};
         let world = camp();
         let at = (3, 11, 3);
@@ -1036,7 +1037,7 @@ mod tests {
         wildfire.on_block_changed(fresh.0, fresh.1, fresh.2);
         run(&mut wildfire, &world, &[], &PLAYER, 1.0);
         let left = wildfire.torch_seconds_left(fresh).expect("a lit wall torch was not adopted");
-        assert!(left <= primitive_shared::types::TORCH_SECONDS, "a wall torch was given {left} seconds, a pole's wad");
+        assert!(left <= primitive_shared::types::TARRED_TORCH_SECONDS, "a wall torch was given {left} seconds, a pole's wad");
     }
 
     #[test]

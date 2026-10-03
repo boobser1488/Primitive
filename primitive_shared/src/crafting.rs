@@ -1435,11 +1435,16 @@ pub const RECIPES: &[Recipe] = &[
     // dry grass on it; smear the wad with rendered fat and one lump
     // makes two of them. That is what fat was actually for before
     // anybody had oil, and it is the reason to keep the fat off a bear
-    // rather than eat it.
+    // rather than eat it. **And it is a better torch now, not the same
+    // one**: tallow-soaked, it burns an evening where grass burns two
+    // minutes, sheds the rain and goes on a wall (`types::TARRED`). The
+    // fat row used to be "the same torch" so the fibre row was never the
+    // wrong answer; the fibre row is now the cheap, quick answer, and the
+    // fat is the reason to render a carcass.
     Recipe {
         name: "fat torch",
         inputs: &[(BLOCK_STICK, 2), (BLOCK_FAT, 1)],
-        output: (BLOCK_TORCH, 2),
+        output: (BLOCK_TORCH | crate::types::TARRED, 2),
         station: Station::Hands,
         returns: &[],
         failure: 0.0,
@@ -1455,7 +1460,7 @@ pub const RECIPES: &[Recipe] = &[
     Recipe {
         name: "fat rewad",
         inputs: &[(BLOCK_TORCH_SPENT, 2), (BLOCK_FAT, 1)],
-        output: (BLOCK_TORCH, 2),
+        output: (BLOCK_TORCH | crate::types::TARRED, 2),
         station: Station::Hands,
         returns: &[],
         failure: 0.0,
@@ -3029,14 +3034,14 @@ pub const RECIPES: &[Recipe] = &[
     // Wax is what a torch was dipped in wherever there were bees, and it is
     // the one honest thing the comb of a hive does in a game with no candles
     // and no casting. The same rate as tallow -- one lump, two torches -- and
-    // the same torch: a wax torch that burned longer would make the fat row
-    // the wrong answer, and the choice here is meant to be *which animal*,
-    // the bear or the bees, not which wad is best. See `bees` for what the
-    // wax cost.
+    // the same tarred torch (`types::TARRED`): a wax torch that burned longer
+    // would make the fat row the wrong answer, and the choice here is meant
+    // to be *which animal*, the bear or the bees, not which wad is best. See
+    // `bees` for what the wax cost.
     Recipe {
         name: "wax torch",
         inputs: &[(BLOCK_STICK, 2), (crate::types::BLOCK_BEESWAX, 1)],
-        output: (BLOCK_TORCH, 2),
+        output: (BLOCK_TORCH | crate::types::TARRED, 2),
         station: Station::Hands,
         returns: &[],
         failure: 0.0,
@@ -3044,7 +3049,7 @@ pub const RECIPES: &[Recipe] = &[
     Recipe {
         name: "wax rewad",
         inputs: &[(BLOCK_TORCH_SPENT, 2), (crate::types::BLOCK_BEESWAX, 1)],
-        output: (BLOCK_TORCH, 2),
+        output: (BLOCK_TORCH | crate::types::TARRED, 2),
         station: Station::Hands,
         returns: &[],
         failure: 0.0,
@@ -4727,6 +4732,39 @@ pub const RECIPES: &[Recipe] = &[
         returns: &[],
         failure: 0.0,
     },
+    // ---- tarring a torch that is already made ----
+    //
+    // **A fibre torch worked over with what makes a wad last**: a lump of
+    // tallow for two, a lump of resin scored off a pine for one, a lump of
+    // tar for four. The rows above make tarred torches from bare sticks;
+    // these are for the player standing in a cave mouth with a stack of
+    // grass torches and a lump of fat, who should not have to unwind them
+    // first. A torch already tarred is refused (`refuses`): soaking it
+    // again would spend the fat for nothing.
+    Recipe {
+        name: "tallow dip",
+        inputs: &[(BLOCK_TORCH, 2), (BLOCK_FAT, 1)],
+        output: (BLOCK_TORCH | crate::types::TARRED, 2),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "resin torch",
+        inputs: &[(BLOCK_TORCH, 1), (BLOCK_RESIN, 1)],
+        output: (BLOCK_TORCH | crate::types::TARRED, 1),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
+    Recipe {
+        name: "pitch torch",
+        inputs: &[(BLOCK_TORCH, 4), (crate::types::BLOCK_TAR, 1)],
+        output: (BLOCK_TORCH | crate::types::TARRED, 4),
+        station: Station::Hands,
+        returns: &[],
+        failure: 0.0,
+    },
 ];
 
 // ---- retired rows ----
@@ -4925,6 +4963,12 @@ pub(crate) fn refuses(recipe: &Recipe, id: BlockId) -> bool {
     // those -- a pack with a wet hide and a dry one makes one coat, from the
     // dry one, and the menu says it is short of the other.
     if crate::wet::must_dry_first(id) {
+        return true;
+    }
+    // **A torch already tarred is not tarred again** (`types::TARRED`): the
+    // rows that soak a made torch take only the fibre ones, so a stack of
+    // each in the pack spends the fat on the one it improves.
+    if crate::types::is_tarred_torch(id) && crate::types::is_tarred_torch(recipe.output.0) {
         return true;
     }
     if block_kind(id) != BLOCK_JUG_WATER {
@@ -5138,6 +5182,14 @@ fn take_for(inventory: &mut Inventory, recipe: &Recipe, block: BlockId, amount: 
 /// The ingredient a recipe *works* rather than spends: the one of the same
 /// kind as what comes out. `None` for every row that makes something.
 pub fn worked_kind(recipe: &Recipe) -> Option<BlockId> {
+    // **Tarring a torch is not working one.** The rows that soak made
+    // torches ("tallow dip" and its kin) take two or four and make as many:
+    // read as a rework, they took one stack, handed back one torch and ate
+    // the rest. The torch is spent and made again with a soaked wad, which
+    // is a craft; the grass ones are told from the tarred by `refuses`.
+    if crate::types::is_tarred_torch(recipe.output.0) {
+        return None;
+    }
     let made = crate::types::block_kind(recipe.output.0);
     recipe
         .inputs
@@ -8431,6 +8483,37 @@ mod tests {
         assert!(smelt(&mut pack, named("birch charcoal"), crate::hearth::Kind::Campfire));
         assert_eq!(pack.count(BLOCK_COAL), 1);
         assert_eq!(pack.count(BLOCK_BIRCH_LOG), 0);
+    }
+
+    #[test]
+    fn fat_wax_resin_and_tar_make_a_tarred_torch_and_never_tar_one_twice() {
+        use crate::types::{is_tarred_torch, BLOCK_TAR, TARRED};
+        let mut pack = Inventory::new();
+        pack.add(BLOCK_STICK, 2);
+        pack.add(BLOCK_FAT, 1);
+        assert!(made(&mut pack, named("fat torch"), Heat::NONE));
+        assert_eq!(pack.count(BLOCK_TORCH), 2);
+        assert!(pack.slots().iter().flatten().all(|s| is_tarred_torch(s.block)), "tallow made a grass torch");
+        // A made grass torch soaked after the fact...
+        let mut pack = Inventory::new();
+        pack.add(BLOCK_TORCH, 1);
+        pack.add(BLOCK_RESIN, 1);
+        assert!(made(&mut pack, named("resin torch"), Heat::NONE));
+        assert_eq!(pack.block_in(0).map(is_tarred_torch), Some(true));
+        // ...and a tarred one is never soaked again: the tar goes on the
+        // grass torch beside it, or nowhere.
+        let mut pack = Inventory::new();
+        pack.add(BLOCK_TORCH | TARRED, 4);
+        pack.add(BLOCK_TAR, 1);
+        assert_eq!(possible_crafts(&pack, named("pitch torch")), 0, "tar was offered on torches already tarred");
+        pack.add(BLOCK_TORCH, 4);
+        assert!(made(&mut pack, named("pitch torch"), Heat::NONE));
+        let tarred: u32 = pack.slots().iter().flatten().filter(|s| is_tarred_torch(s.block)).map(|s| s.count).sum();
+        assert_eq!(tarred, 8, "the tar did not go on the grass torches");
+        // The cheap rows stay cheap and short.
+        for row in ["torch", "fungus torch", "rewad torch"] {
+            assert!(!is_tarred_torch(named(row).output.0), "{row} makes a tarred torch out of grass");
+        }
     }
 
     #[test]

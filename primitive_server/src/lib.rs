@@ -3959,7 +3959,25 @@ async fn tick_loop(ctx: Arc<Context>) {
                             // carried over -- see `types::TORCH_LIFE`.
                             let steps = (tick_duration.as_secs_f32() * 100.0) as u32;
                             let burn = state.inventory.burn_torch(slot, steps);
-                            (slot, burn == primitive_shared::inventory::TorchBurn::WentOut)
+                            // **The rain puts a torch out**, under an open
+                            // sky and never under a roof: `rained_on` is the
+                            // rain reaching this player, not merely falling.
+                            // A fibre wad drowns in a shower, a tarred one only
+                            // now and then in a storm (`types::torch_rain_chance`).
+                            // Rolled per tick on the clock and the player, so
+                            // it is the same storm on any host.
+                            let drowned = burn == primitive_shared::inventory::TorchBurn::Burning
+                                && state.ambient.rained_on
+                                && state.inventory.block_in(slot).is_some_and(|held| {
+                                    let storm = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather()
+                                        == primitive_shared::weather::Weather::Storm;
+                                    let chance = primitive_shared::types::torch_rain_chance(held, storm)
+                                        * tick_duration.as_secs_f32();
+                                    let seed = ctx.clock.tick() ^ (u64::from(handle.id)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                                    primitive_shared::injury::roll(seed) < chance
+                                })
+                                && state.inventory.put_out_torch(slot);
+                            (slot, burn == primitive_shared::inventory::TorchBurn::WentOut || drowned)
                         };
                         if went_out {
                             held_slot_changed(

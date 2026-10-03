@@ -97,6 +97,9 @@ pub const WET: BlockId = WOOD_HIGH_BIT;
 /// what it is smeared on a torch for -- and neither is the leaf handful (see
 /// the module note).
 pub fn gets_wet(id: BlockId) -> bool {
+    if sheds_water(id) {
+        return false;
+    }
     use crate::types::*;
     let kind = block_kind(id);
     crate::wood::is_log(kind)
@@ -132,6 +135,13 @@ pub fn gets_wet(id: BlockId) -> bool {
 #[inline]
 pub fn is_wet(id: BlockId) -> bool {
     id & WET != 0 && gets_wet(id)
+}
+
+/// A tarred torch's wad is soaked in fat, wax, resin or pitch, and sheds
+/// water as the fat on a lump of tallow does (`types::TARRED`).
+#[inline]
+fn sheds_water(id: BlockId) -> bool {
+    crate::types::is_tarred_torch(id)
 }
 
 /// The same thing, soaked. Anything that does not get wet comes back as it

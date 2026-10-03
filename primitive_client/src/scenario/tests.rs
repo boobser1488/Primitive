@@ -6397,7 +6397,21 @@ fn a_torch_put_on_a_wall_burns_there_and_comes_down_with_the_wall() {
     s.stand_at(feet_on(x0, z));
     let wall = (x0 + 2, GROUND + 2, z);
     s.build(&[((wall.0, GROUND + 1, wall.2), t::BLOCK_PLANKS), (wall, t::BLOCK_PLANKS)]);
+    // **A twist of grass does not go up** (`types::on_a_wall`): only a
+    // tarred wad lasts long enough to be worth a bracket. Tried, and then
+    // thrown away so the tarred one is the torch in the hand.
     s.give(t::BLOCK_TORCH_LIT, 1);
+    s.select(t::BLOCK_TORCH_LIT);
+    s.seconds(0.3);
+    s.look_at_face(wall, (-1, 0, 0));
+    s.use_aimed();
+    s.seconds(0.5);
+    assert!(s.block((wall.0 - 1, wall.1, wall.2)).is_some_and(t::is_air), "a grass torch went on the wall");
+    let slot = slot_of(&s, t::BLOCK_TORCH_LIT).expect("the grass torch left the hand");
+    s.look_at(DVec3::new(x0 as f64 - 4.0, GROUND as f64 + 1.2, z as f64 + 0.5));
+    s.send(ClientMessage::DropSlot { slot: slot as u8, whole_stack: true });
+    assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_TORCH_LIT) == 0), "the grass torch would not be thrown");
+    s.give(t::BLOCK_TORCH_LIT | t::TARRED, 1);
     s.select(t::BLOCK_TORCH_LIT);
     s.seconds(0.3);
 

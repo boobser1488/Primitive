@@ -2710,6 +2710,17 @@ fn tooltip(
             {
                 lines.push((line, tooltip_ink()));
             }
+            // ...and which wad a torch has, which the picture says only by a
+            // shade (`types::TARRED`): how long it burns and what it is for.
+            if let Some(block) = inventory.block_in(slot).filter(|&b| {
+                matches!(
+                    primitive_shared::types::block_kind(b),
+                    primitive_shared::types::BLOCK_TORCH | primitive_shared::types::BLOCK_TORCH_LIT
+                )
+            }) {
+                let line = if primitive_shared::types::is_tarred_torch(block) { Msg::TorchTarred } else { Msg::TorchFibre };
+                lines.push((language.text(line).to_string(), tooltip_dim()));
+            }
             lines
         }
         // A recipe cell shows what it makes; the tooltip is where what

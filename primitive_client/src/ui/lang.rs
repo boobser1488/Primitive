@@ -680,6 +680,10 @@ pub enum Msg {
     ChanceLuck,
     ChanceUnlikely,
     DetailedNumbers,
+    /// The line under a torch in the pack: which wad it has. See
+    /// `types::TARRED`.
+    TorchFibre,
+    TorchTarred,
     VitalHealth,
     VitalHunger,
     VitalThirst,
@@ -1750,6 +1754,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ChanceLuck, en: "down to luck", simple: "may fail", ru: "как повезёт", pl: "jak szczęście dopisze" },
     Line { msg: Msg::ChanceUnlikely, en: "unlikely", simple: "likely fails", ru: "вряд ли", pl: "raczej nie wyjdzie" },
     Line { msg: Msg::DetailedNumbers, en: "DETAILED NUMBERS", simple: "SHOW NUMBERS", ru: "ПОДРОБНЫЕ ЦИФРЫ", pl: "DOKŁADNE LICZBY" },
+    Line { msg: Msg::TorchFibre, en: "a twist of grass: two minutes, dim, drowns in rain", simple: "grass wad: burns a short time, rain puts it out", ru: "пучок травы: пара минут, тускло, гаснет под дождём", pl: "wiecheć trawy: dwie minuty, słabo, gaśnie w deszczu" },
+    Line { msg: Msg::TorchTarred, en: "tarred: burns an evening, sheds rain, hangs on a wall", simple: "fat or tar wad: burns long, can go on a wall", ru: "просмолён: горит весь вечер, не боится дождя, вешается на стену", pl: "smołowana: płonie cały wieczór, nie boi się deszczu, wisi na ścianie" },
     Line { msg: Msg::VitalHealth,  en: "health",       simple: "how hurt",   ru: "здоровье", pl: "zdrowie" },
     Line { msg: Msg::VitalHunger,  en: "food",         simple: "how full",   ru: "еда", pl: "jedzenie" },
     // **The same gauge is called the same thing here as it is beside

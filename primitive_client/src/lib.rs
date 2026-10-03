@@ -4621,10 +4621,9 @@ fn frame_params(
             static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             *ON.get_or_init(|| std::env::var("PRIMITIVE_SPECKS").is_ok())
         },
-        carried_light: held
-            .filter(|&block| primitive_shared::types::is_lit_torch(block))
-            .map(|block| f32::from(primitive_shared::blocks::definition(block).emission))
-            .unwrap_or(0.0),
+        // A tarred torch at full strength, a twist of fibre dimmer
+        // (`types::carried_light`).
+        carried_light: held.map_or(0.0, |block| f32::from(primitive_shared::types::carried_light(block))),
         block_light_boost: settings.block_light_boost,
         ao_strength: settings.ambient_occlusion,
         fog_enabled: fog.enabled,
