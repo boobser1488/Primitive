@@ -1352,6 +1352,40 @@ async fn read_loop(
                         }
                     }
                 };
+                // **The owner's rules are asked last, and before anything is
+                // spent** (`game::rules`' note): after every question of the
+                // game's own above -- so a rule's reason is never shown for
+                // what was really the anticheat or a bed with no room -- and
+                // before the tool's wear or the block out of the pack, so a
+                // refusal costs nothing. Told the way the refusals above are:
+                // the reason in the banner, and the cell as it really is, so
+                // the client's predicted break or placement is put back.
+                let refused = if block_id == BLOCK_AIR {
+                    match was.filter(|&b| b != BLOCK_AIR) {
+                        Some(target) => {
+                            let held = {
+                                let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                                state.inventory.block_in(state.selected_slot)
+                            };
+                            crate::game::rules::may_break(&ctx, &handle, (global_x, global_y, global_z), target, held)
+                        }
+                        None => None,
+                    }
+                } else {
+                    crate::game::rules::may_place(&ctx, &handle, (global_x, global_y, global_z), block_id)
+                };
+                if let Some(why) = refused {
+                    crate::game::rules::tell_refused(&handle, &why);
+                    if let Some(actual) = was {
+                        handle.send(ServerMessage::BlockUpdate(BlockChange {
+                            global_x,
+                            global_y,
+                            global_z,
+                            block_id: actual,
+                        }));
+                    }
+                    continue;
+                }
                 // The wear field of whatever a placement spends. Zero for
                 // every placeable block but one: a jug keeps what has been
                 // poured into it there (`inventory::jug_contents`), and a
@@ -1852,6 +1886,12 @@ async fn read_loop(
                     }
                     continue;
                 }
+                // The cell the feet left and the one they came into, when
+                // they differ: the owner's `player_moved_cell`, heard below
+                // with the lock let go. Compared here, inside the lock that
+                // already has both positions, so it costs two floors a
+                // transform and nothing at all to a server with no rule.
+                let mut stepped = None;
                 let verdict = {
                     let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                     // A body on the ground is judged as a crawl
@@ -1866,6 +1906,11 @@ async fn read_loop(
                         // A world position is a client saying its feet are
                         // not on a raft's deck any more.
                         state.aboard = None;
+                        let floor = |p: (f64, f64, f64)| (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32);
+                        let (from, to) = (floor(state.position), floor((x, y, z)));
+                        if from != to {
+                            stepped = Some((from, to));
+                        }
                         state.position = (x, y, z);
                         // ...and when it was true, for everybody else's
                         // playback of the walk (`players::Moved`).
@@ -1979,6 +2024,9 @@ async fn read_loop(
                         crate::logic::seals::tipped_by_a_fall(&ctx, &handle);
                     }
                     crate::report_vitals(&ctx, &handle, outcome);
+                }
+                if let Some((from, to)) = stepped {
+                    crate::game::rules::moved_cell(&ctx, &handle, from, to);
                 }
 
                 match verdict {
@@ -2225,7 +2273,7 @@ async fn read_loop(
                 // that shattered its flint ran, and `craft_for` has
                 // already said so -- "cannot make that" on top of it
                 // would be two messages for one blow, and the wrong one.
-                if crafts.ran() == 0 {
+                if crafts.ran() == 0 && !crafts.told {
                     handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::CannotMakeThat });
                 }
             }
@@ -2789,6 +2837,17 @@ fn dig_one_slice(
             global_z,
             block_id: target,
         }));
+        return;
+    }
+    // **The owner's rules, on every slice and not only the first** -- unlike
+    // the plugin above. A protection plugin's answer is about the cell and
+    // cannot change half way through it; a rule's is as often about what is
+    // in the hand ("stone only with a pick"), and a rule asked once would
+    // let a hand take three quarters off a block before it was ever asked
+    // again at the last. After every check of the game's, before the write.
+    if let Some(why) = crate::game::rules::may_break(ctx, handle, at, target, held) {
+        crate::game::rules::tell_refused(handle, &why);
+        handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: target }));
         return;
     }
     if !ctx.world.set_block(global_x, global_y, global_z, next) {

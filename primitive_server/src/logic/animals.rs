@@ -3314,6 +3314,57 @@ impl Animals {
         true
     }
 
+    /// Puts one somewhere else, standing still -- for the owner's rules
+    /// (`game::Animal::teleport`).
+    ///
+    /// **Its way of moving is stopped with it.** A deer put down mid-bolt
+    /// with its old velocity would slide out of the place it was put in the
+    /// first tick, and one put down mid-charge would charge at where the
+    /// player *used* to be from somewhere it never ran from.
+    pub fn teleport(&mut self, id: EntityId, to: (f64, f64, f64)) -> bool {
+        let Some(animal) = self.animals.iter_mut().find(|a| a.id == id) else {
+            return false;
+        };
+        animal.position = to;
+        animal.velocity = (0.0, 0.0, 0.0);
+        animal.charge_at = None;
+        true
+    }
+
+    /// Makes one bolt away from `from`, as a wolf's bite does
+    /// (`settle_bites`): running, facing away, and remembering the place as
+    /// a reason to graze elsewhere. For the owner's rules ("a fire lit
+    /// scares the animals near it", `game::Animal::flee_from`).
+    ///
+    /// **Not for an animal that fights.** A boar is not frightened off by a
+    /// rule any more than by a spear while it is still standing (`strike`);
+    /// a scare that turned it would be a way to make the one animal that
+    /// stands its ground run, and the rule would read as working on
+    /// everything when it only ever worked on prey. Answers whether it ran.
+    pub fn scare(&mut self, id: EntityId, from: (f32, f32, f32)) -> bool {
+        let Some(animal) = self.animals.iter_mut().find(|a| a.id == id) else {
+            return false;
+        };
+        if animal.fights() {
+            return false;
+        }
+        let (ax, az) = (animal.at().0 - from.0, animal.at().2 - from.2);
+        if ax != 0.0 || az != 0.0 {
+            animal.wants_yaw = az.atan2(ax);
+            animal.yaw = animal.wants_yaw;
+        }
+        animal.mind = Mind::Flee;
+        animal.next_thought = FLEE_SECONDS;
+        animal.remember_danger((from.0, from.2));
+        true
+    }
+
+    /// Whether one is running from something, for a test of `scare`.
+    #[cfg(test)]
+    pub(crate) fn is_fleeing(&self, id: EntityId) -> bool {
+        self.animals.iter().any(|a| a.id == id && a.mind == Mind::Flee)
+    }
+
     /// Everything within `radius` of a point.
     pub fn within(&self, of: (f32, f32, f32), radius: f32) -> Vec<EntityId> {
         let squared = radius * radius;

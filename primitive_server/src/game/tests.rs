@@ -388,3 +388,428 @@ fn a_console_command_run_by_a_rule_answers_as_the_console() {
     assert!(f.g().weather().is_raining());
     let _ = f.g().tick();
 }
+
+// ------------------------------------------------------------ rules that say no
+
+/// The banner lines (`ServerMessage::Error`) sent to the player since the
+/// last call: where a refusal's words go.
+fn refusals(f: &mut Fixture) -> Vec<String> {
+    f.heard()
+        .into_iter()
+        .filter_map(|m| match m {
+            ServerMessage::Error(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_first_rule_to_refuse_is_the_answer_and_the_ones_after_it_are_not_asked() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let f = fixture();
+    let asked = Arc::new(AtomicU32::new(0));
+    let after = Arc::clone(&asked);
+    rules::install(
+        &f.ctx,
+        On::with(move |on| {
+            on.before_place(|_, _| allow());
+            on.before_place(|_, e| if e.block.is("torch") { refuse("no torches") } else { allow() });
+            let after = Arc::clone(&after);
+            on.before_place(move |_, _| {
+                after.fetch_add(1, Ordering::Relaxed);
+                refuse("the third")
+            });
+        }),
+    );
+    let at = (4, f.ground + 1, 4);
+    assert_eq!(rules::may_place(&f.ctx, &f.handle, at, BLOCK_TORCH).as_deref(), Some("no torches"));
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "a rule after the refusal was asked");
+    assert_eq!(rules::may_place(&f.ctx, &f.handle, at, BLOCK_PLANKS).as_deref(), Some("the third"));
+    rules::install(
+        &f.ctx,
+        On::with(|on| {
+            on.before_place(|_, _| refuse("   "));
+        }),
+    );
+    let blank = rules::may_place(&f.ctx, &f.handle, at, BLOCK_PLANKS);
+    assert!(blank.is_some_and(|why| !why.trim().is_empty()), "an empty reason was a refusal nobody could read");
+    rules::install(&f.ctx, On::new());
+    assert_eq!(rules::may_place(&f.ctx, &f.handle, at, BLOCK_TORCH), None, "the game as it ships refused something");
+}
+
+#[test]
+fn a_craft_a_rule_refuses_spends_nothing_and_the_player_is_told_the_rules_reason_and_not_the_games() {
+    let mut f = fixture();
+    let index = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == "planks").expect("planks");
+    f.player().give("log", 1);
+    rules::install(
+        &f.ctx,
+        On::with(|on| {
+            on.before_craft(|_, e| if e.recipe == "planks" { refuse("Доски — только на верстаке") } else { allow() });
+        }),
+    );
+    f.heard();
+    let crafts = crate::craft_for(&f.ctx, &f.handle, index, 1);
+    assert_eq!((crafts.made, crafts.told), (0, true));
+    assert_eq!(f.player().count("log"), 1, "a refused craft spent its log");
+    assert_eq!(refusals(&mut f), vec!["Доски — только на верстаке".to_string()]);
+}
+
+#[test]
+fn a_craft_that_went_through_is_heard_with_everything_that_came_out() {
+    let f = fixture();
+    let index = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == "planks").expect("planks");
+    f.player().give("log", 2);
+    let made = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&made);
+    rules::install(
+        &f.ctx,
+        On::with(move |on| {
+            let seen = Arc::clone(&seen);
+            on.crafted(move |_, e| seen.lock().unwrap().push((e.recipe, e.output.name(), e.count)));
+        }),
+    );
+    let crafts = crate::craft_for(&f.ctx, &f.handle, index, 2);
+    assert_eq!(crafts.made, 2);
+    assert_eq!(*made.lock().unwrap(), vec![("planks", "planks", 8)]);
+}
+
+#[test]
+fn a_recipe_switched_off_is_refused_with_its_words_and_switched_on_is_made_again() {
+    let mut f = fixture();
+    let index = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == "planks").expect("planks");
+    f.player().give("log", 1);
+    let ctx = Arc::clone(&f.ctx);
+    let g = G::new(&ctx);
+    let planks = g.recipes().get("planks").expect("planks");
+    assert_eq!(planks.inputs(), vec![("log", 1)]);
+    assert_eq!(planks.output(), ("planks", 4));
+    assert_eq!(planks.station(), "hands");
+    assert!(g.recipes().making("planks").iter().any(|r| r.name() == "planks"));
+    assert!(g.recipes().get("plonks").is_none());
+
+    assert!(g.recipes().disable("Planks", "Пока нельзя"));
+    assert!(!g.recipes().is_enabled("planks"));
+    f.heard();
+    assert_eq!(crate::craft_for(&f.ctx, &f.handle, index, 1).made, 0);
+    assert_eq!(refusals(&mut f), vec!["Пока нельзя".to_string()]);
+    assert!(g.recipes().enable("planks"));
+    assert!(g.recipes().is_enabled("planks"));
+    assert_eq!(crate::craft_for(&f.ctx, &f.handle, index, 1).made, 1, "switched back on and still refused");
+    assert!(!g.recipes().disable("plonks", "x"), "a recipe nobody knows was switched off");
+}
+
+#[test]
+fn food_a_rule_refuses_stays_in_the_pack_and_the_player_is_told_why() {
+    let mut f = fixture();
+    rules::install(
+        &f.ctx,
+        On::with(|on| {
+            on.before_eat(|_, e| if e.food.is("bread") { refuse("Хлеб — на праздник") } else { allow() });
+        }),
+    );
+    f.handle.state.lock().unwrap().vitals.set_nourishment(0.0);
+    f.player().give("bread", 1);
+    let slot = f.player().inventory().slots().iter().position(|s| s.is_some_and(|(b, _)| b.is("bread"))).unwrap();
+    f.heard();
+    assert!(!crate::eat_from_slot(&f.ctx, &f.handle, slot), "refused bread was eaten");
+    assert_eq!(f.player().count("bread"), 1);
+    assert_eq!(refusals(&mut f), vec!["Хлеб — на праздник".to_string()]);
+}
+
+#[test]
+fn a_blow_a_rule_refuses_leaves_the_animal_whole_and_one_it_allows_is_heard_landing() {
+    let mut f = fixture();
+    let ctx = Arc::clone(&f.ctx);
+    let g = G::new(&ctx);
+    let sheep = g.animals().spawn("sheep", (5.5, f64::from(f.ground + 1), 4.5)).expect("no room for a sheep");
+    let full = sheep.health().expect("alive");
+    rules::install(
+        &f.ctx,
+        On::with(|on| {
+            on.before_attack(|_, e| match &e.target {
+                Target::Animal(a) if a.is("sheep") => refuse("Овец не бьют"),
+                _ => allow(),
+            });
+        }),
+    );
+    f.heard();
+    crate::attack_animal(&f.ctx, &f.handle, sheep.id(), None);
+    assert_eq!(sheep.health(), Some(full), "a refused blow landed");
+    assert_eq!(refusals(&mut f), vec!["Овец не бьют".to_string()]);
+
+    let hurt = Arc::new(std::sync::Mutex::new(None));
+    let seen = Arc::clone(&hurt);
+    rules::install(
+        &f.ctx,
+        On::with(move |on| {
+            let seen = Arc::clone(&seen);
+            on.animal_hurt(move |_, e| *seen.lock().unwrap() = Some((e.animal.kind(), e.by.is_some(), e.damage > 0.0)));
+        }),
+    );
+    f.handle.state.lock().unwrap().last_swing = None;
+    crate::attack_animal(&f.ctx, &f.handle, sheep.id(), None);
+    assert!(sheep.health().is_none_or(|h| h < full), "the allowed blow did not land");
+    assert_eq!(*hurt.lock().unwrap(), Some(("sheep", true, true)));
+}
+
+// ------------------------------------------------------------ the newer events
+
+#[test]
+fn getting_out_of_a_bed_is_waking_and_getting_off_a_stool_is_not() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let f = fixture();
+    let woke = Arc::new(AtomicU32::new(0));
+    let seen = Arc::clone(&woke);
+    rules::install(
+        &f.ctx,
+        On::with(move |on| {
+            let seen = Arc::clone(&seen);
+            on.woke(move |_, _| {
+                seen.fetch_add(1, Ordering::Relaxed);
+            });
+        }),
+    );
+    f.handle.state.lock().unwrap().sitting_on = Some((4, f.ground + 1, 4));
+    crate::stand_up(&f.ctx, &f.handle, None);
+    assert_eq!(woke.load(Ordering::Relaxed), 0, "getting off a stool was waking");
+    f.handle.state.lock().unwrap().sleeping_in = Some((4, f.ground + 1, 4));
+    crate::stand_up(&f.ctx, &f.handle, None);
+    assert_eq!(woke.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn the_season_turning_is_heard_once_on_the_once_a_second_beat_and_not_on_the_first_look() {
+    let f = fixture();
+    let turned = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&turned);
+    rules::install(
+        &f.ctx,
+        On::with(move |on| {
+            let seen = Arc::clone(&seen);
+            on.season_changed(move |_, e| seen.lock().unwrap().push((e.was, e.season)));
+        }),
+    );
+    let tick = || crate::fire_plugin_hook(&f.ctx, "on_tick", vec![crate::plugins::Value::Int(20)], None);
+    f.ctx.clock.set_world_days(0.0);
+    let first = primitive_shared::season::Season::at(0.0);
+    tick();
+    tick();
+    assert!(turned.lock().unwrap().is_empty(), "a season was announced that did not turn");
+    let later = (1..2000)
+        .map(|d| d as f32 * 0.5)
+        .find(|&d| primitive_shared::season::Season::at(d) != first)
+        .expect("the seasons never turn");
+    f.ctx.clock.set_world_days(later);
+    tick();
+    tick();
+    let next = primitive_shared::season::Season::at(later);
+    assert_eq!(*turned.lock().unwrap(), vec![(first.name(), next.name())]);
+}
+
+#[test]
+fn every_newer_event_point_reaches_its_rules() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let f = fixture();
+    let heard = Arc::new(AtomicU32::new(0));
+    let h = Arc::clone(&heard);
+    rules::install(
+        &f.ctx,
+        On::with(move |on| {
+            let bit = |n: u32| {
+                let h = Arc::clone(&h);
+                move || {
+                    h.fetch_or(1 << n, Ordering::Relaxed);
+                }
+            };
+            let b = bit(0);
+            on.player_moved_cell(move |_, e| {
+                assert_ne!(e.from, e.to);
+                b()
+            });
+            let b = bit(1);
+            on.slept(move |_, _| b());
+            let b = bit(2);
+            on.fire_lit(move |_, e| {
+                assert!(e.player.is_some());
+                b()
+            });
+            let b = bit(3);
+            on.animal_hurt(move |_, e| {
+                assert!(e.killed && e.by.is_none());
+                b()
+            });
+        }),
+    );
+    rules::moved_cell(&f.ctx, &f.handle, (0, 0, 0), (1, 0, 0));
+    rules::slept(&f.ctx, &f.handle, (4, f.ground + 1, 4));
+    rules::fire_lit(&f.ctx, Some(&f.handle), (4, f.ground + 1, 4));
+    let ctx = Arc::clone(&f.ctx);
+    let deer = G::new(&ctx).animals().spawn("deer", (6.5, f64::from(f.ground + 1), 6.5)).expect("no room for a deer");
+    deer.kill();
+    assert_eq!(heard.load(Ordering::Relaxed), 0b1111, "{:04b}", heard.load(Ordering::Relaxed));
+}
+
+// ------------------------------------------------------------ animals, plants, fire
+
+#[test]
+fn an_animal_is_found_asked_about_moved_tamed_hurt_and_killed_by_its_handle() {
+    let f = fixture();
+    let ctx = Arc::clone(&f.ctx);
+    let g = G::new(&ctx);
+    let feet = f64::from(f.ground + 1);
+    let sheep = g.animals().spawn("sheep", (5.5, feet, 5.5)).expect("no room for a sheep");
+    assert!(g.animals().spawn("dragon", (5.5, feet, 5.5)).is_none());
+    assert_eq!(sheep.kind(), "sheep");
+    assert!(sheep.is("Sheep") && !sheep.is("deer"));
+    assert!(g.animals().all().iter().any(|a| a.id() == sheep.id()));
+    assert!(g.animals().near((5, f.ground + 1, 5), 3.0).iter().any(|a| a.id() == sheep.id()));
+    assert!(g.animals().near((60, f.ground + 1, 60), 3.0).is_empty());
+    assert_eq!(g.animals().get(sheep.id()).map(|a| a.id()), Some(sheep.id()));
+    assert!(g.animals().count() >= 1);
+
+    assert!(sheep.teleport((8.5, feet, 2.5)));
+    let at = sheep.pos().expect("alive");
+    assert!((at.x - 8.5).abs() < 0.01 && (at.z - 2.5).abs() < 0.01, "{at:?}");
+
+    assert!(!sheep.is_tame());
+    assert!(sheep.tame());
+    assert!(sheep.is_tame());
+
+    let full = sheep.health().expect("alive");
+    sheep.hurt(1.0);
+    assert!(sheep.health().expect("alive") < full);
+    sheep.heal(100.0);
+    assert_eq!(sheep.health(), Some(full), "a heal went past the species' health");
+    sheep.kill();
+    assert!(!sheep.is_alive());
+    assert!(sheep.pos().is_none() && !sheep.teleport((0, 80, 0)) && !sheep.tame());
+}
+
+#[test]
+fn a_frightened_sheep_runs_and_a_frightened_boar_stands() {
+    let f = fixture();
+    let ctx = Arc::clone(&f.ctx);
+    let g = G::new(&ctx);
+    let feet = f64::from(f.ground + 1);
+    let sheep = g.animals().spawn("sheep", (5.5, feet, 5.5)).expect("no room for a sheep");
+    let boar = g.animals().spawn("boar", (2.5, feet, 2.5)).expect("no room for a boar");
+    assert!(sheep.flee_from((4, f.ground + 1, 4)));
+    assert!(f.ctx.animals.lock().unwrap().is_fleeing(sheep.id()));
+    assert!(!boar.flee_from((4, f.ground + 1, 4)), "a boar was frightened off by a rule");
+}
+
+#[test]
+fn a_crop_is_staged_grown_set_and_harvested_through_the_world() {
+    let f = fixture();
+    let ctx = Arc::clone(&f.ctx);
+    let g = G::new(&ctx);
+    let (x, y, z) = (6, f.ground + 1, 3);
+    assert!(g.world().set_block(x, y - 1, z, "farmland"));
+    assert!(g.world().set_block(x, y, z, "seeds"));
+    let plants = g.plants();
+    assert_eq!(plants.stage(x, y, z), Some(Stage { now: 0, of: 2 }));
+    assert!(plants.grow(x, y, z));
+    assert!(g.world().block(x, y, z).is("wheat"));
+    assert_eq!(plants.stage(x, y, z), Some(Stage { now: 1, of: 2 }));
+    assert!(!plants.harvest(x, y, z), "green wheat was harvested");
+    assert!(plants.set_stage(x, y, z, 2));
+    assert!(plants.stage(x, y, z).is_some_and(Stage::is_ripe));
+    assert!(!plants.grow(x, y, z), "ripe wheat grew");
+    assert!(plants.set_stage(x, y, z, 0));
+    assert!(g.world().block(x, y, z).is("seeds"), "set back to the start and it was {}", g.world().block(x, y, z).name());
+    assert!(plants.set_stage(x, y, z, 2));
+    let lying = f.ctx.items.lock().unwrap().iter().count();
+    assert!(plants.harvest(x, y, z));
+    assert!(!g.world().block(x, y, z).is("wheat_ripe"), "the harvest left the ripe wheat standing");
+    assert!(f.ctx.items.lock().unwrap().iter().count() > lying, "a harvest dropped nothing");
+    assert_eq!(plants.stage(x, y - 1, z), None, "farmland grows");
+}
+
+#[test]
+fn a_campfire_is_lit_and_put_out_through_the_fires_and_announced() {
+    let mut f = fixture();
+    let ctx = Arc::clone(&f.ctx);
+    let g = G::new(&ctx);
+    let at = (5, f.ground + 1, 6);
+    f.ctx.registry.subscribe(f.handle.id, ChunkPos::from_global(at.0, at.2).0);
+    assert!(g.world().set_block(at.0, at.1, at.2, "campfire"));
+    let fire = g.fire();
+    assert!(!fire.is_burning(at.0, at.1, at.2));
+    assert!(!fire.put_out(at.0, at.1, at.2), "a cold fire was put out");
+    f.heard();
+    assert!(fire.light(at.0, at.1, at.2));
+    assert!(fire.is_burning(at.0, at.1, at.2));
+    assert!(!fire.light(at.0, at.1, at.2), "a burning fire was lit again");
+    let shown = f.heard().iter().any(|m| matches!(m, ServerMessage::BlockUpdate(c) if block_kind(c.block_id) == BLOCK_CAMPFIRE_LIT));
+    assert!(shown, "the lit fire was never shown");
+    assert!(fire.put_out(at.0, at.1, at.2));
+    assert!(!fire.is_burning(at.0, at.1, at.2));
+    assert!(g.world().block(at.0, at.1, at.2).is("campfire"));
+    assert!(!fire.light(at.0, at.1 + 3, at.2), "air was lit");
+}
+
+// ------------------------------------------------------------ items, pack, body
+
+#[test]
+fn an_item_is_read_from_the_tables_the_game_decides_by() {
+    let f = fixture();
+    let items = f.g().items();
+    let stone = items.get("stone").expect("stone");
+    assert_eq!(stone.weight(), block_weight(BLOCK_STONE));
+    assert!(stone.weight() > 0.0 && !stone.is_food() && stone.food_value().is_none() && !stone.is_tool());
+    assert_eq!(stone.tier(), "hand");
+    assert_eq!(stone.name(), "stone");
+    assert!(!stone.name_en().is_empty());
+    let bread = items.get("bread").expect("bread");
+    assert!(bread.is_food() && bread.food_value().is_some_and(|v| v > 0.0));
+    let pick = items.get("copper_pickaxe").expect("copper pickaxe");
+    assert!(pick.is_tool() && pick.is_pickaxe() && !pick.is_axe());
+    assert_eq!(pick.tier(), "copper");
+    assert!(pick.durability().is_some_and(|d| d > 0));
+    assert_eq!(pick.stack(), 1);
+    assert!(items.get("copper_axe").is_some_and(|a| a.is_axe()));
+    assert!(items.get("bred").is_none());
+}
+
+#[test]
+fn the_pack_and_the_clothes_are_read_as_they_are_when_asked() {
+    let f = fixture();
+    let p = f.player();
+    assert_eq!(p.inventory().first_empty(), Some(0));
+    p.give("flint", 3);
+    let pack = p.inventory();
+    assert_eq!(pack.count("flint"), 3);
+    assert_eq!(pack.first_empty(), Some(1));
+    assert_eq!(pack.hotbar().len(), primitive_shared::inventory::HOTBAR_SLOTS);
+    assert_eq!(pack.selected(), 0);
+    assert!(matches!(pack.slots()[0], Some((b, 3)) if b.is("flint")));
+    let worn = p.equipment();
+    assert!(worn.worn("chest").is_air() && worn.worn("nose").is_air());
+    assert_eq!(worn.all().len(), 5);
+    assert!(!worn.wears("flint"));
+}
+
+#[test]
+fn the_body_is_set_within_its_limits_and_the_client_is_sent_the_gauge() {
+    let mut f = fixture();
+    let body = f.player().body();
+    f.heard();
+    body.set_hunger(0.5);
+    assert!((body.hunger() - 0.5).abs() < 0.01, "{}", body.hunger());
+    let fed = f.heard().iter().any(|m| matches!(m, ServerMessage::Nourishment { .. }));
+    assert!(fed, "the stomach changed and the client was not told");
+    body.set_thirst(2.0);
+    assert!((body.thirst() - 1.0).abs() < 0.01, "thirst past the end of the bar: {}", body.thirst());
+    body.set_temperature(30.0);
+    assert!((body.temperature() - 30.0).abs() < 0.01);
+    body.set_wetness(0.75);
+    assert!((body.wetness() - 0.75).abs() < 0.01);
+    assert!((body.temperature() - 30.0).abs() < 0.01, "wetting the body changed its warmth");
+    body.set_fatigue(0.25);
+    assert!((body.fatigue() - 0.25).abs() < 0.01);
+    let told = f.heard().iter().any(|m| matches!(m, ServerMessage::Body { .. }));
+    assert!(told, "the body changed and the client was not told");
+    body.set_hunger(f32::NAN);
+    assert!((body.hunger() - 0.5).abs() < 0.01, "a hunger that was not a number was taken");
+}

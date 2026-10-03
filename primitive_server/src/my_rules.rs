@@ -32,9 +32,9 @@
 //! кладётся в рюкзак и отправляется клиенту, поставленный блок видят все,
 //! удар проходит через броню. Подробнее — в начале `game/mod.rs`.
 
-use crate::game::On;
+use crate::game::{allow, refuse, On};
 
-/// Включить пять примеров ниже. **Выключено**: игра не меняется, пока
+/// Включить восемь примеров ниже. **Выключено**: игра не меняется, пока
 /// владелец сам этого не захочет.
 pub const EXAMPLES: bool = false;
 
@@ -49,6 +49,9 @@ pub fn rules(on: &mut On) {
         cold_rain_at_night(on);
         extra_wool_from_sheep(on);
         bread_heals(on);
+        stone_needs_a_pickaxe(on);
+        night_berries_are_poison(on);
+        campfire_scares_animals(on);
     }
 }
 
@@ -112,6 +115,44 @@ pub fn bread_heals(on: &mut On) {
     });
 }
 
+/// Камень руками не взять: и скалу, и булыжник ломают только киркой.
+///
+/// `before_break` спрашивают **до** того, как блок сломан: ответ
+/// `refuse("...")` — блок остаётся на месте, а игрок видит причину.
+pub fn stone_needs_a_pickaxe(on: &mut On) {
+    on.before_break(|g, e| {
+        let rock = e.block.is("stone") || e.block.is("cobblestone");
+        // `e.holding` — что в руке; пустая рука — это воздух, не кирка.
+        let pick = g.items().get(e.holding).is_some_and(|item| item.is_pickaxe());
+        if rock && !pick {
+            return refuse("Камень руками не взять — нужна кирка.");
+        }
+        allow()
+    });
+}
+
+/// Ягоды, съеденные ночью, — отрава: немного ранят и сушат горло.
+pub fn night_berries_are_poison(on: &mut On) {
+    on.ate(|g, e| {
+        if e.food.is("berries") && g.time().is_night() {
+            e.player.hurt(1.0, "was poisoned by berries picked in the dark");
+            let body = e.player.body();
+            body.set_thirst(body.thirst() + 0.2); // жажда 0..1, больше — хуже
+            e.player.tell("В темноте не разобрать ягод — эти были ядовитые.");
+        }
+    });
+}
+
+/// Разожжённый костёр пугает зверей вокруг: все, кто ближе 12 блоков,
+/// убегают от огня (кабан и волк — нет, они не из пугливых).
+pub fn campfire_scares_animals(on: &mut On) {
+    on.fire_lit(|g, e| {
+        for animal in g.animals().near(e.at, 12.0) {
+            animal.flee_from(e.at);
+        }
+    });
+}
+
 // ---------------------------------------------------------------------
 // Проверки: каждый пример включается сам по себе на настоящем сервере и
 // проходит через тот же путь, что и в игре. Запуск:
@@ -141,9 +182,69 @@ mod tests {
             cold_rain_at_night(on);
             extra_wool_from_sheep(on);
             bread_heals(on);
+            stone_needs_a_pickaxe(on);
+            night_berries_are_poison(on);
+            campfire_scares_animals(on);
         });
         assert!(!all.is_empty());
     }
+
+    #[test]
+    fn with_the_pickaxe_rule_rock_is_refused_to_a_bare_hand_and_allowed_to_a_pick() {
+        let f = fixture();
+        crate::game::rules::install(&f.ctx, On::with(stone_needs_a_pickaxe));
+        let at = (4, f.ground, 4);
+        let by_hand = crate::game::rules::may_break(&f.ctx, &f.handle, at, BLOCK_COBBLESTONE, None);
+        assert_eq!(by_hand.as_deref(), Some("Камень руками не взять — нужна кирка."));
+        let with_a_pick = crate::game::rules::may_break(&f.ctx, &f.handle, at, BLOCK_STONE, Some(BLOCK_COPPER_PICKAXE));
+        assert_eq!(with_a_pick, None, "a pick was refused");
+        let dirt = crate::game::rules::may_break(&f.ctx, &f.handle, at, BLOCK_DIRT, None);
+        assert_eq!(dirt, None, "the rule refused something that is not rock");
+    }
+
+    #[test]
+    fn with_the_berry_rule_berries_eaten_at_night_hurt_and_parch_and_by_day_they_do_not() {
+        let mut f = fixture();
+        crate::game::rules::install(&f.ctx, On::with(night_berries_are_poison));
+        let ctx = std::sync::Arc::clone(&f.ctx);
+        let g = crate::game::G::new(&ctx);
+        let p = f.player();
+        let eat_berries = |f: &crate::game::tests::Fixture| {
+            f.handle.state.lock().unwrap().vitals.set_nourishment(0.0);
+            p.give("berries", 1);
+            let slot = f.handle.state.lock().unwrap().inventory.slots().iter().position(|s| s.is_some_and(|s| s.block == BLOCK_BERRIES)).unwrap();
+            assert!(crate::eat_from_slot(&f.ctx, &f.handle, slot), "the berries were not eaten");
+        };
+        g.time().set_hour(12.0);
+        let (health, thirst) = (p.health(), p.body().thirst());
+        eat_berries(&f);
+        assert!(p.health() >= health - 0.01, "berries by day hurt");
+        assert!((p.body().thirst() - thirst).abs() < 0.05, "berries by day parched");
+
+        g.time().set_hour(1.0);
+        f.told();
+        let (health, thirst) = (p.health(), p.body().thirst());
+        eat_berries(&f);
+        assert!(p.health() < health, "berries at night did not hurt");
+        assert!(p.body().thirst() > thirst + 0.1, "berries at night did not parch: {thirst} -> {}", p.body().thirst());
+        assert!(f.told().iter().any(|t| t.contains("ядовит")));
+    }
+
+    #[test]
+    fn with_the_campfire_rule_a_fire_lit_sends_the_sheep_near_it_running_and_leaves_the_far_ones() {
+        let f = fixture();
+        crate::game::rules::install(&f.ctx, On::with(campfire_scares_animals));
+        let ctx = std::sync::Arc::clone(&f.ctx);
+        let g = crate::game::G::new(&ctx);
+        let fire = (4, f.ground + 1, 4);
+        assert!(g.world().set_block(fire.0, fire.1, fire.2, "campfire"));
+        let near = g.animals().spawn("sheep", (7.5, f64::from(f.ground + 1), 4.5)).expect("no room for a sheep");
+        let far = g.animals().spawn("sheep", (40.5, f64::from(f.ground + 1), 40.5)).expect("no room for a sheep");
+        assert!(g.fire().light(fire.0, fire.1, fire.2), "the campfire would not light");
+        assert!(f.ctx.animals.lock().unwrap().is_fleeing(near.id()), "the sheep beside the fire did not run");
+        assert!(!f.ctx.animals.lock().unwrap().is_fleeing(far.id()), "a sheep forty blocks off ran from the fire");
+    }
+
 
     #[test]
     fn with_the_pebble_rule_a_broken_stone_drops_a_pebble_when_the_dice_say_so() {

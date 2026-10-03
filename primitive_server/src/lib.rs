@@ -7257,6 +7257,21 @@ pub(crate) fn craft_for(
     if !item_crafted(ctx, handle.id, index, recipe.output.0, recipe.output.1) {
         return Crafts::NONE;
     }
+    // ...and the owner's rules (`game::rules::may_craft`), after the mods and
+    // only for a craft the game itself would run: a rule's reason shown for
+    // what was really an empty pack or the wrong fire would be the wrong
+    // words. Before anything is spent, with nothing locked. `told`, so the
+    // caller does not say "cannot make that" over the rule's own reason.
+    let ready = {
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        primitive_shared::crafting::feasibility(&state.inventory, recipe, heat).is_ready()
+    };
+    if ready {
+        if let Some(why) = game::rules::may_craft(ctx, handle, recipe, times) {
+            game::rules::tell_refused(handle, &why);
+            return Crafts { told: true, ..Crafts::NONE };
+        }
+    }
     // **The knapping die, rolled here and nowhere else.** The recipe
     // table says how often a blow shatters the nodule (`Recipe::failure`)
     // and the pure `craft` is told the outcome rather than rolling it --
@@ -7325,6 +7340,9 @@ pub(crate) fn craft_for(
         send_inventory(handle);
         refresh_carried_weight(handle);
     }
+    if crafts.made > 0 {
+        game::rules::crafted(ctx, handle, recipe, crafts.made);
+    }
     if crafts.failed > 0 {
         // Told in words, because the pack shows only that the flakes are
         // gone, and flakes that vanish without a blade look like a bug
@@ -7357,10 +7375,13 @@ pub(crate) fn craft_for(
 pub(crate) struct Crafts {
     pub made: u32,
     pub failed: u32,
+    /// Nothing ran, and the player has already been told why -- an owner's
+    /// rule refused it (`game::rules::may_craft`) with words of its own.
+    pub told: bool,
 }
 
 impl Crafts {
-    pub const NONE: Crafts = Crafts { made: 0, failed: 0 };
+    pub const NONE: Crafts = Crafts { made: 0, failed: 0, told: false };
 
     /// Attempts that spent their inputs, whichever way they went.
     pub fn ran(self) -> u32 {
@@ -8073,6 +8094,7 @@ pub(crate) fn use_block(
     spend_striker(ctx, handle);
     notify_mechanics(ctx, at.0, at.1, at.2);
     broadcast_block(ctx, at, alight);
+    game::rules::fire_lit(ctx, Some(handle), at);
 }
 
 /// Takes one of whatever is in the selected slot out of the hand, and tells
@@ -8989,6 +9011,17 @@ pub(crate) fn eat_from_slot(
     };
     if !player_ate(ctx, handle.id, about_to_eat, slot) {
         return false;
+    }
+    // The owner's rules, after the mods and only for food -- a click on a
+    // stone is the game's "nothing happened", not a rule's question. The
+    // pack is sent back with the refusal: a client that already drew the
+    // bite taken is put straight, as a refused edit's cell is.
+    if primitive_shared::food::is_food(about_to_eat) {
+        if let Some(why) = game::rules::may_eat(ctx, handle, about_to_eat) {
+            game::rules::tell_refused(handle, &why);
+            send_inventory(handle);
+            return false;
+        }
     }
 
     let (ate, outcome) = {
@@ -10148,6 +10181,16 @@ pub(crate) fn attack_animal(
         )
     };
 
+    // **The owner's rules** (`game::rules::may_strike_animal`): the swing's
+    // time is spent, as a miss's is, and nothing has touched the animal.
+    // A raft is not an animal, and a rule about blows is not asked about one.
+    if primitive_shared::protocol::entity_source(target) != Some(primitive_shared::protocol::EntitySource::Raft) {
+        if let Some(why) = game::rules::may_strike_animal(ctx, handle, target) {
+            game::rules::tell_refused(handle, &why);
+            return;
+        }
+    }
+
     // **A raft takes the same swing** -- the same cooldown and the same
     // reach, spent above -- and is not an animal: no edge matters, no paste
     // is spent and no blade is worn on timber. See `rafts::strike`.
@@ -10174,6 +10217,11 @@ pub(crate) fn attack_animal(
         };
         (struck, species, part)
     };
+    // The owner's rules hear a blow that landed, with the lock let go.
+    if let (Some(species), false) = (species, matches!(struck, animals::Struck::Missed)) {
+        let killed = matches!(struck, animals::Struck::Killed { .. });
+        game::rules::animal_hurt(ctx, Some(handle), target, species, damage, killed);
+    }
     // The flinch, for everybody watching: the animal jerks away from where
     // it was struck.
     if let (Some(part), false) = (part, matches!(struck, animals::Struck::Missed)) {
@@ -14927,6 +14975,7 @@ pub(crate) fn strike_firepit(ctx: &Arc<Context>, handle: &Arc<players::PlayerHan
     spend_striker(ctx, handle);
     notify_mechanics(ctx, cell.0, cell.1, cell.2);
     broadcast_block(ctx, cell, BLOCK_FIREPIT_LIT);
+    game::rules::fire_lit(ctx, Some(handle), cell);
     // **Lighting a fire is knowing fire**, though no firepit was ever in the
     // pack -- the one door every other discovery comes through
     // (`send_inventory`). The ladder's fire rung is marked by it
@@ -16148,6 +16197,15 @@ pub(crate) fn melee_attack(
         // it, as every blow did before there was a look to send.
         aim.map(|aim| primitive_shared::hit::person_part_along(eye, (aim[0], aim[1], aim[2]), state.position, state.yaw))
     };
+    // **The owner's rules, last, with the reach already judged** -- a rule
+    // is asked about a blow that would land, not about a swing at the air.
+    // Said, unlike the refusals above: their silence keeps a cheat from
+    // learning which check it failed, and a rule's refusal is a rule of the
+    // server's that an honest player has to be able to read.
+    if let Some(why) = game::rules::may_strike_player(ctx, handle, target) {
+        game::rules::tell_refused(handle, &why);
+        return;
+    }
     let landing = strike_player_aimed(
         ctx,
         &victim,
@@ -17157,6 +17215,7 @@ fn lie_down(
         yaw,
     });
     let _ = rest;
+    game::rules::slept(ctx, handle, at);
 }
 
 /// Swings a door: both halves, open if they were shut and shut if they were
@@ -17455,6 +17514,10 @@ pub(crate) fn stand_up(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, 
             username: "server".to_string(),
             text: text.to_string(),
         });
+    }
+    // Out of a *bed*: getting up off a stool or the oars is not waking.
+    if bed.is_some() {
+        game::rules::woke(ctx, handle);
     }
 }
 
@@ -23004,7 +23067,7 @@ mod tool_chain_tests {
         // is run: grinding a cobble is not knapping.
         handle.state.lock().unwrap().inventory.add(BLOCK_PEBBLE, 32);
         let ground = craft_for(&ctx, &handle, index_of("knapped stone"), 8);
-        assert_eq!(ground, Crafts { made: 8, failed: 0 });
+        assert_eq!(ground, Crafts { made: 8, failed: 0, told: false });
         assert_eq!(count_in_pack(&handle, BLOCK_COBBLESTONE), 8);
         assert!(errors(&mut rx).is_empty(), "grinding stone said something");
     }

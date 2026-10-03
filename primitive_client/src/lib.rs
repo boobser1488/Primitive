@@ -2828,7 +2828,16 @@ fn run(
                     // line asked for this frame is not covered by a notice
                     // that arrived in the same frame.
                     game::frame(
-                        &game::View { chunks: &chunks, camera: &camera, player: &player, settings: &settings, health },
+                        &game::View {
+                            chunks: &chunks,
+                            camera: &camera,
+                            player: &player,
+                            settings: &settings,
+                            health,
+                            slot: input.hotbar_slot,
+                            holding: inventory.block_in(input.hotbar_slot).unwrap_or(BLOCK_AIR),
+                            stamina: stamina.fraction(),
+                        },
                         &mut notice,
                         Some(&mut chat),
                         &audio,
@@ -5236,6 +5245,8 @@ fn request_break(
         global_z: cell.2,
         block_id: BLOCK_AIR,
     });
+    // Remembered for the owner's `on_break_confirmed` (`game::asked`).
+    game::asked(cell, None);
     debug_stats.network_messages_out_this_second += 1;
 }
 
@@ -5537,6 +5548,7 @@ fn try_place_block(
     // Remembered, not drawn. The settle plays when the server agrees --
     // see `Mining::await_placement`.
     mining.await_placement(target, block_id);
+    game::asked(target, Some(block_id));
     debug_stats.network_messages_out_this_second += 1;
 }
 
@@ -5866,6 +5878,8 @@ fn drain_network(
 
             ServerMessage::BlockUpdate(change) => {
                 mining.confirm_placement(&change, Instant::now());
+                let at = (change.global_x, change.global_y, change.global_z);
+                game::block_changed(at, chunks.block_at(at.0, at.1, at.2), change.block_id);
                 burst_for(particles, chunks, &change);
                 sound_for(audio, soundscape, chunks, &change);
                 entities.on_block_placed(
@@ -5881,6 +5895,8 @@ fn drain_network(
             ServerMessage::BlockUpdates(changes) => {
                 for change in changes {
                     mining.confirm_placement(&change, Instant::now());
+                    let at = (change.global_x, change.global_y, change.global_z);
+                    game::block_changed(at, chunks.block_at(at.0, at.1, at.2), change.block_id);
                     burst_for(particles, chunks, &change);
                     sound_for(audio, soundscape, chunks, &change);
                     entities.on_block_placed(
@@ -6520,6 +6536,7 @@ fn drain_network(
                     *recent_health = recent_health.max(*health);
                     shake.on_damage(*health - current);
                     soundscape.on_hurt(audio, *health - current);
+                    game::damaged(*health - current);
                     // **No blood here any more.** This drew a burst at
                     // the chest for every drop in health -- and health
                     // also goes to illness, hunger, thirst and the cold,
