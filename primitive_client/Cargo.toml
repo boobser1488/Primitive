@@ -195,5 +195,8 @@ libc = "0.2"
 primitive_server = { path = "../primitive_server", default-features = false, features = ["plugins"] }
 # Same shader compiler wgpu 0.19 uses internally. Pulled in so the WGSL
 # can be parsed and type-checked by `cargo test`, rather than only
-# failing at pipeline-creation time on a machine with a GPU.
-naga = { version = "0.19", features = ["wgsl-in"] }
+# failing at pipeline-creation time on a machine with a GPU. `glsl-out` so
+# the sky can be written as GLSL ES the way a phone's driver receives it
+# (`the_sky_shader_compiles_for_a_phone`); wgpu's own GL backend already
+# builds naga with it, so this adds nothing to a build that has a GL path.
+naga = { version = "0.19", features = ["wgsl-in", "glsl-out"] }

@@ -69,6 +69,20 @@ struct Globals {
     // The moon: xyz the direction its light travels, w the night floor's
     // scale less one. See the moon below, and `Sky::moon_uniform`.
     moon: vec4<f32>,
+    // Declared and unread here, for `hand_view_proj`'s reason.
+    weather: vec4<f32>,
+    breeze: vec4<f32>,
+    breeze_phase: vec4<f32>,
+    // The night sky (`Sky::star_uniform`). Three rows that turn a world
+    // direction into the sky's own frame -- the hour, the day of the year
+    // and the latitude are all in them, worked out once a frame on the
+    // CPU -- with tonight's moonlight in `star_x.w`; and the direction the
+    // moon's face is lit from, with how much of it is lit in w. All zero in
+    // a tool that never heard of them: see the stars and the moon below.
+    star_x: vec4<f32>,
+    star_y: vec4<f32>,
+    star_z: vec4<f32>,
+    moon_light: vec4<f32>,
 };
 
 // Which lighting step this module was compiled for. See the same line in
@@ -229,6 +243,11 @@ var<uniform> globals: Globals;
 var cloud_texture: texture_2d<f32>;
 @group(1) @binding(1)
 var cloud_sampler: sampler;
+// The world's stars and its milky band, painted from its seed: six layers,
+// a cube face each, one texel a star cell (`engine::stars`). Read with
+// `textureLoad`, so no sampler: a star is one texel and nothing between.
+@group(1) @binding(2)
+var star_texture: texture_2d_array<f32>;
 
 struct SkyOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -363,6 +382,12 @@ const STAR_GRID: f32 = 150.0;
 
 /// Which square of the sky a direction falls in.
 ///
+/// **Half a cell off the plain floor**, so that the middle of a face is the
+/// middle of a cell: the pole is the middle of the -z face, and a pole star
+/// on the corner of four cells would be a square swinging round its corner
+/// all night instead of turning in place. `engine::stars::cell_of` is this
+/// function again, and paints the picture by it.
+///
 /// **A cube face, not a lattice.** The stars used to be indexed by
 /// `floor(dir * 90)`, which cuts direction space into cubes and then
 /// asks where the unit sphere crosses them -- and the sphere clips some
@@ -381,15 +406,59 @@ fn star_cell(dir: vec3<f32>, grid: f32) -> vec3<f32> {
     let a = abs(dir);
     if (a.x >= a.y && a.x >= a.z) {
         let uv = dir.yz / max(a.x, 1e-6);
-        return vec3<f32>(floor(uv * grid), select(1.0, 0.0, dir.x > 0.0));
+        return vec3<f32>(floor(uv * grid + 0.5), select(1.0, 0.0, dir.x > 0.0));
     }
     if (a.y >= a.z) {
         let uv = dir.xz / max(a.y, 1e-6);
-        return vec3<f32>(floor(uv * grid), select(3.0, 2.0, dir.y > 0.0));
+        return vec3<f32>(floor(uv * grid + 0.5), select(3.0, 2.0, dir.y > 0.0));
     }
     let uv = dir.xy / max(a.z, 1e-6);
-    return vec3<f32>(floor(uv * grid), select(5.0, 4.0, dir.z > 0.0));
+    return vec3<f32>(floor(uv * grid + 0.5), select(5.0, 4.0, dir.z > 0.0));
 }
+
+// How much moonlight it takes to put a star out, as a brightness: under a
+// full moon high in the sky only stars brighter than this are left, which
+// is the field's two brightest steps and every figure. The real full moon
+// takes the sky from thousands of stars to a few hundred, and a full-moon
+// night that looked like a moonless one would make the moon a lamp and not
+// a sky.
+const STAR_WASH: f32 = 0.40;
+
+// The milky band at its brightest, in linear light added to the sky, and a
+// little blue of white. Faint by intent: on a moonless night it is a pale
+// road across the sky, next to which the dark sky is darker; under a full
+// moon it is gone (`star_x.w` takes it out), as the real one is.
+//
+// 0.030 was the first number, and in the first pictures the band was ten
+// levels of 255 over the sky beside it: there if pointed at, and not
+// something anyone would look up and see.
+const BAND_LIGHT: vec3<f32> = vec3<f32>(0.042, 0.047, 0.062);
+
+// The moon's angular radius, in radians. Six times the real moon's, which
+// is the size a moon has to be on a screen to be a face rather than a dot.
+const MOON_RADIUS: f32 = 0.055;
+
+// The moon's face, sixteen pixels a row, two bits a pixel (0 the darkest
+// sea, 3 a bright crater), the leftmost pixel lowest. The picture, in a form
+// a person can read and redraw, is `engine::moon_face::PICTURE`, and
+// `the_shader_carries_this_picture` holds these words to it.
+//
+// A private array rather than a texture: sixteen words cost nothing, and a
+// binding for a sixteen-pixel picture is a texture unit the phone path
+// counts (CLAUDE.md, "Hard limits").
+var<private> MOON_ROWS: array<u32, 16> = array<u32, 16>(0xaaaaaaaau, 0xaaa556aau, 0xaa4a006au, 0xaa020016u, 0xa1080006u, 0x880a4006u, 0xa801a402u, 0xa406b902u, 0x9066a402u, 0xa06aa40au, 0xa4a4681au, 0xaa90681au, 0xaaaaa96au, 0xaaaaeaaau, 0xaaaaaaaau, 0xaaaaaaaau);
+
+// The moon's lit colour, a little warm of white, and the earthshine's, a
+// little blue of grey: the dark part of a crescent moon is lit by the Earth,
+// which is a blue planet near its full.
+const MOON_COLOUR: vec3<f32> = vec3<f32>(0.93, 0.91, 0.85);
+const EARTHSHINE_COLOUR: vec3<f32> = vec3<f32>(0.62, 0.70, 0.90);
+
+// How far into the light a pixel of the moon has to be for the full light,
+// and the terminator's tone short of it. See `engine::moon_face`, which
+// carries both.
+const MOON_TERMINATOR: f32 = 0.18;
+const MOON_EDGE: f32 = 0.62;
 
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
@@ -462,40 +531,23 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
 
     // ---- stars ----
     //
-    // Fixed to a sphere that turns with the day, so they rise and set
-    // together with the sun instead of hanging in place.
+    // **This world's stars, from its seed** (`engine::stars`): a picture of
+    // the whole sphere painted once when the world is joined, read here one
+    // texel a pixel. They used to be a hash of the cell a direction fell
+    // in, so every world had one sky.
     //
-    // Sampled on a coarse grid of directions: one cell in twenty or so
-    // holds a star, which is what keeps them points rather than noise.
-    let spin = globals.sky_params.x * 6.28318;
-    let cs = cos(spin);
-    let sn = sin(spin);
-    let turned = vec3<f32>(
-        dir.x * cs - dir.y * sn,
-        dir.x * sn + dir.y * cs,
-        dir.z,
-    );
-    // **The cell is the star.** It used to be a soft point a fraction
-    // of a cell wide, which at any resolution is smaller than a pixel
-    // -- and a sub-pixel point is the one thing on a screen that cannot
-    // hold still. It shimmered, and drawing the sky at half size and
-    // stretching it doubled that.
-    //
-    // Now a star fills its square outright, hard-edged, every one the
-    // same size. It matches the rest of the game, which is made of
-    // squares, and it is stable for the reason a square is: it either
-    // covers a pixel or it does not.
-    let cell = star_cell(turned, STAR_GRID);
-    let star_seed = hash3(cell);
-    var stars = 0.0;
-    if (star_seed > 0.9915) {
-        // Brightness varies per star, and twinkles on the world clock
-        // so everyone sees the same sky. Quantised to four steps: a
-        // smooth fade on a hard-edged square is the one place the pixel
-        // would have shown as an accident.
-        let bright = 0.4 + 0.6 * hash3(cell + 7.0);
-        let twinkle = 0.75 + 0.25 * sin(globals.sky_params.x * 900.0 + star_seed * 60.0);
-        stars = floor(bright * twinkle * 4.0 + 0.5) / 4.0;
+    // The direction is turned into the sky's frame by three rows the CPU
+    // works out once a frame (`stars::sky_frame`): the stars turn with the
+    // sun about the pole, gain a turn a year on it, and the pole stands as
+    // high as the player's latitude. Zero rows -- a tool that never heard of
+    // them -- are the world's own frame.
+    var to_sky = dir;
+    if (dot(globals.star_x.xyz, globals.star_x.xyz) > 0.5) {
+        to_sky = vec3<f32>(
+            dot(globals.star_x.xyz, dir),
+            dot(globals.star_y.xyz, dir),
+            dot(globals.star_z.xyz, dir),
+        );
     }
     // Only at night, and never below the horizon.
     let night = clamp(1.0 - daylight * 2.2, 0.0, 1.0);
@@ -503,43 +555,96 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // drawn *over* the stars, but only where it is thick enough to
     // survive the threshold, so without this a storm night is a field
     // of stars with holes punched in it.
-    colour = colour + vec3<f32>(stars * night * above * through_cloud);
+    let star_seen = night * above * through_cloud;
+    var stars = vec3<f32>(0.0);
+    // **The fetch is skipped by day**, which is a branch every pixel of the
+    // frame takes the same way, and below the horizon, which is a branch
+    // whole regions of the screen take together.
+    if (star_seen > 0.0) {
+        // **The cell is the star.** It used to be a soft point a fraction
+        // of a cell wide, which at any resolution is smaller than a pixel
+        // -- and a sub-pixel point is the one thing on a screen that cannot
+        // hold still. A star fills its square outright, hard-edged: it
+        // either covers a pixel or it does not.
+        let cell = star_cell(to_sky, STAR_GRID);
+        let texel = textureLoad(star_texture, vec2<i32>(cell.xy) + vec2<i32>(i32(STAR_GRID)), i32(cell.z), 0);
+        let moonlight = clamp(globals.star_x.w, 0.0, 1.0);
+        let brightest = max(texel.r, max(texel.g, texel.b));
+        // Twinkles on the world clock, so everyone sees the same sky: two
+        // steps rather than a smooth fade, because a smooth fade on a
+        // hard-edged square is the one place the pixel would show as an
+        // accident.
+        let twinkle = select(0.75, 1.0, sin(globals.sky_params.x * 900.0 + hash3(cell) * 60.0) > -0.5);
+        let star = texel.rgb * twinkle * step(STAR_WASH * moonlight, brightest);
+        let band = BAND_LIGHT * texel.a * (1.0 - moonlight * 0.85);
+        stars = (star + band) * star_seen;
+    }
 
     // ---- the moon ----
     //
     // **Where the moon really is, lit from where the sun really is.** It used
     // to stand opposite the sun every night with its "phase" a second disc
-    // swung across it on the hour -- `sin(time_of_day * 0.5)`, so the moon
-    // changed shape during a night and was full on no night in particular. It
-    // is placed by its month now (`Sky::moon_direction`,
-    // `primitive_shared::moon`): full opposite the sun, new beside it, rising
-    // later every night. The lit part is worked out rather than carved: each
-    // pixel of the disc is a point on a sphere, lit where that point faces the
-    // sun, so a crescent always points at the sun that lights it. The dark part
-    // keeps a sixteenth of the light -- earthshine -- so a thin moon is still
-    // a whole disc against the stars.
+    // swung across it on the hour. It is placed by its month now
+    // (`Sky::moon_direction`, `primitive_shared::moon`): full opposite the
+    // sun, new beside it, rising later every night.
+    //
+    // **And it is a picture now** (`engine::moon_face`): sixteen pixels
+    // across, its seas on it, each pixel lit as the point of a sphere under
+    // its middle -- so the terminator falls on pixel edges and a crescent
+    // points at the sun that lights it. It used to be a smooth disc with a
+    // smoothstep for a terminator, the one airbrushed thing in a sky of
+    // square stars. The night side keeps the earthshine, which is brighter
+    // the thinner the moon (the Earth is near its full then), so a crescent
+    // is a whole ashen disc against the stars and hides the ones behind it.
     var to_moon = -globals.moon.xyz;
     if (dot(to_moon, to_moon) < 0.5) {
         // A tool that filled the globals itself has no moon: opposite the
         // sun, where it always was.
         to_moon = globals.sun.xyz;
     }
+    // Lit from the month's angle and not the sun's own direction: see
+    // `Sky::moon_light` for the sliver of dark a full moon had otherwise.
+    var lit_from = globals.moon_light.xyz;
+    if (dot(lit_from, lit_from) < 0.5) {
+        lit_from = to_sun;
+    }
+    // Faint by day rather than gone: a moon in the afternoon sky is the
+    // first quarter where it should be, and is how a player sees that the
+    // moon keeps its own hours.
+    let moon_seen = clamp(1.25 - daylight * 1.5, 0.15, 1.0) * above * through_cloud;
     let moon_cos = dot(dir, to_moon);
     if (moon_cos > 0.995) {
-        let d = acos(clamp(moon_cos, -1.0, 1.0));
-        let radius = 0.055;
-        let disc = smoothstep(radius, radius * 0.86, d);
         let across = normalize(cross(to_moon, vec3<f32>(0.0, 1.0, 0.0)));
         let upward = cross(across, to_moon);
-        let offset = (dir - to_moon * moon_cos) / radius;
+        let offset = (dir - to_moon * moon_cos) / MOON_RADIUS;
         let u = dot(offset, across);
         let v = dot(offset, upward);
-        let facing = sqrt(max(1.0 - u * u - v * v, 0.0));
-        let surface = across * u + upward * v - to_moon * facing;
-        let sunward = smoothstep(-0.08, 0.08, dot(surface, to_sun));
-        let lit = disc * mix(0.06, 1.0, sunward);
-        colour = colour + vec3<f32>(0.86, 0.88, 0.95) * lit * night * above * through_cloud;
+        // The pixel of the face this fragment is in, and its middle.
+        let px = clamp(floor((u + 1.0) * 8.0), 0.0, 15.0);
+        let py = clamp(floor((1.0 - v) * 8.0), 0.0, 15.0);
+        let cu = (px + 0.5) * 0.125 - 1.0;
+        let cv = 1.0 - (py + 0.5) * 0.125;
+        let r2 = cu * cu + cv * cv;
+        if (r2 <= 1.0 && abs(u) < 1.0 && abs(v) < 1.0) {
+            let surface = across * cu + upward * cv - to_moon * sqrt(1.0 - r2);
+            let sunward = dot(surface, lit_from);
+            let lit = select(select(0.0, MOON_EDGE, sunward > 0.0), 1.0, sunward > MOON_TERMINATOR);
+            let tone = (MOON_ROWS[u32(py)] >> (u32(px) * 2u)) & 3u;
+            let albedo = 0.43 + f32(tone) * 0.19;
+            // How much of the moon is lit, 0 new to 1 full -- the month's
+            // own number, from the same angle the face is lit by.
+            let fullness = 0.5 - 0.5 * dot(to_moon, lit_from);
+            // Only in the dark: by day the sky in front of the moon is far
+            // brighter than the Earth's light on it, and a new moon next to
+            // the sun drew a faint ring where nothing should be seen.
+            let earthshine = (0.035 + 0.075 * (1.0 - fullness)) * night;
+            let light = MOON_COLOUR * albedo * lit + EARTHSHINE_COLOUR * albedo * earthshine * (1.0 - lit);
+            // The disc is in front of the stars and the band.
+            stars = stars * (1.0 - moon_seen);
+            colour = colour + light * moon_seen;
+        }
     }
+    colour = colour + stars;
 
     // ---- the sun ----
     //

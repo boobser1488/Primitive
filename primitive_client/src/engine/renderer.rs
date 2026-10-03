@@ -269,6 +269,12 @@ pub struct FrameParams {
     /// (`engine::curvature`). Nought -- flat -- in every tool that never
     /// heard of a planet, which is the picture as it was.
     pub curvature: f32,
+    /// The night sky: how the stars stand over the player, the moonlight
+    /// that washes the faint ones out, and the direction the moon's face is
+    /// lit from (`Sky::star_uniform`). Zeroes in every tool that never heard
+    /// of either, which the sky shader takes as the sky drawn in the world's
+    /// own frame and the moon lit from the sun.
+    pub stars: [[f32; 4]; 4],
 }
 
 impl Default for FrameParams {
@@ -305,6 +311,7 @@ impl Default for FrameParams {
             breeze: crate::engine::sway::Breeze::CALM,
             blade_line: 0.0,
             curvature: 0.0,
+            stars: [[0.0; 4]; 4],
         }
     }
 }
@@ -387,6 +394,10 @@ struct Globals {
     /// The wind in the grass and the edge of the turf's blades, two rows:
     /// see `sway::Breeze::uniform`. Appended, for the reason `anim` gives.
     breeze: [[f32; 4]; 2],
+    /// The night sky, as `FrameParams::stars` carries it: three rows that
+    /// turn a direction into the sky's frame, and the moon's light. Only
+    /// the sky pass reads it. Appended, for the reason `anim` gives.
+    stars: [[f32; 4]; 4],
 }
 
 /// The sun's compass bearing for `glow_lobe`: toward the sun, flattened
@@ -3586,6 +3597,12 @@ impl GraphicsState {
         self.arena.usage()
     }
 
+    /// The night sky of the world with this seed (`engine::stars`). Called
+    /// when a world is joined; the same seed again costs nothing.
+    pub fn set_star_seed(&self, seed: u32) {
+        self.textures.clouds().paint_stars(&self.queue, seed);
+    }
+
     pub fn set_sky_scale(&mut self, scale: u32) {
         let scale = scale.clamp(1, 4);
         if scale == self.sky_scale {
@@ -4054,6 +4071,7 @@ impl GraphicsState {
             // for one number two of them read.
             weather: [params.rain.clamp(0.0, 1.0), params.curvature.max(0.0), 0.0, 0.0],
             breeze: params.breeze.uniform(params.blade_line),
+            stars: params.stars,
         };
         self.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
@@ -21507,6 +21525,13 @@ mod lighting_tools {
     struct Knobs {
         /// The camera's vertical field of view; seventy when unset.
         fov_degrees: std::cell::Cell<Option<f32>>,
+        /// The player's latitude the night sky is drawn for
+        /// (`Sky::star_uniform`); the equator when unset.
+        latitude: std::cell::Cell<Option<f32>>,
+        /// The player's cloud setting; the default's when unset. Below
+        /// nought, which no setting reaches, even the densest of the field is
+        /// cut away: a picture of the stars that is not a picture of cloud.
+        cloudiness: std::cell::Cell<Option<f32>>,
         /// `ClientSettings::ambient_occlusion`; the default's when unset.
         ambient_occlusion: std::cell::Cell<Option<f32>>,
         /// Added to the eye and the render origin **as the sun's camera sees
@@ -21820,8 +21845,9 @@ mod lighting_tools {
             globals.inv_view_proj = view_proj.inverse().to_cols_array_2d();
             // Forty seconds in: a fixed cloud pattern, the same in every
             // picture of a scene.
-            globals.sky_params = [time_of_day, settings.cloudiness, 40.0, 0.0];
+            globals.sky_params = [time_of_day, self.knobs.cloudiness.get().unwrap_or(settings.cloudiness), 40.0, 0.0];
             globals.render_origin = [origin.x, origin.y, origin.z, 0.0];
+            globals.stars = sky.star_uniform(self.knobs.latitude.get());
             let (sun_colour, fill) = (sky.sun_color_for(quality), sky.fill_color_for(quality));
             globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];
             globals.fill_color = [fill.x, fill.y, fill.z, 0.0];
@@ -23051,6 +23077,12 @@ mod lighting_tools {
         let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
         let generator = WorldGen::new(1337);
         let rig = Rig::new(device, queue, &textures, 1280, 720, 4);
+        // The owner's field of view, and a mid-northern latitude, so the
+        // moon is the size a player sees it and the stars turn as they do
+        // in most of a planet's land.
+        rig.knobs.fov_degrees.set(Some(95.0));
+        rig.knobs.latitude.set(Some(45.0));
+        textures.clouds().paint_stars(queue, 1337);
         let Some((name, at)) = places(&generator).into_iter().next() else {
             println!("no scene to draw the night over");
             return;
@@ -23070,7 +23102,11 @@ mod lighting_tools {
             let to_moon = -sky.moon_direction();
             rig.frame(Mode::Step(Quality::High, false), &scene, (eye, eye + to_moon * 10.0), 0.0);
             rig.read().save(format!("{out}/moon_{label}_sky.png")).expect("write png");
-            rig.frame(Mode::Step(Quality::High, false), &scene, scene.west, 0.0);
+            // Over the ground, and a little up, so the sky the moon is in is
+            // in the same picture as the ground it lights.
+            let (from, toward) = scene.west;
+            let toward = from + (toward - from).normalize() + Vec3::new(0.0, 0.18, 0.0);
+            rig.frame(Mode::Step(Quality::High, false), &scene, (from, toward), 0.0);
             let ground = rig.read();
             ground.save(format!("{out}/moon_{label}_ground.png")).expect("write png");
             brighter(&ground).save(format!("{out}/moon_{label}_ground_x4.png")).expect("write png");
@@ -23084,7 +23120,265 @@ mod lighting_tools {
             );
         }
         rig.knobs.moon_days.set(None);
+        rig.knobs.fov_degrees.set(None);
+        rig.knobs.latitude.set(None);
         println!("pictures in {out}");
+    }
+
+    /// The moment within half a day of `day` at which the moon stands
+    /// highest with the sun at least `sun_below` under the horizon (as a
+    /// sine), or, when it is never up in the dark -- the new moon -- the
+    /// moment it is highest at all. As the hour, and the sky at it.
+    fn best_hour_for_the_moon(day: f32, sun_below: f32) -> (f32, crate::engine::sky::Sky) {
+        let sky_at = |when: f32| {
+            let mut sky = crate::engine::sky::Sky::new(when.rem_euclid(1.0), 900.0);
+            sky.on_time_sync(when.rem_euclid(1.0), when);
+            sky
+        };
+        let hours = (0..400).map(|i| day - 0.5 + i as f32 / 400.0);
+        let in_the_dark = hours
+            .clone()
+            .filter(|&h| sky_at(h).sun_elevation() < -sun_below)
+            .max_by(|&a, &b| (-sky_at(a).moon_direction().y).total_cmp(&-sky_at(b).moon_direction().y))
+            .filter(|&h| -sky_at(h).moon_direction().y > 0.05);
+        let hour = in_the_dark.unwrap_or_else(|| {
+            hours.max_by(|&a, &b| (-sky_at(a).moon_direction().y).total_cmp(&-sky_at(b).moon_direction().y)).unwrap_or(0.0)
+        });
+        (hour.rem_euclid(1.0), sky_at(hour))
+    }
+
+    /// **The moon through a month, through the sky shader.**
+    ///
+    /// ```text
+    /// GPU_REPRO_DIR=C:/absolute/dir cargo test -p primitive_client --lib \
+    ///     what_the_moon_looks_like_through_a_month -- --ignored --nocapture
+    /// ```
+    ///
+    /// "Сделай нормальную луну с фазами." The eight nights of a month from
+    /// the new moon, each drawn at the moment of that night the moon stands
+    /// highest with the sun nine degrees down -- the way a player would find
+    /// it -- through a narrow lens so its sixteen pixels are big, in one row:
+    /// `moon_month.png`. The first is the new moon, and shows the sky it is
+    /// not in. For each, the share of the face the picture lights is printed
+    /// beside the share the month says (`moon::illumination`), counted off
+    /// the picture as pixels brighter than any earthshine.
+    ///
+    /// **One a night and not sixteen steps.** The first strip took the
+    /// month in half days, and every other moon in it was a pale disc in a
+    /// daylit sky: half the phases are only up in the dark at one end of a
+    /// night or the other, and a step of half a day lands on the wrong end.
+    #[test]
+    #[ignore = "a tool: needs a GPU; writes the moon through a month to GPU_REPRO_DIR"]
+    fn what_the_moon_looks_like_through_a_month() {
+        let Some((device, queue)) = crate::engine::test_gpu() else {
+            println!("no GPU adapter on this machine; skipping");
+            return;
+        };
+        let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+        std::fs::create_dir_all(&out).expect("output directory");
+        let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+        let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+        textures.clouds().paint_stars(queue, 1337);
+        let side = 320u32;
+        let rig = Rig::new(device, queue, &textures, side, side, 1);
+        rig.knobs.fov_degrees.set(Some(9.0));
+        rig.knobs.cloudiness.set(Some(-1.0));
+        rig.knobs.latitude.set(Some(45.0));
+        let scene = bare_sky(device);
+        let mut strip = image::RgbaImage::new(side * 8, side);
+        for k in 0..8u32 {
+            // Day 5 is the new moon (`moon::START`); a month is eight days.
+            let day = 5.0 + k as f32;
+            let (hour, sky) = best_hour_for_the_moon(day, 0.15);
+            rig.knobs.moon_days.set(Some(sky.world_days()));
+            let to_moon = -sky.moon_direction();
+            rig.frame(Mode::Step(Quality::High, false), &scene, (Vec3::ZERO, to_moon * 10.0), hour);
+            let shot = rig.read();
+            // The lit share, off the picture: the disc is every pixel
+            // brighter than the sky round it, and lit is brighter than any
+            // earthshine. Only meaningful where the moon is up in the dark.
+            let luma = |p: &image::Rgba<u8>| 0.2126 * f32::from(p.0[0]) + 0.7152 * f32::from(p.0[1]) + 0.0722 * f32::from(p.0[2]);
+            let corner = luma(shot.get_pixel(2, 2));
+            let (mut disc, mut lit) = (0u32, 0u32);
+            for p in shot.pixels() {
+                let l = luma(p);
+                if l > corner + 6.0 {
+                    disc += 1;
+                }
+                if l > corner + 70.0 {
+                    lit += 1;
+                }
+            }
+            let wanted = primitive_shared::moon::illumination(sky.world_days());
+            println!(
+                "{k:2}: day {:.2} hour {hour:.3}, moon {:.0} deg up, sun {:.0} deg: month says {wanted:.2} lit, picture {:.2} ({lit}/{disc}), shader's mirror {:.2}",
+                sky.world_days(),
+                to_moon.y.asin().to_degrees(),
+                sky.sun_elevation().asin().to_degrees(),
+                lit as f32 / disc.max(1) as f32,
+                crate::engine::moon_face::lit_share(&crate::engine::moon_face::face(to_moon, sky.moon_light())),
+            );
+            let (ox, oy) = (k * side, 0);
+            for (x, y, p) in shot.enumerate_pixels() {
+                strip.put_pixel(ox + x, oy + y, *p);
+            }
+        }
+        strip.save(format!("{out}/moon_month.png")).expect("write png");
+        rig.knobs.moon_days.set(None);
+        println!("pictures in {out}");
+    }
+
+    /// **Two worlds' night skies, at the same hour from the same place.**
+    ///
+    /// ```text
+    /// GPU_REPRO_DIR=C:/absolute/dir cargo test -p primitive_client --lib \
+    ///     what_two_worlds_night_skies_look_like -- --ignored --nocapture
+    /// ```
+    ///
+    /// "Сделай привязку звёзд на небе к зерну мира." Midnight of the new
+    /// moon (day 5) with no cloud, at latitude 45, through the owner's
+    /// ninety-five degrees at 1920x1080: looking north and up, where the
+    /// pole star is half way up the sky with its pointer, and looking south
+    /// and up, where the band crosses. Once for seed 1337 and once for 2024
+    /// (`night_<seed>_north.png`, `..._south.png`), and the pole at latitude
+    /// 10 and 70 for the first seed, to see it stand at the latitude.
+    #[test]
+    #[ignore = "a tool: needs a GPU; writes two seeds' night skies to GPU_REPRO_DIR"]
+    fn what_two_worlds_night_skies_look_like() {
+        let Some((device, queue)) = crate::engine::test_gpu() else {
+            println!("no GPU adapter on this machine; skipping");
+            return;
+        };
+        let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+        std::fs::create_dir_all(&out).expect("output directory");
+        let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+        let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+        let rig = Rig::new(device, queue, &textures, 1920, 1080, 1);
+        rig.knobs.fov_degrees.set(Some(95.0));
+        rig.knobs.cloudiness.set(Some(-1.0));
+        rig.knobs.moon_days.set(Some(5.0));
+        let scene = bare_sky(device);
+        let north = Vec3::new(0.0, 0.62, -1.0);
+        let south = Vec3::new(0.0, 0.62, 1.0);
+        for seed in [1337u32, 2024] {
+            textures.clouds().paint_stars(queue, seed);
+            for (latitude, toward, label) in [(45.0f32, north, "north"), (45.0, south, "south"), (10.0, Vec3::new(0.0, 0.25, -1.0), "north_lat10"), (70.0, Vec3::new(0.0, 1.6, -1.0), "north_lat70")] {
+                if seed != 1337 && latitude != 45.0 {
+                    continue;
+                }
+                rig.knobs.latitude.set(Some(latitude));
+                rig.frame(Mode::Step(Quality::High, false), &scene, (Vec3::ZERO, toward * 10.0), 0.0);
+                rig.read().save(format!("{out}/night_{seed}_{label}.png")).expect("write png");
+            }
+        }
+        rig.knobs.latitude.set(None);
+        rig.knobs.moon_days.set(None);
+        println!("pictures in {out}");
+    }
+
+    /// An empty scene: no ground at all, so a frame is the sky and nothing
+    /// else -- what the night-sky tools look at and time.
+    fn bare_sky(device: &wgpu::Device) -> Scene {
+        Scene {
+            name: "bare sky",
+            arena: crate::engine::arena::Arena::new(device, std::mem::size_of::<Vertex>() as u64),
+            meshes: HashMap::new(),
+            origin: Vec3::new(0.0, 64.0, 0.0),
+            west: (Vec3::ZERO, Vec3::NEG_X),
+            east: (Vec3::ZERO, Vec3::X),
+            underground: 0.0,
+            chunks: None,
+        }
+    }
+
+    /// **What the sky pass costs at night, by day, and looking at the moon.**
+    ///
+    /// ```text
+    /// cargo test -p primitive_client --lib what_the_night_sky_costs -- --ignored --nocapture
+    /// ```
+    ///
+    /// Written before the moon was drawn as a picture and the stars were
+    /// taken from the world's seed, and run on both sides of that change:
+    /// the same three views, 1920x1080, the sky drawn full size (the
+    /// owner's `sky_scale = 1`), twenty draws a submission so the pass and
+    /// not the submission is what the clock sees, the median of a hundred
+    /// and fifty. A debug build of the test is fine -- the CPU only waits.
+    ///
+    /// What it said, before and after, on the development machine:
+    ///
+    /// ```text
+    ///                              before    after
+    /// midnight, looking up         0.629     0.709 ms
+    /// midnight, the horizon        0.527     0.577
+    /// midnight, at the full moon   0.634     0.713
+    /// noon, looking up             0.630     0.605
+    /// ```
+    ///
+    /// The night pays for one fetch a pixel and three dot products, about
+    /// eight hundredths of a millisecond at full size, a ninth of that at
+    /// the default `sky_scale` of 3. The day got cheaper: the fetch is
+    /// skipped by day, where the old hash was taken on every pixel and
+    /// multiplied by nought.
+    #[test]
+    #[ignore = "a tool: needs a GPU; prints what one full-screen sky pass costs"]
+    fn what_the_night_sky_costs() {
+        let Some((device, queue)) = crate::engine::test_gpu() else {
+            println!("no GPU adapter on this machine; skipping");
+            return;
+        };
+        let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+        let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+        let rig = Rig::new(device, queue, &textures, 1920, 1080, 1);
+        let scene = bare_sky(device);
+        let step = rig.steps.iter().find(|s| s.quality == Quality::High).expect("the High step is built");
+        const DRAWS: u32 = 20;
+        for (label, time, days, look) in [
+            ("midnight, looking up", 0.0f32, 3.0f32, Vec3::new(0.3, 1.0, -0.4)),
+            ("midnight, the horizon", 0.0, 3.0, Vec3::new(1.0, 0.15, 0.0)),
+            ("midnight, at the full moon", 0.0, 1.0, Vec3::ZERO),
+            ("noon, looking up", 0.5, 3.0, Vec3::new(0.3, 1.0, -0.4)),
+        ] {
+            rig.knobs.moon_days.set(Some(days));
+            let mut sky = crate::engine::sky::Sky::new(time, 900.0);
+            sky.on_time_sync(time, days);
+            let look = if look == Vec3::ZERO { -sky.moon_direction() } else { look.normalize() };
+            rig.frame(Mode::Step(Quality::High, false), &scene, (Vec3::ZERO, look * 10.0), time);
+            device.poll(wgpu::Maintain::Wait);
+            let mut times = Vec::new();
+            for _ in 0..150 {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("sky timing"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &rig.target_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &rig.depth_view,
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+                    pass.set_pipeline(&step.look.sky);
+                    pass.set_bind_group(0, &rig.globals_bind, &[]);
+                    pass.set_bind_group(1, &rig.cloud_bind, &[]);
+                    for _ in 0..DRAWS {
+                        pass.draw(0..3, 0..1);
+                    }
+                }
+                let started = std::time::Instant::now();
+                queue.submit(std::iter::once(encoder.finish()));
+                device.poll(wgpu::Maintain::Wait);
+                times.push(started.elapsed().as_secs_f64() * 1000.0 / f64::from(DRAWS));
+            }
+            times.sort_by(f64::total_cmp);
+            println!("{label}: {:.3} ms a pass (p10 {:.3}, p90 {:.3})", times[times.len() / 2], times[times.len() / 10], times[times.len() * 9 / 10]);
+        }
+        rig.knobs.moon_days.set(None);
     }
 
     /// **Uneven sand in the early afternoon: the corners of terraces.**

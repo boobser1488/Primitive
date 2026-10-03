@@ -2729,6 +2729,21 @@ pub struct CloudTexture {
     /// enormously -- one texel covers several blocks of the world -- and
     /// the shader does its own snapping to the cloud grid on top.
     pub sampler: wgpu::Sampler,
+    /// The night sky of the world being played, as `engine::stars` paints
+    /// it: six layers, a cube face each, a star cell a texel. Read with
+    /// `textureLoad` and no sampler -- one texel is one star, and a filter
+    /// would only smear it into its neighbours.
+    ///
+    /// **Here, beside the clouds, rather than a bind group of its own.** The
+    /// sky pipelines already take this group, and so does every tool that
+    /// draws the sky (seven of them); a third binding in it reaches all of
+    /// them at once, where a new group would be a new line in each.
+    stars: wgpu::Texture,
+    pub stars_view: wgpu::TextureView,
+    /// Whose sky `stars` holds, so joining the same world twice does not
+    /// paint it twice. `u64::MAX` before the first. Atomic only so the
+    /// texture manager stays shareable between threads.
+    stars_seed: std::sync::atomic::AtomicU64,
 }
 
 const CLOUD_FILE: &str = "effects/sky_clouds.png";
@@ -2785,8 +2800,28 @@ impl CloudTexture {
             },
         );
 
-        Self {
+        let side = crate::engine::stars::FACE_CELLS;
+        let stars = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("star field"),
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: crate::engine::stars::FACES },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // Not sRGB, for the clouds' reason: these are the linear light
+            // the shader adds, and the band's alpha is a level, not a colour.
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let stars_view = stars.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let field = Self {
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            stars,
+            stars_view,
+            stars_seed: std::sync::atomic::AtomicU64::new(u64::MAX),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("cloud sampler"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -2797,7 +2832,34 @@ impl CloudTexture {
                 mipmap_filter: wgpu::FilterMode::Nearest,
                 ..Default::default()
             }),
+        };
+        // Seed nought's sky until a world is joined: the menu's backdrop, and
+        // every tool that never names a world, still has stars.
+        field.paint_stars(queue, 0);
+        field
+    }
+
+    /// Paint the night sky of `seed` (`engine::stars::StarField`), unless it
+    /// is the sky already painted. A few milliseconds once a world, on the
+    /// thread that joins it.
+    pub fn paint_stars(&self, queue: &wgpu::Queue, seed: u32) {
+        if self.stars_seed.load(std::sync::atomic::Ordering::Relaxed) == u64::from(seed) {
+            return;
         }
+        let field = crate::engine::stars::StarField::generate(seed);
+        let side = crate::engine::stars::FACE_CELLS;
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.stars,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &field.texels,
+            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4 * side), rows_per_image: Some(side) },
+            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: crate::engine::stars::FACES },
+        );
+        self.stars_seed.store(u64::from(seed), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The layout both sky pipelines bind at group 1.
@@ -2821,6 +2883,16 @@ impl CloudTexture {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         })
     }
@@ -2841,6 +2913,10 @@ impl CloudTexture {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.stars_view),
                 },
             ],
         })
