@@ -23029,7 +23029,7 @@ mod tool_chain_tests {
     use primitive_shared::crafting::RECIPES;
     use primitive_shared::inventory::Stack;
     use primitive_shared::types::{
-        tool_durability, BlockId, BLOCK_BRONZE_KNIFE, BLOCK_COBBLESTONE, BLOCK_COPPER_KNIFE,
+        tool_durability, BlockId, BLOCK_BRONZE_KNIFE, BLOCK_COPPER_KNIFE,
         BLOCK_FIBER, BLOCK_FLINT, BLOCK_FLINT_FLAKE, BLOCK_FLINT_KNIFE, BLOCK_FLINT_SPEAR,
         BLOCK_IRON_KNIFE, BLOCK_PEBBLE, BLOCK_SEEDS, BLOCK_TALL_GRASS, BLOCK_WEDGED_AXE,
     };
