@@ -1432,14 +1432,27 @@ impl InventoryScreen {
         // said again as a percentage. What is left is the pair that
         // cannot be read anywhere else -- what the pack weighs, and what
         // carrying it is costing you.
+        //
+        // **In words unless the numbers were asked for** (`ui::words::load`):
+        // "load: very heavy: no running" is the stage the body is at, which
+        // is what decides the walk; "62 kg, speed 72%" made a player do the
+        // sum the stage has already done.
         let weight = inventory.total_weight();
         let load = primitive_shared::load::load_fraction(weight);
-        let summary = format!(
-            "{weight:.0} {}   {} {:.0}%",
-            language.text(Msg::KgCarried),
-            language.text(Msg::Speed),
-            primitive_shared::load::speed_scale(weight) * 100.0,
-        );
+        let summary = if vitals.detailed {
+            format!(
+                "{weight:.0} {}   {} {:.0}%",
+                language.text(Msg::KgCarried),
+                language.text(Msg::Speed),
+                primitive_shared::load::speed_scale(weight) * 100.0,
+            )
+        } else {
+            format!(
+                "{}: {}",
+                language.text(Msg::Load),
+                language.text(crate::ui::words::load(weight)),
+            )
+        };
         let colour = if load >= 1.0 {
             widgets::ink::danger()
         } else if load > 0.6 {
@@ -1509,6 +1522,7 @@ impl InventoryScreen {
                     self.recipe_scroll,
                     language,
                     self.heat,
+                    vitals.detailed,
                 ),
             }
         }
@@ -1589,6 +1603,9 @@ pub struct Vitals {
     pub stamina: f32,
     /// Everything `ServerMessage::Body` carries.
     pub body: crate::ui::hud::BodyGauges,
+    /// Numbers on the readings, or words (`ui::words`,
+    /// `ClientSettings::detailed_numbers`).
+    pub detailed: bool,
 }
 
 impl Default for Vitals {
@@ -1598,6 +1615,7 @@ impl Default for Vitals {
             nourishment: 1.0,
             stamina: 1.0,
             body: crate::ui::hud::BodyGauges::default(),
+            detailed: false,
         }
     }
 }
@@ -1712,8 +1730,19 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
         }
         primitive_shared::body::Comfort::Comfortable => widgets::ink::good(),
     };
-    let percent = |fraction: f32| format!("{:.0}%", fraction.clamp(0.0, 1.0) * 100.0);
     let groups = f32::from(body.diet_groups.min(4)) / 4.0;
+    // **A state, unless the numbers were asked for** (`ui::words`): the
+    // number is kept beside each word below so the one setting can bring
+    // every figure back, and the colour ramp is the same either way.
+    let say = |word: Msg, number: String| {
+        if vitals.detailed {
+            number
+        } else {
+            language.text(word).to_string()
+        }
+    };
+    let percent = |fraction: f32| format!("{:.0}%", fraction.clamp(0.0, 1.0) * 100.0);
+    use crate::ui::words;
 
     // (label, what it reads, its colour, how full its bar is, the mark
     // and bar colour it shares with the strip over the hotbar)
@@ -1741,21 +1770,21 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     // hue, right end of it.
     type Row = (Msg, String, [f32; 4], Option<f32>, Option<(crate::ui::hud::Icon, [f32; 4])>);
     let rows: [Row; 10] = [
-        (Msg::VitalHealth, percent(vitals.health), good_high(vitals.health), Some(vitals.health), Some((crate::ui::hud::ICON_HEALTH, crate::ui::hud::HEALTH_FILL))),
-        (Msg::VitalHunger, percent(vitals.nourishment), good_high(vitals.nourishment), Some(vitals.nourishment), Some((crate::ui::hud::ICON_FOOD, crate::ui::hud::FED_FILL))),
-        (Msg::VitalThirst, percent(body.hydration), good_high(body.hydration), Some(body.hydration), Some((crate::ui::hud::ICON_WATER, crate::ui::hud::WATER_FILL))),
-        (Msg::VitalStamina, percent(vitals.stamina), good_high(vitals.stamina), Some(vitals.stamina), Some((crate::ui::hud::ICON_STAMINA, crate::ui::hud::STAMINA_FILL))),
-        (Msg::VitalTiredness, percent(body.fatigue), good_low(body.fatigue), Some(body.fatigue), Some((crate::ui::hud::ICON_REST, crate::ui::hud::WEARY_FILL))),
-        (Msg::VitalWarmth, format!("{:.0}C", body.temperature_c), warmth_colour, None, Some((crate::ui::hud::ICON_WARMTH, warmth_colour))),
-        (Msg::VitalWetness, percent(body.wetness), good_low(body.wetness), Some(body.wetness), None),
-        (Msg::VitalDirt, percent(body.grime), good_low(body.grime), Some(body.grime), None),
+        (Msg::VitalHealth, say(words::health(vitals.health), percent(vitals.health)), good_high(vitals.health), Some(vitals.health), Some((crate::ui::hud::ICON_HEALTH, crate::ui::hud::HEALTH_FILL))),
+        (Msg::VitalHunger, say(words::hunger(vitals.nourishment), percent(vitals.nourishment)), good_high(vitals.nourishment), Some(vitals.nourishment), Some((crate::ui::hud::ICON_FOOD, crate::ui::hud::FED_FILL))),
+        (Msg::VitalThirst, say(words::thirst(body.hydration), percent(body.hydration)), good_high(body.hydration), Some(body.hydration), Some((crate::ui::hud::ICON_WATER, crate::ui::hud::WATER_FILL))),
+        (Msg::VitalStamina, say(words::breath(vitals.stamina), percent(vitals.stamina)), good_high(vitals.stamina), Some(vitals.stamina), Some((crate::ui::hud::ICON_STAMINA, crate::ui::hud::STAMINA_FILL))),
+        (Msg::VitalTiredness, say(words::tiredness(body.fatigue), percent(body.fatigue)), good_low(body.fatigue), Some(body.fatigue), Some((crate::ui::hud::ICON_REST, crate::ui::hud::WEARY_FILL))),
+        (Msg::VitalWarmth, say(words::warmth(body.comfort, body.temperature_c), format!("{:.0}C", body.temperature_c)), warmth_colour, None, Some((crate::ui::hud::ICON_WARMTH, warmth_colour))),
+        (Msg::VitalWetness, say(words::wetness(body.wetness), percent(body.wetness)), good_low(body.wetness), Some(body.wetness), None),
+        (Msg::VitalDirt, say(words::dirt(body.grime), percent(body.grime)), good_low(body.grime), Some(body.grime), None),
         // Out of four, which is how many groups there are -- the rule
         // that reads this (`food::diet_regen_factor`) reads the count
         // and nothing else. A bare "3" would be a number with no scale.
-        (Msg::VitalDiet, format!("{}/4", body.diet_groups.min(4)), good_high(groups), Some(groups), None),
+        (Msg::VitalDiet, say(words::diet(body.diet_groups), format!("{}/4", body.diet_groups.min(4))), good_high(groups), Some(groups), None),
         (
             Msg::VitalRecovery,
-            format!("x{:.2}", body.recovery),
+            say(words::recovery(body.recovery), format!("x{:.2}", body.recovery)),
             if body.recovery < 0.85 {
                 widgets::ink::danger()
             } else if body.recovery < 1.0 {
@@ -1864,7 +1893,19 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     // The gap is a reading's width plus air: the numbers are
     // right-aligned by nothing, so "100%" is the widest of them and
     // the wounds have to start clear of it.
-    let wounds_left = words_left + label_width + VITAL_BAR + 0.22;
+    //
+    // In words the widest reading is the widest word this language has for
+    // any of them, measured once over all of them so the wounds do not
+    // jump sideways as a state changes.
+    let reading_width = if vitals.detailed {
+        widgets::measure("100%", scale)
+    } else {
+        crate::ui::words::VITAL_WORDS
+            .iter()
+            .map(|&word| widgets::measure(language.text(word), scale))
+            .fold(0.0, f32::max)
+    };
+    let wounds_left = words_left + label_width + VITAL_BAR + 0.020 + reading_width + 0.06;
     let room = (panel.x1 - PANEL_PAD - wounds_left).max(0.0);
     p.text(
         language.text(Msg::VitalInjuries),
@@ -2609,6 +2650,7 @@ fn tooltip(
     scroll: usize,
     language: Language,
     heat: primitive_shared::crafting::Heat,
+    detailed: bool,
 ) {
     // A part of the figure: its name, and every wound on it with what the
     // wound needs. On a phone this is what a tap on an arm with empty hands
@@ -2678,7 +2720,7 @@ fn tooltip(
         None => match recipe_at(cursor, scroll, inventory)
             .and_then(primitive_shared::crafting::recipe)
         {
-            Some(r) => recipe_lines(inventory, r, language, heat),
+            Some(r) => recipe_lines(inventory, r, language, heat, detailed),
             None => return,
         },
     };
@@ -2736,6 +2778,7 @@ fn recipe_lines(
     r: &primitive_shared::crafting::Recipe,
     language: Language,
     heat: primitive_shared::crafting::Heat,
+    detailed: bool,
 ) -> Vec<(String, [f32; 4])> {
     use primitive_shared::crafting::{
         feasibility, possible_crafts, Feasibility,
@@ -2763,8 +2806,17 @@ fn recipe_lines(
     // would explain it is a word in two alphabets and this tooltip is
     // read in a fraction of a second: a red "50%" beside "knife head"
     // is understood, and the manual says the rest.
+    //
+    // **In a word now, unless the numbers were asked for** (`ui::words`):
+    // the font has both alphabets after all, and "down to luck" is what a
+    // knapper knows about the next blow -- "50%" is what a gambler knows.
     if r.failure > 0.0 {
-        lines.push((format!("{:.0}%", r.failure * 100.0), tooltip_bad()));
+        let odds = if detailed {
+            format!("{:.0}%", r.failure * 100.0)
+        } else {
+            language.text(crate::ui::words::chance(r.failure)).to_string()
+        };
+        lines.push((odds, tooltip_bad()));
     }
 
     lines.push(match feasibility(inventory, r, heat) {
@@ -5857,6 +5909,7 @@ mod tests {
         hurt.inflict(Part::LeftArm, primitive_shared::injury::Kind::Cut, 0.7);
         hurt.inflict(Part::RightLeg, primitive_shared::injury::Kind::Fracture, 0.5);
         let vitals = Vitals {
+            detailed: false,
             health: 0.62,
             nourishment: 0.41,
             stamina: 0.72,
@@ -6041,6 +6094,7 @@ mod tests {
         hurt.inflict(Part::LeftArm, primitive_shared::injury::Kind::Cut, 0.8);
         hurt.inflict(Part::RightLeg, primitive_shared::injury::Kind::Fracture, 0.9);
         let vitals = Vitals {
+            detailed: false,
             health: 0.34,
             nourishment: 0.22,
             stamina: 0.61,
@@ -6148,7 +6202,12 @@ mod tests {
             let bar_left = page
                 .lines
                 .iter()
-                .filter(|line| line.text.ends_with('%'))
+                // A reading is a figure, or -- unless the numbers were
+                // asked for -- one of the state words (`ui::words`).
+                .filter(|line| {
+                    line.text.ends_with('%')
+                        || crate::ui::words::VITAL_WORDS.iter().any(|&word| page.language.text(word) == line.text)
+                })
                 .map(|line| line.rect.x0)
                 .fold(f32::INFINITY, f32::min);
             assert!(bar_left.is_finite(), "{}: the body page printed no readings", page.where_());
@@ -7105,6 +7164,9 @@ mod tests {
                 Vitals {
                     body: crate::ui::hud::BodyGauges {
                         temperature_c: primitive_shared::body::NEUTRAL_C - 9.0,
+                        // What the server says the skin reads as, which is
+                        // what the word is chosen by (`ui::words::warmth`).
+                        comfort: primitive_shared::body::Comfort::of(primitive_shared::body::NEUTRAL_C - 9.0),
                         ..calm.body
                     },
                     ..calm
@@ -7518,6 +7580,7 @@ mod tests {
             hurt.inflict(part, primitive_shared::injury::Kind::Fracture, 0.9);
         }
         let low = Vitals {
+            detailed: false,
             health: 0.03,
             nourishment: 0.03,
             stamina: 0.03,

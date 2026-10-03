@@ -754,6 +754,11 @@ pub enum Setting {
     /// interface is looking for exactly one row, and it should be the
     /// one their eye lands on.
     Language,
+    /// Numbers or words on the body's readings. See
+    /// `ClientSettings::detailed_numbers`. On the GAME page, under the
+    /// field of view: it is about what the game tells the player, not how
+    /// it is drawn.
+    DetailedNumbers,
 }
 
 impl Setting {
@@ -769,12 +774,13 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 32] = [
+    pub const ALL: [Setting; 33] = [
         // GAME
         Setting::Language,
         Setting::Username,
         Setting::UiScale,
         Setting::Fov,
+        Setting::DetailedNumbers,
         Setting::MenuBackground,
         Setting::MenuBackgroundScene,
         // GRAPHICS
@@ -829,6 +835,7 @@ impl Setting {
             Setting::MasterVolume => Msg::Volume,
             Setting::MusicVolume => Msg::Music,
             Setting::Vsync => Msg::Vsync,
+            Setting::DetailedNumbers => Msg::DetailedNumbers,
             Setting::Resolution => Msg::Resolution,
             Setting::Fog => Msg::Fog,
             Setting::AmbientOcclusion => Msg::AmbientOcclusion,
@@ -905,6 +912,7 @@ impl Setting {
             Setting::MasterVolume => percent_or_off(settings.master_volume, language),
             Setting::MusicVolume => percent_or_off(settings.music_volume, language),
             Setting::Vsync => on_off(settings.vsync, language),
+            Setting::DetailedNumbers => on_off(settings.detailed_numbers, language),
             // A percentage, and the word rather than a number when the
             // game is choosing: "AUTO" is the honest label for a row
             // whose value depends on a screen the settings file has
@@ -1123,6 +1131,7 @@ impl Setting {
         matches!(
             self,
             Setting::Vsync
+                | Setting::DetailedNumbers
                 | Setting::Fog
                 | Setting::MenuBackground
                 | Setting::Shadows
@@ -1172,6 +1181,7 @@ impl Setting {
             Setting::MasterVolume => settings.master_volume += 0.05 * d,
             Setting::MusicVolume => settings.music_volume += 0.05 * d,
             Setting::Vsync => settings.vsync = !settings.vsync,
+            Setting::DetailedNumbers => settings.detailed_numbers = !settings.detailed_numbers,
             // AUTO sits below the lowest share, so that stepping *left*
             // off the bottom of the row arrives at the choice the game
             // makes for itself rather than stopping at 60%. A player
@@ -1410,12 +1420,12 @@ impl SettingsTab {
     /// The settings on this page, top to bottom: a run of `Setting::ALL`.
     pub fn rows(self) -> &'static [Setting] {
         let (from, to) = match self {
-            SettingsTab::Game => (0, 6),
-            SettingsTab::Graphics => (6, 16),
-            SettingsTab::Light => (16, 21),
-            SettingsTab::Detail => (21, 29),
-            SettingsTab::Sound => (29, 31),
-            SettingsTab::Controls => (31, 32),
+            SettingsTab::Game => (0, 7),
+            SettingsTab::Graphics => (7, 17),
+            SettingsTab::Light => (17, 22),
+            SettingsTab::Detail => (22, 30),
+            SettingsTab::Sound => (30, 32),
+            SettingsTab::Controls => (32, 33),
         };
         &Setting::ALL[from..to]
     }
@@ -8912,7 +8922,10 @@ mod tests {
         // vertices, and the tabs are a colour the screen did not have.
         // `the_desktop_settings_screen_is_laid_out_exactly_where_it_always_was`
         // says where everything went, number by number.
-        ("settings", 1914, 17416095359844062633, 14074294943751202111),
+        // ...and DETAILED NUMBERS (`Setting::DetailedNumbers`), fifth on the
+        // GAME page under the field of view: one row of a word and one wide
+        // button, and every row under it one place down.
+        ("settings", 2118, 11759803183516542865, 6422348082151946043),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --

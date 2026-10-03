@@ -221,6 +221,9 @@ pub struct RecipeBook {
     scroll: usize,
     /// Into `RECIPES`. `None` reads out the first row.
     selected: Option<usize>,
+    /// Whether a row's odds are a percentage or a word (`ui::words`,
+    /// `ClientSettings::detailed_numbers`). Set by the journal every frame.
+    pub detailed: bool,
 }
 
 /// The longest search worth typing. Past this the field would run under
@@ -356,7 +359,7 @@ impl RecipeBook {
         }
         p.well(pane, WELL);
         if let Some(entry) = chosen {
-            read_out(p, layers, inventory, discovered, &RECIPES[entry.index], entry.knowledge, pane, language);
+            read_out(p, layers, inventory, discovered, &RECIPES[entry.index], entry.knowledge, pane, language, self.detailed);
         }
     }
 }
@@ -424,6 +427,7 @@ fn tint(block: BlockId, lead: bool) -> [f32; 4] {
 
 /// The right-hand pane: one recipe, read out in full.
 #[allow(clippy::too_many_arguments)] // a page, its pictures, a pack, the knowledge, a row, a place, a language
+#[allow(clippy::too_many_arguments)]
 fn read_out(
     p: &mut Painter,
     layers: &FaceLayers,
@@ -433,6 +437,7 @@ fn read_out(
     knowledge: Knowledge,
     pane: Rect,
     language: Language,
+    detailed: bool,
 ) {
     let missing = match knowledge {
         Knowledge::Lead { missing } => Some(missing),
@@ -589,7 +594,13 @@ fn read_out(
     }
 
     if recipe.failure > 0.0 && top - 0.05 > pane.y0 {
-        let text = format!("{} ({}%)", language.text(Msg::RecipeMayFail), (recipe.failure * 100.0).round() as u32);
+        // The odds in a word unless the numbers were asked for: "can go
+        // wrong: down to luck" is what a knapper knows. See `ui::words`.
+        let text = if detailed {
+            format!("{} ({}%)", language.text(Msg::RecipeMayFail), (recipe.failure * 100.0).round() as u32)
+        } else {
+            format!("{}: {}", language.text(Msg::RecipeMayFail), language.text(crate::ui::words::chance(recipe.failure)))
+        };
         p.text(&widgets::fit(&text, widgets::size::note(), room), left, top, widgets::size::note(), BAD);
         top -= 0.06;
     }

@@ -50,3 +50,4 @@ pub mod style;
 pub mod station_screen;
 pub mod snapshot;
 pub mod widgets;
+pub mod words;

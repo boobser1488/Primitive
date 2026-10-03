@@ -177,6 +177,9 @@ const DYNAMIC_REBUILD_HZ: f32 = 120.0;
 /// is a bug and a rebuilt one is only a cost.
 #[derive(PartialEq, Default)]
 struct UiKey {
+    /// Numbers or words on the body's readings (`ui::words`): the HUD's
+    /// health well and the pack's pages are drawn differently for each.
+    detailed_numbers: bool,
     /// Which of the two frame paths built it: the menus outside a
     /// session, or the world's overlay. Comparing across the boundary
     /// must always fail, whatever the other fields happen to hold.
@@ -3806,6 +3809,7 @@ fn run(
                     // Laid out only when something on it changed, and it
                     // says whether it did -- which is what tells the
                     // renderer to re-upload. See `frame::interface`.
+                    journal.set_detailed_numbers(settings.detailed_numbers);
                     let ui_rebuilt = frame::interface::build(
                         now,
                         &settings,
