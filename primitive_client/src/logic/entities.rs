@@ -922,6 +922,15 @@ impl Entities {
         }
     }
 
+    /// An animal's tack byte (`horse::TACK_*`), if it is one this table has
+    /// seen: what the glass asks to know whether a horse wears bags.
+    pub fn tack_of(&self, id: EntityId) -> Option<u8> {
+        match self.entities.get(&id)?.kind {
+            EntityKind::Animal { tack, .. } => Some(tack),
+            _ => None,
+        }
+    }
+
     /// Every horse with somebody on it, as it is drawn this frame: its feet
     /// and its yaw. What `RemotePlayers::mount` sits the riders on.
     ///

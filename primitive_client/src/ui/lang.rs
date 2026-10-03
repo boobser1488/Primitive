@@ -1227,6 +1227,11 @@ pub enum Msg {
     ThumbGuard,
     /// The bow's button on the glass.
     ThumbDraw,
+    /// The rein's button on the glass, in the saddle. See
+    /// `platform::touch::ActOnGlass::Rein`.
+    ThumbRein,
+    /// The saddlebags' button on the glass, at a horse wearing them.
+    ThumbBags,
     /// A bow drawn with no arrow in the pack.
     NoArrows,
     /// The act button with no role yet -- the layout editor, where the one
@@ -2312,6 +2317,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Guard,        en: "RAISE SHIELD", simple: "HOLD UP THE SHIELD", ru: "ПОДНЯТЬ ЩИТ", pl: "PODNIEŚ TARCZĘ" },
     Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
+    Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },
+    Line { msg: Msg::ThumbBags,    en: "BAGS",         simple: "BAGS",       ru: "СУМЫ",  pl: "JUKI" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
     // The planets. See `worldgen::PlanetSize` and `engine::curvature`.

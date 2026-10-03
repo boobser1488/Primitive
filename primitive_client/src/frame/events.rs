@@ -495,7 +495,10 @@ pub fn touch_to_event(
             // arms (`frame::arms::Thumbs`), the careful dig with mining
             // (`Touch::is_uprooting`). They have nothing to send down this
             // path.
-            settings::Emits::Guard | settings::Emits::Act => return None,
+            settings::Emits::Guard => return None,
+            // ...except as the rein and the bags, which are the rein key:
+            // see `act_on_the_glass`.
+            settings::Emits::Act => return act_on_the_glass(pressed, touch, input, keybinds),
             settings::Emits::Mine => platform::Event::MouseButton {
                 button: MouseButton::Left,
                 pressed,
@@ -539,6 +542,45 @@ pub fn use_button(input: &mut input::InputState, pressed: bool, in_the_world: bo
         input.use_tapped |= pressed && in_the_world;
     } else {
         input.using = pressed && in_the_world;
+    }
+}
+
+/// **The act button as the rein or the bags** (`touch::ActOnGlass::Rein`,
+/// `ActOnGlass::Bags`): the rein key, down for as long as the thumb is.
+///
+/// The key is put down here, on the press, and not sent as a key event:
+/// `Hit::Released` for the act button comes after the role is already
+/// forgotten (`Touch::act_now`), so the lift is the frame's to notice
+/// (`thumb_off_the_rein`), which also catches the thumb a screen opening
+/// takes away. As the bags, the press is the right click as well: on a
+/// keyboard the bags open to the rein key held *and* a click
+/// (`interact::right_click_on_an_animal`), and a phone has one thumb free
+/// for both.
+pub fn act_on_the_glass(
+    pressed: bool,
+    touch: &platform::touch::Touch,
+    input: &mut input::InputState,
+    keybinds: &keybinds::Keybinds,
+) -> Option<platform::Event> {
+    use platform::touch::ActOnGlass;
+    let role = touch.act_now();
+    if !pressed || !matches!(role, ActOnGlass::Rein | ActOnGlass::Bags) {
+        return None;
+    }
+    let key = keybinds.key(keybinds::Action::Rein)?;
+    input.set_key(key, true);
+    input.rein_thumb = true;
+    (role == ActOnGlass::Bags).then_some(platform::Event::MouseButton { button: MouseButton::Right, pressed: true })
+}
+
+/// Lets the rein key up once no thumb holds the act button as the rein: see
+/// `act_on_the_glass`. Once a frame, after the glass has had its touches.
+pub fn thumb_off_the_rein(touch: &platform::touch::Touch, input: &mut input::InputState, keybinds: &keybinds::Keybinds) {
+    if input.rein_thumb && !touch.is_reining() {
+        if let Some(key) = keybinds.key(keybinds::Action::Rein) {
+            input.set_key(key, false);
+        }
+        input.rein_thumb = false;
     }
 }
 

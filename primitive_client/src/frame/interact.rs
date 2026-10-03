@@ -45,6 +45,35 @@ use crate::{
 use primitive_shared::protocol::ClientMessage;
 use primitive_shared::types::{BlockId, ChunkPos};
 
+/// **Is there a horse at hand**, for the act button on the glass
+/// (`platform::touch::HorseAtHand`): ridden, or -- on foot -- in the
+/// crosshair, in reach, with nothing between, wearing saddlebags. The same
+/// test the click makes (`right_click_on_an_animal`), so the button is there
+/// exactly when its tap would reach the bags.
+pub fn horse_at_hand(
+    riding: bool,
+    camera: &Camera,
+    chunks: &ChunkManager,
+    entities: &logic::entities::Entities,
+) -> crate::platform::touch::HorseAtHand {
+    use crate::platform::touch::HorseAtHand;
+    if riding {
+        return HorseAtHand::Riding;
+    }
+    let bags = entities
+        .aimed_at(camera.position, camera.forward(), INTERACT_RANGE)
+        .filter(|&(_, distance)| physics::raycast_block(chunks, camera.position, camera.forward(), distance).is_none())
+        .is_some_and(|(id, _)| {
+            entities.species_of(id) == Some(primitive_shared::animals::Species::Horse)
+                && entities.tack_of(id).is_some_and(|tack| tack & primitive_shared::horse::TACK_BAGS != 0)
+        });
+    if bags {
+        HorseAtHand::Bags
+    } else {
+        HorseAtHand::None
+    }
+}
+
 /// One right click, once the entities in front of the block have had
 /// their say.
 #[allow(clippy::too_many_arguments)]

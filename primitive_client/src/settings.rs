@@ -824,7 +824,12 @@ pub enum Emits {
     ///   root and clod, in three times the swing -- and it counts only while
     ///   the plant is there (`Touch::is_uprooting`), so the held thumb does
     ///   not go on into the turf once the plant is out.
-    /// * **Neither: off the glass.**
+    /// * **In the saddle, no bow: REIN** -- the rein key under a thumb: a walk
+    ///   with the stick pushed, and off the horse with it standing. **On foot
+    ///   at a horse wearing saddlebags: BAGS**, which opens them
+    ///   (`touch::ActOnGlass::Rein`, `ActOnGlass::Bags`). Before these a
+    ///   rider on a phone could not get down at all.
+    /// * **None of them: off the glass.**
     ///
     /// **One button and not two**, because the two could not both have a
     /// place under the aiming thumb. They were made apart, in the same days,
@@ -938,6 +943,8 @@ impl Emits {
         match (self, act) {
             (Emits::Act, ActOnGlass::Bow) => language.text(Msg::ThumbDraw),
             (Emits::Act, ActOnGlass::Uproot) => language.text(Msg::ThumbUproot),
+            (Emits::Act, ActOnGlass::Rein) => language.text(Msg::ThumbRein),
+            (Emits::Act, ActOnGlass::Bags) => language.text(Msg::ThumbBags),
             _ => self.label_in(language),
         }
     }

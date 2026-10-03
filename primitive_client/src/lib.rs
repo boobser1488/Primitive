@@ -3066,6 +3066,14 @@ fn run(
                         });
                         touch.set_uproot_here(here);
                         input.uprooting = touch.is_uprooting();
+                        // ...and the rein or the bags, with a horse at hand.
+                        touch.set_horse_here(frame::interact::horse_at_hand(
+                            entities.horseback.is_some(),
+                            &camera,
+                            &chunks,
+                            &entities,
+                        ));
+                        frame::events::thumb_off_the_rein(&touch, &mut input, &settings.keybinds);
                         let mining = touch.is_mining(Instant::now())
                             || input.uprooting
                             || touch.held_slots().any(|slot| {
