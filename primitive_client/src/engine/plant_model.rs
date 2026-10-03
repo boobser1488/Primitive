@@ -4,12 +4,23 @@
 //!
 //! ## Where a shape stands
 //!
-//! **Inside the box the plant is aimed at**, always: `plant_spot::Spot`
-//! already gives every plant a middle, a turn, a reach and a height, and the
-//! crosshair and the cracks stop at `Spot::bounds`. Every corner written here
-//! is held to that box (`every_shape_stays_inside_the_box_it_is_aimed_at`),
-//! so a fern that spreads its fronds is still pulled up by clicking on a
-//! frond, and never from the empty grass beside it.
+//! **Inside the box the plant is aimed at** -- `plant_spot::Spot` gives
+//! every plant a middle, a turn, a reach and a height, and the crosshair and
+//! the cracks stop at `Spot::bounds` -- **all but a fern's fronds**.
+//!
+//! A fern is knee high and a block and a half across ("папоротник слишком
+//! маленький"), and a cell's box is three quarters of a block: held to it,
+//! its fronds were half a block long and bent double to look like fronds at
+//! all. So the fronds stand out over the cells round the plant, up to
+//! [`FROND_SPREAD`] from the crown and never above the cell's ceiling, the
+//! way a palm's leaflets do -- and the aim box, the cracks and the collider
+//! stay the cell's. Clicking a frond out over the next cell aims at that
+//! cell, which is what the grass under a fern always did; the crown is
+//! where a fern is pulled up. Rejected: **an aim box as wide as the
+//! fronds**, which would cover four cells' worth of ground and let a fern
+//! eat the clicks meant for the flowers and the turf round it.
+//! `every_shape_stays_inside_the_box_it_is_aimed_at` holds everything
+//! else to the box and the fronds to their spread.
 //!
 //! ## What a shape is painted with
 //!
@@ -151,18 +162,28 @@ fn cube_in(spot: &Spot, centre: [f32; 2], foot: f32, size: [f32; 3]) -> Cube {
     Cube { from, to }
 }
 
-/// **A fern: a clump of fronds rising out of one crown and arching over**,
-/// each frond one strip bent twice along its rachis and wearing the whole
-/// frond picture -- the rachis down the middle, the pinnae drawn in it with
-/// air between them. A bracken's top is the same fronds held out flatter off
-/// the top of its stalk.
+/// **A fern: a clump of fronds leaving one crown at a slant**, each frond
+/// one strip bent twice along its rachis and wearing the whole frond picture
+/// -- the rachis down the middle, the pinnae drawn in it with air between
+/// them. A bracken's top is the same fronds held out lower off the top of
+/// its stalk.
 ///
 /// **Drawn from a photograph** ("переделай папоротник, чтобы он был как на
 /// фото, только не так детально"): a frond is a thin rachis with narrow
 /// pinnae standing out from it in pairs, longest at the foot and shorter to
-/// the tip, and a fern is several of them leaving the ground together, the
-/// young ones nearly upright and the old ones spread wide. So every frond
-/// gets a stance of its own between the two, and with it its own height.
+/// the tip, and a fern is several of them leaving the ground together.
+///
+/// **Knee high, and nearly straight** ("папоротник слишком маленький и
+/// листья не должны так сильно загибаться"). The first drawing of this kept
+/// every frond inside the plant's aim box -- three quarters of a cell -- so
+/// a frond was half a block long, and to look like a fern at that size it
+/// was bent hard: up out of the crown, over, and its tip back down to the
+/// grass. Now a frond is about a block long (`Fern::length`), leaves the
+/// crown at its own slant between the two of `Fern::slant`, runs straight
+/// for two thirds of its length and bends only gently in the last
+/// ([`BENDS`]), so its tip is at most a little below its highest point.
+/// The clump stands out of its cell into the cells round it, as a palm's
+/// leaflets do; **the aim box does not follow**, see the module note.
 ///
 /// What it replaced, and why each went:
 ///
@@ -171,25 +192,22 @@ fn cube_in(spot: &Spot, centre: [f32; 2], foot: f32, size: [f32; 3]) -> Cube {
 ///   geometry and the picture stretched across whatever width was left. The
 ///   pinnae came out a different size on every piece of every frond, and
 ///   from two blocks the fern was a grey star with the grass showing
-///   through it (`fern_repro`'s "before"). Now **the picture's outline is the
-///   strip's**: each knot is as wide as the picture's lance is there
-///   ([`FROND_OUTLINE`]) and wears exactly that much of it, so a pinna is
-///   the same shape wherever it is.
-/// * **A bent strip, the whole picture across it, flat** -- the first
-///   drawing, a wisp of pale stalks from a step off: a flat strip edge-on is
-///   a line. The strip is still two halves either side of the rachis, the
-///   pinnae's tips hanging a little below it as the photograph's do, so from
-///   the side a frond is a shallow roof and never a line.
+///   through it. Now **the picture's outline is the strip's**: each knot is
+///   as wide as the picture's lance is there ([`FROND_OUTLINE`]) and wears
+///   exactly that much of it, so a pinna is the same shape wherever it is.
+/// * **A bent strip, the whole picture across it, flat** -- a wisp of pale
+///   stalks from a step off: a flat strip edge-on is a line. The strip is
+///   still two halves either side of the rachis, the pinnae's tips hanging a
+///   little below it as the photograph's do, so from the side a frond is a
+///   shallow roof and never a line.
 ///
 /// Rejected: **pinnae as geometry**, a quad a pinna -- "только не так
-/// детально", and ten times the triangles of a fern that already costs
-/// fewer than the one it replaced (6 a frond, four to six fronds).
+/// детально", and ten times the triangles (6 a frond now, four to six
+/// fronds: 72 at the most, what the palm-crown fern cost).
 pub fn fern(cell: [i32; 3], block: BlockId, look: Fern) -> Shape {
     let spot = spot(cell, block);
-    let (lo, hi) = spot.bounds();
     let word = noise(cell, 0xF3A1);
     let count = look.fronds as u32 + (word % 3);
-    let reach = spot.reach();
     let h = spot.height;
     let mut strips = Vec::with_capacity(count as usize * PIECES * 2);
     let mut cubes = Vec::new();
@@ -199,60 +217,60 @@ pub fn fern(cell: [i32; 3], block: BlockId, look: Fern) -> Shape {
     if foot > 1.0 / 16.0 {
         cubes.push(cube_in(&spot, spot.middle, 0.0, [1.0, foot * 16.0, 1.0]));
     }
-    // Half the widest of a frond, at its foot's pinnae: a share of the
-    // plant, so a small fern is a small fern and not a fern of thin fronds.
-    // **A fifth, for the pinnae's sake**: a pinna is a texel along the frond
-    // and seven across, so the wider the strip the more slender the pinna.
-    // At a seventh they came out of the renderer as planks -- a frond read
-    // as a ladder -- and much wider than a fifth the fronds no longer fit
-    // the aim box without being drawn short.
-    let widest = 0.2 * h.max(0.6);
+    let crown = Vec3::new(spot.middle[0], foot, spot.middle[1]);
     let stance_seed = unit(word, 16);
     for i in 0..count {
         let jitter = (unit(word, 8 + (i % 3) * 8) - 0.5) * 0.5;
         let angle = spot.turn + i as f32 * std::f32::consts::TAU / count as f32 + jitter;
         let (sin, cos) = angle.sin_cos();
-        // How spread this frond is, 0 nearly upright to 1 lying wide: the
+        // How spread this frond is, 0 the steepest to 1 the lowest: the
         // golden step round the clump, so neighbours differ and a clump
         // always has both.
         let stance = (stance_seed + i as f32 * 0.618).fract();
-        // The furthest a frond's tip can run before it leaves the box: the
-        // box is square, so a frond toward its corner may run further than
-        // one toward its side.
-        let room = reach / cos.abs().max(sin.abs());
-        let length = room * (0.75 + 0.25 * stance);
-        let height = look.rise * (h - foot) * (1.0 - 0.45 * stance);
-        let rib = arch(length, height, look.climb + 0.35 * stance, look.tip);
+        let slant = look.slant[1] + (look.slant[0] - look.slant[1]) * stance;
+        // A plant's own size, and a little of the frond's own on top.
+        let length = look.length * h * (0.9 + 0.2 * unit(word, (i % 4) * 8));
+        // Half the widest of a frond, at its foot's pinnae. **A quarter of
+        // its length, for the pinnae's sake**: a pinna is a texel along the
+        // frond and seven across, so the wider the strip the more slender
+        // the pinna; much narrower and they come out of the renderer as
+        // planks, a frond reading as a ladder.
+        let widest = 0.24 * length;
         let across = Vec3::new(-sin, 0.0, cos);
         let out = Vec3::new(cos, 0.0, sin);
-        let point = |(d, y): (f32, f32)| Vec3::new(spot.middle[0], foot, spot.middle[1]) + out * d + Vec3::Y * y;
+        // The rachis: three straight pieces, each turned down from the slant
+        // by its bend.
+        let mut rib = [crown; PIECES + 1];
+        for piece in 0..PIECES {
+            let pitch = (slant - BENDS[piece]).to_radians();
+            rib[piece + 1] = rib[piece] + (out * pitch.cos() + Vec3::Y * pitch.sin()) * (length / PIECES as f32);
+        }
         // Each knot: the rachis there, and the pinnae's tips either side --
         // as wide as the picture's outline is at that height of it, and
-        // hanging below the rachis more toward the frond's tip.
-        let knots: [(Vec3, [Vec3; 2]); 4] = std::array::from_fn(|k| {
-            let at = point(rib[k]);
+        // hanging a little below the rachis toward the frond's tip.
+        let knots: [(Vec3, [Vec3; 2]); PIECES + 1] = std::array::from_fn(|k| {
+            let at = rib[k];
             let w = widest * FROND_OUTLINE[k] / FROND_OUTLINE[0];
-            let hang = Vec3::Y * (w * 0.45 * k as f32 / PIECES as f32);
+            let hang = Vec3::Y * (w * 0.3 * k as f32 / PIECES as f32);
             (at, [at - across * w - hang, at + across * w - hang])
         });
-        // A frond near the box's wall is drawn shorter rather than cut: the
-        // whole frond pulled in toward the crown until its widest corner is
-        // inside, so its shape is the shape every frond has.
-        let middle = Vec3::new(spot.middle[0], 0.0, spot.middle[1]);
+        // A frond that would stand further out than `FROND_SPREAD` is drawn
+        // shorter rather than cut: the whole of it pulled in toward the
+        // crown, so its shape is the shape every frond has.
         let mut fit = 1.0f32;
         for (at, edges) in &knots {
             for p in [*at, edges[0], edges[1]] {
-                let off = p - middle;
-                for (o, half) in [(off.x, (hi[0] - lo[0]) * 0.5), (off.z, (hi[2] - lo[2]) * 0.5)] {
-                    if o.abs() > half {
-                        fit = fit.min(half / o.abs());
-                    }
+                let off = (p - crown) * Vec3::new(1.0, 0.0, 1.0);
+                if off.length() > FROND_SPREAD {
+                    fit = fit.min(FROND_SPREAD / off.length());
                 }
             }
         }
+        // Never under the ground nor through the ceiling of its cell: a
+        // frond is drawn over the grass and under whatever is above.
         let held = |p: Vec3| -> [f32; 3] {
-            let q = middle + Vec3::new((p.x - middle.x) * fit, p.y, (p.z - middle.z) * fit);
-            [q.x.clamp(lo[0], hi[0]), q.y.clamp(lo[1], hi[1]), q.z.clamp(lo[2], hi[2])]
+            let q = crown + (p - crown) * fit;
+            [q.x, q.y.clamp(0.0, 1.0), q.z]
         };
         for piece in 0..PIECES {
             let (a, b) = (piece, piece + 1);
@@ -276,45 +294,24 @@ pub fn fern(cell: [i32; 3], block: BlockId, look: Fern) -> Shape {
     Shape { strips, cubes }
 }
 
-/// How many pieces a frond is drawn in, end to end: two bends, which is the
-/// fewest an arch reads as a curve with -- up out of the crown, over, and
-/// down to the tip.
+/// How many pieces a frond is drawn in, end to end: two bends, the fewest a
+/// frond reads as straight with a gentle droop at its end with -- and the
+/// picture's outline is laid along it by the same thirds.
 const PIECES: usize = 3;
 
-/// The four knots of a frond's rachis, `(out, up)` from where it leaves:
-/// a quadratic curve from the crown to a tip `length` out, its control point
-/// `climb` of the way out, so a small `climb` leaves the crown nearly
-/// upright; the arch's top is `height` and the tip comes down to `tip` of it.
-///
-/// **The knots are equal lengths of the rachis, not equal steps of the
-/// curve's parameter**: the picture is laid along the frond by thirds
-/// ([`FROND_OUTLINE`]), and an upright frond's first third of the parameter
-/// is half its rachis -- its pinnae came out stretched at the foot and
-/// crowded at the tip.
-pub fn arch(length: f32, height: f32, climb: f32, tip: f32) -> [(f32, f32); 4] {
-    // Shaped first with the top of the control point at one, then scaled so
-    // the arch's highest point is `height`, whatever the control point did.
-    let curve = |u: f32| -> (f32, f32) {
-        let (b, c) = (2.0 * u * (1.0 - u), u * u);
-        (b * climb * length + c * length, b * 1.0 + c * tip)
-    };
-    const STEPS: usize = 48;
-    let samples: [(f32, f32); STEPS + 1] = std::array::from_fn(|k| curve(k as f32 / STEPS as f32));
-    let top = samples.iter().map(|s| s.1).fold(f32::MIN, f32::max).max(1e-3);
-    let scale = height / top;
-    let mut along = [0.0f32; STEPS + 1];
-    for k in 1..=STEPS {
-        let (p, q) = (samples[k - 1], samples[k]);
-        along[k] = along[k - 1] + ((q.0 - p.0).powi(2) + ((q.1 - p.1) * scale).powi(2)).sqrt();
-    }
-    let total = along[STEPS].max(1e-6);
-    std::array::from_fn(|knot| {
-        let want = total * knot as f32 / PIECES as f32;
-        let k = along.iter().position(|&l| l >= want - 1e-6).unwrap_or(STEPS);
-        let (d, y) = samples[k];
-        (d, y * scale)
-    })
-}
+/// **How far each piece of a frond is turned down from its slant**, in
+/// degrees, foot to tip: the first two thirds nearly one straight line and
+/// the last bent gently down. "Листья не должны так сильно загибаться": the
+/// first drawing's fronds rose, turned over and came down to the grass.
+/// Forty degrees on the last third leaves the lowest frond's tip a few
+/// sixteenths under its highest point and a steep one still rising.
+pub const BENDS: [f32; PIECES] = [0.0, 8.0, 40.0];
+
+/// **The farthest a frond reaches from its crown along the ground**, in
+/// blocks, pinnae and all: a clump about a block and a half across, knee
+/// high. Past the cell's walls, on purpose -- see the module note for why
+/// the aim box stays where it was.
+pub const FROND_SPREAD: f32 = 0.85;
 
 /// **A bine**: three strands hanging the height of the cell, each on its own
 /// line through the cell and turned its own way, carried on into the cell
@@ -503,11 +500,26 @@ mod tests {
                 let Some(shape) = shape(cell, block, form(block), hang) else {
                     panic!("{} drew no shape", primitive_shared::types::block_name(block));
                 };
-                let (lo, hi) = spot(cell, block).bounds();
+                let here = spot(cell, block);
+                let (lo, hi) = here.bounds();
                 let inside = |p: [f32; 3]| (0..3).all(|a| p[a] >= lo[a] - 1e-4 && p[a] <= hi[a] + 1e-4);
+                // A fern's fronds stand out over the cells round it, on
+                // purpose (the module note): held to their spread from the
+                // crown instead, and to the cell's floor and ceiling --
+                // under the grass or through a block over the fern would be
+                // a frond drawn inside something.
+                let fronds = matches!(form(block), Form::Fern(_));
+                let spread = |p: [f32; 3]| {
+                    let off = ((p[0] - here.middle[0]).powi(2) + (p[2] - here.middle[1]).powi(2)).sqrt();
+                    off <= FROND_SPREAD + 1e-4 && p[1] >= -1e-4 && p[1] <= 1.0 + 1e-4
+                };
                 for strip in &shape.strips {
                     for corner in strip.corners {
-                        assert!(inside(corner), "a strip of {block} at {cell:?} reaches {corner:?}, outside {lo:?}..{hi:?}");
+                        if fronds {
+                            assert!(spread(corner), "a frond of {block} at {cell:?} reaches {corner:?}, past its spread");
+                        } else {
+                            assert!(inside(corner), "a strip of {block} at {cell:?} reaches {corner:?}, outside {lo:?}..{hi:?}");
+                        }
                     }
                 }
                 // A box is on the texel grid, so it may round half a texel
@@ -547,14 +559,17 @@ mod tests {
     }
 
     #[test]
-    fn a_fern_is_four_to_six_fronds_each_arching_over_and_cut_to_its_picture() {
-        // "Переделай папоротник, чтобы он был как на фото": a clump of
-        // fronds, each rising out of the crown, over the top of its arch and
-        // down to a tip hanging below it. A frond that only rises is a stick;
-        // one whose strip is wider than the picture's outline wears empty
-        // picture past its pinnae and stretches them where it is narrower;
-        // and the old palm-crown fern cost 30 to 42 pieces, so a redrawn one
-        // that costs more is the photograph bought with the frame.
+    fn a_fern_is_four_to_six_long_nearly_straight_fronds_cut_to_their_picture() {
+        // "Переделай папоротник, чтобы он был как на фото", then
+        // "папоротник слишком маленький и листья не должны так сильно
+        // загибаться": a clump of fronds each about a block long, leaving
+        // the crown at a slant, straight for two thirds of its length and
+        // its tip at most a little under its highest point. The first fern
+        // drawn to the photograph was half a block across and bent its tips
+        // back down to the grass. One whose strip is wider than the
+        // picture's outline wears empty picture past its pinnae; and the old
+        // palm-crown fern cost 30 to 42 pieces, so a redrawn one that costs
+        // more is the photograph bought with the frame.
         for cell in cells() {
             let drawn = shape(cell, BLOCK_FERN, form(BLOCK_FERN), Hanging::default()).unwrap();
             let fronds = drawn.strips.len() / (PIECES * 2);
@@ -563,6 +578,7 @@ mod tests {
             assert!(drawn.strips.len() <= 42, "a fern at {cell:?} of {} pieces", drawn.strips.len());
             let middle = spot(cell, BLOCK_FERN).middle;
             let out = |p: [f32; 3]| ((p[0] - middle[0]).powi(2) + (p[2] - middle[1]).powi(2)).sqrt();
+            let mut tallest = 0.0f32;
             for frond in drawn.strips.chunks(PIECES * 2) {
                 // The rachis at its four knots: the first corner of each
                 // piece's first half, and the last piece's far end.
@@ -570,11 +586,18 @@ mod tests {
                 rib.push(frond[(PIECES - 1) * 2].corners[1]);
                 let top = rib.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
                 let tip = rib[PIECES];
+                let length: f32 = rib.windows(2).map(|w| Vec3::from(w[1]).distance(Vec3::from(w[0]))).sum();
+                assert!(length > 0.7, "a frond of the fern at {cell:?} is {length} long: {rib:?}");
                 assert!(top > rib[0][1] + 0.2, "a frond of the fern at {cell:?} never rises: {rib:?}");
-                // Half a texel at the least: the most spread fronds hang their
-                // tips only a little, as the photograph's do.
-                assert!(tip[1] < top - 1.0 / 32.0, "a frond of the fern at {cell:?} does not come down to its tip: {rib:?}");
-                assert!(out(tip) > out(rib[0]) + 0.1, "a frond of the fern at {cell:?} does not reach out: {rib:?}");
+                tallest = tallest.max(top);
+                assert!(out(tip) > out(rib[0]) + 0.45, "a frond of the fern at {cell:?} does not reach out: {rib:?}");
+                // At most a texel and a half under the top: a gentle droop,
+                // never the tip back down at the grass.
+                assert!(tip[1] >= top - 1.5 / 16.0, "the tip of a frond of the fern at {cell:?} drops: {rib:?}");
+                // Straight for its first two thirds: the second piece turns
+                // from the first by no more than a few degrees.
+                let dir = |a: usize| (Vec3::from(rib[a + 1]) - Vec3::from(rib[a])).normalize();
+                assert!(dir(0).dot(dir(1)) > 10f32.to_radians().cos(), "a frond of the fern at {cell:?} bends early: {rib:?}");
                 for strip in frond {
                     // The rachis is the picture's column 7 and the edges
                     // are inside the outline, never past column 15.
@@ -585,6 +608,9 @@ mod tests {
                     }
                 }
             }
+            // Knee high: the steepest frond of a clump stands at least half a
+            // block over the grass.
+            assert!(tallest > 0.45, "the fern at {cell:?} stands {tallest} high");
         }
     }
 
