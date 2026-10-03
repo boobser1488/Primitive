@@ -11416,6 +11416,29 @@ fn gasp(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
 /// what the server adds is the authority -- a stale rein runs out
 /// (`REINS_TIMEOUT`), and the wind, hunger and load are the server's own
 /// keeping and gear (`fettle_of`), never the client's word.
+/// Where a ridden horse's feet are, for the animal it is again the moment
+/// nobody is on it.
+///
+/// **On the surface, not a hair into it.** `horse::step` lands a body by
+/// halving the fall against `horse::fits`, which forgives a ten-thousandth of
+/// overlap, so a horse at rest under a rider stands at 68.9999 on a block
+/// whose top is 69. The animal's own `fits` forgives nothing: handed that
+/// height when the rider got down, it read the horse as inside the turf,
+/// `resting_height` floored it to 68, and the horse stood buried to the
+/// fetlocks -- and, got on again, did not move at all, because `horse::step`
+/// will not move a body that does not fit where it stands. A broken horse
+/// that would not go a step after its first dismount. Every top a body
+/// stands on is a whole sixteenth, so the sliver is taken up to the one just
+/// above; a body anywhere else is left where it is.
+fn standing_height(body: &horse::Mount) -> f64 {
+    let up = (body.y * 16.0).ceil() / 16.0;
+    if body.on_ground && up - body.y < 1e-3 {
+        up
+    } else {
+        body.y
+    }
+}
+
 fn carry(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) {
     let fettle = fettle_of(animal.keep.as_ref(), animal.gear.as_deref());
     let Some(ride) = animal.ride.as_mut() else {
@@ -11429,7 +11452,7 @@ fn carry(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) {
     // Spent by the jump it made, or run out: see `Ride::jump_for`.
     ride.jump_for = if !was_up && !ride.body.on_ground && ride.body.vy > 0.0 { 0.0 } else { (ride.jump_for - dt).max(0.0) };
     let body = ride.body;
-    animal.position = (body.x, body.y, body.z);
+    animal.position = (body.x, standing_height(&body), body.z);
     animal.yaw = body.yaw;
     animal.wants_yaw = body.yaw;
     animal.velocity = (body.vx, body.vy, body.vz);
@@ -18737,6 +18760,35 @@ mod horse_tests {
         ride(&mut animals, &world, horse, None, 3.0);
         let (_, body, _) = animals.ridden_by(RIDER).expect("fell off");
         assert!(body.speed() < 0.1, "a horse nobody was asking went on at {}", body.speed());
+    }
+
+    /// **Got down from, a horse stands on the turf and not in it, and goes
+    /// again when it is got on.** It stood a ten-thousandth into the ground
+    /// under its rider (`horse::fits` forgives that much), was floored a
+    /// whole block into it the moment the rider got down, and never moved
+    /// under a rider again. See `standing_height`.
+    #[test]
+    fn a_horse_got_down_from_stands_on_the_turf_and_goes_again_when_it_is_got_on() {
+        let world = meadow(120);
+        let mut animals = Animals::seeded(15);
+        let horse = saddled_horse(&mut animals);
+        assert!(matches!(animals.mount(horse, RIDER, beside(&animals, horse)), Mounting::Riding { .. }));
+        ride(&mut animals, &world, horse, gallop(), 2.0);
+        ride(&mut animals, &world, horse, None, 3.0);
+        animals.dismount(horse, RIDER).expect("was riding");
+        for _ in 0..40 {
+            animals.step(&world, &watcher(), 0.05, NOON);
+        }
+        let feet = animals.find(horse).expect("the horse").position;
+        assert!((feet.1 - 21.0).abs() < 1e-3, "a horse got down from stands at {} on turf whose top is 21", feet.1);
+        let before = animals.find(horse).expect("the horse").position;
+        assert!(matches!(animals.mount(horse, RIDER, beside(&animals, horse)), Mounting::Riding { .. }), "not got on again");
+        let fastest = ride(&mut animals, &world, horse, gallop(), 2.0);
+        let after = animals.find(horse).expect("the horse").position;
+        assert!(
+            fastest > horse::TROT && (after.0 - before.0).hypot(after.2 - before.2) > 5.0,
+            "got on again, the horse went {fastest:.1} and from {before:?} to {after:?}"
+        );
     }
 
     #[test]
