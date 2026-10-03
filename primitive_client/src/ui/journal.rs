@@ -384,6 +384,17 @@ impl Journal {
     /// rather than left looking at a menu that will now refuse them: the
     /// server is the authority on this, and the screen follows it in both
     /// directions.
+    /// Whether the server last said this player runs it. Read by the F3
+    /// panel too, which shows where the player is only to an operator.
+    pub fn is_operator(&self) -> bool {
+        self.operator
+    }
+
+    /// Numbers or words in the book (`ClientSettings::detailed_numbers`).
+    pub fn set_detailed_numbers(&mut self, detailed: bool) {
+        self.book.detailed = detailed;
+    }
+
     pub fn set_operator(&mut self, yes: bool) {
         self.operator = yes;
         if !yes && self.open == Some(Tab::Give) {
@@ -888,6 +899,8 @@ impl Journal {
         // ...and whether the give tab is in the row, or the header would
         // not be redrawn the moment the server answers.
         self.operator.hash(&mut h);
+        // ...and whether the book writes its odds as numbers.
+        self.book.detailed.hash(&mut h);
         // ...and where the way out goes, which the phone's hint says.
         self.from_pack.hash(&mut h);
         let Some(tab) = self.open else {

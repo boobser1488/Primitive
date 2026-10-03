@@ -221,6 +221,9 @@ pub struct RecipeBook {
     scroll: usize,
     /// Into `RECIPES`. `None` reads out the first row.
     selected: Option<usize>,
+    /// Whether a row's odds are a percentage or a word (`ui::words`,
+    /// `ClientSettings::detailed_numbers`). Set by the journal every frame.
+    pub detailed: bool,
 }
 
 /// The longest search worth typing. Past this the field would run under
@@ -356,7 +359,7 @@ impl RecipeBook {
         }
         p.well(pane, WELL);
         if let Some(entry) = chosen {
-            read_out(p, layers, inventory, discovered, &RECIPES[entry.index], entry.knowledge, pane, language);
+            read_out(p, layers, inventory, discovered, &RECIPES[entry.index], entry.knowledge, pane, language, self.detailed);
         }
     }
 }
@@ -433,6 +436,7 @@ fn read_out(
     knowledge: Knowledge,
     pane: Rect,
     language: Language,
+    detailed: bool,
 ) {
     let missing = match knowledge {
         Knowledge::Lead { missing } => Some(missing),
@@ -586,7 +590,13 @@ fn read_out(
     }
 
     if recipe.failure > 0.0 && top - 0.05 > pane.y0 {
-        let text = format!("{} ({}%)", language.text(Msg::RecipeMayFail), (recipe.failure * 100.0).round() as u32);
+        // The odds in a word unless the numbers were asked for: "can go
+        // wrong: down to luck" is what a knapper knows. See `ui::words`.
+        let text = if detailed {
+            format!("{} ({}%)", language.text(Msg::RecipeMayFail), (recipe.failure * 100.0).round() as u32)
+        } else {
+            format!("{}: {}", language.text(Msg::RecipeMayFail), language.text(crate::ui::words::chance(recipe.failure)))
+        };
         p.text(&widgets::fit(&text, widgets::size::note(), room), left, top, widgets::size::note(), BAD);
         top -= 0.06;
     }
@@ -674,8 +684,8 @@ mod tests {
     }
 
     #[test]
-    fn a_log_in_the_pack_puts_planks_in_the_book() {
-        let rows = entries(&holding(&[BLOCK_LOG]), Filter::All, "");
+    fn a_log_and_an_axe_in_the_pack_put_planks_in_the_book() {
+        let rows = entries(&holding(&[BLOCK_LOG, primitive_shared::types::BLOCK_STONE_AXE]), Filter::All, "");
         let planks = RECIPES.iter().position(|r| r.name == "planks").expect("planks");
         assert!(rows.contains(&Entry { index: planks, knowledge: Knowledge::Known }), "{rows:?}");
     }
@@ -723,7 +733,9 @@ mod tests {
             workshops.iter().all(|e| Station::WORKSHOPS.contains(&RECIPES[e.index].station)),
             "the workshop chip let a hand or a fire row in"
         );
-        assert_eq!(entries(&everything, Filter::All, "").len(), RECIPES.len());
+        // Every row but the retired ones, which nobody is meant to see.
+        let live = RECIPES.iter().filter(|r| !primitive_shared::crafting::is_retired(r)).count();
+        assert_eq!(entries(&everything, Filter::All, "").len(), live);
     }
 
     #[test]
@@ -818,6 +830,7 @@ mod tests {
         book.scroll_by(-5, &everything, body);
         assert_eq!(book.scroll, 0);
         book.scroll_by(10_000, &everything, body);
-        assert_eq!(book.scroll, RECIPES.len() - visible_rows(body));
+        let live = RECIPES.iter().filter(|r| !primitive_shared::crafting::is_retired(r)).count();
+        assert_eq!(book.scroll, live - visible_rows(body));
     }
 }

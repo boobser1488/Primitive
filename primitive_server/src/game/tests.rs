@@ -442,6 +442,7 @@ fn a_craft_a_rule_refuses_spends_nothing_and_the_player_is_told_the_rules_reason
     let mut f = fixture();
     let index = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == "planks").expect("planks");
     f.player().give("log", 1);
+    f.player().give("stone_axe", 1);
     rules::install(
         &f.ctx,
         On::with(|on| {
@@ -460,6 +461,7 @@ fn a_craft_that_went_through_is_heard_with_everything_that_came_out() {
     let f = fixture();
     let index = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == "planks").expect("planks");
     f.player().give("log", 2);
+    f.player().give("stone_axe", 1);
     let made = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = Arc::clone(&made);
     rules::install(
@@ -479,10 +481,11 @@ fn a_recipe_switched_off_is_refused_with_its_words_and_switched_on_is_made_again
     let mut f = fixture();
     let index = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == "planks").expect("planks");
     f.player().give("log", 1);
+    f.player().give("stone_axe", 1);
     let ctx = Arc::clone(&f.ctx);
     let g = G::new(&ctx);
     let planks = g.recipes().get("planks").expect("planks");
-    assert_eq!(planks.inputs(), vec![("log", 1)]);
+    assert_eq!(planks.inputs(), vec![("log", 1), ("stone_axe", 1)]);
     assert_eq!(planks.output(), ("planks", 4));
     assert_eq!(planks.station(), "hands");
     assert!(g.recipes().making("planks").iter().any(|r| r.name() == "planks"));

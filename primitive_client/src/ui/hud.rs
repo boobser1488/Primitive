@@ -872,7 +872,20 @@ fn fill_colour(fraction: f32) -> [f32; 4] {
 /// bright strip that drains away over the next moment. It is what makes
 /// damage legible: the bar shrinking by a tenth is easy to miss, the
 /// strip draining is not.
+#[cfg(test)]
 pub fn health_bar(painter: &mut Painter, current: f32, max: f32, recent: f32) {
+    health_bar_in(painter, current, max, recent, None);
+}
+
+/// The health bar, its well written in `words`' language as a state
+/// ("hurt", "dying") rather than as a figure, unless `words` is `None`.
+pub fn health_bar_in(
+    painter: &mut Painter,
+    current: f32,
+    max: f32,
+    recent: f32,
+    words: Option<crate::ui::lang::Language>,
+) {
     // These three numbers come off the wire, so none of them is this
     // module's to trust. A NaN in particular is not merely ugly: it
     // makes `clamp` panic, so a malformed `Health` message would take
@@ -961,15 +974,30 @@ pub fn health_bar(painter: &mut Painter, current: f32, max: f32, recent: f32) {
     // The exact figure, in the well at the end of the track rather than
     // over the segments: there it would have to fight whatever colour
     // they are, and they are every colour between green and red.
+    //
+    // **Or the state, in a word**, which is what the game says unless the
+    // numbers were asked for (`ui::words`): "20/20" is a gauge on a
+    // machine, and a body knows it is hurt, not that it has fourteen
+    // points of twenty. The short forms (`words::health_short`), no wider
+    // than the figure was, and fitted against the longest of the four in
+    // this language so the writing does not change size as the state does.
     let maximum = max.round() as i32;
-    let label = format!("{}/{}", current.ceil() as i32, maximum);
-    readout(
-        painter,
-        track,
-        HEALTH_TEXT_SCALE,
-        widest_reading(maximum),
-        &label,
-    );
+    match words {
+        Some(language) => {
+            use crate::ui::lang::Msg;
+            let widest = [Msg::HudWhole, Msg::HudHurt, Msg::HudBadlyHurt, Msg::HudDying]
+                .into_iter()
+                .map(|msg| language.text(msg))
+                .max_by_key(|text| text.chars().count())
+                .unwrap_or("");
+            let label = language.text(crate::ui::words::health_short(current / max));
+            readout(painter, track, HEALTH_TEXT_SCALE, widest, label);
+        }
+        None => {
+            let label = format!("{}/{}", current.ceil() as i32, maximum);
+            readout(painter, track, HEALTH_TEXT_SCALE, widest_reading(maximum), &label);
+        }
+    }
 }
 
 /// The longest string `{current}/{max}` can come to at this maximum.
@@ -2345,6 +2373,7 @@ pub fn build(
         body,
         inventory,
         notice,
+        None,
         &mut attention,
         std::time::Instant::now(),
         16.0 / 9.0,
@@ -2368,6 +2397,9 @@ pub fn build_into(
     body: BodyGauges,
     inventory: &Inventory,
     notice: Option<(&str, f32)>,
+    // The health well in words, in this language (`ui::words::health`);
+    // `None` is the figure, for the player who asked for numbers.
+    health_words: Option<crate::ui::lang::Language>,
     attention: &mut Attention,
     now: std::time::Instant,
     aspect: f32,
@@ -2414,7 +2446,7 @@ pub fn build_into(
         if !painter.nine(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::BACKDROP, Some(widgets::FIELD_TILE)) {
             painter.quad(GAUGE_PANEL, crate::ui::hotbar::BACKDROP);
         }
-        health_bar(&mut painter, health, max_health, recent_health);
+        health_bar_in(&mut painter, health, max_health, recent_health, health_words);
         stamina_bar(&mut painter, stamina, exhausted);
         nourishment_bar(&mut painter, nourishment);
         hydration_bar(&mut painter, body.hydration);
@@ -2630,7 +2662,7 @@ mod tests {
     ) -> GaugesDrawn {
         let drawn = super::build_into(
             font, health, max_health, recent_health, stamina, exhausted, breath, nourishment, body, inventory,
-            notice, attention, now, aspect, out,
+            notice, None, attention, now, aspect, out,
         );
         if let (Some(at), _) = gauge_panel(aspect, widgets::touch_layout()) {
             let (dx, dy) = (GAUGE_PANEL.x0 - at.x0, GAUGE_PANEL.y0 - at.y0);

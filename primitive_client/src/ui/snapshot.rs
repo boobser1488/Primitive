@@ -999,6 +999,7 @@ fn a_dressed_body() -> primitive_shared::inventory::Equipment {
 /// page of green hundreds is a picture in which no number is wide.
 fn snapshot_vitals() -> crate::ui::inventory_screen::Vitals {
     crate::ui::inventory_screen::Vitals {
+        detailed: false,
         health: 0.34,
         nourishment: 0.22,
         stamina: 0.61,
@@ -2328,6 +2329,7 @@ fn ui_audit_snapshot() {
     }
     let pack_scale = crate::ui::inventory_screen::grow_by(snapshot_layout());
     let poorly = Vitals {
+        detailed: false,
         health: 0.35,
         nourishment: 0.2,
         stamina: 0.5,
@@ -2503,6 +2505,7 @@ fn ui_audit_snapshot() {
                 poorly.body,
                 &pack,
                 Some((refusal, 1.0)),
+                None,
                 &mut crate::ui::hud::Attention::default(),
                 std::time::Instant::now(),
                 aspect,

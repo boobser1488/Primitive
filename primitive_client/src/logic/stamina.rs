@@ -126,6 +126,12 @@ const RECOVERY_LOAD_PENALTY: f32 = 0.40;
 /// Fraction that has to come back before sprinting is allowed again.
 const RECOVERED_ENOUGH: f32 = 0.25;
 
+/// Fraction that has to come back before a staggering load is picked up
+/// again (`haul`). Half, not the sprinter's quarter: a quarter of a tank
+/// under a staggering load is two seconds of walking, and a pull that short
+/// against a rest three times as long read as being stuck.
+const HAUL_RESUMES: f32 = 0.5;
+
 pub struct Stamina {
     current: f32,
     /// Set when the tank empties, cleared once `RECOVERED_ENOUGH` is
@@ -133,6 +139,11 @@ pub struct Stamina {
     exhausted: bool,
     /// Seconds before the next pull up a tree may start. See `CLIMB_REST`.
     climb_rest: f32,
+    /// Set when the tank empties under a staggering load, cleared once
+    /// `HAUL_RESUMES` of it is back. While it is set the body stands
+    /// (`load::must_rest`) and the load is down: the recovery is an
+    /// unladen one. See `haul`.
+    winded: bool,
     /// What the player's hidden comfort is worth to recovery, as the server
     /// last said (`ServerMessage::Body::recovery`). Multiplies `RECOVERY`
     /// and nothing else: comfort is how fast the breath comes *back*, not
@@ -155,6 +166,7 @@ impl Stamina {
         Self {
             current: MAX_STAMINA,
             exhausted: false,
+            winded: false,
             climb_rest: 0.0,
             recovery_scale: 1.0,
             straining: false,
@@ -284,6 +296,39 @@ impl Stamina {
         }
     }
 
+    /// Bills `dt` of walking under `kilograms`, which costs breath only
+    /// under a staggering load (`load::Burden::Staggering`) and then costs
+    /// [`HAUL_DRAIN_PER_SECOND`](primitive_shared::load::HAUL_DRAIN_PER_SECOND)
+    /// as a hold: nothing comes back while the body is walking under it.
+    ///
+    /// The other half is the frame's: out of breath under such a load the
+    /// body stands (`load::must_rest`), and standing is what lets the
+    /// breath back. Together they are the dozen paces and the rest.
+    ///
+    /// **A rest is the load set down.** Out of breath under it, the body is
+    /// `winded` until half the tank is back, and that recovery is billed as
+    /// an unladen one: nobody gets their breath back standing under ninety
+    /// kilos. Without it the laden recovery made every rest three times
+    /// the pull before it.
+    pub fn haul(&mut self, kilograms: f32, walking: bool, dt: f32) {
+        use primitive_shared::load::{burden, Burden, HAUL_DRAIN_PER_SECOND};
+        if burden(kilograms) != Burden::Staggering {
+            self.winded = false;
+            return;
+        }
+        if walking && !self.winded {
+            self.strain(HAUL_DRAIN_PER_SECOND, dt);
+            if self.current <= 0.0 {
+                self.winded = true;
+            }
+        }
+    }
+
+    /// Whether the body is standing out of breath under a staggering load.
+    pub fn is_winded(&self) -> bool {
+        self.winded
+    }
+
     /// Bills a lump of effort all at once -- a blow taken on a shield.
     pub fn spend(&mut self, amount: f32) {
         if amount.is_nan() || amount <= 0.0 {
@@ -308,6 +353,7 @@ impl Stamina {
     pub fn reset(&mut self) {
         self.current = MAX_STAMINA;
         self.exhausted = false;
+        self.winded = false;
     }
 
     /// Advances one frame.
@@ -318,7 +364,8 @@ impl Stamina {
     /// should not be billed for.
     pub fn update(&mut self, dt: f32, load: f32, sprinting: bool) {
         let dt = dt.clamp(0.0, 0.1);
-        let load = load.clamp(0.0, 1.0);
+        // Winded under a haul, the load is on the ground (`haul`).
+        let load = if self.winded { 0.0 } else { load.clamp(0.0, 1.0) };
         self.climb_rest = (self.climb_rest - dt).max(0.0);
 
         if sprinting {
@@ -345,6 +392,9 @@ impl Stamina {
         } else if self.exhausted && self.fraction() >= RECOVERED_ENOUGH {
             self.exhausted = false;
         }
+        if self.winded && self.fraction() >= HAUL_RESUMES {
+            self.winded = false;
+        }
     }
 }
 
@@ -367,6 +417,54 @@ mod tests {
             stamina.update(1.0 / 60.0, 0.0, false);
         }
         assert!(stamina.current() > held);
+    }
+
+    // --- hauling ---
+
+    #[test]
+    fn a_staggering_load_is_carried_a_dozen_paces_at_a_time_with_a_rest_between() {
+        // Ninety kilos, walking whenever the body is allowed to: the first
+        // stop comes within seconds, the rest lasts seconds, and then it
+        // walks again -- a haul, not a lockout and not a slow walk.
+        use primitive_shared::load::{load_fraction, must_rest};
+        let kg = 90.0;
+        let step = 1.0 / 60.0;
+        let mut stamina = Stamina::new();
+        let (mut walked, mut first_stop, mut rest_began, mut rest_ended) = (0.0f32, None, None, None);
+        for frame in 0..60 * 60 {
+            let t = frame as f32 * step;
+            let walking = !must_rest(kg, stamina.is_winded());
+            if walking {
+                walked += step;
+                if rest_began.is_some() && rest_ended.is_none() {
+                    rest_ended = Some(t);
+                }
+            } else if first_stop.is_none() {
+                first_stop = Some(t);
+                rest_began = Some(t);
+            }
+            stamina.haul(kg, walking, step);
+            stamina.update(step, load_fraction(kg), false);
+        }
+        let first_stop = first_stop.expect("ninety kilos were walked for a minute without a rest");
+        assert!((5.0..12.0).contains(&first_stop), "the first rest came after {first_stop:.1} s of walking");
+        let rest = rest_ended.expect("the rest never ended") - rest_began.unwrap();
+        assert!((4.0..12.0).contains(&rest), "the rest lasted {rest:.1} s");
+        assert!(walked > 20.0 && walked < 45.0, "{walked:.0} s of a minute were walked");
+    }
+
+    #[test]
+    fn a_heavy_load_that_is_only_slow_costs_no_extra_breath_to_walk() {
+        let mut walking = Stamina::new();
+        let mut standing = Stamina::new();
+        walking.spend(10.0);
+        standing.spend(10.0);
+        for _ in 0..120 {
+            walking.haul(60.0, true, 1.0 / 60.0);
+            walking.update(1.0 / 60.0, primitive_shared::load::load_fraction(60.0), false);
+            standing.update(1.0 / 60.0, primitive_shared::load::load_fraction(60.0), false);
+        }
+        assert_eq!(walking.current(), standing.current(), "sixty kilos were billed like a staggering load");
     }
 
     // --- climbing ---

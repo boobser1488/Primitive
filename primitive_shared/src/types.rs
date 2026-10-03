@@ -411,19 +411,93 @@ pub const BLOCK_TORCH: BlockId = 121;
 pub const BLOCK_TORCH_LIT: BlockId = 122;
 pub const BLOCK_TORCH_SPENT: BlockId = 123;
 
-/// How long a wad of fibre burns, in seconds.
+/// The world's day at its default length, in seconds -- what the torches'
+/// lives are measured against. A torch burns in real seconds (the server
+/// spends elapsed seconds, the client draws the same counter), so these
+/// are fractions of *this* day and not of a server's own; a server with a
+/// longer day has torches that are shorter against it, which is a light
+/// that does not stretch with the sun.
+pub const DEFAULT_DAY_SECONDS: f32 = 1800.0;
+
+/// How long a wad of fibre burns, in seconds: **two and a half minutes**, a
+/// twelfth of the default day.
 ///
-/// Three quarters of a minute is long enough to cross a cave and short
-/// enough that the crossing is a *plan*: a player who walks in with one
-/// torch and no fibre is a player counting seconds on the way back.
-/// Shorter than this and the torch is a nuisance rather than a
-/// decision; much longer and it is a lamp again.
+/// It was forty-five seconds, which is a match rather than a torch: a twist
+/// of dry grass on a stick really does burn out in a few minutes, smoky and
+/// dim, and that is what this one is now -- long enough to cross a cave and
+/// look about, short enough that the crossing is still a *plan*. The torch
+/// that lights an evening is the tarred one ([`TARRED_TORCH_SECONDS`]),
+/// and the difference between the two is the reason to render fat, score
+/// resin or distil tar.
 ///
 /// Here rather than in the server because the client shows the burn
 /// down (the flame shortens, see the hand), and a client that thought
 /// the torch had longer to live than the server did would put it out in
 /// the player's hand a second after saying it was fine.
-pub const TORCH_SECONDS: f32 = 45.0;
+pub const TORCH_SECONDS: f32 = DEFAULT_DAY_SECONDS / 12.0;
+
+/// How long a tarred torch burns -- a wad soaked in tallow, wax, resin or
+/// tar: **fifteen minutes**, half the default day, an evening's light.
+/// Only a tarred torch goes on a wall (`on_a_wall`), it does not get wet
+/// (`wet::gets_wet`), and it shrugs off a shower that puts a fibre wad out
+/// (`torch_rain_chance`).
+pub const TARRED_TORCH_SECONDS: f32 = DEFAULT_DAY_SECONDS / 2.0;
+
+/// **A torch whose wad is soaked in fat, wax, resin or tar**: the low bit
+/// of the variant field, on `BLOCK_TORCH` and `BLOCK_TORCH_LIT` only. A
+/// state of the torch rather than a new kind ("вариант блока как
+/// состояние"), so the stick, the lighting, the hand and the flame are all
+/// the torch's, and what differs is how long it burns, whether it can be
+/// put on a wall, whether rain puts it out and how bright it is. Drawn a
+/// darker brown in the pack (`garment_tint`) so the two are told apart at
+/// a glance.
+pub const TARRED: BlockId = 1 << VARIANT_SHIFT;
+
+/// Is this a tarred torch, lit or not?
+#[inline]
+pub fn is_tarred_torch(id: BlockId) -> bool {
+    matches!(block_kind(id), BLOCK_TORCH | BLOCK_TORCH_LIT) && id & TARRED != 0
+}
+
+/// How long this torch burns from a fresh wad, in the hundredths
+/// [`TORCH_LIFE`] counts in.
+#[inline]
+pub fn torch_life(id: BlockId) -> u32 {
+    if is_tarred_torch(id) {
+        TARRED_TORCH_LIFE
+    } else {
+        TORCH_LIFE
+    }
+}
+
+/// How bright a lit torch carried in the hand is, on the light map's scale:
+/// a tarred one is the full twelve its row says, a twist of fibre a dim,
+/// smoky nine.
+#[inline]
+pub fn carried_light(id: BlockId) -> u8 {
+    if !is_lit_torch(id) {
+        return 0;
+    }
+    let full = crate::blocks::definition(id).emission;
+    if is_tarred_torch(id) {
+        full
+    } else {
+        full.saturating_sub(3)
+    }
+}
+
+/// The chance, each second, that a lit torch carried under falling rain
+/// goes out: a fibre wad drowns in a shower and faster in a storm, a tarred
+/// one only in a storm and seldom. Zero under a roof -- the caller asks
+/// only while the rain is reaching the player.
+pub fn torch_rain_chance(id: BlockId, storm: bool) -> f32 {
+    match (is_tarred_torch(id), storm) {
+        (false, false) => 1.0 / 40.0,
+        (false, true) => 1.0 / 12.0,
+        (true, false) => 0.0,
+        (true, true) => 1.0 / 150.0,
+    }
+}
 
 /// The same life, counted in the units `BlockDef::durability` is counted
 /// in.
@@ -454,6 +528,8 @@ pub const TORCH_SECONDS: f32 = 45.0;
 /// converts elapsed *seconds* into these, so the number is what it says
 /// it is wherever it is run.
 pub const TORCH_LIFE: u32 = (TORCH_SECONDS as u32) * 100;
+/// ...and a tarred torch's, the same way.
+pub const TARRED_TORCH_LIFE: u32 = (TARRED_TORCH_SECONDS as u32) * 100;
 
 // ---- clay, fired ----
 //
@@ -1941,8 +2017,14 @@ pub fn is_wall_torch(id: BlockId) -> bool {
 /// click on a top or a bottom, or anything else in the hand, is `None` and
 /// the ordinary placement -- which for a torch is none at all. The facing is
 /// `placed`'s to choose, from the wall.
+///
+/// **Only a tarred torch** (`is_tarred_torch`): a twist of fibre burns two
+/// minutes and drips burning grass, and a wall bracket for it would be a
+/// light that is out before the player has walked away from it. A wad that
+/// lasts an evening is the one worth hanging.
 pub fn on_a_wall(held: BlockId, clicked: (i32, i32, i32)) -> Option<BlockId> {
-    (is_lit_torch(held) && clicked.1 == 0 && (clicked.0 != 0 || clicked.2 != 0)).then_some(BLOCK_WALL_TORCH)
+    (is_lit_torch(held) && is_tarred_torch(held) && clicked.1 == 0 && (clicked.0 != 0 || clicked.2 != 0))
+        .then_some(BLOCK_WALL_TORCH)
 }
 
 /// A cover of snow on the ground: what a snowfall lays (`server
@@ -1995,9 +2077,10 @@ pub const BLOCK_ROAST_HUMAN_FLESH: BlockId = 213;
 /// cleared a canopy walked off with a stack of hedge and nothing to do with
 /// it but build a hedge. What a hand tears out of a tree is a fistful of
 /// leaves, and that is a material: kindling that catches and is gone
-/// (`hearth::fuel_seconds`), the mulch and the turf the leaves used to
-/// make, and -- four of them pressed together -- a block of leaves again,
-/// for the player who does want the hedge (`crafting`, "bundle leaves").
+/// (`hearth::fuel_seconds`) and thatch for a roof of boughs. It no longer
+/// makes earth, sod or a living crown: "mulch", "turf" and "bundle leaves"
+/// are retired rows (`crafting::is_retired`), because a fistful of dead
+/// leaves is none of those things.
 ///
 /// **One handful for every broadleaf crown, not one per tree.** A birch
 /// leaf and an oak leaf do the same thing in a fire and on a field, and
@@ -7995,6 +8078,11 @@ pub fn stack_limit(id: BlockId) -> u32 {
 /// tool worn past its own limit; and the client, which draws the bar.
 #[inline]
 pub fn tool_durability(id: BlockId) -> Option<u32> {
+    // A lit torch's life is its wad's (`torch_life`): the row has the fibre
+    // one, and a tarred torch is the same row with a longer wad.
+    if block_kind(id) == BLOCK_TORCH_LIT {
+        return Some(torch_life(id));
+    }
     crate::blocks::definition(id).durability
 }
 
@@ -8589,6 +8677,11 @@ pub fn garment_tint(id: BlockId) -> Option<[f32; 3]> {
         // Snowshoes: pale bent ash and rawhide, the colour of the frame and
         // not of a boot -- the one pair of "boots" drawn in wood.
         BLOCK_SNOWSHOES => Some([0.80, 0.68, 0.48]),
+        // A tarred torch: the same stick and wad gone dark and glossy with
+        // fat or pitch. Lighter than the tarred coat -- it is a small
+        // picture with a pale stick in it -- and darker than the plain
+        // torch by a clear step, which is all it has to be told apart by.
+        BLOCK_TORCH | BLOCK_TORCH_LIT if id & TARRED != 0 => Some([0.58, 0.44, 0.32]),
         _ => None,
     }
 }
@@ -9799,6 +9892,11 @@ pub fn is_known_block(id: BlockId) -> bool {
     // variant at all. Without this the first mossy trunk the generator wrote
     // would be an id the anti-cheat and a save both call invented.
     let id = if crate::ground::is_mossy(id) { id & !crate::ground::MOSSY } else { id };
+    // ...and a torch spends the low bit of it on its wad being tarred
+    // (`TARRED`), and nothing else.
+    if matches!(kind, BLOCK_TORCH | BLOCK_TORCH_LIT) {
+        return id & VARIANT_MASK & !TARRED == 0;
+    }
     if is_orientable(kind) {
         // An axis of 3 is the fourth value of a two-bit field and means
         // nothing, and the bit above the axis is not part of an
@@ -12213,21 +12311,24 @@ mod orientation_tests {
         // torch is.
         for (clicked, wall) in [((1, 0, 0), (-1, 0, 0)), ((-1, 0, 0), (1, 0, 0)), ((0, 0, 1), (0, 0, -1)), ((0, 0, -1), (0, 0, 1))] {
             for yaw in [0.0f32, 1.6, 3.1, -1.6] {
-                let held = on_a_wall(BLOCK_TORCH_LIT, clicked).expect("a lit torch on a side is a wall torch");
+                let held = on_a_wall(BLOCK_TORCH_LIT | TARRED, clicked).expect("a lit tarred torch on a side is a wall torch");
                 let torch = placed(held, yaw, clicked);
                 assert_eq!(block_kind(torch), BLOCK_WALL_TORCH);
                 assert_eq!(support_at(torch), wall, "clicked {clicked:?} looking {yaw}: held by the wrong side");
                 assert!(is_known_block(torch) && is_placeable(torch), "{torch:#x} is an id the anti-cheat refuses");
-                assert!(spends(BLOCK_TORCH_LIT, torch), "the lit torch does not pay for its wall torch");
+                assert!(spends(BLOCK_TORCH_LIT | TARRED, torch), "the lit torch does not pay for its wall torch");
                 assert!(!spends(BLOCK_TORCH, torch) && !spends(BLOCK_TORCH_SPENT, torch), "an unlit torch paid for a lit one on the wall");
             }
         }
         for clicked in [(0, 1, 0), (0, -1, 0)] {
-            assert_eq!(on_a_wall(BLOCK_TORCH_LIT, clicked), None, "a torch on a floor or a ceiling became a wall torch");
+            assert_eq!(on_a_wall(BLOCK_TORCH_LIT | TARRED, clicked), None, "a torch on a floor or a ceiling became a wall torch");
         }
-        for held in [BLOCK_TORCH, BLOCK_TORCH_SPENT, BLOCK_STICK] {
+        for held in [BLOCK_TORCH, BLOCK_TORCH_SPENT, BLOCK_STICK, BLOCK_TORCH | TARRED] {
             assert_eq!(on_a_wall(held, (1, 0, 0)), None, "{} went on a wall", block_name(held));
         }
+        // ...and a lit fibre torch does not either: only a tarred wad is
+        // worth a bracket.
+        assert_eq!(on_a_wall(BLOCK_TORCH_LIT, (1, 0, 0)), None, "a twist of burning grass went on a wall");
         assert!(!is_placeable(BLOCK_TORCH_LIT), "the lit torch is placeable as itself");
         assert!(can_grow_on(BLOCK_WALL_TORCH, BLOCK_COBBLESTONE) && !can_grow_on(BLOCK_WALL_TORCH, BLOCK_AIR));
     }
@@ -12783,20 +12884,29 @@ mod tool_tests {
         // reachable with bare hands, or the difficulty is a dead end
         // rather than a difficulty.
         //
-        // Stones and sticks lie on the ground; deadfall is gathered;
-        // planks come from that log; and four stones knap into cobble.
+        // Stones and sticks lie on the ground; deadfall is gathered; an
+        // axe head is pecked from loose stones; planks are split from that
+        // log with the axe; and cobble is cut from rock with the pick --
+        // stones are no longer pressed into it by hand (`crafting`'s
+        // retired rows).
+        use crate::crafting::{is_retired, RECIPES};
         for id in [BLOCK_PEBBLE, BLOCK_STICK, BLOCK_TALL_GRASS, BLOCK_LEAVES] {
             assert!(is_breakable(id), "{} cannot be collected", block_name(id));
         }
         assert!(is_breakable(oriented(BLOCK_LOG, Axis::X)));
-        let makes_planks = crate::crafting::RECIPES
-            .iter()
-            .any(|r| r.output.0 == BLOCK_PLANKS && r.inputs.iter().all(|&(b, _)| b == BLOCK_LOG));
-        assert!(makes_planks, "no way from a log to planks");
-        let makes_cobble = crate::crafting::RECIPES
-            .iter()
-            .any(|r| r.output.0 == BLOCK_COBBLESTONE);
-        assert!(makes_cobble, "no way from loose stones to a building block");
+        let live = || RECIPES.iter().filter(|r| !is_retired(r));
+        assert!(
+            live().any(|r| r.output.0 == BLOCK_STONE_AXE_HEAD && r.inputs.iter().all(|&(b, _)| b == BLOCK_PEBBLE)),
+            "no way from loose stones to an axe head"
+        );
+        let makes_planks = live().any(|r| {
+            r.output.0 == BLOCK_PLANKS && r.inputs.iter().all(|&(b, _)| b == BLOCK_LOG || b == BLOCK_STONE_AXE)
+        });
+        assert!(makes_planks, "no way from a log and a stone axe to planks");
+        assert!(
+            break_seconds_with(BLOCK_STONE, Some(BLOCK_WEDGED_PICKAXE)).is_some() && block_drop(BLOCK_STONE) == Some(BLOCK_COBBLESTONE),
+            "no way from rock to a building block"
+        );
     }
 
     #[test]

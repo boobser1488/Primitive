@@ -251,22 +251,56 @@ pub const REGEN_DELAY_SECS: f32 = 6.0;
 /// scratch -- more traffic than the player movement it accompanies.
 const REPORT_EPSILON: f32 = 0.05;
 
-/// Damage from falling `distance` blocks while carrying `kilograms`.
+/// How deep water has to be, in cells under the feet, to take any of a
+/// fall: two. A puddle, a stream, a cell of water over rock is a landing on
+/// the rock under it.
+pub const DEEP_ENOUGH_TO_LAND_IN: u32 = 2;
+/// How deep water has to be to take a fall whole: four cells.
+pub const DEEP_ENOUGH_TO_DIVE_INTO: u32 = 4;
+/// The height past which no depth of water saves anybody, in blocks: the
+/// surface is as hard as the ground at that speed. The water's help fades
+/// to nothing over the [`WATER_FADES_OVER`] blocks below it, so a block
+/// higher is never a cliff edge between unhurt and dead.
+pub const WATER_STOPS_SAVING: f32 = 25.0;
+/// See [`WATER_STOPS_SAVING`].
+pub const WATER_FADES_OVER: f32 = 7.0;
+
+/// How much of a fall of `distance` blocks water `depth` cells deep takes,
+/// 0 (none) to 1 (all of it).
 ///
-/// Landing in water costs nothing: that is the whole reason players dig
-/// a pool at the bottom of a shaft, and taking it away would make water
-/// purely decorative.
+/// **It used to be all of it, from any height into any water** -- a cell of
+/// water on the floor of a hundred-block shaft was a feather bed, and a
+/// player who knew it built one at the bottom of every mine. Now the water
+/// has to be deep enough to slow a body ([`DEEP_ENOUGH_TO_LAND_IN`]), takes
+/// more the deeper it is ([`DEEP_ENOUGH_TO_DIVE_INTO`] takes it all), and
+/// from high enough ([`WATER_STOPS_SAVING`]) takes nothing: hitting water
+/// fast is hitting a wall. A pool at the bottom of a shaft is still the
+/// answer -- a deep one, and from a sane height.
+pub fn water_cushion(distance: f32, depth: u32) -> f32 {
+    if depth < DEEP_ENOUGH_TO_LAND_IN || !distance.is_finite() {
+        return 0.0;
+    }
+    let deep = ((depth - DEEP_ENOUGH_TO_LAND_IN + 1) as f32
+        / (DEEP_ENOUGH_TO_DIVE_INTO - DEEP_ENOUGH_TO_LAND_IN + 1) as f32)
+        .min(1.0);
+    let fade = ((WATER_STOPS_SAVING - distance) / WATER_FADES_OVER).clamp(0.0, 1.0);
+    deep * fade
+}
+
+/// Damage from falling `distance` blocks into water `water_depth` cells
+/// deep (0 for a landing on anything else) while carrying `kilograms`.
 ///
-/// Weight multiplies what is left. That is what stops a deep mine from
-/// being a straight drop down the shaft with a full pack: the trip down
-/// is free, the trip down *loaded* is not.
-pub fn fall_damage(distance: f32, landed_in_liquid: bool, kilograms: f32) -> f32 {
-    if landed_in_liquid || !distance.is_finite() {
+/// The water takes its share first ([`water_cushion`]); weight multiplies
+/// what is left. That is what stops a deep mine from being a straight drop
+/// down the shaft with a full pack: the trip down is free, the trip down
+/// *loaded* is not.
+pub fn fall_damage(distance: f32, water_depth: u32, kilograms: f32) -> f32 {
+    if !distance.is_finite() {
         return 0.0;
     }
     let past = (distance - SAFE_FALL_BLOCKS).max(0.0);
     let base = past * DAMAGE_PER_BLOCK + past * past * DAMAGE_PER_BLOCK_SQUARED;
-    base * primitive_shared::load::fall_multiplier(kilograms)
+    base * (1.0 - water_cushion(distance, water_depth)) * primitive_shared::load::fall_multiplier(kilograms)
 }
 
 /// What happened to a player's health this update, if anything worth
@@ -417,6 +451,16 @@ pub struct Vitals {
     /// slept through in one step rolls exactly as often as the same night
     /// lived tick by tick.
     starving_owed: f32,
+    /// Seconds the stomach has been empty, and the skin. What decides the
+    /// stage of each (`food::STARVATION_GRACE_DAYS`, `body::Thirst`);
+    /// cleared by a mouthful and a drink. Not saved: a relog on an empty
+    /// stomach starts the clock again, which costs nothing a player could
+    /// arrange to gain -- the bar itself is saved, and it is still empty.
+    hungry_for: f32,
+    dry_for: f32,
+    /// How long the world's day is, in seconds, for the stages above.
+    /// Set by the tick loop (`set_day_length`); half an hour until it is.
+    day_seconds: f32,
     /// Seconds of a night at home still keeping the hunger down
     /// (`comfort::RESTED_SECONDS`, `rest_at_home`). Not saved: see the note
     /// on `RESTED_SECONDS` for why a relog costs the morning and nothing else.
@@ -553,6 +597,9 @@ impl Vitals {
                 .unwrap_or(0),
             drip_owed: 0.0,
             starving_owed: 0.0,
+            hungry_for: 0.0,
+            dry_for: 0.0,
+            day_seconds: 1800.0,
             rested_for: 0.0,
             hunger_rolls: 0,
             hunger_seed: std::time::SystemTime::now()
@@ -667,22 +714,32 @@ impl Vitals {
 
     /// Folds one accepted transform into the fall tracker.
     ///
-    /// `landed_in_liquid` is only consulted on the frame the player
-    /// touches down, and the caller is expected to have checked the
-    /// block at the player's feet.
-    pub fn on_transform(&mut self, y: f32, on_ground: bool, landed_in_liquid: bool) -> Outcome {
+    /// `water_depth` is how many cells of water there are from the feet
+    /// down -- 0 out of water -- and the caller is expected to have counted
+    /// them in its own world.
+    pub fn on_transform(&mut self, y: f32, on_ground: bool, water_depth: u32) -> Outcome {
         if self.dead {
             return Outcome::Unchanged;
         }
 
-        // Water cancels a fall in progress, not just the landing: a
-        // player who dives into a lake and swims to the bottom has not
-        // fallen the whole way, and charging them for it would make
-        // deep water lethal.
-        if landed_in_liquid {
-            self.fall_peak_y = None;
+        // **Deep water ends a fall where the body meets it**, and charges
+        // what the water does not take (`water_cushion`): a player who dives
+        // into a lake and swims to the bottom has not fallen the whole way,
+        // and one who drops into a deep pool from a sane height is unhurt.
+        // Shallow water is not water here at all -- the fall goes on to the
+        // bottom of it, which is rock, and is charged there as a landing.
+        if water_depth >= DEEP_ENOUGH_TO_LAND_IN {
             self.airborne = !on_ground;
-            return Outcome::Unchanged;
+            let Some(peak) = self.fall_peak_y.take() else {
+                return Outcome::Unchanged;
+            };
+            let damage = fall_damage(peak - y, water_depth, self.carried_kg);
+            if damage <= 0.0 {
+                return Outcome::Unchanged;
+            }
+            let roll = self.next_roll();
+            self.injuries.fall(damage, roll);
+            return self.hurt(damage, "fell from a great height");
         }
 
         if !on_ground {
@@ -705,7 +762,7 @@ impl Vitals {
             return Outcome::Unchanged;
         }
 
-        let damage = fall_damage(peak - y, false, self.carried_kg);
+        let damage = fall_damage(peak - y, 0, self.carried_kg);
         // **A drop onto a spike cuts**, from two blocks rather than the
         // three a fall starts to hurt at -- the ledge a player drops off onto
         // rock for free costs a bandage onto dripstone. A leg, the roll's,
@@ -1283,8 +1340,14 @@ impl Vitals {
 
     /// What a broken arm leaves of a swing, at a person or at an animal.
     /// See `injury::BROKEN_ARM_STRENGTH`.
+    ///
+    /// ...and what thirst and hunger leave of it: a weak body
+    /// (`body::WEAK_STRENGTH`) and an empty stomach
+    /// (`food::STARVING_STRENGTH`) both swing softer, and the two multiply.
     pub fn strength_factor(&self) -> f32 {
-        self.injuries.strength_factor()
+        let weak = if self.thirst() >= body::Thirst::Weak { body::WEAK_STRENGTH } else { 1.0 };
+        let starving = if self.is_starving() { food::STARVING_STRENGTH } else { 1.0 };
+        self.injuries.strength_factor() * weak * starving
     }
 
     /// How tired the player is, 0..1.
@@ -1350,7 +1413,7 @@ impl Vitals {
     /// than switched, so a player watching their health crawl can see
     /// it get worse and connect it to the meter that is filling.
     pub fn rest_regen_factor(&self) -> f32 {
-        tiredness_factor(self.fatigue, body::EXHAUSTED_REGEN)
+        tiredness_factor(self.felt_fatigue(), body::EXHAUSTED_REGEN)
     }
 
     /// ...and to how fast they move.
@@ -1366,7 +1429,7 @@ impl Vitals {
         // the honest compound and also the reading a player expects:
         // nothing here cancels anything else out.
         let limp = self.injuries.speed_factor();
-        tiredness_factor(self.fatigue, body::EXHAUSTED_SPEED) * limp
+        tiredness_factor(self.felt_fatigue(), body::EXHAUSTED_SPEED) * limp
     }
 
     /// How badly this player walks, 0 sound to 1 barely walking: the number
@@ -1485,12 +1548,18 @@ impl Vitals {
         self.nourishment = (before - drain).max(0.0);
         if self.nourishment > 0.0 {
             self.starving_owed = 0.0;
+            self.hungry_for = 0.0;
             return Outcome::Unchanged;
         }
-        // Nothing left to take from, so it comes out of health -- for the
-        // part of the step the stomach was really empty (`empty_for`), a
-        // roll per five seconds of it (`food::STARVATION_ROLL_SECONDS`).
-        self.starving_owed += Self::empty_for(before, drain, dt);
+        // **Days of it before it hurts** (`food::STARVATION_GRACE_DAYS`):
+        // until then an empty stomach is a weaker body and nothing more --
+        // see `is_starving` for what it takes. Past the grace it comes out
+        // of health, for the part of the step past it, a roll per five
+        // seconds (`food::STARVATION_ROLL_SECONDS`).
+        let grace = food::STARVATION_GRACE_DAYS * self.day_seconds;
+        let was = self.hungry_for;
+        self.hungry_for += Self::empty_for(before, drain, dt);
+        self.starving_owed += (self.hungry_for - was.max(grace)).max(0.0);
         let mut taken = 0.0;
         while self.starving_owed >= food::STARVATION_ROLL_SECONDS {
             self.starving_owed -= food::STARVATION_ROLL_SECONDS;
@@ -1670,8 +1739,21 @@ impl Vitals {
     /// What comfort does to regeneration and stamina recovery right now.
     /// The one number of it the client is told, because stamina is the
     /// client's to predict.
+    ///
+    /// **Thirst and hunger come off it too**, because this is the number the
+    /// client predicts the breath by: an empty skin brings the breath back
+    /// at `body::THIRST_RECOVERY` of its pace (`WEAK_RECOVERY` once weak),
+    /// an empty stomach at `food::STARVING_RECOVERY`, and the two multiply.
+    /// Held to the comfort range's floor so the client's sanitising clamp
+    /// (`Stamina::set_recovery`) never has to cut it.
     pub fn recovery(&self) -> f32 {
-        comfort::recovery(self.comfort_level)
+        let thirst = match self.thirst() {
+            body::Thirst::Watered => 1.0,
+            body::Thirst::Thirsty => body::THIRST_RECOVERY,
+            body::Thirst::Weak | body::Thirst::Faint => body::WEAK_RECOVERY,
+        };
+        let hunger = if self.is_starving() { food::STARVING_RECOVERY } else { 1.0 };
+        (comfort::recovery(self.comfort_level) * thirst * hunger).max(comfort::SLOWEST_RECOVERY)
     }
 
     pub fn grime(&self) -> f32 {
@@ -1810,7 +1892,14 @@ impl Vitals {
         } else {
             self.wetness
         };
-        let target = body::felt_under_sky(exposure, insulation, shade, self.wetness);
+        let mut target = body::felt_under_sky(exposure, insulation, shade, self.wetness);
+        // **An empty stomach is a colder body** in the cold: the furnace
+        // with nothing in it (`food::STARVING_CHILL_C`). Only below the
+        // neutral line, where the body's own heat is what is holding it
+        // up; a starving body in a desert is not cooler for it.
+        if self.is_starving() && target < body::NEUTRAL_C {
+            target -= food::STARVING_CHILL_C;
+        }
         let rate = body::adjust_rate_under_sky(exposure, insulation, shade, self.wetness);
         self.body_c = body::step_temperature(self.body_c, target, rate, dt);
 
@@ -1866,13 +1955,63 @@ impl Vitals {
         let before = self.hydration;
         self.hydration = (before - rate * dt).max(0.0);
         if self.hydration > 0.0 {
+            self.dry_for = 0.0;
             return Outcome::Unchanged;
         }
-        // Only the seconds spent dry, for the reason `digest` gives.
-        self.ail(
-            body::DEHYDRATION_PER_SECOND * Self::empty_for(before, rate * dt, dt),
-            "died of thirst",
-        )
+        // Only the seconds spent dry, for the reason `digest` gives -- and
+        // they are a clock, not a damage rate (`body::Thirst`). The felt
+        // tiredness of a weak body changes the gauges, so a step that
+        // crosses into weakness is a change the caller reports.
+        let stage = self.thirst();
+        self.dry_for += Self::empty_for(before, rate * dt, dt);
+        match self.thirst() {
+            // **The faint**: down, on the thirst's own clock, with a drink
+            // as the rescue (`downed::Cause::Thirst`). Exactly the health
+            // that is left, so it is a fall and never an overkill.
+            body::Thirst::Faint if !self.is_downed() => self.ail(self.health.max(f32::MIN_POSITIVE), "died of thirst"),
+            now if now != stage => Outcome::Changed,
+            _ => Outcome::Unchanged,
+        }
+    }
+
+    /// The world's day length, in seconds, which the hunger's and the
+    /// thirst's stages are counted in. Nonsense is ignored.
+    pub fn set_day_length(&mut self, seconds: f32) {
+        if seconds.is_finite() && seconds > 0.0 {
+            self.day_seconds = seconds;
+        }
+    }
+
+    /// Counts the stomach as empty for all its days of grace already, so the
+    /// next empty second takes health. For a test about what starving does
+    /// once it does.
+    #[cfg(test)]
+    pub fn spend_the_grace(&mut self) {
+        self.hungry_for = food::STARVATION_GRACE_DAYS * self.day_seconds;
+    }
+
+    /// The stage of the skin: watered, thirsty, weak or faint.
+    pub fn thirst(&self) -> body::Thirst {
+        body::Thirst::after(self.dry_for, self.day_seconds)
+    }
+
+    /// Whether the stomach is empty: weaker blows, slower breath, a colder
+    /// body (`food::STARVING_STRENGTH` and its neighbours) from the first
+    /// second, and health only after the grace.
+    pub fn is_starving(&self) -> bool {
+        !self.dead && self.nourishment <= 0.0
+    }
+
+    /// The tiredness the body *feels*: the clock of the day's, or a weak
+    /// body's (`body::WEAK_FATIGUE`), whichever is worse. What the pace,
+    /// the healing and the client's gauges read; the saved meter is
+    /// `fatigue`, which only sleep takes down.
+    pub fn felt_fatigue(&self) -> f32 {
+        if self.thirst() >= body::Thirst::Weak {
+            self.fatigue.max(body::WEAK_FATIGUE)
+        } else {
+            self.fatigue
+        }
     }
 
     /// Drinks. Returns whether anything actually happened.
@@ -1893,6 +2032,8 @@ impl Vitals {
             return false;
         }
         self.hydration = (self.hydration + amount).min(body::MAX_HYDRATION);
+        // A drink ends the thirst's clock: weakness goes with the water.
+        self.dry_for = 0.0;
         // A drink raises a body downed by thirst or by a bad stomach. Here,
         // in the one function every drink passes through -- a jug, a river,
         // a coconut -- and never the sea, which does not reach it.
@@ -2054,7 +2195,7 @@ impl Vitals {
     pub fn needs_body_report(&self, last: (f32, f32, f32)) -> bool {
         (self.body_c - last.0).abs() > 1.0
             || (self.hydration_fraction() - last.1).abs() > 0.05
-            || (self.fatigue - last.2).abs() > 0.02
+            || (self.felt_fatigue() - last.2).abs() > 0.02
             // ...and always when the *word* changes, however small the
             // step that crossed the threshold was. The client draws the
             // gauge from the number and the message from the word, and a
@@ -2473,6 +2614,9 @@ mod hunger_tests {
         let mut vitals = Vitals::new();
         vitals.set_hunger_seed(5);
         vitals.set_nourishment(0.0);
+        // A one-second day, so the days of grace are seconds and what is
+        // under test is the rolls after them.
+        vitals.set_day_length(1.0);
         let mut cause = None;
         // An hour at 20 Hz: the rolls are chance, so long enough for any
         // seed. See `food::STARVATION_ROLL_SECONDS`.
@@ -2501,6 +2645,8 @@ mod hunger_tests {
             let mut vitals = Vitals::new();
             vitals.set_hunger_seed(seed);
             vitals.set_nourishment(0.0);
+            // The grace in seconds: see the test above.
+            vitals.set_day_length(1.0);
             let mut seconds = 0.0;
             while !vitals.is_dead() && seconds < 3600.0 {
                 vitals.digest(Effort::IDLE, 0.05);
@@ -2519,6 +2665,7 @@ mod hunger_tests {
         let mut vitals = Vitals::new();
         vitals.set_hunger_seed(3);
         vitals.set_nourishment(0.0);
+        vitals.set_day_length(1.0);
         let mut last = vitals.health();
         let mut since_last_hit = f32::INFINITY;
         for _ in 0..(600.0 / 0.05) as usize {
@@ -2808,14 +2955,14 @@ mod tests {
 
         // A short drop hurts and breaks nothing.
         vitals.set_health(MAX_HEALTH);
-        vitals.on_transform(30.0, false, false);
-        vitals.on_transform(24.0, true, false);
+        vitals.on_transform(30.0, false, 0);
+        vitals.on_transform(24.0, true, 0);
         assert!(!vitals.injuries().leg_broken(), "a six block fall broke a leg");
 
         // ...and a long one breaks it.
         vitals.set_health(MAX_HEALTH);
-        vitals.on_transform(40.0, false, false);
-        vitals.on_transform(24.0, true, false);
+        vitals.on_transform(40.0, false, 0);
+        vitals.on_transform(24.0, true, 0);
         let leg = broken_leg(&vitals).expect("a sixteen block fall left the legs alone");
         let limping = primitive_shared::body::FRACTURE_SPEED;
         assert!((vitals.rest_speed_factor() - limping).abs() < 1e-5, "a broken leg cost nothing to walk on");
@@ -2952,11 +3099,14 @@ mod tests {
                 v.set_warmth(body::SCALDING + 6.0, 0.0);
                 v.warm(body::Exposure::air(80.0), 0.0, 0.0, 0.0, 1.0);
             }),
+            // Both on a one-second day, so their days of grace are seconds.
             ("hunger", |v| {
+                v.set_day_length(1.0);
                 v.set_nourishment(0.0);
                 v.digest(Effort::IDLE, 60.0);
             }),
             ("thirst", |v| {
+                v.set_day_length(1.0);
                 v.set_hydration(0.0);
                 v.drink_down(body::Exertion::RESTING, 60.0);
             }),
@@ -2981,6 +3131,99 @@ mod tests {
                 "{what} took health and left the body mending through it",
             );
         }
+    }
+
+    #[test]
+    fn an_empty_stomach_is_a_weaker_colder_body_for_days_before_it_takes_health() {
+        // Half-hour days, the server's own, a second at a time.
+        let day = 1800.0;
+        let mut vitals = Vitals::new();
+        vitals.set_day_length(day);
+        vitals.set_hunger_seed(7);
+        let fed_recovery = vitals.recovery();
+        vitals.set_nourishment(0.0);
+        assert!(vitals.is_starving());
+        assert!(vitals.strength_factor() < 1.0, "an empty stomach swung as hard as a full one");
+        assert!(vitals.recovery() < fed_recovery, "an empty stomach got its breath back as fast");
+        let mut seconds = 0.0;
+        while seconds < (food::STARVATION_GRACE_DAYS - 0.1) * day {
+            vitals.digest(Effort::IDLE, 1.0);
+            seconds += 1.0;
+        }
+        assert_eq!(vitals.health(), MAX_HEALTH, "hunger took health inside its days of grace");
+        // ...and past them it does, before long.
+        let mut past = 0.0;
+        while vitals.health() >= MAX_HEALTH && past < 0.5 * day {
+            vitals.digest(Effort::IDLE, 1.0);
+            past += 1.0;
+        }
+        assert!(vitals.health() < MAX_HEALTH, "half a day past the grace and hunger took nothing");
+        // A mouthful ends all of it.
+        vitals.set_nourishment(5.0);
+        assert!(!vitals.is_starving() && vitals.strength_factor() == 1.0);
+    }
+
+    #[test]
+    fn a_starving_body_is_colder_in_the_cold_and_no_cooler_in_the_heat() {
+        let cold = body::Exposure::air(0.0);
+        let (mut fed, mut hungry) = (Vitals::new(), Vitals::new());
+        hungry.set_nourishment(0.0);
+        for _ in 0..600 {
+            fed.warm(cold, 0.0, 0.0, 0.0, 1.0);
+            hungry.warm(cold, 0.0, 0.0, 0.0, 1.0);
+        }
+        assert!(hungry.temperature() < fed.temperature() - 1.0, "an empty stomach kept a body as warm: {} and {}", hungry.temperature(), fed.temperature());
+    }
+
+    #[test]
+    fn an_empty_skin_is_thirst_then_weakness_then_a_faint_and_a_drink_gets_the_body_up() {
+        use primitive_shared::downed::Cause;
+        let day = 1800.0;
+        let mut vitals = Vitals::new();
+        vitals.set_day_length(day);
+        let watered = vitals.recovery();
+        vitals.set_hydration(0.0);
+        let dry = |vitals: &mut Vitals, days: f32| {
+            let mut left = days * day;
+            while left > 0.0 && !vitals.is_downed() {
+                vitals.drink_down(body::Exertion::RESTING, 1.0);
+                left -= 1.0;
+            }
+        };
+        // Thirsty: the breath comes back slower, and nothing else.
+        dry(&mut vitals, 0.4);
+        assert_eq!(vitals.thirst(), body::Thirst::Thirsty);
+        assert_eq!(vitals.health(), MAX_HEALTH, "thirst took health before the body even weakened");
+        assert!(vitals.recovery() < watered, "a thirsty body got its breath back as fast");
+        assert_eq!(vitals.strength_factor(), 1.0);
+        // Weak: slower and softer, and the body reads as worn out.
+        dry(&mut vitals, 0.3);
+        assert_eq!(vitals.thirst(), body::Thirst::Weak);
+        assert_eq!(vitals.health(), MAX_HEALTH);
+        assert!(vitals.felt_fatigue() >= body::WEAK_FATIGUE, "a weak body did not feel worn out");
+        assert!(vitals.rest_speed_factor() < 1.0, "a weak body walked at a walk");
+        assert!(vitals.strength_factor() < 1.0, "a weak body swung as hard");
+        assert_eq!(vitals.fatigue(), 0.0, "the weakness was written into the slept-off meter");
+        // A faint, on the thirst's own clock.
+        dry(&mut vitals, 1.0);
+        assert!(vitals.is_downed(), "a day and a quarter dry and the body still stands");
+        assert_eq!(vitals.downed().map(|d| d.cause), Some(Cause::Thirst));
+        assert!(!vitals.is_dead());
+        // A drink, and up -- and the weakness goes with the water.
+        assert!(vitals.drink(body::DRINK_HYDRATION));
+        vitals.step_downed(0.05);
+        assert!(!vitals.is_downed(), "a drink did not raise a body downed by thirst");
+        assert_eq!(vitals.thirst(), body::Thirst::Watered);
+        assert!(vitals.felt_fatigue() < body::WEAK_FATIGUE);
+    }
+
+    #[test]
+    fn the_stages_of_thirst_are_counted_in_the_worlds_days() {
+        // A day twice as long is a thirst twice as long.
+        assert_eq!(body::Thirst::after(1000.0, 1800.0), body::Thirst::Weak);
+        assert_eq!(body::Thirst::after(1000.0, 3600.0), body::Thirst::Thirsty);
+        assert_eq!(body::Thirst::after(0.0, 1800.0), body::Thirst::Watered);
+        assert_eq!(body::Thirst::after(f32::NAN, 1800.0), body::Thirst::Watered);
     }
 
     #[test]
@@ -3336,9 +3579,9 @@ mod tests {
 
     #[test]
     fn a_short_drop_is_free() {
-        assert_eq!(fall_damage(0.0, false, 0.0), 0.0);
-        assert_eq!(fall_damage(SAFE_FALL_BLOCKS, false, 0.0), 0.0);
-        assert_eq!(fall_damage(SAFE_FALL_BLOCKS - 1.0, false, 0.0), 0.0);
+        assert_eq!(fall_damage(0.0, 0, 0.0), 0.0);
+        assert_eq!(fall_damage(SAFE_FALL_BLOCKS, 0, 0.0), 0.0);
+        assert_eq!(fall_damage(SAFE_FALL_BLOCKS - 1.0, 0, 0.0), 0.0);
     }
 
     #[test]
@@ -3347,9 +3590,9 @@ mod tests {
         // do *more* than double the damage, or height is a linear cost
         // and the difference between a ledge and a cliff is arithmetic
         // rather than a decision.
-        let five = fall_damage(5.0 + SAFE_FALL_BLOCKS, false, 0.0);
-        let ten = fall_damage(10.0 + SAFE_FALL_BLOCKS, false, 0.0);
-        let twenty = fall_damage(20.0 + SAFE_FALL_BLOCKS, false, 0.0);
+        let five = fall_damage(5.0 + SAFE_FALL_BLOCKS, 0, 0.0);
+        let ten = fall_damage(10.0 + SAFE_FALL_BLOCKS, 0, 0.0);
+        let twenty = fall_damage(20.0 + SAFE_FALL_BLOCKS, 0, 0.0);
         assert!(five > 0.0);
         assert!(ten > five * 2.0, "twice the drop did not more than double the damage");
         assert!(twenty > ten * 2.0);
@@ -3361,32 +3604,71 @@ mod tests {
         // write them down: they are what "more fall damage" actually
         // means, and a change to either constant that quietly moves the
         // fatal cliff to forty blocks would pass every other test here.
-        assert!(fall_damage(6.0, false, 0.0) < MAX_HEALTH * 0.25, "a six-block drop should scratch");
-        let half = fall_damage(12.0, false, 0.0);
+        assert!(fall_damage(6.0, 0, 0.0) < MAX_HEALTH * 0.25, "a six-block drop should scratch");
+        let half = fall_damage(12.0, 0, 0.0);
         assert!(
             (MAX_HEALTH * 0.35..MAX_HEALTH * 0.75).contains(&half),
             "twelve blocks took {half} of {MAX_HEALTH}"
         );
         assert!(
-            fall_damage(18.0, false, 0.0) >= MAX_HEALTH,
+            fall_damage(18.0, 0, 0.0) >= MAX_HEALTH,
             "eighteen blocks should be the end of it"
         );
     }
 
     #[test]
-    fn water_breaks_any_fall() {
-        assert_eq!(fall_damage(60.0, true, 0.0), 0.0);
-        // Even a full pack does not stop water working.
-        assert_eq!(
-            fall_damage(60.0, true, primitive_shared::load::CARRY_CAPACITY_KG),
-            0.0
-        );
+    fn deep_water_breaks_a_fall_and_a_puddle_over_rock_does_not() {
+        let drop = 15.0;
+        let on_rock = fall_damage(drop, 0, 0.0);
+        assert!(on_rock > 0.0);
+        assert_eq!(fall_damage(drop, 1, 0.0), on_rock, "a cell of water over rock softened the landing");
+        let two = fall_damage(drop, 2, 0.0);
+        let three = fall_damage(drop, 3, 0.0);
+        assert!(two < on_rock && three < two, "deeper water took no more: {two} then {three}");
+        assert_eq!(fall_damage(drop, DEEP_ENOUGH_TO_DIVE_INTO, 0.0), 0.0, "a deep pool from fifteen blocks hurt");
+        // Even a full pack does not stop deep water working.
+        assert_eq!(fall_damage(drop, 10, primitive_shared::load::CARRY_CAPACITY_KG), 0.0);
+    }
+
+    #[test]
+    fn from_high_enough_water_is_as_hard_as_the_ground() {
+        let high = WATER_STOPS_SAVING + 1.0;
+        assert_eq!(fall_damage(high, 20, 0.0), fall_damage(high, 0, 0.0), "a sea saved a body from {high} blocks");
+        // ...and the help fades on the way there rather than stopping dead.
+        let mut last = 0.0;
+        for tenth in 150..=260 {
+            let drop = tenth as f32 / 10.0;
+            let hurt = fall_damage(drop, 10, 0.0);
+            assert!(hurt >= last, "a higher dive into the same sea hurt less at {drop}");
+            assert!(hurt - last < 3.0, "the water's help fell off a cliff at {drop}: {last} to {hurt}");
+            last = hurt;
+        }
+    }
+
+    #[test]
+    fn a_dive_into_a_deep_pool_is_unhurt_and_into_a_shallow_one_is_a_landing_on_its_floor() {
+        let fall = |depth: u32| {
+            let mut vitals = Vitals::new();
+            vitals.on_transform(40.0, false, 0);
+            // The surface at 28: twelve blocks.
+            let outcome = vitals.on_transform(28.0, false, depth);
+            if depth >= DEEP_ENOUGH_TO_LAND_IN {
+                return (outcome, vitals.health());
+            }
+            // Shallow: through it to the floor a block down.
+            let outcome = vitals.on_transform(27.0, true, 0);
+            (outcome, vitals.health())
+        };
+        let (_, deep) = fall(DEEP_ENOUGH_TO_DIVE_INTO);
+        assert_eq!(deep, MAX_HEALTH, "a deep pool hurt");
+        let (outcome, shallow) = fall(1);
+        assert!(shallow < MAX_HEALTH, "a cell of water broke a twelve-block fall: {outcome:?}");
     }
 
     #[test]
     fn a_loaded_landing_hurts_more() {
-        let light = fall_damage(20.0, false, 0.0);
-        let heavy = fall_damage(20.0, false, primitive_shared::load::CARRY_CAPACITY_KG);
+        let light = fall_damage(20.0, 0, 0.0);
+        let heavy = fall_damage(20.0, 0, primitive_shared::load::CARRY_CAPACITY_KG);
         assert!(heavy > light, "weight did not make the landing worse");
         assert!(
             heavy <= light * 2.0 + 1e-4,
@@ -3441,22 +3723,22 @@ mod tests {
         // world becomes a chore rather than height becoming dangerous.
         // The safe distance is deliberately unchanged.
         for drop in [0.0, 1.0, 2.0, SAFE_FALL_BLOCKS] {
-            assert_eq!(fall_damage(drop, false, 0.0), 0.0, "a {drop}-block drop cost health");
+            assert_eq!(fall_damage(drop, 0, 0.0), 0.0, "a {drop}-block drop cost health");
         }
         // ...and one step past it is a scratch rather than a cliff.
-        assert!(fall_damage(SAFE_FALL_BLOCKS + 1.0, false, 0.0) < 2.0);
+        assert!(fall_damage(SAFE_FALL_BLOCKS + 1.0, 0, 0.0) < 2.0);
     }
 
     /// Walks a player through a fall: leave the ground, rise, drop, land.
     fn take_a_fall(vitals: &mut Vitals, from: f32, to: f32) -> Outcome {
-        vitals.on_transform(from, false, false);
+        vitals.on_transform(from, false, 0);
         // A few sampled points on the way down.
         let mut y = from;
         while y > to {
             y -= 2.0;
-            vitals.on_transform(y.max(to), false, false);
+            vitals.on_transform(y.max(to), false, 0);
         }
-        vitals.on_transform(to, true, false)
+        vitals.on_transform(to, true, 0)
     }
 
     #[test]
@@ -3547,22 +3829,26 @@ mod tests {
         // for standing still.
         let mut vitals = Vitals::new();
         for _ in 0..100 {
-            assert_eq!(vitals.on_transform(10.0, true, false), Outcome::Unchanged);
+            assert_eq!(vitals.on_transform(10.0, true, 0), Outcome::Unchanged);
         }
         assert_eq!(vitals.health(), MAX_HEALTH);
     }
 
     #[test]
-    fn a_fall_into_water_is_free_even_from_the_sky() {
+    fn a_fall_into_a_deep_lake_is_free_from_a_ledge_and_not_from_the_sky() {
+        // From a ledge ten blocks up: the surface takes it, and settling to
+        // the bottom eight blocks down is a swim and not a second fall.
         let mut vitals = Vitals::new();
-        vitals.on_transform(60.0, false, false);
-        vitals.on_transform(30.0, false, false);
-        // Hits the water surface...
-        vitals.on_transform(20.0, false, true);
-        // ...and settles on the bottom.
-        let outcome = vitals.on_transform(12.0, true, false);
+        vitals.on_transform(30.0, false, 0);
+        vitals.on_transform(20.0, false, 8);
+        let outcome = vitals.on_transform(12.0, true, 0);
         assert_eq!(outcome, Outcome::Unchanged);
-        assert_eq!(vitals.health(), MAX_HEALTH, "water did not break the fall");
+        assert_eq!(vitals.health(), MAX_HEALTH, "a deep lake did not break a ten-block fall");
+        // From forty: the same lake is as hard as the ground.
+        let mut vitals = Vitals::new();
+        vitals.on_transform(60.0, false, 0);
+        vitals.on_transform(20.0, false, 8);
+        assert!(vitals.health() < MAX_HEALTH || vitals.is_downed() || vitals.is_dead(), "water broke a forty-block fall");
     }
 
     #[test]
@@ -3570,9 +3856,9 @@ mod tests {
         // `clear_fall` is what the anti-cheat's rubber-band and the
         // `/tp` command both rely on.
         let mut vitals = Vitals::new();
-        vitals.on_transform(50.0, false, false);
+        vitals.on_transform(50.0, false, 0);
         vitals.clear_fall();
-        let outcome = vitals.on_transform(5.0, true, false);
+        let outcome = vitals.on_transform(5.0, true, 0);
         assert_eq!(outcome, Outcome::Unchanged);
         assert_eq!(vitals.health(), MAX_HEALTH);
     }
@@ -3605,7 +3891,7 @@ mod tests {
         assert!(!vitals.is_dead());
         assert_eq!(vitals.health(), MAX_HEALTH);
         // And no fall is left in progress from before the death.
-        assert_eq!(vitals.on_transform(0.0, true, false), Outcome::Unchanged);
+        assert_eq!(vitals.on_transform(0.0, true, 0), Outcome::Unchanged);
     }
 
     #[test]

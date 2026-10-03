@@ -1691,6 +1691,9 @@ impl Inventory {
         if crate::wet::will_not_light(stack.block) {
             return false;
         }
+        // A tarred wad stays tarred alight (`types::TARRED`): it is what
+        // decides how long it burns and whether it may go on a wall.
+        let lit = lit | (stack.block & crate::types::TARRED);
         if stack.count == 1 {
             let stack = self.slots[slot].as_mut().expect("checked above");
             stack.block = lit;
@@ -1755,6 +1758,21 @@ impl Inventory {
         stack.block = crate::types::BLOCK_TORCH_SPENT;
         stack.damage = 0;
         TorchBurn::WentOut
+    }
+
+    /// Puts a lit torch out where it is: the stick back, as when the wad is
+    /// spent (`burn_torch`). For the rain (`types::torch_rain_chance`).
+    /// Answers whether there was a lit torch to put out.
+    pub fn put_out_torch(&mut self, slot: usize) -> bool {
+        let Some(stack) = self.slots.get_mut(slot).and_then(|s| s.as_mut()) else {
+            return false;
+        };
+        if !crate::types::is_lit_torch(stack.block) {
+            return false;
+        }
+        stack.block = crate::types::BLOCK_TORCH_SPENT;
+        stack.damage = 0;
+        true
     }
 
     /// Whether `amount` of `block` would fit.
@@ -2899,6 +2917,38 @@ mod tests {
         }
         assert_eq!(slow.burn_torch(0, per_slow_tick), TorchBurn::WentOut);
         assert_eq!(slow.block_in(0), Some(BLOCK_TORCH_SPENT));
+    }
+
+    #[test]
+    fn a_twist_of_grass_burns_minutes_and_a_tarred_wad_an_evening() {
+        use crate::types::{BLOCK_TORCH, BLOCK_TORCH_LIT, TARRED, TARRED_TORCH_SECONDS, TORCH_SECONDS};
+        // Two and a half minutes and fifteen: the cheap light and the one
+        // worth rendering fat for.
+        assert!((120.0..=180.0).contains(&TORCH_SECONDS), "a fibre torch burns {TORCH_SECONDS} s");
+        assert!((720.0..=1200.0).contains(&TARRED_TORCH_SECONDS), "a tarred torch burns {TARRED_TORCH_SECONDS} s");
+        let burns_for = |unlit: crate::types::BlockId| {
+            let mut pack = Inventory::new();
+            pack.add(unlit, 1);
+            assert!(pack.light_torch(0, BLOCK_TORCH_LIT));
+            let mut seconds = 0.0;
+            while pack.burn_torch(0, 100) == TorchBurn::Burning {
+                seconds += 1.0;
+            }
+            seconds + 1.0
+        };
+        assert_eq!(burns_for(BLOCK_TORCH), TORCH_SECONDS, "a fibre torch did not burn its own wad");
+        assert_eq!(burns_for(BLOCK_TORCH | TARRED), TARRED_TORCH_SECONDS, "lit, the tar was forgotten");
+        // ...and the rain is out of the question only under a roof: the
+        // caller asks only while it is reaching the player.
+        use crate::types::torch_rain_chance;
+        assert!(torch_rain_chance(BLOCK_TORCH_LIT, false) > 0.0, "a shower did not threaten a grass wad");
+        assert_eq!(torch_rain_chance(BLOCK_TORCH_LIT | TARRED, false), 0.0, "a shower put out a tarred torch");
+        assert!(torch_rain_chance(BLOCK_TORCH_LIT | TARRED, true) > 0.0, "nothing ever puts a tarred torch out");
+        assert!(torch_rain_chance(BLOCK_TORCH_LIT | TARRED, true) < torch_rain_chance(BLOCK_TORCH_LIT, true));
+        // ...and the grass one is the dimmer light.
+        assert!(crate::types::carried_light(BLOCK_TORCH_LIT) < crate::types::carried_light(BLOCK_TORCH_LIT | TARRED));
+        assert!(!crate::wet::gets_wet(BLOCK_TORCH | TARRED), "tallow soaked up the rain");
+        assert!(crate::wet::gets_wet(BLOCK_TORCH));
     }
 
     #[test]

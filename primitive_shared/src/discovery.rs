@@ -151,6 +151,11 @@ impl Discovered {
 
     /// How much of `recipe` these hands know.
     pub fn of(&self, recipe: &Recipe) -> Knowledge {
+        // A retired row is kept for its index and never made, so nobody
+        // knows it (`crafting::is_retired`).
+        if crate::crafting::is_retired(recipe) {
+            return Knowledge::Hidden;
+        }
         let mut held = 0usize;
         let mut missing: Option<BlockId> = None;
         let mut missing_kinds = 0usize;
@@ -209,6 +214,11 @@ mod tests {
         let mut pack = Inventory::new();
         pack.add(BLOCK_LOG, 1);
         assert!(hands.note_inventory(&pack), "picking up a log was not news");
+        // A log and no axe: the boards are a lead, and the axe is the
+        // thing to find.
+        assert_eq!(hands.of(planks), Knowledge::Lead { missing: crate::types::BLOCK_STONE_AXE });
+        pack.add(crate::types::BLOCK_STONE_AXE, 1);
+        assert!(hands.note_inventory(&pack));
         assert_eq!(hands.of(planks), Knowledge::Known);
     }
 
@@ -260,6 +270,7 @@ mod tests {
         let mut hands = Discovered::new();
         let mut pack = Inventory::new();
         pack.add(BLOCK_LOG, 1);
+        pack.add(crate::types::BLOCK_STONE_AXE, 1);
         hands.note_inventory(&pack);
         pack.take_exact(BLOCK_LOG, 1);
         assert!(!hands.note_inventory(&pack), "an emptier pack taught something");
@@ -297,6 +308,12 @@ mod tests {
             RECIPES.iter().flat_map(|recipe| recipe.inputs.iter().map(|&(block, _)| block)),
         );
         for recipe in RECIPES {
+            // ...except the rows kept only for their index, which nobody
+            // is meant to know (`crafting::is_retired`).
+            if crate::crafting::is_retired(recipe) {
+                assert_eq!(everything.of(recipe), Knowledge::Hidden, "{} is retired and was shown", recipe.name);
+                continue;
+            }
             assert_eq!(everything.of(recipe), Knowledge::Known, "{} can never be known", recipe.name);
         }
     }

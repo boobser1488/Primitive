@@ -282,7 +282,12 @@ pub fn step(
         // thirty kilos and slower still because they
         // cannot bend -- see `equipment::Worn::mobility`.
         let carried = inventory.total_weight() + equipment.weight();
+        // **Out of breath under a staggering load, the body stands**
+        // (`load::must_rest`): a dozen paces, the load set down while half
+        // the tank comes back, a dozen more. See `Stamina::haul`.
+        let resting_under_load = primitive_shared::load::must_rest(carried, stamina.is_winded());
         player.speed_scale = primitive_shared::load::speed_scale(carried)
+            * if resting_under_load { 0.0 } else { 1.0 }
             * equipment.worn().mobility()
             // ...and how tired they are, which is the
             // fourth thing that decides a pace. Read
@@ -360,6 +365,8 @@ pub fn step(
         // not the other.
         let sprinting = wants_sprint
             && stamina.can_sprint()
+            // ...and a load light enough to run under (`load::can_sprint`).
+            && primitive_shared::load::can_sprint(carried)
             && body.injuries.may_sprint()
             && body.downed.is_none();
         // **Up on jump, down on sprint** -- the two keys
@@ -504,6 +511,16 @@ pub fn step(
             // leathers. Not a bob, though: `footed` below is read
             // off the body's own speed, which a rower has none of.
             || oars.pulling();
+        // **Every step under a staggering load is paid for**, and
+        // standing is not: billed as a hold (`Stamina::strain`), so the
+        // breath does not come back while the body is walking under it.
+        // Read off the body's own speed, as `really_running` is, so a
+        // player pressed against a wall is not charged for a walk.
+        stamina.haul(
+            carried,
+            player.grounded && !player.swimming && player.horizontal_speed() > 0.3,
+            dt,
+        );
         stamina.update(
             dt,
             primitive_shared::load::load_fraction(carried),

@@ -10536,9 +10536,18 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
             None => animal.at().1,
         });
     } else if let Some(peak) = animal.fall_peak_y.take() {
-        let landed_in_liquid = in_liquid(world, animal.position, animal.species);
-        fall_damage =
-            crate::logic::survival::fall_damage(peak - animal.at().1, landed_in_liquid, 0.0);
+        // How deep the water under it is, on the player's terms
+        // (`survival::water_cushion`): an animal is not saved by a puddle.
+        let depth = if in_liquid(world, animal.position, animal.species) {
+            let (x, y, z) = (animal.position.0.floor() as i32, animal.position.1.floor() as i32, animal.position.2.floor() as i32);
+            (0..crate::logic::survival::DEEP_ENOUGH_TO_DIVE_INTO as i32)
+                .take_while(|&dy| world.block(x, y - dy, z).is_some_and(primitive_shared::types::is_liquid))
+                .count()
+                .max(1) as u32
+        } else {
+            0
+        };
+        fall_damage = crate::logic::survival::fall_damage(peak - animal.at().1, depth, 0.0);
     }
 
     if animal.velocity.0 == 0.0 && animal.velocity.2 == 0.0 {

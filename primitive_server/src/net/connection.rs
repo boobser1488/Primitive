@@ -1746,7 +1746,7 @@ async fn read_loop(
                     ctx.wildfire
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .light_torch((global_x, global_y, global_z), primitive_shared::wildfire::torch_seconds_from_wear(wear));
+                        .light_torch((global_x, global_y, global_z), primitive_shared::wildfire::torch_seconds_from_wear(spent_block, wear));
                 }
 
                 // **A tree comes down with its own base.** Before the
@@ -1899,6 +1899,14 @@ async fn read_loop(
                     // vitals that downed it so the two cannot disagree.
                     let crawling = state.vitals.is_downed();
                     state.anticheat.set_crawling(crawling);
+                    // ...and a body under more than it can move with is
+                    // judged as rooted (`AntiCheat::set_rooted`), weighed
+                    // here off the server's own pack and armour so a stack
+                    // just thrown down frees the very next step.
+                    let carried = state.inventory.total_weight() + state.equipment.weight();
+                    state.anticheat.set_rooted(
+                        primitive_shared::load::burden(carried) == primitive_shared::load::Burden::Immovable,
+                    );
                     let verdict = state
                         .anticheat
                         .check_transform(x, y, z, on_ground, sequence, &ctx.world);
@@ -1961,10 +1969,21 @@ async fn read_loop(
                     // `is_liquid` because the question is the honest one
                     // and the day a drop past half a block ever means
                     // something, this is already asking it.
-                    let landed_in_liquid = ctx
-                        .world
-                        .cached_block(x.floor() as i32, y.floor() as i32, z.floor() as i32)
-                        .is_some_and(|block| primitive_shared::fluid::covers(block, 0.5));
+                    //
+                    // **And how deep it is**, counted down from the feet: a
+                    // fall into water is broken by its depth
+                    // (`survival::water_cushion`), and a cell of it over rock
+                    // breaks nothing. Counted only as far as the depth that
+                    // takes a fall whole, so a lake costs four lookups.
+                    let water_depth = {
+                        let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+                        let wet = |dy: i32| {
+                            ctx.world
+                                .cached_block(bx, by - dy, bz)
+                                .is_some_and(|block| primitive_shared::fluid::covers(block, 0.5))
+                        };
+                        (0..crate::logic::survival::DEEP_ENOUGH_TO_DIVE_INTO as i32).take_while(|&dy| wet(dy)).count() as u32
+                    };
                     // ...and whether the feet came down on the point of a
                     // stalagmite, out of the server's own world for the same
                     // reason: a drop onto one cuts (`dripstone`). Read before
@@ -2002,7 +2021,7 @@ async fn read_loop(
                         // server is holding, so there is nothing here for
                         // a client to assert or for the two sides to
                         // disagree about.
-                        let carried = state.inventory.total_weight();
+                        let carried = state.inventory.total_weight() + state.equipment.weight();
                         state.vitals.set_carried_weight(carried);
                         state.vitals.set_on_spike(on_spike);
                         if state.flying {
@@ -2015,7 +2034,7 @@ async fn read_loop(
                             state.vitals.clear_fall();
                             crate::logic::survival::Outcome::Unchanged
                         } else {
-                            state.vitals.on_transform(y as f32, on_ground, landed_in_liquid)
+                            state.vitals.on_transform(y as f32, on_ground, water_depth)
                         }
                     };
                     // **A fall that hurt tips out every open jug of water in

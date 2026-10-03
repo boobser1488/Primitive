@@ -74,6 +74,15 @@ pub const MOUNTED_SPEED: f32 = primitive_shared::horse::GALLOP * 1.35;
 /// that cannot run. A test holds it to the table.
 pub const FASTEST_CRAWL: f32 = 0.35;
 
+/// **What a body under more than it can carry is allowed to drift**, as a
+/// share of a walker's limit: a tenth, a block and a bit a second, with the
+/// budget's second and a half of burst. The client stands such a body still
+/// (`load::speed_scale` is zero past `CARRY_CAPACITY_KG`); this is the
+/// server holding it there against a client that would not. Not zero,
+/// because a knock from a boar or a slide off an edge still moves a body
+/// nobody is walking -- and those are a block, not a stroll.
+pub const ROOTED_SHARE: f32 = 0.1;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     /// Request is plausible; apply it.
@@ -153,6 +162,9 @@ pub struct AntiCheat {
     /// `set_crawling`.
     crawl_budget: TokenBucket,
     crawling: bool,
+    /// See [`AntiCheat::set_rooted`].
+    rooted_budget: TokenBucket,
+    rooted: bool,
     /// Height gained since the last time the player was on the ground or
     /// descended.
     ascent_run: f32,
@@ -291,6 +303,8 @@ impl AntiCheat {
             move_budget: TokenBucket::new(cfg.max_horizontal_speed, 1.5, now),
             crawl_budget: TokenBucket::new(cfg.max_horizontal_speed * FASTEST_CRAWL, 1.5, now),
             crawling: false,
+            rooted_budget: TokenBucket::new(cfg.max_horizontal_speed * ROOTED_SHARE, 1.5, now),
+            rooted: false,
             msg_bucket: TokenBucket::new(cfg.max_messages_per_sec, 2.0, now),
             edit_bucket: TokenBucket::new(cfg.max_block_edits_per_sec, 2.0, now),
             chunk_bucket: TokenBucket::new(cfg.max_chunk_requests_per_sec, 3.0, now),
@@ -474,6 +488,8 @@ impl AntiCheat {
         // their own.
         let (budget, limit) = if self.mounted {
             (&mut self.mount_budget, MOUNTED_SPEED.max(self.cfg.max_horizontal_speed))
+        } else if self.rooted {
+            (&mut self.rooted_budget, self.cfg.max_horizontal_speed * ROOTED_SHARE)
         } else if self.crawling {
             (&mut self.crawl_budget, self.cfg.max_horizontal_speed * FASTEST_CRAWL)
         } else {
@@ -491,7 +507,7 @@ impl AntiCheat {
         // velocity (`physics::Player::current`, `running_water`), and a
         // modified client gains nothing it could not get by lying in the
         // river honestly.
-        let carried = if self.crawling { water_carries(world, x, y, z) * dt } else { 0.0 };
+        let carried = if self.crawling || self.rooted { water_carries(world, x, y, z) * dt } else { 0.0 };
         budget.refill(now);
         if !budget.take((horizontal - carried).max(0.0), now) {
             return self.flag(W_SPEED, format!("sustained speed above {limit:.1} b/s"));
@@ -860,6 +876,21 @@ impl AntiCheat {
         self.move_budget.refill(now);
     }
 
+    /// Under more than a body can move with (`load::Burden::Immovable`), or
+    /// not. Judged against [`ROOTED_SHARE`] of a walker's limit, the way a
+    /// crawl is judged against its own; set by the server every time it
+    /// weighs the pack. A rider is not rooted -- the horse carries the load,
+    /// and the mounted budget is checked first.
+    pub fn set_rooted(&mut self, rooted: bool) {
+        if self.rooted == rooted {
+            return;
+        }
+        self.rooted = rooted;
+        let now = Instant::now();
+        self.rooted_budget = TokenBucket::new(self.cfg.max_horizontal_speed * ROOTED_SHARE, 1.5, now);
+        self.move_budget.refill(now);
+    }
+
     pub fn reset_to(&mut self, pos: (f64, f64, f64)) {
         self.last_pos = Some(pos);
         self.ascent_run = 0.0;
@@ -1173,6 +1204,36 @@ mod tests {
         };
         assert!(!run(false), "a player on their feet was flagged at {pace} b/s");
         assert!(run(true), "a downed body crawled at {pace} b/s and nothing noticed");
+    }
+
+    #[test]
+    fn a_body_under_more_than_it_can_carry_is_held_where_it_stands_and_let_go_when_it_is_not() {
+        // A client that ignored `load::speed_scale` and walked off with a
+        // quarter of a tonne: an ordinary walk, caught once rooted, passed
+        // once the pack is light again.
+        let world = empty_world();
+        let pace = 4.3f32;
+        let run = |rooted: bool| {
+            let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
+            ac.set_rooted(rooted);
+            let mut x = 0.0f32;
+            let begun = std::time::Instant::now();
+            let mut last = begun;
+            let mut seq = 0u32;
+            while begun.elapsed() < Duration::from_secs(4) {
+                std::thread::sleep(Duration::from_millis(20));
+                let now = std::time::Instant::now();
+                x += (pace * now.duration_since(last).as_secs_f32()).min(2.0);
+                last = now;
+                seq += 1;
+                if !ac.check_transform(f64::from(x), 30.0, 0.0, true, seq, &world).is_allowed() {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(run(true), "a body under more than it can carry walked at {pace} b/s and nothing noticed");
+        assert!(!run(false), "a light walker was flagged at {pace} b/s");
     }
 
     #[test]

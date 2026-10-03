@@ -266,8 +266,9 @@ fn fuel_seconds_seasoned(block: BlockId) -> Option<f32> {
         // **Leaves are kindling too, and worse than feathers are.** A
         // handful flares and is ash in eight seconds: enough to catch a
         // fire from a spark, never enough to keep one. What they are
-        // really worth is the field (`crafting`, "mulch"), and a player
-        // burning a stack of them is choosing the evening over the harvest.
+        // otherwise worth is a roof of boughs (`crafting`, "lean-to" and
+        // its kin), and a player burning a stack of them is choosing the
+        // evening over the shelter.
         crate::types::BLOCK_LEAF_HANDFUL => Some(8.0),
         // **The treeless country's fuels** (`types::BLOCK_TUMBLEWEED`).
         // A tumbleweed is a ball of dry stems and goes up like the feathers;

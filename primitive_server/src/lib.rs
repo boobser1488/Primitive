@@ -3959,7 +3959,25 @@ async fn tick_loop(ctx: Arc<Context>) {
                             // carried over -- see `types::TORCH_LIFE`.
                             let steps = (tick_duration.as_secs_f32() * 100.0) as u32;
                             let burn = state.inventory.burn_torch(slot, steps);
-                            (slot, burn == primitive_shared::inventory::TorchBurn::WentOut)
+                            // **The rain puts a torch out**, under an open
+                            // sky and never under a roof: `rained_on` is the
+                            // rain reaching this player, not merely falling.
+                            // A fibre wad drowns in a shower, a tarred one only
+                            // now and then in a storm (`types::torch_rain_chance`).
+                            // Rolled per tick on the clock and the player, so
+                            // it is the same storm on any host.
+                            let drowned = burn == primitive_shared::inventory::TorchBurn::Burning
+                                && state.ambient.rained_on
+                                && state.inventory.block_in(slot).is_some_and(|held| {
+                                    let storm = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather()
+                                        == primitive_shared::weather::Weather::Storm;
+                                    let chance = primitive_shared::types::torch_rain_chance(held, storm)
+                                        * tick_duration.as_secs_f32();
+                                    let seed = ctx.clock.tick() ^ handle.id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                                    primitive_shared::injury::roll(seed) < chance
+                                })
+                                && state.inventory.put_out_torch(slot);
+                            (slot, burn == primitive_shared::inventory::TorchBurn::WentOut || drowned)
                         };
                         if went_out {
                             held_slot_changed(
@@ -4232,6 +4250,10 @@ async fn tick_loop(ctx: Arc<Context>) {
                         // nothing. See `survival::Effort::swimming`.
                         swimming: head_under_water(&ctx, state.position),
                     };
+                    // The stages of an empty stomach and skin are counted
+                    // in the world's days (`food::STARVATION_GRACE_DAYS`,
+                    // `body::Thirst`), so the body is told how long one is.
+                    state.vitals.set_day_length(ctx.clock.day_length_seconds());
                     state.vitals.digest(effort, tick_duration.as_secs_f32())
                 };
                 if !matches!(starving, survival::Outcome::Unchanged) {
@@ -7224,7 +7246,7 @@ fn maker_of(
     accuracy: Option<f32>,
 ) -> primitive_shared::quality::Maker {
     primitive_shared::quality::Maker {
-        fatigue: state.vitals.fatigue(),
+        fatigue: state.vitals.felt_fatigue(),
         comfort: state.vitals.comfort_level(),
         health: (state.vitals.health() / logic::survival::MAX_HEALTH).clamp(0.0, 1.0),
         // The bar the other way up: `nourishment_fraction` is 1 when full
@@ -9831,13 +9853,16 @@ fn send_body(handle: &Arc<players::PlayerHandle>) {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let temperature_c = state.vitals.temperature();
         let hydration = state.vitals.hydration_fraction();
-        state.body_reported = (temperature_c, hydration, state.vitals.fatigue());
+        // The tiredness the body *feels* (`Vitals::felt_fatigue`): a body
+        // weak from thirst walks and reads as worn out, and the client
+        // predicts the pace from this number.
+        state.body_reported = (temperature_c, hydration, state.vitals.felt_fatigue());
         state.recovery_reported = state.vitals.recovery();
         (
             temperature_c,
             state.vitals.comfort(),
             hydration,
-            state.vitals.fatigue(),
+            state.vitals.felt_fatigue(),
             state.vitals.recovery(),
             // **Read on this message's gate, not on one of their own.**
             // Wetness, grime and the diet count are read by the pack
@@ -10637,11 +10662,30 @@ fn send_nourishment(handle: &Arc<players::PlayerHandle>) {
     handle.send(ServerMessage::Nourishment { fraction });
 }
 
-/// Recomputes what a player is carrying, which is what a fall costs.
+/// Recomputes what a player is carrying, which is what a fall costs and
+/// whether they can move at all.
+///
+/// **The armour is in it**, as it is in the client's pace: worn iron is
+/// carried iron. Counted on one side only, a player in full mail with a
+/// hundred kilos in the pack was walked by the client and held by the
+/// server -- a rubber band nobody could explain.
+///
+/// **Crossing the line is said** (`Notice::TooHeavyToMove`): a player who
+/// picks up one stone too many stops dead, and without a word that reads as
+/// the game freezing rather than as a load. Said on the way over only, not
+/// every time the pack is weighed while it stays over.
 fn refresh_carried_weight(handle: &Arc<players::PlayerHandle>) {
+    use primitive_shared::load::{burden, Burden};
     let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-    let kilograms = state.inventory.total_weight();
+    let before = burden(state.vitals.carried_weight());
+    let kilograms = state.inventory.total_weight() + state.equipment.weight();
     state.vitals.set_carried_weight(kilograms);
+    let after = burden(state.vitals.carried_weight());
+    state.anticheat.set_rooted(after == Burden::Immovable);
+    drop(state);
+    if after == Burden::Immovable && before != Burden::Immovable {
+        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::TooHeavyToMove });
+    }
 }
 
 /// Moves what was poured into a jug into the container store at the cell
@@ -16949,6 +16993,8 @@ fn sleep_until(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHandle>], until
             // ...and the night's hunger and thirst, at the resting
             // rate. A sleeping body is the cheapest a body gets and it
             // is not free.
+            // The stages are counted in the world's days, as in the tick.
+            state.vitals.set_day_length(ctx.clock.day_length_seconds());
             let hunger = state.vitals.digest(survival::Effort::IDLE, seconds);
             let thirst = state
                 .vitals
@@ -22356,9 +22402,12 @@ mod butchering_tests {
         assert!(handle.state.lock().unwrap().sleeping_in.is_some(), "a fed player could not lie down");
         {
             // Nearly spent, and hurt a while ago rather than just now, so
-            // nothing about the night wakes them before it is over.
+            // nothing about the night wakes them before it is over -- and
+            // days into an empty stomach already, so the night's hunger is
+            // the kind that takes health (`food::STARVATION_GRACE_DAYS`).
             let mut state = handle.state.lock().unwrap();
             state.vitals.hurt(survival::MAX_HEALTH - 0.5, "a test");
+            state.vitals.spend_the_grace();
         }
         while rx.try_recv().is_ok() {}
 
@@ -23010,7 +23059,7 @@ mod tool_chain_tests {
     use primitive_shared::crafting::RECIPES;
     use primitive_shared::inventory::Stack;
     use primitive_shared::types::{
-        tool_durability, BlockId, BLOCK_BRONZE_KNIFE, BLOCK_COBBLESTONE, BLOCK_COPPER_KNIFE,
+        tool_durability, BlockId, BLOCK_BRONZE_KNIFE, BLOCK_COPPER_KNIFE,
         BLOCK_FIBER, BLOCK_FLINT, BLOCK_FLINT_FLAKE, BLOCK_FLINT_KNIFE, BLOCK_FLINT_SPEAR,
         BLOCK_IRON_KNIFE, BLOCK_PEBBLE, BLOCK_SEEDS, BLOCK_TALL_GRASS, BLOCK_WEDGED_AXE,
     };
@@ -23064,12 +23113,12 @@ mod tool_chain_tests {
         );
 
         // A row with no chance on it never fails, however many times it
-        // is run: grinding a cobble is not knapping.
-        handle.state.lock().unwrap().inventory.add(BLOCK_PEBBLE, 32);
-        let ground = craft_for(&ctx, &handle, index_of("knapped stone"), 8);
+        // is run: pecking a stone head is not knapping.
+        handle.state.lock().unwrap().inventory.add(BLOCK_PEBBLE, 24);
+        let ground = craft_for(&ctx, &handle, index_of("axe head"), 8);
         assert_eq!(ground, Crafts { made: 8, failed: 0, told: false });
-        assert_eq!(count_in_pack(&handle, BLOCK_COBBLESTONE), 8);
-        assert!(errors(&mut rx).is_empty(), "grinding stone said something");
+        assert_eq!(count_in_pack(&handle, primitive_shared::types::BLOCK_STONE_AXE_HEAD), 8);
+        assert!(errors(&mut rx).is_empty(), "pecking stone said something");
     }
 
     #[test]

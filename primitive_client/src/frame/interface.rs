@@ -156,6 +156,7 @@ pub fn build(
             menu.ui_key(&menu_context(settings, worlds, graphics, None))
         }),
         language: settings.language,
+        detailed_numbers: settings.detailed_numbers,
     };
     // The parts that change with no event behind them,
     // for which time is the only trigger there is.
@@ -247,6 +248,7 @@ pub fn build(
             body,
             inventory,
             notice_drawn,
+            (!settings.detailed_numbers).then_some(settings.language),
             hud_attention,
             now,
             ui_aspect,
@@ -533,6 +535,7 @@ pub fn build(
                     nourishment,
                     stamina: stamina.fraction(),
                     body,
+                    detailed: settings.detailed_numbers,
                 },
                 // What the path tab is drawn from:
                 // what this player has held, and what
@@ -666,7 +669,7 @@ pub fn build(
         // fits itself to the window instead -- see
         // `debug::panel_into`.
         ui::debug::panel_into(
-            &debug_stats.overlay_lines(info),
+            &debug_stats.overlay_lines(info, ui::debug::may_know_position(journal.is_operator())),
             ui_aspect,
             graphics.textures.font,
             ui_vertices,

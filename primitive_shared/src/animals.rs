@@ -2591,13 +2591,13 @@ impl Species {
             // in a bad winter rather than a mechanic anybody has to be
             // told about.
             Species::Rat => &[(BLOCK_HARE_MEAT, 1)],
-            Species::Deer => &[(BLOCK_RAW_MEAT, 3), (BLOCK_HIDE, 2)],
-            Species::Boar => &[(BLOCK_RAW_MEAT, 4), (BLOCK_HIDE, 1)],
+            Species::Deer => &[(BLOCK_RAW_MEAT, 10), (BLOCK_HIDE, 1)],
+            Species::Boar => &[(BLOCK_RAW_MEAT, 8), (BLOCK_HIDE, 1)],
             // Little meat and a good pelt, which is the whole trade a
             // wolf offers: you do not kill one for dinner, you kill one
             // because it came at you, and what you get for it is the
             // strap a metal tool is bound with.
-            Species::Wolf => &[(BLOCK_WOLF_MEAT, 1), (BLOCK_PELT, 2)],
+            Species::Wolf => &[(BLOCK_WOLF_MEAT, 4), (BLOCK_PELT, 1)],
             // The only animal that drops something no other one does,
             // and the only reason to look for one. Three fleeces is
             // most of a garment, so a small flock is a coat -- which
@@ -2608,20 +2608,20 @@ impl Species {
             // No hide: a sheepskin is wool with a skin attached, and
             // giving it both would make the flock the answer to the
             // leather chain as well as the wool one.
-            Species::Sheep => &[(BLOCK_RAW_MEAT, 2), (BLOCK_WOOL, 3)],
-            Species::Bear => &[(BLOCK_BEAR_MEAT, 3), (BLOCK_BEAR_HIDE, 1)],
+            Species::Sheep => &[(BLOCK_RAW_MEAT, 6), (BLOCK_WOOL, 3)],
+            Species::Bear => &[(BLOCK_BEAR_MEAT, 18), (BLOCK_BEAR_HIDE, 1)],
             Species::Fowl => &[(BLOCK_FOWL_MEAT, 1), (BLOCK_FEATHER, 3)],
             // **The savanna's leather.** Deer and boar do not live there
             // (`lives_in`), and a metal age that needed a hide the hot
             // country could not give would be a metal age the savanna sat
             // out. A deer's two hides and a boar's meat.
-            Species::Zebra => &[(BLOCK_RAW_MEAT, 4), (BLOCK_HIDE, 2)],
+            Species::Zebra => &[(BLOCK_RAW_MEAT, 14), (BLOCK_HIDE, 1)],
             // Pelts rather than a hide, for the hare's reason at a larger
             // size: it cures to the same leather, and it takes a few.
-            Species::Antelope => &[(BLOCK_RAW_MEAT, 2), (BLOCK_PELT, 2)],
+            Species::Antelope => &[(BLOCK_RAW_MEAT, 5), (BLOCK_PELT, 1)],
             // The wolf's trade, bigger. Nobody hunts a lion for dinner; what
             // the fight is worth is the pelts.
-            Species::Lion => &[(BLOCK_RAW_MEAT, 3), (BLOCK_PELT, 3)],
+            Species::Lion => &[(BLOCK_RAW_MEAT, 8), (BLOCK_PELT, 1)],
             // **The fish itself**, one of it -- and three off a cod. No skin,
             // no bone, no sinew: see `carcass` for why a fish is not taken
             // apart with a knife.
@@ -2648,7 +2648,7 @@ impl Species {
             // horse killed is a week of dinners and two hides; the same horse
             // kept is every trip to the hills for as long as it is fed. Both
             // are answers, which is why the number is this high.
-            Species::Horse => &[(BLOCK_RAW_MEAT, 5), (BLOCK_HIDE, 2)],
+            Species::Horse => &[(BLOCK_RAW_MEAT, 16), (BLOCK_HIDE, 1)],
             // **One haunch and nothing else, and the meagreness is the
             // point.** A monkey is a nuisance you *can* kill, and the world
             // should not pay well for killing the nuisance: a troop hunted
@@ -2660,9 +2660,9 @@ impl Species {
             // The claws and the body of one crab: a mouthful, and one that
             // has to see a fire (`food::sickness_seconds`).
             Species::Crab => &[(crate::types::BLOCK_CRAB_MEAT, 1)],
-            Species::Fox => &[(BLOCK_PELT, 2)],
-            Species::Elk => &[(BLOCK_RAW_MEAT, 6), (BLOCK_HIDE, 3)],
-            Species::Beaver => &[(BLOCK_PELT, 2), (BLOCK_FAT, 1)],
+            Species::Fox => &[(BLOCK_PELT, 1)],
+            Species::Elk => &[(BLOCK_RAW_MEAT, 20), (BLOCK_HIDE, 1)],
+            Species::Beaver => &[(BLOCK_PELT, 1), (BLOCK_FAT, 1)],
             // The gull's drops, on the gull's terms: see `carcass`.
             Species::Duck => &[(BLOCK_FOWL_MEAT, 1), (BLOCK_FEATHER, 3)],
             Species::Frog => &[(crate::types::BLOCK_FROG, 1)],
@@ -2676,8 +2676,8 @@ impl Species {
             // one animal gives and nothing takes.
             Species::GrassSnake | Species::Adder | Species::SandViper | Species::RatSnake => &[(BLOCK_HARE_MEAT, 1)],
             Species::Cobra => &[(BLOCK_RAW_MEAT, 1)],
-            Species::Python => &[(BLOCK_RAW_MEAT, 4), (BLOCK_HIDE, 2)],
-            Species::Ostrich => &[(BLOCK_RAW_MEAT, 4), (BLOCK_FEATHER, 6)],
+            Species::Python => &[(BLOCK_RAW_MEAT, 4), (BLOCK_HIDE, 1)],
+            Species::Ostrich => &[(BLOCK_RAW_MEAT, 8), (BLOCK_FEATHER, 6)],
         }
     }
 
@@ -2775,6 +2775,20 @@ impl Species {
     /// a sheep is for. The yields are `drops` plus the sinew and bone
     /// the old heap never had -- a hunt is worth more now, not less --
     /// and a test holds the two lists together.
+    ///
+    /// **One skin an animal, and meat by the size of it.** A deer gave two
+    /// hides and three pieces of meat, a lion three pelts -- an animal has
+    /// one skin, and a deer is sixty kilos of meat, not three dinners. Now
+    /// every animal gives one hide or pelt, and the meat is the animal's
+    /// size in pieces: a hare one, a sheep six, a boar eight, a deer ten, a
+    /// zebra fourteen, a horse sixteen, a bear eighteen, an elk twenty. A
+    /// cooked piece is ten of a twenty-point stomach, so a deer is three or
+    /// four days of one person's eating -- and raw meat keeps a day
+    /// (`food`). That is the decision the size was missing: a big kill is
+    /// more than anyone eats before it turns, so it is dried on the rack,
+    /// smoked, salted, shared -- or most of it rots. Hides got scarcer and
+    /// meat plentiful, which is the right way round: leather is the work of
+    /// many hunts, a meal is the work of one.
     pub fn butchering(self) -> &'static [(BlockId, u32)] {
         match self {
             Species::Hare => &[(BLOCK_PELT, 1), (BLOCK_SINEW, 1), (BLOCK_BONE, 1), (BLOCK_HARE_MEAT, 1)],
@@ -2783,11 +2797,11 @@ impl Species {
             // matters here -- the deer is the hide and the meat, the
             // boar is the tallow.
             Species::Deer => &[
-                (BLOCK_HIDE, 2),
+                (BLOCK_HIDE, 1),
                 (BLOCK_FAT, 1),
                 (BLOCK_SINEW, 3),
                 (BLOCK_BONE, 2),
-                (BLOCK_RAW_MEAT, 3),
+                (BLOCK_RAW_MEAT, 10),
             ],
             // **The fat animal, and until now it gave none.** A boar
             // is the commonest heavy animal in the world and the one
@@ -2802,15 +2816,15 @@ impl Species {
                 (BLOCK_FAT, 2),
                 (BLOCK_SINEW, 2),
                 (BLOCK_BONE, 3),
-                (BLOCK_RAW_MEAT, 4),
+                (BLOCK_RAW_MEAT, 8),
             ],
-            Species::Wolf => &[(BLOCK_PELT, 2), (BLOCK_SINEW, 2), (BLOCK_BONE, 2), (BLOCK_WOLF_MEAT, 1)],
+            Species::Wolf => &[(BLOCK_PELT, 1), (BLOCK_SINEW, 2), (BLOCK_BONE, 2), (BLOCK_WOLF_MEAT, 4)],
             Species::Sheep => &[
                 (BLOCK_WOOL, 3),
                 (BLOCK_HIDE, 1),
                 (BLOCK_SINEW, 2),
                 (BLOCK_BONE, 2),
-                (BLOCK_RAW_MEAT, 2),
+                (BLOCK_RAW_MEAT, 6),
             ],
             // The biggest yield in the world, and the reason to want
             // one dead in spite of everything: a hide that makes the
@@ -2823,7 +2837,7 @@ impl Species {
                 (BLOCK_SINEW, 3),
                 (BLOCK_RIBS, 1),
                 (BLOCK_BONE, 3),
-                (BLOCK_BEAR_MEAT, 4),
+                (BLOCK_BEAR_MEAT, 18),
             ],
             // Plucked rather than skinned, which is why the first cut
             // is feathers where every other animal's is a skin.
@@ -2831,30 +2845,30 @@ impl Species {
             // A deer's cuts with a boar's meat, and one lump of fat: a zebra
             // is a lean runner, like the deer whose place it takes.
             Species::Zebra => &[
-                (BLOCK_HIDE, 2),
+                (BLOCK_HIDE, 1),
                 (BLOCK_FAT, 1),
                 (BLOCK_SINEW, 3),
                 (BLOCK_BONE, 2),
-                (BLOCK_RAW_MEAT, 4),
+                (BLOCK_RAW_MEAT, 14),
             ],
-            Species::Antelope => &[(BLOCK_PELT, 2), (BLOCK_SINEW, 2), (BLOCK_BONE, 1), (BLOCK_RAW_MEAT, 2)],
+            Species::Antelope => &[(BLOCK_PELT, 1), (BLOCK_SINEW, 2), (BLOCK_BONE, 1), (BLOCK_RAW_MEAT, 5)],
             // More than a wolf in every column, and a lump of fat a lean wolf
             // has not got: the most carcass of the hunters, bar the bear.
             Species::Lion => &[
-                (BLOCK_PELT, 3),
+                (BLOCK_PELT, 1),
                 (BLOCK_FAT, 1),
                 (BLOCK_SINEW, 3),
                 (BLOCK_BONE, 2),
-                (BLOCK_RAW_MEAT, 3),
+                (BLOCK_RAW_MEAT, 8),
             ],
             // A zebra's cuts at a horse's size: the most meat on the plain
             // and three bones, which is what a big frame leaves.
             Species::Horse => &[
-                (BLOCK_HIDE, 2),
+                (BLOCK_HIDE, 1),
                 (BLOCK_FAT, 1),
                 (BLOCK_SINEW, 3),
                 (BLOCK_BONE, 3),
-                (BLOCK_RAW_MEAT, 5),
+                (BLOCK_RAW_MEAT, 16),
             ],
             // No carcass, so no cuts: see `carcass`.
             Species::Fish | Species::Cod | Species::Trout | Species::Pike | Species::Herring | Species::Gull
@@ -2863,19 +2877,19 @@ impl Species {
             // Almost all pelt: a fox is skinned for its coat and nothing else.
             // The meat is the wolf's -- lean and strong -- and there is one
             // mouthful of it: a fox is skinned for its coat.
-            Species::Fox => &[(BLOCK_PELT, 2), (BLOCK_SINEW, 1), (BLOCK_BONE, 1), (BLOCK_WOLF_MEAT, 1)],
+            Species::Fox => &[(BLOCK_PELT, 1), (BLOCK_SINEW, 1), (BLOCK_BONE, 1), (BLOCK_WOLF_MEAT, 1)],
             // **The biggest body in the world, and the order of it is the
             // deer's**: the hide first, the fat and the sinew, the bone, and the
             // meat last -- more of every one of them.
             Species::Elk => &[
-                (BLOCK_HIDE, 3),
+                (BLOCK_HIDE, 1),
                 (BLOCK_FAT, 2),
                 (BLOCK_SINEW, 4),
                 (BLOCK_BONE, 3),
-                (BLOCK_RAW_MEAT, 6),
+                (BLOCK_RAW_MEAT, 20),
             ],
             // The pelt and the fat under it: the one small animal worth the knife.
-            Species::Beaver => &[(BLOCK_PELT, 2), (BLOCK_FAT, 1), (BLOCK_SINEW, 1), (BLOCK_BONE, 1), (BLOCK_RAW_MEAT, 1)],
+            Species::Beaver => &[(BLOCK_PELT, 1), (BLOCK_FAT, 1), (BLOCK_SINEW, 1), (BLOCK_BONE, 1), (BLOCK_RAW_MEAT, 2)],
             Species::Squirrel
             | Species::GrassSnake
             | Species::Adder
@@ -2887,7 +2901,7 @@ impl Species {
             Species::Turtle => &[(crate::types::BLOCK_TURTLE_SHELL, 1), (BLOCK_RAW_MEAT, 1)],
             // Skinned the whole length of it: two hides, the sinew along the
             // spine that is most of a snake, and a lot of meat.
-            Species::Python => &[(BLOCK_HIDE, 2), (BLOCK_FAT, 1), (BLOCK_SINEW, 2), (BLOCK_BONE, 1), (BLOCK_RAW_MEAT, 4)],
+            Species::Python => &[(BLOCK_HIDE, 1), (BLOCK_FAT, 1), (BLOCK_SINEW, 2), (BLOCK_BONE, 1), (BLOCK_RAW_MEAT, 4)],
             // **Plucked first, like the grouse**: the plumes are the first cut,
             // and they are this world's feather -- the one every arrow takes.
             // Then a thin hide and the legs' sinew, the longest in the world.
@@ -2897,7 +2911,7 @@ impl Species {
                 (BLOCK_FAT, 1),
                 (BLOCK_SINEW, 3),
                 (BLOCK_BONE, 2),
-                (BLOCK_RAW_MEAT, 4),
+                (BLOCK_RAW_MEAT, 8),
             ],
         }
     }
@@ -4304,6 +4318,56 @@ mod tests {
     /// sentences about a body on the ground, and a fish is not one.
     fn carcassed() -> impl Iterator<Item = Species> {
         Species::ALL.iter().copied().filter(|s| s.carcass().is_some())
+    }
+
+    #[test]
+    fn every_animal_has_one_skin_and_as_much_meat_as_it_has_body() {
+        use crate::types::{BLOCK_COOKED_MEAT, DEFAULT_DAY_SECONDS};
+        let skins = |cuts: &[(BlockId, u32)]| -> u32 {
+            cuts.iter()
+                .filter(|&&(b, _)| matches!(b, BLOCK_HIDE | BLOCK_PELT | BLOCK_BEAR_HIDE))
+                .map(|&(_, n)| n)
+                .sum()
+        };
+        let meat = |cuts: &[(BlockId, u32)]| -> u32 {
+            cuts.iter()
+                .filter(|&&(b, _)| matches!(b, BLOCK_RAW_MEAT | BLOCK_BEAR_MEAT | BLOCK_WOLF_MEAT | BLOCK_HARE_MEAT))
+                .map(|&(_, n)| n)
+                .sum()
+        };
+        for species in Species::ALL.iter().copied() {
+            for list in [species.butchering(), species.drops()] {
+                assert!(skins(list) <= 1, "{} has {} skins", species.name(), skins(list));
+            }
+        }
+        // The size of the animal in pieces, in the ranges a butcher would
+        // give, and in order of size.
+        for (species, low, high) in [
+            (Species::Hare, 1, 2),
+            (Species::Sheep, 5, 7),
+            (Species::Boar, 6, 10),
+            (Species::Deer, 8, 12),
+            (Species::Bear, 15, 20),
+        ] {
+            let pieces = meat(species.butchering());
+            assert!((low..=high).contains(&pieces), "a {} gave {pieces} pieces of meat", species.name());
+        }
+        let order = [Species::Hare, Species::Sheep, Species::Boar, Species::Deer, Species::Zebra, Species::Horse, Species::Bear, Species::Elk];
+        for pair in order.windows(2) {
+            assert!(
+                meat(pair[0].butchering()) <= meat(pair[1].butchering()),
+                "a {} gave more meat than a {}",
+                pair[0].name(),
+                pair[1].name()
+            );
+        }
+        // **A deer feeds one person for days**, cooked: what makes keeping it
+        // the decision -- the rack, the smoke, the salt -- rather than eating
+        // it. Days of a body at rest, which is the least a body eats.
+        let cooked = crate::food::nutrition(BLOCK_COOKED_MEAT).expect("cooked meat is food");
+        let a_day = crate::food::IDLE_DRAIN_PER_SECOND * DEFAULT_DAY_SECONDS;
+        let days = meat(Species::Deer.butchering()) as f32 * cooked / a_day;
+        assert!(days >= 3.0, "a deer is {days:.1} days of eating");
     }
 
     /// Runs a carcass all the way down with one tool, the way the

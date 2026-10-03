@@ -30,6 +30,16 @@ pub struct ClientSettings {
     /// everybody who asks for it.
     #[serde(default)]
     pub fullscreen: bool,
+    /// **Numbers on the body's readings, or words.** Off by default: the
+    /// health page, the HUD's health well, the pack's load line and a
+    /// recipe's odds say "hungry", "very heavy", "down to luck" rather
+    /// than "41%", "62 kg, speed 72%", "50%" (`ui::words`). A body knows
+    /// it is hungry, not by how much; the numbers are for the player who
+    /// is reading an instrument -- tuning, comparing, reporting a bug --
+    /// and this brings every one of them back. `serde(default)` so a
+    /// settings file from before it opens with words.
+    #[serde(default)]
+    pub detailed_numbers: bool,
     pub vsync: bool,
     pub fov_degrees: f32,
     pub render_distance_chunks: i32,
@@ -1634,6 +1644,7 @@ impl Default for ClientSettings {
             window_width: 1280,
             window_height: 720,
             fullscreen: false,
+            detailed_numbers: false,
             vsync: true,
             fov_degrees: 70.0,
             render_distance_chunks: 6,

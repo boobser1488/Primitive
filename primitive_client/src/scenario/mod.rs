@@ -1142,6 +1142,7 @@ impl Scenario {
         let carried = self.inventory.total_weight() + self.equipment.weight();
         // The crawl in place of the limp, as `run` has it.
         self.player.speed_scale = primitive_shared::load::speed_scale(carried)
+            * if primitive_shared::load::must_rest(carried, self.stamina.is_winded()) { 0.0 } else { 1.0 }
             * self.equipment.worn().mobility()
             * self.body.downed.map_or(self.body.injuries.speed_factor(), |down| down.crawl())
             * self.arms.pace(self.now(), crate::logic::arms::shield_in_belt(&self.inventory));
@@ -1153,6 +1154,7 @@ impl Scenario {
         self.player.treading = frozen;
         let sprinting = !frozen
             && self.input.action_down(&self.settings.keybinds, Action::Sprint)
+            && primitive_shared::load::can_sprint(carried)
             && self.body.injuries.may_sprint()
             && self.body.downed.is_none();
         let wish = if frozen {

@@ -951,6 +951,10 @@ pub fn on_key(
                     input.release_all();
                 }
                 (_, Some(keybinds::Action::ToggleStats)) => {
+                    // The panel's position lines are an operator's;
+                    // whether this player is one is the server's to
+                    // say, and `/op` can change it mid-session.
+                    ask_if_operator(net);
                     debug_stats.toggle_console()
                 }
                 (_, Some(keybinds::Action::ToggleHud)) => *hud_hidden = !*hud_hidden,

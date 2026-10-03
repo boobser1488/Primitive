@@ -174,8 +174,6 @@ impl Command {
             Command::Help
             | Command::List
             | Command::Profiles
-            | Command::Where
-            | Command::Spawn
             | Command::Stats
             // Read-only, and worth being open: "what is running on this
             // server" is a question a player is entitled to an answer
@@ -183,14 +181,24 @@ impl Command {
             // nobody can tell a mod's behaviour from a bug.
             | Command::Extensions
             | Command::Time(None)
-            | Command::Weather(None)
-            // "Is this a drought, and how often does the ground move here"
-            // are questions about the world a player lives in.
-            | Command::Drought(None)
+            // How often the ground moves is a setting of the server, not a
+            // secret of the world.
             | Command::Events(None)
             | Command::ForgetDevices { username: None } => Permission::Player,
+            // What nobody in the stone age could know. A player used to
+            // read their exact position off `/where`, walk home with all
+            // they carried through `/spawn`, and ask `/weather` and
+            // `/drought` for a forecast -- and then a coast was never
+            // lost, a load never had to be hauled and a sky never had to
+            // be read. The world is found by landmarks and the weather by
+            // looking up; the operator keeps these as tools for running
+            // a server (the host of a singleplayer world is one).
+            Command::Where
+            | Command::Spawn
+            | Command::Weather(None)
+            | Command::Drought(None)
             // Anything that affects other people or the world.
-            Command::Say(_)
+            | Command::Say(_)
             | Command::Time(Some(_))
             | Command::Weather(Some(_))
             | Command::Teleport { .. }
@@ -243,19 +251,19 @@ pub const HELP_TEXT: &[&str] = &[
     "/help                 - this list",
     "/list                 - who is online",
     "/players              - everyone ever seen, with UUIDs",
-    "/where                - your position",
-    "/spawn                - teleport to spawn",
+    "/where                - your position (operator)",
+    "/spawn                - teleport to spawn (operator)",
     "/stats                - server counters",
     "/mods                 - the plugins and mods that are loaded",
     "/time                 - show the time of day",
     "/time <0..1|day|night|noon|midnight>  - set it (operator)",
-    "/weather              - what the sky is doing",
+    "/weather              - what the sky is doing (operator)",
     "/weather <clear|rain|storm|auto>  - set it (operator)",
     "/tp <x> <y> <z>       - teleport (operator)",
     "/biometp <biome>      - teleport to the nearest chunk of it (operator)",
     "/lightning [<x> <z>]  - throw a bolt, here or at a column (operator)",
     "/quake [<x> <z> [0..1]]  - shake the ground, here or at a column (operator)",
-    "/drought              - what the summer is doing here",
+    "/drought              - what the summer is doing here (operator)",
     "/drought <0..1|auto>  - hold a drought everywhere, or hand it back (operator)",
     "/events               - how often the ground moves on its own",
     "/events <off|rare|lifelike>  - set it (operator)",
@@ -604,8 +612,17 @@ pub enum Response {
 /// `caller` is `None` for the console.
 pub fn authorize(command: Command, permission: Permission, caller: Option<PlayerId>) -> Response {
     if permission < command.required_permission() {
+        // "operator-only" is the phrase the give page reads a refusal by;
+        // the second half says why a player is not told, so a refusal of
+        // `/where` reads as the world's rule rather than a broken command.
+        let why = match command {
+            Command::Where => " -- find your way by landmarks",
+            Command::Spawn => " -- the way home is walked",
+            Command::Weather(None) | Command::Drought(None) => " -- read the sky",
+            _ => "",
+        };
         return Response::Denied(format!(
-            "'{}' is operator-only",
+            "'{}' is operator-only{why}",
             command_name(&command)
         ));
     }
@@ -948,8 +965,26 @@ mod tests {
     }
 
     #[test]
+    fn a_player_is_not_told_where_they_are_nor_carried_home_nor_given_a_forecast() {
+        for line in ["/where", "/spawn", "/weather", "/drought"] {
+            let command = parse(line).unwrap();
+            match authorize(command.clone(), Permission::Player, Some(1)) {
+                Response::Denied(why) => assert!(
+                    why.contains("operator-only"),
+                    "{line}: the refusal no longer says whose it is: {why}"
+                ),
+                other => panic!("{line} answered a plain player: {other:?}"),
+            }
+            assert!(
+                !matches!(authorize(command, Permission::Operator, Some(1)), Response::Denied(_)),
+                "{line} was taken from the operator too"
+            );
+        }
+    }
+
+    #[test]
     fn players_can_run_the_harmless_ones() {
-        for line in ["/help", "/list", "/where", "/spawn", "/stats", "/time"] {
+        for line in ["/help", "/list", "/stats", "/time", "/events"] {
             let command = parse(line).unwrap();
             let response = authorize(command, Permission::Player, Some(1));
             assert!(

@@ -6397,7 +6397,21 @@ fn a_torch_put_on_a_wall_burns_there_and_comes_down_with_the_wall() {
     s.stand_at(feet_on(x0, z));
     let wall = (x0 + 2, GROUND + 2, z);
     s.build(&[((wall.0, GROUND + 1, wall.2), t::BLOCK_PLANKS), (wall, t::BLOCK_PLANKS)]);
+    // **A twist of grass does not go up** (`types::on_a_wall`): only a
+    // tarred wad lasts long enough to be worth a bracket. Tried, and then
+    // thrown away so the tarred one is the torch in the hand.
     s.give(t::BLOCK_TORCH_LIT, 1);
+    s.select(t::BLOCK_TORCH_LIT);
+    s.seconds(0.3);
+    s.look_at_face(wall, (-1, 0, 0));
+    s.use_aimed();
+    s.seconds(0.5);
+    assert!(s.block((wall.0 - 1, wall.1, wall.2)).is_some_and(t::is_air), "a grass torch went on the wall");
+    let slot = slot_of(&s, t::BLOCK_TORCH_LIT).expect("the grass torch left the hand");
+    s.look_at(DVec3::new(x0 as f64 - 4.0, GROUND as f64 + 1.2, z as f64 + 0.5));
+    s.send(ClientMessage::DropSlot { slot: slot as u8, whole_stack: true });
+    assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_TORCH_LIT) == 0), "the grass torch would not be thrown");
+    s.give(t::BLOCK_TORCH_LIT | t::TARRED, 1);
     s.select(t::BLOCK_TORCH_LIT);
     s.seconds(0.3);
 
@@ -6548,4 +6562,99 @@ fn on_a_phone_with_no_map_the_pack_opens_the_recipe_book_and_back_leads_to_the_p
         assert_eq!(journal.page(), Some(Tab::Map));
     });
     no_corrections(&s);
+}
+
+/// **The load is stages a player feels, and the last one is a standstill.**
+/// Fifty kilos of stone and the jump key does nothing; a hundred and twenty
+/// and the walk does nothing either, the server says why the moment the line
+/// is crossed, and throwing the stone down is all it takes to walk again --
+/// with the server's own budget holding a body that does not move, and never
+/// once correcting one that honestly did not.
+#[test]
+fn a_pack_past_what_a_body_can_carry_stands_the_player_still_until_the_stone_is_put_down() {
+    use primitive_shared::load;
+    let mut s = Scenario::new();
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    s.face(0.0);
+    s.seconds(0.5);
+    let stone = t::BLOCK_COBBLESTONE;
+    let each = t::block_weight(stone);
+
+    // Fifty kilos: a walk, no jump.
+    let heavy = (50.0 / each).ceil() as u32;
+    s.give(stone, heavy);
+    assert_eq!(load::burden(s.inventory.total_weight()), load::Burden::Heavy);
+    let ground = s.feet().y;
+    s.hold(Action::Jump);
+    s.seconds(0.6);
+    s.release_all();
+    assert!(s.feet().y < ground + 0.1, "a player jumped under {:.0} kg", s.inventory.total_weight());
+    let before = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(1.5);
+    s.release_all();
+    assert!((s.feet() - before).length() > 2.0, "fifty kilos stopped a walk");
+
+    // A hundred and twenty: told, and stood still.
+    let more = (120.0 / each).ceil() as u32 - heavy;
+    s.give(stone, more);
+    assert_eq!(load::burden(s.inventory.total_weight()), load::Burden::Immovable);
+    assert!(
+        s.until(2.0, |s| s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::TooHeavyToMove }))),
+        "nobody said why the player cannot move"
+    );
+    // The last walk's stride run out first.
+    s.seconds(0.5);
+    let stuck = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(2.0);
+    s.release_all();
+    let moved = (s.feet() - stuck).length();
+    assert!(moved < 0.1, "a player walked {moved:.2} blocks under {:.0} kg", s.inventory.total_weight());
+
+    // Thrown ahead, and walked away from the other way.
+    while let Some(slot) = slot_of(&s, stone) {
+        s.send(ClientMessage::DropSlot { slot: slot as u8, whole_stack: true });
+        s.seconds(0.3);
+    }
+    assert!(s.until(3.0, |s| s.inventory.count(stone) == 0), "the stone never left the pack");
+    s.face(std::f32::consts::PI);
+    let freed = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(1.5);
+    s.release_all();
+    assert!((s.feet() - freed).length() > 3.0, "the player was still held with the pack emptied");
+    no_corrections(&s);
+}
+
+/// **Deep water takes a fall, and a puddle over the ground does not.** Two
+/// drops of twelve blocks side by side on the field: one into a pool four
+/// cells deep, which the player climbs out of whole, and one onto a single
+/// cell of water lying on the turf, which is a landing on the turf and
+/// costs what twelve blocks cost. It used to be that any water at all was a
+/// feather bed, from any height.
+#[test]
+fn a_twelve_block_drop_into_a_deep_pool_is_unhurt_and_onto_a_puddle_is_not() {
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let drop = |pool_depth: i32| {
+        let mut s = Scenario::new();
+        s.stand_at(feet_on(x0, z));
+        s.seconds(0.3);
+        if pool_depth > 1 {
+            s.fill((x0 + 3, g - pool_depth + 1, z - 2), (x0 + 7, g, z + 2), t::BLOCK_WATER);
+        } else {
+            s.fill((x0 + 3, g + 1, z - 2), (x0 + 7, g + 1, z + 2), t::BLOCK_WATER);
+        }
+        s.seconds(0.5);
+        let surface = if pool_depth > 1 { g + 1 } else { g + 2 };
+        s.stand_at((x0 as f64 + 5.5, f64::from(surface + 12), z as f64 + 0.5));
+        assert!(s.until(6.0, |s| s.player.in_water || s.player.grounded), "never came down");
+        s.seconds(2.0);
+        let health = s.health;
+        no_corrections(&s);
+        health
+    };
+    assert!(drop(4) >= 0.999, "a deep pool hurt a twelve-block fall: {}", drop(4));
+    assert!(drop(1) < 0.8, "a puddle on the turf broke a twelve-block fall");
 }

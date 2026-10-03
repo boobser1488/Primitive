@@ -317,6 +317,12 @@ pub enum Notice {
     /// Refused: a hide bundle or a lidded pot goes into a hole -- earth or
     /// stone under it and on all four sides -- and nowhere else (`cache`).
     CacheGoesInAHole,
+    // ---- appended: the load (`load::Burden`) ----
+    /// News: the pack has gone past what a body can move under
+    /// (`load::Burden::Immovable`). Said once as the line is crossed, so a
+    /// player who cannot walk knows why and that putting something down is
+    /// the way out.
+    TooHeavyToMove,
 }
 
 impl Notice {
@@ -492,6 +498,7 @@ impl Notice {
         Notice::DroughtBites,
         Notice::DroughtBroke,
         Notice::CacheGoesInAHole,
+        Notice::TooHeavyToMove,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -551,6 +558,8 @@ impl Notice {
                 | Notice::DroughtSigns
                 | Notice::DroughtBites
                 | Notice::DroughtBroke
+                // Nothing refused: the pack got heavier.
+                | Notice::TooHeavyToMove
         )
     }
 }
@@ -622,7 +631,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::CacheGoesInAHole as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::TooHeavyToMove as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

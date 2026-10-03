@@ -9183,13 +9183,17 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
-    // **A hundred and fifty kilos, one to a slot.** Sixteen planks, the
-    // sail, the oars and the lashing, rolled up. Forty was the first
-    // number and it bought nothing against the old six-hundred-kilo
-    // capacity. Against the ninety a player carries now
-    // (`load::CARRY_CAPACITY_KG`) a rolled raft is an overload: dragged to
-    // the water at a shuffle, never carried across country -- so where it
-    // is built is the decision (see `types::BLOCK_RAFT`).
+    // **A hundred kilos, one to a slot.** Sixteen planks, the sail, the
+    // oars and the lashing, rolled up. Forty was the first number and it
+    // bought nothing against the old six-hundred-kilo capacity; a hundred
+    // and fifty was right against a ninety-kilo capacity that tapered to a
+    // shuffle for ever, and is wrong against one that stops a body dead at
+    // a hundred and ten (`load::CARRY_CAPACITY_KG`) -- a raft built a field
+    // from the river would never have reached it. A hundred is a
+    // staggering load (`load::Burden::Staggering`): dragged to the water a
+    // dozen paces and a rest at a time, with the pack left behind for a
+    // second trip, never carried across country -- so where it is built is
+    // still the decision (see `types::BLOCK_RAFT`).
     BlockDef {
         id: BLOCK_RAFT,
         name: "raft",
@@ -9205,7 +9209,7 @@ pub const BLOCKS: &[BlockDef] = &[
         tool: None,
         drop: Some(BLOCK_RAFT),
         leaves_behind: None,
-        weight: 150.0,
+        weight: 100.0,
         stack: 1,
         durability: None,
         drag: 1.0,

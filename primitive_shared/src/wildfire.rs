@@ -527,23 +527,23 @@ pub fn burns_down(block: BlockId) -> Option<BlockId> {
 }
 
 /// How long a burning torch in the world lasts from a whole wad: resin on a
-/// pole for `TORCH_SECONDS`, the hand torch's fibre on a wall for the hand
-/// torch's own forty-five (`types::TORCH_SECONDS`) -- one wad, one life,
-/// wherever it is burning.
+/// pole for `TORCH_SECONDS`, a tarred hand torch on a wall for its own
+/// (`types::TARRED_TORCH_SECONDS`) -- one wad, one life, wherever it is
+/// burning. Only a tarred torch goes on a wall (`types::on_a_wall`).
 #[inline]
 pub fn whole_wad_seconds(block: BlockId) -> f32 {
     if block_kind(block) == crate::types::BLOCK_WALL_TORCH {
-        crate::types::TORCH_SECONDS
+        crate::types::TARRED_TORCH_SECONDS
     } else {
         TORCH_SECONDS
     }
 }
 
-/// What a lit hand torch with this much wear has left to burn, in seconds:
-/// what it goes on burning for when it is put on a wall.
+/// What the lit hand torch `held`, with this much wear, has left to burn, in
+/// seconds: what it goes on burning for when it is put on a wall.
 #[inline]
-pub fn torch_seconds_from_wear(wear: u32) -> f32 {
-    crate::types::TORCH_LIFE.saturating_sub(wear) as f32 / 100.0
+pub fn torch_seconds_from_wear(held: BlockId, wear: u32) -> f32 {
+    crate::types::torch_life(held).saturating_sub(wear) as f32 / 100.0
 }
 
 /// Is this either cell of a standing torch?
