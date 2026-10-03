@@ -1486,6 +1486,10 @@ pub struct PlanetCell {
     /// polar to equatorial, and arid to rainforest.
     pub temperature: f32,
     pub rainfall: f32,
+    /// Whether the cell is a coast of rock rather than of sand
+    /// (`coasts`): a beach cell where the shore is cliffs and platform.
+    /// Always false off a beach.
+    pub rocky: bool,
 }
 
 /// The colour a cell of the overview is painted, from orbit: its biome's,
@@ -1501,6 +1505,10 @@ pub struct PlanetCell {
 pub fn overview_colour(cell: &PlanetCell) -> [u8; 3] {
     use super::Biome;
     let [r, g, b] = match cell.biome {
+        // **A rocky coast is the grey of its rock** from orbit, and the sand
+        // stays for the beaches: a planet whose every coast was ruled round
+        // in tan would say nothing about where the cliffs are.
+        Biome::Beach if cell.rocky => [138, 130, 120],
         Biome::Ocean => [38, 74, 130],
         Biome::River => [58, 104, 168],
         Biome::Beach => [222, 210, 160],
@@ -1677,6 +1685,7 @@ impl WorldGen {
             biome,
             temperature: normalise(temperature),
             rainfall: normalise(rainfall),
+            rocky: biome == super::Biome::Beach && self.with_exact_slow(px, pz, || self.rockiness(px, pz)) > 0.5,
         }
     }
 

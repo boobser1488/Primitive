@@ -541,6 +541,11 @@ const LAKE_WOBBLE: f64 = 1.8;
 /// separates it from a pebble, and a hillside paved with them is a
 /// hillside nobody can walk up. See `place_boulders`.
 const BOULDER_SPACING: u32 = 34;
+/// ...and on the rock of a planet's rocky shore (`coasts`), three times as
+/// thick: the boulders the sea has had off the cliff and rolled about on the
+/// platform -- a boulder field, which is what the foot of a cliffed coast is,
+/// and still well short of paving it.
+const SHORE_BOULDER_SPACING: u32 = 11;
 /// How far from its root a boulder cluster reaches. Bounded by
 /// `FEATURE_MARGIN` like everything else that writes over a border.
 const BOULDER_REACH: i32 = 1;
@@ -1589,6 +1594,14 @@ mod lips_tests;
 /// `WorldGen::clay_bed` and `Beds::at`.
 #[cfg(test)]
 mod clay_tests;
+
+/// A planet's rocky coasts: cliffs, shingle and the wave-cut platform where
+/// the land meets the sea high or steep or cold, beaches where it does not.
+/// See its module note.
+mod coasts;
+/// Its tests, apart for `surface_metal_tests`' reason.
+#[cfg(test)]
+mod coasts_tests;
 
 /// **Where a planet's world is cut from its planet**: the planet column
 /// that is the world's (0, 0), the latitude the world reckons from, and the
@@ -4691,7 +4704,12 @@ impl WorldGen {
         // channel thirty metres wide through a cay eighty across, its middle
         // under water. The island field is only ever over the open sea's out
         // past the shelf, where no river reaches either, so there is no seam.
-        let height = if island { land_height } else { self.cut_rivers(gx, gz, land_height) };
+        let (height, valley) = if island { (land_height, 0.0) } else { self.cut_rivers(gx, gz, land_height) };
+        // **A planet's rocky coasts** (`coasts`): the cliff's lift and the
+        // platform at its foot, after the rivers so a river comes out through
+        // the cliffs rather than being cut down into a plateau the masks
+        // would have read as high ground. The ground as it was anywhere else.
+        let height = self.rocky_coast_height(gx, gz, land_height, height, valley, island);
         // **The rivers end at the ice.** A channel is cut down to the sea's
         // level, and the ice sheet stands only a few blocks over it, so a
         // river followed north would have cut a frozen trench across the cap
@@ -5002,13 +5020,25 @@ impl WorldGen {
     /// One order at a time, widest first, so a brook is cut into the floor
     /// of a river's valley and a river into a great river's floodplain
     /// (`WorldGen::river_orders`).
-    fn cut_rivers(&self, gx: i32, gz: i32, land_height: f64) -> f64 {
+    ///
+    /// ...and how far into the valley of any of them the column is, 0 to 1,
+    /// for the rocky coasts (`coasts`), which stay out of a river's way --
+    /// **without the fade toward the sea** (`river`'s `on_land`), which is
+    /// the cut's business and not the coast's: near the water a river is cut
+    /// shallower and shallower, and a lift that read the faded valley would
+    /// have stood up across every river's mouth.
+    fn cut_rivers(&self, gx: i32, gz: i32, land_height: f64) -> (f64, f64) {
         let mut height = land_height;
+        let mut valley: f64 = 0.0;
         for order in self.river_orders() {
             let cut = self.river(order, gx, gz, height);
+            if cut.valley > 0.0 {
+                let on_land = smoothstep(SEA_LEVEL as f64 + 0.5, SEA_LEVEL as f64 + 4.0, height);
+                valley = valley.max((cut.valley / on_land.max(1e-3)).min(1.0));
+            }
             height = self.cut_order(order, gx, gz, height, &cut);
         }
-        height
+        (height, valley)
     }
 
     /// One order's valley and channel cut into `height`.
@@ -5788,6 +5818,12 @@ impl WorldGen {
         surface = self.island_shore(gx, gz, biome, surface);
         if let Some(bed) = Self::lake_bed(height, self.water_level_at(gx, gz)) {
             surface = bed;
+        }
+        // A planet's rocky shore, as the cache lays it (`coasts`). The sea
+        // bed's patches are not asked here, so the surf's sand is what it
+        // replaces in both.
+        if let Some(shore) = self.rocky_shore(gx, gz, height, biome, surface) {
+            surface = shore;
         }
         // A tor's bare rock, as the cache lays it (`landforms::tor`).
         if height > self.water_level_at(gx, gz) && self.on_a_tor(gx, gz) {
@@ -9418,7 +9454,11 @@ fn broken_course(hash: u32) -> i32 {
                 // The hash before the ground test: the test reads five
                 // columns, and one column in thirty-four is the only one
                 // that needs them.
-                if !roll.is_multiple_of(BOULDER_SPACING) || !Self::boulder_ground(columns, lx, lz) {
+                let on_shore = roll.is_multiple_of(SHORE_BOULDER_SPACING) && {
+                    let column = columns.at(lx, lz);
+                    column.rocky_shore && column.height >= column.water
+                };
+                if !on_shore && (!roll.is_multiple_of(BOULDER_SPACING) || !Self::boulder_ground(columns, lx, lz)) {
                     continue;
                 }
                 let root = columns.at(lx, lz);
@@ -10654,6 +10694,9 @@ struct Column {
     /// in most of the world, and in every column of an older scale. See
     /// `clay_bed`.
     clay_bed: i32,
+    /// Whether this is the rock or shingle of a planet's rocky shore
+    /// (`coasts`), which the boulders lie thick on. False everywhere else.
+    rocky_shore: bool,
     /// The band of cells, floor to roof inclusive, that the cave carver
     /// may not touch. Empty (floor above roof) for most of the world.
     ///
@@ -11029,6 +11072,16 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
                 surface = gen.seabed_surface(gx, gz, SEA_LEVEL - height, surface);
             }
 
+            // **A rocky shore** (`coasts`): the platform and the surf in front
+            // of a cliff are the country's bare rock, or shingle in a cove,
+            // where the beach would have laid sand. After the sea bed, whose
+            // sand it replaces, and before the deposits, which it keeps off
+            // the rock. The rock itself is laid once the stratum is known.
+            let rocky_shore = gen.rocky_shore(gx, gz, height, biome, surface);
+            if let Some(shore) = rocky_shore {
+                surface = shore;
+            }
+
             // Peat, in a bog. Two to four layers under the turf rather
             // than the soil depth the slope gave, because peat is a
             // thing that *accumulates* -- its depth is how long the bog
@@ -11131,7 +11184,7 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
             // read as litter on the rock -- "убери блоки гравия с гор".
             // The slope's rubble is the scree below, and it is stone now.
             let gravel_site = near_water;
-            if clay_site || gravel_site || cliff_foot {
+            if (clay_site || gravel_site || cliff_foot) && rocky_shore.is_none() {
                 let deposit = gen.deposit(gx, gz);
                 if clay_site && deposit > CLAY_DEPOSIT {
                     surface.top = BLOCK_CLAY;
@@ -11294,6 +11347,12 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
                 surface.top = rock;
                 surface.filler = rock;
             }
+            // The wave-cut platform is the bed of the country itself, cut
+            // flat: the stratum's own rock, as a tor's is.
+            if rocky_shore.is_some_and(|shore| shore.top == BLOCK_STONE) {
+                surface.top = rock;
+                surface.filler = rock;
+            }
             // **Scree in a wet country is mossy on top** -- the one cell of
             // it the sky sees. The column's data, so it costs the fill loop
             // nothing.
@@ -11333,6 +11392,7 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
                 granite_from,
                 beds,
                 clay_bed,
+                rocky_shore: rocky_shore.is_some(),
                 seal,
             });
         }
@@ -11372,6 +11432,7 @@ impl ColumnCache {
             granite_from: i32::MAX,
             beds: Beds::NONE,
             clay_bed: 0,
+            rocky_shore: false,
             seal: (i32::MAX, i32::MIN),
         };
         let mut columns = vec![blank; (CACHE_SPAN * CACHE_SPAN) as usize];
