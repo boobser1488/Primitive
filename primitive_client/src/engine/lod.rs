@@ -331,6 +331,69 @@ pub fn leaves_see_through_at(distance_chunks: f32, leaf_chunks: i32, current: bo
     leaf_chunks >= LEAVES_SEE_THROUGH_EVERYWHERE || inside_line(distance_chunks, leaf_chunks, current)
 }
 
+/// How far out, in chunks, a see-through crown keeps its inside: the faces
+/// between two of its own leaf cells. Past it a see-through crown is still
+/// cut out -- its holes, its ragged silhouette -- but only its outside is
+/// built, the rule a solid shell has always had (`mesh::face_visible`).
+///
+/// **Why there is a line at all: the inside of a crown is the dearest thing
+/// on the ULTRA step, and nobody can see it far off.** The owner's broadleaf
+/// wood at ULTRA (1920x1080, MSAA 8, GTX 1050 Ti) sent 1.68 million
+/// triangles through the cut-out pass, and that pass was not paying for
+/// pixels: half the resolution took 6.73 ms to 6.64, one sample instead of
+/// eight 6.73 to 6.12, the flat-colour speck hunt to 5.71 -- it pays per
+/// triangle, with no back faces to throw away, since the pass culls
+/// nothing. ULTRA's leaves are see-through *everywhere*, so every crown to
+/// the edge of a twenty-four chunk world carried its inside.
+///
+/// **What it takes and what it changes**, on a patch of oak wood 33 chunks
+/// square meshed the way ULTRA meshes it
+/// (`leaf_distance_repro::what_the_cut_out_pass_is_made_of_at_ultra`): the
+/// cut-out leaves go from 2.98 million triangles to 2.03 (past eight chunks
+/// 1.96 to 1.10, 44%), and the pictures from the floor of the wood and
+/// looking up into it are the same to the byte. From twenty-six blocks over
+/// the crowns 0.12% of the pixels move, all on the horizon under the fog, by
+/// six levels in 255 on average -- a speck of sky where two sub-pixel holes
+/// happened to line up through a crown that is now hollow.
+///
+/// **Six, because it is where a hole stops being a hole.** The leaf picture
+/// is 32 texels a block and a hole in it two or three of them; at 95 degrees
+/// and 1080 lines that is under a pixel from forty-five blocks, and by a
+/// hundred the mip chain has averaged it into the colour of the leaf -- the
+/// same arithmetic that made six the setting's default. A line of sight
+/// into a crown is a hole in its outside, and past this there is none to
+/// look through: the inside was being drawn behind a wall. Nearer than six
+/// every crown keeps its inside whatever the setting, because that is
+/// where a player looks up through a tree and sees the leaves of the far
+/// side of it rather than daylight.
+///
+/// Three ways to make the far see-through canopy cheaper were weighed:
+///
+/// * *Pull the ULTRA step's see-through line in to six*, making the far
+///   crowns solid shells. The cheapest, and it is the player's setting:
+///   ULTRA says see-through everywhere, and a setting that silently means
+///   six is a setting that lies. It also moves the triangles into the solid
+///   pass rather than taking them away.
+/// * *Leave the insides and draw the far canopy at a lower density* -- no
+///   lower density exists for a voxel crown that is not a different crown.
+/// * **Drop the inside past six and keep everything else (chosen).** The
+///   silhouette is still cut out, the setting still means what it says,
+///   and what goes is geometry nothing can reach.
+///
+/// `PRIMITIVE_OPT_CROWN_INSIDES=<chunks>` moves it (`opt::crown_insides`),
+/// and `=1000` is the frame before it, for a before-and-after on one build.
+pub const CROWN_INSIDES_CHUNKS: i32 = 6;
+
+/// Whether a see-through crown `distance_chunks` away is built with its
+/// inside, given whether it was last built with it -- the Schmitt trigger
+/// every other line here has (`inside_line`), so a chunk on the line is not
+/// rebuilt at every step. Asked only of a chunk whose canopy is see-through:
+/// a shell has no inside at any distance.
+pub fn crowns_keep_insides_at(distance_chunks: f32, current: bool) -> bool {
+    let line = crate::engine::opt::crown_insides(CROWN_INSIDES_CHUNKS);
+    line >= LEAVES_SEE_THROUGH_EVERYWHERE || inside_line(distance_chunks, line, current)
+}
+
 /// Blocks per coarse cell at `level`, horizontally and vertically.
 pub fn cell_size(level: u8) -> (usize, usize) {
     CELL[(level as usize).min(MAX_LEVEL as usize)]
@@ -1444,6 +1507,35 @@ mod tests {
             assert!(leaves_see_through_at(distance, line, true));
             assert!(!leaves_see_through_at(distance, line, false));
         }
+    }
+
+    #[test]
+    fn a_crown_keeps_its_inside_only_inside_the_near_line_and_never_flickers_on_it() {
+        // The faces between two leaves of one crown are drawn near -- where a
+        // player looks up through a tree -- and nowhere past
+        // `CROWN_INSIDES_CHUNKS`, whatever the see-through setting says; and
+        // a chunk walked back and forth across the line is rebuilt once out
+        // and once back per trip, as the canopy line is.
+        let line = CROWN_INSIDES_CHUNKS as f32;
+        for distance in [0.0, 0.5, 2.0, line - 1.5] {
+            assert!(crowns_keep_insides_at(distance, true), "a crown {distance} chunks off lost its inside");
+            assert!(crowns_keep_insides_at(distance, false), "a crown {distance} chunks off did not get its inside back");
+        }
+        for distance in [line + 1.5, 12.0, 24.0, 40.0] {
+            assert!(!crowns_keep_insides_at(distance, true), "a crown {distance} chunks off kept its inside");
+        }
+        let mut built = true;
+        let mut flips = 0;
+        for _ in 0..3 {
+            let out = (0..=40).map(|i| line - 1.5 + i as f32 * 0.1);
+            let back = (0..=40).map(|i| line + 2.5 - i as f32 * 0.1);
+            for distance in out.chain(back) {
+                let now = crowns_keep_insides_at(distance, built);
+                flips += usize::from(now != built);
+                built = now;
+            }
+        }
+        assert_eq!(flips, 6, "three trips across the line flipped the crowns' insides {flips} times");
     }
 
     #[test]

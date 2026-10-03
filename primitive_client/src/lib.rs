@@ -7127,6 +7127,10 @@ struct Detail {
     /// `relief`'s reason, and recorded for coarse chunks too so a chunk
     /// coming back to full detail is judged against what it last was.
     see_through: bool,
+    /// Whether a see-through canopy kept the insides of its crowns
+    /// (`lod::crowns_keep_insides_at`). A line of its own for `relief`'s
+    /// reason; meaningless for a shell, which never has them.
+    insides: bool,
     /// The blades it was given (`Off` past the player's blade line or in a
     /// coarse chunk) and the season its flowers were drawn in.
     blades: crate::engine::meadow::Density,
@@ -7229,7 +7233,11 @@ fn restripe_detail_levels(
         // remesh for nothing. The dispatch still records the answer, so the
         // chunk is judged correctly the moment it comes back to level 0.
         let leaves_moved = built.level == 0
-            && crate::engine::lod::leaves_see_through_at(distance, leaf_chunks, built.see_through) != built.see_through;
+            && (crate::engine::lod::leaves_see_through_at(distance, leaf_chunks, built.see_through) != built.see_through
+                // ...and, inside a see-through canopy, the line past which
+                // its crowns lose their insides.
+                || (built.see_through
+                    && crate::engine::lod::crowns_keep_insides_at(distance, built.insides) != built.insides));
         // **A coarse chunk is rebuilt when the quality changes even
         // though its level did not.** The level says how blocky the
         // ground is; the quality says what else that chunk gives up --
@@ -7363,6 +7371,14 @@ fn dispatch_meshing(
             chunk_lod.get(&pos).is_none_or(|built| built.see_through),
         );
         cache.draw_leaves_solid(!see_through);
+        // ...and a see-through crown's inside near, its outside alone past
+        // `lod::CROWN_INSIDES_CHUNKS`. A chunk nobody has meshed counts as
+        // having it, for the stones' reason.
+        let insides = crate::engine::lod::crowns_keep_insides_at(
+            chunk_distance(pos, player_chunk),
+            chunk_lod.get(&pos).is_none_or(|built| built.insides),
+        );
+        cache.hollow_crowns(see_through && !insides);
         // The turf's blades inside the player's line, and the flowers in the
         // season they are in. A chunk nobody has meshed counts as having no
         // blades, which is the stricter side of the line's margin.
@@ -7379,7 +7395,7 @@ fn dispatch_meshing(
         if let Some(season) = vegetation.season {
             cache.in_season(season);
         }
-        chunk_lod.insert(pos, Detail { level, skyline, relief, see_through, blades, season: vegetation.season });
+        chunk_lod.insert(pos, Detail { level, skyline, relief, see_through, insides, blades, season: vegetation.season });
         mesher.submit(pos, version, level, lod_quality, cache);
         debug_stats.chunks_meshed_this_second += 1;
     }
@@ -7907,6 +7923,7 @@ mod meshing_priority_tests {
                             crate::engine::lod::StoneDetail::Full,
                         ),
                         see_through: true,
+                        insides: crate::engine::lod::crowns_keep_insides_at(chunk_distance(pos, player), true),
                         blades: crate::engine::meadow::Density::Off,
                         season: None,
                     },
