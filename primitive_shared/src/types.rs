@@ -1995,9 +1995,10 @@ pub const BLOCK_ROAST_HUMAN_FLESH: BlockId = 213;
 /// cleared a canopy walked off with a stack of hedge and nothing to do with
 /// it but build a hedge. What a hand tears out of a tree is a fistful of
 /// leaves, and that is a material: kindling that catches and is gone
-/// (`hearth::fuel_seconds`), the mulch and the turf the leaves used to
-/// make, and -- four of them pressed together -- a block of leaves again,
-/// for the player who does want the hedge (`crafting`, "bundle leaves").
+/// (`hearth::fuel_seconds`) and thatch for a roof of boughs. It no longer
+/// makes earth, sod or a living crown: "mulch", "turf" and "bundle leaves"
+/// are retired rows (`crafting::is_retired`), because a fistful of dead
+/// leaves is none of those things.
 ///
 /// **One handful for every broadleaf crown, not one per tree.** A birch
 /// leaf and an oak leaf do the same thing in a fire and on a field, and

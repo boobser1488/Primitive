@@ -23083,12 +23083,12 @@ mod tool_chain_tests {
         );
 
         // A row with no chance on it never fails, however many times it
-        // is run: grinding a cobble is not knapping.
-        handle.state.lock().unwrap().inventory.add(BLOCK_PEBBLE, 32);
-        let ground = craft_for(&ctx, &handle, index_of("knapped stone"), 8);
+        // is run: pecking a stone head is not knapping.
+        handle.state.lock().unwrap().inventory.add(BLOCK_PEBBLE, 24);
+        let ground = craft_for(&ctx, &handle, index_of("axe head"), 8);
         assert_eq!(ground, Crafts { made: 8, failed: 0, told: false });
-        assert_eq!(count_in_pack(&handle, BLOCK_COBBLESTONE), 8);
-        assert!(errors(&mut rx).is_empty(), "grinding stone said something");
+        assert_eq!(count_in_pack(&handle, primitive_shared::types::BLOCK_STONE_AXE_HEAD), 8);
+        assert!(errors(&mut rx).is_empty(), "pecking stone said something");
     }
 
     #[test]

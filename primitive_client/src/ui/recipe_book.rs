@@ -677,8 +677,8 @@ mod tests {
     }
 
     #[test]
-    fn a_log_in_the_pack_puts_planks_in_the_book() {
-        let rows = entries(&holding(&[BLOCK_LOG]), Filter::All, "");
+    fn a_log_and_an_axe_in_the_pack_put_planks_in_the_book() {
+        let rows = entries(&holding(&[BLOCK_LOG, primitive_shared::types::BLOCK_STONE_AXE]), Filter::All, "");
         let planks = RECIPES.iter().position(|r| r.name == "planks").expect("planks");
         assert!(rows.contains(&Entry { index: planks, knowledge: Knowledge::Known }), "{rows:?}");
     }
@@ -726,7 +726,9 @@ mod tests {
             workshops.iter().all(|e| Station::WORKSHOPS.contains(&RECIPES[e.index].station)),
             "the workshop chip let a hand or a fire row in"
         );
-        assert_eq!(entries(&everything, Filter::All, "").len(), RECIPES.len());
+        // Every row but the retired ones, which nobody is meant to see.
+        let live = RECIPES.iter().filter(|r| !primitive_shared::crafting::is_retired(r)).count();
+        assert_eq!(entries(&everything, Filter::All, "").len(), live);
     }
 
     #[test]
@@ -821,6 +823,7 @@ mod tests {
         book.scroll_by(-5, &everything, body);
         assert_eq!(book.scroll, 0);
         book.scroll_by(10_000, &everything, body);
-        assert_eq!(book.scroll, RECIPES.len() - visible_rows(body));
+        let live = RECIPES.iter().filter(|r| !primitive_shared::crafting::is_retired(r)).count();
+        assert_eq!(book.scroll, live - visible_rows(body));
     }
 }

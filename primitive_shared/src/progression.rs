@@ -274,8 +274,7 @@ fn the_ladder_from_bare_hands_to_steel_takes_hours_and_not_days() {
     // Three cords of grass: a tuft gives fibre one time in two.
     w.take(BLOCK_FIBER, 18, 2.0 * (grass + walk_to_find(3.0)));
     w.hands("cord", 3);
-    w.take(BLOCK_PEBBLE, 13, walk_to_find(26.0));
-    w.hands("knapped stone", 2);
+    w.take(BLOCK_PEBBLE, 7, walk_to_find(26.0));
     w.hands("axe head", 1);
     w.hands("pick head", 1);
     w.hands("flint knife", 1);

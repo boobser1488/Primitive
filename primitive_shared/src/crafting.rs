@@ -363,12 +363,20 @@ impl Crafted {
 /// **inserting in the middle renames every recipe after it**. Add at the
 /// end unless the protocol version is going up anyway.
 pub const RECIPES: &[Recipe] = &[
+    // **Split with an axe, and only with one.** This row was a log into four
+    // boards by bare hands -- the first thing a player did, before a flint
+    // was knapped, and nobody has ever torn a trunk into boards with their
+    // fingers. Now a log is split with wedges driven by an axe: a stone
+    // axe is the cheapest that will do, a better one stands in for it
+    // (`TOOL_LADDERS`), and every split wears it a point. The saw's six
+    // boards ("sawn planks") are the metal age's answer to the same log.
+    // The other woods' rows say the same.
     Recipe {
         name: "planks",
-        inputs: &[(BLOCK_LOG, 1)],
+        inputs: &[(BLOCK_LOG, 1), (BLOCK_STONE_AXE, 1)],
         output: (BLOCK_PLANKS, 4),
         station: Station::Hands,
-        returns: &[],
+        returns: &[(BLOCK_STONE_AXE, 1)],
         failure: 0.0,
     },
     // **Six boards a beam, not four**, and the saw is why. A log split with
@@ -419,12 +427,18 @@ pub const RECIPES: &[Recipe] = &[
         returns: &[],
         failure: 0.0,
     },
+    // **Sand is dug off a beach or a river bar, or crushed with a hammer.**
+    // This row made three sand out of two cobbles by hand -- more sand than
+    // stone, out of bare fingers. Crushing rock to grit is real and it is
+    // slow, wasteful work: two cobbles to one sand, a hammer worn a point
+    // each time, and the hammer is a mason's (`stone hammer`), so a player
+    // inland without one still walks to the water for it.
     Recipe {
         name: "sand",
-        inputs: &[(BLOCK_COBBLESTONE, 2)],
-        output: (BLOCK_SAND, 3),
+        inputs: &[(BLOCK_COBBLESTONE, 2), (crate::types::BLOCK_STONE_HAMMER, 1)],
+        output: (BLOCK_SAND, 1),
         station: Station::Hands,
-        returns: &[],
+        returns: &[(crate::types::BLOCK_STONE_HAMMER, 1)],
         failure: 0.0,
     },
     Recipe {
@@ -543,10 +557,10 @@ pub const RECIPES: &[Recipe] = &[
     // middle renames every recipe after it.
     Recipe {
         name: "birch planks",
-        inputs: &[(BLOCK_BIRCH_LOG, 1)],
+        inputs: &[(BLOCK_BIRCH_LOG, 1), (BLOCK_STONE_AXE, 1)],
         output: (BLOCK_BIRCH_PLANKS, 4),
         station: Station::Hands,
-        returns: &[],
+        returns: &[(BLOCK_STONE_AXE, 1)],
         failure: 0.0,
     },
     Recipe {
@@ -712,9 +726,14 @@ pub const RECIPES: &[Recipe] = &[
     // because the grinding is not where the difficulty of an axe is:
     // the haft, the lashing and the glue are, and those are three
     // further rows.
+    // **Pecked from loose stones, and no block of cobble.** Both heads took
+    // a cobble, which before a pick could only come from four pebbles
+    // pressed into a block ("knapped stone", retired). A ground stone head
+    // is a river stone pecked into shape with others, which wear away
+    // doing it: three stones an axe head, four a pick's.
     Recipe {
         name: "axe head",
-        inputs: &[(BLOCK_COBBLESTONE, 1), (BLOCK_PEBBLE, 2)],
+        inputs: &[(BLOCK_PEBBLE, 3)],
         output: (BLOCK_STONE_AXE_HEAD, 1),
         station: Station::Hands,
         returns: &[],
@@ -725,7 +744,7 @@ pub const RECIPES: &[Recipe] = &[
         // long enough to reach past your knuckles into the rock, and a
         // point takes longer to bring up than a bit.
         name: "pick head",
-        inputs: &[(BLOCK_COBBLESTONE, 1), (BLOCK_PEBBLE, 3)],
+        inputs: &[(BLOCK_PEBBLE, 4)],
         output: (BLOCK_STONE_PICK_HEAD, 1),
         station: Station::Hands,
         returns: &[],
@@ -2366,10 +2385,10 @@ pub const RECIPES: &[Recipe] = &[
     // wire -- see the note on `RECIPES`.
     Recipe {
         name: "bare planks",
-        inputs: &[(BLOCK_STRIPPED_LOG, 1)],
+        inputs: &[(BLOCK_STRIPPED_LOG, 1), (BLOCK_STONE_AXE, 1)],
         output: (BLOCK_PLANKS, 4),
         station: Station::Hands,
-        returns: &[],
+        returns: &[(BLOCK_STONE_AXE, 1)],
         failure: 0.0,
     },
 
@@ -2833,10 +2852,10 @@ pub const RECIPES: &[Recipe] = &[
     // out of a wood has to be a row as the birch's is.
     Recipe {
         name: "fir planks",
-        inputs: &[(crate::types::BLOCK_FIR_LOG, 1)],
+        inputs: &[(crate::types::BLOCK_FIR_LOG, 1), (BLOCK_STONE_AXE, 1)],
         output: (crate::types::BLOCK_FIR_PLANKS, 4),
         station: Station::Hands,
-        returns: &[],
+        returns: &[(BLOCK_STONE_AXE, 1)],
         failure: 0.0,
     },
     Recipe {
@@ -2849,10 +2868,10 @@ pub const RECIPES: &[Recipe] = &[
     },
     Recipe {
         name: "saxaul planks",
-        inputs: &[(crate::types::BLOCK_SAXAUL_LOG, 1)],
+        inputs: &[(crate::types::BLOCK_SAXAUL_LOG, 1), (BLOCK_STONE_AXE, 1)],
         output: (crate::types::BLOCK_SAXAUL_PLANKS, 4),
         station: Station::Hands,
-        returns: &[],
+        returns: &[(BLOCK_STONE_AXE, 1)],
         failure: 0.0,
     },
     Recipe {
@@ -3049,10 +3068,10 @@ pub const RECIPES: &[Recipe] = &[
     // timber and a fire's charcoal are the rows a wood cannot share.
     Recipe {
         name: "pine planks",
-        inputs: &[(crate::types::BLOCK_PINE_LOG, 1)],
+        inputs: &[(crate::types::BLOCK_PINE_LOG, 1), (BLOCK_STONE_AXE, 1)],
         output: (crate::types::BLOCK_PINE_PLANKS, 4),
         station: Station::Hands,
-        returns: &[],
+        returns: &[(BLOCK_STONE_AXE, 1)],
         failure: 0.0,
     },
     Recipe {
@@ -3073,10 +3092,10 @@ pub const RECIPES: &[Recipe] = &[
     },
     Recipe {
         name: "willow planks",
-        inputs: &[(crate::types::BLOCK_WILLOW_LOG, 1)],
+        inputs: &[(crate::types::BLOCK_WILLOW_LOG, 1), (BLOCK_STONE_AXE, 1)],
         output: (crate::types::BLOCK_WILLOW_PLANKS, 4),
         station: Station::Hands,
-        returns: &[],
+        returns: &[(BLOCK_STONE_AXE, 1)],
         failure: 0.0,
     },
     Recipe {
@@ -4710,6 +4729,40 @@ pub const RECIPES: &[Recipe] = &[
     },
 ];
 
+// ---- retired rows ----
+//
+// **Kept for their index, never made.** A row's index is its identity on the
+// wire and in a mod's hands, so a recipe that should not exist cannot simply
+// be cut out of the table: every row after it would be renamed. These are
+// the rows that made one thing out of another that it could never be:
+//
+// * "beam" -- six boards back into a whole log;
+// * "mulch" and "thatch" -- four leaves or eight fibres into a block of earth;
+// * "turf" -- earth and leaves into a living sod;
+// * "knapped stone" and "flint knapping" -- loose stones and flint pressed
+//   into a block of cobble;
+// * "bundle leaves" -- handfuls of dead leaves back into a living crown.
+//
+// Earth is dug, sod is cut with the earth under it, cobble comes out of rock
+// with a pick, and a log is a tree. A retired row is never known
+// (`discovery::Discovered::of`), never has its ingredients
+// (`has_ingredients`) -- so it is never offered and the server refuses it
+// -- and is never a use of anything (`uses`).
+//
+// Rejected: **a row that makes nothing out of nothing** in each slot. It
+// would still be a row the book lists and a mod enumerates, with a name
+// that means nothing; a name that says what used to be there is the better
+// tombstone.
+
+/// The rows kept for their place in the table and never made. See above.
+const RETIRED: &[&str] = &["beam", "mulch", "turf", "thatch", "knapped stone", "flint knapping", "bundle leaves"];
+
+/// Whether this row is one of the retired ones: kept for its index, never
+/// offered, never made.
+pub fn is_retired(recipe: &Recipe) -> bool {
+    RETIRED.contains(&recipe.name)
+}
+
 /// Why a craft cannot happen, or that it can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feasibility {
@@ -4840,7 +4893,8 @@ pub fn feasibility(inventory: &Inventory, recipe: &Recipe, heat: Heat) -> Feasib
 /// all *disappear* the moment they lit a fire, which is the one moment
 /// they were closer to making one.
 pub fn has_ingredients(inventory: &Inventory, recipe: &Recipe) -> bool {
-    recipe
+    !is_retired(recipe)
+        && recipe
         .inputs
         .iter()
         .all(|&(block, amount)| count_for(inventory, recipe, block) >= amount)
@@ -5164,7 +5218,7 @@ fn worked_slot(inventory: &Inventory, recipe: &Recipe) -> Option<usize> {
 /// better one is allowed but never *required*. A row per metal was the
 /// alternative -- six furniture rows instead of three -- and it is the copy
 /// the woods were collapsed out of for exactly this reason (`other_woods`).
-const TOOL_LADDERS: [&[BlockId]; 3] = [
+const TOOL_LADDERS: [&[BlockId]; 4] = [
     &[
         crate::types::BLOCK_STONE_HAMMER,
         crate::types::BLOCK_BRONZE_HAMMER,
@@ -5172,6 +5226,15 @@ const TOOL_LADDERS: [&[BlockId]; 3] = [
     ],
     &[crate::types::BLOCK_FLINT_CHISEL, crate::types::BLOCK_BRONZE_CHISEL],
     &[crate::types::BLOCK_COPPER_SAW, crate::types::BLOCK_BRONZE_SAW, crate::types::BLOCK_IRON_SAW],
+    // The axe a log is split with ("planks"): the stone one named, the
+    // wedged one and every metal one standing in.
+    &[
+        BLOCK_STONE_AXE,
+        crate::types::BLOCK_WEDGED_AXE,
+        BLOCK_COPPER_AXE,
+        BLOCK_BRONZE_AXE,
+        BLOCK_IRON_AXE,
+    ],
 ];
 
 /// The better tools that stand in for `block`, from the rung above it up.
@@ -5270,6 +5333,10 @@ fn reworked(recipe: &Recipe, old: crate::inventory::Stack) -> crate::inventory::
 /// this is the number the menu shows so the player can see that a click
 /// is worth making.
 pub fn possible_crafts(inventory: &Inventory, recipe: &Recipe) -> u32 {
+    // A retired row makes nothing, whatever is in the pack.
+    if is_retired(recipe) {
+        return 0;
+    }
     // A hone with nothing blunt to hone is not a craft, however many sharp
     // axes and whetstones there are.
     if is_rework(recipe) && worked_slot(inventory, recipe).is_none() {
@@ -5404,6 +5471,7 @@ pub fn uses(block: BlockId) -> impl Iterator<Item = (usize, &'static Recipe)> {
     RECIPES
         .iter()
         .enumerate()
+        .filter(move |(_, recipe)| !is_retired(recipe))
         .filter(move |(_, recipe)| recipe.inputs.iter().any(|&(b, _)| crate::types::block_kind(b) == kind))
 }
 
@@ -5683,7 +5751,8 @@ mod tests {
     /// named is a menu that nags.
     #[test]
     fn a_recipe_is_short_of_nothing_exactly_when_it_can_be_made() {
-        for recipe in RECIPES {
+        // A retired row is never offered, so no list is ever read for it.
+        for recipe in RECIPES.iter().filter(|r| !is_retired(r)) {
             for (heat, where_) in [(Heat::NONE, "in a field"), (ANYWHERE, "at every fire")] {
                 for (pack, what) in [(Inventory::new(), "empty-handed"), (everything_for(recipe), "loaded")] {
                     let ready = feasibility(&pack, recipe, heat).is_ready();
@@ -5708,6 +5777,7 @@ mod tests {
         let (log, need) = planks.inputs[0];
         let mut pack = Inventory::new();
         pack.add(log, need);
+        pack.add(BLOCK_STONE_AXE, 1);
         assert!(shortfall(&pack, planks, ANYWHERE).is_empty(), "a loaded pack was short of something");
         pack.take_exact(log, need);
         assert_eq!(
@@ -5739,7 +5809,7 @@ mod tests {
     #[test]
     fn a_thing_in_the_hand_can_be_asked_what_it_is_for() {
         let rows: Vec<&str> = uses(BLOCK_FLINT).map(|(_, r)| r.name).collect();
-        assert!(rows.len() >= 2, "flint goes into {rows:?} and should go into more than that");
+        assert!(!rows.is_empty(), "flint goes into nothing");
         assert!(rows.contains(&"flint flakes"), "knapping is not among what flint is for: {rows:?}");
         // ...and every row it names really does take one, by kind: a lit
         // kiln in the hand finds the rows a cold one is in.
@@ -6457,6 +6527,7 @@ mod tests {
         // ...but boards are the boards of the log they came from.
         let mut pack = Inventory::new();
         pack.add(BLOCK_FIR_LOG, 1);
+        pack.add(BLOCK_STONE_AXE, 1);
         assert_eq!(possible_crafts(&pack, named("planks")), 0, "a fir log was offered as oak planks");
         assert_eq!(possible_crafts(&pack, named("fir planks")), 1);
         assert!(made(&mut pack, named("fir planks"), Heat::NONE));
@@ -6483,6 +6554,7 @@ mod tests {
     fn a_recipe_runs_when_the_ingredients_are_there() {
         let mut inventory = Inventory::new();
         inventory.add(BLOCK_LOG, 1);
+        inventory.add(BLOCK_STONE_AXE, 1);
         assert_eq!(feasibility(&inventory, &RECIPES[0], KILN), Feasibility::Ready);
         assert!(made(&mut inventory, &RECIPES[0], KILN));
         assert_eq!(inventory.count(BLOCK_LOG), 0);
@@ -6541,14 +6613,48 @@ mod tests {
 
     #[test]
     fn a_multi_ingredient_recipe_needs_all_of_them() {
+        // Boards: a log, and the axe that splits it.
+        let planks = named("planks");
         let mut inventory = Inventory::new();
-        inventory.add(BLOCK_DIRT, 2);
-        assert!(!made(&mut inventory, &RECIPES[4], KILN), "turf without leaves");
-        inventory.add(crate::types::BLOCK_LEAF_HANDFUL, 2);
-        assert!(made(&mut inventory, &RECIPES[4], KILN));
-        assert_eq!(inventory.count(BLOCK_GRASS), 1);
-        assert_eq!(inventory.count(BLOCK_DIRT), 0);
-        assert_eq!(inventory.count(crate::types::BLOCK_LEAF_HANDFUL), 0);
+        inventory.add(BLOCK_LOG, 1);
+        assert!(!made(&mut inventory, planks, KILN), "a log was split into boards by hand");
+        inventory.add(BLOCK_STONE_AXE, 1);
+        assert!(made(&mut inventory, planks, KILN));
+        assert_eq!(inventory.count(BLOCK_PLANKS), 4);
+        assert_eq!(inventory.count(BLOCK_LOG), 0);
+        assert_eq!(inventory.count(BLOCK_STONE_AXE), 1, "splitting a log spent the axe");
+    }
+
+    #[test]
+    fn nothing_is_made_out_of_what_it_could_never_be() {
+        // The rows retired for making one thing out of another it is not:
+        // never offered, never made, whatever the pack holds.
+        let mut pack = Inventory::new();
+        for (block, count) in [
+            (BLOCK_PLANKS, 6),
+            (crate::types::BLOCK_LEAF_HANDFUL, 8),
+            (BLOCK_DIRT, 2),
+            (BLOCK_FIBER, 8),
+            (BLOCK_PEBBLE, 4),
+            (BLOCK_FLINT, 2),
+        ] {
+            pack.add(block, count);
+        }
+        for name in RETIRED {
+            let row = named(name);
+            assert!(is_retired(row));
+            assert_eq!(possible_crafts(&pack, row), 0, "{name} was offered");
+            assert!(!made(&mut pack, row, KILN), "{name} was made");
+            assert!(uses(BLOCK_PLANKS).chain(uses(BLOCK_PEBBLE)).all(|(_, r)| r.name != *name), "{name} is still a use");
+        }
+        // ...and what they made comes from the world: sand from the shore
+        // or a hammer, earth by digging, cobble with a pick.
+        let mut pack = Inventory::new();
+        pack.add(BLOCK_COBBLESTONE, 2);
+        assert!(!made(&mut pack, named("sand"), KILN), "two cobbles were rubbed into sand by hand");
+        pack.add(crate::types::BLOCK_STONE_HAMMER, 1);
+        assert!(made(&mut pack, named("sand"), KILN), "a hammer would not crush cobble");
+        assert_eq!(pack.count(BLOCK_SAND), 1, "crushing made more sand than rock");
     }
 
     #[test]
@@ -6601,12 +6707,14 @@ mod tests {
         let mut inventory = Inventory::new();
         assert_eq!(possible_crafts(&inventory, &RECIPES[0]), 0);
         inventory.add(BLOCK_LOG, 3);
+        inventory.add(BLOCK_STONE_AXE, 1);
+        // One axe splits all three: a tool handed back is no limit.
         assert_eq!(possible_crafts(&inventory, &RECIPES[0]), 3);
 
         // Limited by the scarcest ingredient, not the most plentiful.
-        inventory.add(BLOCK_DIRT, 40);
-        inventory.add(crate::types::BLOCK_LEAF_HANDFUL, 4);
-        assert_eq!(possible_crafts(&inventory, &RECIPES[4]), 2, "turf: 2 leaves each");
+        inventory.add(BLOCK_FIBER, 40);
+        inventory.add(BLOCK_PLANKS, 2);
+        assert_eq!(possible_crafts(&inventory, named("bound sticks")), 2, "bound sticks: a board each");
     }
 
     #[test]
@@ -6623,8 +6731,8 @@ mod tests {
     fn what_is_possible_agrees_with_what_can_be_made() {
         // The two are read off the same inventory a click apart, so a
         // menu that says "x3" over a recipe the craft then refuses is a
-        // menu that lies.
-        for r in RECIPES {
+        // menu that lies. (A retired row is never offered at all.)
+        for r in RECIPES.iter().filter(|r| !is_retired(r)) {
             let mut inventory = Inventory::new();
             for &(block, amount) in r.inputs {
                 // A hone is only a craft with something blunt to hone.
@@ -6688,7 +6796,7 @@ mod tests {
         let mut pack = Inventory::new();
         pack.add(BLOCK_FLINT, 2);
         pack.add(BLOCK_STICK, 3);
-        pack.add(BLOCK_PEBBLE, 13);
+        pack.add(BLOCK_PEBBLE, 7);
         pack.add(BLOCK_FIBER, 18);
 
         // Step one: two nodules into six flakes. Two, not six: the only
@@ -6710,14 +6818,11 @@ mod tests {
         assert_eq!(pack.count(BLOCK_STICK), 0);
 
         // Step three: the heads. The knife's is knapped from what is
-        // left of the flakes; the axe's and the pick's are ground from
-        // stone, so the stones go into cobble first -- eight pebbles for
-        // the two lumps, five more to grind them with.
+        // left of the flakes; the axe's and the pick's are pecked from
+        // loose stones -- three and four -- and no block of cobble comes
+        // into it, because there is no pick yet to cut one.
         assert!(made(&mut pack, named("knife head"), KILN), "the blade could not be knapped");
         assert_eq!(pack.count(BLOCK_FLINT_FLAKE), 1, "one flake over, and no more flint anywhere");
-        for _ in 0..2 {
-            assert!(made(&mut pack, named("knapped stone"), KILN), "cobble could not be made");
-        }
         for head in ["axe head", "pick head"] {
             assert!(made(&mut pack, named(head), KILN), "{head} could not be ground");
         }
@@ -7194,8 +7299,10 @@ mod tests {
                 "{} works a {tool} that cannot wear out",
                 row.name
             );
+            // ...or the axe a log is split with: the one tool that is used
+            // on the world and at the chopping block both ("planks").
             assert!(
-                crate::types::is_workshop_tool(tool),
+                crate::types::is_workshop_tool(tool) || tool == BLOCK_STONE_AXE,
                 "{} holds a {tool}, which is a tool used on the world and not at a bench",
                 row.name
             );
@@ -7877,6 +7984,7 @@ mod tests {
         // Otherwise every hand recipe quietly became a fireside one.
         let mut pack = Inventory::new();
         pack.add(BLOCK_LOG, 1);
+        pack.add(BLOCK_STONE_AXE, 1);
         assert_eq!(feasibility(&pack, &RECIPES[0], Heat::NONE), Feasibility::Ready);
         assert!(made(&mut pack, &RECIPES[0], Heat::NONE));
         assert_eq!(pack.count(BLOCK_PLANKS), 4);
@@ -8335,10 +8443,11 @@ mod tests {
         assert_eq!(pack.count(BLOCK_PLANKS), 6, "a sawn log is not six boards");
         let saw = pack.slots().iter().flatten().find(|s| s.block == BLOCK_COPPER_SAW).expect("the saw was spent");
         assert_eq!(saw.wear(), 1, "sawing a log did not wear the saw");
-        // Split by hand it is four: the saw is the difference, and the
-        // decision.
+        // Split with an axe it is four: the saw is the difference, and
+        // the decision.
         let mut pack = Inventory::new();
         pack.add(BLOCK_LOG, 1);
+        pack.add(BLOCK_STONE_AXE, 1);
         assert!(made(&mut pack, named("planks"), Heat::NONE));
         assert_eq!(pack.count(BLOCK_PLANKS), 4);
         // An iron saw does the copper saw's row, and a pine log is pine boards.
