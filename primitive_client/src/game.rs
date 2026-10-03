@@ -72,7 +72,7 @@ thread_local! {
     /// and `Some(block)` for a placement or `None` for a break. What tells a
     /// `BlockUpdate` that *confirms* this player's edit from one that is
     /// somebody else's, or the server putting a refused one back.
-    static ASKED: RefCell<Vec<((i32, i32, i32), Option<BlockId>, Instant)>> = const { RefCell::new(Vec::new()) };
+    static ASKED: RefCell<Vec<AskedEdit>> = const { RefCell::new(Vec::new()) };
     /// What was in the hand at the last frame, for `on_hotbar_changed`.
     static HAND: std::cell::Cell<Option<(usize, BlockId)>> = const { std::cell::Cell::new(None) };
     /// The interface language, as the last frame had it, for [`item_name`].
@@ -102,6 +102,10 @@ thread_local! {
 fn note(heard: Heard) {
     HEARD.with(|h| h.borrow_mut().push(heard));
 }
+
+/// One edit asked for: the cell, `Some(block)` for a placement or `None` for
+/// a break, and when.
+type AskedEdit = ((i32, i32, i32), Option<BlockId>, Instant);
 
 /// How long an edit asked for is waited on before it is forgotten. A
 /// confirmation is a round trip; ten seconds is a server that dropped it.
