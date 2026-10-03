@@ -7,7 +7,7 @@
 #
 # Edit it with any text editor, or with the interface editor:
 #
-#     cargo run -p primitive_ui_editor
+#     tools/ui_editor/ui-editor.bat        (see tools/ui_editor/README_RU.md)
 #
 # A desktop game that is running re-reads this file within a second of
 # it being saved. A file that does not parse is reported on the console

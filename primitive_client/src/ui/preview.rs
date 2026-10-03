@@ -370,6 +370,11 @@ pub enum Shot {
     Worlds,
     NewWorld,
     Settings,
+    /// A page of the settings other than the first. Each is its own entry
+    /// because the elements of a page exist only while it is on screen: a
+    /// row on GRAPHICS is never placed while GAME is showing, and an
+    /// element that is never placed is one the editor cannot select.
+    SettingsPage(crate::ui::menu::SettingsTab),
     Controls,
     TouchLayout,
     Orbit,
@@ -396,6 +401,11 @@ impl Shot {
         Shot::Worlds,
         Shot::NewWorld,
         Shot::Settings,
+        Shot::SettingsPage(crate::ui::menu::SettingsTab::Graphics),
+        Shot::SettingsPage(crate::ui::menu::SettingsTab::Light),
+        Shot::SettingsPage(crate::ui::menu::SettingsTab::Detail),
+        Shot::SettingsPage(crate::ui::menu::SettingsTab::Sound),
+        Shot::SettingsPage(crate::ui::menu::SettingsTab::Controls),
         Shot::Controls,
         Shot::TouchLayout,
         Shot::Orbit,
@@ -419,6 +429,14 @@ impl Shot {
             Shot::Worlds => "worlds",
             Shot::NewWorld => "new world",
             Shot::Settings => "settings",
+            Shot::SettingsPage(tab) => match tab {
+                crate::ui::menu::SettingsTab::Game => "settings",
+                crate::ui::menu::SettingsTab::Graphics => "settings: graphics",
+                crate::ui::menu::SettingsTab::Light => "settings: light",
+                crate::ui::menu::SettingsTab::Detail => "settings: detail",
+                crate::ui::menu::SettingsTab::Sound => "settings: sound",
+                crate::ui::menu::SettingsTab::Controls => "settings: controls",
+            },
             Shot::Controls => "controls",
             Shot::TouchLayout => "touch layout",
             Shot::Orbit => "orbit view",
@@ -434,6 +452,42 @@ impl Shot {
             Shot::Chat => "chat",
             Shot::Death => "death",
             Shot::Hud => "hud (belt and gauges)",
+        }
+    }
+
+    /// The screen's name in a file name: `primitive_ui_editor --dump`
+    /// writes `<key>_<preset>_<language>.png`, and the Python editor finds
+    /// its pictures by it. ASCII and stable, unlike [`Shot::name`], which
+    /// is for reading.
+    pub fn key(self) -> &'static str {
+        match self {
+            Shot::Main => "main",
+            Shot::Worlds => "worlds",
+            Shot::NewWorld => "new_world",
+            Shot::Settings => "settings",
+            Shot::SettingsPage(tab) => match tab {
+                crate::ui::menu::SettingsTab::Game => "settings",
+                crate::ui::menu::SettingsTab::Graphics => "settings_graphics",
+                crate::ui::menu::SettingsTab::Light => "settings_light",
+                crate::ui::menu::SettingsTab::Detail => "settings_detail",
+                crate::ui::menu::SettingsTab::Sound => "settings_sound",
+                crate::ui::menu::SettingsTab::Controls => "settings_controls",
+            },
+            Shot::Controls => "controls",
+            Shot::TouchLayout => "touch_layout",
+            Shot::Orbit => "orbit",
+            Shot::Pause => "pause",
+            Shot::Servers => "servers",
+            Shot::ServerForm => "server_form",
+            Shot::ServerWindow => "server_window",
+            Shot::Connecting => "connecting",
+            Shot::Credits => "credits",
+            Shot::Inventory => "inventory",
+            Shot::Chest => "chest",
+            Shot::Station => "station",
+            Shot::Chat => "chat",
+            Shot::Death => "death",
+            Shot::Hud => "hud",
         }
     }
 }
@@ -472,7 +526,7 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
             Shot::Main => Some(Screen::Main),
             Shot::Worlds => Some(Screen::Worlds),
             Shot::NewWorld => Some(Screen::CreatingWorld),
-            Shot::Settings => Some(Screen::Settings),
+            Shot::Settings | Shot::SettingsPage(_) => Some(Screen::Settings),
             Shot::Controls => Some(Screen::Controls),
             Shot::Orbit => Some(Screen::Orbit),
             Shot::Pause => Some(Screen::Paused),
@@ -493,6 +547,7 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
                 }
                 Shot::Connecting => menu.begin_connecting("play.example.org".to_string()),
                 Shot::ServerWindow => menu.receive_form(&a_server_window()),
+                Shot::SettingsPage(tab) => menu.show_settings_tab(tab),
                 _ => {}
             }
             let context = MenuContext {
@@ -768,6 +823,20 @@ mod tests {
             for placed in &built.places {
                 assert!(seen.insert(placed.id.clone()), "{shot:?} places {} twice", placed.id);
             }
+        }
+    }
+
+    /// A screen's key names its pictures on disk (`primitive_ui_editor
+    /// --dump`); two screens under one key would draw over each other's
+    /// files, and the Python editor would show one screen under the other's
+    /// name.
+    #[test]
+    fn every_screen_has_a_file_name_of_its_own() {
+        let mut seen = std::collections::HashSet::new();
+        for &shot in Shot::ALL {
+            let key = shot.key();
+            assert!(key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'), "{key}");
+            assert!(seen.insert(key), "{shot:?} has the key {key} of another screen");
         }
     }
 

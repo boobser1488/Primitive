@@ -6,6 +6,7 @@
 //! cargo run --release -p primitive_ui_editor                   # assets/ui/style.toml
 //! cargo run --release -p primitive_ui_editor -- path/to/style.toml
 //! cargo run --release -p primitive_ui_editor -- --shot out.png [--screen 0] [--select main.play]
+//! primitive_ui_editor --dump <dir> [--screen main] [--preset 0] [--lang ru]   # for tools/ui_editor
 //! ```
 //!
 //! ## Why a window of its own, and why plain winit + wgpu
@@ -36,6 +37,7 @@
 
 mod app;
 mod draw;
+mod dump;
 mod sheet;
 
 use std::sync::Arc;
@@ -50,19 +52,48 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut path = default_sheet_path();
     let mut shot: Option<String> = None;
-    let mut screen: Option<usize> = None;
+    let mut screen: Option<String> = None;
+    let mut dump_to: Option<String> = None;
+    let mut language: Option<String> = None;
     let mut select: Option<String> = None;
     let mut touch = false;
     let mut preset: Option<usize> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--shot" => shot = args.next(),
-            "--screen" => screen = args.next().and_then(|s| s.parse().ok()),
+            "--screen" => screen = args.next(),
+            "--dump" => dump_to = args.next(),
+            "--lang" => language = args.next(),
+            // What `tools/ui_editor` asks before it trusts a program with
+            // `--dump`: an older editor took every unknown word for the
+            // sheet's path and opened its window instead.
+            "--protocol" => {
+                println!("primitive_ui_editor dump 1");
+                return;
+            }
             "--select" => select = args.next(),
             "--touch" => touch = true,
             "--preset" => preset = args.next().and_then(|s| s.parse().ok()),
             other => path = std::path::PathBuf::from(other),
         }
+    }
+    if let Some(dir) = dump_to {
+        // Headless and quick to leave: the Python editor runs this for
+        // the screen on show after every change, and waits for it.
+        let parsed = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|t| {
+            primitive::editor_api::style::Style::parse(&t)
+        });
+        let result = parsed.and_then(|sheet| {
+            dump::dump(&sheet, &path, std::path::Path::new(&dir), &dump::Ask { screen, preset, language })
+        });
+        match result {
+            Ok(n) => println!("[ui-editor] wrote {n} screens into {dir}"),
+            Err(e) => {
+                eprintln!("the dump failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     let sheet = match sheet::Sheet::open(&path) {
         Ok(sheet) => sheet,
@@ -79,7 +110,9 @@ fn main() {
     if touch {
         app.touch = true;
     }
-    if let Some(s) = screen {
+    if let Some(s) = screen.and_then(|s| {
+        s.parse::<usize>().ok().or_else(|| primitive::editor_api::preview::Shot::ALL.iter().position(|shot| shot.key() == s))
+    }) {
         app.shot = s.min(primitive::editor_api::preview::Shot::ALL.len() - 1);
     }
     app.stale = true;
