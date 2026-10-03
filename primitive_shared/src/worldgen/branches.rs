@@ -618,6 +618,10 @@ pub(super) fn birch_tree_cells(
 /// (`tree_stage_cells`), and the one thing that says which wood it is, before
 /// its stem is anything but twigs, is the tuft on top.
 pub fn bark_for(leaves: BlockId) -> BlockId {
+    // ...and a prickly pear's pads are on cactus wood (`opuntia`, "the tree").
+    if block_kind(leaves) == crate::types::BLOCK_CACTUS {
+        return crate::types::BLOCK_CACTUS_LOG;
+    }
     // A wood's own crown says its wood (`wood::WOODS`) -- a birch's, a
     // willow's; every other leaf is on an oak's timber.
     crate::wood::WOODS.iter().find(|w| w.leaves == block_kind(leaves)).map_or(BLOCK_LOG, |w| w.log)
@@ -748,6 +752,13 @@ pub fn tree_stage_cells(
     leaves: BlockId,
     rise: impl Fn(i32, i32) -> i32,
 ) -> Option<Vec<Cell>> {
+    // **A prickly pear grows by its own shapes** (`opuntia::tree_cells`):
+    // a crown of pads is what tells it, as a crown of leaves tells every
+    // other tree, and its shapes are already in its own bark.
+    // The giant past the last stage is the generator's alone.
+    if block_kind(leaves) == crate::types::BLOCK_CACTUS {
+        return (stage < TREE_STAGES).then(|| crate::opuntia::tree_cells(stage, variant, rise)).flatten();
+    }
     let log = bark_for(leaves);
     let cells = match stage {
         0 => sapling_cells(variant, leaves, rise),

@@ -13126,6 +13126,11 @@ pub(crate) fn fell_tree(
     // an apple tree felled in fruit took its apples with the leaves they
     // hung in: the one food a player had walked to, deleted by the axe.
     let mut shaken: Vec<(primitive_shared::types::BlockId, u32)> = Vec::new();
+    // **A prickly pear's crown comes down as what its clumps are**: their
+    // pads and whatever fruit was on them, as cutting each would give
+    // (`types::block_drop_count`, `also_drops`) -- not as the sticks a
+    // handful of leaves is. Counted out of the leaves' sticks below.
+    let mut pad_clumps = 0u32;
     // Cleared first and laid second, and the order matters for one cell:
     // the butt of a trunk that had nowhere to go lands in the stump's
     // own hole, which is a cell the clearing pass may also have touched.
@@ -13142,7 +13147,16 @@ pub(crate) fn fell_tree(
         if !ctx.world.set_block(x, y, z, left) {
             continue;
         }
-        if let Some((drop, fruit)) = was
+        if let Some(clump) = was.filter(|&b| primitive_shared::types::block_kind(b) == primitive_shared::types::BLOCK_CACTUS) {
+            pad_clumps += 1;
+            let pads = (primitive_shared::types::BLOCK_CACTUS, u32::from(primitive_shared::types::block_drop_count(clump)));
+            for (drop, count) in std::iter::once(pads).chain(primitive_shared::types::also_drops(clump).map(|(d, c)| (d, u32::from(c)))) {
+                match shaken.iter_mut().find(|(kind, _)| *kind == drop) {
+                    Some((_, total)) => *total += count,
+                    None => shaken.push((drop, count)),
+                }
+            }
+        } else if let Some((drop, fruit)) = was
             .filter(|&b| primitive_shared::types::picks_by_hand(b))
             .and_then(|b| Some((primitive_shared::types::block_drop(b)?, b)))
         {
@@ -13210,7 +13224,7 @@ pub(crate) fn fell_tree(
         stump.2 as f32 + 0.5,
     );
     // ...and the twigs of a tree of branches, which are sticks already.
-    let sticks = felling::sticks_from(plan.leaves) + felling::sticks_from_twigs(plan.twigs);
+    let sticks = felling::sticks_from(plan.leaves.saturating_sub(pad_clumps)) + felling::sticks_from_twigs(plan.twigs);
     if plan.spare > 0 || sticks > 0 {
         let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
         if plan.spare > 0 {

@@ -3959,11 +3959,13 @@ pub fn build_mesh(
                             primitive_shared::types::block_kind(cache.block_near(cell, y, 0, dy, 0))
                                 == primitive_shared::types::BLOCK_CACTUS
                         };
+                        let on_wood = primitive_shared::types::piece_log(cache.block_near(cell, y, 0, -1, 0))
+                            == Some(primitive_shared::types::BLOCK_CACTUS_LOG);
                         opuntia_block(
                             [x as f32, y as f32, z as f32],
                             id,
                             (gx, y, gz),
-                            (!cactus(-1), cactus(1)),
+                            (!cactus(-1), cactus(1), on_wood),
                             textures,
                             model_light(cache, cell, y, cover_table),
                             vertices,
@@ -8498,16 +8500,22 @@ pub(crate) fn opuntia_block(
     at: [f32; 3],
     block: BlockId,
     cell: (i32, i32, i32),
-    (rooted, crowned): (bool, bool),
+    (rooted, crowned, on_wood): (bool, bool, bool),
     textures: &crate::engine::texture::FaceLayers,
     light: u8,
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
 ) {
-    use primitive_shared::opuntia::{pieces, Matter};
+    use primitive_shared::opuntia::{crown_pieces, pieces, Matter};
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
     let kind = primitive_shared::types::BLOCK_CACTUS;
-    for piece in pieces(block, cell, rooted, crowned) {
+    // **A clump on a limb of its tree is a crown**, fanned wide
+    // (`opuntia::crown_pieces`); one on the sand or on another clump is a
+    // shrub's. Told by the wood under it, which the caller says as `rooted`
+    // with nothing under it but a piece of cactus wood -- see `opuntia_block`'s
+    // caller in `build_mesh`.
+    let drawn = if on_wood { crown_pieces(block, cell, crowned) } else { pieces(block, cell, rooted, crowned) };
+    for piece in drawn {
         let layer = match piece.matter {
             Matter::Pad => textures.layer_for_face(kind, 2),
             Matter::Bark => textures.layer_for_face(primitive_shared::types::BLOCK_SAXAUL_LOG, 2),
@@ -8533,7 +8541,7 @@ mod opuntia_tests {
         let layers = crate::engine::texture::FaceLayers::empty_for_test();
         for stage in Stage::ALL {
             for cell in [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (5, 1, 9), (-7, 4, 2)] {
-                for place in [(true, false), (false, true)] {
+                for place in [(true, false, false), (false, true, false), (true, false, true)] {
                     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
                     opuntia_block([0.0; 3], at_stage(stage), cell, place, &layers, 0xFF, &mut vertices, &mut indices);
                     let (lo, _) = extent(&vertices);

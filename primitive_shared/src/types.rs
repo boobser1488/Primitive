@@ -2250,6 +2250,16 @@ pub const BLOCK_PRICKLY_PEAR: BlockId = 820;
 /// **A pad roasted on the embers** -- nopal, its spines burnt off: the pad's
 /// other use, and the reason cutting a clump is a choice (`opuntia`).
 pub const BLOCK_ROASTED_PAD: BlockId = 821;
+/// **Cactus wood** -- the woody skeleton an old prickly pear's trunk and
+/// limbs turn into: a light, porous lattice of ribs (`opuntia`, "the tree").
+/// What a felled prickly pear lays on the sand. Burns fast and hot for its
+/// weight (`hearth::fuel_seconds`), breaks into sticks by hand, and is laid
+/// as a light log in a wall like any other.
+pub const BLOCK_CACTUS_LOG: BlockId = 822;
+/// A prickly pear's thin limb and its trunk: pieces of branch in the cactus
+/// wood's bark (`OWN_BARK`), on the trees of branches' own rules.
+pub const BLOCK_CACTUS_TWIG: BlockId = 823;
+pub const BLOCK_CACTUS_BOUGH: BlockId = 824;
 
 // **The arms: the bow, the arrow, the shield and the club** -- sixteen ids
 // from 870, kept beside the numbers that make them what they are in `arms`
@@ -3306,11 +3316,16 @@ fn kind_is(id: BlockId, kind: BlockId) -> bool {
 /// Rejected: *more barks in the variant*. The oak's and the birch's steps
 /// fill all eight values of a bough's field; a third bark there is a narrower
 /// bough for every wood, and a fourth does not fit at all.
-pub const OWN_BARK: [(BlockId, BlockId, BlockId); 4] = [
+///
+/// ...and the prickly pear's (`opuntia`, "the tree"): its trunk and limbs are
+/// pieces like an oak's, so it grows, is walked into and falls by the same
+/// rules, and lands as cactus wood.
+pub const OWN_BARK: [(BlockId, BlockId, BlockId); 5] = [
     (BLOCK_FIR_LOG, BLOCK_FIR_TWIG, BLOCK_FIR_BOUGH),
     (BLOCK_SAXAUL_LOG, BLOCK_SAXAUL_TWIG, BLOCK_SAXAUL_BOUGH),
     (BLOCK_PINE_LOG, BLOCK_PINE_TWIG, BLOCK_PINE_BOUGH),
     (BLOCK_WILLOW_LOG, BLOCK_WILLOW_TWIG, BLOCK_WILLOW_BOUGH),
+    (BLOCK_CACTUS_LOG, BLOCK_CACTUS_TWIG, BLOCK_CACTUS_BOUGH),
 ];
 
 /// Is this a twig -- under eight sixteenths, a stick by hand -- of any bark,
@@ -5502,6 +5517,9 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_FOREST_MOSS, "forest_moss"),
     (BLOCK_PRICKLY_PEAR, "prickly_pear"),
     (BLOCK_ROASTED_PAD, "roasted_pad"),
+    (BLOCK_CACTUS_LOG, "cactus_log"),
+    (BLOCK_CACTUS_TWIG, "cactus_twig"),
+    (BLOCK_CACTUS_BOUGH, "cactus_bough"),
     // The fir and the saxaul. See `BLOCK_FIR_LOG` and `wood`.
     (BLOCK_FIR_LOG, "fir_log"),
     (BLOCK_FIR_NEEDLES, "fir_needles"),
@@ -5833,6 +5851,8 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     BLOCK_FIR_LOG,
     BLOCK_FIR_NEEDLES,
     BLOCK_SAXAUL_LOG,
+    // ...and a prickly pear's wood, laid as a light log.
+    BLOCK_CACTUS_LOG,
     BLOCK_SAXAUL_LEAVES,
     // ---- savanna ----
     // The acacia's canopy, on the terms of the other two. The termite
@@ -9191,7 +9211,14 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         // under it, which the column was.
         // ...and on the savanna's sandy soil, where it stands among the dry
         // grass (`worldgen::Biome::cactus_spacing`).
-        BLOCK_CACTUS => (matches!(ground, BLOCK_SAND | BLOCK_SANDY_SOIL) && full_floor) || block_kind(whole) == BLOCK_CACTUS,
+        // ...and on a limb of its own tree (`opuntia`, "the tree"): a crown
+        // of pads stands on the ends of the branches the way a clump stands on
+        // the one under it, and falls when the limb under it is cut.
+        BLOCK_CACTUS => {
+            (matches!(ground, BLOCK_SAND | BLOCK_SANDY_SOIL) && full_floor)
+                || block_kind(whole) == BLOCK_CACTUS
+                || piece_log(whole) == Some(BLOCK_CACTUS_LOG)
+        }
         // Turf and bare soil, like the tuft: a bush and a flower are
         // rooted in the same ground a meadow is.
         BLOCK_BERRY_BUSH | BLOCK_BARE_BUSH | BLOCK_FLOWER => {

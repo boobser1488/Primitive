@@ -415,6 +415,9 @@ const PLANTS: &[Drawn] = &[
     ("plants/opuntia_pad_item.png", generate_opuntia_pad_item),
     ("food/prickly_pear.png", generate_prickly_pear),
     ("food/roasted_pad.png", generate_roasted_pad),
+    // ...and the wood an old one's trunk and limbs are (`BLOCK_CACTUS_LOG`).
+    ("terrain/cactus_wood_side.png", generate_cactus_wood_side),
+    ("terrain/cactus_wood_top.png", generate_cactus_wood_top),
     ("plants/fiber.png", generate_fiber),
     ("terrain/pebble.png", generate_pebble),
     ("tools/flint.png", generate_flint),
@@ -1214,6 +1217,90 @@ fn generate_roasted_pad() -> RgbaImage {
             lit_by(ROAST, lit, 22.0)
         }
     })
+}
+
+
+/// **Cactus wood, from the side**: the skeleton an old opuntia's trunk dries
+/// into -- grey-brown ribs round a net of lens-shaped holes, the lattice a
+/// dead prickly pear is known by. Holes in a diamond net, staggered row on
+/// row, so a limb two texels across still shows one; light from the upper
+/// left on the rib above each hole and shade under it, as everything here.
+fn generate_cactus_wood_side() -> RgbaImage {
+    const RIB: [u8; 3] = [150, 128, 96];
+    const LIT: [u8; 3] = [172, 150, 116];
+    const HOLE: [u8; 3] = [62, 50, 38];
+    const SHADE: [u8; 3] = [118, 98, 72];
+    let hole = |x: u32, y: u32| {
+        // Slots two wide and three tall, every four across and six down,
+        // each row of them half a step over from the last.
+        let shift = if (y / 6) % 2 == 1 { 2 } else { 0 };
+        let (cx, cy) = ((x + shift) % 4, y % 6);
+        (cx == 1 || cx == 2) && (1..=3).contains(&cy)
+    };
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let colour = if hole(x, y) {
+                HOLE
+            } else if hole(x, (y + 1) % RESOLUTION) {
+                LIT
+            } else if hole(x, (y + RESOLUTION - 1) % RESOLUTION) {
+                SHADE
+            } else {
+                RIB
+            };
+            let noise = (hash(0x00CA_C70D, x, y) % 7) as i32 - 3;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
+                    255,
+                ]),
+            );
+        }
+    }
+    img
+}
+
+/// **Cactus wood, cut across**: a ring of holes round a pale pith, the
+/// hollow tube a trunk of ribs is. Read where a felled log shows its end.
+fn generate_cactus_wood_top() -> RgbaImage {
+    const WOOD: [u8; 3] = [160, 138, 104];
+    const HOLE: [u8; 3] = [62, 50, 38];
+    const PITH: [u8; 3] = [196, 178, 140];
+    const BARK: [u8; 3] = [112, 92, 68];
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
+            let r = (dx * dx + dy * dy).sqrt();
+            let angle = dy.atan2(dx);
+            let colour = if r > 7.0 {
+                BARK
+            } else if r < 2.0 {
+                PITH
+            } else if (4.0..6.0).contains(&r) && ((angle * 8.0 / std::f32::consts::PI).rem_euclid(2.0) < 1.0) {
+                HOLE
+            } else {
+                WOOD
+            };
+            let noise = (hash(0x00CA_C70E, x, y) % 7) as i32 - 3;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
+                    255,
+                ]),
+            );
+        }
+    }
+    img
 }
 
 

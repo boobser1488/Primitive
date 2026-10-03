@@ -5986,6 +5986,70 @@ fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_sam
 /// cuts it with a knife -- its pads and no prick; and a pad set on the sand is
 /// a cutting for both. Written before the clump could be picked at all: the
 /// column was broken or nothing.
+/// **A prickly pear tree felled at its foot, for two players** (`opuntia`,
+/// "the tree"): the host breaks the trunk's lowest piece by hand -- cactus
+/// wood is ribs, no axe wanted -- and the whole tree comes down for both:
+/// trunk, limbs and every clump of pads in its crown, none left in the air,
+/// and cactus wood lying on the sand where it fell.
+#[test]
+fn two_players_see_a_prickly_pear_tree_felled_whole() {
+    use primitive_shared::opuntia::tree_cells;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let root = (x0 + 6, g + 1, z);
+    for dz in -3..=3 {
+        for dx in -6..=3 {
+            host.server().place_block(root.0 + dx, g, root.2 + dz, t::BLOCK_SAND);
+            for dy in 1..10 {
+                host.server().place_block(root.0 + dx, g + dy, root.2 + dz, t::BLOCK_AIR);
+            }
+        }
+    }
+    let cells: Vec<((i32, i32, i32), t::BlockId)> = tree_cells(3, 0x40, |_, _| 0)
+        .unwrap()
+        .into_iter()
+        .map(|((dx, dy, dz), id)| ((root.0 + dx, g + dy, root.2 + dz), id))
+        .collect();
+    // Wood over pads, as the world writes a tree.
+    for &(at, id) in cells.iter().filter(|(_, id)| !t::is_branch(*id)) {
+        host.server().place_block(at.0, at.1, at.2, id);
+    }
+    for &(at, id) in cells.iter().filter(|(_, id)| t::is_branch(*id)) {
+        host.server().place_block(at.0, at.1, at.2, id);
+    }
+    let crown: Vec<(i32, i32, i32)> = cells.iter().filter(|(_, id)| t::block_kind(*id) == t::BLOCK_CACTUS).map(|&(at, _)| at).collect();
+    // Off the diagonal: the grown tree's four limbs and their forks lie
+    // along the axes, and a step west of the trunk is under a limb.
+    host.stand_at(feet_on(root.0 - 2, root.2 - 2));
+    friend.stand_at(feet_on(root.0 - 4, root.2 + 4));
+    assert!(
+        host.until_both(&mut friend, 8.0, |h, f| crown.iter().all(|&c| h.block(c).map(t::block_kind) == Some(t::BLOCK_CACTUS) && f.block(c).map(t::block_kind) == Some(t::BLOCK_CACTUS))),
+        "the tree never reached both players"
+    );
+    host.shot("opuntia_tree_before_felling");
+    host.look_at(DVec3::new(f64::from(root.0) + 0.5, f64::from(root.1) + 0.5, f64::from(root.2) + 0.5));
+    assert_eq!(host.aimed().map(|(cell, _)| cell), Some(root), "the host is not aiming at the trunk's foot");
+    host.input.breaking = true;
+    let felled = host.until_both(&mut friend, 20.0, |h, f| [h, f].iter().all(|p| crown.iter().all(|&c| p.block(c).map(t::block_kind) != Some(t::BLOCK_CACTUS))));
+    host.input.breaking = false;
+    assert!(
+        felled,
+        "the crown was left in the air: host {:?}",
+        crown.iter().map(|&c| host.block(c)).collect::<Vec<_>>()
+    );
+    // Cactus wood on the sand, for both.
+    let lying = |p: &Scenario| {
+        (-6..=6).any(|dx: i32| (-6..=6).any(|dz: i32| p.block((root.0 + dx, g + 1, root.2 + dz)).map(t::block_kind) == Some(t::BLOCK_CACTUS_LOG)))
+    };
+    assert!(host.until_both(&mut friend, 3.0, |h, f| lying(h) && lying(f)), "no cactus wood lies where the tree fell");
+    host.shot("opuntia_tree_after_felling");
+    no_corrections(&host);
+    no_corrections(&friend);
+}
+
 #[test]
 fn two_players_see_a_prickly_pear_picked_cut_and_planted_the_same() {
     use primitive_shared::opuntia::{at_stage, Stage, CUTTING, FRUIT_ON_A_CLUMP};

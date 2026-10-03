@@ -345,10 +345,19 @@ pub const OVER_THE_TOP: f32 = 4.0;
 /// What stands on a clump stands on the middle of its cell's top, which the
 /// second pad's rim reaches the edge of in every turn: the foot of the clump
 /// above and the rim under it meet edge to edge.
-pub fn pads(stage: Stage) -> Vec<Pad> {
+///
+/// `wide`: the clump is a tree's crown, on the end of a limb, and fans its
+/// two upper pads out far past its cell (`OVER_THE_SIDE`) -- see
+/// [`crown_pieces`].
+pub fn pads(stage: Stage, wide: bool) -> Vec<Pad> {
+    let lean = if wide { CROWN_LEAN } else { 2.0 };
     let mut pads = Vec::with_capacity(3);
     let grown = matches!(stage, Stage::Grown | Stage::Flowering | Stage::Fruiting);
-    let base = if grown { TRUNK } else { 0.0 };
+    // A crown stands straight on its limb, whose wood runs up to the floor of
+    // the clump's cell (`branch::joins`): a stem of its own on top of that was
+    // a cell of stick under every fan.
+    let base = if grown && !wide { TRUNK } else { 0.0 };
+    let upper = if wide { 8.0 } else { 6.0 };
     // A cutting is the pad that was cut off a clump; the clump's first pad
     // is the one that has thickened into the stem's.
     pads.push(if stage == Stage::Cutting {
@@ -359,12 +368,12 @@ pub fn pads(stage: Stage) -> Vec<Pad> {
     if stage.pads() >= 2 {
         // Off the west half of the first pad's top, turned square to it and
         // fanning north.
-        pads.push(Pad { thin_x: true, along: 8.0, depth: 6.0, foot: base + 8.0, width: 5.0, height: 6.0, lean: -2.0 });
+        pads.push(Pad { thin_x: true, along: 8.0, depth: 6.0, foot: base + 8.0, width: 5.0, height: upper, lean: -lean });
     }
     if stage.pads() >= 3 {
         // Off the east half, a texel in front of the first pad's plane --
         // a clump's pads are never all in one plane -- fanning east.
-        pads.push(Pad { thin_x: false, along: 10.0, depth: 9.0, foot: base + 8.0, width: 5.0, height: 6.0, lean: 2.0 });
+        pads.push(Pad { thin_x: false, along: 10.0, depth: 9.0, foot: base + 8.0, width: 5.0, height: upper, lean });
     }
     pads
 }
@@ -422,11 +431,35 @@ type RimBox = ([f32; 2], [f32; 2], [f32; 2], Matter);
 /// pad's top row, two to a rim. A crowned clump carries none: its rims are
 /// under the clump above, where a fruit would stand in its pads.
 pub fn pieces(id: BlockId, cell: (i32, i32, i32), rooted: bool, crowned: bool) -> Vec<Piece> {
+    pieces_fanned(id, cell, rooted, crowned, false)
+}
+
+/// How far a crown's upper pads lean out, in sixteenths over their height:
+/// five, against a shrub's two, so the fan on a limb's end reaches a third of
+/// a cell past its own on either side.
+const CROWN_LEAN: f32 = 5.0;
+
+/// How far a crown's fan may reach past the sides of its cell, in
+/// sixteenths. **A tree's crown is pads, and pads overlap**: held inside its
+/// cell, every fan on a limb's end was a narrow tuft and the tree a bare
+/// candelabra with a sprig on each candle ("the crown reads as sticks").
+/// Only the drawing reaches out -- the body and the aim are the narrow
+/// clump's ([`body`]) -- and a crown's cells stand two apart on the limbs
+/// (`tree_cells`), so the reach is into air.
+pub const OVER_THE_SIDE: f32 = 4.0;
+
+/// [`pieces`] for a clump that is a tree's crown, standing on a limb of its
+/// wood (`tree_cells`): the same clump, its upper pads fanned wide.
+pub fn crown_pieces(id: BlockId, cell: (i32, i32, i32), crowned: bool) -> Vec<Piece> {
+    pieces_fanned(id, cell, true, crowned, true)
+}
+
+fn pieces_fanned(id: BlockId, cell: (i32, i32, i32), rooted: bool, crowned: bool, wide: bool) -> Vec<Piece> {
     let Some(stage) = stage(id) else {
         return Vec::new();
     };
     let quarters = turn_of(cell);
-    let pads = pads(stage);
+    let pads = pads(stage, wide);
     let mut out = Vec::new();
     let mut put = |from: [f32; 3], to: [f32; 3], matter: Matter| {
         let (from, to) = turn_box(from, to, quarters);
@@ -454,8 +487,11 @@ pub fn pieces(id: BlockId, cell: (i32, i32, i32), rooted: bool, crowned: bool) -
         for pad in pads.iter().skip(1).filter(|_| !crowned) {
             let (top, middle) = pad.rim();
             for k in 0..ON_A_RIM {
-                // Two texels each, side by side across the rim's middle.
-                let a0 = middle - 2.0 + 2.0 * k as f32;
+                // Two texels each, a texel apart across the rim's middle:
+                // side by side with no gap, two fruit read as one red slab
+                // four wide from the front -- the coordinator's "flat
+                // squares".
+                let a0 = middle - 2.0 + 3.0 * k as f32;
                 let c = pad.depth;
                 // (along, up, across) boxes of one fruit or one flower.
                 let boxes: &[RimBox] = match matter {
@@ -496,6 +532,146 @@ pub fn body(id: BlockId, cell: (i32, i32, i32)) -> ([f32; 3], [f32; 3]) {
         return ([0.0; 3], [1.0; 3]);
     }
     (lo.map(|v| v / 16.0), hi.map(|v| v / 16.0))
+}
+
+// ---- the tree ----
+//
+// **An old prickly pear is a tree** ("опунция -- дерево с ветвями"): a woody
+// trunk a few cells tall that splits into limbs, the limbs' ends carrying the
+// fans of pads, the way *Opuntia ficus-indica* stands in an old garden and
+// *O. echios* on the Galapagos. Three ways to build it were weighed:
+//
+// * *A taller clump model* -- the shrub drawn bigger. One cell is sixteen
+//   texels; a tree three cells tall with a trunk is not a drawing of a cell.
+// * *A tree system of its own.* Growth, felling, the collider, the crown that
+//   falls with its wood, the generator's border padding: every one already
+//   exists for the oak, and a second copy would be a second set of bugs.
+// * **The trees of branches (chosen).** The trunk and the limbs are pieces of
+//   branch in a bark of their own (`types::OWN_BARK`, `BLOCK_CACTUS_TWIG`,
+//   `BLOCK_CACTUS_BOUGH`), so they taper, are walked into, grow and fall by
+//   the rules every tree here keeps (`branch`, `worldgen::tree_stage_cells`,
+//   the server's `felling`). The crown is clumps of pads -- the shrub's own
+//   cell, a grown `BLOCK_CACTUS` -- standing on the ends of the limbs as a
+//   clump stands on the one under it (`types::can_grow_on`), so a limb cut
+//   takes its pads down with it, and the pads flower and fruit on the
+//   shrub's clock.
+//
+// **The life**: a pad planted grows into a shrub (`Stage`); a shrub left on
+// the sand lifts onto a stem of wood (`lift`, the server's growth); the stem
+// grows a stage at a time, on the young tree's clock and only in warm air,
+// into a tree of three or four cells with two to four limbs, after which it
+// is grown. The generator also plants old giants ([`GIANT`]) -- five cells of
+// trunk and two tiers of limbs -- which nothing grows into: a landmark is
+// found, not farmed.
+
+/// One cell of a tree: an offset from the ground under its root, and what
+/// stands there.
+pub type TreeCell = ((i32, i32, i32), BlockId);
+
+/// The stage of an old giant, past the last a tree grows into
+/// (`worldgen::TREE_STAGES`): only the generator plants one.
+pub const GIANT: u8 = 4;
+
+/// A piece of the prickly pear's wood this many sixteenths across.
+fn wood(width16: u8) -> BlockId {
+    crate::types::piece_in(crate::types::BLOCK_CACTUS_LOG, width16)
+}
+
+/// The four ways a limb leaves the trunk.
+const OUT: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+
+/// Every cell of a prickly pear tree at `stage`, crown first and wood after,
+/// or `None` past the last; `variant` is the column's young-tree roll
+/// (`worldgen::young_tree_variant`) and `rise` the ground round the root, as
+/// for every tree (a limb grows only with a cell of air under it).
+///
+/// * **0**, a shrub lifted onto a stem: one piece six across, the clump on it.
+/// * **1**, two pieces of stem on a foot of eight, still the clump on top.
+/// * **2**, three on a foot of ten, and its first limb.
+/// * **3**, the tree: three or four pieces on a foot of twelve
+///   (`worldgen::GROWN_FOOT`, so the server knows it is grown), two to four
+///   limbs.
+/// * [`GIANT`]: five on a foot of sixteen, limbs in two tiers.
+///
+/// **Every limb goes two cells out and then up**, and the trunk's top piece
+/// has no limb beside it: a piece with nothing beside it runs up into the
+/// clump over it (`branch::joins`), and one with a limb beside it would stop
+/// at the middle of its cell with the clump floating half a cell over it. Two
+/// out, because a piece beside the trunk joins it -- up from the first cell
+/// out would be a limb grown into the trunk's side.
+pub fn tree_cells(stage: u8, variant: u32, rise: impl Fn(i32, i32) -> i32) -> Option<Vec<TreeCell>> {
+    let clump = at_stage(Stage::Grown);
+    let (stem, limbs, tiers, up): (&[u8], usize, usize, i32) = match stage {
+        0 => (&[6], 0, 1, 1),
+        1 => (&[8, 6], 0, 1, 1),
+        2 => (&[10, 8, 6], 1, 1, 1),
+        3 if variant.is_multiple_of(2) => (&[12, 10, 8], 2 + ((variant >> 3) % 3) as usize, 1, 1),
+        3 => (&[12, 10, 8, 6], 2 + ((variant >> 3) % 3) as usize, 1, 1),
+        GIANT => (&[16, 14, 12, 10, 8], 4, 2, 2),
+        _ => return None,
+    };
+    let height = stem.len() as i32;
+    let mut crown: Vec<TreeCell> = Vec::new();
+    let mut trunk: Vec<TreeCell> = Vec::new();
+    for (i, &width) in stem.iter().enumerate() {
+        trunk.push(((0, i as i32 + 1, 0), wood(width)));
+    }
+    crown.push(((0, height + 1, 0), clump));
+    // An old giant carries a second clump on its crown: a fan on a fan.
+    if stage == GIANT {
+        crown.push(((0, height + 2, 0), clump));
+    }
+    let first = (variant >> 5) as usize;
+    for i in 0..limbs {
+        let (dx, dz) = OUT[(first + i) % 4];
+        // The tiers: a giant's limbs alternate between the two pieces under
+        // its top; everyone else's leave from the piece under the top.
+        let level = height - 1 - (i % tiers) as i32;
+        if level < 2 {
+            continue;
+        }
+        let over_air = |(x, y, z): (i32, i32, i32)| y >= rise(x, z) + 2;
+        let along = [(dx, level, dz), (2 * dx, level, 2 * dz)];
+        if !along.iter().all(|&at| over_air(at)) {
+            continue;
+        }
+        let width = if stage == GIANT { 8 } else { 6 };
+        for at in along {
+            trunk.push((at, wood(width)));
+        }
+        // **A grown limb forks at its end** into a T, a cell either side,
+        // and each arm of the T rises to a crown: one crown a limb was a
+        // candelabra with a sprig on each candle. The T lies at the limb's
+        // own level, so the crowns sit a cell lower than a single tip's would
+        // -- a crown on a cell-tall stick of its own read as a sprig too.
+        let (px, pz) = (dz, dx);
+        let forks = stage >= 3 && [1, -1].iter().all(|&s| over_air((2 * dx + s * px, level, 2 * dz + s * pz)));
+        if forks {
+            for s in [1, -1] {
+                let (fx, fz) = (2 * dx + s * px, 2 * dz + s * pz);
+                trunk.push(((fx, level, fz), wood(4)));
+                for k in 1..=up {
+                    trunk.push(((fx, level + k, fz), wood(4)));
+                }
+                crown.push(((fx, level + up + 1, fz), clump));
+            }
+        } else {
+            for k in 1..=up {
+                trunk.push(((2 * dx, level + k, 2 * dz), wood(4)));
+            }
+            crown.push(((2 * dx, level + up + 1, 2 * dz), clump));
+        }
+    }
+    crown.extend(trunk);
+    Some(crown)
+}
+
+/// Whether this clump may lift onto a stem -- the tree's stage 0, rooted
+/// where the shrub stood. Only a bare grown clump: one in flower or fruit
+/// keeps its season, and a cutting is not a shrub yet.
+#[inline]
+pub fn lifts(id: BlockId) -> bool {
+    stage(id) == Some(Stage::Grown)
 }
 
 #[cfg(test)]
@@ -546,11 +722,13 @@ mod tests {
         for s in Stage::ALL {
             for (rooted, crowned) in PLACES {
                 for cell in every_cell() {
-                    for p in pieces(at_stage(s), cell, rooted, crowned) {
+                    let drawn = pieces(at_stage(s), cell, rooted, crowned).into_iter().map(|p| (p, 0.0));
+                    let crown = crown_pieces(at_stage(s), cell, crowned).into_iter().map(|p| (p, OVER_THE_SIDE));
+                    for (p, side) in drawn.chain(crown) {
                         for (k, (from, to)) in p.from.into_iter().zip(p.to).enumerate() {
-                            let ceiling = if k == 1 { 16.0 + OVER_THE_TOP } else { 16.0 };
+                            let (floor, ceiling) = if k == 1 { (0.0, 16.0 + OVER_THE_TOP) } else { (-side, 16.0 + side) };
                             assert!(from.fract() == 0.0 && to.fract() == 0.0, "{s:?} {p:?} off the grid");
-                            assert!(from >= 0.0 && to <= ceiling, "{s:?} {p:?} out of its cell");
+                            assert!(from >= floor && to <= ceiling, "{s:?} {p:?} out of its cell");
                             assert!(to - from >= 1.0, "{s:?} {p:?} thinner than a texel");
                         }
                     }
@@ -634,17 +812,19 @@ mod tests {
         // where nothing can see either face.
         for s in Stage::ALL {
             for (rooted, crowned) in PLACES {
-                let ps = pieces(at_stage(s), (5, 9, -4), rooted, crowned);
-                for (i, a) in ps.iter().enumerate() {
-                    for b in &ps[i + 1..] {
-                        for k in [0, 2] {
-                            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
-                            let overlap = |p: usize| a.from[p].max(b.from[p]) < a.to[p].min(b.to[p]);
-                            if !(overlap(u) && overlap(v)) {
-                                continue;
+                // A shrub's clump, and the same clump as a crown on wood.
+                for ps in [pieces(at_stage(s), (5, 9, -4), rooted, crowned), crown_pieces(at_stage(s), (5, 9, -4), crowned)] {
+                    for (i, a) in ps.iter().enumerate() {
+                        for b in &ps[i + 1..] {
+                            for k in [0, 2] {
+                                let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+                                let overlap = |p: usize| a.from[p].max(b.from[p]) < a.to[p].min(b.to[p]);
+                                if !(overlap(u) && overlap(v)) {
+                                    continue;
+                                }
+                                let clash = a.from[k] == b.from[k] || a.to[k] == b.to[k];
+                                assert!(!clash, "{s:?} crowned {crowned}: {a:?} and {b:?} share a plane on axis {k} (rooted {rooted})");
                             }
-                            let clash = a.from[k] == b.from[k] || a.to[k] == b.to[k];
-                            assert!(!clash, "{s:?} crowned {crowned}: {a:?} and {b:?} share a plane on axis {k} (rooted {rooted})");
                         }
                     }
                 }
@@ -667,6 +847,127 @@ mod tests {
                 let (lo, hi) = body(at_stage(s), cell);
                 assert!(lo[1] == 0.0 && hi[1] <= 1.0);
                 assert!((hi[0] - lo[0]) * (hi[2] - lo[2]) < 1.0, "{s:?}: a clump that is its whole cell");
+            }
+        }
+    }
+
+    // ---- the tree ----
+
+    fn flat(_: i32, _: i32) -> i32 {
+        0
+    }
+
+    fn map_of(cells: &[TreeCell]) -> std::collections::HashMap<(i32, i32, i32), BlockId> {
+        // Later cells win, as they do when a tree is written: wood over pad.
+        cells.iter().copied().collect()
+    }
+
+    #[test]
+    fn every_stage_of_the_tree_is_told_apart_by_its_stem_and_only_the_last_is_grown() {
+        // The server reads a young tree's stage off its stem alone
+        // (`worldgen::stem_of`) and calls a tree grown at a foot of
+        // `GROWN_FOOT`: two stages with one stem would grow into each other
+        // for ever, and a grown tree read as young would be rebuilt under a
+        // player cutting its limbs.
+        use crate::worldgen::{stem_of, GROWN_FOOT, TREE_STAGES};
+        let mut seen = Vec::new();
+        for variant in [0u32, 1, 8, 9, 0x40, 0x123_4567] {
+            for stage in 0..TREE_STAGES {
+                let cells = tree_cells(stage, variant, flat).expect("a stage the tree grows through");
+                let stem = stem_of(&cells);
+                assert_eq!(stem.1 >= GROWN_FOOT, stage == TREE_STAGES - 1, "stage {stage} stands on a foot of {}", stem.1);
+                assert!(!seen.contains(&(variant, stem)), "two stages share the stem {stem:?}");
+                seen.push((variant, stem));
+            }
+        }
+        assert!(tree_cells(GIANT + 1, 0, flat).is_none());
+    }
+
+    #[test]
+    fn every_clump_of_a_tree_stands_on_its_wood_and_the_wood_under_it_runs_up_into_it() {
+        // "A clump floating half a cell over a limb": a clump stands on a
+        // piece (`types::can_grow_on`), and the piece under it has nothing
+        // beside it, so the mesher and the collider run its post up into the
+        // clump (`branch::joins`) -- asked of the joins themselves.
+        for variant in [0u32, 1, 8, 9, 16, 17, 0x40, 0x61, 0x123_4567] {
+            for stage in [0, 1, 2, 3, GIANT] {
+                let cells = tree_cells(stage, variant, flat).unwrap();
+                let world = map_of(&cells);
+                // The sand the tree stands in, under the root's level.
+                let ground = |y: i32| if y <= 0 { crate::types::BLOCK_SAND } else { crate::types::BLOCK_AIR };
+                let at = |x: i32, y: i32, z: i32| *world.get(&(x, y, z)).unwrap_or(&ground(y));
+                let mut clumps = 0;
+                for (&(x, y, z), &id) in &world {
+                    if crate::types::block_kind(id) != crate::types::BLOCK_CACTUS {
+                        continue;
+                    }
+                    clumps += 1;
+                    let under = at(x, y - 1, z);
+                    assert!(crate::types::can_grow_on(id, under), "stage {stage}: a clump at {:?} on {under:#x}", (x, y, z));
+                    if crate::types::is_branch(under) {
+                        let (joins, _) = crate::branch::joins(|dx, dy, dz| at(x + dx, y - 1 + dy, z + dz));
+                        assert_eq!(joins[0], Some(0), "stage {stage}: the wood under the clump at {:?} stops short of it", (x, y, z));
+                    }
+                }
+                assert!(clumps >= 1, "stage {stage} has no crown");
+            }
+        }
+    }
+
+    #[test]
+    fn a_grown_tree_has_two_to_four_limbs_and_a_giant_four_over_a_trunk_of_five() {
+        for variant in 0..64u32 {
+            let limbs = |stage: u8| {
+                let cells = tree_cells(stage, variant, flat).unwrap();
+                // A limb is a piece beside the trunk; its end forks.
+                let tips = cells.iter().filter(|&&((x, _, z), id)| x.abs() + z.abs() == 1 && crate::types::is_branch(id)).count();
+                let trunk = cells.iter().filter(|&&((x, _, z), id)| (x, z) == (0, 0) && crate::types::is_branch(id)).count();
+                (tips, trunk)
+            };
+            let (tips, trunk) = limbs(3);
+            assert!((2..=4).contains(&tips) && (3..=4).contains(&trunk), "a grown tree of {trunk} with {tips} limbs");
+            let crowns = tree_cells(3, variant, flat).unwrap().iter().filter(|&&(_, id)| crate::types::block_kind(id) == BLOCK_CACTUS).count();
+            assert!(crowns > tips, "a grown tree whose limbs did not fork: {crowns} crowns on {tips} limbs");
+            assert_eq!(limbs(GIANT), (4, 5));
+        }
+    }
+
+    #[test]
+    fn a_limb_grows_only_over_air() {
+        // Ground two higher all round the root: no limb can grow two cells
+        // out with a cell of air under it, so a grown tree is its trunk and
+        // its crown, and nothing is written into the hill.
+        let cells = tree_cells(3, 0x40, |_, _| 2).unwrap();
+        assert!(cells.iter().all(|&((x, _, z), _)| (x, z) == (0, 0)), "a limb grew into the hill: {cells:?}");
+    }
+
+    #[test]
+    fn the_tree_is_the_shape_the_young_trees_machine_asks_for() {
+        for stage in 0..crate::worldgen::TREE_STAGES {
+            assert_eq!(
+                crate::worldgen::tree_stage_cells(stage, 77, BLOCK_CACTUS, flat),
+                tree_cells(stage, 77, flat),
+                "the server would grow stage {stage} into another shape"
+            );
+        }
+        // ...and the giant is the generator's alone: nothing grows into it.
+        assert!(crate::worldgen::tree_stage_cells(GIANT, 77, BLOCK_CACTUS, flat).is_none());
+    }
+
+    #[test]
+    fn the_fruit_on_a_rim_stand_a_texel_apart() {
+        // Side by side with no gap, two tunas read as one red slab four
+        // texels wide from the front ("flat squares").
+        for cell in every_cell() {
+            let fruit: Vec<Piece> = pieces(at_stage(Stage::Fruiting), cell, true, false)
+                .into_iter()
+                .filter(|p| p.matter == Matter::Fruit)
+                .collect();
+            for (i, a) in fruit.iter().enumerate() {
+                for b in &fruit[i + 1..] {
+                    let apart = |k: usize| a.to[k] < b.from[k] || b.to[k] < a.from[k];
+                    assert!(apart(0) || apart(1) || apart(2), "{a:?} and {b:?} touch");
+                }
             }
         }
     }

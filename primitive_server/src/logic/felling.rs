@@ -241,6 +241,8 @@ fn is_canopy_of(wood: BlockId, block: BlockId) -> bool {
         primitive_shared::types::BLOCK_SAXAUL_LOG => block_kind(block) == primitive_shared::types::BLOCK_SAXAUL_LEAVES,
         primitive_shared::types::BLOCK_PINE_LOG => block_kind(block) == primitive_shared::types::BLOCK_PINE_NEEDLES,
         primitive_shared::types::BLOCK_WILLOW_LOG => block_kind(block) == primitive_shared::types::BLOCK_WILLOW_LEAVES,
+        // ...and a prickly pear's crown is its clumps of pads (`opuntia`).
+        primitive_shared::types::BLOCK_CACTUS_LOG => block_kind(block) == primitive_shared::types::BLOCK_CACTUS,
         _ => matches!(
             block_kind(block),
             BLOCK_LEAVES
@@ -2020,6 +2022,50 @@ mod tests {
             }
         }
         assert!(trees >= 100, "only {trees} trees were actually built");
+    }
+
+    #[test]
+    fn a_prickly_pear_tree_cut_at_the_foot_takes_its_crown_and_lands_as_cactus_wood() {
+        // The crown of a prickly pear is its clumps of pads (`opuntia`, "the
+        // tree"), and a crown left on the limbs' air is the floating canopy
+        // this module exists to remove. What lands is cactus wood: the trunk's
+        // bark says so (`types::piece_log`), as a birch's says birch.
+        use primitive_shared::types::{block_kind, BLOCK_CACTUS, BLOCK_CACTUS_LOG};
+        let mut timber = 0;
+        for stage in [0, 1, 2, 3, primitive_shared::opuntia::GIANT] {
+            for variant in [0u32, 1, 8, 9, 0x40, 0x61, 0xBEEF] {
+                let cells = primitive_shared::opuntia::tree_cells(stage, variant, |_, _| 0).unwrap();
+                let mut world = Wood::new(20);
+                for &((dx, dy, dz), id) in &cells {
+                    world = world.put((dx, 20 + dy, dz), id);
+                }
+                let crown: Vec<(i32, i32, i32)> = cells
+                    .iter()
+                    .filter(|&&(_, id)| block_kind(id) == BLOCK_CACTUS)
+                    .map(|&((x, y, z), _)| (x, 20 + y, z))
+                    .collect();
+                let cut = world.put((0, 21, 0), BLOCK_AIR);
+                // A shrub lifted onto one piece of stem has no tree to fell:
+                // the clump on the stem stood on the cut, and comes down as
+                // anything standing on a cut does (`collapse_unsupported`).
+                if stage == 0 {
+                    assert!(!primitive_shared::types::can_grow_on(primitive_shared::opuntia::at_stage(primitive_shared::opuntia::Stage::Grown), BLOCK_AIR));
+                    continue;
+                }
+                let plan = fell((0, 21, 0), cut.look(), None);
+                for clump in &crown {
+                    assert!(plan.cleared.contains(clump), "stage {stage} variant {variant}: the clump at {clump:?} was left in the air");
+                }
+                for &(_, id) in &plan.laid {
+                    assert_eq!(block_kind(id), BLOCK_CACTUS_LOG, "a prickly pear landed as {id:#x}");
+                    timber += 1;
+                }
+                if plan.spare > 0 {
+                    assert_eq!(plan.wood, BLOCK_CACTUS_LOG);
+                }
+            }
+        }
+        assert!(timber > 0, "no prickly pear landed any wood");
     }
 
     #[test]

@@ -36,19 +36,22 @@ fn chunks_round(gen: &WorldGen) -> i32 {
 /// (`opuntia`), which changed what the generator puts on the sand: a stand's
 /// height, a growing pad on top of a tall one, and a stand on the savanna's
 /// sandy soil. The tropics and the north did not move, nor did the dry
-/// belt's third chunk -- the cacti are all that moved.
+/// belt's third chunk -- the cacti are all that moved. **And again for the
+/// prickly pear tree** (`opuntias`), which roots on the savanna's sandy soil
+/// as well as in the desert: the dry belt's two and the tropics' second, a
+/// savanna chunk, moved, and nothing else did.
 #[test]
 fn the_planet_moves_no_older_worlds_ground_in_any_zone() {
     let chunks = [(0, 0), (7, -11), (-300, 41)];
     let held: [(Scale, Zone, [u64; 3]); 9] = [
-        (Scale::Regional, Zone::Tropics, [0xf8a4df6958c42ada, 0x9110379792d68c83, 0xc9b8683a8d45b653]),
-        (Scale::Regional, Zone::DryBelt, [0x86a058edc5311601, 0x69e3fe00bd33fa75, 0x4161ccd3bfdd0c2c]),
+        (Scale::Regional, Zone::Tropics, [0xf8a4df6958c42ada, 0x20d0771f918af503, 0xc9b8683a8d45b653]),
+        (Scale::Regional, Zone::DryBelt, [0x9c86b906345ce50b, 0x5963cdb2e2032a89, 0x4161ccd3bfdd0c2c]),
         (Scale::Regional, Zone::North, [0x621a01cf5545fbb6, 0x09a4220881aa25cf, 0xee27ede8d6395d36]),
         (Scale::Earth, Zone::Tropics, [0xd4477c8368bdc438, 0xf855776ce6d63860, 0xd893f4a3f239c3c2]),
-        (Scale::Earth, Zone::DryBelt, [0x2ea6eb609c53891c, 0x867bb88394c571f5, 0x4899b650b6bea702]),
+        (Scale::Earth, Zone::DryBelt, [0xbb082ad4612a6d98, 0x867bb88394c571f5, 0x4899b650b6bea702]),
         (Scale::Earth, Zone::North, [0x0cfae14d90b3c74e, 0x0b68361f60349d98, 0x1ee51442aa16989c]),
         (Scale::Landforms, Zone::Tropics, [0x67602c29b4adf7a3, 0x551229b70fb7ac0e, 0x467bc5e6ddade0cc]),
-        (Scale::Landforms, Zone::DryBelt, [0xdbec8d9338d063c1, 0x46aa11c9448cd69a, 0x7178cd14c4e7b3d3]),
+        (Scale::Landforms, Zone::DryBelt, [0x1262bba11a8fb496, 0x7367ff8edc16bfee, 0x7178cd14c4e7b3d3]),
         (Scale::Landforms, Zone::North, [0x830e0244a5362c51, 0xd2a033d2f18928b1, 0xaaf356a944a4d5da]),
     ];
     // Every print that moved, all at once: a content change that moves

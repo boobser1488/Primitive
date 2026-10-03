@@ -464,6 +464,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("food/cloudberries.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cloudberries.png"))),
     ("food/prickly_pear.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/prickly_pear.png"))),
     ("food/roasted_pad.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/roasted_pad.png"))),
+    ("terrain/cactus_wood_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cactus_wood_side.png"))),
+    ("terrain/cactus_wood_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cactus_wood_top.png"))),
     ("plants/rosehip_bush.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/rosehip_bush.png"))),
     ("food/rosehips.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/rosehips.png"))),
     ("plants/yarrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/yarrow.png"))),

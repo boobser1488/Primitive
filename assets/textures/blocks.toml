@@ -344,6 +344,11 @@ cloudberry_bare = "plants/cloudberry_leaves.png"
 cloudberries = "food/cloudberries.png"
 prickly_pear = "food/prickly_pear.png"
 roasted_pad = "food/roasted_pad.png"
+# Cactus wood, and the prickly pear's limb and trunk in its bark: the
+# ribbed skeleton of an old opuntia (`opuntia`, "the tree").
+cactus_log = { top = "terrain/cactus_wood_top.png", bottom = "terrain/cactus_wood_top.png", side = "terrain/cactus_wood_side.png" }
+cactus_twig = "terrain/cactus_wood_side.png"
+cactus_bough = { top = "terrain/cactus_wood_top.png", bottom = "terrain/cactus_wood_top.png", side = "terrain/cactus_wood_side.png" }
 camelthorn = "plants/camelthorn.png"
 # Forest moss lies flat, and is the mossy stone's own moss (`EXTRA_TEXTURES`).
 forest_moss = "plants/moss_patch.png"

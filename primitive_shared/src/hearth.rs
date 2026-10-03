@@ -251,6 +251,12 @@ fn fuel_seconds_seasoned(block: BlockId) -> Option<f32> {
         // Cane is a stick with nothing inside it: the same heat, and gone in
         // half the time.
         crate::types::BLOCK_CANE => Some(12.0),
+        // **Cactus wood burns like kindling, a log's worth of it**: a porous
+        // lattice, all surface and no heart, so a log of it is gone in a
+        // third of a log's time -- the desert's fire for a meal, not for the
+        // night. The saxaul is the desert's night fuel; this is what lies
+        // about where there is no saxaul.
+        crate::types::BLOCK_CACTUS_LOG => Some(60.0),
         // **Tallow: the best fuel an animal gives.** Rendered fat burns
         // hot and long -- longer than the stick it would be smeared on
         // -- which is why the same lump makes two torches (see the
@@ -372,6 +378,8 @@ fn fuel_degrees_seasoned(block: BlockId) -> Option<f32> {
         crate::types::BLOCK_PINE_LOG | crate::types::BLOCK_PINE_PLANKS => Some(652.0),
         crate::types::BLOCK_WILLOW_LOG | crate::types::BLOCK_WILLOW_PLANKS => Some(560.0),
         crate::types::BLOCK_SAXAUL_LOG | crate::types::BLOCK_SAXAUL_PLANKS => Some(800.0),
+        // ...and cactus wood as a stick burns: a flare, hot as kindling.
+        crate::types::BLOCK_CACTUS_LOG => Some(800.0),
         // TerraFirmaCraft's peat exactly: the coolest real fuel, and the
         // longest. It is what makes a bog kiln a kiln -- enough for a pot,
         // never enough for an ingot.
