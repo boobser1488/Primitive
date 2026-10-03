@@ -63,6 +63,8 @@ pub mod soundscape;
 pub mod clip;
 #[cfg(test)]
 pub mod glitch;
+#[cfg(test)]
+pub mod scene;
 pub mod priority;
 pub mod watch;
 
@@ -104,6 +106,26 @@ pub struct Audio {
     /// never reached.
     #[cfg(test)]
     pub heard: std::sync::Mutex<Vec<Sfx>>,
+    /// ...and with how loud, from where and at what pitch, as the mixer
+    /// would have been handed it -- what `scene` renders a place from.
+    /// The listener is kept beside it, because a silent `Audio` has no
+    /// mixer to keep it and a sound placed in the world is placed against
+    /// it.
+    #[cfg(test)]
+    pub played: std::sync::Mutex<Vec<Played>>,
+    #[cfg(test)]
+    ears: std::sync::Mutex<(glam::DVec3, Vec3)>,
+}
+
+/// One effect as it would have reached the mixer. Test-only: see
+/// `Audio::played`.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub struct Played {
+    pub sfx: Sfx,
+    pub gain: f32,
+    pub pan: f32,
+    pub pitch: f32,
 }
 
 impl Audio {
@@ -132,6 +154,10 @@ impl Audio {
             device_name: "none".to_string(),
             #[cfg(test)]
             heard: Default::default(),
+            #[cfg(test)]
+            played: Default::default(),
+            #[cfg(test)]
+            ears: std::sync::Mutex::new((glam::DVec3::ZERO, Vec3::X)),
         }
     }
 
@@ -220,6 +246,10 @@ impl Audio {
             device_name,
             #[cfg(test)]
             heard: Default::default(),
+            #[cfg(test)]
+            played: Default::default(),
+            #[cfg(test)]
+            ears: std::sync::Mutex::new((glam::DVec3::ZERO, Vec3::X)),
         })
     }
 
@@ -285,6 +315,10 @@ impl Audio {
 
     /// Where the ears are. Called once a frame from the camera.
     pub fn set_listener(&self, position: glam::DVec3, right: Vec3) {
+        #[cfg(test)]
+        {
+            *self.ears.lock().unwrap_or_else(|e| e.into_inner()) = (position, right);
+        }
         if let Some(shared) = &self.shared {
             shared.set_listener(position, right);
         }
@@ -333,7 +367,10 @@ impl Audio {
     /// The same, with a gain and a playback-rate multiplier.
     pub fn play_flat(&self, sfx: Sfx, gain: f32, pitch: f32) {
         #[cfg(test)]
-        self.heard.lock().unwrap_or_else(|e| e.into_inner()).push(sfx);
+        {
+            self.heard.lock().unwrap_or_else(|e| e.into_inner()).push(sfx);
+            self.played.lock().unwrap_or_else(|e| e.into_inner()).push(Played { sfx, gain, pan: 0.0, pitch });
+        }
         self.voice(sfx, gain, 0.0, pitch);
     }
 
@@ -341,7 +378,19 @@ impl Audio {
     /// listener was last put -- see [`placement`].
     pub fn play_at(&self, sfx: Sfx, at: glam::DVec3, gain: f32, pitch: f32) {
         #[cfg(test)]
-        self.heard.lock().unwrap_or_else(|e| e.into_inner()).push(sfx);
+        {
+            self.heard.lock().unwrap_or_else(|e| e.into_inner()).push(sfx);
+            let (ear, right) = *self.ears.lock().unwrap_or_else(|e| e.into_inner());
+            let (distance_gain, pan) = placement((at - ear).as_vec3(), right);
+            if distance_gain > 0.0 {
+                self.played.lock().unwrap_or_else(|e| e.into_inner()).push(Played {
+                    sfx,
+                    gain: gain * distance_gain,
+                    pan,
+                    pitch,
+                });
+            }
+        }
         let Some(shared) = &self.shared else {
             return;
         };

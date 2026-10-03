@@ -179,6 +179,9 @@ mod rules_tests;
 #[cfg(test)]
 mod testworld_tests;
 
+#[cfg(test)]
+mod ambience_tests;
+
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
 
