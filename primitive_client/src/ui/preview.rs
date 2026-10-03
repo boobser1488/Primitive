@@ -429,6 +429,9 @@ impl Shot {
         Shot::ServerForm,
         Shot::ServerWindow,
         Shot::Connecting,
+        // Not in the unbranded build's editor: the screen is the authors'
+        // names, and that build has none (`brand`).
+        #[cfg(not(feature = "unbranded"))]
         Shot::Credits,
         Shot::Inventory,
         Shot::Chest,

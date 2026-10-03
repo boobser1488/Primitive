@@ -320,8 +320,9 @@ impl DebugStats {
 
     pub fn title(&self, info: &FrameInfo) -> String {
         format!(
-            "Primitive | {:.0} FPS | {:.1},{:.1},{:.1} | chunk {},{} | {} | {} chunks | \
+            "{} | {:.0} FPS | {:.1},{:.1},{:.1} | chunk {},{} | {} | {} chunks | \
              {} players | {} | sun {:.0}% | [{}]{} (F3 stats)",
+            crate::brand::NAME,
             self.fps(),
             info.position.x,
             info.position.y,

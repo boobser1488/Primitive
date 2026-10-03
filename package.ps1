@@ -1,7 +1,14 @@
 # Builds a release and lays out a folder ready to zip and hand to someone.
 #
 #   .\package.ps1                 -> dist\Primitive-1.0.0
-#   .\package.ps1 -Zip            -> also dist\Primitive-1.0.0.zip
+#   .\package.ps1 -Zip            -> also dist\primitive_win64.zip
+#   .\package.ps1 -Zip -Unbranded -> dist\VoxelGame-1.0.0, dist\voxel_game_win64.zip
+#
+# `-Unbranded` is the same game with no name and no authors on it: see
+# `Write-UnbrandedDocuments` below for what its folder carries, and
+# `primitive_client/src/brand.rs` for what the feature changes inside the
+# game. `-SkipBuild` lays the folder out from binaries already built, which
+# is how the layout is checked without the half hour a release build takes.
 #
 # What ends up in there is deliberate. The two binaries (the client
 # carries its own assets), the player's guide, and the plugins folder -- and *no* settings files. Both binaries
@@ -12,67 +19,199 @@
 
 param(
     [switch]$Zip,
+    [switch]$Unbranded,
+    [switch]$SkipBuild,
     [string]$OutDir = "dist"
 )
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 
+# ---- the unbranded build's papers ------------------------------------------
+#
+# What the folder of the build with no name on it carries instead of the
+# normal five documents, and why each differs:
+#
+# * `LICENSE-APACHE` as it is: the licence's own text, which names nobody.
+# * **Not `LICENSE`, `NOTICE` or `LICENSE-ASSETS`.** All three name the game
+#   and its author -- that is what they are for -- and this build is the one
+#   asked for without either. A `NOTICE` of its own instead, naming only the
+#   work of others the game is built from.
+# * `GUIDE.md` with the name taken out: "Primitive" becomes "Voxel Game",
+#   the executables are called by their shipped names, and the part about
+#   building from source goes, because the source is the one place the name
+#   cannot be taken out of.
+# * The plugins with their `author` lines dropped and the name replaced in
+#   what they say to a player ("Welcome to ...!").
+#
+# Then everything written is read back, and a leftover "primitive" in any of
+# it, or an author's name in an executable, stops the script. That check is
+# the only thing that will notice when GUIDE grows a new mention of the name
+# that none of the rules below knows about.
+#
+# Cyrillic is written as `\u` escapes, for the reason the GUIDE note further
+# down gives: PowerShell 5.1 reads this file as the system codepage.
+
+function Read-Utf8([string]$path) {
+    [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+}
+
+function Write-Utf8([string]$path, [string]$text) {
+    [System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-UnbrandedGuide([string]$text) {
+    # The "or build it from source" part of the installation section: a
+    # heading, a line linking rustup, a cargo command and a warning, up to
+    # the rule that ends the section.
+    $text = [regex]::Replace($text, '(?ms)^### [^\r\n]*\r?\n\r?\n[^\r\n]*\(https://rustup\.rs\).*?(?=^---)', '')
+    # "```cargo run -p primitive_server```, or primitive_server.exe from the
+    # archive" -> "Run voxel_game_server.exe from the archive".
+    $run = [regex]::Unescape('\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 ')
+    $text = [regex]::Replace($text, '(?m)^```bash\r?\ncargo run --release -p primitive_server\r?\n```\r?\n\r?\n[^`\r\n]*', $run)
+    # The other commands are the client's own switches.
+    $text = $text.Replace('cargo run --release -p primitive_client -- ', 'voxel_game.exe ')
+    $text = $text.Replace('primitive_client.exe', 'voxel_game.exe')
+    $text = $text.Replace('primitive_server.exe', 'voxel_game_server.exe')
+    $text = $text.Replace('primitive_ui_editor.exe', 'voxel_game_ui_editor.exe')
+    $text.Replace('Primitive', 'Voxel Game')
+}
+
+function Write-UnbrandedDocuments([string]$target) {
+    Copy-Item (Join-Path $root "LICENSE-APACHE") $target
+    Write-Utf8 (Join-Path $target "GUIDE.md") (Get-UnbrandedGuide (Read-Utf8 (Join-Path $root "GUIDE.md")))
+
+    # Third parties only. The Rust crates' own licence texts are not in the
+    # normal release either -- said here rather than pretended otherwise.
+    $notice = @(
+        "Voxel Game",
+        "",
+        "This program is built from the work of others, under their licences:",
+        "",
+        "* Rust crates from crates.io -- among them wgpu, winit, tokio, serde,",
+        "  image, cpal and lewton -- each under its own licence, most of them",
+        "  MIT or Apache-2.0. Their licence texts are not included in this",
+        "  archive; each is published with its crate on crates.io.",
+        "* The server's scripting engine, Rhai (MIT or Apache-2.0).",
+        "* Sound recordings released under Creative Commons Zero (CC0).",
+        "* The Android package also contains Google's GameActivity,",
+        "  Copyright 2022 The Android Open Source Project, under the",
+        "  Apache License 2.0, unmodified.",
+        "",
+        "The text of the Apache License 2.0 is in LICENSE-APACHE.",
+        ""
+    ) -join "`r`n"
+    Write-Utf8 (Join-Path $target "NOTICE") $notice
+
+    foreach ($file in Get-ChildItem -Recurse -File (Join-Path $target "plugins")) {
+        $text = Read-Utf8 $file.FullName
+        if ($file.Name -eq "plugin.toml") {
+            # Optional (plugins/README.md says so), and it names the author.
+            $text = [regex]::Replace($text, '(?m)^\s*author\s*=.*\r?\n', '')
+        }
+        Write-Utf8 $file.FullName ([regex]::Replace($text, '(?i)\bprimitive\b', 'Voxel Game'))
+    }
+
+    # Read it all back.
+    foreach ($file in Get-ChildItem -Recurse -File $target | Where-Object { $_.Extension -ne ".exe" }) {
+        $text = Read-Utf8 $file.FullName
+        foreach ($word in @("primitive", "NYukichi", "Floyd", "github.com")) {
+            if ($text.IndexOf($word, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "$($file.FullName) still says '$word' -- the unbranded rules in package.ps1 need another one"
+            }
+        }
+    }
+    # The credits table is empty in this build (`brand::CREDITS`), so no
+    # author's name is in an executable either -- unless it was built
+    # without the feature, which is what this catches.
+    foreach ($exe in Get-ChildItem -File $target -Filter *.exe) {
+        $bytes = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exe.FullName))
+        foreach ($word in @("NYukichi", "George Perry Floyd")) {
+            if ($bytes.Contains($word)) { throw "$($exe.Name) contains '$word': was it built without --features unbranded?" }
+        }
+    }
+}
+
 $version = (Select-String -Path (Join-Path $root "Cargo.toml") -Pattern '^version\s*=\s*"(.+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
-$name = "Primitive-$version"
+$name = if ($Unbranded) { "VoxelGame-$version" } else { "Primitive-$version" }
 $target = Join-Path $root (Join-Path $OutDir $name)
 
-Write-Host "building $name (release)" -ForegroundColor Cyan
-Push-Location $root
-try {
-    # `$ErrorActionPreference = "Stop"` turns anything a native command
-    # writes to stderr into a terminating error -- and cargo writes its
-    # entire progress log there, so a perfectly successful build would
-    # abort this script. The exit code is the only honest signal, so
-    # relax the preference around the call and check that instead.
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
+# **The unbranded build has a target directory of its own.** It is the same
+# crates with one feature more, and cargo keys its cache on features: built
+# into `target`, it would rebuild the whole game with the feature, and the
+# next normal release would rebuild it all again without. Two directories,
+# each warm for its own build; `target-*` is already ignored by git.
+$targetDir = if ($Unbranded) { Join-Path $root "target-unbranded" } else { Join-Path $root "target" }
+# An array, so that "no features" is no argument at all rather than an
+# empty string cargo would refuse.
+$features = if ($Unbranded) { @("--features", "unbranded") } else { @() }
 
-    # Two invocations, deliberately, not one `--workspace`.
-    #
-    # Cargo unifies features across a single build. The server binary
-    # wants its `plugins` feature; the client asks for the server with
-    # `default-features = false` precisely so the scripting engine is not
-    # in the game. Build both at once and the union wins: the client
-    # links a plugins-enabled server and ships rhai after all -- about
-    # two megabytes of scripting engine, and a guarantee in the docs that
-    # quietly stopped being true. Separate invocations resolve features
-    # separately.
-    cargo build --release -p primitive_client
-    $clientCode = $LASTEXITCODE
-    cargo build --release -p primitive_server
-    $serverCode = $LASTEXITCODE
-    # **The interface editor ships beside the game**, as a program of its
-    # own: the owner opens it by double-clicking it in this folder, and it
-    # edits the sheet the game beside it reads. Built without the game's
-    # fat LTO -- a tool gains nothing from minutes of linking, and its own
-    # invocation keeps it out of the client's feature resolution.
-    $env:CARGO_PROFILE_RELEASE_LTO = "off"
-    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
-    cargo build --release -p primitive_ui_editor
-    $editorCode = $LASTEXITCODE
-    Remove-Item Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+if (-not $SkipBuild) {
+    Write-Host "building $name (release)" -ForegroundColor Cyan
+    Push-Location $root
+    $savedTargetDir = $env:CARGO_TARGET_DIR
+    if ($Unbranded) { $env:CARGO_TARGET_DIR = $targetDir }
+    try {
+        # `$ErrorActionPreference = "Stop"` turns anything a native command
+        # writes to stderr into a terminating error -- and cargo writes its
+        # entire progress log there, so a perfectly successful build would
+        # abort this script. The exit code is the only honest signal, so
+        # relax the preference around the call and check that instead.
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
 
-    $ErrorActionPreference = $previous
-    if ($clientCode -ne 0) { throw "building the client failed (exit $clientCode)" }
-    if ($serverCode -ne 0) { throw "building the server failed (exit $serverCode)" }
-    if ($editorCode -ne 0) { throw "building the interface editor failed (exit $editorCode)" }
-} finally {
-    Pop-Location
+        # Two invocations, deliberately, not one `--workspace`.
+        #
+        # Cargo unifies features across a single build. The server binary
+        # wants its `plugins` feature; the client asks for the server with
+        # `default-features = false` precisely so the scripting engine is not
+        # in the game. Build both at once and the union wins: the client
+        # links a plugins-enabled server and ships rhai after all -- about
+        # two megabytes of scripting engine, and a guarantee in the docs that
+        # quietly stopped being true. Separate invocations resolve features
+        # separately.
+        cargo build --release -p primitive_client @features
+        $clientCode = $LASTEXITCODE
+        cargo build --release -p primitive_server @features
+        $serverCode = $LASTEXITCODE
+        # **The interface editor ships beside the game**, as a program of its
+        # own: the owner opens it by double-clicking it in this folder, and it
+        # edits the sheet the game beside it reads. Built without the game's
+        # fat LTO -- a tool gains nothing from minutes of linking, and its own
+        # invocation keeps it out of the client's feature resolution.
+        $env:CARGO_PROFILE_RELEASE_LTO = "off"
+        $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+        cargo build --release -p primitive_ui_editor @features
+        $editorCode = $LASTEXITCODE
+        Remove-Item Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+
+        $ErrorActionPreference = $previous
+        if ($clientCode -ne 0) { throw "building the client failed (exit $clientCode)" }
+        if ($serverCode -ne 0) { throw "building the server failed (exit $serverCode)" }
+        if ($editorCode -ne 0) { throw "building the interface editor failed (exit $editorCode)" }
+    } finally {
+        if ($Unbranded) { $env:CARGO_TARGET_DIR = $savedTargetDir }
+        Pop-Location
+    }
 }
 
 if (Test-Path $target) { Remove-Item -Recurse -Force $target }
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 
-$release = Join-Path $root "target\release"
-foreach ($exe in @("primitive_client.exe", "primitive_server.exe", "primitive_ui_editor.exe")) {
-    Copy-Item (Join-Path $release $exe) $target
+$release = Join-Path $targetDir "release"
+# Built name -> shipped name. The unbranded build renames the files as well:
+# an executable called `primitive_client.exe` is the title on the outside of
+# the box. Nothing finds these by name -- the client runs its server
+# in-process, and every settings file sits beside whichever exe was started
+# -- so the rename costs nothing when the game runs.
+$exes = [ordered]@{
+    "primitive_client.exe"    = $(if ($Unbranded) { "voxel_game.exe" } else { "primitive_client.exe" })
+    "primitive_server.exe"    = $(if ($Unbranded) { "voxel_game_server.exe" } else { "primitive_server.exe" })
+    "primitive_ui_editor.exe" = $(if ($Unbranded) { "voxel_game_ui_editor.exe" } else { "primitive_ui_editor.exe" })
+}
+foreach ($exe in $exes.Keys) {
+    Copy-Item (Join-Path $release $exe) (Join-Path $target $exes[$exe])
 }
 
 # **No `assets` folder.** Every file in it -- 424 pictures, 412
@@ -102,8 +241,12 @@ Copy-Item -Recurse (Join-Path $root "plugins") (Join-Path $target "plugins")
 # system codepage, so a Cyrillic literal here arrives mangled -- and a
 # non-ASCII name inside a zip is a portability hazard besides. The
 # document itself is still in Russian.
-foreach ($doc in @("GUIDE.md", "LICENSE", "LICENSE-APACHE", "LICENSE-ASSETS", "NOTICE")) {
-    Copy-Item (Join-Path $root $doc) $target
+if ($Unbranded) {
+    Write-UnbrandedDocuments $target
+} else {
+    foreach ($doc in @("GUIDE.md", "LICENSE", "LICENSE-APACHE", "LICENSE-ASSETS", "NOTICE")) {
+        Copy-Item (Join-Path $root $doc) $target
+    }
 }
 
 $size = "{0:N1}" -f ((Get-ChildItem -Recurse $target | Measure-Object -Property Length -Sum).Sum / 1MB)
@@ -114,7 +257,8 @@ if ($Zip) {
     # link to and download, and a name that changes every release breaks
     # every link to it. The version is inside, in the folder name and in
     # the game's own menu.
-    $archive = Join-Path (Split-Path $target) "primitive_win64.zip"
+    $zipName = if ($Unbranded) { "voxel_game_win64.zip" } else { "primitive_win64.zip" }
+    $archive = Join-Path (Split-Path $target) $zipName
     if (Test-Path $archive) { Remove-Item -Force $archive }
     # The folder goes in with it, so extracting does not scatter eight
     # files into whatever directory the user happened to be in.

@@ -71,8 +71,13 @@ pub mod editor_api {
     pub use crate::ui::preview;
     pub use crate::ui::style;
     pub use crate::ui::widgets::{Layout, Rect, FINGER};
+    // The editor's window says the game's name, which is the build's.
+    pub use crate::brand;
 }
 
+// What the game calls itself; `--features unbranded` is a build that
+// calls itself something else. See the module.
+pub mod brand;
 mod crash;
 mod embedded;
 mod settings;
@@ -335,6 +340,16 @@ const MAX_REQUEST_BATCH: usize = 512;
 const RAIN_WIND_SPEED: f32 = 12.0;
 /// Shown on the main menu and in the window title.
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+
+/// The window's title while it opens: the game's name (`brand`).
+fn window_title() -> String {
+    brand::NAME.to_string()
+}
+
+/// The window's title on the menus: the name and the version.
+fn window_title_with_version() -> String {
+    format!("{} {VERSION}", brand::NAME)
+}
 
 /// The counts `PRIMITIVE_MSAA_SWEEP` walks. Every step the settings row
 /// offers, in the row's own order, so a sweep exercises exactly the
@@ -641,7 +656,7 @@ fn run(
     // winit costs.
     use platform::Window as _;
     let (mut app, window) = platform::backend::App::new(&platform::WindowConfig {
-        title: "Primitive".to_string(),
+        title: window_title(),
         width: settings.window_width,
         height: settings.window_height,
         fullscreen: settings.fullscreen,
@@ -2543,7 +2558,7 @@ fn run(
                         }
 
                         if !menu_title_set {
-                            window.set_title(&format!("Primitive {VERSION}"));
+                            window.set_title(&window_title_with_version());
                             menu_title_set = true;
                         }
 

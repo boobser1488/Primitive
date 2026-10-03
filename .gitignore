@@ -22,6 +22,8 @@ servers.toml
 # change the identity of every installed build -- see package-android.sh.
 # Never committed: a key in a repository is a key everyone has.
 android-debug.keystore
+# ...and the unbranded build's, which signs as "Voxel Game Debug".
+android-debug-unbranded.keystore
 
 # Frames written by the diagnostic hooks.
 #

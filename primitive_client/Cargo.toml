@@ -39,6 +39,20 @@ name = "primitive"
 path = "src/lib.rs"
 crate-type = ["lib", "cdylib"]
 
+[features]
+# **A build with no name on it**: "Voxel Game" wherever the game would
+# say "Primitive", and no credits screen. The owner asked for a copy to
+# hand out without the authors or the title in it; everything the player
+# reads of either goes through `brand`, so this is the one switch. Off by
+# default -- the game is Primitive -- and built into its own target
+# directory by `package.ps1 -Unbranded` / `package-android.sh --unbranded`
+# so switching between the two does not rebuild the other from scratch.
+#
+# Forwarded to the server because the in-process server names a
+# singleplayer world's server, and a standalone one its own default
+# `server_name` -- one feature, so the two cannot be built disagreeing.
+unbranded = ["primitive_server/unbranded"]
+
 [dependencies]
 primitive_shared = { path = "../primitive_shared" }
 # Singleplayer runs the real server in-process. `default-features =
