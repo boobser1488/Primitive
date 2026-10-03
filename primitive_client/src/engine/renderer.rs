@@ -427,6 +427,8 @@ struct LookPipelines {
     transparent_pipeline: wgpu::RenderPipeline,
     crack_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
+    /// The cut-out drawn in two goes inside `opt::cutout_prepass`'s line.
+    cutout_prepass: CutoutPrepass,
     item_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     sky_offscreen_pipeline: wgpu::RenderPipeline,
@@ -698,6 +700,8 @@ impl LookPipelines {
             multiview: None,
         });
 
+        let cutout_prepass = CutoutPrepass::new(device, &chunk_shader, chunk_pipeline_layout, config.format, multisample);
+
         // Dropped items. The cutout entry point, because a sprite is
         // mostly empty and the empty part has to be discarded; both
         // sides, because a plate one texel thick is seen from either.
@@ -868,11 +872,87 @@ impl LookPipelines {
             transparent_pipeline,
             crack_pipeline,
             cutout_pipeline,
+            cutout_prepass,
             item_pipeline,
             sky_pipeline,
             sky_offscreen_pipeline,
             actor_pipeline,
             hand_pipeline,
+        }
+    }
+}
+
+/// The cut-out geometry drawn in two goes: its depth, alpha-tested, and
+/// then its colour only where that depth is. See `opt::cutout_prepass`.
+///
+/// **Why the colour draw still discards.** It runs with depth writes off,
+/// and a shader that discards but writes no depth keeps the early depth
+/// test -- it is the *write* a discard makes late, not the test. So the
+/// discard costs nothing here and keeps one case honest: a hole in a leaf
+/// lying exactly at the depth of what shows through it (litter on the
+/// ground it lies on) would otherwise pass `LessEqual` and paint the hole
+/// in the texel's own colour.
+pub(crate) struct CutoutPrepass {
+    /// `fs_cutout_depth`: writes depth, no colour.
+    pub depth: wgpu::RenderPipeline,
+    /// `fs_cutout` over it: `LessEqual`, no depth write.
+    pub shade: wgpu::RenderPipeline,
+}
+
+impl CutoutPrepass {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+        multisample: wgpu::MultisampleState,
+    ) -> Self {
+        let make = |label: &str, entry: &str, write_mask: wgpu::ColorWrites, write: bool, compare| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: "vs_main",
+                    buffers: &[Vertex::layout(), Vertex::instance_layout()],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: entry,
+                    // A colour target even for the depth draw: a pipeline
+                    // with none is refused against a pass that has one (see
+                    // the rejected solid prepass in `render`). It writes
+                    // nothing through it.
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    // Both sides, as the one-draw cut-out: see `cutout_pipeline`.
+                    cull_mode: None,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format(),
+                    depth_write_enabled: write,
+                    depth_compare: compare,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample,
+                multiview: None,
+            })
+        };
+        Self {
+            depth: make("cutout depth prepass", "fs_cutout_depth", wgpu::ColorWrites::empty(), true, wgpu::CompareFunction::Less),
+            shade: make("cutout over its depth", "fs_cutout", wgpu::ColorWrites::ALL, false, wgpu::CompareFunction::LessEqual),
         }
     }
 }
@@ -1325,6 +1405,8 @@ pub struct GraphicsState {
     chunk_pipeline: wgpu::RenderPipeline,
     /// Leaves: the only geometry whose shader may `discard`.
     cutout_pipeline: wgpu::RenderPipeline,
+    /// The same, in two goes, inside `opt::cutout_prepass`'s line.
+    cutout_prepass: CutoutPrepass,
     /// Dropped items, which are sprites with a thickness rather than
     /// cubes. Same shading as the terrain, different vertex format --
     /// see `engine::item_model`.
@@ -2383,6 +2465,13 @@ impl GraphicsState {
         // multisampling as it is: a discarded fragment covers none of
         // its samples.
         //
+        // **Measured again at ULTRA's eight samples** (the owner's wood,
+        // GTX 1050 Ti, 1920x1080): with the cut made by coverage -- the
+        // shader's alpha exactly nought or one, so the hole is just as hard
+        // -- the cut-out stage took 6.40 ms against the discard's 6.13. It
+        // was meant to give the GPU back its early depth test; it gave
+        // nothing. See the cut-out pass in `render`.
+        //
         // **And it would buy almost nothing, which is now measured rather
         // than argued.** Coverage-to-alpha is a trade against the samples,
         // and the cut-out pass barely notices them: world `night` at noon,
@@ -2452,6 +2541,7 @@ impl GraphicsState {
             transparent_pipeline,
             crack_pipeline,
             cutout_pipeline,
+            cutout_prepass,
             item_pipeline,
             sky_pipeline,
             sky_offscreen_pipeline,
@@ -2625,6 +2715,7 @@ impl GraphicsState {
             resolution_setting,
             chunk_pipeline,
             cutout_pipeline,
+            cutout_prepass,
             item_pipeline,
             sky_pipeline,
             chunk_offsets,
@@ -2973,6 +3064,7 @@ impl GraphicsState {
         self.transparent_pipeline = look.transparent_pipeline;
         self.crack_pipeline = look.crack_pipeline;
         self.cutout_pipeline = look.cutout_pipeline;
+        self.cutout_prepass = look.cutout_prepass;
         self.item_pipeline = look.item_pipeline;
         self.sky_pipeline = look.sky_pipeline;
         self.sky_offscreen_pipeline = look.sky_offscreen_pipeline;
@@ -4126,6 +4218,10 @@ impl GraphicsState {
             let shadowed = self.shadows.as_ref().filter(|_| light.is_some() || lamps_lit);
             let solid_pipeline = shadowed.map_or(&self.chunk_pipeline, |map| &map.solid);
             let cutout_pipeline = shadowed.map_or(&self.cutout_pipeline, |map| &map.cutout);
+            // The cut-out in two goes, near: see `opt::cutout_prepass`. The
+            // depth draw reads no shadow, so it is the plain one either way;
+            // the shading draw is the shadowed one when the frame is.
+            let cutout_shade_pipeline = shadowed.map_or(&self.cutout_prepass.shade, |map| &map.cutout_shade);
             let shadow_group = shadowed.map(|map| &map.bind_group);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main pass"),
@@ -4301,6 +4397,10 @@ impl GraphicsState {
             // is where the reasoning lives. Taken here because the cut-out
             // sub-draws are listed here.
             let sprite_limit = (params.view_distance * params.detail_distance).powi(2);
+            // Inside this, the cut-out goes through the depth prepass; in
+            // flat blocks squared, like `sprite_limit`. See the cut-out pass.
+            let prepass_limit = (crate::engine::opt::cutout_prepass(0).max(0) as f32 * 16.0).powi(2);
+            let mut prepass_draws = 0u32;
             // **The cut-out and water passes are one call each as well**,
             // listed after the solid sub-draws in the same buffer. They were
             // a `draw_indexed` a chunk, and at a render distance of
@@ -4346,6 +4446,11 @@ impl GraphicsState {
                     );
                     if !range.is_empty() {
                         cutout_indices_sent += range.end - range.start;
+                        // Near to far, so the prepass chunks are the first
+                        // run of the list and one count says where it ends.
+                        if *distance <= prepass_limit {
+                            prepass_draws += 1;
+                        }
                         let range = mesh.indices(range.start, range.end);
                         self.indirect_scratch.push(IndirectDraw {
                             index_count: range.end - range.start,
@@ -4506,39 +4611,115 @@ impl GraphicsState {
             // every one of them a second time. The order is already right:
             // the solid terrain has written its depth above, and the cut-out
             // sub-draws are listed near to far.
+            //
+            // **Inside `opt::cutout_prepass`'s line, in two goes.** The
+            // discard costs this pass its early depth *write*: a leaf face
+            // behind the nearest one is shaded whenever it is drawn first,
+            // and inside a crown -- faces in every cell, drawn in the
+            // mesher's order rather than the eye's -- that is most of them.
+            // So the near cut-out lays its depth down alone, alpha-tested
+            // (`CutoutPrepass::depth`), and is then shaded where its depth
+            // is (`LessEqual`, no write): once a pixel. The triangles are
+            // sent twice, which is why it has a line; the far canopy is
+            // small and already fails the depth test.
+            //
+            // **Off by default, because on a desktop it buys nothing, and
+            // that is measured.** The owner's wood at ULTRA (1920x1080, MSAA
+            // 8, soft shadows, GTX 1050 Ti, the GPU otherwise idle), the
+            // cut-out stage with the line at 0 / 3 / 6 / everywhere: 5.91 /
+            // 5.77 / 5.91 / 6.38 ms; at LOW 1.59 against 1.55. The prepass
+            // does what it says -- on a 33-chunk oak wood offline it takes
+            // the fragments the cut-out shades from 1.34 a pixel to 0.51 from
+            // the floor and from 4.74 to 0.85 from over the crowns
+            // (`draw_scene`'s overdraw line) -- and the pass does not get
+            // cheaper, so near-leaf shading is not what it waits on. Kept as a
+            // switch for the device it was really written for: a tile-based
+            // GPU, where an alpha test is what turns off the hardware's own
+            // hidden-surface removal, and which a desktop cannot stand in for.
+            //
+            // **Two other ways to cheapen the near leaf fragment lost the same
+            // way**, on the same seat: four shadow taps instead of eight on
+            // the cut-out, 5.93 ms, and one, 6.26, against 6.13; and the cut
+            // made by alpha-to-coverage instead of `discard` (alpha exactly
+            // nought or one, so the same hard hole), 6.40. Both were taken out.
+            // What does move the pass is what it is sent: the stones' second
+            // band (`relief_chunks` 8 to 4) 6.10 to 5.34, MSAA 8 to 4 6.10 to
+            // 5.72 -- settings, the player's to give up.
             let mut bound_cutout = false;
-            if cutout_draws > 0 {
-                pass.set_pipeline(cutout_pipeline);
-                pass.set_bind_group(0, &self.globals_bind_group, &[]);
-                pass.set_bind_group(1, &self.texture_bind_group, &[]);
-                if let Some(group) = shadow_group {
+            fn bind_terrain<'a>(
+                pass: &mut wgpu::RenderPass<'a>,
+                (globals, textures): (&'a wgpu::BindGroup, &'a wgpu::BindGroup),
+                shadow: Option<&'a wgpu::BindGroup>,
+            ) {
+                pass.set_bind_group(0, globals, &[]);
+                pass.set_bind_group(1, textures, &[]);
+                if let Some(group) = shadow {
                     pass.set_bind_group(2, group, &[]);
                 }
-                bound_cutout = true;
-                pass.multi_draw_indexed_indirect(&self.indirect, cutout_at, cutout_draws);
-                draw_calls += 1;
             }
-            for (slot, (distance, _, mesh)) in draw_order.iter().enumerate().filter(|_| !self.multi_draw) {
-                let range = cutout_range(
-                    (mesh.solid_indices, mesh.leaf_end, mesh.sprite_end),
-                    mesh.leaves_solid,
-                    *distance <= sprite_limit,
-                );
-                if range.is_empty() {
-                    continue; // nothing cut out in this chunk
+            let terrain_groups = (&self.globals_bind_group, &self.texture_bind_group);
+            if cutout_draws > 0 {
+                let near = prepass_draws.min(cutout_draws);
+                if near > 0 {
+                    pass.set_pipeline(&self.cutout_prepass.depth);
+                    bind_terrain(&mut pass, terrain_groups, None);
+                    pass.multi_draw_indexed_indirect(&self.indirect, cutout_at, near);
+                    pass.set_pipeline(cutout_shade_pipeline);
+                    bind_terrain(&mut pass, terrain_groups, shadow_group);
+                    pass.multi_draw_indexed_indirect(&self.indirect, cutout_at, near);
+                    draw_calls += 2;
                 }
-                if !bound_cutout {
-                    pass.set_pipeline(cutout_pipeline);
-                    pass.set_bind_group(0, &self.globals_bind_group, &[]);
-                    pass.set_bind_group(1, &self.texture_bind_group, &[]);
-                    if let Some(group) = shadow_group {
-                        pass.set_bind_group(2, group, &[]);
+                pass.set_pipeline(cutout_pipeline);
+                bind_terrain(&mut pass, terrain_groups, shadow_group);
+                bound_cutout = true;
+                if near < cutout_draws {
+                    pass.multi_draw_indexed_indirect(&self.indirect, cutout_at + u64::from(near) * sub_draw, cutout_draws - near);
+                    draw_calls += 1;
+                }
+            }
+            if !self.multi_draw {
+                // One draw a chunk: the near ones twice over first, then
+                // the rest the one-draw way, as the list above does.
+                let ranges: Vec<(usize, bool, std::ops::Range<u32>, i32)> = draw_order
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(slot, (distance, _, mesh))| {
+                        let range = cutout_range(
+                            (mesh.solid_indices, mesh.leaf_end, mesh.sprite_end),
+                            mesh.leaves_solid,
+                            *distance <= sprite_limit,
+                        );
+                        (!range.is_empty()).then(|| {
+                            (slot, *distance <= prepass_limit, mesh.indices(range.start, range.end), mesh.base_vertex())
+                        })
+                    })
+                    .collect();
+                for (_, _, range, _) in &ranges {
+                    cutout_indices_sent += range.end - range.start;
+                }
+                let near: Vec<_> = ranges.iter().filter(|r| r.1).collect();
+                if !near.is_empty() {
+                    for (pipeline, shadow) in [(&self.cutout_prepass.depth, None), (cutout_shade_pipeline, shadow_group)] {
+                        pass.set_pipeline(pipeline);
+                        bind_terrain(&mut pass, terrain_groups, shadow);
+                        for (slot, _, range, base) in &near {
+                            pass.draw_indexed(range.clone(), *base, instance(*slot));
+                            draw_calls += 1;
+                        }
                     }
+                }
+                for (slot, _, range, base) in ranges.iter().filter(|r| !r.1) {
+                    if !bound_cutout {
+                        pass.set_pipeline(cutout_pipeline);
+                        bind_terrain(&mut pass, terrain_groups, shadow_group);
+                        bound_cutout = true;
+                    }
+                    pass.draw_indexed(range.clone(), *base, instance(*slot));
+                    draw_calls += 1;
+                }
+                if !near.is_empty() {
                     bound_cutout = true;
                 }
-                cutout_indices_sent += range.end - range.start;
-                pass.draw_indexed(mesh.indices(range.start, range.end), mesh.base_vertex(), instance(slot));
-                draw_calls += 1;
             }
 
             mark(&mut pass, 1); // leaves and sprites, the cutout passes
@@ -16594,6 +16775,12 @@ pub(crate) mod offscreen_repro {
         )
     }
 
+    thread_local! {
+        /// `DRAW_SCENE_CUTOUT_PREPASS` for a test, which cannot set the
+        /// environment without racing every other test in the binary.
+        pub(crate) static CUTOUT_PREPASS_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// The same frame, with the four things a *tool* has to be able to
     /// change: how big it is, what hour it is, how far the fog is held
     /// back, and -- the one that matters -- **which terrain shader is
@@ -16937,6 +17124,14 @@ pub(crate) mod offscreen_repro {
             chunk_pipeline("fs_cutout", wgpu::BlendState::REPLACE, None, true);
         let blended_pipeline =
             chunk_pipeline("fs_cutout", wgpu::BlendState::ALPHA_BLENDING, None, false);
+        // `DRAW_SCENE_CUTOUT_PREPASS=1` draws the whole cut-out the way
+        // `render` draws it inside `opt::cutout_prepass`'s line: its depth,
+        // then its colour over it. The picture and the timing below both.
+        let prepass = CUTOUT_PREPASS_HERE.with(std::cell::Cell::get)
+            || std::env::var("DRAW_SCENE_CUTOUT_PREPASS").is_ok_and(|v| v.trim() == "1");
+        let cutout_prepass = CutoutPrepass::new(device, &chunk_shader, &chunk_layout, format, multisample);
+        let cutout_pipelines: Vec<&wgpu::RenderPipeline> =
+            if prepass { vec![&cutout_prepass.depth, &cutout_prepass.shade] } else { vec![&cutout_pipeline] };
 
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("menu backdrop sky layout"),
@@ -17146,11 +17341,13 @@ pub(crate) mod offscreen_repro {
                     pass.draw(0..3, 0..1);
                     continue;
                 }
-                pass.set_pipeline(match stage {
-                    0 => &solid_pipeline,
-                    2 => &cutout_pipeline,
-                    _ => &blended_pipeline,
-                });
+                let pipelines: Vec<&wgpu::RenderPipeline> = match stage {
+                    0 => vec![&solid_pipeline],
+                    2 => cutout_pipelines.clone(),
+                    _ => vec![&blended_pipeline],
+                };
+                for pipeline in pipelines {
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &globals_bind, &[]);
                 pass.set_bind_group(1, &texture_bind, &[]);
                 // **Near to far for everything that writes depth, far
@@ -17183,6 +17380,7 @@ pub(crate) mod offscreen_repro {
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(range, 0, 0..1);
                 }
+                }
             }
         }
 
@@ -17204,7 +17402,33 @@ pub(crate) mod offscreen_repro {
             order.sort_by(|a, b| a.distance_squared.total_cmp(&b.distance_squared));
             let mut times = [Vec::new(), Vec::new()];
             let mut triangles = [0u32; 2];
-            for _ in 0..repeats {
+            // **How many fragments the cut-out shades a pixel**, where the
+            // adapter can say: a pipeline-statistics query round the cut-out
+            // stage counts fragment shader invocations, which is the
+            // overdraw the discard makes -- every layer of leaf the depth
+            // test let through because the nearer one had not been drawn yet.
+            let statistics = device.features().contains(wgpu::Features::PIPELINE_STATISTICS_QUERY).then(|| {
+                let set = device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("cut-out fragments"),
+                    ty: wgpu::QueryType::PipelineStatistics(wgpu::PipelineStatisticsTypes::FRAGMENT_SHADER_INVOCATIONS),
+                    count: 2,
+                });
+                let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cut-out fragments resolve"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                });
+                let read = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cut-out fragments read"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                (set, resolve, read)
+            });
+            let mut fragments: Option<[u64; 2]> = None;
+            for round in 0..repeats {
                 for (slot, stage) in [0u32, 2].into_iter().enumerate() {
                     let load_colour = if stage == 0 {
                         wgpu::LoadOp::Clear(wgpu::Color::BLACK)
@@ -17230,25 +17454,63 @@ pub(crate) mod offscreen_repro {
                             timestamp_writes: None,
                             occlusion_query_set: None,
                         });
-                        pass.set_pipeline(if stage == 0 { &solid_pipeline } else { &cutout_pipeline });
-                        pass.set_bind_group(0, &globals_bind, &[]);
-                        pass.set_bind_group(1, &texture_bind, &[]);
-                        for &mesh in &order {
-                            let range = stage_range(mesh, stage);
-                            if range.is_empty() {
-                                continue;
+                        let counted = stage == 2 && round == 0;
+                        let pipelines: Vec<&wgpu::RenderPipeline> =
+                            if stage == 0 { vec![&solid_pipeline] } else { cutout_pipelines.clone() };
+                        for (index, pipeline) in pipelines.into_iter().enumerate() {
+                            if let (true, Some((set, _, _))) = (counted, &statistics) {
+                                pass.begin_pipeline_statistics_query(set, index as u32);
                             }
-                            triangles[slot] += (range.end - range.start) / 3;
-                            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                            pass.set_vertex_buffer(1, mesh.instance.slice(..));
-                            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                            pass.draw_indexed(range, 0, 0..1);
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, &globals_bind, &[]);
+                            pass.set_bind_group(1, &texture_bind, &[]);
+                            for &mesh in &order {
+                                let range = stage_range(mesh, stage);
+                                if range.is_empty() {
+                                    continue;
+                                }
+                                triangles[slot] += (range.end - range.start) / 3;
+                                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                                pass.set_vertex_buffer(1, mesh.instance.slice(..));
+                                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                                pass.draw_indexed(range, 0, 0..1);
+                            }
+                            if let (true, Some(_)) = (counted, &statistics) {
+                                pass.end_pipeline_statistics_query();
+                            }
                         }
+                    }
+                    if let (true, Some((set, resolve, read))) = (stage == 2 && round == 0, &statistics) {
+                        let used = if prepass { 2 } else { 1 };
+                        encoder.resolve_query_set(set, 0..used, resolve, 0);
+                        encoder.copy_buffer_to_buffer(resolve, 0, read, 0, 8 * u64::from(used));
                     }
                     let started = std::time::Instant::now();
                     queue.submit(std::iter::once(encoder.finish()));
                     device.poll(wgpu::Maintain::Wait);
                     times[slot].push(started.elapsed().as_secs_f64() * 1000.0);
+                    if let (true, Some((_, _, read))) = (stage == 2 && round == 0, &statistics) {
+                        let slice = read.slice(..);
+                        slice.map_async(wgpu::MapMode::Read, |_| {});
+                        device.poll(wgpu::Maintain::Wait);
+                        let bytes = slice.get_mapped_range();
+                        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
+                        fragments = Some([word(0), if prepass { word(8) } else { 0 }]);
+                        drop(bytes);
+                        read.unmap();
+                    }
+                }
+            }
+            if let Some([first, second]) = fragments {
+                let pixels = f64::from(width * height);
+                if prepass {
+                    println!(
+                        "[overdraw] cut-out with its depth prepass: {first} depth fragments ({:.2} a pixel),                          {second} shaded ({:.2} a pixel)",
+                        first as f64 / pixels,
+                        second as f64 / pixels,
+                    );
+                } else {
+                    println!("[overdraw] cut-out: {first} fragments shaded, {:.2} a pixel of the frame", first as f64 / pixels);
                 }
             }
             // Best and median: on a machine doing anything else the best is

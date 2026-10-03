@@ -221,6 +221,10 @@ PRIMITIVE_OPT_CROWN_INSIDES=1000  see-through crowns keep the faces between
                                   their own leaves to the edge of the world,
                                   as ULTRA drew them before
                                   `lod::CROWN_INSIDES_CHUNKS` (six)
+PRIMITIVE_OPT_CUTOUT_PREPASS=3    the cut-out within 3 chunks lays its depth
+                                  down first and is shaded over it, once a
+                                  pixel. Measured as no gain on a GTX 1050
+                                  Ti; there for a tile-based GPU to answer
 ```
 
 The four `NO_` switches make the picture wrong on purpose: they are
