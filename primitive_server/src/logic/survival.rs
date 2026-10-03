@@ -3131,7 +3131,7 @@ mod tests {
         vitals.set_day_length(day);
         let watered = vitals.recovery();
         vitals.set_hydration(0.0);
-        let mut dry = |vitals: &mut Vitals, days: f32| {
+        let dry = |vitals: &mut Vitals, days: f32| {
             let mut left = days * day;
             while left > 0.0 && !vitals.is_downed() {
                 vitals.drink_down(body::Exertion::RESTING, 1.0);
