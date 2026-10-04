@@ -871,6 +871,14 @@ pub fn append_held_rigged(
     }
     let feet = (feet - origin.as_dvec3()).as_vec3();
     let figure = Figure::new(pose, rig, feet);
+    // **A bow being drawn is in the other hand**, upright, its string back
+    // to this one. See `append_drawn_bow`.
+    if primitive_shared::arms::is_bow(block) && pose.draw > BOW_CHANGES_HANDS {
+        if let Some(textures) = models.filter(|m| m.bow_parts(block).is_some()) {
+            append_drawn_bow(pose, &figure, block, origin, layers, light, textures, item_vertices, item_indices);
+            return;
+        }
+    }
     let hand = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
     let lit = crate::logic::entities::sampled_light(origin.as_dvec3() + hand.as_dvec3(), light);
     let sprite = models.and_then(|m| m.item_model(block));
@@ -913,6 +921,98 @@ pub fn append_held_rigged(
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);
         }
     }
+}
+
+/// How far into a draw a bow is in the left hand: as soon as it starts --
+/// the arms come up over the ease, and the bow goes with the arm that holds
+/// it out.
+const BOW_CHANGES_HANDS: f32 = 0.05;
+/// How long a bow is on another player, nock to nock, in blocks: from the
+/// hip to over the head of a figure 1.8 tall -- shorter than a real self
+/// bow, because this figure's arms are short and a longer stave puts the
+/// string at rest behind the drawing hand.
+const BOW_LENGTH: f32 = 1.0;
+
+/// **A bow drawn by somebody else**: in the left fist at the end of the arm
+/// held out along the shot, upright, the string drawn back from the nocks
+/// to the right hand at the cheek, and an arrow on it from the right hand
+/// out past the grip.
+///
+/// It stayed in the right hand as a tool is carried while the pose put
+/// that hand at the cheek and the empty left one out along the shot -- so
+/// an archer at full draw was a figure holding a stick by its ear, and the
+/// draw could only be read off the arms. The bow is the same pieces the
+/// first-person one is (`item_model::BowParts`), laid in the plane of the
+/// shot and the body's up.
+///
+/// **The string goes back with the hand**, as far behind the string's rest
+/// as the right fist is along the shot -- capped at a full draw -- so the
+/// pose's own draw, eased, is what pulls it, and a figure letting down
+/// lets the string down with the arm. The arrow is on it only while the
+/// last word was a draw (`Pose::nocked`): a shot lets go at once.
+///
+/// The arrow is a flint one whatever is in their quiver: what is nocked is
+/// not on the wire, and a head two texels across at the far end of a shaft
+/// is not worth a field of every snapshot.
+#[allow(clippy::too_many_arguments)]
+fn append_drawn_bow(
+    pose: &Pose,
+    figure: &Figure,
+    block: BlockId,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    textures: &crate::engine::texture::TextureManager,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let Some(parts) = textures.bow_parts(block) else { return };
+    let left = figure.place(FOREARM_LEFT, fist_local(Side::Left));
+    let lit = crate::logic::entities::sampled_light(origin.as_dvec3() + left.as_dvec3(), light);
+    let (frame, pull) = drawn_bow_frame(pose, figure, parts);
+    let arrow = pose.nocked.then(|| textures.item_model(primitive_shared::arms::BLOCK_FLINT_ARROW)).flatten().map(|model| {
+        let arrow = primitive_shared::arms::BLOCK_FLINT_ARROW;
+        let layer = layers.layer_for_item(arrow).unwrap_or_else(|| layers.layer_for_face(arrow, 0));
+        // On the archer's left of the stave, as a right hand draws it.
+        (model, layer, crate::logic::hand::arrow_on_string(parts), 1.0)
+    });
+    let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+    parts.append_drawn(frame, pull, layer, arrow, lit.0, lit.1, item_vertices, item_indices);
+}
+
+/// Where another player's drawn bow is: the transform from its picture to
+/// the figure's space, and how far its string is back (`BowParts::append_drawn`).
+pub(crate) fn drawn_bow_frame(pose: &Pose, figure: &Figure, parts: &crate::engine::item_model::BowParts) -> (Mat4, f32) {
+    use crate::engine::item_model::{BOW_BELLY_AXIS, BOW_STRING_AXIS};
+    let left = figure.place(FOREARM_LEFT, fist_local(Side::Left));
+    let right = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
+    // Along the shot: where they look, raised as the bow arm is
+    // (`player_pose`, four fifths of the look's pitch). Not along the bow
+    // arm, which the pose carries in across the chest: laid along that,
+    // the bow was turned a third of the way to the archer's right and its
+    // string sat in their chest.
+    let rise = 0.8 * pose.pitch.clamp(-1.0, 0.8);
+    let ahead = Quat::from_rotation_y(-(pose.yaw + pose.head_yaw) - std::f32::consts::FRAC_PI_2)
+        * Vec3::new(0.0, rise.sin(), -rise.cos());
+    let up = figure.body_turn() * Vec3::Y;
+    let up = (up - ahead * ahead.dot(up)).try_normalize().unwrap_or(Vec3::Y);
+    let [sx, sy] = BOW_STRING_AXIS;
+    let [bx, by] = BOW_BELLY_AXIS;
+    // The picture's string to the body's up and its belly along the shot:
+    // a turn, both bases right-handed.
+    let rotation = Mat3::from_cols(up, ahead, up.cross(ahead))
+        * Mat3::from_cols(Vec3::new(sx, sy, 0.0), Vec3::new(bx, by, 0.0), Vec3::Z).transpose();
+    let [a, b] = parts.nocks;
+    let scale = BOW_LENGTH / Vec3::new(a[0] - b[0], a[1] - b[1], 0.0).length().max(1.0 / 16.0);
+    let grip = parts.string_middle() + Vec3::new(bx, by, 0.0) * parts.belly;
+    let frame = Mat4::from_translation(left)
+        * Mat4::from_mat3(rotation)
+        * Mat4::from_scale(Vec3::splat(scale))
+        * Mat4::from_translation(-grip);
+    let rest = frame.transform_point3(parts.string_middle());
+    let full = crate::logic::hand::BOW_PULL;
+    let pull = if pose.nocked { ((rest - right).dot(ahead) / scale).clamp(0.0, full) } else { 0.0 };
+    (frame, pull)
 }
 
 /// A shield held up in the left hand, if one is (`Pose::guard`): the picture

@@ -244,8 +244,20 @@ const SPEAR_POINT: Vec3 = Vec3::new(0.565, 0.102, -1.62);
 /// steeper and it swung in over the middle of the frame. `a_held_rod_points_forward_and_up_with_its_line_hanging_from_the_tip`
 /// holds it there. The wind-up and the throw turn the whole grip about the
 /// shoulder on top of this (`Rod`), as they did.
+///
+/// **The tip out over the right, not over the crosshair**: "удочка в руке
+/// повёрнута слишком влево". At (0.6, 0.67) the tip came to a fifth of the
+/// way right of the middle of the frame and the rod lay across the right
+/// half of the screen, leaning in over whatever the player was looking at,
+/// its line and float swung out to the left of the tip with it. Half a unit
+/// further right stands it nearer upright in the right-hand side of the
+/// frame -- and the forty-five degrees above no longer holds the line
+/// straight down, so it is not what holds it now: the plate is rolled
+/// about the rod until the picture's own down hangs down (`laid_along`'s
+/// `hang_down`), which costs a third of the plate's width as the eye sees
+/// it and leaves the line hanging from the tip beside the crosshair.
 const ROD_GRIP: Vec3 = Vec3::new(0.95, -0.62, -0.6);
-const ROD_TIP: Vec3 = Vec3::new(0.6, 0.67, -2.4);
+const ROD_TIP: Vec3 = Vec3::new(1.1, 0.7, -2.4);
 
 /// How wide, across the frame, a carried *material* is drawn: a lump of
 /// native copper, a flint nodule, a handful of fibre, a twig.
@@ -730,11 +742,17 @@ pub struct Hand {
     /// under way. See [`Hand::set_arms`].
     draw: f32,
     loose_for: Option<f32>,
+    /// How far the bow is up at the eye, 0..1, eased: up while the string
+    /// is drawn, however little. See [`Hand::bow_up`].
+    raised: f32,
     /// The shield in the other hand, raised: which one, and how far up
     /// (eased), and a blow on it under way.
     shield: Option<BlockId>,
     guard: f32,
     shield_hit: Option<f32>,
+    /// The arrow that goes on the string when the bow is drawn: the one
+    /// the server will loose (`arms::arrow_to_loose`). See [`Hand::nock`].
+    nocked: Option<BlockId>,
 }
 
 /// How long a shot's snap forward lasts, in seconds.
@@ -754,10 +772,37 @@ const SHIELD_RAISED: Vec3 = Vec3::new(-0.36, -0.26, -0.74);
 const SHIELD_LOWERED: Vec3 = Vec3::new(-0.42, -0.95, -0.55);
 const SHIELD_SCALE: f32 = 0.46;
 
-/// A drawn bow, in view space: the stave upright in the middle, a little
-/// left of the crosshair so the arrow on its right runs under it.
-const BOW_DRAWN: Vec3 = Vec3::new(-0.1, -0.1, -0.95);
-const BOW_SCALE: f32 = 0.55;
+/// **A drawn bow, held the way an archer sees their own**: upright at
+/// arm's length left of the crosshair, its belly away from the eye and its
+/// string towards it, the arrow on the string running from under the eye
+/// out past the grip, and the string drawn back towards the eye as far as
+/// the draw has gone.
+///
+/// It was the picture stood upright square to the eye -- a bow seen from
+/// the side, as somebody beside the archer sees it -- with the whole of it
+/// slid towards the eye as the draw grew. The string was the straight line
+/// painted in the picture whatever the draw, no arrow was on it, and the
+/// player's report was that the bow had no draw at all. The string is
+/// drawn now as its own two lengths from the nocks to the fingers
+/// (`item_model::BowParts`), and the arrow that will be loosed is on it.
+///
+/// `BOW_GRIP` is where the grip is, in view space; the bow is turned about
+/// it. **Square on, the bow would be edge-on**: its plane holds the line of
+/// the shot, and the eye sits nearly on that line, so a bow pointed exactly
+/// at the crosshair is a stick. `BOW_TURN` turns its face part of the way
+/// round to the eye, which points the arrow a little left of the crosshair
+/// -- the trade every game drawn from behind the eyes makes, and the one
+/// that shows the string coming back. `BOW_CANT` leans the top out to the
+/// right, as a bow is held.
+const BOW_GRIP: Vec3 = Vec3::new(-0.2, -0.08, -0.95);
+const BOW_TURN: f32 = 0.6;
+const BOW_CANT: f32 = 0.15;
+const BOW_SCALE: f32 = 0.5;
+/// How far a full draw takes the string back from rest, in the picture's
+/// own units: about half its length, an archer's draw on a bow of this size.
+pub(crate) const BOW_PULL: f32 = 0.5;
+/// How far a shot kicks the bow forward, in view units.
+const BOW_KICK: f32 = 0.06;
 
 /// **A rod drawn back while the cast is wound up, and whipped forward when
 /// it is let go.** The throw used to be a bar under the crosshair and nothing
@@ -900,10 +945,17 @@ impl Hand {
     pub fn set_arms(&mut self, draw: Option<f32>, shield: Option<BlockId>, dt: f32) {
         let k = 1.0 - (-ARMS_FOLLOW_PER_SEC * dt.clamp(0.0, 0.1)).exp();
         let wanted_draw = draw.unwrap_or(0.0).clamp(0.0, 1.0);
-        // Up to the eye at once on the first frame of a draw, and the string
-        // back with the draw itself: the stave coming up is the ease, the
-        // pull is the number.
+        // The string back with the draw itself, and the stave up to the eye
+        // on its own ease: the stave coming up is the ease, the pull is the
+        // number.
         self.draw += (wanted_draw - self.draw) * if draw.is_some() { 1.0 } else { k };
+        let wanted_up = if draw.is_some() { 1.0 } else { 0.0 };
+        self.raised += (wanted_up - self.raised) * k;
+        // An ease never quite arrives: a bow let down is carried again, not
+        // held a thousandth of the way up for the rest of the session.
+        if draw.is_none() && self.raised < 1e-3 {
+            self.raised = 0.0;
+        }
         if shield.is_some() {
             self.shield = shield;
         }
@@ -922,6 +974,13 @@ impl Hand {
         self.shield_hit = self.shield_hit.filter(|t| *t < SHIELD_HIT_SECONDS);
     }
 
+    /// The arrow on the string while the bow is drawn, once a frame:
+    /// whichever arrow the next shot would take, `None` with none in the
+    /// pack.
+    pub fn nock(&mut self, arrow: Option<BlockId>) {
+        self.nocked = arrow;
+    }
+
     /// The string let go: the bow snaps forward in the hand.
     pub fn loose(&mut self) {
         self.loose_for = Some(0.0);
@@ -935,9 +994,15 @@ impl Hand {
 
     /// How far the bow is up at the eye, 0..1: drawn, or still coming down
     /// from a shot.
+    ///
+    /// **Its own ease, not the draw.** It was the draw: a bow a quarter
+    /// drawn was a sixth of the way up from the hip, and the string came
+    /// back while the stave was still on its way to the eye -- the two moves
+    /// an archer makes one after the other, made as one. Raised in a fifth
+    /// of a second now, and the draw is the string's alone.
     fn bow_up(&self) -> f32 {
         let after = self.loose_for.map_or(0.0, |t| 1.0 - t / LOOSE_SECONDS);
-        self.draw.max(after).clamp(0.0, 1.0)
+        self.raised.max(after).clamp(0.0, 1.0)
     }
 
     /// Acts out a one-off the server has confirmed: a block set down, a
@@ -1381,11 +1446,17 @@ impl Hand {
             // a different transform -- which is the whole reason
             // `append_transformed` exists.
             Some(model) => {
-                // **A bow at the eye is a bow held upright**, drawn: turned
-                // from the tool's slant to stand straight in front of the
-                // crosshair, and pulled towards the eye with the string.
+                // **A bow at the eye is a bow held upright and drawn**: the
+                // stave, the string back to the fingers and the arrow on
+                // it. See `BOW_GRIP`.
+                if primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0 {
+                    if let Some(parts) = models.and_then(|m| m.bow_parts(block)) {
+                        self.build_drawn_bow(group, block, model, parts, layers, models, light, tint, vertices, indices);
+                        return;
+                    }
+                }
                 let transform = if primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0 {
-                    self.bow_transform(group, block, model)
+                    self.bow_transform(group, block, model, None)
                 } else {
                     held_transform(group, block, model)
                 };
@@ -1512,21 +1583,67 @@ impl Hand {
         }
     }
 
-    /// A bow at the eye: the stave upright, blended from the carried pose by
-    /// how far it is up, drawn back towards the eye by the pull and snapped
-    /// forward by a shot.
-    fn bow_transform(&self, group: Mat4, block: BlockId, model: &crate::engine::item_model::ItemModel) -> Mat4 {
+    /// A bow at the eye, sprite space to view space: from the carried pose
+    /// by how far it is up to the drawn one (`BOW_GRIP`), kicked forward by
+    /// a shot. `parts` says where its grip is; without them (a picture with
+    /// no string on its diagonal) the grip is taken to be where the shipped
+    /// bows have it.
+    fn bow_transform(
+        &self,
+        group: Mat4,
+        block: BlockId,
+        model: &crate::engine::item_model::ItemModel,
+        parts: Option<&crate::engine::item_model::BowParts>,
+    ) -> Mat4 {
         let up = self.bow_up();
         let carried = held_transform(group, block, model);
-        // The picture is drawn on the diagonal, grip at the middle: a
-        // quarter turn about the view axis stands it upright.
-        let pull = self.draw * 0.12;
-        let snap = self.loose_for.map_or(0.0, |t| (1.0 - t / LOOSE_SECONDS) * 0.06);
-        let drawn = Mat4::from_translation(BOW_DRAWN + Vec3::new(0.0, 0.0, pull - snap))
-            * Mat4::from_rotation_y(0.18)
-            * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4)
-            * Mat4::from_scale(Vec3::splat(BOW_SCALE));
+        let grip = parts.map_or(Vec3::new(-0.22, 0.22, 0.0), bow_grip);
+        let kick = self.loose_for.map_or(0.0, |t| (1.0 - t / LOOSE_SECONDS) * BOW_KICK);
+        let drawn = Mat4::from_translation(BOW_GRIP + Vec3::new(0.0, -0.3 * kick, -kick))
+            * Mat4::from_rotation_y(BOW_TURN)
+            * Mat4::from_rotation_z(-BOW_CANT)
+            * Mat4::from_mat3(bow_upright())
+            * Mat4::from_scale(Vec3::splat(BOW_SCALE))
+            * Mat4::from_translation(-grip);
         lerp_mat(carried, drawn, smooth(up))
+    }
+
+    /// The drawn bow in its parts: the stave, the string back as far as
+    /// the draw, and the nocked arrow while the string is drawn -- not
+    /// while it is coming down from a shot, which has just let it go.
+    #[allow(clippy::too_many_arguments)]
+    fn build_drawn_bow(
+        &self,
+        group: Mat4,
+        block: BlockId,
+        model: &crate::engine::item_model::ItemModel,
+        parts: &crate::engine::item_model::BowParts,
+        layers: &FaceLayers,
+        models: Option<&TextureManager>,
+        light: (u8, u8),
+        tint: [f32; 4],
+        vertices: &mut Vec<HandVertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        let frame = self.bow_transform(group, block, model, Some(parts));
+        let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+        let pull = if self.loose_for.is_some() { 0.0 } else { self.draw * BOW_PULL };
+        let arrow = self.nocked.filter(|_| self.draw > 0.0 && self.loose_for.is_none()).and_then(|arrow| {
+            let model = models?.item_model(arrow)?;
+            let layer = layers.layer_for_item(arrow).unwrap_or_else(|| layers.layer_for_face(arrow, 0));
+            // On the face of the stave towards the eye: the picture's back
+            // (`bow_upright`). On the other it is behind the stave, and so
+            // is the arrow leaving it.
+            Some((model, layer, arrow_on_string(parts), -1.0))
+        });
+        let mut scratch: Vec<ItemVertex> = Vec::new();
+        let mut scratch_indices: Vec<u32> = Vec::new();
+        parts.append_drawn(frame, pull, layer, arrow, light.0, light.1, &mut scratch, &mut scratch_indices);
+        for quad in scratch.chunks_exact(4) {
+            let corners = std::array::from_fn(|k| Vec3::from_array(quad[k].position));
+            let uv = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
+            push_quad(vertices, indices, corners, uv, quad[0].packed >> 16, tint, light);
+        }
     }
 
     /// The raised shield, if one is up or coming down.
@@ -1926,18 +2043,19 @@ fn spear_transform(group: Mat4, model: &crate::engine::item_model::ItemModel) ->
 /// flat turned as far towards the eye as the shaft allows -- the spear's
 /// grip, and the rod's (see [`spear_transform`] for every step of it).
 ///
-/// `lower_right_down`: turn the plate over, if it must, so the part of the
-/// picture drawn below and right of the diagonal hangs *below* it on screen.
-/// A rod's line is drawn there, hanging from the tip. Either face of the
-/// plate turned to the eye shows the same width of it, so this costs the
-/// spear's argument nothing -- and the other face was the line standing up
-/// out of the tip into the top of the frame.
+/// `hang_down`: roll the plate about the shaft so that straight down in the
+/// picture is as near straight down in view as the shaft allows, instead
+/// of turning its flat to the eye. A rod's line is painted straight down
+/// from its tip, below and right of the diagonal. It used to be the flat to
+/// the eye, turned over if the lower right came out on top -- which left the
+/// line hanging at whatever angle the rod made with the screen, and a rod
+/// stood more upright swung its line out to the left (`ROD_TIP`).
 fn laid_along(
     group: Mat4,
     model: &crate::engine::item_model::ItemModel,
     butt: Vec3,
     point: Vec3,
-    lower_right_down: bool,
+    hang_down: bool,
 ) -> Mat4 {
     let (low, high) = model.drawn_box();
     // The drawing's own long axis: the diagonal of what is actually
@@ -1984,8 +2102,13 @@ fn laid_along(
     };
     // `drawn_across` is up and left of the diagonal in the picture, so the
     // lower right lies along `-across` once laid: that has to point down.
-    let normal = if lower_right_down && normal.cross(along).y < 0.0 { -normal } else { normal };
-    let across = normal.cross(along);
+    // The picture's down is half back along the shaft and half against
+    // `drawn_across`; with `across` the part of up square to the shaft, the
+    // rest of it is as near down as a line square to a rising shaft gets.
+    let (normal, across) = match (Vec3::Y - along * along.y).try_normalize() {
+        Some(up) if hang_down => (along.cross(up), up),
+        _ => (normal, normal.cross(along)),
+    };
 
     // The rotation that carries the picture's own basis onto that one.
     // Both are right-handed and orthonormal, so this is a rotation and
@@ -2268,6 +2391,53 @@ fn lerp_mat(a: Mat4, b: Mat4, t: f32) -> Mat4 {
         a.z_axis.lerp(b.z_axis, t),
         a.w_axis.lerp(b.w_axis, t),
     )
+}
+
+/// The turn that stands a bow's picture up in view space: its string (the
+/// picture's diagonal, bottom left to top right) upright, its belly (the
+/// upper left) pointing away down the line of sight, and so its face to the
+/// left -- the eye, to the right of the bow, sees the back of the plate,
+/// which is the same picture.
+fn bow_upright() -> glam::Mat3 {
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    // The picture's x is half string and half the way back from the belly;
+    // its y half string and half belly.
+    glam::Mat3::from_cols(Vec3::new(0.0, h, h), Vec3::new(0.0, h, -h), Vec3::new(-1.0, 0.0, 0.0))
+}
+
+/// Where a bow is held, in its picture: on the line of the arrow, at the
+/// back of the stave.
+fn bow_grip(parts: &crate::engine::item_model::BowParts) -> Vec3 {
+    let [x, y] = crate::engine::item_model::BOW_BELLY_AXIS;
+    parts.string_middle() + Vec3::new(x, y, 0.0) * parts.belly
+}
+
+/// How long the arrow on a bow's string is, in the bow's picture: from
+/// the string at a full draw to a texel past the back of the stave, so a
+/// full draw brings the point to the grip, as it does on a real bow.
+pub(crate) fn arrow_on_string(parts: &crate::engine::item_model::BowParts) -> f32 {
+    BOW_PULL + parts.belly + parts.texel
+}
+
+/// Where a loosed arrow is first drawn, in view space, less where its
+/// flight starts (`archery::NOCK_AHEAD` down the line of sight): what it is
+/// drawn moved by as it leaves the string, fading as it flies
+/// (`arms::Predicted`), so it is seen to leave the bow and not to appear on
+/// the crosshair.
+///
+/// **Its tail where the nock was, its point straight ahead of that** -- a
+/// whole arrow's length out along the line of sight from the fingers at a
+/// full draw. Started where the drawn arrow's point was, at the grip, it
+/// was behind the stave: the bow is drawn over the world, and the arrow
+/// left it unseen. The nock is on the eye's side of the stave and below
+/// the crosshair, so from there the arrow is seen going away into the aim.
+/// `0.33` is the shipped bows' stave depth (`BowParts::belly`), which a
+/// constant cannot ask a picture for; a few hundredths either way is a
+/// few pixels at the start of a flight a tenth of a second long.
+pub fn loosed_from() -> Vec3 {
+    let towards_eye = glam::Mat3::from_rotation_y(BOW_TURN) * Vec3::Z;
+    let nock = BOW_GRIP + towards_eye * (BOW_PULL + 0.33) * BOW_SCALE;
+    nock - Vec3::new(0.0, 0.0, crate::logic::entities::ARROW_LENGTH - primitive_shared::archery::NOCK_AHEAD)
 }
 
 #[cfg(test)]
@@ -2979,6 +3149,48 @@ mod tests {
         );
     }
 
+    /// **A drawn bow is upright beside the line of sight, its string comes
+    /// back towards the eye with the draw, and the arrow on it points away
+    /// to just left of the crosshair.** It was the picture square to the
+    /// eye, a bow seen from beside the archer, its painted string straight
+    /// whatever the draw.
+    #[test]
+    fn a_drawn_bow_stands_by_the_crosshair_with_its_string_back_to_the_eye_and_its_arrow_pointing_away() {
+        use primitive_shared::arms::BLOCK_BOW;
+        let projection = Mat4::perspective_rh(70f32.to_radians(), 16.0 / 9.0, 0.01, 4.0);
+        let bytes = crate::embedded::texture("arms/bow.png").expect("a picture this build ships");
+        let image = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
+        let model = crate::engine::item_model::ItemModel::from_image(&image);
+        let parts = crate::engine::item_model::BowParts::from_image(&image).expect("a bow with a string");
+        let mut hand = Hand::new();
+        let fingers = |hand: &Hand| {
+            let frame = hand.bow_transform(Mat4::IDENTITY, BLOCK_BOW, &model, Some(&parts));
+            let [upper, lower] = parts.nocks;
+            let nock = |n: [f32; 2]| frame.transform_point3(Vec3::new(n[0], n[1], 0.0));
+            let pull = hand.draw * BOW_PULL;
+            let at = frame.transform_point3(parts.nock_point(pull));
+            let [bx, by] = crate::engine::item_model::BOW_BELLY_AXIS;
+            let point = frame.transform_point3(parts.nock_point(pull) + Vec3::new(bx, by, 0.0) * arrow_on_string(&parts));
+            (nock(upper), nock(lower), at, point)
+        };
+        for _ in 0..30 {
+            hand.set_arms(Some(0.1), None, 1.0 / 60.0);
+        }
+        let (_, _, early, _) = fingers(&hand);
+        for _ in 0..30 {
+            hand.set_arms(Some(1.0), None, 1.0 / 60.0);
+        }
+        let (upper, lower, full, point) = fingers(&hand);
+        assert!(upper.y - lower.y > 0.4, "the bow is not upright: nocks at {upper} and {lower}");
+        assert!(full.z > early.z + 0.15, "a full draw brought the string from {early} only to {full}");
+        assert!(full.z > upper.z + 0.15, "the string at {full} is not back past the nocks at {upper}");
+        let (fingers_on_screen, point_on_screen) = (projection.project_point3(full), projection.project_point3(point));
+        assert!(point.z < full.z - 0.3, "the arrow points from {full} to {point}, not away");
+        assert!(point_on_screen.x < 0.0 && point_on_screen.x > -0.6, "the arrow's point is drawn at {point_on_screen}");
+        assert!(point_on_screen.y < 0.0 && point_on_screen.y > -0.5, "the arrow's point is drawn at {point_on_screen}");
+        assert!(fingers_on_screen.y < point_on_screen.y, "the arrow runs down towards the eye from {point_on_screen} to {fingers_on_screen}");
+    }
+
     /// **A held rod points forward and up, and its line hangs from the tip.**
     /// "удочка повёрнута не так как надо": it stood up the right edge of the
     /// frame, and the line painted beside its tip ran up out of the frame.
@@ -3001,6 +3213,14 @@ mod tests {
         assert!(on_screen.x > 0.0 && on_screen.x < 0.6 && on_screen.y > 0.0 && on_screen.y < 0.8, "the tip is drawn at {on_screen}");
         assert!(low.y < -1.0 || low.x > 1.0, "the butt is in the frame at {low}, where no hand holds it");
         assert!(screen(line).y < on_screen.y - 0.1, "the line runs from the tip at {on_screen} up to {}", screen(line));
+        // "повёрнута слишком влево": the tip out to the right of the
+        // crosshair, and the line hanging straight down from it, not swung
+        // out to the left -- measured in pixels, so across is widened by the
+        // frame's shape.
+        assert!(on_screen.x > 0.25, "the tip is drawn at {on_screen}, over the crosshair");
+        let (top, bottom) = (screen(texel(14.0, 3.0)), screen(texel(14.0, 10.0)));
+        let (across, down) = ((bottom.x - top.x) * 16.0 / 9.0, top.y - bottom.y);
+        assert!(across.abs() < 0.25 * down, "the line hangs {across} across for {down} down");
     }
 
     /// A spear is held **down the line of sight**, and a tool is not.

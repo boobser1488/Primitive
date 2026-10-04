@@ -494,6 +494,34 @@ fn a_rod_is_held_by_its_butt_with_its_tip_up_and_out() {
     assert!(tip.x > hand.x + 0.6, "the tip of a held rod is not out in front ({tip})");
 }
 
+/// **Somebody drawing a bow holds it out along the shot in the left hand,
+/// upright, with the string back at the right hand.** It stayed in the
+/// right hand at the cheek, a stick held by the ear.
+#[test]
+fn an_archer_holds_the_bow_upright_out_along_the_shot_with_the_string_back_at_the_other_hand() {
+    let bytes = crate::embedded::texture("arms/bow.png").expect("a picture this build ships");
+    let image = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
+    let parts = crate::engine::item_model::BowParts::from_image(&image).expect("a bow with a string");
+    let pose = Pose { draw: 1.0, nocked: true, ..holding(primitive_shared::arms::BLOCK_BOW) };
+    let figure = Figure::new(&pose, &rig(&pose), Vec3::ZERO);
+    let (frame, pull) = drawn_bow_frame(&pose, &figure, &parts);
+    let point = |p: [f32; 2]| frame.transform_point3(Vec3::new(p[0], p[1], 0.0));
+    let [upper, lower] = parts.nocks.map(point);
+    let left = figure.place(FOREARM_LEFT, fist_local(Side::Left));
+    let right = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
+    let fingers = frame.transform_point3(parts.nock_point(pull));
+    // A yaw of nought looks along +x.
+    assert!(upper.y - lower.y > 0.9, "the bow is not upright: nocks at {upper} and {lower}");
+    assert!(left.x > right.x + 0.3, "the bow hand at {left} is not out ahead of the drawing hand at {right}");
+    let middle = (upper + lower) * 0.5;
+    assert!(left.x > middle.x, "the grip at {left} is behind the string at {middle}");
+    assert!(pull > 0.15, "the string is back only {pull}");
+    // Back as far as the hand is, and beside it: the string comes to the
+    // face, the hand is at the cheek.
+    assert!((fingers.x - right.x).abs() < 0.05, "the string is drawn back to {fingers}, the hand is at {right}");
+    assert!((fingers - right).length() < 0.3, "the string is drawn to {fingers}, the hand is at {right}");
+}
+
 /// **Food goes to the mouth**, held in the hand, and not over the head; a
 /// drink a little higher.
 #[test]

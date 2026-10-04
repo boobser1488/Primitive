@@ -1850,6 +1850,177 @@ fn what_the_shield_the_bow_and_the_arrows_look_like() {
     println!("pictures in {out}");
 }
 
+/// **A bow drawn and an arrow loosed, step by step, through the real
+/// pipeline**: the player's own bow at a quarter, half and a full draw with
+/// the arrow on the string, the moment after the shot with the arrow leaving
+/// the bow, somebody else drawing from the side, the front and behind,
+/// arrows in the air going up, down and across, the rod in the hand, and a
+/// worm in the hand and on the ground.
+///
+/// ```text
+/// GPU_REPRO_DIR=<absolute dir> cargo test -p primitive_client --lib \
+///     what_a_drawn_bow_and_a_loosed_arrow_look_like -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a bow drawn, an arrow loosed, the rod and the worm to GPU_REPRO_DIR"]
+fn what_a_drawn_bow_and_a_loosed_arrow_look_like() {
+    use primitive_shared::arms::{BLOCK_BOW, BLOCK_COMPOSITE_BOW, BLOCK_FLINT_ARROW, BLOCK_IRON_ARROW};
+    use primitive_shared::protocol::{Arms, Gesture, Outfit, PlayerState, Posture};
+    use primitive_shared::types::{BLOCK_FISHING_ROD, BLOCK_LEATHER_TUNIC, BLOCK_WORM};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 720), 4);
+    let layers = textures.face_layers();
+    let noon = 0.45f32;
+
+    let figure = |at: Vec3, holding: BlockId, draw: f32| {
+        let mut outfit = Outfit::BARE;
+        outfit.holding = holding;
+        outfit.worn[primitive_shared::equipment::Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
+        let state = PlayerState {
+            id: 7,
+            x: f64::from(at.x),
+            y: f64::from(at.y),
+            z: f64::from(at.z),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            outfit,
+            posture: Posture::Standing,
+            gesture: Gesture::default(),
+            limp: 0,
+            limp_left: false,
+            arms: Arms { guard: false, shield_index: 0, draw }.to_wire(),
+            moved_at: 0,
+            skin: 0,
+        };
+        let mut players = RemotePlayers::default();
+        players.set_tick_rate(20.0);
+        players.apply_snapshot(1, &[state], None);
+        players.apply_snapshot(2, &[state], None);
+        for _ in 0..90 {
+            players.tick(1.0 / 120.0);
+        }
+        players
+    };
+    let nobody = RemotePlayers::default();
+    let empty = Entities::default();
+    let shoot = |players: &RemotePlayers, entities: &Entities, hand: Option<(&crate::logic::hand::Hand, BlockId)>, name: &str, eye: Vec3, at: Vec3| {
+        let mut g = Geometry::default();
+        entities.build_meshes_as(ORIGIN, &layers, &world.light, Some(&textures), true, &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        crate::net::remote_players::build_held_items_into(players, ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        crate::net::remote_players::build_actor_mesh_into(players, None, ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        if let Some((hand, held)) = hand {
+            hand.build_into_as(true, Some(held), &layers, Some(&textures), (15, 0), None, true, &mut g.hand.0, &mut g.hand.1);
+        }
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, at), noon);
+        let shot = rig.read();
+        shot.save(format!("{out}/{name}.png")).expect("write png");
+        shot
+    };
+    let mut shots = Vec::new();
+
+    // The player's own bow, drawn a quarter, a half and all the way.
+    let eye = Vec3::new(6.5, GROUND + 1.62, 11.5);
+    let ahead = eye + Vec3::new(4.0, 0.0, 0.0);
+    for (name, bow, draw) in [
+        ("bow_fp_quarter", BLOCK_BOW, 0.25),
+        ("bow_fp_half", BLOCK_BOW, 0.5),
+        ("bow_fp_full", BLOCK_BOW, 1.0),
+        ("bow_fp_composite_full", BLOCK_COMPOSITE_BOW, 1.0),
+    ] {
+        let mut hand = crate::logic::hand::Hand::new();
+        hand.nock(Some(BLOCK_FLINT_ARROW));
+        for _ in 0..30 {
+            hand.set_arms(Some(draw), None, 1.0 / 60.0);
+        }
+        shots.push(shoot(&nobody, &empty, Some((&hand, bow)), name, eye, ahead));
+    }
+
+    // ...and let go: the bow kicks, the string is straight, and the arrow
+    // is in the air leaving the bow, a few frames on.
+    let look = (ahead - eye).normalize();
+    for (name, frames) in [("loose_frame_1", 1), ("loose_frame_3", 3), ("loose_frame_8", 8)] {
+        let mut hand = crate::logic::hand::Hand::new();
+        hand.nock(Some(BLOCK_FLINT_ARROW));
+        for _ in 0..30 {
+            hand.set_arms(Some(1.0), None, 1.0 / 60.0);
+        }
+        hand.loose();
+        let mut arms = crate::logic::arms::Arms::default();
+        arms.loosed(eye.as_dvec3(), look, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW);
+        for _ in 0..frames {
+            hand.set_arms(None, None, 1.0 / 60.0);
+            arms.fly(1.0 / 60.0, (0.0, 0.0), |_, _, _| Some(primitive_shared::types::BLOCK_AIR));
+        }
+        let mut entities = Entities::default();
+        entities.set_own_arrows(&arms, 1);
+        shots.push(shoot(&nobody, &entities, Some((&hand, BLOCK_BOW)), name, eye, ahead));
+    }
+
+    // Somebody else drawing, from the side, the front and behind.
+    let feet = Vec3::new(9.5, GROUND, 11.5);
+    let chest = feet + Vec3::new(0.0, 1.1, 0.0);
+    for (name, draw, eye) in [
+        ("bow_other_half_left", 0.5, chest + Vec3::new(0.4, 0.2, -2.0)),
+        ("bow_other_full_left", 1.0, chest + Vec3::new(0.4, 0.2, -2.0)),
+        ("bow_other_full_right", 1.0, chest + Vec3::new(0.4, 0.2, 2.0)),
+        ("bow_other_full_front", 1.0, chest + Vec3::new(2.2, 0.3, -0.8)),
+        ("bow_other_full_behind", 1.0, chest + Vec3::new(-1.8, 0.6, 0.9)),
+    ] {
+        shots.push(shoot(&figure(feet, BLOCK_BOW, draw), &empty, None, name, eye, chest));
+    }
+
+    // Arrows in the air: going up, coming down, across -- each should point
+    // along its flight -- and one stuck point-down where it fell.
+    let arrow = |id: u64, at: Vec3, velocity: [f32; 3], stuck: bool, block: BlockId| EntityState {
+        id,
+        x: f64::from(at.x),
+        y: f64::from(at.y),
+        z: f64::from(at.z),
+        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 1 },
+    };
+    let states = vec![
+        arrow(61, Vec3::new(10.0, GROUND + 2.6, 9.5), [3.0, 30.0, 0.0], false, BLOCK_FLINT_ARROW),
+        arrow(62, Vec3::new(11.5, GROUND + 1.8, 9.5), [4.0, -28.0, 0.0], false, BLOCK_IRON_ARROW),
+        arrow(63, Vec3::new(12.8, GROUND + 1.4, 9.5), [30.0, 4.0, 0.0], false, BLOCK_FLINT_ARROW),
+        arrow(64, Vec3::new(13.8, GROUND - 0.1, 9.5), [0.1, -1.0, 0.0], true, BLOCK_FLINT_ARROW),
+    ];
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &states);
+    entities.apply_snapshot(2, &states);
+    let middle = Vec3::new(12.0, GROUND + 1.4, 9.5);
+    shots.push(shoot(&nobody, &entities, None, "arrows_up_down_across", middle + Vec3::new(0.0, 0.2, 4.0), middle));
+
+    // The rod in the hand, and the worm in the hand and on the ground.
+    let hand = crate::logic::hand::Hand::new();
+    shots.push(shoot(&nobody, &empty, Some((&hand, BLOCK_FISHING_ROD)), "rod_fp", eye, ahead));
+    let worm = vec![EntityState {
+        id: 70,
+        x: 8.0,
+        y: f64::from(GROUND + 0.15),
+        z: 11.5,
+        kind: EntityKind::Item { block: BLOCK_WORM, count: 1 },
+    }];
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &worm);
+    entities.apply_snapshot(2, &worm);
+    shots.push(shoot(&nobody, &entities, Some((&hand, BLOCK_WORM)), "worm_fp_and_ground", eye, Vec3::new(8.0, GROUND + 0.2, 11.5)));
+
+    let refs: Vec<&image::RgbaImage> = shots.iter().collect();
+    sheet(&refs).save(format!("{out}/bow_sheet.png")).expect("write png");
+    println!("pictures in {out}");
+}
+
 /// **A plant dug up whole, in the hand, on the ground and on the belt**,
 /// before and after: "у добытых цельных растений нет корня и земли".
 ///

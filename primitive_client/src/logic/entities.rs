@@ -738,8 +738,7 @@ impl Entities {
         self.own_arrows.clear();
         for predicted in &arms.flights {
             let v = predicted.flight.velocity;
-            let at = predicted.flight.at;
-            self.own_arrows.push((DVec3::new(at.0, at.1, at.2), Vec3::new(v.0, v.1, v.2), predicted.block));
+            self.own_arrows.push((predicted.drawn_at(), Vec3::new(v.0, v.1, v.2), predicted.block));
         }
         self.own_shooter = arms.has_flights().then_some(me);
     }
@@ -2470,7 +2469,7 @@ fn append_cube(
 }
 
 /// How long an arrow is drawn, point to fletching, in blocks.
-const ARROW_LENGTH: f32 = 0.85;
+pub(crate) const ARROW_LENGTH: f32 = 0.85;
 
 /// An arrow's picture laid along `velocity` with its point at `at`.
 ///

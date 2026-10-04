@@ -91,6 +91,188 @@ impl ItemVertex {
     }
 }
 
+/// **A bow taken apart, so its string can be drawn back.**
+///
+/// A bow's picture is a stave and a string drawn together, the string the
+/// straight diagonal from nock to nock. Given thickness whole, the string
+/// is a plate of the stave: a bow brought up to the eye and drawn showed
+/// the string still straight in the picture while the stave slid towards
+/// the eye, and nothing on it said how far it was drawn. So the picture is
+/// read twice: the stave alone (the string's texels left out of the
+/// stencil), and one texel of the string, a box to be stretched from each
+/// nock to wherever the fingers have it. The colours are the picture's own
+/// -- the string box samples a string texel -- so nothing new is drawn and
+/// no layer is spent.
+///
+/// **The string is found by colour, along the diagonal.** The two texels
+/// in the middle of the diagonal are string on any bow drawn the way these
+/// are (corner to corner, belly up and left); every texel of the diagonal
+/// wearing one of their colours is string, and the first one beyond either
+/// end that does not is the nock. Read by position alone, the composite
+/// bow's horn tips -- which sit on the diagonal too -- would have been cut
+/// off the stave.
+#[derive(Debug, Clone, Default)]
+pub struct BowParts {
+    /// The stave, without the string.
+    pub stave: ItemModel,
+    /// One texel of the string, centred on [`BowParts::string_texel`].
+    pub string: ItemModel,
+    /// The middle of that texel, in the sprite's own space, and how wide a
+    /// texel is there.
+    pub string_texel: [f32; 2],
+    pub texel: f32,
+    /// Where the string is tied, upper (top right) and lower, in the
+    /// sprite's own space.
+    pub nocks: [[f32; 2]; 2],
+    /// How far the back of the stave stands off the string, in sprite
+    /// units, across the picture towards its upper left: where an arrow's
+    /// point is at a full draw.
+    pub belly: f32,
+}
+
+/// Which way, in a bow's picture, its string runs (bottom left to top
+/// right) and which way its belly is from the string (to the upper left).
+pub const BOW_STRING_AXIS: [f32; 2] = [std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
+pub const BOW_BELLY_AXIS: [f32; 2] = [-std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
+
+impl BowParts {
+    /// The parts of a bow's picture, or `None` for a picture that has no
+    /// string on its diagonal to take out.
+    pub fn from_image(image: &RgbaImage) -> Option<BowParts> {
+        let n = image.width() as usize;
+        if n < 4 || image.height() as usize != n {
+            return None;
+        }
+        let solid = |x: usize, y: usize| image.get_pixel(x as u32, y as u32).0[3] >= ALPHA_CUTOFF;
+        let colour = |x: usize, y: usize| {
+            let p = image.get_pixel(x as u32, y as u32).0;
+            [p[0], p[1], p[2]]
+        };
+        // The diagonal, bottom left (x = 0) to top right: (x, n - 1 - x).
+        let on = |x: usize| (x, n - 1 - x);
+        let middle = [on(n / 2 - 1), on(n / 2)];
+        if !middle.iter().all(|&(x, y)| solid(x, y)) {
+            return None;
+        }
+        let strung: Vec<[u8; 3]> = middle.iter().map(|&(x, y)| colour(x, y)).collect();
+        let is_string = |x: usize| {
+            let (x, y) = on(x);
+            solid(x, y) && strung.contains(&colour(x, y))
+        };
+        // Out from the middle both ways while the texels are string.
+        let mut low = n / 2 - 1;
+        while low > 0 && is_string(low - 1) {
+            low -= 1;
+        }
+        let mut high = n / 2;
+        while high + 1 < n && is_string(high + 1) {
+            high += 1;
+        }
+        let centre = |x: usize, y: usize| [(x as f32 + 0.5) / n as f32 - 0.5, 0.5 - (y as f32 + 0.5) / n as f32];
+        // The nock is the texel past the string's end, if the stave goes on
+        // there, else the string's own last texel.
+        let solid_on = |x: usize| x < n && {
+            let (x, y) = on(x);
+            solid(x, y)
+        };
+        let nock = |end: usize, beyond: Option<usize>| {
+            let (x, y) = on(beyond.filter(|&x| solid_on(x)).unwrap_or(end));
+            centre(x, y)
+        };
+        let nocks = [nock(high, Some(high + 1)), nock(low, low.checked_sub(1))];
+
+        let mut stave = vec![false; n * n];
+        let mut belly = 0.0f32;
+        for y in 0..n {
+            for x in 0..n {
+                let cut = x + y == n - 1 && (low..=high).contains(&x);
+                if solid(x, y) && !cut {
+                    stave[y * n + x] = true;
+                    let c = centre(x, y);
+                    belly = belly.max(c[0] * BOW_BELLY_AXIS[0] + c[1] * BOW_BELLY_AXIS[1]);
+                }
+            }
+        }
+        let mut one = vec![false; n * n];
+        let (sx, sy) = on(n / 2 - 1);
+        one[sy * n + sx] = true;
+        Some(BowParts {
+            stave: ItemModel::from_mask(&stave, n, n),
+            string: ItemModel::from_mask(&one, n, n),
+            string_texel: centre(sx, sy),
+            texel: 1.0 / n as f32,
+            nocks,
+            belly,
+        })
+    }
+
+    /// The middle of the string at rest, in the sprite's own space.
+    pub fn string_middle(&self) -> Vec3 {
+        let [a, b] = self.nocks;
+        Vec3::new((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, 0.0)
+    }
+
+    /// Where the string is held drawn back `pull` (sprite units) from rest.
+    pub fn nock_point(&self, pull: f32) -> Vec3 {
+        self.string_middle() - Vec3::new(BOW_BELLY_AXIS[0], BOW_BELLY_AXIS[1], 0.0) * pull
+    }
+
+    /// The bow drawn back `pull` sprite units, through `frame` (the
+    /// sprite's own space to wherever it is drawn): the stave, the string
+    /// in two lengths from the nocks to the fingers, and `arrow` -- its
+    /// model, its layer, its length in sprite units and which face of the
+    /// stave it lies against (+1 the picture's front, -1 its back) -- on
+    /// the string, pointing past the stave.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_drawn(
+        &self,
+        frame: Mat4,
+        pull: f32,
+        layer: u32,
+        arrow: Option<(&ItemModel, u32, f32, f32)>,
+        sky: u8,
+        block_light: u8,
+        vertices: &mut Vec<ItemVertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        self.stave.append_transformed(vertices, indices, frame, layer, sky, block_light);
+        let fingers = self.nock_point(pull);
+        let q = Vec3::new(self.string_texel[0], self.string_texel[1], 0.0);
+        for nock in self.nocks {
+            let nock = Vec3::new(nock[0], nock[1], 0.0);
+            let run = fingers - nock;
+            let length = run.length();
+            if length < 1e-4 {
+                continue;
+            }
+            // One texel of string stretched over the run, two thirds of a
+            // texel thick: a cord, not a second stave.
+            let transform = frame
+                * Mat4::from_translation((nock + fingers) * 0.5)
+                * Mat4::from_rotation_z(run.y.atan2(run.x))
+                * Mat4::from_scale(Vec3::new(length / self.texel, 0.66, 0.66))
+                * Mat4::from_translation(-q);
+            self.string.append_transformed(vertices, indices, transform, layer, sky, block_light);
+        }
+        if let Some((model, arrow_layer, length, side)) = arrow {
+            let (low, high) = model.drawn_box();
+            let drawn = Vec3::new(high[0] - low[0], high[1] - low[1], 0.0);
+            let drawn_length = drawn.length().max(1e-3);
+            let towards = BOW_BELLY_AXIS[1].atan2(BOW_BELLY_AXIS[0]) - drawn.y.atan2(drawn.x);
+            // Beside the stave and not through it: the arrow rests on the
+            // bow hand, a plate's thickness off the stave's own plane, on
+            // whichever face the caller's eye is.
+            let beside = Vec3::new(0.0, 0.0, THICKNESS * 1.5 * side.signum());
+            let transform = frame
+                * Mat4::from_translation(fingers + beside)
+                * Mat4::from_rotation_z(towards)
+                * Mat4::from_scale(Vec3::splat(length / drawn_length))
+                * Mat4::from_translation(-Vec3::new(low[0], low[1], 0.0));
+            model.append_transformed(vertices, indices, transform, arrow_layer, sky, block_light);
+        }
+    }
+}
+
 /// One rectangle of the model, in the sprite's own space.
 ///
 /// x and y run -0.5..0.5 across the sprite and z is ±`THICKNESS`/2.
@@ -559,6 +741,75 @@ fn rim_face(rect: Rect, width: usize, height: usize, side: Side) -> Quad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shipped(path: &str) -> RgbaImage {
+        let bytes = crate::embedded::texture(path).expect("a picture this build ships");
+        image::load_from_memory(bytes).expect("a PNG").to_rgba8()
+    }
+
+    /// **A bow comes apart into a stave without its string, and a string
+    /// tied at the stave's ends**: the string is what is drawn back, so
+    /// the stave must not keep a straight copy of it, and the composite
+    /// bow's horn tips -- on the same diagonal -- must stay on the stave.
+    #[test]
+    fn a_bow_comes_apart_into_a_stave_without_its_string_tied_at_the_staves_ends() {
+        for path in ["arms/bow.png", "arms/composite_bow.png"] {
+            let image = shipped(path);
+            let parts = BowParts::from_image(&image).expect("a bow with a string");
+            let whole = ItemModel::from_image(&image);
+            let n = image.width() as f32;
+            // The string ran the diagonal; none of it is left on the stave.
+            let on_stave = |x: f32, y: f32| {
+                let p = [(x + 0.5) / n - 0.5, 0.5 - (y + 0.5) / n];
+                parts.stave.quads.iter().any(|q| {
+                    let (lo, hi) = q.corners.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), c| {
+                        ([lo[0].min(c[0]), lo[1].min(c[1])], [hi[0].max(c[0]), hi[1].max(c[1])])
+                    });
+                    q.corners.iter().all(|c| c[2] == q.corners[0][2])
+                        && p[0] > lo[0] && p[0] < hi[0] && p[1] > lo[1] && p[1] < hi[1]
+                })
+            };
+            for x in 5..=10 {
+                assert!(!on_stave(x as f32, n - 1.0 - x as f32), "{path}: the string at column {x} is still on the stave");
+            }
+            assert!(parts.stave.quads.len() < whole.quads.len(), "{path}: nothing was taken off the stave");
+            // Tied at the ends of the diagonal, a stave's width from the
+            // corners, and kept on the stave.
+            let [upper, lower] = parts.nocks;
+            assert!(upper[0] > 0.25 && upper[1] > 0.25, "{path}: the upper nock is at {upper:?}");
+            assert!(lower[0] < -0.25 && lower[1] < -0.25, "{path}: the lower nock is at {lower:?}");
+            for nock in [upper, lower] {
+                let (x, y) = ((nock[0] + 0.5) * n - 0.5, (0.5 - nock[1]) * n - 0.5);
+                assert!(on_stave(x, y), "{path}: the nock at {nock:?} is not on the stave");
+            }
+            assert!(parts.belly > 0.2 && parts.belly < 0.45, "{path}: the stave stands {} off the string", parts.belly);
+            assert_eq!(parts.string.quads.len(), 6, "{path}: the string is not one texel");
+        }
+    }
+
+    /// **The string goes back with the draw, from both nocks to one point,
+    /// and the arrow on it points at the stave**: the geometry of a drawn
+    /// bow is where it says it is, before any of it is turned into a hand.
+    #[test]
+    fn a_drawn_string_runs_from_both_nocks_to_the_fingers_and_the_arrow_points_past_the_stave() {
+        let parts = BowParts::from_image(&shipped("arms/bow.png")).unwrap();
+        let arrow = ItemModel::from_image(&shipped("arms/flint_arrow.png"));
+        let reach = |pull: f32| {
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            parts.append_drawn(Mat4::IDENTITY, pull, 0, Some((&arrow, 1, 0.9, 1.0)), 15, 0, &mut vertices, &mut indices);
+            vertices
+        };
+        let belly = Vec3::new(BOW_BELLY_AXIS[0], BOW_BELLY_AXIS[1], 0.0);
+        let back = |vertices: &[ItemVertex]| vertices.iter().map(|v| -Vec3::from(v.position).dot(belly)).fold(f32::MIN, f32::max);
+        let at_rest = reach(0.0);
+        let drawn = reach(0.5);
+        assert!(back(&drawn) > back(&at_rest) + 0.45, "a full draw took the string back {} from {}", back(&drawn), back(&at_rest));
+        // The arrow's point is past the back of the stave at a full draw.
+        let ahead = drawn.iter().filter(|v| v.packed >> 16 == 1).map(|v| Vec3::from(v.position).dot(belly)).fold(f32::MIN, f32::max);
+        assert!(ahead > parts.belly, "the drawn arrow's point is {ahead} out, behind the stave at {}", parts.belly);
+        let point = parts.nock_point(0.5);
+        assert!((point - parts.string_middle()).length() > 0.49, "the fingers are at {point}");
+    }
 
     fn mask(rows: &[&str]) -> (Vec<bool>, usize, usize) {
         let height = rows.len();
