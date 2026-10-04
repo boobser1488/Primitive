@@ -2975,6 +2975,8 @@ pub struct Animals {
     next_ordinal: u64,
     /// Seconds until the spawner tries again.
     next_spawn: f32,
+    /// No wild births either: see `hold_spawning`.
+    births_held: bool,
     spawned: u64,
     killed: u64,
     despawned: u64,
@@ -3133,6 +3135,7 @@ impl Animals {
             animals: Vec::new(),
             next_ordinal: 0,
             next_spawn: SPAWN_INTERVAL,
+            births_held: false,
             spawned: 0,
             killed: 0,
             despawned: 0,
@@ -3566,7 +3569,7 @@ impl Animals {
         // that went by -- so a server with long days and one with short ones
         // fill out their herds at the same rate per day.
         let mut mothers = Vec::new();
-        for animal in &self.animals {
+        for animal in self.animals.iter().filter(|_| !self.births_held) {
             if !youth::breeds(animal.species)
                 || youth::is_young(animal.growth)
                 || animal.birth_rest > 0.0
@@ -6327,6 +6330,16 @@ impl Animals {
             self.found_sleeper = this_night;
         }
         sent
+    }
+
+    /// Stops the spawner for good -- the meadow, the pens' raids and the
+    /// water alike -- and the wild births, so a scenario has only the
+    /// animals it put there. **The births too**, because a wild mare lured
+    /// to a player's hand could foal there, and a wild foal bolts from people
+    /// with its mother after it: forty blocks off, in one run in four.
+    pub fn hold_spawning(&mut self) {
+        self.next_spawn = f32::INFINITY;
+        self.births_held = true;
     }
 
     /// Rigs `find_the_sleeper`'s roll to `dice` -- `None` rolls again. For
