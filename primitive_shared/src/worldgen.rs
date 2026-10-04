@@ -1285,6 +1285,29 @@ const SAVANNA_GROVE_THRESHOLD: f64 = 0.28;
 /// that did not close would be a scatter.
 const HILL_GROVE_SPACING: u32 = 26;
 const HILL_OPEN_SPACING: u32 = 900;
+/// A meadow's trees: none at all outside its parkland, and one in this many
+/// columns inside it -- a tree standing on its own every twenty blocks or so,
+/// the meadow between them open. See `WorldGen::parkland`.
+///
+/// **"Равнины это просто менее пышные леса… лес везде."** The meadow grew an
+/// oak every hundred and forty columns *everywhere*, with a sapling every
+/// seventy on top: an even scatter of crowns that from any hill closed into a
+/// thin wood to the horizon, and a meadow and a forest differed only in how
+/// thick the wood was. A plain is open first. Half of it now has no tree in
+/// it at all, and the other half has its trees standing apart, each one a
+/// thing to walk to.
+const PLAINS_PARKLAND_SPACING: u32 = 360;
+/// The deposit field above this is parkland, below it open meadow -- a little
+/// under half of every plain is parkland. See `WorldGen::parkland`.
+const PLAINS_PARKLAND_THRESHOLD: f64 = 0.06;
+/// A planet's taiga roots a fir in this many columns, before `fir_crowded`
+/// turns a third of them away: ten, where the plane's is eighteen, and the
+/// floor comes out as closed as the eighteen's did (`CLOSED_WOOD`).
+const PLANET_TAIGA_SPACING: u32 = 10;
+/// How far apart two firs' trunks stand at the least, less one: a fir with
+/// another's root within this many columns either way gives way to it. See
+/// `WorldGen::fir_crowded`.
+const FIR_CLEARANCE: i32 = 1;
 /// One lone savanna tree in this many is a baobab. See `WorldGen::old_tree_at`.
 const SAVANNA_LONE_BAOBAB_SHARE: u32 = 4;
 
@@ -1644,6 +1667,10 @@ mod landforms_tests;
 /// `surface_metal_tests`' reason.
 #[cfg(test)]
 mod sweep_tests;
+/// What a large stretch of every kind of world is made of: open country,
+/// parkland, wood and plateau in the shares a player meets them.
+#[cfg(test)]
+mod variety_tests;
 /// The top block at the edge of a gentle rise, lowered a quarter at a time,
 /// so a slope is a ramp and not a stair. See its module note.
 mod lips;
@@ -2049,16 +2076,20 @@ impl Biome {
             // place.
             Biome::Bog => Some(48),
             // Eighteen, and it was twenty-eight, for the oak wood's reason: a
-            // taiga is the darkest wood there is under its firs.
+            // taiga is the darkest wood there is under its firs. (On a
+            // planet the firs keep their distance and are rooted closer to
+            // pay for it: `PLANET_TAIGA_SPACING`.)
             Biome::Taiga => Some(18),
             // Dense, because a wood of bare trunks only reads as a wood
             // if there are enough of them to close the view.
             Biome::DeadForest => Some(26),
+            // On a planet, inside its parkland only, and further apart: see
+            // `PLAINS_PARKLAND_SPACING`.
             Biome::Plains => Some(140),
             // **A lone tree in a day's view**, and the steppe is what that
             // tree is for: something to steer by. The groves are in the
             // hollows by the water, where `tree_at` does not reach and a
-            // player looks anyway.
+            // player looks anyway. (On a planet, none: see `tree_at`.)
             Biome::Steppe => Some(1_100),
             // The rate between the groves; inside one `tree_at` closes it
             // up to a wood. See `HILL_GROVE_SPACING`.
@@ -5108,6 +5139,39 @@ impl WorldGen {
         // with steps across it is a flight of terraces nobody cut.
         let terracing = if landformed { terracing * (1.0 - plain) * (1.0 - hill) } else { terracing };
         let ground = land_height + (stepped - land_height) * terracing;
+        // **A table, laid on the country as it stands** (`landforms::plateau`):
+        // after the benches, so its top is the one flat thing on it, and
+        // before the rivers, which cut through a table as a canyon. Kept off
+        // the coast -- a scarp standing out of the sea is a sea cliff, which
+        // is the rocky coasts' business -- by the land the relief stands on
+        // (`land`, off the coast spline), out of hill country and a range's
+        // foothills, and out of a sand sea, whose dunes are its own relief
+        // (`a_sand_sea_lies_in_ridges_across_the_wind_with_corridors_between`
+        // found a table across its corridors).
+        //
+        // **The allowance is eased in over its own middle half**, so a table
+        // the country half allows -- a tilted top with the ground's knolls
+        // showing through it -- is a narrow strip at the edge of where tables
+        // stand, and not a province of them.
+        let sand = if self.lap.is_some() { self.sand_sea(gx, gz) } else { 0.0 };
+        let ground = if self.lap.is_some() {
+            let allowed = smoothstep(0.62, 0.48, highland)
+                * (1.0 - hill)
+                * land
+                * (1.0 - smoothstep(0.0, 0.15, sand))
+                * ranged.map_or(1.0, |r| (1.0 - r.piedmont) * (1.0 - r.massif));
+            let share = self.plateau(gx, gz, smoothstep(0.25, 0.75, allowed));
+            if share > 0.0 {
+                // The broad country the table stands over: the spline and the
+                // broad rises, as the height above laid them.
+                let country = base + self.rolling(gx, gz, highland) * (1.0 - 0.6 * plain) * land;
+                self.on_a_plateau(gx, gz, ground, country, share)
+            } else {
+                ground
+            }
+        } else {
+            ground
+        };
         // **A planet's own ground, last**: the dune ridges of a sand sea,
         // laid on the country as it stands (`planet::dunes` -- after the
         // benches, which a lowland desert has none of, and before the rivers,
@@ -5117,7 +5181,6 @@ impl WorldGen {
         if self.lap.is_none() {
             return (ground, on_island);
         }
-        let sand = self.sand_sea(gx, gz);
         if sand <= 0.0 {
             return (self.under_the_ice(gx, gz, ground), on_island);
         }
@@ -9667,6 +9730,28 @@ fn broken_course(hash: u32) -> i32 {
             // The same grove field: groves in the downs lie where the
             // savanna's would, which no player standing in either can see.
             HILL_GROVE_SPACING
+        } else if self.lap.is_some() {
+            // **A planet's open country is open**, and its firs are rooted
+            // closer for the room `fir_crowded` takes from them. A planet
+            // only: every older world's new chunks have to grow the trees its
+            // old ones grew (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`),
+            // or a wood stops at a straight line where the explored country
+            // ends.
+            match biome {
+                // Open meadow grows nothing; parkland a lone tree. See
+                // `PLAINS_PARKLAND_SPACING`.
+                Biome::Plains if !self.parkland(gx, gz) => return false,
+                Biome::Plains => PLAINS_PARKLAND_SPACING,
+                // **No tree at all.** A lone tree every eleven hundred columns
+                // was meant to be something to steer by, and over a steppe
+                // seen from a rise it was a scatter all the same -- the
+                // owner's "лес везде". The steppe is dry grass to the horizon;
+                // the timber in it is a river's line of willows, which is not
+                // this pass's.
+                Biome::Steppe => return false,
+                Biome::Taiga => PLANET_TAIGA_SPACING,
+                _ => spacing,
+            }
         } else {
             spacing
         };
@@ -9680,6 +9765,53 @@ fn broken_course(hash: u32) -> i32 {
     /// answer.
     fn savanna_grove(&self, gx: i32, gz: i32) -> bool {
         self.fbm(&self.deposit_noise, gx as f64 - 7331.0, gz as f64 + 2213.0, 0.012, 2) > SAVANNA_GROVE_THRESHOLD
+    }
+
+    /// Whether a meadow column is in parkland, where lone trees stand, rather
+    /// than open meadow, where none does. See `PLAINS_PARKLAND_SPACING`.
+    ///
+    /// Off the deposit field once more, at its own offset and a third of the
+    /// grove field's pace, so a parkland is a few hundred blocks across -- a
+    /// stretch of country walked into and out of, not a speckle -- and its
+    /// edges lie nowhere near the savanna's groves.
+    pub(super) fn parkland(&self, gx: i32, gz: i32) -> bool {
+        self.fbm(&self.deposit_noise, gx as f64 + 4_441.0, gz as f64 - 9_137.0, 0.004, 2) > PLAINS_PARKLAND_THRESHOLD
+    }
+
+    /// Whether a fir rooted here stands too close to another to grow: a root
+    /// of the same wood in a column touching this one, earlier in a fixed
+    /// order.
+    ///
+    /// **"У ёлки листья странно лежат и с ветками проблема."** Firs were
+    /// rooted by a hash at one in eighteen columns with nothing keeping them
+    /// apart, so more than a third of them had another trunk touching it -- the owner's
+    /// fir was three trunks a block apart under one crown, each one's rings
+    /// laid into the air the others left, each one's trunk standing up through
+    /// the others' needles. From any side that was a wall of bark two blocks
+    /// wide with shelves of needles at three phases behind it, and no fir in
+    /// it. The one later in the order gives way, and its root is asked of
+    /// nothing else.
+    ///
+    /// **One column, not the two a lowest ring reaches.** Two clear columns
+    /// were tried on paper: the rule can then keep at most one root in
+    /// thirty-four whatever the spacing, which is a birch wood's light and
+    /// not a taiga's dark (`CLOSED_WOOD`). With one, two firs stand a gap
+    /// apart at the closest and their lower rings interlock, which is what a
+    /// close stand of spruce does; a trunk in another's crown at two columns
+    /// is a neighbour's, not a tangle.
+    ///
+    /// **The order is the position, not the hash**, so each pair is settled
+    /// one way without asking whether the neighbour itself gave way -- which
+    /// would be a question about *its* neighbours, and theirs, with no end.
+    /// It thins a little more than it has to -- a third of the roots at the
+    /// taiga's rate -- and a planet's taiga is rooted closer to pay for it
+    /// (`PLANET_TAIGA_SPACING`).
+    fn fir_crowded(&self, gx: i32, gz: i32, biome: Biome) -> bool {
+        (-FIR_CLEARANCE..=0).any(|dz| {
+            (-FIR_CLEARANCE..=FIR_CLEARANCE)
+                .filter(|&dx| dz < 0 || dx < 0)
+                .any(|dx| self.tree_at(gx + dx, gz + dz, biome))
+        })
     }
 
     /// Whether the tree rooted at this column bears apples: one in the
@@ -9906,6 +10038,9 @@ fn broken_course(hash: u32) -> i32 {
                 if self.is_cave(gx, ground, gz) {
                     continue;
                 }
+                if kind == TreeKind::Conifer && self.lap.is_some() && self.fir_crowded(gx, gz, biome) {
+                    continue;
+                }
 
                 // Shape comes from the biome: a taiga's tall narrow
                 // spires read differently from a swamp's broad low
@@ -10087,6 +10222,18 @@ fn broken_course(hash: u32) -> i32 {
                     ),
                     TreeKind::Broadleaf => {
                         place_tree(blocks, lx, ground, lz, trunk, canopy, wood)
+                    }
+                    // **A planet's fir is a spruce's cone** (`place_spruce`);
+                    // every older world's, and every pine, keeps its rings.
+                    TreeKind::Conifer if self.lap.is_some() && wood.1 == crate::types::BLOCK_FIR_NEEDLES => {
+                        place_spruce(blocks, lx, ground, lz, trunk, variant, wood);
+                        if biome.grows_moss() && !variant.is_multiple_of(3) && ground_on() {
+                            for y in ground + 1..=ground + 3 {
+                                if let Some(log) = read_block(blocks, lx, y, lz).filter(|&b| crate::wood::is_log(b)) {
+                                    put_block(blocks, lx, y, lz, crate::ground::with_moss(log), true);
+                                }
+                            }
+                        }
                     }
                     TreeKind::Conifer => {
                         place_conifer(blocks, lx, ground, lz, trunk, canopy, variant, wood);
@@ -12407,6 +12554,130 @@ fn place_conifer(
     // two, on sides the variant picks, joined into the trunk
     // (`branch::joins`); never overwriting, so a twig does not take a
     // neighbour's leaf.
+    let twig = crate::types::piece_in(log, 2 + 2 * ((variant >> 9) & 1) as u8);
+    if crate::types::is_twig(twig) && skirt > ground + 2 {
+        const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        for k in 0..1 + ((variant >> 7) & 1) {
+            let (dx, dz) = SIDES[((variant >> (11 + 2 * k)) & 3) as usize];
+            let y = ground + 2 + ((variant >> (15 + k)) & 1) as i32;
+            if y < skirt {
+                put(lx + dx, y, lz + dz, twig, false);
+            }
+        }
+    }
+}
+
+/// **A spruce, as a planet grows it**: one straight trunk bare for its
+/// lowest blocks, and over it a cone of tiers -- a wide ring of boughs with
+/// its rim hanging a block, then a ring a block narrower, wide again a
+/// little smaller -- from two or three blocks out at the foot of the crown
+/// to a single needle at the tip.
+///
+/// **"У ёлки листья странно лежат и с ветками проблема"**, and it was the
+/// shape as well as the crowding (`WorldGen::fir_crowded`). `place_conifer`
+/// lays a ring a block wider every two blocks down, with a radius that
+/// starts at one under the tip and is capped at the biome's canopy: on a
+/// taiga's canopy of two that is a column three blocks across from the tip
+/// to the ground's skirt with a ledge every other block -- the owner's squat
+/// box of needles on a stump, and a tall one read as a post. A spruce's
+/// silhouette is its taper; the cone here is measured from the tip to the
+/// foot of the crown, so every tree tapers the whole way whatever its height.
+///
+/// **The rims hang**: a bough's tip droops under its own needles, and the
+/// tiers read as tiers from a distance -- as the skirts of a Christmas tree
+/// rather than the shelves of a bookcase -- only when each wide ring's edge
+/// is a block lower than where it leaves the trunk. Every needle is in a
+/// disc round the trunk or hangs from one, so nothing floats.
+///
+/// **A planet only**, beside `place_conifer` rather than instead of it:
+/// every older world's new chunks have to grow the firs its old chunks grew
+/// (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`), and
+/// no change to what the mesher draws can make a column of cubes a cone.
+fn place_spruce(
+    blocks: &mut [crate::types::BlockId],
+    lx: i32,
+    ground: i32,
+    lz: i32,
+    trunk_height: i32,
+    variant: u32,
+    (log, leaves): (BlockId, BlockId),
+) {
+    let top = ground + trunk_height;
+    if top + 2 >= CHUNK_SIZE_Y as i32 {
+        return;
+    }
+    let mut put = |x: i32, y: i32, z: i32, id: crate::types::BlockId, overwrite: bool| {
+        if x < 0 || z < 0 || x >= CHUNK_SIZE_X as i32 || z >= CHUNK_SIZE_Z as i32 {
+            return; // belongs to a neighbouring chunk
+        }
+        if y < 0 || y >= CHUNK_SIZE_Y as i32 {
+            return;
+        }
+        let index = Chunk::index(x as usize, y as usize, z as usize);
+        if overwrite || blocks[index] == BLOCK_AIR {
+            blocks[index] = id;
+        }
+    };
+    // The widest tier: three blocks out on a tall tree, two on a short one,
+    // never past the border the tree pass walks (`TreeKind::reach`). Not the
+    // biome's canopy, which is two for every conifer: that is the number
+    // that made the box.
+    let widest = if trunk_height >= 9 { 3 } else { 2 }.min(MAX_CANOPY_RADIUS);
+    // Bare trunk for a fifth of the height, at least a block: the trunk is
+    // seen, and on a tall one a player stands under the lowest boughs.
+    let skirt = ground + 1 + (trunk_height / 5).max(1);
+    let crown = (top - skirt).max(1);
+    // A disc of needles round the trunk, rounded so a ring of two or three
+    // is not a square; a ring of one is the whole three by three, which hides
+    // the trunk where the old notch of a cross showed it.
+    let inside = |dx: i32, dz: i32, r: i32| dx * dx + dz * dz <= r * r + r;
+    // Which level of its tier a level is: nought the wide ring at the tier's
+    // top, one the ring its rim hangs into, two the notch under it. Shifted so
+    // the crown's lowest level is a wide ring -- the widest of all.
+    let shift = (3 - crown % 3) % 3;
+    for y in skirt..=top {
+        let from_top = top - y;
+        let place = (from_top + shift) % 3;
+        // The cone, read at the tier's own top: one at the tip, `widest` at
+        // the foot of the crown, so a tier is one width all through. Rounded
+        // up, so only the tier under the tip is a block wide: rounded to the
+        // nearest, the top third of a tall fir was a post three blocks
+        // square with the tip on it.
+        let tier = (from_top - place).max(0);
+        let cone = 1 + ((widest - 1) * tier + crown - 1) / crown;
+        // **Tiers of three blocks**: a wide ring, its rim hanging into the
+        // level under it, and under that the boughs' roots -- the notch that
+        // makes the next tier read as a tier. A period of two was tried first
+        // and the hanging rim filled the ring under it to the edge: a smooth
+        // cone, no tiers in it. A notch one block in was tried too, and with
+        // tiers a block apart in width it was as wide as the tier under it:
+        // a cone of steps. Two in, but never less than the cross round the
+        // trunk, which on a short fir keeps the trunk covered.
+        let wide = place == 0 || from_top == 0;
+        let radius = if wide { cone } else { (cone - 2).max(1) };
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                // ...but the ring under the tip is the cross: a spire ends in
+                // a point, not in a cap three blocks square.
+                if !inside(dx, dz, radius) || (from_top == 0 && dx != 0 && dz != 0) {
+                    continue;
+                }
+                put(lx + dx, y, lz + dz, leaves, false);
+                // The rim of a wide ring hangs a block: its outermost needles
+                // also fill the cell under them, which is outside the roots
+                // of the ring below and so open air -- never under the skirt.
+                if wide && radius >= 2 && !inside(dx, dz, radius - 1) && y > skirt {
+                    put(lx + dx, y - 1, lz + dz, leaves, false);
+                }
+            }
+        }
+    }
+    // The tip: one needle over the last ring.
+    put(lx, top + 1, lz, leaves, false);
+    for y in ground + 1..=top {
+        put(lx, y, lz, log, true);
+    }
+    // Dead twigs on the bare trunk, as `place_conifer` grows them.
     let twig = crate::types::piece_in(log, 2 + 2 * ((variant >> 9) & 1) as u8);
     if crate::types::is_twig(twig) && skirt > ground + 2 {
         const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
@@ -17037,6 +17308,12 @@ mod tests {
     /// eight (the taiga) both measured forty-six per cent; closed up to
     /// fourteen and eighteen they measured fifty-two and fifty-nine, and the
     /// floor averaged 13.84 and 13.45 levels of sky against 14.06 and 13.94.
+    ///
+    /// **The taiga again when its firs kept their distance**
+    /// (`WorldGen::fir_crowded`, a planet's rule, switched on over this
+    /// test's plane for the measurement): at fourteen it measured forty-four,
+    /// under the line, and at ten sixty-two, the floor 13.43 -- which is
+    /// `PLANET_TAIGA_SPACING`.
     const CLOSED_WOOD: f32 = 0.5;
 
     /// **A ruin has to be findable and has to stand up.**

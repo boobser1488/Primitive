@@ -685,8 +685,24 @@ impl Water {
     /// wait for ever. When it goes, the twos level into the hole, and the
     /// ones they leave go in their turn -- so a sheet a quarter of a block
     /// deep or less on open ground soaks away from its edges, and anything
-    /// deeper is a pond and stays. Not ground under it (a fall's kept
-    /// eighth) and not water over it (the bottom of a column).
+    /// deeper is a pond and stays. Not water over it (the bottom of a
+    /// column), and under it ground or a *full* cell of water and nothing
+    /// else -- a part-full one is a fall's kept eighth or a column still
+    /// filling, which is the flow's business.
+    ///
+    /// **A film on a full body of water joins the body.** "Вылил болотную
+    /// воду в море, а она лежит отдельным слоем поверх": a stream let out
+    /// of a marsh into the sea arrives at the sea's surface with nowhere to
+    /// fall -- every cell under it is full -- so conservation spread it
+    /// across the sea as a sheet an eighth deep, one cell *over* the sea,
+    /// and nothing ever took it away, because this rule asked for ground
+    /// under a film. That sheet was drawn as a second surface a hand above
+    /// the first, with a wall round its edge, and it stood there for ever.
+    /// An eighth of a block on a sea or a lake is the body's level risen by
+    /// an eighth, which the cells cannot say; so after the same wait as a
+    /// film on a meadow it is the body's, and the body is what is drawn.
+    /// Anything deeper than a film is a real rise, and stays to level out
+    /// over the body as it always did.
     fn soaks_away(world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
         let Some(block) = world.block(x, y, z) else {
             return false;
@@ -695,7 +711,13 @@ impl Water {
         if here == 0 || here > SOAKS_AT_OR_BELOW || fluid::with_depth(here) != block {
             return false;
         }
-        if world.block(x, y - 1, z).is_none_or(Self::holds_water) || world.block(x, y + 1, z).is_none_or(is_liquid) {
+        let Some(under) = world.block(x, y - 1, z) else {
+            return false;
+        };
+        // Plain water only, as a sheet's floor is (`sheet_depth`): a drowned
+        // snag is liquid and full, and is not a body to join.
+        let on_a_body = fluid::is_source(under) && primitive_shared::types::block_kind(under) == primitive_shared::types::BLOCK_WATER;
+        if (Self::holds_water(under) && !on_a_body) || world.block(x, y + 1, z).is_none_or(is_liquid) {
             return false;
         }
         SIDES.iter().all(|(dx, dz)| {
@@ -3797,6 +3819,53 @@ mod tests {
         world.put(0, 2, 0, fluid::with_depth(1));
         assert!(!Water::soaks_away(&world, (0, 2, 0)), "a film over water soaked away");
         assert!(!Water::soaks_away(&world, (0, 1, 0)), "the bottom of a column soaked away");
+    }
+
+    #[test]
+    fn water_let_out_onto_the_sea_joins_the_sea_and_does_not_lie_on_it_as_a_second_surface() {
+        // The owner's marsh drained into the sea: water arriving on a body
+        // whose every cell is full has nowhere to fall, spreads over it a
+        // cell up, and used to stand there as a sheet an eighth deep for
+        // ever -- drawn as a second sea a hand over the first.
+        let world = floored();
+        for x in -REACH..=REACH {
+            for z in -REACH..=REACH {
+                if x.abs() == REACH || z.abs() == REACH {
+                    for y in 1..=3 {
+                        world.put(x, y, z, BLOCK_STONE);
+                    }
+                } else {
+                    world.put(x, 1, z, BLOCK_WATER);
+                }
+            }
+        }
+        let sea = total_water(&world);
+        let mut sim = Water::soaking();
+        world.put(0, 2, 0, flowing(6));
+        sim.on_block_changed(0, 2, 0);
+        for _ in 0..(600.0 / TICK) as usize {
+            sim.step(&world, TICK, 4096);
+        }
+        let over: Vec<(i32, i32, u8)> = (-REACH..=REACH)
+            .flat_map(|x| (-REACH..=REACH).map(move |z| (x, z)))
+            .map(|(x, z)| (x, z, fluid::depth(world.get(x, 2, z))))
+            .filter(|&(_, _, d)| d > 0)
+            .collect();
+        assert!(over.is_empty(), "water still lying on the sea after ten minutes: {over:?}");
+        assert_eq!(total_water(&world), sea, "the sea itself was not left as it was");
+    }
+
+    #[test]
+    fn a_film_on_part_full_water_is_left_to_the_flow() {
+        // The other half of the rule: water over a cell that is not full is
+        // a column still filling or a fall's kept eighth, and soaking it
+        // would eat a waterfall from the top.
+        let world = floored();
+        world.put(0, 1, 0, fluid::with_depth(7));
+        world.put(0, 2, 0, fluid::with_depth(1));
+        assert!(!Water::soaks_away(&world, (0, 2, 0)));
+        world.put(0, 1, 0, BLOCK_WATER);
+        assert!(Water::soaks_away(&world, (0, 2, 0)), "a film on a full cell did not join it");
     }
 
     // ---- the rain ------------------------------------------------------

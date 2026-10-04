@@ -164,20 +164,27 @@ pub(super) fn find_tree(generator: &WorldGen, leaves: BlockId, pinned: Option<(i
                         if !is_leafy(b) {
                             continue;
                         }
-                        let (mut ours, mut theirs) = (false, false);
+                        // **The nearer wood's**, and not "no other wood
+                        // within two": in a close fir wood every tree has a
+                        // neighbour's trunk two columns off, and that rule
+                        // lifted every fir with the half of its crown
+                        // facing a neighbour cut away -- a picture of a
+                        // half tree with its trunk in front.
+                        let (mut ours, mut theirs) = (i32::MAX, i32::MAX);
                         for dy in -2..=2 {
                             for dz in -2..=2 {
                                 for dx in -2..=2 {
                                     let n = (x + dx, y + dy, z + dz);
+                                    let d = dx * dx + dy * dy + dz * dz;
                                     if wood.contains(&n) {
-                                        ours = true;
+                                        ours = ours.min(d);
                                     } else if is_wood(at(&mut chunks, n.0, n.1, n.2)) {
-                                        theirs = true;
+                                        theirs = theirs.min(d);
                                     }
                                 }
                             }
                         }
-                        if ours && !theirs {
+                        if ours < theirs {
                             has_leaf |= block_kind(b) == leaves;
                             cells.push(((x, y, z), b));
                         }
@@ -277,9 +284,25 @@ fn what_every_tree_looks_like() {
         // dry belt, which a world laid in the temperate zone does not reach
         // in any distance a search can walk: a world laid there instead.
         use primitive_shared::worldgen::{Preset, Zone};
-        let generator = match name {
-            "palm" | "acacia" => WorldGen::with_zone(1337, Preset::Normal, Zone::Tropics),
-            "saxaul" => WorldGen::with_zone(1337, Preset::Normal, Zone::DryBelt),
+        // `TREE_PLANET=medium` (or small, large, earth) photographs a world
+        // made now, a planet of that size, rather than the plane: what a
+        // planet grows differently -- a fir standing clear of the next
+        // (`worldgen::WorldGen::fir_crowded`) -- is not on any plane.
+        let planet = std::env::var("TREE_PLANET").ok().and_then(|size| {
+            use primitive_shared::worldgen::PlanetSize;
+            PlanetSize::ALL.iter().copied().find(|s| format!("{s:?}").eq_ignore_ascii_case(&size))
+        });
+        let generator = match (name, planet) {
+            (_, Some(size)) => WorldGen::laid_new(
+                1337,
+                Preset::Normal,
+                Zone::default(),
+                primitive_shared::worldgen::Scale::Planet,
+                size,
+                None,
+            ),
+            ("palm" | "acacia", None) => WorldGen::with_zone(1337, Preset::Normal, Zone::Tropics),
+            ("saxaul", None) => WorldGen::with_zone(1337, Preset::Normal, Zone::DryBelt),
             _ => WorldGen::new(1337),
         };
         let pinned = std::env::var(format!("TREE_AT_{name}")).ok().map(|v| {
@@ -333,4 +356,149 @@ fn what_every_tree_looks_like() {
         }
     }
     println!("pictures in {out}");
+}
+
+/// **A fir wood from a little way off**, on a planet of `TREE_PLANET`'s size
+/// (medium unless it says): the first taiga found round the landing, eleven
+/// chunks square generated, lit and meshed as the game does, photographed
+/// from seventy blocks off and from a rise over it.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir \
+///     cargo test -p primitive_client --lib what_a_fir_wood_looks_like -- --ignored --nocapture
+/// ```
+///
+/// Written with `place_spruce` for "у ёлки листья странно лежат": one tree
+/// alone says what a fir is, and only a wood says whether a hillside of them
+/// reads as a fir wood or as a field of green posts.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a fir wood"]
+fn what_a_fir_wood_looks_like() {
+    use primitive_shared::worldgen::{Biome, PlanetSize, Preset, Scale, Zone};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let size = std::env::var("TREE_PLANET")
+        .ok()
+        .and_then(|size| PlanetSize::ALL.iter().copied().find(|s| format!("{s:?}").eq_ignore_ascii_case(&size)))
+        .unwrap_or(PlanetSize::Medium);
+    let generator = WorldGen::laid_new(1337, Preset::Normal, Zone::default(), Scale::Planet, size, None);
+    // The first column of taiga in a spiral round the landing, where the
+    // chunks round it are taiga as well.
+    let spiral = (0..300i32).flat_map(|ring| {
+        (-ring..=ring)
+            .flat_map(move |cz| (-ring..=ring).map(move |cx| (cx, cz)))
+            .filter(move |&(cx, cz)| cx.abs().max(cz.abs()) == ring)
+    });
+    let Some((gx, gz)) = spiral.map(|(cx, cz)| (cx * 64, cz * 64)).find(|&(gx, gz)| {
+        [(0, 0), (48, 0), (-48, 0), (0, 48), (0, -48)].iter().all(|&(dx, dz)| generator.biome_at(gx + dx, gz + dz) == Biome::Taiga)
+    }) else {
+        println!("no taiga found");
+        return;
+    };
+    println!("fir wood round {gx},{gz}");
+    let centre = ChunkPos::new(gx.div_euclid(16), gz.div_euclid(16));
+    const SPAN: i32 = 5;
+    let ring: Vec<ChunkPos> = (-SPAN - 1..=SPAN + 1)
+        .flat_map(|dz| (-SPAN - 1..=SPAN + 1).map(move |dx| ChunkPos::new(centre.x + dx, centre.z + dz)))
+        .collect();
+    let generated: Vec<Chunk> = ring.iter().map(|&pos| generator.generate_chunk(pos)).collect();
+    // The tallest fir of the middle of the wood: lifted out below and stood
+    // alone, from three sides -- what one tree of it is.
+    let mut tallest: Option<((i32, i32, i32), i32)> = None;
+    for chunk in generated.iter().filter(|c| (c.pos.x - centre.x).abs() <= 2 && (c.pos.z - centre.z).abs() <= 2) {
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                for y in 1..CHUNK_SIZE_Y - 1 {
+                    let below = chunk.get(x, y - 1, z);
+                    if block_kind(chunk.get(x, y, z)) != primitive_shared::types::BLOCK_FIR_LOG
+                        || !primitive_shared::types::is_opaque(below)
+                        || primitive_shared::wood::is_log(below)
+                    {
+                        continue;
+                    }
+                    let height =
+                        (y..CHUNK_SIZE_Y).take_while(|&h| primitive_shared::wood::is_log(chunk.get(x, h, z))).count() as i32;
+                    if tallest.is_none_or(|(_, best)| height > best) {
+                        tallest = Some(((chunk.pos.x * 16 + x as i32, y as i32, chunk.pos.z * 16 + z as i32), height));
+                    }
+                }
+            }
+        }
+    }
+    let mut chunks = ChunkManager::new(SPAN + 2);
+    for chunk in generated {
+        chunks.insert(chunk);
+    }
+    let mut light = LightMap::new();
+    for &pos in &ring {
+        light.load_chunk(&chunks, pos);
+    }
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let settings = {
+        let mut settings = ClientSettings { anisotropy: 16, fov_degrees: 95.0, ..ClientSettings::default() };
+        settings.sanitize();
+        settings
+    };
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let layers = textures.face_layers();
+    let mut cache = Neighbourhood::default();
+    let meshes: Vec<(ChunkPos, MeshBuffers)> = ring
+        .iter()
+        .filter(|pos| (pos.x - centre.x).abs() <= SPAN && (pos.z - centre.z).abs() <= SPAN)
+        .map(|&pos| {
+            let mut buffers = MeshBuffers::default();
+            cache.fill(pos, &chunks, &light);
+            build_mesh(pos, &cache, &layers, &generator, &mut buffers);
+            (pos, buffers)
+        })
+        .collect();
+    let sky = Sky::new(0.32, 900.0);
+    if let Some(tree) = tallest.and_then(|(foot, _)| find_tree(&generator, BLOCK_FIR_NEEDLES, Some(foot))) {
+        let top = tree.cells.iter().map(|&((_, y, _), _)| y).max().unwrap_or(tree.foot.1);
+        let height = (top - tree.foot.1 + 1) as f32;
+        println!("the tallest fir: foot {:?}, {height} tall", tree.foot);
+        let alone = mesh_tree(&generator, &tree, &layers);
+        let foot = Vec3::new(tree.foot.0 as f32 + 0.5, tree.foot.1 as f32, tree.foot.2 as f32 + 0.5);
+        let crown = foot + Vec3::Y * (height * 0.5);
+        for (i, side) in ["e", "s", "w"].iter().enumerate() {
+            let a = i as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
+            let eye = crown + Vec3::new(a.cos() * height * 1.1, height * 0.1, a.sin() * height * 1.1);
+            let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+            let dir = (crown - eye).normalize();
+            camera.yaw = dir.z.atan2(dir.x);
+            camera.pitch = dir.y.asin();
+            camera.fov_y_radians = settings.fov_degrees.to_radians();
+            let picture = super::offscreen_repro::draw_scene(
+                device, queue, &textures, &settings, &camera, &sky, &alone, SIZE,
+                include_str!("shader.wgsl"), None, None, false, 4,
+            );
+            let path = format!("{out}/spruce_{side}.png");
+            picture.save(&path).expect("write picture");
+            println!("spruce_{side} -> {path}");
+        }
+    }
+    let ground = generator.height_at(gx, gz) as f32;
+    let at = Vec3::new(gx as f32, ground + 6.0, gz as f32);
+    for (file, eye) in [
+        ("fir_wood_far", at + Vec3::new(-70.0, 22.0, -26.0)),
+        ("fir_wood_above", at + Vec3::new(-40.0, 30.0, -40.0)),
+    ] {
+        let eye = Vec3::new(eye.x, eye.y.max(generator.height_at(eye.x as i32, eye.z as i32) as f32 + 2.0), eye.z);
+        let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+        let dir = (at - eye).normalize();
+        camera.yaw = dir.z.atan2(dir.x);
+        camera.pitch = dir.y.asin();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        let picture = super::offscreen_repro::draw_scene(
+            device, queue, &textures, &settings, &camera, &sky, &meshes, SIZE,
+            include_str!("shader.wgsl"), None, None, false, 4,
+        );
+        let path = format!("{out}/{file}.png");
+        picture.save(&path).expect("write picture");
+        println!("{file} -> {path}");
+    }
 }

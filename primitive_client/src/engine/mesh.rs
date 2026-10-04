@@ -3379,13 +3379,23 @@ pub fn build_mesh(
     // are bare stone. NaN is the "not yet" marker -- no real climate can
     // be one, and it costs no second array to say so.
     let mut climate = [[f32::NAN; 2]; CHUNK_SIZE_X * CHUNK_SIZE_Z];
-    // ...and what the *ground* adds to the rain, which only the water
-    // reads (`worldgen::water_climate_of`) and which is a fifth sample.
-    // Its own array, not a third slot in the one above: a chunk of leaves
-    // would pay for a field nothing green looks at, and a chunk of sea
-    // would pay four samples for the two it uses. Lazily, on the same
-    // terms, and NaN means the same thing.
-    let mut ground_wetness = [f32::NAN; CHUNK_SIZE_X * CHUNK_SIZE_Z];
+    // ...and what colours the water in each column *of the padded box*:
+    // the climate again, and what the ground adds to the rain, which only
+    // the water reads (`worldgen::water_climate_of`) and which is a fifth
+    // sample. Its own array, not a third slot in the one above: a chunk of
+    // leaves would pay for a field nothing green looks at. Lazily, and NaN
+    // means the same thing.
+    //
+    // **The padded box, because a corner of a surface is shared.** A water
+    // surface's colour is blended at its corners (`water_pair` below), and a
+    // corner on the chunk's edge averages a column the next chunk owns; both
+    // chunks must give that column the same colour or the seam is a line
+    // drawn on the sea. So the wetness is taken at the column's *lowest*
+    // cell of water, which is what the climbing scan always met first and
+    // which either chunk can find by looking down the column -- one value a
+    // column, because two cells of one pond disagreeing about their colour
+    // is the seam this whole palette is written to avoid.
+    let mut water_columns = [[f32::NAN; 3]; PADDED_X * PADDED_Z];
     // The cuts of turf that get a lip (`TurfLip`), drawn once every face is.
     let mut lips: Vec<TurfLip> = Vec::new();
 
@@ -3433,27 +3443,23 @@ pub fn build_mesh(
                 // disagree about what a code means. `depth` is the face's
                 // own cell here; the column under it rides in the same
                 // word and the shader puts the two together.
-                let water_code = if is_liquid(id) {
-                    let [temperature, humidity] = sampled_climate();
-                    // One sample a column, taken at whichever cell of the
-                    // column the scan reaches first -- which is the
-                    // lowest, the loop climbing. That matters only for the
-                    // `low` term inside it, which is already saturated
-                    // under the waterline where nearly all water is; and
-                    // one value a column is the point, because two cells
-                    // of one pond disagreeing about their colour is the
-                    // seam this whole palette is written to avoid.
-                    let column = z as usize * CHUNK_SIZE_X + x as usize;
-                    if ground_wetness[column].is_nan() {
-                        ground_wetness[column] = world.ground_wetness(gx, gz, y);
+                // The colour of the water a column holds at a height, as
+                // (chill, silt). Pure arithmetic once the column's three
+                // samples are in, so a corner may ask it of every column it
+                // touches.
+                let mut water_pair = |lx: i32, ly: i32, lz: i32| -> (f32, f32) {
+                    let slot = (lz + PAD) as usize * PADDED_X + (lx + PAD) as usize;
+                    if water_columns[slot][0].is_nan() {
+                        let (wx, wz) = (origin_x + lx, origin_z + lz);
+                        let (temperature, humidity) = world.climate_column(wx, wz);
+                        let lowest = (0..CHUNK_SIZE_Y as i32).find(|&wy| is_liquid(cache.block(lx, wy, lz))).unwrap_or(ly);
+                        water_columns[slot] = [temperature, humidity, world.ground_wetness(wx, wz, lowest)];
                     }
-                    let (chill, silt) = primitive_shared::worldgen::water_climate_of(
-                        temperature,
-                        humidity,
-                        ground_wetness[column],
-                        y,
-                        world.lapse_stretch(),
-                    );
+                    let [temperature, humidity, wetness] = water_columns[slot];
+                    primitive_shared::worldgen::water_climate_of(temperature, humidity, wetness, ly, world.lapse_stretch())
+                };
+                let water_code = if is_liquid(id) {
+                    let (chill, silt) = water_pair(x, y, z);
                     crate::engine::water::WaterTint { chill, silt, depth: 1.0 }.code()
                 } else {
                     0
@@ -4506,54 +4512,71 @@ pub fn build_mesh(
                 // drawn whole (`fluid::is_falling`), and sloping its top to
                 // the lake it is dropping past would tilt the front of a
                 // fall into a wedge -- a plate again, at an angle.
-                let liquid_corners: Option<[f32; 4]> =
+                //
+                // **A surface a level up or down is met, not walled.** A
+                // stream let into the sea, or a marsh drained into it,
+                // arrives at the sea's surface with every cell under it
+                // full, and lies one cell *over* the sea until it has
+                // levelled out (`logic::water`, which lets a film on a
+                // body join it). Each of the two surfaces used to slope
+                // only to the water at its own level, so the higher one
+                // stood a hand over the lower with a wall round its edge
+                // and the lower ran flat in under it -- "лежит отдельным
+                // слоем поверх, с искажениями". So a corner also counts a
+                // column whose surface is one cell up (this level full, the
+                // one over it the surface) or, for a cell that is itself
+                // lying on water, one cell down, each at its own height in
+                // this cell's frame: both cells at a corner then average
+                // the same four surfaces, they meet, and the wall between
+                // them is not drawn (`face_visible`'s caller, below).
+                //
+                // **And the colour is blended at the same corners.** A
+                // cell's colour is its column's climate, and two columns of
+                // different water -- a marsh's peat beside the sea's blue --
+                // met in a line a block wide down the middle of a bay. Each
+                // corner now carries the average of the colours of the
+                // surfaces it averaged, so the boundary is a gradient across
+                // the cells that touch it, and a cell surrounded by its own
+                // kind is exactly the colour it was.
+                //
+                // What it costs, on the sea chunk of
+                // `what_the_water_depth_scan_costs` (a debug build on a busy
+                // machine, two runs each): 12.9 and 15.1 ms a mesh before,
+                // 13.7 and 13.9 after -- inside the noise of the machine.
+                let over_water = is_liquid(below);
+                let liquid_corners: Option<([f32; 4], [u32; 4])> =
                     if is_liquid(id)
                         && !is_liquid(above)
                         && !primitive_shared::fluid::is_lid(above)
                         && !primitive_shared::fluid::is_falling(id, below)
                     {
-                        Some(std::array::from_fn(|k| {
+                        let mut codes = [0u32; 4];
+                        let tops = std::array::from_fn(|k| {
                             let (cx, cz) = ((k / 2) as i32, (k % 2) as i32);
                             let (mut sum, mut count) = (0.0f32, 0.0f32);
+                            let (mut chill, mut silt) = (0.0f32, 0.0f32);
                             for dx in cx - 1..=cx {
                                 for dz in cz - 1..=cz {
-                                    let near = cache.block_near(cell, y, dx, 0, dz);
-                                    // A trap counts as the full water it is
-                                    // drawn holding, whether this cell can
-                                    // see that it holds any or not: one
-                                    // diagonal away its far sides are past
-                                    // the padding, and both cells at a corner
-                                    // have to average the same four or the
-                                    // surface opens along the seam. Only a
-                                    // spill short of full can tell.
-                                    // **...and so does a crown**, for the same
-                                    // reason and one more: the flooded crown
-                                    // is the cell asking (`crown_in_water`),
-                                    // and it is not water by its id. Where
-                                    // four cells of a sunk bush met at a
-                                    // corner, none of the four counted, the
-                                    // corner came out 0/0 -- NaN -- and the
-                                    // GPU dropped every triangle of the
-                                    // surface that touched it: the pond open
-                                    // over the middle of every bush in it.
-                                    let near = if primitive_shared::types::block_kind(near) == primitive_shared::types::BLOCK_FISH_TRAP
-                                        || cubed_crown(near)
-                                    {
-                                        primitive_shared::types::BLOCK_WATER
-                                    } else {
-                                        near
+                                    let Some((height, dy)) = neighbour_surface(cache, cell, y, dx, dz, over_water) else {
+                                        continue;
                                     };
-                                    if is_liquid(near) {
-                                        sum += primitive_shared::fluid::surface_height(near);
-                                        count += 1.0;
-                                    }
+                                    sum += height;
+                                    count += 1.0;
+                                    let (c, t) = water_pair(x + dx, y + dy, z + dz);
+                                    chill += c;
+                                    silt += t;
                                 }
                             }
+                            codes[k] = crate::engine::water::WaterTint { chill: chill / count, silt: silt / count, depth: 1.0 }
+                                .code();
                             sum / count
-                        }))
+                        });
+                        Some((tops, codes))
                     } else {
                         None
                     };
+                let liquid_codes = liquid_corners.map(|(_, codes)| codes);
+                let liquid_corners = liquid_corners.map(|(tops, _)| tops);
 
                 let translucent_flag = if is_translucent(id) { TRANSLUCENT_BIT } else { 0 };
                 // **How much water is under this face**, in cells.
@@ -4718,6 +4741,20 @@ pub fn build_mesh(
                     let part_height = (top < 1.0 || bite.is_some()) && !is_liquid(id);
                     if !(part_height && face_index == 1)
                         && !face_visible(id, cover, neighbor_id, neighbor_cover, face_index, shell_crowns)
+                    {
+                        continue;
+                    }
+                    // **No wall between a surface and the one a level below
+                    // it** that its corners slope down to (`neighbour_surface`):
+                    // the lower surface rises to meet this one's edge, so the
+                    // side would stand inside that water, drawn through it as
+                    // a second surface. Only where this cell lies on water
+                    // and the water beside and below it is a surface itself.
+                    if liquid_corners.is_some()
+                        && over_water
+                        && face_index >= 2
+                        && !is_liquid(neighbor_id)
+                        && neighbour_surface(cache, cell, y, n[0], n[2], true).is_some_and(|(_, dy)| dy == -1)
                     {
                         continue;
                     }
@@ -5219,9 +5256,18 @@ pub fn build_mesh(
                             // `side_crop` leaves it out on purpose. The
                             // cut a shallow or sloped surface makes in its
                             // own side rides in the same word.
+                            // The colour of this corner, where the surface
+                            // blends it (`liquid_codes`): the top, and the
+                            // top edge of a side, so a shore's wall meets
+                            // its surface in one colour.
                             _ if translucent_flag != 0 => vertex.liquid(
                                 [uv[0], if liquid_crop { liquid_v() } else { uv[1] }],
-                                water_code,
+                                match liquid_codes {
+                                    Some(codes) if face_index == 0 || corner[1] > 0.5 => {
+                                        codes[(corner[0] as usize) * 2 + corner[2] as usize]
+                                    }
+                                    _ => water_code,
+                                },
                                 cells_under,
                             ),
                             (None, false) if liquid_crop => vertex.with_fine_uv([uv[0], liquid_v()]),
@@ -6037,6 +6083,59 @@ fn emit_merged(
 /// counting further would cost the loop and change nothing. The count
 /// stops at the bottom of the chunk, which is stone, so it terminates.
 pub(crate) const MAX_WATER_DEPTH: u32 = 24;
+
+/// Where the surface of the water in the column beside a surface cell
+/// stands, in that cell's own frame, and which cell of that column it is
+/// (-1, 0 or 1): what a corner of the surface averages, and whose colour it
+/// takes (`liquid_corners` in `build_mesh`). `None` for a column with no
+/// surface the corner should meet.
+///
+/// * Water at this level with no water over it is a surface here, at its
+///   depth -- what every corner always counted.
+/// * Water at this level under a surface one cell up is that surface, a
+///   cell higher: a stream lying on the sea, seen from the sea.
+/// * Water at this level under more water than that is counted at its own
+///   height, as it always was: a column's slice reaches the cell above's
+///   underhang and no further, and what stands over it is a fall, not a
+///   surface this corner can reach.
+/// * And, for a cell that is itself lying on water, a surface one cell
+///   down under nothing wet: the sea, seen from the stream lying on it.
+///
+/// The second and fourth are each other's mirror, so the two cells either
+/// side of a step average the same four surfaces and meet exactly.
+fn neighbour_surface(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i32, over_water: bool) -> Option<(f32, i32)> {
+    use primitive_shared::fluid::{is_falling, is_lid, surface_height};
+    use primitive_shared::types::{block_kind, BLOCK_FISH_TRAP, BLOCK_WATER};
+    // A trap counts as the full water it is drawn holding, whether this
+    // cell can see that it holds any or not: one diagonal away its far sides
+    // are past the padding, and both cells at a corner have to average the
+    // same four or the surface opens along the seam. Only a spill short of
+    // full can tell. **...and so does a crown**, for the same reason and one
+    // more: the flooded crown is the cell asking (`crown_in_water`), and it
+    // is not water by its id. Where four cells of a sunk bush met at a
+    // corner, none of the four counted, the corner came out 0/0 -- NaN --
+    // and the GPU dropped every triangle of the surface that touched it: the
+    // pond open over the middle of every bush in it.
+    let near = cache.block_near(cell, y, dx, 0, dz);
+    let near = if block_kind(near) == BLOCK_FISH_TRAP || cubed_crown(near) { BLOCK_WATER } else { near };
+    if is_liquid(near) {
+        let up = cache.block_near(cell, y, dx, 1, dz);
+        if is_liquid(up) {
+            let over = cache.block_near(cell, y, dx, 2, dz);
+            if !is_liquid(over) && !is_lid(over) {
+                return Some((1.0 + surface_height(up), 1));
+            }
+        }
+        return Some((surface_height(near), 0));
+    }
+    if over_water && !is_lid(near) {
+        let under = cache.block_near(cell, y, dx, -1, dz);
+        if is_liquid(under) && !is_falling(under, cache.block_near(cell, y, dx, -2, dz)) {
+            return Some((surface_height(under) - 1.0, -1));
+        }
+    }
+    None
+}
 
 fn liquid_depth_below(cache: &Neighbourhood, x: i32, y: i32, z: i32) -> u32 {
     let mut depth = 0;
@@ -16035,6 +16134,56 @@ mod liquid_surface_tests {
             (lowest_above_the_bed - surface).abs() < 1e-5,
             "the fall's lowest edge is at {lowest_above_the_bed}, and the pool it lands              in has its surface at {surface}: that difference is the hole"
         );
+    }
+
+    #[test]
+    fn water_lying_on_a_pool_a_level_up_meets_its_surface_with_no_wall_and_no_second_surface() {
+        // **"Вылил болотную воду в море -- она лежит отдельным слоем поверх,
+        // с искажениями."** Water let out onto a full body lies one cell up
+        // until it levels out, and each surface used to slope only to the
+        // water at its own level: the upper one stood a hand over the lower
+        // with a wall round its edge, and the lower ran flat in under it.
+        // Here a patch two eighths deep lies on a full pool.
+        let film = primitive_shared::fluid::with_depth(2);
+        let mesh = super::transparency_tests::mesh_of(&super::transparency_tests::cache_of(|x, y, z| match y {
+            0..=3 => BLOCK_STONE,
+            4 => BLOCK_WATER,
+            5 if (7..=8).contains(&x) && (7..=8).contains(&z) => film,
+            _ => BLOCK_AIR,
+        }));
+        let surface = 4.0 + primitive_shared::fluid::surface_height(BLOCK_WATER);
+        let upward = |t: &[[f32; 3]; 3]| {
+            let (a, b) = (
+                [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]],
+                [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]],
+            );
+            let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            n[1].abs() > 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+        };
+        let mut corners: std::collections::HashMap<(i32, i32), Vec<f32>> = std::collections::HashMap::new();
+        let mut highest = f32::MIN;
+        let triangles: Vec<[[f32; 3]; 3]> = mesh.indices[mesh.sprite_end as usize..]
+            .chunks_exact(3)
+            .map(|t| [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].position))
+            .collect();
+        for t in triangles {
+            if !upward(&t) {
+                assert!(
+                    t.iter().all(|p| p[1] <= surface + 1e-4),
+                    "a wall of water stands over the pool's surface: {t:?}"
+                );
+                continue;
+            }
+            for p in t {
+                highest = highest.max(p[1]);
+                corners.entry((p[0].round() as i32, p[2].round() as i32)).or_default().push(p[1]);
+            }
+        }
+        assert!(highest > surface + 0.05, "the water lying on the pool was flattened away (top {highest})");
+        for ((x, z), heights) in corners {
+            let (lo, hi) = heights.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)));
+            assert!(hi - lo < 1e-4, "two surfaces meet at ({x}, {z}) at {lo} and {hi}");
+        }
     }
 
     #[test]
