@@ -277,9 +277,25 @@ fn what_every_tree_looks_like() {
         // dry belt, which a world laid in the temperate zone does not reach
         // in any distance a search can walk: a world laid there instead.
         use primitive_shared::worldgen::{Preset, Zone};
-        let generator = match name {
-            "palm" | "acacia" => WorldGen::with_zone(1337, Preset::Normal, Zone::Tropics),
-            "saxaul" => WorldGen::with_zone(1337, Preset::Normal, Zone::DryBelt),
+        // `TREE_PLANET=medium` (or small, large, earth) photographs a world
+        // made now, a planet of that size, rather than the plane: what a
+        // planet grows differently -- a fir standing clear of the next
+        // (`worldgen::WorldGen::fir_crowded`) -- is not on any plane.
+        let planet = std::env::var("TREE_PLANET").ok().and_then(|size| {
+            use primitive_shared::worldgen::PlanetSize;
+            PlanetSize::ALL.iter().copied().find(|s| format!("{s:?}").eq_ignore_ascii_case(&size))
+        });
+        let generator = match (name, planet) {
+            (_, Some(size)) => WorldGen::laid_new(
+                1337,
+                Preset::Normal,
+                Zone::default(),
+                primitive_shared::worldgen::Scale::Planet,
+                size,
+                None,
+            ),
+            ("palm" | "acacia", None) => WorldGen::with_zone(1337, Preset::Normal, Zone::Tropics),
+            ("saxaul", None) => WorldGen::with_zone(1337, Preset::Normal, Zone::DryBelt),
             _ => WorldGen::new(1337),
         };
         let pinned = std::env::var(format!("TREE_AT_{name}")).ok().map(|v| {

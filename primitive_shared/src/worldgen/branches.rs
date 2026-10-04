@@ -1116,6 +1116,15 @@ impl WorldGen {
         let Some(spacing) = sapling_spacing(biome) else {
             return false;
         };
+        // Young trees where the grown ones are: a planet's open meadow has
+        // neither (`WorldGen::parkland`), or a meadow with no tree in it would
+        // be a nursery of them -- and its parkland half as many as the plane's
+        // meadow, as its grown trees are.
+        let spacing = match biome {
+            Biome::Plains if self.lap.is_some() && !self.parkland(gx, gz) => return false,
+            Biome::Plains if self.lap.is_some() => (super::PLAINS_PARKLAND_SPACING / 2).max(8),
+            _ => spacing,
+        };
         hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x5A_9119)).is_multiple_of(spacing)
     }
 

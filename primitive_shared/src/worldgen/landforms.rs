@@ -355,6 +355,51 @@ const COURSE_GAIN: f64 = 0.5;
 const BEND_WAVELENGTHS: f64 = 8.0;
 const BEND_DEPTH: f64 = 1.6;
 
+/// How often a plateau stands, and where: the plateau field's frequency and
+/// the line on it a table's rim follows.
+///
+/// The field turns over in about a kilometre and a quarter, so a table is a
+/// few hundred blocks across -- a place to walk out onto and see the country
+/// from -- and about a tenth of the land a planet allows one on is table.
+const PLATEAU_FREQUENCY: f64 = 0.0008;
+const PLATEAU_LINE: f64 = 0.31;
+
+/// How wide a table's rim is, in blocks, from the foot of the scarp to the
+/// brow, everywhere round it.
+///
+/// **In blocks, not in the field's units.** A rim drawn across a band of the
+/// field is as wide as the field is slow there: twenty blocks where it is
+/// steep and a hundred and fifty where it lies flat across the line, which is
+/// a scarp on one side of a table and a ramp nobody would call an edge on the
+/// other. So the field is read as a distance to its line -- its height over
+/// the line divided by how fast it climbs (`plateau`) -- and the rim is
+/// twelve blocks of that distance wherever it is.
+///
+/// **Twelve, for the step a body takes.** A table stands up to thirty blocks
+/// over the country it rises from and its rim is a smoothstep, steepest at
+/// half again its mean; twelve keeps that under four blocks a column, inside
+/// the five every hillside of the world is held to
+/// (`a_range_meets_the_plain_without_a_wall`). A scarp a player climbs, by a
+/// route he has to look for -- the rock shows on it (`BANK_SLOPE`) -- and not
+/// a wall round a meadow.
+const PLATEAU_RIM: f64 = 12.0;
+
+/// How high a table's top stands over the broad country it rises from, and
+/// how far a very slow field moves that, so two tables a day apart stand at
+/// two heights and one table is one height across. And how far a top stands
+/// over ground that was already that high -- a table is always a step up,
+/// never a patch of flat hilltop nobody would call one.
+///
+/// **Over the country, not over the sea.** The top was laid at a level over
+/// the sea first, and a table in upland country already standing near that
+/// level rose four blocks out of it -- a swell with a flat top, which is the
+/// downs again (`a_plateau_is_a_flat_table_with_a_steep_rim` found eight of
+/// twelve like that). The broad country -- the coast spline and the broad
+/// rises, none of the hills or the grain -- is slow enough to lay a flat top
+/// on, and a table standing a fixed height over it is a table wherever it is.
+const PLATEAU_HEIGHT: (f64, f64) = (18.0, 4.0);
+const PLATEAU_RISE: f64 = 6.0;
+
 impl WorldGen {
     /// How much of a plain and how much of a hill country a column is in, each
     /// 0 .. 1 and never both. Nothing in a mountain country, which is a
@@ -368,6 +413,90 @@ impl WorldGen {
         let low = smoothstep(0.66, 0.50, highland);
         let (near, full) = LANDFORM_EDGE;
         (smoothstep(-near, -full, field) * low, smoothstep(near, full, field) * low)
+    }
+
+    /// **A plateau**: how much of a flat-topped table a column is in, 0 .. 1,
+    /// with its rim the band between. "Равнины это просто менее пышные
+    /// леса": a country of meadow, steppe and downs with nothing in it that
+    /// stood *up*, so every lowland read as one rolling sheet with more or
+    /// fewer trees on it. A table is the other shape -- flat on top, a scarp
+    /// round it, a way up to find -- and the landforms had none.
+    ///
+    /// A field of its own, because it is a place and not a kind of country:
+    /// a table stands in a meadow, a steppe or a wood alike, and what grows on
+    /// top is what the climate grows there. **Not in hill country**, whose
+    /// downs are already the rounded shape and a table among them reads as a
+    /// hill with its top cut off; **not in a mountain belt**, which has its
+    /// own relief; and **only on a planet**: every plane, the landforms'
+    /// endless one included, is a world somebody may already have explored,
+    /// and its new chunks have to be the ground its old ones were
+    /// (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`,
+    /// `the_planet_moves_no_older_worlds_ground_in_any_zone`).
+    ///
+    /// Rejected: *a biome that raises its ground*, for the reason in the
+    /// module note -- the classifier comes after the height, and a biome that
+    /// pushed the ground would put a cliff on every border of it. Here the
+    /// rim is where the field says, and the biome either side is whatever it
+    /// was.
+    ///
+    /// `allowed` is how far the country here allows a table at all, 0 .. 1:
+    /// the height knows the highland, the hill country, the shore, the sand
+    /// and the ranges, and hands it in.
+    ///
+    /// **The allowance lowers a table; it does not move its rim.** Taken off
+    /// the field instead, so that a falling allowance drew the rim in closer,
+    /// it was tried and was worse: where the allowance fell over a few dozen
+    /// blocks -- the coast spline does -- the line crossed it in two, and the
+    /// rim there was a wall of the table's full height. Multiplied, a table
+    /// where the country only half allows one is half as tall, and every
+    /// allowance here is a slow field, so that is a long tilt of its top
+    /// toward the coast or the hills, which a real table has.
+    pub(super) fn plateau(&self, gx: i32, gz: i32, allowed: f64) -> f64 {
+        if self.lap.is_none() || allowed <= 0.0 {
+            return 0.0;
+        }
+        #[cfg(test)]
+        if super::PLACES_OFF.with(std::cell::Cell::get) {
+            return 0.0;
+        }
+        // The field alone first: two samples of noise, and for most columns
+        // in the world the only thing this costs.
+        let field = |x: f64, z: f64| self.fbm(&self.grain_noise, x + 31_337.0, z - 17_011.0, PLATEAU_FREQUENCY, 2);
+        let (x, z) = (gx as f64, gz as f64);
+        let here = field(x, z);
+        if here <= PLATEAU_LINE {
+            return 0.0;
+        }
+        // How fast the field climbs here, per block, from two blocks either
+        // way: the distance to the line is the field's height over it divided
+        // by that. Never taken as slower than a tenth of the field's usual
+        // pace, so a saddle lying flat on the line is a wide rim and not a
+        // cliff where the division blew up.
+        let (dx, dz) = ((field(x + 2.0, z) - here) / 2.0, (field(x, z + 2.0) - here) / 2.0);
+        let pace = (dx * dx + dz * dz).sqrt().max(PLATEAU_FREQUENCY * 0.3);
+        smoothstep(0.0, PLATEAU_RIM, (here - PLATEAU_LINE) / pace) * allowed
+    }
+
+    /// The ground a table lifts a column to: its top where the column is on
+    /// it, eased in across the rim by `share` (`plateau`). `country` is the
+    /// broad ground under it -- the height before its hills, grain and
+    /// benches -- and the top stands `PLATEAU_HEIGHT` over that.
+    ///
+    /// Never lower than the ground was -- a table is laid *on* the country --
+    /// and where the ground already stands near the top, `PLATEAU_RISE` over
+    /// it with what rises past the top pressed to a tenth: a knoll under a
+    /// table is a swell on its top, not a hill standing out of it. Measured on
+    /// seed 1337 with the knoll laid at its full height: one table in two had
+    /// five blocks of hill on a top that was meant to be flat.
+    pub(super) fn on_a_plateau(&self, gx: i32, gz: i32, ground: f64, country: f64, share: f64) -> f64 {
+        if share <= 0.0 {
+            return ground;
+        }
+        let level = country
+            + PLATEAU_HEIGHT.0
+            + PLATEAU_HEIGHT.1 * self.fbm(&self.grain_noise, gx as f64 - 7_717.0, gz as f64 + 9_091.0, 0.00015, 1);
+        let top = level + (ground + PLATEAU_RISE - level).max(0.0) * 0.1;
+        ground + (top - ground) * share
     }
 
     /// The region field that picks a country's rock (`stratum`), and now how

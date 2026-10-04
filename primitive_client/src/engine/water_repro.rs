@@ -416,6 +416,7 @@ fn what_running_water_looks_like() {
     let sky = Sky::new(0.40, 900.0);
 
     const SPAN: i32 = 4;
+    let sea = std::env::var("WATER_SCENE").as_deref() == Ok("sea");
     let world = Sandbox { blocks: Default::default(), span: SPAN };
     {
         let mut blocks = world.blocks.lock().unwrap();
@@ -432,16 +433,29 @@ fn what_running_water_looks_like() {
                         blocks.insert((gx, y, gz), BLOCK_WATER);
                     }
                 }
-                // A basin in the lowland, bed at 16, empty.
+                // A basin in the lowland, bed at 16, empty -- or, with
+                // `WATER_SCENE=sea`, full to the brim: a body of water the
+                // fall pours onto, which is the owner's marsh let into the
+                // sea ("лежит отдельным слоем поверх").
                 if (34..=54).contains(&gx) && (12..=44).contains(&gz) {
                     for y in 17..=20 {
-                        blocks.remove(&(gx, y, gz));
+                        if sea {
+                            blocks.insert((gx, y, gz), BLOCK_WATER);
+                        } else {
+                            blocks.remove(&(gx, y, gz));
+                        }
                     }
                 }
             }
         }
     }
-    let mut sim = primitive_server::logic::water::Water::new();
+    // The server's own flow -- with its films soaking away, as the game
+    // registers it, where the scene is about what is left lying on a body.
+    let mut sim = if sea {
+        primitive_server::logic::water::Water::soaking()
+    } else {
+        primitive_server::logic::water::Water::new()
+    };
     let dig = std::env::var("WATER_SCENE").as_deref() == Ok("dig");
     if dig {
         // A pit dug in the lake's bed, the way a player mines under water.
@@ -535,7 +549,20 @@ fn what_running_water_looks_like() {
             }
         }
         println!("  the lake's top layer by depth in eighths: {surface:?}");
-        let seats: [(&str, Vec3, f32, f32, bool); 11] = [
+        if sea {
+            // What lies one cell over the full basin: the layer the owner saw.
+            let blocks = world.blocks.lock().unwrap();
+            let lying: Vec<u8> = (34..=54)
+                .flat_map(|gx| (12..=44).map(move |gz| (gx, gz)))
+                .filter_map(|(gx, gz)| blocks.get(&(gx, 21, gz)).map(|&id| primitive_shared::fluid::depth(id)))
+                .filter(|&d| d > 0)
+                .collect();
+            println!("  lying on the basin: {} cells, {} eighths", lying.len(), lying.iter().map(|&d| u32::from(d)).sum::<u32>());
+        }
+        let seats: [(&str, Vec3, f32, f32, bool); 12] = [
+            // Where the stream off the meadow meets the basin's edge: with
+            // `WATER_SCENE=sea`, the surface a level up meeting the body.
+            ("inflow", Vec3::new(30.5, 23.8, 22.5), 20.0, -24.0, false),
             ("crater", Vec3::new(5.5, 32.0, 28.5), 0.0, -22.0, false),
             ("crater_under", Vec3::new(9.5, 29.0, 24.5), 45.0, 25.0, true),
             ("lake_shore", Vec3::new(2.5, 32.4, 20.5), 45.0, -18.0, false),
@@ -557,7 +584,10 @@ fn what_running_water_looks_like() {
                 device, queue, &textures, &settings, &camera, &sky, &meshes, SIZE,
                 include_str!("shader.wgsl"), None, None, submerged, settings.msaa.max(1),
             );
-            let path = format!("{out}/run_{tag}_{}{stage}_{seat}.png", if dig { "dig_" } else { "" });
+            let path = format!(
+                "{out}/run_{tag}_{}{stage}_{seat}.png",
+                if dig { "dig_" } else if sea { "sea_" } else { "" }
+            );
             png.save(&path).expect("write png");
             println!("  {seat:>14} -> {path}");
         }
