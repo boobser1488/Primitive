@@ -120,6 +120,9 @@ pub fn build(
     input: &input::InputState,
     entities: &entities::Entities,
     remote_players: &RemotePlayers,
+    // The player's own body, when it is to be drawn this frame
+    // (`logic::own_body`); `None` for a camera that is not the player's.
+    own_body: Option<&crate::logic::own_body::OwnBody>,
     particles: &particle_pool::Particles,
     critters: &engine::critters::Critters,
     breeze: &engine::breeze::Breeze,
@@ -350,8 +353,12 @@ pub fn build(
     graphics.write_dynamic_mesh(&mut dynamic.hand_mesh, &dynamic.hand_vertices, &dynamic.hand_indices);
 
     // Other players on every frame they are drawn, off the
-    // clock above: see `figures_rebuild_due`.
-    if figures_rebuild_due(rebuild_due, !remote_players.is_empty()) {
+    // clock above: see `figures_rebuild_due`. **The player's own
+    // body counts as one of them**: it is placed under the eye,
+    // and an eye that turns a hundred and forty times a second
+    // over a body moved a hundred and twenty times would see its
+    // own legs slide under it on every other frame.
+    if figures_rebuild_due(rebuild_due, !remote_players.is_empty() || own_body.is_some()) {
     dynamic.actor_vertices.clear();
     dynamic.actor_indices.clear();
     remote_players::build_actor_mesh_into(
@@ -371,6 +378,11 @@ pub fn build(
     // the same buffer rather than needing a pass of
     // their own.
     mining.build_overlay_into(render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+    // ...and the player's own torso and legs, in the same pass as
+    // everybody else's: the same skin, the same light.
+    if let Some(own_body) = own_body {
+        own_body.build_into(render_origin, light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+    }
     graphics.write_dynamic_mesh(&mut dynamic.actor_mesh, &dynamic.actor_vertices, &dynamic.actor_indices);
 
     dynamic.break_vertices.clear();

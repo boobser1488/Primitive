@@ -2209,6 +2209,11 @@ fn belt_picture(vertices: &[crate::ui::hotbar::HotbarVertex], pictures: &HashMap
 #[path = "player_anim_repro.rs"]
 mod player_anim_repro;
 
+/// The player's own body seen from inside it. A child of this file for its
+/// rig, its world and its grass.
+#[path = "first_person_body_repro.rs"]
+mod first_person_body_repro;
+
 /// **What is in the hand, wherever the render origin happens to stand.**
 /// Written for "освещение или что-то другое странно влияет на предметы в
 /// руках", the night after the grade and the air's light went in.

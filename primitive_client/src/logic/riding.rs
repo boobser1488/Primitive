@@ -1059,7 +1059,7 @@ mod tests {
                         _ => {}
                     }
                     // Snapshots are many and nothing below reads them back.
-                    if !matches!(message, ServerMessage::Entities { .. } | ServerMessage::Snapshot { .. }) {
+                    if !matches!(message, ServerMessage::Entities { .. } | ServerMessage::Snapshot { .. } | ServerMessage::YourFigure(_)) {
                         self.heard.push(message);
                     }
                 }

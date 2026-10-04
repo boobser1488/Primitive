@@ -86,7 +86,7 @@ pub const OPEN_AIR: u32 = 15 | (3 << 8);
 
 /// The bits of `ActorVertex::light` above the light word, which carry the
 /// skin's layer (`player_model::SKIN_LAYER_SHIFT`).
-const SKIN_BITS: u32 = !((1 << crate::logic::player_model::SKIN_LAYER_SHIFT) - 1);
+pub(crate) const SKIN_BITS: u32 = !((1 << crate::logic::player_model::SKIN_LAYER_SHIFT) - 1);
 
 impl ActorVertex {
     /// One corner of something that carries no picture: an outline, a
@@ -548,6 +548,14 @@ pub struct RemotePlayers {
     /// `take_own_gesture`.
     own_count: Option<u8>,
     own_pending: Option<primitive_shared::protocol::Action>,
+    /// **The player's own line, as everybody else is told it**
+    /// (`ServerMessage::YourFigure`): what they wear and hold, their skin,
+    /// their posture, their limp. The first-person body (`logic::own_body`)
+    /// is dressed and posed from this rather than from the client's own
+    /// pack, so the body the player looks down at is the body the others
+    /// see -- and the skin is the server's to give, so there is nowhere
+    /// else to have it from.
+    own_state: Option<PlayerState>,
 }
 
 impl RemotePlayers {
@@ -696,6 +704,16 @@ impl RemotePlayers {
     /// was last asked, for the first-person hand to act out.
     pub fn take_own_gesture(&mut self) -> Option<primitive_shared::protocol::Action> {
         self.own_pending.take()
+    }
+
+    /// What the server last said everybody sees of the player themselves,
+    /// or nothing before it has. See `own_state`.
+    pub fn own_state(&self) -> Option<&PlayerState> {
+        self.own_state.as_ref()
+    }
+
+    pub fn set_own_state(&mut self, state: PlayerState) {
+        self.own_state = Some(state);
     }
 
     pub fn on_join(&mut self, id: PlayerId, username: String) {

@@ -38,9 +38,12 @@
 //!
 //! ## Who is drawn with this
 //!
-//! **Other players**, and the preview in the skin chooser. There is no
-//! third-person camera, so the local player is never drawn in the world, and
-//! the first-person view draws no arm (`logic::hand` argues why).
+//! **Other players**, the preview in the skin chooser, and **the player's
+//! own body seen from inside it** (`append_first_person`, stepped by
+//! `logic::own_body`): the same boxes, the same skin and the same clothes,
+//! less the head the eye is in and the arms `logic::hand` already draws in
+//! view space. There is no third-person camera, so this is the only way the
+//! local player is ever drawn in the world.
 //!
 //! ## What moves it
 //!
@@ -503,9 +506,23 @@ pub fn append_rigged(
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
+    append_parts(pose, rig, feet, tint, |_| true, vertices, indices);
+}
+
+/// `append_rigged`, keeping only the parts `keep` says.
+#[allow(clippy::too_many_arguments)]
+fn append_parts(
+    pose: &Pose,
+    rig: &Rig,
+    feet: Vec3,
+    tint: [f32; 3],
+    keep: impl Fn(usize) -> bool,
+    vertices: &mut Vec<ActorVertex>,
+    indices: &mut Vec<u32>,
+) {
     let figure = Figure::new(pose, rig, feet);
     let skin = skin_layer(pose.skin);
-    for (index, part) in PARTS.iter().enumerate() {
+    for (index, part) in PARTS.iter().enumerate().filter(|&(index, _)| keep(index)) {
         let inset = joint_inset(part);
         let (x0, x1) = (part.at[0] - part.size[0] * 0.5 + inset, part.at[0] + part.size[0] * 0.5 - inset);
         let (z0, z1) = (part.at[2] - part.size[2] * 0.5, part.at[2] + part.size[2] * 0.5);
@@ -540,6 +557,117 @@ pub fn append_rigged(
             indices,
         );
     }
+}
+
+// ---- the player's own body, from inside it ----
+
+/// **Which parts the eye sees of its own body: the torso and the legs.**
+///
+/// Not the head, because the eye is in it -- drawn, its inside faces are
+/// culled and its front is a wall a hair past the near plane the moment the
+/// player looks down. Not the arms either, and that is not to save quads:
+/// `logic::hand` draws the arm that works, in view space and at a size
+/// chosen against the frame, and a second pair hung off the shoulders in
+/// the world would be two right hands, one of them a frame late and
+/// clipped by the wall the other is kept out of. The rucksack rides on the
+/// torso and stays with it.
+pub fn drawn_in_first_person(part: usize) -> bool {
+    !matches!(PARTS[part].bone, Bone::Head | Bone::Upper(_) | Bone::Fore(_))
+}
+
+/// **How far behind the eye the neck is put**, in blocks, along the look.
+///
+/// Five units: the torso's half-depth and three more, so the eye is three
+/// sixteenths of a block in front of the chest, where a face's eyes are.
+///
+/// * **Not under the eye**, as the figure is built: the front of the chest
+///   is then an eighth of a block *ahead* of it, and a look only a little
+///   down has shirt across the bottom of the view.
+/// * **Not just behind it.** Three units back -- the chest's front an inch
+///   behind the eye -- was the first try, and its pictures of a look down
+///   (`what_the_eye_sees_of_its_own_body`) were the tops of the shoulders
+///   and the pack and nothing else: the feet are straight under the chest,
+///   and from an eye straight over the chest the chest hides them.
+/// * **Five back (chosen)**: a look down passes in front of the chest to the
+///   boots, and sees the chest's front on the way. No corner of the torso is
+///   ahead of the eye whichever way the body has turned under the look
+///   (`player_pose::NECK` lets it lag by most of a right angle), so a level
+///   look has nothing of it in view. What it costs is a rider sitting a
+///   third of a block back on the saddle, which only the rider can see.
+pub const FIRST_PERSON_BACK: f32 = 5.0 * SCALE;
+
+/// **How far under the eye the top of the body is kept**, at the least, in
+/// blocks: twice the camera's near plane (`Camera::z_near`, 0.05).
+///
+/// A body placed by its feet does not know where the eye is, and in two
+/// postures the eye is lower than the figure: a sleeper's eye is
+/// `geometry::LYING_EYE` (0.28) over the feet and the chest of the figure
+/// lying on its back is 0.375, so the camera would sit *inside* the torso
+/// and the screen would be its back faces; a crawler's is 0.45 against a
+/// back at 0.375,
+/// close enough for the near plane to slice it. Those are let down until
+/// they are clear -- into the mattress, by a fifth of a block, which from
+/// the pillow nobody can see -- and every other posture already is.
+pub const FIRST_PERSON_CLEAR: f32 = 0.1;
+
+/// **Where the first-person body's feet go**, from where the physics puts
+/// the feet, where the eye is, and which way it looks.
+///
+/// **Under the eye by the neck, on the ground by the feet.** The neck is
+/// set `FIRST_PERSON_BACK` behind the eye along the look, across the
+/// ground only: a lean or a crouch then moves the hips and the legs, and
+/// the shoulders stay where the eye expects them. Up and down the feet are
+/// where the physics says -- anchoring the figure at the eye instead would
+/// lift a crouching body off the ground, because the eye does not crouch -- and
+/// only let down where the body would reach `FIRST_PERSON_CLEAR` of the eye.
+pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32) -> Vec3 {
+    let figure = Figure::new(pose, rig, feet);
+    let neck = figure.place(TORSO, NECK);
+    let back = Vec3::new(look_yaw.cos(), 0.0, look_yaw.sin()) * FIRST_PERSON_BACK;
+    let want = eye - back;
+    let top = drawn_corners(&figure, &pose.outfit).map(|corner| corner.y).fold(f32::MIN, f32::max);
+    let lower = (top - (eye.y - FIRST_PERSON_CLEAR)).max(0.0);
+    feet + Vec3::new(want.x - neck.x, -lower, want.z - neck.z)
+}
+
+/// Every corner of every box the first-person body draws, posed.
+fn drawn_corners<'a>(figure: &'a Figure, outfit: &Outfit) -> impl Iterator<Item = Vec3> + 'a {
+    let pack = (outfit.worn_in(Slot::Back) != BLOCK_AIR).then_some((TORSO, PACK_MIN, PACK_MAX));
+    PARTS
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| drawn_in_first_person(index))
+        .map(|(index, part)| {
+            let half = [part.size[0] * 0.5, part.size[1] * 0.5, part.size[2] * 0.5];
+            let min = [part.at[0] - half[0], part.at[1] - half[1], part.at[2] - half[2]];
+            let max = [part.at[0] + half[0], part.at[1] + half[1], part.at[2] + half[2]];
+            (index, min, max)
+        })
+        .chain(pack)
+        .flat_map(move |(index, min, max)| {
+            (0..8).map(move |corner| {
+                let pick = |axis: usize| if corner & (1 << axis) == 0 { min[axis] } else { max[axis] };
+                figure.place(index, Vec3::new(pick(0), pick(1), pick(2)))
+            })
+        })
+}
+
+/// **The player's own body, as the eye inside it sees it**: the torso, the
+/// legs, what is worn on them and the pack, placed by `first_person_feet`.
+/// See `drawn_in_first_person` for what is left out and why.
+#[allow(clippy::too_many_arguments)]
+pub fn append_first_person(
+    pose: &Pose,
+    rig: &Rig,
+    feet: Vec3,
+    eye: Vec3,
+    look_yaw: f32,
+    vertices: &mut Vec<ActorVertex>,
+    indices: &mut Vec<u32>,
+) {
+    let placed = first_person_feet(pose, rig, feet, eye, look_yaw);
+    // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
+    append_parts(pose, rig, placed, [1.0, 1.0, 1.0], drawn_in_first_person, vertices, indices);
 }
 
 fn pack_size() -> [f32; 3] {

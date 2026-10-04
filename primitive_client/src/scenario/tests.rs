@@ -2081,6 +2081,53 @@ fn a_rider_gallops_a_saddled_horse_past_any_sprint_and_the_anticheat_never_corre
     no_corrections(&s);
 }
 
+/// The first-person body as this frame would draw it, in world blocks.
+fn own_body_corners(s: &Scenario) -> Vec<glam::Vec3> {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    s.own_body.build_into(glam::Vec3::ZERO, &primitive_shared::lighting::LightMap::new(), &mut vertices, &mut indices);
+    vertices.iter().map(|v| glam::Vec3::from(v.position)).collect()
+}
+
+/// «Сделай так, чтобы было видно тело от первого лица». Against the real
+/// server, so the posture and the clothes are the ones the snapshot tells
+/// everybody else: a walker looking down has their soles on the grass under
+/// them, and the same player in the saddle has a leg down each side of the
+/// horse -- and never, in either, a box above the eye.
+#[test]
+fn looking_down_a_walker_sees_their_feet_and_a_rider_sees_a_leg_each_side_of_the_horse() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.camera.pitch = -1.4;
+    s.seconds(0.5);
+    let walker = own_body_corners(&s);
+    assert!(!walker.is_empty(), "no body under the eye on foot");
+    let eye = s.camera.position.as_vec3();
+    let soles = walker.iter().map(|v| v.y).fold(f32::MAX, f32::min);
+    assert!((soles - s.feet().y as f32).abs() < 0.05, "the walker's soles are at {soles}, their feet at {}", s.feet().y);
+    assert!(walker.iter().all(|v| v.y < eye.y - 0.09), "a box of the walker's body is at the eye");
+
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    s.camera.pitch = -1.4;
+    s.seconds(0.6);
+    let pose = s.own_body.pose().copied().expect("no body in the saddle");
+    assert_eq!(pose.posture, primitive_shared::protocol::Posture::Mounted, "the snapshot never put the player in the saddle");
+    let horseback = s.horseback.as_ref().expect("fell off");
+    assert!((pose.yaw - horseback.body.yaw).abs() < 1e-4, "the rider faces {} on a horse facing {}", pose.yaw, horseback.body.yaw);
+    // Across the horse, from its middle: a leg is a box whose lowest corner
+    // hangs below the saddle, and there must be one either side.
+    let middle = horseback.feet().as_vec3();
+    let across = glam::Vec3::new(-horseback.body.yaw.sin(), 0.0, horseback.body.yaw.cos());
+    let rider = own_body_corners(&s);
+    let eye = s.camera.position.as_vec3();
+    let low: Vec<f32> = rider.iter().filter(|v| v.y < eye.y - 1.0).map(|v| (*v - middle).dot(across)).collect();
+    assert!(low.iter().any(|&side| side > 0.2), "no leg down the right flank: {low:?}");
+    assert!(low.iter().any(|&side| side < -0.2), "no leg down the left flank: {low:?}");
+    assert!(rider.iter().all(|v| v.y < eye.y - 0.09), "a box of the rider's body is at the eye");
+    no_corrections(&s);
+}
+
 #[test]
 fn a_horse_stops_at_the_bank_of_deep_water_and_its_rider_gets_down_beside_it() {
     let mut s = Scenario::new();
