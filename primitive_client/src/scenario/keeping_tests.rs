@@ -315,6 +315,11 @@ fn two_friends_see_a_wild_ewe_come_to_grain_eat_tame_follow_the_sack_and_be_shor
 #[test]
 fn a_wild_horse_is_fed_broken_saddled_and_loaded_by_clicks_and_a_friend_sees_it_ridden() {
     let mut host = Scenario::new();
+    // **Only the horse this is about.** A wild mare at the hand foaled there
+    // now and then (`Animals::raise_young`): the foal stood between the hand
+    // and the crosshair, and bolted from the player with its mother after it,
+    // forty blocks off -- one run in four failing, never the same way.
+    host.server().hold_wild_spawning();
     let (x0, z) = FIELD;
     host.stand_at(feet_on(x0, z));
     let mut friend = host.join("friend");

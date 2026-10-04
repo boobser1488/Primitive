@@ -1859,9 +1859,17 @@ async fn read_loop(
                 // transform from a client that has not yet heard it has the
                 // oars would pull the rower off the stern and back, a tick at
                 // a time.
+                //
+                // ...and nor is a rider just stood down, whose saddle's
+                // transforms were already on their way (`horses::STALE_SADDLE`).
                 let pinned = {
                     let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.sleeping_in.is_some() || state.rowing.is_some()
+                    let from_the_saddle = state.left_saddle.is_some_and(|(saddle, at)| {
+                        at.elapsed() < crate::horses::STALE_SADDLE
+                            && (x - saddle.0).hypot(z - saddle.2) < crate::horses::STALE_SADDLE_REACH
+                            && (y - saddle.1).abs() < crate::horses::STALE_SADDLE_HEIGHT
+                    });
+                    state.sleeping_in.is_some() || state.rowing.is_some() || from_the_saddle
                 };
                 if pinned {
                     continue;

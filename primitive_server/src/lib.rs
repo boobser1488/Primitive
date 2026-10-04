@@ -1055,6 +1055,12 @@ impl Server {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).spawn(species, at)
     }
 
+    /// No more wild animals from now on, spawned or born, for a scenario that
+    /// has to be the same every run: see `Animals::hold_spawning`.
+    pub fn hold_wild_spawning(&self) {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hold_spawning();
+    }
+
     /// Rigs the night's roll for finding a sleeper to `dice` (`None` rolls
     /// again): a scenario that has to know whether the night comes cannot
     /// roll for it. The bed's own odds still decide -- nought by a fire

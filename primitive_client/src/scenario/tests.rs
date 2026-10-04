@@ -2110,6 +2110,39 @@ fn a_horse_stops_at_the_bank_of_deep_water_and_its_rider_gets_down_beside_it() {
     no_corrections(&s);
 }
 
+/// **Getting down is one press, at any pace, and lands on the ground beside
+/// the horse.** The owner found it "unclear or impossible": the rein key got
+/// a rider off only with the horse already stood, so at a trot it was a walk
+/// and nothing more. Asked at a trot here, with a wall along the side a rider
+/// is put down on first.
+#[test]
+fn a_rider_who_asks_to_get_down_at_a_trot_is_stood_down_beside_the_horse_on_the_ground() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    // Two high along the horse's left, the first side `step_down_from` tries.
+    s.fill((x0 - 2, GROUND + 1, z - 1), (x0 + 40, GROUND + 2, z - 1), t::BLOCK_COBBLESTONE);
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    s.hold(Action::Forward);
+    s.seconds(2.0);
+    let trotting = s.horseback.as_ref().expect("fell off").body.speed();
+    assert!(trotting > 4.0, "the horse is not trotting: {trotting:.2}");
+    s.release(Action::Forward);
+    s.hold(Action::Rein);
+    s.frames(2);
+    s.release(Action::Rein);
+    let down = s.until(4.0, |s| s.horseback.is_none() && s.server().player_riding().is_none());
+    assert!(down, "one press of the rein key at a trot did not get the rider down");
+    s.seconds(1.0);
+    assert!(s.player.grounded, "got down into the air");
+    let (hx, _, hz) = s.server().animal_position(horse).expect("the horse is gone");
+    let from_horse = (s.feet().x - f64::from(hx)).hypot(s.feet().z - f64::from(hz));
+    assert!(from_horse > 0.6 && from_horse < 2.5, "got down {from_horse:.2} from the horse");
+    assert!(s.feet().z > f64::from(z) + 0.5, "got down into the wall's side: {:?}", s.feet());
+    no_corrections(&s);
+}
+
 #[test]
 fn a_horse_walks_up_a_step_and_jumps_a_ditch_it_could_not_climb_out_of() {
     let mut s = Scenario::new();

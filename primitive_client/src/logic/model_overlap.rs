@@ -256,6 +256,24 @@ pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
             });
         }
     }
+    // **A horse in its tack**, which is laid on by arithmetic
+    // (`animal_model::append_tack`) and was never asked: the animals above
+    // stand bare. The flicker a rider saw on the saddle's back edge and along
+    // the reins was here -- the pad's top in the croup's plane, the bag strap
+    // inside the croup, a rein laid exactly over a cheek strap -- and in a
+    // wild herd's stallion, whose heavier neck (`animal_model::stallion`)
+    // took in its own mane. A stallion is wild (the server's `tack`), so it
+    // is asked bare.
+    {
+        use primitive_shared::horse::{TACK_BAGS, TACK_HALTER, TACK_RIDDEN, TACK_SADDLE, TACK_STALLION};
+        let all = TACK_SADDLE | TACK_BAGS | TACK_HALTER;
+        for tack in [TACK_SADDLE, TACK_BAGS, TACK_HALTER, all, all | TACK_RIDDEN, TACK_STALLION] {
+            build(format!("horse in tack {tack:#04x}"), &mut |v, i| {
+                let motion = crate::logic::animal_model::Motion { tack, ..Default::default() };
+                crate::logic::animal_model::build(Species::Horse, Vec3::ZERO, 0.0, motion, &layers, (15, 0), v, i)
+            });
+        }
+    }
     models
 }
 

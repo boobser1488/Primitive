@@ -117,12 +117,53 @@ pub const GALLOP_RESUME: f32 = 3.0;
 pub const ACCELERATION: f32 = 5.0;
 /// ...and down from it, which is quicker: a horse stops sooner than it starts.
 pub const BRAKING: f32 = 9.0;
+/// How fast it turns standing, in radians a second: about seventy degrees.
+///
+/// **A standing horse turns about its forehand, a leg at a time**, and it
+/// used to turn at the walking rate from a standstill -- a horse spun on the
+/// spot at a hundred and forty degrees a second, which is a turret and not an
+/// animal. Under the walk's rate, so the turn a horse makes best is the one it
+/// makes moving, which is where a rider steers it.
+pub const TURN_STANDING: f32 = 1.2;
 /// How fast it turns at a walk, in radians a second.
 pub const TURN_WALKING: f32 = 2.4;
 /// ...and at a full gallop. **A horse turns wide**, and at eleven blocks a
 /// second it has to: a rider who could spin a galloping horse on the spot
 /// would be steering a cursor.
 pub const TURN_GALLOPING: f32 = 1.1;
+/// How fast a turn comes on, in radians a second a second.
+///
+/// **A turn is a weight shifted, not a wheel turned.** The yaw used to answer
+/// the rein on the frame it was asked: the turn key down, and the horse was
+/// turning at its whole rate that instant; let go, and it was straight that
+/// instant -- which is a car's steering, the owner's word for it. Eight brings
+/// a walking horse to its full turn in a third of a second and a galloping one
+/// in an eighth, short enough that a rider is never waiting on it and long
+/// enough that a tap of the key is a lean rather than a jolt.
+pub const TURN_EASE: f32 = 8.0;
+/// ...and how fast it goes off: quicker, because a horse straightens sooner
+/// than it bends. At a walk the turn carries on a dozen degrees past the
+/// rider's letting go, at a gallop a couple; slower than this and a rider
+/// lining up on a gate overshoots it every time.
+pub const TURN_SETTLE: f32 = 14.0;
+
+/// The most a horse going `speed` blocks a second turns, in radians a
+/// second: [`TURN_STANDING`] at a stand, up to [`TURN_WALKING`] at a walk,
+/// and down from there to [`TURN_GALLOPING`] at a gallop.
+///
+/// **Speed decides it, both ways.** A horse that is barely moving has no
+/// stride to turn on, and one at full stretch has too much ground going under
+/// it to turn tightly; the walk is where it is handiest, which is why a rider
+/// comes down to one for a gate.
+pub fn turn_rate(speed: f32) -> f32 {
+    let speed = if speed.is_finite() { speed.abs() } else { 0.0 };
+    if speed <= WALK {
+        TURN_STANDING + (TURN_WALKING - TURN_STANDING) * (speed / WALK)
+    } else {
+        let past = ((speed - WALK) / (GALLOP - WALK)).clamp(0.0, 1.0);
+        TURN_WALKING + (TURN_GALLOPING - TURN_WALKING) * past
+    }
+}
 /// How much of any sideways slide is gone each second: the hooves grip.
 pub const GRIP: f32 = 10.0;
 
@@ -355,6 +396,11 @@ pub struct Mount {
     pub on_ground: bool,
     /// Seconds of gallop left.
     pub wind: f32,
+    /// How fast it is turning now, in radians a second: what the rein eases
+    /// toward ([`TURN_EASE`]) rather than sets. Defaulted on reading, so a
+    /// body written before it existed is a horse going straight.
+    #[serde(default)]
+    pub turning: f32,
 }
 
 /// What the horse brings to a ride that is not the ride itself: how much
@@ -385,7 +431,7 @@ impl Fettle {
 impl Mount {
     /// Standing still where it is.
     pub fn standing(x: f64, y: f64, z: f64, yaw: f32, wind: f32) -> Mount {
-        Mount { x, y, z, yaw, vx: 0.0, vy: 0.0, vz: 0.0, on_ground: true, wind }
+        Mount { x, y, z, yaw, vx: 0.0, vy: 0.0, vz: 0.0, on_ground: true, wind, turning: 0.0 }
     }
 
     /// Its speed over the ground, in blocks a second.
@@ -410,7 +456,7 @@ impl Mount {
         self.x.is_finite()
             && self.y.is_finite()
             && self.z.is_finite()
-            && [self.yaw, self.vx, self.vy, self.vz, self.wind].iter().all(|v| v.is_finite())
+            && [self.yaw, self.vx, self.vy, self.vz, self.wind, self.turning].iter().all(|v| v.is_finite())
     }
 }
 
@@ -536,6 +582,41 @@ where
     None
 }
 
+/// The nearest place a horse that does not fit where it stands would fit,
+/// if there is one close by: a hair up first (a body settled a sliver into
+/// the turf), then aside, nearest first, at its own height -- and only then
+/// a little over it, because a horse lifted onto the post it was standing
+/// against is a horse on a post.
+///
+/// **Out to the side by no more than three quarters of a block.** Far enough
+/// to clear a door's boards or a branch it was standing in, and near enough
+/// that the rider does not see the horse jump: a horse walled in on every
+/// side is still a horse that stands, which is the one case the old rule
+/// was right about.
+fn freed<F>(body: &Mount, block: &F) -> Option<(f64, f64, f64)>
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    for sixteenths in 1..=4 {
+        let y = body.y + f64::from(sixteenths) / 16.0;
+        if fits(body.x, y, body.z, block) {
+            return Some((body.x, y, body.z));
+        }
+    }
+    for rise in [0.0, 0.5, 1.0] {
+        for reach in [0.125, 0.25, 0.375, 0.5, 0.75] {
+            for eighth in 0..8 {
+                let (sin, cos) = (eighth as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                let (x, z) = (body.x + f64::from(cos) * reach, body.z + f64::from(sin) * reach);
+                if fits(x, body.y + rise, z, block) {
+                    return Some((x, body.y + rise, z));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Moves a ridden horse on by `dt` seconds. Answers whether it walked into
 /// something it could not climb or would not enter -- the refusal the client
 /// plays a snort for.
@@ -553,14 +634,33 @@ where
     let dt = dt.min(0.25);
     let reins = reins.clamped();
     let fettle = fettle.clamped();
-    // **A horse that does not fit where it stands does not move.** That is a
-    // horse somebody built a block into; moving it would only move it through
-    // the block.
+    // **A horse that does not fit where it stands is first put where it
+    // does** (`freed`), and only one with nowhere near to go stands still.
+    // It used to stand still whenever it did not fit, on the reasoning that
+    // such a horse had a block built into it -- and that is the rarest way
+    // in. The common one is the horse's own walk: the animals' collider is
+    // not this one (it meets whole cells, passes an open door and a twig,
+    // forgives no overlap where this forgives a hair), so a horse that had
+    // grazed with its flank against a door left open or a branch at head
+    // height was mounted inside what this collider calls solid, and then did
+    // not move a step under its rider, on either end. "Лошадь не двигается
+    // вообще, когда сижу."
     if !fits(body.x, body.y, body.z, block) {
-        body.vx = 0.0;
-        body.vz = 0.0;
-        body.vy = 0.0;
-        return false;
+        match freed(body, block) {
+            Some((x, y, z)) => {
+                body.x = x;
+                body.y = y;
+                body.z = z;
+                body.on_ground = false;
+            }
+            None => {
+                body.vx = 0.0;
+                body.vz = 0.0;
+                body.vy = 0.0;
+                body.turning = 0.0;
+                return false;
+            }
+        }
     }
 
     let depth = water_over(body.x, body.y, body.z, block);
@@ -585,10 +685,13 @@ where
     }
     let wanted = if reins.forward >= 0.0 { pace * reins.forward } else { WALK * 0.5 * reins.forward };
 
-    // ---- the turn: wide at speed ----
-    let how_fast = (body.speed() / GALLOP).clamp(0.0, 1.0);
-    let turn_rate = TURN_WALKING + (TURN_GALLOPING - TURN_WALKING) * how_fast;
-    body.yaw = (body.yaw + reins.turn * turn_rate * dt).rem_euclid(std::f32::consts::TAU);
+    // ---- the turn: slow standing, handiest at a walk, wide at speed, and
+    // eased on and off rather than switched (`TURN_EASE`) ----
+    let asked = reins.turn * turn_rate(body.speed());
+    let bending = asked.abs() >= body.turning.abs() && asked * body.turning >= 0.0;
+    let most = if bending { TURN_EASE } else { TURN_SETTLE } * dt;
+    body.turning += (asked - body.turning).clamp(-most, most);
+    body.yaw = (body.yaw + body.turning * dt).rem_euclid(std::f32::consts::TAU);
 
     // ---- along and across its own length ----
     let (fx, fz) = body.forward();
@@ -884,6 +987,82 @@ mod tests {
             (body.yaw - before).abs()
         };
         assert!(turning(Gait::Gallop) < turning(Gait::Walk) * 0.7);
+    }
+
+    #[test]
+    fn a_standing_horse_turns_slower_than_a_walking_one_and_a_galloping_one_slower_still() {
+        assert!(turn_rate(0.0) < turn_rate(WALK) * 0.6, "a horse pivots on the spot at {}", turn_rate(0.0));
+        assert!(turn_rate(GALLOP) < turn_rate(WALK) * 0.6);
+        assert!(turn_rate(TROT) < turn_rate(WALK) && turn_rate(TROT) > turn_rate(GALLOP));
+        assert_eq!(turn_rate(f32::NAN), TURN_STANDING);
+        // ...and a standing horse asked to turn half way round takes the
+        // best part of three seconds about it, not one.
+        let ground = Ground::flat();
+        let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+        ride(&ground, &mut body, Reins { turn: 1.0, ..Reins::SLACK }, 1.0);
+        assert!(body.yaw < 1.3 && body.yaw > 0.8, "a standing horse turned {} in a second", body.yaw);
+    }
+
+    #[test]
+    fn a_turn_comes_on_and_goes_off_over_a_moment_rather_than_at_once() {
+        // The bug: the rein set the turn, so the horse was turning at its
+        // whole rate the frame the key went down and dead straight the frame
+        // it came up -- a car's steering wheel on a horse.
+        let ground = Ground::flat();
+        let block = |x, y, z| ground.at(x, y, z);
+        let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+        ride(&ground, &mut body, on(Gait::Walk), 3.0);
+        let before = body.yaw;
+        step(&mut body, Reins { turn: 1.0, ..on(Gait::Walk) }, Fettle::FRESH, &block, 0.05);
+        let first = (body.yaw - before).abs();
+        assert!(first < TURN_WALKING * 0.05 * 0.5, "the first frame of a turn was {first} of a whole {}", TURN_WALKING * 0.05);
+        ride(&ground, &mut body, Reins { turn: 1.0, ..on(Gait::Walk) }, 1.0);
+        assert!((body.turning - TURN_WALKING).abs() < 0.05, "held, the turn never came on: {}", body.turning);
+        // Let go: it straightens over a few frames, a little past where the
+        // rein was dropped, and then goes straight.
+        let dropped = body.yaw;
+        step(&mut body, on(Gait::Walk), Fettle::FRESH, &block, 0.05);
+        assert!(body.turning > 0.0 && body.yaw != dropped, "the turn stopped the frame the rein was let go");
+        ride(&ground, &mut body, on(Gait::Walk), 0.5);
+        assert_eq!(body.turning, 0.0, "it never straightened");
+        let past = (body.yaw - dropped).rem_euclid(std::f32::consts::TAU);
+        assert!(past > 0.05 && past < 0.4, "it turned {past} past the letting go");
+    }
+
+    #[test]
+    fn a_horse_mounted_where_its_box_does_not_fit_is_put_where_it_does_and_goes() {
+        // The owner: "лошадь сама не двигается вообще, когда сижу". The
+        // animals' own collider is not this one, so a horse could be got on
+        // a sliver into the turf, or against a post this box calls solid --
+        // and a body that did not fit where it stood never moved at all.
+        let mut ground = Ground::flat();
+        let mut sunk = Mount::standing(0.5, 19.97, 0.5, 0.0, GALLOP_SECONDS);
+        ride(&ground, &mut sunk, on(Gait::Trot), 2.0);
+        assert!(sunk.x > 3.0 && sunk.y >= 20.0 - 1e-3, "a horse a hair in the turf went nowhere: {:?}", (sunk.x, sunk.y));
+
+        // A post through its flank.
+        ground.0.insert((1, 20, 1), BLOCK_STONE);
+        let mut pinned = Mount::standing(1.2, 20.0, 1.7, 0.0, GALLOP_SECONDS);
+        assert!(!fits(pinned.x, pinned.y, pinned.z, &|x, y, z| ground.at(x, y, z)), "the test's post missed the horse");
+        ride(&ground, &mut pinned, on(Gait::Trot), 2.0);
+        assert!(pinned.x > 3.0, "a horse with a post in its flank went nowhere: {:?}", (pinned.x, pinned.z));
+        assert!(fits(pinned.x, pinned.y, pinned.z, &|x, y, z| ground.at(x, y, z)));
+
+        // ...and one walled in on every side still stands.
+        let mut walled = Ground::flat();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                for y in 20..=22 {
+                    if (x, z) != (0, 0) {
+                        walled.0.insert((x, y, z), BLOCK_STONE);
+                    }
+                }
+            }
+        }
+        walled.0.insert((0, 21, 0), BLOCK_STONE);
+        let mut buried = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+        ride(&walled, &mut buried, on(Gait::Trot), 1.0);
+        assert_eq!((buried.x, buried.z), (0.5, 0.5), "a buried horse was dragged out through the stone");
     }
 
     #[test]

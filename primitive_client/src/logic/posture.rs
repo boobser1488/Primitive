@@ -47,6 +47,10 @@ pub enum Resting {
     /// `head_yaw` points from the middle of the body toward the head, in
     /// the `Camera::forward` convention.
     Lying { head_yaw: f32 },
+    /// **In the saddle.** A seat like a stool's -- no front of its own, the
+    /// horse turns under the rider and the view goes with the reins
+    /// (`horseback`) -- but not one the feet stand on: see `eye`.
+    Astride,
 }
 
 impl Resting {
@@ -78,13 +82,13 @@ impl Resting {
             // A rider sits, and with no front of their own to be turned to:
             // the horse turns under them and the view goes with the reins
             // (`horseback`), not with a chair.
-            Posture::Mounted => Resting::Sitting { facing: None },
+            Posture::Mounted => Resting::Astride,
         }
     }
 
     /// Whether the body is on a seat of any kind.
     pub fn is_sitting(self) -> bool {
-        matches!(self, Resting::Sitting { .. })
+        matches!(self, Resting::Sitting { .. } | Resting::Astride)
     }
 
     /// The camera's yaw on sitting down in a chair: the way it faces, so a
@@ -103,6 +107,19 @@ impl Resting {
         let offset = match self {
             Resting::Standing => Vec3::Y * EYE_HEIGHT,
             Resting::Sitting { .. } => Vec3::Y * SEATED_EYE,
+            // **Over the saddle, not over the feet.** A rider was read as a
+            // sitter, whose eye is `SEATED_EYE` over where the server puts
+            // the feet because on a stool the feet *are* on the seat. In the
+            // saddle they are not: the server puts them `horse::RIDER_LIFT`
+            // over the horse's, and the seat is a good half block above that
+            // (`animal_model::saddle_top`). So the eye stood a quarter of a
+            // block over the horse's back, level with its crest and under its
+            // ears -- "я проваливаюсь в лошадь". Now it is a seated eye over
+            // the seat, where the rider the others see has theirs.
+            Resting::Astride => {
+                let seat = crate::logic::animal_model::saddle_top() - primitive_shared::horse::RIDER_LIFT;
+                Vec3::Y * (seat + SEATED_EYE)
+            }
             Resting::Lying { head_yaw } => {
                 let at = primitive_shared::geometry::lying_eye((0.0, 0.0, 0.0), head_yaw);
                 Vec3::new(at.0, at.1, at.2)
@@ -304,6 +321,24 @@ mod tests {
         assert!(seated.y < standing.y - 0.5, "sitting did not lower the eye");
         assert!(seated.y > f64::from(feet.y + 0.5), "the seated eye is down at the seat");
         assert_eq!((seated.x, seated.z), (f64::from(feet.x), f64::from(feet.z)));
+    }
+
+    #[test]
+    fn a_riders_eye_is_over_the_horses_head_and_not_down_in_its_back() {
+        // "Я проваливаюсь в лошадь": the rider's eye was a stool-sitter's
+        // over the feet the server puts a rider on, which is a quarter of a
+        // block over the horse's back -- the crest and the ears in front of it.
+        use primitive_shared::animals::Species;
+        let horse_feet = glam::DVec3::new(3.5, 40.0, 7.5);
+        let rider_feet = horse_feet + glam::DVec3::Y * f64::from(primitive_shared::horse::RIDER_LIFT);
+        assert_eq!(Resting::from_wire(Posture::Mounted, 0.0, None), Resting::Astride);
+        let eye = Resting::Astride.eye(rider_feet);
+        let over = (eye.y - horse_feet.y) as f32;
+        let saddle = crate::logic::animal_model::saddle_top();
+        assert!((over - (saddle + SEATED_EYE)).abs() < 1e-4, "the eye is {over} over the hooves, the seat {saddle}");
+        let head = Species::Horse.height() * 0.5 + Species::Horse.half_extents().1;
+        assert!(over > head, "the eye ({over}) is under the top of the horse's head ({head})");
+        assert!(Resting::Astride.is_sitting() && Resting::Astride.face_on_sitting_down().is_none());
     }
 
     #[test]

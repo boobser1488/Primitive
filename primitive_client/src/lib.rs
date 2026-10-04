@@ -3329,6 +3329,26 @@ fn run(
                     // moves -- the aim still comes from `eye_position`,
                     // the point the server measures reach from.
                     camera.position = resting.eye(player.position);
+                    // **Once a ride, how to get off it**, when the banner is
+                    // free -- after "the horse is yours" rather than over it.
+                    if let Some(horseback) = entities.horseback.as_mut() {
+                        let quiet = notice
+                            .as_ref()
+                            .is_none_or(|(_, at)| now.duration_since(*at).as_secs_f32() >= ui::hud::NOTICE_SECONDS);
+                        if quiet && !horseback.told_how_down {
+                            horseback.told_how_down = true;
+                            let key = if cfg!(target_os = "android") {
+                                settings.language.text(ui::lang::Msg::ThumbRein)
+                            } else {
+                                settings
+                                    .keybinds
+                                    .key(ui::keybinds::Action::Rein)
+                                    .map_or("C", ui::keybinds::key_name)
+                            };
+                            let text = settings.language.text(ui::lang::Msg::HowToGetDown).replace("{key}", key);
+                            notice = Some((text, now));
+                        }
+                    }
                     // **On the ground the eye is on the ground**, a little
                     // under half a block up (`downed::CRAWL_EYE`), which is
                     // the first thing that says to a player that something
