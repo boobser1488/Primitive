@@ -366,3 +366,67 @@ fn every_leaf_clump_of_a_generated_tree_touches_its_branch() {
         }
     }
 }
+
+/// **A planet's spruce is a cone of tiers on a trunk you can see**
+/// (`place_spruce`): bare wood under the crown, the widest tier two or three
+/// blocks out at its foot and the tiers narrowing to a single needle at the
+/// tip, wide and narrow rings by turns, and every needle joined to the trunk
+/// through needles -- "у ёлки листья странно лежат", which the old shape drew
+/// as a box of needles on a stump.
+#[test]
+fn a_planets_spruce_is_a_cone_of_tiers_that_tapers_to_one_needle_on_a_bare_trunk() {
+    use crate::types::{BLOCK_FIR_LOG, BLOCK_FIR_NEEDLES};
+    for trunk in 5..=14 {
+        for phase in [0u32, 1 << 9, 3 << 11] {
+            let mut fir = vec![BLOCK_AIR; CHUNK_VOLUME];
+            super::place_spruce(&mut fir, 8, 20, 8, trunk, phase, (BLOCK_FIR_LOG, BLOCK_FIR_NEEDLES));
+            let at = |x: i32, y: i32, z: i32| fir[Chunk::index(x as usize, y as usize, z as usize)];
+            let top = 20 + trunk;
+            // How far out the needles reach at each level, and how many.
+            let reach = |y: i32| {
+                let mut r = -1;
+                for z in 0..16 {
+                    for x in 0..16 {
+                        if at(x, y, z) == BLOCK_FIR_NEEDLES {
+                            r = r.max((x - 8).abs().max((z - 8).abs()));
+                        }
+                    }
+                }
+                r
+            };
+            assert_eq!(reach(21), -1, "trunk {trunk}: needles on the lowest block of the trunk");
+            assert_eq!(block_kind(at(8, 21, 8)), BLOCK_FIR_LOG, "trunk {trunk}: no trunk at the foot");
+            assert_eq!(reach(top + 1), 0, "trunk {trunk}: the tip is not one needle");
+            assert_eq!(reach(top + 2), -1, "trunk {trunk}: needles over the tip");
+            let levels: Vec<i32> = (21..=top).map(reach).collect();
+            let widest = *levels.iter().max().unwrap();
+            assert!(widest >= 2, "trunk {trunk}: the widest tier reaches {widest}");
+            // Tapering: the upper half of the crown reaches less far than its
+            // lower half, and the tiers are tiers -- a level reaching less far
+            // than the levels either side of it, the gap under a tier.
+            let crown: Vec<i32> = levels.iter().copied().filter(|&r| r >= 0).collect();
+            let half = crown.len() / 2;
+            let (low, high) = (crown[..half].iter().max().unwrap(), crown[half..].iter().max().unwrap());
+            assert!(high <= low && (widest < 3 || high < low), "trunk {trunk} phase {phase}: {levels:?} does not taper");
+            if widest >= 3 {
+                assert!(
+                    crown.windows(3).any(|w| w[1] < w[0] && w[1] < w[2]),
+                    "trunk {trunk} phase {phase}: no gap between tiers in {levels:?}"
+                );
+            }
+            // Every needle is joined to the trunk through needles.
+            let mut seen = HashSet::new();
+            let mut stack: Vec<(i32, i32, i32)> = (21..=top).map(|y| (8, y, 8)).collect();
+            while let Some((x, y, z)) = stack.pop() {
+                for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                    let n = (x + dx, y + dy, z + dz);
+                    if (0..16).contains(&n.0) && (0..16).contains(&n.2) && at(n.0, n.1, n.2) == BLOCK_FIR_NEEDLES && seen.insert(n) {
+                        stack.push(n);
+                    }
+                }
+            }
+            let needles = fir.iter().filter(|&&b| b == BLOCK_FIR_NEEDLES).count();
+            assert_eq!(seen.len(), needles, "trunk {trunk}: {} needles hang on nothing", needles - seen.len());
+        }
+    }
+}

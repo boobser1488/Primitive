@@ -10223,6 +10223,18 @@ fn broken_course(hash: u32) -> i32 {
                     TreeKind::Broadleaf => {
                         place_tree(blocks, lx, ground, lz, trunk, canopy, wood)
                     }
+                    // **A planet's fir is a spruce's cone** (`place_spruce`);
+                    // every older world's, and every pine, keeps its rings.
+                    TreeKind::Conifer if self.lap.is_some() && wood.1 == crate::types::BLOCK_FIR_NEEDLES => {
+                        place_spruce(blocks, lx, ground, lz, trunk, variant, wood);
+                        if biome.grows_moss() && !variant.is_multiple_of(3) && ground_on() {
+                            for y in ground + 1..=ground + 3 {
+                                if let Some(log) = read_block(blocks, lx, y, lz).filter(|&b| crate::wood::is_log(b)) {
+                                    put_block(blocks, lx, y, lz, crate::ground::with_moss(log), true);
+                                }
+                            }
+                        }
+                    }
                     TreeKind::Conifer => {
                         place_conifer(blocks, lx, ground, lz, trunk, canopy, variant, wood);
                         // **Moss on the foot of a trunk in a wet wood**, two
@@ -12542,6 +12554,130 @@ fn place_conifer(
     // two, on sides the variant picks, joined into the trunk
     // (`branch::joins`); never overwriting, so a twig does not take a
     // neighbour's leaf.
+    let twig = crate::types::piece_in(log, 2 + 2 * ((variant >> 9) & 1) as u8);
+    if crate::types::is_twig(twig) && skirt > ground + 2 {
+        const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        for k in 0..1 + ((variant >> 7) & 1) {
+            let (dx, dz) = SIDES[((variant >> (11 + 2 * k)) & 3) as usize];
+            let y = ground + 2 + ((variant >> (15 + k)) & 1) as i32;
+            if y < skirt {
+                put(lx + dx, y, lz + dz, twig, false);
+            }
+        }
+    }
+}
+
+/// **A spruce, as a planet grows it**: one straight trunk bare for its
+/// lowest blocks, and over it a cone of tiers -- a wide ring of boughs with
+/// its rim hanging a block, then a ring a block narrower, wide again a
+/// little smaller -- from two or three blocks out at the foot of the crown
+/// to a single needle at the tip.
+///
+/// **"У ёлки листья странно лежат и с ветками проблема"**, and it was the
+/// shape as well as the crowding (`WorldGen::fir_crowded`). `place_conifer`
+/// lays a ring a block wider every two blocks down, with a radius that
+/// starts at one under the tip and is capped at the biome's canopy: on a
+/// taiga's canopy of two that is a column three blocks across from the tip
+/// to the ground's skirt with a ledge every other block -- the owner's squat
+/// box of needles on a stump, and a tall one read as a post. A spruce's
+/// silhouette is its taper; the cone here is measured from the tip to the
+/// foot of the crown, so every tree tapers the whole way whatever its height.
+///
+/// **The rims hang**: a bough's tip droops under its own needles, and the
+/// tiers read as tiers from a distance -- as the skirts of a Christmas tree
+/// rather than the shelves of a bookcase -- only when each wide ring's edge
+/// is a block lower than where it leaves the trunk. Every needle is in a
+/// disc round the trunk or hangs from one, so nothing floats.
+///
+/// **A planet only**, beside `place_conifer` rather than instead of it:
+/// every older world's new chunks have to grow the firs its old chunks grew
+/// (`an_old_worlds_new_chunks_are_the_old_generators_to_the_block`), and
+/// no change to what the mesher draws can make a column of cubes a cone.
+fn place_spruce(
+    blocks: &mut [crate::types::BlockId],
+    lx: i32,
+    ground: i32,
+    lz: i32,
+    trunk_height: i32,
+    variant: u32,
+    (log, leaves): (BlockId, BlockId),
+) {
+    let top = ground + trunk_height;
+    if top + 2 >= CHUNK_SIZE_Y as i32 {
+        return;
+    }
+    let mut put = |x: i32, y: i32, z: i32, id: crate::types::BlockId, overwrite: bool| {
+        if x < 0 || z < 0 || x >= CHUNK_SIZE_X as i32 || z >= CHUNK_SIZE_Z as i32 {
+            return; // belongs to a neighbouring chunk
+        }
+        if y < 0 || y >= CHUNK_SIZE_Y as i32 {
+            return;
+        }
+        let index = Chunk::index(x as usize, y as usize, z as usize);
+        if overwrite || blocks[index] == BLOCK_AIR {
+            blocks[index] = id;
+        }
+    };
+    // The widest tier: three blocks out on a tall tree, two on a short one,
+    // never past the border the tree pass walks (`TreeKind::reach`). Not the
+    // biome's canopy, which is two for every conifer: that is the number
+    // that made the box.
+    let widest = if trunk_height >= 9 { 3 } else { 2 }.min(MAX_CANOPY_RADIUS);
+    // Bare trunk for a fifth of the height, at least a block: the trunk is
+    // seen, and on a tall one a player stands under the lowest boughs.
+    let skirt = ground + 1 + (trunk_height / 5).max(1);
+    let crown = (top - skirt).max(1);
+    // A disc of needles round the trunk, rounded so a ring of two or three
+    // is not a square; a ring of one is the whole three by three, which hides
+    // the trunk where the old notch of a cross showed it.
+    let inside = |dx: i32, dz: i32, r: i32| dx * dx + dz * dz <= r * r + r;
+    // Which level of its tier a level is: nought the wide ring at the tier's
+    // top, one the ring its rim hangs into, two the notch under it. Shifted so
+    // the crown's lowest level is a wide ring -- the widest of all.
+    let shift = (3 - crown % 3) % 3;
+    for y in skirt..=top {
+        let from_top = top - y;
+        let place = (from_top + shift) % 3;
+        // The cone, read at the tier's own top: one at the tip, `widest` at
+        // the foot of the crown, so a tier is one width all through. Rounded
+        // up, so only the tier under the tip is a block wide: rounded to the
+        // nearest, the top third of a tall fir was a post three blocks
+        // square with the tip on it.
+        let tier = (from_top - place).max(0);
+        let cone = 1 + ((widest - 1) * tier + crown - 1) / crown;
+        // **Tiers of three blocks**: a wide ring, its rim hanging into the
+        // level under it, and under that the boughs' roots -- the notch that
+        // makes the next tier read as a tier. A period of two was tried first
+        // and the hanging rim filled the ring under it to the edge: a smooth
+        // cone, no tiers in it. A notch one block in was tried too, and with
+        // tiers a block apart in width it was as wide as the tier under it:
+        // a cone of steps. Two in, but never less than the cross round the
+        // trunk, which on a short fir keeps the trunk covered.
+        let wide = place == 0 || from_top == 0;
+        let radius = if wide { cone } else { (cone - 2).max(1) };
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                // ...but the ring under the tip is the cross: a spire ends in
+                // a point, not in a cap three blocks square.
+                if !inside(dx, dz, radius) || (from_top == 0 && dx != 0 && dz != 0) {
+                    continue;
+                }
+                put(lx + dx, y, lz + dz, leaves, false);
+                // The rim of a wide ring hangs a block: its outermost needles
+                // also fill the cell under them, which is outside the roots
+                // of the ring below and so open air -- never under the skirt.
+                if wide && radius >= 2 && !inside(dx, dz, radius - 1) && y > skirt {
+                    put(lx + dx, y - 1, lz + dz, leaves, false);
+                }
+            }
+        }
+    }
+    // The tip: one needle over the last ring.
+    put(lx, top + 1, lz, leaves, false);
+    for y in ground + 1..=top {
+        put(lx, y, lz, log, true);
+    }
+    // Dead twigs on the bare trunk, as `place_conifer` grows them.
     let twig = crate::types::piece_in(log, 2 + 2 * ((variant >> 9) & 1) as u8);
     if crate::types::is_twig(twig) && skirt > ground + 2 {
         const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
