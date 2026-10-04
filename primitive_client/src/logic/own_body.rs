@@ -85,6 +85,7 @@ pub struct OwnBody {
     feet: DVec3,
     eye: DVec3,
     look_yaw: f32,
+    pitch: f32,
 }
 
 /// The setting, or what `PRIMITIVE_FIRST_PERSON_BODY` (`0` or `1`) says
@@ -185,6 +186,7 @@ impl OwnBody {
         self.feet = moment.feet;
         self.eye = moment.eye;
         self.look_yaw = moment.look_yaw;
+        self.pitch = moment.pitch;
     }
 
     /// The pose last stepped to, if there is a body to draw: what the tests
@@ -208,6 +210,7 @@ impl OwnBody {
             (self.feet - origin).as_vec3(),
             (self.eye - origin).as_vec3(),
             self.look_yaw,
+            self.pitch,
             vertices,
             indices,
         );
@@ -301,8 +304,11 @@ mod tests {
             let (_, capped, _) = settled(posture, helmeted(), 0.0, 0.0);
             assert!(!bare.is_empty(), "{posture:?}: no body drawn at all");
             assert_eq!(bare.len(), capped.len(), "{posture:?}: a helmet put something on the first-person body");
-            // Five boxes of twenty-four corners: a torso and four halves of legs.
-            assert_eq!(bare.len(), 5 * 24, "{posture:?}: the body is not the torso and the legs");
+            // Five boxes of twenty-four corners: a torso and four halves of
+            // legs -- less the open top of a seated chest
+            // (`player_model::append_first_person`).
+            let open = if matches!(posture, Posture::Sitting | Posture::Mounted) { 4 } else { 0 };
+            assert_eq!(bare.len(), 5 * 24 - open, "{posture:?}: the body is not the torso and the legs");
         }
     }
 
@@ -332,17 +338,43 @@ mod tests {
 
     #[test]
     fn looking_ahead_the_body_stays_out_of_the_view() {
-        // Half the widest vertical field the settings offer is under
-        // fifty-five degrees; every posture on its feet or a seat keeps the
-        // body further below the look than that, whichever way the body has
-        // turned under it.
-        for posture in [Posture::Standing, Posture::Sitting, Posture::Mounted, Posture::Swimming, Posture::Crawling] {
-            for look_yaw in [-1.1f32, 0.0, 1.1] {
+        // On the feet, in the water or on the belly: further under the look
+        // than half the widest vertical field the settings allow (120
+        // degrees), whichever way the body has turned under it. On a seat
+        // the knees are in front of the eye, as a seated person's are, and
+        // looking the way the seat faces they stay out of the default
+        // seventy-degree view; a look turned well aside from a chair finds
+        // the near knee at the bottom of it, which is where it is.
+        for (posture, half) in [
+            (Posture::Standing, 60.0),
+            (Posture::Swimming, 60.0),
+            (Posture::Crawling, 60.0),
+            (Posture::Sitting, 40.0),
+            (Posture::Mounted, 40.0),
+        ] {
+            let looks: &[f32] = if posture == Posture::Sitting { &[0.0] } else { &[-1.1, 0.0, 1.1] };
+            for &look_yaw in looks {
                 let (_, vertices, eye) = settled(posture, Outfit::BARE, look_yaw, 0.0);
                 let angle = clearance(&vertices, eye.as_vec3(), look_yaw, 0.0);
-                assert!(angle > 55.0, "{posture:?} looking {look_yaw}: the body is {angle} degrees under the look");
+                assert!(angle > half, "{posture:?} looking {look_yaw}: the body is {angle} degrees under the look");
             }
         }
+    }
+
+    #[test]
+    fn looking_straight_down_the_boots_are_near_the_middle_and_the_belly_below_them() {
+        let (_, vertices, eye) = settled(Posture::Standing, Outfit::BARE, 0.0, -std::f32::consts::FRAC_PI_2);
+        let eye = eye.as_vec3();
+        // Degrees behind the plumb line, toward the bottom of the view.
+        let behind = |v: &Vec3| ((eye.x - v.x).atan2(eye.y - v.y)).to_degrees();
+        let soles: Vec<f32> = vertices.iter().filter(|v| v.y < FEET.y as f32 + 0.01).map(behind).collect();
+        let nearest = soles.iter().copied().fold(f32::MAX, f32::min);
+        assert!((3.0..15.0).contains(&nearest), "the boots are {nearest} degrees from the middle of a look straight down");
+        // The front of the body all in front of the eye's plumb line... and
+        // inside half the default view (thirty-five degrees) for the belly.
+        let belly = vertices.iter().filter(|v| (eye.y - v.y) > 0.5 && (eye.y - v.y) < 0.9).map(behind).fold(f32::MAX, f32::min);
+        assert!(belly < 35.0, "the belly is {belly} degrees down a look straight down, out of the view");
+        assert!(vertices.iter().all(|v| behind(v) > 0.0), "a corner of the body is ahead of the eye looking straight down");
     }
 
     #[test]

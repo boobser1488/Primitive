@@ -635,9 +635,13 @@ pub type PlayerId = u64;
 /// `Hello` instead, it says the server is newer, which is the truth. And a
 /// 62 client at a 61 server would take each 256-tall chunk as short and
 /// drop it the same way.
-/// ...and `ServerMessage::YourFigure` appended (the body under the eye).
-/// 62 still: no release has spoken it.
-pub const PROTOCOL_VERSION: u32 = 62;
+///
+/// **63: `ServerMessage::YourFigure` appended** (the body under the eye).
+/// It was first appended as "62 still", on the reading that no release
+/// spoke 62 -- and the owner has 1.5.2 builds that do. A 62 client handed
+/// the new variant reads a message it has never heard of and drops off the
+/// server; told at `Hello` instead, it says the server is newer.
+pub const PROTOCOL_VERSION: u32 = 63;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

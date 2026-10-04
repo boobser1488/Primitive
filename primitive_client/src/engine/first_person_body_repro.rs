@@ -9,15 +9,13 @@
 //! picture is the game's own path: an `OwnBody` stepped frame by frame by
 //! `step` from a snapshot line and a moving pair of feet, built into the
 //! actor mesh by `build_into`, and drawn by the actor pipeline beside the
-//! hand the frame draws in view space -- looking down standing, mid-stride,
-//! crouched at a dig, astride a horse, swimming, in bed; and looking ahead
-//! standing and riding, where nothing of the body may be in the picture.
-//! `standing-down-without` is the same look with the switch off: the
-//! "before"; `standing-down-bare` is it with nothing worn.
-//!
-//! The rig draws no water (`model_light_repro` draws the solid and the
-//! cut-out passes only), so the swimmer is over the floor of an empty pool
-//! at the depth the water would float them.
+//! hand the frame draws in view space, at the game's default field of view
+//! -- sixty degrees down and straight down, standing, mid-stride, crouched
+//! at a dig and astride a horse; and looking level, where nothing of the
+//! body may be in the picture. `standing-90-without` is the same look with
+//! the switch off: the "before". The `rider-*` pictures are the rider as
+//! everybody else sees them, from the side, the front and the back, and
+//! from the side at a trot at the top of a rise.
 //!
 //! A child of `model_light_repro`, whose rig, world and grass it borrows.
 
@@ -27,7 +25,7 @@ use crate::logic::posture::Resting;
 use primitive_shared::equipment::Slot;
 use primitive_shared::protocol::{Outfit, PlayerState, Posture};
 use primitive_shared::types::{
-    BLOCK_LEATHER_BOOTS, BLOCK_LEATHER_TUNIC, BLOCK_RUCKSACK, BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE, BLOCK_WATER,
+    BLOCK_LEATHER_BOOTS, BLOCK_LEATHER_TUNIC, BLOCK_RUCKSACK, BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE,
     BLOCK_WOOL_LEGGINGS,
 };
 
@@ -35,20 +33,6 @@ const FPS: f32 = 60.0;
 
 /// Where the player stands: on open grass in the sun, facing +X.
 const STAND: Vec3 = Vec3::new(8.5, GROUND, 9.5);
-
-/// The pool the swimmer is in: three deep under the grass, emptied of
-/// everything but water the rig does not draw.
-fn pool() -> Vec<(usize, usize, usize, BlockId)> {
-    let mut out = Vec::new();
-    for x in 3..=9 {
-        for z in 1..=4 {
-            for y in 1..=3 {
-                out.push((x, y, z, BLOCK_WATER));
-            }
-        }
-    }
-    out
-}
 
 fn dressed(holding: BlockId) -> Outfit {
     let mut outfit = Outfit::BARE;
@@ -98,10 +82,13 @@ struct Shot {
     /// Nothing worn: the skin's own legs and feet, told apart from the
     /// torso, where a tunic, leggings and boots of one leather run together.
     bare: bool,
+    /// Not the first person at all: the rider as somebody else sees them,
+    /// from this far off the rider's feet -- the side, the front, the back.
+    third: Option<Vec3>,
 }
 
 const fn shot(name: &'static str, posture: Posture, feet: Vec3, pitch: f32) -> Shot {
-    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false }
+    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None }
 }
 
 #[test]
@@ -114,28 +101,39 @@ fn what_the_eye_sees_of_its_own_body() {
     let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
     std::fs::create_dir_all(&out).expect("output directory");
     let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
-    let world = world_with(device, queue, &textures, &pool());
+    let world = world(device, queue, &textures);
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    // What a player sees: the game's own default field of view, not the
+    // rig's wider one.
+    rig.fov.set(crate::settings::ClientSettings::default().fov_degrees);
     let layers = textures.face_layers();
     let noon = 0.5f32;
-    let down = -1.25f32;
+    // Sixty degrees down, and straight down less a degree: `look_at` has no
+    // up for a look along it.
+    let (sixty, plumb) = (-60f32.to_radians(), -89f32.to_radians());
+    let walking = crate::logic::player_model::WALKING;
     let rider = STAND + Vec3::Y * primitive_shared::horse::RIDER_LIFT;
-    // Feet a block and a third under the water line, where a swimmer floats.
-    let swimmer = Vec3::new(6.5, GROUND - 1.3, 2.5);
-    // The middle of the bed by the reference row, its head to the north.
-    let bed = Vec3::new(14.5, GROUND + 0.5625, 5.0);
     let shots = [
-        shot("standing-down", Posture::Standing, STAND, down),
-        Shot { body: false, ..shot("standing-down-without", Posture::Standing, STAND, down) },
-        Shot { bare: true, ..shot("standing-down-bare", Posture::Standing, STAND, down) },
-        Shot { speed: crate::logic::player_model::WALKING, ..shot("walking-down", Posture::Standing, STAND, down) },
-        Shot { digging: true, pitch: -1.35, ..shot("crouching-down", Posture::Standing, STAND, -1.35) },
-        Shot { horse: true, ..shot("riding-down", Posture::Mounted, rider, down) },
-        shot("swimming-down", Posture::Swimming, swimmer, down),
-        Shot { yaw: -std::f32::consts::FRAC_PI_2, ..shot("lying-in-bed", Posture::Lying, bed, crate::logic::posture::LYING_PITCH) },
-        shot("standing-ahead", Posture::Standing, STAND, 0.0),
-        Shot { speed: crate::logic::player_model::WALKING, ..shot("walking-ahead", Posture::Standing, STAND, 0.0) },
-        Shot { horse: true, ..shot("riding-ahead", Posture::Mounted, rider, 0.0) },
+        shot("standing-60", Posture::Standing, STAND, sixty),
+        shot("standing-90", Posture::Standing, STAND, plumb),
+        Shot { body: false, ..shot("standing-90-without", Posture::Standing, STAND, plumb) },
+        shot("standing-level", Posture::Standing, STAND, 0.0),
+        Shot { speed: walking, ..shot("walking-60", Posture::Standing, STAND, sixty) },
+        Shot { speed: walking, ..shot("walking-90", Posture::Standing, STAND, plumb) },
+        Shot { digging: true, ..shot("crouching-60", Posture::Standing, STAND, sixty) },
+        Shot { digging: true, ..shot("crouching-90", Posture::Standing, STAND, plumb) },
+        Shot { horse: true, ..shot("riding-60", Posture::Mounted, rider, sixty) },
+        Shot { horse: true, ..shot("riding-90", Posture::Mounted, rider, plumb) },
+        Shot { horse: true, ..shot("riding-level", Posture::Mounted, rider, 0.0) },
+        Shot { horse: true, third: Some(Vec3::new(0.3, 0.2, 3.4)), ..shot("rider-side", Posture::Mounted, rider, 0.0) },
+        Shot { horse: true, third: Some(Vec3::new(3.6, 0.3, 0.4)), ..shot("rider-front", Posture::Mounted, rider, 0.0) },
+        Shot { horse: true, third: Some(Vec3::new(-3.6, 0.5, 0.4)), ..shot("rider-back", Posture::Mounted, rider, 0.0) },
+        Shot {
+            horse: true,
+            speed: primitive_shared::horse::TROT,
+            third: Some(Vec3::new(0.3, 0.2, 3.4)),
+            ..shot("rider-side-trotting", Posture::Mounted, rider, 0.0)
+        },
     ];
     let mut taken = Vec::new();
     for s in &shots {
@@ -206,6 +204,29 @@ fn what_the_eye_sees_of_its_own_body() {
                 &mut g.item.0,
                 &mut g.item.1,
             );
+        }
+        if let Some(off) = s.third {
+            // The figure everybody else is drawn as, mid-stride if it is
+            // going anywhere: a quarter of the way in is the top of a rise.
+            let pose = crate::logic::player_pose::Pose {
+                posture: s.posture,
+                speed: s.speed,
+                phase: 0.25,
+                outfit,
+                skin: 3,
+                ..crate::logic::player_pose::Pose::default()
+            };
+            let rig_now = crate::logic::player_pose::rig(&pose);
+            crate::logic::player_model::append_rigged(&pose, &rig_now, s.feet - ORIGIN, [1.0; 3], &mut g.actor.0, &mut g.actor.1);
+            let models = models(device, &g);
+            let at = s.feet + Vec3::Y * 0.3;
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (s.feet + off, at), noon);
+            let picture = rig.read();
+            let path = format!("{out}/{}.png", s.name);
+            picture.save(&path).expect("write png");
+            println!("{path}");
+            taken.push(picture);
+            continue;
         }
         if s.body {
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);

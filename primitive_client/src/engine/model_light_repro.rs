@@ -441,6 +441,9 @@ struct Rig<'a> {
     /// Seconds on the clock the fire is animated by (`sky_params.z`): a
     /// fixed forty unless a picture wants another frame of the flicker.
     clock: std::cell::Cell<f32>,
+    /// The vertical field of view, in degrees: `FOV_DEGREES` unless a
+    /// picture is of what a player sees at the game's own default.
+    fov: std::cell::Cell<f32>,
 }
 
 impl<'a> Rig<'a> {
@@ -601,6 +604,7 @@ impl<'a> Rig<'a> {
             flame_layer: textures.flame_layer() as f32,
             carried_light: std::cell::Cell::new(0.0),
             clock: std::cell::Cell::new(40.0),
+            fov: std::cell::Cell::new(FOV_DEGREES),
             globals_buffer,
             globals_bind,
             texture_bind,
@@ -620,7 +624,7 @@ impl<'a> Rig<'a> {
     }
 
     fn view_proj(&self, (eye, at): (Vec3, Vec3)) -> glam::Mat4 {
-        glam::Mat4::perspective_rh(FOV_DEGREES.to_radians(), self.width as f32 / self.height as f32, 0.05, 1000.0)
+        glam::Mat4::perspective_rh(self.fov.get().to_radians(), self.width as f32 / self.height as f32, 0.05, 1000.0)
             * glam::Mat4::look_at_rh(eye - self.origin.get(), at - self.origin.get(), Vec3::Y)
     }
 
