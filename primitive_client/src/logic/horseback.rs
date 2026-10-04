@@ -40,6 +40,13 @@ pub const SLOW: f32 = 1.5;
 /// Past this far from the server's horse the prediction is thrown away and
 /// the horse put where the server has it: a blocked gate, a death, a teleport.
 pub const SNAP_BEYOND: f32 = 4.0;
+/// How often "get down" is said again while the rider is still up, once the
+/// horse has stopped: see `Horseback::down_message`.
+pub const DOWN_RESEND: Duration = Duration::from_millis(1000);
+/// The longest "get down" waits for the horse to have settled under the
+/// rider before it is said anyway, so long as the horse has as good as
+/// stopped: see `Horseback::settled`.
+pub const DOWN_WAITS_AT_MOST: Duration = Duration::from_millis(3000);
 
 /// The horse this client is riding, ahead of the server.
 #[derive(Debug, Clone)]
@@ -55,6 +62,18 @@ pub struct Horseback {
     sent: Option<(Reins, Instant)>,
     /// The last reins asked for, for the jump's edge.
     asked: Reins,
+    /// **The rider has asked to get down**, and when it was last said.
+    ///
+    /// A latch, and not the key read on the frame it went down: getting off
+    /// used to need the rein key pressed *while* the horse stood, so a rider
+    /// who pressed it at a trot got a walk and nothing else, and pressing it
+    /// again at the right moment was a thing to learn by accident -- the
+    /// owner found dismounting "unclear or impossible". Asked once now, the
+    /// reins go slack, the horse comes to a stand under the rider, and the
+    /// rider is put down beside it; pushing on calls it off.
+    down: Option<(Instant, Option<Instant>)>,
+    /// Whether the rider has been told how to get down on this ride.
+    pub told_how_down: bool,
 }
 
 impl Horseback {
@@ -67,7 +86,53 @@ impl Horseback {
             server: None,
             sent: None,
             asked: Reins::SLACK,
+            down: None,
+            told_how_down: false,
         }
+    }
+
+    /// The rider asks to get down: see `down`.
+    pub fn ask_down(&mut self, now: Instant) {
+        self.down.get_or_insert((now, None));
+    }
+
+    /// ...and thinks better of it.
+    pub fn call_off_down(&mut self) {
+        self.down = None;
+    }
+
+    /// Whether the horse has come to rest under the rider: stopped, and the
+    /// prediction eased onto where the server has it.
+    ///
+    /// **What "get down" waits for**, and not merely `may_get_down`. Said
+    /// while the horse was still creeping -- the prediction easing toward a
+    /// server a round trip behind -- the transforms already on their way
+    /// still came from the saddle, landed after the server had stood the
+    /// rider on the ground, and read to the anti-cheat as a player climbing
+    /// a block in the air: a correction on every getting-down at a trot.
+    /// Settled, the saddle stops moving and nothing more is sent from it.
+    fn settled(&self) -> bool {
+        let still = self.body.speed() < 0.05 && self.body.turning.abs() < 0.01;
+        let agreed = self.server.is_none_or(|(feet, yaw)| {
+            let turn = (yaw - self.body.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            (feet - self.feet()).length() < 0.03 && turn.abs() < 0.01
+        });
+        still && agreed
+    }
+
+    /// `ClientMessage::Dismount`, if it is due: asked, and the horse settled
+    /// under the rider (or as good as stopped, after `DOWN_WAITS_AT_MOST`)
+    /// -- once, and again every `DOWN_RESEND` for as long as the server has
+    /// not said the rider is off.
+    pub fn down_message(&mut self, now: Instant) -> Option<ClientMessage> {
+        let (asked, said) = self.down?;
+        let waited = now.saturating_duration_since(asked) >= DOWN_WAITS_AT_MOST;
+        let ready = self.settled() || (waited && self.may_get_down());
+        if !ready || said.is_some_and(|at| now.saturating_duration_since(at) < DOWN_RESEND) {
+            return None;
+        }
+        self.down = Some((asked, Some(now)));
+        Some(ClientMessage::Dismount)
     }
 
     /// Where the rider's feet are.
@@ -161,6 +226,9 @@ impl Horseback {
     where
         F: Fn(i32, i32, i32) -> Option<BlockId>,
     {
+        // A rider getting down has let the reins go: the horse is brought to
+        // a stand, and the server's with it, since these are what it is sent.
+        let reins = if self.down.is_some() { Reins::SLACK } else { reins };
         self.asked = reins;
         horse::step(&mut self.body, reins, self.fettle, block, dt);
         let Some((server, server_yaw)) = self.server else {
@@ -176,6 +244,7 @@ impl Horseback {
             self.body.vx = 0.0;
             self.body.vz = 0.0;
             self.body.vy = 0.0;
+            self.body.turning = 0.0;
             return;
         }
         let (fx, fz) = self.body.forward();
@@ -348,6 +417,39 @@ mod tests {
             top = top.max(ride.body.speed());
         }
         assert!(top > horse::GALLOP * 0.95, "steering at a gallop held the horse to {top:.1}");
+    }
+
+    #[test]
+    fn getting_down_asked_at_a_trot_stops_the_horse_and_then_puts_the_rider_down() {
+        // The owner could not get off: the key worked only with the horse
+        // already standing, and at a trot it was a walk and nothing more.
+        let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+        let trot = Horseback::reins_from_keys(1.0, 0.0, false, false, false);
+        for _ in 0..120 {
+            ride.predict(trot, &flat, 1.0 / 60.0);
+        }
+        let t0 = Instant::now();
+        ride.ask_down(t0);
+        assert!(ride.down_message(t0).is_none(), "asked to get down off a trotting horse");
+        // Still holding nothing: the reins are slack while the rider waits,
+        // whatever the keys say, and the server is told so.
+        let mut said = None;
+        for frame in 0..180 {
+            ride.predict(trot, &flat, 1.0 / 60.0);
+            if let Some(message) = ride.down_message(t0 + Duration::from_millis(frame * 16)) {
+                said = Some((frame, message));
+                break;
+            }
+        }
+        let (frame, message) = said.expect("the horse never stood for the rider to get down");
+        assert!(matches!(message, ClientMessage::Dismount));
+        assert!(ride.body.speed() < 0.05, "said with the horse still moving at {}", ride.body.speed());
+        let at = t0 + Duration::from_millis(frame * 16);
+        assert!(ride.down_message(at + Duration::from_millis(100)).is_none(), "said every frame");
+        assert!(ride.down_message(at + DOWN_RESEND).is_some(), "not said again when nothing came of it");
+        // Pushing on calls it off.
+        ride.call_off_down();
+        assert!(ride.down.is_none() && ride.down_message(at + DOWN_RESEND * 3).is_none());
     }
 
     #[test]

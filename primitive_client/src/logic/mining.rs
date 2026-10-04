@@ -564,6 +564,14 @@ impl Mining {
         // picture, and a player who hit a boar saw a light square appear
         // beneath it; so the cracks are drawn on the model's own quads,
         // from the same pose and the same yaw the mesher used.
+        //
+        // **One crack across the whole body, cut and not squeezed** -- the
+        // furniture's rule below (`cracks_on_model_face`). Each quad used to
+        // get the whole crack picture corner to corner, so a carcass of forty
+        // boxes broke out in forty cracks at once, one on every hoof and ear
+        // and a full-size one down each flank: "трещины на каждой части".
+        // Cut by where each face is, the picture lies across the animal at
+        // the scale it has on a block, one blow's damage on one body.
         if let Some(species) = primitive_shared::animals::Species::of_carcass(block) {
             let mut quads = Vec::new();
             crate::logic::animal_model::fallen_quads(
@@ -574,7 +582,7 @@ impl Mining {
                 &mut quads,
             );
             for quad in quads {
-                cracks_on_quad(quad, layer, vertices, indices);
+                cracks_on_model_face(quad.map(|corner| (corner, [0.0; 2])), layer, vertices, indices);
             }
             return;
         }
@@ -595,7 +603,7 @@ impl Mining {
                 &mut quads,
             );
             for quad in quads {
-                cracks_on_quad(quad, layer, vertices, indices);
+                cracks_on_model_face(quad.map(|corner| (corner, [0.0; 2])), layer, vertices, indices);
             }
             return;
         }
@@ -833,16 +841,29 @@ fn cracks_on_model_face(face: ModelFace, layer: u32, vertices: &mut Vec<crate::e
     let base = vertices.len() as u32;
     // Full brightness, for the reason `cracks_on_face` gives.
     let light = crate::engine::mesh::pack_light(15, 0, 3, 0);
-    for (corner, _) in face {
-        let u = corner[across] - from[0];
+    // Up the world is up the picture on a wall; on a floor either way reads
+    // the same.
+    let mut uvs = face.map(|(corner, _)| {
         let v = corner[up] - from[1];
-        // Up the world is up the picture on a wall; on a floor either way
-        // reads the same.
-        let v = if up == 1 { 1.0 - v } else { v };
+        [corner[across] - from[0], if up == 1 { 1.0 - v } else { v }]
+    });
+    // **A wall that rises out of the cell its foot is in** -- a carcass's
+    // flank, which is the only model face here that does -- turned the top of
+    // the picture below nought, where a fine coordinate is clamped and the
+    // crack smeared. Lifted by whole pictures, which the picture repeats over,
+    // so it is the same crack in the same place.
+    let low = uvs.iter().map(|uv| uv[1]).fold(f32::MAX, f32::min);
+    if low < -0.01 {
+        let lift = (-low).ceil();
+        for uv in &mut uvs {
+            uv[1] += lift;
+        }
+    }
+    for ((corner, _), uv) in face.into_iter().zip(uvs) {
         // Fine, not whole cells: `Vertex::new` rounds a coordinate to a
         // count of pictures, which turned every part back into the whole
         // picture corner to corner.
-        vertices.push(crate::engine::mesh::Vertex::new(corner, [0.0, 0.0], layer, light).with_fine_uv([u, v]));
+        vertices.push(crate::engine::mesh::Vertex::new(corner, [0.0, 0.0], layer, light).with_fine_uv(uv));
     }
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
@@ -1592,6 +1613,40 @@ use primitive_shared::types::{BLOCK_DIRT, BLOCK_PLANKS, BLOCK_WATER};
             small += usize::from(largest > 0.0 && largest <= 0.5);
         }
         assert!(small > 0, "no part of the table was half a block or less, so nothing here could have been squeezed");
+    }
+
+    #[test]
+    fn a_carcass_cracks_as_one_picture_cut_across_the_body_and_not_one_on_every_box() {
+        // The owner, butchering: every part of the animal cracked at once --
+        // each hoof, ear and flank wore the whole crack picture of its own.
+        use primitive_shared::types::{BLOCK_CARCASS_HORSE, BLOCK_CARCASS_SHEEP};
+        for carcass in [BLOCK_CARCASS_HORSE, BLOCK_CARCASS_SHEEP] {
+            let mut mining = Mining::new();
+            mining.update(Some((CELL, carcass)), true, 1.0 / 60.0, None, Quality::PLAIN);
+            mining.progress = 0.5;
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            let layers = crate::engine::texture::FaceLayers::empty_for_test();
+            mining.build_break_mesh_into(glam::Vec3::ZERO, 7, &layers, None, &mut v, &mut i);
+            assert!(v.len() / 4 > 6, "{carcass:#x}: the cracks are not on the body's parts");
+            let mut small = 0;
+            for quad in v.chunks_exact(4) {
+                let extent = |axis: usize| {
+                    let values = quad.iter().map(|vertex| vertex.position[axis]);
+                    values.clone().fold(f32::MIN, f32::max) - values.fold(f32::MAX, f32::min)
+                };
+                let largest = (0..3).map(extent).fold(0.0, f32::max);
+                for axis in 0..2 {
+                    let values = quad.iter().map(|vertex| vertex.uv()[axis]);
+                    let worn = values.clone().fold(f32::MIN, f32::max) - values.fold(f32::MAX, f32::min);
+                    assert!(
+                        worn <= largest + 1.0 / 16.0 + 1e-3,
+                        "{carcass:#x}: a face {largest:.3} across wears {worn:.3} of the crack picture -- a whole crack of its own"
+                    );
+                }
+                small += usize::from(largest > 0.0 && largest <= 0.25);
+            }
+            assert!(small > 0, "{carcass:#x}: no part small enough to have shown a squeezed crack");
+        }
     }
 
     #[test]

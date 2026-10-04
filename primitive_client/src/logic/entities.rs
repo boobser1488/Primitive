@@ -217,6 +217,38 @@ const REACH_RATE: f32 = 3.0;
 /// what a correction that short leaves of a lean is a hair.
 const LEAN_EASE: f32 = 0.25;
 
+/// How fast a blow's stagger comes on, and how fast it goes, in seconds of
+/// easing: see `Entity::struck`.
+///
+/// **A struck animal twitched.** The stagger is drawn from the snapshot's
+/// `hurt` (`animal_model::STAGGER_ROLL`), and that number arrives twenty
+/// times a second: the body was thrown a quarter of a radian in the one frame
+/// the blow's snapshot landed, and came back in eight stairs a twentieth of a
+/// second apart -- a jerk, a shudder, and not a body rocked by a blow. Eased,
+/// the throw takes a few frames and the return is one movement. Quick in,
+/// because a blow is sudden, and slower out, because what follows it is a
+/// body finding its feet.
+const HURT_RISE: f32 = 0.06;
+const HURT_FALL: f32 = 0.1;
+/// ...and the second easing over the first. **Twice, because once still
+/// jerked**: an eased value starts at its fastest, so the frame of the blow
+/// was still a throw out of a standing start; a value that follows an eased
+/// one starts from rest and gathers.
+const HURT_FOLLOW: f32 = 0.04;
+
+/// The fastest an animal is drawn turning, in radians a second: half a turn
+/// in a quarter of a second.
+///
+/// **A struck animal is turned on the server in a tick** -- prey snapped to
+/// face away from the blow, a boar to face it, by design: a flinch is not a
+/// considered turn. Interpolated over one snapshot that was half a turn in a
+/// twentieth of a second, which on screen is not a flinch but a body that
+/// blinks round. Twelve is above anything an animal turns at on its own
+/// (`TURN_RATE` with the hare's agility and a fright's urgency is under nine)
+/// so a walk, a run and a swerve are drawn exactly as before; only the snap is
+/// spread, into a whirl a player can see happen.
+const WHIRL: f32 = 12.0;
+
 /// The stride clock wraps after this many blocks of stride: a whole number
 /// of leg cycles (`animal_model::STRIDE` is two radians a block, so pi
 /// blocks is one cycle), for `animal_model::BEAT_WRAP`'s reason -- a float
@@ -312,6 +344,9 @@ struct Entity {
     /// Only animals have one; everything else is a cube or a sprite with
     /// no opinion about which way it is round.
     previous_yaw: f32,
+    /// Which way it is drawn facing: `drawn_yaw`, followed no faster than
+    /// `WHIRL`. See there.
+    facing: f32,
     /// How far this animal's head is carried off level right now, in radians:
     /// negative is down. See `animal_model::head_carried`.
     ///
@@ -350,6 +385,12 @@ struct Entity {
     flinch_side: f32,
     /// How many blows this client has seen land, for `flinch_side`.
     blows: u32,
+    /// How hard the last blow still shows, 0..1: the snapshot's `hurt`,
+    /// eased twice (`HURT_RISE`, `HURT_FALL`, then `HURT_FOLLOW`). What the
+    /// stagger and the red are drawn from.
+    struck: f32,
+    /// ...and the first of the two easings, which `struck` follows.
+    struck_lead: f32,
     /// Seconds this entity has been on screen: the clock the idle motions
     /// run on. See `animal_model::Motion::age`.
     age: f32,
@@ -551,7 +592,7 @@ impl Entity {
         // covered; the speed is still the ground's.
         let (_, speed) = self.gait(now);
         let (hurt, growth, tack) = match self.kind {
-            EntityKind::Animal { hurt, growth, tack, .. } => ((hurt > 0.0).then_some(hurt), growth, tack),
+            EntityKind::Animal { growth, tack, .. } => ((self.struck > 1e-3).then_some(self.struck), growth, tack),
             _ => (None, u8::MAX, 0),
         };
         crate::logic::animal_model::Motion {
@@ -953,7 +994,7 @@ impl Entities {
                 }
                 let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
                 let feet = entity.drawn(now) - DVec3::Y * f64::from(species.height() * size * 0.5);
-                Some((feet, entity.drawn_yaw(now)))
+                Some((feet, entity.facing))
             })
             .collect()
     }
@@ -1359,6 +1400,10 @@ impl Entities {
                         EntityKind::Animal { yaw, .. } | EntityKind::Raft { yaw, .. } => yaw,
                         _ => 0.0,
                     },
+                    facing: match state.kind {
+                        EntityKind::Animal { yaw, .. } | EntityKind::Raft { yaw, .. } => yaw,
+                        _ => 0.0,
+                    },
                     // ...and with its head already where the attitude says,
                     // for the same reason the facing is: an animal that comes
                     // into view grazing is grazing, not standing up straight
@@ -1416,6 +1461,8 @@ impl Entities {
                     leaning: 0.0,
                     flinch_side: 1.0,
                     blows: 0,
+                    struck: 0.0,
+                    struck_lead: 0.0,
                     dying: 0.0,
                     // A bird that comes into view flying is flying.
                     flying_before: matches!(state.kind, EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. }),
@@ -1550,6 +1597,17 @@ impl Entities {
             let turning = entity.turning();
             entity.banked += (turning - entity.banked).clamp(-over, over);
             entity.age += dt;
+            if let EntityKind::Animal { hurt, .. } = entity.kind {
+                let target = entity.drawn_yaw(now);
+                let turn = (target - entity.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                entity.facing = (entity.facing + turn.clamp(-WHIRL * dt, WHIRL * dt)).rem_euclid(std::f32::consts::TAU);
+                let ease = if hurt > entity.struck_lead { HURT_RISE } else { HURT_FALL };
+                entity.struck_lead += (hurt - entity.struck_lead) * (1.0 - (-dt / ease).exp());
+                entity.struck += (entity.struck_lead - entity.struck) * (1.0 - (-dt / HURT_FOLLOW).exp());
+                if hurt <= 0.0 && entity.struck_lead < 1e-3 && entity.struck < 1e-3 {
+                    (entity.struck_lead, entity.struck) = (0.0, 0.0);
+                }
+            }
             // **The wingbeat, turned by the flight rather than by the
             // ground covered.** See `Entity::beat`: the rate answers to how
             // hard the bird is climbing, which is a rate that changes, and
@@ -1892,7 +1950,7 @@ impl Entities {
                         let feet = centre.y - f64::from(species.height() * size * 0.5);
                         let cell = (centre.x.floor(), (feet + 0.01).floor(), centre.z.floor());
                         let lie = crate::logic::animal_model::carcass_yaw(cell.0 as i32, cell.1 as i32, cell.2 as i32);
-                        let yaw = entity.drawn_yaw(now);
+                        let yaw = entity.facing;
                         let turn = (lie - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                         let f = f64::from(motion.fallen);
                         (
@@ -1904,7 +1962,7 @@ impl Entities {
                             yaw + turn * motion.fallen,
                         )
                     } else {
-                        (centre, predicted.map_or_else(|| entity.drawn_yaw(now), |(_, _, yaw)| yaw))
+                        (centre, predicted.map_or(entity.facing, |(_, _, yaw)| yaw))
                     };
                     // **The flinch, where it was struck**: a head blow jerks
                     // the head side of the body round, a leg blow buckles it
@@ -3884,6 +3942,77 @@ mod tests {
             worst < 0.05,
             "a point of the deer changed its movement by {worst:.3} blocks between two frames at {worst_at:.2} s"
         );
+    }
+
+    /// **A blow rocks an animal in one movement.** The owner: on being hit an
+    /// animal "twitches oddly". The stagger was drawn straight off the
+    /// snapshot's `hurt`, so the body was thrown in a single frame and came
+    /// back in stairs a twentieth of a second apart. Played here as the
+    /// server sends it -- a full flash, then down by an eighth a tick -- and
+    /// held to the rule the walk above is held to, a little looser for the
+    /// blow itself, which is meant to be sudden.
+    #[test]
+    fn a_struck_animal_is_rocked_by_the_blow_in_one_movement_and_not_a_twitch() {
+        use primitive_shared::animals::Species;
+        use primitive_shared::protocol::Attitude;
+        let mut entities = Entities::default();
+        entities.set_tick_rate(20.0);
+        let start = Instant::now();
+        let tick = Duration::from_millis(50);
+        let script: Vec<EntityState> = (0..60u32)
+            .map(|n| {
+                let since = n as i32 - 20;
+                let hurt = if since < 0 { 0.0 } else { (1.0 - since as f32 * 0.125).max(0.0) };
+                EntityState {
+                    id: 7,
+                    kind: EntityKind::Animal { species: Species::Deer, yaw: 0.0, hurt, attitude: Attitude::Easy, growth: u8::MAX, tack: 0, glance: 0 },
+                    x: 0.0,
+                    y: 20.0,
+                    z: 0.0,
+                }
+            })
+            .collect();
+        let layers = FaceLayers::empty_for_test();
+        let light = LightMap::new();
+        let (mut before, mut before_that): (Option<Vec<Vec3>>, Option<Vec<Vec3>>) = (None, None);
+        let (mut worst, mut worst_at, mut rocked) = (0.0f32, 0.0f32, 0.0f32);
+        let mut rest: Option<Vec<Vec3>> = None;
+        let (mut frame, mut last_frame, mut next) = (start, start, 0usize);
+        while next < script.len() {
+            while next < script.len() && start + tick * (next as u32 + 1) <= frame {
+                entities.apply_snapshot_at(next as u64 + 1, &script[next..next + 1], start + tick * (next as u32 + 1));
+                next += 1;
+            }
+            entities.tick_at(frame, (frame - last_frame).as_secs_f32());
+            last_frame = frame;
+            if let Some(entity) = entities.entities.get(&7) {
+                let centre = entity.drawn(frame).as_vec3();
+                let (vertices, _) = entities.build_mesh(&layers, &light);
+                let here: Vec<Vec3> = vertices.iter().map(|v| Vec3::from_array(v.position) - centre).collect();
+                if next == 20 {
+                    rest = Some(here.clone());
+                }
+                if let Some(rest) = rest.as_ref().filter(|rest| rest.len() == here.len()) {
+                    rocked = rocked.max(rest.iter().zip(&here).map(|(a, b)| (*a - *b).length()).fold(0.0, f32::max));
+                }
+                if let (Some(previous), Some(earlier)) = (&before, &before_that) {
+                    if previous.len() == here.len() && earlier.len() == here.len() && next > 2 {
+                        for ((a, b), c) in earlier.iter().zip(previous).zip(&here) {
+                            let jerk = (*c - *b - (*b - *a)).length();
+                            if jerk > worst {
+                                worst = jerk;
+                                worst_at = (frame - start).as_secs_f32();
+                            }
+                        }
+                    }
+                }
+                before_that = before.take();
+                before = Some(here);
+            }
+            frame += Duration::from_micros(16_667);
+        }
+        assert!(rocked > 0.05, "the blow did not move the body at all: {rocked:.3}");
+        assert!(worst < 0.06, "a point of the struck deer jerked by {worst:.3} blocks between two frames at {worst_at:.2} s");
     }
 
     /// **A herd that sets off together is not in step.** Two deer seen for

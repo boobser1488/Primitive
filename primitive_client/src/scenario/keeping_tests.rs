@@ -59,15 +59,17 @@ fn tack_seen(s: &Scenario, id: EntityId) -> Option<u8> {
 /// Turns the head to the animal as this client draws it, and answers whether
 /// the crosshair is on it -- the test `right_click_on_an_animal` asks.
 fn aim_at_animal(s: &mut Scenario, id: EntityId) -> bool {
+    let mut stepped_aside = 0;
     for _ in 0..30 {
         // **Something else standing in the player's face** -- a wild horse of
         // the meadow's own come to see, a lamb under the elbow -- takes every
-        // ray at nought blocks, as it would a player's: they step back from
-        // it, quietly, and look again.
+        // ray at nought blocks, as it would a player's -- or at a hand's
+        // breadth, its nose at the player's face: they step back from it,
+        // quietly, and look again.
         let crowded = s
             .sim
             .aimed_at(s.camera.position, s.camera.forward(), crate::INTERACT_RANGE)
-            .is_some_and(|(hit, distance)| hit != id && distance < 0.05);
+            .is_some_and(|(hit, distance)| hit != id && distance < 0.6);
         if crowded {
             if let Some(state) = s.entities.get(&id) {
                 s.look_at(DVec3::new(state.x, s.player.eye_position().y, state.z));
@@ -83,6 +85,21 @@ fn aim_at_animal(s: &mut Scenario, id: EntityId) -> bool {
                 if s.sim.aimed_at(s.camera.position, s.camera.forward(), crate::INTERACT_RANGE).map(|(hit, _)| hit) == Some(id) {
                     return true;
                 }
+            }
+            // **Something else in the line of it, further off** -- a wild
+            // horse come up between, now that a meadow holds more than one
+            // group (`animals::MAX_ANIMALS_PER_PLAYER`): half a step to the
+            // right, and if that is no better, a step back past where they
+            // stood to the left, as a player would, looking again each time.
+            // No more than that: a player sidestepping every frame walks out
+            // of reach of the horse.
+            let between = s.sim.aimed_at(s.camera.position, s.camera.forward(), crate::INTERACT_RANGE).is_some_and(|(hit, _)| hit != id);
+            if between && stepped_aside < 2 {
+                let (side, seconds) = if stepped_aside == 0 { (Action::Right, 0.12) } else { (Action::Left, 0.24) };
+                stepped_aside += 1;
+                s.hold(side);
+                s.seconds(seconds);
+                s.release(side);
             }
         }
         s.frame();

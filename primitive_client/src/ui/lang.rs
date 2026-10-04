@@ -1249,6 +1249,11 @@ pub enum Msg {
     ThumbRein,
     /// The saddlebags' button on the glass, at a horse wearing them.
     ThumbBags,
+    /// **How a rider gets down**, said once a ride when the banner is free:
+    /// `{key}` is the rein key's name, or the rein button's on a phone. The
+    /// owner could not find the way off a horse; a key nobody is told about
+    /// is a key that does not exist.
+    HowToGetDown,
     /// A bow drawn with no arrow in the pack.
     NoArrows,
     /// The act button with no role yet -- the layout editor, where the one
@@ -2346,6 +2351,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },
     Line { msg: Msg::ThumbBags,    en: "BAGS",         simple: "BAGS",       ru: "СУМЫ",  pl: "JUKI" },
+    Line { msg: Msg::HowToGetDown, en: "{key}: walk on; pressed alone, the horse stops and you get down", simple: "{key}: go slow; press it alone to stop the horse and get down", ru: "{key}: шагом; нажать одну - лошадь встанет, и вы спешитесь", pl: "{key}: stępa; wciśnięty sam - koń stanie i zsiądziesz" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
     // The planets. See `worldgen::PlanetSize` and `engine::curvature`.

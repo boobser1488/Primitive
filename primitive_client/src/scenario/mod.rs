@@ -1146,16 +1146,22 @@ impl Scenario {
             // the server's horse moves one tick per three frames, which is
             // exactly this -- and on a loaded machine too, which the wall
             // never managed.
+            // Getting down, a latch, and the view carried round with the
+            // horse, as `frame::body` has them.
+            if !frozen && forward.abs() > 0.05 {
+                horseback.call_off_down();
+            } else if !frozen && self.input.action_pressed(&self.settings.keybinds, Action::Rein) {
+                horseback.ask_down(self.now());
+            }
+            let yaw_before = horseback.body.yaw;
             horseback.predict(reins, &|x, y, z| self.chunks.block_at(x, y, z), FRAME);
+            self.camera.yaw += (horseback.body.yaw - yaw_before + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
             if let Some(message) = horseback.rein_message(self.now()) {
                 self.net.send(message);
             }
-            if !frozen
-                && forward.abs() < 0.05
-                && horseback.may_get_down()
-                && self.input.action_pressed(&self.settings.keybinds, Action::Rein)
-            {
-                self.net.send(ClientMessage::Dismount);
+            if let Some(message) = horseback.down_message(self.now()) {
+                self.net.send(message);
             }
             self.player.position = horseback.rider_feet();
             self.player.velocity = Vec3::ZERO;

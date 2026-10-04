@@ -286,6 +286,9 @@ pub struct PlayerRuntime {
     pub riding: Option<primitive_shared::protocol::EntityId>,
     /// When the rider was last told their horse's wind (`ServerMessage::Mounted`).
     pub mount_told: Option<Instant>,
+    /// The saddle a rider was just stood down from, and when: transforms
+    /// still coming from it are dropped for a moment (`horses::STALE_SADDLE`).
+    pub left_saddle: Option<((f64, f64, f64), Instant)>,
     /// The horse whose saddlebags this player has open, if any: the chest's
     /// `open_chest`, for a container that walks (`horses::with_open_bags`).
     pub open_bags: Option<primitive_shared::protocol::EntityId>,
@@ -507,6 +510,7 @@ impl PlayerHandle {
                 rowing: None,
                 riding: None,
                 mount_told: None,
+                left_saddle: None,
                 open_bags: None,
                 swimming: false,
                 gesture: primitive_shared::protocol::Gesture::default(),

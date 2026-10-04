@@ -1753,7 +1753,13 @@ fn stallion(part: &Part) -> Part {
     let mut heavier = *part;
     // In whole texels, a texel a side: a stallion is a mare's model on the
     // same grid (`logic::voxel_grid`), not one grown by six tenths.
-    if part.name.starts_with("mane") || part.name == "forelock" {
+    if part.name.starts_with("mane fall") {
+        // **The falls hang a texel further out, the same size.** Grown like
+        // the crest they stood inside the heavier neck with its planes --
+        // the top and both ends of the middle fall were the neck's own, and
+        // a wild stallion's neck flickered where the mane hangs.
+        heavier.at[0] += part.at[0].signum();
+    } else if part.name.starts_with("mane") || part.name == "forelock" {
         heavier.size[0] += 2.0;
         // Grown upward only -- its foot stays in the crest -- and by a whole
         // sixteenth.
@@ -1764,6 +1770,18 @@ fn stallion(part: &Part) -> Part {
         // which puts it a texel outside the head's sides rather than in their
         // plane.
         heavier.size[0] += 2.0;
+        // ...and so as wide as the barrel: its last texel, which ran into the
+        // body, put its sides in the flanks' planes. It stops where the
+        // barrel begins.
+        if part.name == "neck" {
+            heavier.size[2] -= 1.0;
+            heavier.at[2] -= 0.5;
+        }
+    } else if part.name == "chest" {
+        // The chest is inside a stallion's neck whole, and its back would be
+        // in the shortened neck's: a texel shorter, and still unseen.
+        heavier.size[2] -= 1.0;
+        heavier.at[2] -= 0.5;
     }
     heavier
 }
@@ -1900,6 +1918,16 @@ fn append_tack(
     let back = top(body);
     let belly = bottom(body);
     let flank = body.size[0] * 0.5;
+    // **Where the model's own boxes stand proud of the barrel**, which the
+    // tack has to keep out of the planes of: the croup a texel over the back
+    // behind the saddle, and the belly a texel under it. Laid against the
+    // body's box alone, the pad's top lay in the croup's top, the bag strap
+    // lay inside the croup and the girth's underside in the belly's -- two
+    // pictures on one plane, which the depth buffer settles differently every
+    // frame: the flicker a rider saw on the saddle's back edge
+    // (`model_overlap`).
+    let croup_front = named("croup").map_or(5.0, |croup| croup.at[2] - croup.size[2] * 0.5).min(5.0);
+    let under = named("belly").map_or(belly, bottom).min(belly);
     let mut straps = Vec::new();
     let strap = |name, from, to, of| Strap { name, from, to, of, on_head: false };
 
@@ -1914,14 +1942,14 @@ fn append_tack(
         // The pale fleece under it, showing at the edges: without it a
         // leather saddle on a bay horse is brown on brown. Over the back and a
         // texel down each side.
-        straps.push(strap("pad", [-flank - 1.0, back - 2.0, -5.0], [flank + 1.0, back + 1.0, 5.0], Tack::Fleece));
+        straps.push(strap("pad", [-flank - 1.0, back - 2.0, -5.0], [flank + 1.0, back + 1.0, croup_front], Tack::Fleece));
         // The seat on the pad, with a pommel before it and a higher cantle
         // behind: the three boxes that make a saddle rather than a blanket.
         straps.push(strap("seat", [-3.0, back + 1.0, -4.0], [3.0, back + 2.0, 4.0], Tack::Leather));
         straps.push(strap("pommel", [-2.0, back + 2.0, -4.0], [2.0, back + 3.0, -2.0], Tack::Leather));
         straps.push(strap("cantle", [-2.0, back + 2.0, 2.0], [2.0, back + 4.0, 4.0], Tack::Leather));
         // The girth, round the barrel behind the forelegs.
-        straps.push(strap("girth", [-flank - 1.0, belly - 1.0, -3.0], [flank + 1.0, back - 2.0, -1.0], Tack::Leather));
+        straps.push(strap("girth", [-flank - 1.0, under - 1.0, -3.0], [flank + 1.0, back - 2.0, -1.0], Tack::Leather));
         both_sides(&mut straps, strap("skirt", [-flank - 2.0, back - 6.0, -4.0], [-flank - 1.0, back, 3.0], Tack::Leather));
         // The stirrups hang whether anybody is in them: an empty saddle
         // with its irons down is a horse waiting for somebody. With a rider
@@ -1941,10 +1969,15 @@ fn append_tack(
     if tack & TACK_BAGS != 0 {
         // Behind the saddle, over the loins, where a pack animal carries
         // its load -- and where a rider's legs are not.
-        both_sides(&mut straps, strap("bag", [-flank - 3.0, back - 7.0, 5.0], [-flank, back - 1.0, 10.0], Tack::Leather));
-        both_sides(&mut straps, strap("bag lid", [-flank - 3.0, back - 1.0, 5.0], [-flank, back, 10.0], Tack::Leather));
+        // Hung against the hip, and not through it: the bag's box used to take
+        // in the hip's and share its front, its top and its underside, so the
+        // hip and the leather fought over all three. Outside the hip now, with
+        // the lid reaching over the hip's top to the barrel, and the strap
+        // over the croup a texel proud of it rather than inside it.
+        both_sides(&mut straps, strap("bag", [-flank - 3.0, back - 8.0, 6.0], [-flank - 1.0, back - 1.0, 10.0], Tack::Leather));
+        both_sides(&mut straps, strap("bag lid", [-flank - 3.0, back - 1.0, 6.0], [-flank, back, 10.0], Tack::Leather));
         both_sides(&mut straps, strap("bag buckle", [-flank - 4.0, back - 3.0, 7.0], [-flank - 3.0, back - 2.0, 8.0], Tack::Iron));
-        straps.push(strap("bag strap", [-flank, back, 6.0], [flank, back + 1.0, 8.0], Tack::Leather));
+        straps.push(strap("bag strap", [-flank, back + 1.0, 6.0], [flank, back + 2.0, 8.0], Tack::Leather));
     }
     if tack & TACK_HALTER != 0 {
         let head_strap = |name, from, to, of| Strap { name, from, to, of, on_head: true };
@@ -1958,9 +1991,17 @@ fn append_tack(
         // poll behind the ears: what reads as "somebody's horse" across a
         // field, which is the halter's whole job (`horse::TACK_HALTER`). A
         // texel proud of the face everywhere.
+        //
+        // **None of them in a plane of the head's own boxes**, which they
+        // were: the band sat on the joint of the muzzle and the face with its
+        // back in the face's front and its underside in the lip's, and the
+        // headpiece's back lay in the back of the head and the jaw. Each is
+        // now a texel either side of such a joint -- the band across it, over
+        // the nose and down its sides; the headpiece across the poll -- so
+        // the faces it shares a place with point the other way or are inside.
         straps.push(head_strap(
             "noseband",
-            [-mw - 1.0, bottom(muzzle) - 1.0, muzzle_front + 2.0],
+            [-mw - 1.0, bottom(muzzle) + 1.0, muzzle_front + 1.0],
             [mw + 1.0, top(muzzle) + 1.0, muzzle_front + 3.0],
             Tack::Leather,
         ));
@@ -1969,14 +2010,20 @@ fn append_tack(
         straps.push(head_strap(
             "headpiece",
             [-hw - 1.0, bottom(head) - 1.0, head_back - 1.0],
-            [hw + 1.0, top(head) + 1.0, head_back],
+            [hw + 1.0, top(head) + 1.0, head_back + 1.0],
             Tack::Leather,
         ));
         if tack & TACK_RIDDEN != 0 {
             // Reins from the rings of the noseband back along the neck to
             // where a rider's hands are, over the withers.
-            both_sides(&mut straps, head_strap("bit ring", [-mw - 2.0, cheek - 1.0, muzzle_front + 2.0], [-mw - 1.0, cheek + 1.0, muzzle_front + 3.0], Tack::Iron));
-            both_sides(&mut straps, head_strap("rein", [-mw - 2.0, cheek, muzzle_front + 3.0], [-mw - 1.0, cheek + 1.0, body.at[2] - body.size[2] * 0.5 + 1.0], Tack::Leather));
+            //
+            // **Two texels over the cheek strap, and stopped at the chest.**
+            // A rein laid at the cheek strap's height was the cheek strap
+            // for two texels of its length, the same box twice, and ran a
+            // texel into the barrel's flank and along the mane's fall on the
+            // right -- the reins flickered for their whole length.
+            both_sides(&mut straps, head_strap("bit ring", [-mw - 2.0, cheek - 1.0, muzzle_front + 2.0], [-mw - 1.0, cheek + 3.0, muzzle_front + 3.0], Tack::Iron));
+            both_sides(&mut straps, head_strap("rein", [-mw - 2.0, cheek + 2.0, muzzle_front + 3.0], [-mw - 1.0, cheek + 3.0, body.at[2] - body.size[2] * 0.5], Tack::Leather));
         }
     }
 

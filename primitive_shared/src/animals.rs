@@ -3684,7 +3684,16 @@ pub const NOMINAL_SPRINT_SPEED: f32 = 6.45;
 /// which is why `group_size` came down with it: a flock of six sheep
 /// under this cap would mean a player who found sheep found nothing else
 /// until they left.
-pub const MAX_ANIMALS_PER_PLAYER: usize = 3;
+///
+/// **Five now: three was too far.** The owner, playing: the animals are
+/// too rare. At three a single group was the whole allowance, so a player
+/// who had found a herd of deer had found everything alive for a hundred
+/// blocks, and a hunter walked the plain for minutes past nothing. Five is
+/// a group and something else -- a herd and the wolf after it -- which is
+/// what makes a meeting a decision, and it is still under the six that made
+/// the meadow a backdrop. `group_size` is left where it is, so the extra is
+/// a second encounter and not a bigger flock.
+pub const MAX_ANIMALS_PER_PLAYER: usize = 5;
 
 /// How many of a kind arrive together, at the least and at the most.
 ///
@@ -3884,12 +3893,12 @@ pub fn per_player_cap(species: Species) -> usize {
 
 /// The hard cap on animals in a world, whatever the player count.
 ///
-/// Sixty, halved with the per-player cap. It is a ceiling for a crowded
-/// server rather than a number a single player ever meets -- one person
-/// is held to three by `MAX_ANIMALS_PER_PLAYER` long before this -- and
-/// it is what keeps the entity list, and the position updates that go
-/// out with it, bounded when twenty people are online in one valley.
-pub const MAX_ANIMALS: usize = 60;
+/// A hundred: twenty players at `MAX_ANIMALS_PER_PLAYER`, raised with it
+/// from sixty. It is a ceiling for a crowded server rather than a number a
+/// single player ever meets -- one person is held to five long before this
+/// -- and it is what keeps the entity list, and the position updates that
+/// go out with it, bounded when twenty people are online in one valley.
+pub const MAX_ANIMALS: usize = 100;
 
 /// The ceiling on **kept** animals in a world -- tame ones, and the young
 /// born to them -- counted apart from the wild.
@@ -4953,10 +4962,12 @@ mod tests {
         // **What "make the animals rare" means, as a number.** Six per
         // player inside a ninety-six block bubble meant something was
         // always grazing somewhere, so meeting a deer meant nothing and
-        // meeting a bear meant only that this patch of scenery bit.
+        // meeting a bear meant only that this patch of scenery bit. Three
+        // was then too few the other way (`MAX_ANIMALS_PER_PLAYER`): one
+        // group was everything alive. Under six still, which was the field.
         const {
             assert!(
-                MAX_ANIMALS_PER_PLAYER <= 3,
+                MAX_ANIMALS_PER_PLAYER < 6,
                 "that many animals a player is a field, not an encounter"
             )
         };

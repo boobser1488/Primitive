@@ -850,6 +850,16 @@ const TURN_RATE: f32 = 3.5;
 /// animal would spend the climb falling back down it.
 const CLIMB_SPEED: f32 = 4.0;
 
+/// How long a climb up a step takes, in seconds, with gravity pulling on it
+/// every tick: the block at `CLIMB_SPEED` less a tick's fall. What `walk`
+/// looks ahead by to start one before the riser is reached.
+const CLIMB_SECONDS: f32 = 0.4;
+
+/// How far a head has to reach past the footprint before it is asked about
+/// (`nose_in_a_wall`), in blocks: a hare's or a frog's is inside its own
+/// collider to all intents, and asking would cost a box test for nothing.
+const NOSE_SHORT: f32 = 0.2;
+
 /// How often an animal reconsiders what it is doing, in seconds.
 ///
 /// Once a second, not once a tick. The whole cost of the mind is paid
@@ -1293,6 +1303,12 @@ const OSTRICH_NESTS: f32 = 0.7;
 /// already several minutes of nothing, and a player who has walked into
 /// a valley should not have to camp it before it has anything alive in
 /// it.
+///
+/// Left at twelve when the allowance went up to five
+/// (`MAX_ANIMALS_PER_PLAYER`): the world was too empty because too few
+/// animals were allowed at once, not because the empty ones refilled
+/// slowly, and a hunted valley staying hunted is the half of rarity that
+/// was right.
 const SPAWN_INTERVAL: f32 = 12.0;
 
 // ---- cover, memory, the pack and the charge ----
@@ -10615,6 +10631,47 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         return fall_damage;
     }
 
+    // **The head is not walked into a wall.** The collider is a square
+    // footprint about the middle (`Frame`), and a deer or a horse is twice
+    // as long as it is wide: walked up to a wall it stopped with its middle a
+    // hand off the stone and its head and neck buried in it, and stood there
+    // pushing -- "звери суют голову в блоки". So the head's own column is
+    // asked too, a head's width at the nose (`nose_in_a_wall`), and a body
+    // whose head would go into a wall is turned the way it can go before it
+    // gets there. Not a charge: a boar that has committed meets the wall with
+    // its tusks, and that is the end of the charge (below).
+    let walking_on = animal.velocity.0 * animal.yaw.cos() + animal.velocity.2 * animal.yaw.sin() > 0.0;
+    if walking_on && animal.mind != Mind::Charge && !airborne_bird && nose_in_a_wall(world, animal) {
+        steer_around(animal, world);
+        return fall_damage;
+    }
+
+    // **A step is met at its height, not stopped at and then climbed.** The
+    // climb below rises in place once the body is against the riser, so a
+    // walk up a hillside was a walk, a halt, a lift and a walk again at every
+    // block -- the stutter the owner saw as animals tripping ("запинаются").
+    // Seen coming, the same climb starts while the body is still a climb's
+    // worth of ground short of the step (`CLIMB_SECONDS`), so the rise and
+    // the stride overlap and the riser is reached at its top. The pace of the
+    // rise is the scramble's own, so a climb still takes several ticks.
+    if was_on_ground && !wading && !airborne_bird {
+        let speed = animal.velocity.0.hypot(animal.velocity.2);
+        if speed > STANDING_STILL {
+            let by = f64::from(speed * CLIMB_SECONDS + 0.05);
+            let (ux, uz) = (f64::from(animal.velocity.0 / speed), f64::from(animal.velocity.2 / speed));
+            let ahead = (animal.position.0 + ux * by, animal.position.1, animal.position.2 + uz * by);
+            let a_step = !fits(world, ahead, animal.frame())
+                && fits(world, (ahead.0, ahead.1 + f64::from(STEP_HEIGHT), ahead.2), animal.frame());
+            let rise = f64::from((CLIMB_SPEED * dt).min(STEP_HEIGHT));
+            let up = (animal.position.0, animal.position.1 + rise, animal.position.2);
+            if a_step && fits(world, up, animal.frame()) {
+                animal.position = up;
+                animal.velocity.1 = animal.velocity.1.max(0.0);
+                animal.on_ground = true;
+            }
+        }
+    }
+
     // **A charging animal commits; everything else looks where it is
     // putting its feet.** A boar that runs off a cliff after you is
     // characterful, and is also the player's doing; a deer that grazes
@@ -10725,6 +10782,56 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         }
     }
     fall_damage
+}
+
+/// Whether the head of an animal walking on would go into a wall: a box a
+/// head's width (half the body's) and the body's height, ending at the muzzle
+/// (`half_extents`' reach along), clear neither where it is nor a step up.
+///
+/// **A step up is not a wall**, which is why the second question: a head over
+/// a one-block bank is a head going up it, and the climb is what follows. Two
+/// blocks, a fence, a trunk are walls. Asked of the head's own narrow box and
+/// not the body's, so a body lined up on a gate a block wide still has the
+/// head through it -- a body-wide box at the nose would turn every horse away
+/// from every gate it did not meet dead centre.
+///
+/// **Leaves are not a wall to a head.** The body meets a bush as a branch
+/// (`stand_height`), and that stays; but a deer puts its head into foliage to
+/// browse and to hide, and one turned away from every hedge it walked up to
+/// stopped short of cover it was running for -- it stood in the open and
+/// was seen.
+fn nose_in_a_wall(world: &dyn BlockWorld, animal: &Animal) -> bool {
+    let frame = animal.frame();
+    let along = animal.species.half_extents().2 * animal.size();
+    if along - frame.width * 0.5 < NOSE_SHORT {
+        return false;
+    }
+    let (sin, cos) = animal.yaw.sin_cos();
+    let half = f64::from(frame.width * 0.25);
+    // The head's box ends at the muzzle, where the model does.
+    let reach = along - frame.width * 0.25;
+    let (x, z) = (animal.position.0 + f64::from(cos * reach), animal.position.2 + f64::from(sin * reach));
+    let blocked = |feet: f64| {
+        let (y0, y1) = (feet.floor() as i32, (feet + f64::from(frame.height) - 1e-3).floor() as i32);
+        for cx in (x - half).floor() as i32..=(x + half).floor() as i32 {
+            for cz in (z - half).floor() as i32..=(z + half).floor() as i32 {
+                for cy in y0..=y1 {
+                    let Some(block) = world.block(cx, cy, cz) else {
+                        return true;
+                    };
+                    if is_liquid(block) || primitive_shared::types::is_leafy(block) {
+                        continue;
+                    }
+                    let top = f64::from(cy) + f64::from(stand_height(block));
+                    if top > feet && f64::from(cy) < feet + f64::from(frame.height) && stand_height(block) > 0.0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    blocked(animal.position.1) && blocked(animal.position.1 + f64::from(STEP_HEIGHT))
 }
 
 /// A number in 0..1 from an id and a salt.
@@ -12249,6 +12356,69 @@ mod tests {
             ticks_off_the_floor >= 3,
             "the climb took {ticks_off_the_floor} tick(s) -- that is a teleport, not a step"
         );
+    }
+
+    /// **...and the scramble does not stop the walk.** The owner saw animals
+    /// "trip" on every step: the climb rose in place against the riser, so
+    /// the stride stopped dead for the length of a climb, block after block.
+    /// Started a climb's worth of ground early, the deer goes on covering
+    /// ground while it rises.
+    #[test]
+    fn a_deer_running_up_a_step_keeps_its_stride_through_the_climb() {
+        let world = meadow_with_a_step(20, 4);
+        let mut animals = Animals::seeded(3);
+        let id = animals.spawn(Species::Deer, (0.5, 21.0, 0.5)).expect("deer");
+        let (mut stalled, mut longest, mut moving) = (0, 0, false);
+        let mut x = 0.5f64;
+        for _ in 0..400 {
+            animals.step(&world, &player((-6.0, 21.0, 0.5)), 0.05, NOON);
+            let Some(deer) = animals.find(id) else { break };
+            let now = f64::from(deer.at().0);
+            moving |= now - x > 0.05;
+            if moving && deer.at().1 < 21.95 {
+                stalled = if (now - x).abs() < 0.01 { stalled + 1 } else { 0 };
+                longest = longest.max(stalled);
+            }
+            x = now;
+            if deer.at().1 >= 22.0 && now > 5.0 {
+                break;
+            }
+        }
+        let deer = animals.find(id).expect("the deer vanished");
+        assert!(deer.at().1 >= 22.0, "it never got up the step: {:?}", deer.at());
+        assert!(longest <= 1, "it stood {longest} ticks at the riser before it went on");
+    }
+
+    /// **A long animal does not put its head into the wall it walks up to.**
+    /// Its collider is a square about its middle, and a deer is twice as long
+    /// as it is wide: it used to stop with its middle at the stone and its
+    /// head and neck in it -- "звери суют голову в блоки".
+    #[test]
+    fn a_deer_walking_at_a_wall_stops_with_its_head_out_of_the_stone() {
+        let world = meadow(40);
+        for z in -6..=6 {
+            for y in 21..=22 {
+                world.put(4, y, z, BLOCK_STONE);
+            }
+        }
+        let mut animals = Animals::seeded(41);
+        let id = animals.spawn(Species::Deer, (0.5, 21.0, 0.5)).expect("spawned");
+        animals.face_for_test(id, 0.0);
+        let (_, _, along) = Species::Deer.half_extents();
+        let mut buried = 0;
+        let mut nearest = f32::MAX;
+        for _ in 0..200 {
+            animals.step(&world, &player((-6.0, 21.0, 0.5)), 0.05, NOON);
+            let Some(deer) = animals.find(id) else { break };
+            let (x, y, z) = deer.at();
+            let (sin, cos) = deer.yaw.sin_cos();
+            let nose = (x + cos * (along - 0.05), y + 1.0, z + sin * (along - 0.05));
+            nearest = nearest.min(4.0 - x);
+            let cell = world.block(nose.0.floor() as i32, nose.1.floor() as i32, nose.2.floor() as i32);
+            buried += usize::from(cell == Some(BLOCK_STONE));
+        }
+        assert!(nearest < 2.5, "the deer never came near the wall: {nearest:.2} off it");
+        assert_eq!(buried, 0, "the deer's head was in the stone for {buried} ticks");
     }
 
     /// Two blocks is a wall, and has to stay one: it is what makes a pen

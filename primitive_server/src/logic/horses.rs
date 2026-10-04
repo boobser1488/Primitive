@@ -38,6 +38,26 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// How often a rider is told their horse's wind: see `ServerMessage::Mounted`.
 const TELL_WIND_EVERY: Duration = Duration::from_millis(500);
 
+/// How long after a rider is stood down their transforms from the saddle are
+/// dropped rather than judged.
+///
+/// **The ones already on their way.** The client sends its saddle's place as
+/// it rides, and the ones it sent in the round trip before it heard it was
+/// down arrive after the server has stood it on the ground -- a block up, in
+/// the air, claiming to stand: to the anti-cheat a player flying, corrected
+/// on every getting-down from a moving horse. A rower's and a sleeper's
+/// transforms are dropped the same way, for the same reason
+/// (`connection`'s `pinned`). A second is several round trips; only a
+/// transform within a stride of the saddle is dropped, so a player who has
+/// walked off is judged as anyone is.
+pub(crate) const STALE_SADDLE: Duration = Duration::from_secs(1);
+/// ...and what "within a stride of the saddle" is, in blocks: across, and up
+/// or down -- the second well under `horse::RIDER_LIFT`, so the place the
+/// rider was stood on, beside the horse and a saddle's height lower, is never
+/// mistaken for it.
+pub(crate) const STALE_SADDLE_REACH: f64 = 1.0;
+pub(crate) const STALE_SADDLE_HEIGHT: f64 = 0.3;
+
 /// How far to the side of its middle a rider steps down, in blocks: the
 /// horse's half-width and a player's, and a hand between.
 const STEP_DOWN: f32 = horse::HALF_WIDTH + primitive_shared::geometry::PLAYER_HALF_WIDTH + 0.15;
@@ -150,6 +170,8 @@ pub(crate) fn dismount(
     let down = body.map_or_else(|| lock(&handle.state).position, |body| step_down_from(ctx, &body));
     {
         let mut state = lock(&handle.state);
+        let saddle = state.position;
+        state.left_saddle = Some((saddle, Instant::now()));
         state.position = down;
         state.anticheat.set_mounted(false);
         state.anticheat.reset_to(down);
@@ -164,23 +186,59 @@ pub(crate) fn dismount(
 }
 
 /// Where a rider getting off `body` stands: its left side, then its right,
-/// then behind it, then on its back's height where it stands -- the first of
-/// those a player fits in.
+/// behind it, before it and its corners -- the first of those a player fits
+/// in with ground under them.
 ///
 /// **A side and not the middle**, because the middle is the horse, and a
 /// player put down inside a horse is a collider pushed out in whichever
 /// direction its client happens to pick. Checked against the world with the
 /// player's own box, so a rider who got off against a wall is not in it.
+///
+/// **On ground, and searched wider before giving up.** It tried three spots
+/// at one distance and two heights, and a rider who got down by a wall, on a
+/// bank or in a gap between trees found none of them clear and was put down
+/// on the saddle -- standing on the horse's back, which reads as not having
+/// got off at all. Now each side, behind, before and the four corners, a
+/// stride further out twice, a step up or down -- and a place counts only
+/// with something under the feet, so nobody is stepped off into a ditch.
+/// Only past all of that a place with nothing under it, and the saddle last.
 fn step_down_from(ctx: &std::sync::Arc<crate::Context>, body: &Mount) -> (f64, f64, f64) {
     let clear = |x: f64, y: f64, z: f64| fits(ctx, (x, y, z));
+    let footed = |x: f64, y: f64, z: f64| clear(x, y, z) && !clear(x, y - 0.1, z);
+    // Its hooves a hair into the turf are on the turf: see the animals'
+    // `standing_height` for where the hair comes from.
+    let up = (body.y * 16.0).ceil() / 16.0;
+    let base = if up - body.y < 1e-3 { up } else { body.y };
     let (sin, cos) = body.yaw.sin_cos();
     let left = (sin, -cos);
-    for (dx, dz) in [left, (-left.0, -left.1), (-cos, -sin)] {
-        let (x, z) = (body.x + f64::from(dx * STEP_DOWN), body.z + f64::from(dz * STEP_DOWN));
-        for rise in [0.0, 1.0] {
-            if clear(x, body.y + rise, z) {
-                return (x, body.y + rise, z);
+    let corner = std::f32::consts::FRAC_1_SQRT_2;
+    let ways = [
+        left,
+        (-left.0, -left.1),
+        (-cos, -sin),
+        (cos, sin),
+        ((left.0 - cos) * corner, (left.1 - sin) * corner),
+        ((-left.0 - cos) * corner, (-left.1 - sin) * corner),
+        ((left.0 + cos) * corner, (left.1 + sin) * corner),
+        ((-left.0 + cos) * corner, (-left.1 + sin) * corner),
+    ];
+    let spots = || {
+        [0.0f32, 0.5, 1.0].into_iter().flat_map(move |out| {
+            ways.into_iter().map(move |(dx, dz)| {
+                (body.x + f64::from(dx * (STEP_DOWN + out)), body.z + f64::from(dz * (STEP_DOWN + out)))
+            })
+        })
+    };
+    for (x, z) in spots() {
+        for rise in [0.0, 0.5, 1.0, -0.5, -1.0, -1.5, -2.0] {
+            if footed(x, base + rise, z) {
+                return (x, base + rise, z);
             }
+        }
+    }
+    for (x, z) in spots() {
+        if clear(x, base, z) {
+            return (x, base, z);
         }
     }
     let saddle = body.saddle();

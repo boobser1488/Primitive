@@ -209,21 +209,32 @@ pub fn step(
                 !frozen && input.action_down(&settings.keybinds, keybinds::Action::Rein),
                 !frozen && input.action_pressed(&settings.keybinds, keybinds::Action::Jump),
             );
+            // **Getting down**: the rein key pressed with nothing asked of
+            // the horse, at any pace. It is a latch (`Horseback::down`): the
+            // reins go slack, the horse stands, and the rider is put down
+            // beside it -- pushing on calls it off. Held *with* forward the
+            // same key is a walk, which is why only a press without one asks.
+            if !frozen && forward.abs() > 0.05 {
+                horseback.call_off_down();
+            } else if !frozen && input.action_pressed(&settings.keybinds, keybinds::Action::Rein) {
+                horseback.ask_down(now);
+            }
+            let yaw_before = horseback.body.yaw;
             horseback.predict(reins, &|x, y, z| chunks.block_at(x, y, z), dt);
+            // **The view turns with the horse**, as it turns with a raft's
+            // deck (`Riding::carry_player`). It did not, and the horse came
+            // round under a rider whose view stayed put -- the head swinging
+            // out of sight, and the next press of forward going where the
+            // horse now faced rather than where the rider looked. The look is
+            // still the rider's own on top of it.
+            camera.yaw += (horseback.body.yaw - yaw_before + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
             if let Some(message) = horseback.rein_message(now) {
                 net.send(message);
                 debug_stats.network_messages_out_this_second += 1;
             }
-            // **Getting down**: the rein key with the horse
-            // standing and nothing asked of it. At a trot the
-            // same key is a walk, which is how a rider comes
-            // to a stop and then off.
-            if !frozen
-                && forward.abs() < 0.05
-                && horseback.may_get_down()
-                && input.action_pressed(&settings.keybinds, keybinds::Action::Rein)
-            {
-                net.send(ClientMessage::Dismount);
+            if let Some(message) = horseback.down_message(now) {
+                net.send(message);
                 debug_stats.network_messages_out_this_second += 1;
             }
             player.position = horseback.rider_feet();
