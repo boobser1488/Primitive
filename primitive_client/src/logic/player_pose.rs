@@ -317,6 +317,10 @@ pub struct Pose {
     pub shield: Option<BlockId>,
     /// A bow drawn, 0..1.
     pub draw: f32,
+    /// An arrow on the string: the last word was that the bow is being
+    /// drawn, and not that it was let go -- which `draw`, eased, still is
+    /// for a moment after the shot, while the arm comes down.
+    pub nocked: bool,
     /// A blow just taken: where, and 0..1 of the way through the flinch.
     pub flinch: Option<(primitive_shared::injury::Part, f32)>,
     /// Going backwards: the stride runs the other way.
@@ -348,6 +352,7 @@ impl Default for Pose {
             guard: 0.0,
             shield: None,
             draw: 0.0,
+            nocked: false,
             flinch: None,
             backward: false,
             skin: 0,
@@ -1062,14 +1067,30 @@ fn upper_body(pose: &Pose, rig: &mut Rig) {
     }
     // A bow drawn: the bow arm out straight along the arrow, the drawing hand
     // at the cheek, the body turned side-on to the shot.
+    //
+    // **Up at once, drawn by the draw.** All of it went by the draw, so a
+    // bow a quarter drawn was held a quarter of the way up -- raising the
+    // bow and drawing the string, which an archer does one after the
+    // other, done as one slow lift. With an arrow on the string the bow arm
+    // and the body are where a shot is taken from (the rig's own turn limit
+    // brings them there over a few frames), and only the drawing arm's elbow
+    // follows the draw; coming down after a shot, it all goes by the ease.
     let draw = pose.draw.clamp(0.0, 1.0);
     if draw > 0.0 {
+        let up = if pose.nocked { 1.0 } else { draw };
         let level = FRAC_PI_2 + 0.8 * aim;
-        rig.shoulder[1] = lerp3(rig.shoulder[1], [level, 0.0, 0.45], draw);
-        rig.elbow[1] = lerp(rig.elbow[1], 0.05, draw);
-        rig.shoulder[0] = lerp3(rig.shoulder[0], [level - 0.1, 0.3, -0.35], draw);
-        rig.elbow[0] = lerp(rig.elbow[0], 0.6 + 1.6 * draw, draw);
-        rig.twist = lerp(rig.twist, -0.45, draw);
+        // The bow arm straight out from its own shoulder, not in across the
+        // chest: at 0.45 across the fist came to the archer's right of the
+        // middle, half a block in front of the drawing hand, and the bow in
+        // it -- a stave the third of a block deep from string to grip -- sat
+        // with its string in the archer's chest. A tenth puts the fist under
+        // the eye, the line the arrow is shot along, two thirds of a block
+        // out (`player_model::drawn_bow_frame`).
+        rig.shoulder[1] = lerp3(rig.shoulder[1], [level, 0.0, 0.1], up);
+        rig.elbow[1] = lerp(rig.elbow[1], 0.05, up);
+        rig.shoulder[0] = lerp3(rig.shoulder[0], [level - 0.1, 0.3, -0.35], up);
+        rig.elbow[0] = lerp(rig.elbow[0], 0.6 + 1.6 * draw, up);
+        rig.twist = lerp(rig.twist, -0.45, up);
     }
 }
 
@@ -1458,6 +1479,7 @@ impl Animator {
             guard: self.guard,
             shield: self.shield.filter(|_| self.guard > 0.01),
             draw: self.draw,
+            nocked: drive.draw > 0.0,
             flinch: self.flinch.map(|(part, t)| (part, t / crate::logic::arms::FLINCH_SECONDS)),
             backward: self.backward,
             skin: drive.skin,

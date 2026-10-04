@@ -58,11 +58,28 @@ pub const STEP: f32 = 1.0 / 60.0;
 
 /// How long an arrow may fly before it is given up on, in seconds.
 ///
-/// Four: a simple bow's highest arc comes down in under three. An arrow
-/// shot out over the sea or off a cliff with nothing under it has to stop
-/// somewhere, and a server that flew it for ever would be carrying every
-/// arrow ever shot into the void.
-pub const LONGEST_FLIGHT: f32 = 4.0;
+/// **Twenty, and it was four**, on the reasoning that "a simple bow's
+/// highest arc comes down in under three" -- which is true of the arc
+/// that goes furthest and false of the one that goes highest. An arrow
+/// loosed straight up from a simple bow is in the air for 4.4 seconds and
+/// from a composite one for 5.7, so every shot at the sky was given up on
+/// at the top of its fall and vanished in the air on both sides at once:
+/// "стрелы исчезают в воздухе если выстрелить над собой". Twenty covers
+/// the strongest bow shot straight up from the top of the world and
+/// falling to the bottom of it (about eleven); what stops an arrow that
+/// will never meet anything is [`FLOOR`], not this.
+///
+/// A server that flew an arrow for ever would still be carrying every
+/// arrow ever shot into the void, so there is a bound -- it is just one
+/// no real flight reaches.
+pub const LONGEST_FLIGHT: f32 = 20.0;
+
+/// Below this height there is nothing for an arrow to stop in: the bottom
+/// of the world. An arrow that falls past it is lost there and then, which
+/// is what used to give up on the arrow shot off a cliff over nothing --
+/// the job [`LONGEST_FLIGHT`] did badly by also giving up on arrows still
+/// on their way back down.
+pub const FLOOR: f64 = 0.0;
 
 /// How far in front of the eye an arrow starts, in blocks.
 ///
@@ -96,7 +113,8 @@ pub enum Landed<T> {
     Block { cell: (i32, i32, i32), at: (f64, f64, f64) },
     /// Something the caller's `strikes` said was in the way, and where.
     Body { what: T, at: (f64, f64, f64) },
-    /// Flown too long without meeting anything.
+    /// Fell out of the bottom of the world, or flew [`LONGEST_FLIGHT`]
+    /// without meeting anything.
     Lost,
 }
 
@@ -194,7 +212,7 @@ impl Flight {
                 }
                 (None, None) => {}
             }
-            if self.age >= LONGEST_FLIGHT {
+            if self.age >= LONGEST_FLIGHT || self.at.1 < FLOOR {
                 return Some(Landed::Lost);
             }
         }
@@ -407,13 +425,53 @@ mod tests {
     fn an_arrow_into_nothing_is_given_up_on() {
         let mut flight = Flight::loose((0.0, 1000.0, 0.0), (0.0, 1.0, 0.0), 36.0).unwrap();
         let mut landed = None;
-        for _ in 0..10 {
+        for _ in 0..30 {
             if let Some(l) = flight.fly(1.0, (0.0, 0.0), open, nobody) {
                 landed = Some(l);
                 break;
             }
         }
         assert_eq!(landed, Some(Landed::Lost));
+    }
+
+    /// **An arrow shot at the sky comes back down and sticks in the
+    /// ground**, from the strongest bow at full draw, flown in a server's
+    /// twentieths of a second. It used to be given up on at four seconds,
+    /// at the top of its fall, and vanish in the air.
+    #[test]
+    fn an_arrow_shot_straight_up_comes_back_down_into_the_ground_it_was_shot_from() {
+        // Stone up to y = 39, open air above it.
+        let ground = |_: i32, y: i32, _: i32| Some(if y < 40 { BLOCK_STONE } else { BLOCK_AIR });
+        for speed in [36.0, 48.0] {
+            // Not quite plumb, the way a player aims at the sky.
+            let mut flight = Flight::loose((0.5, 41.6, 0.5), (0.02, 1.0, 0.01), speed).unwrap();
+            let mut highest = flight.at.1;
+            let mut landed = None;
+            for _ in 0..(20 * 30) {
+                landed = flight.fly(1.0 / 20.0, (0.0, 0.0), ground, nobody);
+                highest = highest.max(flight.at.1);
+                if landed.is_some() {
+                    break;
+                }
+            }
+            assert!(highest > 70.0, "a shot at the sky at {speed} only rose to {highest}");
+            match landed {
+                Some(Landed::Block { cell, at }) => {
+                    assert_eq!(cell.1, 39, "came down into {cell:?}");
+                    assert!(at.1 < 40.0, "the point is at {} and not in the ground", at.1);
+                    assert!(flight.age > LONGEST_FLIGHT.min(4.0), "came down after only {} seconds", flight.age);
+                }
+                other => panic!("an arrow shot up at {speed} never came down: {other:?} after {} s at {:?}", flight.age, flight.at),
+            }
+        }
+    }
+
+    #[test]
+    fn an_arrow_that_falls_out_of_the_bottom_of_the_world_is_given_up_on_there() {
+        let mut flight = Flight::loose((0.0, 2.0, 0.0), (1.0, -1.0, 0.0), 36.0).unwrap();
+        let landed = flight.fly(1.0, (0.0, 0.0), open, nobody);
+        assert_eq!(landed, Some(Landed::Lost));
+        assert!(flight.at.1 < FLOOR && flight.age < 0.5, "flew {} s to {:?}", flight.age, flight.at);
     }
 
     #[test]

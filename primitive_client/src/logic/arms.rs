@@ -55,6 +55,34 @@ pub struct Predicted {
     pub block: BlockId,
     /// Seconds since it stopped, if it has.
     pub landed: Option<f32>,
+    /// Where it is drawn from, less where it is: where the arrow on the
+    /// drawn bow in the hand was (`hand::loosed_from`), turned into the
+    /// world. See [`Predicted::drawn_at`].
+    pub from: glam::DVec3,
+}
+
+/// How long a loosed arrow takes to leave the bow's place on the screen
+/// for its own flight, in seconds.
+const LEAVES_THE_BOW: f32 = 0.12;
+
+impl Predicted {
+    /// **Where this arrow is drawn: leaving the bow, not the crosshair.**
+    /// A flight starts on the line of sight, a little ahead of the eye
+    /// (`archery::NOCK_AHEAD`), because that is where it has to go -- and
+    /// an arrow flying straight away from the eye is seen end-on, a dot of
+    /// fletching shrinking into the crosshair. So the moment the fingers
+    /// open, the arrow that vanished off the string had nothing on the
+    /// screen to have become. It is drawn from where the arrow on the
+    /// drawn bow was (`hand::loosed_from`) instead, and closes onto its own
+    /// flight within [`LEAVES_THE_BOW`] -- four blocks out -- so it is seen
+    /// to leave the bow, and is where it really is long before it could hit anything.
+    /// Only the picture: the flight, and what it hits, are the flight's.
+    pub fn drawn_at(&self) -> glam::DVec3 {
+        let at = glam::DVec3::new(self.flight.at.0, self.flight.at.1, self.flight.at.2);
+        let t = (self.flight.age / LEAVES_THE_BOW).clamp(0.0, 1.0);
+        let left = 1.0 - t * t * (3.0 - 2.0 * t);
+        at + self.from * f64::from(left)
+    }
 }
 
 /// What the hands want this frame, read off the keys, the buttons on the
@@ -315,7 +343,13 @@ impl Arms {
     pub fn loosed(&mut self, eye: glam::DVec3, look: Vec3, bow: BlockId, power: f32, arrow: BlockId) {
         let Some(bow) = arms::bow(bow) else { return };
         if let Some(flight) = Flight::loose((eye.x, eye.y, eye.z), (look.x, look.y, look.z), arms::loose_speed(bow, power)) {
-            self.flights.push(Predicted { flight, block: arrow, landed: None });
+            // The view's own axes: -z is the look, as the hand is drawn.
+            let forward = look.normalize_or_zero();
+            let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+            let up = right.cross(forward);
+            let v = crate::logic::hand::loosed_from();
+            let from = (right * v.x + up * v.y - forward * v.z).as_dvec3();
+            self.flights.push(Predicted { flight, block: arrow, landed: None, from });
         }
     }
 
@@ -510,6 +544,30 @@ mod tests {
         // No shield in the belt: nothing to raise.
         let empty = Wants { guard: true, ..Wants::default() };
         assert_eq!(arms.step(0.016, at(now, 1.8), empty, &mut stamina), vec![Order::Guard(false)]);
+    }
+
+    /// **A loosed arrow is drawn leaving the bow, and is on its own flight
+    /// a moment later.** It used to start on the line of sight, end-on to
+    /// the eye: the arrow on the string vanished and nothing flew.
+    #[test]
+    fn a_loosed_arrow_is_drawn_leaving_the_bow_and_is_on_its_flight_within_a_few_frames() {
+        let mut arms = Arms::default();
+        let eye = glam::DVec3::new(0.5, 40.5, 0.5);
+        arms.loosed(eye, Vec3::X, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW);
+        let open = |_: i32, _: i32, _: i32| Some(primitive_shared::types::BLOCK_AIR);
+        arms.fly(1.0 / 60.0, (0.0, 0.0), open);
+        let arrow = arms.flights[0];
+        let flight = glam::DVec3::new(arrow.flight.at.0, arrow.flight.at.1, arrow.flight.at.2);
+        let drawn = arrow.drawn_at();
+        // Below the line of sight, where the bow is, and out ahead of the
+        // fingers by its own length: the look is +x.
+        assert!(drawn.y < flight.y - 0.05 && drawn.x > flight.x + 0.5, "drawn at {drawn} for a flight at {flight}");
+        for _ in 0..12 {
+            arms.fly(1.0 / 60.0, (0.0, 0.0), open);
+        }
+        let arrow = arms.flights[0];
+        let flight = glam::DVec3::new(arrow.flight.at.0, arrow.flight.at.1, arrow.flight.at.2);
+        assert!(arrow.drawn_at().distance(flight) < 1e-6, "still drawn {} off its flight", arrow.drawn_at().distance(flight));
     }
 
     #[test]

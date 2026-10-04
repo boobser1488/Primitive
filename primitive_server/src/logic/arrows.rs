@@ -12,7 +12,8 @@
 //!   to the ground where the animal falls;
 //! * **in a person** -- it is spent on them (`lib::arrow_hit_player`) and
 //!   drops at their feet, or on their shield;
-//! * **lost** -- it flew four seconds into nothing.
+//! * **lost** -- it fell out of the bottom of the world, or flew
+//!   `archery::LONGEST_FLIGHT` into nothing.
 //!
 //! Every stop rolls the head's chance of breaking (`arms::Head::breaks`),
 //! softer into wood and earth than into stone, so an arrow is a thing you
@@ -511,6 +512,45 @@ mod tests {
         let taken = arrows.take_near((11.0, 39.8, 0.5));
         assert_eq!(taken.len(), 1, "walking up to the tree did not take the arrow");
         assert!(arrows.is_empty());
+    }
+
+    /// **An arrow shot at the sky comes down, sticks, and can be fetched**:
+    /// the whole of its life, from the strongest bow, at the server's own
+    /// tick. It was given up on at four seconds, on its way back down, and
+    /// vanished in the air.
+    #[test]
+    fn an_arrow_shot_straight_up_comes_down_sticks_in_the_ground_and_is_taken_where_it_fell() {
+        struct Ground;
+        impl BlockWorld for Ground {
+            fn block(&self, _: i32, y: i32, _: i32) -> Option<BlockId> {
+                Some(if y < 40 { primitive_shared::types::BLOCK_DIRT } else { BLOCK_AIR })
+            }
+            fn set(&self, _: i32, _: i32, _: i32, _: BlockId) {}
+        }
+        let mut arrows = Arrows::new();
+        // A seed whose first roll does not break a flint arrow into earth.
+        let seed = (0u64..).find(|s| primitive_shared::injury::roll(s + 1) > 0.5).unwrap();
+        arrows.set_seed(seed);
+        let flight = Flight::loose((0.5, 41.6, 0.5), (0.03, 1.0, 0.0), 48.0).unwrap();
+        arrows.loose(1, arms::BLOCK_FLINT_ARROW, flight);
+        let animals = Animals::new();
+        let (mut events, mut highest, mut ticks) = (Vec::new(), 0.0f64, 0);
+        while arrows.iter().any(Arrow::is_flying) && ticks < 20 * 30 {
+            events.extend(arrows.step(0.05, (0.0, 0.0), &Ground, &[], &animals));
+            highest = arrows.iter().map(|a| a.position().1).fold(highest, f64::max);
+            ticks += 1;
+        }
+        assert!(highest > 100.0, "the arrow only rose to {highest}");
+        assert!(events.iter().any(|e| matches!(e, Event::Landed { into: INTO_GROUND, .. })), "it never landed: {events:?}");
+        let stuck = arrows.iter().next().expect("the arrow vanished");
+        let at = stuck.position();
+        assert!(!stuck.is_flying() && at.1 < 40.0 && at.1 > 39.5, "the arrow is at {at:?}, not point-down in the ground");
+        match stuck.state().kind {
+            EntityKind::Arrow { stuck: true, velocity, .. } => assert!(velocity[1] < -0.9, "the shaft points {velocity:?}, not down"),
+            other => panic!("{other:?}"),
+        }
+        let _ = arrows.step(1.0, (0.0, 0.0), &Ground, &[], &animals);
+        assert_eq!(arrows.take_near((at.0 + 0.6, 40.0, at.2)).len(), 1, "walking up to where it fell did not take it");
     }
 
     #[test]

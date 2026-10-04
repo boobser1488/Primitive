@@ -111,6 +111,7 @@ pub fn step(
             stamina.spend(shield.block_cost);
         }
     }
+    hand.nock(wants.arrow);
     hand.set_arms(arms.draw_power(), wants.shield.filter(|_| arms.is_guarding()), dt);
     arms.fly(dt, wind, |x, y, z| chunks.block_at(x, y, z));
     // What the arrows went into, heard where they went into it.

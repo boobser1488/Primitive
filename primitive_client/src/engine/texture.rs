@@ -1944,6 +1944,9 @@ pub struct TextureManager {
     animal_layers: Vec<u32>,
     /// Shapes for the blocks that are not cubes, by block kind.
     item_models: HashMap<BlockId, ItemModel>,
+    /// The bows, taken apart so their strings can be drawn back
+    /// (`item_model::BowParts`), by block kind.
+    bow_parts: HashMap<BlockId, crate::engine::item_model::BowParts>,
     /// Thicknesses for the things lying on the ground, by block kind.
     reliefs: Reliefs,
     /// The things a drying rack hangs, by block kind.
@@ -2035,6 +2038,7 @@ impl TextureManager {
         // Shapes for the things that are not cubes. See
         // `engine::item_model` for what one is and why.
         let mut item_models: HashMap<BlockId, ItemModel> = HashMap::new();
+        let mut bow_parts = HashMap::new();
 
         for &(block_id, name) in ALL_BLOCK_IDS {
             let spec = config.textures.get(name);
@@ -2109,6 +2113,11 @@ impl TextureManager {
                     );
                 } else {
                     item_models.insert(block_id, model);
+                }
+                if primitive_shared::arms::is_bow(block_id) {
+                    if let Some(parts) = crate::engine::item_model::BowParts::from_image(&images[layer]) {
+                        bow_parts.insert(block_id, parts);
+                    }
                 }
             }
         }
@@ -2490,6 +2499,7 @@ impl TextureManager {
             extra_layers,
             animal_layers,
             item_models,
+            bow_parts,
             reliefs: std::sync::Arc::from(reliefs),
             hung: std::sync::Arc::from(hung),
             mossy_layers,
@@ -2505,6 +2515,11 @@ impl TextureManager {
     pub fn item_model(&self, block: BlockId) -> Option<&ItemModel> {
         self.item_models
             .get(&primitive_shared::types::block_kind(block))
+    }
+
+    /// A bow's stave and string apart, if `block` is a bow.
+    pub fn bow_parts(&self, block: BlockId) -> Option<&crate::engine::item_model::BowParts> {
+        self.bow_parts.get(&primitive_shared::types::block_kind(block))
     }
 
     /// The crack overlay for a given stage of breaking, 0 (barely
