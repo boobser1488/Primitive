@@ -12,6 +12,7 @@
 //! | `fishing`       | the float on the water, and what to say instead of a cast |
 //! | `hand`          | the player's own arm, and what it is holding      |
 //! | `player_model`  | what another player looks like, and how they move |
+//! | `own_body`      | the player's own body, seen from inside it        |
 //! | `stamina`       | whether a sprint is available                     |
 //! | `bearing`       | where north is, off the sky or a compass needle   |
 //! | `shake`         | the camera's own motion -- bob, sway, recoil      |
@@ -35,6 +36,7 @@ pub mod bbmodel;
 pub mod models;
 mod model_notes;
 pub mod obj_export;
+pub mod own_body;
 pub mod chunk_manager;
 pub mod entities;
 pub mod fishing;

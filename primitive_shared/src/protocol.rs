@@ -635,7 +635,13 @@ pub type PlayerId = u64;
 /// `Hello` instead, it says the server is newer, which is the truth. And a
 /// 62 client at a 61 server would take each 256-tall chunk as short and
 /// drop it the same way.
-pub const PROTOCOL_VERSION: u32 = 62;
+///
+/// **63: `ServerMessage::YourFigure` appended** (the body under the eye).
+/// It was first appended as "62 still", on the reading that no release
+/// spoke 62 -- and the owner has 1.5.2 builds that do. A 62 client handed
+/// the new variant reads a message it has never heard of and drops off the
+/// server; told at `Hello` instead, it says the server is newer.
+pub const PROTOCOL_VERSION: u32 = 63;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -1079,6 +1085,27 @@ pub struct PlayerState {
     /// ([`default_skin`], or a plugin's `set_skin`). A number the receiver
     /// does not have reads as the first.
     pub skin: u8,
+}
+
+impl PlayerState {
+    /// Whether two lines draw the same figure, wherever it stands: the same
+    /// clothes and hand, posture, skin, limp and arms, the same digging,
+    /// and -- seated or abed, where the line's facing is the seat's or the
+    /// bed's and not the look's -- the same facing, within a few degrees: on
+    /// a stool the line's facing is the look, and a sitter looking about is
+    /// not a figure that changed with every tick of it. What decides whether
+    /// [`ServerMessage::YourFigure`] is sent again.
+    pub fn same_figure(&self, other: &PlayerState) -> bool {
+        let fixed_facing = matches!(self.posture, Posture::Sitting | Posture::Lying);
+        self.outfit == other.outfit
+            && self.posture == other.posture
+            && self.skin == other.skin
+            && self.limp == other.limp
+            && self.limp_left == other.limp_left
+            && self.arms == other.arms
+            && self.gesture.digging == other.gesture.digging
+            && (!fixed_facing || (self.yaw - other.yaw).abs() < 0.05)
+    }
 }
 
 /// The reading of [`PlayerState::arms`].
@@ -3497,6 +3524,27 @@ pub enum ServerMessage {
     DeviceKey {
         key: String,
     },
+    /// **The player's own line of the snapshot**: what everybody near them
+    /// is told about them this tick -- what they wear and hold, their skin,
+    /// their posture, their limp.
+    ///
+    /// `Snapshot` leaves the recipient out (`InterestGrid::nearby`), and a
+    /// client has no other way to its own skin, which the server gives
+    /// (`default_skin`, a plugin's `set_skin`). The client draws its own
+    /// body under the eye from this (`logic::own_body`), so the body the
+    /// player looks down at is the body the others see. Its own message
+    /// rather than the player put back into `Snapshot`, where a client has
+    /// read its own line as a confirmed gesture since 1.5 and would act it
+    /// out in the hand a second time.
+    ///
+    /// **Sent when the figure changes** (`PlayerState::same_figure`), and on
+    /// the first tick a player is in, not every tick: sent every tick it
+    /// doubled the messages a client that stops reading has queued against
+    /// it -- a stalled client is dropped at a count -- and a server test
+    /// whose watcher stopped reading for a fight lost the snapshot it then
+    /// waited for. Sent even when nobody else is near, which is when no
+    /// `Snapshot` is.
+    YourFigure(PlayerState),
 }
 
 impl ClientMessage {
@@ -3647,6 +3695,7 @@ impl ServerMessage {
                     near(&mut state.x);
                 }
             }
+            ServerMessage::YourFigure(state) => near(&mut state.x),
             ServerMessage::Entities { states, .. } => {
                 for state in states {
                     near(&mut state.x);

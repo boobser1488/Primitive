@@ -274,6 +274,9 @@ pub struct Scenario {
     /// own functions take them without a shim.
     remote: RemotePlayers,
     sim: crate::logic::entities::Entities,
+    /// The player's own body under the eye, stepped at the end of every
+    /// frame the way `run` steps it (`logic::own_body`).
+    pub own_body: crate::logic::own_body::OwnBody,
     death: DeathScreen,
 
     pub inventory: Inventory,
@@ -595,6 +598,7 @@ impl Scenario {
             particles: crate::engine::particles::Particles::new(),
             remote: RemotePlayers::default(),
             sim: crate::logic::entities::Entities::default(),
+            own_body: crate::logic::own_body::OwnBody::new(),
             death: DeathScreen::new(),
             inventory: Inventory::new(),
             equipment: Default::default(),
@@ -1072,6 +1076,19 @@ impl Scenario {
                 self.step_line();
             }
         }
+        // The body under the eye, once the eye is where this frame put it.
+        self.own_body.step(
+            FRAME,
+            &crate::logic::own_body::Moment {
+                feet: self.player.position,
+                eye: self.camera.position,
+                look_yaw: self.camera.yaw,
+                pitch: self.camera.pitch,
+                on_ground: self.player.grounded,
+                own: self.remote.own_state(),
+                horse_yaw: self.horseback.as_ref().map(|horseback| horseback.body.yaw),
+            },
+        );
 
         // **This one keeps the wall, and it is the keepalive that says
         // why.** Everything else the frame times is the client talking to
@@ -1477,6 +1494,12 @@ impl Scenario {
                 // another player is aimed at (`player_under_crosshair`).
                 ServerMessage::Snapshot { tick, states } => {
                     self.remote.apply_snapshot(*tick, states, Some(self.welcome.your_id));
+                    continue;
+                }
+                // ...and the player's own line, which the body under the eye
+                // is dressed from: one a tick, so not kept either.
+                ServerMessage::YourFigure(state) => {
+                    self.remote.set_own_state(*state);
                     continue;
                 }
                 // A flinch is somebody's body; and the arms' three are the

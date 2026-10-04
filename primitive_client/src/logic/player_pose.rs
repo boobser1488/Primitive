@@ -395,13 +395,20 @@ pub struct Rig {
     /// its shin back along the horse's back instead.
     pub hip: [[f32; 3]; 2],
     pub knee: [f32; 2],
+    /// Each shin turned back in under its knee, about the line from the
+    /// front of the knee to the back -- the one way a spread thigh's shin
+    /// can hang straight down beside it. A rider's thigh goes out round the
+    /// horse's barrel and the shin has to come back down the flank to the
+    /// stirrup; with the knee alone the shin carried the thigh's spread on
+    /// out, and the feet stood off the horse's sides in a V.
+    pub shin_in: [f32; 2],
 }
 
 impl Rig {
     /// Every number in the rig, in a fixed order, for the arithmetic that
     /// treats them all alike: blending two rigs, and limiting how far one
     /// moves in a frame.
-    pub fn values(&self) -> [f32; 25] {
+    pub fn values(&self) -> [f32; 27] {
         let s = &self.shoulder;
         [
             self.drop,
@@ -429,10 +436,12 @@ impl Rig {
             self.hip[1][2],
             self.knee[0],
             self.knee[1],
+            self.shin_in[0],
+            self.shin_in[1],
         ]
     }
 
-    pub fn from_values(v: [f32; 25]) -> Rig {
+    pub fn from_values(v: [f32; 27]) -> Rig {
         Rig {
             drop: v[0],
             incline: v[1],
@@ -445,6 +454,7 @@ impl Rig {
             wrist: [v[15], v[16]],
             hip: [[v[17], v[18], v[19]], [v[20], v[21], v[22]]],
             knee: [v[23], v[24]],
+            shin_in: [v[25], v[26]],
         }
     }
 
@@ -813,14 +823,29 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
             rest_arms(pose, &mut rig, 0.0);
         }
         Posture::Mounted => {
-            // Astride: out over the horse's back from the hip, the knee
-            // bent and the shin down the flank. See `player_model::rider_foot`.
+            // Astride: the thigh down and out round the barrel and a little
+            // forward, the knee a little bent, the shin turned back in to
+            // hang down the flank with the foot in the iron under the hip.
+            // See `RIDER_HIP` and `player_model::rider_foot`.
             rig.drop = crate::logic::player_model::mount_drop();
             for side in 0..2 {
-                rig.hip[side] = [RIDER_HIP, RIDER_SPREAD, RIDER_TURN];
+                rig.hip[side] = [RIDER_HIP, RIDER_SPREAD, 0.0];
                 rig.knee[side] = RIDER_KNEE;
+                rig.shin_in[side] = RIDER_SHIN_IN;
             }
-            rig.lean = 0.12;
+            // **The horse's gait in the seat.** At a walk the hips go with
+            // the stride, side to side; from a trot up the rider is lifted
+            // out of the saddle and let down twice a stride and leans into
+            // the pace. Both read off the pace the figure is going at, which
+            // is the horse's: the rider is carried, and their own stride
+            // clock is the clock there is.
+            let (walk, trot) = (primitive_shared::horse::WALK, primitive_shared::horse::TROT);
+            let quick = ((pose.speed - walk) / (trot - walk)).clamp(0.0, 1.0);
+            let walking = (pose.speed / walk).clamp(0.0, 1.0) * (1.0 - quick);
+            let stride = pose.phase * TAU;
+            rig.drop -= RIDER_RISE * quick * stride.sin().abs();
+            rig.tilt = RIDER_SWAY * walking * stride.sin();
+            rig.lean = RIDER_LEAN + RIDER_LEAN_FAST * quick;
             for side in 0..2 {
                 rig.shoulder[side] = [0.6, 0.12, 0.25];
                 rig.elbow[side] = 0.75;
@@ -883,14 +908,40 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
 /// less its depth, so the thighs rest on the seat the server put the feet on.
 pub const SEAT_DROP: f32 = 10.0;
 
-/// A rider's hip: the thigh turned out and raised nearly level, so it runs
-/// out over the horse's back, a little forward; spread a little, which puts
-/// the knee past the saddle's skirt; and the knee bent until the shin hangs
-/// down the flank. See `player_model::rider_foot` for where the sole lands.
-pub const RIDER_HIP: f32 = 1.3;
-pub const RIDER_SPREAD: f32 = 0.4;
-pub const RIDER_TURN: f32 = 1.2;
-pub const RIDER_KNEE: f32 = 0.6;
+/// **A rider's leg: astride, not on a chair.** "игрок сидит на лошади в L
+/// позе": the thigh was raised nearly level and turned out, so it ran out
+/// over the horse's back with the shin dropped off the end of it -- a man
+/// on a chair with a horse under it.
+///
+/// Now the thigh goes *down* from the seat, a little forward (`RIDER_HIP`)
+/// and out round the barrel (`RIDER_SPREAD`), the knee a little bent, and
+/// the shin turned back in (`RIDER_SHIN_IN`) to hang down the flank to the
+/// iron, the foot a fifth of a block ahead of the hip and well under it.
+///
+/// **Why the spread is so wide**: the horse's barrel is eight units across
+/// and square, its top corner a unit and a half under the seat, and the
+/// rider's hips are six. A thigh that went out less than this, from hips
+/// that close over a corner that near, put its knee and its shin inside
+/// the horse; a real barrel is round at the top, and a real rider's thigh
+/// lies down the curve of it. The numbers were searched for against the
+/// horse model's own boxes: the shin's inner face a texel clear of the
+/// barrel the whole of its length, the shin within ten degrees of plumb
+/// across the horse, the sole level with the stirrup leathers' foot.
+/// `a_rider_s_feet_hang_either_side_of_a_horse_and_not_through_it` holds
+/// them to it.
+pub const RIDER_HIP: f32 = 0.45;
+pub const RIDER_SPREAD: f32 = 1.05;
+pub const RIDER_KNEE: f32 = 0.35;
+pub const RIDER_SHIN_IN: f32 = 1.0;
+
+/// How far a rider is lifted out of the saddle at a trot and faster, in
+/// model units at the top of the rise; how far they sway with a walking
+/// horse's stride, in radians; and how far they lean, at a stand and at a
+/// trot and over.
+pub const RIDER_RISE: f32 = 1.0;
+pub const RIDER_SWAY: f32 = 0.06;
+pub const RIDER_LEAN: f32 = 0.04;
+pub const RIDER_LEAN_FAST: f32 = 0.18;
 
 /// A lying figure's middle, in model units up from its feet -- the hip,
 /// which the server lays at the middle of the bed -- and how far it is

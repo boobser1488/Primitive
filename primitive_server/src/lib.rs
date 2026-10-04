@@ -2571,6 +2571,8 @@ async fn tick_loop(ctx: Arc<Context>) {
     // thousands of allocations a second for data that is serialised
     // and dropped immediately.
     let mut visible: Vec<PlayerState> = Vec::new();
+    // Each player's own figure as last sent them (`ServerMessage::YourFigure`).
+    let mut figures_sent: std::collections::HashMap<PlayerId, PlayerState> = std::collections::HashMap::new();
     let mut visible_entities: Vec<primitive_shared::protocol::EntityState> = Vec::new();
     /// Above this many blocks a second, a player is sprinting.
     ///
@@ -3801,13 +3803,23 @@ async fn tick_loop(ctx: Arc<Context>) {
                 .iter()
                 .map(|h| (h.id, h.player_state()))
                 .collect();
+            // Each player's own line, kept for them before the grid takes
+            // the list: see `ServerMessage::YourFigure`.
+            let own: Vec<PlayerState> = states.iter().map(|&(_, state)| state).collect();
             // Built once per tick and queried once per player, instead
             // of every player being compared against every other. See
             // `InterestGrid` for the arithmetic that made this worth
             // doing.
             let grid = players::InterestGrid::build(states, radius).with_wrap(ctx.world.wrap());
 
-            for handle in &handles {
+            // Rebuilt each tick, so a player who has gone is forgotten and
+            // one who comes back is sent their figure afresh.
+            let mut figures_now = std::collections::HashMap::with_capacity(handles.len());
+            for (handle, own) in handles.iter().zip(own) {
+                if !figures_sent.get(&handle.id).is_some_and(|sent| sent.same_figure(&own)) {
+                    handle.send(ServerMessage::YourFigure(own));
+                }
+                figures_now.insert(handle.id, own);
                 let origin = {
                     let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                     state.position
@@ -3848,6 +3860,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                     });
                 }
             }
+            figures_sent = figures_now;
 
             // Breathing, then regeneration. Both every tick, because
             // both are continuous -- but `Vitals` only reports a change

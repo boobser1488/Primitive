@@ -682,6 +682,16 @@ fn a_rider_s_feet_hang_either_side_of_a_horse_and_not_through_it() {
         let (near, far) = span(boxed(shin), 2);
         let clear = if which == "right" { near } else { -far };
         assert!(clear > flank, "the {which} shin comes within {clear:.3} of the middle, inside a barrel {flank:.3} across");
+        // **Astride, not on a chair** ("игрок сидит на лошади в L позе"):
+        // the foot hangs well under the hip and not out in front of it, the
+        // shin near plumb. At a yaw of nought the figure faces +x.
+        let (sole_low, _) = span(&boxed(shin)[4..8], 1);
+        let (ahead_low, ahead_high) = span(&boxed(shin)[4..8], 0);
+        let foot_ahead = (ahead_low + ahead_high) * 0.5;
+        assert!(seat - sole_low > 0.45, "the {which} foot is {:.2} under the seat: the leg does not hang", seat - sole_low);
+        assert!(foot_ahead.abs() < 0.3, "the {which} foot is {foot_ahead:.2} ahead of the hip: legs out in front, as on a chair");
+        let (knee_low, _) = span(boxed(if which == "right" { LEG_RIGHT } else { LEG_LEFT }), 1);
+        assert!(seat - knee_low > 0.2, "the {which} knee is level with the seat: the thigh is not going down");
     }
     // The stirrup is hung from the drawn sole: the middle of the shin's
     // underside (its second face).

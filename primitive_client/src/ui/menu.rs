@@ -759,6 +759,11 @@ pub enum Setting {
     /// field of view: it is about what the game tells the player, not how
     /// it is drawn.
     DetailedNumbers,
+    /// The player's own body under the eye (`ClientSettings::first_person_body`).
+    /// On the GAME page under the field of view: it is about what the eye
+    /// sees of the player, the question the row above it asks, and it
+    /// costs no frames worth a graphics row.
+    FirstPersonBody,
 }
 
 impl Setting {
@@ -774,12 +779,13 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 33] = [
+    pub const ALL: [Setting; 34] = [
         // GAME
         Setting::Language,
         Setting::Username,
         Setting::UiScale,
         Setting::Fov,
+        Setting::FirstPersonBody,
         Setting::DetailedNumbers,
         Setting::MenuBackground,
         Setting::MenuBackgroundScene,
@@ -836,6 +842,7 @@ impl Setting {
             Setting::MusicVolume => Msg::Music,
             Setting::Vsync => Msg::Vsync,
             Setting::DetailedNumbers => Msg::DetailedNumbers,
+            Setting::FirstPersonBody => Msg::FirstPersonBody,
             Setting::Resolution => Msg::Resolution,
             Setting::Fog => Msg::Fog,
             Setting::AmbientOcclusion => Msg::AmbientOcclusion,
@@ -913,6 +920,7 @@ impl Setting {
             Setting::MusicVolume => percent_or_off(settings.music_volume, language),
             Setting::Vsync => on_off(settings.vsync, language),
             Setting::DetailedNumbers => on_off(settings.detailed_numbers, language),
+            Setting::FirstPersonBody => on_off(settings.first_person_body, language),
             // A percentage, and the word rather than a number when the
             // game is choosing: "AUTO" is the honest label for a row
             // whose value depends on a screen the settings file has
@@ -1132,6 +1140,7 @@ impl Setting {
             self,
             Setting::Vsync
                 | Setting::DetailedNumbers
+                | Setting::FirstPersonBody
                 | Setting::Fog
                 | Setting::MenuBackground
                 | Setting::Shadows
@@ -1182,6 +1191,7 @@ impl Setting {
             Setting::MusicVolume => settings.music_volume += 0.05 * d,
             Setting::Vsync => settings.vsync = !settings.vsync,
             Setting::DetailedNumbers => settings.detailed_numbers = !settings.detailed_numbers,
+            Setting::FirstPersonBody => settings.first_person_body = !settings.first_person_body,
             // AUTO sits below the lowest share, so that stepping *left*
             // off the bottom of the row arrives at the choice the game
             // makes for itself rather than stopping at 60%. A player
@@ -1420,12 +1430,12 @@ impl SettingsTab {
     /// The settings on this page, top to bottom: a run of `Setting::ALL`.
     pub fn rows(self) -> &'static [Setting] {
         let (from, to) = match self {
-            SettingsTab::Game => (0, 7),
-            SettingsTab::Graphics => (7, 17),
-            SettingsTab::Light => (17, 22),
-            SettingsTab::Detail => (22, 30),
-            SettingsTab::Sound => (30, 32),
-            SettingsTab::Controls => (32, 33),
+            SettingsTab::Game => (0, 8),
+            SettingsTab::Graphics => (8, 18),
+            SettingsTab::Light => (18, 23),
+            SettingsTab::Detail => (23, 31),
+            SettingsTab::Sound => (31, 33),
+            SettingsTab::Controls => (33, 34),
         };
         &Setting::ALL[from..to]
     }
@@ -8992,7 +9002,11 @@ mod tests {
         // button, and every row under it one place down. The shape hash
         // moved again when it met the 16-cell typewriter font, which reshapes
         // every glyph's quads without moving a vertex count or a colour.
-        ("settings", 2118, 1328367372850238578, 6422348082151946043),
+        // ...and BODY IN FIRST PERSON (`Setting::FirstPersonBody`), under the
+        // field of view on the GAME page: one more row of a word and one
+        // wide button, and every row under it one place down -- all three
+        // numbers, because a row came onto the screen.
+        ("settings", 2328, 17955086687825376865, 3254610269931573615),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --

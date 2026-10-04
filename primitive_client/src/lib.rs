@@ -879,6 +879,8 @@ fn run(
     // The player's own arm. Its vertices are in view space rather than
     // in the world -- see `logic::hand`.
     let mut hand = hand::Hand::new();
+    // ...and the rest of them, under the eye: see `logic::own_body`.
+    let mut own_body = logic::own_body::OwnBody::new();
     // A mouthful under way, and when the last one went to the server. See
     // `Meal`.
     let mut meal: Option<Meal> = None;
@@ -3440,6 +3442,25 @@ fn run(
                         camera.shake_angles = Vec3::ZERO;
                     }
 
+                    // **The player's own body, under the eye as it now is**
+                    // -- after the posture, the downed eye and the placed
+                    // camera have all had their say, so the neck goes
+                    // where the eye ended up and not where it began the
+                    // frame. Stepped every frame, drawn or not, so the
+                    // switch turned on mid-stride shows a stride.
+                    own_body.step(
+                        dt,
+                        &logic::own_body::Moment {
+                            feet: player.position,
+                            eye: camera.position,
+                            look_yaw: camera.yaw,
+                            pitch: camera.pitch,
+                            on_ground: player.grounded,
+                            own: remote_players.own_state(),
+                            horse_yaw: entities.horseback.as_ref().map(|horseback| horseback.body.yaw),
+                        },
+                    );
+
                     // The view is settled here, which is the only place
                     // it can be compared with the last one. See
                     // `DebugStats::record_view`: a frame that aims
@@ -3931,6 +3952,16 @@ fn run(
                         &input,
                         &entities,
                         &remote_players,
+                        // Not for a camera that is not the player's: the
+                        // loading bar, a death, a placed eye
+                        // (`PRIMITIVE_EYE`) whose photographs are of the
+                        // world and not of whoever stood under it.
+                        (logic::own_body::wanted(settings.first_person_body)
+                            && world_ready
+                            && loading.is_none()
+                            && !death.is_open()
+                            && forced_eye.is_none())
+                        .then_some(&own_body),
                         &particles,
                         &critters,
                         &breeze,
@@ -5983,6 +6014,10 @@ fn drain_network(
             ServerMessage::Snapshot { tick, states } => {
                 remote_players.apply_snapshot(tick, &states, Some(my_id));
             }
+
+            // What everybody else is told about this player: the body under
+            // the eye is dressed from it (`logic::own_body`).
+            ServerMessage::YourFigure(state) => remote_players.set_own_state(state),
 
             ServerMessage::Entities { tick, states } => {
                 // The horse under this client, as the server has it: what the

@@ -361,6 +361,9 @@ pub enum Msg {
     LanguageRow,
     RenderDistance,
     FieldOfView,
+    /// The switch for the player's own body under the eye
+    /// (`ClientSettings::first_person_body`).
+    FirstPersonBody,
     Fog,
     MouseSensitivity,
     /// The same row, on a device that turns the view with a thumb.
@@ -1547,6 +1550,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::LanguageRow,  en: "LANGUAGE",     simple: "LANGUAGE",   ru: "ЯЗЫК", pl: "JĘZYK" },
     Line { msg: Msg::RenderDistance, en: "RENDER DISTANCE", simple: "HOW FAR YOU CAN SEE", ru: "ДАЛЬНОСТЬ ПРОРИСОВКИ", pl: "ZASIĘG WIDZENIA" },
     Line { msg: Msg::FieldOfView,  en: "FIELD OF VIEW", simple: "HOW WIDE THE VIEW IS", ru: "ПОЛЕ ЗРЕНИЯ", pl: "POLE WIDZENIA" },
+    Line { msg: Msg::FirstPersonBody, en: "BODY IN FIRST PERSON", simple: "SEE YOUR OWN BODY", ru: "ТЕЛО ОТ ПЕРВОГО ЛИЦА", pl: "CIAŁO Z PIERWSZEJ OSOBY" },
     Line { msg: Msg::Fog,          en: "FOG",          simple: "HAZE IN THE DISTANCE", ru: "ТУМАН", pl: "MGŁA" },
     Line { msg: Msg::MouseSensitivity, en: "MOUSE SENSITIVITY", simple: "HOW FAST THE VIEW TURNS", ru: "ЧУВСТВИТЕЛЬНОСТЬ МЫШИ", pl: "CZUŁOŚĆ MYSZY" },
     // The same row on a device with no mouse in it. A separate line

@@ -40,6 +40,16 @@ pub struct ClientSettings {
     /// settings file from before it opens with words.
     #[serde(default)]
     pub detailed_numbers: bool,
+    /// **The player's own body under the eye** -- the torso and the legs
+    /// another player would see, drawn for a look down (`logic::own_body`).
+    /// On by default: it is what the owner asked for, and thirty-odd quads
+    /// in a draw the frame already makes. A switch because a body at the
+    /// bottom of the view is a matter of taste, and somebody who builds
+    /// with their eyes on their feet may want the ground back.
+    /// `serde(default)` to on, so a settings file from before it opens
+    /// with the body.
+    #[serde(default = "default_first_person_body")]
+    pub first_person_body: bool,
     pub vsync: bool,
     pub fov_degrees: f32,
     pub render_distance_chunks: i32,
@@ -1615,6 +1625,10 @@ fn default_lod_distance() -> i32 {
 /// 710's 14.10 ms solid pass, against 0.07 ms on a desktop card. A player
 /// on a phone who wants it back writes `block_shade = true` in the file;
 /// the row does not exist yet.
+fn default_first_person_body() -> bool {
+    true
+}
+
 fn default_block_shade() -> bool {
     !cfg!(target_os = "android")
 }
@@ -1652,6 +1666,7 @@ impl Default for ClientSettings {
             window_height: 720,
             fullscreen: false,
             detailed_numbers: false,
+            first_person_body: default_first_person_body(),
             vsync: true,
             fov_degrees: 70.0,
             render_distance_chunks: 6,
