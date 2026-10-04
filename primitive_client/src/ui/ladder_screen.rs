@@ -219,6 +219,18 @@ fn now_pane() -> Rect {
     Rect::new(split + GAP, body.y0 + TRAY_PAD, body.x1 - TRAY_PAD, body.y1 - strip_height() - GAP - TRAY_PAD)
 }
 
+/// Where the writing in a pane goes: inside its tray by a margin.
+///
+/// **The panes are the trays' insides to the edge**, and the readouts wrote
+/// from `pane.x0` and `pane.y1` -- so every heading and line stood against
+/// the tray's frame, a pixel off it on a desktop and touching it on a phone
+/// ("в меню путь проблемы с текстом и его положением"). Nothing hit-tests
+/// on the readouts, so only the writing moves.
+fn written_in(pane: Rect) -> Rect {
+    const MARGIN: f32 = 0.014;
+    Rect::new(pane.x0 + MARGIN, pane.y0 + MARGIN * 0.5, pane.x1 - MARGIN, pane.y1 - MARGIN)
+}
+
 /// What the page is showing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct LadderScreen {
@@ -366,7 +378,7 @@ fn wants_block(
     rung: &Rung,
     language: Language,
 ) -> bool {
-    let pane = wants_pane();
+    let pane = written_in(wants_pane());
     let mut top = pane.y1;
     let heading = |p: &mut Painter, top: &mut f32, msg: Msg| {
         p.text(language.text(msg), pane.x0, *top, size::caption(), widgets::ink::faded());
@@ -427,7 +439,7 @@ pub fn how_to_lay(age: Age) -> Option<Msg> {
 
 /// What to do now, the two buttons nothing names, and what has turned up.
 fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Language) {
-    let pane = now_pane();
+    let pane = written_in(now_pane());
     let held = learning.discovered;
     let mut top = pane.y1;
     let heading = |p: &mut Painter, top: &mut f32, msg: Msg| {

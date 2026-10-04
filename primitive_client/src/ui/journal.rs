@@ -122,7 +122,14 @@ pub enum Outcome {
 /// points. See [`panel_rect`] for where a finger does.
 const MARGIN: f32 = 0.04;
 /// The strip along the bottom for the help line and the legend.
-const FOOTER: f32 = 0.075;
+///
+/// **Measured from inside the paper's frame.** It was 0.075 from the
+/// panel's edge, and the parchment's own border takes about 0.035 of that
+/// -- so the help line was written on the frame, half over the dashes and
+/// clipped at the left corner. [`FOOTER_FRAME`] is the border; the line is
+/// centred in what is left.
+const FOOTER: f32 = 0.11;
+const FOOTER_FRAME: f32 = 0.035;
 /// How far a finger may wander and still be a press, in interface units.
 /// The same share of a finger as `touch::TAP_SLOP` is of the short side.
 const TAP_SLOP: f32 = 0.04;
@@ -991,7 +998,7 @@ impl Journal {
         }
 
         let body = body_rect(aspect);
-        let footer_middle = panel.y0 + FOOTER / 2.0;
+        let footer_middle = panel.y0 + FOOTER_FRAME + (FOOTER - FOOTER_FRAME) / 2.0;
         let help_scale = widgets::size::note();
         let cap = widgets::PIXEL * help_scale * crate::engine::font::CAP_HEIGHT as f32;
         match tab {
@@ -1008,12 +1015,12 @@ impl Journal {
                 // line was the other place the cut map was still named.
                 let keys = if self.reachable(Tab::Map) { Msg::RecipesHelp } else { Msg::RecipesHelpAlone };
                 let help = language.text(by_input(keys, Msg::RecipesHelpTouch));
-                p.text(help, body.x0, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
+                p.text(help, body.x0 + 0.02, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
             }
             Tab::Give => {
                 self.give.paint(&mut p, layers, body, self.cursor, language);
                 let help = language.text(by_input(Msg::GiveHelp, Msg::GiveHelpTouch));
-                p.text(help, body.x0, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
+                p.text(help, body.x0 + 0.02, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
             }
         }
         *out = p.into_vertices();

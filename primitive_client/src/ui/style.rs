@@ -519,6 +519,12 @@ pub fn writing_on(light: bool) {
     ON_LIGHT.with(|cell| cell.set(light));
 }
 
+/// What the writing on this thread is drawn on now, for a screen that
+/// writes inside a dark well on paper and has to put the paper back.
+pub fn writing_on_light() -> bool {
+    ON_LIGHT.with(std::cell::Cell::get)
+}
+
 /// The theme a surface is drawn in, its ink taken from the sheet.
 pub fn theme(surface: Surface) -> Theme {
     style().material(surface).theme().styled()

@@ -1614,6 +1614,24 @@ async fn read_loop(
                         if primitive_shared::types::block_kind(broken) == primitive_shared::types::BLOCK_DUNG {
                             crate::manure_the_furrow_under(&ctx, (global_x, global_y, global_z));
                         }
+                        // **Turf that was under a stone is crushed, not a
+                        // lawn.** Worldgen sets boulders and trunks on turf,
+                        // and the mesher grows blades on any turf with air
+                        // over it -- so the moment the rock came away a meadow
+                        // stood where it had been: "ломаю камень, а на месте
+                        // него вырастает трава". Mown is what turf without
+                        // light looks like here (`garden::MOWN`): bare, and
+                        // greening back on the turf's own clock.
+                        if primitive_shared::types::has_full_top(broken) {
+                            let under = (global_x, global_y - 1, global_z);
+                            if let Some(crushed) =
+                                ctx.world.cached_block(under.0, under.1, under.2).and_then(primitive_shared::garden::mown)
+                            {
+                                if ctx.world.set_block(under.0, under.1, under.2, crushed) {
+                                    crate::broadcast_block(&ctx, under, crushed);
+                                }
+                            }
+                        }
                         // A fire taken apart stops burning, whatever it
                         // had left. Before the drop, so the map is
                         // straight even if the drop path bails.

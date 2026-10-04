@@ -4679,23 +4679,33 @@ impl Menu {
         // off the air over the first row and the panel lifted by a tenth
         // (the title still clears it) leave the panel's foot exactly where
         // five rows had it.
-        const ROWS: usize = 6;
-        let rows = FormRows::plan(layout, ROWS, (0.58, 0.20, 0.05, 0.03));
+        // **No zone row where the globe chooses the place.** A planet
+        // world is landed from orbit (`ui::orbit`), on the place the player
+        // points at, so a stepper here saying "where you wake" was a second
+        // answer to the same question, and the one that lost: "в главном
+        // меню есть выбор где проснетесь, хотя игрок выбирает на модели
+        // земли". The test world is not landed from orbit and keeps it, and
+        // so does every scale that is not a planet.
+        let globe_lands = self.world_scale == Scale::Planet && self.world_preset != Preset::Test;
+        let shown: Vec<(usize, Msg)> =
+            [Msg::Name, Msg::Seed, Msg::WorldType, Msg::Climate, Msg::WorldScale, Msg::GroundMoves]
+                .into_iter()
+                .enumerate()
+                .filter(|&(index, _)| !(globe_lands && index == 3))
+                .collect();
+        let row_count = shown.len();
+        let rows = FormRows::plan(layout, row_count, (0.58, 0.20, 0.05, 0.03));
         if layout.keyboard_top().is_none() {
             self.title(p, say(ctx, Msg::NewWorld), 0.74);
         }
 
         let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(ROWS), half_width, rows.top);
+        let panel = Rect::new(-half_width, rows.panel_bottom(row_count), half_width, rows.top);
         p.panel(panel);
 
         let pad = layout.at(0.05);
-        for (index, msg) in
-            [Msg::Name, Msg::Seed, Msg::WorldType, Msg::Climate, Msg::WorldScale, Msg::GroundMoves]
-                .into_iter()
-                .enumerate()
-        {
-            let (label_x, label_y, rect) = rows.row(panel, pad, index);
+        for (slot, (index, msg)) in shown.into_iter().enumerate() {
+            let (label_x, label_y, rect) = rows.row(panel, pad, slot);
             p.text(say(ctx, msg), label_x, label_y, rows.label_size, widgets::ink::faded());
             match index {
                 0 => {
@@ -8646,6 +8656,8 @@ mod tests {
             let fixture = Fixture::new();
             let mut menu = Menu::new(ServerList::default());
             menu.apply(Action::NewWorld);
+            // The zone row is only on a world the globe does not land.
+            menu.world_scale = Scale::Landforms;
             let ctx = MenuContext { layout, ..fixture.ctx() };
             let _ = menu.build(&ctx);
             for (back, forward) in [
@@ -8876,7 +8888,9 @@ mod tests {
         // words in one did.
         // ...and the die at the end of the name box (`Action::RollName`), the
         // seed row's twin: one button more, and the box narrower.
-        ("world_form", 2022, 6229788948342727054, 870540093489248519),
+        // ...and no zone row on a planet, which the globe lands: five rows,
+        // and the panel a row shorter.
+        ("world_form", 1794, 5599446276397279024, 3512393983014632723),
         // The rename form: the new-world form with four rows taken out,
         // laid out by the same `FormRows` so its box dodges a phone's
         // keyboard the same way. New, so there is nothing for it to
@@ -10268,6 +10282,15 @@ mod tests {
         assert_eq!(menu.world_zone, Zone::Temperate);
 
         let fixture = Fixture::new();
+        // A planet is landed from the globe, and the form says nothing about
+        // the place; any other scale has the row.
+        menu.world_scale = Scale::Planet;
+        menu.build(&fixture.ctx());
+        assert!(
+            !menu.hot.iter().any(|(_, a)| *a == Action::StepZone(1)),
+            "a planet's form asks where to wake as well as the globe"
+        );
+        menu.world_scale = Scale::Landforms;
         menu.build(&fixture.ctx());
         assert!(
             menu.hot.iter().any(|(_, a)| *a == Action::StepZone(1)),

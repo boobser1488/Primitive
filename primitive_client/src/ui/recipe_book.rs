@@ -301,6 +301,31 @@ impl RecipeBook {
                 p.border(rect, 0.004, accent());
             }
         }
+        // **Inside the wells the writing is on a dark material**, whatever
+        // the page is. The book lies on paper (`style::Surface::Reading`),
+        // so every ink asked for below came out in the paper's dark inks --
+        // brown names on a near-black well, a count nobody could read
+        // ("в рецептах проблемы с цветом элементов"). The buttons above are
+        // drawn on the paper and keep its inks; the paper's state is put
+        // back for whatever the page draws after the book.
+        let on_paper = crate::ui::style::writing_on_light();
+        crate::ui::style::writing_on(false);
+        self.paint_wells(p, layers, inventory, discovered, body, cursor, language);
+        crate::ui::style::writing_on(on_paper);
+    }
+
+    #[allow(clippy::too_many_arguments)] // `paint`'s own arguments
+    fn paint_wells(
+        &self,
+        p: &mut Painter,
+        layers: &FaceLayers,
+        inventory: &Inventory,
+        discovered: &Discovered,
+        body: Rect,
+        cursor: Option<(f32, f32)>,
+        language: Language,
+    ) {
+        let hovered = |rect: Rect| cursor.is_some_and(|(x, y)| rect.contains(x, y));
         if !widgets::touch_layout() {
             let field = search_rect(body);
             if field.width() > 0.2 {

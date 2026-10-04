@@ -385,6 +385,16 @@ pub fn next_bite(block: BlockId, side: Side) -> Option<BlockId> {
     // "почему-то трава не ломается" was -- a player swinging at the grass
     // took up the ground under it, and a player who only wanted the grass
     // gone had no way to take the grass alone. See `garden`'s module note.
+    //
+    // **...but only from above.** Swung at from the side -- the wall of a
+    // pit two deep, where the turf is the block at the eye -- the mow and
+    // the sod both happened on the top, out of sight, while the face the
+    // digger was looking at stayed whole: "ломается трава на ней" instead of
+    // the earth. From the side the sod goes with the first quarter of the
+    // earth under it, off the face that was struck.
+    if block_kind(block) == BLOCK_GRASS && side != Side::PosY && bite(block).is_none() {
+        return Some(BLOCK_DIRT | DUG | (side.code() << VARIANT_SHIFT));
+    }
     if let Some(cut) = crate::garden::mown(block) {
         return Some(cut);
     }
@@ -626,6 +636,16 @@ mod tests {
             swings += 1;
         }
         assert_eq!(swings, SLICES as usize - 1, "the earth under the turf did not come away a quarter at a time");
+    }
+
+    #[test]
+    fn turf_struck_from_the_side_loses_earth_off_that_face_and_not_its_grass() {
+        use crate::types::{BLOCK_DIRT, BLOCK_GRASS};
+        for side in [Side::PosX, Side::NegX, Side::PosZ, Side::NegZ, Side::NegY] {
+            let bitten = next_bite(BLOCK_GRASS, side).expect("turf came away whole from the side");
+            assert_eq!(block_kind(bitten), BLOCK_DIRT, "a swing at the wall of a pit took the grass off the top");
+            assert_eq!(bite(bitten), Some((side, 1)), "the quarter did not come off the face that was struck");
+        }
     }
     #[test]
     fn a_turf_lip_is_turf_lowered_from_the_top_and_from_nowhere_else() {
