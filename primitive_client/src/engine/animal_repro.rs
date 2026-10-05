@@ -151,13 +151,20 @@ fn what_every_animal_looks_like() {
         ];
         // What only one animal has: a sheep shorn, a horse saddled and a
         // stallion, from the quarter in front.
-        use primitive_shared::horse::{TACK_BAGS, TACK_HALTER, TACK_SADDLE, TACK_SHORN, TACK_STALLION};
+        use primitive_shared::horse::{TACK_BAGS, TACK_HALTER, TACK_RIDDEN, TACK_SADDLE, TACK_SHORN, TACK_STALLION};
         let quarter = toward(0.75, 0.42, -0.65);
         let extra: Vec<(&str, Motion, Vec3, Vec3)> = match species {
             Species::Sheep => vec![("shorn", Motion { tack: TACK_SHORN, ..Default::default() }, quarter, middle)],
             Species::Horse => vec![
                 ("tack", Motion { tack: TACK_SADDLE | TACK_BAGS | TACK_HALTER, ..Default::default() }, quarter, middle),
                 ("stallion", Motion { tack: TACK_STALLION, ..Default::default() }, quarter, middle),
+                (
+                    "ridden",
+                    Motion { tack: TACK_SADDLE | TACK_BAGS | TACK_HALTER | TACK_RIDDEN, ..Default::default() },
+                    quarter,
+                    middle,
+                ),
+                ("unsaddled_halter", Motion { tack: TACK_HALTER, ..Default::default() }, toward(1.0, 0.18, -0.12), middle),
             ],
             _ => Vec::new(),
         };
@@ -166,6 +173,36 @@ fn what_every_animal_looks_like() {
             let picture = draw_terrain_as(
                 device, queue, &textures, &vertices, &indices, &[], &[],
                 centre + eye, centre + look, SKY, "fs_cutout", 1,
+            );
+            let _ = picture.save(format!("{dir}/{tag}_{}_{view}.png", species.name()));
+        }
+        // **What it leaves on the ground**: the carcass at every cut, and the
+        // skeleton nobody came back for -- the models the mesher bakes into a
+        // chunk, from the quarter in front and from above.
+        let lying = [
+            ("carcass_0", Some(0)),
+            ("carcass_1", Some(1)),
+            ("carcass_2", Some(2)),
+            ("bones", None),
+        ];
+        for (view, stage) in lying {
+            let floor = Vec3::new(8.5, 2.0, 8.5);
+            let (mut vertices, mut indices) = ground.clone();
+            let (mut v, mut idx) = (Vec::new(), Vec::new());
+            let layers = textures.face_layers();
+            match stage {
+                Some(stage) => {
+                    crate::logic::animal_model::build_fallen(species, floor, 0.6, stage, &layers, (15, 0), &mut v, &mut idx)
+                }
+                None => crate::logic::animal_model::build_bones(species, floor, 0.6, &layers, (15, 0), &mut v, &mut idx),
+            }
+            let base = vertices.len() as u32;
+            vertices.extend(v);
+            indices.extend(idx.iter().map(|i| i + base));
+            let eye = floor + Vec3::new(0.75, 0.9, -0.65).normalize() * reach * distance * 1.2;
+            let picture = draw_terrain_as(
+                device, queue, &textures, &vertices, &indices, &[], &[],
+                eye, floor + Vec3::Y * 0.2, SKY, "fs_cutout", 1,
             );
             let _ = picture.save(format!("{dir}/{tag}_{}_{view}.png", species.name()));
         }

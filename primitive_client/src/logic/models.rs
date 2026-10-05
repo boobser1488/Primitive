@@ -91,8 +91,24 @@
 //!   than it has sixteenths -- so the file can say what the code said, and
 //!   a head is changed with `tools/skins.py` beside it rather than with a
 //!   rebuild. A dead player's limbs are cut from the same rows.
-//! * **Skeletons** (`animal_model::skeleton_parts`) are computed from the
-//!   living model, so an edited file already changes them.
+//! * **Variants that are arithmetic on an animal's file**: a young animal
+//!   laid out again at its size (`animal_model::young`), a shorn sheep's
+//!   cropped body, a landing bird's fanned tail. Each is a function of age
+//!   or of a moment, and a file of one of them is wrong at every other.
+//!
+//! **What moved out of code last** (October 2026): the herd stallion
+//! (`animals/horse_stallion.bbmodel`), a horse's tack
+//! (`animals/horse_tack.bbmodel`, `TACK_GROUPS`) and every skeleton
+//! (`skeletons/*.bbmodel`). All three were arithmetic on the living model --
+//! the mare grown, straps laid on the back, bones measured off the body --
+//! and were written out once from it, drawn through the real shader before
+//! and after (`engine::animal_repro`, identical to the byte), and the
+//! arithmetic deleted. What that gave up is that an edited horse no longer
+//! drags its saddle, its stallion and its skeleton along; the tests that
+//! hold them together say so instead
+//! (`a_stallion_is_the_mare_with_a_heavier_neck_and_mane`,
+//! `the_tack_lies_on_the_horse_it_was_laid_on`). Kept in code: the grouse a
+//! fox carries, one box hung under whatever its muzzle is.
 //! * **Models that are arithmetic on the block**: a barrel's contents, a
 //!   door's swing, a jug's handle, a kiln's load, pottery by kind, a
 //!   palm's fronds, a nest's eggs. Each is a function of the block's state
@@ -109,7 +125,7 @@ use primitive_shared::animals::Species;
 
 use crate::engine::mesh::{Material, PropBox};
 use crate::engine::texture::{SHEET_COLUMNS, SHEET_ROWS};
-use crate::logic::animal_model::{Gait, Part, Skin, PART};
+use crate::logic::animal_model::{Gait, Part, Skin, TackBox};
 use crate::logic::bbmodel::{self, Document, Group, Json};
 use crate::logic::obj_export::{sheet_of, skin_of};
 
@@ -213,10 +229,63 @@ pub(crate) fn animal_file(species: Species) -> String {
     format!("animals/{}.bbmodel", species.name().replace(' ', "_"))
 }
 
+/// The herd stallion: the horse, heavier in the neck and the mane.
+pub(crate) const STALLION_FILE: &str = "animals/horse_stallion.bbmodel";
+
+/// Everything a horse can wear: saddle, bags, halter and reins.
+pub(crate) const TACK_FILE: &str = "animals/horse_tack.bbmodel";
+
+/// The skeleton a species' carcass turns into, under `assets/models`.
+pub(crate) fn skeleton_file(species: Species) -> String {
+    format!("skeletons/{}.bbmodel", species.name().replace(' ', "_"))
+}
+
+/// **The groups the game moves an animal by**, which its file must keep:
+/// the code finds a bone by the name of the group it is in (`gait_named`),
+/// so a file that lost one draws an animal that cannot walk, fly or rear --
+/// and is refused, with the built-in model drawn instead and the missing
+/// name printed.
+///
+/// What every one means is in `assets/models/README.md`. A snake's lengths
+/// are `coil 0`, `coil 1`, ... down from the head, as many as the file has;
+/// only the first is required.
+pub(crate) fn required_groups(species: Species) -> &'static [&'static str] {
+    use Species::*;
+    match species {
+        _ if species.is_snake() && matches!(species, Cobra | Python) => &["coil 0 unposed", "posed"],
+        _ if species.is_snake() => &["coil 0"],
+        Duck | Fowl | Gull => &["still", "head", "leg_front", "leg_back", "folded", "wing left", "wing right"],
+        Fish | Cod | Herring | Pike | Trout | Frog => &["still", "leg_front", "leg_back"],
+        Turtle => &["still", "unposed", "leg_front", "leg_back"],
+        _ => &["still", "head", "leg_front", "leg_back"],
+    }
+}
+
+/// The parts of `species` read from `doc`, refused if a group the code
+/// moves it by is missing (`required_groups`).
+pub(crate) fn species_parts(doc: &Document, species: Species) -> Result<Vec<Part>, String> {
+    let parts = animal_parts(doc)?;
+    for &wanted in required_groups(species) {
+        if !parts.iter().any(|part| gait_group(part.gait).0 == wanted) {
+            return Err(format!(
+                "there is no group \"{wanted}\", and the game moves a {} by it (assets/models/README.md)",
+                species.name()
+            ));
+        }
+    }
+    Ok(parts)
+}
+
 /// Every model, read.
 pub(crate) struct Library {
     /// By `species as usize`.
     animals: Vec<&'static [Part]>,
+    /// The herd stallion (`STALLION_FILE`).
+    stallion: &'static [Part],
+    /// A horse's tack (`TACK_FILE`).
+    tack: &'static [TackBox],
+    /// By `species as usize`: what its carcass rots to (`skeleton_file`).
+    skeletons: Vec<&'static [Part]>,
     /// By `prop as usize`.
     props: Vec<&'static [PropBox]>,
     /// The player (`player_file`, `player.bbmodel`).
@@ -244,6 +313,24 @@ pub fn animal(species: Species) -> &'static [Part] {
     library().animals[species as usize]
 }
 
+/// The herd stallion's model.
+#[inline]
+pub fn stallion() -> &'static [Part] {
+    library().stallion
+}
+
+/// Every box of tack a horse can wear, in the order they are drawn.
+#[inline]
+pub(crate) fn tack() -> &'static [TackBox] {
+    library().tack
+}
+
+/// The skeleton of a species.
+#[inline]
+pub fn skeleton(species: Species) -> &'static [Part] {
+    library().skeletons[species as usize]
+}
+
 /// The player's figure.
 #[inline]
 pub fn player() -> &'static crate::logic::player_file::PlayerModel {
@@ -262,10 +349,15 @@ impl Library {
     pub(crate) fn read(disk: Option<&Path>) -> Library {
         let slots = Species::ALL.iter().map(|&s| s as usize).max().unwrap_or(0) + 1;
         let mut animals: Vec<&'static [Part]> = vec![&[]; slots];
+        let mut skeletons: Vec<&'static [Part]> = vec![&[]; slots];
         for &species in Species::ALL {
-            let parts = read_one(disk, &animal_file(species), animal_parts);
+            let parts = read_one(disk, &animal_file(species), |doc| species_parts(doc, species));
             animals[species as usize] = Box::leak(parts.into_boxed_slice());
+            let bones = read_one(disk, &skeleton_file(species), skeleton_bones);
+            skeletons[species as usize] = Box::leak(bones.into_boxed_slice());
         }
+        let stallion = Box::leak(read_one(disk, STALLION_FILE, |doc| species_parts(doc, Species::Horse)).into_boxed_slice());
+        let tack = Box::leak(read_one(disk, TACK_FILE, tack_boxes).into_boxed_slice());
         let props = Prop::ALL
             .iter()
             .map(|p| &*Box::leak(read_one(disk, p.file(), prop_boxes).into_boxed_slice()))
@@ -275,7 +367,7 @@ impl Library {
             crate::logic::player_file::FILE,
             crate::logic::player_file::PlayerModel::from_document,
         )));
-        Library { animals, props, player }
+        Library { animals, stallion, tack, skeletons, props, player }
     }
 
     #[cfg(test)]
@@ -289,7 +381,7 @@ impl Library {
     }
 }
 
-fn read_one<T>(disk: Option<&Path>, file: &str, convert: fn(&Document) -> Result<T, String>) -> T {
+fn read_one<T>(disk: Option<&Path>, file: &str, convert: impl Fn(&Document) -> Result<T, String>) -> T {
     if let Some(path) = disk.map(|dir| dir.join(file)).filter(|path| path.is_file()) {
         let read = std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
@@ -329,10 +421,16 @@ fn decimal(x: f32) -> f64 {
 /// computed as the middle of a from and a to less the root's lift, and
 /// a fish's head at y = 0 came back as -1.1e-16 -- nothing on screen, and a
 /// different vertex to the bit from the table it was written from.
+///
+/// Only when the millionth is noise, though: a number a real digit off it
+/// (`bbmodel::number` writes such a one to a billionth -- a bone lying at an
+/// angle) is narrowed as it is, or it comes back a bit off.
 fn narrow(x: f64) -> f32 {
+    let typed = (x * 1e6).round() / 1e6;
     // `+ 0.0` turns the negative zero that rounding -1.1e-16 gives into the
     // zero a table wrote: the same place, and not the same bits.
-    ((x * 1e6).round() / 1e6 + 0.0) as f32
+    let x = if (typed - x).abs() < 1e-9 { typed } else { x };
+    (x + 0.0) as f32
 }
 
 /// How many pixels one square of an animal's sheet is, in the shipped
@@ -425,11 +523,31 @@ fn gait_named(group: &Group) -> Result<Option<Gait>, String> {
 /// it the texture points at the sheet in `assets/textures`, which is what
 /// the shipped files do.
 pub(crate) fn animal_project(species: Species, parts: &[Part], source: Option<String>) -> Json {
-    let seed = species as u32 + 1;
+    model_project(species.name(), species as u32 + 1, species, parts, source)
+}
+
+/// The herd stallion as a Blockbench project (`STALLION_FILE`).
+pub(crate) fn stallion_project(parts: &[Part], source: Option<String>) -> Json {
+    model_project("horse stallion", 0x300, Species::Horse, parts, source)
+}
+
+/// A skeleton as a Blockbench project (`skeleton_file`): bones on the
+/// species' own sheet, a leg lying at an angle turned about the vertical.
+pub(crate) fn skeleton_project(species: Species, bones: &[Part], source: Option<String>) -> Json {
+    model_project(&format!("{} skeleton", species.name()), 0x400 + species as u32, species, bones, source)
+}
+
+/// How far up a model's middle is from its floor: the file stands it on
+/// y = 0 and the table's origin was the animal's middle.
+fn lift_of(parts: &[Part]) -> f64 {
+    let lift = -parts.iter().map(|p| decimal(p.at[1]) - decimal(p.size[1]) / 2.0).fold(f64::INFINITY, f64::min);
+    (lift * 1e6).round() / 1e6
+}
+
+fn model_project(name: &str, seed: u32, species: Species, parts: &[Part], source: Option<String>) -> Json {
     // Stood on the grid, the way the `.obj` is: the file's floor is y = 0
     // and the table's origin was the animal's middle.
-    let lift = -parts.iter().map(|p| decimal(p.at[1]) - decimal(p.size[1]) / 2.0).fold(f64::INFINITY, f64::min);
-    let lift = (lift * 1e6).round() / 1e6;
+    let lift = lift_of(parts);
 
     let mut elements = Vec::new();
     let mut groups: Vec<(Gait, Vec<Json>)> = Vec::new();
@@ -447,7 +565,14 @@ pub(crate) fn animal_project(species: Species, parts: &[Part], source: Option<St
             Some([y, z]) => [at[0], decimal(y) + lift, decimal(z)],
         };
         let faces = std::array::from_fn(|face| (face_uv_of(part, face), 0));
-        elements.push(bbmodel::element(part.name, &uuid, from, to, origin, faces));
+        let element = bbmodel::element(part.name, &uuid, from, to, origin, faces);
+        // A bone lying at an angle (`Part::turn`): about the vertical through
+        // its middle, which is where its origin already is.
+        let element = match part.turn {
+            0.0 => element,
+            turn => bbmodel::turned(element, [0.0, decimal(turn).to_degrees(), 0.0]),
+        };
+        elements.push(element);
         match groups.iter_mut().find(|(gait, _)| *gait == part.gait) {
             Some((_, children)) => children.push(bbmodel::text(&uuid)),
             None => groups.push((part.gait, vec![bbmodel::text(&uuid)])),
@@ -461,19 +586,30 @@ pub(crate) fn animal_project(species: Species, parts: &[Part], source: Option<St
             bbmodel::group(&name, &bbmodel::uuid(seed, 0x1000 + index), [x, lift, 0.0], children)
         })
         .collect();
-    let root = bbmodel::group(species.name(), &bbmodel::uuid(seed, 0xF0), [0.0, lift, 0.0], children);
+    let root = bbmodel::group(name, &bbmodel::uuid(seed, 0xF0), [0.0, lift, 0.0], children);
 
     let sheet = sheet_of(species);
     let leaf = Path::new(sheet).file_name().and_then(|s| s.to_str()).unwrap_or("hide.png");
     let relative = format!("../../textures/{sheet}");
     let relative = source.is_none().then_some(relative.as_str());
     let texture = bbmodel::texture(leaf, &bbmodel::uuid(seed, 0xF1), relative, source);
-    bbmodel::project(species.name(), [SHEET_COLUMNS * TILE, SHEET_ROWS * TILE], elements, vec![root], vec![texture])
+    bbmodel::project(name, [SHEET_COLUMNS * TILE, SHEET_ROWS * TILE], elements, vec![root], vec![texture])
 }
 
 /// An animal from its project. See the module notes for what each thing
 /// in the file means.
 pub(crate) fn animal_parts(doc: &Document) -> Result<Vec<Part>, String> {
+    parts_of(doc, false)
+}
+
+/// A skeleton from its project: an animal's parts, except that a bone may
+/// lie turned about the vertical (`Part::turn`) -- a leg on the ground
+/// angled forward -- and about nothing else.
+pub(crate) fn skeleton_bones(doc: &Document) -> Result<Vec<Part>, String> {
+    parts_of(doc, true)
+}
+
+fn parts_of(doc: &Document, turning: bool) -> Result<Vec<Part>, String> {
     let tile = [doc.resolution[0] / SHEET_COLUMNS as f64, doc.resolution[1] / SHEET_ROWS as f64];
     let mut parts = Vec::with_capacity(doc.elements.len());
     for element in &doc.elements {
@@ -486,9 +622,20 @@ pub(crate) fn animal_parts(doc: &Document) -> Result<Vec<Part>, String> {
                 ))
             }
         };
-        if element.rotation.iter().any(|&r| r != 0.0) {
-            return Err(format!("\"{name}\" is rotated, and a living part only turns as it walks"));
-        }
+        let [across, upright, along] = element.rotation;
+        let turn = if turning && across == 0.0 && along == 0.0 {
+            // Degrees in the file, radians in the game; not `narrow`ed, which
+            // rounds radians to a millionth and would move the leg's end.
+            upright.to_radians() as f32
+        } else if element.rotation.iter().any(|&r| r != 0.0) {
+            return Err(if turning {
+                format!("\"{name}\" is turned about more than the vertical, and a bone lies flat on the ground")
+            } else {
+                format!("\"{name}\" is rotated, and a living part only turns as it walks")
+            });
+        } else {
+            0.0
+        };
         let lift = root.origin[1];
         let size: [f64; 3] = std::array::from_fn(|a| element.to[a] - element.from[a]);
         if size.iter().any(|&s| s < 0.0) {
@@ -568,13 +715,136 @@ pub(crate) fn animal_parts(doc: &Document) -> Result<Vec<Part>, String> {
             gait,
             pivot,
             cuts,
-            ..PART
+            turn,
         });
     }
     if parts.is_empty() {
         return Err("there are no boxes in it".into());
     }
     Ok(parts)
+}
+
+/// When a box of tack is worn: the group it is in, what that group needs
+/// set among `horse::TACK_*` and what it needs clear, and whether it rides
+/// the head (nods with it, about the head's joint) rather than the body.
+///
+/// **Groups, not one group a piece**: a stirrup hangs in one place empty
+/// and in another under a rider's boot, so the saddle's two pairs of irons
+/// are two groups beside the saddle's own, and the reins a group beside
+/// the halter's.
+const TACK_GROUPS: [(&str, u8, u8, bool); 6] = {
+    use primitive_shared::horse::{TACK_BAGS, TACK_HALTER, TACK_RIDDEN, TACK_SADDLE};
+    [
+        ("saddle", TACK_SADDLE, 0, false),
+        ("saddle unridden", TACK_SADDLE, TACK_RIDDEN, false),
+        ("saddle ridden", TACK_SADDLE | TACK_RIDDEN, 0, false),
+        ("bags", TACK_BAGS, 0, false),
+        ("halter", TACK_HALTER, 0, true),
+        ("halter ridden", TACK_HALTER | TACK_RIDDEN, 0, true),
+    ]
+};
+
+/// A horse's tack as a Blockbench project (`TACK_FILE`), in the horse's
+/// own frame -- stood on y = 0 as `horse` is, so the two open side by side
+/// with the saddle on the back -- each texture a material, as a prop's is.
+pub(crate) fn tack_project(tack: &[TackBox], horse: &[Part]) -> Json {
+    let seed = 0x500;
+    let lift = lift_of(horse);
+    let head = horse.iter().find(|part| part.name == "head");
+    let joint = head.map_or([0.0, 0.0], |head| head.pivot.unwrap_or([head.at[1] + head.size[1] * 0.5, head.at[2]]));
+    let mut materials: Vec<Material> = Vec::new();
+    let mut elements = Vec::new();
+    let mut groups: Vec<Vec<Json>> = vec![Vec::new(); TACK_GROUPS.len()];
+    for (index, strap) in tack.iter().enumerate() {
+        if !materials.contains(&strap.of) {
+            materials.push(strap.of);
+        }
+        let texture = materials.iter().position(|&m| m == strap.of).unwrap_or(0);
+        let uuid = bbmodel::uuid(seed, index);
+        let from = [decimal(strap.from[0]), decimal(strap.from[1]) + lift, decimal(strap.from[2])];
+        let to = [decimal(strap.to[0]), decimal(strap.to[1]) + lift, decimal(strap.to[2])];
+        let size = std::array::from_fn(|a| strap.to[a] - strap.from[a]);
+        // The piece the game cuts (`animal_model::append_tack`), so
+        // Blockbench previews what is drawn: leather from inside its laced
+        // margin, two texels in.
+        let start = if strap.of == Material::Leather { 2.0 } else { 0.0 };
+        let faces = std::array::from_fn(|face| {
+            let [_, _, du, dv] = crate::logic::animal_model::material_cut(size, face);
+            ([start, start, start + decimal(du) * 16.0, start + decimal(dv) * 16.0], texture)
+        });
+        let centre = std::array::from_fn(|a| (from[a] + to[a]) / 2.0);
+        elements.push(bbmodel::element(strap.name, &uuid, from, to, centre, faces));
+        let group = TACK_GROUPS
+            .iter()
+            .position(|&(_, needs, refuses, on_head)| (needs, refuses, on_head) == (strap.needs, strap.refuses, strap.on_head))
+            .expect("every strap is in one of the tack's groups");
+        groups[group].push(bbmodel::text(&uuid));
+    }
+    let children = TACK_GROUPS
+        .iter()
+        .zip(groups)
+        .enumerate()
+        .filter(|(_, (_, members))| !members.is_empty())
+        .map(|(index, (&(name, _, _, on_head), members))| {
+            let origin = if on_head { [0.0, decimal(joint[0]) + lift, decimal(joint[1])] } else { [0.0, lift, 0.0] };
+            bbmodel::group(name, &bbmodel::uuid(seed, 0x1000 + index), origin, members)
+        })
+        .collect();
+    let root = bbmodel::group("horse tack", &bbmodel::uuid(seed, 0xF0), [0.0, lift, 0.0], children);
+    let textures = materials
+        .iter()
+        .enumerate()
+        .map(|(index, m)| bbmodel::texture(m.name(), &bbmodel::uuid(seed, 0x2000 + index), None, None))
+        .collect();
+    bbmodel::project("horse tack", [16, 16], elements, vec![root], textures)
+}
+
+/// A horse's tack from its project. Every box is in one of `TACK_GROUPS`,
+/// inside a root group whose `origin` is the horse's middle (as an
+/// animal's is), and made of one material: `leather`, `wool` or `iron`.
+pub(crate) fn tack_boxes(doc: &Document) -> Result<Vec<TackBox>, String> {
+    let mut boxes = Vec::with_capacity(doc.elements.len());
+    for element in &doc.elements {
+        let name = &element.name;
+        let Some(root) = element.groups.first() else {
+            return Err(format!("\"{name}\" is not inside the tack's own group, whose origin is the horse's centre"));
+        };
+        let lift = root.origin[1];
+        let worn = element.groups.iter().rev().find_map(|group| TACK_GROUPS.iter().find(|row| row.0 == group.name));
+        let Some(&(_, needs, refuses, on_head)) = worn else {
+            let known: Vec<&str> = TACK_GROUPS.iter().map(|row| row.0).collect();
+            return Err(format!("\"{name}\" is in no group that says when it is worn: {}", known.join(", ")));
+        };
+        if element.rotation.iter().any(|&r| r != 0.0) {
+            return Err(format!("\"{name}\" is rotated, and tack lies square on the horse"));
+        }
+        let mut textures = element.faces.iter().map(|face| face.as_ref().and_then(|f| f.texture));
+        let first = textures.next().flatten();
+        if textures.any(|t| t != first) {
+            return Err(format!("\"{name}\" wears more than one texture, and a box is made of one material"));
+        }
+        let texture = first
+            .and_then(|t| doc.textures.get(t))
+            .ok_or_else(|| format!("\"{name}\" has a face with no texture"))?;
+        let of = [Material::Leather, Material::Wool, Material::Iron]
+            .into_iter()
+            .find(|m| m.name() == texture)
+            .ok_or_else(|| format!("\"{name}\" wears \"{texture}\", and tack is leather, wool or iron"))?;
+        let down = [0.0, lift, 0.0];
+        boxes.push(TackBox {
+            name: leak(name),
+            from: std::array::from_fn(|a| narrow(element.from[a] - down[a])),
+            to: std::array::from_fn(|a| narrow(element.to[a] - down[a])),
+            of,
+            on_head,
+            needs,
+            refuses,
+        });
+    }
+    if boxes.is_empty() {
+        return Err("there are no boxes in it".into());
+    }
+    Ok(boxes)
 }
 
 /// Where a face of a prop's box sits on a sixteen-texel picture: the piece

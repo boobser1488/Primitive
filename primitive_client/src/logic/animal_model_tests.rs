@@ -257,7 +257,7 @@ fn what_placing_the_corners_once_saves() {
 
 /// The skeleton of a species, and the living body it was measured from.
 fn skeleton_with_body(species: Species) -> (Vec<Part>, Part) {
-    (skeleton_parts(species), trunk_of(species, parts(species)))
+    (skeleton_parts(species).to_vec(), trunk_of(species, parts(species)))
 }
 
 fn sorted_sides(part: &Part) -> [f32; 3] {
@@ -570,8 +570,8 @@ fn a_skeleton_lies_on_the_side_its_carcass_lay_on() {
                 build_bones(species, ground, yaw, &layers, (15, 0), &mut v, &mut i);
                 let bones = skeleton_parts(species);
                 let skeleton = middles(&v);
-                let spine = mean_of(&bones, &skeleton, |name| name == "vertebra");
-                let skull = mean_of(&bones, &skeleton, |name| name == "skull");
+                let spine = mean_of(bones, &skeleton, |name| name == "vertebra");
+                let skull = mean_of(bones, &skeleton, |name| name == "skull");
                 assert!(
                     flat(head - body).dot(flat(skull - spine)) > std::f32::consts::FRAC_PI_4.cos(),
                     "{} at yaw {yaw}: the skull lies at the other end from where the carcass's head was",
@@ -592,9 +592,9 @@ fn a_skeleton_lies_on_the_side_its_carcass_lay_on() {
             build_bones(species, ground, yaw, &layers, (15, 0), &mut v, &mut i);
             let bones = skeleton_parts(species);
             let skeleton = middles(&v);
-            let spine = mean_of(&bones, &skeleton, |name| name == "vertebra");
-            let skull = mean_of(&bones, &skeleton, |name| name == "skull");
-            let legs = mean_of(&bones, &skeleton, |name| name.contains("leg"));
+            let spine = mean_of(bones, &skeleton, |name| name == "vertebra");
+            let skull = mean_of(bones, &skeleton, |name| name == "skull");
+            let legs = mean_of(bones, &skeleton, |name| name.contains("leg"));
 
             let out = flat(hooves - body);
             assert!(

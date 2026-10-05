@@ -187,15 +187,22 @@ impl Json {
 /// of a sixteenth, so a millionth loses nothing, and
 /// `models::a_model_read_back_from_its_file_is_the_model_that_was_written`
 /// is what would say so if it did.
+///
+/// **...unless the millionth is a real digit away**, which it is for a bone
+/// lying at an angle: its middle is a sine of its length off the grid, and
+/// rounded to a millionth it came back from its file a bit off and drew a
+/// frog's skeleton four pixels different. Such a number is written to a
+/// billionth, which is past an `f32`'s last digit and short of the noise.
 fn number(n: f64) -> String {
-    let n = (n * 1e6).round() / 1e6;
+    let typed = (n * 1e6).round() / 1e6;
+    let (n, places) = if (typed - n).abs() < 1e-9 { (typed, 6) } else { ((n * 1e9).round() / 1e9, 9) };
     if n == 0.0 {
         return "0".into();
     }
     if n.fract() == 0.0 && n.abs() < 1e15 {
         return format!("{}", n as i64);
     }
-    let text = format!("{n:.6}");
+    let text = format!("{n:.places$}");
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
@@ -678,7 +685,8 @@ pub fn project(name: &str, resolution: [u32; 2], elements: Vec<Json>, outliner: 
     ])
 }
 
-/// Writes every animal, and the player, as a Blockbench project into
+/// Writes every animal, the player, the stallion, the tack and the skeletons
+/// as Blockbench projects into
 /// `dir`, for `--export-models`.
 ///
 /// **Self-contained**, unlike the files in `assets/models`: the sheet is
@@ -701,6 +709,24 @@ pub fn write_models(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let path = dir.join(crate::logic::player_file::FILE);
     std::fs::write(&path, crate::logic::models::player().project().pretty())?;
     written.push(path);
+    // ...and what the game draws of an animal besides the animal: the herd
+    // stallion, a horse's tack and every skeleton, as loaded.
+    let horse = crate::logic::animal_model::parts(Species::Horse);
+    let source = format!("data:image/png;base64,{}", read_sheet(crate::logic::obj_export::sheet_of(Species::Horse))?);
+    let path = dir.join("horse_stallion.bbmodel");
+    std::fs::write(&path, crate::logic::models::stallion_project(crate::logic::models::stallion(), Some(source)).pretty())?;
+    written.push(path);
+    let path = dir.join("horse_tack.bbmodel");
+    std::fs::write(&path, crate::logic::models::tack_project(crate::logic::models::tack(), horse).pretty())?;
+    written.push(path);
+    std::fs::create_dir_all(dir.join("skeletons"))?;
+    for &species in Species::ALL {
+        let path = dir.join("skeletons").join(format!("{}.bbmodel", species.name()));
+        let source = format!("data:image/png;base64,{}", read_sheet(crate::logic::obj_export::sheet_of(species))?);
+        let bones = crate::logic::models::skeleton(species);
+        std::fs::write(&path, crate::logic::models::skeleton_project(species, bones, Some(source)).pretty())?;
+        written.push(path);
+    }
     Ok(written)
 }
 
@@ -795,10 +821,11 @@ mod tests {
         let dir = std::env::temp_dir().join("primitive-bbmodel-test");
         let _ = std::fs::remove_dir_all(&dir);
         let written = write_models(&dir).expect("exported");
-        // Every animal, and the player after them, which reads back as the
-        // figure the game draws.
-        assert_eq!(written.len(), Species::ALL.len() + 1);
-        let player = std::fs::read_to_string(written.last().expect("the player")).expect("readable");
+        // Every animal, the player after them, which reads back as the
+        // figure the game draws, then the stallion, the tack and a skeleton
+        // a species.
+        assert_eq!(written.len(), 2 * Species::ALL.len() + 3);
+        let player = std::fs::read_to_string(&written[Species::ALL.len()]).expect("readable");
         let player = crate::logic::player_file::PlayerModel::parse(&player).expect("the player reads back");
         assert_eq!(format!("{player:?}"), format!("{:?}", crate::logic::models::player()));
 

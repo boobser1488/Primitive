@@ -63,8 +63,12 @@ use crate::engine::texture::FaceLayers;
 use crate::net::remote_players::ActorVertex;
 
 pub use crate::logic::player_pose::{
-    held_up, rig, Arm, Pose, Rig, Side, DRINK_SECONDS, EAT_SECONDS, PLACE_SECONDS, STEP_BLOCKS, WALKING,
+    held_up, Arm, Pose, Rig, Side, DRINK_SECONDS, EAT_SECONDS, PLACE_SECONDS, STEP_BLOCKS, WALKING,
 };
+// Only `rider_foot` posed a figure by hand outside the tests, and it is a
+// test's measure now.
+#[cfg(test)]
+pub use crate::logic::player_pose::rig;
 
 /// How tall the model is in its own units -- sixteenths of a block, the
 /// texel grid every other model in the game is built on.
@@ -907,9 +911,12 @@ fn garment_colour(block: BlockId, base: [f32; 3]) -> [f32; 3] {
 /// Where a rider's right sole is, in blocks from the point the server puts
 /// their feet, in the figure's own frame: x to their right, -z ahead.
 ///
-/// **What the stirrup under a rider is hung from** (`animal_model::append_tack`),
-/// so the iron is under the boot however the rider's legs are bent. The left
-/// is this mirrored.
+/// **Where the stirrup under a rider was hung from**, to the nearest texel,
+/// when the tack was laid in code; the tack is a file now
+/// (`assets/models/animals/horse_tack.bbmodel`), and
+/// `the_tack_lies_on_the_horse_it_was_laid_on` holds its ridden irons
+/// under this. The left is this mirrored.
+#[cfg(test)]
 pub(crate) fn rider_foot() -> Vec3 {
     let pose = Pose { posture: Posture::Mounted, yaw: -std::f32::consts::FRAC_PI_2, ..Pose::default() };
     let figure = Figure::new(&pose, &rig(&pose), Vec3::ZERO);

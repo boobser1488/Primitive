@@ -45,7 +45,7 @@
 use glam::Vec3;
 
 use primitive_shared::animals::Species;
-use primitive_shared::horse::{TACK_BAGS, TACK_CARRYING, TACK_HALTER, TACK_RIDDEN, TACK_SADDLE, TACK_SHORN, TACK_STALLION};
+use primitive_shared::horse::{TACK_BAGS, TACK_CARRYING, TACK_HALTER, TACK_SADDLE, TACK_SHORN, TACK_STALLION};
 use primitive_shared::protocol::Attitude;
 
 use crate::engine::texture::FaceLayers;
@@ -1278,6 +1278,23 @@ pub(crate) fn build_parts(
     // texels** (`young`), not the model scaled: a fawn at six tenths of a deer
     // drawn by scaling is a deer whose every texel is six tenths of a pixel,
     // which is the thing this game's models were rebuilt to stop being.
+    //
+    // **The herd's stallion is a model of its own**
+    // (`assets/models/animals/horse_stallion.bbmodel`): the mare's boxes with
+    // a heavier neck and mane. It was the mare's model grown in code, box by
+    // box, and is that arithmetic written out once, so the two are drawn
+    // alike to the pixel; what the file buys is a stallion that can be
+    // changed in Blockbench, and what it costs is that a mare whose legs
+    // are moved has a stallion whose legs are not -- which
+    // `a_stallion_is_the_mare_with_a_heavier_neck_and_mane` catches.
+    // Rejected: **a darker picture**, which is a second sheet and a layer
+    // for a difference the bay's mane already makes black -- at forty
+    // blocks what a player picks out is the outline.
+    let model = if species == Species::Horse && tack & TACK_STALLION != 0 {
+        crate::logic::models::stallion()
+    } else {
+        model
+    };
     let grown;
     let (model, scale) = if youth > 0.0 {
         grown = young(model, species, primitive_shared::youth::size(1.0 - youth));
@@ -1512,13 +1529,8 @@ pub(crate) fn build_parts(
         if shorn && part.name.starts_with(FLEECE) {
             continue;
         }
-        // The herd's stallion: the same boxes, a heavier neck and mane. See
-        // `stallion`.
         let heavier;
-        let part = if tack & TACK_STALLION != 0 {
-            heavier = stallion(part);
-            &heavier
-        } else if shorn && part.name == FLEECE_PART {
+        let part = if shorn && part.name == FLEECE_PART {
             heavier = cropped(part);
             &heavier
         } else if flare > 0.0 && part.name.contains("tail") {
@@ -1727,63 +1739,16 @@ const SADDLE_SEAT: f32 = 1.4;
 /// feet: what a rider sits on.
 ///
 /// **Measured off the loaded model, not written down beside it**, for the
-/// reason `half_extents` is: the saddle is laid on the top of the horse's
-/// `body` box (`append_tack`), so a horse made taller in Blockbench carries
-/// its saddle up with it -- and the rider, whose seat this is
-/// (`player_model::mount_drop`), goes up with the saddle rather than being
-/// left sitting in the horse's back.
+/// reason `half_extents` is: the saddle lies on the top of the horse's
+/// `body` box (`horse_tack.bbmodel`, held there by
+/// `the_tack_lies_on_the_horse_it_was_laid_on`), so a horse made taller in
+/// Blockbench, with its saddle moved up with it, carries the rider -- whose
+/// seat this is (`player_model::mount_drop`) -- up too, rather than leaving
+/// them sitting in the horse's back.
 pub fn saddle_top() -> f32 {
     let body = parts(Species::Horse).iter().find(|part| part.name == "body");
     let back = body.map_or(0.0, |body| body.at[1] + body.size[1] * 0.5);
     (back + SADDLE_SEAT) * SCALE + Species::Horse.height() * 0.5
-}
-
-/// The herd stallion's version of a part: the same box, heavier where a
-/// stallion is heavier.
-///
-/// **Scaled in code rather than a second model file**, because what makes
-/// a stallion is two proportions and not a shape: a crest of neck a
-/// sixteenth wider and a mane half again as thick and standing higher. A
-/// `horse_stallion.bbmodel` would be twenty-three boxes copied to change
-/// seven of them, and the day the mare's legs are moved the stallion's
-/// would stay where they were. Rejected too: **a darker picture**, which is
-/// a second sheet and a layer for a difference the bay's mane already
-/// makes black -- at forty blocks what a player picks out is the outline.
-fn stallion(part: &Part) -> Part {
-    let mut heavier = *part;
-    // In whole texels, a texel a side: a stallion is a mare's model on the
-    // same grid (`logic::voxel_grid`), not one grown by six tenths.
-    if part.name.starts_with("mane fall") {
-        // **The falls hang a texel further out, the same size.** Grown like
-        // the crest they stood inside the heavier neck with its planes --
-        // the top and both ends of the middle fall were the neck's own, and
-        // a wild stallion's neck flickered where the mane hangs.
-        heavier.at[0] += part.at[0].signum();
-    } else if part.name.starts_with("mane") || part.name == "forelock" {
-        heavier.size[0] += 2.0;
-        // Grown upward only -- its foot stays in the crest -- and by a whole
-        // sixteenth.
-        heavier.size[1] += 1.0;
-        heavier.at[1] += 0.5;
-    } else if part.name == "neck" || part.name == "neck middle" {
-        // The neck, where a stallion's crest is: a texel wider each side,
-        // which puts it a texel outside the head's sides rather than in their
-        // plane.
-        heavier.size[0] += 2.0;
-        // ...and so as wide as the barrel: its last texel, which ran into the
-        // body, put its sides in the flanks' planes. It stops where the
-        // barrel begins.
-        if part.name == "neck" {
-            heavier.size[2] -= 1.0;
-            heavier.at[2] -= 0.5;
-        }
-    } else if part.name == "chest" {
-        // The chest is inside a stallion's neck whole, and its back would be
-        // in the shortened neck's: a texel shorter, and still unseen.
-        heavier.size[2] -= 1.0;
-        heavier.at[2] -= 0.5;
-    }
-    heavier
 }
 
 /// The sheep's part that is its fleece (`assets/models/animals/sheep.bbmodel`):
@@ -1840,60 +1805,57 @@ fn fanned(part: &Part, flare: f32) -> Part {
     spread
 }
 
-/// What a piece of tack is made of.
-#[derive(Clone, Copy)]
-enum Tack {
-    /// The cured skin of the hide frame (`Material::Leather`), cut from
-    /// inside its laced margin -- see `append_tack`.
-    Leather,
-    /// A saddle pad: the wool block's own picture.
-    Fleece,
-    /// Stirrups, bit rings and buckles.
-    Iron,
-}
-
-/// One box of tack, in sixteenths, as `[x0, y0, z0]..[x1, y1, z1]` in the
-/// horse's own frame (its centre, -Z forward), and what it is made of.
-struct Strap {
-    name: &'static str,
-    from: [f32; 3],
-    to: [f32; 3],
-    of: Tack,
+/// One box of tack (`models::TACK_FILE`), in sixteenths, as `[x0, y0, z0]..[x1,
+/// y1, z1]` in the horse's own frame (its centre, -Z forward), and when it is
+/// worn.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TackBox {
+    pub name: &'static str,
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    /// `Leather` (the hide frame's cured skin, cut from inside its laced
+    /// margin), `Wool` (a saddle pad) or `Iron` (stirrups, rings, buckles).
+    pub of: crate::engine::mesh::Material,
     /// Rides the head -- nods with it, about the same joint -- rather than
     /// the body.
-    on_head: bool,
+    pub on_head: bool,
+    /// The `horse::TACK_*` bits that must be set for it to be drawn...
+    pub needs: u8,
+    /// ...and those that must be clear: an empty saddle's irons hang where
+    /// a rider's boots would be.
+    pub refuses: u8,
 }
 
-/// A strap, and the same strap on the horse's other side.
-fn both_sides(out: &mut Vec<Strap>, strap: Strap) {
-    let mirrored = Strap { from: [-strap.to[0], strap.from[1], strap.from[2]], to: [-strap.from[0], strap.to[1], strap.to[2]], ..strap };
-    out.push(strap);
-    out.push(mirrored);
+impl TackBox {
+    pub(crate) fn worn(&self, tack: u8) -> bool {
+        tack & self.needs == self.needs && tack & self.refuses == 0
+    }
 }
 
-/// The tack on a horse, from the bits of `horse::TACK_*` it is wearing.
+/// The tack on a horse, from the bits of `horse::TACK_*` it is wearing:
+/// `assets/models/animals/horse_tack.bbmodel`, read by `models::tack_boxes`.
 ///
-/// **Laid on the model's own boxes, not on numbers of its own.** The
-/// saddle's height is the top of `body`, its skirts are the width of it,
-/// the halter goes round whatever `muzzle` and `head` are -- so a horse
-/// reshaped in Blockbench keeps its saddle on its back and its halter on
-/// its face. Along the body the saddle is fixed at the middle, because the
-/// middle is where the server puts the rider (`horse::RIDER_LIFT`, at the
-/// horse's own x and z) whatever shape the horse is.
+/// **A file of its own, in the horse's frame, made of the furniture's
+/// materials** -- leather, wool, iron -- and not boxes in `horse.bbmodel`,
+/// because the horse's file wears the *animal's* sheet: a saddle in it
+/// would have to be painted into the horse's squares, a leather tile in the
+/// slot the sheet calls `Tusk`, which is the confusion `Skin` exists to
+/// stop. Rejected too: **tack as a second entity** riding the horse, which
+/// is a snapshot and an interpolation for boxes that never leave it.
 ///
-/// **Drawn in code rather than as more boxes in the model file**, toggled by
-/// group name the way `loaded` and `bare` toggle a rack's skin. Rejected,
-/// because the file's pictures are the *animal's* sheet: a saddle in it would
-/// have to be painted into the horse's squares -- a leather tile in the slot
-/// the sheet calls `Tusk` -- which is the confusion `Skin` exists to stop,
-/// and what the tack is made of is already in the atlas as the hide frame's
-/// leather, the wool block and the furniture's iron. Rejected too: **tack
-/// as a second entity** riding the horse, which is a snapshot and an
-/// interpolation for boxes that never leave it.
+/// **It used to be laid in code on the model's own boxes** -- the saddle on
+/// the top of `body`, the halter round `muzzle` and `head` -- and was
+/// written out once from that arithmetic, so the file is exactly what was
+/// drawn. What the file cannot do is follow a horse reshaped in Blockbench;
+/// `the_tack_lies_on_the_horse_it_was_laid_on` says when the two have come
+/// apart, and moving the saddle with the back is now an edit of this file.
+/// What still follows the horse is the halter's nod: on-head boxes turn
+/// about the joint of the horse's `head`, whatever the file says.
 ///
-/// Every face kept clear of every other it could lie flush with by a fifth
-/// of a sixteenth or more, for `model_overlap`'s reason: a skirt flush with
-/// the pad under it is two pictures the depth buffer picks between.
+/// Every face is kept clear of every other it could lie flush with, a
+/// texel proud of what it covers, for `model_overlap`'s reason: a skirt
+/// flush with the pad under it is two pictures the depth buffer picks
+/// between.
 #[allow(clippy::too_many_arguments)]
 fn append_tack(
     model: &[Part],
@@ -1909,135 +1871,17 @@ fn append_tack(
     indices: &mut Vec<u32>,
 ) {
     use crate::engine::mesh::Material;
-    let named = |name: &str| model.iter().find(|part| part.name == name);
-    let (Some(body), Some(head), Some(muzzle)) = (named("body"), named("head"), named("muzzle")) else {
+    let Some(head) = model.iter().find(|part| part.name == "head") else {
         return;
     };
-    let top = |part: &Part| part.at[1] + part.size[1] * 0.5;
-    let bottom = |part: &Part| part.at[1] - part.size[1] * 0.5;
-    let back = top(body);
-    let belly = bottom(body);
-    let flank = body.size[0] * 0.5;
-    // **Where the model's own boxes stand proud of the barrel**, which the
-    // tack has to keep out of the planes of: the croup a texel over the back
-    // behind the saddle, and the belly a texel under it. Laid against the
-    // body's box alone, the pad's top lay in the croup's top, the bag strap
-    // lay inside the croup and the girth's underside in the belly's -- two
-    // pictures on one plane, which the depth buffer settles differently every
-    // frame: the flicker a rider saw on the saddle's back edge
-    // (`model_overlap`).
-    let croup_front = named("croup").map_or(5.0, |croup| croup.at[2] - croup.size[2] * 0.5).min(5.0);
-    let under = named("belly").map_or(belly, bottom).min(belly);
-    let mut straps = Vec::new();
-    let strap = |name, from, to, of| Strap { name, from, to, of, on_head: false };
-
-    // **Every strap a whole number of texels, a texel proud of what it lies
-    // on** (`logic::voxel_grid`). The tack was laid in fifths and quarters of
-    // a sixteenth -- a skirt a fifth off the pad, a girth a fifth round the
-    // barrel -- which kept faces out of each other's planes and drew a sliver
-    // of a texel along every edge. On the grid a strap either stands a texel
-    // off what it covers or meets it face to face, the two faces pointing
-    // opposite ways.
-    if tack & TACK_SADDLE != 0 {
-        // The pale fleece under it, showing at the edges: without it a
-        // leather saddle on a bay horse is brown on brown. Over the back and a
-        // texel down each side.
-        straps.push(strap("pad", [-flank - 1.0, back - 2.0, -5.0], [flank + 1.0, back + 1.0, croup_front], Tack::Fleece));
-        // The seat on the pad, with a pommel before it and a higher cantle
-        // behind: the three boxes that make a saddle rather than a blanket.
-        straps.push(strap("seat", [-3.0, back + 1.0, -4.0], [3.0, back + 2.0, 4.0], Tack::Leather));
-        straps.push(strap("pommel", [-2.0, back + 2.0, -4.0], [2.0, back + 3.0, -2.0], Tack::Leather));
-        straps.push(strap("cantle", [-2.0, back + 2.0, 2.0], [2.0, back + 4.0, 4.0], Tack::Leather));
-        // The girth, round the barrel behind the forelegs.
-        straps.push(strap("girth", [-flank - 1.0, under - 1.0, -3.0], [flank + 1.0, back - 2.0, -1.0], Tack::Leather));
-        both_sides(&mut straps, strap("skirt", [-flank - 2.0, back - 6.0, -4.0], [-flank - 1.0, back, 3.0], Tack::Leather));
-        // The stirrups hang whether anybody is in them: an empty saddle
-        // with its irons down is a horse waiting for somebody. With a rider
-        // on, each iron is under a boot -- where the rider's own model says
-        // the sole is (`player_model::rider_foot`), to the nearest texel --
-        // and not down against the horse's side.
-        both_sides(&mut straps, strap("stirrup leather", [-flank - 3.0, back - 8.0, 0.0], [-flank - 2.0, back - 1.0, 1.0], Tack::Leather));
-        if tack & TACK_RIDDEN != 0 {
-            let sole = crate::logic::player_model::rider_foot() / SCALE;
-            let lift = (primitive_shared::horse::RIDER_LIFT - Species::Horse.height() * 0.5) / SCALE;
-            let (x, y, z) = (sole.x.round(), (sole.y + lift - back).round() + back, sole.z.round());
-            both_sides(&mut straps, strap("stirrup", [-x - 1.0, y - 1.0, z - 1.0], [-x + 1.0, y, z + 1.0], Tack::Iron));
-        } else {
-            both_sides(&mut straps, strap("stirrup", [-flank - 4.0, back - 9.0, -1.0], [-flank - 2.0, back - 8.0, 2.0], Tack::Iron));
-        }
-    }
-    if tack & TACK_BAGS != 0 {
-        // Behind the saddle, over the loins, where a pack animal carries
-        // its load -- and where a rider's legs are not.
-        // Hung against the hip, and not through it: the bag's box used to take
-        // in the hip's and share its front, its top and its underside, so the
-        // hip and the leather fought over all three. Outside the hip now, with
-        // the lid reaching over the hip's top to the barrel, and the strap
-        // over the croup a texel proud of it rather than inside it.
-        both_sides(&mut straps, strap("bag", [-flank - 3.0, back - 8.0, 6.0], [-flank - 1.0, back - 1.0, 10.0], Tack::Leather));
-        both_sides(&mut straps, strap("bag lid", [-flank - 3.0, back - 1.0, 6.0], [-flank, back, 10.0], Tack::Leather));
-        both_sides(&mut straps, strap("bag buckle", [-flank - 4.0, back - 3.0, 7.0], [-flank - 3.0, back - 2.0, 8.0], Tack::Iron));
-        straps.push(strap("bag strap", [-flank, back + 1.0, 6.0], [flank, back + 2.0, 8.0], Tack::Leather));
-    }
-    if tack & TACK_HALTER != 0 {
-        let head_strap = |name, from, to, of| Strap { name, from, to, of, on_head: true };
-        let (mw, hw) = (muzzle.size[0] * 0.5, head.size[0] * 0.5);
-        let muzzle_front = muzzle.at[2] - muzzle.size[2] * 0.5;
-        let head_front = head.at[2] - head.size[2] * 0.5;
-        let head_back = head.at[2] + head.size[2] * 0.5;
-        // Across the upper third of the long face.
-        let cheek = top(muzzle) - 2.0;
-        // A band round the nose, a strap up each cheek, and one over the
-        // poll behind the ears: what reads as "somebody's horse" across a
-        // field, which is the halter's whole job (`horse::TACK_HALTER`). A
-        // texel proud of the face everywhere.
-        //
-        // **None of them in a plane of the head's own boxes**, which they
-        // were: the band sat on the joint of the muzzle and the face with its
-        // back in the face's front and its underside in the lip's, and the
-        // headpiece's back lay in the back of the head and the jaw. Each is
-        // now a texel either side of such a joint -- the band across it, over
-        // the nose and down its sides; the headpiece across the poll -- so
-        // the faces it shares a place with point the other way or are inside.
-        straps.push(head_strap(
-            "noseband",
-            [-mw - 1.0, bottom(muzzle) + 1.0, muzzle_front + 1.0],
-            [mw + 1.0, top(muzzle) + 1.0, muzzle_front + 3.0],
-            Tack::Leather,
-        ));
-        both_sides(&mut straps, head_strap("nose cheek", [-mw - 1.0, cheek, muzzle_front + 3.0], [-mw, cheek + 1.0, head_front], Tack::Leather));
-        both_sides(&mut straps, head_strap("cheek", [-hw - 1.0, cheek, head_front], [-hw, cheek + 1.0, head_back - 1.0], Tack::Leather));
-        straps.push(head_strap(
-            "headpiece",
-            [-hw - 1.0, bottom(head) - 1.0, head_back - 1.0],
-            [hw + 1.0, top(head) + 1.0, head_back + 1.0],
-            Tack::Leather,
-        ));
-        if tack & TACK_RIDDEN != 0 {
-            // Reins from the rings of the noseband back along the neck to
-            // where a rider's hands are, over the withers.
-            //
-            // **Two texels over the cheek strap, and stopped at the chest.**
-            // A rein laid at the cheek strap's height was the cheek strap
-            // for two texels of its length, the same box twice, and ran a
-            // texel into the barrel's flank and along the mane's fall on the
-            // right -- the reins flickered for their whole length.
-            both_sides(&mut straps, head_strap("bit ring", [-mw - 2.0, cheek - 1.0, muzzle_front + 2.0], [-mw - 1.0, cheek + 3.0, muzzle_front + 3.0], Tack::Iron));
-            both_sides(&mut straps, head_strap("rein", [-mw - 2.0, cheek + 2.0, muzzle_front + 3.0], [-mw - 1.0, cheek + 3.0, body.at[2] - body.size[2] * 0.5], Tack::Leather));
-        }
-    }
-
     // The head's own joint, so the halter nods exactly as the head does.
-    let head_joint = head.pivot.unwrap_or([top(head), head.at[2]]);
+    let head_joint = head.pivot.unwrap_or([head.at[1] + head.size[1] * 0.5, head.at[2]]);
     let (sky, block_light) = light;
     let block_light = match hurt {
         Some(flash) => block_light.max((primitive_shared::types::MAX_LIGHT as f32 * flash) as u8),
         None => block_light,
     };
-    let leather = Material::Leather.layer(layers);
-    let fleece = Material::Wool.layer(layers);
-    let iron = Material::Iron.layer(layers);
-    for strap in &straps {
+    for strap in crate::logic::models::tack().iter().filter(|strap| strap.worn(tack)) {
         let size = std::array::from_fn(|a| strap.to[a] - strap.from[a]);
         let part = Part {
             name: strap.name,
@@ -2048,6 +1892,7 @@ fn append_tack(
             ..PART
         };
         let swing = if strap.on_head { nod } else { 0.0 };
+        let layer = strap.of.layer(layers);
         push_posed_box(
             &part,
             centre,
@@ -2066,9 +1911,8 @@ fn append_tack(
                     // and a squeezed face is what nothing here may be; a
                     // strap longer than twelve runs into the lacing at its
                     // far end instead, which is leather's own picture.
-                    Tack::Leather => (leather, Some([2.0 / 16.0, 2.0 / 16.0, du, dv])),
-                    Tack::Fleece => (fleece, Some([0.0, 0.0, du, dv])),
-                    Tack::Iron => (iron, Some([0.0, 0.0, du, dv])),
+                    Material::Leather => (layer, Some([2.0 / 16.0, 2.0 / 16.0, du, dv])),
+                    _ => (layer, Some([0.0, 0.0, du, dv])),
                 }
             },
             (sky, block_light),
@@ -2184,6 +2028,13 @@ fn fallen_parts(species: Species, stage: usize) -> impl Iterator<Item = &'static
         .filter(move |part| part.gait.shown(false) && !(stage > 0 && part.name.starts_with(FLEECE)))
 }
 
+/// The bones of a species' skeleton: `assets/models/skeletons/<species>.bbmodel`
+/// (`models::skeleton`).
+#[inline]
+pub fn skeleton_parts(species: Species) -> &'static [Part] {
+    crate::logic::models::skeleton(species)
+}
+
 /// The skeleton a carcass nobody came back for turns into, lying where the
 /// animal fell.
 ///
@@ -2212,9 +2063,24 @@ pub fn build_bones(
     vertices: &mut Vec<crate::engine::mesh::Vertex>,
     indices: &mut Vec<u32>,
 ) {
-    let bones = skeleton_parts(species);
-    let pose = resting_pose(&bones, 0.0, |_| 0.0);
-    for part in &bones {
+    bones_of(skeleton_parts(species), species, ground, yaw, layers, light, vertices, indices);
+}
+
+/// `build_bones`, for bones that are not necessarily the ones loaded: a
+/// test holding a skeleton read back from its file draws both through here.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bones_of(
+    bones: &[Part],
+    species: Species,
+    ground: Vec3,
+    yaw: f32,
+    layers: &FaceLayers,
+    light: (u8, u8),
+    vertices: &mut Vec<crate::engine::mesh::Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let pose = resting_pose(bones, 0.0, |_| 0.0);
+    for part in bones {
         append_part_posed(part, species, ground, yaw, 0.0, pose, Dressing::Bones, None, layers, light, vertices, indices);
     }
 }
@@ -2247,379 +2113,8 @@ pub fn build_bones(
 #[cfg(test)]
 pub(crate) const CLEARANCE: f32 = 0.15;
 
-/// The gap between two bones that are *not* grown into each other --
-/// neighbouring vertebrae, the two halves of a limb, the segments of a
-/// tail.
-///
-/// **A gap rather than a joint, on purpose.** The ligaments are the first
-/// thing to go, and a skeleton whose long bones run unbroken from
-/// shoulder to toe is a stick figure; a hair of daylight between them is
-/// what makes a limb read as *bones*. It is also the cheapest joint there
-/// is: two boxes that do not touch cannot share a plane.
-///
-/// **A texel**, the least daylight a voxel skeleton can show.
-const JOINT: f32 = 1.0;
-
-/// One bone. Always the same material -- `Dressing::Bones` dresses every
-/// face in it -- so the skin named here is only for a person reading the
-/// list: bone is ivory.
-fn bone(name: &'static str, at: [f32; 3], size: [f32; 3]) -> Part {
-    Part {
-        name,
-        at,
-        size,
-        skin: Skin::Tusk,
-        ..PART
-    }
-}
-
-/// How a skeleton's legs lie on the ground: the turn of the upper bone and
-/// of the lower one, in radians, positive toward the skull (see
-/// `Part::turn`). The lower bone turns a quarter-radian further than the
-/// upper, which is the bend at the knee or the hock -- enough to read as a
-/// joint, not so much that the leg folds.
-///
-/// **Forward for a foreleg and back for a hind one, by about a sixth of a
-/// right angle.** That is how an animal that died lying down lies: legs
-/// stretched out from the belly, the front pair toward the head and the
-/// back pair toward the tail. Square to the body is a table's legs, and a
-/// leg turned most of the way along the spine is the splay this replaced,
-/// seen from the other side.
-const FORELEG_TURNS: (f32, f32) = (0.3, 0.55);
-const HIND_LEG_TURNS: (f32, f32) = (-0.3, -0.55);
-
-/// The bird's lower wing, pinned under the body and lying half open on the
-/// ground behind its back: pointing away from the belly and swept back
-/// toward the tail, the hand further back than the arm.
-const OPEN_WING_TURNS: (f32, f32) = (-(std::f32::consts::PI - 0.35), -(std::f32::consts::PI - 0.75));
-
-/// A bone lying on the ground, from `from` (x, z) and `length` long along
-/// `turn`.
-fn stick(name: &'static str, from: [f32; 2], turn: f32, length: f32, thick: f32) -> Part {
-    let (sin, cos) = turn.sin_cos();
-    Part {
-        turn,
-        ..bone(
-            name,
-            [from[0] + cos * length * 0.5, thick * 0.5, from[1] - sin * length * 0.5],
-            [length, thick, thick],
-        )
-    }
-}
-
-/// One limb of a skeleton lying on the ground: an upper bone from `from`
-/// (x, z) along the first turn, and a thinner lower bone from the knee
-/// along the second.
-///
-/// **The knee is a gap, and the gap grows with the bend.** Two boxes at
-/// different turns with only a `JOINT` between their ends cross at the
-/// corner on the inside of the bend -- it swings back toward the upper bone
-/// by half a width times the sine of the bend -- and where they cross,
-/// their tops are a fifth of a thickness apart, which is inside
-/// `CLEARANCE`. A thickness times that sine more keeps the corner out.
-fn lay_limb(
-    bones: &mut Vec<Part>,
-    names: (&'static str, &'static str),
-    from: [f32; 2],
-    reach: f32,
-    thick: f32,
-    turns: (f32, f32),
-) {
-    // In whole texels, and never shorter than three bones' thickness: a leg
-    // bone two and a half times as long as thick is the least that reads as
-    // one (`a_skeleton_has_a_skull_a_pelvis_and_four_limbs_of_two_bones`).
-    let (upper, lower) = ((reach * 0.45).round().max(3.0 * thick), (reach * 0.55).round().max(3.0 * thick));
-    let thin = (thick * 0.8).round().max(1.0);
-    let knee = upper + JOINT + thick * (turns.1 - turns.0).sin().abs();
-    let (sin, cos) = turns.0.sin_cos();
-    bones.push(stick(names.0, from, turns.0, upper, thick));
-    bones.push(stick(names.1, [from[0] + cos * knee, from[1] - sin * knee], turns.1, lower, thin));
-}
-
-/// The bones of an animal, as boxes, lying on its side the way its carcass
-/// lay: y is up from the ground the skeleton lies on, -Z is toward the
-/// skull as in the living model, and **+X is the belly side** -- the side
-/// the legs lie out on. That is the frame `fallen_pose` rolls the living
-/// model into (its legs go to +X, its back to -X and its right flank to
-/// the sky), so the bones lie the way the carcass lay.
-///
-/// **What the player reported, and why it was true.** The skeleton used
-/// to be cut out of the living model's own boxes: the head shrunk by a
-/// fifth and called a skull, the muzzle narrowed and called a jaw, every
-/// leg kept its length and lost two thirds of its thickness, and four
-/// planks hung down each flank for ribs -- all of it in the rolled
-/// carcass's pose, wearing the bone *item's* picture. What lay in the
-/// grass was the animal's body parts with a bone texture on each one,
-/// which is exactly how it was described. Shrinking a head does not make
-/// a skull; it makes a smaller head.
-///
-/// So nothing here is a living part made smaller. The living model is
-/// **measured** -- how wide and deep and long the body is, how long the
-/// head and the muzzle, how long and thick the legs, whether there are
-/// tusks or antlers or a tail -- and a skeleton is **built** from those
-/// numbers out of bone-sized pieces.
-///
-/// **...and then that it lay like a frog.** The first skeleton built from
-/// bones lay on its belly with a limb splayed out to either side at the
-/// shoulder and at the hip, forelegs bent forward and hind legs back.
-/// Every bone in it was right and the pose was not, and the pose is what
-/// the eye reads first: nothing four-legged dies spread-eagled, but a frog
-/// sits that way. It also turned the carcass over as it rotted -- a
-/// carcass on its side with its legs out one way became bones on their
-/// belly with legs out both. It had been laid on its belly for a reason
-/// that was real: a skeleton built standing and *rolled* onto its side
-/// shows the edge of its ribcage and its legs stacked one on another. The
-/// answer to that is to build the bones lying on their side, not to roll
-/// a standing frame, and that is what this does:
-///
-/// * a **spine** of separate vertebrae lying along the ground on the back
-///   side, each with its spinous process pointing away from the belly;
-/// * a **ribcage** on its side: each rib a post up from the spine, an arch
-///   over the upper flank and a post down to the ground at the breastbone,
-///   the middle ribs the tallest so the cage is a barrel and not a crate,
-///   with daylight between one rib and the next;
-/// * a **pelvis** on its side: the upper hip bone a plate over the loins,
-///   on a post beside the spine and a seat bone at the hip socket;
-/// * a **neck** along the ground to a **skull** on its side -- built
-///   upright and turned a quarter the way the body is, so its eye socket
-///   looks at the sky: a cranium, a brow and a cheekbone with the socket
-///   open between them, a narrower snout, a lower jaw of two bars with the
-///   mouth open -- and whatever that species carries on its head in bone,
-///   tusks and antlers, where they grew;
-/// * **legs in parallel pairs, flat on the ground and all out from the
-///   belly**, two bones each with a gentle bend: forelegs angled forward,
-///   hind legs back (`FORELEG_TURNS`). The bird has its two legs the same
-///   way, one wing folded along its upper flank and the other half open on
-///   the ground behind its back.
-///
-/// **Derived rather than drawn per species**, for the reason the models
-/// are a table at all: ten hand-made skeletons are ten more things to
-/// keep in step with the living shape, and a deer whose skeleton is a
-/// boar's size is a skeleton of the wrong animal. Measured from the same
-/// table, a bear's skeleton is a bear's size and a hare's is a hare's.
-///
-/// Thirty-two boxes for the bird to fifty for the deer, where the living
-/// models are six to fifteen -- baked once into a chunk and never touched
-/// again, and a skeleton is a landmark a meadow has one of, not a flock.
-pub fn skeleton_parts(species: Species) -> Vec<Part> {
-    // **Built in whole texels, not measured in fractions and rounded.** The
-    // skeleton before this was arithmetic on the living boxes -- a rib six
-    // tenths of a stoutness, an arch a nest thicker than its posts, a joint a
-    // quarter of a sixteenth -- and every one of those numbers was a sliver
-    // of a texel once the rest of the game was laid on the grid. Rounded at
-    // the end, a hare's ribs merged into one slab (a rib a texel thick and a
-    // gap a quarter of one rounds to no gap), so the skeleton is built in
-    // texels from the start: every bone `t` thick -- one texel, two on an
-    // animal ten wide -- and every gap `t` wide, the least daylight a voxel
-    // skeleton can show. What is still measured off the living model is the
-    // shape: how deep and wide and long the body is, how long the legs and
-    // the head, what the head carries.
-    let living = parts(species);
-    let named = |name: &str| living.iter().find(|part| part.name == name);
-    let body = &trunk_of(species, living);
-    let head = named("head").expect("every animal has a head");
-    let muzzle = living
-        .iter()
-        .find(|part| matches!(part.name, "muzzle" | "snout" | "beak"))
-        .expect("every animal has a muzzle");
-    let [width, height, length] = body.size;
-    let front = body.at[2] - length * 0.5;
-    let back = body.at[2] + length * 0.5;
-    let mut bones = Vec::new();
-    let slab = |name: &'static str, lo: [f32; 3], hi: [f32; 3]| {
-        bone(name, std::array::from_fn(|a| (lo[a] + hi[a]) * 0.5), std::array::from_fn(|a| hi[a] - lo[a]))
-    };
-
-    // How thick every bone is, and every gap.
-    // ...and one on the ostrich, ten wide as it is: a bird's bones are hollow
-    // and thin for its size, and a frame of two-texel bones under a body that
-    // big filled half of it.
-    let t = if width.min(height) >= 10.0 && species != Species::Ostrich { 2.0 } else { 1.0 };
-    // **The chest on its side**: its depth, back to breastbone, lies along
-    // the ground (x, from the spine at 0 toward the belly), and a little over
-    // half the living body's depth is left once it has fallen in. Its width
-    // stands up: a little over half of that is what rises off the ground.
-    // Never less than a rib three bones long can span.
-    let depth = (0.55 * height).round().max(3.0 * t);
-    let rise = (0.55 * width).round().max(5.0 * t);
-
-    // **The spine: a column of vertebrae along the ground on the back side**,
-    // a bone and a gap at a time from the back of the body forward. Separate
-    // rather than one bar: a column of knuckles is what a spine looks like.
-    let pelvis_length = (0.22 * length).round().max(t);
-    let pelvis_front = back - pelvis_length;
-    let mut vertebrae = Vec::new();
-    let mut z = back - t;
-    while z >= front - 1e-3 {
-        vertebrae.push(z);
-        z -= 2.0 * t;
-    }
-    // **The ribs: a post up out of a vertebra, an arch over the upper flank
-    // and a post down to the breastbone** -- one on each vertebra in front of
-    // the pelvis, a gap before it. A chest too short for three is lengthened
-    // forward: two is a pair of hoops, not a ribcage.
-    let mut ribbed: Vec<f32> = vertebrae.iter().copied().filter(|&z| z + t <= pelvis_front - t + 1e-3).collect();
-    // **A snake's ribs on every other vertebra**: it has a rib on every one,
-    // and three blocks of snake ribbed at a texel's pitch is seventy boxes of
-    // skeleton -- a sculpture, where a skeleton is a prop
-    // (`a_skeleton_is_a_few_dozen_boxes_rather_than_a_sculpture`). At twice
-    // the pitch it is still a ribcage the whole way down, and reads as one.
-    if species.is_snake() {
-        ribbed = ribbed.into_iter().step_by(2).collect();
-    }
-    while ribbed.len() < 3 {
-        let next = vertebrae.last().copied().unwrap_or(back) - 2.0 * t;
-        vertebrae.push(next);
-        ribbed.push(next);
-    }
-    for &z in &vertebrae {
-        bones.push(slab("vertebra", [0.0, 0.0, z], [t, t, z + t]));
-    }
-    // **The middle ribs are the tallest** -- a texel lower at either end of
-    // the cage where there is room -- because a row of equal hoops seen from
-    // the side is a crate, and a chest is a barrel.
-    let first = ribbed.iter().copied().fold(f32::MAX, f32::min);
-    let last = ribbed.iter().copied().fold(f32::MIN, f32::max);
-    let mut tallest = 0.0f32;
-    for &z in &ribbed {
-        let end = (z - first).abs() < 1e-3 || (z - last).abs() < 1e-3;
-        let r = if end && rise - t >= 5.0 * t { rise - t } else { rise };
-        tallest = tallest.max(r);
-        bones.push(slab("rib", [0.0, t, z], [t, r - t, z + t]));
-        bones.push(slab("rib arch", [0.0, r - t, z], [depth, r, z + t]));
-        bones.push(slab("rib", [depth - t, 0.0, z], [depth, r - t, z + t]));
-    }
-    let spine_front = vertebrae.iter().copied().fold(f32::MAX, f32::min);
-
-    // **The pelvis on its side**: a blade standing a gap clear of the spine
-    // and a plate lying beside it on the ground, over the loins. Lower than
-    // the ribcage and not as deep -- the silhouette that tells the hind end
-    // from the front at a glance.
-    let pelvis_rise = (0.75 * rise).round().max(3.0 * t);
-    let pelvis_depth = (0.7 * depth).round().max(4.0 * t);
-    let hip = pelvis_front + pelvis_length * 0.5;
-    bones.push(slab("pelvis", [2.0 * t, 0.0, pelvis_front], [3.0 * t, pelvis_rise, back]));
-    bones.push(slab("pelvis", [3.0 * t, 0.0, pelvis_front], [pelvis_depth, t, back]));
-
-    // **The legs: parallel pairs, out from the belly, flat on the ground**,
-    // forelegs leaning toward the skull and hind legs toward the tail. As
-    // long as the leg that shows plus the part of it inside the living body,
-    // and never shorter than three bones' thickness a bone.
-    let reach = |leg: &Part| leg.size[1].max(leg.size[2]) + 0.35 * height;
-    let pair = |bones: &mut Vec<Part>, names: (&'static str, &'static str), belly: f32, z: f32, leg: &Part, turns: (f32, f32)| {
-        let spacing = t * 1.5 + JOINT;
-        let (sin, cos) = turns.0.sin_cos();
-        let x = belly + JOINT + sin.abs() * (spacing + t) * 0.5;
-        for side in [-0.5f32, 0.5] {
-            lay_limb(bones, names, [x + sin * side * spacing, z + cos * side * spacing], reach(leg), t, turns);
-        }
-    };
-    let foreleg = living.iter().find(|part| part.name.starts_with("foreleg"));
-    let hind_leg = living
-        .iter()
-        .find(|part| part.name.starts_with("hind leg") || part.name.starts_with("haunch") || part.name.starts_with("leg "));
-    match foreleg {
-        Some(leg) => pair(&mut bones, ("upper foreleg", "lower foreleg"), depth, leg.at[2], leg, FORELEG_TURNS),
-        // **The bird's forelimbs are its wings.** On its side, the upper wing
-        // lies folded along the flank it is on, on the tops of the ribs, and
-        // the lower one -- pinned under the body -- lies half open on the
-        // ground behind its back. (A snake has neither: see `trunk_of`.)
-        None if !species.is_snake() => {
-            let arm = (length * 0.35).round().max(3.0 * t);
-            let hand = (length * 0.4).round().max(3.0 * t);
-            bones.push(slab("upper wing", [t, tallest, first], [2.0 * t, tallest + t, first + arm]));
-            bones.push(slab("lower wing", [t, tallest, first + arm + t], [2.0 * t, tallest + t, first + arm + t + hand]));
-            let behind = 2.0 * t + OPEN_WING_TURNS.0.sin().abs() * t * 0.5;
-            lay_limb(&mut bones, ("upper wing", "lower wing"), [-behind, first], length * 0.8, t, OPEN_WING_TURNS);
-        }
-        None => {}
-    }
-    if let Some(leg) = hind_leg {
-        pair(&mut bones, ("upper hind leg", "lower hind leg"), pelvis_depth.max(depth), hip, leg, HIND_LEG_TURNS);
-    }
-
-    // **The tail**, if the animal has one: vertebrae on along the line of
-    // the spine, as many as the living tail is long.
-    if let Some(tail) = named("tail") {
-        let count = ((tail.size[2] * 1.2 / (2.0 * t)).round() as usize).clamp(1, 4);
-        for i in 0..count {
-            let z = back + t + 2.0 * t * i as f32;
-            bones.push(slab("tail", [0.0, 0.0, z], [t, t, z + t]));
-        }
-    }
-
-    // **The neck**: vertebrae on forward along the line of the spine to the
-    // back of the skull -- as long as the living neck where there is one.
-    let neck_length = named("neck").map_or(t, |neck| neck.size[1].max(neck.size[2]) * 0.6);
-    let necks = ((neck_length / (2.0 * t)).round() as usize).clamp(1, 4);
-    for i in 1..=necks {
-        let z = spine_front - 2.0 * t * i as f32;
-        bones.push(slab("neck", [0.0, 0.0, z], [t, t, z + t]));
-    }
-    let skull_back = spine_front - 2.0 * t * necks as f32 - t;
-
-    // **The skull on its side**, crown toward the back and jaw toward the
-    // belly, as the head lay: a cranium, the eye socket -- a brow and a
-    // cheekbone with daylight between, which is what makes it a skull and
-    // not a head -- a narrower snout in front, and the lower jaw a gap off
-    // it, the mouth open.
-    let [head_width, head_height, head_length] = head.size;
-    let cx = (head_height - 2.0).round().max(3.0 * t);
-    let cy = (head_width * 0.5).floor().max(t);
-    let cl = (0.45 * head_length).round().max(2.0 * t);
-    let snout_length = muzzle.size[2].round().max(t);
-    let c0 = (-(cx - t) * 0.5).floor();
-    let socket_front = skull_back - cl - t;
-    let snout_front = socket_front - snout_length;
-    bones.push(slab("skull", [c0, 0.0, skull_back - cl], [c0 + cx, cy, skull_back]));
-    bones.push(slab("skull", [c0, 0.0, socket_front], [c0 + t, cy, skull_back - cl]));
-    bones.push(slab("skull", [c0 + cx - t, 0.0, socket_front], [c0 + cx, cy, skull_back - cl]));
-    let snout_top = (cy - t).max(t);
-    bones.push(slab("snout", [c0 + t, 0.0, snout_front], [c0 + cx - t, snout_top, socket_front]));
-    // Under the snout and no further back: a jaw run under the socket on a
-    // grouse's skull three texels long is a skull as solid as the head.
-    let jaw_back = socket_front;
-    bones.push(slab("jaw", [c0 + cx + t, 0.0, snout_front], [c0 + cx + 2.0 * t, t, jaw_back]));
-    if muzzle.name == "beak" {
-        // A beak comes to a point: a thinner bone out of the end of the snout.
-        let tip = (0.3 * (skull_back - snout_front)).round().max(t);
-        bones.push(slab("beak", [c0 + t, 0.0, snout_front - tip], [c0 + 2.0 * t, t, snout_front]));
-    }
-
-    // **What a species is known by, where it was bone already**: antlers and
-    // horn cores out of the crown, tusks up off the snout -- the living sizes,
-    // turned the way the head lay, one side stacked over the other with a
-    // gap, since on its side one of the pair is under the other.
-    let cranium_mid = (skull_back - cl * 0.5).round();
-    for (k, beam) in living.iter().filter(|part| part.skin == Skin::Antler && part.name.ends_with("beam")).enumerate() {
-        let [bw, bh, bd] = beam.size;
-        let y0 = k as f32 * (bw + t);
-        bones.push(slab("antler", [c0 - bh, y0, cranium_mid - bd], [c0, y0 + bw, cranium_mid]));
-        let side = beam.at[0].signum();
-        if let Some(tine) = living
-            .iter()
-            .find(|part| part.skin == Skin::Antler && part.name.ends_with("tine") && part.at[0].signum() == side)
-        {
-            let [tw, th, tl] = tine.size;
-            bones.push(slab("antler", [c0 - bh - th, y0, cranium_mid - tl], [c0 - bh, y0 + tw.min(bw), cranium_mid]));
-        }
-    }
-    for (k, horn) in living.iter().filter(|part| part.skin == Skin::Horn && !part.name.ends_with("tip")).enumerate() {
-        let [hw, hh, hd] = horn.size;
-        let core = (hh * 0.8).round().max(t);
-        let y0 = k as f32 * (hw + t);
-        bones.push(slab("horn", [c0 - core, y0, cranium_mid - hd], [c0, y0 + hw, cranium_mid]));
-    }
-    for (k, tusk) in living.iter().filter(|part| part.skin == Skin::Tusk).enumerate() {
-        let rise = tusk.size[1].round().max(t);
-        let z = snout_front + 2.0 * t * k as f32;
-        bones.push(slab("tusk", [c0 + t, snout_top, z], [c0 + t + t, snout_top + rise, z + t]));
-    }
-
-    bones.into_iter().map(on_the_texel_grid).collect()
-}
-
-/// The trunk a skeleton is measured from: the part called the body -- and,
+/// The trunk a skeleton was measured from, and the tests still measure the
+/// shipped skeletons against: the part called the body -- and,
 /// for a snake, which has no one part that is its body, the whole run of its
 /// lengths from the back of the head to the root of the tail, as one box.
 ///
@@ -2629,6 +2124,7 @@ pub fn skeleton_parts(species: Species) -> Vec<Part> {
 /// the pelvis -- a python has one, two spurs beside its vent, and it lies
 /// where every animal's does -- and the skull at the front. So the snake is
 /// not a second builder; it is the one builder, given the trunk a snake has.
+#[cfg(test)]
 pub(crate) fn trunk_of(species: Species, living: &[Part]) -> Part {
     if species.is_snake() {
         let lengths: Vec<&Part> = living.iter().filter(|part| part.name.starts_with("length ")).collect();
@@ -2643,39 +2139,6 @@ pub(crate) fn trunk_of(species: Species, living: &[Part]) -> Part {
         };
     }
     *living.iter().find(|part| part.name == "body").expect("every animal has a body")
-}
-
-/// A bone laid on the texel grid: its faces on whole sixteenths and none of
-/// it thinner than one (`logic::voxel_grid`).
-///
-/// **The skeleton is measured from the living animal and then made of
-/// voxels**, not measured in voxels: its proportions -- a rib a tenth of the
-/// chest, a pelvis a fifth of the body -- are fractions of the living boxes,
-/// and those are the numbers worth keeping. Rounding each bone's faces to
-/// the nearest texel at the end keeps them, and gives every bone the size and
-/// place a voxel can have: a hare's ribs, three tenths of a sixteenth thick
-/// as they were measured, are one texel, the thinnest thing on the screen.
-///
-/// A bone turned off the body's axes (a leg lying angled out from the belly)
-/// keeps its place and has its sizes rounded: it is a box turned whole, and
-/// its sixteenths run along its own edges (`voxel_grid`'s turned faces).
-fn on_the_texel_grid(part: Part) -> Part {
-    if part.turn != 0.0 {
-        return Part { size: part.size.map(|s| s.round().max(1.0)), ..part };
-    }
-    let mut at = part.at;
-    let mut size = part.size;
-    for axis in 0..3 {
-        let mut lo = (part.at[axis] - part.size[axis] * 0.5).round();
-        let mut hi = (part.at[axis] + part.size[axis] * 0.5).round();
-        if hi - lo < 1.0 {
-            lo = part.at[axis].floor();
-            hi = lo + 1.0;
-        }
-        at[axis] = (lo + hi) * 0.5;
-        size[axis] = hi - lo;
-    }
-    Part { at, size, ..part }
 }
 
 /// Which way a carcass lies, from the cell it lies in.

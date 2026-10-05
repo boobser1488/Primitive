@@ -221,6 +221,135 @@
 //!
 //! - **tail**: The dock, and strands of three lengths falling from it.
 //!
+//! ## animals/horse_stallion.bbmodel
+//!
+//! The wild herd's stallion: the mare, box for box, heavier where a stallion
+//! is heavier -- a crest of neck a texel wider each side and a mane half again
+//! as thick and standing higher. At forty blocks what a player picks out is
+//! the outline, so the difference is a shape and not a darker picture.
+//!
+//! It was the mare's model grown in code until October 2026 and was written
+//! out from that arithmetic, so it is drawn exactly as it was. A twin file is
+//! what that was rejected for -- the mare's legs moved and the stallion's
+//! not -- and `a_stallion_is_the_mare_with_a_heavier_neck_and_mane` is what
+//! stands in for the arithmetic now.
+//!
+//! - **neck**: A texel wider each side, which puts it a texel outside the
+//!   head's sides rather than in their plane, and as wide as the barrel; so
+//!   it stops a texel short of where the barrel begins, or its sides would
+//!   lie in the flanks' planes.
+//!
+//! - **mane**: Two texels wider and a texel taller, grown upward only: its
+//!   foot stays in the crest.
+//!
+//! - **mane fall**: The falls hang a texel further out, the same size.
+//!   Grown like the crest they stood inside the heavier neck with its planes,
+//!   and a wild stallion's neck flickered where the mane hangs.
+//!
+//! - **chest**: Inside the stallion's neck whole: a texel shorter, so its
+//!   back is not in the shortened neck's.
+//!
+//! ## animals/horse_tack.bbmodel
+//!
+//! Everything a horse wears, in its own frame: the saddle on the barrel's top
+//! with its centre over the middle of the horse, because the middle is where
+//! the server puts the rider (`horse::RIDER_LIFT`). Laid in code on the
+//! horse's own boxes until October 2026 and written out from that, so a
+//! horse reshaped in Blockbench no longer carries its saddle along by itself
+//! (`the_tack_lies_on_the_horse_it_was_laid_on`).
+//!
+//! **Every strap a whole number of texels, a texel proud of what it lies
+//! on.** It was laid in fifths and quarters of a sixteenth, which kept faces
+//! out of each other's planes and drew a sliver of a texel along every edge.
+//! On the grid a strap either stands a texel off what it covers or meets it
+//! face to face, the two faces pointing opposite ways.
+//!
+//! - **pad**: The pale fleece under the saddle, showing at the edges: without
+//!   it a leather saddle on a bay horse is brown on brown. It stops at the
+//!   croup's front, which stands a texel over the back -- laid against the
+//!   body alone its top lay in the croup's, two pictures on one plane, the
+//!   flicker a rider saw on the saddle's back edge.
+//!
+//! - **seat**: With a pommel before it and a higher cantle behind: the three
+//!   boxes that make a saddle rather than a blanket.
+//!
+//! - **girth**: Round the barrel behind the forelegs, and under the belly's
+//!   box, not in its underside.
+//!
+//! - **stirrup**: Two pairs. In `saddle unridden` the irons hang against the
+//!   horse's side: an empty saddle with its irons down is a horse waiting for
+//!   somebody. In `saddle ridden` each is under a boot, where the rider's own
+//!   model says the sole is (`player_model::rider_foot`), to the nearest
+//!   texel.
+//!
+//! - **bag**: Behind the saddle, over the loins, where a pack animal carries
+//!   its load and a rider's legs are not; hung against the hip and not
+//!   through it -- inside the hip it shared its front, top and underside with
+//!   the hip's, and the hip and the leather fought over all three.
+//!
+//! - **bag strap**: Over the croup, a texel proud of it rather than inside it.
+//!
+//! - **noseband**: A band round the nose, a strap up each cheek and one over
+//!   the poll behind the ears: what reads as "somebody's horse" across a
+//!   field, the halter's whole job. None of them in a plane of the head's own
+//!   boxes, which they were: each is a texel either side of a joint of the
+//!   head, so the faces it shares a place with point the other way.
+//!
+//! - **rein**: From the bit rings back along the neck to where a rider's
+//!   hands are. Two texels over the cheek strap and stopped at the chest: a
+//!   rein at the cheek strap's height was the cheek strap for two texels of
+//!   its length, and ran a texel into the barrel and along the mane's fall.
+//!
+//! ## skeletons/deer.bbmodel
+//!
+//! What a carcass nobody came back for turns into, lying where the animal
+//! fell -- and every other file in `skeletons/` is built the same way, so
+//! this note is theirs too.
+//!
+//! **Bones, not the animal painted in bone.** The skeleton used to be cut
+//! out of the living boxes: the head shrunk and called a skull, the legs
+//! thinned, four planks down each flank for ribs. Shrinking a head does not
+//! make a skull; it makes a smaller head. So the living model was measured --
+//! how wide, deep and long the body, how long the head, the legs, whether
+//! there are tusks or antlers or a tail -- and a skeleton built from those
+//! numbers out of bone-sized pieces, every bone a texel thick (two on an
+//! animal ten wide) and every gap a texel: the least daylight a voxel
+//! skeleton can show, and two boxes that do not touch cannot share a plane.
+//!
+//! **On its side, the way the carcass lay**: legs out to +x, the right flank
+//! to the sky, the skull toward -z -- the frame `fallen_pose` rolls the
+//! living model into, so a carcass that rots does not turn over as it goes.
+//! An earlier skeleton lay on its belly with its limbs splayed, and nothing
+//! four-legged dies spread-eagled; a skeleton built standing and rolled shows
+//! the edge of its ribcage and its legs stacked. So the bones are laid lying.
+//!
+//! **Files since October 2026, written out once from the code that measured
+//! the living models.** What that cost is the derivation: a deer made bigger
+//! in Blockbench keeps a skeleton of the old deer until this file is moved
+//! with it. What it bought is a skeleton somebody can change in Blockbench.
+//!
+//! - **vertebra**: Separate, along the ground on the back side, the spinous
+//!   process away from the belly.
+//!
+//! - **rib**: A post up from the spine and a post down to the ground at the
+//!   breastbone, the middle ribs the tallest so the cage is a barrel and not a
+//!   crate, with daylight between one rib and the next.
+//!
+//! - **rib arch**: Over the upper flank, joining a rib's two posts.
+//!
+//! - **pelvis**: A plate over the loins on a post beside the spine.
+//!
+//! - **upper foreleg**: Legs lie in parallel pairs, flat and out from the
+//!   belly -- forelegs forward, hind legs back, by about a sixth of a right
+//!   angle, the only boxes in any model turned (about the vertical): square
+//!   to the body is a table's legs. The lower bone turns a quarter-radian
+//!   further, the bend at the knee, and the knee is a gap that grows with the
+//!   bend, or the two boxes cross at the inside corner.
+//!
+//! - **skull**: Built upright and lying as the body does, its socket open to
+//!   the sky between brow and cheekbone, a narrower snout before it and the
+//!   jaw open under it; antlers where they grew.
+//!
 //! ## animals/antelope.bbmodel
 //!
 //! The antelope: an impala, slender, pale-bellied, with lyre horns.

@@ -17,6 +17,13 @@ fn prop_mesh(boxes: &[PropBox], loaded: bool) -> Vec<Vertex> {
     v
 }
 
+fn bones_mesh(bones: &[Part], species: Species) -> Vec<Vertex> {
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    crate::logic::animal_model::bones_of(bones, species, glam::Vec3::new(3.0, 60.0, -2.0), 0.7, &layers, (15, 0), &mut v, &mut i);
+    v
+}
+
 fn bytes(v: &[Vertex]) -> &[u8] {
     bytemuck::cast_slice(v)
 }
@@ -35,7 +42,7 @@ fn same_animal(a: &[Part], b: &[Part], species: Species) -> bool {
 fn every_file_in_assets_models_is_built_in_and_every_built_in_model_reads() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/models");
     let mut on_disk = Vec::new();
-    for folder in ["animals", "furniture", "misc", "workstations"] {
+    for folder in ["animals", "skeletons", "furniture", "misc", "workstations"] {
         for entry in std::fs::read_dir(root.join(folder)).expect("the folder is there") {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|e| e == "bbmodel") {
@@ -56,7 +63,9 @@ fn every_file_in_assets_models_is_built_in_and_every_built_in_model_reads() {
     let library = Library::read(None);
     for &species in Species::ALL {
         assert!(!library.animal(species).is_empty(), "{species:?} has no model");
+        assert!(!library.skeletons[species as usize].is_empty(), "{species:?} has no skeleton");
     }
+    assert!(!library.stallion.is_empty() && !library.tack.is_empty());
     for prop in Prop::ALL {
         assert!(!library.prop(prop).is_empty(), "{prop:?} has no model");
     }
@@ -74,7 +83,20 @@ fn a_model_read_back_from_its_file_is_the_model_that_was_written() {
         assert!(same_animal(model, &read, species), "{species:?} changed on the way through its file");
         let names: Vec<&str> = read.iter().map(|p| p.name).collect();
         assert_eq!(names, model.iter().map(|p| p.name).collect::<Vec<_>>());
+
+        // A skeleton, whose legs lie turned (`Part::turn`): what is written
+        // reads back as what was drawn, to the bit.
+        let bones = skeleton(species);
+        let text = skeleton_project(species, bones, None).pretty();
+        let read = skeleton_bones(&Document::parse(&text).unwrap()).unwrap();
+        assert!(bytes(&bones_mesh(bones, species)) == bytes(&bones_mesh(&read, species)), "{species:?}'s skeleton");
     }
+    let text = stallion_project(stallion(), None).pretty();
+    let read = species_parts(&Document::parse(&text).unwrap(), Species::Horse).unwrap();
+    assert!(same_animal(stallion(), &read, Species::Horse), "the stallion changed on the way through its file");
+    let text = tack_project(tack(), animal(Species::Horse)).pretty();
+    let read = tack_boxes(&Document::parse(&text).unwrap()).unwrap();
+    assert_eq!(format!("{read:?}"), format!("{:?}", tack()), "the tack changed on the way through its file");
     for p in Prop::ALL {
         let model = prop(p);
         let text = prop_project(p, model).pretty();
@@ -177,4 +199,76 @@ fn a_blockbench_five_file_keeps_its_groups_out_of_the_outliner_and_still_moves()
     let parts = animal_parts(&Document::parse(five).unwrap()).unwrap();
     assert_eq!(parts[0].gait, Gait::LegBack);
     assert_eq!(parts[0].at, [0.5, 0.0, 0.5], "the root's origin was not taken as the centre");
+}
+
+/// **The bones the code moves an animal by are in every file**, by the
+/// names `required_groups` gives -- and the stallion's are the horse's.
+#[test]
+fn every_animal_file_keeps_the_groups_the_game_moves_it_by() {
+    for &species in Species::ALL {
+        let text = crate::embedded::model(&animal_file(species)).unwrap();
+        if let Err(e) = species_parts(&Document::parse(text).unwrap(), species) {
+            panic!("{}: {e}", animal_file(species));
+        }
+    }
+    let text = crate::embedded::model(STALLION_FILE).unwrap();
+    species_parts(&Document::parse(text).unwrap(), Species::Horse).unwrap();
+}
+
+/// A deer whose hind legs were dragged out of their group in Blockbench
+/// is a deer that walks on two: refused, and the reason names the group.
+#[test]
+fn a_file_that_lost_a_bone_is_refused_by_name() {
+    let deer = crate::embedded::model("animals/deer.bbmodel").unwrap().replace("\"leg_back\"", "\"hind\"");
+    let error = species_parts(&Document::parse(&deer).unwrap(), Species::Deer).unwrap_err();
+    assert!(error.contains("\"leg_back\"") && error.contains("README"), "{error}");
+    let dir = std::env::temp_dir().join(format!("primitive-models-bone-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("animals")).unwrap();
+    std::fs::write(dir.join("animals/deer.bbmodel"), &deer).unwrap();
+    let library = Library::read(Some(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(same_animal(animal(Species::Deer), library.animal(Species::Deer), Species::Deer));
+}
+
+/// **The stallion is the mare with a heavier neck and mane**, box for box:
+/// the same names in the same order, and every box but the neck, the
+/// chest, the mane and the forelock exactly where the mare has it -- so a
+/// mare whose legs are moved in Blockbench and a stallion whose legs are
+/// not goes red here rather than in a herd.
+#[test]
+fn a_stallion_is_the_mare_with_a_heavier_neck_and_mane() {
+    let (mare, stallion) = (animal(Species::Horse), stallion());
+    let names = |model: &[Part]| model.iter().map(|p| p.name).collect::<Vec<_>>();
+    assert_eq!(names(mare), names(stallion));
+    for (m, s) in mare.iter().zip(stallion) {
+        let heavier = m.name.starts_with("mane") || m.name.starts_with("neck") || m.name == "forelock" || m.name == "chest";
+        if !heavier {
+            assert_eq!(format!("{m:?}"), format!("{s:?}"), "the stallion's {} is not the mare's", m.name);
+        }
+    }
+}
+
+/// **The tack lies on the horse it was laid on.** It was laid in code on
+/// the horse's own boxes and is a file now (`animal_model::append_tack`),
+/// so a horse reshaped in Blockbench no longer carries it along: this is
+/// what says the two have come apart. The pad sits on the back with its
+/// top a texel over it, the seat on the pad, and a ridden stirrup under
+/// the rider's boot (`player_model::rider_foot`), to the nearest texel.
+#[test]
+fn the_tack_lies_on_the_horse_it_was_laid_on() {
+    use crate::logic::animal_model::SCALE;
+    let horse = animal(Species::Horse);
+    let body = horse.iter().find(|p| p.name == "body").expect("a horse has a body");
+    let back = body.at[1] + body.size[1] * 0.5;
+    let strap = |name: &str| tack().iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no {name} in the tack"));
+    assert_eq!(strap("pad").to[1], back + 1.0, "the pad is not on the horse's back");
+    assert_eq!(strap("seat").from[1], back + 1.0, "the seat is not on the pad");
+    let sole = crate::logic::player_model::rider_foot() / SCALE;
+    let lift = (primitive_shared::horse::RIDER_LIFT - Species::Horse.height() * 0.5) / SCALE;
+    let iron = tack().iter().find(|s| s.name == "stirrup" && s.needs & primitive_shared::horse::TACK_RIDDEN != 0).unwrap();
+    let under = [(iron.from[0] + iron.to[0]) * 0.5, iron.to[1], (iron.from[2] + iron.to[2]) * 0.5];
+    let boot = [sole.x.abs(), sole.y + lift, sole.z];
+    for axis in 0..3 {
+        assert!((under[axis].abs() - boot[axis].abs()).abs() <= 1.0, "the ridden stirrup is not under the boot: {under:?} against {boot:?}");
+    }
 }

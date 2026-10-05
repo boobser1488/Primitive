@@ -261,7 +261,7 @@ pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
     // stand bare. The flicker a rider saw on the saddle's back edge and along
     // the reins was here -- the pad's top in the croup's plane, the bag strap
     // inside the croup, a rein laid exactly over a cheek strap -- and in a
-    // wild herd's stallion, whose heavier neck (`animal_model::stallion`)
+    // wild herd's stallion, whose heavier neck (`horse_stallion.bbmodel`)
     // took in its own mane. A stallion is wild (the server's `tack`), so it
     // is asked bare.
     {
