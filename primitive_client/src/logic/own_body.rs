@@ -57,7 +57,7 @@ const NOT_A_WALK: f64 = 60.0;
 const CHEST: f64 = 0.9;
 
 /// What one frame tells the body.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Moment<'a> {
     /// Where the physics has the feet, and where the eye is drawn from.
     pub feet: DVec3,
@@ -71,7 +71,22 @@ pub struct Moment<'a> {
     pub own: Option<&'a PlayerState>,
     /// The horse under them as this client predicts it, if any: its yaw.
     pub horse_yaw: Option<f32>,
+    /// **The world under the feet**: the top of the highest floor in a box,
+    /// min and max corners (`physics::ground_under`), or nothing where
+    /// nobody can say -- a test, a photograph of open grass.
+    pub ground: Option<&'a dyn Fn(DVec3, DVec3) -> Option<f64>>,
+    /// Looking about without turning (`logic::free_look`), and the way the
+    /// keys steer meanwhile: the body turns to that, not to the look.
+    pub free_look: Option<f32>,
 }
+
+/// How far the first-person chest bows from the hips looking straight
+/// down, in radians.
+const BOW: f32 = 0.35;
+
+/// How far round a sole the ground is looked for, in blocks: half a foot's
+/// length, so a foot half over the edge of a slab still stands on it.
+const SOLE: f64 = 2.0 / 16.0;
 
 /// The body's clocks, and the moment they were last stepped to.
 #[derive(Debug, Default)]
@@ -86,6 +101,9 @@ pub struct OwnBody {
     eye: DVec3,
     look_yaw: f32,
     pitch: f32,
+    /// Where the soles were drawn last frame, right then left, in the world:
+    /// where the ground under each foot is looked for this one.
+    soles: Option<[DVec3; 2]>,
 }
 
 /// The setting, or what `PRIMITIVE_FIRST_PERSON_BODY` (`0` or `1`) says
@@ -168,9 +186,26 @@ impl OwnBody {
             // drawn by (`RemotePlayer::follow`): down at work at the feet.
             crouch: own.gesture.digging && moment.pitch < -0.95,
             skin: own.skin,
+            ground: self.ground_under_soles(moment, own.posture),
+            free_look: moment.free_look.is_some() && facing.is_none(),
+            steer: moment.free_look,
         };
         self.animator.step(dt, &drive);
         self.rig = self.animator.shown(dt);
+        if own.posture == Posture::Standing {
+            // **The chest bowed into a look down**, as a person's is, for
+            // this eye only. With the feet kept on the collider
+            // (`player_model::FEET_IN_COLLIDER`) the chest's front is
+            // straight under the eye and covers the boots exactly -- a boot
+            // is no longer than the chest is deep, where a person's toes are
+            // a hand in front of theirs. Bowed, the chest's front faces the
+            // ground and its open top (`append_first_person`) is all the eye
+            // could see of it, so the legs and the boots are in the view.
+            // Leant back instead -- the first try -- the front faced the sky
+            // and was a grey plate across a third of the picture.
+            let down = ((-moment.pitch - 0.5) / 0.9).clamp(0.0, 1.0);
+            self.rig.lean += BOW * down * down * (3.0 - 2.0 * down);
+        }
         let mut pose = Pose {
             outfit: own.outfit,
             posture: own.posture,
@@ -187,6 +222,39 @@ impl OwnBody {
         self.eye = moment.eye;
         self.look_yaw = moment.look_yaw;
         self.pitch = moment.pitch;
+        self.soles = self.pose.as_ref().map(|pose| {
+            let eye = moment.eye.as_vec3();
+            let at = crate::logic::player_model::first_person_feet(
+                pose,
+                &self.rig,
+                Vec3::ZERO,
+                eye - moment.feet.as_vec3(),
+                moment.look_yaw,
+                moment.pitch,
+            );
+            crate::logic::player_model::soles(pose, &self.rig, at).map(|sole| moment.feet + sole.as_dvec3())
+        });
+    }
+
+    /// **The ground under each foot**, in model units over the floor the
+    /// collider stands on, for `Pose::ground`: looked for round where each
+    /// sole was drawn last frame, from a half block over the collider's floor
+    /// to a half block under it. Nothing there -- the foot is over a ledge,
+    /// or nobody handed over a world -- is nought, the collider's own floor:
+    /// a body on the edge of a drop stands on the edge.
+    fn ground_under_soles(&self, moment: &Moment, posture: Posture) -> [f32; 2] {
+        let (Some(ground), Some(soles)) = (moment.ground, self.soles) else {
+            return [0.0; 2];
+        };
+        if !moment.on_ground || posture != Posture::Standing {
+            return [0.0; 2];
+        }
+        let reach = f64::from(crate::logic::player_pose::GROUND_REACH) / 16.0;
+        soles.map(|sole| {
+            let low = DVec3::new(sole.x - SOLE, moment.feet.y - reach, sole.z - SOLE);
+            let high = DVec3::new(sole.x + SOLE, moment.feet.y + reach, sole.z + SOLE);
+            ground(low, high).map_or(0.0, |top| ((top - moment.feet.y) * 16.0) as f32)
+        })
     }
 
     /// The pose last stepped to, if there is a body to draw: what the tests
@@ -250,6 +318,7 @@ mod tests {
             arms: 0,
             moved_at: 0,
             skin: 2,
+            free_look: false,
         }
     }
 
@@ -275,7 +344,7 @@ mod tests {
         for _ in 0..30 {
             body.step(
                 FRAME,
-                &Moment { feet: FEET, eye, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: Some(0.4) },
+                &Moment { feet: FEET, eye, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: Some(0.4), ground: None, free_look: None },
             );
         }
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -305,9 +374,9 @@ mod tests {
             assert!(!bare.is_empty(), "{posture:?}: no body drawn at all");
             assert_eq!(bare.len(), capped.len(), "{posture:?}: a helmet put something on the first-person body");
             // Five boxes of twenty-four corners: a torso and four halves of
-            // legs -- less the open top of a seated chest
+            // legs -- less the open top of a chest on a seat or on its feet
             // (`player_model::append_first_person`).
-            let open = if matches!(posture, Posture::Sitting | Posture::Mounted) { 4 } else { 0 };
+            let open = if matches!(posture, Posture::Sitting | Posture::Mounted | Posture::Standing) { 4 } else { 0 };
             assert_eq!(bare.len(), 5 * 24 - open, "{posture:?}: the body is not the torso and the legs");
         }
     }
@@ -362,19 +431,97 @@ mod tests {
     }
 
     #[test]
-    fn looking_straight_down_the_boots_are_near_the_middle_and_the_belly_below_them() {
+    fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
         let (_, vertices, eye) = settled(Posture::Standing, Outfit::BARE, 0.0, -std::f32::consts::FRAC_PI_2);
         let eye = eye.as_vec3();
         // Degrees behind the plumb line, toward the bottom of the view.
         let behind = |v: &Vec3| ((eye.x - v.x).atan2(eye.y - v.y)).to_degrees();
-        let soles: Vec<f32> = vertices.iter().filter(|v| v.y < FEET.y as f32 + 0.01).map(behind).collect();
-        let nearest = soles.iter().copied().fold(f32::MAX, f32::min);
-        assert!((3.0..15.0).contains(&nearest), "the boots are {nearest} degrees from the middle of a look straight down");
+        let soles: Vec<Vec3> = vertices.iter().copied().filter(|v| v.y < FEET.y as f32 + 0.01).collect();
+        let nearest = soles.iter().map(behind).fold(f32::MAX, f32::min);
+        assert!((0.0..15.0).contains(&nearest), "the boots are {nearest} degrees from the middle of a look straight down");
+        // **...and every sole over what the collider stands on**: the body
+        // set back under a look straight down used to carry the boots a third
+        // of a block off the collider, onto ground it was not on.
+        let half = primitive_shared::geometry::PLAYER_HALF_WIDTH + 1e-4;
+        for sole in &soles {
+            let off = *sole - FEET.as_vec3();
+            assert!(off.x.abs() <= half && off.z.abs() <= half, "a boot stands at {off} from the collider's middle");
+        }
         // The front of the body all in front of the eye's plumb line... and
         // inside half the default view (thirty-five degrees) for the belly.
         let belly = vertices.iter().filter(|v| (eye.y - v.y) > 0.5 && (eye.y - v.y) < 0.9).map(behind).fold(f32::MAX, f32::min);
         assert!(belly < 35.0, "the belly is {belly} degrees down a look straight down, out of the view");
-        assert!(vertices.iter().all(|v| behind(v) > 0.0), "a corner of the body is ahead of the eye looking straight down");
+        // The legs, under the hips, behind it: the chest bows over them, its
+        // front turned to the ground and its top open, so nothing of it is
+        // drawn to the eye (`BOW`).
+        let mut legs = vertices.iter().filter(|v| v.y < FEET.y as f32 + 0.75);
+        assert!(legs.all(|v| behind(v) > 0.0), "a leg is ahead of the eye looking straight down");
+    }
+
+    /// **Each boot on the ground under it**: the collider on the edge of a
+    /// slab, one boot over the slab and the other over the grass half a
+    /// block below -- and each sole is drawn on its own floor, not both on
+    /// the slab's top with one standing on air.
+    #[test]
+    fn across_a_slab_s_edge_each_boot_stands_on_the_ground_under_it() {
+        let own = me(Posture::Standing, Outfit::BARE);
+        let eye = eye_over(Posture::Standing, FEET, 0.0);
+        // A slab under everything on the -z side of the collider's middle,
+        // its top where the collider stands; grass half a block lower beyond.
+        let ground = |low: DVec3, high: DVec3| {
+            let top = if (low.z + high.z) * 0.5 < FEET.z { FEET.y } else { FEET.y - 0.5 };
+            (top >= low.y && top <= high.y).then_some(top)
+        };
+        let mut body = OwnBody::new();
+        for _ in 0..60 {
+            body.step(
+                FRAME,
+                &Moment {
+                    feet: FEET,
+                    eye,
+                    look_yaw: 0.0,
+                    pitch: -1.2,
+                    on_ground: true,
+                    own: Some(&own),
+                    horse_yaw: None,
+                    ground: Some(&ground),
+                    free_look: None,
+                },
+            );
+        }
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+        let points: Vec<Vec3> = vertices.iter().map(|v| Vec3::from(v.position)).collect();
+        // Facing +x, the figure's left is -z: over the slab.
+        let lowest = |on_slab: bool| {
+            points
+                .iter()
+                .filter(|p| (p.z < FEET.z as f32) == on_slab && (p.z - FEET.z as f32).abs() > 0.06)
+                .map(|p| p.y)
+                .fold(f32::MAX, f32::min)
+        };
+        let (slab, grass) = (lowest(true), lowest(false));
+        assert!((slab - FEET.y as f32).abs() < 0.1, "the boot over the slab is at {slab}, the slab at {}", FEET.y);
+        assert!((grass - (FEET.y as f32 - 0.5)).abs() < 0.1, "the boot over the grass is at {grass}, the grass at {}", FEET.y - 0.5);
+    }
+
+    /// **Two legs under the eye, not one box**: a sixteenth of daylight
+    /// between them (`player_model::PARTS`), so a look down finds two legs.
+    #[test]
+    fn looking_down_the_two_legs_stand_apart_with_daylight_between_them() {
+        let (_, vertices, _) = settled(Posture::Standing, Outfit::BARE, 0.0, -1.2);
+        // Facing +x: across the body is z. The shins, below the knee.
+        let shins: Vec<Vec3> = vertices.into_iter().filter(|v| v.y < FEET.y as f32 + 0.3).collect();
+        let middle = shins.iter().map(|v| v.z).sum::<f32>() / shins.len() as f32;
+        let inner = |right: bool| {
+            shins
+                .iter()
+                .filter(|v| (v.z > middle) == right)
+                .map(|v| (v.z - middle).abs())
+                .fold(f32::MAX, f32::min)
+        };
+        let gap = inner(true) + inner(false);
+        assert!(gap > 0.05, "the legs are {gap} apart under the eye: one rectangle");
     }
 
     #[test]
@@ -396,7 +543,7 @@ mod tests {
         let mut feet = FEET;
         let step = |body: &mut OwnBody, feet: DVec3, look_yaw: f32| {
             let eye = eye_over(Posture::Standing, feet, 0.0);
-            body.step(FRAME, &Moment { feet, eye, look_yaw, pitch: 0.0, on_ground: true, own: Some(&own), horse_yaw: None });
+            body.step(FRAME, &Moment { feet, eye, look_yaw, pitch: 0.0, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, free_look: None });
         };
         step(&mut body, feet, 0.0);
         // A look turned a right angle: the body lags it, and then follows.
@@ -428,7 +575,7 @@ mod tests {
         let mut body = OwnBody::new();
         body.step(
             FRAME,
-            &Moment { feet: FEET, eye: FEET, look_yaw: -2.0, pitch: 0.0, on_ground: true, own: Some(&sleeper), horse_yaw: None },
+            &Moment { feet: FEET, eye: FEET, look_yaw: -2.0, pitch: 0.0, on_ground: true, own: Some(&sleeper), horse_yaw: None, ground: None, free_look: None },
         );
         assert!((body.pose().expect("a sleeper").yaw - (1.0 + PI)).abs() < 1e-5, "the sleeper turned with the eye");
     }
@@ -440,7 +587,7 @@ mod tests {
         let eye = eye_over(Posture::Standing, FEET, 0.0);
         let mut body = OwnBody::new();
         for _ in 0..60 {
-            body.step(FRAME, &Moment { feet: FEET, eye, look_yaw: 0.0, pitch: -1.3, on_ground: true, own: Some(&own), horse_yaw: None });
+            body.step(FRAME, &Moment { feet: FEET, eye, look_yaw: 0.0, pitch: -1.3, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, free_look: None });
         }
         assert!(body.pose().expect("a body").crouch > 0.6, "digging at the feet did not crouch");
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -456,7 +603,7 @@ mod tests {
     #[test]
     fn there_is_no_body_before_the_server_says_whose_it_is_nor_while_it_lies_dead() {
         let mut body = OwnBody::new();
-        let moment = |own| Moment { feet: FEET, eye: FEET, look_yaw: 0.0, pitch: 0.0, on_ground: true, own, horse_yaw: None };
+        let moment = |own| Moment { feet: FEET, eye: FEET, look_yaw: 0.0, pitch: 0.0, on_ground: true, own, horse_yaw: None, ground: None, free_look: None };
         body.step(FRAME, &moment(None));
         assert!(body.pose().is_none());
         let dead = me(Posture::Fallen, Outfit::BARE);

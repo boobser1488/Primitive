@@ -425,6 +425,8 @@ pub struct RemotePlayer {
     /// How badly they are limping, and on which leg.
     pub limp: f32,
     pub limp_left: bool,
+    /// Looking about with the body held still (`PlayerState::free_look`).
+    pub free_look: bool,
     /// A shield up or a bow drawn, as the last snapshot said.
     pub arms: primitive_shared::protocol::Arms,
     /// Which skin they chose.
@@ -461,6 +463,7 @@ impl RemotePlayer {
             gesture: state.gesture,
             limp: f32::from(state.limp) / 255.0,
             limp_left: state.limp_left,
+            free_look: state.free_look,
             arms: primitive_shared::protocol::Arms::from_wire(state.arms),
             skin: state.skin,
             animator: Animator::new(),
@@ -522,6 +525,11 @@ impl RemotePlayer {
             // so this is the one crouch a watcher can be shown.
             crouch: self.gesture.digging && self.pitch < -0.95,
             skin: self.skin,
+            // Nobody measures the ground under another player's feet: they
+            // stand where their collider does.
+            ground: [0.0; 2],
+            free_look: self.free_look,
+            steer: None,
         };
         self.animator.step(dt, &drive);
         self.rig = self.animator.shown(dt);
@@ -755,6 +763,7 @@ impl RemotePlayers {
                     p.posture = state.posture;
                     p.limp = f32::from(state.limp) / 255.0;
                     p.limp_left = state.limp_left;
+                    p.free_look = state.free_look;
                     p.arms = primitive_shared::protocol::Arms::from_wire(state.arms);
                     p.skin = state.skin;
                     // A new one-off, from its beginning. Not on the first
@@ -893,6 +902,7 @@ impl RemotePlayers {
                 arms: 0,
                 moved_at: 0,
                 skin,
+                free_look: false,
             };
             let mut posed = RemotePlayer::new(&state, at.as_dvec3(), Some(format!("pose{index}")), now);
             posed.rig = crate::logic::player_pose::rig(&pose);
@@ -1199,7 +1209,7 @@ mod tests {
             gesture: primitive_shared::protocol::Gesture::default(),
             limp: 0,
             limp_left: false,
-            arms: 0, moved_at: 0, skin: 0,
+            arms: 0, moved_at: 0, skin: 0, free_look: false,
         }
     }
 

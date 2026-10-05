@@ -173,6 +173,17 @@ pub struct Part {
 /// deep, the whole figure twelve across against a collider nine and a half
 /// through: the overhang is the outer face of an arm.
 ///
+/// **The legs stand a sixteenth apart**, each half a sixteenth out from where
+/// it was: "сделай небольшое расстояние между ногами". Two legs flush, in one
+/// picture, read as one block from in front and as one rectangle from the
+/// eye above them ("ноги слиты в один прямоугольник"). Moved, not widened or
+/// redrawn: every box keeps its size and its net on the sheet, so a skin is
+/// worn exactly as it was painted -- off the texel grid across by half a
+/// sixteenth, which `voxel_grid` measures the legs on their own for.
+/// Weighed and turned down: a new figure with a gap of two and a wider chest
+/// (a new sheet; "верни старую"), and legs apart in the first person only
+/// (the owner asked for them apart for everybody).
+///
 /// **Parts meet flush, and that is safe here**: this pipeline culls back
 /// faces, and two boxes sharing a plane face opposite ways across it, so one
 /// of the pair is culled from any viewpoint. Where faces pointing the same
@@ -184,10 +195,10 @@ pub const PARTS: &[Part] = &[
     Part { name: "forearm right", at: [4.5, 13.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Fore(Side::Right), sheet: [20.0, 16.0], limb: ARM, band: (0.5, 1.0) },
     Part { name: "arm left", at: [-4.5, 18.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Upper(Side::Left), sheet: [20.0, 16.0], limb: ARM, band: (0.0, 0.5) },
     Part { name: "forearm left", at: [-4.5, 13.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Fore(Side::Left), sheet: [20.0, 16.0], limb: ARM, band: (0.5, 1.0) },
-    Part { name: "leg right", at: [1.5, 9.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Thigh(Side::Right), sheet: [34.0, 16.0], limb: LEG, band: (0.0, 0.5) },
-    Part { name: "shin right", at: [1.5, 3.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Shin(Side::Right), sheet: [34.0, 16.0], limb: LEG, band: (0.5, 1.0) },
-    Part { name: "leg left", at: [-1.5, 9.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Thigh(Side::Left), sheet: [34.0, 16.0], limb: LEG, band: (0.0, 0.5) },
-    Part { name: "shin left", at: [-1.5, 3.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Shin(Side::Left), sheet: [34.0, 16.0], limb: LEG, band: (0.5, 1.0) },
+    Part { name: "leg right", at: [2.0, 9.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Thigh(Side::Right), sheet: [34.0, 16.0], limb: LEG, band: (0.0, 0.5) },
+    Part { name: "shin right", at: [2.0, 3.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Shin(Side::Right), sheet: [34.0, 16.0], limb: LEG, band: (0.5, 1.0) },
+    Part { name: "leg left", at: [-2.0, 9.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Thigh(Side::Left), sheet: [34.0, 16.0], limb: LEG, band: (0.0, 0.5) },
+    Part { name: "shin left", at: [-2.0, 3.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Shin(Side::Left), sheet: [34.0, 16.0], limb: LEG, band: (0.5, 1.0) },
 ];
 
 /// An arm and a leg, whole: three across, ten and twelve long, four deep.
@@ -227,16 +238,16 @@ fn armpit(side: Side) -> Vec3 {
     Vec3::new(side.sign() * 3.0, 21.0, 0.0)
 }
 fn hip_edge(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 3.0, 12.0, 0.0)
+    Vec3::new(side.sign() * 3.5, 12.0, 0.0)
 }
 fn elbow(side: Side) -> Vec3 {
     Vec3::new(side.sign() * 4.5, 16.0, 2.0)
 }
 fn hip(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 1.5, 12.0, 0.0)
+    Vec3::new(side.sign() * 2.0, 12.0, 0.0)
 }
 fn knee(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 1.5, 6.0, -2.0)
+    Vec3::new(side.sign() * 2.0, 6.0, -2.0)
 }
 
 /// Which garment covers which band of which part, in units up from the feet.
@@ -381,7 +392,7 @@ impl Figure {
         let shin = |side: Side| {
             thigh(side)
                 * about(knee(side), Quat::from_rotation_x(-rig.knee[side.index()]))
-                * about(Vec3::new(side.sign() * 1.5, 6.0, 0.0), Quat::from_rotation_z(-side.sign() * rig.shin_in[side.index()]))
+                * about(Vec3::new(side.sign() * 2.0, 6.0, 0.0), Quat::from_rotation_z(-side.sign() * rig.shin_in[side.index()]))
         };
         let bones = std::array::from_fn(|i| match PARTS[i].bone {
             Bone::Torso => torso,
@@ -682,7 +693,34 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
     let want = eye - back;
     let top = drawn_corners(&figure, &pose.outfit).map(|corner| corner.y).fold(f32::MIN, f32::max);
     let lower = (top - (eye.y - FIRST_PERSON_CLEAR)).max(0.0);
-    feet + Vec3::new(want.x - neck.x, -lower, want.z - neck.z)
+    // **...but never off the collider.** The neck put under the eye looking
+    // straight down set the whole body back by most of half a block, and
+    // the feet went with it: a player standing against a wall saw their
+    // boots a third of a block from it, and at the edge of a slab one boot
+    // stood over the grass the collider was not on ("плохо стыкуются с
+    // коллизией и ландшафтом"). The feet go no further from the collider's
+    // middle than keeps a whole boot inside it; looking down past that, the
+    // chest comes into the bottom of the view, as a person's does.
+    // On the feet only: a swimmer or a crawler lies along the look, and its
+    // feet are nowhere near the floor the collider is on.
+    let shift = Vec3::new(want.x - neck.x, 0.0, want.z - neck.z);
+    let shift = if pose.posture == Posture::Standing { shift.clamp_length_max(FEET_IN_COLLIDER) } else { shift };
+    feet + shift - Vec3::Y * lower
+}
+
+/// How far the first-person body's feet may stand from the middle of the
+/// collider, in blocks: its half-width less half a boot's length, so the
+/// whole of each boot is over what the collider stands on.
+const FEET_IN_COLLIDER: f32 = primitive_shared::geometry::PLAYER_HALF_WIDTH - LEG[2] * 0.5 * SCALE;
+
+
+
+/// Where each sole's middle is, right then left, for a figure posed by `rig`
+/// with its feet at `feet`: where the ground under a foot is looked for
+/// (`own_body`).
+pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 2] {
+    let figure = Figure::new(pose, rig, feet);
+    [SHIN_RIGHT, SHIN_LEFT].map(|part| figure.place(part, Vec3::new(PARTS[part].at[0], 0.0, PARTS[part].at[2])))
 }
 
 /// Every corner of every box the first-person body draws, posed.
@@ -728,7 +766,14 @@ pub fn append_first_person(
     // (`seated`). The pack goes with the lid: the chest that hid it from
     // the eye is open, and the first pictures of a rider looking down were
     // the top of their own rucksack across the bottom of the view.
-    let open = seated(pose.posture);
+    //
+    // **On the feet too**, now the feet stay on the collider
+    // (`FEET_IN_COLLIDER`): the eye is then just ahead of the chest and a
+    // hand over it, and the chest's lid -- a plate of the tunic across the view --
+    // was a quarter of every look down, over the legs it was for. Open, the
+    // chest is what a person looking down sees of theirs: its front, going
+    // down to the belt.
+    let open = seated(pose.posture) || pose.posture == Posture::Standing;
     let keep = |part: usize, face: usize| match part {
         TORSO if open => face != 0,
         PACK => !open,

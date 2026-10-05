@@ -52,6 +52,7 @@ fn somebody(id: u64, at: Vec3, yaw: f32, holding: BlockId, skin: u8) -> PlayerSt
         arms: 0,
         moved_at: 0,
         skin,
+        free_look: false,
     }
 }
 

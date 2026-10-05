@@ -31,7 +31,7 @@ use crate::net::remote_players::RemotePlayers;
 use crate::settings::ClientSettings;
 use crate::ui::debug::DebugStats;
 use crate::ui::{self, chat, chest_screen, death, input, inventory_screen, keybinds, station_screen};
-use crate::{tiredness_speed, wish_direction, PHYSICS_STEP};
+use crate::{steering_axes, tiredness_speed, wish_direction, PHYSICS_STEP};
 use primitive_shared::protocol::ClientMessage;
 
 /// One frame of the body, and whether the player is *actually* running.
@@ -62,6 +62,10 @@ pub fn step(
     journal: &ui::journal::Journal,
     chat: &chat::Chat,
     input: &input::InputState,
+    // Which way the body faces: the camera's yaw, or the body's while the
+    // head looks about on its own (`logic::free_look`). The walk, the oars
+    // and the reins all go by it.
+    steer: f32,
     other_positions: &[glam::DVec3],
     net: &network::NetworkHandle,
     player: &mut Player,
@@ -119,8 +123,9 @@ pub fn step(
         let wish_dir = if frozen {
             Vec3::ZERO
         } else {
-            wish_direction(input, camera, &settings.keybinds)
+            wish_direction(input, steer, &settings.keybinds)
         };
+        let (ahead, right) = steering_axes(steer);
         // --- a raft: the oars, and the deck underfoot ---
         //
         // **At the oars, the keys that walk row instead**, and so
@@ -132,8 +137,8 @@ pub fn step(
         let rowing = entities.steering().map(|steering| steering.id);
         let oars = match rowing {
             Some(_) if !frozen => logic::riding::oars_from_axes(
-                wish_dir.dot(camera.forward_horizontal()) * input.stick_speed(),
-                wish_dir.dot(camera.right_horizontal()) * input.stick_speed(),
+                wish_dir.dot(ahead) * input.stick_speed(),
+                wish_dir.dot(right) * input.stick_speed(),
                 !stamina.can_sprint(),
             ),
             _ => primitive_shared::raft::Oars::REST,
@@ -191,8 +196,8 @@ pub fn step(
                 (0.0, 0.0)
             } else {
                 logic::horseback::Horseback::axes(
-                    wish_dir.dot(camera.forward_horizontal()),
-                    wish_dir.dot(camera.right_horizontal()),
+                    wish_dir.dot(ahead),
+                    wish_dir.dot(right),
                     input.stick_speed(),
                 )
             };
@@ -275,7 +280,7 @@ pub fn step(
         let asked = controls_free
             && !on_horse
             && ((rowing.is_none()
-                && wish_direction(input, camera, &settings.keybinds) != Vec3::ZERO)
+                && wish_direction(input, steer, &settings.keybinds) != Vec3::ZERO)
                 || input.action_pressed(&settings.keybinds, keybinds::Action::Jump));
         if rising.ask(*resting, asked) {
             net.send(ClientMessage::StandUp);

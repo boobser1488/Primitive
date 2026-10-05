@@ -101,6 +101,9 @@ struct World {
     arena: crate::engine::arena::Arena,
     meshes: HashMap<ChunkPos, GpuMesh>,
     light: LightMap,
+    /// The blocks, for what asks the world rather than draws it: the ground
+    /// under the feet of the body under the eye.
+    chunks: ChunkManager,
 }
 
 fn world(device: &wgpu::Device, queue: &wgpu::Queue, textures: &TextureManager) -> World {
@@ -192,7 +195,7 @@ fn world_leaving_out(
             );
         }
     }
-    World { arena, meshes, light }
+    World { arena, meshes, light, chunks }
 }
 
 /// The entity list as the network would leave it: an animal in the sun, one
@@ -1170,7 +1173,7 @@ fn what_a_player_holds_and_how_a_body_lies() {
             gesture: Gesture::default(),
             limp: 0,
             limp_left: false,
-            arms: 0, moved_at: 0, skin: 0,
+            arms: 0, moved_at: 0, skin: 0, free_look: false,
         };
         let mut players = RemotePlayers::default();
         players.set_tick_rate(20.0);
@@ -1676,7 +1679,7 @@ fn what_the_chest_the_stake_and_the_rod_look_like() {
         gesture: Gesture::default(),
         limp: 0,
         limp_left: false,
-        arms: 0, moved_at: 0, skin: 0,
+        arms: 0, moved_at: 0, skin: 0, free_look: false,
     };
     let mut players = RemotePlayers::default();
     players.set_tick_rate(20.0);
@@ -1771,7 +1774,7 @@ fn what_the_shield_the_bow_and_the_arrows_look_like() {
             gesture: Gesture::default(),
             limp: 0,
             limp_left: false,
-            arms: arms.to_wire(), moved_at: 0, skin: 0,
+            arms: arms.to_wire(), moved_at: 0, skin: 0, free_look: false,
         };
         let mut players = RemotePlayers::default();
         players.set_tick_rate(20.0);
@@ -1903,6 +1906,7 @@ fn what_a_drawn_bow_and_a_loosed_arrow_look_like() {
             arms: Arms { guard: false, shield_index: 0, draw }.to_wire(),
             moved_at: 0,
             skin: 0,
+            free_look: false,
         };
         let mut players = RemotePlayers::default();
         players.set_tick_rate(20.0);
@@ -2459,6 +2463,7 @@ fn what_torches_look_like() {
             arms: 0,
             moved_at: 0,
             skin: 0,
+            free_look: false,
         };
         players.set_tick_rate(20.0);
         players.apply_snapshot(1, &[state], None);

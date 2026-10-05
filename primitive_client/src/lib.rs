@@ -886,6 +886,9 @@ fn run(
     let mut hand = hand::Hand::new();
     // ...and the rest of them, under the eye: see `logic::own_body`.
     let mut own_body = logic::own_body::OwnBody::new();
+    // ...and the head turned on its own while a key is held: see
+    // `logic::free_look`.
+    let mut free_look = logic::free_look::FreeLook::default();
     // A mouthful under way, and when the last one went to the server. See
     // `Meal`.
     let mut meal: Option<Meal> = None;
@@ -3172,6 +3175,24 @@ fn run(
                         camera.shake = Vec3::ZERO;
                         camera.shake_angles = Vec3::ZERO;
                     }
+                    // **The head alone, while the free-look key is down**
+                    // (`logic::free_look`): after the mouse, which it holds
+                    // inside the body's reach, and before the walk, which
+                    // goes the way the body faces. The server is told when
+                    // it changes, so everybody else sees a head turned and
+                    // not a body spun round.
+                    let looking_about = input.mouse_grabbed
+                        && world_ready
+                        && !paused
+                        && !death.is_open()
+                        && !chat.is_typing()
+                        && input.action_down(&settings.keybinds, ui::keybinds::Action::FreeLook);
+                    let was_looking_about = free_look.is_held();
+                    free_look.step(looking_about, dt, &mut camera.yaw, &mut camera.pitch);
+                    if free_look.is_held() != was_looking_about {
+                        net.send(ClientMessage::FreeLook { on: free_look.is_held() });
+                        debug_stats.network_messages_out_this_second += 1;
+                    }
                     menu.tick(dt);
 
                     remote_players.tick(dt);
@@ -3296,6 +3317,7 @@ fn run(
                         &journal,
                         &chat,
                         &input,
+                        free_look.steering(camera.yaw),
                         &other_positions,
                         net,
                         &mut player,
@@ -3470,6 +3492,10 @@ fn run(
                             on_ground: player.grounded,
                             own: remote_players.own_state(),
                             horse_yaw: entities.horseback.as_ref().map(|horseback| horseback.body.yaw),
+                            ground: Some(&|low, high| {
+                                logic::physics::ground_under(&chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
+                            }),
+                            free_look: free_look.is_held().then(|| free_look.steering(camera.yaw)),
                         },
                     );
 
@@ -4966,18 +4992,22 @@ fn tiredness_speed(fatigue: f32) -> f32 {
     1.0 - past * (1.0 - EXHAUSTED_SPEED)
 }
 
+/// The way the keys (or the stick) walk, across the ground, for a body
+/// facing `yaw` -- the camera's, or the body's while the head looks about on
+/// its own (`logic::free_look::FreeLook::steering`).
 fn wish_direction(
     input: &input::InputState,
-    camera: &Camera,
+    yaw: f32,
     binds: &keybinds::Keybinds,
 ) -> Vec3 {
     use keybinds::Action;
+    let (ahead, right_hand) = steering_axes(yaw);
 
     // A thumb, if there is one. Checked first and returned from: a
     // device with a stick has no keys to fall through to, and one with
     // keys never sets it.
     if let Some((right, forward)) = input.stick {
-        let dir = camera.forward_horizontal() * forward + camera.right_horizontal() * right;
+        let dir = ahead * forward + right_hand * right;
         return if dir.length_squared() > 0.0 {
             dir.normalize()
         } else {
@@ -4987,22 +5017,29 @@ fn wish_direction(
 
     let mut dir = Vec3::ZERO;
     if input.action_down(binds, Action::Forward) {
-        dir += camera.forward_horizontal();
+        dir += ahead;
     }
     if input.action_down(binds, Action::Back) {
-        dir -= camera.forward_horizontal();
+        dir -= ahead;
     }
     if input.action_down(binds, Action::Right) {
-        dir += camera.right_horizontal();
+        dir += right_hand;
     }
     if input.action_down(binds, Action::Left) {
-        dir -= camera.right_horizontal();
+        dir -= right_hand;
     }
     if dir.length_squared() > 0.0 {
         dir.normalize()
     } else {
         dir
     }
+}
+
+/// Ahead and to the right across the ground for a body facing `yaw`: what
+/// `Camera::forward_horizontal` and `right_horizontal` are for the camera.
+fn steering_axes(yaw: f32) -> (Vec3, Vec3) {
+    let ahead = Vec3::new(yaw.cos(), 0.0, yaw.sin());
+    (ahead, ahead.cross(Vec3::Y).normalize())
 }
 
 /// Takes the pointer, if the platform will give it.

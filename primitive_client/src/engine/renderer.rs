@@ -25592,7 +25592,7 @@ mod raft_repro {
         }
         let person = |id: u64, local: [f32; 3], facing: f32, posture: Posture| {
             let [x, y, z] = body.world_of(local);
-            PlayerState { id, x, y, z, yaw: facing, pitch: 0.0, on_ground: true, outfit: Outfit::BARE, posture, gesture: Default::default(), limp: 0, limp_left: false, arms: 0 , moved_at: 0, skin: 0}
+            PlayerState { id, x, y, z, yaw: facing, pitch: 0.0, on_ground: true, outfit: Outfit::BARE, posture, gesture: Default::default(), limp: 0, limp_left: false, arms: 0 , moved_at: 0, skin: 0, free_look: false }
         };
         let mut players = RemotePlayers::default();
         players.apply_snapshot(
@@ -26003,7 +26003,7 @@ mod raft_repro {
                 gesture: Default::default(),
                 limp: 0,
                 limp_left: false,
-                arms: 0, moved_at: 0, skin: 0,
+                arms: 0, moved_at: 0, skin: 0, free_look: false,
             }],
             None,
         );
