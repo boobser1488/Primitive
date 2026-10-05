@@ -44,6 +44,22 @@
 //! | `minigame`  | the anvil's blows and the wheel's pulls: timing, and what a run is worth |
 //! | `upheaval`  | the ground moving on its own: slides, sagging roofs, quakes -- the odds and the warnings |
 //! | `drought`   | the dry summer: when it comes, where it bites, what it does to fire, field and herd |
+//!
+//! ## Where a module's tests are
+//!
+//! In a file beside it: the tests of `foo.rs` are `foo_tests.rs`, and a
+//! second test module `bar_tests` in it is `foo_bar_tests.rs`, declared as
+//! `#[cfg(test)] #[path = "foo_tests.rs"] mod tests;`. The same in all three
+//! crates. A module whose tests ran to thousands of lines read as a test file
+//! with some game at the top; the rules are short when they stand alone.
+//!
+//! Rejected: **`foo/tests.rs`**, Rust's default for `mod tests;`. It needs no
+//! attribute, but it is a directory per module holding one file, and it moves
+//! the tests one level down -- so every `include_str!("shader.wgsl")` a test
+//! makes would need a `../` it does not need now. Beside the module, a test
+//! file sorts next to the thing it tests and sees the files that module sees.
+//! A test module of a few dozen lines stays inline: a file for twenty lines
+//! is a second place to look for no gain.
 
 pub mod animals;
 pub mod archery;

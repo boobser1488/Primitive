@@ -1,0 +1,256 @@
+use super::*;
+use primitive_shared::plant_form::form;
+use primitive_shared::types::{BLOCK_BRACKEN, BLOCK_FERN, BLOCK_HOP, PLANT_TOP};
+
+const SHAPED: [BlockId; 3] = [BLOCK_FERN, BLOCK_BRACKEN | PLANT_TOP, BLOCK_HOP];
+
+fn cells() -> impl Iterator<Item = [i32; 3]> {
+    (-12..12).flat_map(|x| (-12..12).map(move |z| [x, 40 + (x & 1), z]))
+}
+
+#[test]
+fn every_shape_stays_inside_the_box_it_is_aimed_at() {
+    let hang = Hanging { continues_below: true, cells_above: 1 };
+    for block in SHAPED {
+        for cell in cells() {
+            let Some(shape) = shape(cell, block, form(block), hang) else {
+                panic!("{} drew no shape", primitive_shared::types::block_name(block));
+            };
+            let here = spot(cell, block);
+            let (lo, hi) = here.bounds();
+            let inside = |p: [f32; 3]| (0..3).all(|a| p[a] >= lo[a] - 1e-4 && p[a] <= hi[a] + 1e-4);
+            // A fern's fronds stand out over the cells round it, on
+            // purpose (the module note): held to their spread from the
+            // crown instead, and to the cell's floor and ceiling --
+            // under the grass or through a block over the fern would be
+            // a frond drawn inside something.
+            let fronds = matches!(form(block), Form::Fern(_));
+            let spread = |p: [f32; 3]| {
+                let off = ((p[0] - here.middle[0]).powi(2) + (p[2] - here.middle[1]).powi(2)).sqrt();
+                off <= FROND_SPREAD + 1e-4 && p[1] >= -1e-4 && p[1] <= 1.0 + 1e-4
+            };
+            for strip in &shape.strips {
+                for corner in strip.corners {
+                    if fronds {
+                        assert!(spread(corner), "a frond of {block} at {cell:?} reaches {corner:?}, past its spread");
+                    } else {
+                        assert!(inside(corner), "a strip of {block} at {cell:?} reaches {corner:?}, outside {lo:?}..{hi:?}");
+                    }
+                }
+            }
+            // A box is on the texel grid, so it may round half a texel
+            // past the box's own edge -- never more.
+            let slack = 1.0 / 16.0;
+            for cube in &shape.cubes {
+                for axis in 0..3 {
+                    assert!(cube.to[axis] > cube.from[axis], "an empty box in {block}");
+                    assert!(
+                        cube.from[axis] / 16.0 >= lo[axis] - slack && cube.to[axis] / 16.0 <= hi[axis] + slack,
+                        "a box of {block} at {cell:?} runs {:?}..{:?}, outside {lo:?}..{hi:?}",
+                        cube.from,
+                        cube.to
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// "У папоротника не анимируется верхняя часть": the fronds of a fern and
+/// of a bracken's top carry a reach, rising toward their tips, and still
+/// wear the piece of the picture they wore stiff; a bracken's stalk bends
+/// from where the cross under it left off.
+#[test]
+fn a_ferns_fronds_bend_in_the_wind_and_wear_the_picture_they_always_did() {
+    use crate::engine::mesh::{rooted_at, PART_UV_BIT};
+    use crate::engine::sway::{SWAY_SHIFT, SWAY_STEPS};
+    let art = Art { shape: 300, tip: 301, tint: 0 };
+    let reach_of = |v: &Vertex| (v.uv >> SWAY_SHIFT) & SWAY_STEPS;
+    for block in [BLOCK_FERN, BLOCK_BRACKEN | PLANT_TOP] {
+        for cell in cells().take(40) {
+            let drawn = shape(cell, block, form(block), Hanging::default()).unwrap();
+            let (mut swaying, mut stiff) = (Vec::new(), Vec::new());
+            emit(&drawn, [0.0; 3], &art, 0xF0, rooted_at(block), &mut swaying, &mut Vec::new());
+            emit(&drawn, [0.0; 3], &art, 0xF0, None, &mut stiff, &mut Vec::new());
+            assert!(swaying.iter().all(|v| v.uv & PART_UV_BIT != 0), "a frond of {block} kept a coordinate with no room for the wind");
+            assert!(swaying.iter().any(|v| reach_of(v) > 0), "no frond of {block} at {cell:?} moves in a wind");
+            for (bent, still) in swaying.iter().zip(&stiff) {
+                let (a, b) = (bent.uv(), still.uv());
+                assert!((a[0] - b[0]).abs() <= 0.5 / 64.0 + 1e-6 && (a[1] - b[1]).abs() <= 0.5 / 64.0 + 1e-6, "{block}: {a:?} against {b:?}");
+                assert_eq!(bent.tex_layer(), still.tex_layer());
+            }
+            // Higher is further from the root, never nearer.
+            let mut by_height: Vec<(f32, u32)> = swaying.iter().map(|v| (v.position[1], reach_of(v))).collect();
+            by_height.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(by_height.windows(2).all(|w| w[1].1 + 1 >= w[0].1), "{block}: a reach fell as the frond rose");
+        }
+    }
+    // The stalk's foot in the upper cell carries what the cross under it
+    // carries at its top: one stalk, no kink at the seam.
+    let top = BLOCK_BRACKEN | PLANT_TOP;
+    let root = rooted_at(top).unwrap();
+    assert_eq!(
+        crate::engine::sway::reach_bits(root.reach(0.0)),
+        crate::engine::sway::reach_bits(rooted_at(BLOCK_BRACKEN).unwrap().reach(1.0))
+    );
+}
+
+#[test]
+fn a_fern_is_fronds_out_of_one_crown() {
+    for cell in cells() {
+        let fern = shape(cell, BLOCK_FERN, form(BLOCK_FERN), Hanging::default()).unwrap();
+        // Four fronds of six pieces at the fewest: below that a fern is
+        // a few sticks and not a clump.
+        assert!(fern.strips.len() >= 24, "a fern of {} pieces", fern.strips.len());
+        let middle = spot(cell, BLOCK_FERN).middle;
+        // Every frond leaves from the crown: the rib's first corner of
+        // its first leaflet is close to the middle and on the ground.
+        for frond in fern.strips.chunks(6) {
+            let rib = frond[0].corners[0];
+            let off = ((rib[0] - middle[0]).powi(2) + (rib[2] - middle[1]).powi(2)).sqrt();
+            assert!(off < 0.02 && rib[1] < 0.1, "a frond of the fern at {cell:?} starts at {rib:?}, off its crown");
+        }
+    }
+}
+
+#[test]
+fn a_fern_is_four_to_six_long_nearly_straight_fronds_cut_to_their_picture() {
+    // "Переделай папоротник, чтобы он был как на фото", then
+    // "папоротник слишком маленький и листья не должны так сильно
+    // загибаться": a clump of fronds each about a block long, leaving
+    // the crown at a slant, straight for two thirds of its length and
+    // its tip at most a little under its highest point. The first fern
+    // drawn to the photograph was half a block across and bent its tips
+    // back down to the grass. One whose strip is wider than the
+    // picture's outline wears empty picture past its pinnae; and the old
+    // palm-crown fern cost 30 to 42 pieces, so a redrawn one that costs
+    // more is the photograph bought with the frame.
+    for cell in cells() {
+        let drawn = shape(cell, BLOCK_FERN, form(BLOCK_FERN), Hanging::default()).unwrap();
+        let fronds = drawn.strips.len() / (PIECES * 2);
+        assert_eq!(drawn.strips.len() % (PIECES * 2), 0, "a fern at {cell:?} with half a frond");
+        assert!((4..=6).contains(&fronds), "a fern at {cell:?} of {fronds} fronds");
+        assert!(drawn.strips.len() <= 42, "a fern at {cell:?} of {} pieces", drawn.strips.len());
+        let middle = spot(cell, BLOCK_FERN).middle;
+        let out = |p: [f32; 3]| ((p[0] - middle[0]).powi(2) + (p[2] - middle[1]).powi(2)).sqrt();
+        let mut tallest = 0.0f32;
+        for frond in drawn.strips.chunks(PIECES * 2) {
+            // The rachis at its four knots: the first corner of each
+            // piece's first half, and the last piece's far end.
+            let mut rib: Vec<[f32; 3]> = frond.iter().step_by(2).map(|s| s.corners[0]).collect();
+            rib.push(frond[(PIECES - 1) * 2].corners[1]);
+            let top = rib.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+            let tip = rib[PIECES];
+            let length: f32 = rib.windows(2).map(|w| Vec3::from(w[1]).distance(Vec3::from(w[0]))).sum();
+            assert!(length > 0.7, "a frond of the fern at {cell:?} is {length} long: {rib:?}");
+            assert!(top > rib[0][1] + 0.2, "a frond of the fern at {cell:?} never rises: {rib:?}");
+            tallest = tallest.max(top);
+            assert!(out(tip) > out(rib[0]) + 0.45, "a frond of the fern at {cell:?} does not reach out: {rib:?}");
+            // At most a texel and a half under the top: a gentle droop,
+            // never the tip back down at the grass.
+            assert!(tip[1] >= top - 1.5 / 16.0, "the tip of a frond of the fern at {cell:?} drops: {rib:?}");
+            // Straight for its first two thirds: the second piece turns
+            // from the first by no more than a few degrees.
+            let dir = |a: usize| (Vec3::from(rib[a + 1]) - Vec3::from(rib[a])).normalize();
+            assert!(dir(0).dot(dir(1)) > 10f32.to_radians().cos(), "a frond of the fern at {cell:?} bends early: {rib:?}");
+            for strip in frond {
+                // The rachis is the picture's column 7 and the edges
+                // are inside the outline, never past column 15.
+                assert!((strip.uv[0][0] - RACHIS_U).abs() < 1e-6 && (strip.uv[1][0] - RACHIS_U).abs() < 1e-6);
+                for uv in [strip.uv[2], strip.uv[3]] {
+                    let reach = (uv[0] - RACHIS_U).abs() * 16.0;
+                    assert!(reach <= FROND_OUTLINE[0] + 1e-4 && uv[0] >= 0.0 && uv[0] <= 15.0 / 16.0 + 1e-6);
+                }
+            }
+        }
+        // Knee high: the steepest frond of a clump stands at least half a
+        // block over the grass.
+        assert!(tallest > 0.45, "the fern at {cell:?} stands {tallest} high");
+    }
+}
+
+#[test]
+fn a_frond_picture_keeps_its_pinnae_inside_the_outline_its_strip_is_cut_to() {
+    // The strip wears `FROND_OUTLINE` of the picture at each knot and
+    // nothing past it: a pinna drawn wider than the outline is a pinna
+    // cut off square in the middle of a frond. Read from the picture the
+    // game ships, so redrawing it without `tools/draw_fern.py` is caught.
+    let png = crate::embedded::texture("plants/fern_frond.png").expect("the frond picture is embedded");
+    let picture = image::load_from_memory(png).expect("the frond picture decodes").to_rgba8();
+    assert_eq!(picture.dimensions(), (16, 16));
+    let outline = |s: f32| -> f32 {
+        let knot = (s * PIECES as f32).min(PIECES as f32 - 1e-4);
+        let k = knot.floor() as usize;
+        let t = knot - k as f32;
+        FROND_OUTLINE[k] + (FROND_OUTLINE[k + 1] - FROND_OUTLINE[k]) * t
+    };
+    for y in 0..16u32 {
+        // The row's narrower edge, out along the frond: its top.
+        let s = (16 - y) as f32 / 16.0;
+        for x in 0..16u32 {
+            if picture.get_pixel(x, y)[3] == 0 {
+                continue;
+            }
+            let reach = (x as f32 + if x as f32 >= RACHIS_U * 16.0 { 1.0 } else { 0.0 } - RACHIS_U * 16.0).abs();
+            assert!(
+                reach <= outline(s) + 1e-4,
+                "texel ({x}, {y}) of the frond picture reaches {reach} texels from the rachis, past the outline's {}",
+                outline(s)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_brackens_fronds_leave_from_the_top_of_a_stalk_that_reaches_them() {
+    // **"Папоротник висит в воздухе."** The bracken's top cell drew its
+    // fronds from almost half way up with nothing under them, and the
+    // stalk below ends at its own ceiling: a gap of daylight under every
+    // bracken's leaves. Every frond must leave from the top of a stalk
+    // that stands on the cell's floor.
+    let top = BLOCK_BRACKEN | PLANT_TOP;
+    for cell in cells() {
+        let drawn = shape(cell, top, form(top), Hanging::default()).unwrap();
+        let stalk = drawn.cubes.first().expect("a bracken's top with no stalk");
+        assert_eq!(stalk.from[1], 0.0, "the stalk of a bracken at {cell:?} does not stand on its floor");
+        for frond in drawn.strips.chunks(6) {
+            let rib = frond[0].corners[0];
+            assert!(
+                rib[1] * 16.0 <= stalk.to[1] + 1.0,
+                "a frond of the bracken at {cell:?} leaves at {} sixteenths, over a stalk {} tall",
+                rib[1] * 16.0,
+                stalk.to[1]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bine_runs_through_its_cell_floor_and_ends_in_a_tip() {
+    let cell = [5, 60, 9];
+    let running = vine(cell, BLOCK_HOP, Hanging { continues_below: true, cells_above: 1 });
+    let below = vine([5, 59, 9], BLOCK_HOP, Hanging { continues_below: false, cells_above: 2 });
+    for (a, b) in running.strips.iter().zip(&below.strips) {
+        // The foot of each strand in the upper cell is the top of the
+        // same strand in the lower one.
+        assert_eq!([a.corners[0][0], a.corners[0][2]], [b.corners[3][0], b.corners[3][2]]);
+        assert!(!a.tip && b.tip);
+    }
+}
+
+#[test]
+fn a_pot_is_narrower_than_its_cell_and_its_earth_is_where_the_plant_stands() {
+    for (from, to, _) in POT_BOXES {
+        for axis in [0, 2] {
+            assert!(from[axis] >= 2.0 && to[axis] <= 14.0, "a box of the pot reaches its cell's wall: {from:?}..{to:?}");
+        }
+    }
+    let earth = POT_BOXES.iter().find(|b| b.2).expect("earth in the pot");
+    assert_eq!(earth.1[1] / 16.0, primitive_shared::types::POT_EARTH);
+    let drop = primitive_shared::types::stand_drop(
+        primitive_shared::types::BLOCK_FLOWER,
+        primitive_shared::types::BLOCK_PLANTER,
+        primitive_shared::types::BLOCK_AIR,
+    );
+    assert!((1.0 - drop - primitive_shared::types::POT_EARTH).abs() < 1e-6, "a flower in a pot stands {drop} down");
+}

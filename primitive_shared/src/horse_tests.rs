@@ -1,0 +1,306 @@
+use super::*;
+use crate::types::{BLOCK_GRASS, BLOCK_STONE, BLOCK_WATER};
+use std::collections::HashMap;
+
+/// A world of a grass floor at y = 19 with what a test puts on it, and
+/// nothing loaded past sixty blocks out.
+struct Ground(HashMap<(i32, i32, i32), BlockId>);
+
+impl Ground {
+    fn flat() -> Ground {
+        Ground(HashMap::new())
+    }
+    fn at(&self, x: i32, y: i32, z: i32) -> Option<BlockId> {
+        if x.abs() > 60 || z.abs() > 60 {
+            return None;
+        }
+        if let Some(&b) = self.0.get(&(x, y, z)) {
+            return Some(b);
+        }
+        Some(if y <= 19 { BLOCK_GRASS } else { BLOCK_AIR })
+    }
+}
+
+fn ride(ground: &Ground, body: &mut Mount, reins: Reins, seconds: f32) {
+    let block = |x, y, z| ground.at(x, y, z);
+    for _ in 0..(seconds / 0.05) as usize {
+        step(body, reins, Fettle::FRESH, &block, 0.05);
+    }
+}
+
+fn on(gait: Gait) -> Reins {
+    Reins { forward: 1.0, turn: 0.0, gait, jump: false }
+}
+
+#[test]
+fn a_galloping_horse_outruns_a_sprinting_player_and_a_bear_and_a_walk_does_not() {
+    let ground = Ground::flat();
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut body, on(Gait::Gallop), 3.0);
+    assert!(body.speed() > crate::animals::NOMINAL_SPRINT_SPEED * 1.5, "a gallop is {}", body.speed());
+    assert!(body.speed() > crate::animals::Species::Bear.run_speed());
+    let mut walking = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut walking, on(Gait::Walk), 3.0);
+    // A walking player is 4.3 (`NOMINAL_SPRINT_SPEED` over the sprint's
+    // one and a half): a horse at a walk is one somebody can lead.
+    assert!(walking.speed() < crate::animals::NOMINAL_SPRINT_SPEED / 1.5, "a walk is {}", walking.speed());
+}
+
+#[test]
+fn a_gallop_spends_its_wind_and_then_is_a_trot_and_standing_gives_it_back() {
+    let ground = Ground::flat();
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    // Round and round, so the ground never runs out.
+    let circling = Reins { turn: 0.6, ..on(Gait::Gallop) };
+    ride(&ground, &mut body, circling, GALLOP_SECONDS + 5.0);
+    assert!(body.wind < GALLOP_RESUME, "half a minute of gallop left {} wind", body.wind);
+    assert!(body.speed() <= TROT + 0.3, "a blown horse still galloped at {}", body.speed());
+    ride(&ground, &mut body, Reins::SLACK, 10.0);
+    assert!(body.wind >= 4.9, "ten seconds' rest gave back {}", body.wind);
+}
+
+#[test]
+fn a_hungry_horse_will_not_gallop() {
+    let ground = Ground::flat();
+    let block = |x, y, z| ground.at(x, y, z);
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    let hungry = Fettle { will_gallop: false, ..Fettle::FRESH };
+    for _ in 0..60 {
+        step(&mut body, on(Gait::Gallop), hungry, &block, 0.05);
+    }
+    assert!(body.speed() <= TROT + 0.01);
+}
+
+#[test]
+fn a_heavy_load_slows_it_to_a_walk_and_a_light_one_not_at_all() {
+    assert_eq!(load_factor(0.0), 1.0);
+    assert_eq!(load_factor(EASY_LOAD_KG), 1.0);
+    assert!((load_factor(HEAVY_LOAD_KG) * GALLOP - WALK).abs() < 1e-4);
+    assert!(load_factor(100.0) < 1.0 && load_factor(100.0) > load_factor(150.0));
+    assert_eq!(load_factor(f32::NAN), 1.0);
+}
+
+#[test]
+fn it_walks_up_a_step_and_the_step_costs_it_pace() {
+    let mut ground = Ground::flat();
+    for z in -3..=3 {
+        for x in 5..20 {
+            ground.0.insert((x, 20, z), BLOCK_STONE);
+        }
+    }
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    let block = |x, y, z| ground.at(x, y, z);
+    let mut before = 0.0;
+    for _ in 0..200 {
+        let y = body.y;
+        let speed = body.speed();
+        step(&mut body, on(Gait::Gallop), Fettle::FRESH, &block, 0.05);
+        if body.y > y + 0.5 {
+            before = speed;
+            break;
+        }
+    }
+    assert!(body.y >= 21.0 - 1e-3, "it never got up the step: {}", body.y);
+    assert!(body.speed() < before * 0.8, "the step cost nothing: {} then {}", before, body.speed());
+}
+
+#[test]
+fn it_does_not_walk_up_two_blocks_and_jumps_one_without_losing_its_pace() {
+    let mut ground = Ground::flat();
+    for z in -3..=3 {
+        ground.0.insert((6, 20, z), BLOCK_STONE);
+        ground.0.insert((6, 21, z), BLOCK_STONE);
+    }
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut body, on(Gait::Trot), 4.0);
+    assert!(body.x < 6.0 - HALF_WIDTH as f64 + 0.01, "it went through a two-block wall to {}", body.x);
+
+    // A single block in the way, jumped at a gallop.
+    let mut ground = Ground::flat();
+    for z in -3..=3 {
+        ground.0.insert((12, 20, z), BLOCK_STONE);
+    }
+    let block = |x, y, z| ground.at(x, y, z);
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    let mut jumped = false;
+    let mut slowest_after = f32::MAX;
+    for _ in 0..120 {
+        // Taken off a stride and a half out, which is where a rider at a
+        // gallop has to ask: any later and the forelegs meet the wall.
+        let near = body.x > 12.0 - 3.0 - HALF_WIDTH as f64 && body.x < 12.0;
+        let reins = Reins { jump: near && !jumped, ..on(Gait::Gallop) };
+        jumped |= reins.jump && body.on_ground;
+        step(&mut body, reins, Fettle::FRESH, &block, 0.05);
+        if body.x > 13.5 {
+            slowest_after = slowest_after.min(body.speed());
+        }
+    }
+    assert!(body.x > 14.0, "the jump did not clear the block: {}", body.x);
+    assert!(slowest_after > TROT, "clearing it at a jump cost the gallop: {slowest_after}");
+}
+
+#[test]
+fn a_horse_will_not_go_into_deep_water_and_wades_a_ford() {
+    let mut ground = Ground::flat();
+    // A river two deep across x = 8..12, a ford a block deep at x = 20..32.
+    for z in -10..=10 {
+        for x in 8..12 {
+            ground.0.insert((x, 19, z), BLOCK_WATER);
+            ground.0.insert((x, 18, z), BLOCK_WATER);
+        }
+        for x in 20..32 {
+            ground.0.insert((x, 19, z), BLOCK_WATER);
+        }
+    }
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut body, on(Gait::Trot), 5.0);
+    assert!(body.x < 8.0, "it went into the river to {}", body.x);
+    let mut ford = Mount::standing(15.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut ford, on(Gait::Trot), 1.2);
+    let dry = ford.speed();
+    let block = |x, y, z| ground.at(x, y, z);
+    for _ in 0..100 {
+        if ford.x > 25.0 {
+            break;
+        }
+        step(&mut ford, on(Gait::Trot), Fettle::FRESH, &block, 0.05);
+    }
+    ride(&ground, &mut ford, on(Gait::Trot), 0.3);
+    assert!(ford.x > 25.0 && ford.x < 32.0, "it did not get into the ford: {}", ford.x);
+    assert!(ford.speed() < dry * 0.7, "wading cost nothing: {} then {}", dry, ford.speed());
+}
+
+#[test]
+fn a_horse_turns_wider_at_a_gallop_than_at_a_walk() {
+    let ground = Ground::flat();
+    let turning = |gait| {
+        let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+        ride(&ground, &mut body, on(gait), 3.0);
+        let before = body.yaw;
+        ride(&ground, &mut body, Reins { turn: 1.0, ..on(gait) }, 0.5);
+        (body.yaw - before).abs()
+    };
+    assert!(turning(Gait::Gallop) < turning(Gait::Walk) * 0.7);
+}
+
+#[test]
+fn a_standing_horse_turns_slower_than_a_walking_one_and_a_galloping_one_slower_still() {
+    assert!(turn_rate(0.0) < turn_rate(WALK) * 0.6, "a horse pivots on the spot at {}", turn_rate(0.0));
+    assert!(turn_rate(GALLOP) < turn_rate(WALK) * 0.6);
+    assert!(turn_rate(TROT) < turn_rate(WALK) && turn_rate(TROT) > turn_rate(GALLOP));
+    assert_eq!(turn_rate(f32::NAN), TURN_STANDING);
+    // ...and a standing horse asked to turn half way round takes the
+    // best part of three seconds about it, not one.
+    let ground = Ground::flat();
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut body, Reins { turn: 1.0, ..Reins::SLACK }, 1.0);
+    assert!(body.yaw < 1.3 && body.yaw > 0.8, "a standing horse turned {} in a second", body.yaw);
+}
+
+#[test]
+fn a_turn_comes_on_and_goes_off_over_a_moment_rather_than_at_once() {
+    // The bug: the rein set the turn, so the horse was turning at its
+    // whole rate the frame the key went down and dead straight the frame
+    // it came up -- a car's steering wheel on a horse.
+    let ground = Ground::flat();
+    let block = |x, y, z| ground.at(x, y, z);
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut body, on(Gait::Walk), 3.0);
+    let before = body.yaw;
+    step(&mut body, Reins { turn: 1.0, ..on(Gait::Walk) }, Fettle::FRESH, &block, 0.05);
+    let first = (body.yaw - before).abs();
+    assert!(first < TURN_WALKING * 0.05 * 0.5, "the first frame of a turn was {first} of a whole {}", TURN_WALKING * 0.05);
+    ride(&ground, &mut body, Reins { turn: 1.0, ..on(Gait::Walk) }, 1.0);
+    assert!((body.turning - TURN_WALKING).abs() < 0.05, "held, the turn never came on: {}", body.turning);
+    // Let go: it straightens over a few frames, a little past where the
+    // rein was dropped, and then goes straight.
+    let dropped = body.yaw;
+    step(&mut body, on(Gait::Walk), Fettle::FRESH, &block, 0.05);
+    assert!(body.turning > 0.0 && body.yaw != dropped, "the turn stopped the frame the rein was let go");
+    ride(&ground, &mut body, on(Gait::Walk), 0.5);
+    assert_eq!(body.turning, 0.0, "it never straightened");
+    let past = (body.yaw - dropped).rem_euclid(std::f32::consts::TAU);
+    assert!(past > 0.05 && past < 0.4, "it turned {past} past the letting go");
+}
+
+#[test]
+fn a_horse_mounted_where_its_box_does_not_fit_is_put_where_it_does_and_goes() {
+    // The owner: "лошадь сама не двигается вообще, когда сижу". The
+    // animals' own collider is not this one, so a horse could be got on
+    // a sliver into the turf, or against a post this box calls solid --
+    // and a body that did not fit where it stood never moved at all.
+    let mut ground = Ground::flat();
+    let mut sunk = Mount::standing(0.5, 19.97, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut sunk, on(Gait::Trot), 2.0);
+    assert!(sunk.x > 3.0 && sunk.y >= 20.0 - 1e-3, "a horse a hair in the turf went nowhere: {:?}", (sunk.x, sunk.y));
+
+    // A post through its flank.
+    ground.0.insert((1, 20, 1), BLOCK_STONE);
+    let mut pinned = Mount::standing(1.2, 20.0, 1.7, 0.0, GALLOP_SECONDS);
+    assert!(!fits(pinned.x, pinned.y, pinned.z, &|x, y, z| ground.at(x, y, z)), "the test's post missed the horse");
+    ride(&ground, &mut pinned, on(Gait::Trot), 2.0);
+    assert!(pinned.x > 3.0, "a horse with a post in its flank went nowhere: {:?}", (pinned.x, pinned.z));
+    assert!(fits(pinned.x, pinned.y, pinned.z, &|x, y, z| ground.at(x, y, z)));
+
+    // ...and one walled in on every side still stands.
+    let mut walled = Ground::flat();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            for y in 20..=22 {
+                if (x, z) != (0, 0) {
+                    walled.0.insert((x, y, z), BLOCK_STONE);
+                }
+            }
+        }
+    }
+    walled.0.insert((0, 21, 0), BLOCK_STONE);
+    let mut buried = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&walled, &mut buried, on(Gait::Trot), 1.0);
+    assert_eq!((buried.x, buried.z), (0.5, 0.5), "a buried horse was dragged out through the stone");
+}
+
+#[test]
+fn it_stops_at_the_edge_of_the_world_that_is_loaded() {
+    let ground = Ground::flat();
+    let mut body = Mount::standing(50.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&ground, &mut body, on(Gait::Gallop), 4.0);
+    assert!(body.x < 61.0, "it galloped off the loaded world to {}", body.x);
+}
+
+#[test]
+fn a_dead_horse_leaves_its_saddle_its_bags_and_every_stack_in_them() {
+    use crate::types::{BLOCK_COPPER_ORE, BLOCK_SADDLE, BLOCK_SADDLEBAGS};
+    let mut bags = crate::inventory::Inventory::new();
+    assert_eq!(bags.add(BLOCK_COPPER_ORE, 20), 0);
+    let gear = Gear { saddle: true, bags: Some(bags), rides: 0 };
+    let left = gear.left_behind();
+    assert!(left.contains(&(BLOCK_SADDLE, 1, 0)) && left.contains(&(BLOCK_SADDLEBAGS, 1, 0)));
+    assert_eq!(left.iter().filter(|(b, _, _)| *b == BLOCK_COPPER_ORE).map(|(_, n, _)| n).sum::<u32>(), 20);
+    assert!(gear.load_kg() > 0.0);
+    assert_eq!(gear.tack(), TACK_SADDLE | TACK_BAGS);
+    assert!(Gear::default().left_behind().is_empty());
+}
+
+#[test]
+fn a_worn_axe_in_a_dead_horses_bags_comes_out_as_worn_as_it_went_in() {
+    use crate::types::BLOCK_COPPER_AXE;
+    let mut bags = crate::inventory::Inventory::new();
+    assert_eq!(bags.add_worn(BLOCK_COPPER_AXE, 1, 37), 0);
+    let gear = Gear { saddle: false, bags: Some(bags), rides: 0 };
+    assert!(gear.left_behind().contains(&(BLOCK_COPPER_AXE, 1, 37)), "{:?}", gear.left_behind());
+}
+
+#[test]
+fn nonsense_reins_are_a_standing_horse_and_nonsense_bodies_do_not_move() {
+    let ground = Ground::flat();
+    let block = |x, y, z| ground.at(x, y, z);
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    let mad = Reins { forward: f32::NAN, turn: f32::INFINITY, gait: Gait::Gallop, jump: false };
+    step(&mut body, mad, Fettle::FRESH, &block, 0.05);
+    assert!(body.is_sane() && body.speed() == 0.0);
+    let mut broken = Mount { x: f64::NAN, ..body };
+    step(&mut broken, on(Gait::Gallop), Fettle::FRESH, &block, 0.05);
+    assert!(broken.x.is_nan());
+    assert_eq!(Gait::from_wire(Gait::Gallop.to_wire()), Gait::Gallop);
+    assert_eq!(Gait::from_wire(200), Gait::Walk);
+}

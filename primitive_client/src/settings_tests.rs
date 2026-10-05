@@ -1,0 +1,478 @@
+use super::*;
+
+/// The mods folder is looked for where the game is, not where the
+/// game happens to have been started from.
+///
+/// A bare `mods` is read against the working directory, and a game
+/// launched from a shortcut, a file manager or a store client has
+/// whatever working directory the launcher felt like -- usually not
+/// the folder holding the executable. The symptom is the worst kind
+/// there is: a mod installed correctly, in the right folder, that
+/// the game never mentions and cannot be told about.
+#[test]
+fn the_mods_folder_is_found_beside_the_game_rather_than_beside_the_shortcut() {
+    let found = resolve_mods_dir();
+    assert!(
+        found.is_absolute() || found == std::path::Path::new("mods"),
+        "either a real location or the honest fallback, not something in between: {}",
+        found.display()
+    );
+    // Running the tests, the repository's own `mods/` is there, so
+    // this must have resolved to a real folder rather than to the
+    // fallback.
+    assert!(
+        found.is_dir(),
+        "the repository has a mods folder and this did not find it: {}",
+        found.display()
+    );
+}
+
+/// A moved button is still moved after the game is shut.
+///
+/// **The half that was missing.** `TouchLayout` had a `Default`
+/// written out so RESET had somewhere to go back to, and a
+/// `same_as` so a screen could tell a changed arrangement from an
+/// untouched one -- and nothing ever stored one. The frame loop
+/// asked for `TouchLayout::default()` outright, so the arrangement
+/// could not be changed, and could not have been given a screen to
+/// change it on, because there was nowhere for the answer to live.
+///
+/// Round-tripped through the file rather than compared in memory:
+/// what broke here would break in `serde`, not in the struct.
+#[test]
+fn a_moved_thumb_control_survives_being_written_down() {
+    let mut settings = ClientSettings::default();
+    let shipped = settings.touch_layout;
+    settings.touch_layout.buttons[0].inset = (0.31, 0.29);
+    settings.touch_layout.buttons[0].corner = Corner::TopLeft;
+    settings.touch_layout.stick.width = 0.21;
+
+    let written = toml::to_string(&settings).expect("settings must serialise");
+    let read: ClientSettings = toml::from_str(&written).expect("and parse back");
+
+    assert!(
+        !read.touch_layout.same_as(&shipped),
+        "the arrangement came back as the one that shipped",
+    );
+    assert!(
+        read.touch_layout.same_as(&settings.touch_layout),
+        "the arrangement did not survive the file",
+    );
+}
+
+/// A file written before any of this opens, and opens on the
+/// arrangement the game shipped with.
+///
+/// Every player's settings file is one of these, so this is not a
+/// corner case -- it is the first launch after the update.
+#[test]
+fn a_settings_file_with_no_arrangement_in_it_gets_the_one_that_shipped() {
+    let read: ClientSettings =
+        toml::from_str("username = \"кто-то\"
+").expect("an old file must still parse");
+    assert_eq!(read.username, "кто-то");
+    assert!(
+        read.touch_layout.same_as(&TouchLayout::default()),
+        "an old file came back with an arrangement nobody chose",
+    );
+}
+
+/// The word on the modifier is one a phone player can read.
+///
+/// `key_name` calls it `L SHIFT`, which names a key that glass does
+/// not have a second of. See [`Emits::label`].
+#[test]
+fn the_modifier_button_is_labelled_for_the_glass_and_not_for_a_keyboard() {
+    assert_eq!(Emits::Key(crate::platform::Key::ShiftLeft).label(), "SHIFT");
+}
+
+/// A phone in Russian names its places in Russian, and every word on
+/// the glass in every language is one the font can draw. The key names
+/// stay what the key is called. See [`Emits::label_in`].
+#[test]
+fn a_thumb_button_names_its_place_in_the_players_language() {
+    use crate::platform::Key;
+    use crate::ui::lang::Language;
+    assert_eq!(Emits::Key(Key::KeyM).label_in(Language::Russian), "КАРТА");
+    assert_eq!(Emits::Key(Key::KeyI).label_in(Language::English), Emits::Key(Key::KeyI).label());
+    assert_eq!(Emits::Key(Key::ShiftLeft).label_in(Language::Russian), "SHIFT");
+    for language in Language::ALL.iter().copied() {
+        for emits in [Emits::Mine, Emits::Place, Emits::More, Emits::Act, Emits::Guard]
+            .into_iter()
+            .chain([Key::Escape, Key::Enter, Key::Space, Key::KeyI, Key::KeyM, Key::ShiftLeft].map(Emits::Key))
+        {
+            use crate::platform::touch::ActOnGlass;
+            for act in [ActOnGlass::Either, ActOnGlass::Bow, ActOnGlass::Uproot] {
+                let word = emits.label_as(act, language);
+                assert!(!word.is_empty(), "{emits:?} as {act:?} says nothing in {language:?}");
+                for c in word.chars() {
+                    assert!(crate::engine::texture::GLYPHS.contains(c), "{c:?} of {word:?} is not in the font");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_background_scene_is_stored_by_name_and_survives_sanitising() {
+    // The value goes on the settings screen as well as into the
+    // file, so it has to be a word in both places -- an earlier
+    // version of this row held a block *id* stringified, and a
+    // fresh install showed a numeral where a word goes.
+    let fresh = ClientSettings::default();
+    assert_eq!(fresh.menu_background_scene, MENU_SCENE_ANY);
+    assert_eq!(fresh.menu_background_place(), None, "random is not a place");
+    // Sanitising leaves a good value alone rather than rewriting it.
+    let mut same = fresh.clone();
+    same.sanitize();
+    assert_eq!(same.menu_background_scene, fresh.menu_background_scene);
+    for place in Place::ALL {
+        let mut chosen = ClientSettings {
+            menu_background_scene: place.name().to_string(),
+            ..Default::default()
+        };
+        chosen.sanitize();
+        assert_eq!(chosen.menu_background_place(), Some(place));
+    }
+}
+
+#[test]
+fn fog_scales_with_render_distance() {
+    let s = ClientSettings::default();
+    let (near_start, near_end) = s.fog_range(4);
+    let (far_start, far_end) = s.fog_range(12);
+    assert!(far_start > near_start && far_end > near_end);
+    assert!(near_start < near_end, "fog must start before it ends");
+}
+
+#[test]
+fn a_nonsense_config_is_clamped_not_obeyed() {
+    let mut s = ClientSettings {
+        render_distance_chunks: 9999,
+        fov_degrees: 0.0,
+        fog_start_share: 5.0,
+        mesh_budget_ms: -3.0,
+        ..Default::default()
+    };
+    s.clamp();
+    assert!(s.render_distance_chunks <= 24);
+    assert!(s.fov_degrees >= 30.0);
+    assert!(s.fog_start_share < 1.0, "a fog that begins where the world ends is a wall");
+    let mut nan = ClientSettings { fog_start_share: f32::NAN, ..Default::default() };
+    nan.clamp();
+    assert!(nan.fog_start_share.is_finite());
+    assert!(s.mesh_budget_ms > 0.0);
+}
+
+#[test]
+fn a_settings_file_saved_before_the_last_button_still_loads_and_gains_it() {
+    // The seventh thumb button arrived with the journal and the
+    // eighth with the modifier that stands in for shift, and this is
+    // the first launch after either: a file written with one fewer
+    // must keep what the player set and grow the new one where it
+    // ships -- the alternative is the whole file replaced by
+    // defaults, language and keys included.
+    //
+    // **Against the arrangement rather than against a named key**,
+    // which is what it used to do: the assertion said the last
+    // button is `M`, so the day an eighth was appended a test about
+    // old files went red for a reason that had nothing to do with
+    // old files.
+    let mut settings = ClientSettings {
+        username: "old hand".to_string(),
+        ..ClientSettings::default()
+    };
+    settings.touch_layout.buttons[0].inset = (0.3, 0.4);
+    let mut value = toml::Value::try_from(&settings).expect("a value");
+    value
+        .get_mut("touch_layout")
+        .and_then(|layout| layout.get_mut("buttons"))
+        .and_then(|buttons| buttons.as_array_mut())
+        .expect("the buttons are a list")
+        .pop();
+    let text = toml::to_string(&value).expect("written");
+    let read: ClientSettings = toml::from_str(&text).expect("a six-button file must still parse");
+    assert_eq!(read.username, "old hand", "the rest of the file was thrown away");
+    assert_eq!(read.touch_layout.buttons[0].inset, (0.3, 0.4), "the player's arrangement was lost");
+    let last = TouchLayout::BUTTONS - 1;
+    assert!(
+        read.touch_layout.buttons[last].same_as(&TouchLayout::default().buttons[last]),
+        "the new button did not arrive where it ships"
+    );
+}
+
+/// The arrangements players have on disk from the days the bow and the
+/// careful dig were two buttons: nine (the dig's appended after the
+/// eight), ten (the bow's and the shield's appended instead) and eleven
+/// (both). Each must come out with the act button where the player put
+/// it and nothing else moved -- and by position, the ten-button file
+/// used to hand the shield's place to whatever sat ninth.
+#[test]
+fn an_arrangement_saved_with_a_bow_button_or_a_dig_up_button_or_both_reads_into_the_one_act_button() {
+    let shipped = TouchLayout::default();
+    let slot = |emits: Emits| shipped.buttons.iter().position(|b| b.emits == emits).expect("shipped");
+    let (act, guard) = (slot(Emits::Act), slot(Emits::Guard));
+    // The eight that every one of these files begins with, the first
+    // moved so a positional mix-up would show: the seven that still
+    // ship, and MAP where it stood, after F3 -- every file from those
+    // days has it, and none of them may come out with it.
+    let mut seven: Vec<Placement> = shipped.buttons.iter().copied().filter(|b| !matches!(b.emits, Emits::Act | Emits::Guard)).collect();
+    assert_eq!(seven.len(), 7);
+    seven[0].inset = (0.31, 0.29);
+    let map = Placement { corner: Corner::TopRight, inset: (0.43, 0.13), emits: Emits::Key(crate::platform::Key::KeyM), ..shipped.buttons[0] };
+    let mut eight = seven.clone();
+    eight.insert(6, map);
+    let dig = Placement { corner: Corner::TopRight, inset: (0.11, 0.21), emits: Emits::Act, ..shipped.buttons[act] };
+    let bow = Placement { inset: (0.17, 0.13), ..shipped.buttons[act] };
+    let shield = Placement { inset: (0.23, 0.19), ..shipped.buttons[guard] };
+    let file = |tail: &[(Placement, &str)]| {
+        let mut buttons = Vec::new();
+        for (placement, name) in eight.iter().map(|b| (*b, "")).chain(tail.iter().copied()) {
+            let mut entry = toml::Value::try_from(placement).expect("a placement writes");
+            // Written as the old names were, not as the new one.
+            if !name.is_empty() {
+                entry.as_table_mut().expect("a table").insert("emits".into(), toml::Value::String(name.into()));
+            }
+            buttons.push(entry);
+        }
+        let mut value = toml::Value::try_from(ClientSettings::default()).expect("a value");
+        *value.get_mut("touch_layout").and_then(|layout| layout.get_mut("buttons")).expect("the buttons") = toml::Value::Array(buttons);
+        let text = toml::to_string(&value).expect("written");
+        let read: ClientSettings = toml::from_str(&text).unwrap_or_else(|e| panic!("an old arrangement did not parse: {e}
+{text}"));
+        read.touch_layout
+    };
+    let everyone_else_kept = |read: &TouchLayout, which: &str| {
+        assert!(read.buttons.iter().all(|b| b.emits != map.emits), "{which}: the retired MAP came back on the glass");
+        for placement in &seven {
+            let at = read.buttons.iter().position(|b| b.emits == placement.emits).expect("kept");
+            assert!(read.buttons[at].same_as(placement), "{which}: {:?} lost its place", placement.emits);
+        }
+        assert_eq!(read.buttons.iter().filter(|b| b.emits == Emits::Act).count(), 1, "{which}: other than one act button");
+    };
+
+    let nine = file(&[(dig, "Uproot")]);
+    everyone_else_kept(&nine, "nine");
+    assert!(nine.buttons[act].same_as(&dig), "nine: the dig's place was lost");
+    assert!(nine.buttons[guard].same_as(&shipped.buttons[guard]), "nine: SHIELD did not arrive where it ships");
+
+    let ten = file(&[(bow, "Draw"), (shield, "")]);
+    everyone_else_kept(&ten, "ten");
+    assert!(ten.buttons[act].same_as(&bow), "ten: the bow's place was lost");
+    assert!(ten.buttons[guard].same_as(&shield), "ten: the shield's place was lost");
+
+    let eleven = file(&[(dig, "Uproot"), (bow, "Draw"), (shield, "")]);
+    everyone_else_kept(&eleven, "eleven");
+    assert!(eleven.buttons[act].same_as(&bow), "eleven: the act button did not keep the bow's place");
+    assert!(eleven.buttons[guard].same_as(&shield), "eleven: the shield's place was lost");
+
+    // ...and what this build writes, it reads back as it was.
+    let mut now = shipped;
+    now.buttons[act].inset = (0.19, 0.17);
+    let settings = ClientSettings { touch_layout: now, ..ClientSettings::default() };
+    let read: ClientSettings = toml::from_str(&toml::to_string(&settings).expect("written")).expect("read");
+    assert!(read.touch_layout.same_as(&now));
+}
+
+#[test]
+fn partial_config_keeps_defaults() {
+    let parsed: ClientSettings = toml::from_str("username = \"shamkhan\"").unwrap();
+    assert_eq!(parsed.username, "shamkhan");
+    assert!(parsed.fog_enabled);
+}
+
+fn test_world() -> crate::logic::worlds::World {
+    crate::logic::worlds::World {
+        name: "Test".to_string(),
+        seed: Some(77),
+        preset: primitive_shared::worldgen::Preset::Normal,
+        zone: primitive_shared::worldgen::Zone::Temperate,
+        scale: primitive_shared::worldgen::Scale::Earth,
+        planet: primitive_shared::worldgen::PlanetSize::default(),
+        ground_events: primitive_shared::upheaval::Frequency::Rare,
+        landing: None,
+        world_time: None,
+        bytes: 0,
+        directory: std::path::PathBuf::from("saves/test"),
+        last_played: 0,
+    }
+}
+
+#[test]
+fn a_singleplayer_world_is_not_reachable_from_the_network() {
+    // Binding 0.0.0.0 would quietly turn "playing alone" into
+    // "hosting a public server".
+    let server = ClientSettings::default().singleplayer_server(&test_world());
+    assert!(
+        server.bind_addr.starts_with("127.0.0.1:"),
+        "bound to {}",
+        server.bind_addr
+    );
+    assert!(
+        server.bind_addr.ends_with(":0"),
+        "should let the OS pick the port so two copies can run at once"
+    );
+}
+
+#[test]
+fn in_singleplayer_the_render_distance_row_is_the_distance_drawn() {
+    // **A render distance of 24 that looked like ten.** The local
+    // server had a view distance of its own -- LOCAL WORLD DISTANCE,
+    // ten by default -- and the client draws the smaller of what it
+    // asks for and what `Welcome` says is streamed. So the row read 24
+    // and ten chunks were drawn. Stated as that same `min` over every
+    // value the row can hold, so no second number can come back in
+    // under it.
+    for wanted in 1..=MAX_RENDER_DISTANCE {
+        let settings = ClientSettings {
+            render_distance_chunks: wanted,
+            ..ClientSettings::default()
+        };
+        let cap = settings.singleplayer_server(&test_world()).view_distance_chunks;
+        assert_eq!(
+            settings.render_distance_chunks.min(cap.max(1)),
+            wanted,
+            "the row says {wanted} and the local server streams {cap}"
+        );
+    }
+}
+
+#[test]
+fn a_file_with_the_old_local_world_distance_still_draws_what_its_row_says() {
+    // The player's own file: 24 in the row and a leftover local
+    // distance. It has to open, and the leftover has to mean nothing.
+    let mut parsed: ClientSettings = toml::from_str(
+        "render_distance_chunks = 24\nsingleplayer_view_distance_chunks = 10\n",
+    )
+    .expect("a file from before the row went must still parse");
+    parsed.sanitize();
+    let cap = parsed.singleplayer_server(&test_world()).view_distance_chunks;
+    assert_eq!(parsed.render_distance_chunks.min(cap), 24);
+}
+
+#[test]
+fn a_singleplayer_world_runs_no_plugins_and_no_anticheat() {
+    let server = ClientSettings::default().singleplayer_server(&test_world());
+    assert!(server.plugin_dir.is_empty());
+    assert!(!server.anticheat.enabled);
+}
+
+#[test]
+fn the_world_supplies_its_own_seed_and_folder() {
+    // Not the client config: two worlds must keep their own terrain.
+    let server = ClientSettings::default().singleplayer_server(&test_world());
+    assert_eq!(server.world_seed, 77);
+    assert!(server.world_dir.contains("test"));
+    assert_eq!(server.server_name, "Test");
+}
+
+#[test]
+fn the_world_supplies_its_own_type_as_well_as_its_seed() {
+    // The other half of what a world is. A test world whose preset
+    // did not reach the server is a test world that generates
+    // ordinary terrain and drops the player wherever the noise puts
+    // them, with a `world.toml` that still says "test".
+    use primitive_shared::worldgen::Preset;
+    let showcase = crate::logic::worlds::World {
+        preset: Preset::Test,
+        ..test_world()
+    };
+    let server = ClientSettings::default().singleplayer_server(&showcase);
+    assert_eq!(server.world_preset, Preset::Test);
+    assert_eq!(
+        ClientSettings::default()
+            .singleplayer_server(&test_world())
+            .world_preset,
+        Preset::Normal
+    );
+}
+
+#[test]
+fn a_world_with_no_recorded_seed_falls_back_to_the_configured_one() {
+    // The layout from before worlds had metadata genuinely didn't
+    // record a seed, and that default is what generated it.
+    let client = ClientSettings {
+        singleplayer_seed: 4242,
+        ..Default::default()
+    };
+    let legacy = crate::logic::worlds::World {
+        seed: None,
+        ..test_world()
+    };
+    assert_eq!(client.singleplayer_server(&legacy).world_seed, 4242);
+}
+
+#[test]
+fn worlds_are_saved_somewhere_of_their_own() {
+    // The standalone server defaults to `world/` in the working
+    // directory, and the client is normally run from the same one.
+    let client = ClientSettings::default();
+    let server_default = primitive_server::settings::ServerSettings::default();
+    assert_ne!(client.singleplayer_world_dir, server_default.world_dir);
+    assert!(!client.singleplayer_world_dir.is_empty());
+}
+
+#[test]
+fn an_unknown_background_scene_falls_back_instead_of_failing() {
+    // The name comes from a file a person can edit. A typo should
+    // give some place or other, not an empty screen.
+    let mut s = ClientSettings {
+        menu_background_scene: "cheese".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(s.menu_background_place(), None);
+    s.sanitize();
+    assert_eq!(
+        s.menu_background_scene, MENU_SCENE_ANY,
+        "the file should be corrected"
+    );
+}
+
+#[test]
+fn a_settings_file_from_before_the_menu_had_a_world_behind_it_still_opens() {
+    // **The upgrade path, and the reason this test exists.** Every
+    // installed copy of the game has `menu_background_block` in its
+    // file, and that row is gone: it chose which block to tile, and
+    // there is no tiling any more. A file naming one has to load,
+    // keep every other setting in it, and quietly land on `random`
+    // -- not fail to parse and hand the player back the defaults,
+    // which would silently reset their language and their key
+    // bindings along with it.
+    let old = r#"
+username = "somebody"
+menu_background = true
+menu_background_block = "cobblestone"
+fov_degrees = 95.0
+"#;
+    let mut parsed: ClientSettings = toml::from_str(old).expect("an old file must parse");
+    parsed.sanitize();
+    assert_eq!(parsed.username, "somebody");
+    assert_eq!(parsed.fov_degrees, 95.0);
+    assert!(parsed.menu_background);
+    assert_eq!(parsed.menu_background_scene, MENU_SCENE_ANY);
+}
+
+#[test]
+fn the_menu_opens_on_a_world_unless_the_player_turns_it_off() {
+    // The switch is what a weak phone needs, and the default is
+    // what the game says about itself on the first screen. It was
+    // off while the backdrop was tiled wallpaper -- a legibility
+    // cost that bought nothing. See `logic::menu_scene`.
+    assert!(ClientSettings::default().menu_background);
+}
+
+#[test]
+fn settings_edited_in_game_are_clamped_the_same_way_a_file_is() {
+    // The settings screen writes these fields directly, so nonsense
+    // typed into it has to be caught by the same limits.
+    let mut s = ClientSettings {
+        render_distance_chunks: 999,
+        fov_degrees: 5.0,
+        mouse_sensitivity: 100.0,
+        ..Default::default()
+    };
+    s.sanitize();
+    assert!(s.render_distance_chunks <= 24);
+    assert!(s.fov_degrees >= 30.0);
+    assert!(s.mouse_sensitivity <= 0.05);
+}
