@@ -287,6 +287,15 @@ pub(super) const ROWS: &[Row] = &[
     // and lime mortar is made of.
     r(256, "burn limestone", &[(BLOCK_LIMESTONE, 1)], (BLOCK_QUICKLIME, 2)),
     r(257, "burn chalk", &[(BLOCK_CHALK, 1)], (BLOCK_QUICKLIME, 2)),
+    // ...and a coast's own lime: shells and starfish are the same stuff as
+    // chalk, a lot less of it at a time. They are here because both now come
+    // off the sea floor into the pack, and a drop that can be neither set
+    // down (each is a cell of water with something in it) nor made into
+    // anything only piles up. Four to one where a block of chalk gives two,
+    // so the coast is a way to lime without the walk to white ground, not a
+    // better one.
+    r(342, "burn shells", &[(BLOCK_SHELL, 4)], (BLOCK_QUICKLIME, 1)),
+    r(343, "burn starfish", &[(BLOCK_STARFISH, 4)], (BLOCK_QUICKLIME, 1)),
 
     // ---- the saw and the edge ----
     //

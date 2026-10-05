@@ -8746,13 +8746,30 @@ pub fn pours(block: BlockId) -> bool {
         // that are not the plant.
         BLOCK_GRAIN | BLOCK_SEEDS | BLOCK_MILLET
             // Out of a fire, out of a bloom, out of a riverbank: the
-            // three powders and grits this world produces.
+            // powders and the potter's clay this world produces. Clay stays
+            // as it is: the lump in a pack is the clay kind itself, the one
+            // a jug is also sealed with (`seal`).
             | BLOCK_ASH
             | BLOCK_IRON_DUST
             | BLOCK_CLAY
-            // What the ground is made of where it is not rock.
-            | BLOCK_SAND
-            | BLOCK_GRAVEL
+            // ...and out of a pan of boiled sea, the one a cook wants a jar of.
+            | BLOCK_SALT
+            // **What the ground is made of where it is not rock -- by the
+            // handful, which is how it is carried.** The list used to name
+            // the *blocks* of sand and gravel, from before a spade took
+            // the ground out a handful at a time (`build::handful_of`). Since
+            // then what is in a pack is the handful, its own kind, and the
+            // jug refused it while it would have taken a whole block of sand
+            // nobody carries: «в кувшин нельзя класть горсти песка --
+            // кувшин, наверное, воспринимает блок песка». The rock or the soil
+            // rides in the handful's variant bits, which `block_kind` takes
+            // off, so a handful of basalt sand pours as a handful of sand
+            // does. A jug already holding blocks of sand from an older build
+            // still tips them out: `jug_contents` does not ask this list.
+            | BLOCK_HANDFUL_EARTH
+            | BLOCK_HANDFUL_SAND
+            | BLOCK_HANDFUL_GRAVEL
+            | BLOCK_HANDFUL_CLAY
             // Small hard things picked up off the floor of the world.
             | BLOCK_PEBBLE
             | BLOCK_FLINT_FLAKE
@@ -10101,10 +10118,22 @@ pub fn tool_tier(held: Option<BlockId>) -> crate::blocks::Tier {
 /// eventually work" is how you get a game where the tools are a tax. The
 /// swing has to achieve nothing, or the distinction is decoration.
 ///
-/// Work nobody needs a tool for -- soil, sand, planks, gathering
-/// deadfall -- takes the tier from any tool at all, because anything
-/// with a haft beats a fist and a player who has just spent an evening
-/// on an axe should feel it everywhere they swing it.
+/// Work nobody needs a tool for -- soil, sand, planks, a cobble -- is
+/// still *some* tool's work, and only that tool brings its tier to it
+/// ([`trade_of`]): a shovel to the ground, an axe to sawn wood, a pick to
+/// broken stone. Any other tool is a hand there.
+///
+/// **That last sentence is new, and it is a fix.** This used to say that
+/// such work "takes the tier from any tool at all, because anything with
+/// a haft beats a fist", and what it bought was an iron pick that went
+/// through a field, a beach and a plank floor faster than a copper shovel
+/// or a bronze axe could -- the best pick was the best tool for every job
+/// nobody needed a tool for, and the shovel and the axe were things the
+/// pick had made redundant: «кирка для камня и породы, а не земли и
+/// дерева». A rule by tier alone is the rule `Work` exists to refuse.
+/// What is left of the old argument is what [`trade_of`] answers `None`
+/// for: a stick picked up, a carcass pulled apart, a chest knocked loose
+/// -- no trade's work, so any haft still helps.
 #[inline]
 pub fn tool_tier_against(block: BlockId, held: Option<BlockId>) -> crate::blocks::Tier {
     use crate::blocks::{definition, Tier, Work};
@@ -10112,11 +10141,57 @@ pub fn tool_tier_against(block: BlockId, held: Option<BlockId>) -> crate::blocks
     let tool = definition(held);
     let Some(tier) = tool.tool else { return Tier::Hand };
     let wanted = definition(block).work;
-    if wanted == Work::Any || wanted == tool.work {
+    let suits = if wanted == Work::Any {
+        trade_of(block).is_none_or(|trade| trade == tool.work)
+    } else {
+        wanted == tool.work
+    };
+    if suits {
         tier
     } else {
         Tier::Hand
     }
+}
+
+/// Which tool's work a `Work::Any` block is, though no tool is needed for
+/// it: the one tool that is *better* at it than a hand. See
+/// [`tool_tier_against`].
+///
+/// * **The ground** -- everything loose, every soil, clay, turf, tilled
+///   earth -- is a shovel's.
+/// * **Sawn wood**, plain or pegged, is an axe's: it is the trunk the axe
+///   was for, cut into boards.
+/// * **Broken stone** -- a cobble of any rock, a dressed block -- is a
+///   pick's.
+///
+/// `None` is work that belongs to no trade: what is picked up or pulled
+/// apart rather than dug, cut or broken. Those keep the old rule.
+///
+/// Rejected: moving these rows to `Work::Ground`, `Wood` and `Stone`. The
+/// gate would be the same -- `needs` stays `Hand`, so a fist still digs --
+/// but `Work` is read by more than mining: the wildfire burns what is
+/// `Work::Wood`, an arrow sticks in what is `Work::Ground`. A plank floor
+/// that caught from a grass fire because of a rule about pickaxes is the
+/// change this one would have hidden.
+pub fn trade_of(block: BlockId) -> Option<crate::blocks::Work> {
+    use crate::blocks::{definition, Matter, Work};
+    let kind = block_kind(block);
+    if definition(block).matter == Matter::Loose
+        || crate::ground::is_soil(block)
+        || matches!(kind, BLOCK_CLAY | BLOCK_FARMLAND | BLOCK_DRY_TURF | BLOCK_CRACKED_EARTH)
+    {
+        return Some(Work::Ground);
+    }
+    if crate::wood::is_planks(block) || is_pegged(block) {
+        return Some(Work::Wood);
+    }
+    if kind == BLOCK_COBBLESTONE
+        || kind == BLOCK_MASON_BLOCK
+        || crate::ground::ROCKS.iter().any(|rock| rock.cobble == kind)
+    {
+        return Some(Work::Stone);
+    }
+    None
 }
 
 /// How long breaking this block takes with a particular thing in hand.

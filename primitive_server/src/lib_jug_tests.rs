@@ -2,7 +2,7 @@ use super::*;
 use primitive_shared::inventory::{
     filled_jug, jug_contents, Stack, JUG_UNITS, MAX_STACK, SLOTS,
 };
-use primitive_shared::types::{BLOCK_GRAIN, BLOCK_JUG, BLOCK_RAW_MEAT, BLOCK_SAND, BLOCK_STONE};
+use primitive_shared::types::{BLOCK_GRAIN, BLOCK_JUG, BLOCK_RAW_MEAT, BLOCK_HANDFUL_SAND, BLOCK_STONE};
 
 fn a_player_with_a_pack() -> Arc<players::PlayerHandle> {
     let (tx, rx) = tokio::sync::mpsc::channel(64);
@@ -66,7 +66,7 @@ fn a_jug_takes_what_it_can_hold_and_leaves_the_rest_in_the_pack() {
     {
         let mut state = handle.state.lock().unwrap();
         state.inventory.put_in_slot(0, Stack::new(BLOCK_JUG, 1));
-        assert_eq!(state.inventory.add(BLOCK_SAND, JUG_UNITS + 7), 0);
+        assert_eq!(state.inventory.add(BLOCK_HANDFUL_SAND, JUG_UNITS + 7), 0);
     }
 
     pour_into_jug(&handle, 1, 0);
@@ -74,10 +74,10 @@ fn a_jug_takes_what_it_can_hold_and_leaves_the_rest_in_the_pack() {
     let state = handle.state.lock().unwrap();
     assert_eq!(
         jug_contents(&state.inventory.slots()[0].unwrap()),
-        Some((BLOCK_SAND, JUG_UNITS))
+        Some((BLOCK_HANDFUL_SAND, JUG_UNITS))
     );
     assert_eq!(
-        state.inventory.count(BLOCK_SAND),
+        state.inventory.count(BLOCK_HANDFUL_SAND),
         7,
         "the overflow was poured into the floor"
     );
@@ -110,7 +110,7 @@ fn a_jug_of_grain_will_not_swallow_a_handful_of_sand() {
     {
         let mut state = handle.state.lock().unwrap();
         state.inventory.put_in_slot(0, filled_jug(BLOCK_GRAIN, 3));
-        assert_eq!(state.inventory.add(BLOCK_SAND, 5), 0);
+        assert_eq!(state.inventory.add(BLOCK_HANDFUL_SAND, 5), 0);
     }
 
     pour_into_jug(&handle, 1, 0);
@@ -120,7 +120,7 @@ fn a_jug_of_grain_will_not_swallow_a_handful_of_sand() {
         jug_contents(&state.inventory.slots()[0].unwrap()),
         Some((BLOCK_GRAIN, 3))
     );
-    assert_eq!(state.inventory.count(BLOCK_SAND), 5);
+    assert_eq!(state.inventory.count(BLOCK_HANDFUL_SAND), 5);
 }
 
 #[test]

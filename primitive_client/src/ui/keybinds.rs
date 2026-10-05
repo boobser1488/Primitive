@@ -57,7 +57,9 @@ pub enum Action {
     /// press while walking is what eating actually is.
     Eat,
     Respawn,
-    ToggleFog,
+    // `ToggleFog` was here, on F, and went with the fog's setting: the fog
+    // is always on (`ClientSettings`, under "fog"). A settings file that
+    // still binds `toggle_fog` loads; the unknown name is passed over.
     ToggleStats,
     /// Borderless fullscreen, on and off.
     ToggleFullscreen,
@@ -113,7 +115,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in the order the controls screen lists them.
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 21] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -125,7 +127,6 @@ impl Action {
         Action::Drop,
         Action::Eat,
         Action::Respawn,
-        Action::ToggleFog,
         Action::ToggleStats,
         Action::ToggleFullscreen,
         Action::Map,
@@ -159,7 +160,6 @@ impl Action {
             Action::Drop => Msg::DropItem,
             Action::Eat => Msg::Eat,
             Action::Respawn => Msg::Respawn,
-            Action::ToggleFog => Msg::ToggleFog,
             Action::ToggleStats => Msg::ToggleStats,
             Action::ToggleFullscreen => Msg::Fullscreen,
             Action::Map => Msg::MapTab,
@@ -187,7 +187,6 @@ impl Action {
             Action::Drop => "drop",
             Action::Eat => "eat",
             Action::Respawn => "respawn",
-            Action::ToggleFog => "toggle_fog",
             Action::ToggleStats => "toggle_stats",
             Action::ToggleFullscreen => "toggle_fullscreen",
             Action::Map => "map",
@@ -219,7 +218,6 @@ impl Action {
             // it up.
             Action::Eat => KeyCode::KeyE,
             Action::Respawn => KeyCode::KeyR,
-            Action::ToggleFog => KeyCode::KeyF,
             Action::ToggleStats => KeyCode::F3,
             Action::ToggleFullscreen => KeyCode::F11,
             // M for the map because every game with one uses it, and B

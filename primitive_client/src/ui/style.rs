@@ -56,7 +56,7 @@
 //! A file at `assets/ui/style.toml` beside the executable wins over it,
 //! the way a block texture or the font does. On a desktop the file is
 //! re-read when it changes ([`poll`]), so a running game picks up an edit
-//! -- from a text editor or from `primitive_ui_editor` -- within a second.
+//! -- from a text editor -- within a second.
 //! A file that does not parse is reported and ignored: the interface
 //! keeps the sheet it had rather than falling apart mid-game.
 //!
@@ -199,8 +199,9 @@ pub fn parse_hex(text: &str) -> Option<[f32; 4]> {
     Some([to_linear(byte(0)?), to_linear(byte(2)?), to_linear(byte(4)?), alpha])
 }
 
-/// Linear RGBA to `"#rrggbb"` (or with alpha when it is not opaque).
-/// What `primitive_ui_editor` writes a picked colour back out as.
+/// Linear RGBA to `"#rrggbb"` (or with alpha when it is not opaque):
+/// `parse_hex` backwards, which is what the round-trip test holds it to.
+#[cfg(test)]
 pub fn to_hex(colour: [f32; 4]) -> String {
     let [r, g, b, a] = colour;
     let mut text = format!("#{:02x}{:02x}{:02x}", to_srgb(r), to_srgb(g), to_srgb(b));
@@ -215,6 +216,7 @@ fn to_linear(byte: u8) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
+#[cfg(test)]
 fn to_srgb(value: f32) -> u8 {
     let c = value.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
@@ -754,6 +756,7 @@ thread_local! {
 /// beside the one that draws it, and the first screen whose two
 /// descriptions disagreed would have the editor moving a button that is
 /// not there. A thread-local for the reason `while_recording_text` gives.
+#[cfg(test)]
 pub fn while_recording_places<T>(body: impl FnOnce() -> T) -> (T, Vec<Placed>) {
     /// The outer recording, put back even if `body` panics.
     struct Restore(Option<Option<Vec<Placed>>>);

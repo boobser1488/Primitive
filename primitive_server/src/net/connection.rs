@@ -1632,7 +1632,12 @@ async fn read_loop(
                         // that rule caught the boulder and missed the pebble,
                         // the flint and the stone set down -- the stones a
                         // player breaks most -- and the grass still came up
-                        // under them.
+                        // under them. **Nor only under a stone**: a flower, a
+                        // fern, a twig or a bush taken off it left a lawn of
+                        // blades that gave nothing to a swing. The client
+                        // mows the same turf the moment it hears the break
+                        // (`turf_under_my_break`), so the lawn does not stand
+                        // for the frame between the two messages either.
                         if primitive_shared::garden::presses_the_turf(broken) {
                             let under = (global_x, global_y - 1, global_z);
                             if let Some(crushed) =

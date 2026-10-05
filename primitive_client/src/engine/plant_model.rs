@@ -398,10 +398,13 @@ pub(crate) fn emit(
             // **A frond that sways wears a part coordinate** (`mesh::PART_UV_BIT`):
             // the fine one has no room for the reach, and a fern drawn with
             // it stood stiff over a stalk bending in the same wind.
+            // ...and every corner names the cell it is held in, so the head,
+            // the fronds and the stalk read one wind (`sway::ANCHOR_SHIFT`).
+            let root = [at[0], at[2]];
             let vertex = if strip.whole {
-                Vertex::tinted(position, uv, layer, up, art.tint).swaying(reach)
+                Vertex::tinted(position, uv, layer, up, art.tint).swaying(reach).anchored(root)
             } else if sway.is_some() {
-                Vertex::tinted(position, [0.0, 0.0], layer, up, art.tint).with_part_uv(uv).swaying(reach)
+                Vertex::tinted(position, [0.0, 0.0], layer, up, art.tint).with_part_uv(uv).swaying(reach).anchored(root)
             } else {
                 Vertex::tinted(position, [0.0, 0.0], layer, up, art.tint).with_fine_uv(uv)
             };
@@ -428,9 +431,11 @@ pub(crate) fn emit(
                 let reach = sway.map_or(0, |root| crate::engine::sway::reach_bits(root.reach(corner[1])));
                 let vertex =
                     Vertex::tinted([at[0] + corner[0], at[1] + corner[1], at[2] + corner[2]], [0.0, 0.0], art.shape, packed, art.tint);
-                vertices.push(
-                    if sway.is_some() { vertex.with_part_uv(MIDRIB).swaying(reach) } else { vertex.with_fine_uv(MIDRIB) },
-                );
+                vertices.push(if sway.is_some() {
+                    vertex.with_part_uv(MIDRIB).swaying(reach).anchored([at[0], at[2]])
+                } else {
+                    vertex.with_fine_uv(MIDRIB)
+                });
             }
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }

@@ -127,6 +127,12 @@ pub(crate) fn asked(cell: (i32, i32, i32), placing: Option<BlockId>) {
     });
 }
 
+/// Whether this client asked to break `cell` and has not heard back -- the
+/// question `turf_under_my_break` asks before the answer is applied.
+pub(crate) fn is_my_break(cell: (i32, i32, i32)) -> bool {
+    ASKED.with(|a| a.borrow().iter().any(|&(at, placing, _)| at == cell && placing.is_none()))
+}
+
 /// A cell changed on the server's word: `old` is what this client had there
 /// (read before the change is applied), `new` what the server says. If it
 /// is the edit this player asked for, the owner's hook hears it --

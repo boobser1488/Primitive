@@ -649,7 +649,12 @@ pub type PlayerId = u64;
 /// **65: a layer of snow** (`dig::is_snow_layer`) -- snow lowered from the
 /// top, which a snowfall now lays. A 64 client's `bite` names no such block
 /// and refuses every drift on a winter field as an invented id.
-pub const PROTOCOL_VERSION: u32 = 65;
+/// **66: which tool is better than a hand** (`types::trade_of`). No
+/// message changed shape; the mining time did, and both sides work it out
+/// (`types::break_seconds_with`). A 65 client swings a pick at a field at
+/// iron's speed and a 66 server, billing it at a hand's, refuses every
+/// break as too quick -- told at `Hello` instead, it says which is newer.
+pub const PROTOCOL_VERSION: u32 = 66;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

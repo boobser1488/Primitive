@@ -544,13 +544,12 @@ fn what_the_view_distance_shows() {
     let only = std::env::var("VIEW_ONLY").ok();
     let settings = players_settings();
     println!(
-        "settings: render distance {}, fov {}, anisotropy {}, msaa {}, fog {} (begins at {} of the reach), \
+        "settings: render distance {}, fov {}, anisotropy {}, msaa {}, fog begins at {} of the reach, \
          detail from {} ({:?}), grass {:.0}%",
         settings.render_distance_chunks,
         settings.fov_degrees,
         settings.anisotropy,
         settings.msaa,
-        settings.fog_enabled,
         settings.fog_start_share,
         settings.lod_distance_chunks,
         settings.lod_quality,

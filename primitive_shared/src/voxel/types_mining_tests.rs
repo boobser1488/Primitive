@@ -132,23 +132,28 @@ fn a_shovel_digs_loose_ground_twice_as_fast_and_rock_not_at_all() {
     for loose in [BLOCK_DIRT, BLOCK_SAND, BLOCK_GRAVEL, BLOCK_SNOW, BLOCK_ASH] {
         let with_shovel = break_seconds_with(loose, Some(BLOCK_COPPER_SHOVEL))
             .unwrap_or_else(|| panic!("{} cannot be dug at all", block_name(loose)));
-        let with_pick = break_seconds_with(loose, Some(BLOCK_COPPER_PICKAXE))
-            .unwrap_or_else(|| panic!("{} cannot be picked at all", block_name(loose)));
+        let by_hand = break_seconds(loose)
+            .unwrap_or_else(|| panic!("{} cannot be dug by hand", block_name(loose)));
+        let copper = crate::blocks::Tier::Copper.speed() / crate::blocks::Tier::Hand.speed();
         assert!(
-            (with_pick / with_shovel - 2.0).abs() < 1e-4,
-            "{}: a shovel is {:.2} times a pick of the same metal, not twice",
+            (by_hand / with_shovel - 2.0 * copper).abs() < 1e-3,
+            "{}: a copper shovel is {:.2} times a hand, not twice copper's {copper:.2}",
             block_name(loose),
-            with_pick / with_shovel
+            by_hand / with_shovel
+        );
+        // **A pick digs it as a hand does.** This used to say the
+        // opposite -- a pick dug soil at its own tier, "the promise that
+        // made a shovel safe to add" -- and the promise was the bug: an
+        // iron pick out-dug a copper shovel, so the shovel was the pick's
+        // poor relation rather than the tool for the ground. See
+        // `types::trade_of`.
+        assert_eq!(
+            break_seconds_with(loose, Some(BLOCK_COPPER_PICKAXE)),
+            Some(by_hand),
+            "a pick digs {} faster than a hand",
+            block_name(loose)
         );
     }
-    // ...and it takes nothing away from anybody. A pick still digs
-    // soil at its own tier, which is the promise that made a shovel
-    // safe to add: see `Work::Ground`.
-    assert!(
-        break_seconds_with(BLOCK_DIRT, Some(BLOCK_COPPER_PICKAXE)).unwrap()
-            < break_seconds_with(BLOCK_DIRT, None).unwrap(),
-        "a pick digs soil no better than fingernails"
-    );
     // A shovel is no use on rock, and no use on a standing trunk.
     assert!(
         !is_breakable_with(BLOCK_STONE, Some(BLOCK_COPPER_SHOVEL)),
@@ -159,13 +164,16 @@ fn a_shovel_digs_loose_ground_twice_as_fast_and_rock_not_at_all() {
         break_seconds_with(BLOCK_LOG, None),
         "a shovel fells a tree faster than a fist"
     );
-    // ...and the bonus is the tool's, not the tier's: a copper axe
-    // is the same metal and digs soil at the plain copper rate.
-    assert_eq!(
-        break_seconds_with(BLOCK_DIRT, Some(BLOCK_COPPER_AXE)),
-        break_seconds_with(BLOCK_DIRT, Some(BLOCK_COPPER_KNIFE)),
-        "some copper tool other than the shovel is quick at digging"
-    );
+    // ...and no other tool of the same metal is any use in a hole: the
+    // ground is the shovel's work and nobody else's.
+    for tool in [BLOCK_COPPER_AXE, BLOCK_COPPER_KNIFE] {
+        assert_eq!(
+            break_seconds_with(BLOCK_DIRT, Some(tool)),
+            break_seconds(BLOCK_DIRT),
+            "{} digs faster than a hand",
+            block_name(tool)
+        );
+    }
 }
 
 #[test]
@@ -283,16 +291,48 @@ fn each_tool_opens_its_own_work_and_nobody_elses() {
         );
     }
 
-    // Work nobody needs a tool for takes the tier from any of them:
-    // a haft is a haft.
+    // Work nobody needs a tool for is still one trade's work, and only
+    // that trade's tool is better at it than a hand (`types::trade_of`):
+    // sawn wood is the axe's and broken stone the pick's. **It used to
+    // take the tier from any of them -- "a haft is a haft"** -- and then
+    // the best pick was the best tool for every plank and every hole in
+    // the game.
+    let planks = break_seconds(BLOCK_PLANKS).unwrap();
+    assert!(break_seconds_with(BLOCK_PLANKS, Some(BLOCK_WEDGED_AXE)).unwrap() < planks, "an axe is no help on a board");
+    assert_eq!(break_seconds_with(BLOCK_PLANKS, Some(BLOCK_WEDGED_PICKAXE)), Some(planks), "a pick saws a board");
+    let cobble = break_seconds(BLOCK_COBBLESTONE).unwrap();
+    assert!(break_seconds_with(BLOCK_COBBLESTONE, Some(BLOCK_WEDGED_PICKAXE)).unwrap() < cobble, "a pick is no help on a cobble");
+    assert_eq!(break_seconds_with(BLOCK_COBBLESTONE, Some(BLOCK_WEDGED_AXE)), Some(cobble), "an axe breaks stone");
+    // None of the three is any better than a hand in a hole.
     for tool in [BLOCK_WEDGED_PICKAXE, BLOCK_WEDGED_AXE, BLOCK_FLINT_KNIFE] {
-        assert!(
-            break_seconds_with(BLOCK_DIRT, Some(tool)).unwrap()
-                < break_seconds(BLOCK_DIRT).unwrap(),
-            "{} does not help with a hole",
+        assert_eq!(
+            break_seconds_with(BLOCK_DIRT, Some(tool)),
+            break_seconds(BLOCK_DIRT),
+            "{} digs a hole faster than a hand",
             block_name(tool)
         );
     }
+}
+
+#[test]
+fn an_iron_pick_is_no_faster_than_a_hand_on_earth_sand_or_boards_and_fastest_on_rock() {
+    // The owner's report, as it was: «кирка для камня и породы, а не
+    // земли и дерева» -- an iron pick went through soil, sand and a plank
+    // floor at iron's speed. It is a hand there now, and still the
+    // fastest thing in the game on what it is for.
+    for block in [BLOCK_DIRT, BLOCK_SAND, BLOCK_GRAVEL, BLOCK_CLAY, BLOCK_PLANKS] {
+        assert_eq!(
+            break_seconds_with(block, Some(BLOCK_IRON_PICKAXE)),
+            break_seconds(block),
+            "an iron pick is faster than a hand on {}",
+            block_name(block)
+        );
+    }
+    let stone = break_seconds_with(BLOCK_STONE, Some(BLOCK_IRON_PICKAXE)).unwrap();
+    assert!(stone < break_seconds_with(BLOCK_STONE, Some(BLOCK_COPPER_PICKAXE)).unwrap());
+    // The axe takes the boards and the shovel the ground.
+    assert!(break_seconds_with(BLOCK_PLANKS, Some(BLOCK_IRON_AXE)).unwrap() < break_seconds(BLOCK_PLANKS).unwrap());
+    assert!(break_seconds_with(BLOCK_SAND, Some(BLOCK_COPPER_SHOVEL)).unwrap() < break_seconds(BLOCK_SAND).unwrap());
 }
 
 #[test]
@@ -520,9 +560,16 @@ fn every_drop_is_something_you_can_put_back_or_use() {
             );
             continue;
         }
+        // A block that cannot be set down is held to the item's rule: a
+        // recipe has to want it. A shell or a starfish is a cell of water
+        // with something in it, so it is never placed (a liquid is not),
+        // and what it is spent on is lime.
         assert!(
-            is_placeable(drop),
-            "{name} drops {} , which cannot be placed",
+            is_placeable(drop)
+                || crate::crafting::RECIPES
+                    .iter()
+                    .any(|r| r.inputs.iter().any(|&(block, _)| block == drop)),
+            "{name} drops {}, which can neither be placed nor made into anything",
             block_name(drop)
         );
     }

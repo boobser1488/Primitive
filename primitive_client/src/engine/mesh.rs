@@ -108,7 +108,9 @@ pub struct Vertex {
     /// bit  23      sampled where it lies in the world (`WORLD_UV_BIT`)
     /// bit  24      a place inside one picture, which can sway
     ///              (`PART_UV_BIT`); then `u` and `v` are bits 0..13
-    /// bits 25..28  spare (a fine coordinate uses 0..27, see `FINE_UV_BIT`)
+    /// bits 25..28  a plant corner's root cell, for the wind
+    ///              (`sway::ANCHOR_SHIFT`); a fine coordinate uses 0..27
+    ///              (see `FINE_UV_BIT`) and never sways
     /// bits 29..30  the layer's tenth and eleventh bits (`LAYER_TOP_SHIFT`)
     /// bit  31      `FINE_UV_BIT`
     /// ```
@@ -992,6 +994,16 @@ impl Vertex {
     pub fn swaying(mut self, bits: u32) -> Self {
         if self.uv & FINE_UV_BIT == 0 && self.packed & TRANSLUCENT_BIT == 0 {
             self.uv |= bits;
+        }
+        self
+    }
+
+    /// Names the cell this corner's plant is rooted in, whose corner is
+    /// `root` (x and z, local), so the wind reads one phase for the whole
+    /// plant (`sway::ANCHOR_SHIFT`). On the same coordinates `swaying` is.
+    pub fn anchored(mut self, root: [f32; 2]) -> Self {
+        if self.uv & FINE_UV_BIT == 0 && self.packed & TRANSLUCENT_BIT == 0 {
+            self.uv |= crate::engine::sway::anchor_bits(root, [self.position[0], self.position[2]]);
         }
         self
     }
@@ -10272,7 +10284,7 @@ fn cross_block(
         for (corner, uv) in plane.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]])
         {
             let reach = rooted.map_or(0, |root| crate::engine::sway::reach_bits(root.reach(corner[1] - at[1])));
-            vertices.push(Vertex::tinted(corner, uv, layer, packed, tint).swaying(reach));
+            vertices.push(Vertex::tinted(corner, uv, layer, packed, tint).swaying(reach).anchored([at[0], at[2]]));
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }

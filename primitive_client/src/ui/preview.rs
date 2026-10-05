@@ -1,5 +1,5 @@
 //! Any interface screen, built by its own code and painted without a
-//! graphics card -- for `primitive_ui_editor` and for `ui::snapshot`.
+//! graphics card -- for `ui::snapshot`.
 //!
 //! ## Why this is not inside `snapshot`
 //!
@@ -43,13 +43,6 @@ pub fn from_srgb(byte: u8) -> f32 {
     }
 }
 
-/// Linear light back to the byte a screen shows.
-pub fn to_srgb(value: f32) -> u8 {
-    let c = value.clamp(0.0, 1.0);
-    let encoded = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-    (encoded * 255.0).round().clamp(0.0, 255.0) as u8
-}
-
 /// A picture being painted, in linear light.
 pub struct Canvas {
     pub width: u32,
@@ -71,29 +64,6 @@ impl Canvas {
     /// Interface space to pixels: x in [-aspect, aspect], y up in [-1, 1].
     pub fn to_pixel(&self, (x, y): (f32, f32)) -> (f32, f32) {
         ((x / self.aspect() + 1.0) * 0.5 * self.width as f32, (1.0 - (y + 1.0) * 0.5) * self.height as f32)
-    }
-
-    /// Pixels to interface space -- the exact inverse of [`Canvas::to_pixel`].
-    pub fn to_interface(&self, (px, py): (f32, f32)) -> (f32, f32) {
-        ((px / self.width as f32 * 2.0 - 1.0) * self.aspect(), 1.0 - py / self.height as f32 * 2.0)
-    }
-
-    /// The bytes a screen shows, sRGB, opaque.
-    pub fn to_rgba8(&self) -> Vec<u8> {
-        // A table, because a 2400x1080 picture is seven million channels
-        // and `powf` on each is a visible pause on every movement of a
-        // drag. 16384 steps of linear light are a fifth of a byte apart
-        // at the darkest, where the curve is steepest -- a picture to look
-        // at, not the snapshot's PNGs, which still encode exactly.
-        const STEPS: usize = 16_384;
-        static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        let table = TABLE.get_or_init(|| (0..STEPS).map(|i| to_srgb(i as f32 / (STEPS - 1) as f32)).collect());
-        let encode = |v: f32| table[(v.clamp(0.0, 1.0) * (STEPS - 1) as f32).round() as usize];
-        let mut out = Vec::with_capacity(self.pixels.len() * 4);
-        for p in &self.pixels {
-            out.extend_from_slice(&[encode(p[0]), encode(p[1]), encode(p[2]), 255]);
-        }
-        out
     }
 
     /// Turns the quads into pixels.
@@ -370,12 +340,6 @@ pub fn font() -> FontAtlas {
     FontAtlas::for_size(32, 1_000)
 }
 
-/// Turns the skin on for the whole process -- the editor's one call,
-/// what the texture loader does in the game.
-pub fn wear_the_skin() {
-    crate::ui::widgets::publish_skin(layers().extra(crate::engine::texture::EXTRA_UI_SKIN));
-}
-
 // ------------------------------------------------------------------ screens
 
 /// A screen the editor can show.
@@ -441,42 +405,8 @@ impl Shot {
         Shot::Hud,
     ];
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Shot::Main => "main menu",
-            Shot::Worlds => "worlds",
-            Shot::NewWorld => "new world",
-            Shot::Settings => "settings",
-            Shot::SettingsPage(tab) => match tab {
-                crate::ui::menu::SettingsTab::Game => "settings",
-                crate::ui::menu::SettingsTab::Graphics => "settings: graphics",
-                crate::ui::menu::SettingsTab::Light => "settings: light",
-                crate::ui::menu::SettingsTab::Detail => "settings: detail",
-                crate::ui::menu::SettingsTab::Sound => "settings: sound",
-                crate::ui::menu::SettingsTab::Controls => "settings: controls",
-            },
-            Shot::Controls => "controls",
-            Shot::TouchLayout => "touch layout",
-            Shot::Orbit => "orbit view",
-            Shot::Pause => "pause",
-            Shot::Servers => "servers",
-            Shot::ServerForm => "server form",
-            Shot::ServerWindow => "server window",
-            Shot::Connecting => "connecting",
-            Shot::Credits => "credits",
-            Shot::Inventory => "inventory",
-            Shot::Chest => "chest",
-            Shot::Station => "station (anvil)",
-            Shot::Chat => "chat",
-            Shot::Death => "death",
-            Shot::Hud => "hud (belt and gauges)",
-        }
-    }
-
-    /// The screen's name in a file name: `primitive_ui_editor --dump`
-    /// writes `<key>_<preset>_<language>.png`, and the Python editor finds
-    /// its pictures by it. ASCII and stable, unlike [`Shot::name`], which
-    /// is for reading.
+    /// The screen's name in a file name: `<key>_<preset>_<language>.png`.
+    /// ASCII and stable.
     pub fn key(self) -> &'static str {
         match self {
             Shot::Main => "main",
@@ -533,7 +463,7 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
     let font = font();
     let layers = layers();
     let settings = crate::settings::ClientSettings { language, ..Default::default() };
-    let worlds = crate::logic::worlds::Worlds::load(std::env::temp_dir().join("primitive-ui-editor-no-such-folder"));
+    let worlds = crate::logic::worlds::Worlds::load(std::env::temp_dir().join("primitive-preview-no-such-folder"));
 
     let mut grow = 1.0;
     // The HUD is grown in pieces about different points, as the frame

@@ -1555,6 +1555,7 @@ impl Scenario {
     fn apply(&mut self, change: primitive_shared::protocol::BlockChange) {
         self.mining.confirm_placement(&change, self.now());
         let at = (change.global_x, change.global_y, change.global_z);
+        let turf = crate::turf_under_my_break(&self.chunks, &change, crate::game::is_my_break(at));
         crate::game::block_changed(at, self.chunks.block_at(at.0, at.1, at.2), change.block_id);
         self.explored.note_edit(change.global_x, change.global_z);
         // The chips and the noise, read off the cell before it changes, in
@@ -1572,6 +1573,19 @@ impl Scenario {
             &mut self.versions,
             change,
         );
+        // `drain_network`'s order: the turf under this player's own break
+        // mown as the break lands. See `turf_under_my_break`.
+        if let Some(turf) = turf {
+            crate::apply_change(
+                &mut self.chunks,
+                &mut self.light,
+                &mut self.arrivals,
+                &mut self.urgent,
+                &mut self.dirty_set,
+                &mut self.versions,
+                turf,
+            );
+        }
     }
 
     pub fn frames(&mut self, n: u32) {

@@ -10506,8 +10506,10 @@ pub const BLOCKS: &[BlockDef] = &[
         // **Fibre, which is what it is**: long flat blades that twist into
         // cord as readily as a tuft of dry grass does. A coast whose
         // hinterland is sand still has the stone age's first material in
-        // it, a breath down.
-        drop: None,
+        // it, a breath down. **It said so here over `drop: None`**, and a
+        // swimmer who cut it got nothing -- the third of the sea's "nothing
+        // comes up" with the starfish and the shell below.
+        drop: Some(BLOCK_FIBER),
         leaves_behind: None,
         weight: 0.0,
         stack: crate::inventory::MAX_STACK,
@@ -10662,18 +10664,23 @@ pub const BLOCKS: &[BlockDef] = &[
         needs: Tier::Hand,
         work: Work::Any,
         tool: None,
-        // **Nothing, and the shell is there anyway.** It is what tells a
-        // swimmer the sand under them is a sea bed rather than a beach
-        // that got wet. A shell a player could pocket would want a use,
-        // and every use a shell has had -- a scraper, a bead, lime -- is
-        // a job something already in the pack does.
-        drop: None,
+        // **Itself, for the starfish's reason** (below): a shell prised off
+        // the sea bed used to give nothing, and a swing at something a
+        // player can see that comes back empty-handed reads as the drop
+        // lost in the water rather than as a rule. It is still what tells a
+        // swimmer the sand under them is a sea bed rather than a wet beach.
+        drop: Some(BLOCK_SHELL),
         leaves_behind: None,
-        weight: 0.0,
+        weight: 0.02,
         stack: crate::inventory::MAX_STACK,
         durability: None,
         drag: 1.0,
         grip: 1.0,
+        // **Not set down again**, though it drops: a shell is water with
+        // something in it (`Matter::Liquid`), and one set on a shelf would
+        // put a cell of sea there -- a liquid is not placed
+        // (`a_row_is_self_consistent`). What it is spent on instead is lime
+        // (`burn shells`).
         placeable: false,
         foliage: false,
         orientable: false,
@@ -13539,11 +13546,14 @@ pub const BLOCKS: &[BlockDef] = &[
         weight: 0.25,
         ..ITEM_ROW
     },
-    // **A starfish, and it drops nothing** -- the shell's row said again and
-    // for the shell's reason: every use anybody has proposed for one is a
-    // job something in the pack already does. What it is for is the mussels
-    // it is sitting next to (`shore::starfish_stall`), and prising it off is
-    // the whole of the interaction.
+    // **A starfish, and it comes away in the hand.** It dropped nothing once,
+    // on the shell's old argument -- every use anybody proposed for one is a
+    // job something in the pack already does -- and what that was to a
+    // player was a dive to the sea floor, a swing, and nothing: «сломать и
+    // получить морскую звезду нельзя». A thing a player can see, reach and
+    // prise off is a thing they mean to take home, use or no use; the swing
+    // that gives nothing reads as the sea eating the drop. What it is *for*
+    // is still the mussels it sits beside (`shore::starfish_stall`).
     BlockDef {
         id: crate::types::BLOCK_STARFISH,
         name: "starfish",
@@ -13552,8 +13562,13 @@ pub const BLOCKS: &[BlockDef] = &[
         opacity: 1,
         hardness: Some(0.2),
         work: Work::Any,
-        drop: None,
-        weight: 0.0,
+        drop: Some(crate::types::BLOCK_STARFISH),
+        weight: 0.05,
+        // **Not placeable**, for the shell's reason: it is a liquid cell,
+        // and one set on a shelf would be sea on the shelf. It was made
+        // placeable once so that the drop would count as "put back", and
+        // that broke the rule that a liquid is not placed; it is burnt to
+        // lime instead (`burn starfish`).
         ..SET_ROW
     },
     BlockDef { id: crate::types::BLOCK_CRAB_MEAT, name: "crab_meat", drop: Some(crate::types::BLOCK_CRAB_MEAT), weight: 0.25, ..ITEM_ROW },

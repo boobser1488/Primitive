@@ -1384,3 +1384,19 @@ fn a_snowfall_plays_none_of_the_rain() {
         assert_eq!(rain > 0, !snowing, "snowing {snowing}: {rain} pieces of rain in twenty seconds");
     }
 }
+
+#[test]
+fn bare_sand_carries_no_chorus_and_anything_growing_does() {
+    // «В пустыне, где нет ничего, звук треска деревьев и леса»: the
+    // critters sing from what grows, and a dune has none of it.
+    use primitive_shared::types as t;
+    for bare in [t::BLOCK_AIR, t::BLOCK_SAND, t::BLOCK_STONE, t::BLOCK_GRAVEL, t::BLOCK_KELP] {
+        assert!(!grows(bare), "{} counts as somewhere to sing from", t::block_name(bare));
+    }
+    for green in [t::BLOCK_LEAVES, t::BLOCK_SAXAUL_LEAVES, t::BLOCK_TALL_GRASS, t::BLOCK_BUSH_LEAVES, t::BLOCK_GRASS] {
+        assert!(grows(green), "{} is not counted as growing", t::block_name(green));
+    }
+    assert_eq!(vegetation(0.0), 0.0, "an empty ring still carries a chorus");
+    assert_eq!(vegetation(0.25), 1.0, "a quarter of the ring green is not yet a whole chorus");
+    assert!(vegetation(0.1) > 0.0 && vegetation(0.1) < 1.0);
+}

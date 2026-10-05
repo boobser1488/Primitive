@@ -40,6 +40,9 @@ pub mod map_screen;
 pub mod menu;
 pub mod names;
 pub mod orbit;
+// Test-only since the interface editor left the game: `ui::snapshot` is
+// the one thing still painting screens without a graphics card.
+#[cfg(test)]
 pub mod preview;
 pub mod tips;
 pub mod recipe_book;

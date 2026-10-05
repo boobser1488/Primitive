@@ -152,21 +152,27 @@ pub fn regrown(id: BlockId) -> BlockId {
 /// under every boulder of every world is a seam nobody can see and every
 /// one of those tests can.
 ///
-/// **Anything but a plant or a coating.** It was "a block with a full top"
-/// once, which caught the boulder and the trunk and missed everything a
-/// player picks up off the ground -- a pebble, a lump of flint, a stone set
-/// down -- and those are the stones a player breaks most. A tuft or a flower
-/// is the meadow itself, and pulling one leaves the meadow; ash and a cover
-/// of snow lie on the grass rather than on its roots, and a swept path is
-/// still a lawn.
+/// **Anything but a coating.** It was "a block with a full top" once, which
+/// caught the boulder and the trunk and missed everything a player picks up
+/// off the ground -- a pebble, a lump of flint, a stone set down. Then it
+/// was "anything but a plant", on the argument that a tuft or a flower *is*
+/// the meadow and pulling one leaves the meadow -- and what that left was
+/// the owner's report word for word: «если что-то ломаю, например цветок,
+/// траву, камень, на этом месте сразу возникает трава, которая ничего не
+/// даёт при ломании». A flower pulled, a fern cut, a twig or a bush taken
+/// off the turf left a full lawn of the mesher's blades in the same frame:
+/// grass that looked like a plant, stood where nothing had grown, and gave
+/// nothing to the swing that went at it, because what that swing mows is
+/// the turf. A plant's roots and a branch's weight take the grass under
+/// them as surely as a stone does, so every one of them leaves stubble now,
+/// greening back on the turf's own clock (`MOWN_REGROW_SECONDS`). A tuft
+/// asks too, and finds its turf already mown by its own root ball.
+///
+/// Ash and a cover of snow lie on the grass rather than on its roots, and a
+/// swept path is still a lawn: those two alone leave it as it was.
 pub fn presses_the_turf(over: BlockId) -> bool {
-    use crate::types::{hides_the_floor, is_air, is_cross, is_leafy, is_liquid};
-    !is_air(over)
-        && !is_liquid(over)
-        && !is_cross(over)
-        && !is_leafy(over)
-        && !hides_the_floor(over)
-        && crate::blocks::definition(over).work != crate::blocks::Work::Plant
+    use crate::types::{hides_the_floor, is_air, is_liquid};
+    !is_air(over) && !is_liquid(over) && !hides_the_floor(over)
 }
 
 /// How long a mown turf takes to grow back, in seconds of warm air: two of

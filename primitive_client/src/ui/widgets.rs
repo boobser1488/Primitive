@@ -658,8 +658,8 @@ impl Piece {
     /// walks this list: a widget names the one piece it draws. What
     /// needs the whole run is the check that holds it against
     /// `texture::EXTRA_TEXTURES`, and the harness that turns a vertex
-    /// list back into pixels without a card (`ui::preview`, which the
-    /// interface editor paints with).
+    /// list back into pixels without a card (`ui::preview`).
+    #[cfg(test)]
     pub const ALL: [Piece; 20] = [
         Piece::Panel,
         Piece::Tray,
@@ -686,7 +686,8 @@ impl Piece {
     /// The file it is drawn in, under `assets/textures/`.
     ///
     /// The game reaches its pictures by layer; the name is what a check,
-    /// a snapshot and the interface editor need.
+    /// a snapshot need.
+    #[cfg(test)]
     pub fn file(self) -> &'static str {
         crate::engine::texture::EXTRA_TEXTURES[crate::engine::texture::EXTRA_UI_SKIN + self as usize]
     }
@@ -1002,8 +1003,8 @@ impl Skin {
     /// For the harnesses that turn a vertex list back into pixels
     /// without a graphics card -- `ui::snapshot` and `dump_to_png` --
     /// which would otherwise draw every panel as the grey plate they
-    /// stand a block icon in -- and for `ui::preview`, the interface
-    /// editor's painter.
+    /// stand a block icon in -- and for `ui::preview`.
+    #[cfg(test)]
     pub fn piece_of(self, layer: u32) -> Option<Piece> {
         let base = self.base?;
         let index = layer.checked_sub(base)? as usize;
@@ -1577,16 +1578,15 @@ pub fn touch_layout() -> bool {
     crate::ui::lang::touch_primary()
 }
 
-// Outside the tests too, since `primitive_ui_editor` has a phone/desktop
-// switch: a person checking a layout for a finger should not have to
-// restart the editor under `PRIMITIVE_TOUCH_UI`. Nothing in the game sets
-// it, so in the game it is one thread-local read that answers `None`.
+// Read by the game, set only by the tests (`pretend_touch`): in the game
+// it is one thread-local read that answers `None`.
 thread_local! {
     static PRETEND_TOUCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Makes this thread's layout functions answer for a finger (`Some(true)`),
-/// a pointer (`Some(false)`) or the platform (`None`). The editor's switch.
+/// a pointer (`Some(false)`) or the platform (`None`).
+#[cfg(test)]
 pub fn pretend_touch(touch: Option<bool>) {
     PRETEND_TOUCH.with(|cell| cell.set(touch));
 }
@@ -1776,7 +1776,8 @@ impl Layout {
     }
 
     /// The same layout, for a finger or a pointer whatever the platform
-    /// says -- the interface editor's phone/desktop switch.
+    /// says.
+    #[cfg(test)]
     pub fn with_touch(self, touch: bool) -> Self {
         Self { touch, ..self }
     }
@@ -3344,15 +3345,17 @@ impl Painter {
         self.pressable(rect, text, if hovered { Press::Hovered } else { Press::Idle }, enabled);
     }
 
-    /// The same, for a caller that knows the button is being held down.
+    /// A button's board alone, for a caller that letters it itself: the
+    /// same picture every button in the game stands on, at the same grain.
     ///
-    /// **A pressed state at all is new**, and the picture is the whole
-    /// of it: `ui/button_down.png` is the same board with the light on
-    /// the other two sides. A player pressing a thumb button on a phone
-    /// had nothing at all to tell them the tap had landed -- the finger
-    /// is over the label -- and a bevel that turns over is visible at
-    /// the edge of the fingertip, which a change of fill is not.
-    pub fn pressable(&mut self, rect: Rect, text: &str, press: Press, enabled: bool) {
+    /// **Split out of `pressable` for the chest's three verbs**, which drew
+    /// their boards as `slab` -- the *panel's* picture, eight texels of
+    /// stitched hide and rivets squeezed into a strip a twentieth of the
+    /// screen tall and its field tiled at the panel's grain -- so they
+    /// looked like a crushed scrap of the panel next to the pack's buttons
+    /// («текстура сжата и маленькая»). They letter themselves (see there),
+    /// which is why the board comes without a label.
+    pub fn board(&mut self, rect: Rect, press: Press, enabled: bool) {
         let face = if !enabled {
             self.theme.disabled
         } else if press == Press::Hovered {
@@ -3369,6 +3372,18 @@ impl Painter {
         if !self.nine(rect, piece, face, None) {
             self.bevelled(rect, face, press != Press::Held);
         }
+    }
+
+    /// The same, for a caller that knows the button is being held down.
+    ///
+    /// **A pressed state at all is new**, and the picture is the whole
+    /// of it: `ui/button_down.png` is the same board with the light on
+    /// the other two sides. A player pressing a thumb button on a phone
+    /// had nothing at all to tell them the tap had landed -- the finger
+    /// is over the label -- and a bevel that turns over is visible at
+    /// the edge of the fingertip, which a change of fill is not.
+    pub fn pressable(&mut self, rect: Rect, text: &str, press: Press, enabled: bool) {
+        self.board(rect, press, enabled);
         let colour = if enabled { self.theme.ink } else { self.theme.ink_dim };
         // Fitted rather than fixed. A label wider than its button used to
         // run out of both ends of it -- see `fitted_scale`, and see the

@@ -254,3 +254,100 @@ fn a_pot_is_narrower_than_its_cell_and_its_earth_is_where_the_plant_stands() {
     );
     assert!((1.0 - drop - primitive_shared::types::POT_EARTH).abs() < 1e-6, "a flower in a pot stands {drop} down");
 }
+
+/// A fern's corners, emitted at `at` as the mesher emits them, with where
+/// the wind puts each: read at the corner (`anchored` false, as it was) or
+/// at the root the corner names (as it is).
+fn fern_in_a_gale(at: [f32; 3], seconds: f64, anchored: bool) -> Vec<([f32; 3], [f32; 3])> {
+    use crate::engine::mesh::rooted_at;
+    use crate::engine::sway::{Breeze, Sway, ANCHOR_SHIFT, SWAY_SHIFT, SWAY_STEPS};
+    use primitive_shared::raft::Wind;
+    let art = Art { shape: 300, tip: 301, tint: 0 };
+    let drawn = shape([3, 40, 7], BLOCK_FERN, form(BLOCK_FERN), Hanging::default()).unwrap();
+    let mut vertices = Vec::new();
+    emit(&drawn, at, &art, 0xF0, rooted_at(BLOCK_FERN), &mut vertices, &mut Vec::new());
+    let breeze = Breeze::at(Wind { toward: 0.4, strength: 1.0 }, Sway::Full, [0.0; 3], seconds);
+    vertices
+        .iter()
+        .map(|v| {
+            let reach = (v.uv >> SWAY_SHIFT) & SWAY_STEPS;
+            let anchor = if anchored { (v.uv >> ANCHOR_SHIFT) & 0xF } else { 0 };
+            (v.position, breeze.offset_anchored(v.position, reach, anchor))
+        })
+        .collect()
+}
+
+/// «Папоротник и его головка двигаются немного отдельно»: the head, the
+/// fronds and the stalk of one fern lean by one wind, each by its reach --
+/// the plant bends as one piece rather than its parts drifting apart.
+#[test]
+fn a_fern_bends_as_one_piece_and_its_head_does_not_drift_off_its_fronds() {
+    use crate::engine::sway::{SWAY_SHIFT, SWAY_STEPS};
+    let at = [3.0, 40.0, 7.0];
+    for frame in 0..24 {
+        let seconds = frame as f64 * 0.21;
+        let bent = fern_in_a_gale(at, seconds, true);
+        // The lean per step of reach is the same for every corner.
+        let art = Art { shape: 300, tip: 301, tint: 0 };
+        let drawn = shape([3, 40, 7], BLOCK_FERN, form(BLOCK_FERN), Hanging::default()).unwrap();
+        let mut vertices = Vec::new();
+        emit(&drawn, at, &art, 0xF0, crate::engine::mesh::rooted_at(BLOCK_FERN), &mut vertices, &mut Vec::new());
+        let mut per_step: Option<[f32; 2]> = None;
+        for (v, (_, offset)) in vertices.iter().zip(&bent) {
+            let reach = (v.uv >> SWAY_SHIFT) & SWAY_STEPS;
+            if reach == 0 {
+                continue;
+            }
+            // The sideways lean scales with the reach; the sink with its
+            // square -- so the sideways part is the one to hold.
+            let lean = [offset[0] / reach as f32, offset[2] / reach as f32];
+            match per_step {
+                None => per_step = Some(lean),
+                Some(first) => assert!(
+                    (lean[0] - first[0]).abs() < 1e-5 && (lean[1] - first[1]).abs() < 1e-5,
+                    "a corner of the fern at {:?} leant {lean:?} a step against {first:?}",
+                    v.position
+                ),
+            }
+        }
+        assert!(per_step.is_some(), "nothing on the fern moves");
+    }
+}
+
+/// The before and after, as pictures: the fern from the side in one
+/// moment of a gale, its corners bent the old way (left, each corner in
+/// its own wind) and the new (right). Grey is the fern standing still.
+/// `PRIMITIVE_SCENARIO_SHOTS=<dir> cargo test -p primitive_client --lib
+/// fern_sway_before_and_after -- --ignored`
+#[test]
+#[ignore = "writes pictures; run by hand"]
+fn fern_sway_before_and_after() {
+    let Ok(dir) = std::env::var("PRIMITIVE_SCENARIO_SHOTS") else { return };
+    let size = 320u32;
+    let mut picture = image::RgbaImage::from_pixel(size * 2, size, image::Rgba([250, 248, 240, 255]));
+    let at = [3.0, 40.0, 7.0];
+    for (panel, anchored) in [(0u32, false), (1, true)] {
+        let plot = |picture: &mut image::RgbaImage, p: [f32; 3], colour: [u8; 4]| {
+            // Side view down the z axis, a block to 120 pixels, magnified
+            // bend so the difference reads at a glance.
+            let x = (p[0] - at[0] + 0.85) * 160.0;
+            let y = size as f32 - (p[1] - at[1] + 0.2) * 220.0;
+            for dx in 0..3 {
+                for dy in 0..3 {
+                    let (px, py) = (x as i32 + dx + (panel * size) as i32, y as i32 + dy);
+                    if px >= (panel * size) as i32 && px < ((panel + 1) * size) as i32 && py >= 0 && py < size as i32 {
+                        picture.put_pixel(px as u32, py as u32, image::Rgba(colour));
+                    }
+                }
+            }
+        };
+        for (still, offset) in fern_in_a_gale(at, 3.7, anchored) {
+            plot(&mut picture, still, [170, 170, 170, 255]);
+            let bent = [still[0] + offset[0] * 3.0, still[1] + offset[1] * 3.0, still[2] + offset[2] * 3.0];
+            plot(&mut picture, bent, if anchored { [40, 120, 40, 255] } else { [180, 60, 40, 255] });
+        }
+    }
+    let path = std::path::Path::new(&dir).join("fern_sway_before_and_after.png");
+    picture.save(&path).expect("the picture was not written");
+    println!("wrote {}", path.display());
+}

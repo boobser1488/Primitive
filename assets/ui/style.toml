@@ -5,9 +5,7 @@
 # a web page. See primitive_client/src/ui/style.rs for why it is this
 # and not CSS itself.
 #
-# Edit it with any text editor, or with the interface editor:
-#
-#     tools/ui_editor/ui-editor.bat        (see tools/ui_editor/README_RU.md)
+# Edit it with any text editor.
 #
 # A desktop game that is running re-reads this file within a second of
 # it being saved. A file that does not parse is reported on the console

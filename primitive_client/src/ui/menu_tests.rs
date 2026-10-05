@@ -1615,6 +1615,34 @@ fn a_choice_on_the_world_form_steps_the_way_its_arrow_points() {
     }
 }
 
+/// «Команды и тестирование» on the new-world form and on a world's own
+/// screen: off for a new world, a switch that answers where it is drawn on
+/// a desktop and on a phone, and on by itself for a TEST world.
+#[test]
+fn the_commands_switch_is_off_for_a_new_world_and_answers_where_it_is_drawn() {
+    for layout in [widgets::Layout::desktop(), widgets::Layout::touch_for_screen(PHONE, 1.5)] {
+        let fixture = Fixture::new();
+        let mut menu = Menu::new(ServerList::default());
+        menu.apply(Action::NewWorld);
+        assert!(!menu.world_commands, "a new world opens with its commands on");
+        for scale in [Scale::Landforms, Scale::Planet] {
+            menu.world_scale = scale;
+            let ctx = MenuContext { layout, ..fixture.ctx() };
+            let _ = menu.build(&ctx);
+            let rect = hot_rect(&menu, &Action::ToggleCommands).expect("no commands switch on the form");
+            let stepper = hot_rect(&menu, &Action::StepEvents(1)).expect("no ground row");
+            assert!(rect.x0 >= stepper.x1, "the switch at {rect:?} is not beside the ground's stepper at {stepper:?}");
+            menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+            assert_eq!(menu.hovered().cloned(), Some(Action::ToggleCommands));
+        }
+        menu.apply(Action::ToggleCommands);
+        assert!(menu.world_commands);
+        menu.apply(Action::ToggleCommands);
+        menu.apply(Action::StepPreset(1));
+        assert_eq!(menu.world_commands, menu.world_preset == Preset::Test, "a TEST world is not one with commands");
+    }
+}
+
 /// **The name row has its die where it is drawn, and the box beside it
 /// still takes the finger** -- the seed row's arrangement, on the row
 /// above it.
@@ -1819,12 +1847,15 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // seed row's twin: one button more, and the box narrower.
     // ...and no zone row on a planet, which the globe lands: five rows,
     // and the panel a row shorter.
-    ("world_form", 1794, 5599446276397279024, 3512393983014632723),
+    // ...and «команды и тестирование» beside the ground on the sixth
+    // row (`World::commands`): half a row each, a seventh not fitting.
+    ("world_form", 1950, 14294013128764714630, 8409291901979156631),
     // The rename form: the new-world form with four rows taken out,
     // laid out by the same `FormRows` so its box dodges a phone's
     // keyboard the same way. New, so there is nothing for it to
     // have moved from.
-    ("rename_world", 786, 12921102392496241355, 5778931749966489211),
+    // A second row, the world's commands switch, under its name.
+    ("rename_world", 942, 2708868994171130719, 4979739738148562751),
     // Shape only, as the world list.
     ("servers", 726, 3716843901705347057, 12222862724755283607),
     // Shape only: SAVE and CANCEL on the panel's two halves.
@@ -1964,7 +1995,9 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // draws as many rows as before, and the thumb shortens, which is
     // the shape alone.
     // Both at once, LOOK AROUND and the two chat keys: twenty-two rows.
-    ("controls", 1884, 15626706046822395780, 15690376298886616519),
+    // One row fewer in its places: TOGGLE FOG went with the fog's
+    // setting, and every row under it moved up one.
+    ("controls", 1884, 5459784828742122358, 15690376298886616519),
     // Shape only: BACK is the middle third of the panel (`columns`).
     ("credits", 648, 16190351403520522078, 6384021605715585251),
     // Shape only, as the credits.
@@ -2345,6 +2378,7 @@ fn a_worlds_row_says_the_day_the_season_the_size_and_when_it_was_played() {
         scale: Scale::Landforms,
         planet: primitive_shared::worldgen::PlanetSize::default(),
         ground_events: primitive_shared::upheaval::Frequency::Rare,
+        commands: true,
         landing: None,
         world_time: Some(93.5),
         bytes: 3_300_000,
@@ -2380,6 +2414,7 @@ fn a_world_nobody_has_opened_says_so_and_stops() {
         scale: Scale::Landforms,
         planet: primitive_shared::worldgen::PlanetSize::default(),
         ground_events: primitive_shared::upheaval::Frequency::Rare,
+        commands: true,
         landing: None,
         world_time: None,
         bytes: 0,

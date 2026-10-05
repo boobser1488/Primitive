@@ -364,7 +364,6 @@ pub enum Msg {
     /// The switch for the player's own body under the eye
     /// (`ClientSettings::first_person_body`).
     FirstPersonBody,
-    Fog,
     MouseSensitivity,
     /// The same row, on a device that turns the view with a thumb.
     LookSensitivity,
@@ -413,6 +412,8 @@ pub enum Msg {
     ShadowsSoft,
     /// How far the sun's shadows reach, and the unit it is shown in.
     ShadowDistance,
+    /// The settings row for how fine the sun's shadow picture is.
+    ShadowResolution,
     Blocks,
     /// Which plants cast the sun's shadow, and its two steps past OFF. See
     /// `shadow::PlantShadows`.
@@ -487,7 +488,6 @@ pub enum Msg {
     Sprint,
     Rein,
     DropItem,
-    ToggleFog,
     ToggleStats,
     ToggleHud,
     Fullscreen,
@@ -1305,6 +1305,12 @@ pub enum Msg {
     GroundStillHelp,
     GroundRareHelp,
     GroundLifelikeHelp,
+    // ---- «команды и тестирование», a world's switch (`World::commands`) ----
+    /// Its label, on the new-world form and on the world's own settings.
+    CommandsAndTesting,
+    /// The line under the form, switched on and switched off.
+    CommandsOnHelp,
+    CommandsOffHelp,
     // ---- the door: the sealed connection, passwords, a server's windows ----
     /// The band under a server window's title, before the server's name:
     /// this window is the server's and not the game's. See
@@ -1562,7 +1568,6 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::RenderDistance, en: "RENDER DISTANCE", simple: "HOW FAR YOU CAN SEE", ru: "ДАЛЬНОСТЬ ПРОРИСОВКИ", pl: "ZASIĘG WIDZENIA" },
     Line { msg: Msg::FieldOfView,  en: "FIELD OF VIEW", simple: "HOW WIDE THE VIEW IS", ru: "ПОЛЕ ЗРЕНИЯ", pl: "POLE WIDZENIA" },
     Line { msg: Msg::FirstPersonBody, en: "BODY IN FIRST PERSON", simple: "SEE YOUR OWN BODY", ru: "ТЕЛО ОТ ПЕРВОГО ЛИЦА", pl: "CIAŁO Z PIERWSZEJ OSOBY" },
-    Line { msg: Msg::Fog,          en: "FOG",          simple: "HAZE IN THE DISTANCE", ru: "ТУМАН", pl: "MGŁA" },
     Line { msg: Msg::MouseSensitivity, en: "MOUSE SENSITIVITY", simple: "HOW FAST THE VIEW TURNS", ru: "ЧУВСТВИТЕЛЬНОСТЬ МЫШИ", pl: "CZUŁOŚĆ MYSZY" },
     // The same row on a device with no mouse in it. A separate line
     // rather than a word swapped in, because three languages each want
@@ -1590,6 +1595,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ShadowsHard, en: "SHARP",  simple: "SHARP EDGES", ru: "РЕЗКИЕ", pl: "OSTRE" },
     Line { msg: Msg::ShadowsSoft, en: "SOFT",   simple: "SOFT EDGES",  ru: "МЯГКИЕ", pl: "MIĘKKIE" },
     Line { msg: Msg::ShadowDistance, en: "SHADOW DISTANCE", simple: "HOW FAR SHADOWS REACH", ru: "ДАЛЬНОСТЬ ТЕНЕЙ", pl: "ZASIĘG CIENI" },
+    Line { msg: Msg::ShadowResolution, en: "SHADOW RESOLUTION", simple: "HOW SHARP SHADOWS ARE", ru: "РАЗРЕШЕНИЕ ТЕНЕЙ", pl: "ROZDZIELCZOŚĆ CIENI" },
     Line { msg: Msg::Blocks,      en: "blocks", simple: "blocks",      ru: "блоков", pl: "bloków" },
     Line { msg: Msg::PlantShadows, en: "PLANT SHADOWS", simple: "SHADOWS FROM PLANTS", ru: "ТЕНИ РАСТЕНИЙ", pl: "CIENIE ROŚLIN" },
     Line { msg: Msg::PlantShadowsTrees, en: "TREES", simple: "ONLY TREES", ru: "ДЕРЕВЬЯ", pl: "DRZEWA" },
@@ -1646,7 +1652,6 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Sprint,       en: "SPRINT",       simple: "RUN",        ru: "БЕГ", pl: "SPRINT" },
     Line { msg: Msg::Rein,         en: "WALK / GET OFF", simple: "HORSE SLOW / GET DOWN", ru: "ШАГОМ / СПЕШИТЬСЯ", pl: "STĘPA / ZSIĄDŹ" },
     Line { msg: Msg::DropItem,     en: "DROP ITEM",    simple: "DROP IT",  ru: "ВЫБРОСИТЬ", pl: "WYRZUĆ" },
-    Line { msg: Msg::ToggleFog,    en: "TOGGLE FOG",   simple: "HAZE ON/OFF", ru: "ТУМАН ВКЛ/ВЫКЛ", pl: "MGŁA WŁ/WYŁ" },
     Line { msg: Msg::ToggleStats,  en: "TOGGLE STATS", simple: "NUMBERS ON/OFF", ru: "СТАТИСТИКА", pl: "STATYSTYKI" },
     Line { msg: Msg::ToggleHud,    en: "HIDE INTERFACE", simple: "HIDE THE SCREEN ITEMS", ru: "СКРЫТЬ ИНТЕРФЕЙС", pl: "UKRYJ INTERFEJS" },
     Line { msg: Msg::Fullscreen,   en: "FULLSCREEN",   simple: "WHOLE SCREEN", ru: "ПОЛНЫЙ ЭКРАН", pl: "PEŁNY EKRAN" },
@@ -2403,6 +2408,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::GroundStillHelp, en: "no slides, no sagging roofs, no quakes: the ground stays as it is", simple: "the land never moves by itself", ru: "ни оползней, ни просадок, ни землетрясений: земля остаётся как есть", pl: "bez osuwisk, zapadlisk i trzęsień: ziemia zostaje taka, jaka jest" },
     Line { msg: Msg::GroundRareHelp, en: "now and then a wet slope slides, a wide hall sags, the mountains shake - always with a warning first", simple: "sometimes the land moves, but it always warns you first", ru: "изредка сползает мокрый склон, проседает широкий зал, трясёт у гор - всегда с предупреждением", pl: "czasem osuwa się mokre zbocze, zapada szeroka sala, trzęsie się przy górach - zawsze z ostrzeżeniem" },
     Line { msg: Msg::GroundLifelikeHelp, en: "four times as often: build away from loose cliffs and prop your halls", simple: "the land moves often - do not build under loose hills", ru: "вчетверо чаще: стройтесь подальше от рыхлых обрывов и ставьте подпорки", pl: "cztery razy częściej: buduj z dala od luźnych urwisk i stawiaj stemple" },
+    Line { msg: Msg::CommandsAndTesting, en: "COMMANDS AND TESTING", simple: "CHEATS", ru: "КОМАНДЫ И ТЕСТИРОВАНИЕ", pl: "KOMENDY I TESTY" },
+    Line { msg: Msg::CommandsOnHelp, en: "chat commands work here: /time, /give, /tp, /fly", simple: "you can type /give, /time and other cheats in chat", ru: "команды чата работают: /time, /give, /tp, /fly", pl: "komendy czatu działają: /time, /give, /tp, /fly" },
+    Line { msg: Msg::CommandsOffHelp, en: "a plain survival world: chat commands are refused", simple: "no cheats: commands in chat do nothing", ru: "обычное выживание: команды чата не работают", pl: "zwykłe przetrwanie: komendy czatu nie działają" },
     Line { msg: Msg::Notice(Notice::DroughtSigns), en: "hot days and no clouds coming: the bare earth is cracking. A drought is near - water the fields, fill the jugs", simple: "it is hot and dry and the ground cracks - a drought is coming, get water", ru: "жара который день, облаков нет, голая земля трескается: близится засуха - полейте поле, наберите воды", pl: "upał od dni, chmur brak, goła ziemia pęka: nadchodzi susza - podlej pole, nabierz wody" },
     Line { msg: Msg::Notice(Notice::DroughtBites), en: "drought: the grass is yellowing, a field with no water near it will die, shallow water is going down", simple: "drought - fields with no water die, grass and fire burn fast", ru: "засуха: трава желтеет, поле без воды рядом погибнет, мелкая вода уходит", pl: "susza: trawa żółknie, pole bez wody w pobliżu zginie, płytka woda opada" },
     Line { msg: Msg::Notice(Notice::DroughtBroke), en: "the drought has broken", simple: "the drought is over", ru: "засуха кончилась", pl: "susza się skończyła" },

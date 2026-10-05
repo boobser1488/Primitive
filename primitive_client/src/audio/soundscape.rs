@@ -388,6 +388,10 @@ pub struct Soundscape {
     /// fire close enough to be sitting at. See `look_around`.
     water_share: f32,
     leaf_share: f32,
+    /// How much of the ring came back anything growing at all, from the
+    /// ground up: a crown, a bush, a tuft, a turf. What the critters sing
+    /// from -- see [`vegetation`].
+    green_share: f32,
     fire_near: bool,
     survey_left: f32,
 
@@ -478,6 +482,7 @@ impl Soundscape {
             roof_left: 0.0,
             water_share: 0.0,
             leaf_share: 0.0,
+            green_share: 0.0,
             fire_near: false,
             survey_left: 0.0,
             mood: Mood::Menu,
@@ -1139,7 +1144,7 @@ impl Soundscape {
         self.cricket_left -= dt;
         if self.cricket_left <= 0.0 {
             self.cricket_left = (self.cricket_left + bank::BED_SECONDS - bank::BED_FADE).max(0.2);
-            let loud = air.map_or(0.0, |(biome, warmth)| {
+            let loud = vegetation(self.green_share) * air.map_or(0.0, |(biome, warmth)| {
                 cricket_chorus(&Night {
                     sun: self.sun,
                     warmth,
@@ -1221,7 +1226,7 @@ impl Soundscape {
     /// played faster *ends* earlier: laid at the crickets' spacing it
     /// would be a wall of sound with a hole in every second of it.
     fn cicadas(&mut self, audio: &Audio, dt: f32, air: &Air) {
-        let loud = self.cicada.ease(cicada_chorus(air), dt);
+        let loud = self.cicada.ease(cicada_chorus(air) * vegetation(self.green_share), dt);
         self.cicada_left -= dt;
         if self.cicada_left > 0.0 {
             return;
@@ -1258,7 +1263,7 @@ impl Soundscape {
     /// high and quiet and from a long way off, which is the difference
     /// between a hen in the yard and a thrush four gardens away.
     fn birdsong(&mut self, audio: &Audio, dt: f32, air: &Air) {
-        let loud = self.birds.ease(dawn_chorus(air), dt);
+        let loud = self.birds.ease(dawn_chorus(air) * vegetation(self.green_share), dt);
         self.bird_left -= dt;
         if self.bird_left > 0.0 {
             return;
@@ -1385,6 +1390,7 @@ impl Soundscape {
         let at = frame.player.position;
         let mut water = 0;
         let mut leaves = 0;
+        let mut green = 0;
         let mut probes = 0;
         for step in 0..8 {
             let angle = step as f32 * std::f32::consts::TAU / 8.0;
@@ -1410,10 +1416,19 @@ impl Soundscape {
                         break;
                     }
                 }
+                // Anything growing, from a few steps below the feet to the
+                // crowns: the ground a cricket or a cicada sits in.
+                let feet = at.y.floor() as i32;
+                if ((feet - 3).max(0)..(head + 6).min(CHUNK_SIZE_Y as i32 - 1))
+                    .any(|y| frame.chunks.block_at(x, y, z).is_some_and(grows))
+                {
+                    green += 1;
+                }
             }
         }
         self.water_share = water as f32 / probes as f32;
         self.leaf_share = leaves as f32 / probes as f32;
+        self.green_share = green as f32 / probes as f32;
         self.fire_near = nearest_fire(frame.chunks, at.as_vec3()).is_some_and(|(x, y, z)| {
             let dx = x as f32 + 0.5 - at.x as f32;
             let dy = y as f32 + 0.5 - at.y as f32;
@@ -2780,6 +2795,36 @@ pub fn thawing(world_time: f32) -> f32 {
     }
     let phase = (day_of_year(world_time) - MIDWINTER_DAY_OF_YEAR) / YEAR_DAYS;
     (std::f32::consts::TAU * phase).sin().max(0.0)
+}
+
+/// Whether a block is something growing, to the critters: a crown, a
+/// bush, a tuft, a turf, a cactus. What lies in the sea does not count --
+/// a cricket does not sing from kelp.
+pub fn grows(block: BlockId) -> bool {
+    use primitive_shared::blocks::{definition, Matter, Work};
+    let def = definition(block);
+    types::is_leafy(block)
+        || primitive_shared::ground::is_grass(block)
+        || types::block_kind(block) == types::BLOCK_GRASS
+        || types::block_kind(block) == types::BLOCK_DRY_TURF
+        || (def.work == Work::Plant && def.matter != Matter::Liquid)
+}
+
+/// How much of a critter bed the ground round the player can carry, 0..1,
+/// from the share of the survey that found anything growing.
+///
+/// **The country said how loud, and the country was a map's word for a
+/// place, not what stood in it.** A desert is cicadas at 0.8 of a steppe's
+/// and birds at dawn, so a dune sea with nothing on it for a hundred
+/// blocks sang like scrub -- a crackle out of the empty sand and a wood's
+/// birds over it: «в пустыне, где нет ничего, звук треска деревьев и
+/// леса». The biome still sets the kind of chorus; *this* says whether
+/// there is anything for it to sit in. Full by a quarter of the ring, so a
+/// meadow or a thin scrub is a whole chorus and only bare ground is
+/// silent; the wood's own beds (the leaves in the wind, a twig underfoot)
+/// already follow the leaves the survey found and are unchanged.
+pub fn vegetation(green_share: f32) -> f32 {
+    smoothstep(0.03, 0.25, if green_share.is_finite() { green_share } else { 0.0 })
 }
 
 /// Degrees over freezing before the cicadas start, and where the whole
