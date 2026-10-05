@@ -1259,3 +1259,30 @@ fn only_meaningful_changes_are_worth_a_message() {
     vitals.regenerate(0.01);
     assert!(!vitals.needs_report(), "reporting noise-level changes");
 }
+
+#[test]
+fn a_death_of_a_snakes_venom_is_told_as_one_and_not_as_bad_water() {
+    // Every illness died of "drank bad water", the cobra's too: a player
+    // bitten on the savanna, nowhere near a pond, was told they had drunk
+    // something (`Vitals::venom_words`).
+    let die = |venom: Option<&'static str>| {
+        let mut vitals = Vitals::new();
+        vitals.set_health(1.0);
+        match venom {
+            Some(words) => vitals.envenom_by(240.0, words),
+            None => vitals.envenom(240.0),
+        }
+        for _ in 0..4000 {
+            let outcome = match vitals.sicken(0.05) {
+                Outcome::Died { cause } => Outcome::Died { cause },
+                _ => vitals.step_downed(0.05),
+            };
+            if let Outcome::Died { cause } = outcome {
+                return Some(cause);
+            }
+        }
+        None
+    };
+    assert_eq!(die(Some("died of a snake's venom")).as_deref(), Some("died of a snake's venom"));
+    assert_eq!(die(None).as_deref(), Some("drank bad water"), "a bee's sting or a poisoned point took a snake's name");
+}

@@ -3184,6 +3184,17 @@ impl Animals {
         std::mem::take(&mut self.holds)
     }
 
+    /// Every python holding `who` lets go of them: they died in its coils,
+    /// or were put somewhere else (`hold_the_held`). Without this a python
+    /// held the dead, and the respawned player was pulled back into it.
+    pub fn let_go_of(&mut self, who: PlayerId) {
+        for animal in &mut self.animals {
+            if animal.grip.is_some_and(|grip| grip.who == who) {
+                snakes::release(animal);
+            }
+        }
+    }
+
     /// Tells the animals who is carrying a lit torch.
     ///
     /// **A setter rather than a lookup**, for the reason `step` takes a
@@ -11770,6 +11781,16 @@ fn gore(
     animal.gore_cooldown = (animal.gore_cooldown - dt).max(0.0);
     // A stunned animal strikes nobody. See `wounds`.
     if !animal.fights() || animal.gore_cooldown > 0.0 || wounds::dazed(animal) {
+        return None;
+    }
+    // **A snake bites in its strike and nowhere else** (`snakes::strike`, the
+    // one place a snake is put in `Charge`). A cobra rearing at somebody has
+    // them as its `target` for the whole of its hood, and a python has the
+    // one in its coils; asked only for a target, this bit a person a stride
+    // from a cobra 0.4 s after the hood went up -- not the `COBRA_PATIENCE`
+    // the guide promises for backing off -- and two full venoms landed in
+    // five seconds. See `a_cobra_lets_a_person_who_backs_off_at_the_hood_go`.
+    if animal.species.is_snake() && animal.mind != Mind::Charge {
         return None;
     }
     let target = animal.target?;

@@ -414,6 +414,15 @@ pub struct Vitals {
     /// alternative, and it would have been a save format for a stopwatch.
     brewing: f32,
     brewing_in: f32,
+    /// **What the illness is, when it is a bite's**: the words a death on
+    /// the illness clock is told in (`sicken`), while venom is what is in
+    /// the blood (`envenom_by`).
+    ///
+    /// Every illness used to die of "drank bad water", the cobra's included:
+    /// a player struck by a snake on the savanna, nowhere near a pond, was
+    /// told they had drunk something. Not saved, for `brewing`'s reason --
+    /// a relog keeps the illness, and loses only the name of it.
+    venom_words: Option<&'static str>,
     /// Skin temperature, in the degrees `primitive_shared::body`
     /// measures in.
     ///
@@ -579,6 +588,7 @@ impl Vitals {
             sick_for: 0.0,
             brewing: 0.0,
             brewing_in: 0.0,
+            venom_words: None,
             body_c: body::NEUTRAL_C,
             wetness: 0.0,
             hydration: body::MAX_HYDRATION,
@@ -2150,6 +2160,16 @@ impl Vitals {
         self.sick_for += seconds;
     }
 
+    /// `envenom`, by a bite that a death of it is to be told by: `words`
+    /// is the cause if the illness clock kills (`venom_words`).
+    pub fn envenom_by(&mut self, seconds: f32, words: &'static str) {
+        if self.dead || seconds <= 0.0 {
+            return;
+        }
+        self.envenom(seconds);
+        self.venom_words = Some(words);
+    }
+
     /// One tick of being ill from bad water.
     ///
     /// Its own step rather than a term inside `regenerate`, because the
@@ -2174,7 +2194,11 @@ impl Vitals {
         }
         let spent = dt.min(self.sick_for);
         self.sick_for -= spent;
-        self.ail(body::SICKNESS_PER_SECOND * spent, "drank bad water")
+        let words = self.venom_words.unwrap_or("drank bad water");
+        if self.sick_for <= 0.0 {
+            self.venom_words = None;
+        }
+        self.ail(body::SICKNESS_PER_SECOND * spent, words)
     }
 
     /// Is the client's copy of the three meters out of date?
@@ -2250,6 +2274,7 @@ impl Vitals {
         self.sick_for = 0.0;
         self.brewing = 0.0;
         self.brewing_in = 0.0;
+        self.venom_words = None;
         self.dead = false;
         self.stand(false);
         self.clear_fall();

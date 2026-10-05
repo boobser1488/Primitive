@@ -189,6 +189,10 @@ mod farming_tests;
 // restart, and a rod: every click the game's own. See `keeping_tests`.
 #[cfg(test)]
 mod keeping_tests;
+// The six snakes met on foot: the cobra's hood, the python's hold, a snake
+// struck and killed, snakes on a step. See `snake_tests`.
+#[cfg(test)]
+mod snake_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

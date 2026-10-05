@@ -17926,7 +17926,9 @@ fn snake_bite(victim: &Arc<players::PlayerHandle>, species: primitive_shared::an
     } else {
         venom
     };
-    state.vitals.envenom(venom);
+    // Told by its own words if it kills (`Vitals::venom_words`): a cobra's
+    // death used to read "drank bad water".
+    state.vitals.envenom_by(venom, "died of a snake's venom");
 }
 
 /// How far an ostrich's kick throws a person, in blocks: a stride and a half,
@@ -17973,11 +17975,20 @@ fn hold_the_held(ctx: &Arc<Context>, holds: Vec<(PlayerId, (f64, f64, f64))>) {
         let Some(handle) = ctx.registry.get(who) else {
             continue;
         };
-        let far = {
+        let (dead, far) = {
             let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
             let (dx, dz) = (state.position.0 - at.0, state.position.2 - at.2);
-            dx.hypot(dz) > f64::from(logic::animals::GRIP_HOLD)
+            (state.vitals.is_dead(), dx.hypot(dz) > f64::from(logic::animals::GRIP_HOLD))
         };
+        // **Not the dead.** The tick loop hands the animals everybody, dead
+        // or alive, so a python went on holding a body that died in it, and
+        // the tick after the respawn put the player back in its coils from
+        // the spawn point -- squeezed to death again, and again. See
+        // `a_python_lets_go_of_a_person_who_dies_in_its_coils`.
+        if dead {
+            ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).let_go_of(who);
+            continue;
+        }
         if far {
             teleport(&handle, at.0, at.1, at.2, "held by a python");
         }
