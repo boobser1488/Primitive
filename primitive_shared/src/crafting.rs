@@ -4805,7 +4805,13 @@ pub const RECIPES: &[Recipe] = &[
 // tombstone.
 
 /// The rows kept for their place in the table and never made. See above.
-const RETIRED: &[&str] = &["beam", "mulch", "turf", "thatch", "knapped stone", "flint knapping", "bundle leaves"];
+//
+// "grass tuft" went with the rest of the inside-out rows: three fibre twisted
+// back into a tuft of living grass, which the owner struck out ("удали крафт
+// травы из волокна") -- a tuft is dug out of a meadow with its root, never
+// made from the string it gave.
+const RETIRED: &[&str] =
+    &["beam", "mulch", "turf", "thatch", "knapped stone", "flint knapping", "bundle leaves", "grass tuft"];
 
 /// Whether this row is one of the retired ones: kept for its index, never
 /// offered, never made.
