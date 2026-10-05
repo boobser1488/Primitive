@@ -167,32 +167,47 @@ pub struct Part {
 /// The player, standing at rest.
 ///
 /// **Every number is a whole sixteenth**, and that is the rule
-/// `logic::voxel_grid` holds the figure to. A head eight across on shoulders
-/// six -- a head is what identifies a person at thirty blocks, and one in
-/// proportion is four pixels there -- arms and legs three across and four
-/// deep, the whole figure twelve across against a collider nine and a half
-/// through: the overhang is the outer face of an arm.
+/// `logic::voxel_grid` holds the figure to.
+///
+/// **A grown person, five heads tall**: a head six across on a chest eight
+/// wide, arms twelve long hanging to mid-thigh, legs fourteen -- half the
+/// height, as a person's are -- and the legs a hand apart, two units of
+/// daylight between them. The whole figure is fourteen across, the shoulders
+/// with the arms on them nearly twice the hips, against a collider nine and
+/// a half through: the overhang is the outer face of an arm.
+///
+/// **What it was, and why it is not**: a head eight across on shoulders six
+/// and legs twelve, the two legs touching. A head that is the widest thing
+/// on the body is a child's, and a body three and a half heads tall reads
+/// as one at any distance -- "игроки какие-то маленькие и узенькие", of a
+/// figure exactly as tall as the collider. And two legs flush side by side
+/// in one picture are one box from above: looking down at their own feet
+/// the player saw a single rectangle ("ноги слиты в один прямоугольник").
+/// The head was eight because a head identifies a person at thirty blocks;
+/// at six it is still three pixels there, and the face is drawn for six
+/// (`tools/skins.py`).
 ///
 /// **Parts meet flush, and that is safe here**: this pipeline culls back
 /// faces, and two boxes sharing a plane face opposite ways across it, so one
 /// of the pair is culled from any viewpoint. Where faces pointing the same
 /// way share a plane they share only an edge.
 pub const PARTS: &[Part] = &[
-    Part { name: "head", at: [0.0, 25.0, 0.0], size: [8.0, 8.0, 8.0], bone: Bone::Head, sheet: [0.0, 0.0], limb: [8.0, 8.0, 8.0], band: (0.0, 1.0) },
-    Part { name: "torso", at: [0.0, 16.5, 0.0], size: [6.0, 9.0, 4.0], bone: Bone::Torso, sheet: [0.0, 16.0], limb: [6.0, 9.0, 4.0], band: (0.0, 1.0) },
-    Part { name: "arm right", at: [4.5, 18.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Upper(Side::Right), sheet: [20.0, 16.0], limb: ARM, band: (0.0, 0.5) },
-    Part { name: "forearm right", at: [4.5, 13.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Fore(Side::Right), sheet: [20.0, 16.0], limb: ARM, band: (0.5, 1.0) },
-    Part { name: "arm left", at: [-4.5, 18.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Upper(Side::Left), sheet: [20.0, 16.0], limb: ARM, band: (0.0, 0.5) },
-    Part { name: "forearm left", at: [-4.5, 13.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Fore(Side::Left), sheet: [20.0, 16.0], limb: ARM, band: (0.5, 1.0) },
-    Part { name: "leg right", at: [1.5, 9.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Thigh(Side::Right), sheet: [34.0, 16.0], limb: LEG, band: (0.0, 0.5) },
-    Part { name: "shin right", at: [1.5, 3.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Shin(Side::Right), sheet: [34.0, 16.0], limb: LEG, band: (0.5, 1.0) },
-    Part { name: "leg left", at: [-1.5, 9.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Thigh(Side::Left), sheet: [34.0, 16.0], limb: LEG, band: (0.0, 0.5) },
-    Part { name: "shin left", at: [-1.5, 3.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Shin(Side::Left), sheet: [34.0, 16.0], limb: LEG, band: (0.5, 1.0) },
+    Part { name: "head", at: [0.0, 26.0, 0.0], size: [6.0, 6.0, 6.0], bone: Bone::Head, sheet: [0.0, 0.0], limb: [6.0, 6.0, 6.0], band: (0.0, 1.0) },
+    Part { name: "torso", at: [0.0, 18.5, 0.0], size: [8.0, 9.0, 4.0], bone: Bone::Torso, sheet: [0.0, 16.0], limb: [8.0, 9.0, 4.0], band: (0.0, 1.0) },
+    Part { name: "arm right", at: [5.5, 19.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Upper(Side::Right), sheet: [24.0, 0.0], limb: ARM, band: (0.0, 0.5) },
+    Part { name: "forearm right", at: [5.5, 13.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Fore(Side::Right), sheet: [24.0, 0.0], limb: ARM, band: (0.5, 1.0) },
+    Part { name: "arm left", at: [-5.5, 19.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Upper(Side::Left), sheet: [24.0, 0.0], limb: ARM, band: (0.0, 0.5) },
+    Part { name: "forearm left", at: [-5.5, 13.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Fore(Side::Left), sheet: [24.0, 0.0], limb: ARM, band: (0.5, 1.0) },
+    Part { name: "leg right", at: [2.5, 10.5, 0.0], size: [3.0, 7.0, 4.0], bone: Bone::Thigh(Side::Right), sheet: [38.0, 0.0], limb: LEG, band: (0.0, 0.5) },
+    Part { name: "shin right", at: [2.5, 3.5, 0.0], size: [3.0, 7.0, 4.0], bone: Bone::Shin(Side::Right), sheet: [38.0, 0.0], limb: LEG, band: (0.5, 1.0) },
+    Part { name: "leg left", at: [-2.5, 10.5, 0.0], size: [3.0, 7.0, 4.0], bone: Bone::Thigh(Side::Left), sheet: [38.0, 0.0], limb: LEG, band: (0.0, 0.5) },
+    Part { name: "shin left", at: [-2.5, 3.5, 0.0], size: [3.0, 7.0, 4.0], bone: Bone::Shin(Side::Left), sheet: [38.0, 0.0], limb: LEG, band: (0.5, 1.0) },
 ];
 
-/// An arm and a leg, whole: three across, ten and twelve long, four deep.
-const ARM: [f32; 3] = [3.0, 10.0, 4.0];
-const LEG: [f32; 3] = [3.0, 12.0, 4.0];
+/// An arm and a leg, whole: three across, twelve and fourteen long, four
+/// deep.
+const ARM: [f32; 3] = [3.0, 12.0, 4.0];
+const LEG: [f32; 3] = [3.0, 14.0, 4.0];
 
 // Which row of `PARTS` is which. Named because the garments, the hand and
 // the tests address the table by number, and a table addressed by bare
@@ -213,30 +228,35 @@ pub const SHIN_LEFT: usize = 9;
 // the knee about the *front* of the leg and the elbow about the *back* of the
 // arm -- the side each folds away from -- so a bent knee folds the shin's top
 // into the thigh rather than opening a wedge of daylight behind it.
-const HIPS: Vec3 = Vec3::new(0.0, 12.0, 0.0);
-const NECK: Vec3 = Vec3::new(0.0, 21.0, 0.0);
+const HIPS: Vec3 = Vec3::new(0.0, 14.0, 0.0);
+const NECK: Vec3 = Vec3::new(0.0, 23.0, 0.0);
 const MIDDLE: Vec3 = Vec3::new(0.0, crate::logic::player_pose::LYING_MIDDLE, 0.0);
 fn shoulder(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 4.5, 20.0, 0.0)
+    Vec3::new(side.sign() * 5.5, 21.0, 0.0)
 }
 /// Where a limb is spread out from: the *top inner* edge of an arm and the
 /// *top outer* edge of a leg, so spreading turns the limb away from the body
 /// next to it. About the middle, an arm spread by a hair put its inner top
 /// corner into the torso's front face, in the torso's plane (`model_overlap`).
 fn armpit(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 3.0, 21.0, 0.0)
+    Vec3::new(side.sign() * 4.0, 22.0, 0.0)
 }
 fn hip_edge(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 3.0, 12.0, 0.0)
+    Vec3::new(side.sign() * 4.0, 14.0, 0.0)
 }
 fn elbow(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 4.5, 16.0, 2.0)
+    Vec3::new(side.sign() * 5.5, 16.0, 2.0)
 }
 fn hip(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 1.5, 12.0, 0.0)
+    Vec3::new(side.sign() * 2.5, 14.0, 0.0)
 }
 fn knee(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 1.5, 6.0, -2.0)
+    Vec3::new(side.sign() * 2.5, 7.0, -2.0)
+}
+/// The line a shin turns back in under its knee about (`Rig::shin_in`): the
+/// knee's height, through the middle of the leg.
+fn shin_in(side: Side) -> Vec3 {
+    Vec3::new(side.sign() * 2.5, 7.0, 0.0)
 }
 
 /// Which garment covers which band of which part, in units up from the feet.
@@ -250,14 +270,14 @@ fn knee(side: Side) -> Vec3 {
 /// nothing to fight, and a cap that stops above the eyes rather than a
 /// helmet that covers the face.
 const COVERS: &[(usize, Slot, f32, f32)] = &[
-    (HEAD, Slot::Head, 26.0, 29.0),
-    (TORSO, Slot::Chest, 12.0, 21.0),
-    (ARM_RIGHT, Slot::Chest, 16.0, 21.0),
-    (ARM_LEFT, Slot::Chest, 16.0, 21.0),
-    (LEG_RIGHT, Slot::Legs, 6.0, 12.0),
-    (LEG_LEFT, Slot::Legs, 6.0, 12.0),
-    (SHIN_RIGHT, Slot::Legs, 3.0, 6.0),
-    (SHIN_LEFT, Slot::Legs, 3.0, 6.0),
+    (HEAD, Slot::Head, 27.0, 29.0),
+    (TORSO, Slot::Chest, 14.0, 23.0),
+    (ARM_RIGHT, Slot::Chest, 16.0, 22.0),
+    (ARM_LEFT, Slot::Chest, 16.0, 22.0),
+    (LEG_RIGHT, Slot::Legs, 7.0, 14.0),
+    (LEG_LEFT, Slot::Legs, 7.0, 14.0),
+    (SHIN_RIGHT, Slot::Legs, 3.0, 7.0),
+    (SHIN_LEFT, Slot::Legs, 3.0, 7.0),
     (SHIN_RIGHT, Slot::Feet, 0.0, 3.0),
     (SHIN_LEFT, Slot::Feet, 0.0, 3.0),
 ];
@@ -265,10 +285,10 @@ const COVERS: &[(usize, Slot, f32, f32)] = &[
 /// The rucksack on a player's back: a box hanging off the torso, its front
 /// face against the torso's back (opposite faces, so one is always culled),
 /// high on the back where a framed pack rides and clear of the swinging
-/// arms. On the garment sheet at (32, 0).
-const PACK_MIN: [f32; 3] = [-3.0, 13.0, 2.0];
-const PACK_MAX: [f32; 3] = [3.0, 20.0, 5.0];
-const PACK_SHEET: [f32; 2] = [32.0, 0.0];
+/// arms. On the garment sheet at (24, 18).
+const PACK_MIN: [f32; 3] = [-3.0, 15.0, 2.0];
+const PACK_MAX: [f32; 3] = [3.0, 22.0, 5.0];
+const PACK_SHEET: [f32; 2] = [24.0, 18.0];
 
 /// What colour the rucksack is drawn: hide and a stick frame. A constant
 /// rather than a row in `types::garment_tint`, because that table is read by
@@ -381,7 +401,7 @@ impl Figure {
         let shin = |side: Side| {
             thigh(side)
                 * about(knee(side), Quat::from_rotation_x(-rig.knee[side.index()]))
-                * about(Vec3::new(side.sign() * 1.5, 6.0, 0.0), Quat::from_rotation_z(-side.sign() * rig.shin_in[side.index()]))
+                * about(shin_in(side), Quat::from_rotation_z(-side.sign() * rig.shin_in[side.index()]))
         };
         let bones = std::array::from_fn(|i| match PARTS[i].bone {
             Bone::Torso => torso,
@@ -682,7 +702,32 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
     let want = eye - back;
     let top = drawn_corners(&figure, &pose.outfit).map(|corner| corner.y).fold(f32::MIN, f32::max);
     let lower = (top - (eye.y - FIRST_PERSON_CLEAR)).max(0.0);
-    feet + Vec3::new(want.x - neck.x, -lower, want.z - neck.z)
+    // **...but never off the collider.** The neck put under the eye looking
+    // straight down set the whole body back by most of half a block, and
+    // the feet went with it: a player standing against a wall saw their
+    // boots a third of a block from it, and at the edge of a slab one boot
+    // stood over the grass the collider was not on ("плохо стыкуются с
+    // коллизией и ландшафтом"). The feet go no further from the collider's
+    // middle than keeps a whole boot inside it; looking down past that, the
+    // chest comes into the bottom of the view, as a person's does.
+    // On the feet only: a swimmer or a crawler lies along the look, and its
+    // feet are nowhere near the floor the collider is on.
+    let shift = Vec3::new(want.x - neck.x, 0.0, want.z - neck.z);
+    let shift = if pose.posture == Posture::Standing { shift.clamp_length_max(FEET_IN_COLLIDER) } else { shift };
+    feet + shift - Vec3::Y * lower
+}
+
+/// How far the first-person body's feet may stand from the middle of the
+/// collider, in blocks: its half-width less half a boot's length, so the
+/// whole of each boot is over what the collider stands on.
+const FEET_IN_COLLIDER: f32 = primitive_shared::geometry::PLAYER_HALF_WIDTH - LEG[2] * 0.5 * SCALE;
+
+/// Where each sole's middle is, right then left, for a figure posed by `rig`
+/// with its feet at `feet`: where the ground under a foot is looked for
+/// (`own_body`).
+pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 2] {
+    let figure = Figure::new(pose, rig, feet);
+    [SHIN_RIGHT, SHIN_LEFT].map(|part| figure.place(part, Vec3::new(PARTS[part].at[0], 0.0, PARTS[part].at[2])))
 }
 
 /// Every corner of every box the first-person body draws, posed.
@@ -728,7 +773,14 @@ pub fn append_first_person(
     // (`seated`). The pack goes with the lid: the chest that hid it from
     // the eye is open, and the first pictures of a rider looking down were
     // the top of their own rucksack across the bottom of the view.
-    let open = seated(pose.posture);
+    //
+    // **On the feet too**, now the feet stay on the collider
+    // (`FEET_IN_COLLIDER`): the eye is then just ahead of the chest and a
+    // hand over it, and the chest's lid -- eight sixteenths of grey plate --
+    // was a quarter of every look down, over the legs it was for. Open, the
+    // chest is what a person looking down sees of theirs: its front, going
+    // down to the belt.
+    let open = seated(pose.posture) || pose.posture == Posture::Standing;
     let keep = |part: usize, face: usize| match part {
         TORSO if open => face != 0,
         PACK => !open,
@@ -1395,28 +1447,30 @@ fn bones() -> Vec<Limb> {
         bones.push(limb(name, at, size, pivot, swing));
     };
     let (head, torso) = (LIMP[HEAD], LIMP[TORSO]);
-    bone("skull", [0.0, 24.75, -0.55], [4.5, 4.95, 5.4], 21.6, head);
-    bone("jaw", [0.0, 21.8, -1.0], [3.05, 1.25, 3.8], 21.6, head);
+    // Measured off the living figure (`PARTS`): the skull in the head, the
+    // ribs and the spine in the torso, a bone down the middle of each limb.
+    bone("skull", [0.0, 26.3, -0.4], [4.3, 4.4, 4.9], 23.6, head);
+    bone("jaw", [0.0, 23.7, -0.9], [2.9, 1.0, 3.4], 23.6, head);
     for i in 0..5 {
-        bone("vertebra", [0.0, 12.15 + i as f32 * 2.25, 1.0], [1.7, 1.7, 1.7], 21.6, torso);
+        bone("vertebra", [0.0, 14.15 + i as f32 * 2.25, 1.0], [1.7, 1.7, 1.7], 23.6, torso);
     }
     for i in 0..4 {
-        bone("rib", [0.0, 13.7 + i as f32 * 1.98, -0.2], [5.05, 1.0, 3.05], 21.6, torso);
+        bone("rib", [0.0, 15.7 + i as f32 * 1.98, -0.2], [6.85, 1.0, 3.05], 23.6, torso);
     }
-    bone("breastbone", [0.0, 16.6, -1.8], [1.55, 8.0, 0.8], 21.6, torso);
-    bone("pelvis", [0.0, 11.35, 0.0], [4.7, 2.35, 3.05], 21.6, torso);
+    bone("breastbone", [0.0, 18.6, -1.8], [1.55, 8.0, 0.8], 23.6, torso);
+    bone("pelvis", [0.0, 13.35, 0.0], [6.3, 2.35, 3.05], 23.6, torso);
     for (side, arm) in [(1.0, ARM_RIGHT), (-1.0, ARM_LEFT)] {
         let x = PARTS[arm].at[0].abs() * side;
-        bone("upper arm", [x, 18.9, 0.0], [1.35, 5.05, 1.35], 20.0, LIMP[arm]);
-        bone("forearm", [x, 13.3, 0.0], [1.1, 5.05, 1.1], 20.0, LIMP[arm]);
+        bone("upper arm", [x, 18.95, 0.0], [1.35, 6.05, 1.35], 21.0, LIMP[arm]);
+        bone("forearm", [x, 12.95, 0.0], [1.1, 5.85, 1.1], 21.0, LIMP[arm]);
     }
     for (side, leg) in [(1.0, LEG_RIGHT), (-1.0, LEG_LEFT)] {
         let x = PARTS[leg].at[0].abs() * side;
-        bone("thigh", [x, 8.1, 0.0], [1.7, 5.2, 1.7], 12.0, LIMP[leg]);
+        bone("thigh", [x, 9.45, 0.0], [1.7, 6.2, 1.7], 14.0, LIMP[leg]);
         // A tenth off the ground rather than on it: the foot's underside is
         // the lowest face there is.
-        bone("shin", [x, 2.7, 0.0], [1.35, 5.05, 1.35], 12.0, LIMP[leg]);
-        bone("foot", [x, 0.36, -1.25], [0.9, 0.72, 2.9], 12.0, LIMP[leg]);
+        bone("shin", [x, 3.2, 0.0], [1.35, 6.05, 1.35], 14.0, LIMP[leg]);
+        bone("foot", [x, 0.36, -1.25], [0.9, 0.72, 2.9], 14.0, LIMP[leg]);
     }
     bones
 }

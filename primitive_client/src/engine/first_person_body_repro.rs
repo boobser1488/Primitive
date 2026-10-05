@@ -62,6 +62,7 @@ fn me(posture: Posture, outfit: Outfit, feet: Vec3, yaw: f32, digging: bool) -> 
         arms: 0,
         moved_at: 0,
         skin: 3,
+        free_look: false,
     };
     state.gesture.digging = digging;
     state
@@ -168,6 +169,8 @@ fn what_the_eye_sees_of_its_own_body() {
                     on_ground: true,
                     own: Some(&own),
                     horse_yaw: s.horse.then_some(0.0),
+                    ground: None,
+                    free_look: None,
                 },
             );
         }
@@ -254,6 +257,166 @@ fn what_the_eye_sees_of_its_own_body() {
     }
     let all: Vec<&image::RgbaImage> = taken.iter().collect();
     let path = format!("{out}/sheet.png");
+    sheet(&all).save(&path).expect("write sheet");
+    println!("{path}");
+}
+
+/// Where the size, the turn and the feet pictures stand: a pillar two
+/// blocks high to measure a figure against, a step of a whole block beside
+/// a slab, and a slab on the grass.
+const PILLAR: (usize, usize) = (11, 10);
+const STEP: (usize, usize) = (5, 2);
+const SLAB: (usize, usize) = (5, 6);
+
+fn size_world() -> Vec<(usize, usize, usize, BlockId)> {
+    use primitive_shared::types::{BLOCK_COBBLESTONE, BLOCK_TILE_SLAB};
+    vec![
+        (PILLAR.0, 4, PILLAR.1, BLOCK_COBBLESTONE),
+        (PILLAR.0, 5, PILLAR.1, BLOCK_COBBLESTONE),
+        // The step: a whole block, and a slab beside it, so the step up from
+        // the slab is half a block -- a stair's rise.
+        (STEP.0, 4, STEP.1, BLOCK_COBBLESTONE),
+        (STEP.0, 4, STEP.1 + 1, BLOCK_TILE_SLAB),
+        (SLAB.0, 4, SLAB.1, BLOCK_TILE_SLAB),
+    ]
+}
+
+/// **"игроки какие-то маленькие и узенькие", "ноги слиты в один
+/// прямоугольник", "поворот какой-то казуальный".**
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/flatcraft/shots/body-size SIZE_TAG=after \
+///     cargo test -p primitive_client --lib how_big_a_body_is_and_where_its_feet_stand -- --ignored --nocapture
+/// ```
+///
+/// A figure beside a pillar two blocks high, from the front and the side;
+/// the eye's own body looking down on flat grass, astride the edge of a
+/// step and of a slab; a figure part of the way round after a look turned a
+/// right angle. `SIZE_TAG` names the run, so a before and an after sit side
+/// by side in one directory.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a figure's size, its feet and its turn to GPU_REPRO_DIR"]
+fn how_big_a_body_is_and_where_its_feet_stand() {
+    use crate::logic::player_pose::{Animator, Drive, Pose};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("SIZE_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world_with(device, queue, &textures, &size_world());
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let noon = 0.5f32;
+    let mut taken = Vec::new();
+    let mut save = |name: &str, picture: image::RgbaImage| {
+        let path = format!("{out}/{tag}-{name}.png");
+        picture.save(&path).expect("write png");
+        println!("{path}");
+        taken.push(picture);
+    };
+
+    // ---- the figure beside the pillar, front and side ----
+    rig.fov.set(40.0);
+    let feet = Vec3::new(PILLAR.0 as f32 - 0.7, GROUND, PILLAR.1 as f32 + 0.5);
+    let camera = (Vec3::new(feet.x + 0.6, GROUND + 1.1, feet.z + 4.6), Vec3::new(feet.x + 0.6, GROUND + 0.95, feet.z));
+    for (name, yaw, outfit) in [
+        ("figure-front", std::f32::consts::FRAC_PI_2, Outfit::BARE),
+        ("figure-side", 0.0, Outfit::BARE),
+        ("figure-front-dressed", std::f32::consts::FRAC_PI_2, dressed(BLOCK_STONE_AXE)),
+    ] {
+        let pose = Pose { yaw, outfit, skin: 3, ..Pose::default() };
+        let mut g = Geometry::default();
+        let rig_now = crate::logic::player_pose::rig(&pose);
+        crate::logic::player_model::append_rigged(&pose, &rig_now, feet - ORIGIN, [1.0; 3], &mut g.actor.0, &mut g.actor.1);
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, camera, noon);
+        save(name, rig.read());
+    }
+
+    // ---- a figure turning: a look a right angle round, at three moments ----
+    for (name, seconds) in [("turn-0.15s", 0.15f32), ("turn-0.4s", 0.4), ("turn-1.2s", 1.2)] {
+        let mut animator = Animator::new();
+        let start = Drive { look_yaw: std::f32::consts::FRAC_PI_2, skin: 3, ..Drive::default() };
+        animator.step(1.0 / FPS, &start);
+        let turned = Drive { look_yaw: 0.0, ..start };
+        let frames = (seconds * FPS) as usize;
+        let mut shown = animator.shown(1.0 / FPS);
+        for _ in 0..frames {
+            animator.step(1.0 / FPS, &turned);
+            shown = animator.shown(1.0 / FPS);
+        }
+        let pose = animator.pose();
+        let mut g = Geometry::default();
+        crate::logic::player_model::append_rigged(&pose, &shown, feet - ORIGIN, [1.0; 3], &mut g.actor.0, &mut g.actor.1);
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, camera, noon);
+        save(name, rig.read());
+    }
+
+    // ---- a free look, from outside: the head a right angle round, the body
+    // held where the keys walk ----
+    {
+        let mut animator = Animator::new();
+        let drive = Drive { look_yaw: std::f32::consts::FRAC_PI_2, skin: 3, ..Drive::default() };
+        animator.step(1.0 / FPS, &drive);
+        let looking = Drive { look_yaw: std::f32::consts::FRAC_PI_2 + 1.6, free_look: true, ..drive };
+        let mut shown = animator.shown(1.0 / FPS);
+        for _ in 0..(FPS as usize) {
+            animator.step(1.0 / FPS, &looking);
+            shown = animator.shown(1.0 / FPS);
+        }
+        let pose = animator.pose();
+        let mut g = Geometry::default();
+        crate::logic::player_model::append_rigged(&pose, &shown, feet - ORIGIN, [1.0; 3], &mut g.actor.0, &mut g.actor.1);
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, camera, noon);
+        save("free-look", rig.read());
+    }
+
+    // ---- the eye's own body, looking down, on flat ground, a step, a slab ----
+    rig.fov.set(crate::settings::ClientSettings::default().fov_degrees);
+    let down = -70f32.to_radians();
+    for (name, feet) in [
+        ("fp-flat", STAND),
+        // Across the edge between the block and the slab: the left foot
+        // over the block, the right over the slab half a block lower.
+        ("fp-step", Vec3::new(STEP.0 as f32 + 0.5, GROUND + 1.0, STEP.1 as f32 + 1.0)),
+        // Across the slab's edge: the left foot on it, the right on grass.
+        ("fp-slab", Vec3::new(SLAB.0 as f32 + 0.5, GROUND + 0.5, SLAB.1 as f32 + 1.0)),
+    ] {
+        let own = me(Posture::Standing, Outfit { holding: BLOCK_STONE_AXE, ..Outfit::BARE }, feet, 0.0, false);
+        let mut body = OwnBody::new();
+        let mut eye = Vec3::ZERO;
+        for _ in 0..=(FPS as usize) {
+            eye = crate::logic::posture::Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+            body.step(
+                1.0 / FPS,
+                &Moment {
+                    feet: feet.as_dvec3(),
+                    eye: eye.as_dvec3(),
+                    look_yaw: 0.0,
+                    pitch: down,
+                    on_ground: true,
+                    own: Some(&own),
+                    horse_yaw: None,
+                    ground: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                        crate::logic::physics::ground_under(&world.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
+                    }),
+                    free_look: None,
+                },
+            );
+        }
+        let mut g = Geometry::default();
+        body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        let models = models(device, &g);
+        let look = Vec3::new(down.cos(), down.sin(), 0.0);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), noon);
+        save(name, rig.read());
+    }
+    let all: Vec<&image::RgbaImage> = taken.iter().collect();
+    let path = format!("{out}/{tag}-sheet.png");
     sheet(&all).save(&path).expect("write sheet");
     println!("{path}");
 }

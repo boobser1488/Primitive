@@ -2407,6 +2407,23 @@ fn player_box(feet: Vec3) -> (Vec3, Vec3) {
     )
 }
 
+/// **The top of the highest thing a sole could rest on** in the region
+/// `min`..`max`, or nothing: the ground under one foot of the player's own
+/// body (`own_body`), from the same boxes the collider stands on.
+///
+/// A box whose top is above the region is a wall beside the foot, not a
+/// floor under it, and is passed over -- a foot is never stood on top of the
+/// wall it is touching.
+pub fn ground_under(chunks: &impl Solids, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut top: Option<f32> = None;
+    for_each_solid(chunks, min, max, |_, bmax| {
+        if bmax[1] >= min.y && bmax[1] <= max.y {
+            top = Some(top.map_or(bmax[1], |t| t.max(bmax[1])));
+        }
+    });
+    top
+}
+
 /// Hands every solid block box overlapping the world-space region to
 /// `visit`.
 ///

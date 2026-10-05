@@ -641,7 +641,11 @@ pub type PlayerId = u64;
 /// spoke 62 -- and the owner has 1.5.2 builds that do. A 62 client handed
 /// the new variant reads a message it has never heard of and drops off the
 /// server; told at `Hello` instead, it says the server is newer.
-pub const PROTOCOL_VERSION: u32 = 63;
+///
+/// **64: the free look** -- `ClientMessage::FreeLook` and
+/// `PlayerState::free_look` appended. A field on every line of every
+/// snapshot is a shape a 63 client cannot read.
+pub const PROTOCOL_VERSION: u32 = 64;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -1085,6 +1089,11 @@ pub struct PlayerState {
     /// ([`default_skin`], or a plugin's `set_skin`). A number the receiver
     /// does not have reads as the first.
     pub skin: u8,
+    /// **Looking about without turning** (`ClientMessage::FreeLook`): the
+    /// head goes where `yaw` says and the body stays where it was, so a
+    /// player glancing over their shoulder is drawn glancing, not spun
+    /// round on their heels. Appended on sixty-four.
+    pub free_look: bool,
 }
 
 impl PlayerState {
@@ -2608,6 +2617,13 @@ pub enum ClientMessage {
     FormClosed {
         id: crate::form::FormId,
     },
+    /// "My head is looking about on its own" (true), or no longer (false):
+    /// the free-look key held (`logic::free_look` on the client). Passed on
+    /// as `PlayerState::free_look`. A state, sent when it changes, for the
+    /// reason `Guard` is one. Appended on sixty-four.
+    FreeLook {
+        on: bool,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3648,7 +3664,9 @@ impl ClientMessage {
             | ClientMessage::Handshake(_)
             | ClientMessage::Login { .. }
             | ClientMessage::FormSubmit { .. }
-            | ClientMessage::FormClosed { .. } => {}
+            | ClientMessage::FormClosed { .. }
+            // A head turned, nowhere in the world.
+            | ClientMessage::FreeLook { .. } => {}
         }
     }
 }
@@ -3881,7 +3899,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture: Gesture::default(),
-                arms: 0, moved_at: 0, skin: 0,
+                arms: 0, moved_at: 0, skin: 0, free_look: false,
             }],
         };
         let bytes = bincode::serialize(&msg).unwrap();
@@ -3928,7 +3946,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture: Gesture::default(),
-                arms: 0, moved_at: 0, skin: 0,
+                arms: 0, moved_at: 0, skin: 0, free_look: false,
             }],
         };
         let bytes = bincode::serialize(&message).unwrap();
@@ -3979,7 +3997,7 @@ mod tests {
             limp: 0,
             limp_left: false,
             gesture: Gesture::default(),
-            arms: 0, moved_at: 0, skin: 0,
+            arms: 0, moved_at: 0, skin: 0, free_look: false,
         };
         let without = bincode::serialized_size(&(
             bare.id,
@@ -4003,6 +4021,8 @@ mod tests {
             // one beside the outfit, not in it (`moved_at`, `skin`).
             bare.moved_at,
             bare.skin,
+            // ...and the free look, a byte of body language on the same terms.
+            bare.free_look,
         ))
         .unwrap();
         let with = bincode::serialized_size(&bare).unwrap();
@@ -4039,7 +4059,7 @@ mod tests {
                 limp: 0,
                 limp_left: false,
                 gesture,
-                arms: 0, moved_at: 0, skin: 0,
+                arms: 0, moved_at: 0, skin: 0, free_look: false,
             }],
         };
         let ServerMessage::Snapshot { states, .. } =

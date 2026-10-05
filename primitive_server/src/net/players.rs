@@ -320,6 +320,10 @@ pub struct PlayerRuntime {
     /// the same on every join, and a plugin that dresses players on
     /// purpose dresses them again when they come in.
     pub skin: u8,
+    /// Looking about without turning the body, as their client last said
+    /// (`ClientMessage::FreeLook`): passed on to everybody else's figure of
+    /// them, and nothing more -- the server aims nothing by it.
+    pub free_look: bool,
 }
 
 /// Milliseconds on this server's own clock, from when the process first asked.
@@ -518,6 +522,7 @@ impl PlayerHandle {
                 uprooting: None,
                 moved: Moved::default(),
                 skin: 0,
+                free_look: false,
                 fight: crate::logic::fight::Fighter::default(),
             }),
             sent: AtomicU64::new(0),
@@ -666,6 +671,7 @@ impl PlayerHandle {
             // `Moved`.
             moved_at: state.moved.stamp(state.position, server_ms()),
             skin: state.skin,
+            free_look: state.free_look,
         }
     }
 
@@ -1278,7 +1284,7 @@ mod interest_grid_tests {
                 gesture: primitive_shared::protocol::Gesture::default(),
                 limp: 0,
                 limp_left: false,
-                arms: 0, moved_at: 0, skin: 0,
+                arms: 0, moved_at: 0, skin: 0, free_look: false,
             },
         )
     }
@@ -1571,7 +1577,7 @@ mod tests {
                 gesture: primitive_shared::protocol::Gesture::default(),
                 limp: 0,
                 limp_left: false,
-                arms: 0, moved_at: 0, skin: 0,
+                arms: 0, moved_at: 0, skin: 0, free_look: false,
             },
         )
     }

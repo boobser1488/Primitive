@@ -1087,6 +1087,10 @@ impl Scenario {
                 on_ground: self.player.grounded,
                 own: self.remote.own_state(),
                 horse_yaw: self.horseback.as_ref().map(|horseback| horseback.body.yaw),
+                ground: Some(&|low, high| {
+                    crate::logic::physics::ground_under(&self.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
+                }),
+                free_look: None,
             },
         );
 
@@ -1142,7 +1146,7 @@ impl Scenario {
         // horse predicted, the reins sent, the body put on the saddle and not
         // stepped.
         if let Some(mut horseback) = self.horseback.take() {
-            let wish = if frozen { Vec3::ZERO } else { crate::wish_direction(&self.input, &self.camera, &self.settings.keybinds) };
+            let wish = if frozen { Vec3::ZERO } else { crate::wish_direction(&self.input, self.camera.yaw, &self.settings.keybinds) };
             let (forward, turn) = crate::logic::horseback::Horseback::axes(
                 wish.dot(self.camera.forward_horizontal()),
                 wish.dot(self.camera.right_horizontal()),
@@ -1208,7 +1212,7 @@ impl Scenario {
         let wish = if frozen {
             Vec3::ZERO
         } else {
-            crate::wish_direction(&self.input, &self.camera, &self.settings.keybinds)
+            crate::wish_direction(&self.input, self.camera.yaw, &self.settings.keybinds)
         };
         let jump_pressed = !frozen
             && primitive_shared::load::can_jump(carried)

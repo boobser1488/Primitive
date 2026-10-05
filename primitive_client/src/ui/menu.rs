@@ -9026,7 +9026,10 @@ mod tests {
         // ...and RAISE SHIELD (`keybinds::Action::Guard`, V), one more row
         // below the fold: the count is the window's, and the scrollbar's
         // thumb shortens, which moves the shape.
-        ("controls", 1884, 17390779875934138558, 15690376298886616519),
+        // ...and LOOK AROUND (`keybinds::Action::FreeLook`, L ALT), one more
+        // row below the fold: the window draws the same twelve rows, and
+        // the scrollbar's thumb shortens again, which moves the shape.
+        ("controls", 1884, 1127380394031036560, 15690376298886616519),
         // Shape only: BACK is the middle third of the panel (`columns`).
         ("credits", 648, 16190351403520522078, 6384021605715585251),
         // Shape only, as the credits.

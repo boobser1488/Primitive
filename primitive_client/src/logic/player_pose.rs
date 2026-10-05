@@ -83,11 +83,12 @@ pub const WALKING: f32 = 4.3;
 /// did while the playback eased it the last centimetre onto a snapshot.
 pub const STANDING: f32 = 0.35;
 
-/// How long a leg is, hip to sole, in blocks: twelve sixteenths.
-const LEG_BLOCKS: f32 = 0.75;
+/// How long a leg is, hip to sole, in blocks: fourteen sixteenths, half
+/// the figure's height (`player_model::PARTS`).
+const LEG_BLOCKS: f32 = 0.875;
 
 /// ...and in model units (sixteenths), thigh and shin each half of it.
-const LEG: f32 = 12.0;
+const LEG: f32 = 14.0;
 
 /// How far a foot reaches forward of the hip and back behind it while it is
 /// on the ground, in radians of a straight leg: longer with speed, as far as
@@ -327,6 +328,15 @@ pub struct Pose {
     pub backward: bool,
     /// Which of the skins they wear (`player_model::SKINS`).
     pub skin: u8,
+    /// **The ground under each foot**, right then left, in model units above
+    /// (positive) or below the point the figure stands on: where a sole
+    /// rests when the collider is on the edge of a slab or across a step.
+    /// Nought for a figure nobody measured the ground under -- everybody
+    /// else's, which stands where its collider does. See `standing`.
+    pub ground: [f32; 2],
+    /// **Stepping round on the spot**, eased 0..1: the feet shuffling while
+    /// the body turns to catch up with the head (`Animator::step`).
+    pub shuffle: f32,
 }
 
 impl Default for Pose {
@@ -356,6 +366,8 @@ impl Default for Pose {
             flinch: None,
             backward: false,
             skin: 0,
+            ground: [0.0; 2],
+            shuffle: 0.0,
         }
     }
 }
@@ -540,11 +552,13 @@ pub fn held_up(t: f32) -> f32 {
 /// other way puts them in front of it or behind.
 pub fn leg_reaching(forward: f32, down: f32) -> (f32, f32) {
     // The sole relative to the hip, as built, with the knee bent `k`: the
-    // hip at 12, the knee's pivot at the front of the leg (z -2) at 6, the
-    // sole's middle at 0. (y, z), -z forward.
+    // hip at the top of the leg, the knee's pivot at the front of the leg
+    // (z -2) half way down, the sole's middle at the bottom. (y, z), -z
+    // forward.
+    const HALF: f32 = LEG * 0.5;
     let built = |k: f32| {
         let (s, c) = k.sin_cos();
-        (-6.0 - 6.0 * c + 2.0 * s, -2.0 + 6.0 * s + 2.0 * c)
+        (-HALF - HALF * c + 2.0 * s, -2.0 + HALF * s + 2.0 * c)
     };
     let want = (-down, -forward);
     let reach = (want.0 * want.0 + want.1 * want.1).sqrt();
@@ -904,9 +918,10 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
     rig
 }
 
-/// How far a seated figure is let down, in model units: a leg's length
-/// less its depth, so the thighs rest on the seat the server put the feet on.
-pub const SEAT_DROP: f32 = 10.0;
+/// How far a seated figure is let down, in model units: the hip's height
+/// less half the thigh's depth, so the thighs rest on the seat the server
+/// put the feet on.
+pub const SEAT_DROP: f32 = LEG - 2.0;
 
 /// **A rider's leg: astride, not on a chair.** "игрок сидит на лошади в L
 /// позе": the thigh was raised nearly level and turned out, so it ran out
@@ -947,13 +962,25 @@ pub const RIDER_LEAN_FAST: f32 = 0.18;
 /// which the server lays at the middle of the bed -- and how far it is
 /// lifted so the back of the head rests on the mattress: half the head's
 /// depth, the deepest part of the figure.
-pub const LYING_MIDDLE: f32 = 12.0;
-pub const LYING_LIFT: f32 = 4.0;
+pub const LYING_MIDDLE: f32 = LEG;
+pub const LYING_LIFT: f32 = 3.0;
 
 /// How far a swimmer's body is lifted off their feet, in model units: to
 /// the water line a floating body rides at (a block and a half over the
 /// feet), less half the torso, so the back is at the surface.
 pub const SWIM_LIFT: f32 = 22.0;
+
+/// How far a foot reaches forward and back, and how high it is lifted,
+/// stepping round on the spot, in model units: a third of a walking stride
+/// and most of its lift, so the feet are seen to be picked up and put down.
+const SHUFFLE_REACH: f32 = 1.6;
+const SHUFFLE_LIFT: f32 = 1.8;
+
+/// **How far under or over the collider's floor a sole is let reach**, in
+/// model units: a half block -- a slab, a stair's rise -- and a sixteenth.
+/// Further down is a ledge, and a body standing on its edge stands on the
+/// edge; the measure (`own_body`) hands such a foot nought.
+pub const GROUND_REACH: f32 = 8.5;
 
 /// The arms at rest, with the breath in them and `swing` of a stride.
 fn rest_arms(pose: &Pose, rig: &mut Rig, still: f32) {
@@ -981,12 +1008,17 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     // `reach` in front to the same behind at exactly the ground's speed, and
     // in the air for the rest, swung forward and lifted; the hip sits as
     // high as the planted leg lets it, and each leg is a thigh and a shin of
-    // six reaching from the hip to its foot. So the planted foot stays where
+    // seven reaching from the hip to its foot. So the planted foot stays where
     // it was put, the knee bends as the leg goes under the body, and the body
     // rides down onto each footfall -- none of it chosen separately.
-    let half = LEG * reach(speed).sin() * moving;
+    //
+    // **Turning on the spot is two short steps, not a statue on a turntable**
+    // (`Pose::shuffle`): the same stride, short and low, on a clock the turn
+    // winds (`Animator::step`).
+    let shuffle = pose.shuffle.clamp(0.0, 1.0) * still * ground;
+    let half = LEG * reach(speed).sin() * moving + SHUFFLE_REACH * shuffle;
     let d = duty(speed);
-    let lift = lerp(2.2, 3.8, run) * moving;
+    let lift = lerp(2.2, 3.8, run) * moving + SHUFFLE_LIFT * shuffle;
     let yielding = 1.0 * run;
     // Phase 0 is the right foot coming down in front; the left is half a
     // stride on.
@@ -1004,21 +1036,28 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     };
     let phase = a / TAU;
     let feet = [foot(phase, right_short), foot(phase + 0.5, left_short)];
+    // **Each sole on the ground under it** (`Pose::ground`), not on the
+    // plane the collider stands on. Across the edge of a slab the collider
+    // is on the slab and one foot is over the grass half a block lower: the
+    // hips come down until that leg reaches it, and the leg on the slab
+    // bends -- a person standing across a step. A foot over higher ground
+    // than the collider's (a body drawn a little off it) bends its knee.
+    let floor = |side: usize| pose.ground[side].clamp(-GROUND_REACH, GROUND_REACH);
     // As high as the planted leg holds it; between two strides with no foot
     // down, as high as a leg at full reach does, and a little more.
-    let mut hip_height = LEG;
+    let mut hip_height = LEG + floor(0).max(floor(1));
     let mut down = false;
-    for &(x, _, give, planted) in &feet {
+    for (side, &(x, _, give, planted)) in feet.iter().enumerate() {
         if planted {
-            hip_height = hip_height.min(((LEG - give).powi(2) - x * x).max(0.0).sqrt());
+            hip_height = hip_height.min(floor(side) + ((LEG - give).powi(2) - x * x).max(0.0).sqrt());
             down = true;
         }
     }
     if !down {
-        hip_height = (LEG * LEG - half * half).max(0.0).sqrt() + 0.6 * run;
+        hip_height = (LEG * LEG - half * half).max(0.0).sqrt() + 0.6 * run + floor(0).min(floor(1));
     }
     for (side, &(x, up, _, _)) in feet.iter().enumerate() {
-        let (hip, knee) = leg_reaching(x, (hip_height - up).max(0.5));
+        let (hip, knee) = leg_reaching(x, (hip_height - up - floor(side)).max(0.5));
         rig.hip[side] = [hip, 0.0, 0.0];
         rig.knee[side] = knee;
     }
@@ -1183,12 +1222,34 @@ fn head(pose: &Pose, rig: &mut Rig) {
     } else {
         (pose.pitch + rig.lean + tilt).clamp(-1.25, 1.3)
     };
-    rig.head[1] = if lying || face_down { 0.0 } else { (pose.head_yaw - rig.twist).clamp(-NECK, NECK) };
+    if lying || face_down {
+        rig.head[1] = 0.0;
+        return;
+    }
+    // **A look past the neck's reach turns the shoulders under it**, as far
+    // as `SHOULDERS` -- the look over the shoulder a free look is
+    // (`FREE_LOOK`). Without it a head turned a hundred degrees was a head
+    // stopped at seventy and looking at something else.
+    let wanted = pose.head_yaw - rig.twist;
+    let over = (wanted.abs() - NECK).clamp(0.0, SHOULDERS);
+    rig.twist += wanted.signum() * over;
+    rig.head[1] = (pose.head_yaw - rig.twist).clamp(-NECK, NECK);
 }
 
 /// How far a head turns on its neck, either way, in radians: a little under
 /// a right angle. Past it the body turns too (`Animator`).
 pub const NECK: f32 = 1.2;
+
+/// How far the shoulders turn on the hips to carry a look further round
+/// than the neck does, in radians.
+pub const SHOULDERS: f32 = 0.55;
+
+/// **How far a free look turns from the body** (`logic::free_look`): the
+/// neck and the shoulders, a hundred degrees -- over the shoulder, never
+/// behind. The player asked for it limited ("ограничив, чтобы игрок не
+/// крутил 360"), and a limit that is the body's own reach is one nobody
+/// sees the figure break.
+pub const FREE_LOOK: f32 = NECK + SHOULDERS;
 
 /// What a blow just taken does to the body: the struck part jerked away and
 /// back over the flinch -- a head snapped back, an arm knocked down, a leg
@@ -1260,6 +1321,17 @@ pub struct Drive {
     pub limp_left: bool,
     pub crouch: bool,
     pub skin: u8,
+    /// The ground under each foot, as `Pose::ground` has it. Nought for
+    /// anybody whose ground nobody measured.
+    pub ground: [f32; 2],
+    /// **Looking about without turning** (`logic::free_look`): the head goes
+    /// where the look does, as far as `FREE_LOOK`, and the body turns to
+    /// `steer` -- the way the keys walk -- or, with no `steer`, stays where
+    /// it is. Another player's client knows the flag (`PlayerState::free_look`)
+    /// and not the steering, and holding the body still is what the player
+    /// doing it sees their own body do.
+    pub free_look: bool,
+    pub steer: Option<f32>,
 }
 
 impl Default for Drive {
@@ -1280,6 +1352,9 @@ impl Default for Drive {
             limp_left: false,
             crouch: false,
             skin: 0,
+            ground: [0.0; 2],
+            free_look: false,
+            steer: None,
         }
     }
 }
@@ -1298,11 +1373,45 @@ const WORK_RAISE_PER_SEC: f32 = 7.0;
 const LAND_SECONDS: f32 = 0.28;
 /// How long a posture takes to settle into, in seconds.
 const POSTURE_SECONDS: f32 = 0.25;
-/// How fast the body comes round to where the head is looking, a share of
-/// the way a second: briskly while walking, lazily standing -- a person
-/// looks round before they turn round.
+/// How fast the body comes round to where the head is looking while
+/// walking, a share of the way a second: briskly, because the feet are
+/// going that way.
 const BODY_FOLLOWS_WALKING: f32 = 9.0;
-const BODY_FOLLOWS_STANDING: f32 = 2.0;
+
+/// **Standing, the head turns first and the body only when it must.**
+///
+/// "поворот какой-то казуальный": the body used to ease toward every look
+/// at two-tenths of the way a second, whatever the angle -- a glance of ten
+/// degrees swung the whole figure ten degrees on its heels, at once and
+/// without a step, a turntable rather than a person. Now a head turned less
+/// than `TURN_FROM` turns alone; past it the body commits to a turn, eases
+/// round at up to `TURN_RATE` until it is within `TURN_DONE` of the look,
+/// and the feet step round under it (`Pose::shuffle`). The neck still drags
+/// the body past its reach at once (`NECK`), because a head does not come
+/// off.
+///
+/// Weighed: *the body always facing the look, as the camera does* -- the
+/// figure everybody else sees spun with every flick of a mouse, the fault
+/// this replaces at its worst; *a turn on a timer after the head has been
+/// held aside a while* -- a player looking round at a wolf for half a second
+/// is not turning to it, but one who has looked at it for that long is a
+/// player whose body should already be coming round, and a timer cannot
+/// tell the two apart where an angle can.
+const TURN_FROM: f32 = 0.9;
+const TURN_DONE: f32 = 0.08;
+const TURN_EASE: f32 = 7.0;
+const TURN_RATE: f32 = 4.0;
+
+/// How many strides the feet take turning on the spot, a radian: a quarter
+/// turn is about one, a step with each foot.
+const SHUFFLE_STRIDES_PER_RADIAN: f32 = 0.6;
+/// How fast the shuffle comes and goes, a share of the way a second.
+const SHUFFLE_EASE: f32 = 10.0;
+
+/// How fast the measured ground under the feet is followed, a share of the
+/// way a second: quick, but not a step in a frame when the collider rides
+/// up a stair.
+const GROUND_EASE: f32 = 18.0;
 
 /// The short way round from one facing to another, in radians.
 pub fn shortest_turn(from: f32, to: f32) -> f32 {
@@ -1326,6 +1435,10 @@ pub fn shortest_turn(from: f32, to: f32) -> f32 {
 #[derive(Debug, Clone, Default)]
 pub struct Animator {
     body_yaw: Option<f32>,
+    /// A turn on the spot under way: the body coming round to the head.
+    turning: bool,
+    shuffle: f32,
+    ground: [f32; 2],
     phase: f32,
     speed: f32,
     backward: bool,
@@ -1396,19 +1509,50 @@ impl Animator {
         self.age += dt;
 
         // The body turns toward the look, never letting the neck past its
-        // reach: briskly on the move, lazily standing still.
+        // reach: briskly on the move; standing, only once the head is well
+        // round, and then with the feet (`TURN_FROM`). A free look turns the
+        // body to the way the keys steer, or not at all (`Drive::free_look`).
         let body = self.body_yaw.get_or_insert(drive.look_yaw);
         let ground = drive.velocity.length();
-        let follow = if ground > STANDING { BODY_FOLLOWS_WALKING } else { BODY_FOLLOWS_STANDING };
-        let behind = shortest_turn(*body, drive.look_yaw);
-        let mut turned = behind * ease(follow);
-        // Past the neck, the body is dragged round with the head.
-        let left = behind - turned;
-        if left.abs() > NECK {
-            turned += left - left.signum() * NECK;
+        let target = if drive.free_look { drive.steer.unwrap_or(*body) } else { drive.look_yaw };
+        let behind = shortest_turn(*body, target);
+        let mut turned = if ground > STANDING {
+            self.turning = false;
+            behind * ease(BODY_FOLLOWS_WALKING)
+        } else {
+            if behind.abs() > TURN_FROM {
+                self.turning = true;
+            }
+            if self.turning {
+                let step = (behind * ease(TURN_EASE)).clamp(-TURN_RATE * dt, TURN_RATE * dt);
+                if (behind - step).abs() < TURN_DONE {
+                    self.turning = false;
+                }
+                step
+            } else {
+                0.0
+            }
+        };
+        // Past the neck, the body is dragged round with the head -- past the
+        // neck and the shoulders, for a free look.
+        let reach = if drive.free_look { FREE_LOOK } else { NECK };
+        let left = shortest_turn(*body + turned, drive.look_yaw);
+        if left.abs() > reach {
+            turned += left - left.signum() * reach;
         }
         *body += turned;
         let body = *body;
+        // The feet step round under a turn on the spot, a stride a turn's
+        // worth, and stop when it does.
+        let shuffling = self.turning && ground <= STANDING && drive.on_ground;
+        self.shuffle += (f32::from(u8::from(shuffling)) - self.shuffle) * ease(SHUFFLE_EASE);
+        if ground <= STANDING && drive.on_ground {
+            self.phase = (self.phase + turned.abs() * SHUFFLE_STRIDES_PER_RADIAN).rem_euclid(1.0);
+        }
+        let k = ease(GROUND_EASE);
+        for side in 0..2 {
+            self.ground[side] += (drive.ground[side] - self.ground[side]) * k;
+        }
 
         // The gait, from the ground covered at the rate feet stay planted --
         // and backwards when the body is going the way its back faces.
@@ -1534,6 +1678,8 @@ impl Animator {
             flinch: self.flinch.map(|(part, t)| (part, t / crate::logic::arms::FLINCH_SECONDS)),
             backward: self.backward,
             skin: drive.skin,
+            ground: self.ground,
+            shuffle: self.shuffle,
         }
     }
 
@@ -1780,5 +1926,83 @@ mod tests {
             animator.step(1.0 / 60.0, &look);
         }
         assert!(animator.pose().head_yaw.abs() < 0.1, "the body never came round to the look");
+    }
+
+    /// **The head turns first**: a glance aside leaves the body where it
+    /// stands however long it is held, and a look past the dead zone brings
+    /// the body round -- over a fraction of a second, not in a frame, and
+    /// with the feet stepping round under it.
+    #[test]
+    fn a_glance_turns_only_the_head_and_a_look_well_round_turns_the_body_with_its_feet() {
+        let frame = 1.0 / 60.0;
+        let mut animator = Animator::new();
+        animator.step(frame, &Drive::default());
+        let glance = Drive { look_yaw: 0.6, ..Drive::default() };
+        for _ in 0..240 {
+            animator.step(frame, &glance);
+        }
+        assert!(animator.pose().yaw.abs() < 1e-4, "a glance of 35 degrees turned the body to {}", animator.pose().yaw);
+        assert!((animator.pose().head_yaw - 0.6).abs() < 1e-4, "the head did not take the glance");
+
+        let round = Drive { look_yaw: 1.1, ..Drive::default() };
+        let phase = animator.pose().phase;
+        animator.step(frame, &round);
+        assert!(animator.pose().yaw < 0.1, "the body spun round in one frame, to {}", animator.pose().yaw);
+        let mut stepped = 0.0f32;
+        for _ in 0..12 {
+            animator.step(frame, &round);
+            stepped = stepped.max(animator.pose().shuffle);
+        }
+        assert!(stepped > 0.5, "the feet did not step round under the turn ({stepped})");
+        assert!(animator.pose().phase != phase, "the stride clock stood still through a turn on the spot");
+        let turning = rig(&animator.pose());
+        assert!(turning.hip[0][0] != turning.hip[1][0], "the two legs moved as one through the turn");
+        for _ in 0..60 {
+            animator.step(frame, &round);
+        }
+        assert!(shortest_turn(animator.pose().yaw, 1.1).abs() < TURN_DONE + 0.02, "the body did not come round in a second");
+    }
+
+    /// **A free look turns the head and leaves the body**, as far round as a
+    /// neck and shoulders go and no further: the body holds, or turns to
+    /// the way the keys steer.
+    #[test]
+    fn a_free_look_turns_the_head_a_hundred_degrees_and_never_the_body() {
+        let frame = 1.0 / 60.0;
+        let mut animator = Animator::new();
+        animator.step(frame, &Drive::default());
+        let look = Drive { look_yaw: 1.7, free_look: true, ..Drive::default() };
+        for _ in 0..120 {
+            animator.step(frame, &look);
+        }
+        let pose = animator.pose();
+        assert!(pose.yaw.abs() < 1e-4, "a free look turned the body to {}", pose.yaw);
+        let shown = rig(&pose);
+        assert!((shown.head[1] + shown.twist - 1.7).abs() < 0.02, "the head and shoulders looked {} round, not 1.7", shown.head[1] + shown.twist);
+        // Past the limit the body is dragged, as by a neck: the look is the
+        // free look's to hold inside it (`free_look::FreeLook`).
+        let too_far = Drive { look_yaw: 2.6, ..look };
+        animator.step(frame, &too_far);
+        assert!(shortest_turn(animator.pose().yaw, 2.6).abs() <= FREE_LOOK + 1e-4);
+        // Steered, the body turns to the keys' way, not to the look.
+        let steered = Drive { look_yaw: 1.0, steer: Some(-0.5), velocity: glam::Vec2::new(0.0, -3.0), ..look };
+        for _ in 0..120 {
+            animator.step(frame, &steered);
+        }
+        assert!((animator.pose().yaw + 0.5).abs() < 0.05, "the body faces {} and the keys walk -0.5", animator.pose().yaw);
+    }
+
+    /// **Each foot on its own ground**: across the edge of a slab, the sole
+    /// over the grass half a block down reaches it and the one on the slab
+    /// stays on the slab.
+    #[test]
+    fn across_a_slab_s_edge_each_sole_stands_on_the_ground_under_it() {
+        use crate::logic::player_model::soles;
+        let pose = Pose { yaw: -FRAC_PI_2, ground: [-8.0, 0.0], ..Pose::default() };
+        let [right, left] = soles(&pose, &rig(&pose), glam::Vec3::ZERO);
+        assert!((right.y * 16.0 + 8.0).abs() < 0.6, "the right sole is at {} sixteenths, the grass at -8", right.y * 16.0);
+        assert!((left.y * 16.0).abs() < 0.6, "the left sole is at {} sixteenths, the slab at 0", left.y * 16.0);
+        let level = rig(&Pose { yaw: -FRAC_PI_2, ..Pose::default() });
+        assert!(rig(&pose).knee[1] > level.knee[1] + 0.5, "the leg on the slab did not bend to let the other reach down");
     }
 }

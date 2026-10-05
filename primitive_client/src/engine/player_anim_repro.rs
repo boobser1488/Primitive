@@ -50,7 +50,7 @@ fn someone(holding: BlockId) -> PlayerState {
         gesture: Default::default(),
         limp: 0,
         limp_left: false,
-        arms: 0, moved_at: 0, skin: 0,
+        arms: 0, moved_at: 0, skin: 0, free_look: false,
     }
 }
 

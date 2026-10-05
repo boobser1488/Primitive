@@ -2411,6 +2411,9 @@ async fn read_loop(
             // true or refuses; see `logic::fight`.
             ClientMessage::WindUp => crate::logic::fight::wind_up(&handle),
             ClientMessage::Guard { up } => crate::logic::fight::guard(&handle, up),
+            // A head turned on its own: drawn by everybody else, decided by
+            // nobody -- there is nothing in it to refuse.
+            ClientMessage::FreeLook { on } => handle.state.lock().unwrap_or_else(|e| e.into_inner()).free_look = on,
             ClientMessage::Draw { drawing } => crate::logic::fight::draw(&handle, drawing),
             ClientMessage::Loose { aim } => {
                 if let Some(aim) = finite(aim) {
@@ -2728,6 +2731,9 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // bow: a body that cannot swing cannot do any of the three.
         | ClientMessage::WindUp
         | ClientMessage::Guard { .. }
+        // ...nor looks round over a shoulder: a body on the ground lies
+        // where it fell.
+        | ClientMessage::FreeLook { .. }
         | ClientMessage::Draw { .. }
         | ClientMessage::Loose { .. }
         | ClientMessage::Digging { .. }

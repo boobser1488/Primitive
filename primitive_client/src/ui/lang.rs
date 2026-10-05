@@ -1243,6 +1243,8 @@ pub enum Msg {
     // ---- the arms: the shield and the bow ----
     /// The controls screen's name for the shield key.
     Guard,
+    /// The controls screen's name for the free-look key.
+    FreeLook,
     /// The shield's button on the glass.
     ThumbGuard,
     /// The bow's button on the glass.
@@ -2351,6 +2353,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::PotNeedsRoom), en: "the plant needs the space over the pot", simple: "there is no room above the pot for the plant", ru: "растению нужно место над горшком", pl: "roślina potrzebuje miejsca nad doniczką" },
     // The arms. See `arms` and `frame::arms`.
     Line { msg: Msg::Guard,        en: "RAISE SHIELD", simple: "HOLD UP THE SHIELD", ru: "ПОДНЯТЬ ЩИТ", pl: "PODNIEŚ TARCZĘ" },
+    Line { msg: Msg::FreeLook,     en: "LOOK AROUND", simple: "TURN ONLY YOUR HEAD", ru: "ОГЛЯДЕТЬСЯ", pl: "ROZEJRZYJ SIĘ" },
     Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },

@@ -40,6 +40,7 @@ pub mod own_body;
 pub mod chunk_manager;
 pub mod entities;
 pub mod fishing;
+pub mod free_look;
 pub mod ground;
 pub mod hand;
 pub mod inventory;

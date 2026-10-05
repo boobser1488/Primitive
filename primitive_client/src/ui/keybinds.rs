@@ -93,11 +93,16 @@ pub enum Action {
     /// shield itself selected the use button raises it too. V, because it
     /// is under the left hand beside the movement keys and nothing had it.
     Guard,
+    /// **Held, the mouse turns the head alone** (`logic::free_look`): the
+    /// body and the way the keys walk stay put, and the look goes as far
+    /// round as a neck and shoulders carry it. Left Alt, the key a free look
+    /// is under in the games that have one.
+    FreeLook,
 }
 
 impl Action {
     /// Every action, in the order the controls screen lists them.
-    pub const ALL: [Action; 19] = [
+    pub const ALL: [Action; 20] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -117,6 +122,7 @@ impl Action {
         Action::Give,
         Action::ToggleHud,
         Action::Guard,
+        Action::FreeLook,
     ];
 
     /// What the controls screen calls this action, in the language the
@@ -148,6 +154,7 @@ impl Action {
             Action::Give => Msg::GiveTab,
             Action::ToggleHud => Msg::ToggleHud,
             Action::Guard => Msg::Guard,
+            Action::FreeLook => Msg::FreeLook,
         }
     }
 
@@ -173,6 +180,7 @@ impl Action {
             Action::Give => "give",
             Action::ToggleHud => "toggle_hud",
             Action::Guard => "guard",
+            Action::FreeLook => "free_look",
         }
     }
 
@@ -206,6 +214,7 @@ impl Action {
             Action::Give => KeyCode::KeyG,
             Action::ToggleHud => KeyCode::Tab,
             Action::Guard => KeyCode::KeyV,
+            Action::FreeLook => KeyCode::AltLeft,
         }
     }
 }
