@@ -827,6 +827,7 @@ pub fn rig(pose: &Pose) -> Rig {
         upper_body(pose, &mut rig);
     }
     head(pose, &mut rig);
+    draw_bow(pose, &mut rig);
     flinch(pose, &mut rig);
     for side in 0..2 {
         rig.shoulder[side][0] = rig.shoulder[side][0].clamp(SHOULDER_ARC.0, SHOULDER_ARC.1);
@@ -1205,22 +1206,46 @@ fn upper_body(pose: &Pose, rig: &mut Rig) {
     // and the body are where a shot is taken from (the rig's own turn limit
     // brings them there over a few frames), and only the drawing arm's elbow
     // follows the draw; coming down after a shot, it all goes by the ease.
+    //
+    // Here only the body turns side-on, the chest to the right and the bow
+    // shoulder forward, before the head takes the turn back out; the arms
+    // are solved for where the hands go once the head has had its say
+    // (`draw_bow`), since a look past the neck turns the shoulders further.
     let draw = pose.draw.clamp(0.0, 1.0);
     if draw > 0.0 {
         let up = if pose.nocked { 1.0 } else { draw };
-        let level = FRAC_PI_2 + 0.8 * aim;
-        // The bow arm straight out from its own shoulder, not in across the
-        // chest: at 0.45 across the fist came to the archer's right of the
-        // middle, half a block in front of the drawing hand, and the bow in
-        // it -- a stave the third of a block deep from string to grip -- sat
-        // with its string in the archer's chest. A tenth puts the fist under
-        // the eye, the line the arrow is shot along, two thirds of a block
-        // out (`player_model::drawn_bow_frame`).
-        rig.shoulder[1] = lerp3(rig.shoulder[1], [level, 0.0, 0.1], up);
-        rig.elbow[1] = lerp(rig.elbow[1], 0.05, up);
-        rig.shoulder[0] = lerp3(rig.shoulder[0], [level - 0.1, 0.3, -0.35], up);
-        rig.elbow[0] = lerp(rig.elbow[0], 0.6 + 1.6 * draw, up);
-        rig.twist = lerp(rig.twist, -0.45, up);
+        rig.twist = lerp(rig.twist, ARCHER_TWIST, up);
+    }
+}
+
+/// How far a drawn bow turns the body side-on, in radians: the chest to the
+/// right and the bow shoulder towards the shot, as far as the neck still
+/// turns the face back to it (`NECK`). At the 0.45 it was, the bow fist
+/// could not reach out ahead of the face and the drawing fist had nowhere
+/// to come back to but into it.
+pub const ARCHER_TWIST: f32 = -1.1;
+
+/// **The arms of a drawn bow: each fist where the bow and the string are**
+/// (`player_model::archer_hands`), the angles solved for them
+/// (`player_model::reach_for`) rather than chosen. Over whatever the arms
+/// were doing, by how far up the bow is; an arrow on the string is up at
+/// once (see `upper_body`).
+fn draw_bow(pose: &Pose, rig: &mut Rig) {
+    let draw = pose.draw.clamp(0.0, 1.0);
+    if draw <= 0.0 || matches!(pose.posture, Posture::Lying | Posture::Fallen | Posture::Swimming | Posture::Crawling) {
+        return;
+    }
+    let up = if pose.nocked { 1.0 } else { draw };
+    let (bow, string) = crate::logic::player_model::archer_hands(pose, rig);
+    let solved = [
+        (Side::Left, crate::logic::player_model::reach_for(rig, Side::Left, bow)),
+        (Side::Right, crate::logic::player_model::reach_for(rig, Side::Right, string)),
+    ];
+    for (side, (shoulder, elbow)) in solved {
+        let i = side.index();
+        rig.shoulder[i] = lerp3(rig.shoulder[i], shoulder, up);
+        rig.elbow[i] = lerp(rig.elbow[i], elbow, up);
+        rig.wrist[i] = lerp(rig.wrist[i], 0.0, up);
     }
 }
 

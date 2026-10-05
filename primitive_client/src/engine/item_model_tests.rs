@@ -69,6 +69,48 @@ fn a_drawn_string_runs_from_both_nocks_to_the_fingers_and_the_arrow_points_past_
     assert!((point - parts.string_middle()).length() > 0.49, "the fingers are at {point}");
 }
 
+/// **At every stage of a draw the string is two whole lengths, each from
+/// its own nock to the fingers, and the arrow's nock is on the fingers**:
+/// the string never stops short of a tip or of the hand, and every corner
+/// of it reads one point of the picture so no level of the picture's mips
+/// can thin it into dashes -- "сломана тетива и стрелы".
+#[test]
+fn the_string_runs_tip_to_fingers_and_the_arrow_sits_on_it_at_every_stage_of_a_draw() {
+    let arrow = ItemModel::from_image(&shipped("arms/flint_arrow.png"));
+    let belly = Vec3::new(BOW_BELLY_AXIS[0], BOW_BELLY_AXIS[1], 0.0);
+    for path in ["arms/bow.png", "arms/composite_bow.png"] {
+        let parts = BowParts::from_image(&shipped(path)).unwrap();
+        let stave = parts.stave.quads.len() * 4;
+        for pull in [0.0, 0.05, 0.125, 0.25, 0.375, 0.5] {
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            parts.append_drawn(Mat4::IDENTITY, pull, 0, Some((&arrow, 1, 0.9, 1.0)), 15, 0, &mut vertices, &mut indices);
+            let fingers = parts.nock_point(pull);
+            let cords = &vertices[stave..stave + 2 * parts.string.quads.len() * 4];
+            for (cord, nock) in cords.chunks(cords.len() / 2).zip(parts.nocks) {
+                let nock = Vec3::new(nock[0], nock[1], 0.0);
+                if (fingers - nock).length() < 1e-4 {
+                    continue;
+                }
+                let along = (fingers - nock).normalize();
+                let (low, high) = cord.iter().map(|v| Vec3::from(v.position).dot(along)).fold((f32::MAX, f32::MIN), |(l, h), d| (l.min(d), h.max(d)));
+                assert!((low - nock.dot(along)).abs() < 1e-3, "{path} at {pull}: the string stops {} short of its nock", low - nock.dot(along));
+                assert!((high - fingers.dot(along)).abs() < 1e-3, "{path} at {pull}: the string stops {} short of the fingers", fingers.dot(along) - high);
+                let across = cord.iter().map(|v| (Vec3::from(v.position) - nock - along * (Vec3::from(v.position) - nock).dot(along)).length()).fold(0.0f32, f32::max);
+                assert!(across < parts.texel, "{path} at {pull}: the string is {across} off the line from nock to fingers");
+                assert!(cord.iter().all(|v| v.uv == cord[0].uv), "{path} at {pull}: the string reads more than one point of its picture");
+            }
+            // The arrow: its tail on the fingers, its length out along the
+            // belly from them.
+            let shaft: Vec<Vec3> = vertices.iter().filter(|v| v.packed >> 16 == 1).map(|v| Vec3::from(v.position)).collect();
+            assert!(!shaft.is_empty(), "{path} at {pull}: no arrow on the string");
+            let tail = shaft.iter().map(|p| p.dot(belly)).fold(f32::MAX, f32::min);
+            assert!((tail - fingers.dot(belly)).abs() < 0.02, "{path} at {pull}: the arrow's nock is {} off the string", tail - fingers.dot(belly));
+            let side = shaft.iter().map(|p| (p.truncate() - fingers.truncate()).perp_dot(belly.truncate()).abs()).fold(0.0f32, f32::max);
+            assert!(side < 0.1, "{path} at {pull}: the arrow wanders {side} off the line of the draw");
+        }
+    }
+}
+
 fn mask(rows: &[&str]) -> (Vec<bool>, usize, usize) {
     let height = rows.len();
     let width = rows[0].len();

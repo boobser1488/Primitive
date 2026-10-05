@@ -745,6 +745,49 @@ fn a_drawn_bow_stands_by_the_crosshair_with_its_string_back_to_the_eye_and_its_a
     assert!(point_on_screen.x < 0.0 && point_on_screen.x > -0.6, "the arrow's point is drawn at {point_on_screen}");
     assert!(point_on_screen.y < 0.0 && point_on_screen.y > -0.5, "the arrow's point is drawn at {point_on_screen}");
     assert!(fingers_on_screen.y < point_on_screen.y, "the arrow runs down towards the eye from {point_on_screen} to {fingers_on_screen}");
+    // **Along the line of sight**, so it is drawn pointing at the
+    // crosshair: it was turned a third of a right angle off it.
+    let shot = (point - full).normalize();
+    assert!(shot.z < -0.999, "the arrow on the string points {shot}, not down the line of sight");
+}
+
+/// **A drawn bow fits the frame at every stage of the draw and keeps off
+/// the crosshair**: both tips, the grip and the fingers on the screen in
+/// a square-ish window and a wide one, and nothing of it within a tenth of
+/// the frame's width of the middle. The hand has its own projection
+/// (`HAND_FOV_Y`), so the world's field of view -- 70 or 90 -- does not
+/// move it.
+#[test]
+fn a_drawn_bow_fits_the_frame_at_every_stage_and_leaves_the_crosshair_clear() {
+    use primitive_shared::arms::BLOCK_BOW;
+    let bytes = crate::embedded::texture("arms/bow.png").expect("a picture this build ships");
+    let image = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
+    let model = crate::engine::item_model::ItemModel::from_image(&image);
+    let parts = crate::engine::item_model::BowParts::from_image(&image).expect("a bow with a string");
+    for aspect in [4.0 / 3.0, 16.0 / 9.0] {
+        let projection = Mat4::perspective_rh(70f32.to_radians(), aspect, 0.01, 4.0);
+        for draw in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let mut hand = Hand::new();
+            for _ in 0..30 {
+                hand.set_arms(Some(draw), None, 1.0 / 60.0);
+            }
+            let frame = hand.bow_transform(Mat4::IDENTITY, BLOCK_BOW, &model, Some(&parts));
+            let pull = hand.draw * BOW_PULL;
+            let [bx, by] = crate::engine::item_model::BOW_BELLY_AXIS;
+            let grip = parts.string_middle() + Vec3::new(bx, by, 0.0) * parts.belly;
+            let points = [
+                Vec3::new(parts.nocks[0][0], parts.nocks[0][1], 0.0),
+                Vec3::new(parts.nocks[1][0], parts.nocks[1][1], 0.0),
+                grip,
+                parts.nock_point(pull),
+            ];
+            for p in points {
+                let s = projection.project_point3(frame.transform_point3(p));
+                assert!(s.x.abs() < 0.97 && s.y.abs() < 0.97, "at {aspect} and a draw of {draw}, {p} is drawn at {s}, off the frame");
+                assert!(s.x < -0.1, "at {aspect} and a draw of {draw}, {p} is drawn at {s}, over the crosshair");
+            }
+        }
+    }
 }
 
 /// **A held rod points forward and up, and its line hangs from the tip.**

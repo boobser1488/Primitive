@@ -403,10 +403,7 @@ impl Figure {
             * Mat4::from_scale(Vec3::splat(SCALE))
             * Mat4::from_translation(Vec3::new(0.0, -rig.drop, 0.0))
             * about(MIDDLE, incline);
-        let torso = about(
-            hips(),
-            Quat::from_rotation_y(rig.twist) * Quat::from_rotation_x(-rig.lean) * Quat::from_rotation_z(-rig.tilt),
-        );
+        let torso = torso_frame(rig);
         let head = torso * about(neck(), Quat::from_rotation_y(rig.head[1]) * Quat::from_rotation_x(rig.head[0]));
         let upper = |side: Side| {
             let [flex, spread, across] = rig.shoulder[side.index()];
@@ -1248,11 +1245,123 @@ pub fn append_held_rigged(
 /// the arms come up over the ease, and the bow goes with the arm that holds
 /// it out.
 const BOW_CHANGES_HANDS: f32 = 0.05;
-/// How long a bow is on another player, nock to nock, in blocks: from the
-/// hip to over the head of a figure 1.8 tall -- shorter than a real self
-/// bow, because this figure's arms are short and a longer stave puts the
-/// string at rest behind the drawing hand.
-const BOW_LENGTH: f32 = 1.0;
+/// **Where an archer's two hands are**, in model units in the frame of
+/// the look (its yaw, not its pitch): the line the arrow lies on, half a
+/// head out to the right of the face and at the height of the shoulders
+/// under the jaw, and how far the bow fist is from its own shoulder.
+///
+/// **Beside the head, because a string through the middle of the face is
+/// a string through the head.** A real archer anchors under the chin and
+/// the string touches the nose; this head is a box seven across with no
+/// neck under it, so a line through its middle passes through it or
+/// through the top of the chest. Out at `x = 4.5` the string clears the
+/// head (3.5) and a helmet over it whatever the pitch -- the look tips the
+/// line about the bow shoulder, and a turn about the across axis never
+/// moves anything across. It is the right side because the chest is
+/// turned that way (`ARCHER_TWIST`): out on the left, the drawing hand
+/// had to reach round the archer's back.
+///
+/// The bow arm is held 7.2 out of the 7.5 an arm reaches, as straight as
+/// it goes and not locked; from there `ARCHER_DRAW` is what is left
+/// between the bow fist and a drawing hand that still reaches the jaw.
+pub(crate) const ARCHER_LINE: [f32; 2] = [4.5, 20.0];
+pub(crate) const ARCHER_BOW_REACH: f32 = 7.2;
+/// How far the string comes back from the grip at a full draw, in model
+/// units: nine sixteenths, the most both arms reach along one line. The
+/// bow is scaled to it (`drawn_bow_frame`) -- about two thirds of a block
+/// nock to nock, a short bow, because these arms are short: the bow of a
+/// block it was put the string at rest behind the drawing hand, which
+/// then pulled at nothing, and its top limb through the archer's face.
+pub(crate) const ARCHER_DRAW: f32 = 9.0;
+/// The shipped bows' stave depth, string to grip, in their pictures' units
+/// (`BowParts::belly`): what the pose plans the hands with before any
+/// picture is loaded. A bow drawn differently is still strung to the hand
+/// -- the frame measures the hands, not this.
+pub(crate) const SHIPPED_BELLY: f32 = 0.33;
+/// How far drawn the string is at least while an arrow is on it, as the
+/// figure shows it: the drawing hand cannot reach forward to the string at
+/// rest at the end of a straight bow arm, and a hand hanging short of the
+/// string it is meant to be holding is the "strange pull" that was
+/// reported. So the figure nocks at half a draw and draws on from there;
+/// the player's own bow (`hand`) shows every bit of it.
+pub(crate) const ARCHER_LEAST_DRAW: f32 = 0.5;
+/// How far a look up or down tips the archer's line, held where the arms
+/// still reach both ends of it.
+const ARCHER_PITCH: f32 = 0.8;
+/// How far a bent elbow folds, in radians: the most `reach_for` asks of it.
+pub(crate) const ELBOW_FOLD: f32 = 2.1;
+
+/// Where an archer's hands go, in model units: the bow fist out along the
+/// shot and the drawing fist back along it by the draw, both on
+/// [`ARCHER_LINE`], for the rig's shoulders as they stand (after the twist
+/// and the head have turned them). See [`ARCHER_LINE`].
+pub(crate) fn archer_hands(pose: &Pose, rig: &Rig) -> (Vec3, Vec3) {
+    let look = Quat::from_rotation_y(-pose.head_yaw);
+    let rise = Quat::from_rotation_x(pose.pitch.clamp(-ARCHER_PITCH, ARCHER_PITCH));
+    let torso = torso_frame(rig);
+    let shoulder = look.inverse() * torso.transform_point3(self::shoulder(Side::Left));
+    let [x, y] = ARCHER_LINE;
+    let ahead = (ARCHER_BOW_REACH.powi(2) - (x - shoulder.x).powi(2) - (y - shoulder.y).powi(2)).max(0.0).sqrt();
+    let level = Vec3::new(x, y, shoulder.z - ahead);
+    let bow = shoulder + rise * (level - shoulder);
+    let along = rise * Vec3::NEG_Z;
+    let pulled = pose.draw.clamp(ARCHER_LEAST_DRAW, 1.0);
+    let full = SHIPPED_BELLY + crate::logic::hand::BOW_PULL;
+    let string = bow - along * ARCHER_DRAW * (SHIPPED_BELLY + pulled * crate::logic::hand::BOW_PULL) / full;
+    (look * bow, look * string)
+}
+
+/// The torso's own turn, about the hips, in model units: what every arm
+/// hangs from.
+fn torso_frame(rig: &Rig) -> Mat4 {
+    about(hips(), Quat::from_rotation_y(rig.twist) * Quat::from_rotation_x(-rig.lean) * Quat::from_rotation_z(-rig.tilt))
+}
+
+/// **The shoulder and the elbow that put a fist at `target`** (model
+/// units), as `(forward, out, across)` and the elbow, for the rig's torso as
+/// it stands.
+///
+/// With nothing spread an arm is flat: the upper arm and the forearm turn
+/// in one plane through the shoulder, swung about the vertical by `across`
+/// and raised in it by `forward`. So the elbow is what makes the distance
+/// (a fold of `e` brings the fist that far from the shoulder, found by
+/// halving -- the distance only shrinks as the elbow folds, up to
+/// [`ELBOW_FOLD`]) and the shoulder is what points the arm at the target.
+/// A target out of reach gets the arm straight at it; one too near, the
+/// elbow at its fold.
+///
+/// It was angles picked by eye for the archer, one set for every look and
+/// every draw, and the string was then drawn to wherever the hand had not
+/// got to: a drawing hand a third of a block off its own string, the bow
+/// fist in front of the face. Solved for the hands, the bow and the string
+/// are where the fists are, every frame.
+pub(crate) fn reach_for(rig: &Rig, side: Side, target: Vec3) -> ([f32; 3], f32) {
+    let local = torso_frame(rig).inverse().transform_point3(target) - shoulder(side);
+    let (upper, fore) = (elbow(side) - shoulder(side), fist_local(side) - elbow(side));
+    let arm = |e: f32| upper + Quat::from_rotation_x(e) * fore;
+    let distance = local.length();
+    let (mut straight, mut folded) = (0.0f32, ELBOW_FOLD);
+    for _ in 0..24 {
+        let middle = (straight + folded) * 0.5;
+        if arm(middle).length() > distance {
+            straight = middle;
+        } else {
+            folded = middle;
+        }
+    }
+    let fold = (straight + folded) * 0.5;
+    let reached = arm(fold);
+    let across = (-local.x).atan2(-local.z);
+    let level = (local.x * local.x + local.z * local.z).sqrt();
+    let mut forward = (-level).atan2(local.y) - reached.z.atan2(reached.y);
+    while forward > std::f32::consts::PI {
+        forward -= std::f32::consts::TAU;
+    }
+    while forward <= -std::f32::consts::PI {
+        forward += std::f32::consts::TAU;
+    }
+    ([forward, 0.0, side.sign() * across], fold)
+}
 
 /// **A bow drawn by somebody else**: in the left fist at the end of the arm
 /// held out along the shot, upright, the string drawn back from the nocks
@@ -1266,10 +1375,11 @@ const BOW_LENGTH: f32 = 1.0;
 /// first-person one is (`item_model::BowParts`), laid in the plane of the
 /// shot and the body's up.
 ///
-/// **The string goes back with the hand**, as far behind the string's rest
-/// as the right fist is along the shot -- capped at a full draw -- so the
-/// pose's own draw, eased, is what pulls it, and a figure letting down
-/// lets the string down with the arm. The arrow is on it only while the
+/// **The string goes to the hand**: the bow is laid along the line from
+/// the drawing fist to the bow fist and drawn back exactly as far as they
+/// are apart (`drawn_bow_frame`), and the pose puts the fists on that line
+/// (`archer_hands`, `reach_for`), so the pose's own draw, eased, is what
+/// pulls it. The arrow is on it only while the
 /// last word was a draw (`Pose::nocked`): a shot lets go at once.
 ///
 /// The arrow is a flint one whatever is in their quiver: what is nocked is
@@ -1307,14 +1417,19 @@ pub(crate) fn drawn_bow_frame(pose: &Pose, figure: &Figure, parts: &crate::engin
     use crate::engine::item_model::{BOW_BELLY_AXIS, BOW_STRING_AXIS};
     let left = figure.place(FOREARM_LEFT, fist_local(Side::Left));
     let right = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
-    // Along the shot: where they look, raised as the bow arm is
-    // (`player_pose`, four fifths of the look's pitch). Not along the bow
-    // arm, which the pose carries in across the chest: laid along that,
-    // the bow was turned a third of the way to the archer's right and its
-    // string sat in their chest.
-    let rise = 0.8 * pose.pitch.clamp(-1.0, 0.8);
-    let ahead = Quat::from_rotation_y(-(pose.yaw + pose.head_yaw) - std::f32::consts::FRAC_PI_2)
+    let full = crate::logic::hand::BOW_PULL;
+    // **Along the line from the drawing fist to the bow fist**, which the
+    // pose puts along the look (`archer_hands`): the string's middle is
+    // then on the drawing fist by construction, whatever the picture's
+    // depth. It was laid along the look from the bow fist and the string
+    // drawn back as far as the drawing hand was along the look -- a third
+    // of a block beside the hand it was meant to be in. Coming down from a
+    // shot (nothing nocked) it is the look, the string at rest.
+    let rise = pose.pitch.clamp(-ARCHER_PITCH, ARCHER_PITCH);
+    let look = Quat::from_rotation_y(-(pose.yaw + pose.head_yaw) - std::f32::consts::FRAC_PI_2)
         * Vec3::new(0.0, rise.sin(), -rise.cos());
+    let drawn = left - right;
+    let ahead = if pose.nocked { drawn.try_normalize().unwrap_or(look) } else { look };
     let up = figure.body_turn() * Vec3::Y;
     let up = (up - ahead * ahead.dot(up)).try_normalize().unwrap_or(Vec3::Y);
     let [sx, sy] = BOW_STRING_AXIS;
@@ -1323,16 +1438,14 @@ pub(crate) fn drawn_bow_frame(pose: &Pose, figure: &Figure, parts: &crate::engin
     // a turn, both bases right-handed.
     let rotation = Mat3::from_cols(up, ahead, up.cross(ahead))
         * Mat3::from_cols(Vec3::new(sx, sy, 0.0), Vec3::new(bx, by, 0.0), Vec3::Z).transpose();
-    let [a, b] = parts.nocks;
-    let scale = BOW_LENGTH / Vec3::new(a[0] - b[0], a[1] - b[1], 0.0).length().max(1.0 / 16.0);
+    // Scaled so a full draw is `ARCHER_DRAW` from grip to string.
+    let scale = ARCHER_DRAW * SCALE / (parts.belly + full).max(0.1);
     let grip = parts.string_middle() + Vec3::new(bx, by, 0.0) * parts.belly;
     let frame = Mat4::from_translation(left)
         * Mat4::from_mat3(rotation)
         * Mat4::from_scale(Vec3::splat(scale))
         * Mat4::from_translation(-grip);
-    let rest = frame.transform_point3(parts.string_middle());
-    let full = crate::logic::hand::BOW_PULL;
-    let pull = if pose.nocked { ((rest - right).dot(ahead) / scale).clamp(0.0, full) } else { 0.0 };
+    let pull = if pose.nocked { (drawn.length() / scale - parts.belly).clamp(0.0, full) } else { 0.0 };
     (frame, pull)
 }
 

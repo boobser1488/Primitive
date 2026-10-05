@@ -1979,22 +1979,30 @@ fn what_a_drawn_bow_and_a_loosed_arrow_look_like() {
     };
     let mut shots = Vec::new();
 
-    // The player's own bow, drawn a quarter, a half and all the way.
+    // The player's own bow, at rest at the eye, drawn a quarter, a half and
+    // all the way, at the world's narrowest usual field and a wide one (the
+    // hand has its own projection, so only the world moves between them).
     let eye = Vec3::new(6.5, GROUND + 1.62, 11.5);
     let ahead = eye + Vec3::new(4.0, 0.0, 0.0);
-    for (name, bow, draw) in [
-        ("bow_fp_quarter", BLOCK_BOW, 0.25),
-        ("bow_fp_half", BLOCK_BOW, 0.5),
-        ("bow_fp_full", BLOCK_BOW, 1.0),
-        ("bow_fp_composite_full", BLOCK_COMPOSITE_BOW, 1.0),
-    ] {
-        let mut hand = crate::logic::hand::Hand::new();
-        hand.nock(Some(BLOCK_FLINT_ARROW));
-        for _ in 0..30 {
-            hand.set_arms(Some(draw), None, 1.0 / 60.0);
+    for fov in [70.0f32, 90.0] {
+        rig.fov.set(fov);
+        for (stage, bow, draw) in [
+            ("rest", BLOCK_BOW, 0.0),
+            ("quarter", BLOCK_BOW, 0.25),
+            ("half", BLOCK_BOW, 0.5),
+            ("full", BLOCK_BOW, 1.0),
+            ("composite_full", BLOCK_COMPOSITE_BOW, 1.0),
+        ] {
+            let mut hand = crate::logic::hand::Hand::new();
+            hand.nock(Some(BLOCK_FLINT_ARROW));
+            for _ in 0..30 {
+                hand.set_arms(Some(draw), None, 1.0 / 60.0);
+            }
+            let name = format!("bow_fp{fov}_{stage}");
+            shots.push(shoot(&nobody, &empty, Some((&hand, bow)), &name, eye, ahead));
         }
-        shots.push(shoot(&nobody, &empty, Some((&hand, bow)), name, eye, ahead));
     }
+    rig.fov.set(FOV_DEGREES);
 
     // ...and let go: the bow kicks, the string is straight, and the arrow
     // is in the air leaving the bow, a few frames on.
@@ -2021,11 +2029,12 @@ fn what_a_drawn_bow_and_a_loosed_arrow_look_like() {
     let feet = Vec3::new(9.5, GROUND, 11.5);
     let chest = feet + Vec3::new(0.0, 1.1, 0.0);
     for (name, draw, eye) in [
-        ("bow_other_half_left", 0.5, chest + Vec3::new(0.4, 0.2, -2.0)),
+        ("bow_other_quarter_left", 0.25, chest + Vec3::new(0.4, 0.2, -2.0)),
         ("bow_other_full_left", 1.0, chest + Vec3::new(0.4, 0.2, -2.0)),
         ("bow_other_full_right", 1.0, chest + Vec3::new(0.4, 0.2, 2.0)),
         ("bow_other_full_front", 1.0, chest + Vec3::new(2.2, 0.3, -0.8)),
         ("bow_other_full_behind", 1.0, chest + Vec3::new(-1.8, 0.6, 0.9)),
+        ("bow_other_full_top", 1.0, chest + Vec3::new(0.7, 2.4, 0.0)),
     ] {
         shots.push(shoot(&figure(feet, BLOCK_BOW, draw), &empty, None, name, eye, chest));
     }
