@@ -258,6 +258,9 @@ struct UiKey {
     /// Which version of the style sheet drew it: a sheet saved while the
     /// game runs restyles what is on screen. See `ui::style::poll`.
     style: u64,
+    /// The sky's reading of north, once it is on screen, and whether it has
+    /// finished coming in. See `hud::Attention::sky_hint`.
+    sky_hint: Option<(logic::bearing::Reading, bool)>,
 }
 
 impl UiKey {
@@ -587,6 +590,8 @@ fn start(assets_override: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     // phone's resolution, vsync or sample count without a thumb on it.
     settings.apply_measurement_overrides(|key| std::env::var(key).ok());
     let settings = settings;
+    // Before anything worth reading is printed. See `platform::console`.
+    platform::console::show(settings.console);
     let servers = menu::ServerList::load_or_default(&settings.server_addr);
     let worlds = worlds::Worlds::load(&settings.singleplayer_world_dir);
     println!("{} singleplayer world(s)", worlds.list().len());
@@ -1812,6 +1817,9 @@ fn run(
                         // is no separate button to forget to press.
                         if settings_dirty {
                             settings_dirty = false;
+                            // The CONSOLE row takes effect as the screen
+                            // is left, as every other row is stored then.
+                            platform::console::show(settings.console);
                             match settings.save() {
                                 Ok(()) => println!("settings saved"),
                                 Err(e) => {
@@ -5589,7 +5597,9 @@ fn try_place_block(
         let holding = chunks
             .block_at(target.0 + dx, target.1 + dy, target.2 + dz)
             .unwrap_or(BLOCK_AIR);
-        if !primitive_shared::types::can_grow_on(block_id, holding) {
+        if !primitive_shared::types::can_grow_on(block_id, holding)
+            || primitive_shared::opuntia::refuses_planting_on(block_id, holding)
+        {
             // **Said, not only refused**: a seed held at turf was a click
             // that did nothing, and the one thing it wanted -- a furrow --
             // was not on the screen.

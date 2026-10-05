@@ -1774,10 +1774,15 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
     let picture = |label: Msg| match label {
         Msg::VitalHunger => crate::ui::hud::PICTURE_FOOD,
         Msg::VitalThirst => crate::ui::hud::PICTURE_WATER,
+        Msg::VitalHealth => crate::ui::hud::PICTURE_HEALTH,
         _ => None,
     };
     let rows: [Row; 10] = [
-        (Msg::VitalHealth, say(words::health(vitals.health), percent(vitals.health)), good_high(vitals.health), Some(vitals.health), Some((crate::ui::hud::ICON_HEALTH, crate::ui::hud::HEALTH_FILL))),
+        // **Health is a state and a heart, not a bar**: "убери здоровье как
+        // полоску". The mannequin beside this list is where it hurts; this
+        // row is how the body is as a whole, in a word (`words::health`),
+        // and the HUD no longer has a strip of it to repeat.
+        (Msg::VitalHealth, say(words::health(vitals.health), percent(vitals.health)), good_high(vitals.health), None, Some((crate::ui::hud::ICON_HEALTH, crate::ui::hud::HEALTH_FILL))),
         (Msg::VitalHunger, say(words::hunger(vitals.nourishment), percent(vitals.nourishment)), good_high(vitals.nourishment), Some(vitals.nourishment), Some((crate::ui::hud::ICON_FOOD, crate::ui::hud::FED_FILL))),
         (Msg::VitalThirst, say(words::thirst(body.hydration), percent(body.hydration)), good_high(body.hydration), Some(body.hydration), Some((crate::ui::hud::ICON_WATER, crate::ui::hud::WATER_FILL))),
         (Msg::VitalStamina, say(words::breath(vitals.stamina), percent(vitals.stamina)), good_high(vitals.stamina), Some(vitals.stamina), Some((crate::ui::hud::ICON_STAMINA, crate::ui::hud::STAMINA_FILL))),

@@ -768,6 +768,13 @@ pub enum Setting {
     /// (`ClientSettings::chat_timestamps`). On the GAME page under the
     /// detailed numbers: another "what the game tells you" row.
     ChatTimestamps,
+    /// The text window beside the game (`ClientSettings::console`). On the
+    /// GAME page under the chat clock: off by default, and a row rather
+    /// than nothing, because the window is how a player reads what the
+    /// game printed when something went wrong. A phone has no such window
+    /// and the row does nothing there; hiding it would make the GAME page
+    /// one page on a phone and another on a desktop.
+    Console,
 }
 
 impl Setting {
@@ -783,7 +790,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 35] = [
+    pub const ALL: [Setting; 36] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -792,6 +799,7 @@ impl Setting {
         Setting::FirstPersonBody,
         Setting::DetailedNumbers,
         Setting::ChatTimestamps,
+        Setting::Console,
         Setting::MenuBackground,
         Setting::MenuBackgroundScene,
         // GRAPHICS
@@ -848,6 +856,7 @@ impl Setting {
             Setting::Vsync => Msg::Vsync,
             Setting::DetailedNumbers => Msg::DetailedNumbers,
             Setting::ChatTimestamps => Msg::ChatTimestamps,
+            Setting::Console => Msg::Console,
             Setting::FirstPersonBody => Msg::FirstPersonBody,
             Setting::Resolution => Msg::Resolution,
             Setting::Fog => Msg::Fog,
@@ -927,6 +936,7 @@ impl Setting {
             Setting::Vsync => on_off(settings.vsync, language),
             Setting::DetailedNumbers => on_off(settings.detailed_numbers, language),
             Setting::ChatTimestamps => on_off(settings.chat_timestamps, language),
+            Setting::Console => on_off(settings.console, language),
             Setting::FirstPersonBody => on_off(settings.first_person_body, language),
             // A percentage, and the word rather than a number when the
             // game is choosing: "AUTO" is the honest label for a row
@@ -1148,6 +1158,7 @@ impl Setting {
             Setting::Vsync
                 | Setting::DetailedNumbers
                 | Setting::ChatTimestamps
+                | Setting::Console
                 | Setting::FirstPersonBody
                 | Setting::Fog
                 | Setting::MenuBackground
@@ -1200,6 +1211,7 @@ impl Setting {
             Setting::Vsync => settings.vsync = !settings.vsync,
             Setting::DetailedNumbers => settings.detailed_numbers = !settings.detailed_numbers,
             Setting::ChatTimestamps => settings.chat_timestamps = !settings.chat_timestamps,
+            Setting::Console => settings.console = !settings.console,
             Setting::FirstPersonBody => settings.first_person_body = !settings.first_person_body,
             // AUTO sits below the lowest share, so that stepping *left*
             // off the bottom of the row arrives at the choice the game
@@ -1439,12 +1451,12 @@ impl SettingsTab {
     /// The settings on this page, top to bottom: a run of `Setting::ALL`.
     pub fn rows(self) -> &'static [Setting] {
         let (from, to) = match self {
-            SettingsTab::Game => (0, 9),
-            SettingsTab::Graphics => (9, 19),
-            SettingsTab::Light => (19, 24),
-            SettingsTab::Detail => (24, 32),
-            SettingsTab::Sound => (32, 34),
-            SettingsTab::Controls => (34, 35),
+            SettingsTab::Game => (0, 10),
+            SettingsTab::Graphics => (10, 20),
+            SettingsTab::Light => (20, 25),
+            SettingsTab::Detail => (25, 33),
+            SettingsTab::Sound => (33, 35),
+            SettingsTab::Controls => (35, 36),
         };
         &Setting::ALL[from..to]
     }
@@ -6722,7 +6734,7 @@ impl Menu {
     ///
     /// **The complaint: "что за полоска под температурой".** The player
     /// was looking at the water bar. The gauges now carry a mark each
-    /// (see `hud::GAUGE_LEGEND`), which answers it for a heart and a
+    /// (see `hud::GAUGE_LEGEND`), which answers it for a stomach and a
     /// drop and does not for a bolt or a thermometer -- so the six are
     /// named here, once, with the same marks beside them and **in the
     /// order they are stacked on screen**.
@@ -8866,7 +8878,10 @@ mod tests {
         // the key is now a colour key as well as a list of names. See
         // `gauge_legend`, and `hud::GAUGE_LEGEND` for the table both
         // halves read.
-        ("paused", 1152, 14836836498976436532, 8513047029759611839),
+        // ...and one row fewer: health left the HUD for the body page, so
+        // the key to the HUD's meters no longer names it -- a mark and a
+        // line of text, 108 vertices, and every row under it one up.
+        ("paused", 1044, 4294346537447839397, 4209642725467605623),
         // Shape only: the three buttons and BACK stand on columns cut from
         // the panel (see `columns`) instead of widths of their own.
         // 744 since the list grew up: RENAME and COPY fill the two
@@ -9019,7 +9034,10 @@ mod tests {
         // NUMBERS on the GAME page: one more row of a word and one wide
         // button, every row under it one place down -- the count and the
         // shape move, the colours are the rows' own.
-        ("settings", 2496, 10750463728082966211, 1882344965142301379),
+        // ...and CONSOLE (`Setting::Console`), under CHAT TIMES on the GAME
+        // page: one more row of a word and one wide button, every row
+        // under it one place down.
+        ("settings", 2652, 913790614277697271, 52442500788264735),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --

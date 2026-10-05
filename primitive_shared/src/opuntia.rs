@@ -150,6 +150,29 @@ pub fn as_planted(id: BlockId) -> BlockId {
     }
 }
 
+/// **A pad is planted in the ground, never stood on a plant.** Whether a
+/// placement of `held` on `under` is refused for that: a pad on a clump, or
+/// on its tree's wood.
+///
+/// "Опунцию можно ставить друг на друга -- выходит странная башня без
+/// соединений": `types::can_grow_on` lets a clump stand on a clump and on a
+/// limb, because that is how the plant itself grows -- a grown clump puts a
+/// pad up on its own rim, and a tree's crown stands on its wood -- and the
+/// placement asked the same question. So a hand could stack cuttings, and a
+/// cutting is one pad on the middle of its cell with nothing under its foot
+/// to meet: a column of loose paddles a sixteenth apart, unlike anything the
+/// plant grows. Refused rather than drawn joined, **because the joint is the
+/// plant's to make**: a pad on a clump is the clump's own growth, on its rim
+/// and turned to it (`pads`), and a crown is the tree's; neither is a thing a
+/// hand pushes a cutting into. The rule stays as it was for the growth, the
+/// generator and every saved stand.
+#[inline]
+pub fn refuses_planting_on(held: BlockId, under: BlockId) -> bool {
+    block_kind(held) == BLOCK_CACTUS
+        && (block_kind(under) == BLOCK_CACTUS
+            || crate::types::piece_log(under) == Some(crate::types::BLOCK_CACTUS_LOG))
+}
+
 /// What this stage becomes next on the growing clock (`types::ripens_into`):
 /// a pad at a time to a grown clump, then flower, then fruit. A clump in
 /// fruit waits to be picked.
@@ -781,6 +804,63 @@ pub fn body(id: BlockId, cell: (i32, i32, i32)) -> ([f32; 3], [f32; 3]) {
     (lo.map(|v| v / 16.0), hi.map(|v| v / 16.0))
 }
 
+/// **What a crown is aimed at and walked into**, which is its pads and its
+/// limbs and not the clump it is drawn by.
+///
+/// "Дать возможность ломать листву (пады), а не какой-то призрачный блок на
+/// верхушке": the crown is one cell's drawing three cells across, and the
+/// cell's own box was [`body`] -- the box round a *shrub's* fan, which a
+/// crowned clump does not draw. So the crosshair stopped on a box of air in
+/// the middle of the crown and went through every pad round it, and the top
+/// of a tree had an invisible block in it. Now a crowned clump is its crown's
+/// pieces to the ray (`geometry::crown_entry`, and `physics::raycast` looks
+/// for crowns round the cells it walks), and the knot on its trunk is what a
+/// body meets and the crosshair outlines ([`crown_body`]). This is the box
+/// round the whole crown, for whoever needs to know how far it reaches.
+///
+/// Rejected: **the crown's pads as cells of their own** -- the "limbs of pad
+/// cells" the crown's note turns down, a column of clumps; and **the box
+/// round the whole crown as the target** -- a ray through the air between two
+/// limbs would cut the tree down.
+pub fn crown_extent(id: BlockId, cell: (i32, i32, i32), size: u8) -> Option<([f32; 3], [f32; 3])> {
+    let pieces = crown_pieces(id, cell, size);
+    let first = pieces.first()?;
+    let (mut lo, mut hi) = (first.from, first.to);
+    for piece in &pieces {
+        lo = std::array::from_fn(|k| lo[k].min(piece.from[k]));
+        hi = std::array::from_fn(|k| hi[k].max(piece.to[k]));
+    }
+    Some((lo.map(|v| v / 16.0), hi.map(|v| v / 16.0)))
+}
+
+/// The pieces of a crown in cells from the corner of its clump's cell, each
+/// as a box: what [`crown_extent`]'s note says a ray meets.
+pub fn crown_boxes(id: BlockId, cell: (i32, i32, i32), size: u8) -> impl Iterator<Item = ([f32; 3], [f32; 3])> {
+    crown_pieces(id, cell, size).into_iter().map(|p| (p.from.map(|v| v / 16.0), p.to.map(|v| v / 16.0)))
+}
+
+/// What a body meets in a crowned clump's own cell, and what the crosshair
+/// outlines there: the knot where the limbs leave the trunk -- the trunk's
+/// top piece carried on, as wide as it is, half the cell up. `None` if
+/// `trunk_top` carries no crown.
+///
+/// **Read off the trunk and not off the crown's pieces**, because the crown's
+/// shape is hashed from its world cell (`turn_of`, the crown's rolls) and the
+/// collider asks in a frame round the player (`physics::Local`): a box worked
+/// out from the pieces there would have been a different crown's. The limbs
+/// always leave from the middle, on the trunk, whatever the crown is.
+pub fn crown_body(trunk_top: BlockId) -> Option<([f32; 3], [f32; 3])> {
+    crown_size(trunk_top)?;
+    let width = f32::from(crate::types::branch_width(trunk_top)?) / 16.0;
+    let (lo, hi) = (0.5 - width / 2.0, 0.5 + width / 2.0);
+    Some(([lo, 0.0, lo], [hi, 0.5, hi]))
+}
+
+/// The farthest cell from its clump's that a crown's pieces stand in,
+/// sideways either way and up ([`CROWN_SIDE`], [`CROWN_TOP`]): what a ray
+/// has to look round itself for (`physics::raycast`).
+pub const CROWN_REACH_CELLS: (i32, i32) = ((CROWN_SIDE / 16.0) as i32, (CROWN_TOP / 16.0) as i32);
+
 // ---- the tree ----
 //
 // **An old prickly pear is a tree** ("опунция -- дерево с ветвями"): a woody
@@ -872,6 +952,48 @@ pub fn lifts(id: BlockId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Опунцию можно ставить друг на друга": a pad goes into sand and sandy
+    /// soil, and not onto a clump of any stage or its tree's wood -- while the
+    /// plant itself still stands on both (`types::can_grow_on`), so a stand
+    /// that grew or was generated stays where it is.
+    #[test]
+    fn a_pad_is_planted_in_the_ground_and_never_stacked_on_the_plant() {
+        use crate::types::{can_grow_on, BLOCK_SAND, BLOCK_SANDY_SOIL};
+        for under in [BLOCK_SAND, BLOCK_SANDY_SOIL] {
+            assert!(can_grow_on(CUTTING, under) && !refuses_planting_on(CUTTING, under));
+        }
+        for stage in Stage::ALL {
+            let clump = at_stage(stage);
+            assert!(refuses_planting_on(CUTTING, clump), "a pad was stacked on a {stage:?} clump");
+        }
+        assert!(refuses_planting_on(CUTTING, wood(14)), "a pad was pushed into a trunk");
+        assert!(can_grow_on(at_stage(Stage::Grown), at_stage(Stage::Grown)), "a grown stand no longer stands");
+        assert!(!refuses_planting_on(crate::types::BLOCK_TALL_GRASS, at_stage(Stage::Grown)));
+    }
+
+    /// A crown's outline is a box round pieces that are really there, and its
+    /// body the knot on its trunk inside its own cell -- never the shrub's fan
+    /// a crowned clump does not draw.
+    #[test]
+    fn a_crowns_body_is_inside_its_cell_and_its_extent_is_its_pieces() {
+        for stage in [1, 2, 3, GIANT] {
+            let cells = tree_cells(stage, 0, |_, _| 0).unwrap();
+            let top = cells.iter().filter(|(_, id)| crate::types::is_branch(*id)).max_by_key(|((_, y, _), _)| *y).unwrap().1;
+            let size = crown_size(top).expect("a trunk with no crown");
+            let (min, max) = crown_body(top).unwrap();
+            assert!((0..3).all(|k| min[k] >= 0.0 && max[k] <= 1.0 && max[k] > min[k]), "stage {stage}: {min:?}..{max:?}");
+            for cell in [(0, 60, 0), (5, 64, -3), (-11, 70, 9)] {
+                let id = at_stage(Stage::Grown);
+                let (lo, hi) = crown_extent(id, cell, size).expect("a crown with no pieces");
+                assert!(hi[0] - lo[0] > 0.5 && hi[1] - lo[1] > 0.5, "size {size}: a crown {lo:?}..{hi:?}");
+                // The knot is on wood the crown draws: a limb leaves through it.
+                let touches = crown_boxes(id, cell, size).any(|(a, b)| (0..3).all(|k| a[k] <= max[k] && b[k] >= min[k]));
+                assert!(touches, "stage {stage} at {cell:?}: the knot touches nothing the crown draws");
+            }
+        }
+        assert_eq!(crown_body(crate::types::BLOCK_SAND), None);
+    }
 
     fn every_cell() -> impl Iterator<Item = (i32, i32, i32)> {
         (0..8).map(|i| (i * 7 - 20, 40 + i, 3 - i * 5))

@@ -90,6 +90,18 @@ const PICKUP_DELAY: Duration = Duration::from_millis(1200);
 /// shorter than laying a firepit and finding the flint.
 const RECLAIM_AFTER: Duration = Duration::from_secs(60);
 
+/// How far the thrower's feet may shift from where they stood at the throw
+/// and still count as standing there. Past it, the throw is theirs again.
+///
+/// **"Stepped out of reach" alone could not be met by walking over it.** A
+/// stack thrown ahead lands about a reach off, usually just inside it, and
+/// the player walks *towards* it -- never out of reach once -- so it lay
+/// under their feet and would not come up ("предметы не подбираются, если их
+/// выкинул игрок"). Walking at all is the same "I want that back" as walking
+/// away; standing still to lay a firepit is still standing still. Half a
+/// block: more than a shuffle while turning to aim, less than one stride.
+const THROWER_WALKED: f64 = 0.5;
+
 /// The most items that may exist at once.
 ///
 /// A cap rather than a queue: past this, drops are simply not spawned.
@@ -186,6 +198,9 @@ pub struct Item {
     /// Whether the player who threw it has been within reach of it every
     /// time they were asked about since. See `RECLAIM_AFTER`.
     thrower_near: bool,
+    /// Where the thrower's feet were the first time they were asked about
+    /// it (the tick after the throw). See `THROWER_WALKED`.
+    thrower_stood: Option<(f64, f64)>,
     resting: bool,
     /// A tumbleweed's rolling (`tumbleweeds::Rolling`): how far since its
     /// last skip, and whether a bush has it. Nought and false for every
@@ -348,6 +363,7 @@ impl Items {
             spawned_at: now,
             dropped_by,
             thrower_near: dropped_by.is_some(),
+            thrower_stood: None,
             resting: false,
             travelled: 0.0,
             snagged: false,
@@ -725,8 +741,14 @@ impl Items {
                     // The thrower stepping out of reach is what gives a
                     // throw back to them: see `RECLAIM_AFTER`. Asked before
                     // the delays, so a step away during them counts.
-                    if !within && item.dropped_by == Some(player) {
-                        item.thrower_near = false;
+                    if item.dropped_by == Some(player) && item.thrower_near {
+                        // ...and so is the thrower walking anywhere at all,
+                        // towards it included: see `THROWER_WALKED`.
+                        let stood = *item.thrower_stood.get_or_insert((feet.0, feet.2));
+                        let (sx, sz) = (feet.0 - stood.0, feet.2 - stood.1);
+                        if !within || sx * sx + sz * sz > THROWER_WALKED * THROWER_WALKED {
+                            item.thrower_near = false;
+                        }
                     }
                     if !within || !item.can_be_picked_up_by(player, now) {
                         continue;
@@ -1512,6 +1534,24 @@ mod tests {
         items.collect_near(7, (2.5, 0.5, 0.0), Instant::now(), &mut take);
         items.collect_near(7, (0.0, 0.5, 0.0), Instant::now(), &mut take);
         assert_eq!(got, 1, "walking away and back over a throw did not pick it up");
+    }
+
+    #[test]
+    fn the_thrower_takes_it_back_by_walking_onto_it_without_ever_leaving_reach() {
+        let mut items = Items::new();
+        let spawned = Instant::now() - PICKUP_DELAY - Duration::from_millis(50);
+        items.spawn(BLOCK_DIRT, 1, (1.2, 1.0, 0.0), (0.0, 0.0, 0.0), Some(7), spawned);
+        let mut got = 0;
+        let mut take = |_: BlockId, c: u32, _: u32| {
+            got += c;
+            c
+        };
+        // Thrown a little ahead, within reach of where it was thrown from...
+        items.collect_near(7, (0.0, 0.5, 0.0), Instant::now(), &mut take);
+        // ...and walked onto, never a step out of reach of it.
+        items.collect_near(7, (0.6, 0.5, 0.0), Instant::now(), &mut take);
+        items.collect_near(7, (1.2, 0.5, 0.0), Instant::now(), &mut take);
+        assert_eq!(got, 1, "walking onto a throw did not pick it up");
     }
 
     /// **The firepit's own bug**: sticks thrown down at the feet came back

@@ -1110,7 +1110,10 @@ impl WorldGen {
         // find in it rather than a carpet.
         if super::hash2(gz, self.wrap_x(gx), self.seed.wrapping_add(0xF117)).is_multiple_of(SHINGLE_FLINT_SHARE) {
             Some(crate::types::BLOCK_FLINT)
-        } else if super::hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x6BA7)).is_multiple_of(2) {
+        } else if super::hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x6BA7)).is_multiple_of(2) && !self.fewer_stones() {
+            // A planet's shingle is stones underfoot and not blocks to walk
+            // round (`WorldGen::fewer_stones`): a lump of gravel standing on
+            // a river's turf was half the "камни в виде блоков" on its plains.
             Some(crate::ground::rubble_of(rock, crate::ground::Form::Gravel))
         } else {
             Some(crate::ground::rubble_of(rock, crate::ground::Form::Pebble))
@@ -1201,7 +1204,11 @@ impl WorldGen {
                 // anyway.
                 let stones = super::hash2(gz, self.wrap_x(gx), self.seed.wrapping_add(0x5C2F));
                 let thick = if near <= 1 { SCREE_LUMP_SPACING } else { SCREE_LUMP_SPACING * 2 };
-                if stones.is_multiple_of(thick) {
+                // On a planet the fan is pebbles alone (`WorldGen::fewer_stones`):
+                // a lump of gravel on the turf is a block to walk round, and
+                // the pebbles already say what fell out of the roof.
+                let lumps = !self.fewer_stones();
+                if lumps && stones.is_multiple_of(thick) {
                     blocks[air] = crate::ground::rubble_of(rock, crate::ground::Form::Gravel);
                 } else if near <= 1 || stones.is_multiple_of(SCREE_PEBBLE_SPACING) {
                     blocks[air] = crate::ground::rubble_of(rock, crate::ground::Form::Pebble);

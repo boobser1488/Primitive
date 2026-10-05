@@ -1125,7 +1125,11 @@ async fn read_loop(
                         .world
                         .cached_block(global_x + dx, global_y + dy, global_z + dz)
                         .unwrap_or(BLOCK_AIR);
-                    if !primitive_shared::types::can_grow_on(block_id, holding) {
+                    // ...and a pad is planted, not stacked
+                    // (`opuntia::refuses_planting_on`).
+                    if !primitive_shared::types::can_grow_on(block_id, holding)
+                        || primitive_shared::opuntia::refuses_planting_on(block_id, holding)
+                    {
                         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NeedsSolidGround });
                         continue;
                     }

@@ -5263,37 +5263,13 @@ fn overlay_into(v: &mut Vec<OverlayVertex>, loading: Option<f32>, aspect: f32, h
         return;
     }
 
-    // The vignette goes under the crosshair: the crosshair is the one
-    // thing on this screen that must stay legible whatever else is
-    // happening.
+    // **No crosshair** ("убери прицел"). What is aimed at is already
+    // drawn where it is -- the outline round the block, the crack on it --
+    // and a cross in the middle of the picture was one more thing on top of
+    // the world that said nothing the outline did not. It was white with a
+    // dark rim and a hole in the middle; if it ever comes back, it goes
+    // *over* the vignette, which must never hide it.
     vignette(v, aspect, hurt);
-
-    // A crosshair with an outline, and a hole in the middle.
-    //
-    // Plain white was invisible against snow, sand and the sky -- which
-    // between them are most of what a player aims at outdoors. The dark
-    // bar underneath is a pixel wider on every side, so whichever of the
-    // two the background swallows, the other one shows. The hole is
-    // there because the centre is exactly where the thing being aimed at
-    // is, and a solid cross covers it.
-    const ARM: f32 = 0.019;
-    const HOLE: f32 = 0.0055;
-    const THICK: f32 = 0.0026;
-    const EDGE: f32 = 0.0016;
-    const CROSSHAIR: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
-    const OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
-    // ...unless the run is a photograph rather than a game. See
-    // `capture::hud_hidden_by_env`: the vignette above stays, because a
-    // hurt player is a thing worth photographing and the cross is not.
-    if crate::engine::capture::hud_hidden_by_env() {
-        return;
-    }
-    for (thick, colour) in [(THICK + EDGE, OUTLINE), (THICK, CROSSHAIR)] {
-        push_quad(v, -ARM, -thick, -HOLE, thick, colour);
-        push_quad(v, HOLE, -thick, ARM, thick, colour);
-        push_quad(v, -thick, -ARM, thick, -HOLE, colour);
-        push_quad(v, -thick, HOLE, thick, ARM, colour);
-    }
 }
 
 /// Darkens the edges of the screen as health goes.
@@ -6022,27 +5998,16 @@ mod tests {
     }
 
     #[test]
-    fn a_healthy_player_gets_a_crosshair_and_nothing_else() {
-        // Four arms, each with an outline behind it: eight quads. The
-        // count matters less than what it is *not* -- a vignette on a
-        // full health bar would be a frame round the picture.
-        assert_eq!(overlay_vertices(None, 1.78, 0.0).len(), 8 * 6);
-    }
-
-    #[test]
-    fn the_crosshair_leaves_the_middle_of_the_screen_alone() {
-        // The centre is where the thing being aimed at is.
-        let hole = overlay_vertices(None, 1.78, 0.0)
-            .iter()
-            .map(|v| v.position[0].abs().min(v.position[1].abs()))
-            .fold(f32::MAX, f32::min);
-        assert!(hole > 0.0, "the crosshair covers what it is aimed at");
+    fn a_healthy_player_gets_nothing_drawn_over_the_world() {
+        // No crosshair, and no vignette on a full health: a frame round the
+        // picture, or a mark in the middle of it, would be drawn always.
+        assert!(overlay_vertices(None, 1.78, 0.0).is_empty());
     }
 
     #[test]
     fn being_hurt_darkens_the_edges_and_only_the_edges() {
         let hurt = overlay_vertices(None, 1.78, 1.0);
-        assert!(hurt.len() > overlay_vertices(None, 1.78, 0.0).len(), "no vignette");
+        assert!(!hurt.is_empty(), "no vignette");
         assert!(hurt.len() <= MAX_OVERLAY_VERTICES, "the overlay outgrew its buffer");
 
         // Every part of it that is actually opaque has to be out at the
@@ -6077,9 +6042,8 @@ mod tests {
         assert!(darkest(5.0) <= darkest(1.0));
     }
 
-    /// The vignette is the only red thing the overlay draws -- the
-    /// crosshair is white and its outline is black -- so its colour is
-    /// what tells the two apart without counting vertices.
+    /// The vignette is the only red thing the overlay draws, so its colour
+    /// is what picks it out without counting vertices.
     fn is_vignette(v: &OverlayVertex) -> bool {
         v.color[0] > 0.1 && v.color[1] < 0.05
     }
@@ -6091,7 +6055,7 @@ mod tests {
     }
 
     #[test]
-    fn the_loading_screen_replaces_the_crosshair_and_fits_the_buffer() {
+    fn the_loading_screen_fits_the_buffer() {
         let empty = overlay_vertices(Some(0.0), 1.78, 0.0);
         let half = overlay_vertices(Some(0.5), 1.78, 0.0);
         let full = overlay_vertices(Some(1.0), 1.78, 0.0);
@@ -10603,7 +10567,8 @@ pub(crate) mod offscreen_repro {
             // (`FINE_UV_BIT`), it was never merged, and read as cells its
             // coordinate is noise -- the lip of a cut of turf
             // (`mesh::TurfLip`) came out of here as slivers across the field.
-            if corners[0].uv & crate::engine::mesh::FINE_UV_BIT != 0 {
+            // A fern's frond (`mesh::PART_UV_BIT`) for the same reason.
+            if corners[0].uv & (crate::engine::mesh::FINE_UV_BIT | crate::engine::mesh::PART_UV_BIT) != 0 {
                 let piece = out_v.len() as u32;
                 out_v.extend_from_slice(&corners);
                 out_i.extend(six.iter().map(|i| piece + (i - base)));
@@ -25222,6 +25187,11 @@ mod flora_repro;
 #[cfg(test)]
 #[path = "meadow_repro.rs"]
 mod meadow_repro;
+/// A lawn dug into, a fern in a gale, a prickly pear tree and a planet's
+/// plains and borders, before and after the round that fixed them.
+#[cfg(test)]
+#[path = "break_repro.rs"]
+mod break_repro;
 /// The plants' shapes, the tall grass, the five new plants and the forest
 /// floor, before and after. A child for the reason `lod_repro` is.
 #[cfg(test)]

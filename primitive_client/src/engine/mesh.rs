@@ -106,7 +106,9 @@ pub struct Vertex {
     /// bit  21      a plant rooted in it (`ROOTED_UV_BIT`)
     /// bit  22      the cut of a turf (`CUT_UV_BIT`)
     /// bit  23      sampled where it lies in the world (`WORLD_UV_BIT`)
-    /// bits 24..28  spare (a fine coordinate uses 0..27, see `FINE_UV_BIT`)
+    /// bit  24      a place inside one picture, which can sway
+    ///              (`PART_UV_BIT`); then `u` and `v` are bits 0..13
+    /// bits 25..28  spare (a fine coordinate uses 0..27, see `FINE_UV_BIT`)
     /// bits 29..30  the layer's tenth and eleventh bits (`LAYER_TOP_SHIFT`)
     /// bit  31      `FINE_UV_BIT`
     /// ```
@@ -399,6 +401,10 @@ thread_local! {
     /// of loose ground cut and chipped, as it was -- the "before" of
     /// `sand_lip_repro`, taken in the same binary.
     pub(crate) static GROUND_LIPS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a tool to mesh a fern's and a bracken's shapes standing still,
+    /// as they did before their fronds could sway (`PART_UV_BIT`) -- the
+    /// "before" of `break_repro`, taken in the same binary.
+    pub(crate) static FERNS_STIFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// **The lip of a cut of turf**: the sod mat standing a sixteenth proud of
@@ -563,6 +569,34 @@ const FINE_MASK: u32 = (1 << FINE_V_SHIFT) - 1;
 /// Steps of a fine coordinate per picture. Must match `FINE_UNITS` in
 /// shader.wgsl.
 pub(crate) const FINE_UNITS: f32 = 256.0;
+
+/// Set in a plain (not fine) `Vertex::uv` when the coordinate is **a place
+/// inside one picture that the wind may still move**: `u` in the seven bits
+/// from nought and `v` in the seven above them, in [`PART_UNITS`]ths of a
+/// picture, and the reach where a plain coordinate keeps it
+/// (`sway::SWAY_SHIFT`). Must match `PART_UV_BIT` in shader.wgsl.
+///
+/// **Written for the fern** ("у папоротника не анимируется верхняя часть").
+/// A frond wears exactly the piece of its picture under it, which only a
+/// fine coordinate could say, and a fine coordinate fills the word to bit 27
+/// -- so the reach had nowhere to go, `Vertex::swaying` left it off, and a
+/// bracken's stalk bent in the wind under fronds that stood still. A frond
+/// never needs more than its one picture, so seven bits an axis is room
+/// enough, and the reach keeps its own five.
+///
+/// Rejected: **the reach in the fine word's top bits**, flagged by
+/// `CHIPPED_BIT` -- one bit with two meanings that only the pass could tell
+/// apart; and **a coarser fine coordinate for everything** -- every model
+/// in the game would lose the precision it was made for, for one plant.
+pub const PART_UV_BIT: u32 = 1 << 24;
+/// Steps of a part coordinate per picture: a quarter of a texel, which is
+/// as fine as a frond's outline is drawn (`plant_model::FROND_OUTLINE`, in
+/// half texels at the rachis and thirds down it). Must match `PART_UNITS`
+/// in shader.wgsl.
+pub(crate) const PART_UNITS: f32 = 64.0;
+/// Where `v` starts in a part coordinate. Must match shader.wgsl.
+const PART_V_SHIFT: u32 = 7;
+const PART_MASK: u32 = (1 << PART_V_SHIFT) - 1;
 
 /// The longest run a merged rectangle may cover, in cells.
 ///
@@ -884,6 +918,15 @@ impl Vertex {
         }
     }
 
+    /// The same vertex, wearing a place inside one picture that the wind may
+    /// still bend (`PART_UV_BIT`): `uv` in pictures, nought to one. Call
+    /// `swaying` after it, as on a plain coordinate.
+    pub fn with_part_uv(mut self, uv: [f32; 2]) -> Self {
+        let part = |c: f32| ((c * PART_UNITS).round().max(0.0) as u32).min(PART_MASK);
+        self.uv = (self.uv & LAYER_TOP_MASK) | PART_UV_BIT | part(uv[0]) | (part(uv[1]) << PART_V_SHIFT);
+        self
+    }
+
     /// The same vertex, wearing a place in the picture instead of a count
     /// of cells: `uv` in pictures, so 0.5 is half way across.
     ///
@@ -964,6 +1007,12 @@ impl Vertex {
             return [
                 (self.uv & FINE_MASK) as f32 / FINE_UNITS,
                 ((self.uv >> FINE_V_SHIFT) & FINE_MASK) as f32 / FINE_UNITS,
+            ];
+        }
+        if self.uv & PART_UV_BIT != 0 {
+            return [
+                (self.uv & PART_MASK) as f32 / PART_UNITS,
+                ((self.uv >> PART_V_SHIFT) & PART_MASK) as f32 / PART_UNITS,
             ];
         }
         [
@@ -10426,7 +10475,18 @@ fn shaped_plant(
     // A bine is held from above, the whole of it from the bough it hangs off:
     // its reach is counted from there, so the strands of one bine swing as
     // one rope (`Root::Top`).
-    let sway = (form == Form::Vine).then_some(Root::Top { height: 1.0 + f32::from(hanging.cells_above) });
+    // Everything else is held at its foot, as its cross was: a fern's fronds
+    // bend from the crown, a bracken's from a block below its own floor, so
+    // its top and the stalk under it are one stalk in a wind
+    // (`Root::reach`). It used to be the bine alone, and the fern stood
+    // still over a meadow that moved.
+    let sway = if form == Form::Vine {
+        Some(Root::Top { height: 1.0 + f32::from(hanging.cells_above) })
+    } else {
+        rooted_at(id)
+    };
+    #[cfg(test)]
+    let sway = if FERNS_STIFF.with(std::cell::Cell::get) && form != Form::Vine { None } else { sway };
     emit(&drawn, at, &art, light, sway, vertices, sprites);
     true
 }
@@ -11543,6 +11603,9 @@ mod tests {
             ("ROOTED_UV_BIT", ROOTED_UV_BIT),
             ("CUT_UV_BIT", CUT_UV_BIT),
             ("WORLD_UV_BIT", WORLD_UV_BIT),
+            ("PART_UV_BIT", PART_UV_BIT),
+            ("PART_V_SHIFT", PART_V_SHIFT),
+            ("PART_MASK", PART_MASK),
         ] {
             assert_eq!(declared(name), ours, "{name} disagrees between mesh.rs and shader.wgsl");
         }
@@ -11570,6 +11633,10 @@ mod tests {
         assert!(
             source.contains(&format!("const FINE_UNITS: f32 = {FINE_UNITS:.1};")),
             "FINE_UNITS disagrees between mesh.rs and shader.wgsl"
+        );
+        assert!(
+            source.contains(&format!("const PART_UNITS: f32 = {PART_UNITS:.1};")),
+            "PART_UNITS disagrees between mesh.rs and shader.wgsl"
         );
     }
 
