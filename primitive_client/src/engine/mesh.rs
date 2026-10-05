@@ -3760,7 +3760,7 @@ pub fn build_mesh(
                     if primitive_shared::rack::is_rack(id) {
                         let columns = rack_columns(cache, cell, y, id);
                         rack_block(
-                            [x as f32, y as f32, z as f32],
+                            [x as f32, y as f32 - standing_drop_here(cache, cell, y, id), z as f32],
                             id,
                             columns,
                             textures,
@@ -3881,7 +3881,7 @@ pub fn build_mesh(
                         == primitive_shared::types::BLOCK_JUG
                     {
                         jug_block(
-                            [x as f32, y as f32, z as f32],
+                            [x as f32, y as f32 - standing_drop_here(cache, cell, y, id), z as f32],
                             id,
                             textures,
                             model_light(cache, cell, y, cover_table),
@@ -3950,7 +3950,7 @@ pub fn build_mesh(
                     // see `barrel_block`.
                     if primitive_shared::types::is_barrel(id) {
                         barrel_block(
-                            [x as f32, y as f32, z as f32],
+                            [x as f32, y as f32 - standing_drop_here(cache, cell, y, id), z as f32],
                             id,
                             textures,
                             model_light(cache, cell, y, cover_table),
@@ -4116,7 +4116,7 @@ pub fn build_mesh(
                             Hinged::Whole
                         };
                         furniture_block_hinged(
-                            [x as f32, y as f32, z as f32],
+                            [x as f32, y as f32 - standing_drop_here(cache, cell, y, id), z as f32],
                             id,
                             partnered,
                             hinged,
@@ -6179,6 +6179,21 @@ thread_local! {
     /// binary (`scenario`, the tufts on a slope's lips). Per thread, because
     /// the scenarios mesh side by side.
     pub(crate) static PLANTS_ON_THEIR_OWN_FLOOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Things that stand drawn from their own cell's floor, as they were
+    /// before `geometry::standing_rest`: the "before" of the racks and beds
+    /// on a slope's lips (`scenario::slope_tests`).
+    pub(crate) static MODELS_ON_THEIR_OWN_FLOOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How far below its cell a thing that stands is drawn: `geometry::standing_rest`,
+/// asked of the cache. The collider and the aim ask the same function of the
+/// world, so a rack on a lip is walked into, aimed at and seen in one place.
+fn standing_drop_here(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> f32 {
+    #[cfg(test)]
+    if MODELS_ON_THEIR_OWN_FLOOR.with(std::cell::Cell::get) {
+        return 0.0;
+    }
+    primitive_shared::geometry::standing_rest(id, |dx, dy, dz| cache.block_near(cell, y, dx, dy, dz))
 }
 
 /// How far below its cell a cross in the cache is drawn: `types::stand_drop`,
@@ -10497,6 +10512,10 @@ mod transparency_tests;
 mod part_block_tests;
 
 #[cfg(test)]
+#[path = "mesh_felled_log_tests.rs"]
+mod felled_log_tests;
+
+#[cfg(test)]
 #[path = "mesh_liquid_surface_tests.rs"]
 mod liquid_surface_tests;
 
@@ -10699,3 +10718,59 @@ mod leaf_ice_rack_tests;
 #[cfg(test)]
 #[path = "mesh_one_face_one_word_tests.rs"]
 mod one_face_one_word;
+
+/// **A whole block as one cube, in its own cell's space** (0 to 1 across,
+/// standing on its floor at 0), with the pictures the world draws it in:
+/// each face's layer (`layer_for_face`, which knows a lying log's ends from
+/// its bark) and the quarter turn a lying block puts on its bark
+/// (`axis_uv_turn`). `tint` is the foliage or surface tint the world would
+/// give it there (`tint_in_the_world`).
+///
+/// For a felled tree's pieces as they fall (`logic::tree_fall`): the last
+/// frame of a log is this cube at its cell, and the cell the mesher draws a
+/// moment later is the same faces with the same pictures turned the same
+/// way, so the handover shows nothing -- the hash turn of a block whose faces
+/// turn (`types::texture_turns`) included, read off `cell` as the mesher
+/// reads it.
+pub(crate) fn block_cube_model(
+    block: BlockId,
+    cell: (i32, i32, i32),
+    textures: &FaceLayers,
+    tint: u32,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let axis = primitive_shared::types::block_axis(block);
+    for (face_index, face) in faces().iter().enumerate() {
+        let layer = textures.layer_for_face(block, face_index);
+        let hashed = if primitive_shared::types::texture_turns(block, face_index) {
+            cell_hash(cell.0, cell.1, cell.2) >> (face_index as u32 * 2)
+        } else {
+            0
+        };
+        let turn = hashed + axis_uv_turn(axis, face_index);
+        let base = vertices.len() as u32;
+        for corner in face.corners.iter() {
+            vertices.push(Vertex::tinted(
+                *corner,
+                turned_uv(face_uv(face_index, *corner), turn),
+                layer,
+                pack_light(15, 0, 3, face_index as u8),
+                tint,
+            ));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// The tint the mesher gives `block` at `cell`: the climate's for foliage,
+/// a surface's for soot and moss, nought for the rest. The mesher's own rule
+/// in `build_mesh`, said once more for a block drawn outside a chunk.
+pub(crate) fn tint_in_the_world(world: &primitive_shared::worldgen::WorldGen, block: BlockId, cell: (i32, i32, i32)) -> u32 {
+    if primitive_shared::types::is_foliage(block) {
+        let (temperature, humidity) = world.climate_column(cell.0, cell.2);
+        pack_tint(cooled_by_altitude(temperature, cell.1, world.lapse_stretch()), humidity)
+    } else {
+        surface_tint(block).unwrap_or(0)
+    }
+}

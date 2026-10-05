@@ -61,4 +61,5 @@ pub mod horseback;
 pub mod shake;
 pub mod stamina;
 pub mod tumbleweed_model;
+pub mod tree_fall;
 pub mod worlds;

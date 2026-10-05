@@ -2459,8 +2459,12 @@ fn walk_cells(
         if lowered || shelf {
             let above = [cell[0], cell[1] + 1, cell[2]];
             let lying = chunks.block_at(above[0], above[1], above[2]);
+            // ...and a thing that stands on a lip or a slab
+            // (`geometry::standing_rest`), whose legs are in the lip's cell.
             if lying.is_some_and(|b| {
-                (lowered && primitive_shared::types::is_flat(b)) || primitive_shared::types::is_set_down(b)
+                (lowered && primitive_shared::types::is_flat(b))
+                    || primitive_shared::types::is_set_down(b)
+                    || primitive_shared::types::is_standing_model(b)
             }) {
                 if let Some((distance, face)) =
                     ray_enters_block(chunks, origin, dir, above, travelled, max_distance, include_liquid)

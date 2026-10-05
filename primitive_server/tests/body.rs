@@ -1134,15 +1134,23 @@ async fn a_tree_that_lands_on_you_kills_you() {
     client.settled().await;
 
     let ground = primitive_shared::showcase::GROUND_Y;
-    let (tx, tz) = (340, 340);
+    // Inside one chunk, the trunk's length of lane and all: 340 put the
+    // fifth cell north across a chunk the server had not loaded, and a tree
+    // falling whole (`felling::topple`) does not lie half into a chunk
+    // nobody has -- where the lane, cut short there, used to lay four.
+    let (tx, tz) = (340, 346);
     const TRUNK: i32 = 6;
     for n in 0..TRUNK {
         server.place_block(tx, ground + 1 + n, tz, primitive_shared::types::BLOCK_LOG);
     }
-    // Walled in on three sides at the height the trunk will lie, so
-    // north is the only lane left -- and the player is standing in it.
+    // Walled in on three sides, three high, so north is the only lane
+    // left -- and the player is standing in it. One stone high was a wall
+    // once; a tree that falls whole (`felling::topple`) goes over it and
+    // lies on it, as a trunk does across a garden wall.
     for &(dx, dz) in &[(1, 0), (-1, 0), (0, 1)] {
-        server.place_block(tx + dx, ground + 1, tz + dz, BLOCK_STONE);
+        for y in 1..=3 {
+            server.place_block(tx + dx, ground + y, tz + dz, BLOCK_STONE);
+        }
     }
 
     client
@@ -1245,7 +1253,8 @@ async fn cutting_the_base_of_a_tree_brings_it_down() {
     server.place_block(tx, ground + 1, tz, primitive_shared::types::BLOCK_AIR);
     server.fell(tx, ground + 1, tz);
 
-    // Nothing of the trunk is left standing.
+    // Nothing of the trunk is left standing -- the standing tree goes on the
+    // tick it is cut, and is in the air for the length of its fall.
     for n in 1..TRUNK {
         let left = server.block_at(tx, ground + 1 + n, tz);
         assert!(
@@ -1272,6 +1281,10 @@ async fn cutting_the_base_of_a_tree_brings_it_down() {
     //
     // Counted by cell: the stump's own cell is on all four lanes, and was
     // counted four times when a butt landed in it.
+    //
+    // **Once it has landed**: the logs are written when the fall is over
+    // (`fall::FALL_SECONDS`, `land_trees`), not on the tick of the cut.
+    tokio::time::sleep(Duration::from_secs_f32(primitive_shared::fall::FALL_SECONDS + 1.0)).await;
     let mut laid = std::collections::HashSet::new();
     for step in -8..=8i32 {
         for &(dx, dz) in &[(1, 0), (0, 1), (-1, 0), (0, -1)] {

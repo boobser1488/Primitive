@@ -1252,6 +1252,13 @@ async fn read_loop(
                             handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::BedNeedsRoom });
                             continue;
                         }
+                        // ...and both halves at one height (`geometry::standing_level`):
+                        // a bed half on a lip is a bed with one end in the air.
+                        let ground = |x: i32, y: i32, z: i32| ctx.world.cached_block(x, y, z).unwrap_or(BLOCK_AIR);
+                        if !primitive_shared::geometry::standing_level([(global_x, global_y, global_z), head_at], ground) {
+                            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::BedUneven });
+                            continue;
+                        }
                     }
                 }
 
@@ -1289,6 +1296,17 @@ async fn read_loop(
                     }
                     if blocked {
                         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::RackNeedsRoom });
+                        continue;
+                    }
+                    // ...and its two columns at one height, for the bed's reason.
+                    let ground = |x: i32, y: i32, z: i32| ctx.world.cached_block(x, y, z).unwrap_or(BLOCK_AIR);
+                    let feet = primitive_shared::types::rack_partners((global_x, global_y, global_z), block_id)
+                        .into_iter()
+                        .map(|(cell, _)| cell)
+                        .filter(|cell| cell.1 == global_y)
+                        .chain(std::iter::once((global_x, global_y, global_z)));
+                    if !primitive_shared::geometry::standing_level(feet, ground) {
+                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::RackUneven });
                         continue;
                     }
                 }
@@ -1569,6 +1587,26 @@ async fn read_loop(
                         sim.on_block_changed(over.0, over.1, over.2);
                         drop(sim);
                         crate::notify_mechanics(&ctx, over.0, over.1, over.2);
+                    }
+                }
+                // **A block put on a lip packs the lip whole under it**
+                // (`types::packs_a_lip`): a stone stood a quarter over the
+                // turf with daylight under it. After the write, for the jug's
+                // reason.
+                if block_id != BLOCK_AIR {
+                    let below = (global_x, global_y - 1, global_z);
+                    if let Some(packed) = ctx
+                        .world
+                        .cached_block(below.0, below.1, below.2)
+                        .and_then(|ground| primitive_shared::types::packs_a_lip(written, ground))
+                    {
+                        if ctx.world.set_block(below.0, below.1, below.2, packed) {
+                            crate::broadcast_block(&ctx, below, packed);
+                            let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                            sim.on_block_changed(below.0, below.1, below.2);
+                            drop(sim);
+                            crate::notify_mechanics(&ctx, below.0, below.1, below.2);
+                        }
                     }
                 }
                 // A stall put down is the placer's. After the write, for the

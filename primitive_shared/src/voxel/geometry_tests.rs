@@ -1019,3 +1019,79 @@ fn a_plant_is_aimed_at_where_it_is_drawn_and_nowhere_outside_its_cell() {
         cells - missed_the_far_side
     );
 }
+
+/// A world of turf with one cell under the origin replaced, asked by offset.
+fn on(ground: BlockId) -> impl Fn(i32, i32, i32) -> BlockId {
+    move |dx, dy, dz| {
+        if dy == -1 && dx == 0 && dz == 0 {
+            ground
+        } else if dy < 0 {
+            crate::types::BLOCK_GRASS
+        } else {
+            crate::types::BLOCK_AIR
+        }
+    }
+}
+
+#[test]
+fn a_thing_that_stands_on_a_lip_or_a_slab_is_walked_into_and_aimed_at_on_its_real_top() {
+    use crate::dig::lowered;
+    use crate::types::{BLOCK_CHAIR, BLOCK_GRASS, BLOCK_TABLE, BLOCK_TILE_SLAB, BLOCK_BARREL};
+    for thing in [BLOCK_TABLE, BLOCK_CHAIR, BLOCK_BARREL, crate::types::rack_cell(crate::types::Facing::North, false, false)] {
+        for (ground, top) in [
+            (BLOCK_GRASS, 1.0),
+            (lowered(BLOCK_GRASS, 3), 0.75),
+            (lowered(crate::types::BLOCK_SAND, 2), 0.5),
+            (lowered(crate::types::BLOCK_DIRT, 1), 0.25),
+            (BLOCK_TILE_SLAB, 0.5),
+        ] {
+            let drop = 1.0 - top;
+            assert_eq!(standing_rest(thing, on(ground)), drop, "{} on {}", crate::types::block_name(thing), crate::types::block_name(ground));
+            assert!(crate::types::can_grow_on(thing, ground), "{} refused on {}", crate::types::block_name(thing), crate::types::block_name(ground));
+            let mut floor = f32::MAX;
+            for_each_block_box(thing, 0, 0, 0, on(ground), |min, _| floor = floor.min(min[1]));
+            assert!((floor - (top - 1.0)).abs() < 1e-6, "{} on {} is walked into from {floor}", crate::types::block_name(thing), crate::types::block_name(ground));
+            let (aim, _) = block_box_for_aim_near(thing, 0, 0, 0, false, on(ground)).expect("not aimable");
+            assert!((aim[1] - (top - 1.0)).abs() < 1e-6, "{} on {} is aimed at from {}", crate::types::block_name(thing), crate::types::block_name(ground), aim[1]);
+        }
+    }
+}
+
+#[test]
+fn a_rack_stands_all_four_cells_at_the_drop_under_the_cell_it_was_put_down_in() {
+    use crate::types::{rack_cells, Facing, BLOCK_GRASS};
+    let lip = crate::dig::lowered(BLOCK_GRASS, 2);
+    for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+        let cells = rack_cells((0, 1, 0), facing);
+        let world = |x: i32, y: i32, z: i32| {
+            if let Some(&(_, block)) = cells.iter().find(|&&(c, _)| c == (x, y, z)) {
+                block
+            } else if y == 0 {
+                lip
+            } else if y < 0 {
+                BLOCK_GRASS
+            } else {
+                crate::types::BLOCK_AIR
+            }
+        };
+        for &((x, y, z), block) in &cells {
+            let rest = standing_rest(block, |dx, dy, dz| world(x + dx, y + dy, z + dz));
+            assert_eq!(rest, 0.5, "the {facing:?} rack's cell at {:?} stands at another height", (x, y, z));
+        }
+    }
+}
+
+#[test]
+fn a_bed_or_a_rack_is_put_down_only_where_its_columns_stand_at_one_height() {
+    use crate::dig::lowered;
+    use crate::types::BLOCK_GRASS;
+    let ground = |lip: BlockId| move |x: i32, y: i32, _z: i32| if y == 0 && x == 0 { lip } else if y <= 0 { BLOCK_GRASS } else { crate::types::BLOCK_AIR };
+    // Both columns on whole turf, both on the same lip: level.
+    assert!(standing_level([(0, 1, 0), (1, 1, 0)], ground(BLOCK_GRASS)));
+    let both = |x: i32, y: i32, _z: i32| if y == 0 && (x == 0 || x == 1) { lowered(BLOCK_GRASS, 2) } else if y <= 0 { BLOCK_GRASS } else { crate::types::BLOCK_AIR };
+    assert!(standing_level([(0, 1, 0), (1, 1, 0)], both));
+    // One on a lip and one on the turf, whatever the lip: not.
+    for quarters in 1..=3 {
+        assert!(!standing_level([(0, 1, 0), (1, 1, 0)], ground(lowered(BLOCK_GRASS, quarters))), "{quarters} quarters was called level");
+    }
+}

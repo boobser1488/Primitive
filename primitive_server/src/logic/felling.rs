@@ -204,6 +204,20 @@ pub struct Felled {
     /// the axe would be the way to take honey without paying the bees, and
     /// the whole of what a hive costs is the bees (`bees`).
     pub hives: Vec<((i32, i32, i32), BlockId)>,
+    /// Which way the trunk went, one step along x or z: what the picture of
+    /// the fall turns it toward (`fall::TreeFall::toward`). Nought when
+    /// nothing was laid.
+    pub toward: (i32, i32),
+    /// Lips under the laid logs, packed whole (`types::packs_a_lip`): a log
+    /// is a whole block on the grid, and over a lip it lay a quarter over
+    /// the turf with daylight under it. Written with the logs, not before.
+    pub packed: Vec<((i32, i32, i32), BlockId)>,
+    /// The tree's wood as it stood, cell and block: what is turned over as
+    /// one rigid thing and laid where it comes to rest ([`topple`]).
+    pub pieces: Vec<((i32, i32, i32), BlockId)>,
+    /// How many whole cells the turned tree dropped (negative) or was lifted
+    /// (positive) to rest (`fall::TreeFall::drop`).
+    pub drop: i32,
 }
 
 impl Felled {
@@ -524,7 +538,9 @@ pub fn fell(
     let total = felled_length((trunk.len() + limbs.len()) as i32) as u32;
     let length = if old { tallest } else { trunk.len() };
     plan.wood = block_kind(wood);
+    plan.pieces = trunk.iter().chain(&limbs).filter_map(|&c| look(c.0, c.1, c.2).map(|b| (c, b))).collect();
     lay_timber(&mut plan, stump, &look, feller, length, total, None);
+    topple(&mut plan, stump, &look);
     // **The hives on it come down with it** -- *after* the lane is chosen,
     // for two reasons: `lay_timber` weighs the crown by counting `cleared`
     // (`lean_towards`), and a comb counted as a leaf would tip a tree a cell
@@ -690,6 +706,11 @@ fn limbs_of_bole(
 /// of the stump, and counts the rest of `total` -- what there was no room
 /// for, and every log of the tree past its length -- as spare.
 ///
+/// **Since the tree falls whole (`topple`), what this decides is the lane**:
+/// the way it goes, by the four rules of the module note. The logs it lays
+/// are the answer for a tree with no pieces to turn, and `topple` lays the
+/// tree that stood over them.
+///
 /// Split out of `fell` so a tree of log cubes and a tree of branches
 /// land by the same four rules -- see the module note -- rather than by two
 /// copies of them that drift. `heading` is a leaning palm's lean
@@ -705,7 +726,6 @@ fn lay_timber(
 ) {
     let wood = plan.wood;
     let timber_along = |axis: Axis| oriented(wood, axis);
-    let palm = heading.is_some();
 
     // Every direction is scored and the best one wins -- see `Lane` for
     // what "best" is and the module note for why. Scored rather than
@@ -720,18 +740,30 @@ fn lay_timber(
         let mut height = y;
         for step in 1..=length {
             let (cx, cz) = (x + dx * step as i32, z + dz * step as i32);
-            // **A palm's log may lie one lower than the one before**, where
-            // the cell it would take and the one under it are both open: a
-            // palm leans over the fall of a beach, and its lane is that fall.
-            // One a step, so a trunk lies along a slope and never pours down
-            // a cliff face.
-            if palm && look(cx, height, cz).is_some_and(is_air) && look(cx, height - 1, cz).is_some_and(is_air) {
+            // **A log may lie one lower than the one before**, where the cell
+            // it would take and the one under it are both open: a trunk lies
+            // down the slope it fell on, as a palm always did over the fall
+            // of its beach. One a step, so a trunk lies along a slope and
+            // never pours down a cliff face.
+            //
+            // It was the palm's alone, and every other tree was measured at
+            // the stump's own height ("a felled tree lies on the ground it was
+            // rooted in"): on a hillside -- terraces a block apart with lips
+            // up each rise (`worldgen::lips`) -- that was a trunk laid out a
+            // block over the next terrace down, or no lane at all.
+            if look(cx, height, cz).is_some_and(is_air) && look(cx, height - 1, cz).is_some_and(is_air) {
                 height -= 1;
             }
-            // The cell the trunk would occupy has to be empty, and for every
-            // other tree it is measured at the stump's own height: a felled
-            // tree lies on the ground it was rooted in, not on whatever
-            // slope is next to it.
+            // **...and one higher, over a lip**: the rise of a terrace is a
+            // lowered block at the stump's height, and a trunk falling up a
+            // gentle slope lies on it, packed whole under the log
+            // (`types::packs_a_lip`). Only over a lip: a whole block in the
+            // lane is a wall, and the lane ends there as it always has.
+            if look(cx, height, cz).is_some_and(|b| primitive_shared::types::packs_a_lip(timber_along(Axis::X), b).is_some())
+                && look(cx, height + 1, cz).is_some_and(is_air)
+            {
+                height += 1;
+            }
             match look(cx, height, cz) {
                 Some(block) if is_air(block) => {}
                 _ => break,
@@ -743,7 +775,7 @@ fn lay_timber(
             // rather than laying a jetty out over the sea.
             match look(cx, height - 1, cz) {
                 Some(under) if !is_air(under) && !is_liquid(under) => supported += 1,
-                Some(under) if palm && is_liquid(under) => break,
+                Some(under) if heading.is_some() && is_liquid(under) => break,
                 _ => {}
             }
             cells.push((cx, height, cz));
@@ -769,15 +801,139 @@ fn lay_timber(
     // log a player places against a face, so a felled trunk and a placed
     // one are drawn the same way round.
     let axis = Axis::of_normal(dx, 0, dz).unwrap_or(Axis::X);
+    plan.toward = (dx, dz);
     for cell in cells {
         plan.laid.push((cell, timber_along(axis)));
+        // A lip under the log is packed whole (`types::packs_a_lip`), or the
+        // log lies a quarter over it.
+        if let Some(packed) = look(cell.0, cell.1 - 1, cell.2)
+            .and_then(|under| primitive_shared::types::packs_a_lip(timber_along(axis), under))
+        {
+            plan.packed.push(((cell.0, cell.1 - 1, cell.2), packed));
+        }
     }
     // ...and the stump's own cell takes the butt of it, if it is free.
     // That is what makes a felled tree read as having come *from* here.
     if room < length && look(x, y, z).is_some_and(is_air) {
         plan.laid.push(((x, y, z), timber_along(axis)));
+        if let Some(packed) = look(x, y - 1, z).and_then(|under| primitive_shared::types::packs_a_lip(timber_along(axis), under)) {
+            plan.packed.push(((x, y - 1, z), packed));
+        }
     }
     plan.spare = total.max(length as u32).saturating_sub(plan.laid.len() as u32);
+}
+
+/// How far a turned tree is let drop to find something to rest on: further
+/// is a tree over a cliff, which shatters (its wood is spare at the stump).
+const MOST_DROP: i32 = 8;
+
+/// **The tree turned over as one rigid thing** (`fall`): every piece of its
+/// wood ([`Felled::pieces`]) turned a quarter about the edge of the stump's
+/// cell toward the lane `lay_timber` chose, then dropped whole cells until
+/// the wood rests on something -- or lifted one, over a lip or a low wall
+/// in its way. What it rests on is the world as it is with the tree gone.
+/// The lane's own choice is tried first and the other three after it, in
+/// the fixed order; a tree that cannot lie any way breaks up, its wood spare
+/// at the stump, as a tree that falls into a wall always did.
+///
+/// This replaces what `lay_timber` laid -- a lane of logs at the stump's
+/// height, stepped down where the ground fell away -- with the tree that
+/// stood, turned: a limb lies where the limb was, a bole lies as a bole, and
+/// nothing bends. See `fall`'s module note for why, and for the leaves.
+///
+/// A log is turned with the tree: upright it lies along the fall, along the
+/// fall it stands up, across it stays across. A bough or a piece of palm
+/// lies as a log of the tree's wood along the fall: it is timber, and the
+/// thin wood of a branch has no lying shape of its own.
+pub fn topple(plan: &mut Felled, stump: (i32, i32, i32), look: &impl Fn(i32, i32, i32) -> Option<BlockId>) {
+    use primitive_shared::types::{block_axis, collision_height, layer_placement, Placement};
+    if plan.pieces.is_empty() {
+        return;
+    }
+    let total = plan.pieces.len() as u32;
+    let gone: std::collections::HashSet<(i32, i32, i32)> = plan.cleared.iter().copied().collect();
+    let first = plan.toward;
+    let order = std::iter::once(first).chain(DIRECTIONS.iter().copied().filter(move |&d| d != first));
+    for (dx, dz) in order {
+        if (dx, dz) == (0, 0) {
+            continue;
+        }
+        let fall = primitive_shared::fall::TreeFall {
+            stump,
+            toward: (dx as i8, dz as i8),
+            drop: 0,
+            laid: Vec::new(),
+            falling: Vec::new(),
+        };
+        let along = Axis::of_normal(dx, 0, dz).unwrap_or(Axis::X);
+        let lying = |block: BlockId| -> BlockId {
+            if !primitive_shared::wood::is_log(block) {
+                return oriented(plan.wood, along);
+            }
+            let axis = match block_axis(block) {
+                Axis::Y => along,
+                axis if axis == along => Axis::Y,
+                axis => axis,
+            };
+            oriented(block, axis)
+        };
+        let turned: Vec<((i32, i32, i32), BlockId)> =
+            plan.pieces.iter().map(|&(cell, block)| (fall.landed_of(cell), lying(block))).collect();
+        let cells: std::collections::HashSet<(i32, i32, i32)> = turned.iter().map(|&(c, _)| c).collect();
+        // A cell the tree cannot be in: anything there that a log would not be
+        // written over, unless it is the tree itself, coming down.
+        let blocked = |dy: i32| {
+            turned.iter().any(|&((x, y, z), block)| {
+                let at = (x, y + dy, z);
+                !gone.contains(&at)
+                    && !look(at.0, at.1, at.2)
+                        .is_some_and(|here| matches!(layer_placement(here, block), Some(Placement::Fresh)))
+            })
+        };
+        // ...and resting: some piece of it with something under it that holds
+        // a body up, which is not the tree.
+        let resting = |dy: i32| {
+            turned.iter().any(|&((x, y, z), _)| {
+                let under = (x, y + dy - 1, z);
+                !cells.contains(&(x, y - 1, z))
+                    && !gone.contains(&under)
+                    && look(under.0, under.1, under.2).is_some_and(|b| collision_height(b) > 0.0 && !is_liquid(b))
+            })
+        };
+        let mut dy = 0;
+        if blocked(0) {
+            if blocked(1) {
+                continue;
+            }
+            dy = 1;
+        }
+        while !resting(dy) && dy > -MOST_DROP && !blocked(dy - 1) {
+            dy -= 1;
+        }
+        if !resting(dy) {
+            continue;
+        }
+        plan.toward = (dx, dz);
+        plan.drop = dy;
+        plan.laid = turned.iter().map(|&((x, y, z), block)| ((x, y + dy, z), block)).collect();
+        plan.packed = plan
+            .laid
+            .iter()
+            .filter_map(|&((x, y, z), block)| {
+                if cells.contains(&(x, y - 1 - dy, z)) {
+                    return None;
+                }
+                let under = look(x, y - 1, z)?;
+                primitive_shared::types::packs_a_lip(block, under).map(|whole| ((x, y - 1, z), whole))
+            })
+            .collect();
+        plan.spare = 0;
+        return;
+    }
+    plan.laid.clear();
+    plan.packed.clear();
+    plan.drop = 0;
+    plan.spare = total;
 }
 
 // ---- trees of branches ----
@@ -1068,7 +1224,13 @@ fn fell_branches(
     let length = felled_length(boughs as i32) as usize;
     if length > 0 {
         if on_the_ground {
+            plan.pieces = falling
+                .iter()
+                .filter_map(|&c| look(c.0, c.1, c.2).map(|b| (c, b)))
+                .filter(|&(_, b)| primitive_shared::types::is_bough(b) || block_kind(b) == BLOCK_PALM_TRUNK)
+                .collect();
             lay_timber(&mut plan, stump, look, feller, length, length as u32, heading);
+            topple(&mut plan, stump, look);
         } else {
             plan.spare = length as u32;
         }

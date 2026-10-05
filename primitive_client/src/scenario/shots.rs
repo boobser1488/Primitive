@@ -104,6 +104,21 @@ pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam
                 );
                 crate::engine::mesh::add_geometry(&mut buffers, &vertices, &indices);
             }
+            // **...and the trees in the air** (`tree_fall`), at the scenario's
+            // moment, into the chunk the camera stands in for the animals'
+            // reason.
+            if pos == centre && !scenario.falls.is_empty() {
+                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+                scenario.falls.build_into(
+                    scenario.now(),
+                    glam::Vec3::new(ox as f32, 0.0, oz as f32),
+                    &layers,
+                    &light,
+                    &mut vertices,
+                    &mut indices,
+                );
+                crate::engine::mesh::add_geometry(&mut buffers, &vertices, &indices);
+            }
             (pos, buffers)
         })
         .collect();
