@@ -240,7 +240,7 @@ impl Cause {
             "bled to death" => Cause::Bleeding,
             "burned to death" | "was struck by lightning" => Cause::Burn,
             "choked on smoke" => Cause::Smoke,
-            "drank bad water" | "ate something they should not have" => Cause::Sickness,
+            "drank bad water" | "ate something they should not have" | "died of a snake's venom" => Cause::Sickness,
             "fell from a great height" | "fell onto a stalagmite" | "was thrown by a horse" => Cause::Fall,
             _ if words.starts_with("was crushed") || words.starts_with("was buried") => Cause::Crushed,
             _ => Cause::Wound,

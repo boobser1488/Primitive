@@ -41,7 +41,7 @@ fn every_death_the_server_can_write_has_words_in_every_language() {
         include_str!("../../../primitive_server/src/logic/horses.rs"),
         include_str!("../../../primitive_server/src/logic/api_impl.rs"),
     ];
-    let starts = ["\"was ", "\"died ", "\"fell ", "\"drowned\"", "\"starved\"", "\"froze ", "\"burned ", "\"bled ", "\"choked ", "\"ran into ", "\"ate something"];
+    let starts = ["\"was ", "\"died ", "\"fell ", "\"drowned\"", "\"starved\"", "\"froze ", "\"burned ", "\"bled ", "\"choked ", "\"ran into ", "\"ate something", "\"drank "];
     let mut found = 0;
     for source in sources {
         // Not a comment, and not a test's own words: an assertion's

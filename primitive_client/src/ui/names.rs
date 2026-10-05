@@ -405,6 +405,11 @@ const CAUSES: &[Name] = &[
     Name { id: "burned to death", en: "burned to death", simple: "you burned", ru: "сгорел заживо", pl: "spłonął żywcem" },
     Name { id: "bled to death", en: "bled to death", simple: "you lost too much blood", ru: "истёк кровью", pl: "wykrwawił się" },
     Name { id: "ate something they should not have", en: "ate something they should not have", simple: "you ate something bad", ru: "съел то, чего есть не стоило", pl: "zjadł coś, czego nie powinien" },
+    // Every illness's death, a pond's, a raw kidney's and a mushroom's: it
+    // had no row, and the test below did not know to look for "drank".
+    Name { id: "drank bad water", en: "drank bad water", simple: "you got sick and died", ru: "умер от болезни", pl: "zmarł z choroby" },
+    // ...and a snake's venom, the cobra's two minutes after the bite.
+    Name { id: "died of a snake's venom", en: "died of a snake's venom", simple: "a snake's poison killed you", ru: "умер от змеиного яда", pl: "zmarł od jadu węża" },
     Name { id: "ran into sharpened stakes", en: "ran into sharpened stakes", simple: "you ran onto sharp stakes", ru: "напоролся на заострённые колья", pl: "nadział się na zaostrzone pale" },
     Name { id: "was crushed by a falling tree", en: "was crushed by a falling tree", simple: "a falling tree hit you", ru: "раздавлен упавшим деревом", pl: "przygnieciony przez padające drzewo" },
     Name { id: "was crushed by falling rock", en: "was crushed by falling rock", simple: "falling rock hit you", ru: "раздавлен обвалом камня", pl: "przygnieciony przez spadające skały" },

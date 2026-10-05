@@ -138,6 +138,22 @@ pub(super) fn think_first(
     if !species.is_snake() {
         return false;
     }
+    // **In the water, the bank**, for the four that are not water snakes
+    // (`Species::takes_to_water`), and the heading the shared thought gives
+    // everything else (`shore_heading`). That thought's "in the water: get
+    // out of it" comes after this one and was never asked for a snake: an
+    // adder knocked off a bank by a blow wandered about in the pond on
+    // whatever heading it had. See `an_adder_in_a_pond_makes_for_the_bank`.
+    if !species.takes_to_water() && animal.mind != Mind::Charge && enters_liquid(world, animal.position) {
+        if let Some(heading) = shore_heading(world, animal) {
+            animal.mind = Mind::Wander;
+            animal.attitude = Attitude::Easy;
+            animal.target = None;
+            animal.wants_yaw = heading;
+            animal.next_thought = 0.5;
+            return true;
+        }
+    }
     // **In the ground for the winter**: a snake still about when the frost
     // comes lies where it is, cold and still, and strikes nothing -- the
     // spawner puts no more out until the spring (`Species::sleeps_through_winter`).
@@ -184,6 +200,18 @@ pub(super) fn think_first(
             animal.target = Some(f.who);
             let away = (animal.at().2 - f.at.2).atan2(animal.at().0 - f.at.0);
             bolt(animal, world, away, seen);
+            // **To the water**, when there is water on the far side of it
+            // from the person (`water_near`, the herd's own search). `bolt`
+            // alone runs straight away and round anything wet, so a grass
+            // snake on the bank of a pond with a person behind it slid off
+            // along the bank and never into the water the module doc and
+            // the guide send it to.
+            if let Some((wx, wz)) = water_near(world, animal) {
+                let toward = (wz - animal.at().2).atan2(wx - animal.at().0);
+                if (toward - away).cos() > 0.0 {
+                    animal.wants_yaw = toward;
+                }
+            }
             return true;
         }
         if hunt(animal, seen) {
@@ -316,8 +344,9 @@ type Held = (PlayerId, (f64, f64, f64));
 
 /// **One tick of a python's hold**: the squeeze, when it is due, as a blow on
 /// the one held; and where they are held, for the tick loop to keep them
-/// there (`Animals::take_holds`). It lets go of somebody who has gone -- dead,
-/// carried off, out of the world.
+/// there (`Animals::take_holds`). It lets go of somebody who has gone out of
+/// the world; the dead are not gone from `players`, and are let go of by the
+/// tick loop, which can see who is dead (`Animals::let_go_of`).
 pub(super) fn hold(
     animal: &mut Animal,
     players: &[(PlayerId, (f32, f32, f32))],
@@ -365,7 +394,7 @@ pub(super) fn struck(animal: &mut Animal, taken: f32) {
 }
 
 /// Lets go, and goes: away from whoever it held, and not again for a while.
-fn release(animal: &mut Animal) {
+pub(super) fn release(animal: &mut Animal) {
     animal.grip = None;
     animal.grip_rest = GRIP_REST;
     animal.attitude = Attitude::Easy;
