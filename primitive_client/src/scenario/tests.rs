@@ -6354,7 +6354,10 @@ fn two_players_see_the_same_mown_turf_the_same_dug_up_plant_and_the_same_pot_gro
         h.inventory.slots().iter().flatten().find(|stack| t::block_kind(stack.block) == t::BLOCK_POTTED_PLANT).and_then(potted_contents)
     };
     assert!(host.until_both(&mut friend, 3.0, |h, _| carried(h).is_some()), "the pot never reached the host's pack");
-    let floor = (x0 + 3, g, z + 3);
+    // Within a hand's reach of where the host stands (`combat::BLOCK_REACH`,
+    // three and a half from the eye): the top of a cell two over and three
+    // along was four away, and the pot was never put down.
+    let floor = (x0 + 3, g, z + 2);
     host.server().place_block(floor.0, floor.1, floor.2, t::BLOCK_GRASS);
     host.server().place_block(floor.0, floor.1 + 1, floor.2, t::BLOCK_AIR);
     host.server().place_block(floor.0, floor.1 + 2, floor.2, t::BLOCK_AIR);
@@ -6512,7 +6515,10 @@ fn a_python_holds_one_friend_until_the_other_spears_it() {
     host.server().set_time_of_day(0.5);
     let (x0, z) = FIELD;
     host.stand_at(feet_on(x0, z));
-    friend.stand_at(feet_on(x0 + 4, z + 3));
+    // Within a spear's reach of the python (`combat::SPEAR_REACH`, four and a
+    // half since reach was made a body's): from four blocks over and three
+    // along the thrust fell short of a python an arm's length off the host.
+    friend.stand_at(feet_on(x0 + 3, z + 2));
     friend.give(t::BLOCK_FLINT_SPEAR, 1);
     friend.select(t::BLOCK_FLINT_SPEAR);
     let python = host

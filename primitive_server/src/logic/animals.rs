@@ -540,7 +540,7 @@ const WEAVE_FADES_AT: f32 = 8.0;
 /// How high a gull holds itself over the sea or the sand, in blocks.
 ///
 /// **Nine: out of every reach this world has**, and that is the hunt. A
-/// spear reaches six (`combat::SPEAR_REACH`), so a gull in the air is
+/// spear reaches four and a half (`combat::SPEAR_REACH`), so a gull in the air is
 /// scenery and a gull on the sand is dinner, and what a player does about it
 /// is watch where the flock comes down. Higher and a flock is specks against
 /// the sky nobody can count; lower and it is a grouse over water.
@@ -600,12 +600,15 @@ const GLIDE_GRIP: f32 = 0.8;
 
 /// What fraction of its awareness a gull on the sand keeps after dark.
 ///
-/// **A half, and it is the hunt's other door.** By day a gull goes up at
-/// nine blocks and a spear reaches six; at night it goes up at four and a
-/// half, so a hunter who walks the dark beach softly is inside a thrust
-/// before the flock notices. It is the one time of day the shore favours the
-/// player, which makes it a reason to be there then.
-const ROOSTING_WARINESS: f32 = 0.5;
+/// **Four tenths, and it is the hunt's other door.** By day a gull goes up
+/// at nine blocks and a spear reaches four and a half; at night it goes up
+/// at three and a half, so a hunter who walks the dark beach softly is
+/// inside a thrust before the flock notices. It is the one time of day the
+/// shore favours the player, which makes it a reason to be there then. It
+/// was a half while a spear reached six; with the spear brought down to a
+/// held haft's length a half would have put the flock's edge exactly at
+/// the point, and the door would have been shut.
+const ROOSTING_WARINESS: f32 = 0.4;
 
 /// How many columns a gull deciding to land looks at for somewhere dry.
 ///

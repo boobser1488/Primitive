@@ -68,10 +68,13 @@ fn helmeted() -> Outfit {
 }
 
 #[test]
-fn the_head_and_the_arms_are_never_part_of_the_first_person_body() {
+fn the_first_person_body_is_the_legs_and_nothing_above_the_belt() {
+    // "От первого лица модель игрока непонятна и сломана": the torso from a
+    // hand over it was its open top or its inside. The legs are what is left
+    // (`player_model::drawn_in_first_person`).
     let left_out: Vec<&str> =
         PARTS.iter().enumerate().filter(|&(i, _)| !drawn_in_first_person(i)).map(|(_, p)| p.name).collect();
-    assert_eq!(left_out, ["head", "arm right", "forearm right", "arm left", "forearm left"]);
+    assert_eq!(left_out, ["head", "torso", "arm right", "forearm right", "arm left", "forearm left"]);
     // ...and a helmet, which is drawn on the head and nowhere else, adds
     // nothing to it in any posture: a band of it would be the head.
     for posture in POSTURES {
@@ -79,11 +82,9 @@ fn the_head_and_the_arms_are_never_part_of_the_first_person_body() {
         let (_, capped, _) = settled(posture, helmeted(), 0.0, 0.0);
         assert!(!bare.is_empty(), "{posture:?}: no body drawn at all");
         assert_eq!(bare.len(), capped.len(), "{posture:?}: a helmet put something on the first-person body");
-        // Five boxes of twenty-four corners: a torso and four halves of
-        // legs -- less the open top of a chest on a seat or on its feet
-        // (`player_model::append_first_person`).
-        let open = if matches!(posture, Posture::Sitting | Posture::Mounted | Posture::Standing) { 4 } else { 0 };
-        assert_eq!(bare.len(), 5 * 24 - open, "{posture:?}: the body is not the torso and the legs");
+        // Four boxes of twenty-four corners: the four halves of the legs, and
+        // no rucksack, which rides on the torso.
+        assert_eq!(bare.len(), 4 * 24, "{posture:?}: the body is not the legs");
     }
 }
 
@@ -142,9 +143,14 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
     let eye = eye.as_vec3();
     // Degrees behind the plumb line, toward the bottom of the view.
     let behind = |v: &Vec3| ((eye.x - v.x).atan2(eye.y - v.y)).to_degrees();
-    let soles: Vec<Vec3> = vertices.iter().copied().filter(|v| v.y < FEET.y as f32 + 0.01).collect();
-    let nearest = soles.iter().map(behind).fold(f32::MAX, f32::min);
-    assert!((0.0..15.0).contains(&nearest), "the boots are {nearest} degrees from the middle of a look straight down");
+    // The boots' undersides, a little off the level: the legs stand a fifth
+    // of a radian forward of the hips (`own_body::STANCE`), which lifts each
+    // toe a twentieth of a block over its heel.
+    let soles: Vec<Vec3> = vertices.iter().copied().filter(|v| v.y < FEET.y as f32 + 0.08).collect();
+    // Ahead of the eye's plumb line (`own_body::STANCE`), and near the
+    // middle of the view.
+    let nearest = soles.iter().map(|v| behind(v).abs()).fold(f32::MAX, f32::min);
+    assert!(nearest < 15.0, "the boots are {nearest} degrees from the middle of a look straight down");
     // **...and every sole over what the collider stands on**: the body
     // set back under a look straight down used to carry the boots a third
     // of a block off the collider, onto ground it was not on.
@@ -153,15 +159,14 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
         let off = *sole - FEET.as_vec3();
         assert!(off.x.abs() <= half && off.z.abs() <= half, "a boot stands at {off} from the collider's middle");
     }
-    // The front of the body all in front of the eye's plumb line... and
-    // inside half the default view (thirty-five degrees) for the belly.
-    let belly = vertices.iter().filter(|v| (eye.y - v.y) > 0.5 && (eye.y - v.y) < 0.9).map(behind).fold(f32::MAX, f32::min);
-    assert!(belly < 35.0, "the belly is {belly} degrees down a look straight down, out of the view");
-    // The legs, under the hips, behind it: the chest bows over them, its
-    // front turned to the ground and its top open, so nothing of it is
-    // drawn to the eye (`BOW`).
-    let mut legs = vertices.iter().filter(|v| v.y < FEET.y as f32 + 0.75);
-    assert!(legs.all(|v| behind(v) > 0.0), "a leg is ahead of the eye looking straight down");
+    // **The feet stand ahead of the hips**: a look straight down finds the
+    // shins' fronts and the boots' toes, not the tops of two thighs standing
+    // over two hidden boots (`own_body::STANCE`).
+    let front = |low: f32, high: f32| {
+        vertices.iter().filter(|v| v.y >= FEET.y as f32 + low && v.y <= FEET.y as f32 + high).map(|v| v.x).fold(f32::MIN, f32::max)
+    };
+    let (toes, hips) = (front(-0.01, 0.08), front(0.7, 0.8));
+    assert!(toes > hips + 0.1, "the boots' toes at {toes} are not ahead of the hips at {hips}");
 }
 
 /// **Each boot on the ground under it**: the collider on the edge of a

@@ -976,6 +976,10 @@ pub struct ShadowMap {
     /// The cut-out again, drawn from both sides: the animals and the
     /// falling blocks. See [`ENTITY_CASTER_CULL`].
     pub entity_caster: wgpu::RenderPipeline,
+    /// The players -- everybody else's figure and the player's own, whole --
+    /// in their own vertex format, from both sides like the animals. See
+    /// `vs_shadow_actor`.
+    pub actor_caster: wgpu::RenderPipeline,
     /// Grass, flowers, ferns and crops, when [`PlantShadows::All`] asks: see
     /// `vs_shadow_plant` for why not the leaves' pipeline.
     pub plant_caster: wgpu::RenderPipeline,
@@ -1292,6 +1296,23 @@ impl ShadowMap {
             multiview: None,
         });
 
+        // The players, from both sides for the animals' reason; depth only,
+        // since a figure is whole boxes with no holes to cut.
+        let actor_caster = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow actor caster"),
+            layout: Some(&solid_caster_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: "vs_shadow_actor",
+                buffers: &[crate::net::remote_players::ActorVertex::layout()],
+            },
+            fragment: None,
+            primitive: caster_primitive(ENTITY_CASTER_CULL),
+            depth_stencil: Some(caster_depth.clone()),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+
         // The sprites, from both sides -- a tuft's two planes each have one --
         // and through a vertex stage of their own. See `vs_shadow_plant`.
         let plant_caster = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1393,6 +1414,7 @@ impl ShadowMap {
             cutout_caster,
             whole_leaf_caster,
             entity_caster,
+            actor_caster,
             plant_caster,
             solid,
             cutout,

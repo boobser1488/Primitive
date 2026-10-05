@@ -99,7 +99,7 @@ fn the_named_part_indices_still_name_those_parts() {
     ] {
         assert_eq!(PARTS[index].name, name, "PARTS[{index}] moved");
     }
-    for &(part, _, low, high) in COVERS {
+    for &(part, _, low, high) in covers() {
         let p = &PARTS[part];
         let (bottom, top) = (p.at[1] - p.size[1] * 0.5, p.at[1] + p.size[1] * 0.5);
         assert!(low >= bottom && high <= top && low < high, "a garment covers {low}..{high} of {} ({bottom}..{top})", p.name);
@@ -128,7 +128,7 @@ fn the_two_boxes_of_a_limb_are_one_limb_cut_at_the_joint() {
 /// A player stands in the box the rest of the game gives them.
 ///
 /// The physics, the anti-cheat and the aim all use `PLAYER_HEIGHT`; a model
-/// that grew past it is a body you can see and walk through. Within half a
+/// that grew past it is a body you can see and walk through. Within a
 /// sixteenth, because the figure is on the texel grid and 28.8 sixteenths is
 /// not on it (`TALL`).
 #[test]
@@ -137,7 +137,10 @@ fn a_player_stands_in_the_box_the_rest_of_the_game_gives_them() {
     let (low, high) = span(&vertices, 1);
     assert!((-0.001..0.05).contains(&low), "the feet are at {low}, not on the ground");
     assert!((high - TALL * SCALE).abs() < 1e-4, "the head reaches {high}, not the {TALL} sixteenths the figure is drawn to");
-    assert!((high - PLAYER_HEIGHT).abs() <= 0.5 / 16.0, "the head reaches {high} of a {PLAYER_HEIGHT} player");
+    // Within a sixteenth: the head a sixteenth smaller ("чуть-чуть уменьши
+    // голову игрокам") is 28 against 28.8, where the old 29 was over it by
+    // a fifth.
+    assert!((high - PLAYER_HEIGHT).abs() <= 1.0 / 16.0, "the head reaches {high} of a {PLAYER_HEIGHT} player");
     for axis in [0, 2] {
         let (a, b) = span(&vertices, axis);
         assert!(b - a < 0.8, "the model is {} across axis {axis}, well past the 0.6 block collider", b - a);
@@ -814,4 +817,42 @@ fn no_two_bones_of_a_dead_player_fight_over_one_plane() {
             }
         }
     }
+}
+
+/// **The figure is the file** (`assets/models/player.toml`): the built-in
+/// copy parses, names its ten boxes in the order the code addresses them,
+/// and is the figure drawn -- the head seven a side on the neck, the limbs
+/// three across, every band of a limb a share of the limb's picture.
+#[test]
+fn the_player_file_reads_and_is_the_figure_that_is_drawn() {
+    let file = crate::logic::player_file::PlayerModel::parse(crate::embedded::PLAYER_MODEL).expect("player.toml reads");
+    assert_eq!(file.parts.len(), PART_COUNT);
+    for (a, b) in file.parts.iter().zip(PARTS.iter()) {
+        assert_eq!((a.name, a.at, a.size, a.bone, a.sheet, a.limb, a.band), (b.name, b.at, b.size, b.bone, b.sheet, b.limb, b.band));
+    }
+    let head = &file.parts[HEAD];
+    assert_eq!((head.at, head.size, head.limb), ([0.0, 24.5, 0.0], [7.0; 3], [7.0; 3]), "the head is not the one asked for");
+    assert_eq!(head.at[1] - head.size[1] * 0.5, file.neck[1], "the head does not sit on the neck");
+    let torso = &file.parts[TORSO];
+    assert_eq!((torso.at, torso.size), ([0.0, 16.5, 0.0], [6.0, 9.0, 4.0]));
+    for part in &file.parts {
+        let share = part.band.1 - part.band.0;
+        assert!((part.size[1] - part.limb[1] * share).abs() < 1e-6, "{} is {} tall and wears {share} of a {} limb", part.name, part.size[1], part.limb[1]);
+    }
+    assert_eq!(file.covers.len(), 10);
+    assert_eq!((file.pack_min, file.pack_max, file.pack_sheet), ([-3.0, 13.0, 2.0], [3.0, 20.0, 5.0], [32.0, 0.0]));
+    assert_eq!((file.fist, file.palm, file.block), (1.5, [0.0, -1.0, -2.0], [0.0, -1.0, -3.8]));
+}
+
+/// A file that names the boxes in another order, or a bone a box does not
+/// turn with, is refused with a reason, not drawn wrong.
+#[test]
+fn a_player_file_with_its_boxes_out_of_order_is_refused() {
+    use crate::logic::player_file::PlayerModel;
+    let text = crate::embedded::PLAYER_MODEL;
+    let swapped = text.replacen("name = \"head\"", "name = \"torzo\"", 1);
+    assert!(PlayerModel::parse(&swapped).unwrap_err().contains("torzo"));
+    let wrong_bone = text.replacen("bone = \"shin left\"", "bone = \"shin right\"", 1);
+    assert!(PlayerModel::parse(&wrong_bone).is_err());
+    assert!(PlayerModel::parse("[joints]").is_err());
 }

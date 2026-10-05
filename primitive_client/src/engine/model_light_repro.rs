@@ -274,6 +274,8 @@ struct Geometry {
     item: (Vec<crate::engine::item_model::ItemVertex>, Vec<u32>),
     actor: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
     hand: (Vec<crate::logic::hand::HandVertex>, Vec<u32>),
+    /// What casts the players' shadows (`renderer::Scene::figure_shadow_mesh`).
+    figures: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -322,6 +324,7 @@ fn geometry(
         &mut g.hand.0,
         &mut g.hand.1,
     );
+    g.figures = g.actor.clone();
     g
 }
 
@@ -330,6 +333,7 @@ struct Models {
     item: DynamicMesh,
     actor: DynamicMesh,
     hand: DynamicMesh,
+    figures: DynamicMesh,
 }
 
 fn models(device: &wgpu::Device, g: &Geometry) -> Models {
@@ -338,6 +342,7 @@ fn models(device: &wgpu::Device, g: &Geometry) -> Models {
         item: upload(device, &g.item.0, &g.item.1),
         actor: upload(device, &g.actor.0, &g.actor.1),
         hand: upload(device, &g.hand.0, &g.hand.1),
+        figures: upload(device, &g.figures.0, &g.figures.1),
     }
 }
 
@@ -441,6 +446,14 @@ struct Rig<'a> {
     /// The torch in the photographer's own hand, in light levels
     /// (`FrameParams::carried_light`): nought unless a picture asks for it.
     carried_light: std::cell::Cell<f32>,
+    /// **Timing the shadow pass alone**: when set, each frame also encodes
+    /// the pass this many times on its own, waits for it, and leaves the
+    /// milliseconds one took in `shadow_ms` -- with the players' figures
+    /// (`cast_figures`) or without, so a before and an after are one binary
+    /// on one scene.
+    shadow_repeats: std::cell::Cell<u32>,
+    cast_figures: std::cell::Cell<bool>,
+    shadow_ms: std::cell::Cell<f64>,
     /// Seconds on the clock the fire is animated by (`sky_params.z`): a
     /// fixed forty unless a picture wants another frame of the flicker.
     clock: std::cell::Cell<f32>,
@@ -606,6 +619,9 @@ impl<'a> Rig<'a> {
             resolution: textures.resolution as f32,
             flame_layer: textures.flame_layer() as f32,
             carried_light: std::cell::Cell::new(0.0),
+            shadow_repeats: std::cell::Cell::new(0),
+            cast_figures: std::cell::Cell::new(true),
+            shadow_ms: std::cell::Cell::new(0.0),
             clock: std::cell::Cell::new(40.0),
             fov: std::cell::Cell::new(FOV_DEGREES),
             globals_buffer,
@@ -693,6 +709,34 @@ impl<'a> Rig<'a> {
         let offsets: Vec<[f32; 4]> = order.iter().map(|(_, min, _)| [min[0] - origin.x, -origin.y, min[2] - origin.z, 0.0]).collect();
         self.queue.write_buffer(&self.chunk_offsets, 0, bytemuck::cast_slice(&offsets));
 
+        let figures = self.cast_figures.get().then_some(&models.figures);
+        if let (Some(light), repeats @ 1..) = (&light, self.shadow_repeats.get()) {
+            self.device.poll(wgpu::Maintain::Wait);
+            let started = std::time::Instant::now();
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            for _ in 0..repeats {
+                ShadowPass {
+                    queue: self.queue,
+                    map: &step.map,
+                    globals: &self.globals_bind,
+                    textures: &self.texture_bind,
+                    arena: &world.arena,
+                    zero_offset: &self.zero_offset,
+                    multi_draw: self
+                        .device
+                        .features()
+                        .contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+                    chunks: &world.meshes,
+                    mode: crate::engine::shadow::Mode::Soft,
+                    cast_leaves: true,
+                    plants: Default::default(),
+                }
+                .draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), figures, None);
+            }
+            self.queue.submit([encoder.finish()]);
+            self.device.poll(wgpu::Maintain::Wait);
+            self.shadow_ms.set(started.elapsed().as_secs_f64() * 1000.0 / f64::from(repeats));
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(light) = &light {
             ShadowPass {
@@ -711,7 +755,7 @@ impl<'a> Rig<'a> {
                 cast_leaves: true,
                 plants: Default::default(),
             }
-            .draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), None);
+            .draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), figures, None);
         }
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color {

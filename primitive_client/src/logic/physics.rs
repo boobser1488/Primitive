@@ -2359,9 +2359,11 @@ fn raycast_in(
 /// crown built only for a clump that is there, which in most of the world is
 /// none.
 /// How far from the eye the clump of a crown may be and still be cut by
-/// aiming at its pads: under the server's 5.5, for the eye the server
+/// aiming at its pads: half a block under the server's limit
+/// (`combat::BLOCK_REACH` plus its slack), for the eye the server
 /// measures from being a little off the one the ray left.
-const CROWN_CUT_REACH: f32 = 5.0;
+const CROWN_CUT_REACH: f32 =
+    primitive_shared::combat::BLOCK_REACH + primitive_shared::combat::BLOCK_REACH_SLACK - 0.5;
 
 fn crown_in_the_way(chunks: &impl Solids, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<(f32, (i32, i32, i32))> {
     use primitive_shared::types::{block_kind, BLOCK_CACTUS};
@@ -2379,7 +2381,7 @@ fn crown_in_the_way(chunks: &impl Solids, origin: Vec3, dir: Vec3, max_distance:
                 }
                 let Some(size) = primitive_shared::opuntia::crown_size(column.block(y - 1)) else { continue };
                 // A crown whose clump is past what the server lets a hand
-                // reach (`AntiCheatSettings::max_reach`, 5.5 to the middle of
+                // reach (`AntiCheatSettings::max_reach`, five to the middle of
                 // the cell) is not offered: the cut would be refused and the
                 // crown drawn back a round trip later.
                 let middle = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);

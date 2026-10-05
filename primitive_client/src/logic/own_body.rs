@@ -5,7 +5,8 @@
 //! boots, the iron greaves just bought nowhere to be seen. Now it finds the
 //! figure everybody else sees: the same boxes (`player_model`), the same
 //! clocks (`player_pose::Animator`), the same skin and clothes, walking,
-//! crouching to a dig, sitting, astride, swimming, lying in bed, crawling.
+//! crouching to a dig, sitting, astride, swimming, lying in bed, crawling --
+//! from the belt down (`player_model::drawn_in_first_person` says why).
 //!
 //! ## Three ways it could have been done
 //!
@@ -83,6 +84,18 @@ pub struct Moment<'a> {
 /// How far the first-person chest bows from the hips looking straight
 /// down, in radians.
 const BOW: f32 = 0.35;
+
+/// **How far forward of the hips the legs stand under a look down**, in
+/// radians at the hip, for the first-person body on its feet.
+///
+/// Straight legs straight under the eye are two squares looking down -- the
+/// tops of the thighs, the boots hidden under them -- and set ahead of the
+/// eye, two slabs of their own backs. A person sees the fronts of their
+/// shins and the toes of their boots, because their feet are a little ahead
+/// of their hips; a fifth of a radian puts the shins' fronts and the boots'
+/// toes in the view and keeps every sole over the collider (the boots end
+/// 0.27 ahead of its middle, against its 0.3).
+const STANCE: f32 = 0.2;
 
 /// How far round a sole the ground is looked for, in blocks: half a foot's
 /// length, so a foot half over the edge of a slab still stands on it.
@@ -193,18 +206,18 @@ impl OwnBody {
         self.animator.step(dt, &drive);
         self.rig = self.animator.shown(dt);
         if own.posture == Posture::Standing {
-            // **The chest bowed into a look down**, as a person's is, for
-            // this eye only. With the feet kept on the collider
-            // (`player_model::FEET_IN_COLLIDER`) the chest's front is
-            // straight under the eye and covers the boots exactly -- a boot
-            // is no longer than the chest is deep, where a person's toes are
-            // a hand in front of theirs. Bowed, the chest's front faces the
-            // ground and its open top (`append_first_person`) is all the eye
-            // could see of it, so the legs and the boots are in the view.
-            // Leant back instead -- the first try -- the front faced the sky
-            // and was a grey plate across a third of the picture.
+            // **The chest bowed into a look down**, as a person's is. The
+            // eye no longer sees the chest (`player_model::drawn_in_first_person`),
+            // but the sun does: the shadow is the whole figure
+            // (`build_shadow_into`), and a body looking at its feet bows.
             let down = ((-moment.pitch - 0.5) / 0.9).clamp(0.0, 1.0);
-            self.rig.lean += BOW * down * down * (3.0 - 2.0 * down);
+            let eased = down * down * (3.0 - 2.0 * down);
+            self.rig.lean += BOW * eased;
+            // **...and the legs a little forward from the hips**, for the
+            // eye only (`STANCE`).
+            for hip in &mut self.rig.hip {
+                hip[0] += STANCE * eased;
+            }
         }
         let mut pose = Pose {
             outfit: own.outfit,
@@ -287,6 +300,33 @@ impl OwnBody {
         for vertex in &mut vertices[first..] {
             vertex.light = word | (vertex.light & crate::net::remote_players::SKIN_BITS);
         }
+    }
+
+    /// **The body the sun sees**: the whole figure, head and arms and pack,
+    /// for the shadow map alone. The eye is in the head, so the head is never
+    /// drawn to it; the shadow on the ground has one, as a person's does
+    /// ("добавь тень от игрока").
+    ///
+    /// **Standing where `build_into` stands the legs**, not on the physics'
+    /// feet: the legs the eye sees are set a little ahead of it
+    /// (`player_model::first_person_back`), and a shadow cast from the
+    /// physics' feet left each boot a sixth of a block off its own shadow.
+    /// The head's shadow moves by as much, which on the ground nobody can
+    /// tell from a lean.
+    pub fn build_shadow_into(&self, origin: Vec3, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+        let Some(pose) = self.pose.as_ref() else {
+            return;
+        };
+        let origin = origin.as_dvec3();
+        let placed = crate::logic::player_model::first_person_feet(
+            pose,
+            &self.rig,
+            (self.feet - origin).as_vec3(),
+            (self.eye - origin).as_vec3(),
+            self.look_yaw,
+            self.pitch,
+        );
+        crate::logic::player_model::append_rigged(pose, &self.rig, placed, [1.0; 3], vertices, indices);
     }
 }
 

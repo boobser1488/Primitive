@@ -86,10 +86,13 @@ struct Shot {
     /// Not the first person at all: the rider as somebody else sees them,
     /// from this far off the rider's feet -- the side, the front, the back.
     third: Option<Vec3>,
+    /// The time of day: noon, or a low sun for a shadow long enough to see
+    /// ("добавь тень от игрока").
+    hour: f32,
 }
 
 const fn shot(name: &'static str, posture: Posture, feet: Vec3, pitch: f32) -> Shot {
-    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None }
+    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None, hour: 0.5 }
 }
 
 #[test]
@@ -107,22 +110,37 @@ fn what_the_eye_sees_of_its_own_body() {
     // What a player sees: the game's own default field of view, not the
     // rig's wider one.
     rig.fov.set(crate::settings::ClientSettings::default().fov_degrees);
+    // `FIGURE_SHADOWS=0`: the players' figures left out of the shadow pass,
+    // as it was before "добавь тень от игрока" -- the "before" of the
+    // shadow pictures from this one binary.
+    let casting = std::env::var("FIGURE_SHADOWS").as_deref() != Ok("0");
+    rig.cast_figures.set(casting);
     let layers = textures.face_layers();
-    let noon = 0.5f32;
     // Sixty degrees down, and straight down less a degree: `look_at` has no
     // up for a look along it.
     let (sixty, plumb) = (-60f32.to_radians(), -89f32.to_radians());
+    let half = -45f32.to_radians();
     let walking = crate::logic::player_model::WALKING;
     let rider = STAND + Vec3::Y * primitive_shared::horse::RIDER_LIFT;
     let shots = [
+        shot("standing-45", Posture::Standing, STAND, half),
         shot("standing-60", Posture::Standing, STAND, sixty),
         shot("standing-90", Posture::Standing, STAND, plumb),
         Shot { body: false, ..shot("standing-90-without", Posture::Standing, STAND, plumb) },
         shot("standing-level", Posture::Standing, STAND, 0.0),
+        Shot { bare: true, ..shot("bare-60", Posture::Standing, STAND, sixty) },
+        Shot { speed: walking, ..shot("walking-45", Posture::Standing, STAND, half) },
         Shot { speed: walking, ..shot("walking-60", Posture::Standing, STAND, sixty) },
         Shot { speed: walking, ..shot("walking-90", Posture::Standing, STAND, plumb) },
         Shot { digging: true, ..shot("crouching-60", Posture::Standing, STAND, sixty) },
         Shot { digging: true, ..shot("crouching-90", Posture::Standing, STAND, plumb) },
+        Shot { hour: 0.38, ..shot("shadow-morning-60", Posture::Standing, STAND, sixty) },
+        Shot { hour: 0.62, ..shot("shadow-afternoon-60", Posture::Standing, STAND, sixty) },
+        Shot { hour: 0.62, speed: walking, ..shot("shadow-afternoon-walking-45", Posture::Standing, STAND, half) },
+        Shot { hour: 0.38, third: Some(Vec3::new(2.6, 1.8, 3.2)), ..shot("figure-outside-morning", Posture::Standing, STAND, 0.0) },
+        Shot { hour: 0.62, third: Some(Vec3::new(2.6, 1.8, 3.2)), ..shot("figure-outside-afternoon", Posture::Standing, STAND, 0.0) },
+        Shot { hour: 0.38, third: Some(Vec3::new(0.8, 5.5, 0.6)), ..shot("figure-above-morning", Posture::Standing, STAND, 0.0) },
+        Shot { hour: 0.62, third: Some(Vec3::new(0.8, 5.5, 0.6)), ..shot("figure-above-afternoon", Posture::Standing, STAND, 0.0) },
         Shot { horse: true, ..shot("riding-60", Posture::Mounted, rider, sixty) },
         Shot { horse: true, ..shot("riding-90", Posture::Mounted, rider, plumb) },
         Shot { horse: true, ..shot("riding-level", Posture::Mounted, rider, 0.0) },
@@ -221,9 +239,10 @@ fn what_the_eye_sees_of_its_own_body() {
             };
             let rig_now = crate::logic::player_pose::rig(&pose);
             crate::logic::player_model::append_rigged(&pose, &rig_now, s.feet - ORIGIN, [1.0; 3], &mut g.actor.0, &mut g.actor.1);
+            crate::logic::player_model::append_rigged(&pose, &rig_now, s.feet - ORIGIN, [1.0; 3], &mut g.figures.0, &mut g.figures.1);
             let models = models(device, &g);
             let at = s.feet + Vec3::Y * 0.3;
-            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (s.feet + off, at), noon);
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (s.feet + off, at), s.hour);
             let picture = rig.read();
             let path = format!("{out}/{}.png", s.name);
             picture.save(&path).expect("write png");
@@ -233,6 +252,7 @@ fn what_the_eye_sees_of_its_own_body() {
         }
         if s.body {
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
         }
         // The hand, as the frame draws it over everything: the body under
         // it must not be a second pair of arms.
@@ -248,7 +268,20 @@ fn what_the_eye_sees_of_its_own_body() {
         );
         let models = models(device, &g);
         let look = Vec3::new(look_yaw.cos() * s.pitch.cos(), s.pitch.sin(), look_yaw.sin() * s.pitch.cos());
-        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), noon);
+        if s.name == "shadow-afternoon-60" {
+            // **What the figure costs the shadow pass**: the pass alone, a
+            // few hundred times, without the figure and with it, on this
+            // scene -- one binary, so nothing else differs.
+            rig.shadow_repeats.set(400);
+            for cast in [false, true, false, true] {
+                rig.cast_figures.set(cast);
+                rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), s.hour);
+                println!("[shadow pass] figures {}: {:.4} ms", if cast { "cast" } else { "left out" }, rig.shadow_ms.get());
+            }
+            rig.shadow_repeats.set(0);
+            rig.cast_figures.set(casting);
+        }
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), s.hour);
         let picture = rig.read();
         let path = format!("{out}/{}.png", s.name);
         picture.save(&path).expect("write png");

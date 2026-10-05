@@ -246,10 +246,16 @@ fn every_face_of_a_player_is_on_the_texel_grid_and_one_texel_to_a_sixteenth() {
             // owner's gap between them, so across the body their faces lie
             // between the torso's. Each half is still held to a grid and to a
             // texel a sixteenth -- only not to one grid together.
-            let (legs, rest): (Vec<Quad>, Vec<Quad>) =
+            // **And the head on one more**: seven across, centred over the
+            // neck, so its sides are on half-sixteenths across and through
+            // (`player_model::PARTS`, "чуть-чуть уменьши голову"). It is
+            // above the neck and nothing else is.
+            let (halves, rest): (Vec<Quad>, Vec<Quad>) =
                 actor_quads(&vertices).into_iter().partition(|q| q.corners.iter().any(|p| (0..3).any(|a| (p[a].rem_euclid(1.0) - 0.5).abs() < 0.1)));
+            let (head, legs): (Vec<Quad>, Vec<Quad>) = halves.into_iter().partition(|q| q.corners.iter().all(|p| p.y > 20.9));
             found.extend(off_the_grid_quads(&format!("a {what} player in skin {skin}"), &rest, true));
             found.extend(off_the_grid_quads(&format!("the legs of a {what} player in skin {skin}"), &legs, true));
+            found.extend(off_the_grid_quads(&format!("the head of a {what} player in skin {skin}"), &head, true));
         }
     }
     report(found);

@@ -69,12 +69,14 @@ pub use crate::logic::player_pose::{
 /// How tall the model is in its own units -- sixteenths of a block, the
 /// texel grid every other model in the game is built on.
 ///
-/// **Twenty-nine, against a collider of 28.8**: the grid has no 28.8, and a
-/// figure a fifth of a sixteenth taller than the box it walks in is one
-/// nobody can see, where one a whole sixteenth shorter is a head under the
-/// doorframe the player bumped.
+/// **Twenty-eight, against a collider of 28.8.** It was twenty-nine -- the
+/// grid has no 28.8, and a figure a fifth of a sixteenth over the box it
+/// walks in is one nobody can see -- until the head came down a sixteenth
+/// ("чуть-чуть уменьши голову игрокам"). Four fifths of a sixteenth under a
+/// doorframe is a twentieth of a block: the gap the old figure had over it,
+/// the other way.
 #[cfg(test)]
-pub const TALL: f32 = 29.0;
+pub const TALL: f32 = 28.0;
 
 /// One model unit, in blocks.
 pub const SCALE: f32 = 1.0 / 16.0;
@@ -167,11 +169,21 @@ pub struct Part {
 /// The player, standing at rest.
 ///
 /// **Every number is a whole sixteenth**, and that is the rule
-/// `logic::voxel_grid` holds the figure to. A head eight across on shoulders
+/// `logic::voxel_grid` holds the figure to -- but for the legs' gap and the
+/// head's half below. A head seven across on shoulders
 /// six -- a head is what identifies a person at thirty blocks, and one in
 /// proportion is four pixels there -- arms and legs three across and four
 /// deep, the whole figure twelve across against a collider nine and a half
 /// through: the overhang is the outer face of an arm.
+///
+/// **The head is seven, where it was eight**: "чуть-чуть уменьши голову
+/// игрокам". Seven rather than six because six is a quarter off -- a pin
+/// head on shoulders twelve across -- and the owner asked for a little. An
+/// odd width centred over the neck puts its sides on half-sixteenths, a grid
+/// of its own as the legs have, and gives the face a middle column for the
+/// nose (`tools/skins.py` draws the net seven texels a side, so a texel is
+/// still a sixteenth). Squeezing the eight-texel picture onto seven was
+/// weighed and refused: a head of smaller pixels than the body under it.
 ///
 /// **The legs stand a sixteenth apart**, each half a sixteenth out from where
 /// it was: "сделай небольшое расстояние между ногами". Two legs flush, in one
@@ -188,22 +200,32 @@ pub struct Part {
 /// faces, and two boxes sharing a plane face opposite ways across it, so one
 /// of the pair is culled from any viewpoint. Where faces pointing the same
 /// way share a plane they share only an edge.
-pub const PARTS: &[Part] = &[
-    Part { name: "head", at: [0.0, 25.0, 0.0], size: [8.0, 8.0, 8.0], bone: Bone::Head, sheet: [0.0, 0.0], limb: [8.0, 8.0, 8.0], band: (0.0, 1.0) },
-    Part { name: "torso", at: [0.0, 16.5, 0.0], size: [6.0, 9.0, 4.0], bone: Bone::Torso, sheet: [0.0, 16.0], limb: [6.0, 9.0, 4.0], band: (0.0, 1.0) },
-    Part { name: "arm right", at: [4.5, 18.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Upper(Side::Right), sheet: [20.0, 16.0], limb: ARM, band: (0.0, 0.5) },
-    Part { name: "forearm right", at: [4.5, 13.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Fore(Side::Right), sheet: [20.0, 16.0], limb: ARM, band: (0.5, 1.0) },
-    Part { name: "arm left", at: [-4.5, 18.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Upper(Side::Left), sheet: [20.0, 16.0], limb: ARM, band: (0.0, 0.5) },
-    Part { name: "forearm left", at: [-4.5, 13.5, 0.0], size: [3.0, 5.0, 4.0], bone: Bone::Fore(Side::Left), sheet: [20.0, 16.0], limb: ARM, band: (0.5, 1.0) },
-    Part { name: "leg right", at: [2.0, 9.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Thigh(Side::Right), sheet: [34.0, 16.0], limb: LEG, band: (0.0, 0.5) },
-    Part { name: "shin right", at: [2.0, 3.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Shin(Side::Right), sheet: [34.0, 16.0], limb: LEG, band: (0.5, 1.0) },
-    Part { name: "leg left", at: [-2.0, 9.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Thigh(Side::Left), sheet: [34.0, 16.0], limb: LEG, band: (0.0, 0.5) },
-    Part { name: "shin left", at: [-2.0, 3.0, 0.0], size: [3.0, 6.0, 4.0], bone: Bone::Shin(Side::Left), sheet: [34.0, 16.0], limb: LEG, band: (0.5, 1.0) },
-];
+///
+/// **Read from `assets/models/player.toml`** (`logic::player_file`), where
+/// every number of the table that stood here is now, by the same names --
+/// "вынеси модели игрока в ассеты". `PARTS` still reads as the slice it was:
+/// indexed, iterated and counted, the file read once at start-up
+/// (`models::load`) and the built-in copy before that.
+pub static PARTS: Parts = Parts;
 
-/// An arm and a leg, whole: three across, ten and twelve long, four deep.
-const ARM: [f32; 3] = [3.0, 10.0, 4.0];
-const LEG: [f32; 3] = [3.0, 12.0, 4.0];
+/// The figure's boxes, as a slice: see [`PARTS`].
+pub struct Parts;
+
+impl std::ops::Deref for Parts {
+    type Target = [Part];
+    fn deref(&self) -> &[Part] {
+        &figure_file().parts
+    }
+}
+
+/// The whole figure as the file says it: boxes, joints, the fist, the pack,
+/// the garments' bands.
+fn figure_file() -> &'static crate::logic::player_file::PlayerModel {
+    crate::logic::models::player()
+}
+
+/// How many boxes a player is: one matrix a box in a posed figure.
+pub use crate::logic::player_file::PART_COUNT;
 
 // Which row of `PARTS` is which. Named because the garments, the hand and
 // the tests address the table by number, and a table addressed by bare
@@ -224,30 +246,38 @@ pub const SHIN_LEFT: usize = 9;
 // the knee about the *front* of the leg and the elbow about the *back* of the
 // arm -- the side each folds away from -- so a bent knee folds the shin's top
 // into the thigh rather than opening a wedge of daylight behind it.
-const HIPS: Vec3 = Vec3::new(0.0, 12.0, 0.0);
-const NECK: Vec3 = Vec3::new(0.0, 21.0, 0.0);
+fn hips() -> Vec3 {
+    Vec3::from(figure_file().hips)
+}
+fn neck() -> Vec3 {
+    Vec3::from(figure_file().neck)
+}
+/// A joint of the right side as the file has it, on `side`.
+fn sided(joint: [f32; 3], side: Side) -> Vec3 {
+    Vec3::new(side.sign() * joint[0].abs(), joint[1], joint[2])
+}
 const MIDDLE: Vec3 = Vec3::new(0.0, crate::logic::player_pose::LYING_MIDDLE, 0.0);
 fn shoulder(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 4.5, 20.0, 0.0)
+    sided(figure_file().shoulder, side)
 }
 /// Where a limb is spread out from: the *top inner* edge of an arm and the
 /// *top outer* edge of a leg, so spreading turns the limb away from the body
 /// next to it. About the middle, an arm spread by a hair put its inner top
 /// corner into the torso's front face, in the torso's plane (`model_overlap`).
 fn armpit(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 3.0, 21.0, 0.0)
+    sided(figure_file().armpit, side)
 }
 fn hip_edge(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 3.5, 12.0, 0.0)
+    sided(figure_file().hip_edge, side)
 }
 fn elbow(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 4.5, 16.0, 2.0)
+    sided(figure_file().elbow, side)
 }
 fn hip(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 2.0, 12.0, 0.0)
+    sided(figure_file().hip, side)
 }
 fn knee(side: Side) -> Vec3 {
-    Vec3::new(side.sign() * 2.0, 6.0, -2.0)
+    sided(figure_file().knee, side)
 }
 
 /// Which garment covers which band of which part, in units up from the feet.
@@ -260,26 +290,26 @@ fn knee(side: Side) -> Vec3 {
 /// the garment's own picture (`GARMENT_FILE`), tinted -- on the grid, with
 /// nothing to fight, and a cap that stops above the eyes rather than a
 /// helmet that covers the face.
-const COVERS: &[(usize, Slot, f32, f32)] = &[
-    (HEAD, Slot::Head, 26.0, 29.0),
-    (TORSO, Slot::Chest, 12.0, 21.0),
-    (ARM_RIGHT, Slot::Chest, 16.0, 21.0),
-    (ARM_LEFT, Slot::Chest, 16.0, 21.0),
-    (LEG_RIGHT, Slot::Legs, 6.0, 12.0),
-    (LEG_LEFT, Slot::Legs, 6.0, 12.0),
-    (SHIN_RIGHT, Slot::Legs, 3.0, 6.0),
-    (SHIN_LEFT, Slot::Legs, 3.0, 6.0),
-    (SHIN_RIGHT, Slot::Feet, 0.0, 3.0),
-    (SHIN_LEFT, Slot::Feet, 0.0, 3.0),
-];
+///
+/// The bands themselves are rows of `player.toml` (`[[cover]]`).
+fn covers() -> &'static [(usize, Slot, f32, f32)] {
+    &figure_file().covers
+}
 
 /// The rucksack on a player's back: a box hanging off the torso, its front
 /// face against the torso's back (opposite faces, so one is always culled),
 /// high on the back where a framed pack rides and clear of the swinging
 /// arms. On the garment sheet at (32, 0).
-const PACK_MIN: [f32; 3] = [-3.0, 13.0, 2.0];
-const PACK_MAX: [f32; 3] = [3.0, 20.0, 5.0];
-const PACK_SHEET: [f32; 2] = [32.0, 0.0];
+/// The box and its net are `[pack]` in `player.toml`.
+fn pack_min() -> [f32; 3] {
+    figure_file().pack_min
+}
+fn pack_max() -> [f32; 3] {
+    figure_file().pack_max
+}
+fn pack_sheet() -> [f32; 2] {
+    figure_file().pack_sheet
+}
 
 /// What colour the rucksack is drawn: hide and a stick frame. A constant
 /// rather than a row in `types::garment_tint`, because that table is read by
@@ -335,7 +365,7 @@ fn band_net(sheet: [f32; 2], size: [f32; 3], face_index: usize, band: (f32, f32)
 /// on the horse model's back, so a horse made taller takes its rider up.
 pub fn mount_drop() -> f32 {
     let seat = crate::logic::animal_model::saddle_top() - primitive_shared::horse::RIDER_LIFT;
-    HIPS.y - seat / SCALE
+    hips().y - seat / SCALE
 }
 
 /// A turn about a point, in the model's units.
@@ -356,7 +386,7 @@ pub struct Figure {
     /// ...the same without the translation and the scale: a pure turn.
     turn: Quat,
     /// Each part, rest to posed, in model units.
-    bones: [Mat4; PARTS.len()],
+    bones: [Mat4; PART_COUNT],
     pub rig: Rig,
 }
 
@@ -373,10 +403,10 @@ impl Figure {
             * Mat4::from_translation(Vec3::new(0.0, -rig.drop, 0.0))
             * about(MIDDLE, incline);
         let torso = about(
-            HIPS,
+            hips(),
             Quat::from_rotation_y(rig.twist) * Quat::from_rotation_x(-rig.lean) * Quat::from_rotation_z(-rig.tilt),
         );
-        let head = torso * about(NECK, Quat::from_rotation_y(rig.head[1]) * Quat::from_rotation_x(rig.head[0]));
+        let head = torso * about(neck(), Quat::from_rotation_y(rig.head[1]) * Quat::from_rotation_x(rig.head[0]));
         let upper = |side: Side| {
             let [flex, spread, across] = rig.shoulder[side.index()];
             torso
@@ -392,7 +422,7 @@ impl Figure {
         let shin = |side: Side| {
             thigh(side)
                 * about(knee(side), Quat::from_rotation_x(-rig.knee[side.index()]))
-                * about(Vec3::new(side.sign() * 2.0, 6.0, 0.0), Quat::from_rotation_z(-side.sign() * rig.shin_in[side.index()]))
+                * about(knee(side) * Vec3::new(1.0, 1.0, 0.0), Quat::from_rotation_z(-side.sign() * rig.shin_in[side.index()]))
         };
         let bones = std::array::from_fn(|i| match PARTS[i].bone {
             Bone::Torso => torso,
@@ -475,7 +505,7 @@ fn bands(part: usize, outfit: &Outfit) -> Vec<(f32, f32, Option<BlockId>)> {
     let p = &PARTS[part];
     let (low, high) = (p.at[1] - p.size[1] * 0.5, p.at[1] + p.size[1] * 0.5);
     let mut cuts = vec![low, high];
-    let worn: Vec<(f32, f32, BlockId)> = COVERS
+    let worn: Vec<(f32, f32, BlockId)> = covers()
         .iter()
         .filter(|(index, ..)| *index == part)
         .filter_map(|&(_, slot, a, b)| {
@@ -526,7 +556,7 @@ pub fn append_rigged(
 }
 
 /// The rucksack's number, for `append_parts`' `keep`: after every part.
-const PACK: usize = PARTS.len();
+const PACK: usize = PART_COUNT;
 
 /// `append_rigged`, keeping only the faces `keep(part, face)` says -- `PACK`
 /// for the rucksack's.
@@ -569,9 +599,9 @@ fn append_parts(
     if pose.outfit.worn_in(Slot::Back) != BLOCK_AIR {
         push_box(
             |unit| figure.place(TORSO, unit),
-            PACK_MIN,
-            PACK_MAX,
-            |face| limb_net(PACK_SHEET, pack_size(), face),
+            pack_min(),
+            pack_max(),
+            |face| limb_net(pack_sheet(), pack_size(), face),
             |face| keep(PACK, face),
             GARMENT_LAYER,
             [PACK_TINT[0] * tint[0], PACK_TINT[1] * tint[1], PACK_TINT[2] * tint[2]],
@@ -583,7 +613,27 @@ fn append_parts(
 
 // ---- the player's own body, from inside it ----
 
-/// **Which parts the eye sees of its own body: the torso and the legs.**
+/// **Which parts the eye sees of its own body: the legs, below the hips.**
+///
+/// "От первого лица модель игрока непонятна и сломана": the torso was drawn
+/// too, and from a hand over it the eye saw a chest from inside -- its top
+/// left open so it would not be a plate across the view, its front bowed to
+/// the ground -- which in a crouch at a dig was a brown trough of tunic
+/// floating in front of the boots, and on a level look down two grey boots
+/// with nothing above them. A chest seen from an eye a sixth of a block over
+/// its top can only be its top or its inside, and neither reads as a chest.
+/// Three answers were weighed:
+///
+/// * *A closed chest, set back behind the eye*: a plate at the bottom of
+///   every look down, over the legs it hides, and the collider will not let
+///   the body go back far enough for the plate to leave the view.
+/// * *A first-person torso of its own, shaped for the view*: the second
+///   figure `own_body` refuses, and a tunic bought would have to be drawn
+///   on both.
+/// * **The legs and nothing above the belt (chosen)**, the owner's own
+///   fallback: thighs, shins, the leggings and the boots, set a little ahead
+///   of the eye (`first_person_back`) so a look down finds two legs standing
+///   on the ground rather than the tops of two thighs.
 ///
 /// Not the head, because the eye is in it -- drawn, its inside faces are
 /// culled and its front is a wall a hair past the near plane the moment the
@@ -592,9 +642,9 @@ fn append_parts(
 /// chosen against the frame, and a second pair hung off the shoulders in
 /// the world would be two right hands, one of them a frame late and
 /// clipped by the wall the other is kept out of. The rucksack rides on the
-/// torso and stays with it.
+/// torso and goes with it.
 pub fn drawn_in_first_person(part: usize) -> bool {
-    !matches!(PARTS[part].bone, Bone::Head | Bone::Upper(_) | Bone::Fore(_))
+    matches!(PARTS[part].bone, Bone::Thigh(_) | Bone::Shin(_))
 }
 
 /// **Whether the body is on a seat** -- a stool, a chair, the stern of a
@@ -605,51 +655,39 @@ pub fn drawn_in_first_person(part: usize) -> bool {
 /// in stirrups hung from where the server sits them
 /// (`animal_model::append_tack`), so a rider set back from the eye would
 /// have their boots a third of a block behind the irons. The eye is over
-/// the chest instead, and the chest is left open at the top
-/// (`append_first_person`): from inside it every other face of the torso
-/// faces away and is culled, and the shoulders' plate a hand under the
-/// eye is the one face that would be seen -- across the bottom of the view,
-/// over the very lap the look is for.
+/// the chest instead -- which is not drawn (`drawn_in_first_person`), so
+/// the lap is what a look down finds.
 fn seated(posture: Posture) -> bool {
     matches!(posture, Posture::Sitting | Posture::Mounted)
 }
 
 /// How far in front of the chest the eye is on a level look, and looking
-/// straight down, in blocks.
+/// straight down, in blocks, for a body not on its feet.
 const AHEAD_LEVEL: f32 = SCALE;
 const AHEAD_DOWN: f32 = 5.0 * SCALE;
 
-/// **How far behind the eye the neck is put**, in blocks, along the look,
-/// for a body on its feet (or its belly, or its back): nothing for one on a
-/// seat (`seated`).
+/// **Where the hips of a body on its feet are put: under the eye.**
 ///
-/// **The chest's half-depth and the eye's place in front of it, which
-/// grows as the look goes down** -- the head bowing on the neck carries
-/// the eye forward of the chest, and the eye is the fixed point here, so
-/// the body goes back by as much.
-///
-/// * **Level: a sixteenth in front of the chest.** No corner of the torso
-///   is ahead of the eye by more than half a unit whichever way the body has
-///   turned under the look (`player_pose::NECK` lets it lag by most of a
-///   right angle), a third of a block below it: outside the widest field of
-///   view the settings allow (120 degrees).
-/// * **Straight down: five sixteenths in front.** The look passes the
-///   chest's front to the boots: the belly across the lower half of the
-///   view, the legs under it, the boots a little below the middle. With the
-///   eye over the chest -- the first try, three units back at every pitch --
-///   the pictures were the tops of the shoulders and the pack and nothing
-///   else, because the feet are straight under the chest.
-/// * **Between, it stays near the level value until the look is past sixty
-///   degrees**, because a body on its feet is below and *behind* the plumb
-///   line of any eye that can see its front: a look sixty degrees down in a
-///   seventy-degree view reaches five degrees past the plumb line and no
-///   further, so the most there is to see is the boots and the shins at the
-///   bottom edge, and the body set further back loses even that. The lap
-///   filling the lower view at sixty degrees is what a seated body and a
-///   stride give; a standing one cannot without its feet leaving the ground.
+/// With the torso gone (`drawn_in_first_person`) nothing has to be kept
+/// behind the eye. Behind it, as the torso needed, the legs were out of every
+/// look but a plumb one; ahead of it -- the first try at this -- a look down
+/// found two slabs of their own backs. Under it, with the legs a little
+/// forward of the hips (`own_body::STANCE`), a look down finds the shins'
+/// fronts and the boots' toes, standing over the collider.
+const LEGS_AHEAD: f32 = 0.0;
+
+/// **How far behind the eye the neck is put**, in blocks, along the look:
+/// none for a body on its feet (`LEGS_AHEAD`), nothing
+/// for one on a seat (`seated`), and for one on its belly or its back --
+/// lying along the look -- the chest's half-depth and the eye's place in
+/// front of it, which grows as the look goes down, so the legs stay behind
+/// the eye where they are.
 pub fn first_person_back(posture: Posture, pitch: f32) -> f32 {
     if seated(posture) {
         return 0.0;
+    }
+    if posture == Posture::Standing {
+        return -LEGS_AHEAD;
     }
     let down = (-pitch).clamp(0.0, std::f32::consts::FRAC_PI_2);
     let t = ((down - 0.9) / 0.6).clamp(0.0, 1.0);
@@ -683,15 +721,15 @@ pub const FIRST_PERSON_CLEAR: f32 = 0.1;
 /// only let down where the body would reach `FIRST_PERSON_CLEAR` of the eye.
 pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> Vec3 {
     let figure = Figure::new(pose, rig, feet);
-    let neck = figure.place(TORSO, NECK);
+    let neck = figure.place(TORSO, neck());
     if seated(pose.posture) {
         // Where the seat put it: see `seated`. Only let down, if it must be.
-        let top = drawn_corners(&figure, &pose.outfit).map(|corner| corner.y).fold(f32::MIN, f32::max);
+        let top = drawn_corners(&figure).map(|corner| corner.y).fold(f32::MIN, f32::max);
         return feet - Vec3::Y * (top - (eye.y - FIRST_PERSON_CLEAR)).max(0.0);
     }
     let back = Vec3::new(look_yaw.cos(), 0.0, look_yaw.sin()) * first_person_back(pose.posture, pitch);
     let want = eye - back;
-    let top = drawn_corners(&figure, &pose.outfit).map(|corner| corner.y).fold(f32::MIN, f32::max);
+    let top = drawn_corners(&figure).map(|corner| corner.y).fold(f32::MIN, f32::max);
     let lower = (top - (eye.y - FIRST_PERSON_CLEAR)).max(0.0);
     // **...but never off the collider.** The neck put under the eye looking
     // straight down set the whole body back by most of half a block, and
@@ -703,15 +741,21 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
     // chest comes into the bottom of the view, as a person's does.
     // On the feet only: a swimmer or a crawler lies along the look, and its
     // feet are nowhere near the floor the collider is on.
-    let shift = Vec3::new(want.x - neck.x, 0.0, want.z - neck.z);
-    let shift = if pose.posture == Posture::Standing { shift.clamp_length_max(FEET_IN_COLLIDER) } else { shift };
+    // **On its feet, by the hips**: that is all there is of it to the eye
+    // (`drawn_in_first_person`), and the neck goes wherever the bow under a
+    // look down takes it -- by the neck, the bow carried the legs forward.
+    let anchor = if pose.posture == Posture::Standing { figure.place(TORSO, hips()) } else { neck };
+    let shift = Vec3::new(want.x - anchor.x, 0.0, want.z - anchor.z);
+    let shift = if pose.posture == Posture::Standing { shift.clamp_length_max(feet_in_collider()) } else { shift };
     feet + shift - Vec3::Y * lower
 }
 
 /// How far the first-person body's feet may stand from the middle of the
 /// collider, in blocks: its half-width less half a boot's length, so the
 /// whole of each boot is over what the collider stands on.
-const FEET_IN_COLLIDER: f32 = primitive_shared::geometry::PLAYER_HALF_WIDTH - LEG[2] * 0.5 * SCALE;
+fn feet_in_collider() -> f32 {
+    primitive_shared::geometry::PLAYER_HALF_WIDTH - PARTS[SHIN_RIGHT].size[2] * 0.5 * SCALE
+}
 
 
 
@@ -724,8 +768,7 @@ pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 2] {
 }
 
 /// Every corner of every box the first-person body draws, posed.
-fn drawn_corners<'a>(figure: &'a Figure, outfit: &Outfit) -> impl Iterator<Item = Vec3> + 'a {
-    let pack = (outfit.worn_in(Slot::Back) != BLOCK_AIR).then_some((TORSO, PACK_MIN, PACK_MAX));
+fn drawn_corners(figure: &Figure) -> impl Iterator<Item = Vec3> + '_ {
     PARTS
         .iter()
         .enumerate()
@@ -736,7 +779,6 @@ fn drawn_corners<'a>(figure: &'a Figure, outfit: &Outfit) -> impl Iterator<Item 
             let max = [part.at[0] + half[0], part.at[1] + half[1], part.at[2] + half[2]];
             (index, min, max)
         })
-        .chain(pack)
         .flat_map(move |(index, min, max)| {
             (0..8).map(move |corner| {
                 let pick = |axis: usize| if corner & (1 << axis) == 0 { min[axis] } else { max[axis] };
@@ -745,8 +787,8 @@ fn drawn_corners<'a>(figure: &'a Figure, outfit: &Outfit) -> impl Iterator<Item 
         })
 }
 
-/// **The player's own body, as the eye inside it sees it**: the torso, the
-/// legs, what is worn on them and the pack, placed by `first_person_feet`.
+/// **The player's own body, as the eye inside it sees it**: the legs and
+/// what is worn on them, placed by `first_person_feet`.
 /// See `drawn_in_first_person` for what is left out and why.
 #[allow(clippy::too_many_arguments)]
 pub fn append_first_person(
@@ -760,31 +802,15 @@ pub fn append_first_person(
     indices: &mut Vec<u32>,
 ) {
     let placed = first_person_feet(pose, rig, feet, eye, look_yaw, pitch);
-    // On a seat the eye is inside the chest's outline, and the chest is left
-    // open at the top -- every band's top, the joins between a tunic and the
-    // skin included, which seen down an open chest would be ledges in it
-    // (`seated`). The pack goes with the lid: the chest that hid it from
-    // the eye is open, and the first pictures of a rider looking down were
-    // the top of their own rucksack across the bottom of the view.
-    //
-    // **On the feet too**, now the feet stay on the collider
-    // (`FEET_IN_COLLIDER`): the eye is then just ahead of the chest and a
-    // hand over it, and the chest's lid -- a plate of the tunic across the view --
-    // was a quarter of every look down, over the legs it was for. Open, the
-    // chest is what a person looking down sees of theirs: its front, going
-    // down to the belt.
-    let open = seated(pose.posture) || pose.posture == Posture::Standing;
-    let keep = |part: usize, face: usize| match part {
-        TORSO if open => face != 0,
-        PACK => !open,
-        part => drawn_in_first_person(part),
-    };
+    // The legs and what is worn on them; no torso, so no pack on it and no
+    // open chest to look down into (`drawn_in_first_person`).
+    let keep = |part: usize, _face: usize| part != PACK && drawn_in_first_person(part);
     // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
     append_parts(pose, rig, placed, [1.0, 1.0, 1.0], keep, vertices, indices);
 }
 
 fn pack_size() -> [f32; 3] {
-    [PACK_MAX[0] - PACK_MIN[0], PACK_MAX[1] - PACK_MIN[1], PACK_MAX[2] - PACK_MIN[2]]
+    [pack_max()[0] - pack_min()[0], pack_max()[1] - pack_min()[1], pack_max()[2] - pack_min()[2]]
 }
 
 /// **How far the lower half of a limb is drawn inside the upper half's sides**,
@@ -874,9 +900,9 @@ pub(crate) fn append_held_torch(
 // built in the fist's own frame -- the forearm's turn and the wrist's -- so
 // nothing held can be anywhere the hand is not.
 
-/// Where in the forearm the fist is, in model units above the bottom of it:
-/// on its centre line, because a haft goes *through* the fist round it.
-const FIST: f32 = 1.5;
+// Where in the forearm the fist is, in model units above the bottom of it
+// (`[hand] fist` in `player.toml`): on its centre line, because a haft goes
+// *through* the fist round it.
 
 /// How long a haft is drawn, butt to head, in blocks, and where along it the
 /// fist closes: a forearm and a hand again, gripped near the end.
@@ -902,13 +928,13 @@ const SPEAR_LEVEL: f32 = 0.08;
 /// Something held in the palm: a hand's width across, at the fingers' end of
 /// the fist and in front of the knuckles.
 const PALM_ACROSS: f32 = 0.24;
-const PALM_AT: [f32; 3] = [0.0, -1.0, -2.0];
+// ...and where, in the fist's frame: `[hand] palm` in `player.toml`.
 
 /// A block in the hand, in blocks across, and where its middle is in the
 /// fist's frame, in model units: held out in front, smaller than a sprite
 /// because a cube has bulk where a plate has none.
 const HELD_BLOCK: f32 = 0.35;
-const BLOCK_AT: [f32; 3] = [0.0, -1.0, -3.8];
+// ...and where: `[hand] block` in `player.toml`.
 
 /// How a thing in the hand is gripped. See the note at the head of this
 /// section.
@@ -951,7 +977,7 @@ impl Grip {
 /// The fist of a side, in model units of the figure at rest.
 fn fist_local(side: Side) -> Vec3 {
     let arm = &PARTS[if side == Side::Right { FOREARM_RIGHT } else { FOREARM_LEFT }];
-    Vec3::new(arm.at[0], arm.at[1] - arm.size[1] * 0.5 + FIST, arm.at[2])
+    Vec3::new(arm.at[0], arm.at[1] - arm.size[1] * 0.5 + figure_file().fist, arm.at[2])
 }
 
 /// Where the right hand is, in whatever space `feet` was given in.
@@ -1036,7 +1062,7 @@ pub fn held_sprite_transform(
             // from ahead as well as from the side.
             let normal = Vec3::new(0.8, 0.0, -0.6);
             fist_frame(&figure, Side::Right)
-                * Mat4::from_translation(Vec3::from(PALM_AT) * SCALE)
+                * Mat4::from_translation(Vec3::from(figure_file().palm) * SCALE)
                 * laid_along(Vec3::X, Vec3::Y.cross(normal).normalize(), normal)
                 * Mat4::from_scale(Vec3::splat(PALM_ACROSS / width.max(height).max(1.0 / 16.0)))
                 * Mat4::from_translation(-middle)
@@ -1156,7 +1182,7 @@ pub fn append_held_rigged(
             let (low, high) = crate::engine::mesh::extent(&model.0);
             let scale = HELD_BLOCK / (high - low).max_element().max(1.0 / 16.0);
             let transform = fist_frame(&figure, Side::Right)
-                * Mat4::from_translation(Vec3::from(BLOCK_AT) * SCALE)
+                * Mat4::from_translation(Vec3::from(figure_file().block) * SCALE)
                 * Mat4::from_scale(Vec3::splat(scale))
                 * Mat4::from_translation(-(low + high) * 0.5);
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);
@@ -1380,10 +1406,10 @@ fn limb(name: &'static str, at: [f32; 3], size: [f32; 3], pivot: f32, swing: f32
 /// The joint a part's limb turns about when the body is laid down, in units.
 fn lying_pivot(part: &Part) -> f32 {
     match part.bone {
-        Bone::Head => NECK.y,
-        Bone::Torso => NECK.y,
+        Bone::Head => neck().y,
+        Bone::Torso => neck().y,
         Bone::Upper(_) | Bone::Fore(_) => shoulder(Side::Right).y,
-        Bone::Thigh(_) | Bone::Shin(_) => HIPS.y,
+        Bone::Thigh(_) | Bone::Shin(_) => hips().y,
     }
 }
 
@@ -1414,12 +1440,12 @@ fn dressed(worn: &[BlockId; primitive_shared::equipment::SLOTS], skin: u8) -> Ve
         boxes.push(Dressed {
             limb: limb(
                 "rucksack",
-                [(PACK_MIN[0] + PACK_MAX[0]) * 0.5, (PACK_MIN[1] + PACK_MAX[1]) * 0.5, (PACK_MIN[2] + PACK_MAX[2]) * 0.5],
+                [(pack_min()[0] + pack_max()[0]) * 0.5, (pack_min()[1] + pack_max()[1]) * 0.5, (pack_min()[2] + pack_max()[2]) * 0.5],
                 size,
-                NECK.y,
+                neck().y,
                 LIMP[TORSO],
             ),
-            sheet: std::array::from_fn(|face| limb_net(PACK_SHEET, size, face)),
+            sheet: std::array::from_fn(|face| limb_net(pack_sheet(), size, face)),
             layer: GARMENT_LAYER,
             tint: PACK_TINT,
         });

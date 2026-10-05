@@ -872,7 +872,7 @@ impl<'a> Rig<'a> {
                 cast_leaves: true,
                 plants: Default::default(),
             }
-            .draw(&mut encoder, light, eye_world, origin, None, None)
+            .draw(&mut encoder, light, eye_world, origin, None, None, None)
         });
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color {

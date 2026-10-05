@@ -52,6 +52,7 @@ mod model_overlap;
 #[cfg(test)]
 mod voxel_grid;
 pub mod physics;
+pub mod player_file;
 pub mod player_model;
 pub mod player_pose;
 pub mod posture;

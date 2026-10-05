@@ -33,15 +33,53 @@
 
 use crate::types::BlockId;
 
-/// How far a swing carries, in blocks, measured between the two players'
-/// feet.
+/// How far a swing carries, in blocks: from the eye to the nearest point
+/// of the body it lands on, which is what the client's ray measures
+/// (`aimed_at`), and between the two players' feet on the server, which
+/// is what it tracks.
 ///
-/// A little longer than the server's block-editing reach, because a
-/// player is nearly two blocks tall and their *feet* are what the server
-/// tracks: a swing at someone's head from four blocks away is a
-/// perfectly ordinary punch, and measuring it foot to foot makes it a
-/// longer number than it feels.
-pub const MELEE_REACH: f32 = 4.5;
+/// **Three, an arm and a step.** It was four and a half, and the owner
+/// said what that looked like from the other side: a boar or a person
+/// struck from a distance at which nobody's arm could have touched them,
+/// so a fight was decided by who clicked first rather than who closed the
+/// gap. A metre and a half of shoulder-to-fist plus the lean of a swing
+/// is under three blocks from the eye; the rest is forgiveness for a
+/// target that is moving.
+pub const MELEE_REACH: f32 = 3.0;
+
+/// How far a hand reaches to break, place or use a block, from the eye to
+/// the face the ray meets -- the client's raycast (`INTERACT_RANGE`) and
+/// the root of the server's limits (`AntiCheatSettings::max_reach`,
+/// `block_within_reach`).
+///
+/// **Three and a half.** Six was a floor built out from under yourself
+/// without moving; four still let a player dig the block beside the one
+/// they meant from a step back. Three and a half is the cell at arm's
+/// length and the one past it, so a player stands where they are working.
+/// It is longer than a punch because a block does not move and a body
+/// does: a punch's reach is how far the fist goes, a block's is how far
+/// you can lean over to it.
+pub const BLOCK_REACH: f32 = 3.5;
+
+/// What the server allows past [`BLOCK_REACH`].
+///
+/// The server measures to the *centre* of the cell, up to 0.87 past the
+/// face the player clicked, from the last position it accepted, which is
+/// up to a network update stale. Less than this and the honest click at
+/// the edge of reach is refused -- a block that comes back a round trip
+/// after it broke.
+pub const BLOCK_REACH_SLACK: f32 = 1.5;
+
+/// Whether a block whose centre is at `centre` is within a hand's reach of
+/// an eye at `eye`, both in world coordinates. The one definition the
+/// server's use, pile and mark checks share, so none of them can be
+/// stricter than the client's raycast.
+pub fn block_within_reach(eye: (f64, f64, f64), centre: (f64, f64, f64)) -> bool {
+    let (dx, dy, dz) = ((centre.0 - eye.0) as f32, (centre.1 - eye.1) as f32, (centre.2 - eye.2) as f32);
+    let distance_squared = dx * dx + dy * dy + dz * dz;
+    let limit = BLOCK_REACH + BLOCK_REACH_SLACK;
+    distance_squared.is_finite() && distance_squared <= limit * limit
+}
 
 /// The margin the server allows on top of that.
 ///
@@ -219,9 +257,15 @@ pub const AXE_COOLDOWN_SECS: f32 = 0.85;
 /// weapon that did both at a spear's pace would be the only weapon.
 pub const CLUB_COOLDOWN_SECS: f32 = 1.15;
 /// Two metres of haft, and the reason to carry one.
-pub const SPEAR_REACH: f32 = 6.0;
-/// An arm and a short blade.
-pub const KNIFE_REACH: f32 = 3.6;
+///
+/// Four and a half: a step and a half past a fist. It was six, which
+/// with a fist at four and a half was a spear thrown rather than held;
+/// brought down with the fist (see `MELEE_REACH`) it keeps the same lead
+/// over it, which is what a hunter carries one for.
+pub const SPEAR_REACH: f32 = 4.5;
+/// An arm and a short blade: a little under a fist's swing, which is the
+/// price of its speed (it was 3.6 against a fist's 4.5).
+pub const KNIFE_REACH: f32 = 2.75;
 
 /// Where in its own swing a blow with this in hand lands, as a share of
 /// the swing: the **wind-up** is everything before it.
@@ -509,5 +553,23 @@ mod tests {
         // spear is not simply better.
         const _: () = assert!(SPEAR_COOLDOWN_SECS > AXE_COOLDOWN_SECS);
         const _: () = assert!(SPEAR_COOLDOWN_SECS > MELEE_COOLDOWN_SECS);
+    }
+
+    #[test]
+    fn every_reach_is_one_a_body_could_have() {
+        // The owner's complaint was a blow landing from where no arm
+        // could have touched: these are the bounds a person standing
+        // still can be held to, and the order the weapons keep.
+        const _: () = assert!(MELEE_REACH >= 2.5 && MELEE_REACH <= 3.0);
+        const _: () = assert!(KNIFE_REACH < MELEE_REACH);
+        const _: () = assert!(SPEAR_REACH > MELEE_REACH && SPEAR_REACH <= 5.0);
+        const _: () = assert!(BLOCK_REACH >= 3.5 && BLOCK_REACH <= 4.0);
+        // A click at the face at the very edge is a centre 0.87 further
+        // on: the server must still take it.
+        let eye = (0.0, 41.62, 0.0);
+        let edge = (0.0, 41.62, f64::from(BLOCK_REACH + 0.87));
+        assert!(block_within_reach(eye, edge), "the last block the client offers is refused");
+        assert!(!block_within_reach(eye, (0.0, 41.62, 6.0)), "six blocks is not a hand");
+        assert!(!block_within_reach(eye, (f64::NAN, 0.0, 0.0)));
     }
 }

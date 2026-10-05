@@ -238,14 +238,15 @@ pub struct AntiCheatSettings {
     /// Interaction range for breaking/placing, in blocks, measured from
     /// the player's eyes.
     ///
-    /// The client reaches 4.0 (`INTERACT_RANGE`), and the gap is not
-    /// slack for its own sake: this is measured to the *centre* of the
-    /// cell, which is up to 0.87 further than the face the player
-    /// clicked, from the last position the server accepted, which is up
-    /// to a network update stale. The comment here used to say the
-    /// client used 6.0, which it has not for some time -- and a wrong
-    /// number in a comment beside a limit is an invitation to lower the
-    /// limit onto honest players.
+    /// Defaults to `combat::BLOCK_REACH` -- the client's own raycast --
+    /// plus `combat::BLOCK_REACH_SLACK`, and the gap is not slack for its
+    /// own sake: this is measured to the *centre* of the cell, which is up
+    /// to 0.87 further than the face the player clicked, from the last
+    /// position the server accepted, which is up to a network update
+    /// stale. It used to be a literal 5.5 beside a client's 4.0, kept in
+    /// step by a comment that once named a 6.0 the client no longer used --
+    /// and a wrong number beside a limit is an invitation to lower the
+    /// limit onto honest players. Now both sides read the one constant.
     pub max_reach: f32,
     /// Reject a claimed `on_ground` when the block underneath is air *and*
     /// we already have that chunk cached (we never generate a chunk just
@@ -360,7 +361,7 @@ impl Default for AntiCheatSettings {
             max_teleport_distance: 24.0,
             max_airborne_ascent: 4.0,
             max_hover_seconds: 3.0,
-            max_reach: 5.5,
+            max_reach: primitive_shared::combat::BLOCK_REACH + primitive_shared::combat::BLOCK_REACH_SLACK,
             verify_ground: true,
             world_border: 2_000_000.0,
 

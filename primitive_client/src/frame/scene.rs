@@ -47,6 +47,9 @@ pub struct Dynamic {
     pub particle_mesh: DynamicMesh,
     pub item_mesh: DynamicMesh,
     pub actor_mesh: DynamicMesh,
+    /// The players' whole figures, for the shadow map only
+    /// (`renderer::Scene::figure_shadow_mesh`).
+    pub figure_shadow_mesh: DynamicMesh,
     pub break_mesh: DynamicMesh,
     pub hand_mesh: DynamicMesh,
     /// How many of `particle_mesh`'s indices go before the water. Kept
@@ -65,6 +68,8 @@ pub struct Dynamic {
     particle_indices: Vec<u32>,
     actor_vertices: Vec<remote_players::ActorVertex>,
     actor_indices: Vec<u32>,
+    figure_shadow_vertices: Vec<remote_players::ActorVertex>,
+    figure_shadow_indices: Vec<u32>,
     /// The cracks on the block being mined. Their own buffer because they
     /// are textured and blended, where the outline around the same block
     /// is flat geometry on the actor pipeline.
@@ -84,6 +89,7 @@ impl Dynamic {
             particle_mesh: graphics.new_dynamic_mesh(),
             item_mesh: graphics.new_dynamic_mesh(),
             actor_mesh: graphics.new_dynamic_mesh(),
+            figure_shadow_mesh: graphics.new_dynamic_mesh(),
             break_mesh: graphics.new_dynamic_mesh(),
             hand_mesh: graphics.new_dynamic_mesh(),
             particles_behind_water: 0,
@@ -95,6 +101,8 @@ impl Dynamic {
             particle_indices: Vec::new(),
             actor_vertices: Vec::new(),
             actor_indices: Vec::new(),
+            figure_shadow_vertices: Vec::new(),
+            figure_shadow_indices: Vec::new(),
             break_vertices: Vec::new(),
             break_indices: Vec::new(),
             hand_vertices: Vec::new(),
@@ -377,6 +385,22 @@ pub fn build(
     // pipeline already draws -- so they ride along in
     // the same buffer rather than needing a pass of
     // their own.
+    // **What casts a shadow is the figures and only the figures**: everybody
+    // built so far, copied before the outline and the cracks join them,
+    // and the player's own body whole rather than the legs the eye sees
+    // (`OwnBody::build_shadow_into`). Built only while there is a shadow
+    // map to draw it into.
+    dynamic.figure_shadow_vertices.clear();
+    dynamic.figure_shadow_indices.clear();
+    let casting = graphics.casts_shadows();
+    if casting {
+        dynamic.figure_shadow_vertices.extend_from_slice(&dynamic.actor_vertices);
+        dynamic.figure_shadow_indices.extend_from_slice(&dynamic.actor_indices);
+        if let Some(own_body) = own_body {
+            own_body.build_shadow_into(render_origin, &mut dynamic.figure_shadow_vertices, &mut dynamic.figure_shadow_indices);
+        }
+    }
+    graphics.write_dynamic_mesh(&mut dynamic.figure_shadow_mesh, &dynamic.figure_shadow_vertices, &dynamic.figure_shadow_indices);
     mining.build_overlay_into(render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
     // ...and the player's own torso and legs, in the same pass as
     // everybody else's: the same skin, the same light.
