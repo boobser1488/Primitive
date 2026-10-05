@@ -76,13 +76,10 @@ impl Pending {
 
 /// **`PRIMITIVE_NO_HUD=1` takes the interface out of the picture.**
 ///
-/// Tab already hides the hotbar and the gauges, and a photograph taken
-/// for a shop page needs the crosshair gone as well -- a white cross
-/// pinned to the middle of a landscape is the one thing that says
-/// "somebody was playing" about a picture meant to say "this is the
-/// world". Tab is a player's key and must keep the crosshair, because a
-/// player who hid their interface is still aiming; so the crosshair goes
-/// on this flag and this flag only.
+/// Tab already hides the hotbar and the gauges; this is the same from the
+/// start of the run, the chat included, for a photograph taken for a shop
+/// page. (It used to be the one way to lose the crosshair as well, and the
+/// game has none now -- see `renderer::overlay_into`.)
 ///
 /// Read once and remembered. It is consulted from the overlay builder,
 /// which runs every frame, and a `getenv` on that path to serve a switch

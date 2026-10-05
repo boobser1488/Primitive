@@ -1,7 +1,14 @@
-//! Настройки сервера. Loaded from `settings.toml` next to wherever the
-//! server binary runs; if the file doesn't exist we write out the
-//! defaults, so there's always something to edit next time instead of a
-//! startup failure.
+//! Настройки сервера. Loaded from `server_settings.toml` next to wherever
+//! the server binary runs; if the file doesn't exist we write out the
+//! defaults, each key with a line saying what it is, so there's always
+//! something to edit next time instead of a startup failure.
+//!
+//! **`server_settings.toml`, and it was `settings.toml`.** The client's file
+//! is `client_settings.toml` for the same reason (`primitive_client`'s
+//! `SETTINGS_PATH`): two programs started from one folder used to fight
+//! over one name, and a bare `settings.toml` beside a server says nothing
+//! about whose it is. An old server's `settings.toml` is renamed on the
+//! first start -- see `migrate_legacy` -- and a client's is left alone.
 //!
 //! Every knob that matters for running this at scale is here rather than
 //! hard-coded: tick rate, interest radius, per-client queue depth, chunk
@@ -369,7 +376,137 @@ impl Default for AntiCheatSettings {
     }
 }
 
-const SETTINGS_PATH: &str = "settings.toml";
+const SETTINGS_PATH: &str = "server_settings.toml";
+/// What the file was called until it had the server's name in it.
+const LEGACY_SETTINGS_PATH: &str = "settings.toml";
+
+/// Whether a `settings.toml` is a server's rather than an old client's.
+///
+/// Both programs wrote that name once, and the client still reads its old
+/// one to carry it over (`client_settings.toml`'s migration). A server that
+/// took a client's file for its own would rename it out from under the
+/// client and start on defaults with a thousand keys it does not know, so
+/// the file has to carry a key only a server writes.
+fn is_server_file(text: &str) -> bool {
+    text.parse::<toml::Table>()
+        .is_ok_and(|table| ["bind_addr", "tick_rate_hz", "anticheat"].iter().any(|key| table.contains_key(*key)))
+}
+
+/// Renames an old server's `settings.toml` to `server_settings.toml`, once,
+/// and says so. Nothing happens when the new file is already there -- it
+/// is the operator's and wins -- or when the old one is not a server's.
+fn migrate_legacy() {
+    if std::path::Path::new(SETTINGS_PATH).exists() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(LEGACY_SETTINGS_PATH) else {
+        return;
+    };
+    if !is_server_file(&text) {
+        return;
+    }
+    match std::fs::rename(LEGACY_SETTINGS_PATH, SETTINGS_PATH) {
+        Ok(()) => println!(
+            "[settings] {LEGACY_SETTINGS_PATH} is now {SETTINGS_PATH}: the server's settings carry its name, as the client's do"
+        ),
+        Err(e) => eprintln!(
+            "[settings] could not rename {LEGACY_SETTINGS_PATH} to {SETTINGS_PATH} ({e}); \
+             starting from defaults -- rename it by hand to keep what is in it"
+        ),
+    }
+}
+
+/// One line about each key, written above it in a new file.
+///
+/// **In the file rather than only in the guide**, because the file is what
+/// an operator has open when they wonder what `chunk_send_budget_per_tick`
+/// is, on a machine with no browser. Written once, when the file is made:
+/// the file is the operator's from then on, comments and all (see
+/// `hide_plain_password` for why nothing re-serialises it).
+const KEY_NOTES: &[(&str, &str)] = &[
+    ("bind_addr", "Адрес и порт, на которых сервер ждёт игроков. 0.0.0.0 -- все сетевые карты."),
+    ("server_name", "Имя сервера в списке серверов и в приветствии."),
+    ("world_seed", "Зерно мира. Вместе с world_preset решает, каким будет рельеф; после первых построек не менять."),
+    ("world_preset", "Какой генератор строит рельеф (Normal и другие из worldgen::Preset)."),
+    ("world_zone", "В каком климатическом поясе планеты лежит мир."),
+    ("world_scale", "Planet -- мир-планета с линией перемены дат; Landforms -- бесконечная плоскость."),
+    ("world_planet", "Размер планеты, если world_scale = Planet."),
+    ("world_landing", "Где на планете появляются новые игроки, [x, z]; без строки -- выбирается само."),
+    ("ground_events", "Как часто случаются оползни и провалы (Never, Rare, ...)."),
+    ("max_players", "Сколько игроков может быть на сервере одновременно."),
+    ("tick_rate_hz", "Тактов мира в секунду. 20 -- как задумано; больше -- дороже, меньше -- рывками."),
+    ("interest_radius_blocks", "Дальше этого (в блоках) другие игроки и звери не присылаются."),
+    ("view_distance_chunks", "Сколько чанков вокруг игрока сервер готов отдать."),
+    ("day_length_seconds", "Длина суток в реальных секундах."),
+    ("start_time_of_day", "Время суток нового мира: 0 -- полночь, 0.5 -- полдень."),
+    ("max_cached_chunks", "Сколько чанков держать в памяти; лишние выгружаются, самые давние первыми."),
+    ("chunk_send_budget_per_tick", "Сколько чанков одному игроку за такт."),
+    ("generator_threads", "Потоков генерации мира; 0 -- по числу ядер."),
+    ("pregenerate_radius_chunks", "Сколько чанков вокруг места появления построить заранее, до первого игрока."),
+    ("outgoing_queue_capacity", "Длина очереди сообщений к одному игроку."),
+    ("chunk_queue_capacity", "Сколько запросов чанков одного игрока ждут в очереди."),
+    ("slow_client_drop_threshold", "Сколько сообщений можно потерять для медленного игрока, прежде чем отключить его."),
+    ("keepalive_interval_secs", "Как часто проверять, что соединение живо, в секундах."),
+    ("client_timeout_secs", "Тишина от игрока дольше этого -- отключение."),
+    ("handshake_timeout_secs", "Сколько секунд даётся на вход, прежде чем соединение закрыть."),
+    ("max_connections_per_ip", "Сколько соединений одновременно с одного адреса."),
+    ("server_password", "Пароль сервера. Впишите сюда: при запуске он будет заменён хешем ниже и из файла исчезнет."),
+    ("server_password_hash", "Хеш пароля. Пишется сервером; пустая строка -- сервер без пароля."),
+    ("require_verification", "Пускать только игроков, подтвердивших свой ключ."),
+    ("verification_timeout_secs", "Сколько секунд ждать подтверждения ключа."),
+    ("world_dir", "Папка с сохранениями мира. Пусто -- ничего не сохранять."),
+    ("plugin_dir", "Папка плагинов: каждая подпапка с plugin.toml -- плагин."),
+    ("mod_dir", "Папка модов (библиотеки .dll / .so)."),
+    ("autosave_interval_secs", "Как часто сохранять мир, в секундах."),
+    ("stats_interval_secs", "Как часто печатать строку статистики; 0 -- никогда."),
+    ("anticheat", "Античит: что сервер считает невозможным и что за это бывает."),
+    ("anticheat.enabled", "Включён ли античит вообще."),
+    ("anticheat.max_horizontal_speed", "Блоков в секунду по горизонтали, быстрее которых нельзя."),
+    ("anticheat.max_vertical_speed", "Блоков в секунду вверх, быстрее которых нельзя."),
+    ("anticheat.max_teleport_distance", "Сдвиг больше этого за раз -- телепорт, и игрока возвращают."),
+    ("anticheat.max_airborne_ascent", "Сколько блоков можно набрать в воздухе, не стоя ни на чём."),
+    ("anticheat.max_hover_seconds", "Сколько секунд можно висеть в воздухе, не теряя высоты."),
+    ("anticheat.max_reach", "Как далеко рука достаёт до блока, в блоках от глаз."),
+    ("anticheat.verify_ground", "Не верить «стою на земле», если под ногами воздух."),
+    ("anticheat.world_border", "Граница мира по горизонтали, в блоках."),
+    ("anticheat.max_messages_per_sec", "Сообщений от игрока в секунду, всего."),
+    ("anticheat.max_block_edits_per_sec", "Правок блоков в секунду."),
+    ("anticheat.max_chunk_requests_per_sec", "Запросов чанков в секунду."),
+    ("anticheat.max_transform_updates_per_sec", "Сообщений о движении в секунду."),
+    ("anticheat.max_chat_per_sec", "Строк чата в секунду."),
+    ("anticheat.violation_kick_threshold", "Сколько нарушений набрать, чтобы вылететь с сервера."),
+    ("anticheat.violation_decay_per_sec", "Как быстро нарушения забываются, в единицах в секунду."),
+];
+
+/// A new settings file: the defaults as `toml` writes them, with the line
+/// from `KEY_NOTES` above each key and a word at the top about the file.
+fn annotated(text: &str) -> String {
+    let mut out = String::from(
+        "# Настройки сервера Primitive. Правьте и перезапускайте сервер.\n\
+         # Строку можно удалить -- тогда действует значение по умолчанию.\n\n",
+    );
+    let mut section = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let key = if let Some(name) = trimmed.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            section = name.to_string();
+            Some(name.to_string())
+        } else {
+            trimmed.split_once('=').map(|(key, _)| {
+                let key = key.trim();
+                if section.is_empty() { key.to_string() } else { format!("{section}.{key}") }
+            })
+        };
+        if let Some(note) = key.and_then(|key| KEY_NOTES.iter().find(|(name, _)| *name == key)) {
+            out.push_str("# ");
+            out.push_str(note.1);
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
 
 /// The settings file with its plain `server_password` line replaced by the
 /// hash, **line by line rather than re-serialised**.
@@ -410,6 +547,7 @@ fn hide_plain_password(text: &str, hash: &str) -> String {
 
 impl ServerSettings {
     pub fn load_or_default() -> Self {
+        migrate_legacy();
         let mut settings = match std::fs::read_to_string(SETTINGS_PATH) {
             Ok(text) => match toml::from_str::<Self>(&text) {
                 Ok(settings) => {
@@ -430,7 +568,7 @@ impl ServerSettings {
                 let settings = Self { world_scale: primitive_shared::worldgen::Scale::Planet, ..Self::default() };
 
                 if let Ok(text) = toml::to_string_pretty(&settings) {
-                    if std::fs::write(SETTINGS_PATH, text).is_ok() {
+                    if std::fs::write(SETTINGS_PATH, annotated(&text)).is_ok() {
                         println!("wrote default {SETTINGS_PATH}");
                     }
                 }
@@ -536,6 +674,35 @@ mod tests {
         // and the hash is not duplicated.
         let again = hide_plain_password(&out, &hash);
         assert_eq!(again.matches("server_password_hash").count(), 1, "{again}");
+    }
+
+    #[test]
+    fn every_key_of_a_new_settings_file_says_what_it_is_and_the_file_still_reads_back() {
+        let settings = ServerSettings { server_password_hash: "x".into(), ..ServerSettings::default() };
+        let text = annotated(&toml::to_string_pretty(&settings).unwrap());
+        let mut section = String::new();
+        let mut previous = "";
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(name) = trimmed.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                section = name.to_string();
+            } else if let Some((key, _)) = trimmed.split_once('=').filter(|_| !trimmed.starts_with('#')) {
+                let key = key.trim();
+                let full = if section.is_empty() { key.to_string() } else { format!("{section}.{key}") };
+                assert!(previous.starts_with("# "), "{full} has no line saying what it is");
+            }
+            previous = line;
+        }
+        let back: ServerSettings = toml::from_str(&text).expect("the commented file does not read back");
+        assert_eq!(back.bind_addr, settings.bind_addr);
+        assert_eq!(back.anticheat.max_reach, settings.anticheat.max_reach);
+    }
+
+    #[test]
+    fn an_old_client_s_settings_file_is_not_taken_for_the_server_s() {
+        assert!(is_server_file("bind_addr = \"0.0.0.0:7878\"\ntick_rate_hz = 20.0\n"));
+        assert!(!is_server_file("username = \"pat\"\nrender_distance_chunks = 8\n"));
+        assert!(!is_server_file("this is not toml ["));
     }
 
     #[test]

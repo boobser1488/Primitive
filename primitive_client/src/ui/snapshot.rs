@@ -364,9 +364,6 @@ fn ui_snapshot() {
         belt.put_in_slot(3, Stack::new(BLOCK_COAL, 7));
         vertices.extend(crate::ui::hud::build(
             font,
-            13.0,
-            20.0,
-            16.0,
             0.55,
             false,
             0.42,
@@ -1342,7 +1339,7 @@ fn nav_snapshot() {
         let mut p = Painter::onto(font, Vec::new());
         crate::ui::hud::compass_dial(&mut p, crate::logic::bearing::needle(0.0), 0.0);
         let hint = format!("{}: {}", language.text(Msg::SkyBySun), language.text(Msg::NorthLeft));
-        crate::ui::hud::sky_hint(&mut p, &hint);
+        crate::ui::hud::sky_hint(&mut p, &hint, 1.0);
         let mut vertices = p.into_vertices();
         scale_about(&mut vertices, anchor::TOP(aspect), ui_scale());
         write(&format!("{out}/nav_compass_and_sky{lang}{tag}.png"), &vertices, font);
@@ -2495,9 +2492,6 @@ fn ui_audit_snapshot() {
             // bottom, the gauges' panel about its own corner.
             let gauges = crate::ui::hud::build_into(
                 font,
-                7.0,
-                20.0,
-                12.0,
                 0.2,
                 false,
                 0.4,
@@ -2505,7 +2499,6 @@ fn ui_audit_snapshot() {
                 poorly.body,
                 &pack,
                 Some((refusal, 1.0)),
-                None,
                 &mut crate::ui::hud::Attention::default(),
                 std::time::Instant::now(),
                 aspect,
@@ -2524,7 +2517,7 @@ fn ui_audit_snapshot() {
             crate::ui::hud::sail_gauge(&mut top, 0.7, 0.3, 0.8, false);
             crate::ui::hud::compass_dial(&mut top, crate::logic::bearing::needle(0.4), crate::ui::hud::COMPASS_BESIDE_SAIL);
             let hint = format!("{}: {}", language.text(crate::ui::lang::Msg::SkyByStars), language.text(crate::ui::lang::Msg::NorthBehind));
-            crate::ui::hud::sky_hint(&mut top, &hint);
+            crate::ui::hud::sky_hint(&mut top, &hint, 1.0);
             let mut top = top.into_vertices();
             scale_about(&mut top, anchor::TOP(aspect), ui_scale());
             v.extend(top);

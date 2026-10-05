@@ -58,6 +58,15 @@ pub struct ClientSettings {
     /// server it is exactly the question. See `chat::Chat::show_stamps`.
     #[serde(default)]
     pub chat_timestamps: bool,
+    /// **The text window beside the game, on Windows.** Off by default:
+    /// the program used to be a console program, so every launch opened a
+    /// black window of log lines behind the game, which a player took for
+    /// part of it and closed -- and closing it closed the game. On, it is
+    /// opened (and closed again when switched off) by
+    /// `platform::console::show`. Output sent to a file or a pipe goes
+    /// there whatever this says, which is how a measurement reads it.
+    #[serde(default)]
+    pub console: bool,
     pub vsync: bool,
     pub fov_degrees: f32,
     pub render_distance_chunks: i32,
@@ -1676,6 +1685,7 @@ impl Default for ClientSettings {
             detailed_numbers: false,
             first_person_body: default_first_person_body(),
             chat_timestamps: false,
+            console: false,
             vsync: true,
             fov_degrees: 70.0,
             render_distance_chunks: 6,
