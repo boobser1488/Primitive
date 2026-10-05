@@ -219,12 +219,19 @@ fn a_friend_sees_the_other_player_jump_place_eat_drink_mow_swim_sit_sleep_ride_a
         missed.push("a swim: drawn standing in the water");
     }
     player.stand_at(feet_on(x0, z));
-    player.seconds(0.5);
+    // Out of the water as the server has it, not after half a second: on a
+    // busy machine the server still had the player swimming when the stool
+    // was used, refused the seat to a swimmer, and the friend "never saw a
+    // seat" one run in five.
+    let ashore = player.until(5.0, |s| s.remote.own_state().is_some_and(|own| own.posture == Posture::Standing));
+    assert!(ashore, "the server still has the player swimming on dry land");
 
     // ---- a seat ----
     let seat = (x0 + 2, GROUND + 1, z - 2);
-    player.server().place_block(seat.0, seat.1, seat.2, t::BLOCK_STOOL);
-    player.frames(20);
+    // Built and waited for, not placed and given twenty frames: on a busy
+    // machine the stool had not always reached the client by then, and the
+    // use aimed at nothing.
+    player.build(&[((seat.0, seat.1, seat.2), t::BLOCK_STOOL)]);
     player.look_at(DVec3::new(f64::from(seat.0) + 0.5, f64::from(seat.1) + 0.3, f64::from(seat.2) + 0.5));
     player.use_aimed();
     if !watch(&mut player, &mut friend, 2.0, "the seat", |p| p.posture == Posture::Sitting) {

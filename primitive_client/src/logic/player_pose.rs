@@ -489,10 +489,33 @@ impl Rig {
         let turn = (MAX_TURN_PER_SEC * dt).min(MAX_TURN_PER_FRAME);
         let shift = (16.0 * dt * 3.0).min(3.0);
         let (a, b) = (self.values(), target.values());
-        Rig::from_values(std::array::from_fn(|i| {
+        let mut shown = Rig::from_values(std::array::from_fn(|i| {
             let most = if Rig::is_distance(i) { shift } else { turn };
             a[i] + (b[i] - a[i]).clamp(-most, most)
-        }))
+        }));
+        // **The haft's reach holds between two rigs as well as in each.**
+        // Every target keeps it (`rig`), but each joint is moved toward its
+        // own on its own clock -- and an arm coming out of a stroke over the
+        // head, the shoulder at half a turn, has its wrist a whole radian to
+        // lay forward again while the elbow is already there. For those
+        // frames the arm drawn was past what an arm reaches: "the arm went
+        // 198 degrees round" as a swimmer stood up, and 200 getting into bed.
+        // What it is over by is taken back out of what the arm gained this
+        // frame -- the wrist's, the elbow's, the shoulder's -- so no joint
+        // moves further than a frame allows, and since the last rig drawn was
+        // in reach, what was gained is always enough.
+        let mut over = haft_angle(&shown) - HAFT_REACH;
+        if over > 0.0 {
+            let mut take_back = |value: &mut f32, was: f32| {
+                let back = (*value - was).max(0.0).min(over);
+                *value -= back;
+                over -= back;
+            };
+            take_back(&mut shown.wrist[0], self.wrist[0]);
+            take_back(&mut shown.elbow[0], self.elbow[0]);
+            take_back(&mut shown.shoulder[0][0], self.shoulder[0][0]);
+        }
+        shown
     }
 
     /// The forearm's own angle from straight down, swung forward: the
@@ -1988,6 +2011,28 @@ mod tests {
         let a = rig(&Pose { phase: 0.1, ..Pose::default() });
         let b = rig(&Pose { phase: 0.6, ..Pose::default() });
         assert_eq!(a, b);
+    }
+
+    /// **Getting up out of the water the arm never goes past its reach**,
+    /// on any frame between the stroke and the stand: the rigs drawn
+    /// between are held to the haft's reach as each target is.
+    #[test]
+    fn standing_up_out_of_a_stroke_never_carries_the_arm_past_its_reach() {
+        let frame = 1.0 / 60.0;
+        for age in [0.0f32, 0.3, 0.7, 1.1, 1.4] {
+            let mut animator = Animator::new();
+            let swim = Drive { posture: Posture::Swimming, on_ground: false, outfit: holding(BLOCK_STONE_AXE), pitch: -0.6, ..Drive::default() };
+            for _ in 0..((age + 0.5) / frame) as usize {
+                animator.step(frame, &swim);
+                animator.shown(frame);
+            }
+            let stand = Drive { posture: Posture::Standing, on_ground: true, ..swim };
+            for _ in 0..40 {
+                animator.step(frame, &stand);
+                let shown = animator.shown(frame);
+                assert!(haft_angle(&shown) <= HAFT_REACH + 1e-4, "the arm went {:.0} degrees round", haft_angle(&shown).to_degrees());
+            }
+        }
     }
 
     /// A crouch and a landing keep the feet under the hips: the bend that
