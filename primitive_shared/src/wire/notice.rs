@@ -333,6 +333,13 @@ pub enum Notice {
     /// The horse always had its word (`HorseTakesFood`); this is the sheep's
     /// and the boar's.
     AnimalTamed,
+    // ---- appended: things that stand on a slope (`geometry::standing_level`) ----
+    /// Refused: the two halves of a bed would stand at two heights -- one on
+    /// a lip, one on the whole ground beside it. Said, because the cell that
+    /// is wrong is the one the player is not looking at.
+    BedUneven,
+    /// Refused: the two columns of a drying rack would stand at two heights.
+    RackUneven,
 }
 
 impl Notice {
@@ -510,6 +517,8 @@ impl Notice {
         Notice::CacheGoesInAHole,
         Notice::TooHeavyToMove,
         Notice::AnimalTamed,
+        Notice::BedUneven,
+        Notice::RackUneven,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -644,7 +653,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::AnimalTamed as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::RackUneven as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

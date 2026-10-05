@@ -764,6 +764,10 @@ pub struct Entities {
     /// this table and nothing else of the frame's. Public, because the frame
     /// is what steps it with the keys.
     pub horseback: Option<crate::logic::horseback::Horseback>,
+    /// Felled trees in the air (`tree_fall`): drawn with the rest of what
+    /// moves, and kept here because the frame that steps the entities is the
+    /// frame that has the messages, the chunks and the mesher's word.
+    pub falls: crate::logic::tree_fall::TreeFalls,
 }
 
 impl Entities {
@@ -1755,6 +1759,9 @@ impl Entities {
         item_indices: &mut Vec<u32>,
     ) {
         let now = self.now.unwrap_or_else(Instant::now);
+        // The trees in the air, first: they are the frame's to draw until the
+        // mesh has their logs (`tree_fall`).
+        self.falls.build_into(now, origin, layers, light, vertices, indices);
         // One model's worth of scratch for the whole list, so a floor of
         // dropped barrels does not allocate per barrel per frame.
         let mut model: (Vec<Vertex>, Vec<u32>) = (Vec::new(), Vec::new());

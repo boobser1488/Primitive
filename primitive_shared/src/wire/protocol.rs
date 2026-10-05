@@ -649,7 +649,12 @@ pub type PlayerId = u64;
 /// **65: a layer of snow** (`dig::is_snow_layer`) -- snow lowered from the
 /// top, which a snowfall now lays. A 64 client's `bite` names no such block
 /// and refuses every drift on a winter field as an invented id.
-pub const PROTOCOL_VERSION: u32 = 65;
+///
+/// **66: a tree comes down where it can be seen** -- `ServerMessage::TreeFall`
+/// appended (`fall`), the logs written when they land rather than when the
+/// axe goes through, and `Notice::BedUneven` and `RackUneven` appended. A 65
+/// client handed the fall reads a variant it has never heard of.
+pub const PROTOCOL_VERSION: u32 = 66;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -3565,6 +3570,11 @@ pub enum ServerMessage {
     /// waited for. Sent even when nobody else is near, which is when no
     /// `Snapshot` is.
     YourFigure(PlayerState),
+    /// **A tree is coming down** (`fall::TreeFall`): what fell, which way,
+    /// and the cells its logs will lie in when it lands. Sent as the standing
+    /// tree is cleared; the logs arrive as block changes `fall::FALL_SECONDS`
+    /// later, and the picture in between ends on exactly them. Appended, 66.
+    TreeFall(Box<crate::fall::TreeFall>),
 }
 
 impl ClientMessage {
@@ -3712,6 +3722,7 @@ impl ServerMessage {
                     near_block(&mut change.global_x);
                 }
             }
+            ServerMessage::TreeFall(fall) => fall.move_cells(near_block),
             ServerMessage::Snapshot { states, .. } => {
                 for state in states {
                     near(&mut state.x);

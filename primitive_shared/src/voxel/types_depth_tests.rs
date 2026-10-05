@@ -205,6 +205,11 @@ fn nothing_held_from_below_stands_on_a_top_that_is_not_whole() {
             if is_set_down(id) && set_down_drop(ground).is_some_and(|drop| drop > 0.0) {
                 continue;
             }
+            // ...and a thing that stands on legs, on a lip or a slab at its
+            // real height (`geometry::standing_rest`).
+            if is_standing_model(id) && standing_drop(ground).is_some_and(|drop| drop > 0.0) {
+                continue;
+            }
             if can_grow_on(id, ground) {
                 wrong.push(format!("{} ({id}) on {} ({ground})", block_name(id), block_name(ground)));
             }

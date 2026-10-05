@@ -159,7 +159,7 @@ pub fn build(
     dynamic.entity_indices.clear();
     dynamic.item_vertices.clear();
     dynamic.item_indices.clear();
-    if !entities.is_empty() {
+    if !entities.is_empty() || !entities.falls.is_empty() {
         entities.build_meshes_into(
             render_origin,
             face_layers,
@@ -223,7 +223,13 @@ pub fn build(
     for (cell, block, swing) in chunks.open_lids() {
         let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
         let (sky, block_light) = entities::sampled_light(corner, light);
-        let at = (corner - render_origin.as_dvec3()).as_vec3();
+        // ...on the chest where it stands, a lip's quarter down
+        // (`geometry::standing_rest`), or the lid swings over a box a
+        // quarter under it.
+        let drop = primitive_shared::geometry::standing_rest(block, |dx, dy, dz| {
+            chunks.block_at(cell.0 + dx, cell.1 + dy, cell.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+        });
+        let at = (corner - render_origin.as_dvec3()).as_vec3() - glam::Vec3::new(0.0, drop, 0.0);
         engine::mesh::chest_lid_block(
             [at.x, at.y, at.z],
             block,

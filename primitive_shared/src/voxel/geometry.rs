@@ -173,7 +173,12 @@ pub fn for_each_block_box(
         visit([x + LO, y, z + LO], [x + HI, y + top, z + HI]);
         return;
     }
-    if let Some((min, max)) = block_box(block, bx, by, bz) {
+    if let Some((mut min, mut max)) = block_box(block, bx, by, bz) {
+        // **A thing that stands is walked into where it stands**
+        // (`standing_rest`): on a lip, a quarter down into the lip's cell.
+        let drop = standing_rest(block, &near);
+        min[1] -= drop;
+        max[1] -= drop;
         visit(min, max);
     }
 }
@@ -462,6 +467,69 @@ pub fn set_down_rest(ground: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -
     Some([x - 0.5, -drop, z - 0.5])
 }
 
+/// **How far below the floor of its own cell a thing that stands is drawn,
+/// collided with and aimed at** (`types::is_standing_model`): the drop of
+/// the ground under the cell it was put down in (`types::standing_drop`),
+/// and nought for anything else. `near` is asked by offset from `block`'s
+/// own cell.
+///
+/// **One drop for the whole thing, read under its anchor**: the near bottom
+/// cell of a rack (`types::rack_anchor`) for all four of its cells, the
+/// foot of a bed for its head. Read under each cell, a rack's top row would
+/// ask the rack's own bottom row, which is no floor, and a bed whose head
+/// was dug a quarter lower after it was made would come apart at the seam.
+/// Whether the two columns agree is asked once, where it is put down
+/// (`standing_footing`), and refused there when they do not.
+pub fn standing_rest(block: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> f32 {
+    if !crate::types::is_standing_model(block) {
+        return 0.0;
+    }
+    let (ax, ay, az) = standing_anchor(block);
+    crate::types::standing_drop(near(ax, ay - 1, az)).unwrap_or(0.0)
+}
+
+/// Where the cell a standing thing was put down in is, as an offset from
+/// `block`'s own: the near bottom of a rack, the foot of a bed, and the cell
+/// itself for everything one cell big.
+pub fn standing_anchor(block: BlockId) -> (i32, i32, i32) {
+    if crate::rack::is_rack(block) {
+        return crate::types::rack_anchor((0, 0, 0), block);
+    }
+    if crate::types::is_bed_head(block) {
+        if let Some((foot, _)) = crate::types::bed_partner((0, 0, 0), block) {
+            return foot;
+        }
+    }
+    (0, 0, 0)
+}
+
+/// **Do the columns of a thing that stands all stand at one height?** Asked
+/// where a bed or a rack is put down, of its ground-row cells (a bed's two,
+/// a rack's near and far bottom); `ground` answers the block at a cell.
+/// Whether each column has a top at all is `types::can_grow_on`'s question,
+/// asked of each cell before this one.
+///
+/// **Refused rather than levelled**, for a bed half on a lip and half on the
+/// turf beside it: drawn at the lip's drop its foot is a quarter into the
+/// turf, and at the turf's its head stands a quarter over the lip -- the
+/// floating this exists to remove, at one end instead of both. A quarter is
+/// the least two tops can differ by (`dig::SLICES`), so "too much" is any.
+/// The player is told why (`Notice::BedUneven`, `Notice::RackUneven`), and
+/// turning it along the slope is the answer.
+pub fn standing_level(cells: impl IntoIterator<Item = (i32, i32, i32)>, ground: impl Fn(i32, i32, i32) -> BlockId) -> bool {
+    let mut first: Option<f32> = None;
+    for (x, y, z) in cells {
+        // Against a wall with nothing under it stands at nought, as it is
+        // drawn (`standing_rest`).
+        let here = crate::types::standing_drop(ground(x, y - 1, z)).unwrap_or(0.0);
+        match first {
+            Some(drop) if (drop - here).abs() > 1e-4 => return false,
+            _ => first = Some(here),
+        }
+    }
+    true
+}
+
 /// `block_box_for_aim`, for a caller that can see the world round the block.
 ///
 /// **A leaning palm is aimed at where it leans.** One box round the cell's
@@ -548,6 +616,15 @@ pub fn block_box_for_aim_near(
     if crate::types::is_flat(block) || crate::types::is_cross(block) {
         let under = if crate::types::is_plant_top(block) { near(0, -2, 0) } else { crate::types::BLOCK_AIR };
         let drop = crate::types::stand_drop(block, near(0, -1, 0), under);
+        let (mut min, mut max) = block_box_for_aim(block, bx, by, bz, include_liquid)?;
+        min[1] -= drop;
+        max[1] -= drop;
+        return Some((min, max));
+    }
+    // ...and a thing that stands, on a lip or a slab (`standing_rest`): a ray
+    // at a rack's legs went through to the turf the legs stood on.
+    if crate::types::is_standing_model(block) {
+        let drop = standing_rest(block, &near);
         let (mut min, mut max) = block_box_for_aim(block, bx, by, bz, include_liquid)?;
         min[1] -= drop;
         max[1] -= drop;

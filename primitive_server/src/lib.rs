@@ -198,6 +198,9 @@ pub struct Context {
     /// tick and once per block edit, so contention is a non-issue and a
     /// lock-free structure would be complexity for nothing.
     pub falling: std::sync::Mutex<falling::FallingBlocks>,
+    /// Trees on their way down: cleared from the stump, their logs not yet
+    /// written (`land_trees`). See `fall` in the shared crate.
+    pub tree_falls: std::sync::Mutex<Vec<TreeComingDown>>,
     /// Every other cell-watching mechanic, stepped on the same tick and
     /// broadcast through the same path.
     ///
@@ -2317,6 +2320,7 @@ fn build_context_keyed(
         metrics: Arc::new(Metrics::default()),
         world: Arc::clone(&world),
         falling: std::sync::Mutex::new(falling::FallingBlocks::new()),
+        tree_falls: std::sync::Mutex::new(Vec::new()),
         mechanics: std::sync::Mutex::new({
             let mut mechanics = simulation::Mechanics::new();
             // Water, which is the second mechanic written to this shape
@@ -2703,6 +2707,11 @@ async fn tick_loop(ctx: Arc<Context>) {
         // ...and the owner's rules that asked for every tick, which no
         // plugin may (see above). Nothing is held here; see `game::rules`.
         game::rules::tick(&ctx);
+
+        // --- felled trees landing ---
+        // On the tick their fall is over (`fall::landing_ticks`): the logs a
+        // client has been drawing in the air are written where they came down.
+        land_trees(&ctx, tick);
 
         // --- falling blocks ---
         // Every tick, with the real timestep: falling blocks are
@@ -5520,6 +5529,8 @@ async fn shutdown(ctx: &Arc<Context>, world_dir: Option<PathBuf>) {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
+    // A tree still in the air lands before the world is saved.
+    land_trees(ctx, u64::MAX);
     if let Some(dir) = world_dir {
         for line in save_everything(ctx, &dir) {
             if ctx.options.logging {
@@ -13235,11 +13246,21 @@ pub(crate) fn fell_tree(
     ) {
         return 0;
     }
-    // **Before the world changes**, because being under a tree is a
-    // fact about where the trunk is *going* rather than about what the
-    // cells hold afterwards -- and because a player killed by it drops
-    // their pack, which is an edit of its own.
-    crush_anyone_under(ctx, &plan.laid);
+    // **Crushing is when it lands** (`land_trees`), not when the axe goes
+    // through: the trunk is in the air for `fall::FALL_SECONDS`, and the
+    // player under it is the one standing where it comes down.
+
+    // The picture of the fall (`fall::TreeFall`): the logs where they will
+    // lie, and everything else that came down where it stood. The cells the
+    // laid logs stood in are drawn by those logs.
+    let mut fall = primitive_shared::fall::TreeFall {
+        stump,
+        toward: (plan.toward.0 as i8, plan.toward.1 as i8),
+        drop: plan.drop as i8,
+        laid: plan.laid.clone(),
+        falling: Vec::new(),
+    };
+    let stood: std::collections::HashSet<(i32, i32, i32)> = fall.stood_cells().collect();
 
     let mut changes: Vec<BlockChange> = Vec::new();
     // **A tree that comes down shakes its apples loose**, onto the ground
@@ -13258,6 +13279,11 @@ pub(crate) fn fell_tree(
     // own hole, which is a cell the clearing pass may also have touched.
     for (x, y, z) in plan.cleared {
         let was = ctx.world.cached_block(x, y, z);
+        if let Some(block) = was.filter(|&b| !primitive_shared::types::is_air(b) && !primitive_shared::types::is_liquid(b)) {
+            if !stood.contains(&(x, y, z)) {
+                fall.falling.push(((x, y, z), block));
+            }
+        }
         // **A snag felled out of its pool leaves the pool**, the way cutting
         // one piece of it does (`types::block_residue`): its drowned pieces
         // are the water they stood in, and air there was a hole in the swamp.
@@ -13297,15 +13323,18 @@ pub(crate) fn fell_tree(
             block_id: left,
         });
     }
-    for ((x, y, z), block) in plan.laid {
-        if !ctx.world.set_block(x, y, z, block) {
-            continue;
-        }
-        changes.push(BlockChange {
-            global_x: x,
-            global_y: y,
-            global_z: z,
-            block_id: block,
+    // **The logs are written when they land** (`land_trees`), on the tick the
+    // picture of the fall has them down -- not now, while every client is
+    // still drawing them in the air.
+    let laid_count = plan.laid.len() as u32;
+    if !plan.laid.is_empty() {
+        let due = ctx.clock.tick() + primitive_shared::fall::landing_ticks(ctx.settings.tick_rate_hz);
+        ctx.tree_falls.lock().unwrap_or_else(|e| e.into_inner()).push(TreeComingDown {
+            due,
+            stump,
+            laid: plan.laid,
+            packed: plan.packed,
+            wood: plan.wood,
         });
     }
     // **What hung under the crown comes down with it**: a bine of hop or the
@@ -13410,9 +13439,106 @@ pub(crate) fn fell_tree(
         }
     }
 
-    let count = changes.len() as u32;
+    let count = changes.len() as u32 + laid_count;
+    // Told before the cells it clears, so a client has the falling trunk in
+    // hand on the frame the standing one goes.
+    if !fall.laid.is_empty() || !fall.falling.is_empty() {
+        ctx.registry.broadcast(ServerMessage::TreeFall(Box::new(fall)));
+    }
     broadcast_changes(ctx, changes);
     count
+}
+
+/// A felled tree on its way down: its logs and where they go, written when
+/// the tick comes (`land_trees`).
+pub struct TreeComingDown {
+    /// The server tick it lands on.
+    due: u64,
+    stump: (i32, i32, i32),
+    laid: Vec<((i32, i32, i32), primitive_shared::types::BlockId)>,
+    packed: Vec<((i32, i32, i32), primitive_shared::types::BlockId)>,
+    wood: primitive_shared::types::BlockId,
+}
+
+/// **The trees whose fall is over by `tick` land**: their logs written where
+/// the picture of the fall ends (`fall::TreeFall::laid_pose`), the lips under
+/// them packed, and whoever is standing there crushed.
+///
+/// **A cell taken while the trunk was in the air keeps what took it** -- a
+/// block put down in the lane -- and that log is dropped at the stump as
+/// timber, as a log with no room always was: a tree that wrote itself over a
+/// wall built in the second it fell would be a way to delete walls. What is
+/// there is asked again here rather than trusted from the plan, for the same
+/// reason.
+///
+/// `u64::MAX` lands every tree still falling, which is what the shutdown does
+/// before it saves: a world closed in the second a tree was coming down must
+/// not lose the tree.
+pub(crate) fn land_trees(ctx: &Arc<Context>, tick: u64) {
+    let landing: Vec<TreeComingDown> = {
+        let mut falls = ctx.tree_falls.lock().unwrap_or_else(|e| e.into_inner());
+        if falls.is_empty() {
+            return;
+        }
+        let (due, waiting): (Vec<_>, Vec<_>) = falls.drain(..).partition(|fall| fall.due <= tick);
+        *falls = waiting;
+        due
+    };
+    for fall in landing {
+        crush_anyone_under(ctx, &fall.laid);
+        let mut changes: Vec<BlockChange> = Vec::new();
+        let mut spare = 0u32;
+        let mut written: Vec<(i32, i32, i32)> = Vec::new();
+        for &((x, y, z), block) in &fall.laid {
+            let free = ctx.world.cached_block(x, y, z).is_some_and(|here| {
+                matches!(primitive_shared::types::layer_placement(here, block), Some(primitive_shared::types::Placement::Fresh))
+            });
+            if !free || !ctx.world.set_block(x, y, z, block) {
+                spare += 1;
+                continue;
+            }
+            written.push((x, y, z));
+            changes.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: block });
+        }
+        for &((x, y, z), _) in &fall.packed {
+            // Only under a log that was written, and only a lip still: what is
+            // there now is asked, not what the plan saw.
+            if !written.contains(&(x, y + 1, z)) {
+                continue;
+            }
+            let lying = primitive_shared::types::oriented(fall.wood, primitive_shared::types::Axis::X);
+            let Some(packed) =
+                ctx.world.cached_block(x, y, z).and_then(|ground| primitive_shared::types::packs_a_lip(lying, ground))
+            else {
+                continue;
+            };
+            if ctx.world.set_block(x, y, z, packed) {
+                changes.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: packed });
+            }
+        }
+        {
+            let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+            for change in &changes {
+                sim.on_block_changed(change.global_x, change.global_y, change.global_z);
+            }
+        }
+        for change in &changes {
+            notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+        }
+        ctx.metrics.block_edits.fetch_add(changes.len() as u64, Ordering::Relaxed);
+        if spare > 0 {
+            let at = (fall.stump.0 as f32 + 0.5, fall.stump.1 as f32 + 0.5, fall.stump.2 as f32 + 0.5);
+            ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(
+                primitive_shared::wood::green(fall.wood),
+                spare,
+                primitive_shared::geometry::wide(at),
+                (0.0, 0.0, 0.0),
+                None,
+                Instant::now(),
+            );
+        }
+        broadcast_changes(ctx, changes);
+    }
 }
 
 /// Brings down a palm's crown that the cell just emptied at `broken` was
@@ -17367,6 +17493,16 @@ fn bed_cells(ctx: &Arc<Context>, key: (i32, i32, i32)) -> Vec<(i32, i32, i32)> {
 /// body can lie on is laid the way the player was facing, turned to the
 /// nearest side, because a body lying across a diagonal of its cell would
 /// hang out of two corners.
+/// How far a thing that stands at `cell` is lowered onto the lip under it
+/// (`geometry::standing_rest`), read off the world: the seat and the
+/// mattress go down with the stool and the bed, or a sitter sits a quarter
+/// over the seat drawn under them.
+fn standing_rest_at(ctx: &Arc<Context>, cell: (i32, i32, i32), block: primitive_shared::types::BlockId) -> f32 {
+    primitive_shared::geometry::standing_rest(block, |dx, dy, dz| {
+        ctx.world.cached_block(cell.0 + dx, cell.1 + dy, cell.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+    })
+}
+
 fn lying_place(
     ctx: &Arc<Context>,
     cells: &[(i32, i32, i32)],
@@ -17387,7 +17523,8 @@ fn lying_place(
     } else {
         primitive_shared::types::collision_height(block)
     };
-    let place = (sx / count, key.1 as f32 + lies_on, sz / count);
+    // ...on a bed that stands on a lip, a quarter lower (`geometry::standing_rest`).
+    let place = (sx / count, key.1 as f32 + lies_on - standing_rest_at(ctx, key, block), sz / count);
     let yaw = if let [head, foot] = cells {
         ((head.2 - foot.2) as f32).atan2((head.0 - foot.0) as f32)
     } else if primitive_shared::types::is_bed(block) {
@@ -17447,7 +17584,7 @@ fn sit_down(
     });
     let seat = (
         at.0 as f32 + 0.5 + back_x,
-        at.1 as f32 + primitive_shared::types::collision_height(block),
+        at.1 as f32 + primitive_shared::types::collision_height(block) - standing_rest_at(ctx, at, block),
         at.2 as f32 + 0.5 + back_z,
     );
     let (already, asleep, looking) = {

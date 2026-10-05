@@ -3450,7 +3450,14 @@ fn nothing_is_put_or_set_down_over_the_air_of_a_partial_top() {
             // ...except a thing set down, which has no foot to hang and lies
             // on any level top at its height (`types::set_down_drop`): the
             // slab, the tread, the floor dug down and the heap. Not the fire.
-            let whole = ground == t::BLOCK_STONE || (set_down && t::set_down_drop(ground).is_some());
+            // And a thing on legs -- the chair, the barrel -- stands on any
+            // level top a cell across, drawn and collided at its height
+            // (`types::standing_drop`): the slab, the dug floor, the heap, but
+            // not the tread, where two legs would be in the riser. It was
+            // refused on every lip of a hillside once.
+            let whole = ground == t::BLOCK_STONE
+                || (set_down && t::set_down_drop(ground).is_some())
+                || (t::is_standing_model(thing) && t::standing_drop(ground).is_some());
             let went = there.is_some_and(|b| !t::is_air(b));
             assert_eq!(
                 went,

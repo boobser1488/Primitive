@@ -162,6 +162,10 @@ mod ground_tests;
 // typing the other's name. See `door_tests`.
 #[cfg(test)]
 mod door_tests;
+// Things put down on a slope's lips, and a tree felled down one. See
+// `slope_tests`.
+#[cfg(test)]
+mod slope_tests;
 // Two players and what each sees of the other's body: a dig, a run, a bow.
 // See `player_anim_tests`.
 #[cfg(test)]
@@ -339,6 +343,9 @@ pub struct Scenario {
     /// The horse this client is riding, ahead of the server: the frame's own
     /// `Entities::horseback`, stepped by `step_body` the way `run` steps it.
     pub horseback: Option<crate::logic::horseback::Horseback>,
+    /// Felled trees in the air, as the game keeps them (`tree_fall`), on the
+    /// scenario's own clock.
+    pub falls: crate::logic::tree_fall::TreeFalls,
     /// The latest snapshot of every entity the server has sent, by id.
     pub entities: HashMap<primitive_shared::protocol::EntityId, primitive_shared::protocol::EntityState>,
     /// **What the last snapshot held, and nothing older**: what a picture
@@ -634,6 +641,7 @@ impl Scenario {
             grace: None,
             jump_edge: false,
             horseback: None,
+            falls: Default::default(),
             entities: HashMap::new(),
             in_view: Vec::new(),
         };
@@ -1338,6 +1346,14 @@ impl Scenario {
 
     /// The arms of `drain_network` a scenario reads. See the module note.
     fn drain(&mut self) {
+        // The logs of a tree whose fall is over, as `drain_network` writes
+        // them. A scenario's picture is meshed when it is taken, so the mesh
+        // that draws them is on screen from the moment they are written.
+        for change in self.falls.release(self.now()) {
+            self.apply(change);
+            self.falls.note_written(&change, 0);
+        }
+        let _ = self.falls.step(self.now(), |_| Some(0));
         while let Ok(incoming) = self.net.to_game.try_recv() {
             // Moved to the copies beside the player as `drain_network` moves
             // them (`primitive_shared::wrap`): a scenario that walks over the
@@ -1356,10 +1372,24 @@ impl Scenario {
                 }
             };
             match &message {
-                ServerMessage::BlockUpdate(change) => self.apply(*change),
+                ServerMessage::TreeFall(fall) => {
+                    let world = primitive_shared::worldgen::WorldGen::new(self.welcome.world_seed);
+                    self.falls.start((**fall).clone(), self.now(), |block, cell| {
+                        crate::engine::mesh::tint_in_the_world(&world, block, cell)
+                    });
+                }
+                ServerMessage::BlockUpdate(change) => {
+                    if !self.falls.hold(change, self.now()) {
+                        self.apply(*change);
+                        self.falls.note_written(change, 0);
+                    }
+                }
                 ServerMessage::BlockUpdates(changes) => {
                     for change in changes.clone() {
-                        self.apply(change);
+                        if !self.falls.hold(&change, self.now()) {
+                            self.apply(change);
+                            self.falls.note_written(&change, 0);
+                        }
                     }
                 }
                 ServerMessage::PositionCorrection { x, y, z, reason } => {

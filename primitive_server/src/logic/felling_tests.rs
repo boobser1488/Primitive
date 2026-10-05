@@ -728,30 +728,33 @@ fn a_birch_lands_as_birch_and_an_oak_as_oak() {
 
 #[test]
 fn a_tree_that_cannot_fall_still_gives_its_wood() {
-    // Walled in on all four sides. Nothing can be laid down, so
-    // everything comes back as loose timber -- a tree that fell into
-    // a wall and gave you nothing would be a tree nobody cuts twice.
+    // Walled in on all four sides, three high: the turned tree can neither
+    // lie down nor be lifted over the wall (`topple`), so it breaks up and
+    // everything comes back as loose timber -- a tree that fell into a wall
+    // and gave you nothing would be a tree nobody cuts twice.
+    let mut world = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
+    for &(dx, dz) in &DIRECTIONS {
+        for y in 21..=23 {
+            world = world.put((dx, y, dz), BLOCK_STONE);
+        }
+    }
+    let plan = cut(&world, 0, 0);
+    assert_eq!(plan.laid, Vec::new(), "it laid a log through a wall");
+    assert_eq!(plan.spare, felled_length(5) as u32, "a walled-in tree did not give back every log");
+}
+
+#[test]
+fn a_felled_tree_falls_over_a_low_wall_and_rests_on_it() {
+    // One stone high round the stump: the turned trunk clears it and lies on
+    // it, as a trunk across a garden wall does.
     let mut world = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
     for &(dx, dz) in &DIRECTIONS {
         world = world.put((dx, 21, dz), BLOCK_STONE);
     }
     let plan = cut(&world, 0, 0);
-    // One log lands: the butt, straight down into the hole the cut
-    // left. A tree hemmed in on every side drops where it stood,
-    // which is both what happens and what keeps the stump reading as
-    // the place the tree came from.
-    assert_eq!(
-        plan.laid,
-        // Along Z: with nowhere to go, every direction scores the
-        // same and the fixed order decides, which is north.
-        vec![((0, 21, 0), oriented(BLOCK_LOG, Axis::Z))],
-        "it laid a log through a wall"
-    );
-    // ...and everything else comes back as loose timber. A tree that
-    // fell into a wall and gave you nothing would be a tree nobody
-    // cuts twice.
-    assert!(plan.spare > 0, "a walled-in tree gave nothing back");
-    assert_eq!(plan.spare + 1, felled_length(5) as u32);
+    assert_eq!(plan.laid.len(), 5, "the trunk did not come down whole: {:?}", plan.laid);
+    assert!(plan.laid.iter().all(|&((_, y, _), _)| y == 22), "it did not lie on the wall: {:?}", plan.laid);
+    assert_eq!(plan.spare, 0);
 }
 
 #[test]
@@ -935,17 +938,16 @@ fn a_leaning_palm_falls_the_way_it_leans_wherever_the_feller_stands() {
                 assert_eq!(direction_of(&plan, (0, 0)), lean, "{name} fell the wrong way");
                 for &((lx, ly, lz), _) in &plan.laid {
                     assert!(lx * lean.0 + lz * lean.1 >= 0, "{name} laid a log behind its stump at {:?}", (lx, ly, lz));
-                    // **On the sand, not over it**: the lane of a leaning
-                    // palm is the beach falling away, and a trunk laid at
-                    // the stump's height there hangs a block in the air.
-                    let under = beach.look()(lx, ly - 1, lz);
-                    let laid_under = plan.laid.iter().any(|&(c, _)| c == (lx, ly - 1, lz));
-                    assert!(
-                        laid_under || under.is_some_and(|b| !is_air(b)),
-                        "{name} left the log at {:?} hanging over the beach",
-                        (lx, ly, lz)
-                    );
                 }
+                // **Resting on the sand**: the palm comes down as the rigid
+                // trunk that stood (`topple`), on its highest support and
+                // out over the beach falling away from it -- it was laid a
+                // log at a time down the slope once, a stair the trunk never
+                // was. Something of it is on the sand.
+                let resting = plan.laid.iter().any(|&((lx, ly, lz), _)| {
+                    beach.look()(lx, ly - 1, lz).is_some_and(|b| !is_air(b))
+                });
+                assert!(resting, "{name} was left in the air: {:?}", plan.laid);
                 assert_eq!(
                     plan.laid.len() as u32 + plan.spare,
                     felled_length(plan.cleared.iter().filter(|&&c| beach.look()(c.0, c.1, c.2).is_some_and(is_branch)).count() as i32) as u32,
@@ -1270,7 +1272,9 @@ fn an_old_tree_stands_until_the_last_foot_of_its_bole_is_cut_and_then_comes_down
         4 * 9 + 3,
         "a bole of four nine-log columns and a limb of three gave back another number"
     );
-    assert!(plan.laid.len() <= 9, "the bole was laid out longer than it stood");
+    // Laid as the bole it was, turned over whole: the four columns and the
+    // limb, a beam two logs by two, not a lane of nine and the rest spare.
+    assert_eq!(plan.laid.len(), 4 * 9 + 3, "the bole did not come down whole: {} laid", plan.laid.len());
 }
 
 #[test]
@@ -1282,4 +1286,75 @@ fn two_trees_rooted_side_by_side_are_not_a_bole() {
     let plan = cut(&world, 0, 0);
     assert!(plan.cleared.contains(&(0, 26, 0)), "a tree beside another did not fall");
     assert!(!plan.cleared.contains(&(1, 26, 0)), "felling one tree of a pair took the other");
+}
+
+/// A tree at the top of a hillside: lips down to a field a block lower to
+/// the east (`worldgen::lips`), and stones on its other three sides.
+fn on_a_terrace_edge() -> Wood {
+    let g = 20;
+    let mut world = Wood::new(g).tree(0, 0, 6);
+    for z in -3..=3 {
+        for (x, quarters) in [(1, 3u8), (2, 2), (3, 1)] {
+            world = world.put((x, g, z), primitive_shared::dig::lowered(primitive_shared::types::BLOCK_GRASS, quarters));
+        }
+        for x in 4..=10 {
+            world = world.put((x, g, z), BLOCK_AIR);
+        }
+    }
+    world.put((-1, g + 1, 0), BLOCK_STONE).put((0, g + 1, -1), BLOCK_STONE).put((0, g + 1, 1), BLOCK_STONE)
+}
+
+#[test]
+fn a_tree_felled_down_a_hillside_lies_whole_on_its_highest_ground_with_the_lips_under_it_packed() {
+    let world = on_a_terrace_edge();
+    let plan = cut(&world, 0, 0);
+    assert_eq!(plan.toward, (1, 0));
+    let laid: Vec<(i32, i32, i32)> = plan.laid.iter().map(|&(cell, _)| cell).collect();
+    // Five logs over the cut (`Wood::tree` counts the cut log in its six),
+    // turned over whole and dropped a cell onto the lips: a rigid trunk rests
+    // on its highest ground and reaches out over the step past it.
+    assert_eq!(laid, vec![(1, 21, 0), (2, 21, 0), (3, 21, 0), (4, 21, 0), (5, 21, 0)]);
+    assert_eq!(plan.drop, -1);
+    // The three lips under the first three logs are packed whole, and only those.
+    let packed: Vec<(i32, i32, i32)> = plan.packed.iter().map(|&(cell, _)| cell).collect();
+    assert_eq!(packed, vec![(1, 20, 0), (2, 20, 0), (3, 20, 0)]);
+    for &(_, whole) in &plan.packed {
+        assert!(primitive_shared::types::has_full_top(whole), "a lip was packed into {}", primitive_shared::types::block_name(whole));
+    }
+}
+
+#[test]
+fn a_felled_tree_comes_to_rest_on_a_lip_in_its_lane_and_packs_it() {
+    // A lip at the stump's height in the lane: the turned trunk meets it
+    // before the ground and rests on it, and the lip under the log is packed.
+    let g = 20;
+    let mut world = Wood::new(g).tree(0, 0, 4).put((-1, g + 1, 0), BLOCK_STONE).put((0, g + 1, -1), BLOCK_STONE).put((0, g + 1, 1), BLOCK_STONE);
+    world = world.put((2, g + 1, 0), primitive_shared::dig::lowered(primitive_shared::types::BLOCK_GRASS, 1));
+    let plan = cut(&world, 0, 0);
+    let laid: Vec<(i32, i32, i32)> = plan.laid.iter().map(|&(cell, _)| cell).collect();
+    assert_eq!(laid, vec![(1, 22, 0), (2, 22, 0), (3, 22, 0)], "the trunk went through the lip or past it");
+    assert!(plan.packed.iter().any(|&(cell, _)| cell == (2, 21, 0)), "the lip under the log was not packed");
+}
+
+/// **The picture of the fall ends on the cells the server lays**, worked out
+/// from the plan the way `lib::fell_tree` sends it: every laid log's last pose
+/// is its own cell, unturned, and it starts in the trunk the axe cut.
+#[test]
+fn the_fall_a_client_draws_ends_on_exactly_the_logs_the_plan_lays() {
+    let world = on_a_terrace_edge();
+    let plan = cut(&world, 0, 0);
+    let fall = primitive_shared::fall::TreeFall {
+        stump: (0, 21, 0),
+        toward: (plan.toward.0 as i8, plan.toward.1 as i8),
+        drop: plan.drop as i8,
+        laid: plan.laid.clone(),
+        falling: Vec::new(),
+    };
+    for &(cell, _) in &plan.laid {
+        let pose = fall.laid_pose(cell, primitive_shared::fall::FALL_SECONDS);
+        assert_eq!(pose.rotation, primitive_shared::fall::IDENTITY);
+        assert_eq!(pose.centre, [f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.5, f64::from(cell.2) + 0.5]);
+        let stood = fall.stood_at(cell);
+        assert!(plan.cleared.contains(&stood), "the log at {cell:?} is drawn falling from {stood:?}, which was not the trunk");
+    }
 }

@@ -7762,6 +7762,122 @@ pub fn set_down_drop(ground: BlockId) -> Option<f32> {
     matches!(block_kind(ground), BLOCK_TILE_SLAB | BLOCK_THATCH_SLAB | BLOCK_BRANCH_SLAB).then(|| 1.0 - block_height(ground))
 }
 
+/// **A thing that stands on legs or a foot of its own**: a bed, a table, a
+/// chair, a stool, a chest, a workshop, the anvil, the stall, the sawhorse,
+/// the honing stone, a drying rack and a hide frame, a barrel and a jug.
+/// What is drawn, collided with and aimed at on the real top of the ground
+/// under it ([`standing_drop`], `geometry::standing_rest`).
+///
+/// **A rack and a bed used to hang a quarter of a block over every lip**
+/// ("сушилки, кровати и прочие 3D-модели нельзя нормально ставить на плавные
+/// переходы"): `can_grow_on` let them onto a turf lip, which is most of the
+/// ground on any slope, and the mesher drew them from their own cell's floor
+/// -- legs in the air over the grass. On a lip of sand or earth they were
+/// refused outright, which on a hillside is nearly everywhere.
+///
+/// Not the lean-to, which asks a whole floor under all nine cells of its
+/// ground row and is a hut, not a thing on legs; not a door, a torch or a
+/// fire, each of which is a decision of its own (see `set_down_drop`).
+#[inline]
+pub fn is_standing_model(id: BlockId) -> bool {
+    matches!(
+        block_kind(id),
+        BLOCK_BED
+            | BLOCK_STRAW_BED
+            | BLOCK_STOOL
+            | BLOCK_TABLE
+            | BLOCK_CHAIR
+            | BLOCK_CHEST
+            | BLOCK_ANVIL
+            | BLOCK_STALL
+            | BLOCK_SAWHORSE
+            | BLOCK_HONING_STONE
+            | BLOCK_DRYING_RACK
+            | BLOCK_HIDE_FRAME
+            | BLOCK_JUG
+    ) || is_barrel(id)
+        || crate::crafting::Station::of_workshop(id).is_some()
+}
+
+/// **How far below the floor of its own cell a thing that stands
+/// ([`is_standing_model`]) on `ground` is drawn, collided with and aimed
+/// at**, or `None` where there is no level top the width of its cell for its
+/// feet: a whole top at nought, a lip or a floor dug down at the bite's
+/// height (`coating_rests_at`), a slab at its half.
+///
+/// [`set_down_drop`] without the step. A knife goes onto a step's tread,
+/// which is half a cell; a table is a cell across and would stand with two
+/// legs on the tread and two in the riser.
+///
+/// Rejected: **sitting it down a whole block into the lip's cell**, as a
+/// placed block is sat on one (`packs_a_lip`). A rack is four cells and a bed
+/// two, and a model a cell lower than the cell it is in is a model the
+/// world's every question about it -- what is here, what holds it up, whose
+/// is it -- answers about the wrong cell. Lowered by the lip's quarter, it is
+/// still in its own cell to everything but the eye and the body.
+#[inline]
+pub fn standing_drop(ground: BlockId) -> Option<f32> {
+    if is_step(ground) {
+        return None;
+    }
+    set_down_drop(ground)
+}
+
+/// **The ground a block put down onto it is laid over** -- a lip or a floor
+/// dug down from the top, or a layer of snow -- made whole again, or `None`
+/// where `ground` is not lowered or `placed` is not a block that covers the
+/// floor of its cell.
+///
+/// "ставить блоки на плавные переходы можно, но будет искажение рендера и
+/// блок левитирует": a stone put on a lip stood on its own cell's floor a
+/// quarter of a block over the turf, a gap of daylight under it, and the
+/// lip's top -- hidden by the stone over it -- left a hole in the picture.
+///
+/// **The lip is packed whole under it**, and the block goes where it was
+/// aimed. Weighed:
+///
+/// * *The block takes the lip's cell*, the lip gone. The player aimed at the
+///   top of the lip and the stone landed a cell lower than the face they
+///   clicked, and a wall built up a slope stepped down under every lip.
+/// * *The block sits down by the lip's drop.* Then a block is not on the
+///   grid, and every rule that reads a cell -- the collider, the light, the
+///   water, the next block put on it -- would need to learn a block that is
+///   not where its cell is.
+/// * **Packing the lip** keeps both: the stone is where it was aimed and on
+///   the grid, and the turf under it is a whole block of turf. It costs no
+///   earth: a lip dug out gives the whole block's drop on its last bite
+///   (`dig::next_bite`), so the soil a lip "lacks" was never a thing a spade
+///   could take out of it.
+///
+/// Only for a block that covers its cell's floor ([`covers_its_floor`]): a
+/// tuft, a knife, a torch or a thing on legs lies on the lip where it is,
+/// at the lip's height (`stand_drop`, `standing_drop`).
+#[inline]
+pub fn packs_a_lip(placed: BlockId, ground: BlockId) -> Option<BlockId> {
+    if !covers_its_floor(placed) || has_full_top(ground) {
+        return None;
+    }
+    let lowered = coating_rests_at(ground).is_some_and(|top| top < 1.0);
+    lowered.then(|| crate::dig::whole(ground))
+}
+
+/// Does `block` stand on the whole floor of its cell -- a cube, a slab, a
+/// step, a log -- so that whatever is under it is covered edge to edge?
+/// What [`packs_a_lip`] asks, so that a thing on legs, a plant or a door is
+/// never made the reason the ground under it changes.
+#[inline]
+pub fn covers_its_floor(block: BlockId) -> bool {
+    if is_air(block) || is_liquid(block) || is_cross(block) || is_flat(block) || is_standing_model(block) {
+        return false;
+    }
+    if is_step(block) {
+        return true;
+    }
+    crate::geometry::block_box(block, 0, 0, 0).is_some_and(|(min, max)| {
+        min[1] <= 0.0 && min[0] <= 0.0 && min[2] <= 0.0 && max[0] >= 1.0 && max[2] >= 1.0
+    })
+}
+
 /// **How far below the floor of its own cell anything that stands on the
 /// block under it is drawn, aimed at and cracked**: a flat thing by
 /// [`rest_drop`], and a plant -- a tuft, a flower, a sapling, a mushroom,
@@ -9506,6 +9622,13 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         // was always allowed: a thing put against a wall with nothing
         // under it, which is plainly where somebody put it -- it is the
         // half-supported one that reads as the world being wrong.
+        //
+        // **...but a lip, a floor dug down and a slab are whole tops a
+        // quarter or a half lower**, and a thing on legs stands on them at
+        // that height (`standing_drop`, `geometry::standing_rest`): a rack
+        // or a bed refused on every sand and earth lip of a hillside, and
+        // let onto a turf lip only to hang a quarter over it.
+        _ if is_standing_model(plant) => standing_drop(whole).is_some() || !is_collidable(ground),
         _ => full_floor || !is_collidable(ground),
     }
 }

@@ -2862,6 +2862,7 @@ fn run(
                         &mut journal,
                         &mut fishing_float,
                         &mut arms,
+                        &worldgen,
                     );
 
                     // The owner's client hook and whatever anything asked
@@ -3963,7 +3964,14 @@ fn run(
                         riding.is_aboard(),
                         last_rebuild,
                         now,
-                    ) | chunks.take_lid_handover();
+                    ) | chunks.take_lid_handover()
+                        // ...and every frame a felled tree is in the air, and
+                        // the one its picture hands over to the mesh on
+                        // (`tree_fall`): a trunk drawn at the rebuild clock's
+                        // thirty a second tips in steps, and a picture let go
+                        // on a frame that was not rebuilt stays a frame too
+                        // long over the logs that replaced it.
+                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos));
                     // How long the moving geometry has stood as it is. What a
                     // chest's lid swings by on the frame it is rebuilt: it is
                     // drawn on this clock, so it moves on this clock, and the
@@ -5714,6 +5722,25 @@ fn try_place_block(
             return None;
         }
     }
+    // ...and a bed's two halves, or a rack's two columns, at one height
+    // (`geometry::standing_level`): the server's refusal, said here without
+    // the round trip.
+    let ground = |x: i32, y: i32, z: i32| chunks.block_at(x, y, z).unwrap_or(BLOCK_AIR);
+    if let Some((head_at, _)) = primitive_shared::types::bed_partner(target, block_id) {
+        if !primitive_shared::geometry::standing_level([target, head_at], ground) {
+            return Some(ui::lang::Msg::Notice(primitive_shared::notice::Notice::BedUneven));
+        }
+    }
+    if primitive_shared::rack::is_rack(block_id) {
+        let feet = primitive_shared::types::rack_partners(target, block_id)
+            .into_iter()
+            .map(|(cell, _)| cell)
+            .filter(|cell| cell.1 == target.1)
+            .chain(std::iter::once(target));
+        if !primitive_shared::geometry::standing_level(feet, ground) {
+            return Some(ui::lang::Msg::Notice(primitive_shared::notice::Notice::RackUneven));
+        }
+    }
 
     // ...and a door needs the cell over it for its top half, on the same
     // terms again. See `types::BLOCK_DOOR`.
@@ -6025,8 +6052,23 @@ fn drain_network(
     fishing_float: &mut Option<logic::fishing::Float>,
     // The shield and the bow: a blow taken, a flinch seen, an arrow heard.
     arms: &mut logic::arms::Arms,
+    // The world's climate, for the colour of a felled crown as it falls
+    // (`mesh::tint_in_the_world`).
+    worldgen: &primitive_shared::worldgen::WorldGen,
 ) {
     use tokio::sync::mpsc::error::TryRecvError;
+
+    // **The logs of a tree whose fall is over**, held back while it was in
+    // the air (`tree_fall`), are written first: on the frame the picture has
+    // them down.
+    for change in entities.falls.release(Instant::now()) {
+        let at = (change.global_x, change.global_y, change.global_z);
+        game::block_changed(at, chunks.block_at(at.0, at.1, at.2), change.block_id);
+        journal.explored.note_edit(change.global_x, change.global_z);
+        apply_change(chunks, light, arrivals, urgent, dirty_set, versions, change);
+        let pos = ChunkPos::from_global(change.global_x, change.global_z).0;
+        entities.falls.note_written(&change, versions.get(&pos).copied().unwrap_or(0));
+    }
 
     loop {
         let msg = match net.to_game.try_recv() {
@@ -6093,6 +6135,16 @@ fn drain_network(
                 arrivals.push(primitive_shared::packed::PackedChunk::pack(&chunk));
             }
 
+            ServerMessage::TreeFall(fall) => {
+                entities.falls.start(*fall, Instant::now(), |block, cell| {
+                    engine::mesh::tint_in_the_world(worldgen, block, cell)
+                });
+            }
+
+            // A felled tree's log, come before the picture of the fall has it
+            // down: kept until it does (`tree_fall`).
+            ServerMessage::BlockUpdate(change) if entities.falls.hold(&change, Instant::now()) => {}
+
             ServerMessage::BlockUpdate(change) => {
                 mining.confirm_placement(&change, Instant::now());
                 let at = (change.global_x, change.global_y, change.global_z);
@@ -6107,10 +6159,15 @@ fn drain_network(
                 );
                 journal.explored.note_edit(change.global_x, change.global_z);
                 apply_change(chunks, light, arrivals, urgent, dirty_set, versions, change);
+                let pos = ChunkPos::from_global(change.global_x, change.global_z).0;
+                entities.falls.note_written(&change, versions.get(&pos).copied().unwrap_or(0));
             }
 
             ServerMessage::BlockUpdates(changes) => {
                 for change in changes {
+                    if entities.falls.hold(&change, Instant::now()) {
+                        continue;
+                    }
                     mining.confirm_placement(&change, Instant::now());
                     let at = (change.global_x, change.global_y, change.global_z);
                     game::block_changed(at, chunks.block_at(at.0, at.1, at.2), change.block_id);
@@ -6124,6 +6181,8 @@ fn drain_network(
                     );
                     journal.explored.note_edit(change.global_x, change.global_z);
                     apply_change(chunks, light, arrivals, urgent, dirty_set, versions, change);
+                    let pos = ChunkPos::from_global(change.global_x, change.global_z).0;
+                    entities.falls.note_written(&change, versions.get(&pos).copied().unwrap_or(0));
                 }
             }
 
@@ -7712,6 +7771,9 @@ fn collect_worker_results(
                 // The lids this mesh leaves out change hands now, on the
                 // frame it goes on screen. See `ChunkManager::note_meshed_lids`.
                 chunks.note_meshed_lids(pos, cache.swung_lids());
+                // ...and a felled tree's logs, which the frame draws until
+                // this version is the one drawn (`tree_fall`).
+                chunks.note_mesh_on_screen(pos, version);
                 mesher.recycle(cache, buffers);
             }
 

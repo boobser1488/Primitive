@@ -10,6 +10,7 @@
 //! | `branch`     | where the wood of a piece of branch is |
 //! | `palm`       | where a palm's trunk is |
 //! | `opuntia`    | the prickly pear: grown, picked and planted |
+//! | `fall`       | a felled tree coming down, as both sides draw it |
 
 pub mod plant_spot;
 pub mod plant_form;
@@ -18,3 +19,4 @@ pub mod wood;
 pub mod branch;
 pub mod palm;
 pub mod opuntia;
+pub mod fall;

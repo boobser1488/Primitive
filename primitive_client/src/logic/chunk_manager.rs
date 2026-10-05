@@ -106,6 +106,9 @@ pub struct ChunkManager {
     /// A lid changed hands between the mesh and the frame since the frame
     /// last asked. See `take_lid_handover`.
     lid_handover: bool,
+    /// The version of each chunk whose mesh is on screen: what a felled
+    /// tree's picture waits for before it lets go (`tree_fall::TreeFalls::step`).
+    meshed: HashMap<ChunkPos, u64>,
 }
 
 /// A chest lid on its way up, standing open, or on its way down.
@@ -192,7 +195,18 @@ impl ChunkManager {
             set_down: HashMap::new(),
             lids: HashMap::new(),
             lid_handover: false,
+            meshed: HashMap::new(),
         }
+    }
+
+    /// The mesh of `pos` built at `version` is the one on screen now.
+    pub fn note_mesh_on_screen(&mut self, pos: ChunkPos, version: u64) {
+        self.meshed.insert(pos, version);
+    }
+
+    /// The version of the chunk whose mesh is on screen, if one is.
+    pub fn mesh_on_screen(&self, pos: ChunkPos) -> Option<u64> {
+        self.meshed.get(&pos).copied()
     }
 
     /// What the server says about the chest at this cell: somebody has it

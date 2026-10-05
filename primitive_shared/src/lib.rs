@@ -70,7 +70,7 @@ pub mod wire;
 
 pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, weather, moon, lightning, drought, upheaval, showcase};
 pub use voxel::{types, blocks, packed, lighting, geometry, dig, weathering};
-pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia};
+pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fall};
 pub use fire::{hearth, pit, wildfire};
 pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, seal};
 pub use creatures::{animals, youth, husbandry, horse, bees, vermin, snare, pitfall, fishing};
