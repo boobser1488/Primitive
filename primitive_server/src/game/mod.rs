@@ -204,7 +204,7 @@ impl<'a> G<'a> {
             .find(|s| s.name().eq_ignore_ascii_case(species.trim()))
         else {
             rules::complain(&format!(
-                "there is no animal called \"{species}\" -- the names are in primitive_shared/src/animals.rs, Species::name"
+                "there is no animal called \"{species}\" -- the names are in primitive_shared/src/creatures/animals.rs, Species::name"
             ));
             return false;
         };
@@ -399,7 +399,7 @@ pub fn id_named(name: &str) -> Option<BlockId> {
     near.sort_unstable();
     near.truncate(5);
     let hint = if near.is_empty() {
-        "the names are in primitive_shared/src/types.rs, ALL_BLOCK_IDS".to_string()
+        "the names are in primitive_shared/src/voxel/types.rs, ALL_BLOCK_IDS".to_string()
     } else {
         format!("did you mean {}?", near.join(", "))
     };

@@ -1,0 +1,214 @@
+use super::*;
+use primitive_shared::inventory::Inventory;
+use primitive_shared::types::{BLOCK_STONE, BLOCK_WATER};
+
+/// A directory that removes itself, so a failed run does not leave
+/// half a world in the system temp folder. Deliberately not under
+/// `saves/`: those are somebody's real worlds.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "primitive_save_cmd_{}_{tag}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A server on an ordinary world, and the chest of the first ruin
+/// with one, generated and in the cache.
+fn ruin_chest_context(tag: &str) -> (TempDir, Arc<Context>, containers::ChestPos) {
+    let dir = TempDir::new(tag);
+    let settings = ServerSettings {
+        bind_addr: "127.0.0.1:0".to_string(),
+        world_dir: dir.0.display().to_string(),
+        plugin_dir: String::new(),
+        ..Default::default()
+    };
+    let ctx = build_context(settings, RunOptions::embedded()).expect("context");
+    let at = primitive_shared::worldgen::ruins_in(ctx.world.generator(), (-960, -960), (960, 960))
+        .into_iter()
+        .find_map(|ruin| ruin.chest)
+        .expect("no ruin with a chest within a kilometre of spawn");
+    let (pos, _, _) = primitive_shared::types::ChunkPos::from_global(at.0, at.2);
+    ctx.world.insert(ctx.world.generate(pos));
+    (dir, ctx, at)
+}
+
+#[test]
+fn a_ruin_chest_is_filled_once_and_an_emptied_one_stays_empty() {
+    let (_dir, ctx, at) = ruin_chest_context("ruin_once");
+    assert!(ctx.chests.lock().unwrap().contents(at).is_empty(), "stocked before anybody came");
+    unseal_ruin_chest(&ctx, at);
+    assert!(!ctx.chests.lock().unwrap().contents(at).is_empty(), "opened a ruin chest and found nothing");
+    assert!(ctx.world.is_edited(at.0, at.1, at.2), "the seal was not recorded in the world");
+
+    // Taken out to the last stick -- and the next time it is opened
+    // it is still empty, which is the bug a restocking chest would be.
+    ctx.chests.lock().unwrap().take(at);
+    unseal_ruin_chest(&ctx, at);
+    assert!(ctx.chests.lock().unwrap().contents(at).is_empty(), "an emptied ruin chest filled itself again");
+}
+
+#[test]
+fn breaking_a_ruin_chest_nobody_opened_spills_what_was_in_it() {
+    let (_dir, ctx, at) = ruin_chest_context("ruin_spill");
+    let before = ctx.items.lock().unwrap().len();
+    spill_chest(&ctx, at);
+    let after = ctx.items.lock().unwrap().len();
+    assert!(after > before, "a sealed ruin chest broke open with nothing in it");
+}
+
+#[test]
+fn a_chest_a_player_built_is_never_taken_for_a_ruins() {
+    let (_dir, ctx, at) = ruin_chest_context("ruin_built");
+    // The same cell, but built: the edit is there before any seal is.
+    ctx.world.set_block(at.0, at.1, at.2, primitive_shared::types::BLOCK_CHEST);
+    unseal_ruin_chest(&ctx, at);
+    assert!(ctx.chests.lock().unwrap().contents(at).is_empty(), "a built chest came with a ruin's things in it");
+}
+
+/// A server with somewhere to save to, and something in every one of
+/// the three places a save has to reach.
+fn loaded_context(dir: &std::path::Path) -> Arc<Context> {
+    let settings = ServerSettings {
+        bind_addr: "127.0.0.1:0".to_string(),
+        world_dir: dir.display().to_string(),
+        plugin_dir: String::new(),
+        ..Default::default()
+    };
+    let ctx = build_context(settings, RunOptions::embedded()).expect("context");
+
+    // A block edit, a chest with something in it, and a player who
+    // has been here. One of each, because the bug was that only the
+    // first of the three came out.
+    ctx.world.set_block(0, 40, 0, BLOCK_STONE);
+    {
+        let mut chests = ctx.chests.lock().unwrap();
+        chests.edit((0, 40, 1), |inventory| {
+            inventory.add(BLOCK_WATER, 3);
+        });
+    }
+    {
+        let mut profiles = ctx.profiles.lock().unwrap();
+        let joined = profiles.join("saver", (1.0, 2.0, 3.0), 20.0);
+        profiles.store(
+            joined.uuid,
+            Inventory::new(),
+            (9.0, 8.0, 7.0),
+            0.0,
+            0.0,
+            20.0,
+            20.0,
+            0,
+            crate::profiles::StoredBody::default(),
+        );
+    }
+    ctx
+}
+
+#[test]
+fn save_writes_the_chests_and_the_players_as_well_as_the_blocks() {
+    // **The data-loss bug.** An operator types `/save` before doing
+    // something risky, the server then dies, and the world comes
+    // back with the walls they built and none of the things they
+    // put behind them: chests and death packs open empty, and every
+    // player is rolled back to the last autosave.
+    let dir = TempDir::new("all_three");
+    let ctx = loaded_context(&dir.0);
+
+    let said = run_command(&ctx, "/save", commands::Permission::Operator, None);
+
+    assert!(dir.0.join("edits.bin").exists(), "the blocks were not written");
+    assert!(dir.0.join("chests.bin").exists(), "the chests were not written");
+    assert!(
+        dir.0.join("players.bin").exists(),
+        "the player profiles were not written"
+    );
+    // ...and it said so, in all three. An operator who is told "the
+    // world is saved" when two thirds of it are not is the whole of
+    // how this bug went unnoticed.
+    let reply = said.join(" ");
+    for expected in ["1 block edit", "1 chest", "1 profile"] {
+        assert!(reply.contains(expected), "'{expected}' missing from: {reply}");
+    }
+}
+
+#[test]
+fn a_save_taken_while_sand_is_falling_writes_the_sand_too() {
+    // The seam, not the routine -- the same distinction the test
+    // above was written for. `ground_all` is unit-tested in
+    // `logic::falling`; what this covers is that the save path
+    // actually calls it. Without that call, a player who quits a
+    // singleplayer world while a dune is coming down loses every
+    // block that happened to be in the air, and the hole they mined
+    // it out of is saved perfectly.
+    let dir = TempDir::new("mid_fall");
+    let ctx = loaded_context(&dir.0);
+
+    // A short tower of sand over a floor, in a chunk that is really
+    // loaded: `set_block` only reaches a cached chunk.
+    let pos = ChunkPos::from_global(0, 0).0;
+    if ctx.world.cached(pos).is_none() {
+        let chunk = ctx.world.generate(pos);
+        ctx.world.insert(chunk);
+    }
+    for y in 20..=30 {
+        ctx.world.set_block(0, y, 0, primitive_shared::types::BLOCK_AIR);
+    }
+    ctx.world.set_block(0, 20, 0, BLOCK_STONE);
+    for y in 26..=28 {
+        ctx.world.set_block(0, y, 0, primitive_shared::types::BLOCK_SAND);
+    }
+    {
+        let mut sim = ctx.falling.lock().unwrap();
+        sim.on_block_changed(0, 26, 0);
+        // Enough passes to get it airborne and not enough for any
+        // of it to have landed.
+        for _ in 0..5 {
+            sim.step(&*ctx.world, 1.0 / 20.0);
+        }
+        assert!(sim.entity_count() > 0, "the fixture has to be mid-fall");
+    }
+
+    run_command(&ctx, "/save", commands::Permission::Operator, None);
+
+    assert_eq!(
+        ctx.falling.lock().unwrap().entity_count(),
+        0,
+        "the save left blocks in the air, which is where they are lost"
+    );
+    let landed = (21..=30)
+        .filter(|&y| {
+            ctx.world.cached_block(0, y, 0) == Some(primitive_shared::types::BLOCK_SAND)
+        })
+        .count();
+    assert_eq!(landed, 3, "{landed} of three blocks of sand survived the save");
+}
+
+#[test]
+fn a_world_with_no_directory_says_so_rather_than_pretending() {
+    let settings = ServerSettings {
+        bind_addr: "127.0.0.1:0".to_string(),
+        world_dir: String::new(),
+        plugin_dir: String::new(),
+        ..Default::default()
+    };
+    let ctx = build_context(settings, RunOptions::embedded()).expect("context");
+    let said = run_command(&ctx, "/save", commands::Permission::Operator, None);
+    assert!(
+        said.iter().any(|line| line.contains("persistence is disabled")),
+        "{said:?}"
+    );
+}

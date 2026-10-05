@@ -73,7 +73,7 @@ pub(super) fn species_named(name: &str) -> Option<Species> {
     if found.is_none() {
         rules::complain_once(
             &format!("species {name}"),
-            &format!("there is no animal called \"{name}\" -- the names are in primitive_shared/src/animals.rs, Species::name"),
+            &format!("there is no animal called \"{name}\" -- the names are in primitive_shared/src/creatures/animals.rs, Species::name"),
         );
     }
     found

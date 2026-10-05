@@ -1,0 +1,132 @@
+use super::*;
+use crate::crafting::RECIPES;
+use crate::inventory::Inventory;
+use crate::types::{
+    BLOCK_BRONZE_INGOT, BLOCK_COPPER_INGOT, BLOCK_KILN_LIT, BLOCK_LOG,
+    BLOCK_PLANKS, BLOCK_STICK, BLOCK_TIN_INGOT,
+};
+
+fn recipe_making(output: BlockId, inputs: &[BlockId]) -> &'static Recipe {
+    RECIPES
+        .iter()
+        .find(|recipe| {
+            recipe.output.0 == output
+                && inputs
+                    .iter()
+                    .all(|wanted| recipe.inputs.iter().any(|&(block, _)| block == *wanted))
+        })
+        .unwrap_or_else(|| panic!("no recipe makes {output} from {inputs:?}"))
+}
+
+#[test]
+fn a_recipe_is_hidden_until_something_in_it_has_been_held() {
+    let planks = recipe_making(BLOCK_PLANKS, &[BLOCK_LOG]);
+    let mut hands = Discovered::new();
+    assert_eq!(hands.of(planks), Knowledge::Hidden, "an empty-handed player read a recipe");
+
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_LOG, 1);
+    assert!(hands.note_inventory(&pack), "picking up a log was not news");
+    // A log and no axe: the boards are a lead, and the axe is the
+    // thing to find.
+    assert_eq!(hands.of(planks), Knowledge::Lead { missing: crate::types::BLOCK_STONE_AXE });
+    pack.add(crate::types::BLOCK_STONE_AXE, 1);
+    assert!(hands.note_inventory(&pack));
+    assert_eq!(hands.of(planks), Knowledge::Known);
+}
+
+#[test]
+fn carrying_copper_alone_says_bronze_wants_one_more_thing_and_not_what() {
+    // The bronze age in one assertion: the lead is the reason to go to
+    // the hills, and naming tin would be the wiki again.
+    let bronze = recipe_making(BLOCK_BRONZE_INGOT, &[BLOCK_COPPER_INGOT, BLOCK_TIN_INGOT]);
+    let mut hands = Discovered::new();
+    hands.note(BLOCK_COPPER_INGOT);
+    let other_kinds = bronze
+        .inputs
+        .iter()
+        .map(|&(block, _)| block_kind(block))
+        .filter(|&kind| kind != BLOCK_COPPER_INGOT && kind != BLOCK_TIN_INGOT)
+        .collect::<Vec<_>>();
+    for kind in other_kinds {
+        hands.note(kind);
+    }
+    assert_eq!(hands.of(bronze), Knowledge::Lead { missing: BLOCK_TIN_INGOT });
+
+    hands.note(BLOCK_TIN_INGOT);
+    assert_eq!(hands.of(bronze), Knowledge::Known);
+}
+
+#[test]
+fn two_things_missing_is_a_guess_and_not_a_lead() {
+    // Otherwise one stick in the pack puts thirty question marks in
+    // the book.
+    let mut hands = Discovered::new();
+    hands.note(BLOCK_STICK);
+    let listed = RECIPES
+        .iter()
+        .filter(|recipe| !matches!(hands.of(recipe), Knowledge::Hidden))
+        .count();
+    let with_a_stick = RECIPES
+        .iter()
+        .filter(|recipe| recipe.inputs.iter().any(|&(block, _)| block == BLOCK_STICK))
+        .count();
+    assert!(
+        listed < with_a_stick,
+        "a single stick listed {listed} of the {with_a_stick} recipes that use one"
+    );
+}
+
+#[test]
+fn knowledge_outlasts_the_pack_that_taught_it() {
+    let planks = recipe_making(BLOCK_PLANKS, &[BLOCK_LOG]);
+    let mut hands = Discovered::new();
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_LOG, 1);
+    pack.add(crate::types::BLOCK_STONE_AXE, 1);
+    hands.note_inventory(&pack);
+    pack.take_exact(BLOCK_LOG, 1);
+    assert!(!hands.note_inventory(&pack), "an emptier pack taught something");
+    assert_eq!(hands.of(planks), Knowledge::Known, "burning the log forgot the recipe");
+}
+
+#[test]
+fn a_log_lying_down_and_one_standing_are_one_thing_to_have_carried() {
+    // The orientation lives in the id's variant bits, and a book that
+    // taught planks twice -- once per way the trunk fell -- would be
+    // counting states rather than things.
+    let lying = BLOCK_LOG | crate::types::ORIENTATION_MASK;
+    let mut hands = Discovered::new();
+    assert!(hands.note(lying));
+    assert!(hands.has_held(BLOCK_LOG));
+    assert!(!hands.note(BLOCK_LOG), "the same kind was news twice");
+}
+
+#[test]
+fn a_list_off_a_disk_comes_back_sorted_single_and_real() {
+    let unknown: BlockId = crate::types::KIND_MASK;
+    let lying = BLOCK_LOG | crate::types::ORIENTATION_MASK;
+    let hands = Discovered::from_kinds([BLOCK_STICK, lying, BLOCK_STICK, unknown, BLOCK_KILN_LIT]);
+    let mut expected = vec![BLOCK_STICK, BLOCK_LOG, BLOCK_KILN_LIT];
+    expected.sort_unstable();
+    assert_eq!(hands.kinds(), expected.as_slice());
+}
+
+#[test]
+fn every_recipe_in_the_game_can_become_known() {
+    // A recipe with an ingredient nobody can hold is a row the book
+    // can never show, which is a hole in the ladder rather than in the
+    // book.
+    let everything = Discovered::from_kinds(
+        RECIPES.iter().flat_map(|recipe| recipe.inputs.iter().map(|&(block, _)| block)),
+    );
+    for recipe in RECIPES {
+        // ...except the rows kept only for their index, which nobody
+        // is meant to know (`crafting::is_retired`).
+        if crate::crafting::is_retired(recipe) {
+            assert_eq!(everything.of(recipe), Knowledge::Hidden, "{} is retired and was shown", recipe.name);
+            continue;
+        }
+        assert_eq!(everything.of(recipe), Knowledge::Known, "{} can never be known", recipe.name);
+    }
+}

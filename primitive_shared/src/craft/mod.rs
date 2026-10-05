@@ -1,0 +1,28 @@
+//! Making things: the recipe table, what a player knows, how well a thing was
+//! made, and the tools and the timing games that make it.
+//!
+//! | module      | what it settles |
+//! |-------------|-----------------|
+//! | `crafting`  | the recipe table, read by the menu and by the server |
+//! | `discovery` | what a player has come across, and therefore which recipes they know |
+//! | `ladder`    | the seven ages from bare hands to steel, as the player can see them |
+//! | `quality`   | how well a thing was made, and what that is worth afterwards |
+//! | `minigame`  | the anvil's blows and the wheel's pulls: timing, and what a run is worth |
+//! | `tools`     | what a tool is like to use, as against what it can open |
+//! | `clay`      | raw pottery drying before it is fired |
+//! | `ferment`   | what works in a pot by itself: cheese ripening, must turning to wine |
+//! | `seal`      | a jug stopped with wax, resin or clay, and what the seal keeps |
+
+pub mod crafting;
+pub mod discovery;
+pub mod ladder;
+pub mod quality;
+pub mod minigame;
+pub mod tools;
+pub mod clay;
+pub mod ferment;
+pub mod seal;
+/// The ladder from bare hands to steel, walked and totalled. Test-only: it is
+/// a measurement of the recipe table, not a part of the game.
+#[cfg(test)]
+mod progression;
