@@ -631,6 +631,16 @@ struct Laid {
 const BODY_BELOW: i32 = 2;
 const BODY_ABOVE: i32 = 3;
 
+/// How far under the floor of its cell a body lies: on the lip or the slab
+/// under it (`geometry::standing_rest`, `types::rests_on_its_ground`) -- the
+/// height its box is aimed at and walked into, so the figure is drawn there
+/// too.
+pub(crate) fn body_rest(chunks: &crate::logic::chunk_manager::ChunkManager, (x, y, z): (i32, i32, i32)) -> f32 {
+    primitive_shared::geometry::standing_rest(primitive_shared::types::BLOCK_CORPSE, |dx, dy, dz| {
+        chunks.block_at(x + dx, y + dy, z + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+    })
+}
+
 /// The cell of the body lying in the column of `feet`, if there is one.
 fn body_under(chunks: &crate::logic::chunk_manager::ChunkManager, feet: glam::DVec3) -> Option<crate::logic::chunk_manager::Body> {
     let (fx, fy, fz) = (feet.x.floor() as i32, feet.y.floor() as i32, feet.z.floor() as i32);
@@ -1061,7 +1071,15 @@ pub fn build_actor_mesh_into(
         let (x, y, z) = body.cell;
         let first = vertices.len();
         let laid = players.laid.get(&body.cell);
+        // **On the real top of the ground under it** (`body_rest`), where its
+        // box is aimed at and walked into.
+        let rest = f64::from(y) - f64::from(chunks.map_or(0.0, |chunks| body_rest(chunks, body.cell)));
         if let Some((feet, pose, rig)) = laid.and_then(|laid| laid.figure) {
+            // At the body's height and not the feet's: they agree on a lip a
+            // player died standing on, and not where the body was put a cell
+            // up or down from the feet (`corpse_cell`), which is where a
+            // figure and its box came apart.
+            let feet = glam::DVec3::new(feet.x, rest, feet.z);
             let pose = Pose { outfit: Outfit { worn: body.worn, ..pose.outfit }, ..pose };
             crate::logic::player_model::append_rigged(&pose, &rig, (feet - origin.as_dvec3()).as_vec3(), [1.0, 1.0, 1.0], vertices, indices);
             let word = lit(feet + glam::DVec3::Y * 0.3);
@@ -1070,7 +1088,7 @@ pub fn build_actor_mesh_into(
             }
             continue;
         }
-        let ground = Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
+        let ground = Vec3::new(x as f32 + 0.5, rest as f32, z as f32 + 0.5);
         // **In the skin of the player whose body it is**: remembered from
         // when they lay in it, or the first skin for a body nobody here saw
         // -- the cell itself carries none, and a skin saved with the corpse
@@ -1086,7 +1104,7 @@ pub fn build_actor_mesh_into(
             vertices,
             indices,
         );
-        let word = lit(glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.3, f64::from(z) + 0.5));
+        let word = lit(glam::DVec3::new(f64::from(x) + 0.5, rest + 0.3, f64::from(z) + 0.5));
         for vertex in &mut vertices[first..] {
             vertex.light = word | (vertex.light & SKIN_BITS);
         }

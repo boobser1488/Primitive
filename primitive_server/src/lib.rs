@@ -15334,7 +15334,7 @@ pub(crate) fn corpse_cell(
     at: (f32, f32, f32),
     look: impl Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
 ) -> Option<(i32, i32, i32)> {
-    use primitive_shared::types::{has_full_top, layer_placement, BLOCK_CORPSE, CHUNK_SIZE_Y};
+    use primitive_shared::types::{layer_placement, standing_drop, BLOCK_CORPSE, CHUNK_SIZE_Y};
 
     if !at.0.is_finite() || !at.1.is_finite() || !at.2.is_finite() {
         return None;
@@ -15359,7 +15359,11 @@ pub(crate) fn corpse_cell(
             if !free(y) {
                 continue;
             }
-            if want_floor && !look(x, y - 1, z).is_some_and(has_full_top) {
+            // **A lip or a slab is a floor** (`types::standing_drop`), and the
+            // body lies on its real top (`geometry::standing_rest`). Asked as
+            // `has_full_top`, every generated slope -- which is lipped -- had
+            // no floor anywhere, and the body went to whatever cell came first.
+            if want_floor && !look(x, y - 1, z).is_some_and(|under| standing_drop(under).is_some()) {
                 continue;
             }
             return Some((x, y, z));

@@ -2,7 +2,8 @@
 //!
 //! **Three things, in the order a player needs them**: that something has
 //! changed (the eye drops to the ground and the edges go red), how long is
-//! left (the number, and a pulse that quickens as it runs down), and what to
+//! left (the number, and a red that closes in as it runs down -- steadily,
+//! never beating: see [`Red`]), and what to
 //! do about it (what put you here, and what gets you up). The last is the
 //! one that matters and the one this screen exists for -- a clock with no
 //! instruction under it is a countdown to a death screen, and the point of
@@ -36,9 +37,102 @@ const EDGE_RED: [f32; 4] = [0.55, 0.02, 0.02, 0.85];
 /// runs out -- the world going away is the clock the eye reads first.
 const DIM_FRESH: f32 = 0.12;
 const DIM_SPENT: f32 = 0.45;
-/// A heartbeat, from a resting one to a racing one as the clock runs out.
-const PULSE_HZ_FRESH: f32 = 1.0;
-const PULSE_HZ_SPENT: f32 = 2.4;
+/// How strong the red at the edges is with the whole clock left, and with
+/// none: it closes in as the clock runs, and never beats.
+const EDGE_FRESH: f32 = 0.7;
+const EDGE_SPENT: f32 = 1.0;
+/// How long the red takes to come in and to go, as the time constant of an
+/// exponential ease: about two thirds of the way in that time, all of it in
+/// four. Slower out than in, because going down is a blow and getting up is
+/// a relief.
+const RED_IN_SECONDS: f32 = 0.25;
+const RED_OUT_SECONDS: f32 = 0.6;
+
+/// **The red as it is on the screen**, eased frame by frame toward what the
+/// body says, and held through a death.
+///
+/// "когда стекаешь кровью и при смерти экран моргает красным". Three things
+/// blinked, and each one was a decision that was right on paper:
+///
+/// * **A heartbeat.** The edges swelled and fell once a beat, from once a
+///   second to two and a half as the clock ran down -- `cos³`, a flare and
+///   a long floor. On a screen that is a strobe at 1-2.4 Hz, for as long as
+///   the player is down, and it is the one thing a crawling player cannot
+///   look away from. The urgency is kept, as a red that closes in steadily
+///   with the clock ([`EDGE_FRESH`] to [`EDGE_SPENT`]) and a world that dims.
+/// * **The death cut the red off in one frame.** `ServerMessage::Died`
+///   clears the clock, and the red and the dim went with it the frame before
+///   the death screen's black came in -- the bright world for a frame
+///   between the red and the black. Now a dead body *holds* what it had, and
+///   the black closes over it.
+/// * **The vignette followed every health reading.** It is drawn from the
+///   bar (`renderer::vignette`), and a body that is bleeding and healing at
+///   once has a bar that ticks down and up. Eased here, a tick is a drift.
+///
+/// Rejected: *a slower, gentler pulse.* Any beat is a light that goes on and
+/// off at the edge of the eye, and the clock already says how long is left
+/// in figures. Rejected too: *easing in the renderer*, which has no clock and
+/// no idea a death is a reason to hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Red {
+    /// How much of the red and the dim is on the screen, 0..1.
+    pub shown: f32,
+    /// How far the clock had run, 0..1, eased like the rest: the dim and the
+    /// edge are drawn from it, and a server reading that moves the clock
+    /// must not move them in one frame.
+    pub spent: f32,
+    /// The vignette's darkness (`renderer::vignette`), 0..1, eased.
+    pub hurt: f32,
+    /// Where `shown` was heading, the last frame: so the interface knows
+    /// whether it is still moving on time alone.
+    target: f32,
+}
+
+impl Red {
+    /// One frame of `dt` seconds. `down` is the body on the ground, `dead`
+    /// whether the death screen is up, and `hurt` the vignette the health
+    /// bar asks for this frame.
+    pub fn step(&mut self, down: Option<Down>, dead: bool, hurt: f32, dt: f32) {
+        let dt = if dt.is_finite() { dt.clamp(0.0, 0.1) } else { 0.0 };
+        let hurt = if hurt.is_finite() { hurt.clamp(0.0, 1.0) } else { 0.0 };
+        // Dead holds everything where it was: the black closes over it.
+        if dead {
+            self.target = self.shown;
+            return;
+        }
+        self.target = if down.is_some() { 1.0 } else { 0.0 };
+        self.shown = ease(self.shown, self.target, dt);
+        if let Some(down) = down {
+            self.spent = ease(self.spent, 1.0 - down.fraction_left(), dt);
+        }
+        self.hurt = ease(self.hurt, hurt, dt);
+    }
+
+    /// Is the red still on its way somewhere, with no event behind it?
+    pub fn is_moving(&self) -> bool {
+        self.shown != self.target
+    }
+
+    /// The red wholly in, for a body down with `spent` of its clock gone:
+    /// what a screen that has been down a while settles on.
+    #[cfg(test)]
+    pub fn settled(spent: f32) -> Red {
+        Red { shown: 1.0, spent, hurt: 1.0, target: 1.0 }
+    }
+}
+
+/// `shown` moved toward `target` by one frame of an exponential ease --
+/// never past it, so a run of frames toward one target is monotonic -- and
+/// put on it once it is too close to see.
+fn ease(shown: f32, target: f32, dt: f32) -> f32 {
+    let seconds = if target > shown { RED_IN_SECONDS } else { RED_OUT_SECONDS };
+    let next = shown + (target - shown) * (1.0 - (-dt / seconds).exp());
+    if (next - target).abs() < 1e-3 {
+        target
+    } else {
+        next
+    }
+}
 
 const TITLE_SCALE: f32 = 1.25;
 const CLOCK_SCALE: f32 = 2.0;
@@ -48,34 +142,34 @@ const TITLE_TOP: f32 = 0.46;
 const FIRST_LINE_TOP: f32 = 0.35;
 const LINE_GAP: f32 = 0.03;
 
-/// The red and its lines, appended to the overlay. Nothing at all while the
-/// body is on its feet.
+/// The red and its lines, appended to the overlay. The red is drawn at
+/// `red`, eased ([`Red`]); the words only while the body is on the ground.
+/// Nothing at all once the red has gone.
+#[allow(clippy::too_many_arguments)]
 pub fn build_into(
     font: FontAtlas,
     down: Option<Down>,
+    red: Red,
     language: Language,
     aspect: f32,
     ui_scale: f32,
-    now: std::time::Instant,
     out: &mut Vec<HotbarVertex>,
 ) {
-    let Some(down) = down else {
+    let shown = if red.shown.is_finite() { red.shown.clamp(0.0, 1.0) } else { 0.0 };
+    if shown <= 0.0 {
         return;
-    };
-    let spent = 1.0 - down.fraction_left();
+    }
+    let spent = red.spent.clamp(0.0, 1.0);
     let mut p = Painter::onto(font, std::mem::take(out));
-    p.scrim([0.08, 0.0, 0.0, DIM_FRESH + (DIM_SPENT - DIM_FRESH) * spent]);
-
-    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let since = now.saturating_duration_since(*EPOCH.get_or_init(|| now)).as_secs_f32();
-    let hz = PULSE_HZ_FRESH + (PULSE_HZ_SPENT - PULSE_HZ_FRESH) * spent;
-    // A beat is a quick swell and a slow fall, not a sine: `powf` keeps the
-    // red near its floor for most of the cycle and lets it flare once.
-    let beat = (0.5 + 0.5 * (since * hz * std::f32::consts::TAU).cos()).powf(3.0);
-    let strength = 0.55 + 0.45 * beat;
+    p.scrim([0.08, 0.0, 0.0, (DIM_FRESH + (DIM_SPENT - DIM_FRESH) * spent) * shown]);
+    let strength = (EDGE_FRESH + (EDGE_SPENT - EDGE_FRESH) * spent) * shown;
     for (x0, y0, x1, y1, alpha) in rings(aspect) {
         p.quad(Rect::new(x0, y0, x1, y1), [EDGE_RED[0], EDGE_RED[1], EDGE_RED[2], EDGE_RED[3] * alpha * strength]);
     }
+    let Some(down) = down else {
+        *out = p.into_vertices();
+        return;
+    };
 
     let text_from = p.vertices.len();
     let seconds = down.left.max(0.0).ceil() as i32;

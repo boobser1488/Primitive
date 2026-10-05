@@ -3398,6 +3398,10 @@ fn run(
                             + glam::DVec3::new(0.0, f64::from(primitive_shared::downed::CRAWL_EYE), 0.0);
                         down.tick(dt);
                     }
+                    // ...and the red and the vignette eased toward it, held
+                    // while the death screen is up (`ui::downed::Red`).
+                    let hurt_now = hurt_from(if max_health > 0.0 { health / max_health } else { 1.0 });
+                    body.red.step(body.downed, death.is_open(), hurt_now, dt);
                     match resting.look_on_lying_down() {
                         Some((yaw, pitch)) if !looked_along_bed => {
                             camera.yaw = yaw;
@@ -3788,6 +3792,9 @@ fn run(
                             held: shown_in_hand(inventory.block_in(input.hotbar_slot)),
                         },
                     );
+                    // The vignette as eased, not as the bar read this frame:
+                    // a bar that ticks down and up is a drift, not a blink.
+                    params.hurt = body.red.hurt;
                     // The curve of the horizon: the planet's own radius, or
                     // the stronger step's, or flat (`engine::curvature`).
                     params.curvature = settings.curvature.drop_per_square_block(worldgen.planet_size().map(|size| size.radius()));
@@ -5035,7 +5042,7 @@ fn figures_rebuild_due(dynamic_due: bool, others_drawn: bool) -> bool {
 ///
 /// Here rather than in the renderer because it is a design decision
 /// about health, and it belongs next to the other ones.
-fn hurt_from(health_fraction: f32) -> f32 {
+pub(crate) fn hurt_from(health_fraction: f32) -> f32 {
     const STARTS_AT: f32 = 0.65;
     if !health_fraction.is_finite() {
         return 0.0;

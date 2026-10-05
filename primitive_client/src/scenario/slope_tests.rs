@@ -91,7 +91,9 @@ fn a_rack_and_a_bed_put_down_on_lips_stand_on_the_lips_drawn_walked_into_and_aim
     let g = GROUND;
     s.server().console_command("/time noon");
     lip_strip(&s, (x0 + 1, x0 + 7), z, 2);
-    s.stand_at(feet_on(x0, z));
+    // At the near edge of the turf before the strip: from the middle of it
+    // the rack's lip is past a human reach (`combat::BLOCK_REACH`).
+    s.stand_at((f64::from(x0) + 0.95, f64::from(g + 1), f64::from(z) + 0.5));
     let lip_top = g as f32 + 0.5;
 
     // The rack, by hand onto the lip.
@@ -180,7 +182,8 @@ fn a_block_put_on_a_lip_packs_the_lip_whole_and_does_not_float_over_it() {
     // which nothing packs.
     let floating = (x0 + 3, g + 1, z + 2);
     s.server().place_block(floating.0, floating.1, floating.2, t::BLOCK_PLANKS);
-    s.stand_at(feet_on(x0, z));
+    // A block nearer than it was: from `x0` the lip is past a human reach.
+    s.stand_at(feet_on(x0 + 1, z));
     s.look_at(glam::DVec3::new(f64::from(x0 + 3), f64::from(g) + 0.8, f64::from(z) + 1.0));
     assert!(s.until(3.0, |s| s.block(floating) == Some(t::BLOCK_PLANKS)), "the picture's planks never arrived");
     s.shot("slope/planks_on_a_lip_before");
@@ -291,4 +294,186 @@ fn a_felled_tree_falls_whole_onto_its_slope_and_its_last_frame_is_the_logs_the_s
 
 fn no_corrections(s: &Scenario) {
     assert!(s.corrections.is_empty(), "the server corrected the player: {:?}", s.corrections);
+}
+
+/// The figure of a body in `cell` as `s` draws it -- the vertices of the
+/// actor mesh (`remote_players::build_actor_mesh_into`) within a cell and a
+/// half of the column -- and its collider and aim boxes, read with the
+/// scenario's world round it.
+struct BodySeen {
+    figure: Vec<[f32; 3]>,
+    collider: ([f32; 3], [f32; 3]),
+    aim: ([f32; 3], [f32; 3]),
+}
+
+fn body_seen(s: &Scenario, cell: (i32, i32, i32)) -> BodySeen {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    crate::net::remote_players::build_actor_mesh_into(&s.remote, Some(&s.chunks), glam::Vec3::ZERO, &s.light, &mut vertices, &mut indices);
+    let (cx, cz) = (cell.0 as f32 + 0.5, cell.2 as f32 + 0.5);
+    let figure: Vec<[f32; 3]> =
+        vertices.iter().map(|v| v.position).filter(|p| (p[0] - cx).abs() < 1.5 && (p[2] - cz).abs() < 1.5).collect();
+    let block = s.block(cell).expect("not loaded");
+    let near = |dx: i32, dy: i32, dz: i32| s.block((cell.0 + dx, cell.1 + dy, cell.2 + dz)).unwrap_or(t::BLOCK_AIR);
+    let mut collider = ([f32::MAX; 3], [f32::MIN; 3]);
+    primitive_shared::geometry::for_each_block_box(block, cell.0, cell.1, cell.2, near, |min, max| {
+        for axis in 0..3 {
+            collider.0[axis] = collider.0[axis].min(min[axis]);
+            collider.1[axis] = collider.1[axis].max(max[axis]);
+        }
+    });
+    let aim = primitive_shared::geometry::block_box_for_aim_near(block, cell.0, cell.1, cell.2, false, near).expect("cannot be aimed at");
+    BodySeen { figure, collider, aim }
+}
+
+/// A side view of a body in `cell`, looking along z: the ground under the
+/// columns round it, each figure's vertices as dots in its colour, and the
+/// aim box outlined -- what the before-and-after of the bodies on lips is
+/// looked at with, since the offscreen renderer draws no figures.
+fn side_view(s: &Scenario, name: &str, cell: (i32, i32, i32), figures: &[(&[[f32; 3]], [u8; 3])], aim: ([f32; 3], [f32; 3])) {
+    let Ok(dir) = std::env::var("PRIMITIVE_SCENARIO_SHOTS") else { return };
+    const SCALE: f32 = 160.0;
+    let (w, h) = ((4.0 * SCALE) as u32, (3.0 * SCALE) as u32);
+    let (left, bottom) = (cell.0 as f32 - 1.5, cell.1 as f32 - 1.5);
+    let px = |x: f32| ((x - left) * SCALE).round() as i64;
+    let py = |y: f32| h as i64 - 1 - ((y - bottom) * SCALE).round() as i64;
+    let mut picture = image::RgbImage::from_pixel(w, h, image::Rgb([214, 232, 246]));
+    let put = |picture: &mut image::RgbImage, x: i64, y: i64, colour: [u8; 3]| {
+        if (0..i64::from(w)).contains(&x) && (0..i64::from(h)).contains(&y) {
+            picture.put_pixel(x as u32, y as u32, image::Rgb(colour));
+        }
+    };
+    // The ground: each column's top, read off the blocks under the body's row.
+    for column in cell.0 - 2..=cell.0 + 2 {
+        let mut top = f32::MIN;
+        for y in cell.1 - 2..=cell.1 {
+            let Some(block) = s.block((column, y, cell.2)) else { continue };
+            if t::is_collidable(block) && !t::is_corpse(block) {
+                top = top.max(y as f32 + t::coating_rests_at(block).unwrap_or(1.0));
+            }
+        }
+        for x in px(column as f32)..px(column as f32 + 1.0) {
+            for y in py(top)..i64::from(h) {
+                put(&mut picture, x, y, if y - py(top) < 10 { [92, 140, 62] } else { [120, 92, 64] });
+            }
+        }
+    }
+    for (figure, colour) in figures {
+        for p in figure.iter() {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                put(&mut picture, px(p[0]) + dx, py(p[1]) + dy, *colour);
+            }
+        }
+    }
+    let (min, max) = aim;
+    for x in px(min[0])..=px(max[0]) {
+        for k in 0..3 {
+            put(&mut picture, x, py(min[1]) + k, [20, 20, 30]);
+            put(&mut picture, x, py(max[1]) - k, [20, 20, 30]);
+        }
+    }
+    for y in py(max[1])..=py(min[1]) {
+        for k in 0..3 {
+            put(&mut picture, px(min[0]) + k, y, [20, 20, 30]);
+            put(&mut picture, px(max[0]) - k, y, [20, 20, 30]);
+        }
+    }
+    let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(&dir)));
+    picture.save(&path).expect("write png");
+    println!("[scenario] {}", path.display());
+}
+
+/// **A player who dies on a lip lies on the lip, and a friend opens the body
+/// and breaks it** ("у трупов игроков проблема с коллизией и плавными
+/// переходами: либо невозможно открыть труп, либо сломать"). On a lone lip
+/// three quarters high and in the middle of a slope of lips, the body is
+/// drawn -- by the player whose body it is and by a friend who watched them
+/// fall -- walked into and aimed at from the lip's real top, and the friend,
+/// aiming at the figure from two blocks off, opens it and breaks it.
+///
+/// It went into the cell over the lip as a box from that cell's floor: a
+/// quarter over the figure the friend saw (half a block on a lip of two
+/// quarters), so a ray at the figure passed under the box to the turf; and
+/// the player's own body, drawn from the cell's floor, floated over the lip.
+#[test]
+fn a_body_on_a_lip_or_a_slope_lies_on_it_and_a_friend_opens_it_and_breaks_it() {
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let name = host.name.clone();
+    // Both out on the field first, so its chunks are theirs.
+    host.stand_at(feet_on(x0, z + 3));
+    friend.stand_at(feet_on(x0, z - 3));
+    // A lone lip, and a slope of three: a quarter, a half, three quarters.
+    host.server().place_block(x0 + 3, g, z, lowered(t::BLOCK_GRASS, 3));
+    for (i, quarters) in [1u8, 2, 3].into_iter().enumerate() {
+        host.server().place_block(x0 + 8 + i as i32, g, z, lowered(t::BLOCK_GRASS, quarters));
+    }
+    for (case, lip, quarters) in [("lip", (x0 + 3, g, z), 3u8), ("slope", (x0 + 9, g, z), 2)] {
+        let top = g as f32 + f32::from(quarters) / 4.0;
+        assert!(
+            host.until_both(&mut friend, 3.0, |h, f| [h, f].iter().all(|p| p.block(lip).is_some_and(primitive_shared::dig::is_dug))),
+            "the {case} never arrived"
+        );
+        host.give(t::BLOCK_STICK, 3);
+        host.stand_at((f64::from(lip.0) + 0.5, f64::from(top), f64::from(lip.2) + 0.5));
+        friend.stand_at(feet_on(lip.0 - 2, lip.2));
+        host.until_both(&mut friend, 0.5, |_, _| false);
+        host.server().hurt_named(&name, 100.0, "fell");
+        assert!(host.until_both(&mut friend, 5.0, |h, _| h.dead.is_some()), "a hundred points did not kill on the {case}");
+        let cell = (lip.0, g + 1, lip.2);
+        assert!(
+            host.until_both(&mut friend, 3.0, |h, f| [h, f]
+                .iter()
+                .all(|p| p.block(cell).is_some_and(|b| t::block_kind(b) == t::BLOCK_CORPSE))),
+            "no body over the {case}: {:?}",
+            host.block(cell).map(t::block_name)
+        );
+        // The friend watches them lie there a moment; then they come back
+        // somewhere else and the body is left.
+        host.until_both(&mut friend, 1.0, |_, _| false);
+        host.send(ClientMessage::Respawn);
+        assert!(host.until_both(&mut friend, 5.0, |h, _| h.dead.is_none()), "never respawned");
+        host.stand_at(feet_on(x0 - 12, z - 12));
+        host.until_both(&mut friend, 1.0, |_, _| false);
+
+        for (who, p) in [("its own player", &host), ("the friend", &friend)] {
+            let seen = body_seen(p, cell);
+            assert!(!seen.figure.is_empty(), "{who} draws no body on the {case}");
+            let drawn = seen.figure.iter().map(|v| v[1]).fold(f32::MAX, f32::min);
+            assert!((drawn - top).abs() < 0.1, "{who} draws the body on the {case} from {drawn}, the lip's top is {top}");
+            assert!(
+                (seen.collider.0[1] - top).abs() < 1e-4,
+                "the body on the {case} is walked into from {}, the top is {top}",
+                seen.collider.0[1]
+            );
+            assert!((seen.aim.0[1] - top).abs() < 1e-4, "the body on the {case} is aimed at from {}, the top is {top}", seen.aim.0[1]);
+        }
+        // Before and after, side on: the player's own body as it was drawn,
+        // on its cell's floor (red), the friend's (orange), and the box.
+        let own = body_seen(&host, cell);
+        let friends = body_seen(&friend, cell);
+        let rest = cell.1 as f32 - top;
+        let floated: Vec<[f32; 3]> = own.figure.iter().map(|p| [p[0], p[1] + rest, p[2]]).collect();
+        let block = host.block(cell).expect("not loaded");
+        let old = primitive_shared::geometry::block_box_for_aim(block, cell.0, cell.1, cell.2, false).expect("no box");
+        side_view(&host, &format!("corpse/{case}_before"), cell, &[(&floated, [200, 40, 40]), (&friends.figure, [240, 160, 40])], old);
+        side_view(&host, &format!("corpse/{case}_after"), cell, &[(&own.figure, [200, 40, 40]), (&friends.figure, [240, 160, 40])], own.aim);
+
+        // The friend aims at the figure's middle and opens it...
+        friend.look_at(glam::DVec3::new(f64::from(cell.0) + 0.5, f64::from(top) + 0.12, f64::from(cell.2) + 0.5));
+        assert_eq!(friend.aimed().map(|(at, _)| at), Some(cell), "the friend aiming at the body on the {case} aims at something else");
+        friend.use_aimed();
+        assert!(friend.until_both(&mut host, 3.0, |f, _| f.chest_screen.is_open()), "the body on the {case} never opened");
+        friend.close_screens();
+        // ...and breaks it.
+        friend.input.breaking = true;
+        let broken = friend.until_both(&mut host, 5.0, |f, h| [f, h].iter().all(|p| p.block(cell) == Some(t::BLOCK_AIR)));
+        friend.input.breaking = false;
+        assert!(broken, "the body on the {case} could not be broken: {:?}", friend.block(cell).map(t::block_name));
+        assert!(friend.block(lip).is_some_and(primitive_shared::dig::is_dug), "breaking the body on the {case} took the lip under it");
+    }
+    no_corrections(&friend);
 }

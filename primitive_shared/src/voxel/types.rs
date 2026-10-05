@@ -7799,6 +7799,31 @@ pub fn is_standing_model(id: BlockId) -> bool {
         || crate::crafting::Station::of_workshop(id).is_some()
 }
 
+/// **What lies at [`standing_drop`] below its cell** -- drawn, walked into
+/// and aimed at there (`geometry::standing_rest`): a thing that stands
+/// ([`is_standing_model`]), and a dead player's body and bones
+/// ([`is_corpse`]).
+///
+/// "у трупов игроков проблема с коллизией и плавными переходами: либо
+/// невозможно открыть труп, либо сломать". A player who dies on a lip dies
+/// with their feet on the lip's top, a quarter under the floor of the cell
+/// over it, and the body went into that cell (`corpse_cell`) as a box from
+/// its floor up: the figure lay where the player fell and the box hung a
+/// quarter over it -- half a block over it on a slab -- so a ray at the body
+/// went under the box and took the turf, and a click to open it opened
+/// nothing. The body was drawn on the floor of its cell when nobody had seen
+/// it fall, floating over the lip, which agreed with the box and with
+/// nothing else.
+///
+/// Its own question rather than the body joining [`is_standing_model`],
+/// which also says a thing does not cover its floor, may go onto a lip by
+/// hand, and has legs: a body is put in the world by the server and has none
+/// of those.
+#[inline]
+pub fn rests_on_its_ground(id: BlockId) -> bool {
+    is_standing_model(id) || is_corpse(id)
+}
+
 /// **How far below the floor of its own cell a thing that stands
 /// ([`is_standing_model`]) on `ground` is drawn, collided with and aimed
 /// at**, or `None` where there is no level top the width of its cell for its

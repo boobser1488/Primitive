@@ -481,7 +481,9 @@ pub fn set_down_rest(ground: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -
 /// Whether the two columns agree is asked once, where it is put down
 /// (`standing_footing`), and refused there when they do not.
 pub fn standing_rest(block: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> f32 {
-    if !crate::types::is_standing_model(block) {
+    // ...and a dead player's body, on the lip they died on
+    // (`types::rests_on_its_ground`).
+    if !crate::types::rests_on_its_ground(block) {
         return 0.0;
     }
     let (ax, ay, az) = standing_anchor(block);
@@ -622,8 +624,9 @@ pub fn block_box_for_aim_near(
         return Some((min, max));
     }
     // ...and a thing that stands, on a lip or a slab (`standing_rest`): a ray
-    // at a rack's legs went through to the turf the legs stood on.
-    if crate::types::is_standing_model(block) {
+    // at a rack's legs went through to the turf the legs stood on. ...and a
+    // body, whose figure a ray passed under to the lip it lay on.
+    if crate::types::rests_on_its_ground(block) {
         let drop = standing_rest(block, &near);
         let (mut min, mut max) = block_box_for_aim(block, bx, by, bz, include_liquid)?;
         min[1] -= drop;

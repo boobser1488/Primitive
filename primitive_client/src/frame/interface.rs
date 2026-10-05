@@ -189,8 +189,10 @@ pub fn build(
         // ...and the sky's line, while it comes in.
         || (sky_alpha > 0.0 && sky_alpha < 1.0)
         // ...and so does the red of a body on the ground,
-        // whose clock is counting down on it.
+        // whose clock is counting down on it, and the red
+        // still easing in or out (`ui::downed::Red`).
         || body.downed.is_some()
+        || body.red.is_moving()
         // ...and a load, whose planet turns and whose tip changes on the
         // clock alone (`ui::tips`, `orbit::paint_loading`).
         || loading.is_some();
@@ -238,10 +240,10 @@ pub fn build(
         ui::downed::build_into(
             graphics.textures.font,
             body.downed,
+            body.red,
             settings.language,
             ui_aspect,
             ui_scale,
-            now,
             ui_vertices,
         );
         let hud_from = ui_vertices.len();

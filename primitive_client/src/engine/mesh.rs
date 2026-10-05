@@ -3866,7 +3866,9 @@ pub fn build_mesh(
                             crate::logic::animal_model::carcass_yaw(origin_x + x, y, origin_z + z);
                         crate::logic::player_model::build_fallen(
                             stage,
-                            glam::Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5),
+                            // On the lip it lies on, where it is aimed at
+                            // (`types::rests_on_its_ground`).
+                            glam::Vec3::new(x as f32 + 0.5, y as f32 - standing_drop_here(cache, cell, y, id), z as f32 + 0.5),
                             yaw,
                             textures,
                             (packed & 15, (packed >> 4) & 15),

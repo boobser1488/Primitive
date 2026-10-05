@@ -65,6 +65,22 @@ fn a_body_prefers_a_floor_under_it_to_the_cell_you_died_in() {
 }
 
 #[test]
+fn a_body_falling_onto_a_lip_lies_on_the_lip_rather_than_hanging_over_it() {
+    // A lip is a floor (`types::standing_drop`): asked for a whole top, a
+    // slope -- which is lips -- had none, and a body that fell onto one was
+    // left in the air it died in, over the ground it should lie on.
+    let lip = primitive_shared::dig::lowered(primitive_shared::types::BLOCK_GRASS, 3);
+    let world = move |_x: i32, y: i32, _z: i32| {
+        Some(match y {
+            y if y < 10 => BLOCK_STONE,
+            10 => lip,
+            _ => BLOCK_AIR,
+        })
+    };
+    assert_eq!(corpse_cell((0.5, 12.0, 0.5), world), Some((0, 11, 0)), "the body was left hanging over the lip");
+}
+
+#[test]
 fn something_growing_in_the_cell_is_no_obstacle() {
     // A tuft of grass is walked through, built through, and is not a
     // reason to put a body somewhere else.
