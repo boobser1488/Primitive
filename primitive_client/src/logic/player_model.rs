@@ -201,7 +201,7 @@ pub struct Part {
 /// of the pair is culled from any viewpoint. Where faces pointing the same
 /// way share a plane they share only an edge.
 ///
-/// **Read from `assets/models/player.toml`** (`logic::player_file`), where
+/// **Read from `assets/models/player.bbmodel`** (`logic::player_file`), where
 /// every number of the table that stood here is now, by the same names --
 /// "вынеси модели игрока в ассеты". `PARTS` still reads as the slice it was:
 /// indexed, iterated and counted, the file read once at start-up
@@ -291,7 +291,8 @@ fn knee(side: Side) -> Vec3 {
 /// nothing to fight, and a cap that stops above the eyes rather than a
 /// helmet that covers the face.
 ///
-/// The bands themselves are rows of `player.toml` (`[[cover]]`).
+/// The bands themselves are hidden cubes of `player.bbmodel` named
+/// `<slot> over <part>`.
 fn covers() -> &'static [(usize, Slot, f32, f32)] {
     &figure_file().covers
 }
@@ -300,7 +301,7 @@ fn covers() -> &'static [(usize, Slot, f32, f32)] {
 /// face against the torso's back (opposite faces, so one is always culled),
 /// high on the back where a framed pack rides and clear of the swinging
 /// arms. On the garment sheet at (32, 0).
-/// The box and its net are `[pack]` in `player.toml`.
+/// The box and its net are the cube `pack` in `player.bbmodel`.
 fn pack_min() -> [f32; 3] {
     figure_file().pack_min
 }
@@ -349,7 +350,7 @@ fn limb_net(sheet: [f32; 2], size: [f32; 3], face_index: usize) -> [f32; 4] {
     }
 }
 
-fn band_net(sheet: [f32; 2], size: [f32; 3], face_index: usize, band: (f32, f32)) -> [f32; 4] {
+pub(crate) fn band_net(sheet: [f32; 2], size: [f32; 3], face_index: usize, band: (f32, f32)) -> [f32; 4] {
     let [x, y, w, h] = limb_net(sheet, size, face_index);
     if face_index < 2 {
         return [x, y, w, h];
@@ -954,7 +955,7 @@ pub(crate) fn append_held_torch(
 // nothing held can be anywhere the hand is not.
 
 // Where in the forearm the fist is, in model units above the bottom of it
-// (`[hand] fist` in `player.toml`): on its centre line, because a haft goes
+// (the locator `fist right` in `player.bbmodel`): on its centre line, because a haft goes
 // *through* the fist round it.
 
 /// How long a haft is drawn, butt to head, in blocks, and where along it the
@@ -981,13 +982,13 @@ const SPEAR_LEVEL: f32 = 0.08;
 /// Something held in the palm: a hand's width across, at the fingers' end of
 /// the fist and in front of the knuckles.
 const PALM_ACROSS: f32 = 0.24;
-// ...and where, in the fist's frame: `[hand] palm` in `player.toml`.
+// ...and where, in the fist's frame: the locator `palm right` in `player.bbmodel`.
 
 /// A block in the hand, in blocks across, and where its middle is in the
 /// fist's frame, in model units: held out in front, smaller than a sprite
 /// because a cube has bulk where a plate has none.
 const HELD_BLOCK: f32 = 0.35;
-// ...and where: `[hand] block` in `player.toml`.
+// ...and where: the locator `held block right` in `player.bbmodel`.
 
 /// How a thing in the hand is gripped. See the note at the head of this
 /// section.

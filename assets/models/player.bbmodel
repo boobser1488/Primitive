@@ -1,0 +1,546 @@
+{
+  "meta": {"format_version": "4.5", "model_format": "free", "box_uv": false},
+  "name": "player",
+  "model_identifier": "player",
+  "resolution": {"width": 64, "height": 32},
+  "elements": [
+    {
+      "name": "forearm right",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000004",
+      "from": [3, 11, -2],
+      "to": [6, 16, 2],
+      "origin": [4.5, 16, 2],
+      "faces": {
+        "up": {"uv": [24, 16, 27, 20], "texture": 0},
+        "down": {"uv": [27, 16, 30, 20], "texture": 0},
+        "east": {"uv": [20, 25, 24, 30], "texture": 0},
+        "west": {"uv": [27, 25, 31, 30], "texture": 0},
+        "south": {"uv": [31, 25, 34, 30], "texture": 0},
+        "north": {"uv": [24, 25, 27, 30], "texture": 0}
+      }
+    },
+    {
+      "name": "arm right",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000007",
+      "from": [3, 16, -2],
+      "to": [6, 21, 2],
+      "origin": [4.5, 20, 0],
+      "faces": {
+        "up": {"uv": [24, 16, 27, 20], "texture": 0},
+        "down": {"uv": [27, 16, 30, 20], "texture": 0},
+        "east": {"uv": [20, 20, 24, 25], "texture": 0},
+        "west": {"uv": [27, 20, 31, 25], "texture": 0},
+        "south": {"uv": [31, 20, 34, 25], "texture": 0},
+        "north": {"uv": [24, 20, 27, 25], "texture": 0}
+      }
+    },
+    {
+      "name": "chest over arm right",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000008",
+      "from": [3, 16, -2],
+      "to": [6, 21, 2],
+      "origin": [4.5, 20, 0],
+      "faces": {
+        "up": {"uv": [24, 16, 27, 20], "texture": 1},
+        "down": {"uv": [27, 16, 30, 20], "texture": 1},
+        "east": {"uv": [20, 20, 24, 25], "texture": 1},
+        "west": {"uv": [27, 20, 31, 25], "texture": 1},
+        "south": {"uv": [31, 20, 34, 25], "texture": 1},
+        "north": {"uv": [24, 20, 27, 25], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "forearm left",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e00000d",
+      "from": [-6, 11, -2],
+      "to": [-3, 16, 2],
+      "origin": [-4.5, 16, 2],
+      "faces": {
+        "up": {"uv": [24, 16, 27, 20], "texture": 0},
+        "down": {"uv": [27, 16, 30, 20], "texture": 0},
+        "east": {"uv": [20, 25, 24, 30], "texture": 0},
+        "west": {"uv": [27, 25, 31, 30], "texture": 0},
+        "south": {"uv": [31, 25, 34, 30], "texture": 0},
+        "north": {"uv": [24, 25, 27, 30], "texture": 0}
+      }
+    },
+    {
+      "name": "arm left",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000010",
+      "from": [-6, 16, -2],
+      "to": [-3, 21, 2],
+      "origin": [-4.5, 20, 0],
+      "faces": {
+        "up": {"uv": [24, 16, 27, 20], "texture": 0},
+        "down": {"uv": [27, 16, 30, 20], "texture": 0},
+        "east": {"uv": [20, 20, 24, 25], "texture": 0},
+        "west": {"uv": [27, 20, 31, 25], "texture": 0},
+        "south": {"uv": [31, 20, 34, 25], "texture": 0},
+        "north": {"uv": [24, 20, 27, 25], "texture": 0}
+      }
+    },
+    {
+      "name": "chest over arm left",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000011",
+      "from": [-6, 16, -2],
+      "to": [-3, 21, 2],
+      "origin": [-4.5, 20, 0],
+      "faces": {
+        "up": {"uv": [24, 16, 27, 20], "texture": 1},
+        "down": {"uv": [27, 16, 30, 20], "texture": 1},
+        "east": {"uv": [20, 20, 24, 25], "texture": 1},
+        "west": {"uv": [27, 20, 31, 25], "texture": 1},
+        "south": {"uv": [31, 20, 34, 25], "texture": 1},
+        "north": {"uv": [24, 20, 27, 25], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "head",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000013",
+      "from": [-3.5, 21, -3.5],
+      "to": [3.5, 28, 3.5],
+      "origin": [0, 21, 0],
+      "faces": {
+        "up": {"uv": [7, 0, 14, 7], "texture": 0},
+        "down": {"uv": [14, 0, 21, 7], "texture": 0},
+        "east": {"uv": [0, 7, 7, 14], "texture": 0},
+        "west": {"uv": [14, 7, 21, 14], "texture": 0},
+        "south": {"uv": [21, 7, 28, 14], "texture": 0},
+        "north": {"uv": [7, 7, 14, 14], "texture": 0}
+      }
+    },
+    {
+      "name": "head over head",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000014",
+      "from": [-3.5, 25, -3.5],
+      "to": [3.5, 28, 3.5],
+      "origin": [0, 21, 0],
+      "faces": {
+        "up": {"uv": [7, 0, 14, 7], "texture": 1},
+        "down": {"uv": [14, 0, 21, 7], "texture": 1},
+        "east": {"uv": [0, 7, 7, 10], "texture": 1},
+        "west": {"uv": [14, 7, 21, 10], "texture": 1},
+        "south": {"uv": [21, 7, 28, 10], "texture": 1},
+        "north": {"uv": [7, 7, 14, 10], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "pack",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000016",
+      "from": [-3, 13, 2],
+      "to": [3, 20, 5],
+      "origin": [0, 12, 0],
+      "faces": {
+        "up": {"uv": [35, 0, 41, 3], "texture": 1},
+        "down": {"uv": [41, 0, 47, 3], "texture": 1},
+        "east": {"uv": [32, 3, 35, 10], "texture": 1},
+        "west": {"uv": [41, 3, 44, 10], "texture": 1},
+        "south": {"uv": [44, 3, 50, 10], "texture": 1},
+        "north": {"uv": [35, 3, 41, 10], "texture": 1}
+      }
+    },
+    {
+      "name": "torso",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000017",
+      "from": [-3, 12, -2],
+      "to": [3, 21, 2],
+      "origin": [0, 12, 0],
+      "faces": {
+        "up": {"uv": [4, 16, 10, 20], "texture": 0},
+        "down": {"uv": [10, 16, 16, 20], "texture": 0},
+        "east": {"uv": [0, 20, 4, 29], "texture": 0},
+        "west": {"uv": [10, 20, 14, 29], "texture": 0},
+        "south": {"uv": [14, 20, 20, 29], "texture": 0},
+        "north": {"uv": [4, 20, 10, 29], "texture": 0}
+      }
+    },
+    {
+      "name": "chest over torso",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000018",
+      "from": [-3, 12, -2],
+      "to": [3, 21, 2],
+      "origin": [0, 12, 0],
+      "faces": {
+        "up": {"uv": [4, 16, 10, 20], "texture": 1},
+        "down": {"uv": [10, 16, 16, 20], "texture": 1},
+        "east": {"uv": [0, 20, 4, 29], "texture": 1},
+        "west": {"uv": [10, 20, 14, 29], "texture": 1},
+        "south": {"uv": [14, 20, 20, 29], "texture": 1},
+        "north": {"uv": [4, 20, 10, 29], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "shin right",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e00001a",
+      "from": [0.5, 0, -2],
+      "to": [3.5, 6, 2],
+      "origin": [2, 6, -2],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 0},
+        "down": {"uv": [41, 16, 44, 20], "texture": 0},
+        "east": {"uv": [34, 26, 38, 32], "texture": 0},
+        "west": {"uv": [41, 26, 45, 32], "texture": 0},
+        "south": {"uv": [45, 26, 48, 32], "texture": 0},
+        "north": {"uv": [38, 26, 41, 32], "texture": 0}
+      }
+    },
+    {
+      "name": "legs over shin right",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e00001b",
+      "from": [0.5, 3, -2],
+      "to": [3.5, 6, 2],
+      "origin": [2, 6, -2],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 1},
+        "down": {"uv": [41, 16, 44, 20], "texture": 1},
+        "east": {"uv": [34, 26, 38, 29], "texture": 1},
+        "west": {"uv": [41, 26, 45, 29], "texture": 1},
+        "south": {"uv": [45, 26, 48, 29], "texture": 1},
+        "north": {"uv": [38, 26, 41, 29], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "feet over shin right",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e00001c",
+      "from": [0.5, 0, -2],
+      "to": [3.5, 3, 2],
+      "origin": [2, 6, -2],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 1},
+        "down": {"uv": [41, 16, 44, 20], "texture": 1},
+        "east": {"uv": [34, 29, 38, 32], "texture": 1},
+        "west": {"uv": [41, 29, 45, 32], "texture": 1},
+        "south": {"uv": [45, 29, 48, 32], "texture": 1},
+        "north": {"uv": [38, 29, 41, 32], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "leg right",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e00001f",
+      "from": [0.5, 6, -2],
+      "to": [3.5, 12, 2],
+      "origin": [2, 12, 0],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 0},
+        "down": {"uv": [41, 16, 44, 20], "texture": 0},
+        "east": {"uv": [34, 20, 38, 26], "texture": 0},
+        "west": {"uv": [41, 20, 45, 26], "texture": 0},
+        "south": {"uv": [45, 20, 48, 26], "texture": 0},
+        "north": {"uv": [38, 20, 41, 26], "texture": 0}
+      }
+    },
+    {
+      "name": "legs over leg right",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000020",
+      "from": [0.5, 6, -2],
+      "to": [3.5, 12, 2],
+      "origin": [2, 12, 0],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 1},
+        "down": {"uv": [41, 16, 44, 20], "texture": 1},
+        "east": {"uv": [34, 20, 38, 26], "texture": 1},
+        "west": {"uv": [41, 20, 45, 26], "texture": 1},
+        "south": {"uv": [45, 20, 48, 26], "texture": 1},
+        "north": {"uv": [38, 20, 41, 26], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "shin left",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000022",
+      "from": [-3.5, 0, -2],
+      "to": [-0.5, 6, 2],
+      "origin": [-2, 6, -2],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 0},
+        "down": {"uv": [41, 16, 44, 20], "texture": 0},
+        "east": {"uv": [34, 26, 38, 32], "texture": 0},
+        "west": {"uv": [41, 26, 45, 32], "texture": 0},
+        "south": {"uv": [45, 26, 48, 32], "texture": 0},
+        "north": {"uv": [38, 26, 41, 32], "texture": 0}
+      }
+    },
+    {
+      "name": "legs over shin left",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000023",
+      "from": [-3.5, 3, -2],
+      "to": [-0.5, 6, 2],
+      "origin": [-2, 6, -2],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 1},
+        "down": {"uv": [41, 16, 44, 20], "texture": 1},
+        "east": {"uv": [34, 26, 38, 29], "texture": 1},
+        "west": {"uv": [41, 26, 45, 29], "texture": 1},
+        "south": {"uv": [45, 26, 48, 29], "texture": 1},
+        "north": {"uv": [38, 26, 41, 29], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "feet over shin left",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000024",
+      "from": [-3.5, 0, -2],
+      "to": [-0.5, 3, 2],
+      "origin": [-2, 6, -2],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 1},
+        "down": {"uv": [41, 16, 44, 20], "texture": 1},
+        "east": {"uv": [34, 29, 38, 32], "texture": 1},
+        "west": {"uv": [41, 29, 45, 32], "texture": 1},
+        "south": {"uv": [45, 29, 48, 32], "texture": 1},
+        "north": {"uv": [38, 29, 41, 32], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "leg left",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000027",
+      "from": [-3.5, 6, -2],
+      "to": [-0.5, 12, 2],
+      "origin": [-2, 12, 0],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 0},
+        "down": {"uv": [41, 16, 44, 20], "texture": 0},
+        "east": {"uv": [34, 20, 38, 26], "texture": 0},
+        "west": {"uv": [41, 20, 45, 26], "texture": 0},
+        "south": {"uv": [45, 20, 48, 26], "texture": 0},
+        "north": {"uv": [38, 20, 41, 26], "texture": 0}
+      }
+    },
+    {
+      "name": "legs over leg left",
+      "type": "cube",
+      "uuid": "00000000-0000-4000-8000-091a7e000028",
+      "from": [-3.5, 6, -2],
+      "to": [-0.5, 12, 2],
+      "origin": [-2, 12, 0],
+      "faces": {
+        "up": {"uv": [38, 16, 41, 20], "texture": 1},
+        "down": {"uv": [41, 16, 44, 20], "texture": 1},
+        "east": {"uv": [34, 20, 38, 26], "texture": 1},
+        "west": {"uv": [41, 20, 45, 26], "texture": 1},
+        "south": {"uv": [45, 20, 48, 26], "texture": 1},
+        "north": {"uv": [38, 20, 41, 26], "texture": 1}
+      },
+      "visibility": false
+    },
+    {
+      "name": "fist right",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e000001",
+      "position": [4.5, 12.5, 0],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "palm right",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e000002",
+      "position": [4.5, 11.5, -2],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "held block right",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e000003",
+      "position": [4.5, 11.5, -3.8],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "armpit right",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e000006",
+      "position": [3, 21, 0],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "fist left",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e00000a",
+      "position": [-4.5, 12.5, 0],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "palm left",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e00000b",
+      "position": [-4.5, 11.5, -2],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "held block left",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e00000c",
+      "position": [-4.5, 11.5, -3.8],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "armpit left",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e00000f",
+      "position": [-3, 21, 0],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "hip edge right",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e00001e",
+      "position": [3.5, 12, 0],
+      "rotation": [0, 0, 0]
+    },
+    {
+      "name": "hip edge left",
+      "type": "locator",
+      "uuid": "00000000-0000-4000-8000-091a7e000026",
+      "position": [-3.5, 12, 0],
+      "rotation": [0, 0, 0]
+    }
+  ],
+  "outliner": [
+    {
+      "name": "torso",
+      "uuid": "00000000-0000-4000-8000-091a7e000019",
+      "origin": [0, 12, 0],
+      "children": [
+        "00000000-0000-4000-8000-091a7e000017",
+        "00000000-0000-4000-8000-091a7e000018",
+        "00000000-0000-4000-8000-091a7e000016",
+        {
+          "name": "head",
+          "uuid": "00000000-0000-4000-8000-091a7e000015",
+          "origin": [0, 21, 0],
+          "children": ["00000000-0000-4000-8000-091a7e000013", "00000000-0000-4000-8000-091a7e000014"]
+        },
+        {
+          "name": "upper right",
+          "uuid": "00000000-0000-4000-8000-091a7e000009",
+          "origin": [4.5, 20, 0],
+          "children": [
+            "00000000-0000-4000-8000-091a7e000007",
+            "00000000-0000-4000-8000-091a7e000008",
+            "00000000-0000-4000-8000-091a7e000006",
+            {
+              "name": "fore right",
+              "uuid": "00000000-0000-4000-8000-091a7e000005",
+              "origin": [4.5, 16, 2],
+              "children": [
+                "00000000-0000-4000-8000-091a7e000004",
+                "00000000-0000-4000-8000-091a7e000001",
+                "00000000-0000-4000-8000-091a7e000002",
+                "00000000-0000-4000-8000-091a7e000003"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "upper left",
+          "uuid": "00000000-0000-4000-8000-091a7e000012",
+          "origin": [-4.5, 20, 0],
+          "children": [
+            "00000000-0000-4000-8000-091a7e000010",
+            "00000000-0000-4000-8000-091a7e000011",
+            "00000000-0000-4000-8000-091a7e00000f",
+            {
+              "name": "fore left",
+              "uuid": "00000000-0000-4000-8000-091a7e00000e",
+              "origin": [-4.5, 16, 2],
+              "children": [
+                "00000000-0000-4000-8000-091a7e00000d",
+                "00000000-0000-4000-8000-091a7e00000a",
+                "00000000-0000-4000-8000-091a7e00000b",
+                "00000000-0000-4000-8000-091a7e00000c"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "thigh right",
+      "uuid": "00000000-0000-4000-8000-091a7e000021",
+      "origin": [2, 12, 0],
+      "children": [
+        "00000000-0000-4000-8000-091a7e00001f",
+        "00000000-0000-4000-8000-091a7e000020",
+        "00000000-0000-4000-8000-091a7e00001e",
+        {
+          "name": "shin right",
+          "uuid": "00000000-0000-4000-8000-091a7e00001d",
+          "origin": [2, 6, -2],
+          "children": [
+            "00000000-0000-4000-8000-091a7e00001a",
+            "00000000-0000-4000-8000-091a7e00001b",
+            "00000000-0000-4000-8000-091a7e00001c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "thigh left",
+      "uuid": "00000000-0000-4000-8000-091a7e000029",
+      "origin": [-2, 12, 0],
+      "children": [
+        "00000000-0000-4000-8000-091a7e000027",
+        "00000000-0000-4000-8000-091a7e000028",
+        "00000000-0000-4000-8000-091a7e000026",
+        {
+          "name": "shin left",
+          "uuid": "00000000-0000-4000-8000-091a7e000025",
+          "origin": [-2, 6, -2],
+          "children": [
+            "00000000-0000-4000-8000-091a7e000022",
+            "00000000-0000-4000-8000-091a7e000023",
+            "00000000-0000-4000-8000-091a7e000024"
+          ]
+        }
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "name": "skin_0.png",
+      "uuid": "00000000-0000-4000-8000-091a7e0000f1",
+      "id": "0",
+      "path": "",
+      "mode": "bitmap",
+      "render_mode": "default",
+      "visible": true,
+      "relative_path": "../textures/players/skin_0.png"
+    },
+    {
+      "name": "garments.png",
+      "uuid": "00000000-0000-4000-8000-091a7e0000f2",
+      "id": "0",
+      "path": "",
+      "mode": "bitmap",
+      "render_mode": "default",
+      "visible": true,
+      "relative_path": "../textures/players/garments.png"
+    }
+  ]
+}

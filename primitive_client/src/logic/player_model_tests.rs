@@ -819,13 +819,14 @@ fn no_two_bones_of_a_dead_player_fight_over_one_plane() {
     }
 }
 
-/// **The figure is the file** (`assets/models/player.toml`): the built-in
+/// **The figure is the file** (`assets/models/player.bbmodel`): the built-in
 /// copy parses, names its ten boxes in the order the code addresses them,
 /// and is the figure drawn -- the head seven a side on the neck, the limbs
 /// three across, every band of a limb a share of the limb's picture.
 #[test]
 fn the_player_file_reads_and_is_the_figure_that_is_drawn() {
-    let file = crate::logic::player_file::PlayerModel::parse(crate::embedded::PLAYER_MODEL).expect("player.toml reads");
+    use crate::logic::player_file::{PlayerModel, FILE};
+    let file = PlayerModel::parse(crate::embedded::model(FILE).expect("built in")).expect("player.bbmodel reads");
     assert_eq!(file.parts.len(), PART_COUNT);
     for (a, b) in file.parts.iter().zip(PARTS.iter()) {
         assert_eq!((a.name, a.at, a.size, a.bone, a.sheet, a.limb, a.band), (b.name, b.at, b.size, b.bone, b.sheet, b.limb, b.band));
@@ -844,15 +845,36 @@ fn the_player_file_reads_and_is_the_figure_that_is_drawn() {
     assert_eq!((file.fist, file.palm, file.block), (1.5, [0.0, -1.0, -2.0], [0.0, -1.0, -3.8]));
 }
 
-/// A file that names the boxes in another order, or a bone a box does not
-/// turn with, is refused with a reason, not drawn wrong.
+/// **The animation finds its bones by name**: the built-in file has a
+/// group for every one of them (`player_file::BONES`), and a file that
+/// renames one -- or a box, or moves a face off its limb's net -- is refused
+/// with a reason, not drawn with a limb that never moves.
 #[test]
-fn a_player_file_with_its_boxes_out_of_order_is_refused() {
-    use crate::logic::player_file::PlayerModel;
-    let text = crate::embedded::PLAYER_MODEL;
-    let swapped = text.replacen("name = \"head\"", "name = \"torzo\"", 1);
-    assert!(PlayerModel::parse(&swapped).unwrap_err().contains("torzo"));
-    let wrong_bone = text.replacen("bone = \"shin left\"", "bone = \"shin right\"", 1);
-    assert!(PlayerModel::parse(&wrong_bone).is_err());
-    assert!(PlayerModel::parse("[joints]").is_err());
+fn a_player_file_without_a_bone_the_animation_turns_is_refused() {
+    use crate::logic::bbmodel::Document;
+    use crate::logic::player_file::{PlayerModel, BONES, FILE};
+    let text = crate::embedded::model(FILE).expect("built in");
+    let doc = Document::parse(text).expect("the file is JSON");
+    for bone in BONES {
+        assert!(
+            doc.elements.iter().flat_map(|e| &e.groups).any(|g| g.name == bone),
+            "the file has no group {bone:?}"
+        );
+    }
+    let renamed = text.replacen("\"name\": \"fore left\"", "\"name\": \"forearm\"", 1);
+    assert!(PlayerModel::parse(&renamed).unwrap_err().contains("fore left"));
+    let lost = text.replacen("\"name\": \"head\"", "\"name\": \"heed\"", 1);
+    assert!(PlayerModel::parse(&lost).is_err());
+    assert!(PlayerModel::parse("{}").is_err());
+}
+
+/// **The writer is the reader's inverse**: what `project` makes of the
+/// figure reads back as the same figure, to the bit -- the converter that
+/// wrote `player.bbmodel` out of the TOML it replaced, kept honest.
+#[test]
+fn the_player_file_written_out_reads_back_as_the_same_figure() {
+    use crate::logic::player_file::{PlayerModel, FILE};
+    let file = PlayerModel::parse(crate::embedded::model(FILE).expect("built in")).expect("reads");
+    let again = PlayerModel::parse(&file.project().pretty()).expect("what was written reads");
+    assert_eq!(format!("{again:?}"), format!("{file:?}"));
 }

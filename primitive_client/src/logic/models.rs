@@ -83,7 +83,7 @@
 //!
 //! ## What stayed in code, and why
 //!
-//! * **The player was, and is a file now** (`player.toml`, read by
+//! * **The player was, and is a file now** (`player.bbmodel`, read by
 //!   `player_file`). It stayed in code because its sizes are the layout of
 //!   the skin sheet and a file that moved a head would stop the drawing
 //!   matching the picture on it; what changed is that the mismatch is
@@ -219,7 +219,7 @@ pub(crate) struct Library {
     animals: Vec<&'static [Part]>,
     /// By `prop as usize`.
     props: Vec<&'static [PropBox]>,
-    /// The player (`player_file`, `player.toml`).
+    /// The player (`player_file`, `player.bbmodel`).
     player: &'static crate::logic::player_file::PlayerModel,
 }
 
@@ -270,7 +270,11 @@ impl Library {
             .iter()
             .map(|p| &*Box::leak(read_one(disk, p.file(), prop_boxes).into_boxed_slice()))
             .collect();
-        let player = Box::leak(Box::new(crate::logic::player_file::PlayerModel::read(disk)));
+        let player = Box::leak(Box::new(read_one(
+            disk,
+            crate::logic::player_file::FILE,
+            crate::logic::player_file::PlayerModel::from_document,
+        )));
         Library { animals, props, player }
     }
 

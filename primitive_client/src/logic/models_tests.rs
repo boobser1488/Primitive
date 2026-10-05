@@ -43,6 +43,10 @@ fn every_file_in_assets_models_is_built_in_and_every_built_in_model_reads() {
             }
         }
     }
+    // ...and the player, at the top (`player_file`).
+    if root.join(crate::logic::player_file::FILE).is_file() {
+        on_disk.push(crate::logic::player_file::FILE.to_string());
+    }
     on_disk.sort();
     let mut built_in: Vec<String> = crate::embedded::MODELS.iter().map(|(name, _)| name.to_string()).collect();
     built_in.sort();

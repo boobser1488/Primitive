@@ -905,13 +905,9 @@ pub const MODELS: &[(&str, &str)] = &[
     ("workstations/mason_block.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/mason_block.bbmodel"))),
     ("workstations/potters_wheel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/potters_wheel.bbmodel"))),
     ("workstations/workbench.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/workbench.bbmodel"))),
+    ("player.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/player.bbmodel"))),
 ];
 
-/// The player's figure (`logic::player_file`): its own constant rather than
-/// a row of `MODELS`, because it is not a Blockbench project and nothing
-/// that reads those could read it.
-pub const PLAYER_MODEL: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/player.toml"));
 
 /// The built-in copy of one model, if there is one.
 pub fn model(path: &str) -> Option<&'static str> {
