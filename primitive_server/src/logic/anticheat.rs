@@ -128,8 +128,20 @@ impl TokenBucket {
     fn refill(&mut self, now: Instant) {
         let dt = now.saturating_duration_since(self.last_refill).as_secs_f32();
         if dt > 0.0 {
-            self.tokens = (self.tokens + dt * self.refill_per_sec).min(self.capacity);
+            // **Never down to the cap**: a credit (`credit`) may stand over
+            // it until it is spent, and a refill that clamped would take it
+            // back the next transform.
+            if self.tokens < self.capacity {
+                self.tokens = (self.tokens + dt * self.refill_per_sec).min(self.capacity);
+            }
             self.last_refill = now;
+        }
+    }
+
+    /// Distance the server itself caused, added over the cap.
+    fn credit(&mut self, amount: f32) {
+        if amount.is_finite() && amount > 0.0 {
+            self.tokens += amount;
         }
     }
 
@@ -891,6 +903,23 @@ impl AntiCheat {
         self.move_budget.refill(now);
     }
 
+    /// **A knock the server handed out is not the player's running.** A blow
+    /// that throws its victim back (`combat::KNOCKBACK`, `fight::BOAR_SHOVE`)
+    /// moves a body a block and more that no key moved, and on top of a
+    /// sprint that is past the walker's budget -- a fighter driven back while
+    /// running at the other was corrected for speed, a rubber band in the
+    /// middle of every fight. So the server pays for what it caused: the
+    /// distance the shove can carry (`combat::shove_carries`) goes into every
+    /// budget, over the cap, to be spent by the moves that follow. Credited
+    /// and not exempted: the time after a blow is still measured, and a
+    /// client that turned the knock into a dash runs out of it in a stride.
+    pub fn credit_shove(&mut self, distance: f32) {
+        self.move_budget.credit(distance);
+        self.crawl_budget.credit(distance);
+        self.rooted_budget.credit(distance);
+        self.mount_budget.credit(distance);
+    }
+
     pub fn reset_to(&mut self, pos: (f64, f64, f64)) {
         self.last_pos = Some(pos);
         self.ascent_run = 0.0;
@@ -987,6 +1016,32 @@ mod tests {
         catching_up.set_mounted(true);
         let verdicts = ride_along(&mut catching_up, &world, fast, 0.0, 40);
         assert!(verdicts.iter().all(Verdict::is_allowed), "a rider catching up was flagged: {:?}", catching_up.last_reason);
+    }
+
+    /// **A knock the server handed out is paid for.** A stride past the whole
+    /// of a walker's budget is flagged; the same stride after a blow the
+    /// server says carries two blocks is not -- and the credit is spent, not
+    /// kept: a second one like it straight after is flagged again.
+    #[test]
+    fn a_knock_the_server_handed_out_is_paid_for_and_not_billed_as_speed() {
+        let world = a_floor();
+        let past = f64::from(cfg().max_horizontal_speed * 1.5) + 0.6;
+        let mut unknocked = AntiCheat::new(cfg(), 8, (1.5, 20.0, 8.5));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            !unknocked.check_transform(1.5 + past, 20.0, 8.5, true, 1, &world).is_allowed(),
+            "a stride past the whole budget was let through without a knock"
+        );
+        let mut knocked = AntiCheat::new(cfg(), 8, (1.5, 20.0, 8.5));
+        knocked.credit_shove(2.0);
+        std::thread::sleep(Duration::from_millis(20));
+        let verdict = knocked.check_transform(1.5 + past, 20.0, 8.5, true, 1, &world);
+        assert!(verdict.is_allowed(), "a body knocked back by the server was corrected: {verdict:?}");
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            !knocked.check_transform(1.5 + 2.0 * past, 20.0, 8.5, true, 2, &world).is_allowed(),
+            "the credit of one knock paid for a second stride"
+        );
     }
 
     #[test]

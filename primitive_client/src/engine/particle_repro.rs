@@ -126,6 +126,17 @@ fn grove(x: i32, y: i32, z: i32) -> Option<BlockId> {
 /// Where the gale's pool is centred: in front of the wood.
 const GALE_PLAYER: Vec3 = Vec3::new(15.0, 4.0, 13.0);
 
+/// For `PARTICLE_SCENE=body`: a dead player's body lies in these cells, three
+/// blocks in front of the standing player, and a fight's blood falls on it.
+/// The body itself is the actor pass's to draw (`player_model::append_lying`)
+/// and this tool has none, so what the picture shows is where the marks lie:
+/// on the grass, or on the roof of the half-height cube the body is to the
+/// rules -- a red disc in the air at the height of its hip, which is the
+/// "горизонтальная капля, застревая в руках и ногах" of the owner's report.
+fn body_cell(x: i32, y: i32, z: i32) -> bool {
+    std::env::var("PARTICLE_SCENE").as_deref() == Ok("body") && y == 4 && (3..=6).contains(&x) && (3..=5).contains(&z)
+}
+
 fn scene() -> ChunkManager {
     let gale = std::env::var("PARTICLE_SCENE").as_deref() == Ok("gale");
     let mut chunks = ChunkManager::new(16);
@@ -137,8 +148,11 @@ fn scene() -> ChunkManager {
                 for x in 0..CHUNK_SIZE_X {
                     for y in 0..12 {
                         let (wx, wy, wz) = (cx * CHUNK_SIZE_X as i32 + x as i32, y as i32, cz * CHUNK_SIZE_Z as i32 + z as i32);
-                        blocks[Chunk::index(x, y, z)] =
-                            gale.then(|| grove(wx, wy, wz)).flatten().unwrap_or_else(|| cell(wx, wy, wz));
+                        blocks[Chunk::index(x, y, z)] = if body_cell(wx, wy, wz) {
+                            primitive_shared::types::BLOCK_CORPSE
+                        } else {
+                            gale.then(|| grove(wx, wy, wz)).flatten().unwrap_or_else(|| cell(wx, wy, wz))
+                        };
                     }
                 }
             }
@@ -161,6 +175,10 @@ fn timeline(chunks: &ChunkManager) -> Particles {
         // then, and another a moment before it, whose drops are in the air.
         if frame == at(2.0) || frame == at(SHOT_AT - 0.12) {
             particles.blood(STRUCK);
+        }
+        // The last blows of a fight, on the body they made.
+        if body_cell(4, 4, 4) && [0.6, 1.0, 1.4, 1.8, 2.2, 2.6, 3.0].iter().any(|&t| frame == at(t)) {
+            particles.blood(Vec3::new(4.8, 4.9, 4.2));
         }
         if frame == at(SHOT_AT - 0.10) {
             particles.block_broken((7, 4, 6), BLOCK_STONE);
@@ -279,6 +297,7 @@ fn what_particles_look_like_where_they_are() {
     std::fs::create_dir_all(&out).expect("output directory");
     let scene_gale = std::env::var("PARTICLE_SCENE").as_deref() == Ok("gale");
     let tag = if scene_gale { "gale".to_string() } else { std::env::var("PARTICLE_TAG").unwrap_or_else(|_| "shot".to_string()) };
+    let tag = if body_cell(4, 4, 4) { format!("body_{tag}") } else { tag };
     let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
     let textures = TextureManager::load(device, queue, assets, 16).expect("textures load");
     let layers = textures.face_layers();
