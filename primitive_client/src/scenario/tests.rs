@@ -6068,7 +6068,8 @@ fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_sam
     );
 
     // The host pulls the high grass up by its lower half: both halves go,
-    // for both, and one strand comes of it.
+    // for both, and nothing comes of it -- high grass is pasture, not one of
+    // the plants cord is twisted from (`blocks`, "Fibre is a few plants'").
     let fibre_before = host.inventory.count(t::BLOCK_FIBER);
     host.look_at(plant_point(grass, t::BLOCK_HIGH_GRASS));
     host.input.breaking = true;
@@ -6082,10 +6083,11 @@ fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_sam
         host.block(top),
         friend.block(top)
     );
-    assert!(
-        host.until_both(&mut friend, 4.0, |h, _| h.inventory.count(t::BLOCK_FIBER) == fibre_before + 1),
-        "high grass paid {} strands, not one",
-        host.inventory.count(t::BLOCK_FIBER) - fibre_before
+    let _ = host.until_both(&mut friend, 1.0, |_, _| false); // a second for a strand to arrive, if one were coming
+    assert_eq!(
+        host.inventory.count(t::BLOCK_FIBER),
+        fibre_before,
+        "high grass paid strands, and it is not a fibre plant"
     );
 
     // The host picks the cloudberry: the plant stays, bare, for both.
@@ -6436,7 +6438,7 @@ fn two_friends_see_one_ostrich_on_its_nest_alike_and_it_kicks_the_one_who_came_n
     let kicked = host.until_both(&mut friend, 15.0, |h, _| h.server().health_named("friend").is_some_and(|hp| hp < friend_health - 1.0));
     friend.release(Action::Forward);
     assert!(kicked, "the friend walked up on the nest and the hen let them");
-    host.until_both(&mut friend, 1.0, |_, _| false);
+    let _ = host.until_both(&mut friend, 1.0, |_, _| false); // a second for a strand to arrive, if one were coming
     assert_eq!(host.server().health_named(&host_name), Some(host_health), "the hen kicked the one who stayed back");
 }
 
