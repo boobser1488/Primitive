@@ -531,7 +531,11 @@ impl Mining {
         // (`fit_outline`), and a flat box starts at the floor it lies on.
         // ...and a plant, which is drawn on the real top of its ground
         // (`types::stand_drop`) and fitted by the same aim.
-        let drop = if primitive_shared::types::is_flat(block) || primitive_shared::types::is_cross(block) {
+        // ...and a body, on the lip it lies on (`types::rests_on_its_ground`).
+        let drop = if primitive_shared::types::is_flat(block)
+            || primitive_shared::types::is_cross(block)
+            || primitive_shared::types::is_corpse(block)
+        {
             self.target_box(cell, block).map_or(0.0, |(min, _)| (cell.1 as f32 - min[1]).max(0.0))
         } else {
             0.0

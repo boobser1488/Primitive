@@ -941,6 +941,9 @@ pub struct BodyGauges {
     /// eye's height, what the hands may do, and the red at the edges of the
     /// screen (`ui::downed`).
     pub downed: Option<primitive_shared::downed::Down>,
+    /// ...and the red and the vignette as they are on the screen, eased
+    /// toward what the body says and held through a death (`ui::downed::Red`).
+    pub red: crate::ui::downed::Red,
 }
 
 impl Default for BodyGauges {
@@ -961,6 +964,7 @@ impl Default for BodyGauges {
             },
             smoke: 0.0,
             downed: None,
+            red: crate::ui::downed::Red::default(),
         }
     }
 }

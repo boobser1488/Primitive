@@ -193,3 +193,23 @@ fn the_list_of_things_the_ground_takes_from_a_body_is_the_soft_half() {
     // it.
     assert!(!rots_with_a_body(60_000));
 }
+
+/// **A body on a lip or a slab is walked into and aimed at from its real
+/// top**, the height it is drawn at (`rests_on_its_ground`): a quarter down
+/// on a lip three quarters high, half on a slab, and on its own cell's floor
+/// over a whole top.
+#[test]
+fn a_body_on_a_lip_or_a_slab_is_walked_into_and_aimed_at_on_it() {
+    for body in [BLOCK_CORPSE, BLOCK_REMAINS] {
+        for (ground, drop) in [(crate::dig::lowered(BLOCK_GRASS, 3), 0.25), (BLOCK_TILE_SLAB, 0.5), (BLOCK_DIRT, 0.0)] {
+            let near = |_: i32, dy: i32, _: i32| if dy == -1 { ground } else { BLOCK_AIR };
+            let mut lowest = f32::MAX;
+            crate::geometry::for_each_block_box(body, 0, 11, 0, near, |min, _| lowest = lowest.min(min[1]));
+            let (aimed, _) = crate::geometry::block_box_for_aim_near(body, 0, 11, 0, false, near).expect("no aim");
+            let top = 11.0 - drop;
+            let what = format!("{} on {}", block_name(body), block_name(ground));
+            assert!((lowest - top).abs() < 1e-5, "{what} is walked into from {lowest}, its ground's top is {top}");
+            assert!((aimed[1] - top).abs() < 1e-5, "{what} is aimed at from {}, its ground's top is {top}", aimed[1]);
+        }
+    }
+}

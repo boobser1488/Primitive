@@ -1075,6 +1075,8 @@ impl Scenario {
 
         // Everybody else, played back the way `run` plays them.
         self.remote.tick(FRAME);
+        // ...and the dead remembered on their bodies, as the game's frame does.
+        self.remote.keep_the_dead(&self.chunks);
         self.sim.tick_at(now, FRAME);
         // The view's own motion, for what the ground does to it: no stride
         // (a scenario's walk is not what is being looked at), the shaking.
@@ -1238,6 +1240,8 @@ impl Scenario {
                 + DVec3::new(0.0, f64::from(primitive_shared::downed::CRAWL_EYE), 0.0);
             down.tick(FRAME);
         }
+        // The red on the screen, eased as the game's own frame eases it.
+        self.body.red.step(self.body.downed, self.dead.is_some(), crate::hurt_from(self.health), FRAME);
     }
 
     /// **One frame of the hands, through the frame's own.**

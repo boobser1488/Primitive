@@ -831,6 +831,7 @@ fn all_well() -> BodyGauges {
         shelter: Default::default(),
         smoke: 0.0,
         downed: None,
+        red: crate::ui::downed::Red::default(),
     }
 }
 
@@ -888,6 +889,7 @@ fn dump_the_gauges_to_a_png() {
             shelter: Default::default(),
             smoke: 0.0,
             downed: None,
+            red: crate::ui::downed::Red::default(),
         },
         &Inventory::new(),
         None,
@@ -986,6 +988,7 @@ fn a_warning_is_never_faded_out_however_long_it_lasts() {
         shelter: Default::default(),
         smoke: 0.0,
         downed: None,
+        red: crate::ui::downed::Red::default(),
     };
     for (name, reading) in [
         ("air running out", (0.3f32, 1.0f32, all_well())),
@@ -1165,6 +1168,7 @@ fn the_stack_stays_on_a_phone_screen_at_the_size_it_is_played_at() {
             shelter: Default::default(),
             smoke: 0.0,
             downed: None,
+            red: crate::ui::downed::Red::default(),
         },
         &Inventory::new(),
         None,
@@ -1302,6 +1306,7 @@ fn a_meter_is_marked_exactly_when_it_is_on_screen() {
         shelter: Default::default(),
         smoke: 0.0,
         downed: None,
+        red: crate::ui::downed::Red::default(),
     };
     let everything = stack_at(
         &mut Attention::default(),
@@ -1372,6 +1377,7 @@ fn the_marks_beside_the_meters_touch_neither_each_other_nor_the_hotbar() {
             shelter: Default::default(),
             smoke: 0.0,
             downed: None,
+            red: crate::ui::downed::Red::default(),
         },
     );
     let right = BAR_LEFT - ICON_GAP;
