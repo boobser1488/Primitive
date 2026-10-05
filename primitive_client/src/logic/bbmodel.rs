@@ -30,8 +30,12 @@
 //! `to`, `origin`, `rotation` and its six faces' `uv` and `texture`, the
 //! `outliner`'s groups (a name and an `origin` -- or, from Blockbench 5,
 //! the same two in the `groups` list -- and which cubes are
-//! inside), and each texture's `name`. What those *mean* for an animal or
-//! a stool is `logic::models`' business, not this file's.
+//! inside), each texture's `name`, and each locator's (or null object's)
+//! `name` and `position` -- a point in a bone, which is how the player's
+//! fist and its spreading joints are said. What those *mean* for an
+//! animal, a stool or a player is `logic::models`' and `logic::player_file`'s
+//! business, not this file's: this reader is the one every model goes
+//! through.
 
 use std::path::{Path, PathBuf};
 
@@ -392,6 +396,18 @@ pub struct Document {
     pub elements: Vec<Element>,
     /// Each texture's `name`, by index.
     pub textures: Vec<String>,
+    /// Every locator (or null object): a named point in a bone, which is
+    /// how a file says where something is that is not a box -- a fist, the
+    /// edge a leg is spread out from (`player_file`).
+    pub points: Vec<Point>,
+}
+
+/// A named point, and the groups it is inside, outermost first.
+#[derive(Debug, Clone)]
+pub struct Point {
+    pub name: String,
+    pub position: [f64; 3],
+    pub groups: Vec<Group>,
 }
 
 /// One cube.
@@ -484,10 +500,20 @@ impl Document {
         }
 
         let mut elements = Vec::new();
+        let mut points = Vec::new();
         for (index, element) in json.get("elements").and_then(Json::as_list).unwrap_or(&[]).iter().enumerate() {
             let name = element.get("name").and_then(Json::as_str).unwrap_or("").to_string();
             let what = if name.is_empty() { format!("element {index}") } else { format!("\"{name}\"") };
+            let uuid = element.get("uuid").and_then(Json::as_str).unwrap_or("");
+            let groups_of = |uuid: &str| chains.iter().find(|(u, _)| u == uuid).map(|(_, g)| g.clone()).unwrap_or_default();
             if let Some(kind) = element.get("type").and_then(Json::as_str) {
+                // A point, not a box: Blockbench calls it a locator in one
+                // format and a null object in another.
+                if kind == "locator" || kind == "null_object" {
+                    let position = triple(element.get("position")).ok_or_else(|| format!("{what} has no \"position\""))?;
+                    points.push(Point { name, position, groups: groups_of(uuid) });
+                    continue;
+                }
                 if kind != "cube" {
                     return Err(format!("{what} is a {kind}, and only cubes can be drawn"));
                 }
@@ -512,11 +538,10 @@ impl Document {
                     *slot = Some(Face { uv, texture });
                 }
             }
-            let uuid = element.get("uuid").and_then(Json::as_str).unwrap_or("");
-            let groups = chains.iter().find(|(u, _)| u == uuid).map(|(_, g)| g.clone()).unwrap_or_default();
+            let groups = groups_of(uuid);
             elements.push(Element { name, from, to, origin, rotation, faces, groups });
         }
-        Ok(Document { resolution, elements, textures })
+        Ok(Document { resolution, elements, textures, points })
     }
 }
 
@@ -586,6 +611,17 @@ pub fn turned(element: Json, rotation: [f64; 3]) -> Json {
     }
 }
 
+/// A locator: a named point, written where the cubes are.
+pub fn locator(name: &str, uuid: &str, position: [f64; 3]) -> Json {
+    object(vec![
+        ("name", text(name)),
+        ("type", text("locator")),
+        ("uuid", text(uuid)),
+        ("position", numbers(&position)),
+        ("rotation", numbers(&[0.0; 3])),
+    ])
+}
+
 pub fn group(name: &str, uuid: &str, origin: [f64; 3], children: Vec<Json>) -> Json {
     object(vec![
         ("name", text(name)),
@@ -642,8 +678,8 @@ pub fn project(name: &str, resolution: [u32; 2], elements: Vec<Json>, outliner: 
     ])
 }
 
-/// Writes every animal as a Blockbench project into `dir`, for
-/// `--export-models`.
+/// Writes every animal, and the player, as a Blockbench project into
+/// `dir`, for `--export-models`.
 ///
 /// **Self-contained**, unlike the files in `assets/models`: the sheet is
 /// carried inside as base64, so a file handed to somebody on its own opens
@@ -660,6 +696,11 @@ pub fn write_models(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
         std::fs::write(&path, json.pretty())?;
         written.push(path);
     }
+    // ...and the player, as the game has loaded it: the file that starts a
+    // new figure, written by the same hand as the shipped one.
+    let path = dir.join(crate::logic::player_file::FILE);
+    std::fs::write(&path, crate::logic::models::player().project().pretty())?;
+    written.push(path);
     Ok(written)
 }
 
@@ -754,7 +795,12 @@ mod tests {
         let dir = std::env::temp_dir().join("primitive-bbmodel-test");
         let _ = std::fs::remove_dir_all(&dir);
         let written = write_models(&dir).expect("exported");
-        assert_eq!(written.len(), Species::ALL.len());
+        // Every animal, and the player after them, which reads back as the
+        // figure the game draws.
+        assert_eq!(written.len(), Species::ALL.len() + 1);
+        let player = std::fs::read_to_string(written.last().expect("the player")).expect("readable");
+        let player = crate::logic::player_file::PlayerModel::parse(&player).expect("the player reads back");
+        assert_eq!(format!("{player:?}"), format!("{:?}", crate::logic::models::player()));
 
         for (&species, path) in Species::ALL.iter().zip(&written) {
             let text = std::fs::read_to_string(path).expect("readable");

@@ -531,7 +531,7 @@ fn a_dressed_player_reaches_the_meshes_this_file_builds() {
     players.apply_snapshot(2, &[dressed], Some(1));
     let (worn, _) = build_actor_mesh(&players);
     // A garment is worn on the body, in the garments' picture: the same
-    // boxes, some of them in another layer (`player.toml`, `[[cover]]`).
+    // boxes, some of them in another layer (`player.bbmodel`, the `<slot> over <part>` cubes).
     let garment = |vertices: &[ActorVertex]| {
         vertices.iter().filter(|v| v.light >> crate::logic::player_model::SKIN_LAYER_SHIFT == crate::logic::player_model::GARMENT_LAYER).count()
     };
