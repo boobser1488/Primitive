@@ -356,6 +356,45 @@ pub const DAZES_FROM: f32 = 1.2;
 /// theirs to pick up if they get the chance -- which is the decision.
 pub const DISARMS_FROM: f32 = 2.2;
 
+/// How hard a blow from a person that gets through throws the one it lands
+/// on, in blocks a second, away from the striker -- and how much of it is up.
+///
+/// **A blow moves the body it lands on.** It moved nothing: a fist fight was
+/// two figures standing toe to toe, twitching where they were struck, and
+/// the owner's word for it was "игроков не отталкивает, они лишь дрыгают
+/// ногами да руками". Four blocks a second and a little lift is about a
+/// block and a third of ground (the ground's friction and a quarter of a
+/// second in the air) -- enough that the next blow has to be stepped into,
+/// which makes reach a decision, and not so much that a fight is a game of
+/// keeping somebody off a ledge. A boar's charge on a shield is half as hard
+/// again (`fight::BOAR_SHOVE`), and that is the order they should come in.
+///
+/// Rejected: **a push in the server's own hands** (`teleport`, the way an
+/// ostrich's kick is put down). A teleport is a step on the victim's screen
+/// and a correction of everything they predicted; a velocity is a knock the
+/// client feels the way it feels a jump, and the anticheat is told what it
+/// will cost (`shove_carries`).
+pub const KNOCKBACK: f32 = 4.0;
+/// ...and up, so the feet leave the ground for a moment and the friction
+/// does not eat the knock in the first frame.
+pub const KNOCKBACK_LIFT: f32 = 2.5;
+
+/// How far a shove of `velocity` (blocks a second) can carry a body across
+/// the ground, at most: what the server credits the anticheat's budget with
+/// when it hands one out, so a knock is never billed as a sprint.
+///
+/// **An upper bound and deliberately loose**: the time in the air at a
+/// gravity softer than the client's, and then the slide at a friction softer
+/// than its ground's, plus half a block. The client's physics holds the real
+/// distance under it (`a_knock_back_carries_no_further_than_the_server_credits`);
+/// what a loose bound costs is half a block of slack a cheat could spend
+/// once a blow, which is less than a stride.
+pub fn shove_carries(velocity: [f32; 3]) -> f32 {
+    let across = velocity[0].hypot(velocity[2]);
+    let aloft = 2.0 * velocity[1].max(0.0) / 18.0;
+    across * (aloft + 1.0 / 7.0) + 0.5
+}
+
 /// Whether a blow knocks a raised shield aside, whatever the shield.
 ///
 /// **A club always does**, and that is the club's reason to exist; so

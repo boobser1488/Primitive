@@ -504,6 +504,17 @@ impl Particles {
             if matches!(particle.look, Look::Blood | Look::Stain) && liquid_at(chunks, particle.position.as_vec3()) {
                 dissolve(particle);
             }
+            // **A mark goes with the floor it lies on.** A stain is laid on a
+            // face and then never asked about it again, so the body it fell
+            // on being taken up, or the block under it broken, left a red
+            // disc hanging in the air for the rest of its forty seconds. One
+            // lookup a mark, and there are `STAIN_MAX` of them at most.
+            if particle.look == Look::Stain
+                && !blood_lands_in(chunks, particle.position.as_vec3() - Vec3::Y * (STAIN_LIFT + 0.01))
+            {
+                particle.life = 0.0;
+                continue;
+            }
             particle.velocity.y -= particle.gravity * dt;
             if particle.drag < 1.0 {
                 particle.velocity *= particle.drag.powf(dt);
@@ -526,6 +537,7 @@ impl Particles {
             let landed = particle.collides
                 && match particle.look {
                     Look::Rain => surface_at(chunks, next.as_vec3()),
+                    Look::Blood => blood_lands_in(chunks, next.as_vec3()),
                     _ => solid_at(chunks, next.as_vec3()),
                 };
             if landed {
@@ -1753,6 +1765,27 @@ fn solid_at(chunks: &ChunkManager, at: Vec3) -> bool {
         .is_some_and(primitive_shared::types::is_collidable)
 }
 
+/// Does a drop of blood stop in this cell -- and may a mark lie on it?
+///
+/// **Not on a body.** A dead player and a carcass are a part-height cube
+/// to every rule that asks (half a cell for a body, three eighths for a
+/// carcass) and a figure on its side to the eye (`mesh::drawn_as_model`).
+/// A drop that met the cube left its mark on the cube's roof: a flat red
+/// disc floating at the height of the figure's hip, through its arm and
+/// its leg -- the owner, after a fight: "остается горизонтальной каплей
+/// застревая в руках и ногах". The last blows of a fight are the ones that
+/// fall on the body they made, so every death in a fight did it. Through
+/// the cell, then, to the ground under it, where a mark shows round the
+/// figure as blood under a body does, and is hidden by it where it is under
+/// it. The same for anything else drawn as something other than its cube,
+/// for the same reason: what the eye sees there is not the cube's roof.
+fn blood_lands_in(chunks: &ChunkManager, at: Vec3) -> bool {
+    let (x, y, z) = (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
+    chunks
+        .block_at(x, y, z)
+        .is_some_and(|block| primitive_shared::types::is_collidable(block) && !crate::engine::mesh::drawn_as_model(block))
+}
+
 /// The top of whatever a falling drop has just landed on, or `None` if
 /// it did not land on a top at all.
 ///
@@ -2466,6 +2499,75 @@ mod tests {
             particles.is_empty(),
             "{} particles outlived the longest stain",
             particles.len(),
+        );
+    }
+
+    /// **Blood that falls on a body lies under it, not on it.** A body is a
+    /// half-height cube to the rules and a figure on its side to the eye; a
+    /// mark laid on the cube's roof was a red disc floating through the
+    /// figure's arm and leg, which is what the owner found after a fight.
+    #[test]
+    fn blood_that_falls_on_a_body_leaves_its_mark_on_the_ground_under_it_and_not_in_the_air() {
+        use primitive_shared::types::{BLOCK_CARCASS_DEER, BLOCK_CORPSE};
+        let mut chunks = world_with_floor();
+        // A body over the whole of where a burst can reach, and a carcass
+        // in the middle of it: both are drawn as figures.
+        for x in 1..8 {
+            for z in 1..8 {
+                let body = if (x, z) == (4, 4) { BLOCK_CARCASS_DEER } else { BLOCK_CORPSE };
+                chunks.apply_block_update(x, 10, z, body);
+            }
+        }
+        let mut particles = Particles::new();
+        for _ in 0..6 {
+            particles.blood(Vec3::new(4.5, 10.8, 4.5));
+            for _ in 0..30 {
+                particles.update(&chunks, 1.0 / 60.0);
+            }
+        }
+        for _ in 0..90 {
+            particles.update(&chunks, 1.0 / 60.0);
+        }
+        let marks: Vec<f64> = particles.live.iter().filter(|p| p.look == Look::Stain).map(|p| p.position.y).collect();
+        assert!(!marks.is_empty(), "blood that fell on a body left no mark anywhere");
+        for y in &marks {
+            assert!(
+                (*y - f64::from(10.0 + STAIN_LIFT)).abs() < 1e-4,
+                "a mark lies at y={y}, on the body's cube, where the ground is at 10"
+            );
+        }
+        assert!(
+            particles.live.iter().all(|p| p.look != Look::Blood),
+            "a drop of blood hung in the air on a body"
+        );
+    }
+
+    /// ...and **a mark goes with the floor it lies on**: the block under it
+    /// taken away leaves no red disc in the air where its top was.
+    #[test]
+    fn a_mark_whose_floor_is_taken_away_does_not_hang_in_the_air() {
+        let mut chunks = world_with_floor();
+        for x in 2..8 {
+            for z in 2..8 {
+                chunks.apply_block_update(x, 10, z, BLOCK_STONE);
+            }
+        }
+        let mut particles = Particles::new();
+        particles.blood(Vec3::new(4.5, 11.8, 4.5));
+        for _ in 0..90 {
+            particles.update(&chunks, 1.0 / 60.0);
+        }
+        let on_top = |p: &Particle| p.look == Look::Stain && p.position.y > 10.5;
+        assert!(particles.live.iter().any(on_top), "no mark was laid on the raised floor");
+        for x in 2..8 {
+            for z in 2..8 {
+                chunks.apply_block_update(x, 10, z, BLOCK_AIR);
+            }
+        }
+        particles.update(&chunks, 1.0 / 60.0);
+        assert!(
+            !particles.live.iter().any(on_top),
+            "a mark is still lying on a floor that was taken away"
         );
     }
 

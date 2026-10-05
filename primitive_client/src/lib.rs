@@ -3167,6 +3167,9 @@ fn run(
                     menu.tick(dt);
 
                     remote_players.tick(dt);
+                    // ...and how the dead lie, while they are there to be
+                    // seen: see `RemotePlayers::keep_the_dead`.
+                    remote_players.keep_the_dead(&chunks);
                     // ...and then, if the environment asked for them, a
                     // rank of posed ones in front of the camera. After
                     // `tick` rather than before it: that is what drops

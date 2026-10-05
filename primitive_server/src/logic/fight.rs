@@ -588,6 +588,28 @@ pub struct Aimed {
     /// Knocks the shield arm aside whatever the shield: a club, or anything
     /// that says so.
     pub heavy: bool,
+    /// How hard a blow that gets through throws its victim away from `from`,
+    /// in blocks a second (`combat::KNOCKBACK`). Zero for what does not: an
+    /// arrow, a bite, a fall -- a person's blow is the one that pushes.
+    pub knocks: f32,
+}
+
+/// The shove a blow that got through gives a body at `victim_at`: `knocks`
+/// blocks a second straight away from `from` across the ground, and
+/// `combat::KNOCKBACK_LIFT` up in proportion. `None` for a blow with no
+/// knock or no direction -- one struck from exactly overhead has no away.
+pub fn knock_back(victim_at: (f64, f64, f64), aimed: &Aimed) -> Option<[f32; 3]> {
+    let from = aimed.from?;
+    if aimed.knocks.is_nan() || aimed.knocks <= 0.0 {
+        return None;
+    }
+    let (dx, dz) = ((victim_at.0 - from.0) as f32, (victim_at.2 - from.2) as f32);
+    let flat = dx.hypot(dz);
+    if flat < 1e-3 {
+        return None;
+    }
+    let lift = combat::KNOCKBACK_LIFT * aimed.knocks / combat::KNOCKBACK;
+    Some([dx / flat * aimed.knocks, lift, dz / flat * aimed.knocks])
 }
 
 impl Aimed {
