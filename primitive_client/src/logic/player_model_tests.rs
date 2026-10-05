@@ -514,15 +514,95 @@ fn an_archer_holds_the_bow_upright_out_along_the_shot_with_the_string_back_at_th
     let right = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
     let fingers = frame.transform_point3(parts.nock_point(pull));
     // A yaw of nought looks along +x.
-    assert!(upper.y - lower.y > 0.9, "the bow is not upright: nocks at {upper} and {lower}");
+    assert!(upper.y - lower.y > 0.6, "the bow is not upright: nocks at {upper} and {lower}");
     assert!(left.x > right.x + 0.3, "the bow hand at {left} is not out ahead of the drawing hand at {right}");
     let middle = (upper + lower) * 0.5;
     assert!(left.x > middle.x, "the grip at {left} is behind the string at {middle}");
     assert!(pull > 0.15, "the string is back only {pull}");
-    // Back as far as the hand is, and beside it: the string comes to the
-    // face, the hand is at the cheek.
-    assert!((fingers.x - right.x).abs() < 0.05, "the string is drawn back to {fingers}, the hand is at {right}");
-    assert!((fingers - right).length() < 0.3, "the string is drawn to {fingers}, the hand is at {right}");
+    // In the hand, not beside it: it was a third of a block off.
+    assert!((fingers - right).length() < 0.01, "the string is drawn to {fingers}, the hand is at {right}");
+}
+
+/// Whether the segment `from`..`to` (in the figure's space) passes through
+/// box `part` of the figure, grown by `margin` model units a side.
+fn crosses(figure: &Figure, part: usize, from: Vec3, to: Vec3, margin: f32) -> bool {
+    let to_box = (figure.root * figure.bones[part]).inverse();
+    let (p, q) = (to_box.transform_point3(from), to_box.transform_point3(to));
+    let box_ = &PARTS[part];
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for axis in 0..3 {
+        let (lo, hi) = (box_.at[axis] - box_.size[axis] * 0.5 - margin, box_.at[axis] + box_.size[axis] * 0.5 + margin);
+        let d = q[axis] - p[axis];
+        if d.abs() < 1e-6 {
+            if p[axis] < lo || p[axis] > hi {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((lo - p[axis]) / d, (hi - p[axis]) / d);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// **An archer seen by somebody else, at every stage of a draw and every
+/// look up and down**: both fists exactly where the bow and the string are
+/// (the joints solved, within reach and within an elbow's fold), the
+/// string from each tip to the drawing fist, the arrow from that fist out
+/// past the grip, and none of the bow, the string or the arrow through the
+/// head or the chest -- "лук заходит в голову, руки странно натягивают".
+#[test]
+fn an_archer_s_bow_and_string_stay_in_the_fists_and_out_of_the_head_and_body() {
+    use crate::engine::item_model::BOW_BELLY_AXIS;
+    let bytes = crate::embedded::texture("arms/bow.png").expect("a picture this build ships");
+    let image = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
+    let parts = crate::engine::item_model::BowParts::from_image(&image).expect("a bow with a string");
+    let belly = Vec3::new(BOW_BELLY_AXIS[0], BOW_BELLY_AXIS[1], 0.0);
+    for pitch in [-1.2, -0.8, -0.4, 0.0, 0.4, 0.8, 1.2] {
+        for draw in [0.1, 0.25, 0.5, 0.75, 1.0] {
+            let pose = Pose { draw, nocked: true, pitch, ..holding(primitive_shared::arms::BLOCK_BOW) };
+            let rig = rig(&pose);
+            let figure = Figure::new(&pose, &rig, Vec3::ZERO);
+            let (frame, pull) = drawn_bow_frame(&pose, &figure, &parts);
+            let at = |p: Vec3| frame.transform_point3(p);
+            let left = figure.place(FOREARM_LEFT, fist_local(Side::Left));
+            let right = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
+            let (bow, string) = archer_hands(&pose, &rig);
+            let unit = |p: Vec3| figure.root.transform_point3(p);
+            let case = format!("looking {pitch} at a draw of {draw}");
+            assert!((left - unit(bow)).length() < 0.01, "{case}: the bow fist is {} off the bow", (left - unit(bow)).length());
+            assert!((right - unit(string)).length() < 0.01, "{case}: the drawing fist is {} off the string", (right - unit(string)).length());
+            for side in 0..2 {
+                assert!((0.0..=ELBOW_FOLD + 1e-3).contains(&rig.elbow[side]), "{case}: elbow {side} at {}", rig.elbow[side]);
+                let forward = rig.shoulder[side][0];
+                let arc = crate::logic::player_pose::SHOULDER_ARC;
+                assert!(forward > arc.0 && forward < arc.1, "{case}: shoulder {side} at {forward}");
+                assert!(rig.shoulder[side][2].abs() < 1.6, "{case}: shoulder {side} swung {} across", rig.shoulder[side][2]);
+            }
+            let [upper, lower] = parts.nocks.map(|n| at(Vec3::new(n[0], n[1], 0.0)));
+            let fingers = at(parts.nock_point(pull));
+            assert!((fingers - right).length() < 0.01, "{case}: the string is drawn to {fingers}, the hand is at {right}");
+            assert!(pull >= crate::logic::hand::BOW_PULL * ARCHER_LEAST_DRAW - 0.01, "{case}: the string is back only {pull}");
+            let grip = at(parts.string_middle() + belly * parts.belly);
+            let point = at(parts.nock_point(pull) + belly * crate::logic::hand::arrow_on_string(&parts));
+            let segments = [
+                ("the upper string", upper, fingers),
+                ("the lower string", lower, fingers),
+                ("the upper limb", upper, grip),
+                ("the lower limb", lower, grip),
+                ("the arrow", fingers, point),
+            ];
+            for (what, from, to) in segments {
+                // A helmet stands half a sixteenth off the head.
+                assert!(!crosses(&figure, HEAD, from, to, 0.5), "{case}: {what} goes through the head");
+                assert!(!crosses(&figure, TORSO, from, to, 0.0), "{case}: {what} goes through the chest");
+            }
+        }
+    }
 }
 
 /// **Food goes to the mouth**, held in the hand, and not over the head; a

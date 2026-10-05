@@ -252,7 +252,22 @@ impl BowParts {
                 * Mat4::from_rotation_z(run.y.atan2(run.x))
                 * Mat4::from_scale(Vec3::new(length / self.texel, 0.66, 0.66))
                 * Mat4::from_translation(-q);
+            let first = vertices.len();
             self.string.append_transformed(vertices, indices, transform, layer, sky, block_light);
+            // **Every corner of the cord reads the middle of its texel.**
+            // Stretched ten times along and shrunk to two thirds across,
+            // the cord's faces ask the sampler for a coarser level of the
+            // picture, where the one string texel is averaged with the
+            // empty ones beside it and falls under the alpha cut: the
+            // string drew in dashes, gone entirely on somebody a few blocks
+            // off -- "сломана тетива". One point of the picture has no
+            // slope to pick a level by, so it is always the finest, and
+            // always the string's own colour.
+            let strung = &mut vertices[first..];
+            let middle = strung.iter().take(4).fold([0.0f32; 2], |m, v| [m[0] + v.uv[0] * 0.25, m[1] + v.uv[1] * 0.25]);
+            for vertex in strung {
+                vertex.uv = middle;
+            }
         }
         if let Some((model, arrow_layer, length, side)) = arrow {
             let (low, high) = model.drawn_box();

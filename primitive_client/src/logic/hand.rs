@@ -787,17 +787,27 @@ const SHIELD_SCALE: f32 = 0.46;
 /// (`item_model::BowParts`), and the arrow that will be loosed is on it.
 ///
 /// `BOW_GRIP` is where the grip is, in view space; the bow is turned about
-/// it. **Square on, the bow would be edge-on**: its plane holds the line of
-/// the shot, and the eye sits nearly on that line, so a bow pointed exactly
-/// at the crosshair is a stick. `BOW_TURN` turns its face part of the way
-/// round to the eye, which points the arrow a little left of the crosshair
-/// -- the trade every game drawn from behind the eyes makes, and the one
-/// that shows the string coming back. `BOW_CANT` leans the top out to the
-/// right, as a bow is held.
-const BOW_GRIP: Vec3 = Vec3::new(-0.2, -0.08, -0.95);
-const BOW_TURN: f32 = 0.6;
-const BOW_CANT: f32 = 0.15;
-const BOW_SCALE: f32 = 0.5;
+/// it. **The arrow lies along the line of sight**, parallel to it, so in
+/// the picture it runs from the fingers straight at the crosshair -- the
+/// way Vintage Story and Minecraft frame a drawn bow. Its plane holds that
+/// line, a quarter of a block left of the eye, so the eye sees it at a
+/// slant and not square: the stave is a bow seen from behind its string,
+/// and the string comes back towards the eye in a V that perspective opens
+/// wide, the nearer the wider.
+///
+/// It was turned a third of a right angle round to face the eye
+/// (`BOW_TURN`, 0.6), on the reasoning that a bow in the plane of the shot
+/// is a stick. Turned, its plane faced the eye: the string came back
+/// sideways across the picture to the right instead of towards the eye,
+/// the arrow on it lay across the stave pointing a third of a right angle
+/// off the aim, and the owner's word was that the bow was in the wrong
+/// place and its string and arrow broken. `BOW_CANT` leans the top out to
+/// the right, as a bow is held; `BOW_SCALE` and the grip's depth keep the
+/// fingers on the screen at a full draw (they come to a third of a block
+/// from the eye) and the whole of it left of the crosshair.
+const BOW_GRIP: Vec3 = Vec3::new(-0.24, -0.07, -0.85);
+const BOW_CANT: f32 = 0.25;
+const BOW_SCALE: f32 = 0.6;
 /// How far a full draw takes the string back from rest, in the picture's
 /// own units: about half its length, an archer's draw on a bow of this size.
 pub(crate) const BOW_PULL: f32 = 0.5;
@@ -1600,7 +1610,6 @@ impl Hand {
         let grip = parts.map_or(Vec3::new(-0.22, 0.22, 0.0), bow_grip);
         let kick = self.loose_for.map_or(0.0, |t| (1.0 - t / LOOSE_SECONDS) * BOW_KICK);
         let drawn = Mat4::from_translation(BOW_GRIP + Vec3::new(0.0, -0.3 * kick, -kick))
-            * Mat4::from_rotation_y(BOW_TURN)
             * Mat4::from_rotation_z(-BOW_CANT)
             * Mat4::from_mat3(bow_upright())
             * Mat4::from_scale(Vec3::splat(BOW_SCALE))
@@ -2431,12 +2440,11 @@ pub(crate) fn arrow_on_string(parts: &crate::engine::item_model::BowParts) -> f3
 /// was behind the stave: the bow is drawn over the world, and the arrow
 /// left it unseen. The nock is on the eye's side of the stave and below
 /// the crosshair, so from there the arrow is seen going away into the aim.
-/// `0.33` is the shipped bows' stave depth (`BowParts::belly`), which a
-/// constant cannot ask a picture for; a few hundredths either way is a
-/// few pixels at the start of a flight a tenth of a second long.
+/// `SHIPPED_BELLY` is the shipped bows' stave depth (`BowParts::belly`),
+/// which a constant cannot ask a picture for; a few hundredths either way
+/// is a few pixels at the start of a flight a tenth of a second long.
 pub fn loosed_from() -> Vec3 {
-    let towards_eye = glam::Mat3::from_rotation_y(BOW_TURN) * Vec3::Z;
-    let nock = BOW_GRIP + towards_eye * (BOW_PULL + 0.33) * BOW_SCALE;
+    let nock = BOW_GRIP + Vec3::Z * (BOW_PULL + crate::logic::player_model::SHIPPED_BELLY) * BOW_SCALE;
     nock - Vec3::new(0.0, 0.0, crate::logic::entities::ARROW_LENGTH - primitive_shared::archery::NOCK_AHEAD)
 }
 
