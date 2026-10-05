@@ -100,7 +100,7 @@ This is the part that surprises people, and it is not negotiable.
 **Every non-obvious decision carries a comment saying *why*, and naming the
 failure it prevents.** Not what the code does — the code says that. The
 comment exists so the next person does not "simplify" it back into the bug it
-was written to fix. Read `engine/renderer.rs` or `shared/animals.rs` for the
+was written to fix. Read `engine/renderer.rs` or `shared/creatures/animals.rs` for the
 register: prose, specific, often naming the symptom a player saw.
 
 A comment that restates the code is worse than no comment. A comment that says
@@ -384,8 +384,15 @@ redirection an Android build says nothing at all about why it failed.
 ## Where things are
 
 ```
-primitive_shared/src/     blocks.rs crafting.rs worldgen.rs lighting.rs
-                          animals.rs body.rs equipment.rs inventory.rs types.rs
+primitive_shared/src/     lib.rs re-exports every module under its old name
+  world/                  worldgen.rs (+ worldgen/) fluid.rs ground.rs weather.rs season.rs ...
+  voxel/                  types.rs blocks.rs packed.rs lighting.rs geometry.rs dig.rs
+  plants/ fire/           garden.rs wood.rs opuntia.rs ... / hearth.rs pit.rs wildfire.rs
+  craft/                  crafting.rs discovery.rs quality.rs minigame.rs tools.rs ...
+    crafting/             the recipe rows, one file a station: hands.rs heat.rs forge.rs ...
+  creatures/ survival/    animals.rs horse.rs fishing.rs ... / body.rs food.rs injury.rs ...
+  items/ fight/           inventory.rs equipment.rs ... / combat.rs archery.rs arms.rs hit.rs
+  building/ wire/         build.rs raft.rs rack.rs ... / protocol.rs net.rs secure.rs ...
 primitive_client/src/
   engine/                 renderer.rs mesh.rs mesher.rs texture.rs *.wgsl
   logic/                  physics.rs chunk_manager.rs entities.rs animal_model.rs
@@ -395,6 +402,10 @@ primitive_client/src/
 primitive_server/src/     lib.rs logic/ net/
 assets/textures/          blocks.toml plus the pictures
 ```
+
+Each folder's `mod.rs` says what its modules settle. A module's tests are
+in `foo_tests.rs` beside `foo.rs` (`#[path]`), in all three crates; a short
+test module stays inline.
 
 `CHANGELOG.md` is written by hand, in prose, and explains mechanisms rather
 than listing changes. It is the best history of *why* this code looks like

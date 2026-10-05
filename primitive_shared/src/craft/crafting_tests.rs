@@ -1,4 +1,6 @@
 use super::*;
+// The table's rows moved to `crafting/`, and the block names went with them.
+use crate::types::*;
 use crate::inventory::{MAX_STACK, SLOTS};
 
 /// `craft` with the blow landing, as a bool: did it come out?
@@ -2858,4 +2860,362 @@ fn a_blunt_chisel_makes_worse_work_than_a_sharp_one() {
         with(with_edge(BLOCK_BRONZE_CHISEL, BLUNTEST)) < with(BLOCK_BRONZE_CHISEL),
         "the edge of a chisel does not reach the bench"
     );
+}
+
+/// **Every recipe keeps the index it had before the table was split by
+/// station.** The index is a recipe's name on the wire and in a mod's
+/// hands, and the split moved every row into another file; this is the list
+/// the table was, read off it before anything moved. A new recipe goes on the
+/// end, after the last name here -- a row inserted anywhere else turns this
+/// red at the first name it pushed along.
+#[test]
+fn every_recipe_keeps_the_index_it_had_before_the_table_was_split() {
+    const BEFORE: &[&str] = &[
+        "planks",           // 0
+        "beam",             // 1
+        "split cobble",     // 2
+        "mulch",            // 3
+        "turf",             // 4
+        "sand",             // 5
+        "sticks",           // 6
+        "cactus sticks",    // 7
+        "thatch",           // 8
+        "grass tuft",       // 9
+        "knapped stone",    // 10
+        "bound sticks",     // 11
+        "flint knapping",   // 12
+        "chest",            // 13
+        "sifted gravel",    // 14
+        "birch planks",     // 15
+        "birch beam",       // 16
+        "bundle leaves",    // 17
+        "flint flakes",     // 18
+        "worked stick",     // 19
+        "knife head",       // 20
+        "axe head",         // 21
+        "pick head",        // 22
+        "flint knife",      // 23
+        "torch",            // 24
+        "haft torch",       // 25
+        "rewad torch",      // 26
+        "fungus torch",     // 27
+        "fungus rewad",     // 28
+        "stone axe",        // 29
+        "sinewed axe",      // 30
+        "sinewed pick",     // 31
+        "sinewed knife",    // 32
+        "cord",             // 33
+        "pegs",             // 34
+        "wedged axe",       // 35
+        "wedged pick",      // 36
+        "flint spear",      // 37
+        "poison spear",     // 38
+        "poison bone",      // 39
+        "poison copper",    // 40
+        "poison bronze",    // 41
+        "poison iron",      // 42
+        "bone spear",       // 43
+        "copper spear",     // 44
+        "bronze spear",     // 45
+        "iron spear",       // 46
+        "stone pick",       // 47
+        "copper ingot",     // 48
+        "tin ingot",        // 49
+        "bronze ingot",     // 50
+        "iron bloom",       // 51
+        "iron dust",        // 52
+        "bog iron bloom",   // 53
+        "wrought iron",     // 54
+        "campfire",         // 55
+        "reed fibre",       // 56
+        "reed thatch",      // 57
+        "cooked meat",      // 58
+        "cook hare",        // 59
+        "cook fowl",        // 60
+        "cook bear",        // 61
+        "cook wolf",        // 62
+        "roast flesh",      // 63
+        "boil salt",        // 64
+        "salt meat",        // 65
+        "salt fish",        // 66
+        "roast grubs",      // 67
+        "cook fish",        // 68
+        "roast ribs",       // 69
+        "standing torch",   // 70
+        "fat torch",        // 71
+        "fat rewad",        // 72
+        "copper knife",     // 73
+        "hoe casting",      // 74
+        "shovel casting",   // 75
+        "axe casting",      // 76
+        "pick casting",     // 77
+        "copper axe",       // 78
+        "copper pick",      // 79
+        "copper shovel",    // 80
+        "copper hoe",       // 81
+        "bronze knife",     // 82
+        "bronze axe",       // 83
+        "bronze pick",      // 84
+        "iron knife",       // 85
+        "iron axe",         // 86
+        "iron pick",        // 87
+        "charcoal",         // 88
+        "kiln",             // 89
+        "bricks",           // 90
+        "clay mortar",      // 91
+        "sand brickwork",   // 92
+        "hoe",              // 93
+        "bone hoe",         // 94
+        "grind grain",      // 95
+        "dough",            // 96
+        "bread",            // 97
+        "clay vessel",      // 98
+        "fire vessel",      // 99
+        "ingot mould",      // 100
+        "fire mould",       // 101
+        "bloomery",         // 102
+        "melt nuggets",     // 103
+        "drying rack",      // 104
+        "hide cap",         // 105
+        "hide tunic",       // 106
+        "hide leggings",    // 107
+        "hide boots",       // 108
+        "straw bed",        // 109
+        "bed",              // 110
+        "stool",            // 111
+        "chair",            // 112
+        "table",            // 113
+        "door",             // 114
+        "barrel",           // 115
+        "fur hood",         // 116
+        "bear hood",        // 117
+        "fur cloak",        // 118
+        "bear cloak",       // 119
+        "wool cap",         // 120
+        "wool tunic",       // 121
+        "wool leggings",    // 122
+        "wool boots",       // 123
+        "cloth",            // 124
+        "cloth cap",        // 125
+        "cloth tunic",      // 126
+        "cloth trousers",   // 127
+        "cloth wraps",      // 128
+        "bronze helm",      // 129
+        "br. cuirass",      // 130
+        "br. greaves",      // 131
+        "bronze boots",     // 132
+        "iron helm",        // 133
+        "iron cuirass",     // 134
+        "iron greaves",     // 135
+        "iron boots",       // 136
+        "clay jug",         // 137
+        "fire jug",         // 138
+        "bare planks",      // 139
+        "strip a log",      // 140
+        "strip birch",      // 141
+        "roast a root",     // 142
+        "roast a pad",      // 143
+        "bandage",          // 144
+        "cloth bandages",   // 145
+        "splint",           // 146
+        "poultice",         // 147
+        "sail",             // 148
+        "cloth sail",       // 149
+        "oar",              // 150
+        "raft",             // 151
+        "raw bricks",       // 152
+        "fire bricks",      // 153
+        "leaf poultice",    // 154
+        "birch charcoal",   // 155
+        "whetstone",        // 156
+        "steel",            // 157
+        "steel knife",      // 158
+        "steel axe",        // 159
+        "steel pick",       // 160
+        "hone",             // 161
+        "hone",             // 162
+        "hone",             // 163
+        "hone",             // 164
+        "hone",             // 165
+        "hone",             // 166
+        "hone",             // 167
+        "hone",             // 168
+        "hone",             // 169
+        "hone",             // 170
+        "hone",             // 171
+        "hone",             // 172
+        "hone",             // 173
+        "hone",             // 174
+        "fir planks",       // 175
+        "fir beam",         // 176
+        "saxaul planks",    // 177
+        "saxaul beam",      // 178
+        "fir charcoal",     // 179
+        "saxaul coal",      // 180
+        "nails",            // 181
+        "pegged frame",     // 182
+        "nailed frame",     // 183
+        "nailed chest",     // 184
+        "fish trap",        // 185
+        "copper hooks",     // 186
+        "fishing rod",      // 187
+        "porridge",         // 188
+        "cane frame",       // 189
+        "wax torch",        // 190
+        "wax rewad",        // 191
+        "cane rod",         // 192
+        "pine planks",      // 193
+        "pine beam",        // 194
+        "pine charcoal",    // 195
+        "willow planks",    // 196
+        "willow beam",      // 197
+        "willow coal",      // 198
+        "moss dressing",    // 199
+        "workbench",        // 200
+        "mason block",      // 201
+        "potter's wheel",   // 202
+        "leather bench",    // 203
+        "bench frame",      // 204
+        "quern flour",      // 205
+        "ashlar",           // 206
+        "split hones",      // 207
+        "thrown vessel",    // 208
+        "thrown jug",       // 209
+        "cut cap",          // 210
+        "cut tunic",        // 211
+        "cut leggings",     // 212
+        "cut boots",        // 213
+        "plank stairs",     // 214
+        "stone stairs",     // 215
+        "roof tiles",       // 216
+        "tiled roof",       // 217
+        "thatch roof",      // 218
+        "thatched roof",    // 219
+        "branch roofing",   // 220
+        "branch roof",      // 221
+        "pit prop",         // 222
+        "stakes",           // 223
+        "planter",          // 224
+        "window lattice",   // 225
+        "stone hammer",     // 226
+        "bronze hammer",    // 227
+        "iron hammer",      // 228
+        "flint chisel",     // 229
+        "bronze chisel",    // 230
+        "anvil",            // 231
+        "pared door",       // 232
+        "pared chair",      // 233
+        "pared table",      // 234
+        "pared bed",        // 235
+        "dressed ashlar",   // 236
+        "struck hones",     // 237
+        "fishing fly",      // 238
+        "hide rucksack",    // 239
+        "sewn rucksack",    // 240
+        "pinched bowl",     // 241
+        "thrown bowl",      // 242
+        "fire bowl",        // 243
+        "shell bowl",       // 244
+        "blown egg",        // 245
+        "stew in bowls",    // 246
+        "hide frame",       // 247
+        "cairn",            // 248
+        "water compass",    // 249
+        "stall",            // 250
+        "pack earth",       // 251
+        "pack sand",        // 252
+        "pack gravel",      // 253
+        "pack clay",        // 254
+        "heap chips",       // 255
+        "burn limestone",   // 256
+        "burn chalk",       // 257
+        "lime mortar",      // 258
+        "daub",             // 259
+        "cob",              // 260
+        "copper saw",       // 261
+        "bronze saw",       // 262
+        "iron saw",         // 263
+        "sawn planks",      // 264
+        "sawn birch",       // 265
+        "sawn fir",         // 266
+        "sawn saxaul",      // 267
+        "sawn pine",        // 268
+        "sawn willow",      // 269
+        "sawhorse",         // 270
+        "honing stone",     // 271
+        "hone",             // 272
+        "hone",             // 273
+        "hone",             // 274
+        "hone",             // 275
+        "saddle",           // 276
+        "saddlebags",       // 277
+        "rough saddle",     // 278
+        "rough bags",       // 279
+        "lean-to",          // 280
+        "press cheese",     // 281
+        "set mead",         // 282
+        "pemmican",         // 283
+        "distil tar",       // 284
+        "tar coat",         // 285
+        "snare",            // 286
+        "pit cover",        // 287
+        "salt pan",         // 288
+        "snowshoes",        // 289
+        "nettle cloth",     // 290
+        "cook mussels",     // 291
+        "cook crab",        // 292
+        "haystack",         // 293
+        "map",              // 294
+        "cut map",          // 295
+        "herb poultice",    // 296
+        "tumbleweed tow",   // 297
+        "bow",              // 298
+        "composite bow",    // 299
+        "flint points",     // 300
+        "bone points",      // 301
+        "copper points",    // 302
+        "bronze points",    // 303
+        "iron points",      // 304
+        "flint arrows",     // 305
+        "bone arrows",      // 306
+        "copper arrows",    // 307
+        "bronze arrows",    // 308
+        "iron arrows",      // 309
+        "venom flint",      // 310
+        "venom bone",       // 311
+        "venom copper",     // 312
+        "venom bronze",     // 313
+        "venom iron",       // 314
+        "wooden shield",    // 315
+        "hide shield",      // 316
+        "bound shield",     // 317
+        "club",             // 318
+        "hide bundle",      // 319
+        "lidded pot",       // 320
+        "hone",             // 321
+        "hone",             // 322
+        "hone",             // 323
+        "hone",             // 324
+        "hone",             // 325
+        "hone",             // 326
+        "hone",             // 327
+        "hone",             // 328
+        "hone",             // 329
+        "hone",             // 330
+        "hone",             // 331
+        "hone",             // 332
+        "hone",             // 333
+        "hone",             // 334
+        "hone",             // 335
+        "hone",             // 336
+        "hone",             // 337
+        "hone",             // 338
+        "tallow dip",       // 339
+        "resin torch",      // 340
+        "pitch torch",      // 341
+    ];
+    assert!(RECIPES.len() >= BEFORE.len(), "the table lost rows: {} where there were {}", RECIPES.len(), BEFORE.len());
+    for (index, name) in BEFORE.iter().enumerate() {
+        assert_eq!(RECIPES[index].name, *name, "recipe {index} is not the one it was");
+    }
 }
