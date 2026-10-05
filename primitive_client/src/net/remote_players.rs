@@ -446,6 +446,17 @@ pub struct RemotePlayer {
     /// mouse -- and a body that turned to follow it would be a corpse
     /// looking about.
     laid_yaw: Option<f32>,
+    /// **Their steps, eased as the player's own view is**
+    /// (`physics::StepEase`). Played back between snapshots a twentieth
+    /// of a second apart, a step up was a figure lifted half a block in
+    /// three frames -- put on each tread rather than walking up it. Only
+    /// what is drawn trails: `interpolated_pos` is still where they are,
+    /// for the aim, the collisions and the deck.
+    step: crate::logic::physics::StepEase,
+    /// The height the last played-back sample put them at, before a deck
+    /// or a saddle moved them (`ride`, `mount`): the step is read between
+    /// two samples, so a rider carried by a horse is never eased.
+    sampled_y: f64,
 }
 
 impl RemotePlayer {
@@ -471,6 +482,8 @@ impl RemotePlayer {
             posed: None,
             timeline: Timeline::default(),
             laid_yaw: None,
+            step: crate::logic::physics::StepEase::default(),
+            sampled_y: target.y,
         }
     }
 
@@ -480,9 +493,22 @@ impl RemotePlayer {
     }
 
     /// One frame: the playback on, and the body's clocks with it.
+    /// Where the figure is drawn: where they are, less the trail of a step
+    /// still being eased (`step`).
+    pub fn drawn_pos(&self) -> glam::DVec3 {
+        self.interpolated_pos - glam::DVec3::Y * f64::from(self.step.lag())
+    }
+
     fn follow(&mut self, dt: f32) {
         let mut velocity = glam::DVec3::ZERO;
         if let Some((sample, moving)) = self.timeline.advance(dt) {
+            // Only a change of height made on the ground is a step: one in
+            // the air is a jump or a fall, and is drawn as it happens.
+            let rise = (sample.at.y - self.sampled_y) as f32;
+            self.sampled_y = sample.at.y;
+            if sample.on_ground && self.on_ground && rise.abs() <= 2.0 * primitive_shared::geometry::PLAYER_STEP_HEIGHT {
+                self.step.feet_moved(rise);
+            }
             self.interpolated_pos = sample.at;
             self.yaw = sample.yaw;
             self.pitch = sample.pitch;
@@ -533,6 +559,7 @@ impl RemotePlayer {
         };
         self.animator.step(dt, &drive);
         self.rig = self.animator.shown(dt);
+        self.step.settle(dt);
     }
 
     /// What the model needs to know, out of what the network knows: the
@@ -1068,7 +1095,7 @@ pub fn build_actor_mesh_into(
         let first = vertices.len();
         let fallen = player.posture == Posture::Fallen;
         // A body on the ground is lit where it lies, not a metre over it.
-        let word = lit(player.interpolated_pos + glam::DVec3::Y * f64::from(if fallen { 0.3 } else { CHEST }));
+        let word = lit(player.drawn_pos() + glam::DVec3::Y * f64::from(if fallen { 0.3 } else { CHEST }));
         let mut pose = player.pose();
         if fallen {
             // **Dead, and drawn once, as themselves.** The body their death
@@ -1082,7 +1109,7 @@ pub fn build_actor_mesh_into(
         crate::logic::player_model::append_rigged(
             &pose,
             &player.rig,
-            (player.interpolated_pos - origin.as_dvec3()).as_vec3(),
+            (player.drawn_pos() - origin.as_dvec3()).as_vec3(),
             // White: the skin is drawn as it should look, and a tint is
             // a multiplier.
             [1.0, 1.0, 1.0],
@@ -1133,7 +1160,7 @@ pub fn build_held_items_into(
             // origin: the hand's light is sampled where the hand
             // actually is, and `append_held` does the subtraction
             // itself for the geometry.
-            player.interpolated_pos,
+            player.drawn_pos(),
             origin,
             layers,
             light,
@@ -1147,7 +1174,7 @@ pub fn build_held_items_into(
         crate::logic::player_model::append_shield(
             &player.pose(),
             &player.rig,
-            player.interpolated_pos,
+            player.drawn_pos(),
             origin,
             layers,
             light,

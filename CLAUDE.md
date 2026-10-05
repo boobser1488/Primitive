@@ -225,6 +225,11 @@ PRIMITIVE_OPT_CUTOUT_PREPASS=3    the cut-out within 3 chunks lays its depth
                                   down first and is shaded over it, once a
                                   pixel. Measured as no gain on a GTX 1050
                                   Ti; there for a tile-based GPU to answer
+PRIMITIVE_OPT_HAZE=1              the heat haze drawn at that strength over
+                                  the ground whatever the air, the hour and
+                                  the setting say (`=0` never): the haze
+                                  pass priced in any world, since nothing
+                                  is hot in the bench world at its hour
 ```
 
 The four `NO_` switches make the picture wrong on purpose: they are

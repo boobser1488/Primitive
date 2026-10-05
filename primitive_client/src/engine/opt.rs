@@ -49,6 +49,7 @@
 //! | `PRIMITIVE_OPT_GROUND=1` | the ground's own large-scale variation on (or `=0` off) whatever the settings say |
 //! | `PRIMITIVE_OPT_GRADE=0` | the colour grade and the fog's new colour off, for the "before" of a before-and-after |
 //! | `PRIMITIVE_OPT_CUTOUT_PREPASS=3` | the cut-out within 3 chunks drawn depth first, then shaded over its depth; for a tile-based GPU (no gain on a desktop, see the cut-out pass in `renderer::render`) |
+//! | `PRIMITIVE_OPT_HAZE=1` | the heat haze drawn at that strength (0..1) over the ground whatever the weather, the hour and the setting say, or `=0` never drawn -- the haze pass priced in any world |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //!
 //! The last three change nothing about how the game draws -- they are the
@@ -583,6 +584,21 @@ pub fn view_distance(setting: i32) -> i32 {
     }
 }
 
+/// **The heat haze, forced** (`engine::haze`): `Some(strength)` draws the
+/// ground's shimmer at that strength whatever the air, the hour and the
+/// row say, and `Some(0.0)` never draws it at all.
+///
+/// The haze costs nothing until something is hot in view, and nothing is
+/// hot in the benchmark world at the hour it was saved at -- so without
+/// this the pass could be priced only by walking to a desert at noon,
+/// which a phone cannot be made to do and a desktop run cannot repeat.
+/// With it, a run at `=1` and a run at `=0` differ in exactly the haze
+/// pass.
+pub fn heat_haze() -> Option<f32> {
+    static OVERRIDE: OnceLock<Option<f32>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| number::<f32>("PRIMITIVE_OPT_HAZE").map(|strength| strength.clamp(0.0, 1.0)))
+}
+
 /// **The atlas fetch, taken away.** Every terrain fragment gets
 /// `FLAT_ALBEDO` and the shading runs on it unchanged.
 ///
@@ -845,6 +861,9 @@ pub fn announce() {
     }
     if cutout_prepass(i32::MIN) != i32::MIN {
         on.push(format!("cutout prepass {} chunks", cutout_prepass(i32::MIN)));
+    }
+    if let Some(strength) = heat_haze() {
+        on.push(format!("haze {strength}"));
     }
     if crown_insides(i32::MIN) != i32::MIN {
         on.push(format!("crown insides {} chunks", crown_insides(i32::MIN)));

@@ -699,6 +699,9 @@ fn run(
     graphics.set_shadow_distance(settings.shadow_distance);
     graphics.set_plant_shadows(settings.plant_shadows);
     graphics.set_fire_shadows(settings.fire_shadows);
+    // The haze's texture and pipeline, made now if the row is on, so the
+    // first hot frame is not also a pipeline compile (`set_heat_haze`).
+    graphics.set_heat_haze(engine::opt::heat_haze().map_or(settings.heat_haze, |strength| strength > 0.0));
     // **Android is waiting for an answer while this runs.**
     //
     // Starting up takes a second or two -- a GPU device, a texture
@@ -3482,11 +3485,18 @@ fn run(
                     // where the eye ended up and not where it began the
                     // frame. Stepped every frame, drawn or not, so the
                     // switch turned on mid-stride shows a stride.
+                    //
+                    // **Lowered by the step's trail, feet and eye alike**,
+                    // because the view is (`Player::view_step_lag`): a body
+                    // put on the tread in the frame the collider was, under
+                    // a view still easing up to it, was the figure leaping
+                    // half a block under the player's own eyes.
+                    let trail = glam::DVec3::Y * f64::from(player.view_step_lag());
                     own_body.step(
                         dt,
                         &logic::own_body::Moment {
-                            feet: player.position,
-                            eye: camera.position,
+                            feet: player.position - trail,
+                            eye: camera.position - trail,
                             look_yaw: camera.yaw,
                             pitch: camera.pitch,
                             on_ground: player.grounded,
@@ -3774,6 +3784,44 @@ fn run(
                     // the same reason as the curve: only this caller knows
                     // the planet (`engine::stars`).
                     params.stars = sky.star_uniform(worldgen.latitude_degrees(player.position.z.floor() as i32));
+                    // **The heat haze** (`engine::haze`): the hot ground
+                    // under a high sun, and the fires the smoke rises from.
+                    // Only this caller knows all of it -- the air the server
+                    // reported, the ground's biome, the sky, and the hearths
+                    // the particles keep.
+                    if let Some(strength) = engine::opt::heat_haze() {
+                        // The instrument: see `opt::heat_haze`.
+                        params.heat_haze.ground = strength;
+                    } else if settings.heat_haze {
+                        use primitive_shared::worldgen::Biome;
+                        let feet = player.position;
+                        let hot_ground = match worldgen.biome_at(feet.x.floor() as i32, feet.z.floor() as i32) {
+                            Biome::Desert => 1.0,
+                            Biome::Savanna => 0.6,
+                            Biome::Beach => 0.4,
+                            _ => 0.0,
+                        };
+                        let sheltered = if body.shelter.indoors || underwater { 1.0 } else { underground_fraction };
+                        params.heat_haze.ground = engine::haze::ground_heat(
+                            body.shelter.air_c,
+                            hot_ground,
+                            sky.sun_intensity(),
+                            sky.rain_arrived(),
+                            sheltered,
+                        );
+                        let eye = camera.position;
+                        for (x, y, z) in particles.hearth_cells() {
+                            let air = glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.7, f64::from(z) + 0.5);
+                            let strength = engine::haze::plume_strength((air - eye).length() as f32);
+                            if strength > 0.01
+                                && engine::haze::in_sight(eye, air, |x, y, z| {
+                                    chunks.block_at(x, y, z).is_some_and(primitive_shared::types::is_opaque)
+                                })
+                            {
+                                params.heat_haze.add_plume(air, strength);
+                            }
+                        }
+                    }
                     let loading = if world_ready {
                         None
                     } else {
@@ -4782,6 +4830,9 @@ fn frame_params(
         // The equator's sky, and set again by the caller that knows where on
         // the planet the player stands; the menu's backdrop has no latitude.
         stars: sky.star_uniform(None),
+        // Nothing hot until the caller that knows the air and the fires
+        // says so (`engine::haze`); the menu's backdrop never shimmers.
+        heat_haze: crate::engine::haze::Haze::default(),
     }
 }
 
@@ -8791,6 +8842,7 @@ fn apply_settings(
     // the comment above gives: both rebuild the terrain pipelines, and two
     // changes applied in one pass should cost one rebuild rather than two.
     graphics.set_block_shade(settings.block_shade);
+    graphics.set_heat_haze(engine::opt::heat_haze().map_or(settings.heat_haze, |strength| strength > 0.0));
     graphics.set_ground_variation(settings.ground_variation);
     graphics.set_shadows(settings.shadows);
     graphics.set_shadow_distance(settings.shadow_distance);

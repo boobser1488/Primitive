@@ -1391,7 +1391,7 @@ impl Bank {
                     eprintln!("sound {file}: neither on disk nor built in");
                     continue;
                 };
-                match super::recorded::decode(&bytes, recording.gain, self.sample_rate) {
+                match super::recorded::decode_recording(recording, &bytes, self.sample_rate) {
                     Ok(clip) => slot.push(Arc::new(clip)),
                     Err(e) => eprintln!("sound {file}: {e}"),
                 }

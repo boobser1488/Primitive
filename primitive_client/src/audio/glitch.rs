@@ -165,7 +165,7 @@ mod tests {
         for recording in super::super::recorded::RECORDINGS {
             for file in recording.files {
                 let Some(bytes) = super::super::recorded::bytes(&assets, file) else { continue };
-                let Ok(clip) = super::super::recorded::decode(&bytes, recording.gain, 44_100) else { continue };
+                let Ok(clip) = super::super::recorded::decode_recording(recording, &bytes, 44_100) else { continue };
                 files += 1;
                 let first = f32::from(clip.samples[0]).abs() / 32767.0;
                 let last = f32::from(*clip.samples.last().unwrap_or(&0)).abs() / 32767.0;
