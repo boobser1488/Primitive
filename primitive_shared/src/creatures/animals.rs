@@ -3008,9 +3008,9 @@ impl Species {
             Species::Herring => 6.0,
             // **Nearer than a grouse lets you come**, because a gull lives
             // beside people and the harbour taught it how close is close.
-            // Nine is the number the hunt is made of: a spear reaches six
-            // (`combat::SPEAR_REACH`), so the three between are the stalk --
-            // a dune, a rock, the dark. The server halves it for a flock
+            // Nine is the number the hunt is made of: a spear reaches four and a half
+            // (`combat::SPEAR_REACH`), so the rest between is the stalk --
+            // a dune, a rock, the dark. The server takes it to four tenths for a flock
             // roosting after dusk.
             Species::Gull => 9.0,
             // The zebra's open-ground eyes and a little more: a plains herd

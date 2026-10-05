@@ -4002,6 +4002,21 @@ fn vs_shadow_cutout(in: VertexInput) -> ShadowCutoutOutput {
     return out;
 }
 
+// The players, into the shadow map: "добавь тень от игрока". The animals'
+// rule (`vs_shadow_cutout`) on the actor's own vertex -- drawn from both
+// sides, a limb being a quarter of a block through, and a face that looks at
+// the sun pushed behind itself so the figure does not shade itself in a
+// moire -- with no picture to cut out, because a figure is whole boxes. Its
+// normal is the cross product the CPU emitted, so this asks the true face.
+@vertex
+fn vs_shadow_actor(in: ActorVertexInput) -> @builtin(position) vec4<f32> {
+    var clip = globals.shadow_view_proj * vec4<f32>(in.position, 1.0);
+    if (dot(in.normal, globals.sun.xyz) < 0.0) {
+        clip.z = clip.z + globals.shadow_bias.z;
+    }
+    return clip;
+}
+
 // Grass, flowers, ferns and crops, when the player asks for their shadows
 // (`shadow::PlantShadows::All`).
 //

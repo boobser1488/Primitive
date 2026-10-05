@@ -83,14 +83,14 @@
 //!
 //! ## What stayed in code, and why
 //!
-//! * **The player** (`player_model::PARTS`). Its six boxes are not only a
-//!   drawing: their sizes are the layout of the skin sheet (`net` cuts the
-//!   picture by them), `gen_placeholder_textures.rs` paints into the same
-//!   net with its own copy of that arithmetic, a dead player's limbs are a
-//!   second table (`player_model::limb`), and the figure's height is
-//!   `PLAYER_HEIGHT`, which the collider and the anti-cheat read. A file
-//!   that moved a head would move one of four things that have to move
-//!   together, and the drawing would stop matching the picture on it.
+//! * **The player was, and is a file now** (`player.toml`, read by
+//!   `player_file`). It stayed in code because its sizes are the layout of
+//!   the skin sheet and a file that moved a head would stop the drawing
+//!   matching the picture on it; what changed is that the mismatch is
+//!   caught -- `voxel_grid` fails any box that wears more or fewer texels
+//!   than it has sixteenths -- so the file can say what the code said, and
+//!   a head is changed with `tools/skins.py` beside it rather than with a
+//!   rebuild. A dead player's limbs are cut from the same rows.
 //! * **Skeletons** (`animal_model::skeleton_parts`) are computed from the
 //!   living model, so an edited file already changes them.
 //! * **Models that are arithmetic on the block**: a barrel's contents, a
@@ -219,6 +219,8 @@ pub(crate) struct Library {
     animals: Vec<&'static [Part]>,
     /// By `prop as usize`.
     props: Vec<&'static [PropBox]>,
+    /// The player (`player_file`, `player.toml`).
+    player: &'static crate::logic::player_file::PlayerModel,
 }
 
 static LIBRARY: OnceLock<Library> = OnceLock::new();
@@ -242,6 +244,12 @@ pub fn animal(species: Species) -> &'static [Part] {
     library().animals[species as usize]
 }
 
+/// The player's figure.
+#[inline]
+pub fn player() -> &'static crate::logic::player_file::PlayerModel {
+    library().player
+}
+
 /// The boxes of a prop.
 #[inline]
 pub(crate) fn prop(prop: Prop) -> &'static [PropBox] {
@@ -262,7 +270,8 @@ impl Library {
             .iter()
             .map(|p| &*Box::leak(read_one(disk, p.file(), prop_boxes).into_boxed_slice()))
             .collect();
-        Library { animals, props }
+        let player = Box::leak(Box::new(crate::logic::player_file::PlayerModel::read(disk)));
+        Library { animals, props, player }
     }
 
     #[cfg(test)]
@@ -695,4 +704,4 @@ pub(crate) fn prop_boxes(doc: &Document) -> Result<Vec<PropBox>, String> {
 
 #[cfg(test)]
 #[path = "models_tests.rs"]
-mod tests;
+mod tests;

@@ -1318,3 +1318,60 @@ fn a_mark_on_the_ground_that_water_covers_clouds_and_goes() {
     }
     assert!(particles.is_empty(), "{} particles outlived the flood", particles.len());
 }
+
+/// **Blood lies on the ground that is drawn, whatever grows on it**: "кровь
+/// летает в воздухе, если под ней трава или ещё что-то".
+///
+/// Every generated slope is lipped (`dig::lowered`, `worldgen::lips`): a
+/// turf block with a quarter or more bitten off its top, the meadow drawn
+/// on what is left and the grass, the flowers and the snow let down onto it
+/// (`types::rest_drop`). A mark laid on the *cell's* roof hung a quarter of a
+/// block over that grass. Here a burst falls on every kind of ground a
+/// player bleeds on -- a lip with a tuft on it, a flower, a snow layer, a
+/// slab -- and every mark must lie on the top a body would stand on, and no
+/// drop may still be in the air when the burst is over.
+#[test]
+fn blood_lies_on_the_ground_under_grass_on_a_lip_a_layer_and_a_slab() {
+    use primitive_shared::types::{with_layers, BlockId, BLOCK_GRASS, BLOCK_POPPY, BLOCK_SNOW, BLOCK_TALL_GRASS, BLOCK_TILE_SLAB};
+    let lip = primitive_shared::dig::lowered(BLOCK_GRASS, 3);
+    let cases: [(&str, BlockId, BlockId); 6] = [
+        ("a turf lip", lip, BLOCK_AIR),
+        ("tall grass on a turf lip", lip, BLOCK_TALL_GRASS),
+        ("a poppy on a turf lip", lip, BLOCK_POPPY),
+        ("tall grass on turf", BLOCK_GRASS, BLOCK_TALL_GRASS),
+        ("two layers of snow", with_layers(BLOCK_SNOW, 2), BLOCK_AIR),
+        ("a slab", BLOCK_TILE_SLAB, BLOCK_AIR),
+    ];
+    let mut wrong = Vec::new();
+    for (what, ground, over) in cases {
+        let chunks = crate::logic::physics::tests::world_of(|y| match y {
+            0..=9 => BLOCK_STONE,
+            10 => ground,
+            11 => over,
+            _ => BLOCK_AIR,
+        });
+        // The top a body stands on in the middle of the cell: the collider's.
+        let top = crate::logic::physics::ground_under(&chunks, Vec3::new(4.4, 9.0, 4.4), Vec3::new(4.6, 12.0, 4.6)).unwrap_or(10.0);
+        let mut particles = Particles::new();
+        for _ in 0..4 {
+            particles.spray(Vec3::new(4.5, 12.3, 4.5), BLOOD_DROPS);
+            for _ in 0..90 {
+                particles.update(&chunks, 1.0 / 60.0);
+            }
+        }
+        let marks: Vec<f64> = particles.live.iter().filter(|p| p.look == Look::Stain).map(|p| p.position.y).collect();
+        if marks.is_empty() {
+            wrong.push(format!("{what}: no mark at all"));
+        }
+        for y in marks {
+            if (y - f64::from(top + STAIN_LIFT)).abs() > 1e-3 {
+                wrong.push(format!("{what}: a mark at {y:.3} over ground at {top:.3}"));
+                break;
+            }
+        }
+        if particles.live.iter().any(|p| p.look == Look::Blood) {
+            wrong.push(format!("{what}: a drop still in the air"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

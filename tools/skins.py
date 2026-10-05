@@ -67,7 +67,10 @@ def box_faces(sheet_xy, size):
     }
 
 
-HEAD = box_faces((0, 0), (8, 8, 8))
+# Seven across, tall and deep: a texel off each side of the eight it was
+# ("чуть-чуть уменьши голову"). An odd width gives the face a middle column,
+# which is where the nose is.
+HEAD = box_faces((0, 0), (7, 7, 7))
 TORSO = box_faces((0, 16), (6, 9, 4))
 ARM = box_faces((20, 16), (3, 10, 4))
 LEG = box_faces((34, 16), (3, 12, 4))
@@ -125,89 +128,89 @@ def person(p, seed):
     fringe = {'short': 2, 'long': 2, 'curly': 3, 'braids': 2, 'band': 2, 'shaved': 0, 'elder': 2, 'tied': 2}[p['hair_style']]
     for name in SIDES:
         x, y, w, h = HEAD[name]
-        hair_rows = {'front': fringe, 'back': 8 if p['hair_style'] in ('long', 'braids', 'elder') else 5,
+        hair_rows = {'front': fringe, 'back': 7 if p['hair_style'] in ('long', 'braids', 'elder') else 4,
                      'right': 6 if p['hair_style'] in ('long', 'braids', 'elder') else 4,
                      'left': 6 if p['hair_style'] in ('long', 'braids', 'elder') else 4}[name]
         if p['hair_style'] == 'shaved':
             hair_rows = 0
         hair_paint = grain(rng, hair, 0.08)
-        for j in range(8):
-            for i in range(8):
+        for j in range(h):
+            for i in range(w):
                 c = side_shade(skin, name)
                 if j < hair_rows:
                     c = side_shade(hair_paint(i, j), name)
                     # Sides: the hair runs back from the temple, so the
                     # front column of a side face is skin below the fringe.
-                    if name == 'right' and i >= 6 and j >= fringe:
+                    if name == 'right' and i >= w - 2 and j >= fringe:
                         c = side_shade(skin, name)
                     if name == 'left' and i <= 1 and j >= fringe:
                         c = side_shade(skin, name)
                 s.put(x + i, y + j, c)
         if name in ('right', 'left') and hair_rows:
             # An ear, a shade darker than the cheek.
-            ex = x + (3 if name == 'right' else 4)
+            ex = x + 3
+            s.put(ex, y + 3, shade(skin, 0.8))
             s.put(ex, y + 4, shade(skin, 0.8))
-            s.put(ex, y + 5, shade(skin, 0.8))
     if p['hair_style'] == 'curly':
         # Curls: the fringe's edge broken into pairs.
         x, y, _, _ = HEAD['front']
-        for i in (0, 1, 4, 5):
+        for i in (0, 6):
             s.put(x + i, y + 3, hair_d)
     if p['hair_style'] == 'band':
         # A headband of hide across the brow and round the head.
         for name in SIDES:
             x, y, w, _ = HEAD[name]
             for i in range(w):
-                s.put(x + i, y + 2, p['band'])
+                s.put(x + i, y + 1, p['band'])
     if p['hair_style'] == 'braids':
         # Two braids down the back, a darker plait in each.
         x, y, _, _ = HEAD['back']
-        for j in range(8):
-            for i in (2, 5):
+        for j in range(7):
+            for i in (2, 4):
                 s.put(x + i, y + j, hair_d if j % 2 else hair)
     if p['hair_style'] == 'tied':
         x, y, _, _ = HEAD['back']
-        for j in (3, 4):
-            for i in (3, 4):
-                s.put(x + i, y + j, p['band'])
+        for j in (2, 3):
+            s.put(x + 3, y + j, p['band'])
 
     # The face, as seen from in front: the figure's right on the left.
     x, y, _, _ = HEAD['front']
     eye_white = (226, 222, 210)
     iris = p['eyes']
-    # Brows over the eyes, the eyes, the nose's shadow and the mouth.
-    for i in (1, 2, 5, 6):
-        s.put(x + i, y + 3, hair_d if p['hair_style'] != 'shaved' else shade(skin, 0.7))
-    s.put(x + 1, y + 4, eye_white)
-    s.put(x + 2, y + 4, iris)
-    s.put(x + 5, y + 4, iris)
-    s.put(x + 6, y + 4, eye_white)
-    s.put(x + 3, y + 5, shade(skin, 0.88))
-    s.put(x + 4, y + 5, shade(skin, 0.82))
-    s.put(x + 3, y + 6, p.get('mouth', shade(skin, 0.68)))
-    s.put(x + 4, y + 6, p.get('mouth', shade(skin, 0.68)))
+    # Brows over the eyes, the eyes, the nose's shadow and the mouth -- the
+    # rows of the eight-wide face less its forehead, and the nose and the
+    # mouth on the middle column the seven-wide one has.
+    for i in (1, 2, 4, 5):
+        s.put(x + i, y + 2, hair_d if p['hair_style'] != 'shaved' else shade(skin, 0.7))
+    s.put(x + 1, y + 3, eye_white)
+    s.put(x + 2, y + 3, iris)
+    s.put(x + 4, y + 3, iris)
+    s.put(x + 5, y + 3, eye_white)
+    s.put(x + 3, y + 3, shade(skin, 0.9))
+    s.put(x + 3, y + 4, shade(skin, 0.82))
+    for i in (2, 3, 4):
+        s.put(x + i, y + 5, p.get('mouth', shade(skin, 0.68)))
     # Cheeks a shade warmer.
-    s.put(x + 1, y + 5, mix(skin, (200, 110, 90), 0.12))
-    s.put(x + 6, y + 5, mix(skin, (200, 110, 90), 0.12))
+    s.put(x + 1, y + 4, mix(skin, (200, 110, 90), 0.12))
+    s.put(x + 5, y + 4, mix(skin, (200, 110, 90), 0.12))
     if p.get('beard'):
-        for j in (5, 6, 7):
-            for i in range(8):
-                if j == 5 and i in (2, 3, 4, 5):
+        for j in (4, 5, 6):
+            for i in range(7):
+                if j == 4 and i in (1, 2, 3, 4, 5):
                     continue
-                if j == 6 and i in (3, 4):
+                if j == 5 and i in (2, 3, 4):
                     continue
                 s.put(x + i, y + j, p['beard'])
         for name in ('right', 'left'):
             fx, fy, _, _ = HEAD[name]
-            for j in (6, 7):
-                for i in ((5, 6, 7) if name == 'right' else (0, 1, 2)):
+            for j in (5, 6):
+                for i in ((4, 5, 6) if name == 'right' else (0, 1, 2)):
                     s.put(fx + i, fy + j, side_shade(p['beard'], name))
     if p.get('paint'):
         # Face paint: two bars under the eyes and one down the chin.
-        for i in (1, 2, 5, 6):
-            s.put(x + i, y + 5, p['paint'])
-        s.put(x + 3, y + 7, p['paint'])
-        s.put(x + 4, y + 7, p['paint'])
+        for i in (1, 2, 4, 5):
+            s.put(x + i, y + 4, p['paint'])
+        s.put(x + 3, y + 6, p['paint'])
 
     # ---- the torso ----
     top = p['top']
@@ -330,7 +333,7 @@ def garments():
     # Head: the cap is the crown and the top three rows of the sides --
     # stitched round its rim, panels meeting at the crown.
     x, y, w, h = HEAD['top']
-    s.rect(x, y, w, h, lambda i, j: shade(cloth(i, j), 1.0 if (i not in (3, 4) and j not in (3, 4)) else 0.86))
+    s.rect(x, y, w, h, lambda i, j: shade(cloth(i, j), 1.0 if (i != 3 and j != 3) else 0.86))
     x, y, w, h = HEAD['bottom']
     s.rect(x, y, w, h, shade(base, 0.7))
     for name in SIDES:

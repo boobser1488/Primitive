@@ -1789,7 +1789,7 @@ fn solid_at(chunks: &ChunkManager, at: Vec3) -> bool {
         .is_some_and(primitive_shared::types::is_collidable)
 }
 
-/// Does a drop of blood stop in this cell -- and may a mark lie on it?
+/// Is this a block a drop of blood stops on at all, at whatever its boxes are?
 ///
 /// **Not on a body.** A dead player and a carcass are a part-height cube
 /// to every rule that asks (half a cell for a body, three eighths for a
@@ -1803,40 +1803,76 @@ fn solid_at(chunks: &ChunkManager, at: Vec3) -> bool {
 /// figure as blood under a body does, and is hidden by it where it is under
 /// it. The same for anything else drawn as something other than its cube,
 /// for the same reason: what the eye sees there is not the cube's roof.
+fn blood_stops_on(block: BlockId) -> bool {
+    primitive_shared::types::is_collidable(block) && !crate::engine::mesh::drawn_as_model(block)
+}
+
+/// The boxes of the block in the cell `at` is in that a drop stops on, in
+/// world space: what a body would stand on there (`geometry::for_each_block_box`),
+/// not the cell.
+fn blood_boxes(chunks: &ChunkManager, cell: (i32, i32, i32), mut visit: impl FnMut([f32; 3], [f32; 3], BlockId)) {
+    let Some(block) = chunks.block_at(cell.0, cell.1, cell.2) else {
+        return;
+    };
+    if !blood_stops_on(block) {
+        return;
+    }
+    let near = |dx: i32, dy: i32, dz: i32| {
+        chunks.block_at(cell.0 + dx, cell.1 + dy, cell.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+    };
+    primitive_shared::geometry::for_each_block_box(block, cell.0, cell.1, cell.2, near, |min, max| visit(min, max, block));
+}
+
+/// Does a drop of blood stop at this point: is it inside the box of
+/// something it stops on?
+///
+/// **The boxes, not the cell.** It asked whether the *cell* was collidable,
+/// which is the cell's roof for every block -- and every generated slope is
+/// lipped (`dig::lowered`, `worldgen::lips`): turf with a quarter or more
+/// bitten off its top, the meadow drawn on what is left and its grass and
+/// flowers let down onto it (`types::rest_drop`). A drop stopped at the
+/// lip's roof, a quarter of a block over the grass, and laid its mark there:
+/// "кровь летает в воздухе, если под ней трава". A frame of poles is the
+/// same question asked of its poles, and a drop now falls between them.
 fn blood_lands_in(chunks: &ChunkManager, at: Vec3) -> bool {
-    let (x, y, z) = (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
-    chunks
-        .block_at(x, y, z)
-        .is_some_and(|block| primitive_shared::types::is_collidable(block) && !crate::engine::mesh::drawn_as_model(block))
+    let mut inside = false;
+    blood_boxes(chunks, (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32), |min, max, _| {
+        inside |= (0..3).all(|axis| at[axis] >= min[axis] && at[axis] <= max[axis]);
+    });
+    inside
 }
 
 /// The top of whatever a falling drop has just landed on, or `None` if
 /// it did not land on a top at all.
 ///
-/// **Where a mark on the ground is allowed to be.** `solid_at` answers
-/// "is this point inside something", which is all a drop needs to stop
-/// and nowhere near enough to lay a decal: a drop that hit the *side* of
-/// a boulder would put its stain on the boulder's roof, a metre above
+/// **Where a mark on the ground is allowed to be.** `blood_lands_in`
+/// answers "is this point inside something", which is all a drop needs to
+/// stop and nowhere near enough to lay a decal: a drop that hit the *side*
+/// of a boulder would put its stain on the boulder's roof, a metre above
 /// where anything touched it, and one that hit a ceiling would put it
 /// there too. So two things are asked. It has to have been going *down*
-/// and to have crossed the top face during this step -- which is the
-/// same as saying it came from the free air above -- and the mark is
-/// then laid on that face rather than at the point of contact.
+/// and to have crossed the top of a box during this step -- which is the
+/// same as saying it came from the free air above -- and the mark is then
+/// laid on that top rather than at the point of contact.
 ///
-/// The face, not the cell's roof: a block that fills half its cell (a
-/// path, a layer of ash, a slab -- `types::block_layers`) is stood on at
-/// its own height, and the collision test above cannot see that because
-/// it only knows the id. A stain on the roof of a half block would hang
-/// four inches over it.
+/// The box's top, not the cell's roof: a block that fills half its cell (a
+/// path, a layer of ash, a slab), a turf lip bitten down a quarter, a step's
+/// tread -- each is stood on at its own height, and that is the height a
+/// body's collider is given (`geometry::for_each_block_box`), so a mark lies
+/// where a boot would.
 fn landing_face(chunks: &ChunkManager, from: Vec3, to: Vec3) -> Option<Vec3> {
     if to.y >= from.y {
         return None;
     }
     let cell = (to.x.floor() as i32, to.y.floor() as i32, to.z.floor() as i32);
-    let block = chunks.block_at(cell.0, cell.1, cell.2)?;
-    if !primitive_shared::types::is_collidable(block) {
-        return None;
-    }
+    let mut top: Option<(f32, BlockId)> = None;
+    blood_boxes(chunks, cell, |min, max, block| {
+        let over = to.x >= min[0] && to.x <= max[0] && to.z >= min[2] && to.z <= max[2];
+        if over && max[1] <= from.y && max[1] >= to.y && top.is_none_or(|(t, _)| max[1] > t) {
+            top = Some((max[1], block));
+        }
+    });
+    let (top, block) = top?;
     // **A frame is not a floor.** A drying rack is a full cell to
     // everything that asks "is this solid" -- the drop stops on it, the
     // player walks round it -- and it is four poles with daylight
@@ -1846,12 +1882,6 @@ fn landing_face(chunks: &ChunkManager, from: Vec3, to: Vec3) -> Option<Vec3> {
     // metre below it. `collision_depth` is the table's own answer to
     // "does this stand narrower than its cell", so it is what is asked.
     if primitive_shared::types::collision_depth(block).is_some() {
-        return None;
-    }
-    let top = cell.1 as f32
-        + primitive_shared::types::block_layers(block) as f32
-            / primitive_shared::types::LAYERS_PER_BLOCK as f32;
-    if from.y < top {
         return None;
     }
     // **Not under water.** A mark on a lake bed is the other half of what

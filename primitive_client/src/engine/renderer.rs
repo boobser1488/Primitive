@@ -1658,6 +1658,10 @@ pub struct GraphicsState {
 #[derive(Default, Clone, Copy)]
 pub struct Scene<'a> {
     pub actor_mesh: Option<&'a DynamicMesh>,
+    /// What casts a player's shadow: everybody's whole figure, the player's
+    /// own included, and nothing else of `actor_mesh`. Drawn only into the
+    /// shadow map, so with the shadows off it is never read.
+    pub figure_shadow_mesh: Option<&'a DynamicMesh>,
     pub entity_mesh: Option<&'a DynamicMesh>,
     pub item_mesh: Option<&'a DynamicMesh>,
     pub break_mesh: Option<&'a DynamicMesh>,
@@ -2980,6 +2984,12 @@ impl GraphicsState {
         self.fire_shadows = fires;
     }
 
+    /// Whether the sun's shadow map exists: what decides whether the
+    /// players' figures are built for it at all (`Scene::figure_shadow_mesh`).
+    pub fn casts_shadows(&self) -> bool {
+        self.shadows.is_some()
+    }
+
     pub fn set_shadows(&mut self, mode: crate::engine::shadow::Mode) {
         // Hard and Soft are the same map read two ways (`shadow_bias.w`), so
         // a step between them is this line and nothing is rebuilt.
@@ -3232,13 +3242,18 @@ impl ShadowPass<'_> {
     ///   texels of speckle on the ground that crawls as the sun moves,
     ///   and it would roughly double the pass in open country.
     /// * *Water*, which lets the light through.
-    /// * *Dropped sprites and other players*, which have vertex formats of
-    ///   their own and would need two more caster pipelines for a shadow
-    ///   the size of a boot. The animals, the falling blocks and a dropped
-    ///   block drawn as its own model -- a barrel, a bed -- do cast: they
-    ///   are in the terrain's format already.
+    /// * *Dropped sprites*, which have a vertex format of their own and
+    ///   would need another caster pipeline for a shadow the size of a
+    ///   boot. The animals, the falling blocks and a dropped block drawn as
+    ///   its own model -- a barrel, a bed -- do cast: they are in the
+    ///   terrain's format already. **The players cast now** ("добавь тень от
+    ///   игрока"), `figures`, through a pipeline of their own
+    ///   (`vs_shadow_actor`): a person is not a boot, and a player looking
+    ///   down at a sunlit meadow with no shadow under them reads as a camera
+    ///   on a stick.
     ///
     /// [`LightView::might_shade`]: crate::engine::shadow::LightView::might_shade
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -3246,6 +3261,7 @@ impl ShadowPass<'_> {
         eye: Vec3,
         origin: Vec3,
         entities: Option<&DynamicMesh>,
+        figures: Option<&DynamicMesh>,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) -> u32 {
         use primitive_shared::types::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
@@ -3381,6 +3397,20 @@ impl ShadowPass<'_> {
             }
             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             pass.set_vertex_buffer(1, self.zero_offset.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            draws += 1;
+        }
+
+        // The players, whole -- the player's own figure with its head and
+        // arms, which the eye never sees (`player_model::drawn_in_first_person`)
+        // and the sun always does. Not the actor mesh the main pass draws:
+        // that carries the block outline and the cracks, and the player's
+        // own legs set ahead of the eye.
+        if let Some(mesh) = figures.filter(|mesh| !mesh.is_empty()) {
+            pass.set_pipeline(&map.actor_caster);
+            pass.set_bind_group(0, self.globals, &[]);
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             draws += 1;
@@ -3896,6 +3926,7 @@ impl GraphicsState {
     ) {
         let Scene {
             actor_mesh,
+            figure_shadow_mesh,
             entity_mesh,
             item_mesh,
             break_mesh,
@@ -4237,6 +4268,7 @@ impl GraphicsState {
                 camera.position.as_vec3(),
                 origin,
                 entity_mesh,
+                figure_shadow_mesh,
                 shadow_timestamps,
             );
         }

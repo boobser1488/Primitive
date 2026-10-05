@@ -316,19 +316,15 @@ fn text_fingerprint(text: &str) -> u64 {
     h.finish()
 }
 
-/// How far the player can reach to break or place.
+/// How far the player can reach to break, place or use, from the eye to
+/// the face the ray meets.
 ///
-/// Four blocks rather than six. Six is far enough to build a floor out
-/// from under yourself without moving, and to dig a shaft while standing
-/// well clear of it; four makes you stand where you are working, which
-/// is most of what makes placing a block a decision about where you are.
-///
-/// The anti-cheat allows a little more than this (see
-/// `primitive_server::settings::AntiCheatSettings::max_reach`), because
-/// it is bounding what a *cheat* can do rather than what an honest
-/// client does, and a client's idea of where it stands is always a
-/// little behind the server's.
-const INTERACT_RANGE: f32 = 4.0;
+/// **Not a number of its own**: it is `combat::BLOCK_REACH`, which the
+/// server's limits are built from (`AntiCheatSettings::max_reach`,
+/// `combat::block_within_reach`), so the last block the crosshair offers
+/// is one the server takes. It was a separate 4.0 here against a 5.5
+/// there, and the two were kept in step by a comment.
+const INTERACT_RANGE: f32 = primitive_shared::combat::BLOCK_REACH;
 /// Chunk requests are batched into one message per scan; this caps a
 /// single batch so a huge render distance can't produce an oversized
 /// frame the server would reject.
@@ -4090,6 +4086,7 @@ fn run(
                         &params,
                         &Scene {
                             actor_mesh: Some(&dynamic.actor_mesh),
+                            figure_shadow_mesh: Some(&dynamic.figure_shadow_mesh),
                             entity_mesh: Some(&dynamic.entity_mesh),
                             item_mesh: Some(&dynamic.item_mesh),
                             break_mesh: Some(&dynamic.break_mesh),

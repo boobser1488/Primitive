@@ -939,7 +939,7 @@ impl<'a> Rig<'a> {
                 cast_leaves: self.knobs.cast_leaves.get(),
                 plants: plant_shadows_from_env(),
             }
-            .draw(&mut encoder, &plan.view, eye_world, origin, None, None)
+            .draw(&mut encoder, &plan.view, eye_world, origin, None, None, None)
         });
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color {

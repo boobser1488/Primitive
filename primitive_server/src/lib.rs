@@ -7646,17 +7646,17 @@ pub(crate) fn use_block(
     if dead {
         return;
     }
-    // The same reach a punch has. Using a block across the map is the
-    // same cheat as hitting somebody across it, and it gets the same
-    // answer.
+    // A hand's reach to a block (`combat::block_within_reach`), the one
+    // the client's crosshair offers. It used to be a punch's reach with a
+    // punch's margin, which was the same number while a punch reached
+    // four and a half; with the punch brought down to three it would have
+    // refused the chest the crosshair had just lit. A spear in the hand
+    // still does not open a chest from further off: reaching a lever is an
+    // arm, not a weapon.
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
-    // `None`, deliberately: reaching a lever is an arm, not a weapon.
-    // A spear in the hand must not let a player open a chest from six
-    // blocks away.
-    if !primitive_shared::combat::within_reach(
+    if !primitive_shared::combat::block_within_reach(
         (feet.0, feet.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), feet.2),
         primitive_shared::geometry::wide(centre),
-        None,
     ) {
         // A door the client has already swung on its own screen is put back
         // the way it really hangs (`swing_door`): refused in silence, the
@@ -14862,10 +14862,9 @@ pub(crate) fn pile_log(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, 
     }
     // The use gesture's reach, for the use gesture's reason.
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
-    if !primitive_shared::combat::within_reach(
+    if !primitive_shared::combat::block_within_reach(
         (feet.0, feet.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), feet.2),
         primitive_shared::geometry::wide(centre),
-        None,
     ) {
         return;
     }
@@ -14913,10 +14912,9 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     };
     // The use gesture's reach, for the use gesture's reason.
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
-    if !primitive_shared::combat::within_reach(
+    if !primitive_shared::combat::block_within_reach(
         (feet.0, feet.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), feet.2),
         primitive_shared::geometry::wide(centre),
-        None,
     ) {
         return;
     }
@@ -16059,10 +16057,9 @@ pub(crate) fn cut_blaze(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>,
     // The reach a use has, for a use's reason: a mark cut into a tree
     // across the valley is the same cheat as a chest opened across it.
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
-    if !primitive_shared::combat::within_reach(
+    if !primitive_shared::combat::block_within_reach(
         (feet.0, feet.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), feet.2),
         primitive_shared::geometry::wide(centre),
-        None,
     ) {
         return;
     }
