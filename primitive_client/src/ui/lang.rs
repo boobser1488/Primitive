@@ -765,6 +765,15 @@ pub enum Msg {
     /// The badge on a shut chat log: how many things people said while
     /// nobody was reading. See `chat::Chat::unread`.
     ChatUnread,
+    /// The controls screen's names for the two keys that open the chat
+    /// box: empty, and with a `/` in it. See `keybinds::Action::Chat`.
+    OpenChat,
+    OpenCommand,
+    /// The settings row for the clock in front of each chat line. See
+    /// `ClientSettings::chat_timestamps`.
+    ChatTimestamps,
+    /// What an empty chat box says, on a keyboard: the keys it answers.
+    ChatKeysHint,
     // ---- what an empty field is for ----
     //
     // A placeholder rather than a label alone, because a well with
@@ -1865,6 +1874,10 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ExtensionsHelpTouch, en: "tap one to read what it is", simple: "tap one to read what it is", ru: "коснитесь, чтобы прочитать", pl: "dotknij, by przeczytać" },
 
     Line { msg: Msg::ChatUnread,   en: "NEW",          simple: "NOT READ",     ru: "НОВЫХ", pl: "NOWE" },
+    Line { msg: Msg::OpenChat,     en: "CHAT",         simple: "WRITE TO PLAYERS", ru: "ЧАТ",   pl: "CZAT" },
+    Line { msg: Msg::OpenCommand,  en: "COMMAND",      simple: "TYPE A COMMAND", ru: "КОМАНДА", pl: "POLECENIE" },
+    Line { msg: Msg::ChatTimestamps, en: "CHAT TIMES", simple: "SHOW TIME IN CHAT", ru: "ВРЕМЯ В ЧАТЕ", pl: "CZAS W CZACIE" },
+    Line { msg: Msg::ChatKeysHint, en: "enter send   tab complete   up older   esc close", simple: "enter send   tab finish word   up last line   esc close", ru: "enter отправить   tab дополнить   вверх прошлое   esc закрыть", pl: "enter wyślij   tab dopełnij   góra poprzednie   esc zamknij" },
 
     Line { msg: Msg::WorldNamePlaceholder, en: "a name for this world", simple: "what to call it", ru: "название мира", pl: "nazwa świata" },
     Line { msg: Msg::ServerNamePlaceholder, en: "what to call this server", simple: "what to call it", ru: "как назвать сервер", pl: "jak nazwać serwer" },

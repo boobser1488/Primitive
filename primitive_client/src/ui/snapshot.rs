@@ -3503,3 +3503,115 @@ fn menu_pass_page(menu: &mut crate::ui::menu::Menu, name: &str) {
         menu.show_settings_tab(tab);
     }
 }
+
+/// **The chat and a body, at whatever size the run says** -- the pictures
+/// the second chat pass and the body's leather were checked by: the pack
+/// beside a body's two pages, and the chat shut and fading, open with a
+/// long line wrapped, scrolled back through its history, and with a line
+/// typed past the end of its box.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=1920x1080 UI_SNAPSHOT_DIR=shots/chat \
+///   cargo test -p primitive_client --lib chat_and_body_snapshot -- --ignored --nocapture
+/// UI_SNAPSHOT_SIZE=2400x1080 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 UI_SNAPSHOT_DIR=shots/chat \
+///   cargo test -p primitive_client --lib chat_and_body_snapshot -- --ignored --nocapture
+/// ```
+///
+/// The chat is grown about its corner and lifted over a phone's keyboard
+/// exactly as `frame::interface` does it, over the belt it stands above.
+#[test]
+#[ignore = "a tool: writes PNGs of the chat and of a body beside the pack"]
+fn chat_and_body_snapshot() {
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let touch = crate::ui::widgets::touch_layout();
+    let shape = format!("{}x{}{}", width(), height(), if touch { "_touch" } else { "" });
+    let font = FontAtlas::for_size(32, 1_000);
+    let layers = FaceLayers::empty_for_test();
+    let aspect = width() as f32 / height() as f32;
+    let layout = snapshot_layout();
+    let language = Language::Russian;
+    let pack = a_playing_pack();
+
+    // The pack, and a body with the same things in it, on its rucksack page.
+    {
+        let mut screen = InventoryScreen::new();
+        screen.set_touch(touch);
+        screen.open = true;
+        screen.sync(&pack);
+        let v = screen.build(font, &layers, &pack, 0.7, language);
+        write_grown(&format!("{out}/body_0_pack_{shape}.png"), &v, font, crate::ui::inventory_screen::grow_by(layout));
+
+        let mut contents = Inventory::body(true);
+        for (square, stack) in pack.slots().iter().enumerate().take(primitive_shared::inventory::SLOTS) {
+            if let Some(stack) = stack {
+                contents.put_in_slot(square, *stack);
+            }
+        }
+        for offset in [0, 3, 11] {
+            contents.put_in_slot(primitive_shared::inventory::CORPSE_COMPARTMENT.start + offset, Stack::new(BLOCK_FLINT, 3));
+        }
+        let mut body = ChestScreen::new();
+        body.show((0, 0, 0), contents, Some(primitive_shared::types::BLOCK_CORPSE), ContainerKind::Chest, None, None);
+        write_grown(&format!("{out}/body_1_corpse_{shape}.png"), &body.build(font, &layers, &pack, language), font, body.grow_by(layout));
+        let tab = crate::ui::chest_screen::page_tab_rect(true);
+        body.set_cursor(Some((tab.centre_x(), tab.centre_y())));
+        let _ = body.click(&pack, crate::ui::inventory_screen::Button::Left, false, false);
+        write_grown(&format!("{out}/body_2_corpse_rucksack_{shape}.png"), &body.build(font, &layers, &pack, language), font, body.grow_by(layout));
+    }
+
+    // The chat, drawn the way the frame draws it.
+    let shoot = |chat: &crate::ui::chat::Chat, now: std::time::Instant, name: &str| {
+        let mut v = belt_stand_in(font, 2);
+        crate::ui::widgets::scale_about(&mut v, crate::ui::widgets::anchor::BOTTOM(aspect), ui_scale());
+        let from = v.len();
+        chat.build_into(font, aspect, touch, language, now, &mut v);
+        let grown = layout.fit_from_corner(crate::ui::chat::EXTENT);
+        crate::ui::widgets::scale_about(&mut v[from..], crate::ui::widgets::anchor::BOTTOM_LEFT(aspect), grown);
+        crate::ui::widgets::lift(&mut v[from..], crate::ui::chat::keyboard_lift(touch, chat.is_typing(), grown));
+        write(&format!("{out}/{name}_{shape}.png"), &v, font);
+    };
+    let start = std::time::Instant::now();
+    let conversation = |chat: &mut crate::ui::chat::Chat| {
+        let at = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+        chat.note("Ада вошла в игру", at(0));
+        for i in 0..14 {
+            chat.said("Борис", false, &format!("строка {i}: кто видел кабана у дубильни?"), at(1));
+        }
+        chat.said("Ада", false, "медь в холмах за озером, возьми кремень и две верёвки, а лучше три -- там обрыв, и спускаться придётся долго, а солнце уже садится", at(2));
+        chat.note("Сервер перезапустится через пять минут", at(4));
+        chat.said("я", true, "иду, несу кремень", at(8));
+        chat.said("Ада", false, "жду у брода", at(11));
+    };
+
+    // Shut: what was said a while ago is fading, the newest is still full.
+    {
+        let mut chat = crate::ui::chat::Chat::new();
+        conversation(&mut chat);
+        shoot(&chat, start + std::time::Duration::from_millis(11_800), "chat_1_shut_fading");
+    }
+    // Open: everything back, the long line wrapped, the clock on.
+    {
+        let mut chat = crate::ui::chat::Chat::new();
+        conversation(&mut chat);
+        chat.show_stamps(true);
+        chat.open(start);
+        shoot(&chat, start, "chat_2_open_wrapped");
+        // ...scrolled back into the history, with the bar saying where.
+        chat.page(true);
+        shoot(&chat, start, "chat_3_scrolled");
+        // ...and a line typed past the end of the box: the window follows
+        // the caret, which is at the end.
+        chat.page(false);
+        chat.show_stamps(false);
+        chat.paste("а ещё захвати смолы, она у старой сосны на западном склоне, и не забудь про факелы -- в пещере темно");
+        shoot(&chat, start, "chat_4_long_input");
+        // ...and an empty box, which says which keys it answers.
+        let mut empty = crate::ui::chat::Chat::new();
+        conversation(&mut empty);
+        empty.open(start);
+        shoot(&empty, start, "chat_5_empty_box");
+    }
+    println!("wrote the chat and the body to {out}");
+}
