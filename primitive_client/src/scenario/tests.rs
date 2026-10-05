@@ -6438,7 +6438,7 @@ fn two_friends_see_one_ostrich_on_its_nest_alike_and_it_kicks_the_one_who_came_n
     let kicked = host.until_both(&mut friend, 15.0, |h, _| h.server().health_named("friend").is_some_and(|hp| hp < friend_health - 1.0));
     friend.release(Action::Forward);
     assert!(kicked, "the friend walked up on the nest and the hen let them");
-    let _ = host.until_both(&mut friend, 1.0, |_, _| false); // a second for a strand to arrive, if one were coming
+    host.until_both(&mut friend, 1.0, |_, _| false);
     assert_eq!(host.server().health_named(&host_name), Some(host_health), "the hen kicked the one who stayed back");
 }
 
