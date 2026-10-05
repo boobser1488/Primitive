@@ -161,12 +161,40 @@ fn grows(ground: BlockId) -> Option<(bool, f32)> {
     if primitive_shared::garden::is_mown(ground) {
         return None;
     }
+    // **Nor a block with a bite out of its side** ("когда ломаю что-то,
+    // трава появляется в виде бестелесной текстуры… даже на стыках блока").
+    // Dry turf and sandy soil come away a quarter at a time
+    // (`dig::digs_in_slices`), and a quarter off a side leaves a top that no
+    // longer covers the cell -- but the blades were laid over the whole cell
+    // at its full height (`types::stand_drop` lowers them for a top that is
+    // lower, not for one that is narrower), so between two swings a clump
+    // stood on air where the earth had been, and the cells beside it leaned
+    // theirs over the seam into the same air (`Turf::reach` asks this too).
+    // A bite from the top keeps its blades: the top is whole, only lower,
+    // which the drop already says -- that is the lip of every slope.
+    #[cfg(test)]
+    let bites_as_before = BITES_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let bites_as_before = false;
+    if !bites_as_before
+        && primitive_shared::dig::bite(ground)
+            .is_some_and(|(side, _)| !matches!(side, primitive_shared::dig::Side::PosY | primitive_shared::dig::Side::NegY))
+    {
+        return None;
+    }
     match as_common(ground) {
         types::BLOCK_GRASS => Some((true, 1.0)),
         types::BLOCK_DRY_TURF => Some((false, 0.8)),
         types::BLOCK_SANDY_SOIL => Some((false, 0.2)),
         _ => None,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a tool to grow blades on a block bitten from its side, as the
+    /// mesher did -- the "before" of `break_repro`, in the same binary.
+    pub(crate) static BITES_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether this block grows blades at all -- the mesher's one question of
@@ -384,6 +412,27 @@ mod tests {
         let steppe = clumps(Density::Thick, types::BLOCK_DRY_TURF, 15);
         let desert = clumps(Density::Thick, types::BLOCK_SANDY_SOIL, 15);
         assert!(steppe > desert * 3 && desert > 0, "dry turf {steppe}, sandy soil {desert}");
+    }
+
+    /// "Трава появляется в виде бестелесной текстуры": a quarter dug off the
+    /// side of dry turf or sandy soil leaves no lawn standing on the air where
+    /// it was -- and none to lean over the seam into it -- while a top lowered
+    /// by a bite from above keeps its blades, as every lip of a slope does.
+    #[test]
+    fn a_block_dug_from_its_side_grows_no_blades_over_the_hole() {
+        use primitive_shared::dig::{lowered, next_bite, Side};
+        for ground in [types::BLOCK_DRY_TURF, types::BLOCK_SANDY_SOIL] {
+            assert!(clumps(Density::Lush, ground, 15) > 0, "{ground}: no blades to take away");
+            for side in [Side::PosX, Side::NegX, Side::PosZ, Side::NegZ] {
+                let mut bitten = ground;
+                while let Some(next) = next_bite(bitten, side) {
+                    bitten = next;
+                    assert_eq!(clumps(Density::Lush, bitten, 15), 0, "{ground} bitten from {side:?}: {bitten:#x} grew blades");
+                    assert!(!may_grow_on(bitten), "{bitten:#x} counted as lawn for the clumps beside it");
+                }
+            }
+            assert!(clumps(Density::Lush, lowered(ground, 3), 15) > 0, "{ground} lowered from the top lost its blades");
+        }
     }
 
     #[test]

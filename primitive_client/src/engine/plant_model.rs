@@ -56,7 +56,10 @@
 //!   five foliage pictures nothing else wore.
 //! * **A wind for the boxes.** The sway lives in the coordinate word's spare
 //!   bits, and a fine coordinate has none spare (`Vertex::swaying`); a bine is
-//!   drawn with whole pictures for exactly that reason, and sways.
+//!   drawn with whole pictures for exactly that reason, and sways. A fern's
+//!   fronds and a bracken's stalk sway too, on a coordinate inside one
+//!   picture that keeps the reach (`mesh::PART_UV_BIT`) -- they stood still
+//!   while the stalk under a bracken bent ("не анимируется верхняя часть").
 
 use glam::Vec3;
 use primitive_shared::plant_form::{Fern, Form};
@@ -391,9 +394,14 @@ pub(crate) fn emit(
         let layer = if strip.tip { art.tip } else { art.shape };
         for (corner, uv) in strip.corners.into_iter().zip(strip.uv) {
             let position = [at[0] + corner[0], at[1] + corner[1], at[2] + corner[2]];
+            let reach = sway.map_or(0, |root| crate::engine::sway::reach_bits(root.reach(corner[1])));
+            // **A frond that sways wears a part coordinate** (`mesh::PART_UV_BIT`):
+            // the fine one has no room for the reach, and a fern drawn with
+            // it stood stiff over a stalk bending in the same wind.
             let vertex = if strip.whole {
-                let reach = sway.map_or(0, |root| crate::engine::sway::reach_bits(root.reach(corner[1])));
                 Vertex::tinted(position, uv, layer, up, art.tint).swaying(reach)
+            } else if sway.is_some() {
+                Vertex::tinted(position, [0.0, 0.0], layer, up, art.tint).with_part_uv(uv).swaying(reach)
             } else {
                 Vertex::tinted(position, [0.0, 0.0], layer, up, art.tint).with_fine_uv(uv)
             };
@@ -415,9 +423,13 @@ pub(crate) fn emit(
             let packed = pack_light(sky, block_light, 3, face as u8);
             let base = vertices.len() as u32;
             for corner in corners {
+                // A bracken's stalk bends with the cross under it and the
+                // fronds over it, or the plant would kink at both ends of it.
+                let reach = sway.map_or(0, |root| crate::engine::sway::reach_bits(root.reach(corner[1])));
+                let vertex =
+                    Vertex::tinted([at[0] + corner[0], at[1] + corner[1], at[2] + corner[2]], [0.0, 0.0], art.shape, packed, art.tint);
                 vertices.push(
-                    Vertex::tinted([at[0] + corner[0], at[1] + corner[1], at[2] + corner[2]], [0.0, 0.0], art.shape, packed, art.tint)
-                        .with_fine_uv(MIDRIB),
+                    if sway.is_some() { vertex.with_part_uv(MIDRIB).swaying(reach) } else { vertex.with_fine_uv(MIDRIB) },
                 );
             }
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -538,6 +550,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// "У папоротника не анимируется верхняя часть": the fronds of a fern and
+    /// of a bracken's top carry a reach, rising toward their tips, and still
+    /// wear the piece of the picture they wore stiff; a bracken's stalk bends
+    /// from where the cross under it left off.
+    #[test]
+    fn a_ferns_fronds_bend_in_the_wind_and_wear_the_picture_they_always_did() {
+        use crate::engine::mesh::{rooted_at, PART_UV_BIT};
+        use crate::engine::sway::{SWAY_SHIFT, SWAY_STEPS};
+        let art = Art { shape: 300, tip: 301, tint: 0 };
+        let reach_of = |v: &Vertex| (v.uv >> SWAY_SHIFT) & SWAY_STEPS;
+        for block in [BLOCK_FERN, BLOCK_BRACKEN | PLANT_TOP] {
+            for cell in cells().take(40) {
+                let drawn = shape(cell, block, form(block), Hanging::default()).unwrap();
+                let (mut swaying, mut stiff) = (Vec::new(), Vec::new());
+                emit(&drawn, [0.0; 3], &art, 0xF0, rooted_at(block), &mut swaying, &mut Vec::new());
+                emit(&drawn, [0.0; 3], &art, 0xF0, None, &mut stiff, &mut Vec::new());
+                assert!(swaying.iter().all(|v| v.uv & PART_UV_BIT != 0), "a frond of {block} kept a coordinate with no room for the wind");
+                assert!(swaying.iter().any(|v| reach_of(v) > 0), "no frond of {block} at {cell:?} moves in a wind");
+                for (bent, still) in swaying.iter().zip(&stiff) {
+                    let (a, b) = (bent.uv(), still.uv());
+                    assert!((a[0] - b[0]).abs() <= 0.5 / 64.0 + 1e-6 && (a[1] - b[1]).abs() <= 0.5 / 64.0 + 1e-6, "{block}: {a:?} against {b:?}");
+                    assert_eq!(bent.tex_layer(), still.tex_layer());
+                }
+                // Higher is further from the root, never nearer.
+                let mut by_height: Vec<(f32, u32)> = swaying.iter().map(|v| (v.position[1], reach_of(v))).collect();
+                by_height.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert!(by_height.windows(2).all(|w| w[1].1 + 1 >= w[0].1), "{block}: a reach fell as the frond rose");
+            }
+        }
+        // The stalk's foot in the upper cell carries what the cross under it
+        // carries at its top: one stalk, no kink at the seam.
+        let top = BLOCK_BRACKEN | PLANT_TOP;
+        let root = rooted_at(top).unwrap();
+        assert_eq!(
+            crate::engine::sway::reach_bits(root.reach(0.0)),
+            crate::engine::sway::reach_bits(rooted_at(BLOCK_BRACKEN).unwrap().reach(1.0))
+        );
     }
 
     #[test]

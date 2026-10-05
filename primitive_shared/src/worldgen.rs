@@ -582,6 +582,13 @@ const BOULDER_SPACING: u32 = 34;
 /// platform -- a boulder field, which is what the foot of a cliffed coast is,
 /// and still well short of paving it.
 const SHORE_BOULDER_SPACING: u32 = 11;
+/// ...and on a planet's land, three times as sparse
+/// (`WorldGen::boulder_ground_here`): "в генерации слишком частые
+/// булыжники". A cluster of two to five blocks every thirty-four columns of
+/// a bank was a rock in every view of hill country, and a rock in every view
+/// is not something to steer by; one in a hundred and ten is a thing seen
+/// and walked to.
+const PLANET_BOULDER_SPACING: u32 = 110;
 /// How far from its root a boulder cluster reaches. Bounded by
 /// `FEATURE_MARGIN` like everything else that writes over a border.
 const BOULDER_REACH: i32 = 1;
@@ -987,6 +994,26 @@ const LILY_SPACING: u32 = 5;
 /// a clearing a player crosses in a minute or two -- a place, and never a
 /// region.
 const DEAD_WOOD_FREQUENCY: f64 = 0.004;
+
+/// **How a planet's biome borders are blended** (`WorldGen::land_biome`):
+/// the wobble turns over in about fourteen blocks -- a tongue of one country
+/// is a stand or a glade, not a column -- and moves each field by as much as
+/// it changes over twenty to forty blocks where it is steepest, so the band
+/// two countries share is a few dozen blocks deep. Humidity's field turns
+/// over in kilometres (`RAINFALL_NOISE_FREQUENCY`) and the landform's
+/// plain and hill in hundreds of blocks, hence the three sizes.
+const BLEND_FREQUENCY: f64 = 0.07;
+const BLEND_HUMIDITY: f64 = 0.06;
+const BLEND_TEMPERATURE: f64 = 0.04;
+const BLEND_LANDFORM: f64 = 0.2;
+
+/// Whether a planet's biome borders are blended: true unless
+/// **`PRIMITIVE_BIOME_BLEND=0`**, read once for the life of the process --
+/// `ranges::reworked`'s kind of hook, so a before-and-after is one binary.
+fn biome_blend() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("PRIMITIVE_BIOME_BLEND").is_ok_and(|v| v.trim() == "0"))
+}
 
 /// ...and how much of the dry band burned: the field above this is a burnt
 /// wood. See `a_dead_forest_is_a_rare_patch_and_not_a_region` for the shares
@@ -1671,6 +1698,10 @@ mod sweep_tests;
 /// parkland, wood and plateau in the shares a player meets them.
 #[cfg(test)]
 mod variety_tests;
+/// A planet's plains with fewer blocks of rock on them, and its biome
+/// borders a band rather than a line. Apart for `surface_metal_tests`' reason.
+#[cfg(test)]
+mod stone_tests;
 /// The top block at the edge of a gentle rise, lowered a quarter at a time,
 /// so a slope is a ramp and not a stair. See its module note.
 mod lips;
@@ -3240,6 +3271,9 @@ thread_local! {
     /// before them, for the prints that hold the rest of it still and for
     /// `what_the_landforms_cost_a_chunk`.
     pub(super) static PLACES_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A planet's biome borders drawn as lines on this thread, as they were
+    /// before `biome_wobble`: the "before" its test measures against.
+    pub(super) static BIOME_LINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Is the clay switched off on this thread? Always false outside the tests.
@@ -5841,6 +5875,38 @@ impl WorldGen {
             };
         }
 
+        // **A border is a band, not a line** ("переход между биомами слишком
+        // резкий"), on a planet. Every line below is a threshold on a field
+        // that turns over in kilometres, so the country changed in one block:
+        // a ruled edge of dry turf against green, of a wood against open
+        // grass, straight across the hills. The fields are nudged here by a
+        // small wobble that turns over in a dozen blocks (`biome_wobble`), so
+        // near a threshold the two sides interleave -- tongues and islands of
+        // each in the other, a few dozen blocks deep -- and everything a biome
+        // decides (the turf, the trees, the cover, the plants) blends across
+        // it at once, because all of it reads this answer.
+        //
+        // Only below the mountain line: a peak's snow already follows the
+        // temperature and height together, and is a line on purpose.
+        //
+        // Rejected: **blending each thing separately** -- a tint across the
+        // border, a tree spacing that eases, a surface dithered by its own
+        // roll -- three mechanisms to keep in step, where one answer read by
+        // everything cannot disagree with itself; and **white noise** on the
+        // thresholds, which is single columns of the wrong turf peppered
+        // along the edge rather than a country giving way to another. Not on
+        // a plane, which may have been explored already and must grow its
+        // new chunks as it grew its old ones.
+        let (temperature, humidity, plain, hill) = match self.biome_wobble(gx, gz) {
+            Some(w) => (
+                temperature + w * BLEND_TEMPERATURE,
+                humidity + w * BLEND_HUMIDITY,
+                plain + w * BLEND_LANDFORM,
+                hill - w * BLEND_LANDFORM,
+            ),
+            None => (temperature, humidity, plain, hill),
+        };
+
         if temperature < FREEZING {
             // Cold, and split three ways rather than two.
             //
@@ -5981,6 +6047,21 @@ impl WorldGen {
     /// of where the woods burned, and a new noise generator for one question
     /// is a cost with no answer. Asked only of columns already in the dry
     /// band, which is a fifth of temperate land.
+    /// The small wobble a planet's biome borders are drawn through, -1 to 1,
+    /// or `None` where they are lines: on a plane, and with
+    /// `PRIMITIVE_BIOME_BLEND=0` (the "before" of a picture, in the same
+    /// binary). See `land_biome`.
+    fn biome_wobble(&self, gx: i32, gz: i32) -> Option<f64> {
+        if self.lap.is_none() || !biome_blend() {
+            return None;
+        }
+        #[cfg(test)]
+        if BIOME_LINES.with(std::cell::Cell::get) {
+            return None;
+        }
+        Some(self.fbm(&self.ash_noise, gx as f64 - 73_310.0, gz as f64 + 40_127.0, BLEND_FREQUENCY, 2))
+    }
+
     fn burnt(&self, gx: i32, gz: i32) -> bool {
         self.fbm(&self.ash_noise, gx as f64 + 51_130.0, gz as f64 - 29_170.0, DEAD_WOOD_FREQUENCY, 2)
             > DEAD_WOOD_THRESHOLD
@@ -9290,6 +9371,47 @@ fn broken_course(hash: u32) -> i32 {
     /// at the foot of a cliff is one that has. A boulder in the middle
     /// of a meadow is neither, and it is the first thing a player would
     /// ask about -- so the test that guards this is named for it.
+    /// One boulder root in this many columns of [`Self::boulder_ground`]:
+    /// `BOULDER_SPACING`, or `PLANET_BOULDER_SPACING` on a planet.
+    fn boulder_spacing(&self) -> u32 {
+        if self.fewer_stones() {
+            PLANET_BOULDER_SPACING
+        } else {
+            BOULDER_SPACING
+        }
+    }
+
+    /// Whether a planet lays its stones the sparer way: true on a planet
+    /// unless **`PRIMITIVE_PLANET_STONES=0`** -- the "before" of a picture
+    /// in the same binary, read once a process. Never on a plane, which grows
+    /// its new chunks as it grew its old ones.
+    pub(super) fn fewer_stones(&self) -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        self.lap.is_some() && *ON.get_or_init(|| !std::env::var("PRIMITIVE_PLANET_STONES").is_ok_and(|v| v.trim() == "0"))
+    }
+
+    /// [`Self::boulder_ground`], as a planet asks it: **in open country only
+    /// under a cliff** ("на равнинах иногда слишком много камней в виде
+    /// блоков"). A plain's every rise of the grain is a bank by the slope's
+    /// measure, and so a meadow or a steppe was strewn with clusters of rock
+    /// a few dozen blocks apart -- on ground that had no face to shed them.
+    /// Under a real face a boulder still lies, and on the banks of hill,
+    /// wood and mountain country, where there is rock above to fall.
+    fn boulder_ground_here(&self, columns: &ColumnCache, lx: i32, lz: i32) -> bool {
+        if !Self::boulder_ground(columns, lx, lz) {
+            return false;
+        }
+        if !self.fewer_stones() {
+            return true;
+        }
+        let column = columns.at(lx, lz);
+        let open = matches!(column.biome, Biome::Plains | Biome::Steppe | Biome::Savanna | Biome::Desert | Biome::Tundra);
+        !open
+            || [(2, 0), (-2, 0), (0, 2), (0, -2)]
+                .iter()
+                .any(|&(dx, dz)| columns.at(lx + dx, lz + dz).height - column.height >= CLIFF_STEP)
+    }
+
     fn boulder_ground(columns: &ColumnCache, lx: i32, lz: i32) -> bool {
         let column = columns.at(lx, lz);
         if column.height <= SEA_LEVEL + 2 || column.height < column.water {
@@ -9656,7 +9778,7 @@ fn broken_course(hash: u32) -> i32 {
                     let column = columns.at(lx, lz);
                     column.rocky_shore && column.height >= column.water
                 };
-                if !on_shore && (!roll.is_multiple_of(BOULDER_SPACING) || !Self::boulder_ground(columns, lx, lz)) {
+                if !on_shore && (!roll.is_multiple_of(self.boulder_spacing()) || !self.boulder_ground_here(columns, lx, lz)) {
                     continue;
                 }
                 let root = columns.at(lx, lz);

@@ -10567,7 +10567,8 @@ pub(crate) mod offscreen_repro {
             // (`FINE_UV_BIT`), it was never merged, and read as cells its
             // coordinate is noise -- the lip of a cut of turf
             // (`mesh::TurfLip`) came out of here as slivers across the field.
-            if corners[0].uv & crate::engine::mesh::FINE_UV_BIT != 0 {
+            // A fern's frond (`mesh::PART_UV_BIT`) for the same reason.
+            if corners[0].uv & (crate::engine::mesh::FINE_UV_BIT | crate::engine::mesh::PART_UV_BIT) != 0 {
                 let piece = out_v.len() as u32;
                 out_v.extend_from_slice(&corners);
                 out_i.extend(six.iter().map(|i| piece + (i - base)));
@@ -25186,6 +25187,11 @@ mod flora_repro;
 #[cfg(test)]
 #[path = "meadow_repro.rs"]
 mod meadow_repro;
+/// A lawn dug into, a fern in a gale, a prickly pear tree and a planet's
+/// plains and borders, before and after the round that fixed them.
+#[cfg(test)]
+#[path = "break_repro.rs"]
+mod break_repro;
 /// The plants' shapes, the tall grass, the five new plants and the forest
 /// floor, before and after. A child for the reason `lod_repro` is.
 #[cfg(test)]

@@ -61,6 +61,16 @@ pub fn for_each_block_box(
         visit([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]);
         return;
     }
+    // **A prickly pear's crown is the knot on its trunk in its own cell**
+    // (`opuntia::crown_body`), not the shrub's fan it does not draw: that box
+    // was an invisible block at the top of every tree.
+    if block_kind(block) == crate::types::BLOCK_CACTUS {
+        if let Some((min, max)) = crate::opuntia::crown_body(near(0, -1, 0)) {
+            let (x, y, z) = (bx as f32, by as f32, bz as f32);
+            visit([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]);
+            return;
+        }
+    }
     if block_kind(block) == BLOCK_PALM_TRUNK {
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         for slice in crate::palm::trunk_slices(block, near) {
@@ -470,6 +480,17 @@ pub fn block_box_for_aim_near(
         let (min, max) = palm_extent(block, near)?;
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
+    }
+    // **A prickly pear's crown is outlined where it leaves its trunk**
+    // (`opuntia::crown_body`): the box of the shrub's fan it used to be was
+    // outlined round empty air. Not round the whole crown, which is seven
+    // cells of mostly air for the cracks to be drawn across. The ray itself
+    // meets the pieces (`crown_entry`), not this box.
+    if block_kind(block) == crate::types::BLOCK_CACTUS {
+        if let Some((min, max)) = crate::opuntia::crown_body(near(0, -1, 0)) {
+            let (x, y, z) = (bx as f32, by as f32, bz as f32);
+            return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
+        }
     }
     // **A piece of branch is aimed at where its wood is**: one box round its
     // post and its arms. Seen alone (`block_box_for_aim`) a twig is the middle
@@ -1032,6 +1053,34 @@ pub fn ray_hits_box(
     max_distance: f32,
 ) -> Option<f32> {
     ray_box_entry(origin, dir, min, max, max_distance).map(|(distance, _)| distance)
+}
+
+/// Where a ray first meets a pad or a limb of the crown drawn by the clump
+/// `block` whose world cell is `cell`, a crown of `size`
+/// (`opuntia::crown_size`), standing at `at` in the ray's own frame: the
+/// distance and the face, as [`ray_box_entry`] gives them. See
+/// `opuntia::crown_extent` for why the pieces and not a box round them.
+///
+/// **Two cells, because the shape is the world cell's** (`opuntia::turn_of`
+/// and the crown's rolls hash it) while a ray is cast in a frame round the
+/// eye (`physics::Local`): asked with the frame's cell, the crown hit was
+/// a different crown from the one drawn.
+pub fn crown_entry(
+    block: BlockId,
+    cell: (i32, i32, i32),
+    at: (i32, i32, i32),
+    size: u8,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    max_distance: f32,
+) -> Option<(f32, Option<usize>)> {
+    let (x, y, z) = (at.0 as f32, at.1 as f32, at.2 as f32);
+    crate::opuntia::crown_boxes(block, cell, size)
+        .filter_map(|(min, max)| {
+            ray_box_entry(origin, dir, [x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]], max_distance)
+        })
+        .filter(|&(distance, _)| distance <= max_distance)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// `ray_hits_box`, and **which face it came in through**.

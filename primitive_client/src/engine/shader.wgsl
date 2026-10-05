@@ -284,6 +284,13 @@ const FINE_UV_BIT: u32 = 2147483648u;
 const FINE_V_SHIFT: u32 = 14u;
 const FINE_MASK: u32 = 16383u;
 const FINE_UNITS: f32 = 256.0;
+// A place inside one picture that can still sway (a fern's frond): on a
+// plain coordinate, `u` in seven bits and `v` in the seven above, in
+// sixty-fourths of a picture. Must match `mesh::PART_UV_BIT`, `PART_UNITS`.
+const PART_UV_BIT: u32 = 16777216u;
+const PART_V_SHIFT: u32 = 7u;
+const PART_MASK: u32 = 127u;
+const PART_UNITS: f32 = 64.0;
 
 // ---- the wind in the grass (`engine::sway`, where the argument is) ----
 //
@@ -1674,6 +1681,11 @@ fn terrain_vertex(in: VertexInput) -> VertexOutput {
             f32(in.uv_cells & FINE_MASK),
             f32((in.uv_cells >> FINE_V_SHIFT) & FINE_MASK),
         ) / FINE_UNITS;
+    } else if ((in.uv_cells & PART_UV_BIT) != 0u && (light & TRANSLUCENT_BIT) == 0u) {
+        uv = vec2<f32>(
+            f32(in.uv_cells & PART_MASK),
+            f32((in.uv_cells >> PART_V_SHIFT) & PART_MASK),
+        ) / PART_UNITS;
     }
     // **The top of a lip wears the meadow where it lies** (`mesh::WORLD_UV_BIT`):
     // a sixteenth past its block, so the sixteenth of the picture past the
