@@ -1,5 +1,5 @@
 use super::*;
-use crate::logic::player_model::{drawn_in_first_person, FIRST_PERSON_CLEAR, PARTS};
+use crate::logic::player_model::{drawn_in_first_person, FIRST_PERSON_CLEAR, PARTS, TORSO_CLEAR};
 use primitive_shared::equipment::Slot;
 use primitive_shared::protocol::Outfit;
 use primitive_shared::types::BLOCK_LEATHER_CAP;
@@ -68,13 +68,20 @@ fn helmeted() -> Outfit {
 }
 
 #[test]
-fn the_first_person_body_is_the_legs_and_nothing_above_the_belt() {
-    // "От первого лица модель игрока непонятна и сломана": the torso from a
-    // hand over it was its open top or its inside. The legs are what is left
-    // (`player_model::drawn_in_first_person`).
-    let left_out: Vec<&str> =
-        PARTS.iter().enumerate().filter(|&(i, _)| !drawn_in_first_person(i)).map(|(_, p)| p.name).collect();
-    assert_eq!(left_out, ["head", "torso", "arm right", "forearm right", "arm left", "forearm left"]);
+fn the_first_person_body_is_the_legs_and_the_upright_chest_and_never_the_head_or_the_arms() {
+    // "Видно только ноги, туловища нету": the chest over the legs while the
+    // body is upright; on the belly or the back it lies along the look under
+    // the face, and the legs are what is drawn (`drawn_in_first_person`).
+    let left_out = |posture: Posture| -> Vec<&str> {
+        PARTS.iter().enumerate().filter(|&(i, _)| !drawn_in_first_person(i, posture)).map(|(_, p)| p.name).collect()
+    };
+    let limbs = ["head", "arm right", "forearm right", "arm left", "forearm left"];
+    for posture in [Posture::Standing, Posture::Sitting, Posture::Mounted] {
+        assert_eq!(left_out(posture), limbs, "{posture:?}");
+    }
+    for posture in [Posture::Swimming, Posture::Crawling, Posture::Lying] {
+        assert_eq!(left_out(posture), ["head", "torso", "arm right", "forearm right", "arm left", "forearm left"], "{posture:?}");
+    }
     // ...and a helmet, which is drawn on the head and nowhere else, adds
     // nothing to it in any posture: a band of it would be the head.
     for posture in POSTURES {
@@ -82,9 +89,42 @@ fn the_first_person_body_is_the_legs_and_nothing_above_the_belt() {
         let (_, capped, _) = settled(posture, helmeted(), 0.0, 0.0);
         assert!(!bare.is_empty(), "{posture:?}: no body drawn at all");
         assert_eq!(bare.len(), capped.len(), "{posture:?}: a helmet put something on the first-person body");
-        // Four boxes of twenty-four corners: the four halves of the legs, and
-        // no rucksack, which rides on the torso.
-        assert_eq!(bare.len(), 4 * 24, "{posture:?}: the body is not the legs");
+        // Twenty-four corners a box: the four halves of the legs, the torso
+        // while upright, and no rucksack, which rides on the back.
+        let boxes = if matches!(posture, Posture::Standing | Posture::Sitting | Posture::Mounted) { 5 } else { 4 };
+        assert_eq!(bare.len(), boxes * 24, "{posture:?}: the body is not the legs and the chest");
+    }
+}
+
+/// **Looking down, the chest is its front, behind the boots**: leaned back
+/// from the hips (`own_body::RECLINE`) so its lacing and its belt face the
+/// eye, rather than a plate of its top; behind the toes, so it never hides
+/// the feet; and on a seat cut under the eye rather than through it.
+#[test]
+fn looking_down_the_chest_faces_the_eye_and_stands_behind_the_boots() {
+    let (_, vertices, eye) = settled(Posture::Standing, Outfit::BARE, 0.0, -1.5);
+    let eye = eye.as_vec3();
+    // The torso is drawn first, its faces in the mesher's order: -Z, the
+    // figure's front, last.
+    let torso = &vertices[..24];
+    let middle = torso.iter().sum::<Vec3>() / 24.0;
+    let front = torso[20..24].iter().sum::<Vec3>() / 4.0;
+    let facing = (front - middle).normalize().dot((eye - front).normalize());
+    assert!(facing > 0.5, "the chest's front is {:.0} degrees off the eye", facing.acos().to_degrees());
+    // Facing +x: the toes are the legs' furthest corners along it.
+    let toes = vertices[24..].iter().map(|v| v.x).fold(f32::MIN, f32::max);
+    let chest = torso.iter().map(|v| v.x).fold(f32::MIN, f32::max);
+    assert!(toes > chest + 0.1, "the chest reaches {chest}, past the toes at {toes}");
+    for posture in [Posture::Standing, Posture::Sitting, Posture::Mounted] {
+        for pitch in [-1.5f32, -1.0, 0.0] {
+            let (_, vertices, eye) = settled(posture, Outfit::BARE, 0.0, pitch);
+            let top = vertices[..24].iter().map(|v| v.y).fold(f32::MIN, f32::max);
+            assert!(
+                top <= eye.y as f32 - TORSO_CLEAR + 1e-4,
+                "{posture:?} at {pitch}: the chest is {} under the eye",
+                eye.y as f32 - top
+            );
+        }
     }
 }
 
@@ -143,10 +183,10 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
     let eye = eye.as_vec3();
     // Degrees behind the plumb line, toward the bottom of the view.
     let behind = |v: &Vec3| ((eye.x - v.x).atan2(eye.y - v.y)).to_degrees();
-    // The boots' undersides, a little off the level: the legs stand a fifth
+    // The boots' undersides, a little off the level: the legs stand a third
     // of a radian forward of the hips (`own_body::STANCE`), which lifts each
-    // toe a twentieth of a block over its heel.
-    let soles: Vec<Vec3> = vertices.iter().copied().filter(|v| v.y < FEET.y as f32 + 0.08).collect();
+    // toe a twelfth of a block over its heel.
+    let soles: Vec<Vec3> = vertices.iter().copied().filter(|v| v.y < FEET.y as f32 + 0.12).collect();
     // Ahead of the eye's plumb line (`own_body::STANCE`), and near the
     // middle of the view.
     let nearest = soles.iter().map(|v| behind(v).abs()).fold(f32::MAX, f32::min);
@@ -165,7 +205,7 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
     let front = |low: f32, high: f32| {
         vertices.iter().filter(|v| v.y >= FEET.y as f32 + low && v.y <= FEET.y as f32 + high).map(|v| v.x).fold(f32::MIN, f32::max)
     };
-    let (toes, hips) = (front(-0.01, 0.08), front(0.7, 0.8));
+    let (toes, hips) = (front(-0.01, 0.12), front(0.7, 0.8));
     assert!(toes > hips + 0.1, "the boots' toes at {toes} are not ahead of the hips at {hips}");
 }
 

@@ -552,14 +552,16 @@ pub fn append_rigged(
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
-    append_parts(pose, rig, feet, tint, |_, _| true, vertices, indices);
+    append_parts(pose, rig, feet, tint, |_, _| true, |_| f32::INFINITY, vertices, indices);
 }
 
 /// The rucksack's number, for `append_parts`' `keep`: after every part.
 const PACK: usize = PART_COUNT;
 
 /// `append_rigged`, keeping only the faces `keep(part, face)` says -- `PACK`
-/// for the rucksack's.
+/// for the rucksack's -- and each part only up to `cut(part)`, in units up
+/// from the feet at rest: cut, not squeezed, so what is left wears the
+/// picture it wore and the cut is closed by the part's own top.
 #[allow(clippy::too_many_arguments)]
 fn append_parts(
     pose: &Pose,
@@ -567,6 +569,7 @@ fn append_parts(
     feet: Vec3,
     tint: [f32; 3],
     keep: impl Fn(usize, usize) -> bool,
+    cut: impl Fn(usize) -> f32,
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
@@ -577,7 +580,9 @@ fn append_parts(
         let (x0, x1) = (part.at[0] - part.size[0] * 0.5 + inset, part.at[0] + part.size[0] * 0.5 - inset);
         let (z0, z1) = (part.at[2] - part.size[2] * 0.5, part.at[2] + part.size[2] * 0.5);
         let limb_top = limb_top(part);
-        for (low, high, cover) in bands(index, &pose.outfit) {
+        let cut = cut(index);
+        for (low, high, cover) in bands(index, &pose.outfit).into_iter().filter(|&(low, ..)| low < cut) {
+            let high = high.min(cut);
             let band = ((limb_top - high) / part.limb[1], (limb_top - low) / part.limb[1]);
             let (layer, colour) = match cover {
                 Some(block) => (GARMENT_LAYER, garment_colour(block, tint)),
@@ -613,27 +618,34 @@ fn append_parts(
 
 // ---- the player's own body, from inside it ----
 
-/// **Which parts the eye sees of its own body: the legs, below the hips.**
+/// **Which parts the eye sees of its own body: the legs, and the torso
+/// over them while it is upright.**
 ///
-/// "От первого лица модель игрока непонятна и сломана": the torso was drawn
-/// too, and from a hand over it the eye saw a chest from inside -- its top
-/// left open so it would not be a plate across the view, its front bowed to
-/// the ground -- which in a crouch at a dig was a brown trough of tunic
-/// floating in front of the boots, and on a level look down two grey boots
-/// with nothing above them. A chest seen from an eye a sixth of a block over
-/// its top can only be its top or its inside, and neither reads as a chest.
-/// Three answers were weighed:
+/// "Видно только ноги, туловища нету": the body was the legs alone, because
+/// the torso drawn as everybody else sees it was, from an eye a sixth of a
+/// block over its top, its top or its inside -- a flat plate across every
+/// look down, or a trough of tunic floating ahead of the boots in a crouch
+/// ("непонятна и сломана"). Three answers were weighed:
 ///
-/// * *A closed chest, set back behind the eye*: a plate at the bottom of
-///   every look down, over the legs it hides, and the collider will not let
-///   the body go back far enough for the plate to leave the view.
 /// * *A first-person torso of its own, shaped for the view*: the second
 ///   figure `own_body` refuses, and a tunic bought would have to be drawn
 ///   on both.
-/// * **The legs and nothing above the belt (chosen)**, the owner's own
-///   fallback: thighs, shins, the leggings and the boots, set a little ahead
-///   of the eye (`first_person_back`) so a look down finds two legs standing
-///   on the ground rather than the tops of two thighs.
+/// * *The torso as it stands, with its upper chest cut away*: tried
+///   (`shots/fp-torso/try`), and a cut torso seen from above is still a
+///   lid -- a featureless square of the tunic's shoulder, bigger the closer
+///   the cut comes to the eye.
+/// * **The figure's own torso, leaned back from the hips as the look goes
+///   down (chosen; `own_body::RECLINE`), with the eye over the front of
+///   the chest (`EYE_OVER_CHEST`).** What a person sees of their chest
+///   looking down is its front, because the chest bulges toward the eye; a
+///   box only shows the eye its front leaned back. Leaned about the hips,
+///   which is where the legs hang from, so the belt is on the leggings
+///   whatever the lean; the shadow is cast by the figure bowed the other
+///   way, as a body looking at its feet is (`own_body::build_shadow_into`).
+///
+/// Not on the belly or the back -- swimming, crawling, in bed -- where the
+/// chest lies along the look under the face and is only ever its back or
+/// its lid; there the legs are what is drawn, as before.
 ///
 /// Not the head, because the eye is in it -- drawn, its inside faces are
 /// culled and its front is a wall a hair past the near plane the moment the
@@ -642,9 +654,13 @@ fn append_parts(
 /// chosen against the frame, and a second pair hung off the shoulders in
 /// the world would be two right hands, one of them a frame late and
 /// clipped by the wall the other is kept out of. The rucksack rides on the
-/// torso and goes with it.
-pub fn drawn_in_first_person(part: usize) -> bool {
-    matches!(PARTS[part].bone, Bone::Thigh(_) | Bone::Shin(_))
+/// back, where the eye cannot be.
+pub fn drawn_in_first_person(part: usize, posture: Posture) -> bool {
+    match PARTS[part].bone {
+        Bone::Thigh(_) | Bone::Shin(_) => true,
+        Bone::Torso => matches!(posture, Posture::Standing | Posture::Sitting | Posture::Mounted),
+        _ => false,
+    }
 }
 
 /// **Whether the body is on a seat** -- a stool, a chair, the stern of a
@@ -655,8 +671,8 @@ pub fn drawn_in_first_person(part: usize) -> bool {
 /// in stirrups hung from where the server sits them
 /// (`animal_model::append_tack`), so a rider set back from the eye would
 /// have their boots a third of a block behind the irons. The eye is over
-/// the chest instead -- which is not drawn (`drawn_in_first_person`), so
-/// the lap is what a look down finds.
+/// the chest instead, and the chest is cut under it
+/// (`first_person_torso_top`) rather than the body let down off the seat.
 fn seated(posture: Posture) -> bool {
     matches!(posture, Posture::Sitting | Posture::Mounted)
 }
@@ -666,18 +682,21 @@ fn seated(posture: Posture) -> bool {
 const AHEAD_LEVEL: f32 = SCALE;
 const AHEAD_DOWN: f32 = 5.0 * SCALE;
 
-/// **Where the hips of a body on its feet are put: under the eye.**
+/// **How far behind the eye the hips of a body on its feet stand**, in
+/// model units: the chest's front half a unit behind the eye's plumb line,
+/// which is where a face's eyes are over a chest.
 ///
-/// With the torso gone (`drawn_in_first_person`) nothing has to be kept
-/// behind the eye. Behind it, as the torso needed, the legs were out of every
-/// look but a plumb one; ahead of it -- the first try at this -- a look down
-/// found two slabs of their own backs. Under it, with the legs a little
-/// forward of the hips (`own_body::STANCE`), a look down finds the shins'
-/// fronts and the boots' toes, standing over the collider.
-const LEGS_AHEAD: f32 = 0.0;
+/// Under the eye -- where the legs alone stood -- the chest drawn over them
+/// is the whole bottom of a look down, and the legs behind it are hidden:
+/// a box's belly is exactly as far forward as its toes. Two and a half
+/// back, a look down passes the chest's front to the knees and the toes,
+/// and the collider still holds the boots (`feet_in_collider`). Five back
+/// -- the first try at a torso -- put the boots a third of a block off
+/// the collider.
+const EYE_OVER_CHEST: f32 = 2.5;
 
 /// **How far behind the eye the neck is put**, in blocks, along the look:
-/// none for a body on its feet (`LEGS_AHEAD`), nothing
+/// `EYE_OVER_CHEST` for a body on its feet, nothing
 /// for one on a seat (`seated`), and for one on its belly or its back --
 /// lying along the look -- the chest's half-depth and the eye's place in
 /// front of it, which grows as the look goes down, so the legs stay behind
@@ -687,7 +706,7 @@ pub fn first_person_back(posture: Posture, pitch: f32) -> f32 {
         return 0.0;
     }
     if posture == Posture::Standing {
-        return -LEGS_AHEAD;
+        return EYE_OVER_CHEST * SCALE;
     }
     let down = (-pitch).clamp(0.0, std::f32::consts::FRAC_PI_2);
     let t = ((down - 0.9) / 0.6).clamp(0.0, 1.0);
@@ -741,9 +760,10 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
     // chest comes into the bottom of the view, as a person's does.
     // On the feet only: a swimmer or a crawler lies along the look, and its
     // feet are nowhere near the floor the collider is on.
-    // **On its feet, by the hips**: that is all there is of it to the eye
-    // (`drawn_in_first_person`), and the neck goes wherever the bow under a
-    // look down takes it -- by the neck, the bow carried the legs forward.
+    // **On its feet, by the hips**: the legs hang from them and the torso
+    // leans about them, so placed by the hips the legs stand where they
+    // stand whatever the chest does (`own_body::RECLINE`) -- by the neck,
+    // a bow carried the legs forward.
     let anchor = if pose.posture == Posture::Standing { figure.place(TORSO, hips()) } else { neck };
     let shift = Vec3::new(want.x - anchor.x, 0.0, want.z - anchor.z);
     let shift = if pose.posture == Posture::Standing { shift.clamp_length_max(feet_in_collider()) } else { shift };
@@ -767,12 +787,15 @@ pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 2] {
     [SHIN_RIGHT, SHIN_LEFT].map(|part| figure.place(part, Vec3::new(PARTS[part].at[0], 0.0, PARTS[part].at[2])))
 }
 
-/// Every corner of every box the first-person body draws, posed.
+/// Every corner of the legs the first-person body draws, posed: what is let
+/// down to clear the eye. Not the torso, which is cut under the eye instead
+/// (`first_person_torso_top`) -- let down by it, a rider sank through the
+/// saddle.
 fn drawn_corners(figure: &Figure) -> impl Iterator<Item = Vec3> + '_ {
     PARTS
         .iter()
         .enumerate()
-        .filter(|&(index, _)| drawn_in_first_person(index))
+        .filter(|&(index, _)| matches!(PARTS[index].bone, Bone::Thigh(_) | Bone::Shin(_)))
         .map(|(index, part)| {
             let half = [part.size[0] * 0.5, part.size[1] * 0.5, part.size[2] * 0.5];
             let min = [part.at[0] - half[0], part.at[1] - half[1], part.at[2] - half[2]];
@@ -787,8 +810,9 @@ fn drawn_corners(figure: &Figure) -> impl Iterator<Item = Vec3> + '_ {
         })
 }
 
-/// **The player's own body, as the eye inside it sees it**: the legs and
-/// what is worn on them, placed by `first_person_feet`.
+/// **The player's own body, as the eye inside it sees it**: the legs, the
+/// torso while upright, and what is worn on them, placed by
+/// `first_person_feet`.
 /// See `drawn_in_first_person` for what is left out and why.
 #[allow(clippy::too_many_arguments)]
 pub fn append_first_person(
@@ -802,12 +826,41 @@ pub fn append_first_person(
     indices: &mut Vec<u32>,
 ) {
     let placed = first_person_feet(pose, rig, feet, eye, look_yaw, pitch);
-    // The legs and what is worn on them; no torso, so no pack on it and no
-    // open chest to look down into (`drawn_in_first_person`).
-    let keep = |part: usize, _face: usize| part != PACK && drawn_in_first_person(part);
+    let top = first_person_torso_top(&Figure::new(pose, rig, placed), eye);
+    let keep = |part: usize, _face: usize| part != PACK && drawn_in_first_person(part, pose.posture);
+    let cut = |part: usize| if part == TORSO { top } else { f32::INFINITY };
     // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
-    append_parts(pose, rig, placed, [1.0, 1.0, 1.0], keep, vertices, indices);
+    append_parts(pose, rig, placed, [1.0, 1.0, 1.0], keep, cut, vertices, indices);
 }
+
+/// **Where the first-person torso is cut**, in model units up from the
+/// feet at rest: the highest whole unit at which every corner of it is
+/// `TORSO_CLEAR` under the eye -- the whole torso, on the feet; less of the
+/// chest on a seat, where the eye is low over it. Cut on the texel grid, so
+/// what is left wears its picture as painted, and closed by its own top.
+fn first_person_torso_top(figure: &Figure, eye: Vec3) -> f32 {
+    let torso = &PARTS[TORSO];
+    let (low, high) = (torso.at[1] - torso.size[1] * 0.5, torso.at[1] + torso.size[1] * 0.5);
+    let (half_x, half_z) = (torso.size[0] * 0.5, torso.size[2] * 0.5);
+    let clears = |y: f32| {
+        [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter().all(|&(sx, sz)| {
+            let corner = figure.place(TORSO, Vec3::new(torso.at[0] + sx * half_x, y, torso.at[2] + sz * half_z));
+            corner.y <= eye.y - TORSO_CLEAR
+        })
+    };
+    let mut top = high;
+    while top > low && !clears(top) {
+        top = (top - 1.0).ceil().max(low);
+    }
+    top
+}
+
+/// **How far under the eye the first-person torso's top is kept**, in
+/// blocks: a quarter of a block, five near planes. Nearer, the top of the
+/// chest is a plate across the bottom of the view however it is painted;
+/// on the feet the whole torso is further off than this, and on a seat the
+/// chest is cut down to it.
+pub const TORSO_CLEAR: f32 = 0.25;
 
 fn pack_size() -> [f32; 3] {
     [pack_max()[0] - pack_min()[0], pack_max()[1] - pack_min()[1], pack_max()[2] - pack_min()[2]]

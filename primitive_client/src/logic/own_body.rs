@@ -6,7 +6,8 @@
 //! figure everybody else sees: the same boxes (`player_model`), the same
 //! clocks (`player_pose::Animator`), the same skin and clothes, walking,
 //! crouching to a dig, sitting, astride, swimming, lying in bed, crawling --
-//! from the belt down (`player_model::drawn_in_first_person` says why).
+//! the legs, and the chest over them while upright
+//! (`player_model::drawn_in_first_person` says why and how).
 //!
 //! ## Three ways it could have been done
 //!
@@ -81,9 +82,25 @@ pub struct Moment<'a> {
     pub free_look: Option<f32>,
 }
 
-/// How far the first-person chest bows from the hips looking straight
-/// down, in radians.
+/// How far the chest the sun sees bows from the hips looking straight
+/// down, in radians (`build_shadow_into`).
 const BOW: f32 = 0.35;
+
+/// **How far the chest the eye sees leans back from the hips looking
+/// straight down**, in radians: the other way from the shadow's bow.
+///
+/// A box's front is edge-on to an eye over it, and its top is a plate: the
+/// chest drawn upright under a look down was a square of tunic and nothing
+/// a person could call their chest (`player_model::drawn_in_first_person`).
+/// Leaned back about the hips by a third of a right angle, its front --
+/// the lacing, the belt on the leggings -- faces the eye, and its top goes
+/// back out of the view, which is what a chest that bulges toward the eye
+/// looks like from over it. The legs hang from the hips, so nothing moves
+/// apart; the twist after a turned look stays, and every bow forward goes
+/// (a crouch at a dig bowed the chest out ahead of the boots, a trough of
+/// tunic floating in the view). Only the eye's figure leans so, and only as
+/// the look goes down: looking ahead nothing of the body is in view.
+const RECLINE: f32 = 0.6;
 
 /// **How far forward of the hips the legs stand under a look down**, in
 /// radians at the hip, for the first-person body on its feet.
@@ -92,10 +109,12 @@ const BOW: f32 = 0.35;
 /// tops of the thighs, the boots hidden under them -- and set ahead of the
 /// eye, two slabs of their own backs. A person sees the fronts of their
 /// shins and the toes of their boots, because their feet are a little ahead
-/// of their hips; a fifth of a radian puts the shins' fronts and the boots'
-/// toes in the view and keeps every sole over the collider (the boots end
-/// 0.27 ahead of its middle, against its 0.3).
-const STANCE: f32 = 0.2;
+/// of their hips. A fifth of a radian was enough while the hips stood under
+/// the eye; set back behind it for the chest (`player_model::EYE_OVER_CHEST`),
+/// the knees and the boots' toes show past the belt at a third, and every
+/// sole is still over the collider (the toes end 0.23 ahead of its middle,
+/// against its 0.3).
+const STANCE: f32 = 0.35;
 
 /// How far round a sole the ground is looked for, in blocks: half a foot's
 /// length, so a foot half over the edge of a slab still stands on it.
@@ -117,6 +136,9 @@ pub struct OwnBody {
     /// Where the soles were drawn last frame, right then left, in the world:
     /// where the ground under each foot is looked for this one.
     soles: Option<[DVec3; 2]>,
+    /// How far down the look is, eased, 0..1: what bows the shadow's chest,
+    /// leans the eye's back and sets the legs forward.
+    down: f32,
 }
 
 /// The setting, or what `PRIMITIVE_FIRST_PERSON_BODY` (`0` or `1`) says
@@ -205,18 +227,14 @@ impl OwnBody {
         };
         self.animator.step(dt, &drive);
         self.rig = self.animator.shown(dt);
+        let down = ((-moment.pitch - 0.5) / 0.9).clamp(0.0, 1.0);
+        self.down = down * down * (3.0 - 2.0 * down);
         if own.posture == Posture::Standing {
-            // **The chest bowed into a look down**, as a person's is. The
-            // eye no longer sees the chest (`player_model::drawn_in_first_person`),
-            // but the sun does: the shadow is the whole figure
-            // (`build_shadow_into`), and a body looking at its feet bows.
-            let down = ((-moment.pitch - 0.5) / 0.9).clamp(0.0, 1.0);
-            let eased = down * down * (3.0 - 2.0 * down);
-            self.rig.lean += BOW * eased;
-            // **...and the legs a little forward from the hips**, for the
-            // eye only (`STANCE`).
+            // **The legs a little forward from the hips** under a look down
+            // (`STANCE`); the chest bows for the sun and leans back for the
+            // eye when each is drawn (`build_shadow_into`, `RECLINE`).
             for hip in &mut self.rig.hip {
-                hip[0] += STANCE * eased;
+                hip[0] += STANCE * self.down;
             }
         }
         let mut pose = Pose {
@@ -277,6 +295,12 @@ impl OwnBody {
         self.pose.as_ref()
     }
 
+    /// The rig the eye's figure is drawn in: the chest leaned back by
+    /// `RECLINE` as the look goes down, never bowed.
+    fn seen_by_the_eye(&self) -> Rig {
+        Rig { lean: self.rig.lean.min(0.0) - RECLINE * self.down, ..self.rig }
+    }
+
     /// The body, appended to the actor mesh, measured from `origin` and lit
     /// where it stands -- `build_actor_mesh_into`'s terms for everybody else.
     pub fn build_into(&self, origin: Vec3, light: &LightMap, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
@@ -285,9 +309,10 @@ impl OwnBody {
         };
         let first = vertices.len();
         let origin = origin.as_dvec3();
+        let rig = self.seen_by_the_eye();
         crate::logic::player_model::append_first_person(
             pose,
-            &self.rig,
+            &rig,
             (self.feet - origin).as_vec3(),
             (self.eye - origin).as_vec3(),
             self.look_yaw,
@@ -326,7 +351,10 @@ impl OwnBody {
             self.look_yaw,
             self.pitch,
         );
-        crate::logic::player_model::append_rigged(pose, &self.rig, placed, [1.0; 3], vertices, indices);
+        let bow = if pose.posture == Posture::Standing { BOW * self.down } else { 0.0 };
+        let rig = Rig { lean: self.rig.lean + bow, ..self.rig };
+        // ...bowed into the look down, as a person's chest is (`BOW`).
+        crate::logic::player_model::append_rigged(pose, &rig, placed, [1.0; 3], vertices, indices);
     }
 }
 

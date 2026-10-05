@@ -5,7 +5,9 @@
 //!     cargo test -p primitive_client --lib what_the_eye_sees_of_its_own_body -- --ignored --nocapture
 //! ```
 //!
-//! Written for "сделай так, чтобы было видно тело от первого лица". Every
+//! Written for "сделай так, чтобы было видно тело от первого лица", and
+//! taken again for "видно только ноги, туловища нету" -- the chest over
+//! the legs, leaned back to the eye (`own_body::RECLINE`). Every
 //! picture is the game's own path: an `OwnBody` stepped frame by frame by
 //! `step` from a snapshot line and a moving pair of feet, built into the
 //! actor mesh by `build_into`, and drawn by the actor pipeline beside the
