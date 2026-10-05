@@ -120,6 +120,23 @@ pub fn build(
     });
     let debug_panel_shown =
         info.is_some() && debug_stats.console_enabled && debug_panel_allowed;
+    // **What the sky says about north, read every frame and shown only once
+    // the eye has rested on it** (`hud::Attention::sky_hint`). Read here,
+    // ahead of the key, because whether the look has stayed on the sky is a
+    // question about every frame, not only the ones that rebuild.
+    let sky_reading = {
+        let eye = camera.position.floor();
+        logic::bearing::read_sky(&logic::bearing::SkyView {
+            look: camera.forward(),
+            to_sun: -sky.sun_direction(),
+            to_moon: -sky.moon_direction(),
+            moon_lit: primitive_shared::moon::illumination(sky.world_days()),
+            overcast: sky.overcast(),
+            open_sky: light.sky(eye.x as i32, eye.y as i32, eye.z as i32)
+                >= primitive_shared::types::MAX_LIGHT,
+        })
+    };
+    let sky_alpha = hud_attention.sky_hint(now, sky_reading.is_some());
     crate::ui::style::poll();
     let key = UiKey {
         style: crate::ui::style::generation(),
@@ -157,6 +174,9 @@ pub fn build(
         }),
         language: settings.language,
         detailed_numbers: settings.detailed_numbers,
+        // Drawn or not, and settled or still coming in: the fade itself
+        // is time alone, and is `ui_animating`'s.
+        sky_hint: sky_reading.filter(|_| sky_alpha > 0.0).map(|r| (r, sky_alpha >= 1.0)),
     };
     // The parts that change with no event behind them,
     // for which time is the only trigger there is.
@@ -166,6 +186,8 @@ pub fn build(
         || debug_panel_shown
         // A meter that is killing the player flashes.
         || hud::alarming(nourishment, breath, body)
+        // ...and the sky's line, while it comes in.
+        || (sky_alpha > 0.0 && sky_alpha < 1.0)
         // ...and so does the red of a body on the ground,
         // whose clock is counting down on it.
         || body.downed.is_some()
@@ -230,13 +252,10 @@ pub fn build(
             input.hotbar_slot,
             ui_vertices,
         );
-        // Stack counts and the health bar sit on top of
-        // the bar, so they are appended after it.
+        // Stack counts and the gauges sit on top of the
+        // bar, so they are appended after it.
         let gauges = hud::build_into(
             graphics.textures.font,
-            health,
-            max_health,
-            recent_health,
             // **On a horse the strip is the horse's wind**:
             // the rider is not spending their own, and the
             // number that decides whether the next stretch
@@ -248,7 +267,6 @@ pub fn build(
             body,
             inventory,
             notice_drawn,
-            (!settings.detailed_numbers).then_some(settings.language),
             hud_attention,
             now,
             ui_aspect,
@@ -381,17 +399,7 @@ pub fn build(
                     if sailing { hud::COMPASS_BESIDE_SAIL } else { 0.0 },
                 );
             }
-            let eye = camera.position.floor();
-            let reading = logic::bearing::read_sky(&logic::bearing::SkyView {
-                look: camera.forward(),
-                to_sun: -sky.sun_direction(),
-                to_moon: -sky.moon_direction(),
-                moon_lit: primitive_shared::moon::illumination(sky.world_days()),
-                overcast: sky.overcast(),
-                open_sky: light.sky(eye.x as i32, eye.y as i32, eye.z as i32)
-                    >= primitive_shared::types::MAX_LIGHT,
-            });
-            if let Some(reading) = reading {
+            if let Some(reading) = sky_reading {
                 use logic::bearing::{Guide, Side};
                 use ui::lang::Msg;
                 let by = settings.language.text(match reading.guide {
@@ -405,7 +413,7 @@ pub fn build(
                     Side::Behind => Msg::NorthBehind,
                     Side::Left => Msg::NorthLeft,
                 });
-                hud::sky_hint(&mut painter, &format!("{by}: {north}"));
+                hud::sky_hint(&mut painter, &format!("{by}: {north}"), sky_alpha);
             }
             *ui_vertices = painter.into_vertices();
             widgets::scale_about(

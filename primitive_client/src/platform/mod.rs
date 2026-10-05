@@ -27,6 +27,7 @@
 //! nothing, and that was already this game's rule (see `ui::keybinds`).
 
 pub mod clipboard;
+pub mod console;
 pub mod touch;
 pub mod winit_backend;
 

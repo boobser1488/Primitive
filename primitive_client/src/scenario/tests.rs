@@ -3536,6 +3536,63 @@ fn a_thing_set_down_on_a_lip_a_slab_and_a_stair_lies_on_it_and_is_picked_up_agai
     no_corrections(&s);
 }
 
+/// **"предметы не подбираются, если их выкинул игрок".** A stack thrown a
+/// little ahead lands inside the thrower's reach, and the thrower walked
+/// onto it and it stayed on the ground: it was given back only to someone
+/// who had stepped *out* of reach of it first (`items::THROWER_WALKED`).
+/// Standing still it stays down -- that is the firepit -- walking onto it
+/// picks it up, and a friend walking over the next throw takes that.
+#[test]
+fn a_stack_thrown_ahead_is_picked_up_by_walking_onto_it_and_by_a_friend_too() {
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    let (x0, z) = FIELD;
+    let stone = t::BLOCK_COBBLESTONE;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0 + 8, z));
+    // The same four both times: the second throw is what the first one
+    // brought back.
+    let throw = |host: &mut Scenario| {
+        if host.inventory.count(stone) == 0 {
+            host.give(stone, 4);
+        }
+        host.select(stone);
+        // Ahead and down, the way a stack is let go at the ground in front.
+        host.look_at(DVec3::new(x0 as f64 + 1.5, GROUND as f64 + 1.0, z as f64 + 0.5));
+        // Long enough for the server to have the look: a throw goes where
+        // the server thinks the head is pointing.
+        host.seconds(0.3);
+        host.send(ClientMessage::DropSlot { slot: host.input.hotbar_slot as u8, whole_stack: true });
+    };
+
+    throw(&mut host);
+    host.until_both(&mut friend, 2.5, |_, _| false);
+    assert_eq!(host.inventory.count(stone), 0, "a thrower standing still took the throw straight back");
+    let feet = host.feet();
+    let lies = host.server().items_of(stone);
+    assert!(
+        lies.iter().any(|at| ((at.0 - feet.x).powi(2) + (at.2 - feet.z).powi(2)).sqrt() < 1.4),
+        "the throw landed out of reach, which never was the bug: {lies:?} from {feet:?}"
+    );
+    host.face(0.0);
+    host.hold(Action::Forward);
+    let back = host.until_both(&mut friend, 3.0, |h, _| h.inventory.count(stone) == 4);
+    host.release_all();
+    assert!(back, "the thrower walked onto their throw and it stayed on the ground: {:?}", host.server().items_of(stone));
+
+    host.stand_at(feet_on(x0, z));
+    throw(&mut host);
+    host.until_both(&mut friend, 1.5, |_, _| false);
+    friend.face(std::f32::consts::PI);
+    friend.hold(Action::Forward);
+    let took = host.until_both(&mut friend, 4.0, |_, f| f.inventory.count(stone) == 4);
+    friend.release_all();
+    assert!(took, "a friend walked over the host's throw and it stayed on the ground: {:?}", host.server().items_of(stone));
+    assert_eq!(host.inventory.count(stone), 0, "the host took back what the friend was walking to");
+    no_corrections(&host);
+    no_corrections(&friend);
+}
+
 /// Looks from `eye` at `target` for a picture, without moving the body.
 fn look_from(s: &mut Scenario, eye: DVec3, target: DVec3) {
     let dir = (target - eye).as_vec3().normalize();

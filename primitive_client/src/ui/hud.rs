@@ -14,23 +14,19 @@ use crate::logic::inventory::Inventory;
 use crate::engine::texture::FontAtlas;
 use crate::ui::widgets::{self, Painter, Piece, Rect};
 
-// ---- health bar ----
+// ---- no health bar ----
 //
-// Built around one idea, which solves a problem twenty separate
-// hearts do not. Its bar is a single notched gauge lying across the
-// top of the hotbar with the exact figure written in a well at the end
-// of it, so it answers two different questions at once: the fill
-// answers "how bad is it" without being read, and the number answers
-// "how much exactly" when that matters. Neither requires counting
-// icons.
-//
-// The notches are the part worth copying. An unbroken strip is hard to
-// judge -- half and two thirds look much the same at this size -- and
-// discrete segments turn it back into something countable at a glance
-// without spending twenty icons' worth of screen.
-
-/// Segments the gauge is divided into.
-const SEGMENTS: usize = 10;
+// **Health is not on the HUD.** "убери здоровье как полоску и оставь только
+// манекен и общее состояние здоровья во вкладке тело". It was a notched
+// gauge with its state written in a well at the end, the widest thing in
+// this panel, and it said in a strip what the body page says better: *where*
+// it hurts (the mannequin) and how the body is as a whole, in a word beside
+// a heart (`inventory_screen::health_page`). Out in the world a player still
+// sees it the moment it matters -- the screen's edges close in from two
+// thirds of health down (`renderer::vignette`), and a cut that bleeds or a
+// bone that is broken is still marked in this panel (`wound_marks`).
+// Rejected: a heart and a word on the HUD in the bar's place, which is the
+// same strip in a smaller hand.
 
 /// How thick the line round a gauge is.
 ///
@@ -93,79 +89,9 @@ const BAR_WIDTH: f32 = 0.56;
 /// that labels each meter (`band_icon`).
 const BAR_LEFT: f32 = PANEL_LEFT + PANEL_PAD + ICON_SIZE + ICON_GAP;
 
-/// The right edge of the panel: the meters, and room after the health
-/// gauge for the two marks a wounded body carries (`wound_marks`).
+/// The right edge of the panel: the meters, and room after them for the
+/// two marks a wounded body carries (`wound_marks`).
 const PANEL_RIGHT: f32 = BAR_LEFT + BAR_WIDTH + 2.0 * (ICON_GAP + ICON_SIZE) + PANEL_PAD;
-
-const BAR_HEIGHT: f32 = 0.034;
-/// Gap between segments, as a fraction of one segment's pitch.
-const SEGMENT_GAP: f32 = 0.16;
-/// Air between the marked part of a meter and the well at its end.
-const READOUT_GAP: f32 = 0.020;
-
-/// The column at the right-hand end of the stack that the figures live
-/// in, and which no meter marks itself in.
-///
-/// **A fixed reserve rather than the width of today's number.** The
-/// figure is written from the left edge of this column, so measuring
-/// the string and right-aligning it instead would move the number every
-/// time health crossed from 9 to 10 -- a heads-up display that twitches
-/// when you are hurt, which is the one moment it has to be still.
-///
-/// Wide enough for `20/20` at the readout's own scale with room to
-/// breathe either side, and *checked* rather than trusted: see
-/// `the_room_kept_for_the_readout_actually_holds_it`. A server with a
-/// larger maximum no longer has spare width to run into -- the stack
-/// ends at the end of the hotbar -- so its figure is lettered smaller
-/// instead, once, against the widest string that maximum can produce.
-///
-/// A thousandth wider since the font went to sixteen by sixteen: the
-/// advance is what it was, but the blank column a measurement leaves off
-/// the last letter is a new font pixel now, three fifths of an old one,
-/// so `20/20` measures 0.1223 where it measured 0.1206 -- and the room was
-/// 0.122.
-const READOUT_RESERVE: f32 = 0.135;
-
-/// Air inside a well, left and right of the figure.
-const READOUT_PAD: f32 = 0.006;
-
-/// ...and above and below it.
-///
-/// Small, and it has to be. The degrees are written on a strip only
-/// `STAMINA_HEIGHT` tall, so their well stands proud of it and eats
-/// into the gap to the next strip; a generous pad here is the
-/// temperature reading drawn on the breath meter. See
-/// `a_figure_stays_inside_the_gap_around_its_strip`.
-const WELL_PAD: f32 = 0.002;
-
-/// Left edge of that column, which is also where every meter's own
-/// marks stop.
-const READOUT_LEFT: f32 = BAR_LEFT + BAR_WIDTH - READOUT_RESERVE;
-
-/// How much of the width a meter's marks get: everything but the
-/// readout column and the air before it.
-const METER_SPAN: f32 = BAR_WIDTH - READOUT_RESERVE - READOUT_GAP;
-
-/// The ground a figure is printed on.
-///
-/// **Opaque, and that is the whole reason it exists.** The figures used
-/// to be written over the world with a one-pixel drop shadow, which is
-/// what [`widgets::Painter::label_in_two_tones`] does for thumb
-/// controls -- and that argument holds for *large* marks at 3:1, not
-/// for a five-character number at 4.5:1. Measured on the composite: the
-/// pale glyphs over snow come to 1.06:1 and the shadow is doing all of
-/// the work, which is the trick working; what the trick cannot do is
-/// the middle of the range, where neither stroke is far from the world.
-/// Over grass the better of the two is 3.96:1 and over a mid-tone stone
-/// it bottoms out at about 3.4:1 -- both short of the floor, and both
-/// in the colours a player actually stands on.
-///
-/// A solid plate measures 9.63:1 whatever is behind it. The same colour
-/// as the track, so on the health gauge it is invisible: it is the
-/// recess the segments already sit in, merely not letting the world
-/// through. See
-/// `a_figure_is_printed_on_something_it_can_be_read_on`.
-const READOUT_WELL: [f32; 4] = [0.05, 0.05, 0.06, 1.0];
 
 // The gauges are hung over the hotbar, so they have to fit on it, and
 // now they fit it exactly. All three are relations between constants,
@@ -177,9 +103,9 @@ const READOUT_WELL: [f32; 4] = [0.05, 0.05, 0.06, 1.0];
 // fitting says nothing about whether the number at the end hangs off it.
 const _: () = assert!(BAR_LEFT - ICON_SIZE - ICON_GAP >= PANEL_LEFT + PANEL_PAD - 1e-6);
 const _: () = assert!(BAR_LEFT + BAR_WIDTH + BAR_EDGE_WIDTH <= PANEL_RIGHT - PANEL_PAD + 1e-6);
-// ...and the readout column cannot be allowed to eat the meter.
-const _: () = assert!(METER_SPAN > BAR_WIDTH / 2.0);
-/// Where the health gauge sits, and with it everything else here.
+/// The seam the strips below and the strips above meet at -- where the
+/// health gauge stood until it left the HUD, and still the one line
+/// everything else here is placed from.
 ///
 /// **Derived rather than chosen, and that is the fix.** It used to be
 /// `BOTTOM + SLOT + 0.052` -- a number picked by eye against the top of
@@ -203,13 +129,7 @@ const BAR_Y: f32 = HOTBAR_TOP
 /// Air between the lowest strip and the top of the hotbar.
 const CLEARANCE: f32 = 0.012;
 
-/// The recess the segments sit in.
-const BAR_TRACK: [f32; 4] = [0.05, 0.05, 0.06, 0.88];
 const BAR_EDGE: [f32; 4] = [0.55, 0.50, 0.42, 0.95];
-/// An unfilled segment: present, but clearly spent.
-const SEGMENT_EMPTY: [f32; 4] = [0.13, 0.11, 0.11, 0.90];
-/// A highlight along the top of a filled segment.
-const SEGMENT_GLOSS: [f32; 4] = [1.0, 1.0, 1.0, 0.18];
 /// Air left: a pale cyan, near enough white to read as a bubble and far
 /// enough from [`WATER_FILL`] that the two strips cannot be swapped.
 ///
@@ -219,76 +139,6 @@ const SEGMENT_GLOSS: [f32; 4] = [1.0, 1.0, 1.0, 0.18];
 /// anybody editing the line. The thirst bar arrived in the same blue,
 /// directly under it.
 pub const BREATH_FILL: [f32; 4] = [0.60, 0.92, 0.98, 0.95];
-/// The ghost of health just lost, drained away over a moment.
-const BAR_RECENT: [f32; 4] = [0.95, 0.83, 0.30, 0.80];
-
-const HEALTH_TEXT_SCALE: f32 = 0.80;
-const HEALTH_TEXT: [f32; 4] = [0.94, 0.92, 0.86, 1.0];
-
-/// Writes a figure into the well at the right-hand end of a meter.
-///
-/// One function for both readings, for the reason `band_above` and
-/// `band_below` are one function each: the two figures have to sit in
-/// the same column, and two pieces of code spelling out the same left
-/// margin are two chances for it to stop being the same. Both used to
-/// write out `track.x1 + READOUT_GAP` and a baseline of their own, and
-/// they agreed only because the two tracks happened to end at the same
-/// x -- which they no longer would if one meter were ever shortened.
-///
-/// `widest` is the longest string this reading can ever produce, and
-/// the size is fitted to *that* rather than to `label`. Fitting the
-/// label itself would letter `9/20` bigger than `10/20` and the number
-/// would change size as the player was hurt -- the same twitch
-/// [`READOUT_RESERVE`] exists to prevent, arriving by the other door.
-fn readout(painter: &mut Painter, track: Rect, wanted: f32, widest: &str, label: &str) {
-    let scale = widgets::fitted_scale(
-        widest,
-        wanted,
-        READOUT_RESERVE - 2.0 * READOUT_PAD,
-        // Half rather than `widgets`' two thirds: this is a number, not
-        // a word, and a small number is still readable where a small
-        // label has stopped being one. It only bites on a server whose
-        // maximum health runs to three digits.
-        0.5,
-    );
-    // Centred on the cap height, not the cell: two of the nine rows are
-    // descender space, empty in every string that reaches here, and
-    // counting them sits the figure visibly low in its well.
-    let cap = widgets::PIXEL * scale * crate::engine::font::CAP_HEIGHT as f32;
-    // As tall as the meter it belongs to, and taller only where that is
-    // not enough. On the health gauge the writing is a shade shorter
-    // than the track: a well sized to the writing alone would lay its
-    // hairline four ten-thousandths inside the track's own -- no
-    // doubled edge at any pixel density anyone has, but a rectangle
-    // that is *almost* the track, which is the near-miss that becomes a
-    // visible one the first time either number is touched. Taking the
-    // larger makes them the same rectangle by construction. The
-    // temperature strip is the other case: too thin for its own
-    // degrees, so that well stands proud of it.
-    let centre_y = track.centre_y();
-    let half = (cap / 2.0 + WELL_PAD).max(track.height().abs() / 2.0);
-    let well = Rect::new(
-        READOUT_LEFT,
-        centre_y - half,
-        READOUT_LEFT + READOUT_RESERVE,
-        centre_y + half,
-    );
-    painter.track(well, READOUT_WELL);
-    // The same hairline every track carries, so the well reads as one
-    // more piece of the same instrument rather than as a black sticker
-    // laid over it. Without this the degrees -- whose well stands proud
-    // of the strip it belongs to -- looked like a label from a
-    // different program.
-    painter.border(well, BAR_EDGE_WIDTH, BAR_EDGE);
-    painter.text(
-        label,
-        well.x0 + READOUT_PAD,
-        centre_y + cap / 2.0,
-        scale,
-        HEALTH_TEXT,
-    );
-}
-
 // ---- stamina ----
 //
 // A plain strip under the health gauge rather than a second notched
@@ -298,7 +148,13 @@ fn readout(painter: &mut Painter, track: Rect, wanted: f32, widest: &str, label:
 // point: two identical gauges side by side get confused for each other.
 
 const STAMINA_HEIGHT: f32 = 0.014;
-const STAMINA_GAP: f32 = 0.010;
+/// Air between one strip and the next.
+///
+/// **Wider since the health gauge left**, and spent on the marks: a mark
+/// cannot be taller than a strip and its gap (`ICON_SIZE`), and at a
+/// hundredth the marks were held to twelve pixels on a 1080-line screen.
+/// The gauge's band paid for this and the stack is no taller than it was.
+const STAMINA_GAP: f32 = 0.018;
 
 // ---- where the thin meters go ----
 //
@@ -310,19 +166,22 @@ const STAMINA_GAP: f32 = 0.010;
 // bar arrived. An arithmetic expression written out four times is four
 // chances to be off by one strip, and nothing catches it but looking.
 //
-// Bands are numbered outward from the health gauge: band 0 is the first
+// Bands are numbered outward from the seam (`BAR_Y`), where the health
+// gauge stood: band 0 is the first
 // strip on that side, band 1 the next, and so on. The test below asserts
 // that nothing lands on the hotbar and that no two strips overlap.
 
-/// The strip `n` places *below* the health gauge, going down.
+/// The strip `n` places *below* the seam, going down.
 const fn band_below(n: usize) -> (f32, f32) {
     let top = BAR_Y - STAMINA_GAP - (n as f32) * (STAMINA_HEIGHT + STAMINA_GAP);
     (top - STAMINA_HEIGHT, top)
 }
 
-/// ...and `n` places *above* it, going up.
+/// ...and `n` places *above* it, going up. The first starts at the seam
+/// itself: a strip's gap above the top strip below, the same pitch as
+/// every other pair, now that no gauge stands between them.
 const fn band_above(n: usize) -> (f32, f32) {
-    let bottom = BAR_Y + BAR_HEIGHT + STAMINA_GAP + (n as f32) * (STAMINA_HEIGHT + STAMINA_GAP);
+    let bottom = BAR_Y + (n as f32) * (STAMINA_HEIGHT + STAMINA_GAP);
     (bottom, bottom + STAMINA_HEIGHT)
 }
 
@@ -335,7 +194,7 @@ const fn band_above(n: usize) -> (f32, f32) {
 /// panel's edge.
 const HOTBAR_TOP: f32 = PANEL_BOTTOM + PANEL_PAD - CLEARANCE;
 
-/// How many strips hang under the health gauge.
+/// How many strips hang under the seam.
 ///
 /// Two: stamina and hunger. A third would push the whole assembly up by
 /// itself now (see [`BAR_Y`]) rather than being quietly drawn on the
@@ -424,6 +283,9 @@ pub const ICON_WATER: Icon = Icon([0b00100, 0b00100, 0b01110, 0b11111, 0b01110])
 /// five -- and the thermometer is drawn on its own grid.
 pub const PICTURE_FOOD: Option<Piece> = Some(Piece::Stomach);
 pub const PICTURE_WATER: Option<Piece> = Some(Piece::Drop);
+/// ...and health's, a heart drawn by the same tool, for the body page --
+/// the one place health is shown now (`inventory_screen::health_page`).
+pub const PICTURE_HEALTH: Option<Piece> = Some(Piece::Heart);
 
 /// Air: a bubble with a smaller one leaving it. **Hollow on purpose** --
 /// a filled circle at this size is a dot, and a dot is not a bubble.
@@ -470,8 +332,8 @@ pub struct Gauge {
     pub picture: Option<Piece>,
 }
 
-/// The seven meters, **in the order they are stacked on screen**, top
-/// first.
+/// The six meters, **in the order they are stacked on screen**, top
+/// first. Health is not one of them: it left the HUD for the body page.
 ///
 /// The order is a fact about the layout -- `band_above(2)` down to
 /// `band_below(1)` -- and it is written out here because the pause
@@ -483,17 +345,23 @@ pub const GAUGE_LEGEND: &[Gauge] = &[
     Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL, picture: None },
     Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL, picture: None },
     Gauge { icon: ICON_WATER, name: crate::ui::lang::Msg::GaugeWater, ink: WATER_FILL, picture: PICTURE_WATER },
-    Gauge { icon: ICON_HEALTH, name: crate::ui::lang::Msg::GaugeHealth, ink: HEALTH_FILL, picture: None },
     Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL, picture: None },
     Gauge { icon: ICON_FOOD, name: crate::ui::lang::Msg::GaugeFood, ink: FED_FILL, picture: PICTURE_FOOD },
 ];
 
 /// How tall -- and wide -- a mark beside a meter is drawn.
 ///
-/// The pitch of the thin strips, less a hair. Any larger and the mark on
-/// one strip touches the mark on the next: they are stacked at
-/// `STAMINA_HEIGHT + STAMINA_GAP` and each is centred on its own strip.
-const ICON_SIZE: f32 = 0.022;
+/// **Sixteen pixels on a 1080-line screen, which is one pixel a texel** for
+/// the pictures (`PICTURE_FOOD`, `PICTURE_WATER`): "поработай над размером
+/// иконок". It was 0.022, twelve pixels for sixteen texels, so the stomach's
+/// fold and the drop's glint were averaged into their neighbours and the
+/// five-cell marks were two and a half pixels a cell -- coarser than the
+/// font beside them. One size for every mark in the column, on a desktop and
+/// on a phone alike (the panel grows as a whole, `GaugesDrawn::growth`).
+///
+/// Still less than the pitch of the strips, `STAMINA_HEIGHT + STAMINA_GAP`,
+/// so the mark on one strip does not touch the mark on the next.
+const ICON_SIZE: f32 = 16.0 / 540.0;
 
 /// Air between a mark and the meter it belongs to.
 const ICON_GAP: f32 = 0.009;
@@ -621,7 +489,7 @@ const BLEEDING_INK: [f32; 4] = [0.90, 0.14, 0.12, 0.98];
 const ICON_BROKEN: Icon = Icon([0b11000, 0b11100, 0b01110, 0b00111, 0b00011]);
 
 /// What is wrong with the body that is still costing something, as marks
-/// to the right of the health bar.
+/// to the right of the strips, at the seam where the health bar stood.
 ///
 /// **Two marks, and only while they are true.** The mannequin in the pack
 /// is where a player reads their wounds; out in the world the question is
@@ -631,11 +499,11 @@ const ICON_BROKEN: Icon = Icon([0b11000, 0b11100, 0b01110, 0b00111, 0b00011]);
 /// them would be a HUD a player learns to ignore before the mark that
 /// matters arrives.
 ///
-/// To the *right* of the bar because its left is the column of meter marks,
+/// To the *right* of the strips because their left is the column of meter marks,
 /// and a mark for a state drawn in the column of marks for meters would be
 /// read as the label of a meter that is not there.
 pub fn wound_marks(painter: &mut Painter, injuries: &primitive_shared::injury::Injuries) {
-    let y = BAR_Y + BAR_HEIGHT / 2.0;
+    let y = BAR_Y - STAMINA_GAP / 2.0;
     let mut x = BAR_LEFT + BAR_WIDTH + ICON_GAP + ICON_SIZE / 2.0;
     if injuries.is_bleeding() {
         draw_icon_inked(painter, ICON_BLEEDING, (x, y), ICON_SIZE, BLEEDING_INK);
@@ -835,194 +703,12 @@ const COUNT_SCALE: f32 = 0.62;
 const COUNT_TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const COUNT_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
 
-/// The fill colour at a given fraction of full health.
-///
-/// Green through amber to red. The colour is the part a player reads
-/// without looking directly at the bar, so it has to carry the warning
-/// on its own -- a bar that is only ever red tells you nothing until it
-/// is nearly empty.
-/// What a full health gauge looks like: the top of [`fill_colour`]'s
-/// ramp, written down so the pause screen's key and the health page can
-/// print the same green the bar prints.
-///
-/// It is a *sample* of the ramp rather than its source, and that is the
-/// honest shape for it: health is the one meter whose colour is a
-/// reading rather than a name, so anything that shows health outside
-/// the bar has to pick a point on the ramp to stand for it, and "full"
-/// is the only point that is not arbitrary. There is a test that the
-/// two have not drifted.
+/// Health's colour wherever health is still drawn: the heart's fallback
+/// ink on the body page when there is no picture, and the green the old
+/// gauge drew a whole body in.
 pub const HEALTH_FILL: [f32; 4] = [0.30, 0.78, 0.32, 1.0];
 
-fn fill_colour(fraction: f32) -> [f32; 4] {
-    let f = fraction.clamp(0.0, 1.0);
-    if f > 0.5 {
-        // Green to amber over the top half.
-        let t = (1.0 - f) * 2.0;
-        [0.30 + 0.65 * t, 0.78 - 0.10 * t, 0.32 - 0.20 * t, 1.0]
-    } else {
-        // Amber to red over the bottom half.
-        let t = 1.0 - f * 2.0;
-        [0.95, 0.68 - 0.52 * t, 0.12 - 0.02 * t, 1.0]
-    }
-}
-
-/// Draws the health bar.
-///
-/// `recent` is a value that lags `current` downward, so a hit leaves a
-/// bright strip that drains away over the next moment. It is what makes
-/// damage legible: the bar shrinking by a tenth is easy to miss, the
-/// strip draining is not.
-#[cfg(test)]
-pub fn health_bar(painter: &mut Painter, current: f32, max: f32, recent: f32) {
-    health_bar_in(painter, current, max, recent, None);
-}
-
-/// The health bar, its well written in `words`' language as a state
-/// ("hurt", "dying") rather than as a figure, unless `words` is `None`.
-pub fn health_bar_in(
-    painter: &mut Painter,
-    current: f32,
-    max: f32,
-    recent: f32,
-    words: Option<crate::ui::lang::Language>,
-) {
-    // These three numbers come off the wire, so none of them is this
-    // module's to trust. A NaN in particular is not merely ugly: it
-    // makes `clamp` panic, so a malformed `Health` message would take
-    // the client down rather than draw a wrong bar.
-    let max = if max.is_finite() && max > 0.0 { max } else { 1.0 };
-    let current = if current.is_finite() {
-        current.clamp(0.0, max)
-    } else {
-        0.0
-    };
-    let recent = if recent.is_finite() {
-        recent.clamp(current, max)
-    } else {
-        current
-    };
-
-    let track = Rect::new(
-        BAR_LEFT,
-        BAR_Y,
-        BAR_LEFT + BAR_WIDTH,
-        BAR_Y + BAR_HEIGHT,
-    );
-    painter.track(track, BAR_TRACK);
-    painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    // **The one mark that keeps the pale ink**, and health is the
-    // reason the rule is worth stating: the other six are strips that
-    // look alike, so their marks are inked to tell them apart. This one
-    // is notched, carries a figure in a well and already runs green to
-    // red as it drains -- it is the most distinguishable object on the
-    // HUD before a mark is drawn at all. A heart that changed colour
-    // with the bar under it would be the same fact drawn a third time,
-    // and a heart fixed at full green would say "well" over an orange
-    // gauge. Neutral is the only thing it can honestly be.
-    band_icon(painter, track, ICON_HEALTH, ICON_INK);
-
-    // How much health each segment stands for, and how full each one is.
-    //
-    // Over `METER_SPAN` rather than the whole track: the last stretch of
-    // it is the readout column, and notches drawn under a figure are
-    // notches nobody can count.
-    let per_segment = max / SEGMENTS as f32;
-    let pitch = METER_SPAN / SEGMENTS as f32;
-    let gap = pitch * SEGMENT_GAP;
-    let inset = 0.004;
-    let colour = fill_colour(current / max);
-
-    for index in 0..SEGMENTS {
-        let x0 = track.x0 + pitch * index as f32 + gap / 2.0;
-        let x1 = x0 + pitch - gap;
-        let cell = Rect::new(x0, track.y0 + inset, x1, track.y1 - inset);
-        painter.quad(cell, SEGMENT_EMPTY);
-
-        let floor = index as f32 * per_segment;
-        // A partly-drained segment is drawn partly filled rather than
-        // rounded off, or the last point of health vanishes a whole
-        // segment early.
-        let filled = ((current - floor) / per_segment).clamp(0.0, 1.0);
-        let ghost = ((recent - floor) / per_segment).clamp(0.0, 1.0);
-
-        if ghost > filled {
-            painter.quad(
-                Rect::new(
-                    cell.x0 + (cell.x1 - cell.x0) * filled,
-                    cell.y0,
-                    cell.x0 + (cell.x1 - cell.x0) * ghost,
-                    cell.y1,
-                ),
-                BAR_RECENT,
-            );
-        }
-        if filled > 0.0 {
-            let lit = Rect::new(
-                cell.x0,
-                cell.y0,
-                cell.x0 + (cell.x1 - cell.x0) * filled,
-                cell.y1,
-            );
-            painter.quad(lit, colour);
-            painter.quad(
-                Rect::new(lit.x0, lit.y1 - (lit.y1 - lit.y0) * 0.34, lit.x1, lit.y1),
-                SEGMENT_GLOSS,
-            );
-        }
-    }
-
-    // The exact figure, in the well at the end of the track rather than
-    // over the segments: there it would have to fight whatever colour
-    // they are, and they are every colour between green and red.
-    //
-    // **Or the state, in a word**, which is what the game says unless the
-    // numbers were asked for (`ui::words`): "20/20" is a gauge on a
-    // machine, and a body knows it is hurt, not that it has fourteen
-    // points of twenty. The short forms (`words::health_short`), no wider
-    // than the figure was, and fitted against the longest of the four in
-    // this language so the writing does not change size as the state does.
-    let maximum = max.round() as i32;
-    match words {
-        Some(language) => {
-            use crate::ui::lang::Msg;
-            let widest = [Msg::HudWhole, Msg::HudHurt, Msg::HudBadlyHurt, Msg::HudDying]
-                .into_iter()
-                .map(|msg| language.text(msg))
-                .max_by_key(|text| text.chars().count())
-                .unwrap_or("");
-            let label = language.text(crate::ui::words::health_short(current / max));
-            readout(painter, track, HEALTH_TEXT_SCALE, widest, label);
-        }
-        None => {
-            let label = format!("{}/{}", current.ceil() as i32, maximum);
-            readout(painter, track, HEALTH_TEXT_SCALE, widest_reading(maximum), &label);
-        }
-    }
-}
-
-/// The longest string `{current}/{max}` can come to at this maximum.
-///
-/// Returned as nines of the right *length*, which is all the fitting
-/// reads: every glyph in this font is one cell wide, so a string's
-/// width is its character count and nothing else. The obvious
-/// `format!("{max}/{max}")` would be a heap allocation per frame in a
-/// function that runs every frame to ask a question about a length --
-/// the same reason `build_into` is handed a `Vec` to refill rather than
-/// making one.
-fn widest_reading(maximum: i32) -> &'static str {
-    const NINES: &str = "99999999999999999999999";
-    // `ilog10` is undefined at zero, and a server may well send one:
-    // `max` is only guaranteed finite and positive, and anything under
-    // a half rounds to nothing here.
-    let digits = if maximum <= 0 {
-        1
-    } else {
-        maximum.ilog10() as usize + 1
-    };
-    &NINES[..(2 * digits + 1).min(NINES.len())]
-}
-
-/// Draws the stamina strip, directly under the health gauge.
+/// Draws the stamina strip, the top one of the two under the seam.
 pub fn stamina_bar(painter: &mut Painter, fraction: f32, exhausted: bool) {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0.0, 1.0)
@@ -1049,7 +735,7 @@ pub fn stamina_bar(painter: &mut Painter, fraction: f32, exhausted: bool) {
     band_icon(painter, track, ICON_STAMINA, fill);
 }
 
-/// Draws the breath meter, above the health gauge.
+/// Draws the breath meter, above the seam.
 ///
 /// **Only while it is running out.** A meter that is always on screen
 /// and always full is a meter nobody reads, and this one is full for
@@ -1353,7 +1039,7 @@ pub fn heat_notice_allowed(
     !(recent && hot)
 }
 
-/// Draws the water bar, **above** the health gauge.
+/// Draws the water bar, **above** the seam.
 ///
 /// Always on screen, like hunger and unlike breath, and for the same
 /// reason: thirst is a slope a player is always somewhere on, and the
@@ -1873,14 +1559,19 @@ const SKY_HINT_SCALE: f32 = 0.85;
 /// line near the top of the view while the player is looking at the thing
 /// it is read off. Plain words on a plate, and gone the moment they look
 /// away: it is a reading, not an instrument (that is the compass above).
-pub fn sky_hint(painter: &mut Painter, text: &str) {
+/// `alpha` is how far it has come in (`Attention::sky_hint`).
+pub fn sky_hint(painter: &mut Painter, text: &str, alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let dim = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * alpha.min(1.0)];
     let ink = widgets::ink_width(text, SKY_HINT_SCALE);
     let cap = widgets::cell_height(SKY_HINT_SCALE);
     painter.quad(
         Rect::new(-ink / 2.0 - 0.014, SKY_HINT_TOP - cap - 0.004, ink / 2.0 + 0.014, SKY_HINT_TOP + 0.012),
-        SAIL_DIAL_BG,
+        dim(SAIL_DIAL_BG),
     );
-    painter.text_centred(text, 0.0, SKY_HINT_TOP, SKY_HINT_SCALE, widgets::ink::text());
+    painter.text_centred(text, 0.0, SKY_HINT_TOP, SKY_HINT_SCALE, dim(widgets::ink::text()));
 }
 
 /// The caption size, fixed here rather than read from the style sheet:
@@ -2253,7 +1944,22 @@ pub struct Attention {
     /// player arriving in a world should see what the game gives them
     /// before it takes it away again.
     spoke_at: Option<std::time::Instant>,
+    /// Since when the look has rested on a sky that can be read. See
+    /// [`Attention::sky_hint`].
+    sky_since: Option<std::time::Instant>,
 }
+
+/// How long the look has to rest on the sky before the sky's line comes.
+///
+/// **It came the instant the head went up** -- "плашка по звёздам/облакам
+/// выходит сразу, как поднимаешь голову -- сделай спустя время, нужно время
+/// осознать". A player glancing up at a sunset was handed a bearing they had
+/// not asked for, and the line flicked on and off as the look swept past the
+/// sky. Reading north off the sun is a thing a person does by stopping and
+/// looking; two and a half seconds is a look rather than a glance.
+pub const SKY_HINT_DWELL: std::time::Duration = std::time::Duration::from_millis(2500);
+/// ...and how long it takes to come in once it does: a fade, not a pop.
+const SKY_HINT_FADE: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl Attention {
     /// How visible the stack should be, and remembers why.
@@ -2268,6 +1974,25 @@ impl Attention {
         }
         let going = (since - GAUGES_LINGER).as_secs_f32() / GAUGES_FADE.as_secs_f32();
         (1.0 - going).clamp(0.0, 1.0)
+    }
+
+    /// How visible the sky's line is: nothing until the look has rested on
+    /// a readable sky for [`SKY_HINT_DWELL`], then fading in, and gone --
+    /// the clock with it -- the frame the look leaves it. Asked every frame
+    /// (`frame::interface`), so a look away between two rebuilds still
+    /// starts the wait again.
+    ///
+    /// The clock runs while the *sky* is being read, not while one reading
+    /// holds: a head turning along the horizon at dusk changes which side
+    /// north is on and is still the same long look.
+    pub fn sky_hint(&mut self, now: std::time::Instant, readable: bool) -> f32 {
+        if !readable {
+            self.sky_since = None;
+            return 0.0;
+        }
+        let since = now.duration_since(*self.sky_since.get_or_insert(now));
+        let coming = since.saturating_sub(SKY_HINT_DWELL).as_secs_f32() / SKY_HINT_FADE.as_secs_f32();
+        coming.clamp(0.0, 1.0)
     }
 }
 
@@ -2285,9 +2010,6 @@ impl Attention {
 // between the two.
 #[allow(clippy::too_many_arguments)]
 fn gauges_are_worth_showing(
-    health: f32,
-    max_health: f32,
-    recent_health: f32,
     stamina: f32,
     exhausted: bool,
     breath: f32,
@@ -2299,23 +2021,19 @@ fn gauges_are_worth_showing(
     // thing worse than a bar that will not go away is a bar that
     // vanishes when the numbers stop making sense.
     let full = |value: f32| value.is_finite() && value >= 1.0;
-    let unhurt = max_health.is_finite()
-        && max_health > 0.0
-        && health.is_finite()
-        && health >= max_health
-        // The strip left behind by a hit drains after the bar has
-        // already refilled, and it is the part a player actually sees.
-        && (!recent_health.is_finite() || recent_health <= health);
-
-    !unhurt
-        || !full(stamina)
+    // **Not health**: it has no meter here any more, and a panel that came
+    // up because a player was scratched would come up to show them six
+    // full strips and nothing about the scratch. The edges of the screen
+    // say it (`renderer::vignette`), and the wounds that are doing
+    // something are below.
+    !full(stamina)
         || exhausted
         || !full(breath)
         || !full(nourishment)
         || !full(body.hydration)
         || temperature_is_worth_showing(body.temperature_c)
-        // ...and a wound that is doing something: the marks beside the
-        // health bar would otherwise fade out with the gauges while a cut
+        // ...and a wound that is doing something: the marks at the
+        // seam would otherwise fade out with the gauges while a cut
         // went on bleeding, which is the one moment they exist for.
         || body.injuries.is_bleeding()
         || body.injuries.leg_broken()
@@ -2345,9 +2063,6 @@ fn fade_from(vertices: &mut [HotbarVertex], alpha: f32) {
 #[allow(clippy::too_many_arguments)]
 pub fn build(
     font: FontAtlas,
-    health: f32,
-    max_health: f32,
-    recent_health: f32,
     stamina: f32,
     exhausted: bool,
     breath: f32,
@@ -2363,9 +2078,6 @@ pub fn build(
     let mut attention = Attention::default();
     build_into(
         font,
-        health,
-        max_health,
-        recent_health,
         stamina,
         exhausted,
         breath,
@@ -2373,7 +2085,6 @@ pub fn build(
         body,
         inventory,
         notice,
-        None,
         &mut attention,
         std::time::Instant::now(),
         16.0 / 9.0,
@@ -2387,9 +2098,6 @@ pub fn build(
 #[allow(clippy::too_many_arguments)]
 pub fn build_into(
     font: FontAtlas,
-    health: f32,
-    max_health: f32,
-    recent_health: f32,
     stamina: f32,
     exhausted: bool,
     breath: f32,
@@ -2397,9 +2105,6 @@ pub fn build_into(
     body: BodyGauges,
     inventory: &Inventory,
     notice: Option<(&str, f32)>,
-    // The health well in words, in this language (`ui::words::health`);
-    // `None` is the figure, for the player who asked for numbers.
-    health_words: Option<crate::ui::lang::Language>,
     attention: &mut Attention,
     now: std::time::Instant,
     aspect: f32,
@@ -2415,9 +2120,6 @@ pub fn build_into(
     let alpha = attention.alpha(
         now,
         gauges_are_worth_showing(
-            health,
-            max_health,
-            recent_health,
             stamina,
             exhausted,
             breath,
@@ -2446,7 +2148,6 @@ pub fn build_into(
         if !painter.nine(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::BACKDROP, Some(widgets::FIELD_TILE)) {
             painter.quad(GAUGE_PANEL, crate::ui::hotbar::BACKDROP);
         }
-        health_bar_in(&mut painter, health, max_health, recent_health, health_words);
         stamina_bar(&mut painter, stamina, exhausted);
         nourishment_bar(&mut painter, nourishment);
         hydration_bar(&mut painter, body.hydration);
@@ -2645,9 +2346,6 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn build_into(
         font: FontAtlas,
-        health: f32,
-        max_health: f32,
-        recent_health: f32,
         stamina: f32,
         exhausted: bool,
         breath: f32,
@@ -2661,8 +2359,7 @@ mod tests {
         out: &mut Vec<HotbarVertex>,
     ) -> GaugesDrawn {
         let drawn = super::build_into(
-            font, health, max_health, recent_health, stamina, exhausted, breath, nourishment, body, inventory,
-            notice, None, attention, now, aspect, out,
+            font, stamina, exhausted, breath, nourishment, body, inventory, notice, attention, now, aspect, out,
         );
         if let (Some(at), _) = gauge_panel(aspect, widgets::touch_layout()) {
             let (dx, dy) = (GAUGE_PANEL.x0 - at.x0, GAUGE_PANEL.y0 - at.y0);
@@ -2905,42 +2602,6 @@ mod tests {
         })
     }
 
-    /// Total width of everything drawn in the health-fill colour.
-    ///
-    /// Summed rather than measured end to end, because the gauge is cut
-    /// into segments with gaps between them: the lit part is several
-    /// quads, and what "half health" means is that half the lit area is
-    /// there.
-    ///
-    /// Picked out by colour rather than by size, because the track and
-    /// the border both span the whole gauge whatever the health is.
-    fn lit_width(vertices: &[HotbarVertex], fraction: f32) -> f32 {
-        let want = fill_colour(fraction);
-        vertices
-            .chunks(6)
-            .filter(|quad| quad[0].tint == want)
-            .map(|quad| {
-                let (lo, hi) = quad.iter().fold((f32::MAX, f32::MIN), |(l, h), v| {
-                    (l.min(v.position[0]), h.max(v.position[0]))
-                });
-                hi - lo
-            })
-            .sum()
-    }
-
-    /// How many segments have any fill in them at all.
-    fn lit_segments(vertices: &[HotbarVertex], fraction: f32) -> usize {
-        let want = fill_colour(fraction);
-        vertices.chunks(6).filter(|q| q[0].tint == want).count()
-    }
-
-    /// The horizontal extent of everything drawn.
-    fn total_extent(vertices: &[HotbarVertex]) -> (f32, f32) {
-        vertices.iter().fold((f32::MAX, f32::MIN), |(l, h), v| {
-            (l.min(v.position[0]), h.max(v.position[0]))
-        })
-    }
-
     #[test]
     fn only_the_meter_that_is_taking_health_flashes() {
         // "игрок не понимает от чего умирает": the empty one says so.
@@ -2953,85 +2614,6 @@ mod tests {
         let frozen = BodyGauges { temperature_c: primitive_shared::body::FREEZING - 1.0, ..calm };
         assert_eq!(hurting(1.0, 1.0, frozen).len(), 1, "freezing did not flash");
         assert_eq!(hurting(1.0, 0.0, calm).len(), 1, "drowning did not flash");
-    }
-
-    #[test]
-    fn the_bar_fills_in_proportion_to_health() {
-        let mut full = painter();
-        health_bar(&mut full, 20.0, 20.0, 20.0);
-        let mut half = painter();
-        health_bar(&mut half, 10.0, 20.0, 10.0);
-        let mut empty = painter();
-        health_bar(&mut empty, 0.0, 20.0, 0.0);
-
-        let full_width = lit_width(&full.vertices, 1.0);
-        let half_width = lit_width(&half.vertices, 0.5);
-        assert!(
-            (half_width - full_width / 2.0).abs() < 0.01,
-            "half health lit {half_width} against a full {full_width}"
-        );
-        assert_eq!(
-            lit_segments(&full.vertices, 1.0),
-            SEGMENTS,
-            "full health should light every segment"
-        );
-        assert_eq!(
-            lit_segments(&half.vertices, 0.5),
-            SEGMENTS / 2,
-            "half health should light half the segments"
-        );
-        assert_eq!(
-            lit_segments(&empty.vertices, 0.0),
-            0,
-            "an empty bar still lit something"
-        );
-    }
-
-    #[test]
-    fn a_part_spent_segment_is_drawn_part_full() {
-        // Rounding to whole segments would make the last point of health
-        // disappear a segment early, which is the one place the bar has
-        // to be exactly right.
-        let mut p = painter();
-        health_bar(&mut p, 19.0, 20.0, 19.0);
-        let fraction = 19.0 / 20.0;
-        assert_eq!(
-            lit_segments(&p.vertices, fraction),
-            SEGMENTS,
-            "the part-spent segment vanished instead of shrinking"
-        );
-        let full_segment = METER_SPAN / SEGMENTS as f32 * (1.0 - SEGMENT_GAP);
-        let lit = lit_width(&p.vertices, fraction);
-        assert!(
-            lit < full_segment * SEGMENTS as f32,
-            "nineteen of twenty drew a completely full bar"
-        );
-    }
-
-    #[test]
-    fn the_health_bar_sits_inside_its_panel_and_on_screen() {
-        let mut p = painter();
-        health_bar(&mut p, 20.0, 20.0, 20.0);
-        let (lo, hi) = vertical_extent(&p.vertices);
-        assert!(lo > GAUGE_PANEL.y0 && hi < GAUGE_PANEL.y1, "the bar spans {lo}..{hi}, outside its panel {GAUGE_PANEL:?}");
-        assert!(hi < 1.0 && lo > -1.0, "the bar runs off the screen");
-        let (left, right) = total_extent(&p.vertices);
-        assert!(left > GAUGE_PANEL.x0 && right < GAUGE_PANEL.x1, "the gauge runs from {left} to {right}");
-    }
-
-    #[test]
-    fn the_colour_warns_before_the_bar_is_nearly_gone() {
-        // The point of colouring it at all: a player reads the colour
-        // peripherally, long before they look at the length.
-        let healthy = fill_colour(1.0);
-        let hurt = fill_colour(0.5);
-        let dying = fill_colour(0.1);
-        assert!(healthy[1] > healthy[0], "full health should read green");
-        assert!(dying[0] > dying[1], "low health should read red");
-        assert!(
-            hurt[0] > healthy[0] && hurt[1] > dying[1],
-            "the middle should be amber, between the two"
-        );
     }
 
     /// The gauge arrives when the drift starts, not when it bites.
@@ -3234,128 +2816,6 @@ mod tests {
         assert!(bare.into_vertices().iter().all(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED));
     }
 
-    #[test]
-    fn recent_damage_leaves_a_draining_strip() {
-        let mut settled = painter();
-        health_bar(&mut settled, 12.0, 20.0, 12.0);
-        let mut just_hit = painter();
-        health_bar(&mut just_hit, 12.0, 20.0, 19.0);
-        assert!(
-            just_hit.vertices.len() > settled.vertices.len(),
-            "a fresh hit drew no ghost strip"
-        );
-    }
-
-    /// The room kept for the figure actually holds it.
-    ///
-    /// `READOUT_RESERVE` is a number, and a number written beside a
-    /// font is a number that stops being true when the font, the scale
-    /// or the format changes. Everything the meters draw stops at this
-    /// column, so being wrong is either a number over a gauge or a
-    /// stretch of empty bar.
-    #[test]
-    fn the_room_kept_for_the_readout_actually_holds_it() {
-        let room = READOUT_RESERVE - 2.0 * READOUT_PAD;
-        let usual = widgets::ink_width("20/20", HEALTH_TEXT_SCALE);
-        assert!(
-            usual <= room,
-            "the usual reading is {usual} wide against {room} of room",
-        );
-        // A server with a bigger maximum used to overflow into spare
-        // width to the right of the bar; there is none now, because the
-        // stack ends where the hotbar does. It is lettered smaller
-        // instead, and the point of the test is that it still fits.
-        // Up to four digits, which is where the floor takes over: a
-        // five-digit maximum would have to be lettered at under a third
-        // of the health figure's size to fit, and an unreadable number
-        // inside the bar is worse than a small one overflowing it. That
-        // is `fitted_scale`'s own argument and this is where it bites.
-        for maximum in [0, 1, 6, 20, 100, 999, 9_999] {
-            let widest = widest_reading(maximum);
-            // The stand-in has to be the length of the real thing, or
-            // it is fitting the wrong string.
-            assert_eq!(
-                widest.len(),
-                format!("{}/{}", maximum.max(1), maximum.max(1)).len(),
-                "the stand-in for a maximum of {maximum} is the wrong length",
-            );
-            let scale = widgets::fitted_scale(widest, HEALTH_TEXT_SCALE, room, 0.5);
-            let drawn = widgets::ink_width(widest, scale);
-            assert!(
-                drawn <= room + 1e-6,
-                "a maximum of {maximum} writes {drawn} wide into {room} of well",
-            );
-        }
-    }
-
-    /// A figure is printed on something it can be read on.
-    ///
-    /// **The reason the wells exist.** The two readings used to be
-    /// written straight over the world with a one-pixel drop shadow --
-    /// the trick `label_in_two_tones` uses for thumb controls, which is
-    /// held to 3:1 because a frame and a capital letter filling a
-    /// thumb-sized box are large marks. A five-character number at a
-    /// fifth of that size is small text and owes 4.5:1, and over snow
-    /// the pale glyphs measured 1.03:1 against what was behind them.
-    ///
-    /// An opaque plate makes the answer the same whatever the world is
-    /// doing, which is what this asserts: the ratio does not depend on
-    /// the terrain at all.
-    #[test]
-    fn a_figure_is_printed_on_something_it_can_be_read_on() {
-        use crate::ui::widgets::{contrast, over};
-
-        /// Small text, so the reading threshold rather than the mark
-        /// one. See `small_text_is_readable_against_everything_it_is_drawn_on`.
-        const FLOOR: f32 = 4.5;
-
-        for (world, colour) in [
-            ("cave", [0.02, 0.02, 0.025, 1.0]),
-            ("grass", [0.25, 0.42, 0.16, 1.0]),
-            ("sand", [0.76, 0.70, 0.50, 1.0]),
-            ("snow", [0.85, 0.87, 0.90, 1.0]),
-            ("sky", [0.45, 0.62, 0.90, 1.0]),
-            ("black", [0.0, 0.0, 0.0, 1.0]),
-            ("white", [1.0, 1.0, 1.0, 1.0]),
-        ] {
-            let ground = over(READOUT_WELL, colour);
-            let ratio = contrast(HEALTH_TEXT, ground);
-            assert!(
-                ratio >= FLOOR,
-                "over {world} the figure reads at {ratio:.2}:1",
-            );
-        }
-        // ...and the same figure over the gauge it belongs to, which is
-        // where it would land if the well were ever dropped: the
-        // brightest a filled segment gets is what it has to beat.
-        let bare = contrast(HEALTH_TEXT, fill_colour(1.0));
-        assert!(
-            bare < FLOOR,
-            "the figure reads at {bare:.2}:1 on the segments, so the well is decoration",
-        );
-
-        // The rejected answer, measured rather than remembered: the
-        // pale glyph with a dark copy one pixel behind it, over the
-        // world, which is how these two figures were drawn until now.
-        // It works at the ends of the range and fails in the middle,
-        // where neither stroke is far from what it is on -- and the
-        // middle is grass, stone and dirt.
-        const OLD_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
-        for (world, colour) in [
-            ("grass", [0.25, 0.42, 0.16, 1.0]),
-            ("stone", [0.24, 0.24, 0.24, 1.0]),
-        ] {
-            let glyph = contrast(HEALTH_TEXT, colour);
-            let shadow = contrast(over(OLD_SHADOW, colour), colour);
-            let best = glyph.max(shadow);
-            assert!(
-                best < FLOOR,
-                "over {world} the shadowed figure already read at {best:.2}:1, \
-                 so the wells bought nothing",
-            );
-        }
-    }
-
     /// The gauges' panel stands beside the belt, on its floor, and on the
     /// screen.
     ///
@@ -3471,38 +2931,6 @@ mod tests {
              {strip_low}..{strip_high} and a bulb said to stand \
              {THERMOMETER_PROUD} proud",
         );
-        // ...and the health figure's well is not proud at all: its
-        // gauge is deep enough to hold it, so the well is exactly the
-        // track and the two hairlines coincide. A doubled edge a
-        // thousandth apart is what this stops.
-        let health_cap =
-            widgets::PIXEL * HEALTH_TEXT_SCALE * crate::engine::font::CAP_HEIGHT as f32;
-        assert!(
-            health_cap + 2.0 * WELL_PAD <= BAR_HEIGHT,
-            "the health figure's well is taller than the gauge holding it",
-        );
-    }
-
-    #[test]
-    fn a_ghost_below_current_health_is_ignored() {
-        // `recent` lags downward only. Healing must not draw a strip
-        // hanging off the end of the bar.
-        let mut p = painter();
-        health_bar(&mut p, 18.0, 20.0, 3.0);
-        let (_, right) = p.vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
-            (lo.min(v.position[0]), hi.max(v.position[0]))
-        });
-        // The end of the track, not half the gauge's width. Those were
-        // the same number while the gauge was centred on the screen;
-        // they stopped being the same when the gauge and its figure
-        // were centred *together*, and the bound has to mean "nothing
-        // hangs off the end" rather than name a coordinate that used to
-        // be the end.
-        assert!(
-            right <= BAR_LEFT + BAR_WIDTH + BAR_EDGE_WIDTH + 1e-6,
-            "something ran past the track: {right} against {}",
-            BAR_LEFT + BAR_WIDTH,
-        );
     }
 
     /// A moment `ms` after an arbitrary start.
@@ -3521,7 +2949,6 @@ mod tests {
     fn stack_at(
         attention: &mut Attention,
         now: std::time::Instant,
-        health: f32,
         stamina: f32,
         breath: f32,
         nourishment: f32,
@@ -3530,9 +2957,6 @@ mod tests {
         let mut vertices = Vec::new();
         build_into(
             FontAtlas::for_test(),
-            health,
-            20.0,
-            health,
             stamina,
             false,
             breath,
@@ -3592,9 +3016,6 @@ mod tests {
                     let mut out = Vec::new();
                     build_into(
                         FontAtlas::for_test(),
-                        13.0,
-                        20.0,
-                        16.0,
                         0.55,
                         false,
                         0.8,
@@ -3783,9 +3204,6 @@ mod tests {
         let mut vertices = Vec::new();
         build_into(
             FontAtlas::for_test(),
-            13.0,
-            20.0,
-            16.0,
             0.55,
             false,
             0.4,
@@ -3833,25 +3251,40 @@ mod tests {
         // A session opens with them on screen, whatever the readings:
         // a player arriving in a world should see what the game gives
         // them before it takes it away again.
-        let opening = stack_at(&mut attention, moment(0), 20.0, 1.0, 1.0, 1.0, all_well());
+        let opening = stack_at(&mut attention, moment(0), 1.0, 1.0, 1.0, all_well());
         assert_eq!(strongest(&opening), 1.0, "the stack was not there to start with");
 
         // A few seconds of nothing at all, and it is gone.
-        let quiet = stack_at(&mut attention, moment(9_000), 20.0, 1.0, 1.0, 1.0, all_well());
+        let quiet = stack_at(&mut attention, moment(9_000), 1.0, 1.0, 1.0, all_well());
         assert!(
             strongest(&quiet) <= 0.0,
             "the gauges were still on screen with nothing to say: {}",
             strongest(&quiet),
         );
 
-        // ...and one scratch brings the whole stack back at once, in
-        // the same frame it happened.
-        let hurt = stack_at(&mut attention, moment(9_016), 19.0, 1.0, 1.0, 1.0, all_well());
+        // ...and one stride of a sprint brings the whole stack back at
+        // once, in the same frame it happened.
+        let winded = stack_at(&mut attention, moment(9_016), 0.9, 1.0, 1.0, all_well());
         assert_eq!(
-            strongest(&hurt),
+            strongest(&winded),
             1.0,
-            "the player was hurt and the health bar was still fading out",
+            "the player was spending stamina and the stack was still fading out",
         );
+
+    }
+
+    #[test]
+    fn the_sky_s_line_waits_for_a_long_look_fades_in_and_goes_with_the_look() {
+        let mut attention = Attention::default();
+        assert_eq!(attention.sky_hint(moment(0), true), 0.0, "the line came the instant the head went up");
+        assert_eq!(attention.sky_hint(moment(2_000), true), 0.0, "a two-second look already had the line");
+        let coming = attention.sky_hint(moment(2_800), true);
+        assert!(coming > 0.0 && coming < 1.0, "the line popped rather than faded: {coming}");
+        assert_eq!(attention.sky_hint(moment(4_000), true), 1.0, "the line never finished coming in");
+        assert_eq!(attention.sky_hint(moment(4_016), false), 0.0, "the line outlived the look");
+        // ...and a look back starts the wait again, rather than picking up
+        // where the last one left off.
+        assert_eq!(attention.sky_hint(moment(4_100), true), 0.0, "a glance back brought the line straight back");
     }
 
     /// A warning is never faded out.
@@ -3900,7 +3333,6 @@ mod tests {
                 let drawn = stack_at(
                     &mut attention,
                     moment(minute * 60_000),
-                    20.0,
                     1.0,
                     breath,
                     nourishment,
@@ -3932,9 +3364,6 @@ mod tests {
             vertices.clear();
             build_into(
                 FontAtlas::for_test(),
-                20.0,
-                20.0,
-                20.0,
                 1.0,
                 false,
                 1.0,
@@ -4012,9 +3441,6 @@ mod tests {
         let mut vertices = Vec::new();
         build_into(
             FontAtlas::for_test(),
-            13.0,
-            20.0,
-            16.0,
             1.0,
             false,
             1.0,
@@ -4055,9 +3481,6 @@ mod tests {
         let mut vertices = Vec::new();
         build_into(
             FontAtlas::for_test(),
-            13.0,
-            20.0,
-            16.0,
             0.5,
             false,
             0.4,
@@ -4124,9 +3547,6 @@ mod tests {
             );
             assert!(y1 > y0, "a meter with no height");
         }
-        // ...and the health gauge itself is nobody's band.
-        let gauge = (BAR_Y, BAR_Y + BAR_HEIGHT);
-        used.push(gauge);
         for (i, &a) in used.iter().enumerate() {
             for &b in used.iter().skip(i + 1) {
                 assert!(
@@ -4159,7 +3579,6 @@ mod tests {
         let bands: Vec<f32> = (0..BANDS_BELOW)
             .map(band_below)
             .chain((0..BANDS_ABOVE).map(band_above))
-            .chain(std::iter::once((BAR_Y, BAR_Y + BAR_HEIGHT)))
             .map(|(y0, y1)| (y0 + y1) * 0.5)
             .collect();
         let mut centres: Vec<f32> = Vec::new();
@@ -4193,7 +3612,7 @@ mod tests {
     /// is really asserting, from the outside.
     #[test]
     fn a_meter_is_marked_exactly_when_it_is_on_screen() {
-        // Cold, thirsty and *tired*: all seven meters have something to
+        // Cold, thirsty and *tired*: all six meters have something to
         // say, which is what the first half of this test is about.
         // Tiredness has to be past `REST_SHOWS_AT` for the same reason
         // the body has to be cold -- a meter with nothing to say is not
@@ -4220,7 +3639,6 @@ mod tests {
         let everything = stack_at(
             &mut Attention::default(),
             std::time::Instant::now(),
-            13.0,
             0.5,
             0.4,
             0.5,
@@ -4229,7 +3647,7 @@ mod tests {
         let marks = marked_bands(&everything);
         assert_eq!(
             marks.len(),
-            BANDS_ABOVE + BANDS_BELOW + 1,
+            BANDS_ABOVE + BANDS_BELOW,
             "not every meter on screen has a mark: {marks:?}",
         );
 
@@ -4238,7 +3656,6 @@ mod tests {
         let quiet = stack_at(
             &mut Attention::default(),
             std::time::Instant::now(),
-            13.0,
             0.5,
             1.0,
             0.5,
@@ -4247,7 +3664,7 @@ mod tests {
         let quiet_marks = marked_bands(&quiet);
         assert_eq!(
             quiet_marks.len(),
-            BANDS_ABOVE + BANDS_BELOW + 1 - 3,
+            BANDS_ABOVE + BANDS_BELOW - 3,
             "a mark was drawn beside a meter that is not there: {quiet_marks:?}",
         );
     }
@@ -4272,7 +3689,6 @@ mod tests {
         let vertices = stack_at(
             &mut Attention::default(),
             std::time::Instant::now(),
-            13.0,
             0.5,
             0.4,
             0.5,
@@ -4389,10 +3805,7 @@ mod tests {
             (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>()
         };
         let shaped = |gauge: &&Gauge| {
-            matches!(
-                gauge.name,
-                crate::ui::lang::Msg::GaugeHealth | crate::ui::lang::Msg::GaugeWarmth
-            )
+            matches!(gauge.name, crate::ui::lang::Msg::GaugeWarmth)
         };
         let strips = || GAUGE_LEGEND.iter().filter(|g| !shaped(g));
         assert_eq!(strips().count(), 5, "a meter arrived or left without this test being told");
@@ -4426,9 +3839,6 @@ mod tests {
                 );
             }
         }
-        // ...and the green the key and the health page print is still
-        // the green the bar draws when the player is unhurt.
-        assert_eq!(HEALTH_FILL, fill_colour(1.0), "the health key drifted off its own ramp");
     }
 
     #[test]
@@ -4440,9 +3850,6 @@ mod tests {
         let hud = |breath| {
             build(
                 FontAtlas::for_test(),
-                20.0,
-                20.0,
-                20.0,
                 1.0,
                 false,
                 breath,
@@ -4470,9 +3877,6 @@ mod tests {
         let hud = |notice| {
             build(
                 FontAtlas::for_test(),
-                20.0,
-                20.0,
-                20.0,
                 1.0,
                 false,
                 1.0,
@@ -4547,7 +3951,7 @@ mod tests {
         // question about both directions: the plate and the panel may
         // share a row or a column, never both.
         let (bottom, top) = vertical_extent(&p.vertices);
-        let (left, right) = total_extent(&p.vertices);
+        let (left, right) = horizontal_extent(&p.vertices);
         let apart = bottom >= GAUGE_PANEL.y1 || top <= GAUGE_PANEL.y0 || left >= GAUGE_PANEL.x1 || right <= GAUGE_PANEL.x0;
         assert!(apart, "the notice spans {left}..{right} x {bottom}..{top}, over the gauges' panel {GAUGE_PANEL:?}");
     }
@@ -4592,42 +3996,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_server_with_a_different_maximum_still_gets_a_sane_bar() {
-        // `max` comes off the wire, so it is not this module's to trust.
-        for max in [1.0, 6.0, 20.0, 100.0] {
-            let mut p = painter();
-            health_bar(&mut p, max, max, max);
-            assert!(!p.vertices.is_empty(), "max {max} drew nothing");
-            assert_eq!(
-                lit_segments(&p.vertices, 1.0),
-                SEGMENTS,
-                "max {max} did not fill the gauge"
-            );
-        }
-    }
-
-    #[test]
-    fn nonsense_health_does_not_panic_or_overflow_the_bar() {
-        for (current, max, recent) in [
-            (-5.0, 0.0, 0.0),
-            (1e9, 20.0, 1e9),
-            (20.0, -1.0, 20.0),
-            (f32::NAN, 20.0, 20.0),
-        ] {
-            let mut p = painter();
-            health_bar(&mut p, current, max, recent);
-            let (lo, hi) = vertical_extent(&p.vertices);
-            assert!(lo.is_finite() && hi.is_finite(), "({current}, {max}) broke the bar");
-            let (left, right) = total_extent(&p.vertices);
-            // The mark beside the gauge is the leftmost thing drawn --
-            // see `the_gauges_are_laid_out_against_the_hotbar`.
-            assert!(
-                left >= BAR_LEFT - ICON_GAP - ICON_SIZE - 0.01 && right <= GAUGE_PANEL.x1,
-                "({current}, {max}) drew from {left} to {right}"
-            );
-        }
-    }
 }
 
 

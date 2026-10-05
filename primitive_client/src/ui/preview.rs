@@ -731,16 +731,12 @@ fn hud(font: FontAtlas, aspect: f32, scale: f32) -> Vec<HotbarVertex> {
     let mut attention = crate::ui::hud::Attention::default();
     let gauges = crate::ui::hud::build_into(
         font,
-        7.0,
-        20.0,
-        12.0,
         0.2,
         false,
         0.4,
         0.15,
         body,
         &primitive_shared::inventory::Inventory::new(),
-        None,
         None,
         &mut attention,
         std::time::Instant::now(),

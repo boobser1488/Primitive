@@ -1,7 +1,16 @@
-"""Draws the marks for hunger and thirst: a stomach and a drop of water.
+"""Draws the marks for hunger, thirst and health: a stomach, a drop of
+water and a heart.
 
-    python tools/draw_vital_icons.py            # writes assets/textures/ui/{stomach,drop}.png
-    python tools/draw_vital_icons.py --sheet out.png    # both at 8x, and at the HUD's 12 px
+    python tools/draw_vital_icons.py            # writes assets/textures/ui/{stomach,drop,heart}.png
+    python tools/draw_vital_icons.py --sheet out.png    # all three at 8x, and small
+
+**The heart came last, and is the stomach recoloured.** Health was a
+five-cell heart (`hud::ICON_HEALTH`) beside the stomach and the drop, and
+next to them it read as a placeholder -- "сделай нормальную текстуру
+сердца". It is drawn by the same recipe from its own silhouette, in the
+stomach's palette pushed from flesh to blood: the same outline weight, the
+same four steps and the same pair of pixels for a glint, so the three sit
+together as one set rather than as two pictures and a stamp.
 
 **Why pictures, after five-by-five marks.** The meters' marks were drawn
 on a five-cell grid because that was all the room a mark beside a strip
@@ -63,9 +72,36 @@ STOMACH = """
 STOMACH_PALETTE = [  # outline, dark, mid, light, glint
     (78, 26, 34), (150, 58, 66), (194, 92, 94), (224, 134, 124), (248, 196, 180),
 ]
+# The stomach's, a step redder and darker: blood rather than flesh. Kept
+# apart from the bleeding mark's flat red (`hud::BLEEDING_INK`) by its
+# shading -- a lit, outlined heart and a flat red drop are two shapes.
+HEART_PALETTE = [
+    (70, 14, 22), (140, 30, 40), (190, 52, 56), (226, 96, 90), (250, 196, 184),
+]
 DROP_PALETTE = [
     (18, 38, 82), (38, 88, 162), (66, 136, 210), (118, 184, 236), (226, 242, 255),
 ]
+
+# The heart: two lobes and a point, fourteen rows of the sixteen, the cleft
+# between the lobes two texels wide so it survives being drawn at twelve.
+HEART = """
+................
+..####....####..
+.######..######.
+################
+################
+################
+################
+.##############.
+..############..
+...##########...
+....########....
+.....######.....
+......####......
+.......##.......
+................
+................
+"""
 
 
 def drop_mask():
@@ -144,12 +180,16 @@ def drop():
     return shade(drop_mask(), DROP_PALETTE, [(5, 8), (5, 9)])
 
 
+def heart():
+    return shade(from_art(HEART), HEART_PALETTE, [(3, 3), (4, 3)])
+
+
 def sheet(path):
     """Both at 8x, and both at twelve pixels over the gauge panel's dark --
     the size a desktop's HUD draws them -- each pixel the average of the
     texels under it, which is roughly what the mip chain gives."""
-    pictures = [stomach(), drop()]
-    big = Image.new("RGBA", (N * 8 * 2 + 24, N * 8 + 16 + 40), (52, 46, 40, 255))
+    pictures = [stomach(), drop(), heart()]
+    big = Image.new("RGBA", (N * 8 * 3 + 32, N * 8 + 16 + 40), (52, 46, 40, 255))
     for i, p in enumerate(pictures):
         big.alpha_composite(p.resize((N * 8, N * 8), Image.NEAREST), (8 + i * (N * 8 + 8), 8))
         for k, size in enumerate((12, 18, 24)):
@@ -164,4 +204,5 @@ if __name__ == "__main__":
     else:
         stomach().save(OUT / "stomach.png")
         drop().save(OUT / "drop.png")
-        print("wrote", OUT / "stomach.png", OUT / "drop.png")
+        heart().save(OUT / "heart.png")
+        print("wrote", OUT / "stomach.png", OUT / "drop.png", OUT / "heart.png")

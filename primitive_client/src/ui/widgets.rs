@@ -645,6 +645,10 @@ pub enum Piece {
     Stomach,
     /// Thirst's: a drop of water.
     Drop,
+    /// Health's: a heart, drawn by the same tool in the stomach's palette
+    /// turned to blood. On the body page, beside the state of the body --
+    /// the HUD has no health meter to label any more.
+    Heart,
 }
 
 impl Piece {
@@ -656,7 +660,7 @@ impl Piece {
     /// `texture::EXTRA_TEXTURES`, and the harness that turns a vertex
     /// list back into pixels without a card (`ui::preview`, which the
     /// interface editor paints with).
-    pub const ALL: [Piece; 19] = [
+    pub const ALL: [Piece; 20] = [
         Piece::Panel,
         Piece::Tray,
         Piece::Well,
@@ -676,6 +680,7 @@ impl Piece {
         Piece::RailOff,
         Piece::Stomach,
         Piece::Drop,
+        Piece::Heart,
     ];
 
     /// The file it is drawn in, under `assets/textures/`.
