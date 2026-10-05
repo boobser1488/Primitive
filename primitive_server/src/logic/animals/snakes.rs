@@ -144,7 +144,19 @@ pub(super) fn think_first(
     // out of it" comes after this one and was never asked for a snake: an
     // adder knocked off a bank by a blow wandered about in the pond on
     // whatever heading it had. See `an_adder_in_a_pond_makes_for_the_bank`.
-    if !species.takes_to_water() && animal.mind != Mind::Charge && enters_liquid(world, animal.position) {
+    //
+    // **The feet, or the water just under them.** A snake is flat, and one
+    // that reaches the bank first rests on its lip: its body on the dry
+    // block, its middle still over the pond, its feet exactly on the
+    // water's top face -- the cell *at* the feet is air. Asked only that,
+    // it thought itself ashore at the first touch, lay down to bask with
+    // its middle in the pond and stayed there (one run in five of the
+    // scenario). Asking the cell under the feet as well keeps it going
+    // until its middle is over ground; the feet alone still answer for one
+    // wading on a shallow bed, whose next cell down is the floor.
+    let (x, y, z) = animal.position;
+    let wet = enters_liquid(world, animal.position) || enters_liquid(world, (x, y - 0.3, z));
+    if !species.takes_to_water() && animal.mind != Mind::Charge && wet {
         if let Some(heading) = shore_heading(world, animal) {
             animal.mind = Mind::Wander;
             animal.attitude = Attitude::Easy;

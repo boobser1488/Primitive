@@ -941,9 +941,16 @@ fn a_player_file_without_a_bone_the_animation_turns_is_refused() {
             "the file has no group {bone:?}"
         );
     }
-    let renamed = text.replacen("\"name\": \"fore left\"", "\"name\": \"forearm\"", 1);
+    // The quoted name alone, not `"name": "fore left"`: Blockbench saves a
+    // project on one line with no space after the colon, and a pattern
+    // spelled the way the hand-written file spaced it matched nothing in a
+    // re-saved one -- so nothing was renamed, the file read, and the test
+    // said a sound file was refused. "fore left" is the group alone; the
+    // first "head" is the cube, whose loss is refused just the same.
+    assert_eq!(text.matches("\"fore left\"").count(), 1, "the file names \"fore left\" once");
+    let renamed = text.replacen("\"fore left\"", "\"forearm\"", 1);
     assert!(PlayerModel::parse(&renamed).unwrap_err().contains("fore left"));
-    let lost = text.replacen("\"name\": \"head\"", "\"name\": \"heed\"", 1);
+    let lost = text.replacen("\"head\"", "\"heed\"", 1);
     assert!(PlayerModel::parse(&lost).is_err());
     assert!(PlayerModel::parse("{}").is_err());
 }

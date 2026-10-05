@@ -686,11 +686,22 @@ async fn every_block_that_drops_something_drops_something_usable() {
     // them: fibre cannot be placed, but three of it is a tuft of grass
     // again. `types` checks that side of it; here we only need to know
     // that mining cannot produce a block with nothing to do.
+    //
+    // A block that cannot be set down passes if a recipe wants it, the
+    // rule `types::every_drop_is_something_you_can_put_back_or_use`
+    // took on when the sea floor went into the pack: a shell or a
+    // starfish drops itself, is never placed (it is a cell of water with
+    // something in it, and a liquid is not placed) and is spent as lime
+    // in the kiln. Without that clause this test called a shell dead
+    // weight while the shared one, which owns the rule, did not.
     for &(id, name) in primitive_shared::types::ALL_BLOCK_IDS {
         if let Some(drop) = block_drop(id) {
             assert!(
                 primitive_shared::types::is_placeable(drop)
-                    || primitive_shared::types::is_item(drop),
+                    || primitive_shared::types::is_item(drop)
+                    || primitive_shared::crafting::RECIPES
+                        .iter()
+                        .any(|r| r.inputs.iter().any(|&(block, _)| block == drop)),
                 "{name} drops something that can neither be placed nor used"
             );
         }
