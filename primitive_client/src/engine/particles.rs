@@ -519,7 +519,22 @@ impl Particles {
             if particle.drag < 1.0 {
                 particle.velocity *= particle.drag.powf(dt);
             }
-            let step = particle.velocity * dt;
+            let mut step = particle.velocity * dt;
+            // **A flake flutters; a drop does not.** Snow fell as rain does,
+            // in straight lines at a slower speed, and a slow straight line
+            // is a streak of rain seen through a slow camera -- not a
+            // snowfall. Each flake turns a small circle of its own on the
+            // way down, at its own rate and from its own start (the two
+            // bytes `texel` carries for a flake, which nothing draws), so a
+            // field of them tumbles rather than marching. In the step and
+            // not in the velocity: the wind and the drag stay what they
+            // were, and the circle never adds up to a drift.
+            if particle.look == Look::Snow {
+                let age = particle.total - particle.life;
+                let rate = FLUTTER_RATE.0 + (FLUTTER_RATE.1 - FLUTTER_RATE.0) * f32::from(particle.texel.1) / 255.0;
+                let turn = age * rate * std::f32::consts::TAU + f32::from(particle.texel.0) / 255.0 * std::f32::consts::TAU;
+                step += Vec3::new(turn.cos(), 0.0, turn.sin()) * (FLUTTER * dt);
+            }
             let next = particle.position + step.as_dvec3();
 
             // **Water stops a raindrop and nothing else.** The
@@ -671,6 +686,7 @@ impl Particles {
                 ),
             };
             let snowing = falling == Precipitation::Snow;
+            let flutter = if snowing { ((self.random() * 255.0) as u8, (self.random() * 255.0) as u8) } else { (0, 0) };
             // Spawned in a ring above the player, high enough to be seen
             // falling and low enough that most of them land in sight -- and
             // **the ring is put upwind by half of what the wind will carry
@@ -695,7 +711,8 @@ impl Particles {
                 total: life,
                 size,
                 look,
-                texel: (0, 0),
+                // A flake's own phase and rate of flutter (see `update`).
+                texel: flutter,
                 gravity: if snowing { 0.0 } else { 6.0 },
                 drag: if snowing { 0.85 } else { 1.0 },
                 collides: true,
@@ -1915,6 +1932,11 @@ const CEILING: f32 = 11.0;
 
 const RAIN_SPEED: f32 = 22.0;
 const SNOW_SPEED: f32 = 1.8;
+/// How fast a flake swings round its little circle, blocks a second, and
+/// the range of turns a second one flake takes (`Particles::update`): a
+/// third of the fall, so the path is a lazy corkscrew rather than a spring.
+const FLUTTER: f32 = 0.6;
+const FLUTTER_RATE: (f32, f32) = (0.35, 0.9);
 
 /// How fast grit falls, and how hard the wind drives it.
 ///

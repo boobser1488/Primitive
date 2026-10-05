@@ -118,7 +118,7 @@
 
 use crate::types::{
     block_kind, BlockId, VARIANT_MASK, VARIANT_SHIFT, WOOD_HIGH_BIT, WOOD_LOW_SHIFT,
-    BLOCK_CLAY, BLOCK_COAL_ORE, BLOCK_GRASS, BLOCK_COPPER_ORE, BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_IRON_ORE, BLOCK_MUD,
+    BLOCK_CLAY, BLOCK_COAL_ORE, BLOCK_GRASS, BLOCK_SNOW, BLOCK_COPPER_ORE, BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_IRON_ORE, BLOCK_MUD,
     BLOCK_PEAT, BLOCK_SANDY_SOIL, BLOCK_TIN_ORE,
 };
 
@@ -286,7 +286,9 @@ pub fn bite(id: BlockId) -> Option<(Side, u8)> {
     // top and from nowhere else. A spade never cuts one (`next_bite` lifts
     // the sod first), so a turf bitten from a side is an id nobody writes,
     // and answering `None` for it is what makes `is_known_block` refuse it.
-    if !digs_in_slices(id) && !(block_kind(id) == BLOCK_GRASS && side == Side::PosY) {
+    // ...and so is the snow's (`is_snow_layer`): what a snowfall lays, never
+    // what a pick leaves.
+    if !digs_in_slices(id) && !(matches!(block_kind(id), BLOCK_GRASS | BLOCK_SNOW) && side == Side::PosY) {
         return None;
     }
     Some((side, (((id & GONE_MASK) >> GONE_SHIFT) as u8) + 1))
@@ -297,7 +299,27 @@ pub fn bite(id: BlockId) -> Option<(Side, u8)> {
 /// and the turf, whose lip the generator lays on a slope ([`is_turf_lip`]).
 #[inline]
 pub fn may_be_bitten(kind: BlockId) -> bool {
-    digs_in_slices(kind) || block_kind(kind) == BLOCK_GRASS
+    digs_in_slices(kind) || matches!(block_kind(kind), BLOCK_GRASS | BLOCK_SNOW)
+}
+
+/// **A layer of fallen snow**: snow lowered from the top ([`lowered`]), a
+/// quarter, a half or three quarters of its cell deep. What a long snowfall
+/// builds out of the cover it laid first (`server logic::snowfall`), and
+/// what a thaw takes back down the same steps.
+///
+/// **A bite and not a depth in the id**, which is what snow had once and
+/// lost: only liquids carry a depth now (`types::has_depth`), and a lowered
+/// top is a shape the collider, the mesher, the light and the save already
+/// know -- the lip of every generated slope is one. So a drift needs nothing
+/// new anywhere but here and in the snowfall.
+///
+/// It is not dug in quarters, as soil is: one swing clears the layer, and
+/// it gives nothing back (`types::block_drop`), as the cover does not. A
+/// shovelful of snow is not a thing to carry, and a drift that dropped a
+/// whole block of snow for a quarter of one would be a quarry.
+#[inline]
+pub fn is_snow_layer(id: BlockId) -> bool {
+    block_kind(id) == BLOCK_SNOW && is_dug(id)
 }
 
 /// **`block` lowered from the top to `quarters` of its height** (1 to 3 of

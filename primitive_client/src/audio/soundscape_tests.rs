@@ -127,6 +127,7 @@ fn a_swing_that_lands_is_heard_by_the_owners_hook_on_the_knock_and_one_at_the_ai
         chunks: &chunks,
         sky: &sky,
         weather: Weather::Clear,
+        snowing: false,
         health_fraction: 1.0,
         in_world: true,
         digging,
@@ -1258,6 +1259,7 @@ fn rain_as_heard(weather: Weather, shelter: Shelter, seconds: f32) -> Vec<f32> {
             chunks: &chunks,
             sky: &sky,
             weather,
+            snowing: false,
             health_fraction: 1.0,
             in_world: true,
             digging: None,
@@ -1340,5 +1342,45 @@ fn measure_the_rain_as_heard() {
                 hiss_share(tail)
             );
         }
+    }
+}
+
+/// **Snow falls in silence.** Under a snowfall the soundscape played the
+/// rain whole -- the bed, the patter round the feet, the drips -- because
+/// it asked whether the sky was wet and not what was coming out of it. A
+/// storm over a snowfield is the wind and nothing landing.
+#[test]
+fn a_snowfall_plays_none_of_the_rain() {
+    let chunks = flat_world(8);
+    let player = crate::logic::physics::Player::new(glam::DVec3::new(4.5, 8.0, 4.5), 4.0);
+    let camera = Camera::new(glam::DVec3::new(4.5, 9.6, 4.5), 1.0);
+    let sky = Sky::new(0.5, 600.0);
+    let audio = Audio::silent();
+    for snowing in [false, true] {
+        let mut scape = Soundscape::new();
+        let mut rain = 0;
+        for _ in 0..(20 * 60) {
+            scape.shelter = Shelter::Open;
+            let frame = Frame {
+                dt: 1.0 / 60.0,
+                player: &player,
+                camera: &camera,
+                chunks: &chunks,
+                sky: &sky,
+                weather: Weather::Rain,
+                snowing,
+                health_fraction: 1.0,
+                in_world: true,
+                digging: None,
+                swinging: false,
+                held: None,
+            };
+            scape.ambience(&audio, &frame);
+            rain += std::mem::take(&mut *audio.played.lock().unwrap())
+                .iter()
+                .filter(|p| matches!(p.sfx, Sfx::Rain | Sfx::RainSheltered | Sfx::RainTick))
+                .count();
+        }
+        assert_eq!(rain > 0, !snowing, "snowing {snowing}: {rain} pieces of rain in twenty seconds");
     }
 }

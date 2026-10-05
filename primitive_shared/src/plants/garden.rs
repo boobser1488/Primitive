@@ -137,6 +137,38 @@ pub fn regrown(id: BlockId) -> BlockId {
     }
 }
 
+/// **Does `over`, lying on a turf, keep the grass under it pressed flat?**
+///
+/// The server asks it of whatever a player has just broken, and mows the
+/// turf under it (`net::connection`). The mesher grows its blades on any
+/// turf with air over it (`engine::meadow`), so without this the moment a
+/// rock came away a lawn stood where it had lain -- "под камнями появляется
+/// трава, когда их ломаю".
+///
+/// Rejected: *the generator mowing every turf it lays a stone on.* It is
+/// the same answer a break earlier, and the generator's output is held to
+/// the block by the tests that keep an old world's new chunks seamless
+/// against its old ones (`landforms_tests`, `planet_tests`): a bit changed
+/// under every boulder of every world is a seam nobody can see and every
+/// one of those tests can.
+///
+/// **Anything but a plant or a coating.** It was "a block with a full top"
+/// once, which caught the boulder and the trunk and missed everything a
+/// player picks up off the ground -- a pebble, a lump of flint, a stone set
+/// down -- and those are the stones a player breaks most. A tuft or a flower
+/// is the meadow itself, and pulling one leaves the meadow; ash and a cover
+/// of snow lie on the grass rather than on its roots, and a swept path is
+/// still a lawn.
+pub fn presses_the_turf(over: BlockId) -> bool {
+    use crate::types::{hides_the_floor, is_air, is_cross, is_leafy, is_liquid};
+    !is_air(over)
+        && !is_liquid(over)
+        && !is_cross(over)
+        && !is_leafy(over)
+        && !hides_the_floor(over)
+        && crate::blocks::definition(over).work != crate::blocks::Work::Plant
+}
+
 /// How long a mown turf takes to grow back, in seconds of warm air: two of
 /// the bush's days (`growth::REGROW_SECONDS`, 1800), which is an hour of play.
 ///

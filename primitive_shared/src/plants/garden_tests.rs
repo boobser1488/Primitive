@@ -103,3 +103,17 @@ fn a_carried_pot_keeps_its_plant_and_its_earth() {
     let nonsense = crate::inventory::Stack::worn(BLOCK_POTTED_PLANT, 1, potted_word(BLOCK_STONE, 1));
     assert_eq!(potted_contents(&nonsense), None, "a pot of stone was read as a potted plant");
 }
+
+/// **What a stone leaves is bare, whatever shape the stone was**: a pebble,
+/// a lump of flint and a boulder press the turf, and a tuft, a flower, ash
+/// and a cover of snow do not -- pulling a tuft leaves the meadow.
+#[test]
+fn a_stone_of_any_shape_presses_the_turf_and_a_plant_or_a_coating_does_not() {
+    use crate::types::{BLOCK_ASH, BLOCK_FLINT, BLOCK_PEBBLE, BLOCK_SNOW_COVER};
+    for stone in [BLOCK_PEBBLE, BLOCK_FLINT, BLOCK_STONE, BLOCK_DIRT] {
+        assert!(presses_the_turf(stone), "{stone:#x} came away and left a lawn under it");
+    }
+    for light in [BLOCK_AIR, BLOCK_TALL_GRASS, BLOCK_FLOWER, BLOCK_ASH, BLOCK_SNOW_COVER] {
+        assert!(!presses_the_turf(light), "{light:#x} leaves stubble where it lay");
+    }
+}

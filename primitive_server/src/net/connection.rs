@@ -1626,7 +1626,14 @@ async fn read_loop(
                         // него вырастает трава". Mown is what turf without
                         // light looks like here (`garden::MOWN`): bare, and
                         // greening back on the turf's own clock.
-                        if primitive_shared::types::has_full_top(broken) {
+                        //
+                        // **Under anything that pressed it, not only a
+                        // block with a full top** (`garden::presses_the_turf`):
+                        // that rule caught the boulder and missed the pebble,
+                        // the flint and the stone set down -- the stones a
+                        // player breaks most -- and the grass still came up
+                        // under them.
+                        if primitive_shared::garden::presses_the_turf(broken) {
                             let under = (global_x, global_y - 1, global_z);
                             if let Some(crushed) =
                                 ctx.world.cached_block(under.0, under.1, under.2).and_then(primitive_shared::garden::mown)
