@@ -5549,7 +5549,9 @@ fn try_place_block(
         let holding = chunks
             .block_at(target.0 + dx, target.1 + dy, target.2 + dz)
             .unwrap_or(BLOCK_AIR);
-        if !primitive_shared::types::can_grow_on(block_id, holding) {
+        if !primitive_shared::types::can_grow_on(block_id, holding)
+            || primitive_shared::opuntia::refuses_planting_on(block_id, holding)
+        {
             // **Said, not only refused**: a seed held at turf was a click
             // that did nothing, and the one thing it wanted -- a furrow --
             // was not on the screen.

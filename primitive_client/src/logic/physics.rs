@@ -510,6 +510,11 @@ pub trait Solids {
     fn deck(&self, deck: &primitive_shared::raft::Body) -> primitive_shared::raft::Body {
         *deck
     }
+    /// How far this view's cells are moved off the world's, (x, z): what a
+    /// cell is added to name the world cell a shape is hashed from.
+    fn frame(&self) -> (i32, i32) {
+        (0, 0)
+    }
 }
 
 impl Solids for ChunkManager {
@@ -602,6 +607,9 @@ impl Solids for Local<'_> {
     #[inline]
     fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId> {
         self.chunks.block_at(x + self.x, y, z + self.z)
+    }
+    fn frame(&self) -> (i32, i32) {
+        (self.x, self.z)
     }
 }
 
@@ -2227,6 +2235,89 @@ fn raycast_in(
     max_distance: f32,
     include_liquid: bool,
 ) -> Option<BlockHit> {
+    // **A prickly pear's crown first** (`opuntia::crown_extent`): its pads
+    // stand in cells of air up to three away from the clump that draws them,
+    // which the walk below never asks about, so the crowns round the ray are
+    // looked for and the nearest pad they put in its way is the distance the
+    // walk has to beat. The walk itself passes crowned clumps by
+    // (`ray_enters_block`), or it would stop on the clump's cell wherever the
+    // pads in it were.
+    let crown = crown_in_the_way(chunks, origin, dir, max_distance);
+    let reach = crown.map_or(max_distance, |(distance, _)| distance);
+    if let Some(hit) = walk_cells(chunks, origin, dir, reach, include_liquid) {
+        return Some(hit);
+    }
+    let (distance, clump) = crown?;
+    // Where a block put against the pad would go: the cell the ray was in
+    // just before it met it, which is air -- the crown is laid where nothing
+    // else is.
+    let before = origin + dir * (distance - 1e-3);
+    let place = (before.x.floor() as i32, before.y.floor() as i32, before.z.floor() as i32);
+    Some((clump, place))
+}
+
+/// The nearest pad or limb of a prickly pear's crown on this ray, as (how
+/// far, the clump that draws it). Looks for clumps on
+/// their tree's wood in the box the ray crosses, widened by how far a crown
+/// reaches (`opuntia::CROWN_REACH_CELLS`): a column lookup a column, and a
+/// crown built only for a clump that is there, which in most of the world is
+/// none.
+/// How far from the eye the clump of a crown may be and still be cut by
+/// aiming at its pads: under the server's 5.5, for the eye the server
+/// measures from being a little off the one the ray left.
+const CROWN_CUT_REACH: f32 = 5.0;
+
+fn crown_in_the_way(chunks: &impl Solids, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<(f32, (i32, i32, i32))> {
+    use primitive_shared::types::{block_kind, BLOCK_CACTUS};
+    let (side, up) = primitive_shared::opuntia::CROWN_REACH_CELLS;
+    let end = origin + dir * max_distance;
+    let (lo, hi) = (origin.min(end).floor(), origin.max(end).floor());
+    let mut best: Option<(f32, (i32, i32, i32))> = None;
+    for x in lo.x as i32 - side..=hi.x as i32 + side {
+        for z in lo.z as i32 - side..=hi.z as i32 + side {
+            let Some(column) = chunks.column(x, z) else { continue };
+            for y in lo.y as i32 - up..=hi.y as i32 {
+                let block = column.block(y);
+                if block_kind(block) != BLOCK_CACTUS {
+                    continue;
+                }
+                let Some(size) = primitive_shared::opuntia::crown_size(column.block(y - 1)) else { continue };
+                // A crown whose clump is past what the server lets a hand
+                // reach (`AntiCheatSettings::max_reach`, 5.5 to the middle of
+                // the cell) is not offered: the cut would be refused and the
+                // crown drawn back a round trip later.
+                let middle = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                if middle.distance(origin) > CROWN_CUT_REACH {
+                    continue;
+                }
+                let (fx, fz) = chunks.frame();
+                let hit = primitive_shared::geometry::crown_entry(
+                    block,
+                    (x + fx, y, z + fz),
+                    (x, y, z),
+                    size,
+                    origin.to_array(),
+                    dir.to_array(),
+                    max_distance,
+                );
+                if let Some((distance, _)) = hit {
+                    if best.is_none_or(|(nearest, _)| distance < nearest) {
+                        best = Some((distance, (x, y, z)));
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn walk_cells(
+    chunks: &impl Solids,
+    origin: Vec3,
+    dir: Vec3,
+    max_distance: f32,
+    include_liquid: bool,
+) -> Option<BlockHit> {
     let mut cell = [
         origin.x.floor() as i32,
         origin.y.floor() as i32,
@@ -2359,6 +2450,16 @@ fn ray_enters_block(
         return None;
     }
     let block = chunks.block_at(cell[0], cell[1], cell[2])?;
+    // A crowned prickly pear is met by its pads, which `raycast_in` asked
+    // of every crown near the ray before this walk began.
+    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_CACTUS
+        && primitive_shared::opuntia::crown_size(
+            chunks.block_at(cell[0], cell[1] - 1, cell[2]).unwrap_or(primitive_shared::types::BLOCK_AIR),
+        )
+        .is_some()
+    {
+        return None;
+    }
     // **With the world round it**, because a leaning palm is aimed at where
     // it leans (`geometry::block_box_for_aim_near`): its piece, seen alone,
     // is an upright post the bark has moved away from. Everything else is
@@ -4081,6 +4182,47 @@ pub(crate) mod tests {
         let (block, before) = hit.expect("ray should have hit the floor");
         assert_eq!(block, (8, 9, 8));
         assert_eq!(before, (8, 10, 8), "placement cell must be above the hit");
+    }
+
+    /// "Дать возможность ломать листву (пады), а не какой-то призрачный блок
+    /// на верхушке": a ray at any pad of a prickly pear's crown, in the air
+    /// cells round the clump that draws it, is a ray at that clump; and a ray
+    /// through the clump's cell where its crown draws nothing goes on.
+    #[test]
+    fn a_ray_at_a_pad_of_a_crown_cuts_the_crown_and_a_ray_through_its_air_does_not() {
+        use primitive_shared::opuntia::{at_stage, crown_boxes, tree_cells, Stage};
+        let mut chunks = floor_world();
+        let mut chunk = chunks.get(primitive_shared::types::ChunkPos::new(0, 0)).unwrap().clone();
+        let cells = tree_cells(3, 0, |_, _| 0).unwrap();
+        for &((dx, dy, dz), id) in &cells {
+            chunk.set((8 + dx) as usize, (9 + dy) as usize, (8 + dz) as usize, id);
+        }
+        chunks.insert(chunk);
+        let (top, clump) = cells.iter().find(|(_, id)| *id == at_stage(Stage::Grown)).map(|&((_, dy, _), id)| (9 + dy, id)).unwrap();
+        let cell = (8, top, 8);
+        let size = primitive_shared::opuntia::crown_size(chunks.block_at(8, top - 1, 8).unwrap()).expect("a crown");
+        let mut outside = 0;
+        for (min, max) in crown_boxes(clump, cell, size) {
+            let middle = Vec3::new(8.0 + (min[0] + max[0]) * 0.5, top as f32 + (min[1] + max[1]) * 0.5, 8.0 + (min[2] + max[2]) * 0.5);
+            if (middle.x.floor(), middle.z.floor()) == (8.0, 8.0) {
+                continue;
+            }
+            outside += 1;
+            // From a block and a half further out, level with the pad and
+            // looking back at it toward the trunk.
+            let out = Vec3::new(middle.x - 8.5, 0.0, middle.z - 8.5).normalize_or(Vec3::X);
+            let eye = middle + out * 1.5;
+            if (eye - Vec3::new(8.5, top as f32 + 0.5, 8.5)).length() > CROWN_CUT_REACH {
+                continue;
+            }
+            let hit = raycast_block(&chunks, eye.as_dvec3(), -out, 4.0).map(|(hit, _)| hit);
+            assert_eq!(hit, Some(cell), "a ray at the pad at {middle:?} from {eye:?}");
+        }
+        assert!(outside > 6, "a grown tree's crown drew only {outside} pieces out of its cell");
+        // The walk passes the clump's own cell by -- the shrub's box that was
+        // there stood in the air of the crown -- and leaves it to the pads.
+        let walked = ray_enters_block(&chunks, [8.5, top as f32 + 0.99, 8.5], [0.0, -1.0, 0.0], [8, top, 8], 0.0, 1.0, false);
+        assert!(walked.is_none(), "the walk stopped on a crowned clump's own cell");
     }
 }
 
