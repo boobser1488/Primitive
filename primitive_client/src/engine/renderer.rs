@@ -25210,6 +25210,12 @@ mod fern_repro;
 #[path = "relief_repro.rs"]
 mod relief_repro;
 
+/// Every lode in every rock it lies in, and a planet's gossan and float
+/// (`lode`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "lode_repro.rs"]
+mod lode_repro;
+
 /// A wood at every transparent-leaf distance, photographed and timed. A child
 /// for the reason `lod_repro` is.
 #[cfg(test)]

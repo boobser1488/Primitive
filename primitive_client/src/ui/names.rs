@@ -716,6 +716,8 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "slag", en: "Slag", simple: "Furnace waste", ru: "Шлак", pl: "Żużel" },
     Name { id: "steel_ingot", en: "Steel ingot", simple: "Steel bar", ru: "Стальной слиток", pl: "Sztabka stali" },
     Name { id: "stream_tin", en: "Stream tin", simple: "Tin from a stream", ru: "Речное олово", pl: "Cyna z potoku" },
+    Name { id: "gossan", en: "Gossan", simple: "Rusty rock over ore", ru: "Железная шляпа", pl: "Czapa żelazna" },
+    Name { id: "malachite", en: "Malachite", simple: "Green copper stone", ru: "Малахит", pl: "Malachit" },
     Name { id: "wild_hive", en: "Wild hive", simple: "Wild bee nest", ru: "Дикий улей", pl: "Dziki ul" },
     Name { id: "honey", en: "Honey", simple: "Honey", ru: "Мёд", pl: "Miód" },
     Name { id: "beeswax", en: "Beeswax", simple: "Bee wax", ru: "Воск", pl: "Wosk pszczeli" },

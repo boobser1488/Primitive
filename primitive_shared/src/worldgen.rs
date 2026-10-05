@@ -481,6 +481,19 @@ const RUSTY_STONE_SPACING_IN_A_BOG: u32 = 12;
 /// like.
 const STREAM_TIN_SPACING: u32 = 16;
 
+/// One piece of float to this many columns over a lode near the top of the
+/// rock (`lode::float_of`). Six: a lode is five to eight columns across, so
+/// one lies over nearly every lode and a few over a big one -- enough to be
+/// found by a player who looks down, not so many that the ground over a
+/// lode is a green carpet that needs no looking at all.
+const FLOAT_SPACING: u32 = 6;
+
+/// How far below the foot of copper country a riverbank still gets its
+/// malachite: the valley floor a copper hill drains into. Twelve blocks of
+/// fall, which on a planet's relief is the bottom of the slope and not the
+/// coastal plain.
+const FLOAT_DOWNSTREAM: i32 = 12;
+
 /// How far from the water's edge a riverbank reaches, in columns.
 ///
 /// Two, because the strip of dry ground beside a channel is what a
@@ -1639,6 +1652,10 @@ mod cave_water_tests;
 /// not sit in the middle of a file several hands are editing at once.
 #[cfg(test)]
 mod surface_metal_tests;
+/// A planet's lodes in their rocks and the signs over them (`lode`), apart
+/// for `surface_metal_tests`' reason.
+#[cfg(test)]
+mod lode_tests;
 
 /// Where the wild hives are, in its own file for `surface_metal_tests`' reason.
 #[cfg(test)]
@@ -7311,7 +7328,20 @@ impl WorldGen {
                     // in the game under a dozen layers it could not be
                     // in.
                     if let Some(ore) = self.ore_at(gx, y, gz, height) {
-                        id = ore;
+                        // **On a planet, a lode is in its rock or nowhere**
+                        // (`lode::fits`), and drawn in it: tin in granite,
+                        // coal in the sediments, copper where the hot rock
+                        // was. Where the rock will not hold the ore the body
+                        // is barren there and the rock stays rock. Every
+                        // older scale writes the ore as it always did; its
+                        // ground is held to fingerprints.
+                        if self.scale == Scale::Planet {
+                            if let Some(lode) = crate::lode::lode_in(ore, id) {
+                                id = lode;
+                            }
+                        } else {
+                            id = ore;
+                        }
                     }
                 }
             }
@@ -7320,12 +7350,62 @@ impl WorldGen {
             index += stride;
         }
 
+        // The rusty cap over a metal lode near the top of the rock. See
+        // `cap_lode`.
+        if self.scale == Scale::Planet {
+            Self::cap_lode(blocks, lx, lz, rock_top, height);
+        }
+
         // Bedrock floor: guarantees no cave ever opens into the void.
         let mut index = Chunk::index(lx as usize, 0, lz as usize);
         for _ in 0..=BEDROCK_TOP {
             blocks[index] = BLOCK_STONE;
             index += stride;
         }
+    }
+
+    /// **The gossan over a lode** (`types::BLOCK_GOSSAN`): the top two cells
+    /// of the rock, and the bare ground over them where it is rock or its
+    /// rubble, turned to the rotten rusty crust a lode leaves when it comes
+    /// within `lode::SIGN_REACH` of the top of the rock.
+    ///
+    /// Read off the column just written rather than asked of the ore field,
+    /// so a cap is never over a lode the host rule (`lode::fits`) or a cave
+    /// took away: the sign and the thing it is a sign of are one fact. The
+    /// search starts *under* the cap, so a lode whose only cell was the top
+    /// of the rock is not eaten by its own sign.
+    ///
+    /// Where soil covers the cap it is only found by digging -- and that is
+    /// the float's job (`place_ground_cover`): the gossan shows on a bare
+    /// slope, the float on a grassed one, and a hill that has neither has no
+    /// lode a short dig down.
+    fn cap_lode(blocks: &mut [BlockId], lx: i32, lz: i32, rock_top: i32, height: i32) {
+        let Some(ore) = Self::lode_under(blocks, lx, lz, rock_top - 2) else {
+            return;
+        };
+        let gossan = crate::lode::gossan_over(ore);
+        for y in (rock_top - 1).max(1)..=height {
+            let index = Chunk::index(lx as usize, y as usize, lz as usize);
+            let here = blocks[index];
+            // Rock below the soil; at the surface, rock or what it breaks
+            // into (a bare scree is the cap weathered loose). Never the soil
+            // itself, which is not a rock that could rot.
+            let rocky = if y <= rock_top { is_rock(here) } else { false };
+            let bare = y == height && crate::ground::rock_of(block_kind(here)).is_some();
+            if rocky || bare {
+                blocks[index] = gossan;
+            }
+        }
+    }
+
+    /// The first metal lode -- copper, tin or iron -- in this column at or
+    /// under `from`, within `lode::SIGN_REACH`, as the ore's kind.
+    fn lode_under(blocks: &[BlockId], lx: i32, lz: i32, from: i32) -> Option<BlockId> {
+        (0..crate::lode::SIGN_REACH)
+            .map(|down| from - down)
+            .take_while(|&y| y > BEDROCK_TOP)
+            .map(|y| block_kind(blocks[Chunk::index(lx as usize, y as usize, lz as usize)]))
+            .find(|&kind| crate::lode::shows_at_surface(kind))
     }
 
     /// Does this column have open water against one of its four sides?
@@ -8032,6 +8112,44 @@ impl WorldGen {
                     && self.on_a_riverbank(columns, lx, lz)
                 {
                     blocks[air_index] = crate::types::BLOCK_STREAM_TIN;
+                    continue;
+                }
+
+                // **Float: the piece of a lode lying on the ground over it**
+                // (`lode::float_of`). On a planet, over a copper, tin or iron
+                // lode within `lode::SIGN_REACH` of the top of the rock --
+                // read off the column as written, so a float never lies over
+                // a lode the host rule took away. The gossan is the sign on a
+                // bare slope; this is the sign on a grassed one, and the two
+                // together are what "prospecting" means here: a lump of green
+                // in the turf, and a pick under it.
+                //
+                // The die first, at the stream tin's spacing, so a field of
+                // float is a scatter to follow uphill rather than a carpet.
+                if self.scale == Scale::Planet
+                    && crate::types::can_grow_on(BLOCK_PEBBLE, ground)
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xF10A7)).is_multiple_of(FLOAT_SPACING)
+                {
+                    let rock_top = height - columns.at(lx, lz).surface.soil;
+                    if let Some(float) = Self::lode_under(blocks, lx, lz, rock_top).and_then(crate::lode::float_of) {
+                        blocks[air_index] = float;
+                        continue;
+                    }
+                }
+
+                // **Malachite on the banks below copper hills**: the river
+                // placer copper leaves, as stream tin is tin's. A bank counts
+                // when copper country starts within `FLOAT_DOWNSTREAM` blocks
+                // above it -- the valley floor a hill of copper drains into,
+                // which is as far as a green pebble rolls before it is sand.
+                if self.scale == Scale::Planet
+                    && crate::types::can_grow_on(BLOCK_PEBBLE, ground)
+                    && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x3A1A)).is_multiple_of(STREAM_TIN_SPACING)
+                    && Self::copper_country(height + FLOAT_DOWNSTREAM) > 0.0
+                    && self.away_from_home(gx, gz, COPPER_CLEAR, COPPER_RAMP) > 0.0
+                    && self.on_a_riverbank(columns, lx, lz)
+                {
+                    blocks[air_index] = crate::types::BLOCK_MALACHITE;
                     continue;
                 }
 
