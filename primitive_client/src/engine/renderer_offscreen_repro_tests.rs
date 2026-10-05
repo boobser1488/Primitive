@@ -10669,6 +10669,12 @@ thread_local! {
     pub(crate) static CUTOUT_PREPASS_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Cells of water over a submerged camera, for a tool photographing the
+    /// murk at depth (`Fog::go_deeper`). Nought, the surface, unless set.
+    pub(crate) static OFFSCREEN_OVERHEAD: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
 /// The same frame, with the four things a *tool* has to be able to
 /// change: how big it is, what hour it is, how far the fog is held
 /// back, and -- the one that matters -- **which terrain shader is
@@ -10780,6 +10786,7 @@ pub(crate) fn draw_scene_in_water(
         true,
         submerged.then_some(water),
     );
+    fog.go_deeper(OFFSCREEN_OVERHEAD.with(std::cell::Cell::get));
     if let Some(radius) = fog_clamp {
         fog.clamp_to(radius);
     }

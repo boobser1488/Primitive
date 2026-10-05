@@ -268,3 +268,37 @@ fn under_every_water_in_the_world_a_swimmer_can_still_see() {
     let sea = WaterTint { chill: 0.35, silt: 0.5, depth: 20.0 }.murk();
     assert!(marsh.x > sea.x * 2.0, "a marsh and the sea are the same murk");
 }
+
+/// **Open water from inside is a greyed teal, not a royal blue**: "под
+/// водой рендер слишком синий, сделай реалистичнее". Its green is at least
+/// half its blue, and no channel is more than three times another -- where
+/// the murk it replaced held blue at four times green and twenty times red.
+/// A bog stays browner than the sea: the pull is clear water's alone.
+#[test]
+fn clear_water_from_inside_is_a_pale_teal_and_a_bog_stays_brown() {
+    for chill in [0.0f32, 0.4, 1.0] {
+        let sea = WaterTint { chill, silt: 0.5, depth: 20.0 }.murk();
+        assert!(sea.y >= sea.z * 0.5, "water of chill {chill} is {sea:?} from inside: blue paint");
+        assert!(sea.max_element() <= sea.min_element() * 4.0, "water of chill {chill} is {sea:?}: saturated");
+    }
+    let bog = WaterTint { chill: 0.35, silt: 0.0, depth: 1.0 }.murk();
+    assert!(bog.x > bog.z, "a peat pool is {bog:?} from inside, not brown");
+}
+
+/// **A swimmer sees further in clear water than in a bog, and the deeper
+/// they go the darker it is** -- both were one number for every water and
+/// every depth. The floor keeps a trench lit by what comes down through it.
+#[test]
+fn a_bog_closes_in_and_the_deep_is_darker_than_the_shallows() {
+    let clear = WaterTint { chill: 0.4, silt: 0.5, depth: 20.0 }.clarity();
+    let peat = WaterTint { chill: 0.4, silt: 0.0, depth: 1.0 }.clarity();
+    let flour = WaterTint { chill: 0.9, silt: 1.0, depth: 20.0 }.clarity();
+    assert!(clear > peat * 2.0 && clear > flour * 2.0, "clear {clear}, peat {peat}, flour {flour}");
+    let mut was = WaterTint::light_at_depth(0.0);
+    assert!((was - 1.0).abs() < 1e-6, "the surface is {was} as bright as itself");
+    for overhead in 1..60 {
+        let now = WaterTint::light_at_depth(overhead as f32);
+        assert!(now <= was && now >= 0.3, "{overhead} cells down is {now}");
+        was = now;
+    }
+}

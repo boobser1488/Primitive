@@ -240,6 +240,13 @@ pub struct Frame<'a> {
     pub chunks: &'a ChunkManager,
     pub sky: &'a Sky,
     pub weather: Weather,
+    /// **What the sky lets fall here is snow** (`weather::Precipitation`):
+    /// a wet sky over cold country. Snow makes no sound coming down, and
+    /// what it does to everything else is take the edge off it -- so
+    /// under a snowfall there is no rain bed, no patter and no drip, only
+    /// the wind, which is the hush a player stands in. It played the rain,
+    /// whole, over a blizzard.
+    pub snowing: bool,
     /// 0..1. Drives [`Mood::Peril`] and nothing else.
     pub health_fraction: f32,
     /// False on the menus, where there is no world to make noises.
@@ -855,7 +862,11 @@ impl Soundscape {
             false
         });
 
-        if !frame.weather.is_wet() {
+        // **A snowfall is quiet** (`Frame::snowing`): the rain's beds, its
+        // patter and its drips are all water landing on something, and
+        // none of it lands. What is left is the wind, the same as under a
+        // clear sky.
+        if !frame.weather.is_wet() || frame.snowing {
             self.rain_left = 0.0;
             self.since_rain += frame.dt;
             // ---- the leaves still dripping after a shower ----

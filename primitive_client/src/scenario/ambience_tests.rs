@@ -52,6 +52,7 @@ fn hear(s: &mut Scenario, sky: &mut crate::engine::sky::Sky) {
         chunks: &s.chunks,
         sky,
         weather,
+        snowing: false,
         health_fraction: 1.0,
         in_world: true,
         digging: None,

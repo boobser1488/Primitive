@@ -6039,6 +6039,12 @@ mod meadow_repro;
 #[cfg(test)]
 #[path = "break_repro.rs"]
 mod break_repro;
+/// Part blocks beside whole ones, snow in layers, a meadow a stone was taken
+/// off and two waters from inside, before and after the round that fixed
+/// them. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "part_block_repro.rs"]
+mod part_block_repro;
 /// The plants' shapes, the tall grass, the five new plants and the forest
 /// floor, before and after. A child for the reason `lod_repro` is.
 #[cfg(test)]

@@ -28,9 +28,32 @@
 //! (a crown of white squares), not under a roof, not on water, which is the
 //! frost's (`water::Frost`).
 //!
+//! ## How it deepens
+//!
+//! "Сделай так, чтобы снег шёл, и добавь ему слои." **A cover that goes on
+//! being snowed on becomes a layer** (`dig::is_snow_layer`): a quarter of a
+//! block of snow, then a half, then three quarters -- a lowered block of
+//! snow, the shape every lip on a hillside already is, so the collider walks
+//! up it, the mesher draws it cut to its height and the light lies over it
+//! without anything new to learn. One hit of a pass in [`DEEPEN_ODDS`]
+//! deepens a cell rather than every one, so a field is white in minutes and
+//! knee-deep only after a long fall.
+//!
+//! **Only on a whole top.** A cover on a lip is drawn on the lip's real top,
+//! a quarter or more down its cell (`types::rest_drop`); a layer stands on
+//! the floor of its own cell and would float that far over the lip, with the
+//! sky showing under it.
+//!
+//! **Three quarters and no further.** A fourth would be a whole block of
+//! snow, and a whole block is what the generator lays on a peak and what a
+//! player builds with -- neither of which a thaw may touch, and nothing in
+//! the id would tell the thaw which one it was looking at. The next cover
+//! would then lie on top of it, and a winter would build a tower.
+//!
 //! ## What thaws
 //!
-//! The cover, and only the cover. The generator's snow on a peak is whole
+//! The cover and the layers, a step at a time -- three quarters to a half to
+//! a quarter to the cover to the ground -- and nothing else. The generator's snow on a peak is whole
 //! blocks, where the line never moves above, and a snow block a player built
 //! with is theirs.
 //!
@@ -46,7 +69,7 @@ use primitive_shared::protocol::BlockChange;
 use primitive_shared::season;
 use primitive_shared::types::{
     block_kind, blocks_the_sky, coating_rests_at, is_cross, is_flat, is_leafy, is_liquid, BlockId, BLOCK_AIR,
-    BLOCK_SNOW_COVER, CHUNK_SIZE_Y,
+    BLOCK_SNOW, BLOCK_SNOW_COVER, CHUNK_SIZE_Y,
 };
 
 use crate::logic::falling::BlockWorld;
@@ -81,6 +104,17 @@ const BELOW: i32 = 32;
 /// reason: a column on the line must not lay and melt every second.
 const THAW_MARGIN: f32 = 0.01;
 
+/// One hit in this many deepens a cover or a layer by a quarter (see the
+/// module note): at a pass a second and `COLUMNS_PER_PLAYER` columns of the
+/// nine thousand round a player, a column is visited every two and a half
+/// minutes, so a cover deepens about every ten and three quarters of a block
+/// is half an hour of steady snow.
+const DEEPEN_ODDS: u32 = 4;
+
+/// The deepest a snowfall builds, in quarters of a block. See the module
+/// note for why not four.
+const DEEPEST: u8 = primitive_shared::dig::SLICES - 1;
+
 type Cell = (i32, i32, i32);
 
 pub struct Snowfall {
@@ -98,11 +132,15 @@ impl Default for Snowfall {
 }
 
 /// What a column's top is to the snow.
+#[derive(Clone, Copy)]
 enum Top {
     /// Ground a cover could lie on: this cell over it is air.
     Bare(Cell),
-    /// A cover already lying, in this cell.
-    Covered(Cell),
+    /// A cover already lying, in this cell, and whether what it lies on has
+    /// a whole top -- the one ground a cover may deepen on.
+    Covered(Cell, bool),
+    /// A layer of fallen snow this many quarters deep, in this cell.
+    Layer(Cell, u8),
 }
 
 impl Snowfall {
@@ -167,24 +205,31 @@ impl Snowfall {
                     continue;
                 };
                 let swing = season::seasonal_swing(latitude(z));
-                let (at, id) = match top {
-                    Top::Bare(cell) => {
-                        let warmth = climate(cell.0, cell.1, cell.2);
-                        if !(precipitating && season::falls_as_snow_with_swing(warmth, world_time, swing)) {
-                            continue;
-                        }
-                        (cell, BLOCK_SNOW_COVER)
-                    }
-                    Top::Covered(cell) => {
-                        let warmth = climate(cell.0, cell.1, cell.2);
-                        // Not while it is still coming down, and not while the
-                        // air would still make snow of it.
-                        if precipitating || season::falls_as_snow_with_swing(warmth - THAW_MARGIN, world_time, swing) {
-                            continue;
-                        }
-                        (cell, BLOCK_AIR)
-                    }
+                let (cell, quarters) = match top {
+                    Top::Bare(cell) => (cell, None),
+                    Top::Covered(cell, _) => (cell, Some(0)),
+                    Top::Layer(cell, quarters) => (cell, Some(quarters)),
                 };
+                let warmth = climate(cell.0, cell.1, cell.2);
+                let snowing = precipitating && season::falls_as_snow_with_swing(warmth, world_time, swing);
+                // Not while it is still coming down, and not while the air
+                // would still make snow of it.
+                let thawing =
+                    !precipitating && !season::falls_as_snow_with_swing(warmth - THAW_MARGIN, world_time, swing);
+                let id = match (top, quarters) {
+                    (Top::Bare(_), _) if snowing => BLOCK_SNOW_COVER,
+                    (Top::Covered(_, whole), _) if snowing && whole && self.rng.below(DEEPEN_ODDS) == 0 => {
+                        primitive_shared::dig::lowered(BLOCK_SNOW, 1)
+                    }
+                    (Top::Layer(_, q), _) if snowing && q < DEEPEST && self.rng.below(DEEPEN_ODDS) == 0 => {
+                        primitive_shared::dig::lowered(BLOCK_SNOW, q + 1)
+                    }
+                    (_, Some(0)) if thawing => BLOCK_AIR,
+                    (_, Some(1)) if thawing => BLOCK_SNOW_COVER,
+                    (_, Some(q)) if thawing => primitive_shared::dig::lowered(BLOCK_SNOW, q - 1),
+                    _ => continue,
+                };
+                let at = cell;
                 world.set(at.0, at.1, at.2, id);
                 changed.push(BlockChange { global_x: at.0, global_y: at.1, global_z: at.2, block_id: id });
             }
@@ -208,7 +253,12 @@ impl Snowfall {
                 continue;
             }
             if block_kind(block) == BLOCK_SNOW_COVER {
-                return Some(Top::Covered((x, y, z)));
+                let whole = y > 0 && world.block(x, y - 1, z).is_some_and(|under| coating_rests_at(under) == Some(1.0));
+                return Some(Top::Covered((x, y, z), whole));
+            }
+            if primitive_shared::dig::is_snow_layer(block) {
+                let quarters = (primitive_shared::dig::left(block) * f32::from(primitive_shared::dig::SLICES)).round() as u8;
+                return Some(Top::Layer((x, y, z), quarters));
             }
             if is_liquid(block) || is_cross(block) || is_flat(block) || is_leafy(block) {
                 return None;

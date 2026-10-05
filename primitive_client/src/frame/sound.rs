@@ -34,6 +34,7 @@ pub fn update(
     health: f32,
     max_health: f32,
     weather: primitive_shared::weather::Weather,
+    snowing: bool,
     worked: &Worked,
     input: &input::InputState,
     player: &Player,
@@ -65,6 +66,7 @@ pub fn update(
             chunks,
             sky,
             weather,
+            snowing,
             health_fraction: if max_health > 0.0 {
                 health / max_health
             } else {

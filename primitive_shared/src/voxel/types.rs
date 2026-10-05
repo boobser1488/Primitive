@@ -10284,6 +10284,10 @@ pub fn block_weight(id: BlockId) -> f32 {
 /// of, lost in one break.
 #[inline]
 pub fn block_drop(id: BlockId) -> Option<BlockId> {
+    // A layer of fallen snow gives nothing back (`dig::is_snow_layer`).
+    if crate::dig::is_snow_layer(id) {
+        return None;
+    }
     if block_kind(id) == BLOCK_JUG_WATER {
         return Some(id);
     }

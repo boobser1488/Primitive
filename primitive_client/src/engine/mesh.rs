@@ -401,6 +401,10 @@ thread_local! {
     /// of loose ground cut and chipped, as it was -- the "before" of
     /// `sand_lip_repro`, taken in the same binary.
     pub(crate) static GROUND_LIPS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a tool to mesh a part block's faces that stand inside its own
+    /// cell as every other face is, culled by whatever is beside the cell --
+    /// the "before" of `part_block_repro`, taken in the same binary.
+    pub(crate) static PARTS_CULLED_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by a tool to mesh a fern's and a bracken's shapes standing still,
     /// as they did before their fronds could sway (`PART_UV_BIT`) -- the
     /// "before" of `break_repro`, taken in the same binary.
@@ -4487,7 +4491,54 @@ pub fn build_mesh(
                     // under a hearth, and its untouched sides are grown by
                     // the same hair.
                     let part_height = (top < 1.0 || bite.is_some()) && !is_liquid(id);
+                    // **A face that stands inside its own cell is never
+                    // hidden by the cell beside it.** The top of a block
+                    // lowered from above, and the face a pick has opened in
+                    // a side, are a quarter or more short of the wall the
+                    // neighbour is on the other side of: whatever stands
+                    // there, there is a slot of the part block's own cell in
+                    // front of the face, and a player looks into it.
+                    //
+                    // `face_visible` cannot know that. It asks how much of
+                    // the *wall between the two cells* the neighbour covers,
+                    // which is the right question for every face that lies
+                    // in that wall -- and a bitten block's cover is nought,
+                    // so it took the whole-block answer, "a whole neighbour
+                    // hides it". So a stone set over a dug floor culled the
+                    // floor's top, and one set against a cut face culled the
+                    // cut: "когда рядом с полным стоит срезанный по
+                    // горизонтали ... он становится прозрачным с той стороны,
+                    // где другой блок" -- the slot looked straight through
+                    // the part block, whose far faces are back faces from
+                    // there, into whatever lay behind it.
+                    //
+                    // A layer's top was already kept by its own rule (a
+                    // drift's footprint is the whole cell, `face_visible`);
+                    // this is the same fact for the shapes whose cover does
+                    // not say how tall they are. The one thing that still
+                    // hides such a top is a coating lying on it, drawn on
+                    // that very top (`types::rest_drop`): the snow on a lip.
+                    //
+                    // Rejected: a cover per face in the table -- six bytes an
+                    // id where the shape is already in hand here, and every
+                    // reader of the table would have to learn which face it
+                    // was asking about.
+                    #[cfg(test)]
+                    let parts_as_before = PARTS_CULLED_AS_BEFORE.with(std::cell::Cell::get);
+                    #[cfg(not(test))]
+                    let parts_as_before = false;
+                    let inside_cell = !parts_as_before
+                        && !is_liquid(id)
+                        && match bite {
+                            Some((min, max)) => {
+                                let axis = face.normal_axis;
+                                if face.neighbor[axis] > 0 { max[axis] < 1.0 } else { min[axis] > 0.0 }
+                            }
+                            None => face_index == 0 && top < 1.0,
+                        }
+                        && !(face_index == 0 && primitive_shared::types::hides_the_floor(neighbor_id));
                     if !(part_height && face_index == 1)
+                        && !inside_cell
                         && !face_visible(id, cover, neighbor_id, neighbor_cover, face_index, shell_crowns)
                     {
                         continue;
@@ -4592,7 +4643,10 @@ pub fn build_mesh(
                     // above is the brighter of the two -- the own cell
                     // pays the block's opacity -- and a drift of snow in
                     // a field must not dim by a step for this.
-                    let n = if part_height && face_index == 0 && neighbor_cover == FULL_COVER {
+                    // ...and so is any face inside its cell (`inside_cell`):
+                    // the cut a pick opened with a block set against it took
+                    // the nought inside that block and was drawn black.
+                    let n = if (inside_cell || (part_height && face_index == 0)) && neighbor_cover == FULL_COVER {
                         [0, 0, 0]
                     } else {
                         n
@@ -4980,6 +5034,9 @@ pub fn build_mesh(
                         let cut = bite_crop.is_some()
                             && primitive_shared::dig::cut_face(id) == Some(FACE_OUTWARD[face_index])
                             && !primitive_shared::dig::is_turf_lip(id)
+                            // ...nor on a layer of fallen snow
+                            // (`dig::is_snow_layer`), which nobody cut.
+                            && !primitive_shared::dig::is_snow_layer(id)
                             && !open_ground;
                         // **The side of shallow water is cut, not squeezed.**
                         // Water was left out of `side_crop`, so a side two
@@ -10434,6 +10491,10 @@ mod turned_texture_tests;
 #[cfg(test)]
 #[path = "mesh_transparency_tests.rs"]
 mod transparency_tests;
+
+#[cfg(test)]
+#[path = "mesh_part_block_tests.rs"]
+mod part_block_tests;
 
 #[cfg(test)]
 #[path = "mesh_liquid_surface_tests.rs"]

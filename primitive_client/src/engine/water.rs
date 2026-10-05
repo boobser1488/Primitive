@@ -159,7 +159,37 @@ const MURK_LEVEL: f32 = 0.137;
 /// that came off everything, which washes the hue out. Without this a
 /// swimmer in a marsh sat inside a saturated orange, which reads as a
 /// bug rather than as peat.
-const MURK_GREY: f32 = 0.25;
+///
+/// **Three tenths of the way, and it was a quarter** -- "под водой рендер
+/// слишком синий, сделай реалистичнее". A quarter left open water a
+/// saturated royal blue to swim in, a colour no lake is from inside: what
+/// a diver sees is a pale, greyed teal, because the light in the water has
+/// been scattered off silt and plankton and every other thing in it.
+const MURK_GREY: f32 = 0.3;
+/// **The green a clear water is from inside**, as a hue at the murk's own
+/// level: what is left of daylight after a few metres of water has taken
+/// the red out of it and plankton has added its own. Clear water's murk is
+/// pulled toward it by `MURK_TEAL`; peat and rock flour keep their own
+/// colour, which is the whole of what tells a bog from a glacier lake.
+///
+/// Rejected: changing the surface palette (`WATER_DEEP_*`). A lake seen
+/// from the shore *is* blue -- it reflects the sky and the eye looks down a
+/// long column -- and the shader's `water_body` is held to those numbers by
+/// a test for a reason. Inside the water there is no sky to reflect.
+const MURK_TEAL_HUE: Vec3 = Vec3::new(0.30, 1.0, 0.85);
+/// How far clear water's murk is pulled toward [`MURK_TEAL_HUE`].
+const MURK_TEAL: f32 = 0.65;
+/// How far a swimmer sees in the clearest water, as a share of
+/// `settings::underwater_fog_distance`, and in the murkiest (`clarity`).
+const CLEAR_SIGHT: f32 = 1.2;
+const MURKY_SIGHT: f32 = 0.5;
+/// How much of the light one cell of water over the eye takes away, as an
+/// e-fold rate, and the least that is left however deep. Twenty cells down
+/// the water is half as bright as at the surface, and the floor keeps a
+/// trench from becoming a cave: there is no lamp down there, but there is
+/// still the light coming down through the water.
+const DARKER_PER_CELL: f32 = 0.035;
+const DEEPEST_LIGHT: f32 = 0.3;
 
 /// Rec. 709 luminance, the same weights the shader's air perspective uses.
 const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
@@ -344,12 +374,85 @@ impl WaterTint {
     /// than looking *at* it, and it is the medium's own scattered light
     /// rather than its albedo, so the hue is the water's and the
     /// brightness is fixed (`MURK_LEVEL`).
+    ///
+    /// **Clear water is teal from inside**, pulled toward
+    /// [`MURK_TEAL_HUE`] by as much of it as is clear (neither peat nor
+    /// flour): a bog stays brown and a glacier lake milky. Every colour
+    /// mixed here is at `MURK_LEVEL`, so the brightness is exactly what it
+    /// was and only the hue and its saturation moved.
     pub fn murk(&self) -> Vec3 {
-        let body = self.body();
-        let luma = body.dot(LUMA).max(1e-5);
-        let hue = body * (MURK_LEVEL / luma);
-        hue.lerp(Vec3::splat(MURK_LEVEL), MURK_GREY)
+        let level = |c: Vec3| c * (MURK_LEVEL / c.dot(LUMA).max(1e-5));
+        if murk_as_before() {
+            return level(self.body()).lerp(Vec3::splat(MURK_LEVEL), 0.25);
+        }
+        let hue = level(self.body());
+        let teal = hue.lerp(level(MURK_TEAL_HUE), MURK_TEAL * self.clear_share());
+        teal.lerp(Vec3::splat(MURK_LEVEL), MURK_GREY)
     }
+
+    /// How much of this water carries nothing: one in open water, nought
+    /// in a marsh's peat or a glacier's flour -- the same two half-ranges
+    /// `body` mixes, and the same shallow-only rule for the peat.
+    fn clear_share(&self) -> f32 {
+        let silt = self.silt.clamp(0.0, 1.0);
+        let flour = (silt * 2.0 - 1.0).clamp(0.0, 1.0);
+        let peat = (1.0 - silt * 2.0).clamp(0.0, 1.0) * (1.0 - ramp(WATER_PEAT_SHALLOW, WATER_PEAT_DEEP, self.depth));
+        (1.0 - flour) * (1.0 - peat)
+    }
+
+    /// **How far a swimmer sees in this water**, as a share of the setting
+    /// (`settings::underwater_fog_distance`): further in a clear sea, a
+    /// few paces in a bog or a river thick with flour. It was one distance
+    /// for every water, so a peat pool was as clear as a reef.
+    pub fn clarity(&self) -> f32 {
+        if murk_as_before() {
+            return 1.0;
+        }
+        MURKY_SIGHT + (CLEAR_SIGHT - MURKY_SIGHT) * self.clear_share()
+    }
+
+    /// **How much of the day reaches `overhead` cells under the surface**:
+    /// the murk a swimmer is in darkens as they go down, which it did not
+    /// -- the bottom of a lake was as bright to swim in as the top.
+    pub fn light_at_depth(overhead: f32) -> f32 {
+        if murk_as_before() {
+            return 1.0;
+        }
+        (-DARKER_PER_CELL * overhead.max(0.0)).exp().max(DEEPEST_LIGHT)
+    }
+
+    /// Cells of water over the eye, counted up from it to the surface and
+    /// capped as `around_the_eye` caps the column under it.
+    pub fn over_the_eye(
+        block_at: impl Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+        eye: glam::Vec3,
+    ) -> f32 {
+        let (gx, gy, gz) = (eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32);
+        let mut over = 0u32;
+        while over < crate::engine::mesh::MAX_WATER_DEPTH
+            && block_at(gx, gy + 1 + over as i32, gz).is_some_and(primitive_shared::types::is_liquid)
+        {
+            over += 1;
+        }
+        over as f32 + (1.0 - eye.y.fract())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a tool to draw the murk as it was before it was greyed, turned
+    /// teal, made to darken with depth and to close in in murky water -- the
+    /// "before" of `part_block_repro`, in the same binary.
+    pub(crate) static MURK_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline]
+fn murk_as_before() -> bool {
+    #[cfg(test)]
+    let before = MURK_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let before = false;
+    before
 }
 
 /// The same Hermite ramp `worldgen::water_climate_of` and WGSL's

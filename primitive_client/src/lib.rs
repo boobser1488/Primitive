@@ -2279,6 +2279,7 @@ fn run(
                                 chunks: &chunks,
                                 sky: &sky,
                                 weather,
+                                snowing: false,
                                 health_fraction: 1.0,
                                 in_world: false,
                                 digging: None,
@@ -2682,6 +2683,7 @@ fn run(
                                 underwater: false,
                                 // ...so there is no water round it either.
                                 water: crate::engine::water::WaterTint::PLAIN,
+                                overhead: 0.0,
                                 // The backdrop is a hillside in the open
                                 // air, and there is no eye in a world to
                                 // ask about a roof over it.
@@ -3680,6 +3682,10 @@ fn run(
                         health,
                         max_health,
                         weather,
+                        // The same door the flakes come through, so what is
+                        // heard and what is seen falling cannot disagree.
+                        falling_on(&worldgen, &sky, weather, player.position).0
+                            == primitive_shared::weather::Precipitation::Snow,
                         &worked,
                         &input,
                         &player,
@@ -3748,6 +3754,14 @@ fn run(
                                 |x, y, z| chunks.block_at(x, y, z),
                                 camera.position.as_vec3(),
                             ),
+                            overhead: if underwater {
+                                crate::engine::water::WaterTint::over_the_eye(
+                                    |x, y, z| chunks.block_at(x, y, z),
+                                    camera.position.as_vec3(),
+                                )
+                            } else {
+                                0.0
+                            },
                             underground: underground_fraction,
                             smoke: {
                                 smoke_shown += (smoke - smoke_shown) * (dt * 1.5).min(1.0);
@@ -4548,6 +4562,9 @@ struct Eye {
     /// reads it is a `then_some` and a colour nobody looks at costs two
     /// noise samples a frame.
     water: crate::engine::water::WaterTint,
+    /// Cells of water over the eye, for how dark the murk is down there
+    /// (`Fog::go_deeper`). Nought out of the water.
+    overhead: f32,
     /// How much of the sky is shut out where the eye is, 0..1, already
     /// settled over time by `fog::Underground`.
     underground: f32,
@@ -4726,7 +4743,7 @@ fn frame_params(
     render_origin: Vec3,
     eye: Eye,
 ) -> FrameParams {
-    let Eye { underwater, water, underground, smoke, mist, health_fraction, held } = eye;
+    let Eye { underwater, water, overhead, underground, smoke, mist, health_fraction, held } = eye;
     // What distance looks like this frame, worked out in one place --
     // see `engine::fog`, which exists because the colour, the range and
     // the underwater case used to live in three files that each held a
@@ -4738,6 +4755,7 @@ fn frame_params(
     // taking the cave's twenty-four blocks and then letting the disc
     // push them back out would be a fog that ends past the terrain,
     // which is the line round the edge of the world all over again.
+    fog.go_deeper(overhead);
     fog.go_underground(underground);
     fog.fill_with_smoke(smoke);
     // ...and the mist over a bog at first light, on the same terms: it

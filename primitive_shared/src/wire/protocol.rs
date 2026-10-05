@@ -645,7 +645,11 @@ pub type PlayerId = u64;
 /// **64: the free look** -- `ClientMessage::FreeLook` and
 /// `PlayerState::free_look` appended. A field on every line of every
 /// snapshot is a shape a 63 client cannot read.
-pub const PROTOCOL_VERSION: u32 = 64;
+///
+/// **65: a layer of snow** (`dig::is_snow_layer`) -- snow lowered from the
+/// top, which a snowfall now lays. A 64 client's `bite` names no such block
+/// and refuses every drift on a winter field as an invented id.
+pub const PROTOCOL_VERSION: u32 = 65;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

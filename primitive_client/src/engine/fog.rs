@@ -362,7 +362,9 @@ impl Fog {
     ) -> Self {
         let submerged = underwater.is_some();
         let (start, end) = if submerged {
-            let end = settings.underwater_fog_distance;
+            // ...as far as *this* water lets a swimmer see: a reef is
+            // clearer than a bog (`WaterTint::clarity`).
+            let end = settings.underwater_fog_distance * underwater.map_or(1.0, |water| water.clarity());
             (end * UNDERWATER_START, end)
         } else {
             settings.fog_range(render_distance_chunks)
@@ -384,6 +386,17 @@ impl Fog {
             underground: 0.0,
             glow,
             haze,
+        }
+    }
+
+    /// **Darker the deeper the eye is**, `overhead` cells of water over it
+    /// (`WaterTint::light_at_depth`). Only the colour: everything the murk
+    /// is mixed with is lit by the same sky through the same water, and the
+    /// far bed fades into a darker murk rather than a nearer one. Nothing
+    /// in the air.
+    pub fn go_deeper(&mut self, overhead: f32) {
+        if self.underwater {
+            self.color *= WaterTint::light_at_depth(overhead);
         }
     }
 
