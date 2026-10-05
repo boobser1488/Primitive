@@ -2217,6 +2217,11 @@ fn belt_picture(vertices: &[crate::ui::hotbar::HotbarVertex], pictures: &HashMap
 #[path = "player_anim_repro.rs"]
 mod player_anim_repro;
 
+/// A blow from the side and a crawl that dies, frame by frame. A child of
+/// this file for its rig, its world and its grass.
+#[path = "combat_repro.rs"]
+mod combat_repro;
+
 /// The player's own body seen from inside it. A child of this file for its
 /// rig, its world and its grass.
 #[path = "first_person_body_repro.rs"]

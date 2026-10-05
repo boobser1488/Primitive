@@ -1060,12 +1060,13 @@ pub const SHADOW_OFFSET: f32 = 0.010;
 pub const WELL: [f32; 4] = Theme::STONE.well;
 pub const WELL_DARK: [f32; 4] = Theme::STONE.well_dark;
 
-/// A button is a smaller slab of the same stone.
-pub const BUTTON: [f32; 4] = Theme::STONE.button;
+// No `BUTTON` or `BUTTON_HOVER` here any more: the chest screen was their
+// last reader, and it asks its painter's theme now, because a body is
+// drawn in the pack's leather (`ChestScreen::is_carried`). A stone button
+// named as a constant is a button that cannot follow its screen's material.
 
 /// The shallow tray a group of slots stands in. See `Theme::tray`.
 pub const TRAY: [f32; 4] = Theme::STONE.tray;
-pub const BUTTON_HOVER: [f32; 4] = Theme::STONE.button_hover;
 
 // Something is wrong, and something is working (`ink::danger`,
 // `ink::good`).

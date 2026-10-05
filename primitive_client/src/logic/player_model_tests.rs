@@ -138,60 +138,9 @@ fn a_player_stands_in_the_box_the_rest_of_the_game_gives_them() {
     assert!((-0.001..0.05).contains(&low), "the feet are at {low}, not on the ground");
     assert!((high - TALL * SCALE).abs() < 1e-4, "the head reaches {high}, not the {TALL} sixteenths the figure is drawn to");
     assert!((high - PLAYER_HEIGHT).abs() <= 0.5 / 16.0, "the head reaches {high} of a {PLAYER_HEIGHT} player");
-    // **Wider than the collider at the shoulders, and meant to be**: a
-    // person's elbows are outside the doorway they walk through, and the
-    // figure that kept inside 0.8 had shoulders six across -- the narrow
-    // child the owner saw. Inside a block, so a figure in a corridor one
-    // block wide is never drawn into its walls.
     for axis in [0, 2] {
         let (a, b) = span(&vertices, axis);
-        assert!(b - a < 1.0, "the model is {} across axis {axis}, wider than the block a corridor is", b - a);
-    }
-}
-
-/// **A grown person's proportions, in the collider's box**: half the height
-/// in the legs, the eye where the camera is, the head a fifth of the
-/// height and narrower than the chest, and the shoulders well wider than the
-/// hips. "игроки какие-то маленькие и узенькие": the figure was the
-/// collider's height with a child's head on a body six across.
-#[test]
-fn a_player_is_built_like_a_grown_person_in_the_collider_s_box() {
-    let head = &PARTS[HEAD];
-    let torso = &PARTS[TORSO];
-    let thigh = &PARTS[LEG_RIGHT];
-    let arm = &PARTS[ARM_RIGHT];
-    let top = |p: &Part| p.at[1] + p.size[1] * 0.5;
-    let crotch = top(thigh);
-    assert!((crotch / TALL - 0.5).abs() < 0.04, "the legs are {} of the height", crotch / TALL);
-    assert!(head.size[1] / TALL <= 0.21, "the head is {} of the height: a child's", head.size[1] / TALL);
-    assert!(head.size[0] < torso.size[0], "the head is as wide as the chest");
-    // The eyes, on the third row of the face (`tools/skins.py`), at the
-    // camera's height.
-    let eye = (top(head) - 2.5) * SCALE;
-    assert!((eye - primitive_shared::geometry::EYE_HEIGHT).abs() < 1.0 / 16.0, "the eyes are at {eye}, the camera at 1.62");
-    let shoulders = (arm.at[0] + arm.size[0] * 0.5) * 2.0;
-    let hips = (thigh.at[0] + thigh.size[0] * 0.5) * 2.0;
-    assert!(shoulders > hips * 1.5, "the shoulders are {shoulders} across and the hips {hips}");
-    assert!(shoulders * SCALE > primitive_shared::geometry::PLAYER_HALF_WIDTH * 2.0, "the shoulders are inside the collider: a narrow figure");
-}
-
-/// **Two legs, not one box**: a hand of daylight between them, so the eye
-/// looking down at its own feet sees two legs and not one rectangle
-/// ("ноги слиты в один прямоугольник") -- and from in front, so does
-/// everybody else.
-#[test]
-fn the_two_legs_stand_apart_with_daylight_between_them() {
-    for (right, left) in [(LEG_RIGHT, LEG_LEFT), (SHIN_RIGHT, SHIN_LEFT)] {
-        let inner = |p: &Part| p.at[0].abs() - p.size[0] * 0.5;
-        let gap = inner(&PARTS[right]) + inner(&PARTS[left]);
-        assert!(gap >= 2.0, "{} and {} are {gap} sixteenths apart", PARTS[right].name, PARTS[left].name);
-    }
-    // ...and stay apart drawn, at rest and mid-stride.
-    for phase in [0.0, 0.25] {
-        let pose = Pose { speed: WALKING * phase * 4.0, phase, ..Pose::default() };
-        let figure = Figure::new(&pose, &rig(&pose), Vec3::ZERO);
-        let x = |part: usize| figure.place(part, Vec3::new(PARTS[part].at[0], PARTS[part].at[1], 0.0)).z;
-        assert!((x(SHIN_RIGHT) - x(SHIN_LEFT)).abs() > 4.0 * SCALE, "the shins came together at phase {phase}");
+        assert!(b - a < 0.8, "the model is {} across axis {axis}, well past the 0.6 block collider", b - a);
     }
 }
 
@@ -570,10 +519,7 @@ fn an_archer_holds_the_bow_upright_out_along_the_shot_with_the_string_back_at_th
     // Back as far as the hand is, and beside it: the string comes to the
     // face, the hand is at the cheek.
     assert!((fingers.x - right.x).abs() < 0.05, "the string is drawn back to {fingers}, the hand is at {right}");
-    // Beside it by no more than the shoulder is off the middle: the string
-    // is drawn on the line under the eye, the hand at the cheek.
-    let shoulder = PARTS[ARM_RIGHT].at[0] * SCALE;
-    assert!((fingers - right).length() < shoulder + 0.05, "the string is drawn to {fingers}, the hand is at {right}");
+    assert!((fingers - right).length() < 0.3, "the string is drawn to {fingers}, the hand is at {right}");
 }
 
 /// **Food goes to the mouth**, held in the hand, and not over the head; a
@@ -778,9 +724,7 @@ fn a_body_lies_on_the_ground_as_long_as_the_player_was_tall() {
         let corners = fallen_corners(stage);
         let (low, high) = extent(&corners, 1);
         assert!((0.0..=0.03).contains(&low), "{stage:?} rests {low} above the floor of its cell");
-        // On its side, as high as the shoulders are wide: well under the
-        // standing figure.
-        assert!(high < PLAYER_HEIGHT * 0.55, "{stage:?} stands {high} blocks tall: it did not lie down");
+        assert!(high < 0.8, "{stage:?} stands {high} blocks tall: it did not lie down");
         let along = (extent(&corners, 0).1 - extent(&corners, 0).0).max(extent(&corners, 2).1 - extent(&corners, 2).0);
         assert!((along - PLAYER_HEIGHT).abs() < 0.4, "{stage:?} is {along} blocks long");
     }
@@ -805,7 +749,7 @@ fn a_body_on_the_ground_wears_its_skin_and_its_clothes_and_faces_out() {
         }
         let (low, high) = (vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min), vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max));
         assert!((10.0..10.03).contains(&low), "the body rests at {low} on a floor at 10");
-        assert!(high < 10.0 + PLAYER_HEIGHT * 0.55, "the body stands {} tall", high - 10.0);
+        assert!(high < 10.8, "the body stands {} tall", high - 10.0);
         for faces in vertices.chunks_exact(24) {
             let middle = faces.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 24.0;
             for quad in faces.chunks_exact(4) {

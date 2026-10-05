@@ -441,6 +441,11 @@ pub struct RemotePlayer {
     /// A posed figure's fixed pose (`pose_for_a_photograph`), drawn as it is.
     posed: Option<Pose>,
     timeline: Timeline,
+    /// **Which way a dead body lies**, fixed the moment they fell. A dead
+    /// player's client still sends where it looks -- the death screen has a
+    /// mouse -- and a body that turned to follow it would be a corpse
+    /// looking about.
+    laid_yaw: Option<f32>,
 }
 
 impl RemotePlayer {
@@ -465,6 +470,7 @@ impl RemotePlayer {
             rig: Rig::default(),
             posed: None,
             timeline: Timeline::default(),
+            laid_yaw: None,
         }
     }
 
@@ -487,12 +493,21 @@ impl RemotePlayer {
             return;
         }
         let lying = self.posture == primitive_shared::protocol::Posture::Lying;
+        let fallen = self.posture == primitive_shared::protocol::Posture::Fallen;
+        if !fallen {
+            self.laid_yaw = None;
+        }
+        // The way the body faced as it went down, and still: see `laid_yaw`.
+        let laid = fallen.then(|| *self.laid_yaw.get_or_insert_with(|| self.animator.pose().yaw));
+        if laid.is_some() {
+            velocity = glam::DVec3::ZERO;
+        }
         let drive = Drive {
             // A sleeper's snapshot yaw is the way their head lies along the
             // bed, and the lying figure's head is laid out behind it -- see
             // `player_model::Figure` -- so it is turned half round.
-            look_yaw: if lying { self.yaw + std::f32::consts::PI } else { self.yaw },
-            pitch: self.pitch,
+            look_yaw: laid.unwrap_or(if lying { self.yaw + std::f32::consts::PI } else { self.yaw }),
+            pitch: if fallen { 0.0 } else { self.pitch },
             velocity: glam::Vec2::new(velocity.x as f32, velocity.z as f32),
             rise: velocity.y as f32,
             on_ground: self.on_ground,
@@ -564,9 +579,72 @@ pub struct RemotePlayers {
     /// see -- and the skin is the server's to give, so there is nowhere
     /// else to have it from.
     own_state: Option<PlayerState>,
+    /// **Every body this client watched somebody die into**, by its cell: the
+    /// figure as it lay when they went (where, how, in what skin), so the body
+    /// left behind when they get up again is the one that fell and not a
+    /// stranger on its side in the first skin (`player_model::append_lying`).
+    /// Kept by `keep_the_dead`; a body nobody here saw fall is drawn the old
+    /// way, because there is nothing else to draw it from -- the cell carries
+    /// no skin and no turn.
+    laid: HashMap<(i32, i32, i32), Laid>,
+}
+
+/// A dead player's figure, remembered on the cell of their body. See
+/// `RemotePlayers::laid`.
+#[derive(Debug, Clone, Copy)]
+struct Laid {
+    skin: u8,
+    /// Where the figure lay and how, if it was somebody else's -- the
+    /// player's own has no figure here to remember (`logic::own_body`).
+    figure: Option<(glam::DVec3, Pose, Rig)>,
+}
+
+/// How far above or below a dead player's feet their body may lie
+/// (`primitive_server::corpse_cell`): two under and three over.
+const BODY_BELOW: i32 = 2;
+const BODY_ABOVE: i32 = 3;
+
+/// The cell of the body lying in the column of `feet`, if there is one.
+fn body_under(chunks: &crate::logic::chunk_manager::ChunkManager, feet: glam::DVec3) -> Option<crate::logic::chunk_manager::Body> {
+    let (fx, fy, fz) = (feet.x.floor() as i32, feet.y.floor() as i32, feet.z.floor() as i32);
+    if !chunks.body_in_column(fx, fz, fy - BODY_BELOW, fy + BODY_ABOVE) {
+        return None;
+    }
+    chunks.bodies().find(|body| {
+        let (x, y, z) = body.cell;
+        x == fx && z == fz && (fy - BODY_BELOW..=fy + BODY_ABOVE).contains(&y)
+    })
 }
 
 impl RemotePlayers {
+    /// **Remembers how the dead lie**, once a frame, while they are there to
+    /// be seen: each dead player over a body has their figure kept on its
+    /// cell, and the player's own skin is kept on theirs. Forgets every body
+    /// that is no longer in the world -- emptied, rotted to bones, or out of
+    /// the loaded chunks. See `laid`.
+    pub fn keep_the_dead(&mut self, chunks: &crate::logic::chunk_manager::ChunkManager) {
+        for player in self.players.values() {
+            if player.posture != Posture::Fallen {
+                continue;
+            }
+            if let Some(body) = body_under(chunks, player.interpolated_pos) {
+                let mut pose = player.pose();
+                pose.outfit.worn = body.worn;
+                let figure = Some((player.interpolated_pos, pose, player.rig));
+                self.laid.insert(body.cell, Laid { skin: player.skin, figure });
+            }
+        }
+        if let Some(own) = self.own_state.filter(|own| own.posture == Posture::Fallen) {
+            if let Some(body) = body_under(chunks, glam::DVec3::new(own.x, own.y, own.z)) {
+                self.laid.entry(body.cell).or_insert(Laid { skin: own.skin, figure: None }).skin = own.skin;
+            }
+        }
+        if !self.laid.is_empty() {
+            let bodies: std::collections::HashSet<_> = chunks.bodies().map(|body| body.cell).collect();
+            self.laid.retain(|cell, _| bodies.contains(cell));
+        }
+    }
+
     /// Puts everyone standing on a raft onto the raft as it is drawn.
     ///
     /// **After `tick`, and it overrules it for riders.** A rider's place
@@ -933,25 +1011,46 @@ pub fn build_actor_mesh_into(
     };
     // Every body lying in the loaded world, in the skin and the clothes of
     // the player it was. See `player_model::append_lying` for why a body is
-    // drawn here and not in the chunk mesh; the yaw is the cell's hash, as it
-    // was there, so the cracks of `mining` still land on it.
+    // drawn here and not in the chunk mesh.
+    //
+    // **A body somebody is lying dead over is that somebody's figure**, drawn
+    // in the loop below in their own skin, in the pose their death eased into
+    // out of whatever they were doing (`player_pose`'s `Fallen`), and wearing
+    // what the body wears -- a dead player's own line has nothing on any
+    // more, it is all in the body. Once they have got up again, the body
+    // keeps that figure for as long as this client remembers it (`laid`).
+    // Only a body nobody here saw fall is the old one: on its side, turned by
+    // the cell's hash so the cracks of `mining` still land on it.
+    let dead_over = |cell: (i32, i32, i32)| {
+        players.iter().any(|p| {
+            p.posture == Posture::Fallen
+                && chunks.and_then(|chunks| body_under(chunks, p.interpolated_pos)).is_some_and(|body| body.cell == cell)
+        })
+    };
     for body in chunks.into_iter().flat_map(|chunks| chunks.bodies()) {
+        if dead_over(body.cell) {
+            continue;
+        }
         let (x, y, z) = body.cell;
         let first = vertices.len();
+        let laid = players.laid.get(&body.cell);
+        if let Some((feet, pose, rig)) = laid.and_then(|laid| laid.figure) {
+            let pose = Pose { outfit: Outfit { worn: body.worn, ..pose.outfit }, ..pose };
+            crate::logic::player_model::append_rigged(&pose, &rig, (feet - origin.as_dvec3()).as_vec3(), [1.0, 1.0, 1.0], vertices, indices);
+            let word = lit(feet + glam::DVec3::Y * 0.3);
+            for vertex in &mut vertices[first..] {
+                vertex.light = word | (vertex.light & SKIN_BITS);
+            }
+            continue;
+        }
         let ground = Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
-        // **In the skin of the player whose body it is**, while they lie dead
-        // in its column -- the body *is* them (`body_in_column`). The cell
-        // itself carries no skin, so a body nobody is dead beside any more
-        // wears the first; a skin saved with the corpse is a change to the
-        // world's file, for a body somebody walks past once.
-        let skin = players
-            .iter()
-            .find(|p| {
-                p.posture == primitive_shared::protocol::Posture::Fallen
-                    && p.interpolated_pos.x.floor() as i32 == x
-                    && p.interpolated_pos.z.floor() as i32 == z
-            })
-            .map_or(0, |p| p.skin);
+        // **In the skin of the player whose body it is**: remembered from
+        // when they lay in it, or the first skin for a body nobody here saw
+        // -- the cell itself carries none, and a skin saved with the corpse
+        // is a change to the world's file, for a body somebody walks past
+        // once. The player's own counts: their line is not among `players`,
+        // and their own body wore the first skin while they lay dead in it.
+        let skin = laid.map_or(0, |laid| laid.skin);
         crate::logic::player_model::append_lying(
             ground - origin,
             crate::logic::animal_model::carcass_yaw(x, y, z),
@@ -967,39 +1066,29 @@ pub fn build_actor_mesh_into(
     }
     for player in players.iter() {
         let first = vertices.len();
-        let word = lit(player.interpolated_pos + glam::DVec3::Y * f64::from(CHEST));
-        if player.posture == primitive_shared::protocol::Posture::Fallen {
-            // **Dead, and drawn once.** The body their death left lies in
-            // their own column a little above or below their feet
-            // (`corpse_cell` on the server), and that body *is* them -- a
-            // figure drawn beside it would be the same person lying down
-            // twice. Only a death that left nothing (an empty pack, and
-            // nothing worn) leaves the figure itself to fall where it stood.
-            let feet = player.interpolated_pos;
-            let (fx, fy, fz) = (feet.x.floor() as i32, feet.y.floor() as i32, feet.z.floor() as i32);
-            if chunks.is_some_and(|chunks| chunks.body_in_column(fx, fz, fy - 2, fy + 3)) {
-                continue;
+        let fallen = player.posture == Posture::Fallen;
+        // A body on the ground is lit where it lies, not a metre over it.
+        let word = lit(player.interpolated_pos + glam::DVec3::Y * f64::from(if fallen { 0.3 } else { CHEST }));
+        let mut pose = player.pose();
+        if fallen {
+            // **Dead, and drawn once, as themselves.** The body their death
+            // left lies in their own column (`corpse_cell` on the server) and
+            // is not drawn above (`dead_over`); this figure is it, in the
+            // clothes the body has on.
+            if let Some(body) = chunks.and_then(|chunks| body_under(chunks, player.interpolated_pos)) {
+                pose.outfit.worn = body.worn;
             }
-            crate::logic::player_model::append_lying(
-                (feet - origin.as_dvec3()).as_vec3(),
-                player.yaw,
-                &player.outfit.worn,
-                player.skin,
-                vertices,
-                indices,
-            );
-        } else {
-            crate::logic::player_model::append_rigged(
-                &player.pose(),
-                &player.rig,
-                (player.interpolated_pos - origin.as_dvec3()).as_vec3(),
-                // White: the skin is drawn as it should look, and a tint is
-                // a multiplier.
-                [1.0, 1.0, 1.0],
-                vertices,
-                indices,
-            );
         }
+        crate::logic::player_model::append_rigged(
+            &pose,
+            &player.rig,
+            (player.interpolated_pos - origin.as_dvec3()).as_vec3(),
+            // White: the skin is drawn as it should look, and a tint is
+            // a multiplier.
+            [1.0, 1.0, 1.0],
+            vertices,
+            indices,
+        );
         // Written after the figure is built rather than threaded through it:
         // the model is a table of boxes that knows nothing of the world, and
         // one light for a whole figure is what an animal gets too. The skin's
@@ -1681,21 +1770,93 @@ mod tests {
         assert!(players.aimed_at((Vec3::new(4.0, 31.0, 8.5)).as_dvec3(), Vec3::X, 10.0).is_none(), "a body can be struck");
 
         // Nothing left behind: the figure falls where it stood.
+        for _ in 0..60 {
+            players.tick(1.0 / 60.0);
+        }
         let mut chunks = crate::logic::chunk_manager::ChunkManager::new(4);
         chunks.insert(Chunk { pos: ChunkPos::new(0, 0), blocks: vec![BLOCK_AIR; CHUNK_VOLUME] });
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         build_actor_mesh_into(&players, Some(&chunks), Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
         assert!(!vertices.is_empty(), "a player who died with nothing vanished");
-        // On its side: as high as the shoulders are wide, half the living
-        // figure and under.
-        assert!(height(&vertices) < 1.8 * 0.55, "the dead player stands {} tall", height(&vertices));
+        assert!(height(&vertices) < 0.8, "the dead player stands {} tall", height(&vertices));
 
         // A body in their column a cell below the feet: that is them.
         chunks.apply_block_update(8, 29, 8, BLOCK_CORPSE);
+        for _ in 0..60 {
+            players.tick(1.0 / 60.0);
+        }
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         build_actor_mesh_into(&players, Some(&chunks), Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
         assert_eq!(vertices.len(), crate::logic::player_model::PARTS.len() * 24, "not exactly one body is drawn");
-        assert!(height(&vertices) < 1.8 * 0.55);
+        assert!(height(&vertices) < 0.8);
+    }
+
+    /// **A death is the crawl going still, in the dying player's own skin
+    /// and clothes** -- "при смерти модель резко меняется, хотя до этого
+    /// игрок ползал, текстура также меняется". The figure that crawled is the
+    /// figure that dies: no frame moves any corner of it further than a
+    /// frame of easing may, it wears the skin it crawled in and what the body
+    /// has on, and when they get up somewhere else the body they left is
+    /// still that figure, where it lay.
+    #[test]
+    fn a_player_who_dies_crawling_lies_still_as_themselves_and_their_body_stays_so() {
+        use crate::logic::player_model::{skin_layer, GARMENT_LAYER, SKIN_LAYER_SHIFT};
+        use primitive_shared::equipment::Slot;
+        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_CORPSE, BLOCK_LEATHER_TUNIC, CHUNK_VOLUME};
+        let mut chunks = crate::logic::chunk_manager::ChunkManager::new(4);
+        chunks.insert(Chunk { pos: ChunkPos::new(0, 0), blocks: vec![BLOCK_AIR; CHUNK_VOLUME] });
+        let mut tunic = Outfit::BARE;
+        tunic.worn[Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
+        let crawler = PlayerState { x: 8.5, y: 30.0, z: 8.5, posture: Posture::Crawling, skin: 3, outfit: tunic, ..state(7, 0.0) };
+        let mut players = RemotePlayers::default();
+        let draw = |players: &RemotePlayers, chunks: &crate::logic::chunk_manager::ChunkManager| {
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            build_actor_mesh_into(players, Some(chunks), Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+            vertices
+        };
+        let mut tick = 1;
+        for _ in 0..60 {
+            players.apply_snapshot(tick, &[crawler], None);
+            tick += 1;
+            players.tick(1.0 / 60.0);
+        }
+        let mut last = draw(&players, &chunks);
+        // Dead: the body in their column, wearing the tunic, and the line
+        // the server sends of them bare -- everything went into the body.
+        chunks.apply_block_update(8, 30, 8, BLOCK_CORPSE);
+        chunks.note_body_worn((8, 30, 8), tunic.worn);
+        let dead = PlayerState { posture: Posture::Fallen, outfit: Outfit::BARE, ..crawler };
+        let mut largest = 0.0f32;
+        for _ in 0..90 {
+            players.apply_snapshot(tick, &[dead], None);
+            tick += 1;
+            players.tick(1.0 / 60.0);
+            players.keep_the_dead(&chunks);
+            let now = draw(&players, &chunks);
+            assert_eq!(now.len(), last.len(), "the figure became another figure as it died");
+            for (a, b) in last.iter().zip(&now) {
+                largest = largest.max((Vec3::from(a.position) - Vec3::from(b.position)).length());
+            }
+            last = now;
+        }
+        assert!(largest < 0.12, "a corner of the dying figure jumped {largest:.2} blocks in one frame");
+        let layers: Vec<u32> = last.iter().map(|v| v.light >> SKIN_LAYER_SHIFT).collect();
+        assert!(layers.contains(&skin_layer(3)), "the dead figure is not in the skin they crawled in");
+        assert!(layers.contains(&GARMENT_LAYER), "the dead figure lost the tunic the body wears");
+        assert!(layers.iter().all(|&l| l == skin_layer(3) || l == GARMENT_LAYER), "the dead figure wears another skin");
+        // Up again, a long way off: the body is the figure that lay there.
+        let lying = last.clone();
+        let risen = PlayerState { x: 300.5, posture: Posture::Standing, outfit: Outfit::BARE, ..crawler };
+        players.apply_snapshot(tick, &[risen], None);
+        players.tick(1.0 / 60.0);
+        players.keep_the_dead(&chunks);
+        let after: Vec<ActorVertex> =
+            draw(&players, &chunks).into_iter().filter(|v| Vec3::from(v.position).x < 50.0).collect();
+        assert_eq!(after.len(), lying.len(), "the body left behind is another figure");
+        for (a, b) in lying.iter().zip(&after) {
+            assert!((Vec3::from(a.position) - Vec3::from(b.position)).length() < 1e-3, "the body moved when its player got up");
+            assert_eq!(a.light >> SKIN_LAYER_SHIFT, b.light >> SKIN_LAYER_SHIFT, "the body changed skin when its player got up");
+        }
     }
 
     /// **The local player's hand hears about the mouthful the server let

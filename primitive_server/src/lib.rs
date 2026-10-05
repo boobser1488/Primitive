@@ -4465,7 +4465,10 @@ async fn tick_loop(ctx: Arc<Context>) {
                         // down before it falls. See `Vitals::drips`.
                         let drops = state.vitals.drips(tick_duration.as_secs_f32());
                         let (x, y, z) = state.position;
-                        let drip = (drops > 0).then_some(((x, y + 0.9, z), drops));
+                        // ...from the hip of a body on its feet, and from the
+                        // body itself when it is on the ground (`chest_of`).
+                        let hip = if lying_down(&state) { f64::from(LYING_CHEST) } else { 0.9 };
+                        let drip = (drops > 0).then_some(((x, y + hip, z), drops));
                         (outcome, state.vitals.needs_report(), drip)
                     };
                     if let Some((at, drops)) = drip {
@@ -6561,6 +6564,12 @@ pub(crate) fn strike_player_aimed(
             }
             None if through > 0.0 => {
                 state.fight.hurt(now);
+                // **Thrown back by it**, away from whoever struck: see
+                // `combat::KNOCKBACK`. The struck client puts it on its own
+                // velocity (`ServerMessage::Struck::shove`).
+                if let Some(v) = logic::fight::knock_back(state.position, &aimed) {
+                    shove = v;
+                }
                 if part == Part::Head && through >= combat::DAZES_FROM {
                     state.fight.daze(now, combat::DAZED_SECONDS);
                     dazed = combat::DAZED_SECONDS;
@@ -6576,13 +6585,18 @@ pub(crate) fn strike_player_aimed(
             }
             None => {}
         }
+        // Whatever throws the body, the anticheat is told what it can
+        // carry, so the knock is not corrected as a sprint (`credit_shove`).
+        if shove != [0.0; 3] {
+            state.anticheat.credit_shove(combat::shove_carries(shove));
+        }
         // **Blood for a blow that got through, and only here.** This is the
         // one door every blow comes in by (see above), which makes it the one
         // place a spray can be sent from without a damage-over-time path ever
         // being able to send one. A blow the armour or a shield stopped
         // entirely shows nothing: it did not reach skin.
         let bled = (through > 0.0 && blocked.is_none())
-            .then(|| (chest_of(primitive_shared::geometry::narrow(state.position)), blow.drops()));
+            .then(|| (chest_of(primitive_shared::geometry::narrow(state.position), lying_down(&state)), blow.drops()));
         (state.vitals.hurt(through, cause), broke, bled, shield_wear, disarm, state.position)
     };
     // With the victim's lock let go: telling everybody near takes each of
@@ -9006,8 +9020,25 @@ pub(crate) fn broadcast_staked(ctx: &Arc<Context>, at: (f64, f64, f64)) {
 /// A burst at the eye is a burst inside the near plane of the player it came
 /// off -- half of it clipped and the rest a smear across the frame -- and a
 /// third of a metre down it arcs through the bottom of their view instead.
-fn chest_of(feet: (f32, f32, f32)) -> (f32, f32, f32) {
-    (feet.0, feet.1 + primitive_shared::geometry::EYE_HEIGHT - 0.35, feet.2)
+///
+/// **...and a body on the ground has its chest on the ground.** A player
+/// crawling or lying down was bled on from a metre and a quarter over their
+/// back -- the chest of somebody standing there -- so the drops of every blow
+/// on a downed player rained down onto the figure out of the air, which is
+/// the first half of what the owner saw: "кровь течет на части тела". From
+/// inside the body, the drops leave it and fall to the ground beside it.
+fn chest_of(feet: (f32, f32, f32), lying: bool) -> (f32, f32, f32) {
+    let up = if lying { LYING_CHEST } else { primitive_shared::geometry::EYE_HEIGHT - 0.35 };
+    (feet.0, feet.1 + up, feet.2)
+}
+
+/// How high the middle of a body on the ground is over its feet: a crawl
+/// and a lie both put the chest a hand's breadth off the ground.
+const LYING_CHEST: f32 = 0.3;
+
+/// Is this body on the ground -- downed and crawling, or in bed?
+fn lying_down(state: &players::PlayerRuntime) -> bool {
+    state.vitals.is_downed() || state.sleeping_in.is_some()
 }
 
 /// Sends one block change to everybody who has the chunk loaded, and
@@ -16319,7 +16350,13 @@ pub(crate) fn melee_attack(
         combat::person_damage(held) * strength,
         &format!("was struck down by {}", handle.username),
         blow_of(held),
-        logic::fight::Aimed { part, held, heavy: held.is_some_and(primitive_shared::arms::is_club), ..logic::fight::Aimed::from(eye) },
+        logic::fight::Aimed {
+            part,
+            held,
+            heavy: held.is_some_and(primitive_shared::arms::is_club),
+            knocks: combat::KNOCKBACK,
+            ..logic::fight::Aimed::from(eye)
+        },
     );
     // **Fly agaric on the point works on a person too**, through the body's
     // own sickness (`Vitals::envenom`) -- the same paste, the same thrust

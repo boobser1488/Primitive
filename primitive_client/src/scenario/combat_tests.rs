@@ -286,6 +286,50 @@ fn a_spear_at_the_head_dazes_and_one_at_the_shin_lames_and_both_players_see_wher
     no_corrections(&struck);
 }
 
+/// Where the last snapshot this client heard put the one other player on the
+/// field.
+fn seen_at(s: &Scenario) -> Option<DVec3> {
+    s.remote.iter().next().map(|other| other.target_pos)
+}
+
+/// **A blow that lands throws the one struck back**, away from the striker,
+/// a block or so -- on the struck player's own screen, on the server, and so
+/// on the striker's screen too -- and the anticheat corrects neither of them
+/// for it (`AntiCheat::credit_shove`). "бой выглядит странно: игроков не
+/// отталкивает". A punch and an axe.
+#[test]
+fn a_blow_that_lands_throws_the_one_struck_back_and_nobody_is_corrected() {
+    for held in [None, Some(t::BLOCK_STONE_AXE)] {
+        let mut striker = Scenario::new();
+        let mut struck = striker.join("struck");
+        let (x0, z) = FIELD;
+        striker.stand_at(feet_on(x0, z));
+        struck.stand_at(feet_on(x0 + 2, z));
+        struck.face(std::f32::consts::PI);
+        if let Some(axe) = held {
+            striker.give(axe, 1);
+            striker.select(axe);
+        }
+        striker.until_both(&mut struck, 1.0, |_, _| false);
+        let before = struck.feet();
+        striker.look_at(DVec3::new(before.x, before.y + 1.1, before.z));
+        swing(&mut striker, 2);
+        let landed = striker.until_both(&mut struck, 3.0, |_, s| !blows_taken(s).is_empty());
+        assert!(landed, "a blow at a chest in reach landed on nobody ({held:?})");
+        striker.until_both(&mut struck, 1.0, |_, _| false);
+        let after = struck.feet();
+        let thrown = after.x - before.x;
+        assert!(thrown > 0.6, "a blow with {held:?} threw the one struck {thrown:.2} blocks back");
+        assert!(thrown < 2.5, "a blow with {held:?} threw the one struck {thrown:.2} blocks");
+        assert!((after.z - before.z).abs() < 0.3, "the knock was not away from the striker");
+        // ...and the striker sees them where they were thrown.
+        let seen = seen_at(&striker).expect("the striker never saw the one struck");
+        assert!((seen.x - after.x).abs() < 0.3, "the striker sees the one struck at {seen:?}, and they are at {after:?}");
+        no_corrections(&striker);
+        no_corrections(&struck);
+    }
+}
+
 #[test]
 fn a_thrust_whose_wind_up_is_punched_is_lost() {
     let mut spearman = Scenario::new();

@@ -83,12 +83,11 @@ pub const WALKING: f32 = 4.3;
 /// did while the playback eased it the last centimetre onto a snapshot.
 pub const STANDING: f32 = 0.35;
 
-/// How long a leg is, hip to sole, in blocks: fourteen sixteenths, half
-/// the figure's height (`player_model::PARTS`).
-const LEG_BLOCKS: f32 = 0.875;
+/// How long a leg is, hip to sole, in blocks: twelve sixteenths.
+const LEG_BLOCKS: f32 = 0.75;
 
 /// ...and in model units (sixteenths), thigh and shin each half of it.
-const LEG: f32 = 14.0;
+const LEG: f32 = 12.0;
 
 /// How far a foot reaches forward of the hip and back behind it while it is
 /// on the ground, in radians of a straight leg: longer with speed, as far as
@@ -552,13 +551,11 @@ pub fn held_up(t: f32) -> f32 {
 /// other way puts them in front of it or behind.
 pub fn leg_reaching(forward: f32, down: f32) -> (f32, f32) {
     // The sole relative to the hip, as built, with the knee bent `k`: the
-    // hip at the top of the leg, the knee's pivot at the front of the leg
-    // (z -2) half way down, the sole's middle at the bottom. (y, z), -z
-    // forward.
-    const HALF: f32 = LEG * 0.5;
+    // hip at 12, the knee's pivot at the front of the leg (z -2) at 6, the
+    // sole's middle at 0. (y, z), -z forward.
     let built = |k: f32| {
         let (s, c) = k.sin_cos();
-        (-HALF - HALF * c + 2.0 * s, -2.0 + HALF * s + 2.0 * c)
+        (-6.0 - 6.0 * c + 2.0 * s, -2.0 + 6.0 * s + 2.0 * c)
     };
     let want = (-down, -forward);
     let reach = (want.0 * want.0 + want.1 * want.1).sqrt();
@@ -824,7 +821,28 @@ pub fn rig(pose: &Pose) -> Rig {
 fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
     let mut rig = Rig::default();
     match posture {
-        Posture::Standing | Posture::Fallen => standing(pose, &mut rig),
+        Posture::Standing => standing(pose, &mut rig),
+        Posture::Fallen => {
+            // **Dead where the crawl stopped, face down as it was**: the
+            // crawl's own body (`Crawling` below) gone still and slack -- one
+            // arm left where it reached, the other fallen to the side, a leg
+            // drawn up, the face turned to lie on its cheek. It was a
+            // different figure entirely (`player_model::append_lying`, on
+            // its side at a turn hashed from the cell): the crawl vanished
+            // and a stranger lay down in another skin -- "при смерти модель
+            // резко меняется, хотя до этого игрок ползал". This is the
+            // crawl's pose's own neighbour, so the death eases out of it
+            // (`DYING_SECONDS`) rather than cutting.
+            rig.incline = FRAC_PI_2;
+            rig.drop = LYING_MIDDLE - LYING_LIFT;
+            rig.shoulder[0] = [PI - 0.45, 0.4, 0.0];
+            rig.elbow[0] = 0.35;
+            rig.shoulder[1] = [0.2, 0.3, 0.0];
+            rig.elbow[1] = 0.15;
+            rig.hip[0] = [-0.05, 0.1, 0.0];
+            rig.hip[1] = [0.35, 0.15, 0.0];
+            rig.knee = [0.15, 0.7];
+        }
         Posture::Sitting => {
             // Thighs level on the seat, shins hanging: a knee at last, where
             // the one-box leg sat like a doll with its feet in the air.
@@ -918,10 +936,9 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
     rig
 }
 
-/// How far a seated figure is let down, in model units: the hip's height
-/// less half the thigh's depth, so the thighs rest on the seat the server
-/// put the feet on.
-pub const SEAT_DROP: f32 = LEG - 2.0;
+/// How far a seated figure is let down, in model units: a leg's length
+/// less its depth, so the thighs rest on the seat the server put the feet on.
+pub const SEAT_DROP: f32 = 10.0;
 
 /// **A rider's leg: astride, not on a chair.** "игрок сидит на лошади в L
 /// позе": the thigh was raised nearly level and turned out, so it ran out
@@ -962,8 +979,8 @@ pub const RIDER_LEAN_FAST: f32 = 0.18;
 /// which the server lays at the middle of the bed -- and how far it is
 /// lifted so the back of the head rests on the mattress: half the head's
 /// depth, the deepest part of the figure.
-pub const LYING_MIDDLE: f32 = LEG;
-pub const LYING_LIFT: f32 = 3.0;
+pub const LYING_MIDDLE: f32 = 12.0;
+pub const LYING_LIFT: f32 = 4.0;
 
 /// How far a swimmer's body is lifted off their feet, in model units: to
 /// the water line a floating body rides at (a block and a half over the
@@ -1008,7 +1025,7 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     // `reach` in front to the same behind at exactly the ground's speed, and
     // in the air for the rest, swung forward and lifted; the hip sits as
     // high as the planted leg lets it, and each leg is a thigh and a shin of
-    // seven reaching from the hip to its foot. So the planted foot stays where
+    // six reaching from the hip to its foot. So the planted foot stays where
     // it was put, the knee bends as the leg goes under the body, and the body
     // rides down onto each footfall -- none of it chosen separately.
     //
@@ -1209,8 +1226,18 @@ fn head(pose: &Pose, rig: &mut Rig) {
         Some(Arm::Drink(t)) => held_up(t) * 0.45,
         _ => 0.0,
     };
-    let lying = matches!(pose.posture, Posture::Lying | Posture::Fallen);
+    let lying = pose.posture == Posture::Lying;
     let face_down = matches!(pose.posture, Posture::Swimming | Posture::Crawling);
+    if pose.posture == Posture::Fallen {
+        // Face down and not looking anywhere: the head let down from the
+        // crawl's lift and turned onto its cheek, as the body goes slack.
+        let slack = match pose.from {
+            Some((_, t)) if t < 1.0 => smoothstep(t),
+            _ => 1.0,
+        };
+        rig.head = [lerp(0.55, 0.05, slack), 0.9 * slack];
+        return;
+    }
     rig.head[0] = if lying {
         // The chin a little to the chest: the back of the head on the
         // pillow, not in it.
@@ -1251,26 +1278,46 @@ pub const SHOULDERS: f32 = 0.55;
 /// sees the figure break.
 pub const FREE_LOOK: f32 = NECK + SHOULDERS;
 
-/// What a blow just taken does to the body: the struck part jerked away and
-/// back over the flinch -- a head snapped back, an arm knocked down, a leg
-/// buckling. The struck player's own view jolts the same way (`logic::arms`).
+/// What a blow just taken does to the body: **the whole of it rocks back
+/// from the blow**, and the part struck gives a little more -- a head snapped
+/// back, an arm knocked down, a knee giving.
+///
+/// **One movement of the body, not a twitch of the limb.** It was the part
+/// alone, thrown hard: an arm swung seven tenths of a radian, a knee kicked
+/// six, and a blow on the chest threw *both* arms forward together. Two
+/// people trading blows were two figures jerking their limbs where they
+/// stood, and the one struck in the chest looked like the one shoving with
+/// both hands -- the owner: "они лишь дрыгают ногами да руками, а
+/// атакующий будто толкает двумя руками". The body is moved by the blow
+/// now (`combat::KNOCKBACK`), and what the rig adds is the recoil: the
+/// trunk leaning back off the hips, the head going with it, the arms
+/// trailing, and the struck part's own share a third of what it was. The
+/// struck player's own view jolts the same way (`logic::arms`).
 fn flinch(pose: &Pose, rig: &mut Rig) {
     use primitive_shared::injury::Part;
     let Some((part, t)) = pose.flinch else { return };
-    let k = (PI * t.clamp(0.0, 1.0)).sin();
+    let t = t.clamp(0.0, 1.0);
+    // Back fast, home slower: the first fifth of the flinch is the blow.
+    let k = if t < 0.2 { smoothstep(t / 0.2) } else { 1.0 - smoothstep((t - 0.2) / 0.8) };
+    rig.lean -= RECOIL * k;
+    rig.head[0] -= 0.15 * k;
+    for side in 0..2 {
+        rig.shoulder[side][0] -= 0.12 * k;
+    }
     match part {
-        Part::Head => rig.head[0] -= 0.5 * k,
-        Part::RightArm => rig.shoulder[0][0] -= 0.7 * k,
-        Part::LeftArm => rig.shoulder[1][0] -= 0.7 * k,
-        Part::RightLeg => rig.knee[0] += 0.6 * k,
-        Part::LeftLeg => rig.knee[1] += 0.6 * k,
-        Part::Torso => {
-            rig.lean += 0.25 * k;
-            rig.shoulder[0][0] += 0.25 * k;
-            rig.shoulder[1][0] += 0.25 * k;
-        }
+        Part::Head => rig.head[0] -= 0.3 * k,
+        Part::RightArm => rig.shoulder[0][0] -= 0.25 * k,
+        Part::LeftArm => rig.shoulder[1][0] -= 0.25 * k,
+        Part::RightLeg => rig.knee[0] += 0.25 * k,
+        Part::LeftLeg => rig.knee[1] += 0.25 * k,
+        Part::Torso => rig.lean -= 0.1 * k,
     }
 }
+
+/// How far a blow rocks the trunk back off the hips at the height of the
+/// flinch, in radians: a seventh of a right angle, enough to be read from
+/// across a clearing and not so much that a figure folds.
+pub const RECOIL: f32 = 0.22;
 
 /// The main angle of a joint, for the tests and the tools that ask "how far
 /// is the arm up": a limb's forward swing at the shoulder or the hip, the
@@ -1373,6 +1420,9 @@ const WORK_RAISE_PER_SEC: f32 = 7.0;
 const LAND_SECONDS: f32 = 0.28;
 /// How long a posture takes to settle into, in seconds.
 const POSTURE_SECONDS: f32 = 0.25;
+/// ...and dying, which is slower: a body going slack, not a person sitting
+/// down. A quarter of a second from a crawl to a corpse read as a cut.
+const DYING_SECONDS: f32 = 0.7;
 /// How fast the body comes round to where the head is looking while
 /// walking, a share of the way a second: briskly, because the feet are
 /// going that way.
@@ -1581,14 +1631,19 @@ impl Animator {
         // A posture is settled into, not jumped to -- except dying, which is
         // drawn by the body it leaves.
         if self.posture != Some(drive.posture) {
+            // **Dying is eased into, from whatever the body was doing**; only
+            // coming back from it is a cut, because that is a respawn
+            // somewhere else. It was a cut both ways, and the crawl that went
+            // before a death jumped to a body on its side.
             self.from = match (self.posture, drive.posture) {
-                (Some(from), to) if from != Posture::Fallen && to != Posture::Fallen => Some((from, 0.0)),
+                (Some(from), _) if from != Posture::Fallen => Some((from, 0.0)),
                 _ => None,
             };
             self.posture = Some(drive.posture);
         }
+        let settling = if drive.posture == Posture::Fallen { DYING_SECONDS } else { POSTURE_SECONDS };
         if let Some((_, t)) = self.from.as_mut() {
-            *t += dt / POSTURE_SECONDS;
+            *t += dt / settling;
         }
         self.from = self.from.filter(|(_, t)| *t < 1.0);
 
@@ -1885,6 +1940,46 @@ mod tests {
         assert!(joint_angle(Joint::ArmRight, &pose) < 0.0 && joint_angle(Joint::ArmLeft, &pose) > 0.0);
         assert!(joint_angle(Joint::LegRight, &pose) > 0.0, "the landing leg is not reaching forward");
         let _ = joint_angle(Joint::LegLeft, &pose);
+    }
+
+    /// **A blow rocks the body back; it does not throw a limb about.** At the
+    /// height of the flinch, wherever the blow landed, the trunk leans back,
+    /// no arm comes forward -- a chest blow threw both forward, and the one
+    /// struck read as the one shoving with two hands -- and no joint is swung
+    /// as far as half a radian (an arm went seven tenths).
+    #[test]
+    fn a_blow_taken_rocks_the_body_back_and_throws_no_arm_forward() {
+        use primitive_shared::injury::Part;
+        let still = rig(&Pose::default());
+        for part in [Part::Head, Part::Torso, Part::RightArm, Part::LeftArm, Part::RightLeg, Part::LeftLeg] {
+            let struck = rig(&Pose { flinch: Some((part, 0.2)), ..Pose::default() });
+            assert!(struck.lean < still.lean - 0.15, "a blow on the {part:?} did not rock the body back");
+            for side in 0..2 {
+                assert!(
+                    struck.shoulder[side][0] <= still.shoulder[side][0] + 1e-4,
+                    "a blow on the {part:?} threw an arm forward"
+                );
+            }
+            let (a, b) = (still.values(), struck.values());
+            let thrown = a.iter().zip(&b).skip(1).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(thrown < 0.5, "a blow on the {part:?} swung a joint {thrown:.2} radians");
+        }
+    }
+
+    /// **A blow at somebody is one arm's**: the left arm stays where it was
+    /// through the whole of a swing with a fist or an axe, and the trunk turns
+    /// into it rather than leaning both shoulders at the target.
+    #[test]
+    fn a_blow_struck_at_somebody_is_struck_with_one_arm() {
+        for (held, heft) in [(BLOCK_AIR, 0.0), (BLOCK_STONE_AXE, crate::logic::hand::heft(Some(BLOCK_STONE_AXE)))] {
+            let still = rig(&Pose { outfit: holding(held), ..Pose::default() });
+            for i in 0..=20 {
+                let t = i as f32 / 20.0;
+                let swung = rig(&Pose { arm: Some(Arm::Swing(t)), heft, outfit: holding(held), ..Pose::default() });
+                let moved = (swung.shoulder[1][0] - still.shoulder[1][0]).abs().max((swung.elbow[1] - still.elbow[1]).abs());
+                assert!(moved < 1e-4, "the left arm moved {moved:.2} at {t:.2} of a blow with {held}");
+            }
+        }
     }
 
     /// Standing still is standing still, whatever the phase was left at.

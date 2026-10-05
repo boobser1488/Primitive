@@ -2938,6 +2938,7 @@ fn run(
                     // stamp has to be taken at the moment the line
                     // arrives, not at the moment it is drawn.
                     chat.set_world_time(sky.time_of_day);
+                    chat.show_stamps(settings.chat_timestamps);
                     // The sky is what the weather darkens, so it is the
                     // one thing that has to be told. Everything else --
                     // the sun on the blocks, the colour behind them, the
@@ -3187,6 +3188,9 @@ fn run(
                     menu.tick(dt);
 
                     remote_players.tick(dt);
+                    // ...and how the dead lie, while they are there to be
+                    // seen: see `RemotePlayers::keep_the_dead`.
+                    remote_players.keep_the_dead(&chunks);
                     // ...and then, if the environment asked for them, a
                     // rank of posed ones in front of the camera. After
                     // `tick` rather than before it: that is what drops
@@ -6072,6 +6076,8 @@ fn drain_network(
                 chat.note(&format!("{username} joined"), Instant::now());
                 if id != my_id {
                     println!("[chat] {username} joined");
+                    // Tab finishes the names of who is here.
+                    chat.know_name(&username);
                     remote_players.on_join(id, username);
                 }
             }
@@ -6079,6 +6085,7 @@ fn drain_network(
             // Already here when this client came: a name, and no "joined".
             ServerMessage::PlayerPresent { id, username } => {
                 if id != my_id {
+                    chat.know_name(&username);
                     remote_players.on_join(id, username);
                 }
             }
@@ -6087,6 +6094,7 @@ fn drain_network(
                 if let Some(name) = remote_players.name_of(id) {
                     println!("[chat] {name} left");
                     chat.note(&format!("{name} left"), Instant::now());
+                    chat.forget_name(name);
                 }
                 remote_players.remove(id);
             }

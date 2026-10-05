@@ -454,7 +454,7 @@ mod tests {
         // The legs, under the hips, behind it: the chest bows over them, its
         // front turned to the ground and its top open, so nothing of it is
         // drawn to the eye (`BOW`).
-        let mut legs = vertices.iter().filter(|v| v.y < FEET.y as f32 + 0.875);
+        let mut legs = vertices.iter().filter(|v| v.y < FEET.y as f32 + 0.75);
         assert!(legs.all(|v| behind(v) > 0.0), "a leg is ahead of the eye looking straight down");
     }
 
@@ -469,7 +469,7 @@ mod tests {
         // A slab under everything on the -z side of the collider's middle,
         // its top where the collider stands; grass half a block lower beyond.
         let ground = |low: DVec3, high: DVec3| {
-            let top = if low.z < FEET.z { FEET.y } else { FEET.y - 0.5 };
+            let top = if (low.z + high.z) * 0.5 < FEET.z { FEET.y } else { FEET.y - 0.5 };
             (top >= low.y && top <= high.y).then_some(top)
         };
         let mut body = OwnBody::new();
@@ -503,6 +503,25 @@ mod tests {
         let (slab, grass) = (lowest(true), lowest(false));
         assert!((slab - FEET.y as f32).abs() < 0.1, "the boot over the slab is at {slab}, the slab at {}", FEET.y);
         assert!((grass - (FEET.y as f32 - 0.5)).abs() < 0.1, "the boot over the grass is at {grass}, the grass at {}", FEET.y - 0.5);
+    }
+
+    /// **Two legs under the eye, not one box**: a sixteenth of daylight
+    /// between them (`player_model::PARTS`), so a look down finds two legs.
+    #[test]
+    fn looking_down_the_two_legs_stand_apart_with_daylight_between_them() {
+        let (_, vertices, _) = settled(Posture::Standing, Outfit::BARE, 0.0, -1.2);
+        // Facing +x: across the body is z. The shins, below the knee.
+        let shins: Vec<Vec3> = vertices.into_iter().filter(|v| v.y < FEET.y as f32 + 0.3).collect();
+        let middle = shins.iter().map(|v| v.z).sum::<f32>() / shins.len() as f32;
+        let inner = |right: bool| {
+            shins
+                .iter()
+                .filter(|v| (v.z > middle) == right)
+                .map(|v| (v.z - middle).abs())
+                .fold(f32::MAX, f32::min)
+        };
+        let gap = inner(true) + inner(false);
+        assert!(gap > 0.05, "the legs are {gap} apart under the eye: one rectangle");
     }
 
     #[test]

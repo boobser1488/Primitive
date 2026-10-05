@@ -26,6 +26,7 @@
 //! an unbindable key is better than a binding that silently does
 //! nothing, and that was already this game's rule (see `ui::keybinds`).
 
+pub mod clipboard;
 pub mod touch;
 pub mod winit_backend;
 
@@ -188,6 +189,17 @@ pub enum Key {
     /// this reason.
     Home,
     End,
+    /// The key the chat's `/` is on, on the board the labels come from.
+    ///
+    /// Appended for the reason `Home` is: a variant moved is a saved
+    /// binding that reads as another key. Bindable (`ui::keybinds`),
+    /// because "open the box with a slash already in it" is a shortcut a
+    /// player on another layout will want somewhere else.
+    Slash,
+    /// A page of the chat log at a time. Not bindable: like `Home`, they
+    /// are here because a text box wants them, not as actions.
+    PageUp,
+    PageDown,
 }
 
 /// Which mouse button, or which finger's stand-in for one.

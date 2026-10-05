@@ -3215,6 +3215,40 @@ pub(crate) mod tests {
         assert!(highest > 12.9, "a player walking at a flight of steps got no higher than {highest}, and is at {:?}", player.position);
     }
 
+    /// **A knock is a knock and not a flight**: the shove a blow hands the
+    /// body (`combat::KNOCKBACK`, and a boar's on a shield) carries it a
+    /// block or so, never as far as the server credits the anticheat for
+    /// (`combat::shove_carries`) -- past that, every fighter knocked back
+    /// while running would be corrected for speed. Standing, and running into
+    /// it the way it comes in a fight.
+    #[test]
+    fn a_knock_back_carries_no_further_than_the_server_credits() {
+        use primitive_shared::combat;
+        let boar = 6.0;
+        for (shove, name) in [
+            (Vec3::new(combat::KNOCKBACK, combat::KNOCKBACK_LIFT, 0.0), "a blow"),
+            (Vec3::new(boar, boar * 0.35, 0.0), "a boar's charge"),
+        ] {
+            let chunks = floor_world();
+            let mut player = Player::new((Vec3::new(0.5, 10.0, 0.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
+            for _ in 0..30 {
+                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
+            }
+            let start = player.position;
+            player.velocity += shove;
+            for _ in 0..180 {
+                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
+            }
+            let carried = (player.position - start).with_y(0.0).length() as f32;
+            let credited = combat::shove_carries(shove.to_array());
+            assert!(carried > 0.6, "{name} moved the body only {carried:.2} blocks");
+            assert!(
+                carried + 0.25 < credited,
+                "{name} carried the body {carried:.2} blocks and the server credits {credited:.2}"
+            );
+        }
+    }
+
     /// A stone floor with one step of `kind` facing `facing` on it at
     /// (8, 10, 8), and nothing under it or behind it.
     fn floor_with_a_step(kind: primitive_shared::types::BlockId, facing: primitive_shared::types::Facing) -> ChunkManager {

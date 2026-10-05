@@ -50,6 +50,14 @@ pub struct ClientSettings {
     /// with the body.
     #[serde(default = "default_first_person_body")]
     pub first_person_body: bool,
+    /// **The world's clock in front of every open chat line.** Off by
+    /// default: it was always on, and a column of `14:05` down the left
+    /// of every line is five characters of each row spent on a question
+    /// -- "was that before dark?" -- that is asked of a conversation now
+    /// and then, not of every sentence in it. A switch, because on a busy
+    /// server it is exactly the question. See `chat::Chat::show_stamps`.
+    #[serde(default)]
+    pub chat_timestamps: bool,
     pub vsync: bool,
     pub fov_degrees: f32,
     pub render_distance_chunks: i32,
@@ -1667,6 +1675,7 @@ impl Default for ClientSettings {
             fullscreen: false,
             detailed_numbers: false,
             first_person_body: default_first_person_body(),
+            chat_timestamps: false,
             vsync: true,
             fov_degrees: 70.0,
             render_distance_chunks: 6,
