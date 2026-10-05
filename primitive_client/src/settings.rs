@@ -2239,10 +2239,19 @@ impl Preset {
             // `lod_distance_chunks: 0` is the simplification off, which is
             // the one step here that costs triangles rather than pixels --
             // see `engine::lod_bands_repro` for where they are.
+            //
+            // **Not every row at its top.** Two of them cost more than the
+            // eye gets back, measured on a GTX 1050 Ti in the leaves pass
+            // (`engine::lod`, the 2026-10-03 rounds): MSAA 8 against 4 is
+            // 0.4 ms for edges a 4x resolve already smooths, and relief past
+            // four chunks is 0.8 ms for fine relief nobody makes out that far.
+            // The owner left the call to us ("сейчас есть настройки, которые
+            // не особо влияют на графику, но на ультра выкручены в максимум").
+            // Shadows stay: they are 1.6 ms and the whole of the light.
             Preset::Ultra => Graphics {
                 render_distance_chunks: MAX_RENDER_DISTANCE,
                 resolution_scale: Some(1.0),
-                msaa: 8,
+                msaa: 4,
                 anisotropy: 16,
                 shadows: Mode::Soft,
                 shadow_distance: 192.0,
@@ -2260,7 +2269,7 @@ impl Preset {
                 lod_quality: Lod::Fine,
                 cloudiness: 0.45,
                 transparent_leaves_chunks: crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE,
-                relief_chunks: 8,
+                relief_chunks: 4,
                 grass_density: Density::Lush,
                 wind_sway: Sway::Full,
                 curvature: crate::engine::curvature::Curvature::AsIs,
