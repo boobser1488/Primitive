@@ -535,6 +535,23 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "furniture/willow/door_item.png",
     "plants/willow/leaf_litter.png",
     "plants/willow/leaf_handful.png",
+    // **Every lode drawn in its own rock** (`lode::Host`), in
+    // `LODES_IN_ROCK` order, and the gossan's green-stained face after them
+    // (`lode_picture`). Before the sealed jugs, whose index is counted back
+    // from the interface's run, so nothing counted from either end moves.
+    "metal/coal_ore_limestone.png",
+    "metal/coal_ore_sandstone.png",
+    "metal/coal_ore_shale.png",
+    "metal/copper_ore_granite.png",
+    "metal/copper_ore_limestone.png",
+    "metal/copper_ore_volcanic.png",
+    "metal/tin_ore_granite.png",
+    "metal/iron_ore_granite.png",
+    "metal/iron_ore_limestone.png",
+    "metal/iron_ore_sandstone.png",
+    "metal/iron_ore_shale.png",
+    "metal/iron_ore_volcanic.png",
+    "rocks/gossan_green.png",
     // The sealed jugs' icons, by seal, the clay jug's three and then the
     // shell's (`sealed_icon`). Before the turf's edge, whose index is counted
     // back from the interface's run and so does not move.
@@ -788,6 +805,53 @@ pub fn extra_in_wood(wood: usize, piece: WoodPiece) -> Option<usize> {
     (1..primitive_shared::wood::WOODS.len())
         .contains(&wood)
         .then(|| EXTRA_FURNITURE + 4 + (wood - 1) * WOOD_PIECES + piece as usize)
+}
+
+/// **The lodes drawn in a rock of their own**, in `EXTRA_TEXTURES` order:
+/// each ore in each family its rock is drawn for, the plain stone left out
+/// (that one is the ore's own picture in `blocks.toml`). Exactly the pairs
+/// `lode::fits` allows, and a test holds the two together -- a pair missing
+/// here is a granite lode drawn in grey stone, a pair too many a layer for a
+/// lode no world can hold.
+pub const LODES_IN_ROCK: [(BlockId, primitive_shared::lode::Host); 12] = {
+    use primitive_shared::lode::Host::*;
+    use primitive_shared::types::{BLOCK_COAL_ORE as COAL, BLOCK_COPPER_ORE as COPPER, BLOCK_IRON_ORE as IRON, BLOCK_TIN_ORE as TIN};
+    [
+        (COAL, Limestone),
+        (COAL, Sandstone),
+        (COAL, Shale),
+        (COPPER, Granite),
+        (COPPER, Limestone),
+        (COPPER, Volcanic),
+        (TIN, Granite),
+        (IRON, Granite),
+        (IRON, Limestone),
+        (IRON, Sandstone),
+        (IRON, Shale),
+        (IRON, Volcanic),
+    ]
+};
+
+/// The first of the lodes' run in `EXTRA_TEXTURES`, and the green gossan
+/// straight after it. Counted back from the sealed jugs.
+pub const EXTRA_LODES: usize = EXTRA_SEALED - LODES_IN_ROCK.len() - 1;
+pub const EXTRA_GOSSAN_GREEN: usize = EXTRA_SEALED - 1;
+
+/// **The picture a block's faces wear when its variant names it** -- a lode
+/// in its rock, a gossan with copper's green on it -- as an index into
+/// `EXTRA_TEXTURES`, or `None` for the kind's own picture. One function both
+/// face tables ask, so the mesher, the cracks and the held block agree.
+fn lode_picture(block_id: BlockId) -> Option<usize> {
+    use primitive_shared::{lode, types};
+    let kind = types::block_kind(block_id);
+    if kind == types::BLOCK_GOSSAN {
+        return (block_id & lode::GOSSAN_GREEN != 0).then_some(EXTRA_GOSSAN_GREEN);
+    }
+    if !lode::is_ore(kind) {
+        return None;
+    }
+    let host = lode::host(block_id);
+    LODES_IN_ROCK.iter().position(|&(ore, h)| ore == kind && h == host).map(|i| EXTRA_LODES + i)
 }
 
 /// The first of the six sealed-jug icons in `EXTRA_TEXTURES`: wax, resin and
@@ -1119,6 +1183,10 @@ impl FaceLayers {
             if let Some(&layer) = self.extra.get(EXTRA_MOWN_TURF) {
                 return layer;
             }
+        }
+        // A lode in its rock, a gossan with copper on it (`lode_picture`).
+        if let Some(&layer) = lode_picture(block_id).and_then(|index| self.extra.get(index)) {
+            return layer;
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id || face >= FACES {
@@ -2598,6 +2666,12 @@ impl TextureManager {
         // Mown turf's stubble, as `FaceLayers::layer_for_face` has it.
         if face == 0 && primitive_shared::garden::is_mown(block_id) {
             if let Some(&layer) = self.extra_layers.get(EXTRA_MOWN_TURF) {
+                return layer;
+            }
+        }
+        // A lode in its rock, as `FaceLayers::layer_for_face` has it.
+        if let Some(index) = lode_picture(block_id) {
+            if let Some(&layer) = self.extra_layers.get(index) {
                 return layer;
             }
         }
@@ -4085,6 +4159,41 @@ mod tests {
             "the derived sheet's layers are not the drying rack's: a fixture that says
              they are cannot see the collision it exists to catch"
         );
+    }
+
+    /// **Every lode is drawn in its rock, and only the lodes a world holds**:
+    /// the run is exactly the pairs `lode::fits` allows outside plain stone,
+    /// each at the file named for it, and the green gossan after them.
+    #[test]
+    fn every_lode_a_world_can_hold_wears_the_picture_of_its_own_rock() {
+        use primitive_shared::lode::{fits, lode_in, Host, ORES};
+        use primitive_shared::types::block_name;
+        let wanted: Vec<_> = ORES
+            .iter()
+            .flat_map(|&ore| Host::ALL.iter().filter(move |&&h| h != Host::Stone && fits(ore, h)).map(move |&h| (ore, h)))
+            .collect();
+        assert_eq!(LODES_IN_ROCK.to_vec(), wanted, "the lodes' pictures and `lode::fits` disagree");
+        for (i, (ore, host)) in LODES_IN_ROCK.iter().enumerate() {
+            let family = format!("{host:?}").to_lowercase();
+            assert_eq!(EXTRA_TEXTURES[EXTRA_LODES + i], format!("metal/{}_{family}.png", block_name(*ore)));
+            let rock = match host {
+                Host::Granite => primitive_shared::types::BLOCK_GRANITE,
+                Host::Limestone => primitive_shared::types::BLOCK_LIMESTONE,
+                Host::Sandstone => primitive_shared::types::BLOCK_SANDSTONE,
+                Host::Shale => primitive_shared::types::BLOCK_SHALE,
+                Host::Volcanic => primitive_shared::types::BLOCK_ANDESITE,
+                Host::Stone => unreachable!(),
+            };
+            let lode = lode_in(*ore, rock).expect("a lode the run draws");
+            assert_eq!(lode_picture(lode), Some(EXTRA_LODES + i), "{} in {family} wears another picture", block_name(*ore));
+            assert_eq!(lode_picture(*ore), None, "a lode in plain stone left its own picture");
+        }
+        assert_eq!(EXTRA_TEXTURES[EXTRA_GOSSAN_GREEN], "rocks/gossan_green.png");
+        assert_eq!(
+            lode_picture(primitive_shared::types::BLOCK_GOSSAN | primitive_shared::lode::GOSSAN_GREEN),
+            Some(EXTRA_GOSSAN_GREEN)
+        );
+        assert_eq!(lode_picture(primitive_shared::types::BLOCK_GOSSAN), None);
     }
 
     #[test]

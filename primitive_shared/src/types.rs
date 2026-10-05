@@ -1129,6 +1129,22 @@ pub const BLOCK_STEEL_INGOT: BlockId = 242;
 /// ground cover in `worldgen`.
 pub const BLOCK_STREAM_TIN: BlockId = 243;
 
+/// **Gossan: the rusty cap a metal lode leaves at the top of the rock.**
+/// The sulphides of a lode rot in the rain to iron rust and run out, and
+/// what is left over the body is a cellular, ochre crust -- the sign every
+/// prospector who ever lived walked the hills looking for. Laid only on a
+/// planet, only over a copper, tin or iron lode within `lode::SIGN_REACH`
+/// of the top of the rock; green-stained over copper (`lode::GOSSAN_GREEN`).
+/// A rock to build with once it is dug, and a reason to dig before that.
+pub const BLOCK_GOSSAN: BlockId = 966;
+
+/// **Malachite: a green lump of copper ore lying on the ground** over a
+/// copper lode, and on the banks below copper hills. Picked up by hand, and
+/// what comes up is copper ore -- one at a time, a crucible's worth after a
+/// long look, and a mark on the map where the pick will find more. See
+/// `lode::float_of` and the ground cover in `worldgen`.
+pub const BLOCK_MALACHITE: BlockId = 967;
+
 // ---- wild bees ----
 //
 // Three ids at 248..=250, handed to this work for the reason the gap at 240
@@ -5401,6 +5417,9 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_SLAG, "slag"),
     (BLOCK_STEEL_INGOT, "steel_ingot"),
     (BLOCK_STREAM_TIN, "stream_tin"),
+    // The prospector's signs. See `lode`.
+    (BLOCK_GOSSAN, "gossan"),
+    (BLOCK_MALACHITE, "malachite"),
     // Wild bees. See `bees`.
     (BLOCK_WILD_HIVE, "wild_hive"),
     (BLOCK_HONEY, "honey"),
@@ -6225,6 +6244,8 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     BLOCK_SANDSTONE,
     BLOCK_LIMESTONE,
     BLOCK_GRANITE,
+    // Gossan goes back as the rock it is, for whoever wants a rust-red wall.
+    BLOCK_GOSSAN,
     // A reef's two stones go back the way limestone does -- they are
     // limestone, in colour. The corals that grow as sprites and the kelp
     // are not here: they are water with something in it (`BLOCK_KELP`),
@@ -9625,8 +9646,9 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         // struck off lies.
         // ...and a pebble of stream tin, which is a pebble.
         // ...and a starfish, which lies on the bed as the shell does.
+        // ...and a lump of malachite, which lies where the stream tin does.
         BLOCK_STICK | BLOCK_PEBBLE | BLOCK_FLINT | BLOCK_FLINT_FLAKE | BLOCK_ASH | BLOCK_NATIVE_COPPER
-        | BLOCK_SHELL | BLOCK_STREAM_TIN | BLOCK_STARFISH => full_floor,
+        | BLOCK_SHELL | BLOCK_STREAM_TIN | BLOCK_MALACHITE | BLOCK_STARFISH => full_floor,
         // ...and anything a hand sets down, on any flat top at its real
         // height (`set_down_drop`): a lip, a slab, a step's tread. Never the
         // top of a fence post, a lattice or a riser, which is no top at all.
@@ -10004,6 +10026,15 @@ pub fn is_known_block(id: BlockId) -> bool {
             return false;
         }
         return is_known_block(id & !WOOD_MASK);
+    }
+    // **A lode carries the rock it lies in** (`lode::Host`), six of the
+    // field's eight codes, and a gossan its green stain. Before the moss,
+    // which neither ever wears.
+    if crate::lode::is_ore(kind) {
+        return crate::lode::is_valid_lode(id);
+    }
+    if kind == BLOCK_GOSSAN {
+        return id & VARIANT_MASK & !crate::lode::GOSSAN_GREEN == 0;
     }
     // **Moss is the third bit on a trunk or a stone** (`ground::MOSSY`), and
     // asked first: under it a log is still its axis and a rock still has no
@@ -11298,6 +11329,9 @@ mod mining_tests {
                 // pick's work like the rock it was smelted out of. See
                 // `BLOCK_SLAG`.
                 "slag",
+                // ...and the rusty cap over a lode, a rotten rock but a rock:
+                // a pick's work. See `BLOCK_GOSSAN`.
+                "gossan",
                 // ...and the floor of the world, which needs bronze.
                 "basalt",
                 // ...and the thick piece of an experimental tree, which is

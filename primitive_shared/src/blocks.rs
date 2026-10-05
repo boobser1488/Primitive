@@ -9912,6 +9912,75 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: true,
         propped: false,
     },
+    // ---- the prospector's signs (`lode`) ----
+    //
+    // Gossan is a rotten rock: the sulphide that held it together has
+    // weathered out, so it breaks a good deal faster than the sound rock
+    // under it -- which is also why it is found where the hill wore down to
+    // it. Still a rock: a flint pick, as limestone asks.
+    BlockDef {
+        id: BLOCK_GOSSAN,
+        name: "gossan",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: Some(3.0),
+        felled: None,
+        needs: Tier::Flint,
+        work: Work::Stone,
+        tool: None,
+        // One gossan, stained or not: the green is the lode's, and the lode
+        // stays in the hill.
+        drop: Some(BLOCK_GOSSAN),
+        leaves_behind: None,
+        weight: 2.0,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: true,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    // Malachite lying on the ground: stream tin's terms exactly -- lies like
+    // a pebble, comes up as the ore, and nothing a player carries is a lump
+    // of it to put back down.
+    BlockDef {
+        id: BLOCK_MALACHITE,
+        name: "malachite",
+        shape: Shape::Flat,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 0,
+        emission: 0,
+        hardness: Some(0.3),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_COPPER_ORE),
+        leaves_behind: None,
+        weight: 0.5,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: true,
+        propped: false,
+    },
     // ---- wild bees ----
     //
     // See `types::BLOCK_WILD_HIVE` and `bees`.

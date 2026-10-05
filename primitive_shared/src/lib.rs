@@ -82,6 +82,7 @@ pub mod injury;
 pub mod inventory;
 pub mod ladder;
 pub mod lean_to;
+pub mod lode;
 pub mod lighting;
 pub mod lightning;
 pub mod load;

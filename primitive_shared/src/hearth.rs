@@ -1744,6 +1744,19 @@ mod tests {
         assert_eq!(steak, Kind::Campfire.cook_seconds());
     }
 
+    /// **Float is ore in the hand**: three lumps of malachite picked off a
+    /// hillside are three copper ore, and a crucible of them is an ingot --
+    /// the small smelt a prospector makes before the lode is opened.
+    #[test]
+    fn three_lumps_of_malachite_off_the_ground_smelt_to_a_copper_ingot() {
+        use crate::types::{BLOCK_COPPER_INGOT, BLOCK_MALACHITE, BLOCK_MOULD, BLOCK_VESSEL};
+        let ore = crate::blocks::definition(BLOCK_MALACHITE).drop.expect("malachite comes up as something");
+        let mut smelt = loaded(&[(0, ore, 3), (1, BLOCK_COAL, 2), (2, BLOCK_VESSEL, 1), (3, BLOCK_MOULD, 1)]);
+        let (_, recipe) = next_recipe(Kind::Campfire, &smelt).expect("malachite does not smelt");
+        assert!(complete(&mut smelt, recipe));
+        assert_eq!(smelt.count_within(OUTPUT_SLOTS, BLOCK_COPPER_INGOT), 1);
+    }
+
     #[test]
     fn a_smelt_leaves_its_slag_in_the_tray_and_a_melt_leaves_none() {
         use crate::types::{BLOCK_COPPER_INGOT, BLOCK_COPPER_ORE, BLOCK_MOULD, BLOCK_NATIVE_COPPER, BLOCK_SLAG, BLOCK_VESSEL};

@@ -217,6 +217,13 @@ pub fn digs_in_slices(id: BlockId) -> bool {
     if crate::ground::is_soil(kind) {
         return true;
     }
+    // **A lode in a named rock comes away whole** (`lode::Host`): its rock is
+    // in the field a bite would write its face into, and the first slice
+    // would turn a pink granite lode into a grey one under the pick. Only a
+    // whole one -- a bitten id has the flag, and its field is a face.
+    if id & DUG == 0 && crate::lode::is_ore(kind) && crate::lode::host(id) != crate::lode::Host::Stone {
+        return false;
+    }
     if matches!(
         kind,
         // Clay, for the bank a potter cuts into. (The turf is not here: its

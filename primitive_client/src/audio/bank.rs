@@ -195,7 +195,8 @@ impl Material {
 
         // ---- named exceptions, in the order they have to be asked ----
         // Rock that is named after a metal.
-        if name.ends_with("_ore") || name == "native_copper" {
+        // ...and the lump of malachite lying over a lode, which is ore.
+        if name.ends_with("_ore") || name == "native_copper" || name == "malachite" {
             return Material::Stone;
         }
         // Anything smelted, forged, or worn as plate.
@@ -1622,7 +1623,7 @@ mod tests {
             "stone", "glowstone", "sandstone", "limestone", "granite", "basalt", "shale", "chalk", "dolomite",
             "marble", "quartzite", "gneiss", "diorite", "gabbro", "andesite", "tuff", "rusty_stone", "lodestone",
             "sandstone_bricks", "mason_block", "cobblestone_stairs", "dry_stone_wall", "stalagmite", "stalactite",
-            "whetstone", "honing_stone", "slag", "stream_tin", "native_copper", "quicklime", "brain_coral",
+            "whetstone", "honing_stone", "slag", "stream_tin", "native_copper", "malachite", "gossan", "quicklime", "brain_coral",
             "fire_coral", "mussel_bed", "mussel_rock", "water_compass", "set_down",
         ];
         let mut wrong = Vec::new();

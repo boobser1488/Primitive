@@ -1280,21 +1280,37 @@ impl WorldGen {
                     if near.height < near.water || self.is_cave(origin_x + nx, near.height, origin_z + nz) {
                         continue;
                     }
-                    for step in 0..OUTCROP_DEPTH {
-                        let y = near.height - step;
-                        if y <= 1 {
-                            break;
+                    // The cells of the lens, top down, as far as there is
+                    // ground: a lens written into a cave the carver opened
+                    // under the face would be ore floating in a black room.
+                    let cells: Vec<usize> = (0..OUTCROP_DEPTH)
+                        .map(|step| near.height - step)
+                        .take_while(|&y| y > 1)
+                        .map(|y| super::Chunk::index(nx as usize, y as usize, nz as usize))
+                        .take_while(|&index| {
+                            blocks[index] != crate::types::BLOCK_AIR && !crate::types::is_liquid(blocks[index])
+                        })
+                        .collect();
+                    if self.scale != super::Scale::Planet {
+                        for index in cells {
+                            blocks[index] = crate::types::BLOCK_COPPER_ORE;
                         }
-                        let index = super::Chunk::index(nx as usize, y as usize, nz as usize);
-                        // Only into ground that is there: a lens written
-                        // into a cave the carver opened under the face
-                        // would be ore floating in a black room.
-                        if blocks[index] == crate::types::BLOCK_AIR
-                            || crate::types::is_liquid(blocks[index])
-                        {
-                            break;
+                        continue;
+                    }
+                    // **On a planet the lens is drawn in its rock**
+                    // (`lode::lode_in`), and the cells copper will not lie in
+                    // -- the turf over it, a sandstone -- are the green gossan
+                    // instead: still the stain on the slope this tell is, and
+                    // never copper in the turf. A lens with no rock under it
+                    // that holds copper is no lens at all, so a stain is
+                    // always over copper (`lode_tests`).
+                    let lodes: Vec<Option<crate::types::BlockId>> =
+                        cells.iter().map(|&index| crate::lode::lode_in(crate::types::BLOCK_COPPER_ORE, blocks[index])).collect();
+                    if lodes.iter().any(Option::is_some) {
+                        let stain = crate::lode::gossan_over(crate::types::BLOCK_COPPER_ORE);
+                        for (index, lode) in cells.into_iter().zip(lodes) {
+                            blocks[index] = lode.unwrap_or(stain);
                         }
-                        blocks[index] = crate::types::BLOCK_COPPER_ORE;
                     }
                 }
             }

@@ -208,10 +208,14 @@ gravel = "terrain/gravel.png"
 # ---- ore and metal ----
 #
 # The four ores are the same picture on every face: a vein has no up, and
-# in any case what you see of one is a face in a wall of stone. Each is
-# the stone texture with nodules of its own colour stamped into it, which
-# is what makes them readable as ore *at a distance* -- the eye picks out
-# a speckle against known rock much faster than it picks out a new grey.
+# in any case what you see of one is a face in a wall of stone. Each is a
+# rock's own picture with the mineral grown through it as it grows in a
+# real wall -- coal a seam that runs on into the next block, copper green
+# along a crack, tin black crystals in a milky quartz vein, iron red masses
+# in a rusted halo -- so each reads as *its* ore at a glance and none of
+# them as a grey square. These are the plain stone's; the same lode in
+# granite, limestone, sandstone, shale and lava is drawn in that rock
+# (`lode::Host`, `texture::lode_picture`) by `tools/draw_lodes.py`.
 coal_ore = "metal/coal_ore.png"
 copper_ore = "metal/copper_ore.png"
 tin_ore = "metal/tin_ore.png"
@@ -957,6 +961,12 @@ whetstone = "tools/whetstone.png"
 slag = "metal/slag.png"
 steel_ingot = "metal/steel_ingot.png"
 stream_tin = "metal/stream_tin.png"
+# The prospector's signs (`lode`): the rusty cap over a lode, and a lump of
+# its green lying on the ground. The cap's green-stained face and every lode
+# drawn in its own rock are in `EXTRA_TEXTURES` (`texture::lode_picture`),
+# since they are a variant of a kind and not a kind.
+gossan = "rocks/gossan.png"
+malachite = "metal/malachite.png"
 
 # ---- wild bees ----
 #
