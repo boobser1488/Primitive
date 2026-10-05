@@ -291,6 +291,9 @@ pub struct Soundscape {
     /// next drip under shelter.
     rain_left: f32,
     drip_left: f32,
+    /// Seconds until the next drop of the rain's own patter round the
+    /// feet. See [`patter_heard`].
+    patter_left: f32,
     /// Which bed the last piece of rain was, so walking under a roof hands
     /// over at once rather than a whole piece later.
     rain_shelter: Shelter,
@@ -431,6 +434,7 @@ impl Soundscape {
             fire_left: 0.0,
             rain_left: 0.0,
             drip_left: 0.0,
+            patter_left: 0.0,
             rain_shelter: Shelter::Open,
             wind_left: 0.0,
             winds: Winds::default(),
@@ -914,6 +918,20 @@ impl Soundscape {
                 self.drip(audio, rainfall.gain * 0.45);
             }
         }
+        // **The patter: drops landing round the feet, a few a second.**
+        // With the bed turned down and its hiss taken off, what says
+        // "rain" up close is single drops on the ground -- the owner's
+        // "quieter, less noisy, more drops". A few a second and soft, not
+        // the few dozen a second the rain once was: that many is a click
+        // at every drop, this many is drops.
+        let patter = patter_heard(self.shelter);
+        if patter > 0.0 {
+            self.patter_left -= frame.dt;
+            if self.patter_left <= 0.0 {
+                self.patter_left = self.rng.range(PATTER_EVERY.0, PATTER_EVERY.1) / (rainfall.drips * patter).max(0.05);
+                self.patter(audio, rainfall.gain * PATTER_GAIN);
+            }
+        }
 
         // ---- thunder ----
         //
@@ -1287,6 +1305,22 @@ impl Soundscape {
         audio.play_at(Sfx::RainTick, at, 0.18 + 0.22 * loud, self.rng.range(0.85, 1.25));
     }
 
+    /// One drop of rain landing near the feet: low, close, and smaller
+    /// than a drop off an eave -- higher, because a drop's size is its
+    /// pitch (`recorded`, the drips).
+    fn patter(&mut self, audio: &Audio, gain: f32) {
+        let angle = self.rng.range(0.0, std::f32::consts::TAU);
+        let distance = self.rng.range(1.0, 3.5);
+        let at = self.ear
+            + glam::DVec3::new(
+                f64::from(angle.cos() * distance),
+                f64::from(self.rng.range(-1.6, -0.6)),
+                f64::from(angle.sin() * distance),
+            );
+        let pitch = self.rng.range(1.15, 1.6);
+        audio.play_at(Sfx::RainTick, at, gain, pitch);
+    }
+
     /// One drop off something over the player's head, a step or three
     /// away -- the rain's leaves, a wet cave's ceiling. Placed, because a
     /// drop is a thing that happens somewhere.
@@ -1622,11 +1656,18 @@ struct Rainfall {
 /// This used to answer drops a second and a gain per drop, when the rain
 /// was drops. The bed has no drops to count, so what the squall now moves
 /// is the loudness of the band and how often the eaves drip.
+///
+/// **About half what it was.** At `0.45 + 0.4 x intensity` an open-sky
+/// shower rendered at -22.5 dBFS, a storm at -20.4 -- twenty-five dB over
+/// a footstep on grass, so that a drizzle drowned the player's own feet.
+/// The owner's word was "too loud and too noisy"; the measurement is
+/// `measure_the_rain_as_heard`, and the ceiling it is now held to is
+/// `open_rain_is_a_murmur_with_drops_in_it_and_a_roof_is_where_it_drums`.
 fn raining(intensity: f32, wind: f32) -> Rainfall {
     let wind = wind.clamp(0.0, 1.0);
     let squall = 0.65 + 0.5 * wind;
     Rainfall {
-        gain: (0.45 + 0.4 * intensity.clamp(0.0, 1.0)) * squall,
+        gain: (0.26 + 0.24 * intensity.clamp(0.0, 1.0)) * squall,
         drips: (0.6 + 1.4 * intensity.clamp(0.0, 1.0)) * squall,
     }
 }
@@ -1704,12 +1745,31 @@ fn canopy_over(chunks: &ChunkManager, position: Vec3) -> bool {
 /// says "outside". What a roof leaves is the patter on it and a dull
 /// rush, and the odd heavy drop off the edge -- which is only noticed
 /// because the bed has gone quiet enough to notice one.
+///
+/// **The rain is loudest where it lands on something over you.** Under
+/// open sky it is a murmur off a distance with drops near the feet; under
+/// leaves it is the leaves; under a roof it is the roof, at the bed's
+/// full level -- the other way round from how it was, when the open sky
+/// was the loudest place to stand and the roof three quarters of it.
+/// What a player listens to in rain is the thing they are under.
 fn rain_heard(shelter: Shelter) -> Option<(Sfx, f32, f32)> {
     match shelter {
-        Shelter::Open => Some((Sfx::Rain, 1.0, 0.0)),
-        Shelter::Canopy => Some((Sfx::Rain, 0.8, 1.0)),
-        Shelter::Roofed => Some((Sfx::RainSheltered, 0.75, 0.5)),
+        Shelter::Open => Some((Sfx::Rain, 0.85, 0.0)),
+        Shelter::Canopy => Some((Sfx::Rain, 1.0, 1.4)),
+        Shelter::Roofed => Some((Sfx::RainSheltered, 1.0, 0.5)),
         Shelter::Enclosed => None,
+    }
+}
+
+/// How much of the rain's patter round the feet a shelter hears: all of
+/// it under open sky, some under leaves (the canopy catches most of the
+/// drops and lets them fall as drips, [`rain_heard`]), none under a roof,
+/// whose bed already *is* the patter on it.
+fn patter_heard(shelter: Shelter) -> f32 {
+    match shelter {
+        Shelter::Open => 1.0,
+        Shelter::Canopy => 0.4,
+        Shelter::Roofed | Shelter::Enclosed => 0.0,
     }
 }
 
@@ -2968,6 +3028,15 @@ const DRIP_GAP: (f32, f32) = (1.6, 7.0);
 /// of one (see [`raining`]): the rain's and the shower's after it.
 const DRIP_EVERY: (f32, f32) = (1.2, 4.0);
 
+/// Seconds between drops of the patter round the feet, at a drip rate of
+/// one: about three a second in a storm with wind in it, one in a light
+/// shower. See [`Soundscape::patter`].
+const PATTER_EVERY: (f32, f32) = (0.15, 0.9);
+
+/// How loud a drop of the patter is against the rain's own gain: soft,
+/// because it is close and there are several a second.
+const PATTER_GAIN: f32 = 0.5;
+
 /// ...and off a cave's ceiling, where there is water in the cave.
 const CAVE_DRIP_EVERY: (f32, f32) = (4.0, 12.0);
 
@@ -3516,7 +3585,9 @@ mod tests {
         assert_eq!(open, Sfx::Rain);
         assert_eq!(canopy, Sfx::Rain);
         assert_eq!(roof, Sfx::RainSheltered, "a roof plays the open-sky rain turned down");
-        assert!(roof_gain < open_gain);
+        // A roof drums: the rain is loudest where it lands on something
+        // over the player (see `rain_heard`).
+        assert!(roof_gain > open_gain);
         assert_eq!(open_drips, 0.0, "the open sky drips off nothing");
         assert!(roof_drips > 0.0 && canopy_drips > 0.0);
         assert!(rain_heard(Shelter::Enclosed).is_none(), "rain is heard at the bottom of a mine");
@@ -4539,5 +4610,119 @@ mod tests {
             sprint > creep * 3.5,
             "a sprint is {sprint:.2} against a creep's {creep:.2}, which nobody would hear as an effort"
         );
+    }
+
+    /// The rain exactly as the soundscape lays it -- the real `ambience`
+    /// run frame by frame, every rain sound it asked for mixed from the
+    /// real recordings at the gain it asked for -- under `shelter`, for
+    /// `seconds`. Mono, before the master volume, pitch taken as played
+    /// at 1.0 (the jitter is a few per cent). Returns the buffer.
+    fn rain_as_heard(weather: Weather, shelter: Shelter, seconds: f32) -> Vec<f32> {
+        use crate::audio::scene::clips;
+        const RATE: u32 = 44_100;
+        let chunks = flat_world(8);
+        let player = crate::logic::physics::Player::new(glam::DVec3::new(4.5, 8.0, 4.5), 4.0);
+        let camera = Camera::new(glam::DVec3::new(4.5, 9.6, 4.5), 1.0);
+        let sky = Sky::new(0.5, 600.0);
+        let audio = Audio::silent();
+        let mut scape = Soundscape::new();
+        let banks: Vec<(Sfx, Vec<std::sync::Arc<crate::audio::clip::Clip>>)> =
+            [Sfx::Rain, Sfx::RainSheltered, Sfx::RainTick].into_iter().map(|sfx| (sfx, clips(sfx, RATE))).collect();
+        let mut turn = [0usize; 3];
+        let mut out = vec![0.0f32; (seconds * RATE as f32) as usize];
+        let dt = 1.0 / 60.0;
+        let mut t = 0.0f32;
+        while t < seconds {
+            scape.shelter = shelter;
+            let frame = Frame {
+                dt,
+                player: &player,
+                camera: &camera,
+                chunks: &chunks,
+                sky: &sky,
+                weather,
+                health_fraction: 1.0,
+                in_world: true,
+                digging: None,
+                swinging: false,
+                held: None,
+            };
+            scape.ambience(&audio, &frame);
+            let played = std::mem::take(&mut *audio.played.lock().unwrap());
+            for p in played {
+                let Some(which) = banks.iter().position(|(sfx, _)| *sfx == p.sfx) else { continue };
+                let list = &banks[which].1;
+                if list.is_empty() {
+                    continue;
+                }
+                let clip = &list[turn[which] % list.len()];
+                turn[which] += 1;
+                let start = (t * RATE as f32) as usize;
+                for (i, s) in clip.samples.iter().enumerate() {
+                    let Some(o) = out.get_mut(start + i) else { break };
+                    *o += f32::from(*s) / 32767.0 * p.gain;
+                }
+            }
+            t += dt;
+        }
+        out
+    }
+
+    /// How much of a buffer's energy is above about 4 kHz -- the hiss --
+    /// in dB against the whole. Two one-pole high-passes in a row.
+    fn hiss_share(samples: &[f32]) -> f32 {
+        let a = (-std::f32::consts::TAU * 4000.0 / 44_100.0).exp();
+        let (mut x1, mut y1, mut x2, mut y2) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut high, mut all) = (0.0f64, 0.0f64);
+        for &x in samples {
+            let h1 = a * (y1 + x - x1);
+            x1 = x;
+            y1 = h1;
+            let h2 = a * (y2 + h1 - x2);
+            x2 = h1;
+            y2 = h2;
+            high += f64::from(h2 * h2);
+            all += f64::from(x * x);
+        }
+        (10.0 * (high / all.max(1e-12)).log10()) as f32
+    }
+
+    /// **The owner: "the rain is too loud and too noisy".** Before: an
+    /// open-sky shower at -22.5 dBFS with its hiss (above 4 kHz) at
+    /// -17.9 dB of it, a storm at -20.4, and a roof six dB *quieter* than
+    /// the meadow. Held now: the open sky well under the old level and
+    /// duller, and a roof the loudest place to hear it from.
+    #[test]
+    fn open_rain_is_a_murmur_with_drops_in_it_and_a_roof_is_where_it_drums() {
+        let level = |weather, shelter| {
+            let buffer = rain_as_heard(weather, shelter, 20.0);
+            let tail = &buffer[44_100 * 4..];
+            (crate::audio::scene::dbfs(tail.iter().copied()), hiss_share(tail))
+        };
+        let (open, open_hiss) = level(Weather::Rain, Shelter::Open);
+        let (storm, _) = level(Weather::Storm, Shelter::Open);
+        let (roof, _) = level(Weather::Rain, Shelter::Roofed);
+        let (leaves, _) = level(Weather::Rain, Shelter::Canopy);
+        assert!(open < -30.0, "a shower under open sky plays at {open:.1} dBFS");
+        assert!(storm < -28.0, "a storm under open sky plays at {storm:.1} dBFS");
+        assert!(open_hiss < -22.0, "the hiss is {open_hiss:.1} dB of the shower");
+        assert!(roof > open, "a roof ({roof:.1}) is quieter than the open sky ({open:.1})");
+        assert!(leaves > open, "leaves overhead ({leaves:.1}) are no louder than the open sky ({open:.1})");
+    }
+
+    #[test]
+    #[ignore = "a measurement, printed; run by hand"]
+    fn measure_the_rain_as_heard() {
+        for weather in [Weather::Rain, Weather::Storm] {
+            for shelter in [Shelter::Open, Shelter::Canopy, Shelter::Roofed] {
+                let buffer = rain_as_heard(weather, shelter, 30.0);
+                let tail = &buffer[44_100 * 4..];
+                println!(
+                    "{weather:?} {shelter:?}: rms {:6.1} dBFS, hiss {:6.1} dB",
+                    crate::audio::scene::dbfs(tail.iter().copied()),
+                    hiss_share(tail)
+                );
+            }
+        }
     }
 }

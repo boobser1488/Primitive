@@ -275,6 +275,10 @@ pub struct FrameParams {
     /// of either, which the sky shader takes as the sky drawn in the world's
     /// own frame and the moon lit from the sun.
     pub stars: [[f32; 4]; 4],
+    /// What is hot enough this frame to shimmer, and where
+    /// (`engine::haze`). Nothing in every tool that never heard of heat,
+    /// which is the frame drawn in the one pass it always was.
+    pub heat_haze: crate::engine::haze::Haze,
 }
 
 impl Default for FrameParams {
@@ -312,6 +316,7 @@ impl Default for FrameParams {
             blade_line: 0.0,
             curvature: 0.0,
             stars: [[0.0; 4]; 4],
+            heat_haze: crate::engine::haze::Haze::default(),
         }
     }
 }
@@ -1582,6 +1587,9 @@ pub struct GraphicsState {
     sky_blit_sampler: wgpu::Sampler,
     /// `None` at full scale, and rebuilt on every resize.
     sky_target: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// The heat haze's texture and pipeline, while the setting is on. See
+    /// `set_heat_haze`.
+    heat_haze: Option<crate::engine::haze::HazeTarget>,
 
     /// The overlay's geometry, rebuilt every frame into a buffer that
     /// persists. Two quads most frames; a `Vec` returned by value was a
@@ -2800,6 +2808,7 @@ impl GraphicsState {
             sky_blit_layout,
             sky_blit_sampler,
             sky_target: None,
+            heat_haze: None,
             overlay_scratch: Vec::with_capacity(MAX_OVERLAY_VERTICES),
             overlay_key: None,
             arena,
@@ -3047,6 +3056,27 @@ impl GraphicsState {
     /// the default and the whole point. What that costs is two shader
     /// compiles and nine pipelines on the frame the setting changes, and
     /// nothing at all afterwards.
+    /// Turns the heat haze on or off ("МАРЕВО"). On, the texture and the
+    /// pipeline are made now rather than at the first hot frame; off, they
+    /// are dropped, so a player with the row off holds none of it -- and a
+    /// frame with nothing hot in it costs nothing either way (see
+    /// `render`).
+    pub fn set_heat_haze(&mut self, on: bool) {
+        match (on, self.heat_haze.is_some()) {
+            (true, false) => {
+                self.heat_haze = Some(crate::engine::haze::HazeTarget::new(
+                    &self.device,
+                    self.config.format,
+                    (self.config.width, self.config.height),
+                    self.sample_count,
+                    depth_format(),
+                ));
+            }
+            (false, true) => self.heat_haze = None,
+            _ => {}
+        }
+    }
+
     pub fn set_block_shade(&mut self, on: bool) {
         if crate::engine::opt::set_block_shade(on) {
             self.rebuild_look();
@@ -4094,6 +4124,35 @@ impl GraphicsState {
         self.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
+        // **The heat haze: only when something is hot, and only then a
+        // second pass.** With nothing hot in view -- every night, every
+        // cool day, every frame with the row off -- this is false and the
+        // frame is the one pass it always was, byte for byte. When it is
+        // true the world is resolved into the haze's own texture, and the
+        // pass is broken before the hand (below) to draw it back bent.
+        let frame_size = (self.config.width.max(1), self.config.height.max(1));
+        if self.heat_haze.as_ref().is_some_and(|h| h.size() != frame_size || h.samples != self.sample_count) {
+            self.heat_haze = Some(crate::engine::haze::HazeTarget::new(
+                &self.device,
+                self.config.format,
+                frame_size,
+                self.sample_count,
+                depth_format(),
+            ));
+        }
+        let hazy = !params.speck_hunt && params.heat_haze.is_visible() && self.heat_haze.is_some();
+        if let Some(haze) = self.heat_haze.as_ref().filter(|_| hazy) {
+            let block = params.heat_haze.uniform(
+                view_proj,
+                origin,
+                camera.eye_from(origin),
+                camera.forward(),
+                self.aspect(),
+                params.elapsed_seconds,
+            );
+            haze.write(&self.queue, &block);
+        }
+
         let output = frame.0;
         let surface_view = output
             .texture
@@ -4225,17 +4284,23 @@ impl GraphicsState {
             // what multisampling costs. Everything after the pass (the
             // screenshot, `present`) reads the resolved image, so
             // nothing downstream knows the difference.
+            // On a hazy frame the world goes to the haze's texture and
+            // only the second pass (after the particles) reaches `view`.
+            let world_view = match &self.heat_haze {
+                Some(haze) if hazy => &haze.view,
+                _ => view,
+            };
             let color_attachment = match &self.msaa_view {
                 Some(samples) => wgpu::RenderPassColorAttachment {
                     view: samples,
-                    resolve_target: Some(view),
+                    resolve_target: Some(world_view),
                     ops: wgpu::Operations {
                         load: clear,
                         store: wgpu::StoreOp::Discard,
                     },
                 },
                 None => wgpu::RenderPassColorAttachment {
-                    view,
+                    view: world_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: clear,
@@ -4983,6 +5048,54 @@ impl GraphicsState {
             }
 
             mark(&mut pass, 4); // blended water
+
+            // --- the heat haze, between the world and the glass ---
+            //
+            // **The pass is broken here and nowhere else.** Everything
+            // above is the world, and it has been resolved into the haze's
+            // texture; everything below -- the hand, the vignette, the
+            // hotbar, every menu -- is on the glass and must not shimmer,
+            // so it is drawn after the world is read back bent, in a pass
+            // of its own onto the real target. Rejected: bending the
+            // finished frame at the scene blit, which is free of a second
+            // pass but bends the interface with it -- a hotbar that
+            // wobbles in a desert -- and does not exist at full size,
+            // where the frame is drawn straight into the swapchain.
+            //
+            // The new pass has the same attachments the old one had, so
+            // the hand's and the interface's pipelines (built for this
+            // sample count and this depth format) are valid in it. Its
+            // depth is cleared: the hand is drawn into a narrowed depth
+            // range in front of everything (`HAND_DEPTH_SLICE`) and needs
+            // only to occlude itself.
+            if let Some(haze) = self.heat_haze.as_ref().filter(|_| hazy) {
+                drop(pass);
+                let glass = match &self.msaa_view {
+                    Some(samples) => wgpu::RenderPassColorAttachment {
+                        view: samples,
+                        resolve_target: Some(view),
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard },
+                    },
+                    None => wgpu::RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    },
+                };
+                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("heat haze and glass pass"),
+                    color_attachments: &[Some(glass)],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                haze.draw(&mut pass);
+                draw_calls += 1;
+            }
 
             // --- the player's own hand ---
             //
@@ -25135,6 +25248,12 @@ mod planet_repro;
 #[cfg(test)]
 #[path = "gen_repro.rs"]
 mod gen_repro;
+
+/// The heat haze photographed over a desert at noon and over a campfire,
+/// before and after the haze pass. A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "haze_repro.rs"]
+mod haze_repro;
 
 /// A meadow's seams between its blocks and the lips of its cuts, from where a
 /// player stands. A child for the reason `lod_repro` is.

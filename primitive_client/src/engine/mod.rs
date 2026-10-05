@@ -52,6 +52,7 @@ pub mod pebble_art;
 pub mod font;
 pub mod fog;
 pub mod grade;
+pub mod haze;
 pub mod frustum;
 pub mod gpu_timing;
 pub mod item_model;

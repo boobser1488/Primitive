@@ -513,6 +513,16 @@ pub struct ClientSettings {
     /// and `PRIMITIVE_OPT_GROUND=0|1` decides it on a device without a menu.
     #[serde(default = "default_ground_variation")]
     pub ground_variation: bool,
+    /// The air shimmering over hot ground at noon and over a fire
+    /// ("МАРЕВО", `engine::haze`).
+    ///
+    /// **On wherever a desktop preset is and off on a phone's**, the owner's
+    /// line: on a hot frame it is a second pass over the whole screen,
+    /// which a desktop card pays a fraction of a millisecond for and a
+    /// tile-based phone pays a store and a load of every tile for. On a
+    /// frame with nothing hot in view it costs nothing either way.
+    #[serde(default = "default_heat_haze")]
+    pub heat_haze: bool,
     /// How much a coarse chunk is allowed to give up.
     ///
     /// The other half of the setting above, and the one that decides
@@ -1659,6 +1669,11 @@ fn default_ground_variation() -> bool {
     !cfg!(target_os = "android")
 }
 
+/// On a desktop, off on a phone: see `ClientSettings::heat_haze`.
+fn default_heat_haze() -> bool {
+    !cfg!(target_os = "android")
+}
+
 /// The furthest the RENDER DISTANCE row goes, in chunks.
 ///
 /// **One owner, because two readers have to agree on it.** The row clamps
@@ -1764,6 +1779,7 @@ impl Default for ClientSettings {
             lod_distance_chunks: default_lod_distance(),
             block_shade: default_block_shade(),
             ground_variation: default_ground_variation(),
+            heat_haze: default_heat_haze(),
             lod_quality: crate::engine::lod::Quality::default(),
             cloudiness: 0.45,
             language: crate::ui::lang::Language::English,
@@ -1977,6 +1993,7 @@ pub struct Graphics {
     pub lighting: crate::engine::lighting::Quality,
     pub block_shade: bool,
     pub ground_variation: bool,
+    pub heat_haze: bool,
     pub sky_scale: u32,
     pub fog_enabled: bool,
     pub ambient_occlusion: f32,
@@ -2098,6 +2115,7 @@ impl Preset {
                 lighting: Light::Simple,
                 block_shade: true,
                 ground_variation: true,
+                heat_haze: true,
                 sky_scale: 3,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2129,6 +2147,7 @@ impl Preset {
                 lighting: Light::Simple,
                 block_shade: false,
                 ground_variation: false,
+                heat_haze: false,
                 sky_scale: 3,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2172,6 +2191,7 @@ impl Preset {
                 lighting: Light::Simple,
                 block_shade: false,
                 ground_variation: false,
+                heat_haze: false,
                 sky_scale: 4,
                 fog_enabled: true,
                 ambient_occlusion: 0.0,
@@ -2201,6 +2221,7 @@ impl Preset {
                 lighting: Light::Balanced,
                 block_shade: true,
                 ground_variation: true,
+                heat_haze: true,
                 sky_scale: 2,
                 fog_enabled: true,
                 ambient_occlusion: 0.45,
@@ -2230,6 +2251,7 @@ impl Preset {
                 lighting: Light::High,
                 block_shade: true,
                 ground_variation: true,
+                heat_haze: true,
                 sky_scale: 1,
                 fog_enabled: true,
                 ambient_occlusion: 0.6,
@@ -2299,6 +2321,7 @@ impl ClientSettings {
             lighting: self.lighting,
             block_shade: self.block_shade,
             ground_variation: self.ground_variation,
+            heat_haze: self.heat_haze,
             sky_scale: self.sky_scale,
             fog_enabled: self.fog_enabled,
             ambient_occlusion: self.ambient_occlusion,
@@ -2335,6 +2358,7 @@ impl ClientSettings {
             lighting,
             block_shade,
             ground_variation,
+            heat_haze,
             sky_scale,
             fog_enabled,
             ambient_occlusion,
@@ -2359,6 +2383,7 @@ impl ClientSettings {
         self.lighting = lighting;
         self.block_shade = block_shade;
         self.ground_variation = ground_variation;
+        self.heat_haze = heat_haze;
         self.sky_scale = sky_scale;
         self.fog_enabled = fog_enabled;
         self.ambient_occlusion = ambient_occlusion;

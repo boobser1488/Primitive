@@ -29,7 +29,7 @@ pub fn clips(sfx: Sfx, rate: u32) -> Vec<Arc<Clip>> {
     for recording in recorded::RECORDINGS.iter().filter(|r| r.sfx == sfx) {
         for file in recording.files {
             if let Some(bytes) = recorded::bytes(&assets, file) {
-                if let Ok(clip) = recorded::decode(&bytes, recording.gain, rate) {
+                if let Ok(clip) = recorded::decode_recording(recording, &bytes, rate) {
                     out.push(Arc::new(clip));
                 }
             }

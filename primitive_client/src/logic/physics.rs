@@ -40,7 +40,25 @@ const CONTACT_SKIN: f32 = 1e-4;
 /// this long. Long enough to read as walking up onto something, short
 /// enough that the view is never meaningfully behind where the player
 /// is.
-const STEP_SMOOTHING_SECONDS: f32 = 0.12;
+///
+/// **Eased, not slid.** The gap used to close at a constant speed over
+/// 0.12 s: the view stood still, then rose at four blocks a second from
+/// the first frame, then stopped dead on the tread -- a change of speed of
+/// 0.069 blocks a frame at each end, which a player walking over a run of
+/// slabs read as being put on each one ("переходит сразу -- слишком
+/// резко"). It is now a critically damped spring ([`StepEase`]) that is
+/// within a twentieth of the step by this long: it starts gently, arrives
+/// gently (0.05 a frame at the sharpest, measured by
+/// `the_view_eases_up_and_down_a_flight_of_steps_while_the_feet_take_each_at_once`),
+/// and never overshoots, because a view that bobbed past the tread and
+/// back would be a second jolt in the other direction. A little longer
+/// than the slide was, because a spring spends its last part arriving.
+const STEP_SMOOTHING_SECONDS: f32 = 0.15;
+
+/// The spring's rate, from [`STEP_SMOOTHING_SECONDS`]: a critically
+/// damped spring let go from rest is within 5% of home after 4.74 of its
+/// time constants.
+const STEP_EASE_RATE: f32 = 4.74 / STEP_SMOOTHING_SECONDS;
 
 /// How far the camera may trail the collider after steps: two of them.
 ///
@@ -53,6 +71,54 @@ const STEP_SMOOTHING_SECONDS: f32 = 0.12;
 /// flight be walked as the smooth climb it is; the collider is where it
 /// always was.
 const STEP_LAG_MAX: f32 = 2.0 * PLAYER_STEP_HEIGHT;
+
+/// How far the view trails the feet's height, and how fast the trail is
+/// closing: the eye's own easing over steps, for the player here and for
+/// the figures of others (`remote_players`).
+///
+/// **Only the view.** The collider, the reach, the aim and everything
+/// the server is told are where the feet are; this is subtracted from
+/// what is *drawn* -- the camera, the first-person body, another
+/// player's figure -- and from nothing else. So the anticheat sees the
+/// same steps it always saw.
+///
+/// Positive is the view below the feet (a step up it has not caught up
+/// with), negative above them (a step down).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StepEase {
+    lag: f32,
+    rate: f32,
+}
+
+impl StepEase {
+    /// How far below where it belongs the view is drawn, in blocks.
+    pub fn lag(&self) -> f32 {
+        self.lag
+    }
+
+    /// The feet moved `rise` up (down, if negative) and the view did not.
+    /// The trail's own motion is kept: a second step taken while the
+    /// first is still closing adds to the gap and does not restart it.
+    pub fn feet_moved(&mut self, rise: f32) {
+        self.lag = (self.lag + rise).clamp(-STEP_LAG_MAX, STEP_LAG_MAX);
+    }
+
+    /// Closes the trail over `dt`, exactly: the closed form of the
+    /// critically damped spring rather than a step of it, because a
+    /// frame of a twentieth of a second is past where an Euler step of
+    /// this stiffness stays stable, and a view that rang after a hitch
+    /// would be worse than the snap this replaced.
+    pub fn settle(&mut self, dt: f32) {
+        let w = STEP_EASE_RATE;
+        let decay = (-w * dt).exp();
+        let carried = self.rate + w * self.lag;
+        self.lag = (self.lag + carried * dt) * decay;
+        self.rate = (self.rate - w * carried * dt) * decay;
+        if self.lag.abs() < 1e-4 && self.rate.abs() < 1e-3 {
+            *self = StepEase::default();
+        }
+    }
+}
 
 /// The furthest a player is moved to get them out of a block they are
 /// already inside.
@@ -677,10 +743,12 @@ pub struct Player {
     /// for a jump that physics refused is the kind of thing a player
     /// notices and cannot explain.
     pub jumped: bool,
-    /// How far the view is still behind the feet after a step up.
-    ///
-    /// Always positive, always shrinking. See `STEP_SMOOTHING_SECONDS`.
-    step_lag: f32,
+    /// How far the view is still behind the feet after a step up or
+    /// down. See `STEP_SMOOTHING_SECONDS` and [`StepEase`].
+    step_lag: StepEase,
+    /// The feet walked off an edge without jumping and have not landed
+    /// yet: their drop is eased into the view. See the end of `step`.
+    stepping_off: bool,
 
     /// Gravity does not apply, and the player moves where they point.
     ///
@@ -793,7 +861,8 @@ impl Player {
             snowshoes: false,
             buoyancy: 1.0,
             jumped: false,
-            step_lag: 0.0,
+            step_lag: StepEase::default(),
+            stepping_off: false,
             flying: false,
             fly_speed: DEFAULT_FLY_SPEED,
             climb: 0.0,
@@ -817,7 +886,7 @@ impl Player {
     /// not looking, and the server, which knows nothing of any of this,
     /// would disagree about what was clicked.
     pub fn view_step_lag(&self) -> f32 {
-        self.step_lag
+        self.step_lag.lag()
     }
 
     /// Server-authoritative reposition (anti-cheat correction, or a future
@@ -1203,6 +1272,7 @@ impl Player {
         // has decided anything about this frame.
         let was_grounded = self.grounded;
         self.grounded = false;
+        let feet_before = self.at.y;
 
         // Resolve one axis at a time so hitting a wall doesn't also kill
         // vertical/other-horizontal motion in the same step.
@@ -1234,7 +1304,33 @@ impl Player {
             self.grounded = aabb_intersects_solid(chunks, probe);
         }
 
-        self.step_lag = (self.step_lag - dt / STEP_SMOOTHING_SECONDS * PLAYER_STEP_HEIGHT).max(0.0);
+        // **A step down is eased like a step up.** Walking off a slab is
+        // a drop under gravity that ends against the tread below in one
+        // frame, and the view stopping dead with the feet was the other
+        // half of "too sharp". From the moment the feet walk off an edge
+        // -- no jump, no water, no flight -- until they land, the drop
+        // goes into the trail, so the view follows them down a spring's
+        // length behind and settles onto the tread.
+        //
+        // **Not let go when the drop turns into a fall.** It was, at two
+        // steps, and the spring then closed the trail on top of the fall:
+        // walking down a flight that drops faster than its treads, the
+        // view went down 0.195 a frame while the feet went 0.150 -- the
+        // view outrunning the body it hangs from. Held instead: a spring
+        // tracking a fall never moves faster than the fall, and the trail
+        // is capped at two steps (`STEP_LAG_MAX`), so off a cliff the view
+        // is at most that far behind and lands a tenth of a second late.
+        let fell = feet_before - self.at.y;
+        if fell > 0.0 && was_grounded && !self.flying && !self.in_water && self.velocity.y <= 0.0 {
+            self.stepping_off = true;
+        }
+        if fell > 0.0 && self.stepping_off {
+            self.step_lag.feet_moved(-fell);
+        }
+        if self.grounded || self.flying || self.in_water || self.velocity.y > 0.0 {
+            self.stepping_off = false;
+        }
+        self.step_lag.settle(dt);
 
         // Recompute after moving so the caller (fog, HUD) sees this
         // frame's state, not last frame's.
@@ -1311,7 +1407,7 @@ impl Player {
                 // or the last of the climb would hop them off the planks.
                 self.velocity.y = 0.0;
                 self.grounded = true;
-                self.step_lag = (self.step_lag + under).min(STEP_LAG_MAX);
+                self.step_lag.feet_moved(under);
             } else {
                 self.velocity.y = self.velocity.y.max(LEDGE_CLIMB_SPEED);
             }
@@ -1939,7 +2035,7 @@ impl Player {
         self.at[axis] += hit.allowed;
         self.grounded = true;
         self.velocity.y = self.velocity.y.max(0.0);
-        self.step_lag = (self.step_lag + lift).min(STEP_LAG_MAX);
+        self.step_lag.feet_moved(lift);
         true
     }
 
@@ -2117,7 +2213,7 @@ impl Player {
         self.at = raised;
         self.grounded = true;
         self.velocity.y = self.velocity.y.max(0.0);
-        self.step_lag = (self.step_lag + lift).min(STEP_LAG_MAX);
+        self.step_lag.feet_moved(lift);
     }
 }
 
@@ -3314,6 +3410,115 @@ pub(crate) mod tests {
             highest = highest.max(player.position.y);
         }
         assert!(highest > 12.9, "a player walking at a flight of steps got no higher than {highest}, and is at {:?}", player.position);
+    }
+
+    /// **"Walking over steps puts the player on each level at once -- too
+    /// sharp."** The collider takes each half-block rise in one frame, as
+    /// it must; the view (`eye - view_step_lag`) has to rise over a tenth
+    /// of a second or so, and come down a flight the same way -- without
+    /// any jolt per frame bigger than walking on the flat would give, and
+    /// without being left behind once the player stops. Prints the
+    /// sequence, frame by frame, for the record.
+    #[test]
+    fn the_view_eases_up_and_down_a_flight_of_steps_while_the_feet_take_each_at_once() {
+        use primitive_shared::types::{faced, Facing, BLOCK_TILE_ROOF};
+        let mut chunks = floor_world();
+        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
+        let step = faced(BLOCK_TILE_ROOF, Facing::West);
+        for (x, top) in [(8usize, 10usize), (9, 11), (10, 12)] {
+            for y in 10..top {
+                chunk.set(x, y, 8, BLOCK_STONE);
+            }
+            chunk.set(x, top, 8, step);
+        }
+        chunks.insert(chunk);
+        let view = |p: &Player| p.eye_position().y as f32 - p.view_step_lag();
+        let dt = 1.0 / 60.0;
+        // Up: to the top, then stopped there.
+        let mut player = Player::new(Vec3::new(6.5, 10.0, 8.5).as_dvec3(), DEFAULT_MOVE_SPEED);
+        let mut up = vec![(player.position.y as f32, view(&player))];
+        for frame in 0..150 {
+            let wish = if player.position.x < 10.4 { Vec3::X } else { Vec3::ZERO };
+            player.update(&chunks, &[], wish, Vec3::X, false, false, false, dt);
+            up.push((player.position.y as f32, view(&player)));
+            if frame % 3 == 0 {
+                eprintln!("up   {:5.3} s  feet {:6.3}  eye {:6.3}", frame as f32 * dt, up.last().unwrap().0, up.last().unwrap().1);
+            }
+        }
+        // Down: off the top toward where they came from, and stopped.
+        let mut down = vec![(player.position.y as f32, view(&player))];
+        for frame in 0..150 {
+            let wish = if player.position.x > 6.5 { -Vec3::X } else { Vec3::ZERO };
+            player.update(&chunks, &[], wish, -Vec3::X, false, false, false, dt);
+            down.push((player.position.y as f32, view(&player)));
+            if frame % 3 == 0 {
+                eprintln!("down {:5.3} s  feet {:6.3}  eye {:6.3}", frame as f32 * dt, down.last().unwrap().0, down.last().unwrap().1);
+            }
+        }
+        let worst = |run: &[(f32, f32)], pick: fn(&(f32, f32)) -> f32| {
+            run.windows(2).map(|w| (pick(&w[1]) - pick(&w[0])).abs()).fold(0.0f32, f32::max)
+        };
+        // How sharply the motion changes from one frame to the next: the
+        // stop against a tread is a change of speed, not of place.
+        let jolt = |run: &[(f32, f32)], pick: fn(&(f32, f32)) -> f32| {
+            run.windows(3)
+                .map(|w| ((pick(&w[2]) - pick(&w[1])) - (pick(&w[1]) - pick(&w[0]))).abs())
+                .fold(0.0f32, f32::max)
+        };
+        let feet = |h: &(f32, f32)| h.0;
+        let eye = |h: &(f32, f32)| h.1;
+        let top = up.last().unwrap().0;
+        assert!(top > 12.9, "the walk never reached the top of the flight: {top}");
+        assert!(worst(&up, feet) > 0.45, "the collider no longer steps at once ({:.3})", worst(&up, feet));
+        eprintln!(
+            "up: feet jump {:.3} a frame, the view {:.3}; jolt feet {:.3}, view {:.3}",
+            worst(&up, feet),
+            worst(&up, eye),
+            jolt(&up, feet),
+            jolt(&up, eye)
+        );
+        eprintln!(
+            "down: feet {:.3} a frame, the view {:.3}; jolt feet {:.3}, view {:.3}",
+            worst(&down, feet),
+            worst(&down, eye),
+            jolt(&down, feet),
+            jolt(&down, eye)
+        );
+        assert!(worst(&up, eye) < 0.13, "the view rose {:.3} in one frame going up", worst(&up, eye));
+        // The constant-speed slide this replaced changed speed by 0.069 a
+        // frame as it started and as it stopped.
+        assert!(jolt(&up, eye) < 0.06, "the view's speed changed by {:.3} a frame going up", jolt(&up, eye));
+        assert!(jolt(&down, eye) < jolt(&down, feet) * 0.7, "the view stops on a tread as hard as the feet do going down");
+        // ...and it is not left behind: stopped, the view is the eye.
+        for (run, name) in [(&up, "up"), (&down, "down")] {
+            let (feet, eye) = *run.last().unwrap();
+            assert!((eye - feet - EYE_HEIGHT).abs() < 1e-3, "stopped after going {name}, the view is {:.3} off the eye", eye - feet - EYE_HEIGHT);
+        }
+    }
+
+    /// The eased trail is a spring that never overshoots: let go from a
+    /// whole step it closes within a twentieth of it in
+    /// `STEP_SMOOTHING_SECONDS`, never passes zero, and is done in a
+    /// third of a second whatever the frame rate.
+    #[test]
+    fn a_steps_trail_closes_within_the_smoothing_time_and_never_overshoots() {
+        for fps in [20.0f32, 60.0, 144.0] {
+            let mut ease = StepEase::default();
+            ease.feet_moved(PLAYER_STEP_HEIGHT);
+            let mut t = 0.0;
+            let mut at_smoothing = None;
+            while t < 0.35 {
+                ease.settle(1.0 / fps);
+                t += 1.0 / fps;
+                assert!(ease.lag() >= 0.0, "the view went past the tread at {fps} fps");
+                if at_smoothing.is_none() && t >= STEP_SMOOTHING_SECONDS - 1e-4 {
+                    at_smoothing = Some(ease.lag());
+                }
+            }
+            let left = at_smoothing.unwrap();
+            assert!(left < 0.06 * PLAYER_STEP_HEIGHT, "at {fps} fps {left:.3} of the step was left after {STEP_SMOOTHING_SECONDS} s");
+            assert!(ease.lag() < 1e-3, "at {fps} fps the view never arrived");
+        }
     }
 
     /// **A knock is a knock and not a flight**: the shove a blow hands the

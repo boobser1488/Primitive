@@ -92,6 +92,20 @@ pub struct Recording {
     /// -- a compressed punch, a swish -- the trim is lower than the peak
     /// alone would say, because the ear hears energy, not peaks.
     pub gain: f32,
+    /// The corner, in Hz, of a gentle low-pass laid over the recording at
+    /// decode -- two one-pole stages, twelve dB an octave -- or nought for
+    /// the file as it is.
+    ///
+    /// **For the rain, which was a hiss.** The open-sky shower is a
+    /// broadband recording, and at the level it played it was the loudest
+    /// thing in a meadow and most of what the ear took from it was the
+    /// top octave: "too loud and too noisy". Turning it down alone leaves
+    /// a quieter hiss; taking the top off at decode leaves the body of
+    /// the shower and lets the drops (`Soundscape::patter`) be what is
+    /// heard on top. At decode rather than in the mixer, because it is
+    /// one fixed decision about one sound, and a filter per voice would
+    /// be a cost on every frame for a number that never changes.
+    pub soften: f32,
     /// Paths under `assets/sounds`, ASCII only (an APK asset is opened
     /// through a C string -- see `package-android.sh`).
     pub files: &'static [&'static str],
@@ -245,11 +259,16 @@ const RUSTLE: &[&str] = &[
 
 /// Shorthand for a material row, so the table below reads as a table.
 const fn mat(impact: Impact, material: Material, gain: f32, files: &'static [&'static str]) -> Recording {
-    Recording { sfx: Sfx::Material(impact, material), gain, files }
+    Recording { sfx: Sfx::Material(impact, material), gain, soften: 0.0, files }
 }
 
 const fn one(sfx: Sfx, gain: f32, files: &'static [&'static str]) -> Recording {
-    Recording { sfx, gain, files }
+    Recording { sfx, gain, soften: 0.0, files }
+}
+
+/// A row whose recording is taken through [`Recording::soften`].
+const fn softened(sfx: Sfx, gain: f32, soften: f32, files: &'static [&'static str]) -> Recording {
+    Recording { sfx, gain, soften, files }
 }
 
 use Impact::{Break, Dig, Place, Step};
@@ -446,11 +465,20 @@ pub const RECORDINGS: &[Recording] = &[
     // A steady heavy shower rather than rain on something: a recording of
     // drops on one surface close to the microphone is ticks, which is what
     // the rain was once taken away from.
-    one(Sfx::Rain, 1.0, WORLD_RAIN),
+    //
+    // **Softened above 1.4 kHz** (`Recording::soften`): the shower's top
+    // octave was the hiss the owner called "too noisy", and what is left
+    // is the body of it, with the patter of single drops laid on top by
+    // the soundscape.
+    softened(Sfx::Rain, 1.0, 1400.0, WORLD_RAIN),
     // Rain on a shed roof, with its hiss taken below 5 kHz when it was
     // cut: the same shower heard from under the thing it is hitting, and
-    // quieter, because the old sheltered bed was.
-    one(Sfx::RainSheltered, 0.55, WORLD_RAIN_ROOF),
+    // quieter, because the old sheltered bed was. **No longer quieter**:
+    // at 0.55 a roof was the quietest place to hear rain from, and a roof
+    // in rain is the place it drums. Raised to 0.9, and softened like the
+    // open shower, so a shed is now a little louder than the meadow
+    // outside it (`open_rain_is_a_murmur_with_drops_in_it_and_a_roof_is_where_it_drums`).
+    softened(Sfx::RainSheltered, 0.9, 3000.0, WORLD_RAIN_ROOF),
     // Single drops. A drop *is* a pitch -- its size decides it -- and is
     // held to that the way a bubble is.
     one(Sfx::RainTick, 0.25, WORLD_DRIP),
@@ -628,6 +656,24 @@ pub fn decode(bytes: &[u8], gain: f32, device_rate: u32) -> Result<Clip, String>
         return Err("no audio in the stream".to_string());
     }
     Ok(Clip { samples, sample_rate: rate }.ready_for(device_rate))
+}
+
+/// [`decode`] for a row of the table: its gain, and its low-pass if it
+/// has one ([`Recording::soften`]). What the bank, the bench and the
+/// measurements all decode through, so none of them hears a rain the
+/// game does not play.
+pub fn decode_recording(recording: &Recording, bytes: &[u8], device_rate: u32) -> Result<Clip, String> {
+    let mut clip = decode(bytes, recording.gain, device_rate)?;
+    if recording.soften > 0.0 {
+        let a = (-std::f32::consts::TAU * recording.soften / clip.sample_rate.max(1) as f32).exp();
+        let (mut one, mut two) = (0.0f32, 0.0f32);
+        for sample in &mut clip.samples {
+            one += (1.0 - a) * (f32::from(*sample) - one);
+            two += (1.0 - a) * (one - two);
+            *sample = two.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        }
+    }
+    Ok(clip)
 }
 
 /// Which variant plays next, given how many there are, which one played

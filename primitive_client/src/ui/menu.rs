@@ -733,6 +733,9 @@ pub enum Setting {
     /// How much the wind moves the plants (`engine::sway`). Under the
     /// meadow's thickness, because what it moves is mostly that meadow.
     WindSway,
+    /// The heat haze over hot ground and fires (`engine::haze`). Under the
+    /// wind, as the other row about what the air does to the picture.
+    HeatHaze,
     /// How much a planet's horizon bends for the eye (`engine::curvature`).
     /// With the distance rows below it, because the curve is a thing seen
     /// at a distance and nowhere else.
@@ -790,7 +793,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 36] = [
+    pub const ALL: [Setting; 37] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -825,6 +828,7 @@ impl Setting {
         Setting::ReliefDistance,
         Setting::GrassDensity,
         Setting::WindSway,
+        Setting::HeatHaze,
         Setting::Curvature,
         Setting::LodDistance,
         Setting::LodQuality,
@@ -874,6 +878,7 @@ impl Setting {
             Setting::ReliefDistance => Msg::ReliefDistance,
             Setting::GrassDensity => Msg::GrassDensity,
             Setting::WindSway => Msg::WindSway,
+            Setting::HeatHaze => Msg::HeatHaze,
             Setting::Curvature => Msg::Curvature,
             Setting::LodDistance => Msg::LodDistance,
             Setting::LodQuality => Msg::LodQuality,
@@ -948,6 +953,7 @@ impl Setting {
                 None => language.text(Msg::Auto).to_string(),
             },
             Setting::Fog => on_off(settings.fog_enabled, language),
+            Setting::HeatHaze => on_off(settings.heat_haze, language),
             Setting::AmbientOcclusion => format!("{:.0}%", settings.ambient_occlusion * 100.0),
             Setting::Anisotropy => {
                 if settings.anisotropy <= 1 {
@@ -1163,6 +1169,7 @@ impl Setting {
                 | Setting::Fog
                 | Setting::MenuBackground
                 | Setting::Shadows
+                | Setting::HeatHaze
         )
     }
 
@@ -1242,6 +1249,7 @@ impl Setting {
                 };
             }
             Setting::Fog => settings.fog_enabled = !settings.fog_enabled,
+            Setting::HeatHaze => settings.heat_haze = !settings.heat_haze,
             Setting::AmbientOcclusion => settings.ambient_occlusion += 0.05 * d,
             Setting::Anisotropy => {
                 // Steps through the powers of two rather than adding,
@@ -1454,9 +1462,9 @@ impl SettingsTab {
             SettingsTab::Game => (0, 10),
             SettingsTab::Graphics => (10, 20),
             SettingsTab::Light => (20, 25),
-            SettingsTab::Detail => (25, 33),
-            SettingsTab::Sound => (33, 35),
-            SettingsTab::Controls => (35, 36),
+            SettingsTab::Detail => (25, 34),
+            SettingsTab::Sound => (34, 36),
+            SettingsTab::Controls => (36, 37),
         };
         &Setting::ALL[from..to]
     }
@@ -9037,6 +9045,10 @@ mod tests {
         // ...and CONSOLE (`Setting::Console`), under CHAT TIMES on the GAME
         // page: one more row of a word and one wide button, every row
         // under it one place down.
+        // ...and the heat haze's row (`Setting::HeatHaze`), the DETAIL
+        // page's ninth: this fingerprint is the GAME page, which the row is
+        // not on, so not one number here moved -- checked with
+        // `print_goldens` rather than assumed.
         ("settings", 2652, 913790614277697271, 52442500788264735),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is

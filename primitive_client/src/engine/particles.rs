@@ -1254,6 +1254,13 @@ impl Particles {
         true
     }
 
+    /// The lit hearths this keeps a plume over: what the heat haze rises
+    /// from too (`engine::haze`), so every fire with smoke over it has
+    /// shimmer under the smoke and none has one without.
+    pub fn hearth_cells(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
+        self.hearths.iter().map(|hearth| hearth.cell)
+    }
+
     /// Sparks and smoke over whatever is burning nearby.
     ///
     /// **Found by sampling, and then remembered.** The client has no
