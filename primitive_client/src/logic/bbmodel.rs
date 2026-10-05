@@ -678,8 +678,8 @@ pub fn project(name: &str, resolution: [u32; 2], elements: Vec<Json>, outliner: 
     ])
 }
 
-/// Writes every animal as a Blockbench project into `dir`, for
-/// `--export-models`.
+/// Writes every animal, and the player, as a Blockbench project into
+/// `dir`, for `--export-models`.
 ///
 /// **Self-contained**, unlike the files in `assets/models`: the sheet is
 /// carried inside as base64, so a file handed to somebody on its own opens
@@ -696,6 +696,11 @@ pub fn write_models(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
         std::fs::write(&path, json.pretty())?;
         written.push(path);
     }
+    // ...and the player, as the game has loaded it: the file that starts a
+    // new figure, written by the same hand as the shipped one.
+    let path = dir.join(crate::logic::player_file::FILE);
+    std::fs::write(&path, crate::logic::models::player().project().pretty())?;
+    written.push(path);
     Ok(written)
 }
 
@@ -790,7 +795,12 @@ mod tests {
         let dir = std::env::temp_dir().join("primitive-bbmodel-test");
         let _ = std::fs::remove_dir_all(&dir);
         let written = write_models(&dir).expect("exported");
-        assert_eq!(written.len(), Species::ALL.len());
+        // Every animal, and the player after them, which reads back as the
+        // figure the game draws.
+        assert_eq!(written.len(), Species::ALL.len() + 1);
+        let player = std::fs::read_to_string(written.last().expect("the player")).expect("readable");
+        let player = crate::logic::player_file::PlayerModel::parse(&player).expect("the player reads back");
+        assert_eq!(format!("{player:?}"), format!("{:?}", crate::logic::models::player()));
 
         for (&species, path) in Species::ALL.iter().zip(&written) {
             let text = std::fs::read_to_string(path).expect("readable");

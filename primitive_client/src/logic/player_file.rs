@@ -149,12 +149,15 @@ fn narrow3(v: [f64; 3]) -> [f32; 3] {
     v.map(narrow)
 }
 
+/// `Part`'s `sheet`, `limb` and `band`.
+type Net = ([f32; 2], [f32; 3], (f32, f32));
+
 /// **Where a cube's net starts and how big the limb it is cut from is**,
 /// out of its faces' `uv`s: the top face is the limb's crown at
 /// `(x + d, y)`, the right side starts at `x`, and the limb runs down as
 /// far as the lowest band of any cube wearing the same crown -- an upper arm
 /// and a forearm are one picture. `(sheet, limb, band)`, `Part`'s terms.
-fn net_of(cube: &Element, all: &[Element]) -> Result<([f32; 2], [f32; 3], (f32, f32)), String> {
+fn net_of(cube: &Element, all: &[Element]) -> Result<Net, String> {
     let name = &cube.name;
     let face = |element: &Element, index: usize| -> Result<[f64; 4], String> {
         let face = element.faces[index]
