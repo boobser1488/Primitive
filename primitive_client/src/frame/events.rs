@@ -618,7 +618,6 @@ pub fn on_key(
     held_shift: &mut bool,
     held_ctrl: &mut bool,
     hud_hidden: &mut bool,
-    fog_enabled: &mut bool,
     input: &mut input::InputState,
     menu: &mut Menu,
     chat: &mut chat::Chat,
@@ -830,9 +829,9 @@ pub fn on_key(
                 KeyCode::KeyA if *held_ctrl => chat.edit(chat::Edit::SelectAll),
                 // The clipboard, through the platform's (see
                 // `platform::clipboard`). The letter typed
-                // with Ctrl down arrives as a control
-                // character, which `type_char` refuses, so
-                // the C is not also typed into the line.
+                // with Ctrl down arrives as no text at all
+                // (`winit_backend::keystroke_text`), so the C
+                // is not also typed into the line.
                 // Paste is held back while an input method
                 // owns the line, for the reason the editing
                 // keys are: its copy is the one it would be
@@ -1286,16 +1285,6 @@ pub fn on_key(
                     // fullscreen tomorrow as well.
                     settings.fullscreen = !settings.fullscreen;
                     window.set_fullscreen(settings.fullscreen);
-                    *settings_dirty = true;
-                }
-                (_, Some(keybinds::Action::ToggleFog)) => {
-                    // Change the setting, not a separate
-                    // flag. They used to be two truths:
-                    // pressing F turned fog off, and the
-                    // next tweak of any setting at all
-                    // silently turned it back on.
-                    settings.fog_enabled = !settings.fog_enabled;
-                    *fog_enabled = settings.fog_enabled;
                     *settings_dirty = true;
                 }
                 // **A number over a slot swaps it with that

@@ -1543,6 +1543,10 @@ pub struct GraphicsState {
     /// How far the sun's shadows reach, from the settings. See
     /// `ClientSettings::shadow_distance`.
     shadow_radius: f32,
+    /// Texels along each side of the sun's shadow picture
+    /// (`ClientSettings::shadow_resolution`), already held to what the
+    /// device can make.
+    shadow_resolution: u32,
     /// The blocks round the player the fires' shadows walk, as last written
     /// into `ShadowMap::lamp_cells`: the corner and the fires, the cells
     /// themselves being on the GPU. See `engine::lamp_shadow`.
@@ -2791,6 +2795,7 @@ impl GraphicsState {
             shadow_mode: Default::default(),
             plant_shadows: Default::default(),
             shadow_radius: crate::engine::shadow::RADIUS,
+            shadow_resolution: crate::engine::shadow::RESOLUTION,
             lamp_volume: None,
             fire_shadows: crate::engine::lamp_shadow::FireShadows::default(),
             lamp_volume_stale: false,
@@ -2946,6 +2951,27 @@ impl GraphicsState {
     /// How far the sun's shadows reach, in blocks. A change is the next
     /// frame's picture taken again at the new size -- `ShadowCache::plan`
     /// retakes whenever the square it covers is not the one it drew.
+    pub fn set_shadow_resolution(&mut self, texels: u32) {
+        // Held to the device: a GLES phone may offer 2048 and no more, and
+        // a texture asked for past the limit is a validation error that
+        // takes the whole frame with it.
+        let texels = texels.clamp(256, self.device.limits().max_texture_dimension_2d.max(256));
+        if texels == self.shadow_resolution {
+            return;
+        }
+        self.shadow_resolution = texels;
+        // A map of the old size is dropped and one of the new made, the way
+        // switching the shadows off and on again would -- `set_shadows`
+        // forgets the cache and the fires' volume with it.
+        if self.shadows.is_some() {
+            let mode = self.shadow_mode;
+            self.set_shadows(crate::engine::shadow::Mode::Off);
+            self.set_shadows(mode);
+        }
+    }
+
+    /// How far the sun's shadows reach, in blocks. A change is the next
+    /// frame's picture taken again at the new size.
     pub fn set_shadow_distance(&mut self, blocks: f32) {
         if blocks.is_finite() && blocks > 0.0 {
             self.shadow_radius = blocks;
@@ -3014,7 +3040,7 @@ impl GraphicsState {
                 self.config.format,
                 depth_format(),
                 self.sample_count,
-                crate::engine::shadow::RESOLUTION,
+                self.shadow_resolution,
                 (MAX_CHUNK_DRAWS * std::mem::size_of::<[f32; 4]>()) as u64,
                 (MAX_CHUNK_DRAWS * Ranges::MAX * std::mem::size_of::<IndirectDraw>()) as u64,
                 self.lighting,

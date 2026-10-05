@@ -531,6 +531,11 @@ pub struct RunOptions {
     /// because operator-only is the sane default for a mod that can
     /// hand out flight or run commands.
     pub local_operator: bool,
+    /// A world running inside the game for its one player, whatever
+    /// `local_operator` says. Only what a refusal says hangs on it: off,
+    /// `local_operator` is the world's «команды и тестирование» switch
+    /// turned off, and the refusal names the switch.
+    pub local_world: bool,
     /// Read operator commands from stdin. A server embedded in the game
     /// client must not, or it would steal the terminal from the client.
     pub console: bool,
@@ -552,6 +557,7 @@ impl RunOptions {
             plugins: true,
             mods: true,
             local_operator: false,
+            local_world: false,
             console: true,
             logging: true,
             ticks_by_hand: false,
@@ -566,6 +572,7 @@ impl RunOptions {
             plugins: false,
             mods: true,
             local_operator: true,
+            local_world: true,
             console: false,
             logging: false,
             ticks_by_hand: false,
@@ -645,6 +652,26 @@ mod run_options_tests {
         // the exact opposite failure and a much worse one.
         assert!(RunOptions::embedded().local_operator);
         assert!(!RunOptions::standalone().local_operator);
+    }
+
+    #[test]
+    fn a_local_world_with_its_commands_off_refuses_them_and_names_the_switch() {
+        // «Команды и тестирование» off is the world's player without the
+        // operator's rights: `/time 0.5` is refused, and the refusal says
+        // where the switch is rather than reading as a stranger's rule.
+        // It still says "operator-only", which is how the give page knows
+        // a refusal when it sees one.
+        let off = RunOptions { local_operator: false, ..RunOptions::embedded() };
+        let ctx = test_context(ServerSettings::default(), off);
+        let permission = commands::permission_for(ctx.options.local_operator, None);
+        let said = run_command(&ctx, "/time 0.5", permission, Some(1)).join("\n");
+        assert!(said.contains("operator-only"), "{said}");
+        assert!(said.contains("commands and testing"), "{said}");
+
+        // A shared server says nothing about a switch it has not got.
+        let ctx = test_context(ServerSettings::default(), RunOptions::standalone());
+        let said = run_command(&ctx, "/time 0.5", commands::Permission::Player, Some(1)).join("\n");
+        assert!(said.contains("operator-only") && !said.contains("commands and testing"), "{said}");
     }
 }
 
@@ -5746,6 +5773,14 @@ pub fn run_command(
     };
 
     match authorize(command, permission, caller) {
+        // **A world of one's own says where the switch is.** Its player is
+        // refused only because its owner left «команды и тестирование»
+        // off (`RunOptions::local_world`), and "operator-only" on its own
+        // reads as a rule of somebody else's server. The refusal keeps its
+        // words: the give page recognises one by them.
+        Response::Denied(reason) if ctx.options.local_world && !ctx.options.local_operator => {
+            vec![format!("{reason} -- turn on \"commands and testing\" in this world's settings")]
+        }
         Response::Denied(reason) => vec![reason],
 
         Response::Reply(lines) => match lines.first().map(|s| s.as_str()) {

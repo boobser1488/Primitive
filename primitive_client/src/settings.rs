@@ -97,7 +97,14 @@ pub struct ClientSettings {
     pub player_update_hz: f32,
 
     // ---- fog ----
-    pub fog_enabled: bool,
+    //
+    // **Always on, and no longer a setting.** `fog_enabled` was a switch
+    // from 1.0.0, and what it switched off was the one thing that hides
+    // where the streamed world ends: with it off the edge of the world was
+    // a wall of sky at the render distance, and the switch existed for
+    // nobody but a player who had found that out. A file that still says
+    // `fog_enabled = false` loads -- an unknown key is ignored -- and opens
+    // with the fog on.
     /// Where the fog begins, as a share of how far the world is streamed.
     /// It is complete exactly where the world ends; see `fog_range`.
     ///
@@ -419,6 +426,18 @@ pub struct ClientSettings {
     /// at a softer edge. The steps are in `SHADOW_DISTANCES`.
     #[serde(default = "default_shadow_distance")]
     pub shadow_distance: f32,
+    /// Texels along each side of the sun's shadow picture: one of
+    /// `SHADOW_RESOLUTIONS`.
+    ///
+    /// **A setting, and it was a constant** (`shadow::RESOLUTION`):
+    /// «РАЗРЕШЕНИЕ ТЕНЕЙ». The distance row trades a crisp edge for reach;
+    /// this trades memory and the shadow pass's fill for the edge itself,
+    /// which is the other half of the same question -- 4096 at a 96-block
+    /// radius is a fortieth of a block a texel, 1024 a tenth. Absent is the
+    /// platform's old constant, so a file from before it draws the shadows
+    /// it drew.
+    #[serde(default = "default_shadow_resolution")]
+    pub shadow_resolution: u32,
     /// Which plants throw the sun's shadow: none, the trees' crowns, or the
     /// grass, flowers and crops as well ("добавь настройку теней от
     /// растений"). See `shadow::PlantShadows` for what each costs.
@@ -1634,6 +1653,16 @@ fn default_shadow_distance() -> f32 {
     crate::engine::shadow::RADIUS
 }
 
+fn default_shadow_resolution() -> u32 {
+    crate::engine::shadow::RESOLUTION
+}
+
+/// The steps of the shadow resolution row. Powers of two, because the
+/// picture is a square texture and the steps are what a card allocates
+/// anyway; 4096 is the top because it is 64 MB of depth already and the
+/// largest a phone's GLES promises to make.
+pub const SHADOW_RESOLUTIONS: [u32; 3] = [1024, 2048, 4096];
+
 fn default_detail_distance() -> f32 {
     0.7
 }
@@ -1722,7 +1751,6 @@ impl Default for ClientSettings {
             move_speed: crate::logic::physics::DEFAULT_MOVE_SPEED,
             player_update_hz: 20.0,
 
-            fog_enabled: true,
             // Three quarters of the way to where the world ends. See the
             // field for why the old pair had to go, and `fog_range` for
             // what the share is of.
@@ -1772,6 +1800,7 @@ impl Default for ClientSettings {
             curvature: crate::engine::curvature::Curvature::default(),
             shadows: crate::engine::shadow::Mode::Off,
             shadow_distance: default_shadow_distance(),
+            shadow_resolution: default_shadow_resolution(),
             plant_shadows: crate::engine::shadow::PlantShadows::Trees,
             fire_shadows: crate::engine::lamp_shadow::FireShadows::All,
             lighting: crate::engine::lighting::default_quality(),
@@ -1988,6 +2017,7 @@ pub struct Graphics {
     pub anisotropy: u16,
     pub shadows: crate::engine::shadow::Mode,
     pub shadow_distance: f32,
+    pub shadow_resolution: u32,
     pub plant_shadows: crate::engine::shadow::PlantShadows,
     pub fire_shadows: crate::engine::lamp_shadow::FireShadows,
     pub lighting: crate::engine::lighting::Quality,
@@ -1995,7 +2025,6 @@ pub struct Graphics {
     pub ground_variation: bool,
     pub heat_haze: bool,
     pub sky_scale: u32,
-    pub fog_enabled: bool,
     pub ambient_occlusion: f32,
     pub detail_distance: f32,
     pub lod_distance_chunks: i32,
@@ -2110,6 +2139,7 @@ impl Preset {
                 anisotropy: 4,
                 shadows: Mode::Off,
                 shadow_distance: 96.0,
+                shadow_resolution: crate::engine::shadow::RESOLUTION,
                 plant_shadows: PlantShadows::Trees,
                 fire_shadows: FireShadows::All,
                 lighting: Light::Simple,
@@ -2117,7 +2147,6 @@ impl Preset {
                 ground_variation: true,
                 heat_haze: true,
                 sky_scale: 3,
-                fog_enabled: true,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.7,
                 lod_distance_chunks: 10,
@@ -2142,6 +2171,7 @@ impl Preset {
                 anisotropy: 1,
                 shadows: Mode::Off,
                 shadow_distance: 64.0,
+                shadow_resolution: 1024,
                 plant_shadows: PlantShadows::Trees,
                 fire_shadows: FireShadows::All,
                 lighting: Light::Simple,
@@ -2149,7 +2179,6 @@ impl Preset {
                 ground_variation: false,
                 heat_haze: false,
                 sky_scale: 3,
-                fog_enabled: true,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.7,
                 lod_distance_chunks: 10,
@@ -2186,6 +2215,7 @@ impl Preset {
                 anisotropy: 1,
                 shadows: Mode::Off,
                 shadow_distance: 32.0,
+                shadow_resolution: 1024,
                 plant_shadows: PlantShadows::Off,
                 fire_shadows: FireShadows::Off,
                 lighting: Light::Simple,
@@ -2193,7 +2223,6 @@ impl Preset {
                 ground_variation: false,
                 heat_haze: false,
                 sky_scale: 4,
-                fog_enabled: true,
                 ambient_occlusion: 0.0,
                 detail_distance: 0.2,
                 lod_distance_chunks: 4,
@@ -2216,6 +2245,7 @@ impl Preset {
                 anisotropy: 8,
                 shadows: Mode::Hard,
                 shadow_distance: 96.0,
+                shadow_resolution: crate::engine::shadow::RESOLUTION,
                 plant_shadows: PlantShadows::Trees,
                 fire_shadows: FireShadows::Few,
                 lighting: Light::Balanced,
@@ -2223,7 +2253,6 @@ impl Preset {
                 ground_variation: true,
                 heat_haze: true,
                 sky_scale: 2,
-                fog_enabled: true,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.85,
                 lod_distance_chunks: 12,
@@ -2255,6 +2284,7 @@ impl Preset {
                 anisotropy: 16,
                 shadows: Mode::Soft,
                 shadow_distance: 192.0,
+                shadow_resolution: 4096,
                 plant_shadows: PlantShadows::All,
                 fire_shadows: FireShadows::All,
                 lighting: Light::High,
@@ -2262,7 +2292,6 @@ impl Preset {
                 ground_variation: true,
                 heat_haze: true,
                 sky_scale: 1,
-                fog_enabled: true,
                 ambient_occlusion: 0.6,
                 detail_distance: 1.0,
                 lod_distance_chunks: 0,
@@ -2325,6 +2354,7 @@ impl ClientSettings {
             anisotropy: self.anisotropy,
             shadows: self.shadows,
             shadow_distance: self.shadow_distance,
+            shadow_resolution: self.shadow_resolution,
             plant_shadows: self.plant_shadows,
             fire_shadows: self.fire_shadows,
             lighting: self.lighting,
@@ -2332,7 +2362,6 @@ impl ClientSettings {
             ground_variation: self.ground_variation,
             heat_haze: self.heat_haze,
             sky_scale: self.sky_scale,
-            fog_enabled: self.fog_enabled,
             ambient_occlusion: self.ambient_occlusion,
             detail_distance: self.detail_distance,
             lod_distance_chunks: self.lod_distance_chunks,
@@ -2362,6 +2391,7 @@ impl ClientSettings {
             anisotropy,
             shadows,
             shadow_distance,
+            shadow_resolution,
             plant_shadows,
             fire_shadows,
             lighting,
@@ -2369,7 +2399,6 @@ impl ClientSettings {
             ground_variation,
             heat_haze,
             sky_scale,
-            fog_enabled,
             ambient_occlusion,
             detail_distance,
             lod_distance_chunks,
@@ -2387,6 +2416,7 @@ impl ClientSettings {
         self.anisotropy = anisotropy;
         self.shadows = shadows;
         self.shadow_distance = shadow_distance;
+        self.shadow_resolution = shadow_resolution;
         self.plant_shadows = plant_shadows;
         self.fire_shadows = fire_shadows;
         self.lighting = lighting;
@@ -2394,7 +2424,6 @@ impl ClientSettings {
         self.ground_variation = ground_variation;
         self.heat_haze = heat_haze;
         self.sky_scale = sky_scale;
-        self.fog_enabled = fog_enabled;
         self.ambient_occlusion = ambient_occlusion;
         self.detail_distance = detail_distance;
         self.lod_distance_chunks = lod_distance_chunks;
@@ -2581,6 +2610,13 @@ impl ClientSettings {
         } else {
             default_shadow_distance()
         };
+        // To the nearest step the row shows: a hand-edited 3000 is not a
+        // size the card is asked for.
+        self.shadow_resolution = SHADOW_RESOLUTIONS
+            .iter()
+            .copied()
+            .min_by_key(|r| r.abs_diff(self.shadow_resolution))
+            .unwrap_or_else(default_shadow_resolution);
         // A hand-edited share, so NaN as well as the range: this one
         // multiplies a window size and the product configures a
         // swapchain, and a swapchain asked for NaN pixels is a

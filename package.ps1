@@ -11,7 +11,8 @@
 # is how the layout is checked without the half hour a release build takes.
 #
 # What ends up in there is deliberate. The two binaries (the client
-# carries its own assets), the player's guide, and the plugins folder -- and *no* settings files. Both binaries
+# carries its own assets), the player's guide, the plugins folder and the flight mod under
+# `mods/` -- and *no* settings files. Both binaries
 # write their own on first run with every value present and commented in
 # the README, which is a better starting point than whatever happened to
 # be in the build directory. Shipping a config from a developer's machine
@@ -73,7 +74,6 @@ function Get-UnbrandedGuide([string]$text) {
     $text = $text.Replace('cargo run --release -p primitive_client -- ', 'voxel_game.exe ')
     $text = $text.Replace('primitive_client.exe', 'voxel_game.exe')
     $text = $text.Replace('primitive_server.exe', 'voxel_game_server.exe')
-    $text = $text.Replace('primitive_ui_editor.exe', 'voxel_game_ui_editor.exe')
     $text.Replace('Primitive', 'Voxel Game')
 }
 
@@ -112,8 +112,13 @@ function Write-UnbrandedDocuments([string]$target) {
         Write-Utf8 $file.FullName ([regex]::Replace($text, '(?i)\bprimitive\b', 'Voxel Game'))
     }
 
-    # Read it all back.
-    foreach ($file in Get-ChildItem -Recurse -File $target | Where-Object { $_.Extension -ne ".exe" }) {
+    # The mod's manifest names its author the way a plugin's does.
+    $manifest = Join-Path $target "mods/flight/mod.ron"
+    $text = [regex]::Replace((Read-Utf8 $manifest), '(?m)^\s*authors\s*:.*\r?\n', '')
+    Write-Utf8 $manifest ([regex]::Replace($text, '(?i)\bprimitive(_modapi)?\b', 'Voxel Game'))
+
+    # Read it all back. A library is a program, read below with the exes.
+    foreach ($file in Get-ChildItem -Recurse -File $target | Where-Object { $_.Extension -ne ".exe" -and $_.Extension -ne ".dll" }) {
         $text = Read-Utf8 $file.FullName
         foreach ($word in @("primitive", "NYukichi", "Floyd", "github.com")) {
             if ($text.IndexOf($word, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
@@ -175,21 +180,22 @@ if (-not $SkipBuild) {
         $clientCode = $LASTEXITCODE
         cargo build --release -p primitive_server @features
         $serverCode = $LASTEXITCODE
-        # **The interface editor ships beside the game**, as a program of its
-        # own: the owner opens it by double-clicking it in this folder, and it
-        # edits the sheet the game beside it reads. Built without the game's
-        # fat LTO -- a tool gains nothing from minutes of linking, and its own
-        # invocation keeps it out of the client's feature resolution.
-        $env:CARGO_PROFILE_RELEASE_LTO = "off"
-        $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
-        cargo build --release -p primitive_ui_editor @features
-        $editorCode = $LASTEXITCODE
-        Remove-Item Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+        # **The flight mod ships in the folder, built.** The owner asked for
+        # `/fly` to work out of the box, and a mod is found only as a folder
+        # under `mods/` beside the executable (`settings::resolve_mods_dir`)
+        # holding its `mod.ron` and its library. Its own invocation for the
+        # same reason as the two above: built with the client it would share
+        # the client's feature resolution, which it has no business in. The
+        # `flight.dll` checked in beside its source is what `cargo run` from
+        # the repository finds; the package builds its own rather than trust
+        # that one to be from the same API.
+        cargo build --release -p flight
+        $flightCode = $LASTEXITCODE
 
         $ErrorActionPreference = $previous
         if ($clientCode -ne 0) { throw "building the client failed (exit $clientCode)" }
         if ($serverCode -ne 0) { throw "building the server failed (exit $serverCode)" }
-        if ($editorCode -ne 0) { throw "building the interface editor failed (exit $editorCode)" }
+        if ($flightCode -ne 0) { throw "building the flight mod failed (exit $flightCode)" }
     } finally {
         if ($Unbranded) { $env:CARGO_TARGET_DIR = $savedTargetDir }
         Pop-Location
@@ -208,7 +214,6 @@ $release = Join-Path $targetDir "release"
 $exes = [ordered]@{
     "primitive_client.exe"    = $(if ($Unbranded) { "voxel_game.exe" } else { "primitive_client.exe" })
     "primitive_server.exe"    = $(if ($Unbranded) { "voxel_game_server.exe" } else { "primitive_server.exe" })
-    "primitive_ui_editor.exe" = $(if ($Unbranded) { "voxel_game_ui_editor.exe" } else { "primitive_ui_editor.exe" })
 }
 foreach ($exe in $exes.Keys) {
     Copy-Item (Join-Path $release $exe) (Join-Path $target $exes[$exe])
@@ -231,6 +236,12 @@ foreach ($exe in $exes.Keys) {
 # carried into a new release silently puts back last version's
 # textures -- the resource-pack rule turns a convenience into a bug.
 Copy-Item -Recurse (Join-Path $root "plugins") (Join-Path $target "plugins")
+# The flight mod, as the game looks for one: `mods/flight/mod.ron` and
+# the library beside it (`library: Auto` names it `flight.dll`).
+$flightDir = Join-Path $target "mods/flight"
+New-Item -ItemType Directory -Force -Path $flightDir | Out-Null
+Copy-Item (Join-Path $root "mods/flight/mod.ron") $flightDir
+Copy-Item (Join-Path $release "flight.dll") $flightDir
 # GUIDE only, of the three documents: it is the one a player needs.
 # README is the design log (250 KB) and CHANGELOG is the history
 # (2.4 MB, and growing with every release) -- both are for whoever

@@ -108,6 +108,15 @@ struct WorldMeta {
     /// a thing that may change under a world with edits in it.
     #[serde(default)]
     ground_events: Frequency,
+    /// Whether the chat's commands work here -- `/time`, `/give`, `/tp`,
+    /// `/fly`: everything an operator may do. See `World::commands`.
+    ///
+    /// **Absent is on**, through `Default` below, and that is the opposite
+    /// of what a new world gets. Every world written before the switch
+    /// existed had its commands, and a player who used `/time` in it
+    /// yesterday would otherwise find it refused today with nothing on
+    /// the screen to say why. A new world writes `false` (`create_at`).
+    commands: bool,
     /// Where it was landed from orbit, degrees north and east, or nothing
     /// for the zone's own landing. Written once, before the world is first
     /// played (`set_landing`), because it is where the world is cut from the
@@ -128,6 +137,7 @@ impl Default for WorldMeta {
             scale: Scale::unrecorded(),
             planet: PlanetSize::default(),
             ground_events: Frequency::default(),
+            commands: true,
             landing: None,
             last_played: 0,
         }
@@ -156,6 +166,13 @@ pub struct World {
     /// How often the ground moves on its own: a world setting, chosen on
     /// the new-world form. See `upheaval::Frequency`.
     pub ground_events: Frequency,
+    /// «Команды и тестирование»: whether this world's one player is its
+    /// operator. Off for a new world, so that a survival game is not one
+    /// `/give` away from not being one; the form and the world's settings
+    /// turn it on. Off, the server is started without
+    /// `RunOptions::local_operator` and refuses every operator command the
+    /// way a shared server refuses a guest's.
+    pub commands: bool,
     /// Where it was landed from orbit, degrees north and east, or nothing
     /// for the zone's own landing. Written once, before the world is first
     /// played (`set_landing`), because it is where the world is cut from the
@@ -338,6 +355,7 @@ impl Worlds {
                         scale: meta.scale,
                         planet: meta.planet,
                         ground_events: meta.ground_events,
+                        commands: meta.commands,
                         landing: meta.landing,
                         world_time: read_clock(&directory),
                         bytes: directory_bytes(&directory),
@@ -437,6 +455,7 @@ impl Worlds {
             scale,
             planet,
             ground_events: Frequency::default(),
+            commands: false,
             landing: None,
             last_played: 0,
         };
@@ -452,6 +471,7 @@ impl Worlds {
                 scale,
                 planet,
                 ground_events: Frequency::default(),
+                commands: false,
                 landing: None,
                 world_time: None,
                 bytes: directory_bytes(&directory),
@@ -486,6 +506,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            commands: world.commands,
             landing: world.landing,
             last_played: world.last_played,
         };
@@ -524,6 +545,7 @@ impl Worlds {
             scale: source.scale,
             planet: source.planet,
             ground_events: source.ground_events,
+            commands: source.commands,
             landing: source.landing,
             last_played: source.last_played,
         };
@@ -537,6 +559,7 @@ impl Worlds {
             scale: source.scale,
             planet: source.planet,
             ground_events: source.ground_events,
+            commands: source.commands,
             landing: source.landing,
             world_time: read_clock(&directory),
             bytes: directory_bytes(&directory),
@@ -582,6 +605,28 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: frequency,
+            commands: world.commands,
+            landing: world.landing,
+            last_played: world.last_played,
+        };
+        write_meta(&world.directory, &meta)
+    }
+
+    /// Turns «команды и тестирование» on or off, and writes it down. See
+    /// `World::commands`. Read when the world is next opened: a running
+    /// server's operator is decided at its start.
+    pub fn set_commands(&mut self, index: usize, on: bool) -> Result<(), String> {
+        let world = self.worlds.get_mut(index).ok_or_else(|| "no such world".to_string())?;
+        world.commands = on;
+        let meta = WorldMeta {
+            name: world.name.clone(),
+            seed: world.seed,
+            preset: world.preset,
+            zone: world.zone,
+            scale: world.scale,
+            planet: world.planet,
+            ground_events: world.ground_events,
+            commands: on,
             landing: world.landing,
             last_played: world.last_played,
         };
@@ -600,6 +645,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            commands: world.commands,
             landing: world.landing,
             last_played: world.last_played,
         };
@@ -622,6 +668,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            commands: world.commands,
             landing: world.landing,
             last_played: now,
         };
@@ -767,6 +814,8 @@ fn adopt(directory: &Path) -> Option<World> {
         scale: Scale::unrecorded(),
         planet: PlanetSize::default(),
         ground_events: Frequency::default(),
+        // From before the switch, so it keeps what it had. See `WorldMeta::commands`.
+        commands: true,
         landing: None,
         world_time: read_clock(directory),
         bytes: directory_bytes(directory),

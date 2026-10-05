@@ -1389,6 +1389,8 @@ pub const RECIPES: &[Name] = &[
     Name { id: "heap chips", en: "Heap chips", simple: "Stone heap", ru: "Ссыпать крошку", pl: "Usypać kamienie" },
     Name { id: "burn limestone", en: "Burn limestone", simple: "Lime from limestone", ru: "Обжечь известняк", pl: "Wypalić wapień" },
     Name { id: "burn chalk", en: "Burn chalk", simple: "Lime from chalk", ru: "Обжечь мел", pl: "Wypalić kredę" },
+    Name { id: "burn shells", en: "Burn shells", simple: "Lime from shells", ru: "Обжечь ракушки", pl: "Wypalić muszle" },
+    Name { id: "burn starfish", en: "Burn starfish", simple: "Lime from starfish", ru: "Обжечь морских звёзд", pl: "Wypalić rozgwiazdy" },
     Name { id: "lime mortar", en: "Lime mortar", simple: "Strong brick glue", ru: "Известковый раствор", pl: "Zaprawa wapienna" },
     Name { id: "daub", en: "Daub", simple: "Clay and straw mud", ru: "Обмазка", pl: "Polepa" },
     Name { id: "cob", en: "Cob", simple: "Mud and straw lump", ru: "Саман", pl: "Glina ze słomą" },

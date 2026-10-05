@@ -286,6 +286,7 @@ fn delete_refuses_a_directory_that_is_not_a_world() {
         scale: Scale::Earth,
         planet: PlanetSize::default(),
         ground_events: Frequency::Rare,
+        commands: true,
         landing: None,
         world_time: None,
         bytes: 0,
@@ -312,6 +313,7 @@ fn delete_refuses_a_path_outside_the_saves_root() {
         scale: Scale::Earth,
         planet: PlanetSize::default(),
         ground_events: Frequency::Rare,
+        commands: true,
         landing: None,
         world_time: None,
         bytes: 0,
@@ -421,6 +423,7 @@ fn ages_read_as_something_a_person_would_say() {
         scale: Scale::Earth,
         planet: PlanetSize::default(),
         ground_events: Frequency::Rare,
+        commands: true,
         landing: None,
         world_time: None,
         bytes: 0,
@@ -459,6 +462,7 @@ fn a_clock_that_went_backwards_does_not_produce_nonsense() {
         scale: Scale::Earth,
         planet: PlanetSize::default(),
         ground_events: Frequency::Rare,
+        commands: true,
         landing: None,
         world_time: None,
         bytes: 0,
@@ -643,4 +647,43 @@ fn refreshing_the_facts_moves_no_row() {
         "a refresh reordered the list under the selection"
     );
     assert_eq!(worlds.list()[1].day(), Some(13));
+}
+
+#[test]
+fn a_new_world_has_its_commands_off_and_one_from_before_the_switch_keeps_them() {
+    // «Команды и тестирование»: off for what is made now, so survival is
+    // not one `/give` away -- and on for a world.toml that never said,
+    // because its player used `/time` in it yesterday and would find it
+    // refused today with nothing on the screen to say why.
+    let dir = TempDir::new("commands");
+    let mut worlds = Worlds::load(dir.path());
+    let made = worlds.create("Fresh", 1, Preset::Normal).unwrap();
+    assert!(!worlds.get(made).unwrap().commands);
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join(META), "name = \"Old\"
+seed = 3
+preset = \"normal\"
+last_played = 0
+").unwrap();
+    let reloaded = Worlds::load(dir.path());
+    let by_name = |name: &str| reloaded.list().iter().find(|w| w.name == name).unwrap().commands;
+    assert!(!by_name("Fresh"));
+    assert!(by_name("Old"));
+}
+
+#[test]
+fn the_commands_switch_survives_a_reload_and_every_other_rewrite_of_world_toml() {
+    let dir = TempDir::new("commands-kept");
+    let mut worlds = Worlds::load(dir.path());
+    let index = worlds.create("Mine", 1, Preset::Normal).unwrap();
+    worlds.set_commands(index, true).unwrap();
+    // Each of these writes world.toml whole; any one that forgot the
+    // field would quietly switch the commands back off.
+    worlds.mark_played(index);
+    worlds.rename(index, "Still mine").unwrap();
+    worlds.set_ground_events(index, Frequency::Off).unwrap();
+    assert!(Worlds::load(dir.path()).list()[0].commands);
+    worlds.set_commands(index, false).unwrap();
+    assert!(!Worlds::load(dir.path()).list()[0].commands);
 }

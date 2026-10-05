@@ -301,6 +301,9 @@ const PART_UNITS: f32 = 64.0;
 // `the_shader_bends_by_the_numbers_this_file_names` reads them off this file.
 const SWAY_SHIFT: u32 = 15u;
 const SWAY_STEPS: u32 = 15u;
+// Which cell a plant's root is in, two bits an axis from the corner's own
+// cell (0: not said). See `sway::ANCHOR_SHIFT` for why a fern needs it.
+const SWAY_ANCHOR_SHIFT: u32 = 25u;
 const COVER_BIT: u32 = 524288u;
 const SWAY_REACH: f32 = 0.22;
 const SWAY_LEAN: f32 = 0.35;
@@ -352,10 +355,19 @@ fn swayed(in: VertexInput) -> vec3<f32> {
         return bent;
     }
     let toward = globals.breeze.xy;
-    let crest = 0.5 + 0.5 * sin(dot(world.xz, toward) * (TAU / SWAY_GUST_LENGTH) + globals.breeze_phase.x);
+    // The waves are read where the plant is held, so one plant has one
+    // phase and bends as one piece (`sway::held_at`): at the root's cell
+    // when the corner names it, at the corner when it does not.
+    let anchor_x = (in.uv_cells >> SWAY_ANCHOR_SHIFT) & 3u;
+    let anchor_z = (in.uv_cells >> (SWAY_ANCHOR_SHIFT + 2u)) & 3u;
+    var held = world.xz;
+    if (anchor_x != 0u && anchor_z != 0u) {
+        held = floor(world.xz) + vec2<f32>(f32(anchor_x), f32(anchor_z)) - vec2<f32>(1.5, 1.5);
+    }
+    let crest = 0.5 + 0.5 * sin(dot(held, toward) * (TAU / SWAY_GUST_LENGTH) + globals.breeze_phase.x);
     let gust = crest * crest * (3.0 - 2.0 * crest);
-    let flutter = 0.6 * sin(dot(world.xz, vec2<f32>(SWAY_A_X, SWAY_A_Z)) * (TAU / SWAY_A_LENGTH) + globals.breeze_phase.y)
-        + 0.4 * sin(dot(world.xz, vec2<f32>(SWAY_B_X, SWAY_B_Z)) * (TAU / SWAY_B_LENGTH) + globals.breeze_phase.z);
+    let flutter = 0.6 * sin(dot(held, vec2<f32>(SWAY_A_X, SWAY_A_Z)) * (TAU / SWAY_A_LENGTH) + globals.breeze_phase.y)
+        + 0.4 * sin(dot(held, vec2<f32>(SWAY_B_X, SWAY_B_Z)) * (TAU / SWAY_B_LENGTH) + globals.breeze_phase.z);
     let push = strength * (SWAY_LEAN + SWAY_GUST * gust);
     let along = push * (1.0 + SWAY_FLUTTER_ALONG * flutter);
     let across = strength * SWAY_FLUTTER_ACROSS * flutter;

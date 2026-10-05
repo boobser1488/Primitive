@@ -58,23 +58,6 @@ mod logic;
 mod net;
 mod ui;
 
-/// What `primitive_ui_editor` reaches into: the screens as the game
-/// builds them (`ui::preview`) and the style sheet they are drawn with.
-/// A narrow door rather than `pub mod ui`, so the interface's internals
-/// stay free to change without a second crate noticing.
-pub mod editor_api {
-    pub use crate::engine::font::{glyph, lit, CELL, GLYPH_WIDTH};
-    // The game's own rule for where its assets are, so the editor beside a
-    // game edits the sheet that game reads, not a copy it never looks at.
-    pub use crate::engine::texture::resolve_assets_dir;
-    pub use crate::ui::lang::Language;
-    pub use crate::ui::preview;
-    pub use crate::ui::style;
-    pub use crate::ui::widgets::{Layout, Rect, FINGER};
-    // The editor's window says the game's name, which is the build's.
-    pub use crate::brand;
-}
-
 // What the game calls itself; `--features unbranded` is a build that
 // calls itself something else. See the module.
 pub mod brand;
@@ -691,6 +674,7 @@ fn run(
     graphics.set_sky_scale(settings.sky_scale);
     graphics.set_ui_scale(settings.ui_scale);
     // Off by default, in which case this builds nothing at all.
+    graphics.set_shadow_resolution(settings.shadow_resolution);
     graphics.set_shadows(settings.shadows);
     graphics.set_shadow_distance(settings.shadow_distance);
     graphics.set_plant_shadows(settings.plant_shadows);
@@ -1190,7 +1174,6 @@ fn run(
     let mut hud_hidden = engine::capture::hud_hidden_by_env();
     debug_stats.console_enabled = settings.debug_overlay_on_start;
 
-    let mut fog_enabled = settings.fog_enabled;
     // How shut in the eye is, carried between frames because it settles
     // over about two seconds rather than switching -- see
     // `engine::fog::Underground`.
@@ -1629,6 +1612,10 @@ fn run(
                                 if let Err(e) = worlds.set_ground_events(index, menu.world_events) {
                                     eprintln!("could not write the world's ground setting: {e}");
                                 }
+                                // ...and whether its commands work (`World::commands`).
+                                if let Err(e) = worlds.set_commands(index, menu.world_commands) {
+                                    eprintln!("could not write the world's commands setting: {e}");
+                                }
                                 menu.world_selected = index;
                                 menu.screen = Screen::Worlds;
                                 menu.notice = Some((format!("created {name}").into(), true));
@@ -1682,11 +1669,18 @@ fn run(
                         // would be a retype.
                         if let Some(world) = worlds.get(index) {
                             menu.set_focused_text(&world.name.clone());
+                            // ...and the switch on what the world has.
+                            menu.world_commands = world.commands;
                         }
                     }
 
                     Action::CommitRename(index) => {
                         let name = menu.name_input.text().trim().to_string();
+                        // The switch is written first and on its own: a name
+                        // the rename refuses must not take the switch with it.
+                        if let Err(e) = worlds.set_commands(index, menu.world_commands) {
+                            eprintln!("could not write the world's commands setting: {e}");
+                        }
                         match worlds.rename(index, &name) {
                             Ok(name) => {
                                 menu.world_selected = index;
@@ -1747,7 +1741,6 @@ fn run(
                             &mut chunks,
                             &mut render_distance,
                             server_view_distance,
-                            &mut fog_enabled,
                         );
                     }
                     Action::ResetKeys => {
@@ -2029,7 +2022,6 @@ fn run(
                     &mut held_shift,
                     &mut held_ctrl,
                     &mut hud_hidden,
-                    &mut fog_enabled,
                     &mut input,
                     &mut menu,
                     &mut chat,
@@ -2667,12 +2659,10 @@ fn run(
                             } else {
                                 f32::INFINITY
                             },
-                            // ...and it is on whatever the player set
-                            // it to, for the same reason. Fog off is a
-                            // choice about a world you walk through,
-                            // where the alternative to haze is seeing
-                            // further; here the alternative is seeing
-                            // the edge of the ground.
+                            // ...and it is on whenever there is a
+                            // scene, for the same reason: the
+                            // alternative to haze here is seeing the
+                            // edge of the ground.
                             scene_behind.is_some(),
                             if scene_behind.is_some() { render_origin } else { Vec3::ZERO },
                             Eye {
@@ -3735,7 +3725,9 @@ fn run(
                         &sky,
                         render_distance,
                         chunks.loaded_radius_blocks(),
-                        fog_enabled,
+                        // Always: the fog is not a setting any more (see
+                        // `ClientSettings`, under "fog").
+                        true,
                         render_origin,
                         Eye {
                             underwater,
@@ -6148,6 +6140,7 @@ fn drain_network(
             ServerMessage::BlockUpdate(change) => {
                 mining.confirm_placement(&change, Instant::now());
                 let at = (change.global_x, change.global_y, change.global_z);
+                let turf = turf_under_my_break(chunks, &change, game::is_my_break(at));
                 game::block_changed(at, chunks.block_at(at.0, at.1, at.2), change.block_id);
                 burst_for(particles, chunks, &change);
                 sound_for(audio, soundscape, chunks, &change);
@@ -6161,6 +6154,9 @@ fn drain_network(
                 apply_change(chunks, light, arrivals, urgent, dirty_set, versions, change);
                 let pos = ChunkPos::from_global(change.global_x, change.global_z).0;
                 entities.falls.note_written(&change, versions.get(&pos).copied().unwrap_or(0));
+                if let Some(turf) = turf {
+                    apply_change(chunks, light, arrivals, urgent, dirty_set, versions, turf);
+                }
             }
 
             ServerMessage::BlockUpdates(changes) => {
@@ -6170,6 +6166,7 @@ fn drain_network(
                     }
                     mining.confirm_placement(&change, Instant::now());
                     let at = (change.global_x, change.global_y, change.global_z);
+                    let turf = turf_under_my_break(chunks, &change, game::is_my_break(at));
                     game::block_changed(at, chunks.block_at(at.0, at.1, at.2), change.block_id);
                     burst_for(particles, chunks, &change);
                     sound_for(audio, soundscape, chunks, &change);
@@ -6183,6 +6180,9 @@ fn drain_network(
                     apply_change(chunks, light, arrivals, urgent, dirty_set, versions, change);
                     let pos = ChunkPos::from_global(change.global_x, change.global_z).0;
                     entities.falls.note_written(&change, versions.get(&pos).copied().unwrap_or(0));
+                    if let Some(turf) = turf {
+                        apply_change(chunks, light, arrivals, urgent, dirty_set, versions, turf);
+                    }
                 }
             }
 
@@ -7200,6 +7200,38 @@ fn door_swing(
     changes
 }
 
+/// **The turf under this player's own break, mown as the break lands.**
+///
+/// The server mows it (`garden::presses_the_turf`, in `net::connection`)
+/// and says so in a message of its own, after the one that empties the
+/// cell -- and the meadow grows its blades on any turf with air over it
+/// (`engine::meadow`). Between the two messages, if they fell in different
+/// frames, a lawn stood where the flower had been: the very blades the fix
+/// took away, back for a frame or for as long as the second message took.
+/// So the client mows it the moment it hears its own break, by the shared
+/// rule the server mows by; the server's message then changes nothing.
+///
+/// **Only this player's break** (`game::is_my_break`). A flower that burnt
+/// or was eaten is taken by the server without a mow, and a client that
+/// mowed under it anyway would hold stubble the server never had -- a
+/// disagreement no later message would ever correct.
+pub(crate) fn turf_under_my_break(
+    chunks: &ChunkManager,
+    change: &primitive_shared::protocol::BlockChange,
+    mine: bool,
+) -> Option<primitive_shared::protocol::BlockChange> {
+    let (x, y, z) = (change.global_x, change.global_y, change.global_z);
+    if !mine || change.block_id != BLOCK_AIR {
+        return None;
+    }
+    let broken = chunks.block_at(x, y, z)?;
+    if !primitive_shared::garden::presses_the_turf(broken) {
+        return None;
+    }
+    let mown = chunks.block_at(x, y - 1, z).and_then(primitive_shared::garden::mown)?;
+    Some(primitive_shared::protocol::BlockChange { global_x: x, global_y: y - 1, global_z: z, block_id: mown })
+}
+
 fn apply_change(
     chunks: &mut ChunkManager,
     light: &mut LightMap,
@@ -8212,7 +8244,6 @@ fn apply_settings(
     chunks: &mut ChunkManager,
     render_distance: &mut i32,
     server_cap: i32,
-    fog_enabled: &mut bool,
 ) {
     camera.fov_y_radians = settings.fov_degrees.to_radians();
     graphics.set_vsync(settings.vsync);
@@ -8239,6 +8270,7 @@ fn apply_settings(
     graphics.set_block_shade(settings.block_shade);
     graphics.set_heat_haze(engine::opt::heat_haze().map_or(settings.heat_haze, |strength| strength > 0.0));
     graphics.set_ground_variation(settings.ground_variation);
+    graphics.set_shadow_resolution(settings.shadow_resolution);
     graphics.set_shadows(settings.shadows);
     graphics.set_shadow_distance(settings.shadow_distance);
     graphics.set_plant_shadows(settings.plant_shadows);
@@ -8247,7 +8279,6 @@ fn apply_settings(
     // pipeline nor forgets a cache and its order among these does not
     // matter. See `GraphicsState::set_fire_shadows`.
     graphics.set_fire_shadows(settings.fire_shadows);
-    *fog_enabled = settings.fog_enabled;
 
     // Still capped by whatever the server said it would stream in
     // `Welcome`: asking for more than that gets the request ignored and
@@ -8337,16 +8368,22 @@ fn spawn_singleplayer(
 ) -> tokio::sync::oneshot::Receiver<Result<Session, ConnectFailure>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let server_settings = settings.singleplayer_server(&world);
+    let commands = world.commands;
     let username = settings.username.clone();
     runtime.spawn(async move {
         if let Some(after) = after {
             let _ = after.await;
         }
         let result = async {
-            let server = primitive_server::start(
-                server_settings,
-                primitive_server::RunOptions::embedded(),
-            )
+            // **The world's own switch decides whether its player is its
+            // operator** (`World::commands`). Off, the server is what a
+            // shared one is to a guest: the chat's operator commands are
+            // refused, and so is the give page, which asks the same rule.
+            let options = primitive_server::RunOptions {
+                local_operator: commands,
+                ..primitive_server::RunOptions::embedded()
+            };
+            let server = primitive_server::start(server_settings, options)
             .await
             .map_err(|e| ConnectFailure::Said(format!("could not start the local world: {e}")))?;
 

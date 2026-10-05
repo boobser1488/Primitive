@@ -213,7 +213,7 @@ fn a_lashed_axe_cuts_brush_and_a_wedged_one_fells_a_tree() {
     // ever fells a tree, the row between the two is decoration.
     use crate::types::{
         break_seconds_with, is_breakable_with, oriented, Axis, BLOCK_DIRT, BLOCK_WEDGED_AXE,
-        BLOCK_WEDGED_PICKAXE, BLOCK_LOG, BLOCK_STONE, BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE,
+        BLOCK_WEDGED_PICKAXE, BLOCK_LOG, BLOCK_STONE, BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE, BLOCK_COBBLESTONE,
     };
     let deadfall = oriented(BLOCK_LOG, Axis::X);
     assert!(!is_breakable_with(BLOCK_LOG, Some(BLOCK_STONE_AXE)), "a lashed axe felled a tree");
@@ -225,10 +225,19 @@ fn a_lashed_axe_cuts_brush_and_a_wedged_one_fells_a_tree() {
     );
     assert!(!is_breakable_with(BLOCK_STONE, Some(BLOCK_STONE_PICKAXE)), "a lashed pick broke rock");
     assert!(is_breakable_with(BLOCK_STONE, Some(BLOCK_WEDGED_PICKAXE)), "a wedged pick cannot break rock");
+    // **On broken stone, not on earth.** This said a lashed pick beat
+    // hands on earth, and that was the rule by which an iron pick dug a
+    // field faster than a shovel (`types::trade_of`): the ground is the
+    // shovel's work, and a pick there is a hand. A cobble is the pick's.
     assert!(
-        break_seconds_with(BLOCK_DIRT, Some(BLOCK_STONE_PICKAXE)).unwrap()
-            < break_seconds_with(BLOCK_DIRT, None).unwrap(),
-        "a lashed pick is no better than hands on earth"
+        break_seconds_with(BLOCK_COBBLESTONE, Some(BLOCK_STONE_PICKAXE)).unwrap()
+            < break_seconds_with(BLOCK_COBBLESTONE, None).unwrap(),
+        "a lashed pick is no better than hands on a cobble"
+    );
+    assert_eq!(
+        break_seconds_with(BLOCK_DIRT, Some(BLOCK_STONE_PICKAXE)),
+        break_seconds_with(BLOCK_DIRT, None),
+        "a lashed pick digs earth faster than hands"
     );
     // ...and the wedged tool is the old flint tier exactly, so nothing
     // above it in the ladder moved when the rung was split in two.

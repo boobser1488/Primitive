@@ -278,7 +278,31 @@ fn an_arrangement_saved_with_a_bow_button_or_a_dig_up_button_or_both_reads_into_
 fn partial_config_keeps_defaults() {
     let parsed: ClientSettings = toml::from_str("username = \"shamkhan\"").unwrap();
     assert_eq!(parsed.username, "shamkhan");
-    assert!(parsed.fog_enabled);
+    assert_eq!(parsed.shadow_resolution, crate::engine::shadow::RESOLUTION);
+}
+
+#[test]
+fn a_settings_file_that_turned_the_fog_off_still_loads_and_the_fog_is_on_anyway() {
+    // The switch went in 1.5 (the fog is always on: see `ClientSettings`,
+    // under "fog"). A file written by any build before that carries the
+    // key, and a file that refused to load over it would take every other
+    // setting the player had with it.
+    let parsed = ClientSettings::parse("fog_enabled = false\nusername = \"kept\"\n", "settings.toml");
+    assert_eq!(parsed.username, "kept", "a file with the old fog key lost the rest of itself");
+    let text = toml::to_string_pretty(&parsed).expect("settings should serialise");
+    assert!(!text.contains("fog_enabled"), "the old key is written back out");
+}
+
+#[test]
+fn every_preset_names_a_shadow_resolution_the_row_can_show() {
+    for preset in crate::settings::Preset::CHOOSABLE {
+        let graphics = preset.graphics();
+        assert!(
+            crate::settings::SHADOW_RESOLUTIONS.contains(&graphics.shadow_resolution),
+            "{preset:?} asks for a {}-texel shadow map",
+            graphics.shadow_resolution
+        );
+    }
 }
 
 fn test_world() -> crate::logic::worlds::World {
@@ -290,6 +314,7 @@ fn test_world() -> crate::logic::worlds::World {
         scale: primitive_shared::worldgen::Scale::Earth,
         planet: primitive_shared::worldgen::PlanetSize::default(),
         ground_events: primitive_shared::upheaval::Frequency::Rare,
+        commands: true,
         landing: None,
         world_time: None,
         bytes: 0,

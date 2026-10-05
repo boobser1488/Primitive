@@ -579,6 +579,9 @@ pub enum FormRow {
     Scale,
     /// How often the ground moves on its own (`upheaval::Frequency`).
     Events,
+    /// «Команды и тестирование»: whether the world's player is its
+    /// operator. See `World::commands`.
+    Commands,
 }
 
 /// Which field of the current form has focus.
@@ -667,7 +670,6 @@ pub enum Setting {
     /// trades a *part* of the frame, and this trades all of it. See
     /// `ClientSettings::resolution_scale`.
     Resolution,
-    Fog,
     AmbientOcclusion,
     Anisotropy,
     /// How many samples a pixel of the world is drawn from.
@@ -707,6 +709,11 @@ pub enum Setting {
     /// How far the sun's shadows reach. Under the switch it tunes, and
     /// saying nothing while that switch is off, for `LodQuality`'s reason.
     ShadowDistance,
+    /// How fine the sun's shadow picture is (`SHADOW_RESOLUTIONS`). Under
+    /// the distance, because the two are one trade -- reach against edge --
+    /// and saying nothing while the shadows are off, for `LodQuality`'s
+    /// reason.
+    ShadowResolution,
     /// Which plants cast. Under the distance, as the last of the rows about
     /// the sun's shadows, and saying nothing while they are off, for
     /// `ShadowDistance`'s reason.
@@ -813,13 +820,13 @@ impl Setting {
         Setting::Anisotropy,
         Setting::Msaa,
         Setting::AmbientOcclusion,
-        Setting::Fog,
         Setting::SkyQuality,
         Setting::Cloudiness,
         // LIGHT
         Setting::Lighting,
         Setting::Shadows,
         Setting::ShadowDistance,
+        Setting::ShadowResolution,
         Setting::PlantShadows,
         Setting::FireShadows,
         // DETAIL
@@ -863,7 +870,6 @@ impl Setting {
             Setting::Console => Msg::Console,
             Setting::FirstPersonBody => Msg::FirstPersonBody,
             Setting::Resolution => Msg::Resolution,
-            Setting::Fog => Msg::Fog,
             Setting::AmbientOcclusion => Msg::AmbientOcclusion,
             Setting::Anisotropy => Msg::Anisotropy,
             Setting::Msaa => Msg::AntiAliasing,
@@ -872,6 +878,7 @@ impl Setting {
             Setting::Lighting => Msg::LightingQuality,
             Setting::Shadows => Msg::Shadows,
             Setting::ShadowDistance => Msg::ShadowDistance,
+            Setting::ShadowResolution => Msg::ShadowResolution,
             Setting::PlantShadows => Msg::PlantShadows,
             Setting::FireShadows => Msg::FireShadows,
             Setting::DetailDistance => Msg::DetailDistance,
@@ -952,7 +959,6 @@ impl Setting {
                 Some(scale) => format!("{:.0}%", scale * 100.0),
                 None => language.text(Msg::Auto).to_string(),
             },
-            Setting::Fog => on_off(settings.fog_enabled, language),
             Setting::HeatHaze => on_off(settings.heat_haze, language),
             Setting::AmbientOcclusion => format!("{:.0}%", settings.ambient_occlusion * 100.0),
             Setting::Anisotropy => {
@@ -1031,6 +1037,13 @@ impl Setting {
                         settings.shadow_distance,
                         crate::ui::lang::counted(language, settings.shadow_distance as u64, Msg::Blocks)
                     )
+                } else {
+                    language.text(Msg::Off).to_string()
+                }
+            }
+            Setting::ShadowResolution => {
+                if settings.shadows.is_on() {
+                    settings.shadow_resolution.to_string()
                 } else {
                     language.text(Msg::Off).to_string()
                 }
@@ -1166,7 +1179,6 @@ impl Setting {
                 | Setting::ChatTimestamps
                 | Setting::Console
                 | Setting::FirstPersonBody
-                | Setting::Fog
                 | Setting::MenuBackground
                 | Setting::Shadows
                 | Setting::HeatHaze
@@ -1248,7 +1260,6 @@ impl Setting {
                     Some(stops[(next as usize).min(stops.len() - 1)])
                 };
             }
-            Setting::Fog => settings.fog_enabled = !settings.fog_enabled,
             Setting::HeatHaze => settings.heat_haze = !settings.heat_haze,
             Setting::AmbientOcclusion => settings.ambient_occlusion += 0.05 * d,
             Setting::Anisotropy => {
@@ -1315,6 +1326,12 @@ impl Setting {
                     .position(|d| (*d - settings.shadow_distance).abs() < 0.5)
                     .unwrap_or(3) as i32;
                 settings.shadow_distance = stops[(at + delta).clamp(0, stops.len() as i32 - 1) as usize];
+            }
+            // Walked along the steps, as the distance is.
+            Setting::ShadowResolution => {
+                let steps = crate::settings::SHADOW_RESOLUTIONS;
+                let at = steps.iter().position(|r| *r == settings.shadow_resolution).unwrap_or(1) as i32;
+                settings.shadow_resolution = steps[(at + delta).clamp(0, steps.len() as i32 - 1) as usize];
             }
             // Walked, not wrapped: see `PlantShadows::step`.
             Setting::PlantShadows => settings.plant_shadows = settings.plant_shadows.step(delta),
@@ -1609,6 +1626,9 @@ pub enum Action {
     StepScale(i32),
     /// Step how often the ground moves on its own. See `upheaval::Frequency`.
     StepEvents(i32),
+    /// Turn «команды и тестирование» on or off, on the new-world form or
+    /// in a world's settings. See `World::commands`.
+    ToggleCommands,
     /// Roll a seed into the new-world form's seed box. See `random_seed`.
     RollSeed,
     /// Land the world in this row of the list where the orbit's mark is,
@@ -1754,6 +1774,10 @@ pub struct Menu {
     /// default) or as in life. See `upheaval::Frequency` -- and
     /// `Worlds::set_ground_events`, which writes it beside the seed.
     pub world_events: Frequency,
+    /// Whether the world on the form -- the new one, or the one whose
+    /// settings are open -- lets its player use the chat's commands. Off
+    /// for a new world; see `World::commands`.
+    pub world_commands: bool,
     /// Which row the line under the form is explaining: whichever was
     /// touched last.
     ///
@@ -2094,6 +2118,14 @@ fn events_label(frequency: Frequency) -> Msg {
     }
 }
 
+fn commands_help(on: bool) -> Msg {
+    if on {
+        Msg::CommandsOnHelp
+    } else {
+        Msg::CommandsOffHelp
+    }
+}
+
 fn events_help(frequency: Frequency) -> Msg {
     match frequency {
         Frequency::Off => Msg::GroundStillHelp,
@@ -2246,6 +2278,7 @@ impl Menu {
             world_planet: PlanetSize::default(),
             orbit: None,
             world_events: Frequency::default(),
+            world_commands: false,
             explaining: FormRow::default(),
             focus: Field::Name,
             editing_username: false,
@@ -3398,6 +3431,9 @@ impl Menu {
                 // default; the row is still there, and a player who wants a
                 // quake in their test world steps it on again after.
                 self.world_events = if self.world_preset == Preset::Test { Frequency::Off } else { Frequency::default() };
+                // ...and the commands the other way, for the same reason: a
+                // test world is where `/give` and `/time` are the point.
+                self.world_commands = self.world_preset == Preset::Test;
                 self.explaining = FormRow::Preset;
             }
             Action::StepZone(delta) => {
@@ -3411,6 +3447,10 @@ impl Menu {
             Action::StepEvents(delta) => {
                 self.world_events = self.world_events.step(*delta);
                 self.explaining = FormRow::Events;
+            }
+            Action::ToggleCommands => {
+                self.world_commands = !self.world_commands;
+                self.explaining = FormRow::Commands;
             }
             Action::RollSeed => {
                 // Into the box, not straight into a world: the number is
@@ -3472,6 +3512,8 @@ impl Menu {
                 // ...and the ground, back to the owner's default, for the
                 // zone's reason.
                 self.world_events = Frequency::default();
+                // ...and the commands, off: see `World::commands`.
+                self.world_commands = false;
                 self.explaining = FormRow::default();
                 self.focus = Field::Name;
                 self.notice = None;
@@ -3487,6 +3529,9 @@ impl Menu {
                 // opened before that happens is empty rather than
                 // holding the last thing anybody typed anywhere.
                 self.name_input.clear();
+                // The line under it opens on the name's sentence, not on
+                // whatever the new-world form last explained.
+                self.explaining = FormRow::default();
                 self.screen = Screen::RenamingWorld(*index);
             }
             Action::CommitRename(_) => {
@@ -4600,13 +4645,17 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        let rows = FormRows::plan(layout, 1, (0.48, 0.22, 0.08, 0.03));
+        // **Two rows since a world has a setting that may change after it
+        // is made**: «команды и тестирование» (`World::commands`). This is
+        // the screen a world's own settings were already on -- its name --
+        // so the switch is a row of it rather than a screen of its own.
+        let rows = FormRows::plan(layout, 2, (0.48, 0.22, 0.08, 0.03));
         if layout.keyboard_top().is_none() {
             self.title(p, say(ctx, Msg::RenameThisWorld), 0.74);
         }
 
         let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(1), half_width, rows.top);
+        let panel = Rect::new(-half_width, rows.panel_bottom(2), half_width, rows.top);
         p.panel(panel);
 
         let pad = layout.at(0.05);
@@ -4622,6 +4671,11 @@ impl Menu {
         self.hot.push((rect, Action::Focus(Field::Name)));
         self.field_boxes.push((rect, Field::Name));
 
+        let (label_x, label_y, rect) = rows.row(panel, pad, 1);
+        p.text(say(ctx, Msg::CommandsAndTesting), label_x, label_y, rows.label_size, widgets::ink::faded());
+        let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
+        self.add_button(p, cursor, rect, value, Action::ToggleCommands, true);
+
         let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
         let notice_y = panel.y0 - content.at(0.06);
         if let Some((text, good)) = self.notice_line(ctx) {
@@ -4631,9 +4685,10 @@ impl Menu {
             // **The folder is not moving, and saying so is the point.**
             // A player renaming a save is asking "will this lose it"; the
             // honest answer is a sentence, and it is the same sentence
-            // `Worlds::rename` explains itself with.
+            // `Worlds::rename` explains itself with. Once the switch has
+            // been touched, the line says what it does instead.
             p.text_centred(
-                say(ctx, Msg::NameHelp),
+                say(ctx, if self.explaining == FormRow::Commands { commands_help(self.world_commands) } else { Msg::NameHelp }),
                 0.0,
                 notice_y,
                 content.at(0.8),
@@ -4745,7 +4800,12 @@ impl Menu {
         let pad = layout.at(0.05);
         for (slot, (index, msg)) in shown.into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, slot);
-            p.text(say(ctx, msg), label_x, label_y, rows.label_size, widgets::ink::faded());
+            // The ground's row is half a row (see `5` below), so its label
+            // has half the room and is set smaller rather than run into
+            // its neighbour's.
+            let room = if index == 5 { rect.width() / 2.0 - layout.at(0.03) } else { f32::INFINITY };
+            let size = widgets::fitted_scale(say(ctx, msg), rows.label_size, room, 0.6);
+            p.text(say(ctx, msg), label_x, label_y, size, widgets::ink::faded());
             match index {
                 0 => {
                     // **A die at the end of the name, the seed's twin**: one
@@ -4802,8 +4862,25 @@ impl Menu {
                 5 => {
                     // How often the ground moves on its own: off, rare or
                     // as in life. A stepper for the zone's reason.
+                    //
+                    // **Half a row, and «команды и тестирование» the other
+                    // half.** A seventh row does not fit: the sixth already
+                    // closed the pitch by hand (above), and `FormRows` never
+                    // shrinks below a desktop's size, so a seventh put CREATE
+                    // off the bottom of the glass. Both are settings of what
+                    // happens in the world rather than of what it is, so they
+                    // share a line; each keeps its own label over its own box.
+                    let gap = layout.at(0.03);
+                    let middle = (rect.x0 + rect.x1) / 2.0;
+                    let ground = Rect::new(rect.x0, rect.y0, middle - gap / 2.0, rect.y1);
+                    let commands = Rect::new(middle + gap / 2.0, rect.y0, rect.x1, rect.y1);
                     let value = say(ctx, events_label(self.world_events));
-                    self.stepper(p, cursor, layout, rect, value, Action::StepEvents(-1), Action::StepEvents(1));
+                    self.stepper(p, cursor, layout, ground, value, Action::StepEvents(-1), Action::StepEvents(1));
+                    let heading = say(ctx, Msg::CommandsAndTesting);
+                    let size = widgets::fitted_scale(heading, rows.label_size, commands.width(), 0.6);
+                    p.text(heading, commands.x0, label_y, size, widgets::ink::faded());
+                    let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
+                    self.add_button(p, cursor, commands, value, Action::ToggleCommands, true);
                 }
                 4 => {
                     // How big the country is: the archipelago the game
@@ -4863,6 +4940,7 @@ impl Menu {
                 FormRow::Zone => zone_help(self.world_zone),
                 FormRow::Scale => scale_help(self.world_scale, self.world_planet),
                 FormRow::Events => events_help(self.world_events),
+                FormRow::Commands => commands_help(self.world_commands),
             };
             p.text_centred(
                 say(ctx, help),

@@ -106,3 +106,43 @@ fn a_reach_fits_its_bits_and_leaves_the_layer_alone() {
     assert!(SWAY_SHIFT + 4 <= 19 && 19 < top, "the reach and the cover bit must sit below the layer's top bits");
     assert_eq!(reach_bits(1.0) & COVER_BIT, 0);
 }
+
+#[test]
+fn every_corner_of_one_fern_bends_by_one_wind_and_only_its_reach_tells_them_apart() {
+    // «Папоротник и его головка двигаются немного отдельно»: the waves were
+    // read where each corner stood, and a fern is a block and a half across.
+    // Anchored to its root's cell, every corner of one plant leans by the
+    // same wind, scaled by its own reach -- one piece. Walked over a
+    // spread of corners round one cell, across its seams, at many moments.
+    let root = [6.0f32, 9.0];
+    let corners: Vec<[f32; 3]> = (0..13)
+        .flat_map(|i| (0..13).map(move |j| [5.3 + i as f32 * 0.115, 64.4, 8.3 + j as f32 * 0.115]))
+        .collect();
+    let mut drifted = 0.0f32;
+    for frame in 0..40 {
+        let breeze = Breeze::at(Wind { toward: 0.9, strength: 0.9 }, Sway::Full, [10.0, 0.0, -30.0], frame as f64 * 0.137);
+        let one = |at: [f32; 3]| breeze.offset_anchored(at, SWAY_STEPS, anchor_bits(root, [at[0], at[2]]) >> ANCHOR_SHIFT);
+        let first = one(corners[0]);
+        for &at in &corners {
+            let bent = one(at);
+            for axis in 0..3 {
+                assert!((bent[axis] - first[axis]).abs() < 1e-5, "a corner at {at:?} went its own way: {bent:?} against {first:?}");
+            }
+            // ...where reading the waves at the corner, as it was, drifts.
+            let loose = breeze.offset(at, SWAY_STEPS);
+            drifted = drifted.max((loose[0] - first[0]).abs() + (loose[2] - first[2]).abs());
+        }
+    }
+    assert!(drifted > 0.01, "the unanchored corners never parted, so this test proves nothing ({drifted})");
+}
+
+#[test]
+fn an_anchor_names_its_cell_from_every_side_and_nothing_further() {
+    for (at, want) in [([6.0f32, 9.0], (2u32, 2u32)), ([7.0, 9.0], (1, 2)), ([5.99, 10.2], (3, 1))] {
+        let bits = anchor_bits([6.0, 9.0], at) >> ANCHOR_SHIFT;
+        assert_eq!((bits & 3, (bits >> 2) & 3), want, "a corner at {at:?}");
+        assert_eq!(held_at([at[0], 70.0, at[1]], bits), [6.5, 70.0, 9.5], "a corner at {at:?} is not held at its root");
+    }
+    assert_eq!(anchor_bits([6.0, 9.0], [8.0, 9.0]), 0, "a corner two cells off named a root");
+    const { assert!(ANCHOR_SHIFT >= 25 && ANCHOR_SHIFT + 4 <= 29, "the anchor must sit in the spare bits under the layer's top") };
+}

@@ -87,7 +87,7 @@ fn every_setting_survives_being_written_and_read_back() {
     settings.relief_chunks = 0;
     settings.shadows = crate::engine::shadow::Mode::Hard;
     settings.lighting = crate::engine::lighting::Quality::High;
-    settings.fog_enabled = false;
+    settings.shadow_resolution = 4096;
     settings.anisotropy = 8;
     settings.msaa = 2;
     settings.render_distance_chunks = 12;
@@ -99,7 +99,7 @@ fn every_setting_survives_being_written_and_read_back() {
     assert_eq!(parsed.relief_chunks, 0, "flat stones came back with a thickness");
     assert_eq!(parsed.shadows, crate::engine::shadow::Mode::Hard, "hard shadows came back as something else");
     assert_eq!(parsed.lighting, crate::engine::lighting::Quality::High, "the lighting step reset itself");
-    assert!(!parsed.fog_enabled);
+    assert_eq!(parsed.shadow_resolution, 4096, "the shadow resolution reset itself");
     assert_eq!(parsed.anisotropy, 8);
     assert_eq!(parsed.msaa, 2);
     assert_eq!(parsed.render_distance_chunks, 12);
@@ -272,7 +272,6 @@ fn the_lowest_step_is_still_a_game_a_person_can_play() {
     // are exactly the two things that get confused.
     let potato = Preset::Potato.graphics();
     assert!(potato.render_distance_chunks >= 3, "the world ends inside the player's own build");
-    assert!(potato.fog_enabled, "with no fog the end of a four-chunk world is a wall");
     assert!(potato.resolution_scale.is_some_and(|scale| scale >= RESOLUTION_SCALES[0]), "the lowest step draws fewer pixels than the row can step back to");
     let mut trial = ClientSettings::default();
     let (night, boost) = (trial.ambient_light, trial.block_light_boost);

@@ -929,11 +929,25 @@ pub fn translate(
 ///
 /// ## Why not on a desktop as well
 ///
-/// Because there `text` being empty is *information*. Ctrl+C has a
-/// logical key of `Character("c")` and no text, deliberately: the C is
-/// part of a shortcut, not a letter for the field. Falling back there
-/// would put a `c` in the chat box every time somebody copied
-/// something.
+/// Because there the letter of a shortcut is not text, and a fallback to
+/// the logical key would type it.
+///
+/// ## Why a shortcut's letter is taken back out
+///
+/// **winit's `text` ignores Ctrl.** Its own documentation says so: it is
+/// the text the key produces with every modifier *except* Ctrl, and
+/// `text_with_all_modifiers` is the one Ctrl changes -- Ctrl+A there is
+/// `"\x01"`. This function read only `text`, believed (and the chat's
+/// Ctrl+C said, in a comment) that a Ctrl letter arrived as a control
+/// character and was refused by the field -- and so Ctrl+A selected the
+/// line *and* typed an `a` over the selection: «в чате при нажатии
+/// сочетания, например Ctrl+A, остаётся буква a». Now the Ctrl-aware
+/// text is asked as well, and a keystroke it says made only control
+/// characters made no text ([`keystroke_text`]).
+///
+/// Not "drop the text while Ctrl is held": on Windows AltGr *is* Ctrl+Alt,
+/// and AltGr+A is how a Polish keyboard types `ą`. Its Ctrl-aware text is
+/// `ą`, not a control character, so it stays.
 ///
 /// ## What this is *not* for any more
 ///
@@ -946,6 +960,12 @@ pub fn translate(
 /// platforms.
 fn typed_text(event: &winit::event::KeyEvent) -> super::Text {
     if let Some(text) = event.text.as_ref() {
+        #[cfg(not(target_os = "android"))]
+        {
+            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+            return keystroke_text(text, event.text_with_all_modifiers());
+        }
+        #[cfg(target_os = "android")]
         return text.chars().collect();
     }
     #[cfg(target_os = "android")]
@@ -1118,9 +1138,40 @@ pub fn can_produce(key: Key) -> bool {
     CANDIDATES.iter().any(|w| key_from_winit(*w) == Some(key))
 }
 
+/// What a keystroke typed, from winit's two answers: `text`, which
+/// ignores Ctrl, and `with_ctrl`, which does not. See [`typed_text`].
+///
+/// A keystroke whose Ctrl-aware text is nothing but control characters
+/// was a shortcut, and typed nothing. Where the platform has no Ctrl-aware
+/// answer (`None`), `text` stands: that is what it was before, and there
+/// is nothing better to go on.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+fn keystroke_text(text: &str, with_ctrl: Option<&str>) -> super::Text {
+    match with_ctrl {
+        Some(with_ctrl) if with_ctrl.chars().all(char::is_control) => super::Text::default(),
+        _ => text.chars().collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ctrl_shortcut_in_a_text_field_does_not_also_type_its_letter() {
+        // Ctrl+A, C, V and X: winit's `text` is the bare letter, and the
+        // Ctrl-aware text is the control character the shortcut makes.
+        for (letter, control) in [("a", "\u{1}"), ("c", "\u{3}"), ("v", "\u{16}"), ("x", "\u{18}")] {
+            assert_eq!(keystroke_text(letter, Some(control)).first(), None, "Ctrl+{letter} typed its letter");
+        }
+        // A plain letter is still a letter...
+        assert_eq!(keystroke_text("a", Some("a")).first(), Some('a'));
+        // ...and so is AltGr+A on a Polish keyboard, which Windows reports
+        // as Ctrl+Alt: its Ctrl-aware text is the letter it makes.
+        assert_eq!(keystroke_text("ą", Some("ą")).first(), Some('ą'));
+        // A platform with no Ctrl-aware answer keeps what `text` said.
+        assert_eq!(keystroke_text("b", None).first(), Some('b'));
+    }
 
     #[test]
     fn a_trackpad_and_a_wheel_agree_on_which_way_is_up() {

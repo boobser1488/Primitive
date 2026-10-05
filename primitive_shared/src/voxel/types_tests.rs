@@ -211,6 +211,25 @@ fn a_jug_takes_the_larder_and_small_food_and_never_a_haunch() {
 }
 
 #[test]
+fn a_handful_of_the_ground_pours_into_a_jug_and_a_whole_block_of_it_does_not() {
+    // What a spade gives is the handful, and the handful is what is in the
+    // pack; the jug judges the item by its kind, not by the block it was
+    // dug out of. Every rock's handful, since the rock rides in the id.
+    for handful in [BLOCK_HANDFUL_EARTH, BLOCK_HANDFUL_SAND, BLOCK_HANDFUL_GRAVEL, BLOCK_HANDFUL_CLAY] {
+        assert!(pours(handful), "{} does not pour into a jug", block_name(handful));
+        for variant in 1..8 as BlockId {
+            let of_a_rock = handful | (variant << 10);
+            assert!(pours(of_a_rock), "{} (variant {variant}) does not pour", block_name(handful));
+        }
+    }
+    assert!(pours(BLOCK_SALT), "salt does not pour into a jug");
+    for block in [BLOCK_SAND, BLOCK_GRAVEL, BLOCK_DIRT] {
+        assert!(!pours(block), "a whole block of {} pours into a jug", block_name(block));
+    }
+    assert_eq!(crate::inventory::jug_room(None, BLOCK_HANDFUL_SAND), crate::inventory::JUG_UNITS);
+}
+
+#[test]
 fn everything_that_pours_is_something_a_player_can_actually_hold() {
     // A pourable that does not stack is a contradiction: the whole
     // gesture is "a handful of this goes in", and a handful of one

@@ -1031,6 +1031,48 @@ fn a_dull_axe_is_honed_sharp_at_the_honing_stone_for_less_than_the_whetstone_tak
 }
 
 #[test]
+fn a_flower_picked_off_the_turf_leaves_stubble_with_no_blades_in_the_same_frame() {
+    // The owner's report: «если что-то ломаю, например цветок, траву,
+    // камень, на этом месте сразу возникает трава, которая ничего не даёт
+    // при ломании». The blades are the mesher's (`engine::meadow`), grown
+    // on any turf with air over it that is not mown -- so the turf has to
+    // be mown by the time the flower's cell is air on *this* client, not a
+    // message later (`turf_under_my_break`, `garden::presses_the_turf`).
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let turf = (x0 + 1, GROUND, z);
+    let flower = (x0 + 1, GROUND + 1, z);
+    s.stand_at(feet_on(x0, z));
+    s.build(&[(turf, t::BLOCK_GRASS), (flower, t::BLOCK_FLOWER)]);
+    s.frames(2);
+    assert!(
+        crate::engine::meadow::may_grow_on(s.block(turf).unwrap()),
+        "the turf under the flower grows no blades to begin with"
+    );
+    s.look_at_face(flower, (0, 1, 0));
+    s.input.breaking = true;
+    let mut gone = false;
+    for _ in 0..(10.0 / FRAME) as usize {
+        s.frame();
+        if s.block(flower) == Some(t::BLOCK_AIR) {
+            gone = true;
+            break;
+        }
+    }
+    s.input.breaking = false;
+    assert!(gone, "the flower never came off: {:?}", s.block(flower).map(t::block_name));
+    let under = s.block(turf).unwrap();
+    assert!(
+        primitive_shared::garden::is_mown(under),
+        "the flower's cell is air and the turf under it is a lawn: {}",
+        t::block_name(under)
+    );
+    assert!(!crate::engine::meadow::may_grow_on(under), "blades grow on the turf the flower stood on");
+    // ...and on the turf's own clock it is a lawn again.
+    assert!(crate::engine::meadow::may_grow_on(primitive_shared::garden::regrown(under)));
+}
+
+#[test]
 fn turf_is_mown_then_peels_to_earth_and_the_earth_comes_away_in_quarters() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
@@ -4007,6 +4049,51 @@ fn a_player_wades_out_to_a_mussel_bed_strips_it_and_is_left_looking_at_bare_rock
     );
     s.shot("mussel_bed_stripped");
     no_corrections(&s);
+}
+
+#[test]
+fn a_starfish_prised_off_a_flooded_floor_comes_up_in_the_water_and_into_the_pack() {
+    // «В море проблемы с выпадением предметов: сломать и получить морскую
+    // звезду нельзя.» A starfish gave nothing at all (`blocks`, its row),
+    // and the swing at it read as the sea swallowing the drop. Played in
+    // water, because water is where the drop has to survive: the cell it
+    // leaves is the water it stood in (`types::block_residue`), the drop
+    // is born in that water and has to come up where a swimmer's reach is.
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    // A flooded hole two deep in the turf with the player wading in it, and
+    // beside them a starfish on a floor a block shallower with water over
+    // it: the sea bed in miniature, walled by the ground.
+    let star = (x0 + 1, GROUND - 1, z);
+    s.stand_at(feet_on(x0, z));
+    s.build(&[
+        ((x0, GROUND - 1, z), t::BLOCK_WATER),
+        ((x0, GROUND, z), t::BLOCK_WATER),
+        (star, t::BLOCK_STARFISH),
+        ((x0 + 1, GROUND, z), t::BLOCK_WATER),
+    ]);
+    s.stand_at((f64::from(x0) + 0.5, f64::from(GROUND - 1), f64::from(z) + 0.5));
+    s.frames(2);
+    // At the flat thing itself, a hair above the floor it lies on.
+    s.look_at(DVec3::new(f64::from(star.0) + 0.5, f64::from(star.1) + 0.03, f64::from(star.2) + 0.5));
+    // The swing's own aim, which looks through water (`aimed_block_to_mine`);
+    // a click from above the surface would be a drink.
+    assert_eq!(
+        crate::aimed_block_to_mine(&s.chunks, &s.camera).map(|(cell, _)| cell),
+        Some(star),
+        "the swing does not reach the starfish through the water"
+    );
+    s.input.breaking = true;
+    let gone = s.until(6.0, |s| s.block(star).is_some_and(|b| t::block_kind(b) != t::BLOCK_STARFISH));
+    s.input.breaking = false;
+    assert!(gone, "the starfish never came off: {:?}", s.block(star).map(t::block_name));
+    assert!(
+        s.until(6.0, |s| s.inventory.count(t::BLOCK_STARFISH) >= 1),
+        "the starfish came off the floor and never reached the pack"
+    );
+    // ...and the seagrass beside it gives the fibre its row says it is.
+    assert_eq!(t::block_drop(t::BLOCK_SEAGRASS), Some(t::BLOCK_FIBER), "seagrass cut under water gives nothing");
+    assert_eq!(t::block_drop(t::BLOCK_SHELL), Some(t::BLOCK_SHELL), "a shell prised off gives nothing");
 }
 
 #[test]

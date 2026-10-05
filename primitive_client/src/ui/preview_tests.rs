@@ -67,10 +67,8 @@ fn no_two_elements_on_a_screen_share_an_id() {
     }
 }
 
-/// A screen's key names its pictures on disk (`primitive_ui_editor
-/// --dump`); two screens under one key would draw over each other's
-/// files, and the Python editor would show one screen under the other's
-/// name.
+/// A screen's key names its pictures on disk; two screens under one key
+/// would draw over each other's files.
 #[test]
 fn every_screen_has_a_file_name_of_its_own() {
     let mut seen = std::collections::HashSet::new();

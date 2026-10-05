@@ -1887,7 +1887,20 @@ impl ChestScreen {
         // would shovel the fuel in with the ore -- see the server's
         // `chest_sort`.
         if layout.grid() {
-            p.well(action_bar_rect(), p.theme().tray);
+            // **Three boards on the panel, and no groove under them.** They
+            // stood in a tray (`well`) whose picture's lip is a quarter of
+            // its height, a hair deeper than the air left round the boards
+            // -- so every board overlapped the groove's frame top and
+            // bottom and read as spilling out of it («сейчас они
+            // вылезают»), worse on a phone, where the finger floor makes
+            // the boards taller and the lip with them. A groove deep enough
+            // to hold them at the picture's own grain was half as tall
+            // again as the boards and pushed the pack's grid off a phone.
+            // The boards stand on the panel as the pack's own buttons do.
+            #[cfg(test)]
+            if strip_as_before() {
+                p.well(action_bar_rect(), p.theme().tray);
+            }
             // The two directions at the ends and the tidy between them.
             // The arrow in each bulk label points the way the things go
             // and the word says what goes: "store" is not a direction
@@ -1899,10 +1912,17 @@ impl ChestScreen {
             ];
             for (rect, label) in buttons {
                 let hovered = self.cursor.is_some_and(|(x, y)| rect.contains(x, y));
-                p.slab(
-                    rect,
-                    if hovered { p.theme().button_hover } else { p.theme().button },
-                );
+                // The button's own board, the pack's picture at the pack's
+                // grain (`Painter::board`), where it was the panel's.
+                let press = if hovered { widgets::Press::Hovered } else { widgets::Press::Idle };
+                #[cfg(test)]
+                if strip_as_before() {
+                    p.slab(rect, if hovered { p.theme().button_hover } else { p.theme().button });
+                } else {
+                    p.board(rect, press, true);
+                }
+                #[cfg(not(test))]
+                p.board(rect, press, true);
                 // **Fitted, not fixed.** At a flat 0.72 these ran out of
                 // their own slabs in the longer languages -- `SPRZATNIJ`
                 // is nine letters where `TIDY` is four -- and a button
@@ -2458,6 +2478,14 @@ pub fn action_bar_rect() -> Rect {
     // measured from the gap's centre moved every time the gap changed.
     let top = chest_tray().y0 - 0.014;
     Rect::new(grid_left(), top - bar_height(), grid_left() + grid_width(), top)
+}
+
+/// The strip as it was drawn before its boards stood on the panel: the
+/// "before" of a before-and-after taken in one binary
+/// (`UI_SNAPSHOT_STRIP_BEFORE=1`, `ui::snapshot`).
+#[cfg(test)]
+fn strip_as_before() -> bool {
+    std::env::var("UI_SNAPSHOT_STRIP_BEFORE").is_ok()
 }
 
 /// Where one of the three buttons sits inside the bar.

@@ -1285,8 +1285,8 @@ fn write(path: &str, vertices: &[HotbarVertex], font: FontAtlas) {
 /// whose only output is a PNG on disk is a harness whose agreement with
 /// the game is a matter of somebody's memory.
 fn paint(vertices: &[HotbarVertex], font: FontAtlas) -> Vec<Pixel> {
-    // The rasteriser lives in `ui::preview`, outside the test gate,
-    // because `primitive_ui_editor` paints the game's screens with it too.
+    // The rasteriser lives in `ui::preview`, which other test tools paint
+    // the game's screens with too.
     let mut canvas = crate::ui::preview::Canvas { width: width(), height: height(), pixels: ground() };
     canvas.paint(vertices, font);
     canvas.pixels
