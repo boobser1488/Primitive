@@ -1041,6 +1041,9 @@ pub fn key_from_winit(code: winit::keyboard::KeyCode) -> Option<Key> {
 
         W::Home => Key::Home,
         W::End => Key::End,
+        W::Slash => Key::Slash,
+        W::PageUp => Key::PageUp,
+        W::PageDown => Key::PageDown,
 
         _ => return None,
     })
@@ -1110,7 +1113,7 @@ pub fn can_produce(key: Key) -> bool {
         W::ShiftLeft, W::ShiftRight, W::ControlLeft, W::ControlRight,
         W::AltLeft, W::AltRight,
         W::ArrowUp, W::ArrowDown, W::ArrowLeft, W::ArrowRight,
-        W::Home, W::End,
+        W::Home, W::End, W::Slash, W::PageUp, W::PageDown,
     ];
     CANDIDATES.iter().any(|w| key_from_winit(*w) == Some(key))
 }

@@ -278,6 +278,10 @@ pub fn touch_to_event(
                 Some(chat::Tap::Leave) => {
                     close_chat(chat, window, input, paused);
                 }
+                // The log's own buttons on a phone, a few rows
+                // at a time. See `chat::log_frame`.
+                Some(chat::Tap::Older) => chat.scroll_by(chat::TAP_STEP),
+                Some(chat::Tap::Newer) => chat.scroll_by(-chat::TAP_STEP),
                 // ...and a tap on the line itself puts the
                 // caret in it, which is the first thing
                 // anybody tries on text they can see.
@@ -824,6 +828,40 @@ pub fn on_key(
                     extend: *held_shift,
                 }),
                 KeyCode::KeyA if *held_ctrl => chat.edit(chat::Edit::SelectAll),
+                // The clipboard, through the platform's (see
+                // `platform::clipboard`). The letter typed
+                // with Ctrl down arrives as a control
+                // character, which `type_char` refuses, so
+                // the C is not also typed into the line.
+                // Paste is held back while an input method
+                // owns the line, for the reason the editing
+                // keys are: its copy is the one it would be
+                // pasted into.
+                KeyCode::KeyC if *held_ctrl => {
+                    if let Some(text) = chat.copied() {
+                        platform::clipboard::set_text(&text);
+                    }
+                }
+                KeyCode::KeyX if *held_ctrl => {
+                    if let Some(text) = chat.cut() {
+                        platform::clipboard::set_text(&text);
+                    }
+                }
+                KeyCode::KeyV if *held_ctrl && !ime_holds_the_line => {
+                    if let Some(text) = platform::clipboard::text() {
+                        chat.paste(&text);
+                    }
+                }
+                // A name or a command finished; again for the
+                // next one, Shift for the one before. Tab is
+                // otherwise the HUD's key, which a player
+                // typing has no use for.
+                KeyCode::Tab if !ime_holds_the_line => chat.complete(*held_shift),
+                // The log a page at a time. The arrows are the
+                // sent lines (below), so the page keys are the
+                // keyboard's only way through a long log.
+                KeyCode::PageUp => chat.page(true),
+                KeyCode::PageDown => chat.page(false),
                 // Up and down are the sent lines, not
                 // the log: the log is scrolled with the
                 // wheel, and a player holding a
@@ -925,6 +963,38 @@ pub fn on_key(
                     // is asked for one. Nothing on a
                     // desktop, where it is already
                     // there.
+                    window.set_ime_visible(true);
+                    release_cursor(window, input);
+                    input.release_all();
+                }
+                // T opens it too, and the command key opens it
+                // with the slash already typed -- see
+                // `keybinds::Action::Chat`. On the same terms
+                // as Enter, so neither can open the box over a
+                // screen that holds the cursor. The letter that
+                // opened it is not typed into it: the box opens
+                // after this event's text has been read.
+                (_, Some(keybinds::Action::Chat | keybinds::Action::Command))
+                    if net.is_some()
+                        && !*paused
+                        && !inventory_screen.open
+                        && !chest_screen.is_open()
+                        && !station_screen.is_open()
+                        && !death.is_open()
+                        && !repeat =>
+                {
+                    chat.open(Instant::now());
+                    if action == Some(keybinds::Action::Command) {
+                        // Put there, not typed: on a Russian layout
+                        // the key under `/` types a full stop.
+                        chat.type_char('/');
+                        // ...and handed to an input method that owns
+                        // the line, or the phone's copy would start
+                        // without it.
+                        if window.ime_owns_text() {
+                            window.set_ime_text(chat.typed_text());
+                        }
+                    }
                     window.set_ime_visible(true);
                     release_cursor(window, input);
                     input.release_all();

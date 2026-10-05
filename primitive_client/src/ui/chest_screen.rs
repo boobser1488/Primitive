@@ -851,6 +851,13 @@ impl ChestScreen {
         self.heading
     }
 
+    /// Whether what is open is something a player was carrying -- a body,
+    /// what the ground left of one, or an older world's dropped pack --
+    /// which is drawn on the pack's own material. See `build_into`.
+    pub fn is_carried(&self) -> bool {
+        matches!(self.heading, Msg::Corpse | Msg::Remains | Msg::Backpack)
+    }
+
     /// How much of the screen this container is taking right now.
     ///
     /// The frame loop grows the screen by what fits this, and
@@ -1680,7 +1687,21 @@ impl ChestScreen {
         if !self.is_open() {
             return;
         }
-        let mut p = Painter::onto_themed(font, std::mem::take(out), crate::ui::style::theme(crate::ui::style::Surface::World));
+        // **A body is drawn in the pack's leather, not the chest's stone.**
+        // What is open here is what a player was *carrying* -- their forty
+        // and their rucksack -- and the owner's report was exactly that
+        // the screen did not look like the inventory it had been: the same
+        // squares and the same rucksack tab, on a different material, read
+        // as somebody else's box rather than as your own things on the
+        // ground. Every surface below asks `p.theme()` rather than naming
+        // the stone's constants, so a chest (whose theme *is* the stone)
+        // draws byte for byte what it did.
+        let surface = if self.is_carried() {
+            crate::ui::style::Surface::Bag
+        } else {
+            crate::ui::style::Surface::World
+        };
+        let mut p = Painter::onto_themed(font, std::mem::take(out), crate::ui::style::theme(surface));
         p.scrim(widgets::SCRIM);
 
         let layout = self.layout();
@@ -1711,7 +1732,7 @@ impl ChestScreen {
         // The working half's own recess, before anything stands in it.
         // See `work_tray`.
         if let Some(tray) = work_tray(layout) {
-            p.well(tray, widgets::TRAY);
+            p.well(tray, p.theme().tray);
         }
 
         let hovered = self.cursor.and_then(|cursor| slot_at(cursor, layout));
@@ -1758,7 +1779,7 @@ impl ChestScreen {
                     Side::Chest => chest_tray(),
                     Side::Pack => pack_tray(),
                 },
-                widgets::TRAY,
+                p.theme().tray,
             );
         }
         for &(side, inventory, label) in sides {
@@ -1803,7 +1824,7 @@ impl ChestScreen {
                 // above the rows and the third below them. That
                 // inconsistency is a thing a player feels without being
                 // able to name, and the strip already says what it is.
-                p.slab(strip, widgets::BUTTON);
+                p.slab(strip, p.theme().button);
             }
 
             // By place on the screen, and each place asked which square
@@ -1866,7 +1887,7 @@ impl ChestScreen {
         // would shovel the fuel in with the ore -- see the server's
         // `chest_sort`.
         if layout.grid() {
-            p.well(action_bar_rect(), widgets::TRAY);
+            p.well(action_bar_rect(), p.theme().tray);
             // The two directions at the ends and the tidy between them.
             // The arrow in each bulk label points the way the things go
             // and the word says what goes: "store" is not a direction
@@ -1880,7 +1901,7 @@ impl ChestScreen {
                 let hovered = self.cursor.is_some_and(|(x, y)| rect.contains(x, y));
                 p.slab(
                     rect,
-                    if hovered { widgets::BUTTON_HOVER } else { widgets::BUTTON },
+                    if hovered { p.theme().button_hover } else { p.theme().button },
                 );
                 // **Fitted, not fixed.** At a flat 0.72 these ran out of
                 // their own slabs in the longer languages -- `SPRZATNIJ`
@@ -4019,6 +4040,39 @@ mod tests {
         // ...and nothing at all in the gap between the two grids.
         let between = (0.0, slot_rect(Side::Pack, SLOTS - 1).y1 + grid_split() / 2.0);
         assert_eq!(slot_at(between, Layout::Chest), None);
+    }
+
+    /// **A body is drawn on the pack's leather and a chest on the
+    /// world's stone** -- the owner's report, "интерфейс трупа имеет не
+    /// те же текстуры, что инвентарь", turned into the property: the
+    /// trays and the slab under the belt are the material the pack's own
+    /// screen is drawn in, and a chest did not move with it.
+    #[test]
+    fn a_body_wears_the_packs_material_and_a_chest_keeps_the_stone() {
+        use crate::ui::style::{theme, Surface};
+        let tints = |screen: &ChestScreen| -> Vec<[f32; 4]> {
+            screen
+                .build(FontAtlas::for_test(), &FaceLayers::empty_for_test(), &Inventory::new(), Language::English)
+                .iter()
+                .map(|v| v.tint)
+                .collect()
+        };
+        let bag = theme(Surface::Bag);
+        let stone = theme(Surface::World);
+        assert_ne!(bag.tray, stone.tray, "the two materials have one tray, so this proves nothing");
+
+        let body = a_body_with_a_rucksack();
+        assert!(body.is_carried());
+        let drawn = tints(&body);
+        assert!(drawn.contains(&bag.tray), "a body's trays are not the pack's leather");
+        assert!(!drawn.contains(&stone.tray), "a body still has a stone tray in it");
+
+        let mut chest = ChestScreen::new();
+        chest.show(AT, Inventory::chest(), Some(primitive_shared::types::BLOCK_CHEST), ContainerKind::Chest, None, None);
+        assert!(!chest.is_carried());
+        let drawn = tints(&chest);
+        assert!(drawn.contains(&stone.tray), "a chest lost its stone");
+        assert!(!drawn.contains(&bag.tray), "a chest is drawn in leather");
     }
 
     /// A body opened with a rucksack's compartment: sixty squares, a

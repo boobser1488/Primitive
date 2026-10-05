@@ -764,6 +764,10 @@ pub enum Setting {
     /// sees of the player, the question the row above it asks, and it
     /// costs no frames worth a graphics row.
     FirstPersonBody,
+    /// The clock in front of each open chat line
+    /// (`ClientSettings::chat_timestamps`). On the GAME page under the
+    /// detailed numbers: another "what the game tells you" row.
+    ChatTimestamps,
 }
 
 impl Setting {
@@ -779,7 +783,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 34] = [
+    pub const ALL: [Setting; 35] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -787,6 +791,7 @@ impl Setting {
         Setting::Fov,
         Setting::FirstPersonBody,
         Setting::DetailedNumbers,
+        Setting::ChatTimestamps,
         Setting::MenuBackground,
         Setting::MenuBackgroundScene,
         // GRAPHICS
@@ -842,6 +847,7 @@ impl Setting {
             Setting::MusicVolume => Msg::Music,
             Setting::Vsync => Msg::Vsync,
             Setting::DetailedNumbers => Msg::DetailedNumbers,
+            Setting::ChatTimestamps => Msg::ChatTimestamps,
             Setting::FirstPersonBody => Msg::FirstPersonBody,
             Setting::Resolution => Msg::Resolution,
             Setting::Fog => Msg::Fog,
@@ -920,6 +926,7 @@ impl Setting {
             Setting::MusicVolume => percent_or_off(settings.music_volume, language),
             Setting::Vsync => on_off(settings.vsync, language),
             Setting::DetailedNumbers => on_off(settings.detailed_numbers, language),
+            Setting::ChatTimestamps => on_off(settings.chat_timestamps, language),
             Setting::FirstPersonBody => on_off(settings.first_person_body, language),
             // A percentage, and the word rather than a number when the
             // game is choosing: "AUTO" is the honest label for a row
@@ -1140,6 +1147,7 @@ impl Setting {
             self,
             Setting::Vsync
                 | Setting::DetailedNumbers
+                | Setting::ChatTimestamps
                 | Setting::FirstPersonBody
                 | Setting::Fog
                 | Setting::MenuBackground
@@ -1191,6 +1199,7 @@ impl Setting {
             Setting::MusicVolume => settings.music_volume += 0.05 * d,
             Setting::Vsync => settings.vsync = !settings.vsync,
             Setting::DetailedNumbers => settings.detailed_numbers = !settings.detailed_numbers,
+            Setting::ChatTimestamps => settings.chat_timestamps = !settings.chat_timestamps,
             Setting::FirstPersonBody => settings.first_person_body = !settings.first_person_body,
             // AUTO sits below the lowest share, so that stepping *left*
             // off the bottom of the row arrives at the choice the game
@@ -1430,12 +1439,12 @@ impl SettingsTab {
     /// The settings on this page, top to bottom: a run of `Setting::ALL`.
     pub fn rows(self) -> &'static [Setting] {
         let (from, to) = match self {
-            SettingsTab::Game => (0, 8),
-            SettingsTab::Graphics => (8, 18),
-            SettingsTab::Light => (18, 23),
-            SettingsTab::Detail => (23, 31),
-            SettingsTab::Sound => (31, 33),
-            SettingsTab::Controls => (33, 34),
+            SettingsTab::Game => (0, 9),
+            SettingsTab::Graphics => (9, 19),
+            SettingsTab::Light => (19, 24),
+            SettingsTab::Detail => (24, 32),
+            SettingsTab::Sound => (32, 34),
+            SettingsTab::Controls => (34, 35),
         };
         &Setting::ALL[from..to]
     }
@@ -9006,7 +9015,11 @@ mod tests {
         // field of view on the GAME page: one more row of a word and one
         // wide button, and every row under it one place down -- all three
         // numbers, because a row came onto the screen.
-        ("settings", 2328, 17955086687825376865, 3254610269931573615),
+        // ...and CHAT TIMES (`Setting::ChatTimestamps`), under DETAILED
+        // NUMBERS on the GAME page: one more row of a word and one wide
+        // button, every row under it one place down -- the count and the
+        // shape move, the colours are the rows' own.
+        ("settings", 2496, 10750463728082966211, 1882344965142301379),
         // More actions to bind than when this was taken, so more rows.
         // The last of them is GIVE (`keybinds::Action::Give`), which is
         // ninety more vertices -- a row's well, its word and its key --
@@ -9026,7 +9039,11 @@ mod tests {
         // ...and RAISE SHIELD (`keybinds::Action::Guard`, V), one more row
         // below the fold: the count is the window's, and the scrollbar's
         // thumb shortens, which moves the shape.
-        ("controls", 1884, 17390779875934138558, 15690376298886616519),
+        // ...and CHAT and COMMAND (`keybinds::Action::Chat`, T, and
+        // `Action::Command`, /), two more rows below the fold: the window
+        // draws as many rows as before, and the thumb shortens, which is
+        // the shape alone.
+        ("controls", 1884, 5459784828742122358, 15690376298886616519),
         // Shape only: BACK is the middle third of the panel (`columns`).
         ("credits", 648, 16190351403520522078, 6384021605715585251),
         // Shape only, as the credits.

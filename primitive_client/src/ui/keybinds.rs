@@ -93,11 +93,22 @@ pub enum Action {
     /// shield itself selected the use button raises it too. V, because it
     /// is under the left hand beside the movement keys and nothing had it.
     Guard,
+    /// **The chat box, opened empty.** T, where every game with a chat
+    /// keeps it. Enter opens it too and always will -- see `ui::chat` for
+    /// why Enter is not rebindable -- but Enter is under the right hand
+    /// and a player walking with WASD reaches the box with the left.
+    Chat,
+    /// The chat box, opened with a `/` already in it: the command line.
+    ///
+    /// Its own key rather than T and then a slash, because the commands
+    /// are the half of the chat a player uses alone -- and a slash typed
+    /// first is the hint (`Chat::command_hint`) on screen at once.
+    Command,
 }
 
 impl Action {
     /// Every action, in the order the controls screen lists them.
-    pub const ALL: [Action; 19] = [
+    pub const ALL: [Action; 21] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -117,6 +128,8 @@ impl Action {
         Action::Give,
         Action::ToggleHud,
         Action::Guard,
+        Action::Chat,
+        Action::Command,
     ];
 
     /// What the controls screen calls this action, in the language the
@@ -148,6 +161,8 @@ impl Action {
             Action::Give => Msg::GiveTab,
             Action::ToggleHud => Msg::ToggleHud,
             Action::Guard => Msg::Guard,
+            Action::Chat => Msg::OpenChat,
+            Action::Command => Msg::OpenCommand,
         }
     }
 
@@ -173,6 +188,8 @@ impl Action {
             Action::Give => "give",
             Action::ToggleHud => "toggle_hud",
             Action::Guard => "guard",
+            Action::Chat => "chat",
+            Action::Command => "command",
         }
     }
 
@@ -206,6 +223,12 @@ impl Action {
             Action::Give => KeyCode::KeyG,
             Action::ToggleHud => KeyCode::Tab,
             Action::Guard => KeyCode::KeyV,
+            Action::Chat => KeyCode::KeyT,
+            // Where the slash is printed on the board the labels come
+            // from. On a Russian layout that key types a full stop; the
+            // box gets a `/` whatever the layout, because it is put there
+            // rather than typed (see `frame::events`).
+            Action::Command => KeyCode::Slash,
         }
     }
 }
@@ -325,6 +348,7 @@ const KEYS: &[(KeyCode, &str)] = &[
     (KeyCode::ControlRight, "R CTRL"),
     (KeyCode::AltLeft, "L ALT"),
     (KeyCode::Tab, "TAB"),
+    (KeyCode::Slash, "/"),
     (KeyCode::CapsLock, "CAPS"),
     (KeyCode::ArrowUp, "UP"),
     (KeyCode::ArrowDown, "DOWN"),
