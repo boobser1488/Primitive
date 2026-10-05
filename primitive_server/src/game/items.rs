@@ -174,7 +174,7 @@ impl Recipes<'_> {
         if found.is_none() {
             rules::complain_once(
                 &format!("recipe {name}"),
-                &format!("there is no recipe called \"{name}\" -- the names are in primitive_shared/src/crafting.rs, RECIPES"),
+                &format!("there is no recipe called \"{name}\" -- the names are in primitive_shared/src/craft/crafting.rs, RECIPES"),
             );
         }
         found.map(|recipe| RecipeInfo { recipe })

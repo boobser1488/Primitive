@@ -24,8 +24,8 @@ primitive_server/src/my_rules.rs     ← сюда пишутся правила
 | `primitive_server/src/game/rules.rs` | Все события (`on.block_broken` и т. д.) и что в них лежит. |
 | `primitive_client/src/my_client.rs` | Своё на клиенте: только показать и озвучить. |
 | `primitive_client/src/game.rs` | Клиентские вызовы: `hud`, `sound`, `View`. |
-| `primitive_shared/src/types.rs` | Имена всех блоков и предметов (`ALL_BLOCK_IDS`). |
-| `primitive_shared/src/animals.rs` | Имена животных (`Species::name`). |
+| `primitive_shared/src/voxel/types.rs` | Имена всех блоков и предметов (`ALL_BLOCK_IDS`). |
+| `primitive_shared/src/creatures/animals.rs` | Имена животных (`Species::name`). |
 
 ---
 
@@ -350,7 +350,7 @@ on.before_break(|g, e| {
 `every_second`. **Добавить новый рецепт из правила нельзя**: клиент
 рисует только рецепты из своей таблицы, и для нового нужна передача
 рецептов по сети и правка двух экранов. Новый рецепт добавляется в
-`primitive_shared/src/crafting.rs` (см. «Новый предмет» ниже) — тогда его
+`primitive_shared/src/craft/crafting.rs` (см. «Новый предмет» ниже) — тогда его
 видят и сервер, и клиент.
 
 ### Время `g.time()`
@@ -462,7 +462,7 @@ cargo clippy --workspace --all-targets               # должно молчат
 
 **Имя с ошибкой.** `"Stone"` и `"tall grass"` подойдут (регистр и пробелы
 прощаются), `"ston"` — нет. Смотрите консоль: там строка вашего правила и
-подсказка. Все имена — в `primitive_shared/src/types.rs`, `ALL_BLOCK_IDS`.
+подсказка. Все имена — в `primitive_shared/src/voxel/types.rs`, `ALL_BLOCK_IDS`.
 
 **Команда не срабатывает.** Если у игры уже есть команда с таким именем
 (`/time`, `/give`, `/help`...), сработает игровая. Берите своё имя.
@@ -487,17 +487,17 @@ cargo clippy --workspace --all-targets               # должно молчат
 Возьмите похожий предмет (например, `flint`) и пройдите по его следам
 поиском (`BLOCK_FLINT`, `"flint"`). Мест шесть:
 
-1. **`primitive_shared/src/types.rs`** — константа `pub const BLOCK_ВАШ: BlockId = N;`
+1. **`primitive_shared/src/voxel/types.rs`** — константа `pub const BLOCK_ВАШ: BlockId = N;`
    (следующий свободный номер; вид — это 10 бит, до 1023), строка в
    `ALL_BLOCK_IDS` (`(BLOCK_ВАШ, "ваш")` — это и есть имя для правил), и, если
    его можно ставить, — в `PLACEABLE_BLOCKS`.
-2. **`primitive_shared/src/blocks.rs`** — строка `BlockDef { id: BLOCK_ВАШ, name: "ваш", ... }`:
+2. **`primitive_shared/src/voxel/blocks.rs`** — строка `BlockDef { id: BLOCK_ВАШ, name: "ваш", ... }`:
    форма, твёрдость, вес, что выпадает (`drop`). Скопируйте строку соседа.
 3. **`assets/textures/blocks.toml`** — `ваш = "tools/ваш.png"`: какая картинка.
 4. **Картинка** `assets/textures/tools/ваш.png`, 16×16 (можно перекрасить соседнюю).
 5. **`primitive_client/src/ui/names.rs`** — `Name { id: "ваш", en: "...", simple: "...", ru: "...", pl: "..." }`:
    как предмет называется на экране.
-6. **`primitive_shared/src/crafting.rs`** — `Recipe { name: "...", inputs: &[(BLOCK_X, 2)], output: (BLOCK_ВАШ, 1), ... }`,
+6. **`primitive_shared/src/craft/crafting.rs`** — `Recipe { name: "...", inputs: &[(BLOCK_X, 2)], output: (BLOCK_ВАШ, 1), ... }`,
    если его можно сделать.
 
 Потом `cargo test --workspace`: таблицы блоков, картинок и имён проверяются
