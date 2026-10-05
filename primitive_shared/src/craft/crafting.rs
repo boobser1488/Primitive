@@ -329,7 +329,7 @@ impl Crafted {
 /// in any order, and a list of names giving the order** -- two lists that
 /// have to agree, which is the bug `Recipe::station` was made a field to
 /// avoid, and names repeat (every wood has its "planks").
-pub const RECIPES: &[Recipe] = &TABLE;
+pub const RECIPES: &[Recipe] = &assemble::<{ row_count(STATIONS) }>(STATIONS);
 
 mod bench;
 mod bloomery;
@@ -351,8 +351,6 @@ const STATIONS: &[(Station, &[Row])] = &[
     (Station::Wheel, wheel::ROWS),
     (Station::Leather, leather::ROWS),
 ];
-
-const TABLE: [Recipe; row_count(STATIONS)] = assemble(STATIONS);
 
 /// One line of a station's file: a recipe with its index and without its
 /// station, which is the file it is written in.
