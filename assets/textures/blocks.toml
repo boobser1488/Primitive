@@ -1063,6 +1063,10 @@ roasted_ribs = "food/roasted_ribs.png"
 kelp = "plants/kelp.png"
 kelp_top = "plants/kelp_top.png"
 seagrass = "plants/seagrass.png"
+# What cutting it gives: the fibre's hank recoloured, not drawn, from pale
+# straw to the grey-olive eelgrass dries to on a shore -- what tells it from
+# fibre and hay in the pack at a glance. See `types::BLOCK_DRIED_SEAGRASS`.
+dried_seagrass = "plants/dried_seagrass.png"
 sea_fan = "plants/sea_fan.png"
 staghorn_coral = "plants/staghorn_coral.png"
 brain_coral = "terrain/brain_coral.png"

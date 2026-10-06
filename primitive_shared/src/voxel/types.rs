@@ -1865,9 +1865,26 @@ pub const BLOCK_KELP: BlockId = 280;
 /// liquid is its depth (`has_depth`).
 pub const BLOCK_KELP_TOP: BlockId = 281;
 /// Seagrass: a low meadow on the sand of warm and temperate shallows.
-/// Liquid for `BLOCK_KELP`'s reason. What it gives is fibre, so a coast
-/// without a meadow behind it still has cordage in it.
+/// Liquid for `BLOCK_KELP`'s reason. What it gives is dried seagrass
+/// (`BLOCK_DRIED_SEAGRASS`), a coast's thatch and bedding.
 pub const BLOCK_SEAGRASS: BlockId = 282;
+/// **Dried seagrass**: what cutting a seagrass meadow gives -- the blades
+/// that wash up in banks along a shore and dry grey in the wind. It is a
+/// roof and a mattress and not cord, which is what eelgrass was to the
+/// people who lived beside it: the seaweed-thatched houses of Læsø, and
+/// mattresses stuffed with it until the last century. So it thatches a roof
+/// and fills a straw bed (the "seagrass roof" and "seagrass bed" rows at
+/// the end of `RECIPES`), and a coast keeps its own reason to be lived on.
+///
+/// The owner's choice over fibre, which it gave before: fibre made the
+/// seagrass a second meadow, one answer twice; this makes the shore a place
+/// with something the meadow does not give. Rejected: drying it on the rack
+/// from a wet blade -- one more item and one more chore for a material
+/// that is never used wet.
+///
+/// Id 970, clear of the ranges held for parallel work (900-919, 920-939,
+/// 940-959) and of the ores at 966-967.
+pub const BLOCK_DRIED_SEAGRASS: BlockId = 970;
 /// A sea fan: a purple lattice standing on a reef. Liquid for
 /// `BLOCK_KELP`'s reason; see `BLOCK_BRAIN_CORAL` for what a reef gives.
 pub const BLOCK_SEA_FAN: BlockId = 283;
@@ -5435,6 +5452,7 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_KELP, "kelp"),
     (BLOCK_KELP_TOP, "kelp_top"),
     (BLOCK_SEAGRASS, "seagrass"),
+    (BLOCK_DRIED_SEAGRASS, "dried_seagrass"),
     (BLOCK_SEA_FAN, "sea_fan"),
     (BLOCK_STAGHORN_CORAL, "staghorn_coral"),
     (BLOCK_BRAIN_CORAL, "brain_coral"),

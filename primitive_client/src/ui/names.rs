@@ -859,6 +859,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "kelp", en: "Kelp", simple: "Seaweed", ru: "Ламинария", pl: "Listownica" },
     Name { id: "kelp_top", en: "Kelp top", simple: "Seaweed top", ru: "Верхушка ламинарии", pl: "Wierzchołek listownicy" },
     Name { id: "seagrass", en: "Seagrass", simple: "Sea grass", ru: "Морская трава", pl: "Trawa morska" },
+    Name { id: "dried_seagrass", en: "Dried seagrass", simple: "Dry sea grass", ru: "Сушёная морская трава", pl: "Suszona trawa morska" },
     Name { id: "sea_fan", en: "Sea fan", simple: "Sea fan", ru: "Горгонария", pl: "Gorgonia" },
     Name { id: "staghorn_coral", en: "Staghorn coral", simple: "Branching coral", ru: "Ветвистый коралл", pl: "Koral rogowy" },
     Name { id: "brain_coral", en: "Brain coral", simple: "Round coral", ru: "Мозговой коралл", pl: "Koral mózgowy" },
@@ -1391,6 +1392,9 @@ pub const RECIPES: &[Name] = &[
     Name { id: "burn chalk", en: "Burn chalk", simple: "Lime from chalk", ru: "Обжечь мел", pl: "Wypalić kredę" },
     Name { id: "burn shells", en: "Burn shells", simple: "Lime from shells", ru: "Обжечь ракушки", pl: "Wypalić muszle" },
     Name { id: "burn starfish", en: "Burn starfish", simple: "Lime from starfish", ru: "Обжечь морских звёзд", pl: "Wypalić rozgwiazdy" },
+    // A coast's roof and bed. See `types::BLOCK_DRIED_SEAGRASS`.
+    Name { id: "seagrass roof", en: "Seagrass roof", simple: "Roof from sea grass", ru: "Кровля из морской травы", pl: "Strzecha z trawy morskiej" },
+    Name { id: "seagrass bed", en: "Seagrass bed", simple: "Bed from sea grass", ru: "Лежбище из морской травы", pl: "Posłanie z trawy morskiej" },
     Name { id: "lime mortar", en: "Lime mortar", simple: "Strong brick glue", ru: "Известковый раствор", pl: "Zaprawa wapienna" },
     Name { id: "daub", en: "Daub", simple: "Clay and straw mud", ru: "Обмазка", pl: "Polepa" },
     Name { id: "cob", en: "Cob", simple: "Mud and straw lump", ru: "Саман", pl: "Glina ze słomą" },

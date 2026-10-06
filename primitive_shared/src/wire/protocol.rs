@@ -660,7 +660,13 @@ pub type PlayerId = u64;
 /// (`types::break_seconds_with`). A 65 client swings a pick at a field at
 /// iron's speed and a 66 server, billing it at a hand's, refuses every
 /// break as too quick -- told at `Hello` instead, it says which is newer.
-pub const PROTOCOL_VERSION: u32 = 66;
+///
+/// **67: dried seagrass** -- block 970 (`types::BLOCK_DRIED_SEAGRASS`), what
+/// cutting seagrass gives now, and recipes 344 and 345 that thatch and bed
+/// with it. A bump rather than "66 still", for v63's reason: a 66 build in
+/// the owner's hands handed a seagrass cut under water would refuse the
+/// item as an invented id and the recipe index as past its table.
+pub const PROTOCOL_VERSION: u32 = 67;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

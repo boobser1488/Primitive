@@ -1609,4 +1609,18 @@ pub(super) const ROWS: &[Row] = &[
     r(339, "tallow dip", &[(BLOCK_TORCH, 2), (BLOCK_FAT, 1)], (BLOCK_TORCH | TARRED, 2)),
     r(340, "resin torch", &[(BLOCK_TORCH, 1), (BLOCK_RESIN, 1)], (BLOCK_TORCH | TARRED, 1)),
     r(341, "pitch torch", &[(BLOCK_TORCH, 4), (BLOCK_TAR, 1)], (BLOCK_TORCH | TARRED, 4)),
+
+    // ---- a coast's roof and bed ----
+    //
+    // **Dried seagrass does what the meadow's dry grass does, and only
+    // that** (`types::BLOCK_DRIED_SEAGRASS`): a thatch roof and a straw bed,
+    // for the same handfuls and the same sticks as the fibre rows above. The
+    // same thing they make, not a better one -- the decision is where a
+    // player lives, not which roof wins. Rejected: a roof and a bed of seagrass
+    // of their own, two more blocks that would draw and sleep exactly like
+    // the straw ones. And not cord: eelgrass was never what a rope was
+    // twisted from, and the shore keeps its own use only if the meadow's is
+    // not also its.
+    r(344, "seagrass roof", &[(BLOCK_DRIED_SEAGRASS, 4), (BLOCK_STICK, 1)], (BLOCK_THATCH_SLAB, 2)),
+    r(345, "seagrass bed", &[(BLOCK_DRIED_SEAGRASS, 5), (BLOCK_STICK, 2)], (BLOCK_STRAW_BED, 1)),
 ];

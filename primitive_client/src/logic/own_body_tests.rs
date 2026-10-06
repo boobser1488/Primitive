@@ -256,8 +256,12 @@ fn across_a_slab_s_edge_each_boot_stands_on_the_ground_under_it() {
     assert!((grass - (FEET.y as f32 - 0.5)).abs() < 0.1, "the boot over the grass is at {grass}, the grass at {}", FEET.y - 0.5);
 }
 
-/// **Two legs under the eye, not one box**: a sixteenth of daylight
+/// **Two legs under the eye, not one box**: half a sixteenth of daylight
 /// between them (`player_model::PARTS`), so a look down finds two legs.
+/// It was a whole sixteenth, held at 0.05 of a block; the owner moved the
+/// legs a quarter in each in Blockbench (88f9ab2) and kept them there, so
+/// the gap is 0.034 now and the floor under it 0.02 -- still well clear of
+/// the nothing two flush legs measure.
 #[test]
 fn looking_down_the_two_legs_stand_apart_with_daylight_between_them() {
     let (_, vertices, _) = settled(Posture::Standing, Outfit::BARE, 0.0, -1.2);
@@ -272,7 +276,7 @@ fn looking_down_the_two_legs_stand_apart_with_daylight_between_them() {
             .fold(f32::MAX, f32::min)
     };
     let gap = inner(true) + inner(false);
-    assert!(gap > 0.05, "the legs are {gap} apart under the eye: one rectangle");
+    assert!(gap > 0.02, "the legs are {gap} apart under the eye: one rectangle");
 }
 
 #[test]
