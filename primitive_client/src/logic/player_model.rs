@@ -189,13 +189,16 @@ pub struct Part {
 /// still a sixteenth). Squeezing the eight-texel picture onto seven was
 /// weighed and refused: a head of smaller pixels than the body under it.
 ///
-/// **The legs stand a sixteenth apart**, each half a sixteenth out from where
-/// it was: "сделай небольшое расстояние между ногами". Two legs flush, in one
+/// **The legs stand apart** -- a sixteenth at first, each half a sixteenth
+/// out from where it was: "сделай небольшое расстояние между ногами". Two legs flush, in one
 /// picture, read as one block from in front and as one rectangle from the
 /// eye above them ("ноги слиты в один прямоугольник"). Moved, not widened or
 /// redrawn: every box keeps its size and its net on the sheet, so a skin is
-/// worn exactly as it was painted -- off the texel grid across by half a
-/// sixteenth, which `voxel_grid` measures the legs on their own for.
+/// worn exactly as it was painted -- off the texel grid across, which
+/// `voxel_grid` measures the legs on their own for. **Half a sixteenth
+/// apart now, each a quarter out**: the owner moved them in a quarter in
+/// Blockbench (88f9ab2) and kept it -- still two legs from above, and
+/// closer to how a person stands.
 /// Weighed and turned down: a new figure with a gap of two and a wider chest
 /// (a new sheet; "верни старую"), and legs apart in the first person only
 /// (the owner asked for them apart for everybody).

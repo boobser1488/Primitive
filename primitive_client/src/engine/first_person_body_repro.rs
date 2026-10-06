@@ -143,6 +143,10 @@ fn what_the_eye_sees_of_its_own_body() {
         Shot { hour: 0.62, third: Some(Vec3::new(2.6, 1.8, 3.2)), ..shot("figure-outside-afternoon", Posture::Standing, STAND, 0.0) },
         Shot { hour: 0.38, third: Some(Vec3::new(0.8, 5.5, 0.6)), ..shot("figure-above-morning", Posture::Standing, STAND, 0.0) },
         Shot { hour: 0.62, third: Some(Vec3::new(0.8, 5.5, 0.6)), ..shot("figure-above-afternoon", Posture::Standing, STAND, 0.0) },
+        // The figure from in front, dressed and bare: the legs' gap and the
+        // garments on them, which must move with the legs (88f9ab2).
+        Shot { third: Some(Vec3::new(2.0, 0.6, 0.05)), ..shot("figure-front", Posture::Standing, STAND, 0.0) },
+        Shot { bare: true, third: Some(Vec3::new(2.0, 0.6, 0.05)), ..shot("figure-front-bare", Posture::Standing, STAND, 0.0) },
         Shot { horse: true, ..shot("riding-60", Posture::Mounted, rider, sixty) },
         Shot { horse: true, ..shot("riding-90", Posture::Mounted, rider, plumb) },
         Shot { horse: true, ..shot("riding-level", Posture::Mounted, rider, 0.0) },

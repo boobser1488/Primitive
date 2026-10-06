@@ -1095,6 +1095,36 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
+    // A coast's thatch and bedding. See `types::BLOCK_DRIED_SEAGRASS`.
+    BlockDef {
+        id: BLOCK_DRIED_SEAGRASS,
+        name: "dried_seagrass",
+        shape: Shape::Item,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: None,
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_DRIED_SEAGRASS),
+        leaves_behind: None,
+        weight: 0.02,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
     // A fistful torn out of a crown. See `types::BLOCK_LEAF_HANDFUL`.
     BlockDef {
         id: BLOCK_LEAF_HANDFUL,
@@ -10503,13 +10533,14 @@ pub const BLOCKS: &[BlockDef] = &[
         needs: Tier::Hand,
         work: Work::Plant,
         tool: None,
-        // **Fibre, which is what it is**: long flat blades that twist into
-        // cord as readily as a tuft of dry grass does. A coast whose
-        // hinterland is sand still has the stone age's first material in
-        // it, a breath down. **It said so here over `drop: None`**, and a
-        // swimmer who cut it got nothing -- the third of the sea's "nothing
-        // comes up" with the starfish and the shell below.
-        drop: Some(BLOCK_FIBER),
+        // **Dried seagrass, a roof and a bed** (`types::BLOCK_DRIED_SEAGRASS`).
+        // It gave fibre once, which made the shore a second meadow with
+        // nothing of its own; the owner chose the thatch and the mattress
+        // eelgrass really was. It must still give *something*: it said so
+        // here over `drop: None` once, and a swimmer who cut it got nothing
+        // -- the third of the sea's "nothing comes up" with the starfish and
+        // the shell below.
+        drop: Some(BLOCK_DRIED_SEAGRASS),
         leaves_behind: None,
         weight: 0.0,
         stack: crate::inventory::MAX_STACK,

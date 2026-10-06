@@ -260,9 +260,10 @@ impl Material {
         // **The forest floor is soft.** Moss lies on the ground under
         // trees and on stones, and it is `Matter::Solid` so it can be stood
         // on: with no name here it was rock, and a walk through a wood
-        // sounded like a walk across a tiled floor. Hay, a tumbleweed and
-        // the litter of leaves and needles are the same kind of thing.
-        if matches!(name, "moss" | "leaf_litter" | "fir_needles" | "hay" | "tumbleweed") {
+        // sounded like a walk across a tiled floor. Hay, dried seagrass, a
+        // tumbleweed and the litter of leaves and needles are the same kind
+        // of thing.
+        if matches!(name, "moss" | "leaf_litter" | "fir_needles" | "hay" | "dried_seagrass" | "tumbleweed") {
             return Material::Grass;
         }
         // Earth in its worked and wet forms, and the things made of it:

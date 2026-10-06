@@ -4091,8 +4091,9 @@ fn a_starfish_prised_off_a_flooded_floor_comes_up_in_the_water_and_into_the_pack
         s.until(6.0, |s| s.inventory.count(t::BLOCK_STARFISH) >= 1),
         "the starfish came off the floor and never reached the pack"
     );
-    // ...and the seagrass beside it gives the fibre its row says it is.
-    assert_eq!(t::block_drop(t::BLOCK_SEAGRASS), Some(t::BLOCK_FIBER), "seagrass cut under water gives nothing");
+    // ...and the seagrass beside it gives what its row says: dried seagrass,
+    // a coast's thatch and bedding (the owner's choice over fibre).
+    assert_eq!(t::block_drop(t::BLOCK_SEAGRASS), Some(t::BLOCK_DRIED_SEAGRASS), "seagrass cut under water does not give dried seagrass");
     assert_eq!(t::block_drop(t::BLOCK_SHELL), Some(t::BLOCK_SHELL), "a shell prised off gives nothing");
 }
 

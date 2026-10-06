@@ -3213,6 +3213,10 @@ fn every_recipe_keeps_the_index_it_had_before_the_table_was_split() {
         "tallow dip",       // 339
         "resin torch",      // 340
         "pitch torch",      // 341
+        "burn shells",      // 342
+        "burn starfish",    // 343
+        "seagrass roof",    // 344
+        "seagrass bed",     // 345
     ];
     assert!(RECIPES.len() >= BEFORE.len(), "the table lost rows: {} where there were {}", RECIPES.len(), BEFORE.len());
     for (index, name) in BEFORE.iter().enumerate() {
