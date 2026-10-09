@@ -485,6 +485,21 @@ pub struct Built {
     pub grow: f32,
 }
 
+thread_local! {
+    static NO_SCENE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Builds the rest of `body` with the menu's backdrop switched off in the
+/// settings, which is what puts the main menu in the middle of the glass
+/// rather than at the left beside a scene (`menu::MenuColumn::centred`).
+/// For the layout sheets, which picture both.
+pub fn without_scene<T>(body: impl FnOnce() -> T) -> T {
+    let before = NO_SCENE.with(|cell| cell.replace(true));
+    let answer = body();
+    NO_SCENE.with(|cell| cell.set(before));
+    answer
+}
+
 /// Builds `shot` the way the game does, at `width` x `height` with the
 /// interface size `scale`, for a finger or a pointer.
 pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32, touch: bool) -> Built {
@@ -495,7 +510,11 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
     crate::ui::inventory_screen::lay_out_for(layout);
     let font = font();
     let layers = layers();
-    let settings = crate::settings::ClientSettings { language, ..Default::default() };
+    let settings = crate::settings::ClientSettings {
+        language,
+        menu_background: NO_SCENE.with(|cell| !cell.get()),
+        ..Default::default()
+    };
     let worlds = crate::logic::worlds::Worlds::load(std::env::temp_dir().join("primitive-preview-no-such-folder"));
 
     let mut grow = 1.0;
@@ -673,7 +692,7 @@ fn hud(font: FontAtlas, aspect: f32, scale: f32) -> Vec<HotbarVertex> {
     let mut p = Painter::onto(font, Vec::new());
     let total = (SLOT + GAP) * MAX_SLOTS as f32 - GAP;
     let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    if !p.nine(board, Piece::Panel, crate::ui::hotbar::backdrop(), Some(FIELD_TILE)) {
+    if !p.nine_framed(board, Piece::Panel, crate::ui::hotbar::backdrop(), Some(FIELD_TILE), PAD) {
         p.quad(board, crate::ui::hotbar::backdrop());
     }
     for slot in 0..MAX_SLOTS {

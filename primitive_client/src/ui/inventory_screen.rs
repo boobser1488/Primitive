@@ -2103,7 +2103,11 @@ fn tab_rail(
         // A greyed tab's picture is the empty body square's ghost: the
         // same faint grey that says "a rucksack goes here" on the figure.
         let tint = if enabled { [1.0; 4] } else { GHOST };
-        textured(p, icon, icon_layer(layers, tab_icon(tab)), tint);
+        // The tab's own mark where there is a skin; the block icon it wore
+        // before, where there is none (a test painter, `Skin::NONE`).
+        if !p.mark_tinted(icon, tab_mark(tab), tint) {
+            textured(p, icon, icon_layer(layers, tab_icon(tab)), tint);
+        }
         for (line, (x, top)) in words[index].iter().zip(pens) {
             p.text(line, x, top, scale, ink);
         }
@@ -3790,6 +3794,19 @@ fn tab_icon(tab: Tab) -> primitive_shared::types::BlockId {
         Tab::Pack => BLOCK_STONE_AXE,
         Tab::Backpack => BLOCK_RUCKSACK,
         Tab::Learn => BLOCK_IRON_INGOT,
+    }
+}
+
+/// The mark a tab is drawn with: the interface's own picture of what the
+/// page holds -- a body, a bundle, a rucksack, three steps up -- rather
+/// than a block icon standing in for it. See `tools/draw_vital_icons.py`
+/// for why the rail stopped borrowing an iron ingot to say "path".
+fn tab_mark(tab: Tab) -> widgets::Piece {
+    match tab {
+        Tab::Health => widgets::Piece::TabBody,
+        Tab::Pack => widgets::Piece::TabBundle,
+        Tab::Backpack => widgets::Piece::TabRucksack,
+        Tab::Learn => widgets::Piece::TabPath,
     }
 }
 

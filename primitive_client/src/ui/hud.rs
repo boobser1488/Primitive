@@ -129,7 +129,10 @@ const BAR_Y: f32 = HOTBAR_TOP
 /// Air between the lowest strip and the top of the hotbar.
 const CLEARANCE: f32 = 0.012;
 
-const BAR_EDGE: [f32; 4] = [0.55, 0.50, 0.42, 0.95];
+/// The rim round a strip: the dark of a cut groove. It was a pale sand
+/// hairline, which on the stone panel drew each meter as a box outlined
+/// in chalk -- the one edge in the interface lighter than what it framed.
+const BAR_EDGE: [f32; 4] = [0.10, 0.085, 0.07, 0.95];
 /// Air left: a pale cyan, near enough white to read as a bubble and far
 /// enough from [`WATER_FILL`] that the two strips cannot be swapped.
 ///
@@ -708,6 +711,20 @@ const COUNT_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
 /// gauge drew a whole body in.
 pub const HEALTH_FILL: [f32; 4] = [0.30, 0.78, 0.32, 1.0];
 
+/// A meter's fill, lit: a shade brighter along its top and a shade darker
+/// along its foot, in the one quad a flat fill cost.
+///
+/// **The strips were the last flat paint on the screen**: a slab of colour
+/// in a pale hairline, over a panel of carved stone and beside a belt of
+/// cells cut into it. Lit from above like every picture in the game, a
+/// fill reads as a bead of something lying in its groove; flat, it read
+/// as a bar chart pasted on the stone. The middle is the meter's own
+/// colour, so every contrast measured against it still holds.
+fn lit_fill(painter: &mut Painter, rect: Rect, colour: [f32; 4]) {
+    let by = |k: f32| [(colour[0] * k).min(1.0), (colour[1] * k).min(1.0), (colour[2] * k).min(1.0), colour[3]];
+    painter.vgradient(rect, by(1.18), by(0.82));
+}
+
 /// Draws the stamina strip, the top one of the two under the seam.
 pub fn stamina_bar(painter: &mut Painter, fraction: f32, exhausted: bool) {
     let fraction = if fraction.is_finite() {
@@ -721,7 +738,8 @@ pub fn stamina_bar(painter: &mut Painter, fraction: f32, exhausted: bool) {
     painter.track(track, STAMINA_TRACK);
 
     if fraction > 0.0 {
-        painter.quad(
+        lit_fill(
+            painter,
             Rect::new(
                 track.x0,
                 track.y0,
@@ -756,7 +774,8 @@ pub fn breath_bar(painter: &mut Painter, fraction: f32) {
     let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
     painter.track(track, STAMINA_TRACK);
     if fraction > 0.0 {
-        painter.quad(
+        lit_fill(
+            painter,
             Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
             BREATH_FILL,
         );
@@ -795,7 +814,8 @@ pub fn nourishment_bar(painter: &mut Painter, fraction: f32) {
     painter.track(track, STAMINA_TRACK);
 
     if fraction > 0.0 {
-        painter.quad(
+        lit_fill(
+            painter,
             Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
             // Two colours rather than a gradient, and the line between
             // them is exactly where wounds stop closing (see
@@ -1072,7 +1092,8 @@ pub fn hydration_bar(painter: &mut Painter, fraction: f32) {
     let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
     painter.track(track, STAMINA_TRACK);
     if fraction > 0.0 {
-        painter.quad(
+        lit_fill(
+            painter,
             Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
             // The same two-colour trick the hunger bar uses, at the
             // threshold that actually means something: below `PARCHED`
@@ -1114,7 +1135,8 @@ pub fn rest_bar(painter: &mut Painter, fatigue: f32) {
     let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
     painter.track(track, STAMINA_TRACK);
     if left > 0.0 {
-        painter.quad(
+        lit_fill(
+            painter,
             Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * left, track.y1),
             fill,
         );
@@ -2149,7 +2171,9 @@ pub fn build_into(
         let mut painter = Painter::onto(font, std::mem::take(out));
         // The belt's own backdrop, so the two blocks read as one
         // interface: the same picture, the same tint, the same tiling.
-        if !painter.nine(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::backdrop(), Some(widgets::FIELD_TILE)) {
+        // Framed no wider than its pad, as the belt is: the marks and the
+        // meters stand inside the frame, not on it.
+        if !painter.nine_framed(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::backdrop(), Some(widgets::FIELD_TILE), PANEL_PAD) {
             painter.quad(GAUGE_PANEL, crate::ui::hotbar::backdrop());
         }
         stamina_bar(&mut painter, stamina, exhausted);

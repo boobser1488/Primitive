@@ -12,7 +12,8 @@
 //!
 //! ## Why flat shapes
 //!
-//! Untextured on purpose. The figure is a diagram of a body, not a
+//! Untextured on purpose -- modelled, since, with a lit and a shaded side
+//! and stepped corners in flat quads (`modelled`), but still no picture. The figure is a diagram of a body, not a
 //! portrait of the player's -- it has no clothes, no skin tone and no face
 //! -- because the only information it carries is colour and a mark per
 //! wound, and a textured body would put detail exactly where the colour
@@ -301,7 +302,7 @@ pub fn draw(
     let dressing = holding.and_then(Treatment::of);
     for part in Part::ALL {
         let rect = part_rect(bounds, part);
-        p.quad(rect, fill(injuries, part));
+        let face = fill(injuries, part);
         // Asked of a copy: `treat` changes what it is given on success, and
         // this is a question, not a treatment.
         let helps = holding.is_some_and(|block| {
@@ -314,7 +315,7 @@ pub fn draw(
             (true, false, _) => (0.004, crate::ui::widgets::ink::accent()),
             _ => (0.0025, OUTLINE),
         };
-        p.border(rect, edge.0, edge.1);
+        modelled(p, rect, part, face, edge);
 
         // A mark per open wound, strung along the part's long side.
         let open: Vec<(Kind, Wound)> = Kind::ALL
@@ -345,6 +346,62 @@ pub fn draw(
             draw_mark(p, mark(*kind), centre, size, ink);
         }
     }
+}
+
+/// How round a part's corners are, as a share of its narrower side: the
+/// head most, a limb a little, the trunk least.
+fn corner(part: Part) -> f32 {
+    match part {
+        Part::Head => 0.30,
+        Part::Torso => 0.12,
+        _ => 0.20,
+    }
+}
+
+/// The part's outline as quads: the rectangle with each corner cut in two
+/// steps of `c` -- what a rounded corner is on a pixel grid.
+fn stepped(p: &mut Painter, r: Rect, c: f32, colour: [f32; 4]) {
+    let h = c / 2.0;
+    p.quad(Rect::new(r.x0 + c, r.y0, r.x1 - c, r.y1), colour);
+    p.quad(Rect::new(r.x0 + h, r.y0 + h, r.x0 + c, r.y1 - h), colour);
+    p.quad(Rect::new(r.x1 - c, r.y0 + h, r.x1 - h, r.y1 - h), colour);
+    p.quad(Rect::new(r.x0, r.y0 + c, r.x0 + h, r.y1 - c), colour);
+    p.quad(Rect::new(r.x1 - h, r.y0 + c, r.x1, r.y1 - c), colour);
+}
+
+/// Gives a part its body: its edge, its fill with the corners stepped
+/// round, a lit side and a shaded one.
+///
+/// **The six rectangles read as six rectangles** -- the figure was a
+/// diagram that looked like boxes, beside a pack drawn in relief. Two
+/// steps of light across each part (the light from the upper left, as on
+/// every picture in the game) make a limb a limb, and corners cut in
+/// pixel steps make the head a head.
+///
+/// **Still clicked by its rectangle** (`part_at`), corners included: a
+/// cut corner is a few pixels of the part's own box that are not painted,
+/// and a tap there that lands on the head is the head the player was
+/// aiming at. What must never happen -- a tap answering a part it was
+/// not drawn near, or the gap between two parts belonging to both -- is
+/// what the rectangles and their gaps still rule out.
+///
+/// The middle of each part keeps `fill`'s colour exactly, because that
+/// colour is the message (`kind_colour`); the light and the shade are a
+/// fifth of the width each, at the sides.
+fn modelled(p: &mut Painter, rect: Rect, part: Part, face: [f32; 4], (t, edge): (f32, [f32; 4])) {
+    let c = rect.width().min(rect.height()) * corner(part);
+    // The edge first, as the same stepped shape a hair bigger, so the
+    // fill laid over it leaves exactly a hairline -- round the steps too.
+    stepped(p, Rect::new(rect.x0 - t, rect.y0 - t, rect.x1 + t, rect.y1 + t), c + t, edge);
+    stepped(p, rect, c, face);
+    let shade = |by: f32| [(face[0] * by).min(1.0), (face[1] * by).min(1.0), (face[2] * by).min(1.0), face[3]];
+    let side = rect.width() * 0.2;
+    p.quad(Rect::new(rect.x0, rect.y0 + c, rect.x0 + side, rect.y1 - c), shade(1.22));
+    p.quad(Rect::new(rect.x1 - side, rect.y0 + c, rect.x1, rect.y1 - c), shade(0.74));
+    // The top lit and the foot in shade, a sliver each, between the corners.
+    let lip = (rect.height() * 0.06).max(0.002);
+    p.quad(Rect::new(rect.x0 + c, rect.y1 - lip, rect.x1 - c, rect.y1), shade(1.12));
+    p.quad(Rect::new(rect.x0 + c, rect.y0, rect.x1 - c, rect.y0 + lip), shade(0.80));
 }
 
 // ---- what is said out loud ----

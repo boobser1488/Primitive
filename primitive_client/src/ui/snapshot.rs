@@ -3722,3 +3722,82 @@ fn ui_variants_snapshot() {
         println!("wrote {path}");
     }
 }
+
+/// The five screens the layout pass was about -- the main menu, the new
+/// world form, the pack, the settings and the HUD -- on a desktop and on a
+/// phone held sideways, in Russian, as one picture a screen.
+///
+/// **Before and after in one sheet, from two runs of this tool.** Run once
+/// on the build before a change with `UI_LAYOUT_PREFIX` naming the raw
+/// pictures, then on the build after it with `UI_BEFORE_DIR` pointing at
+/// them: each sheet is then the old screen beside the new one, the same
+/// size, the same language, the same window -- the only kind of
+/// comparison whose difference is the change.
+///
+/// ```text
+/// UI_SNAPSHOT_DIR=<out> UI_LAYOUT_PREFIX=before cargo test -p primitive_client \
+///   --lib layout_sheet_snapshot -- --ignored --nocapture
+/// UI_SNAPSHOT_DIR=<out> UI_LAYOUT_PREFIX=after UI_BEFORE_DIR=<out> UI_BEFORE_PREFIX=before ...
+/// ```
+#[test]
+#[ignore = "a tool: writes before-and-after sheets of the layout for a person to look at"]
+fn layout_sheet_snapshot() {
+    use crate::ui::preview::{self, Shot};
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| "ui_layout".to_string());
+    let prefix = std::env::var("UI_LAYOUT_PREFIX").unwrap_or_else(|_| "layout".to_string());
+    let before = std::env::var("UI_BEFORE_DIR").ok().map(|dir| {
+        (std::path::PathBuf::from(dir), std::env::var("UI_BEFORE_PREFIX").unwrap_or_else(|_| "before".to_string()))
+    });
+    std::fs::create_dir_all(&out).expect("the output folder");
+    crate::ui::widgets::use_skin(snapshot_skin());
+    // A phone's 2712x1220 at the desktop's width: the layout answers the
+    // shape and the finger, not the pixel count, and a sheet whose two
+    // halves are the same width is one a person can read across.
+    let windows = [(1280u32, 720u32, false), (1280, 576, true)];
+    let tall: u32 = windows.iter().map(|w| w.1).sum();
+    let put = |onto: &mut image::RgbaImage, canvas: &preview::Canvas, y: u32| {
+        for (at, pixel) in canvas.pixels.iter().enumerate() {
+            let (px, py) = (at as u32 % canvas.width, at as u32 / canvas.width);
+            onto.put_pixel(px, y + py, image::Rgba([to_srgb(pixel[0]), to_srgb(pixel[1]), to_srgb(pixel[2]), 255]));
+        }
+    };
+    for shot in [Shot::Main, Shot::NewWorld, Shot::Inventory, Shot::Settings, Shot::Hud] {
+        // The main menu twice a window: beside a scene (the backdrop on,
+        // the default) and with none (`MenuColumn::centred`).
+        let scenes: &[bool] = if shot == Shot::Main { &[true, false] } else { &[true] };
+        let tall = tall * scenes.len() as u32;
+        let mut picture = image::RgbaImage::from_pixel(1280, tall, image::Rgba([24, 20, 17, 255]));
+        let mut y = 0;
+        for &scene in scenes {
+            for (w, h, touch) in windows {
+                let draw = || preview::build(shot, crate::ui::lang::Language::Russian, w, h, 1.0, touch);
+                let built = if scene { draw() } else { preview::without_scene(draw) };
+                put(&mut picture, &preview::paint(&built, w, h), y);
+                y += h;
+            }
+        }
+        let raw = format!("{out}/{prefix}_{}.png", shot.key());
+        picture.save(&raw).expect("write png");
+        println!("wrote {raw}");
+        let Some((dir, old_prefix)) = &before else {
+            continue;
+        };
+        let old = image::open(dir.join(format!("{old_prefix}_{}.png", shot.key()))).expect("the before picture").to_rgba8();
+        let tall = tall.max(old.height());
+        // Before on the left, after on the right, a caption over each.
+        let (band, wide) = (48u32, 1280 * 2 + 16);
+        let mut sheet = image::RgbaImage::from_pixel(wide, tall + band, image::Rgba([24, 20, 17, 255]));
+        image::imageops::overlay(&mut sheet, &old, 0, band as i64);
+        image::imageops::overlay(&mut sheet, &picture, 1280 + 16, band as i64);
+        let mut strip = preview::Canvas::flat(wide, band, [24, 20, 17]);
+        let aspect = wide as f32 / band as f32;
+        let mut p = crate::ui::widgets::Painter::onto(preview::font(), Vec::new());
+        p.text("ДО", -aspect + 0.5, 0.5, 16.0, crate::ui::widgets::ink::accent());
+        p.text("ПОСЛЕ", 0.5, 0.5, 16.0, crate::ui::widgets::ink::accent());
+        strip.paint(&p.into_vertices(), preview::font());
+        put(&mut sheet, &strip, 0);
+        let path = format!("{out}/после_раскладки_{}.png", shot.key());
+        sheet.save(&path).expect("write the sheet");
+        println!("wrote {path}");
+    }
+}

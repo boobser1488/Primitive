@@ -18,7 +18,10 @@ fn every_element_the_editor_is_shown_is_pressed_where_it_is_outlined() {
         background: Backdrop::Bare,
         layout: Layout::for_screen(w as f32 / h as f32, 1.0).with_touch(false),
     };
-    let buttons: Vec<_> = built.places.iter().filter(|p| p.id != "main.title").collect();
+    // Not the title and not the band the column stands on: neither is
+    // pressed, and the band is under every button by design (it is drawn
+    // here because the backdrop is on and its scene not yet built).
+    let buttons: Vec<_> = built.places.iter().filter(|p| p.id != "main.title" && p.id != "main.band").collect();
     assert!(buttons.len() >= 3, "the main menu showed the editor {} buttons", buttons.len());
     let mut pressed = 0;
     for placed in buttons {

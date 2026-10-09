@@ -283,7 +283,9 @@ pub fn build_into(
     // looking at when he asked for this.
     let mut p = Painter::onto(textures.font, std::mem::take(out));
     let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    if !p.nine(board, Piece::Panel, backdrop(), Some(crate::ui::widgets::FIELD_TILE)) {
+    // The frame no wider than the pad, so it runs round the slots rather
+    // than under them (`Painter::nine_framed`).
+    if !p.nine_framed(board, Piece::Panel, backdrop(), Some(crate::ui::widgets::FIELD_TILE), PAD) {
         push_quad(
             &mut p.vertices,
             board.x0,
