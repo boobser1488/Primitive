@@ -311,46 +311,17 @@ fn key(v: f32) -> i32 {
     (v * 10_000.0).round() as i32
 }
 
-thread_local! {
-    static SKIN_DIR: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Paints the rest of `body` with the skin's pictures out of `dir`
-/// instead of the ones compiled in.
-///
-/// For the style comparison (`snapshot::ui_variants_snapshot`): three
-/// skins drawn by `tools/draw_ui_skin.py` into scratch folders, pictured
-/// by one binary, so the only difference between the sheets is the skin
-/// and its material. A thread-local for `widgets::with_skin`'s reason.
-pub fn with_skin_dir<T>(dir: std::path::PathBuf, body: impl FnOnce() -> T) -> T {
-    let before = SKIN_DIR.with(|cell| cell.replace(Some(dir)));
-    let answer = body();
-    SKIN_DIR.with(|cell| *cell.borrow_mut() = before);
-    answer
-}
-
 /// One of the interface's own pictures, decoded once for the process,
 /// off the copy compiled into the binary (`embedded::TEXTURES`) -- the
-/// same copy the atlas is built from -- or out of `with_skin_dir`'s folder.
+/// same copy the atlas is built from.
 pub fn skin_picture(piece: crate::ui::widgets::Piece) -> &'static image::RgbaImage {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    /// A picture by the folder it came out of (none: compiled in) and its name.
-    type Key = (Option<std::path::PathBuf>, &'static str);
-    static CACHE: OnceLock<Mutex<HashMap<Key, &'static image::RgbaImage>>> = OnceLock::new();
-    let dir = SKIN_DIR.with(|cell| cell.borrow().clone());
+    static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static image::RgbaImage>>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().expect("the skin cache");
-    cache.entry((dir.clone(), piece.file())).or_insert_with(|| {
-        // A picture the other skin's folder does not have -- the vital
-        // icons are drawn by their own tool -- is the game's own.
-        let name = piece.file().trim_start_matches("ui/");
-        let image = match dir.map(|dir| dir.join(name)).filter(|path| path.exists()) {
-            Some(path) => image::open(&path).expect("a skin picture").to_rgba8(),
-            None => {
-                let bytes = crate::embedded::texture(piece.file()).expect("the skin is compiled in");
-                image::load_from_memory(bytes).expect("a skin picture").to_rgba8()
-            }
-        };
+    cache.entry(piece.file()).or_insert_with(|| {
+        let bytes = crate::embedded::texture(piece.file()).expect("the skin is compiled in");
+        let image = image::load_from_memory(bytes).expect("a skin picture").to_rgba8();
         // Leaked: fifteen pictures of a few kilobytes, against handing
         // out a reference into a lock held for as long as a caller draws.
         let leaked: &'static image::RgbaImage = Box::leak(Box::new(image));
@@ -403,6 +374,42 @@ pub enum Shot {
     /// draws them -- the panel is `hud.gauges`, and dragging it moves the
     /// meters (`hud::gauge_panel`).
     Hud,
+    // ---- states, not screens ----
+    //
+    // Each of these is a screen above in the state a player finds it in
+    // after some play, rather than on a first launch: a list with a name
+    // too long for it, a page of the pack other than the first, the book
+    // open. They are here because the overflow sweep
+    // (`ui::overflow_tests`) and the before-and-after sheets walk this
+    // list, and a screen in a state nobody built is a screen nobody
+    // checked -- the owner's "text runs into the elements" was found in
+    // exactly those states.
+    /// The world list with four worlds in it, one of them named longer
+    /// than any row is wide.
+    WorldsFull,
+    /// The server list with three servers, one with a long name and a
+    /// long address.
+    ServersFull,
+    /// Renaming the first of those worlds.
+    RenameWorld,
+    /// "Delete this world?", naming the long one.
+    Confirm,
+    /// A connection that failed, with a reason a sentence long.
+    Failed,
+    /// The pack full: every square taken, three-digit counts, the
+    /// longest names, and so the recipes it makes listed beside it.
+    PackFull,
+    /// The pack's other three pages.
+    PackHealth,
+    PackBackpack,
+    PackLearn,
+    /// The book: recipes, the map, and the operator's give page.
+    JournalRecipes,
+    JournalMap,
+    JournalGive,
+    /// Down and bleeding out, and falling asleep.
+    Downed,
+    Sleep,
 }
 
 impl Shot {
@@ -435,6 +442,20 @@ impl Shot {
         Shot::Chat,
         Shot::Death,
         Shot::Hud,
+        Shot::WorldsFull,
+        Shot::ServersFull,
+        Shot::RenameWorld,
+        Shot::Confirm,
+        Shot::Failed,
+        Shot::PackFull,
+        Shot::PackHealth,
+        Shot::PackBackpack,
+        Shot::PackLearn,
+        Shot::JournalRecipes,
+        Shot::JournalMap,
+        Shot::JournalGive,
+        Shot::Downed,
+        Shot::Sleep,
     ];
 
     /// The screen's name in a file name: `<key>_<preset>_<language>.png`.
@@ -469,6 +490,20 @@ impl Shot {
             Shot::Chat => "chat",
             Shot::Death => "death",
             Shot::Hud => "hud",
+            Shot::WorldsFull => "worlds_full",
+            Shot::ServersFull => "servers_full",
+            Shot::RenameWorld => "rename_world",
+            Shot::Confirm => "confirm",
+            Shot::Failed => "failed",
+            Shot::PackFull => "pack_full",
+            Shot::PackHealth => "pack_health",
+            Shot::PackBackpack => "pack_backpack",
+            Shot::PackLearn => "pack_learn",
+            Shot::JournalRecipes => "journal_recipes",
+            Shot::JournalMap => "journal_map",
+            Shot::JournalGive => "journal_give",
+            Shot::Downed => "downed",
+            Shot::Sleep => "sleep",
         }
     }
 }
@@ -515,7 +550,10 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
         menu_background: NO_SCENE.with(|cell| !cell.get()),
         ..Default::default()
     };
-    let worlds = crate::logic::worlds::Worlds::load(std::env::temp_dir().join("primitive-preview-no-such-folder"));
+    let worlds = match shot {
+        Shot::WorldsFull | Shot::RenameWorld => crate::logic::worlds::Worlds::load(some_worlds()),
+        _ => crate::logic::worlds::Worlds::load(std::env::temp_dir().join("primitive-preview-no-such-folder")),
+    };
 
     let mut grow = 1.0;
     // The HUD is grown in pieces about different points, as the frame
@@ -534,11 +572,25 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
             Shot::Servers => Some(Screen::Servers),
             Shot::ServerForm => Some(Screen::Editing(None)),
             Shot::Credits => Some(Screen::Credits),
+            Shot::WorldsFull => Some(Screen::Worlds),
+            Shot::ServersFull => Some(Screen::Servers),
+            Shot::RenameWorld => Some(Screen::RenamingWorld(0)),
+            Shot::Confirm => Some(Screen::Confirm {
+                question: crate::ui::lang::Msg::Delete,
+                detail: LONG_WORLD.to_string(),
+                confirm_label: crate::ui::lang::Msg::Delete,
+                action: Box::new(crate::ui::menu::Action::Back),
+            }),
+            Shot::Failed => Some(Screen::Failed {
+                label: "a-rather-long-server-name.play.example.org:25565".to_string(),
+                reason: "the server did not answer in time: the connection was refused by the remote host".to_string(),
+            }),
             Shot::TouchLayout | Shot::ServerWindow | Shot::Connecting => Some(Screen::Main),
             _ => None,
         };
         if let Some(screen) = menu_screen {
-            let mut menu = Menu::new(ServerList::default());
+            let servers = if shot == Shot::ServersFull { some_servers() } else { ServerList::default() };
+            let mut menu = Menu::new(servers);
             menu.set_screen_size(width, height);
             menu.screen = screen;
             match shot {
@@ -564,17 +616,23 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
             return vertices;
         }
         match shot {
-            Shot::Inventory => {
+            Shot::Inventory | Shot::PackFull | Shot::PackHealth | Shot::PackBackpack | Shot::PackLearn => {
                 // **A map in it**, or the editor could never select MAP:
                 // the pack offers it only to a player carrying one
                 // (`inventory_screen::journal_button_rect`), and a button
                 // that is never on the editor's picture is a button nobody
                 // can move.
-                let mut pack = primitive_shared::inventory::Inventory::new();
+                let mut pack = if shot == Shot::PackFull { a_full_pack() } else { primitive_shared::inventory::Inventory::new() };
                 pack.put_in_slot(9, primitive_shared::inventory::Stack::new(primitive_shared::types::BLOCK_MAP, 1));
                 let mut screen = crate::ui::inventory_screen::InventoryScreen::new();
                 screen.open = true;
                 screen.sync(&pack);
+                screen.set_tab(match shot {
+                    Shot::PackHealth => crate::ui::inventory_screen::Tab::Health,
+                    Shot::PackBackpack => crate::ui::inventory_screen::Tab::Backpack,
+                    Shot::PackLearn => crate::ui::inventory_screen::Tab::Learn,
+                    _ => crate::ui::inventory_screen::Tab::Pack,
+                });
                 grow = crate::ui::inventory_screen::grow_by(layout);
                 let mut v = Vec::new();
                 screen.build_into(
@@ -620,6 +678,48 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
                 grow = scale;
                 grown_already = true;
                 hud(font, aspect, scale)
+            }
+            Shot::JournalRecipes | Shot::JournalMap | Shot::JournalGive => {
+                use crate::ui::journal::{Journal, Tab};
+                let mut journal = Journal::new();
+                journal.set_carries_map(true);
+                journal.set_operator(true);
+                journal.toggle(match shot {
+                    Shot::JournalMap => Tab::Map,
+                    Shot::JournalGive => Tab::Give,
+                    _ => Tab::Recipes,
+                });
+                // A full pack and everything in it known, so the book has
+                // a list down its left and a recipe open on its right --
+                // an empty book is a picture of a placeholder line.
+                let mut pack = a_full_pack();
+                pack.put_in_slot(9, primitive_shared::inventory::Stack::new(primitive_shared::types::BLOCK_MAP, 1));
+                journal.set_discovered(primitive_shared::discovery::Discovered::from_kinds(
+                    pack.slots().iter().flatten().map(|stack| stack.block),
+                ));
+                let player = crate::ui::map_screen::PlayerMark { x: 0.0, z: 0.0, yaw: 0.6, known: true };
+                let mut v = Vec::new();
+                journal.build_into(font, &layers, &pack, player, aspect, language, &mut v);
+                v
+            }
+            Shot::Downed => {
+                use primitive_shared::downed::{Cause, Down};
+                let down = Down::new(Cause::Bleeding);
+                let mut red = crate::ui::downed::Red::default();
+                for _ in 0..200 {
+                    red.step(down, false, 0.6, 0.05);
+                }
+                let mut v = Vec::new();
+                crate::ui::downed::build_into(font, down, red, language, aspect, 1.0, &mut v);
+                v
+            }
+            Shot::Sleep => {
+                let mut sleep = crate::logic::posture::Sleep::default();
+                sleep.set_asleep(true);
+                sleep.tick(1.0);
+                let mut v = Vec::new();
+                crate::ui::sleep::build_into(font, &sleep, language, aspect, 1.0, &mut v);
+                v
             }
             Shot::Chat => {
                 let now = std::time::Instant::now();
@@ -730,6 +830,65 @@ fn hud(font: FontAtlas, aspect: f32, scale: f32) -> Vec<HotbarVertex> {
     crate::ui::widgets::scale_about(&mut v[..gauges.range.start], bottom, scale);
     crate::ui::widgets::scale_about(&mut v[gauges.range.clone()], gauges.anchor, gauges.growth(scale));
     v
+}
+
+/// The world list's longest name: longer than any row is wide on a phone,
+/// in every language, so the row has to shorten it.
+const LONG_WORLD: &str = "A very long name for one world by the river under the hills";
+
+/// A saves folder with four worlds in it, made once a process.
+///
+/// On disk because that is the only way into `Worlds` -- the list is
+/// what the folder holds -- and in the temporary folder under the
+/// process's number, so two test binaries do not write into each
+/// other's.
+fn some_worlds() -> std::path::PathBuf {
+    use primitive_shared::worldgen::{Preset, Zone};
+    static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("primitive-preview-worlds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&root);
+        let mut worlds = crate::logic::worlds::Worlds::load(&root);
+        for (name, seed) in [(LONG_WORLD, 42u32), ("Дом у реки", 1_209_552_189), ("Highland camp", 77), ("Fresh start", 5)] {
+            let _ = worlds.create_in(name, seed, Preset::Normal, Zone::Temperate);
+        }
+        root
+    })
+    .clone()
+}
+
+/// A pack with every square taken: what an evening of play leaves, made
+/// worse on purpose -- three-digit counts and the longest names, because
+/// text only runs over things when there is text.
+fn a_full_pack() -> primitive_shared::inventory::Inventory {
+    use primitive_shared::inventory::{Inventory, Stack, SLOTS};
+    use primitive_shared::types::*;
+    let mut pack = Inventory::new();
+    pack.put_in_slot(0, Stack::worn(BLOCK_STONE_PICKAXE, 1, 61));
+    pack.put_in_slot(1, Stack::worn(BLOCK_STONE_AXE, 1, 12));
+    pack.put_in_slot(5, Stack::new(BLOCK_BRICK_COURSES, 999));
+    pack.put_in_slot(7, Stack::new(BLOCK_PEGGED_BIRCH_PLANKS, 640));
+    let filler = [BLOCK_COBBLESTONE, BLOCK_LOG, BLOCK_PLANKS, BLOCK_COAL, BLOCK_CLAY, BLOCK_FLINT, BLOCK_STICK, BLOCK_COPPER_ORE, BLOCK_SAND];
+    for slot in 0..SLOTS {
+        if pack.slots()[slot].is_none() {
+            pack.put_in_slot(slot, Stack::new(filler[slot % filler.len()], 100 + (slot as u32 * 37) % 800));
+        }
+    }
+    pack
+}
+
+/// Three servers, one named and addressed longer than a row.
+fn some_servers() -> crate::ui::menu::ServerList {
+    use crate::ui::menu::{ServerEntry, ServerList};
+    let entry = |name: &str, address: &str| ServerEntry { name: name.to_string(), address: address.to_string() };
+    ServerList {
+        servers: vec![
+            entry("The very long name of a small server run by friends in the north", "a-rather-long-server-name.play.example.org:25565"),
+            entry("Home", "192.168.1.20"),
+            entry("Сервер у озера", "lake.example.org"),
+        ],
+    }
 }
 
 fn a_server_window() -> primitive_shared::protocol::ServerMessage {
