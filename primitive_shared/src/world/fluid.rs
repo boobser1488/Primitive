@@ -701,6 +701,31 @@ pub fn level_sheet(depths: &mut [u8]) -> bool {
 /// The most one pair hands on in one pass of [`level_sheet`].
 pub const SHEET_STEP: u8 = 2;
 
+/// One pass of holding a sheet of **the sea** at its level: every cell of
+/// it below full is raised by up to [`SHEET_STEP`]. Answers whether
+/// anything rose.
+///
+/// The second exception to conservation, after the rain
+/// ([`rain_transfer`]), and like the rain it is bounded by what it may
+/// touch rather than by how long it runs: only a sheet the simulation has
+/// found to be the open sea (`Water::is_the_sea` on the server -- the
+/// sea's own height, and too big to walk), and never past full. So a pit
+/// cut from the beach fills from the sea, and the sea beside the cut stands
+/// where the sea stands everywhere else; a pond, a lake or a spill is not
+/// the sea and is moved by [`level_sheet`] exactly as before.
+///
+/// A step a pass rather than straight to full, for the reason
+/// [`level_sheet`] is: a dimple a quarter of a block deep filling in one
+/// step snaps, and in two it is seen to fill.
+pub fn water_table(depths: &mut [u8]) -> bool {
+    let mut rose = false;
+    for depth in depths.iter_mut().filter(|d| **d < SOURCE_DEPTH) {
+        *depth = (*depth + SHEET_STEP).min(SOURCE_DEPTH);
+        rose = true;
+    }
+    rose
+}
+
 /// Which way the rules are moving water out of this cell, as eighths a
 /// step along x and z: what [`level_transfer`] would hand to each side
 /// less what each side would hand back. Nothing at all for a cell that is

@@ -1729,9 +1729,11 @@ fn a_pond_drained_through_its_bed_leaves_a_film_that_soaks_away() {
     // the header of `fluid` used to list as a known fault -- dries from
     // its rim in. Measured a minute apart:
     // `[968, 261, 179, 152, 119, 84, 46, 16, 1, 0]` -- the lake gone in
-    // the first minute, the film in the next seven. With `Water::new` it
-    // would stand for ever, and that is what every other test here
-    // relies on.
+    // the first minute, the film in the next seven, while only a single
+    // eighth soaked; `[968, 254, 0, ...]` since a two soaks an eighth at a
+    // time as well (`soaks_away`), the film gone in the second minute.
+    // With `Water::new` it would stand for ever, and that is what every
+    // other test here relies on.
     let world = walled_lake();
     let mut sim = Water::soaking();
     world.put(5, LAKE_Y - 1, 5, BLOCK_AIR);
@@ -1751,18 +1753,24 @@ fn a_pond_drained_through_its_bed_leaves_a_film_that_soaks_away() {
 
 #[test]
 fn a_film_in_a_hollow_beside_deeper_water_does_not_soak_away() {
-    // The edge of a pond is not a film: a one beside a three is the
+    // The edge of a pond is not a film: a one beside a four is the
     // shore of something, and the pond would be eaten from its edges.
+    // (Three was the line while only a single eighth soaked; a film is two
+    // deep now, and the line is one past it.)
     let world = floored();
     world.put(0, 1, 0, fluid::with_depth(1));
+    world.put(1, 1, 0, fluid::with_depth(4));
+    assert_eq!(Water::soaks_away(&world, (0, 1, 0)), None);
     world.put(1, 1, 0, fluid::with_depth(3));
-    assert!(!Water::soaks_away(&world, (0, 1, 0)));
-    world.put(1, 1, 0, fluid::with_depth(2));
-    assert!(Water::soaks_away(&world, (0, 1, 0)));
+    assert_eq!(Water::soaks_away(&world, (0, 1, 0)), Some(0));
+    // ...and a two soaks an eighth, not all of itself.
+    world.put(0, 1, 0, fluid::with_depth(2));
+    assert_eq!(Water::soaks_away(&world, (0, 1, 0)), Some(1), "a two soaked whole");
     // Water over it, or nothing under it, is a column and a fall.
+    world.put(0, 1, 0, fluid::with_depth(1));
     world.put(0, 2, 0, fluid::with_depth(1));
-    assert!(!Water::soaks_away(&world, (0, 2, 0)), "a film over water soaked away");
-    assert!(!Water::soaks_away(&world, (0, 1, 0)), "the bottom of a column soaked away");
+    assert_eq!(Water::soaks_away(&world, (0, 2, 0)), None, "a film over water soaked away");
+    assert_eq!(Water::soaks_away(&world, (0, 1, 0)), None, "the bottom of a column soaked away");
 }
 
 #[test]
@@ -1807,9 +1815,12 @@ fn a_film_on_part_full_water_is_left_to_the_flow() {
     let world = floored();
     world.put(0, 1, 0, fluid::with_depth(7));
     world.put(0, 2, 0, fluid::with_depth(1));
-    assert!(!Water::soaks_away(&world, (0, 2, 0)));
+    assert_eq!(Water::soaks_away(&world, (0, 2, 0)), None);
     world.put(0, 1, 0, BLOCK_WATER);
-    assert!(Water::soaks_away(&world, (0, 2, 0)), "a film on a full cell did not join it");
+    assert_eq!(Water::soaks_away(&world, (0, 2, 0)), Some(0), "a film on a full cell did not join it");
+    // ...but a quarter of a block on it is a rise, which the body levels.
+    world.put(0, 2, 0, fluid::with_depth(2));
+    assert_eq!(Water::soaks_away(&world, (0, 2, 0)), None, "two eighths on a lake soaked into it");
 }
 
 // ---- the rain ------------------------------------------------------
@@ -1828,7 +1839,7 @@ fn rain_on(
         while !rain.due(TICK, true) {
             sim.step(world, TICK, 4096);
         }
-        for cell in rain.fall(world, around) {
+        for (cell, _) in rain.fall(world, around) {
             sim.on_block_changed(cell.0, cell.1, cell.2);
         }
         settle(sim, world, 400);
@@ -2429,4 +2440,578 @@ fn a_spill_is_not_written_through_a_wall_or_over_a_hole() {
         spill(&world, (0, 1, 0), SPILL_EIGHTHS_PER_JUG).iter().all(|(cell, _)| *cell != (0, 1, 0)),
         "water was written hanging over a hole"
     );
+}
+
+// ---- what water costs where a player meets it --------------------------
+//
+// **Four places, measured the same way, so a change to the flow has a
+// before and an after that mean something.** The reference spill above is
+// one pond in a box; what a player actually does to water is cut into the
+// sea, breach a river bank, knock a wall out of a pond on a field, and stand
+// in the rain. Each fixture below is one of those, run at the budget the
+// server really gives the flow (`DEFAULT_TICK_BUDGET`, water being its only
+// mechanic) and a flow step per call, so `steps` is time: 0.15 s each.
+
+/// What one run of the flow cost.
+#[derive(Debug, Default, Clone, Copy)]
+struct Cost {
+    /// Flow steps until nothing was pending, or the limit.
+    steps: u32,
+    /// The most cells waiting at once -- the flow's queue and the sheets
+    /// not yet found level. This is "active cells".
+    peak: usize,
+    reads: u64,
+    writes: u64,
+    /// The most reads any one step made.
+    worst: u64,
+    settled: bool,
+    /// Wall time of every step together, and of the slowest one, in
+    /// microseconds -- worth reading only from an optimised build
+    /// (`the_four_places_timed`).
+    micros: u128,
+    worst_micros: u128,
+}
+
+/// Runs the flow a step a call until it settles (and `at_least` steps
+/// have passed) or `limit` steps pass, calling `between` before each step (the rain, in one fixture).
+fn measure(
+    world: &TestWorld,
+    sim: &mut Water,
+    at_least: u32,
+    limit: u32,
+    mut between: impl FnMut(u32, &mut Water, &dyn BlockWorld),
+) -> Cost {
+    let counted = Counted::new(world);
+    let mut cost = Cost::default();
+    for step in 0..limit {
+        between(step, sim, &counted);
+        cost.peak = cost.peak.max(sim.pending());
+        let before = counted.reads.get();
+        let start = std::time::Instant::now();
+        sim.step(&counted, FLOW_INTERVAL, crate::logic::simulation::DEFAULT_TICK_BUDGET);
+        let took = start.elapsed().as_micros();
+        cost.micros += took;
+        cost.worst_micros = cost.worst_micros.max(took);
+        cost.worst = cost.worst.max(counted.reads.get() - before);
+        cost.steps = step + 1;
+        if sim.pending() == 0 && step + 1 >= at_least {
+            cost.settled = true;
+            break;
+        }
+    }
+    cost.reads = counted.reads.get();
+    cost.writes = counted.writes.get();
+    cost
+}
+
+/// A stone box: floor at y = 0 over `-half..=half` each way, walls one
+/// further out up to `top`, so nothing a fixture does runs off its edge.
+fn basin(half: i32, top: i32) -> TestWorld {
+    let world = TestWorld::default();
+    for x in -half - 1..=half + 1 {
+        for z in -half - 1..=half + 1 {
+            world.put(x, 0, z, BLOCK_STONE);
+            if x.abs() > half || z.abs() > half {
+                for y in 1..=top {
+                    world.put(x, y, z, BLOCK_STONE);
+                }
+            }
+        }
+    }
+    world
+}
+
+/// Breaks every cell in the box and tells the flow, as a player digging.
+fn dig(world: &TestWorld, sim: &mut Water, xs: [i32; 2], ys: [i32; 2], zs: [i32; 2]) {
+    for x in xs[0]..=xs[1] {
+        for y in ys[0]..=ys[1] {
+            for z in zs[0]..=zs[1] {
+                world.put(x, y, z, BLOCK_AIR);
+                sim.on_block_changed(x, y, z);
+            }
+        }
+    }
+}
+
+const SEA_HALF: i32 = 32;
+const SEA_TOP: i32 = 4;
+
+/// **The sea, and a pit a player has dug behind its beach and then cut
+/// through to it.** Sea for x < 0, four deep; land for x >= 0 to the same
+/// height; a pit five by five and four deep three blocks inland, and a
+/// one-wide channel from the pit to the water. The flow is told only about
+/// the channel's last block -- before that the sea and the pit never met.
+fn a_sea_cut_into_a_pit(sim: &mut Water) -> TestWorld {
+    let world = basin(SEA_HALF, SEA_TOP + 2);
+    for x in -SEA_HALF..=SEA_HALF {
+        for z in -SEA_HALF..=SEA_HALF {
+            for y in 1..=SEA_TOP {
+                world.put(x, y, z, if x < 0 { BLOCK_WATER } else { BLOCK_STONE });
+            }
+        }
+    }
+    let mut dry = Water::new();
+    dig(&world, &mut dry, [3, 7], [1, SEA_TOP], [-2, 2]);
+    dig(&world, &mut dry, [1, 2], [1, SEA_TOP], [0, 0]);
+    dig(&world, sim, [0, 0], [1, SEA_TOP], [0, 0]);
+    world
+}
+
+/// The sea's top layer: how many of its cells are below full, and the
+/// shallowest of them.
+fn sea_surface(world: &TestWorld) -> (usize, u8) {
+    let (mut low, mut least) = (0, fluid::SOURCE_DEPTH);
+    for x in -SEA_HALF..0 {
+        for z in -SEA_HALF..=SEA_HALF {
+            let here = fluid::depth(world.get(x, SEA_TOP, z));
+            if here < fluid::SOURCE_DEPTH {
+                low += 1;
+                least = least.min(here);
+            }
+        }
+    }
+    (low, least)
+}
+
+const RIVER_HALF: i32 = 4;
+const RIVER_TOP: i32 = 3;
+
+/// **A river, and a ditch a player has cut from its bank.** A channel
+/// nine wide and three deep the length of the box, banks to the same
+/// height either side, and a ditch eight long and three deep north from
+/// the bank at x = 0.
+fn a_river_breached_by_a_ditch(sim: &mut Water) -> TestWorld {
+    let world = basin(SEA_HALF, RIVER_TOP + 2);
+    for x in -SEA_HALF..=SEA_HALF {
+        for z in -SEA_HALF..=SEA_HALF {
+            for y in 1..=RIVER_TOP {
+                world.put(x, y, z, if z.abs() <= RIVER_HALF { BLOCK_WATER } else { BLOCK_STONE });
+            }
+        }
+    }
+    let mut dry = Water::new();
+    dig(&world, &mut dry, [0, 0], [1, RIVER_TOP], [RIVER_HALF + 2, RIVER_HALF + 8]);
+    dig(&world, sim, [0, 0], [1, RIVER_TOP], [RIVER_HALF + 1, RIVER_HALF + 1]);
+    world
+}
+
+/// The river's top layer, as `sea_surface`.
+fn river_surface(world: &TestWorld) -> (usize, u8) {
+    let (mut low, mut least) = (0, fluid::SOURCE_DEPTH);
+    for x in -SEA_HALF..=SEA_HALF {
+        for z in -RIVER_HALF..=RIVER_HALF {
+            let here = fluid::depth(world.get(x, RIVER_TOP, z));
+            if here < fluid::SOURCE_DEPTH {
+                low += 1;
+                least = least.min(here);
+            }
+        }
+    }
+    (low, least)
+}
+
+/// **A pond on a field, with a block of its wall knocked out.** Eleven by
+/// eleven inside, two deep, walled, on a floor that runs eighteen blocks
+/// beyond it every way: the water goes out over the field as a sheet.
+fn a_pond_breached_over_a_field(sim: &mut Water) -> TestWorld {
+    let world = basin(24, 4);
+    const EDGE: i32 = 6;
+    for x in -EDGE..=EDGE {
+        for z in -EDGE..=EDGE {
+            let wall = x.abs() == EDGE || z.abs() == EDGE;
+            for y in 1..=2 {
+                world.put(x, y, z, if wall { BLOCK_STONE } else { BLOCK_WATER });
+            }
+        }
+    }
+    dig(&world, sim, [EDGE, EDGE], [1, 2], [0, 0]);
+    world
+}
+
+/// Every eighth inside a `basin(half, _)`, up to `top`.
+fn water_in(world: &TestWorld, half: i32, top: i32) -> u32 {
+    let mut total = 0;
+    for x in -half..=half {
+        for z in -half..=half {
+            for y in 1..=top {
+                total += u32::from(fluid::depth(world.get(x, y, z)));
+            }
+        }
+    }
+    total
+}
+
+/// How far the rain fixture reaches: the whole of `RAIN_RADIUS`, so every
+/// drop round a player in the middle of it lands in the water.
+const MARSH_HALF: i32 = RAIN_RADIUS;
+
+/// **A marsh in the rain**: water five eighths deep over all the ground the
+/// rain reaches round one player standing in the middle of it -- the
+/// densest rain can be, every drop landing in standing water.
+fn a_pond_in_the_rain() -> TestWorld {
+    let world = basin(MARSH_HALF, 4);
+    for x in -MARSH_HALF..=MARSH_HALF {
+        for z in -MARSH_HALF..=MARSH_HALF {
+            world.put(x, 1, z, flowing(5));
+        }
+    }
+    world
+}
+
+/// Where the rules would still move water in a `basin(half, _)` up to
+/// `top`, if anywhere: a cell that could fall, or level into a side. A
+/// settled fixture answers `None` -- which is also the check that nothing
+/// is left hanging, since a part-full cell over room is a cell that falls.
+fn still_moving(world: &TestWorld, half: i32, top: i32) -> Option<String> {
+    for x in -half..=half {
+        for z in -half..=half {
+            for y in 1..=top {
+                let block = world.get(x, y, z);
+                let here = fluid::depth(block);
+                if here == 0 || fluid::with_depth(here) != block {
+                    continue;
+                }
+                let below = world.get(x, y - 1, z);
+                if Water::holds_water(below) && fluid::fall_transfer(here, fluid::depth(below)) > 0 {
+                    return Some(format!("({x}, {y}, {z}) holds {here} over room to fall"));
+                }
+                for (dx, dz) in SIDES {
+                    let side = world.get(x + dx, y, z + dz);
+                    if Water::holds_water(side) && fluid::level_transfer(here, fluid::depth(side)) > 0 {
+                        return Some(format!("({x}, {y}, {z}) holds {here} beside {}", fluid::depth(side)));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// What a settled fixture writes in another minute of steps: nothing, or
+/// the water is shimmering.
+fn writes_after_settling(world: &TestWorld, sim: &mut Water) -> u64 {
+    let counted = Counted::new(world);
+    for _ in 0..400 {
+        sim.step(&counted, FLOW_INTERVAL, crate::logic::simulation::DEFAULT_TICK_BUDGET);
+    }
+    counted.writes.get()
+}
+
+/// One of the four places, run: what it cost, a line about where the water
+/// ended, and what was wrong with where it ended, if anything.
+struct Place {
+    name: &'static str,
+    cost: Cost,
+    note: String,
+    faults: Vec<String>,
+}
+
+/// What is wrong with a fixture that has settled: water the rules would
+/// still move, and writes after it stopped.
+fn faults_at_rest(world: &TestWorld, sim: &mut Water, half: i32, top: i32) -> Vec<String> {
+    let mut faults = Vec::new();
+    if let Some(fault) = still_moving(world, half, top) {
+        faults.push(format!("the queue drained with water still to move: {fault}"));
+    }
+    let more = writes_after_settling(world, sim);
+    if more > 0 {
+        faults.push(format!("{more} writes in a minute after it settled"));
+    }
+    faults
+}
+
+/// The four places, measured, with `Water::soaking` as the server runs it
+/// -- the sea's height moved down to each fixture's, so the sea and the
+/// river are held at their level as they are at `SEA_LEVEL` in a world.
+fn the_four_places() -> Vec<Place> {
+    let mut out = Vec::new();
+
+    let mut sim = Water { sea_level: Some(SEA_TOP), ..Water::soaking() };
+    let world = a_sea_cut_into_a_pit(&mut sim);
+    let cost = measure(&world, &mut sim, 0, 20_000, |_, _, _| {});
+    let (low, least) = sea_surface(&world);
+    let mut faults = faults_at_rest(&world, &mut sim, SEA_HALF, SEA_TOP + 1);
+    if low > 0 {
+        faults.push(format!("{low} cells of the sea below full, the shallowest {least}"));
+    }
+    let pit = fluid::depth(world.get(5, SEA_TOP, 0));
+    if pit < fluid::SOURCE_DEPTH {
+        faults.push(format!("the pit stopped {pit} eighths deep at the sea's height"));
+    }
+    let note = format!("sea top below full: {low} cells, shallowest {least}; the pit's top {pit}");
+    out.push(Place { name: "sea", cost, note, faults });
+
+    let mut sim = Water { sea_level: Some(RIVER_TOP), ..Water::soaking() };
+    let world = a_river_breached_by_a_ditch(&mut sim);
+    let cost = measure(&world, &mut sim, 0, 20_000, |_, _, _| {});
+    let (low, least) = river_surface(&world);
+    let mut faults = faults_at_rest(&world, &mut sim, SEA_HALF, RIVER_TOP + 1);
+    if low > 0 {
+        faults.push(format!("{low} cells of the river below full, the shallowest {least}"));
+    }
+    let note = format!("river top below full: {low} cells, shallowest {least}");
+    out.push(Place { name: "river", cost, note, faults });
+
+    let mut sim = Water::soaking();
+    let world = a_pond_breached_over_a_field(&mut sim);
+    let cost = measure(&world, &mut sim, 0, 20_000, |_, _, _| {});
+    // ...and on until the films have soaked away, which is not on the
+    // queue and so not in `pending`.
+    let (mut soak_steps, mut most_gone) = (0, None);
+    while !sim.thin.is_empty() && soak_steps < 20_000 {
+        sim.step(&world, FLOW_INTERVAL, crate::logic::simulation::DEFAULT_TICK_BUDGET);
+        soak_steps += 1;
+        if most_gone.is_none() && soak_steps % 20 == 0 && water_in(&world, 24, 4) * 10 < 1936 {
+            most_gone = Some(soak_steps);
+        }
+    }
+    let left = water_in(&world, 24, 4);
+    let mut faults = faults_at_rest(&world, &mut sim, 24, 4);
+    if left > 0 {
+        faults.push(format!("{left} eighths still on the field after the films soaked"));
+    }
+    let note = format!("then {soak_steps} steps of soaking ({most_gone:?} to nine tenths gone), {left} of 1936 eighths left");
+    out.push(Place { name: "breach", cost, note, faults });
+
+    let mut sim = Water::soaking();
+    let world = a_pond_in_the_rain();
+    let mut rain = Rainfall::seeded(7);
+    let mut wetted = 0;
+    // A minute of rain, a shower every `RAIN_INTERVAL`, and then whatever
+    // the flow still has to do.
+    let showers = (60.0 / RAIN_INTERVAL) as u32;
+    let every = (RAIN_INTERVAL / FLOW_INTERVAL).round() as u32;
+    let cost = measure(&world, &mut sim, showers * every, 20_000, |step, sim, world| {
+        if step % every == 0 && step / every < showers {
+            for (cell, _) in rain.fall(world, &[(0, 2, 0)]) {
+                wetted += 1;
+                sim.on_block_changed(cell.0, cell.1, cell.2);
+            }
+        }
+    });
+    let faults = faults_at_rest(&world, &mut sim, MARSH_HALF, 4);
+    let note = format!("{wetted} drops landed, {} eighths in the marsh", water_in(&world, MARSH_HALF, 4));
+    out.push(Place { name: "rain", cost, note, faults });
+    out
+}
+
+#[test]
+fn what_water_costs_in_the_four_places_a_player_meets_it() {
+    // **The measurement, and the quality bar, in one run.** Before the
+    // sea was held at its level and the search marked what it had seen
+    // (one binary, these fixtures, `DEFAULT_TICK_BUDGET`):
+    //
+    // | place | steps | peak active | reads | writes | worst step reads |
+    // |---|---|---|---|---|---|
+    // | sea | 344 | 1,069 | 301,844 | 10,783 | 3,185 |
+    // | river | 81 | 101 | 73,720 | 1,597 | 1,251 |
+    // | breach | 454 | 827 | 374,040 | 14,701 | 4,344 |
+    // | rain | 390 | 44 | 9,081 | 120 | 144 |
+    //
+    // ...and the sea ended with 778 cells of its surface below full, the
+    // shallowest a quarter of a block down, and the river with 184 an
+    // eighth low (`Water::is_the_sea`). What it is now is in
+    // `CHANGELOG.md`; the ceilings below are about half again on top of
+    // that, so they catch a regression rather than an edit.
+    let ceilings = [
+        ("sea", 600, 500_000, 25_000, 6_000),
+        ("river", 300, 150_000, 5_000, 3_000),
+        ("breach", 700, 450_000, 20_000, 6_000),
+        ("rain", 450, 15_000, 400, 400),
+    ];
+    for place in the_four_places() {
+        let cost = place.cost;
+        println!(
+            "PLACE {}: steps={} peak={} reads={} writes={} worst={} settled={} -- {}",
+            place.name, cost.steps, cost.peak, cost.reads, cost.writes, cost.worst, cost.settled, place.note
+        );
+        assert!(cost.settled, "{}: the water never came to rest", place.name);
+        assert!(place.faults.is_empty(), "{}: {:?}", place.name, place.faults);
+        let &(_, steps, reads, writes, worst) = ceilings.iter().find(|c| c.0 == place.name).unwrap();
+        assert!(cost.steps <= steps, "{}: {} steps", place.name, cost.steps);
+        assert!(cost.reads <= reads, "{}: {} reads", place.name, cost.reads);
+        assert!(cost.writes <= writes, "{}: {} writes", place.name, cost.writes);
+        assert!(cost.worst <= worst, "{}: the worst step read {}", place.name, cost.worst);
+    }
+}
+
+// ---- the defects the four places found, one test each -------------------
+
+#[test]
+fn a_pit_cut_from_the_sea_fills_to_the_sea_and_leaves_no_dimple_in_it() {
+    // Before `Water::is_the_sea`: the pit filled to an eighth short of the
+    // sea's height and 778 cells of the sea's surface stood below full
+    // round the cut, the shallowest a quarter of a block down, for ever.
+    let mut sim = Water { sea_level: Some(SEA_TOP), ..Water::soaking() };
+    let world = a_sea_cut_into_a_pit(&mut sim);
+    measure(&world, &mut sim, 0, 20_000, |_, _, _| {});
+    assert_eq!(sea_surface(&world), (0, fluid::SOURCE_DEPTH), "the sea kept a dimple where the pit was cut");
+    for x in 0..=7 {
+        let z = if x < 3 { 0 } else { 2 };
+        assert_eq!(
+            fluid::depth(world.get(x, SEA_TOP, z)),
+            fluid::SOURCE_DEPTH,
+            "the channel or the pit stopped short of the sea's level at x = {x}"
+        );
+    }
+}
+
+#[test]
+fn a_ditch_cut_from_a_river_leaves_the_river_at_its_level() {
+    let mut sim = Water { sea_level: Some(RIVER_TOP), ..Water::soaking() };
+    let world = a_river_breached_by_a_ditch(&mut sim);
+    measure(&world, &mut sim, 0, 20_000, |_, _, _| {});
+    assert_eq!(river_surface(&world), (0, fluid::SOURCE_DEPTH), "the river stood lower beside the ditch");
+}
+
+#[test]
+fn water_above_the_sea_is_still_finite_and_still_drains() {
+    // The water table is the sea's and nobody else's: the same river one
+    // block over the sea's height is a long pond, and a ditch cut from it
+    // takes what it holds out of it, to the eighth.
+    let mut sim = Water { sea_level: Some(RIVER_TOP - 1), ..Water::new() };
+    let world = a_river_breached_by_a_ditch(&mut sim);
+    let before = water_in(&world, SEA_HALF, RIVER_TOP + 1);
+    measure(&world, &mut sim, 0, 20_000, |_, _, _| {});
+    assert_eq!(water_in(&world, SEA_HALF, RIVER_TOP + 1), before, "water was made or lost above the sea");
+    let (low, _) = river_surface(&world);
+    assert!(low > 0, "a river above the sea was refilled as if it were the sea");
+}
+
+#[test]
+fn a_raindrop_is_handed_back_with_what_the_cell_now_is() {
+    // The drop used to go untold -- "three eighths and four draw alike",
+    // which stopped being true when every eighth got its own height -- and
+    // a pond in the rain was drawn lower than the server held it.
+    let world = a_pond_in_the_rain();
+    let mut rain = Rainfall::seeded(3);
+    let mut told = 0;
+    for _ in 0..20 {
+        for ((x, y, z), block) in rain.fall(&world, &[(0, 2, 0)]) {
+            assert_eq!(world.get(x, y, z), block, "the block handed back is not what the drop left");
+            told += 1;
+        }
+    }
+    assert!(told > 0, "no drop landed in the marsh");
+}
+
+#[test]
+fn a_field_flooded_from_a_pond_is_dry_in_two_minutes_and_not_fourteen() {
+    // While only a single eighth soaked, the field round the breached pond
+    // dried a ring at a time: nine tenths of its 1,936 eighths were still
+    // standing after nine minutes, the last gone after fourteen.
+    let mut sim = Water::soaking();
+    let world = a_pond_breached_over_a_field(&mut sim);
+    let two_minutes = (120.0 / FLOW_INTERVAL) as u32;
+    let mut step = 0;
+    while step < two_minutes * 2 && (sim.pending() > 0 || !sim.thin.is_empty()) {
+        sim.step(&world, FLOW_INTERVAL, crate::logic::simulation::DEFAULT_TICK_BUDGET);
+        step += 1;
+    }
+    let left = water_in(&world, 24, 4);
+    assert_eq!(left, 0, "{left} eighths still on the field");
+    assert!(step <= two_minutes * 2, "the field took {step} steps to dry");
+}
+
+/// Two breached ponds on two fields four hundred blocks apart, the same
+/// in every other way.
+fn two_ponds_far_apart(sim: &mut Water) -> TestWorld {
+    let world = TestWorld::default();
+    for cx in [-200i32, 200] {
+        for x in cx - 13..=cx + 13 {
+            for z in -13..=13 {
+                world.put(x, 0, z, BLOCK_STONE);
+                if (x - cx).abs() > 12 || z.abs() > 12 {
+                    world.put(x, 1, z, BLOCK_STONE);
+                    world.put(x, 2, z, BLOCK_STONE);
+                }
+            }
+        }
+        for x in cx - 4..=cx + 4 {
+            for z in -4i32..=4 {
+                let wall = (x - cx).abs() == 4 || z.abs() == 4;
+                for y in 1..=2 {
+                    world.put(x, y, z, if wall { BLOCK_STONE } else { BLOCK_WATER });
+                }
+            }
+        }
+        dig(&world, sim, [cx + 4, cx + 4], [1, 2], [0, 0]);
+    }
+    world
+}
+
+/// The flow's queued cells round one pond.
+fn queued_round(sim: &Water, cx: i32) -> usize {
+    sim.queue.iter().filter(|c| (c.0 - cx).abs() <= 13).count()
+}
+
+#[test]
+fn a_flood_by_a_player_is_not_kept_waiting_by_one_across_the_map() {
+    // **The budget spent where somebody is looking** (`nearest_first`).
+    // A budget far under what the two floods want, a player beside the
+    // west one: the west settles as fast as it would alone, the east goes
+    // on at the share kept for the oldest, and both finish.
+    const BUDGET: usize = 24;
+    let settle_alone = {
+        let mut sim = Water::new();
+        let world = two_ponds_far_apart(&mut sim);
+        // Only the west one told about, so only the west one runs.
+        sim.queue.retain(|c| c.0 < 0);
+        sim.queued.retain(|c| c.0 < 0);
+        let mut steps = 0;
+        while sim.pending() > 0 && steps < 20_000 {
+            sim.step(&world, FLOW_INTERVAL, BUDGET);
+            steps += 1;
+        }
+        steps
+    };
+    let mut sim = Water::new();
+    let world = two_ponds_far_apart(&mut sim);
+    let before = total_in_two(&world);
+    sim.near(&[(-200, 2, 0)]);
+    let (mut west, mut steps) = (None, 0);
+    while sim.pending() > 0 && steps < 40_000 {
+        sim.step(&world, FLOW_INTERVAL, BUDGET);
+        steps += 1;
+        if west.is_none() && queued_round(&sim, -200) == 0 {
+            west = Some(steps);
+        }
+    }
+    let west = west.expect("the west flood never drained its queue");
+    println!("NEAREST: west alone {settle_alone} steps, west beside the east {west}, both {steps}");
+    assert!(
+        west * 4 <= settle_alone * 5,
+        "the flood by the player took {west} steps with another across the map, {settle_alone} alone"
+    );
+    assert_eq!(sim.pending(), 0, "the far flood was starved");
+    assert_eq!(total_in_two(&world), before, "water was made or lost");
+}
+
+/// Every eighth on both fields of `two_ponds_far_apart`.
+fn total_in_two(world: &TestWorld) -> u32 {
+    let mut total = 0;
+    for cx in [-200i32, 200] {
+        for x in cx - 12..=cx + 12 {
+            for z in -12..=12 {
+                for y in 1..=2 {
+                    total += u32::from(fluid::depth(world.get(x, y, z)));
+                }
+            }
+        }
+    }
+    total
+}
+
+
+/// The same four places in wall time. Ignored, because a time is only worth
+/// reading from an optimised build:
+/// `cargo test --release -p primitive_server --lib the_four_places_timed -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn the_four_places_timed() {
+    for _ in 0..3 {
+        for Place { name, cost, .. } in the_four_places() {
+            println!("TIMED {name}: {} us in all, worst step {} us, {} steps", cost.micros, cost.worst_micros, cost.steps);
+        }
+    }
 }

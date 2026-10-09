@@ -536,6 +536,16 @@ fn a_wedge_settles_a_little_a_pass_rather_than_snapping_flat() {
     assert_eq!(flat, [3, 4, 3, 4, 4]);
 }
 
+#[test]
+fn the_sea_is_topped_up_a_little_a_pass_and_never_past_full() {
+    let mut dimple = [8, 7, 6, 3, 8];
+    assert!(water_table(&mut dimple));
+    assert_eq!(dimple, [8, 8, 8, 5, 8], "the sea rose by more than a step, or past full");
+    while water_table(&mut dimple) {}
+    assert_eq!(dimple, [SOURCE_DEPTH; 5]);
+    assert!(!water_table(&mut dimple), "a full sea still rose");
+}
+
 /// A row of cells along x at height 0, with stone all round it.
 fn row(depths: &[u8]) -> impl Fn(i32, i32, i32) -> Option<BlockId> + '_ {
     move |x, y, z| {
