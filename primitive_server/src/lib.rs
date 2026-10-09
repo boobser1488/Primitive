@@ -5438,6 +5438,9 @@ pub(crate) fn store_profile(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
                 // what is still being digested folded in, so logging out
                 // before it arrives does not escape it.
                 sick_for: state.vitals.illness_owed(),
+                // ...and the ground, if they are on it: leaving no longer
+                // finishes a body that is down. See `Profile::downed`.
+                downed: state.vitals.downed().map(|down| (down, state.vitals.downed_words().to_string())),
             },
         )
     };

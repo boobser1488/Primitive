@@ -1291,7 +1291,7 @@ impl Player {
         // Anything shallow enough to stand on that the player is
         // nonetheless inside -- a layer laid under their own feet is the
         // whole of this case -- lifts them rather than trapping them.
-        self.settle_onto_step(chunks, other_players);
+        self.settle_onto_step(chunks, other_players, !was_grounded);
 
         // A frame that moved the player no distance downward -- standing
         // still in water, or coming to rest exactly on a surface --
@@ -2140,7 +2140,20 @@ impl Player {
             let offset = Vec3::new(0.0, up + step, 0.0);
             if clear(self, offset) {
                 self.at += offset;
-                self.velocity.y = self.velocity.y.max(0.0);
+                // **Paid for out of the jump, in the air** -- the block laid
+                // under a rising player arrives from the server a frame or
+                // two after the feet passed half way up it, and this is
+                // the door it comes in by. See `settle_onto_step`: a lift
+                // that left the rise as it was threw the jump the height of
+                // the lift over its own top (1.76 against 1.45 in the
+                // scenario that climbs a column). On the ground it is the
+                // rescue it always was.
+                let rise = self.velocity.y.max(0.0);
+                self.velocity.y = if self.grounded {
+                    rise
+                } else {
+                    (rise * rise + 2.0 * GRAVITY * offset.y).max(0.0).sqrt()
+                };
                 self.grounded = true;
                 return;
             }
@@ -2170,7 +2183,7 @@ impl Player {
     /// deliberately allows that (see `block_overlaps_player`) on the
     /// promise that physics resolves it, and this is where the promise
     /// is kept.
-    fn settle_onto_step(&mut self, chunks: &impl Solids, other_players: &[Vec3]) {
+    fn settle_onto_step(&mut self, chunks: &impl Solids, other_players: &[Vec3], airborne: bool) {
         let (min, max) = player_box(self.at);
         let mut top = self.at.y;
         // Never onto bark: the ratchet `try_step` had on a palm (see
@@ -2212,7 +2225,25 @@ impl Player {
         }
         self.at = raised;
         self.grounded = true;
-        self.velocity.y = self.velocity.y.max(0.0);
+        // **The lift is paid for out of the jump.** A block laid under a
+        // rising player -- the column climbed a jump at a time -- goes in as
+        // soon as the feet are half a block up it (`block_overlaps_player`),
+        // and this stands them on its top in one frame. It used to hand the
+        // jump on untouched, so the body went on rising from half a block
+        // higher than it was: every layer threw the player half a block
+        // over their own jump ("ставлю блоки под себя -- резко дёргает
+        // вверх"). Taking the lift off the rise as gravity would have
+        // (v² - 2gh) tops the jump out exactly where it would have topped
+        // out anyway; a body that was not rising is untouched, so a step
+        // walked onto is what it was. Only in the air (`airborne`, off the
+        // ground when the frame began): a body on its feet that is lifted
+        // is climbing, and its rise is the climb's, not a jump's.
+        let rise = self.velocity.y.max(0.0);
+        self.velocity.y = if airborne {
+            (rise * rise + 2.0 * GRAVITY * (lift + CONTACT_SKIN)).max(0.0).sqrt()
+        } else {
+            rise
+        };
         self.step_lag.feet_moved(lift);
     }
 }

@@ -586,7 +586,7 @@ pub struct RemotePlayers {
     players: HashMap<PlayerId, RemotePlayer>,
     names: HashMap<PlayerId, String>,
     /// Who is standing on a raft, and where on its deck, eased. See `ride`.
-    riding: HashMap<PlayerId, (primitive_shared::protocol::EntityId, [f32; 3])>,
+    riding: HashMap<PlayerId, (primitive_shared::protocol::EntityId, [f32; 3], f32)>,
     /// The newest tick a snapshot has been applied for. One at or before it
     /// is a duplicate or was overtaken, and is dropped.
     newest_tick: Option<u64>,
@@ -695,15 +695,20 @@ impl RemotePlayers {
                 self.riding.remove(id);
                 continue;
             };
+            let deck_yaw = decks.iter().find(|pose| pose.id == raft).map_or(0.0, |pose| pose.now.yaw);
             let eased = match self.riding.get(id) {
                 // A step of a block or more between snapshots is not a walk
                 // across the deck; it is a player who has just boarded.
-                Some(&(was_on, was)) if was_on == raft && (0..3).all(|a| (was[a] - place[a]).abs() < 1.0) => {
+                Some(&(was_on, was, was_yaw)) if was_on == raft && (0..3).all(|a| (was[a] - place[a]).abs() < 1.0) => {
+                    // ...and the figure comes about with the deck, as the
+                    // player's own does (`Animator::carried_round`): it was
+                    // carried round in place and left facing the old way.
+                    player.animator.carried_round(crate::logic::player_pose::shortest_turn(was_yaw, deck_yaw));
                     [0, 1, 2].map(|a| was[a] + (place[a] - was[a]) * ease)
                 }
                 _ => place,
             };
-            self.riding.insert(*id, (raft, eased));
+            self.riding.insert(*id, (raft, eased, deck_yaw));
             if let Some(pose) = decks.iter().find(|pose| pose.id == raft) {
                 player.interpolated_pos = glam::DVec3::from(pose.now.world_of(eased));
             }

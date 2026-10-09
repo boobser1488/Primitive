@@ -86,21 +86,20 @@ pub struct Moment<'a> {
 /// down, in radians (`build_shadow_into`).
 const BOW: f32 = 0.35;
 
-/// **How far the chest the eye sees leans back from the hips looking
-/// straight down**, in radians: the other way from the shadow's bow.
-///
-/// A box's front is edge-on to an eye over it, and its top is a plate: the
-/// chest drawn upright under a look down was a square of tunic and nothing
-/// a person could call their chest (`player_model::drawn_in_first_person`).
-/// Leaned back about the hips by a third of a right angle, its front --
-/// the lacing, the belt on the leggings -- faces the eye, and its top goes
-/// back out of the view, which is what a chest that bulges toward the eye
-/// looks like from over it. The legs hang from the hips, so nothing moves
-/// apart; the twist after a turned look stays, and every bow forward goes
-/// (a crouch at a dig bowed the chest out ahead of the boots, a trough of
-/// tunic floating in the view). Only the eye's figure leans so, and only as
-/// the look goes down: looking ahead nothing of the body is in view.
-const RECLINE: f32 = 0.6;
+// **The chest the eye sees stands upright on the hips, whatever the look.**
+// It used to lean back from them by a third of a right angle as the look
+// went down (`RECLINE`, 0.6 rad), so that a box's front -- the lacing, the
+// belt -- faced an eye over it rather than a plate of its top. The owner
+// saw what that cost: "корпус неестественно выгибается назад и проходит
+// сквозь блоки". A chest twelve units tall leaned that far puts its top
+// four tenths of a block behind the hips, which is past the collider's
+// back -- through the wall a player stands against, into the bank behind
+// a player looking down into a pit -- and a person looking at their feet
+// bows, they never arch. Upright, the chest is the figure everybody else
+// sees, it stands over the hips the collider holds
+// (`the_first_person_chest_never_leaves_the_collider`), and what the eye
+// finds looking down is the top of a chest and the boots ahead of it, the
+// way a look down at one's own front finds it.
 
 /// **How far forward of the hips the legs stand under a look down**, in
 /// radians at the hip, for the first-person body on its feet.
@@ -136,8 +135,8 @@ pub struct OwnBody {
     /// Where the soles were drawn last frame, right then left, in the world:
     /// where the ground under each foot is looked for this one.
     soles: Option<[DVec3; 2]>,
-    /// How far down the look is, eased, 0..1: what bows the shadow's chest,
-    /// leans the eye's back and sets the legs forward.
+    /// How far down the look is, eased, 0..1: what bows the shadow's chest
+    /// and sets the legs forward.
     down: f32,
 }
 
@@ -231,8 +230,8 @@ impl OwnBody {
         self.down = down * down * (3.0 - 2.0 * down);
         if own.posture == Posture::Standing {
             // **The legs a little forward from the hips** under a look down
-            // (`STANCE`); the chest bows for the sun and leans back for the
-            // eye when each is drawn (`build_shadow_into`, `RECLINE`).
+            // (`STANCE`); the chest bows for the sun when it is drawn
+            // (`build_shadow_into`) and stands upright for the eye.
             for hip in &mut self.rig.hip {
                 hip[0] += STANCE * self.down;
             }
@@ -288,6 +287,12 @@ impl OwnBody {
         })
     }
 
+    /// The deck under the feet turned by `turn` this frame: the body turns
+    /// with it (`player_pose::Animator::carried_round`).
+    pub fn carried_round(&mut self, turn: f32) {
+        self.animator.carried_round(turn);
+    }
+
     /// The pose last stepped to, if there is a body to draw: what the tests
     /// and the scenarios ask; the frame only draws it.
     #[cfg(test)]
@@ -295,10 +300,17 @@ impl OwnBody {
         self.pose.as_ref()
     }
 
-    /// The rig the eye's figure is drawn in: the chest leaned back by
-    /// `RECLINE` as the look goes down, never bowed.
+    /// The rig the eye's figure is drawn in: the chest upright on the hips,
+    /// neither bowed nor leaned back (see above `STANCE`).
+    ///
+    /// **Not even the lean the animator gives it.** A bow forward carried
+    /// the chest out ahead of the boots in a crouch at a dig, a trough of
+    /// tunic floating in the view; a lean back -- a blow's recoil, a swing's
+    /// follow-through -- swung its top behind the collider and into the
+    /// block there. The eye's view jolts with a blow on its own
+    /// (`logic::arms`), so nothing the eye needs is lost with it.
     fn seen_by_the_eye(&self) -> Rig {
-        Rig { lean: self.rig.lean.min(0.0) - RECLINE * self.down, ..self.rig }
+        Rig { lean: 0.0, ..self.rig }
     }
 
     /// The body, appended to the actor mesh, measured from `origin` and lit

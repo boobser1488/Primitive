@@ -1788,6 +1788,20 @@ fn an_animal_leans_into_a_turn_no_further_than_its_gait_could_tip_it() {
 }
 
 #[test]
+fn a_struck_animal_is_drawn_in_the_same_light_as_an_untouched_one() {
+    // See `STAGGER_ROLL`: the owner asked for the hit tint gone. It was the
+    // body lit to full block light, so it lived in the light bits of every
+    // vertex -- and a blow must now leave those exactly alone.
+    let light = |v: &crate::engine::mesh::Vertex| v.packed & 0xff;
+    let whole = posed(Species::Deer, Motion::default());
+    let hit = posed(Species::Deer, Motion { hurt: Some(1.0), ..Default::default() });
+    assert_eq!(whole.len(), hit.len());
+    for (a, b) in whole.iter().zip(&hit) {
+        assert_eq!(light(a), light(b), "a struck deer still lit up");
+    }
+}
+
+#[test]
 fn a_struck_animal_is_knocked_about_and_an_untouched_one_is_not() {
     // See `STAGGER_ROLL`. The flash was on the wire and did nothing but
     // tint the box red; this is the body moving with the blow, off the

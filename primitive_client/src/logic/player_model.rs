@@ -639,14 +639,15 @@ fn append_parts(
 ///   (`shots/fp-torso/try`), and a cut torso seen from above is still a
 ///   lid -- a featureless square of the tunic's shoulder, bigger the closer
 ///   the cut comes to the eye.
-/// * **The figure's own torso, leaned back from the hips as the look goes
-///   down (chosen; `own_body::RECLINE`), with the eye over the front of
-///   the chest (`EYE_OVER_CHEST`).** What a person sees of their chest
-///   looking down is its front, because the chest bulges toward the eye; a
-///   box only shows the eye its front leaned back. Leaned about the hips,
-///   which is where the legs hang from, so the belt is on the leggings
-///   whatever the lean; the shadow is cast by the figure bowed the other
-///   way, as a body looking at its feet is (`own_body::build_shadow_into`).
+/// * **The figure's own torso, upright on the hips, with the eye over the
+///   front of the chest (`EYE_OVER_CHEST`)** (chosen). It was leaned back
+///   from the hips as the look went down, so a box showed the eye its front
+///   the way a bulging chest does -- and the owner saw a body arching
+///   backwards and its back going through the wall behind it
+///   (`own_body::OwnBody::seen_by_the_eye` has the arithmetic). Upright it
+///   is the figure everybody else sees, over the hips the collider holds;
+///   the shadow is cast by the figure bowed forward, as a body looking at
+///   its feet is (`own_body::build_shadow_into`).
 ///
 /// Not on the belly or the back -- swimming, crawling, in bed -- where the
 /// chest lies along the look under the face and is only ever its back or
@@ -767,11 +768,33 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
     // feet are nowhere near the floor the collider is on.
     // **On its feet, by the hips**: the legs hang from them and the torso
     // leans about them, so placed by the hips the legs stand where they
-    // stand whatever the chest does (`own_body::RECLINE`) -- by the neck,
+    // stand whatever the chest does (`own_body::build_shadow_into`) -- by the neck,
     // a bow carried the legs forward.
     let anchor = if pose.posture == Posture::Standing { figure.place(TORSO, hips()) } else { neck };
     let shift = Vec3::new(want.x - anchor.x, 0.0, want.z - anchor.z);
-    let shift = if pose.posture == Posture::Standing { shift.clamp_length_max(feet_in_collider()) } else { shift };
+    let mut shift = if pose.posture == Posture::Standing { shift.clamp_length_max(feet_in_collider()) } else { shift };
+    // **...and the chest over the collider too**, on its feet. The boots are
+    // held to a circle, and the chest is wider than a boot: turned across a
+    // diagonal its corners stood a few hundredths past the collider's
+    // square, into the block behind it. Whatever of it sticks out is taken
+    // back off the shift, axis by axis.
+    if pose.posture == Posture::Standing {
+        // Where each corner stands from the feet the figure is placed by,
+        // so a correction made for one corner is seen by the next.
+        let figure = Figure::new(pose, rig, Vec3::ZERO);
+        let torso = &PARTS[TORSO];
+        let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
+        for corner in 0..8 {
+            let pick = |axis: usize, bit: usize| {
+                torso.at[axis] + if corner & bit == 0 { -0.5 } else { 0.5 } * torso.size[axis]
+            };
+            let at = figure.place(TORSO, Vec3::new(pick(0, 1), pick(1, 2), pick(2, 4)));
+            for axis in [0, 2] {
+                let out = at[axis] + shift[axis];
+                shift[axis] -= (out - half).max(0.0) + (out + half).min(0.0);
+            }
+        }
+    }
     feet + shift - Vec3::Y * lower
 }
 

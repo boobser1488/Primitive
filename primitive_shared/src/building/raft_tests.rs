@@ -383,3 +383,36 @@ fn oars_off_a_socket_cannot_row_harder_than_a_pair_of_arms() {
     run(&mut liar, Oars { stroke: 40.0, turn: 0.0 }, Wind::CALM, 3.0);
     assert_eq!(honest, liar);
 }
+
+/// **A raft rowed in to land is not hurt by the beach; one run onto it
+/// before the wind is.** See `RAM_SPEED`: rowing tops out under it, so the
+/// commonest collision there is costs nothing, and a hull let fly at a sail's
+/// speed takes blows toward `HITS_TO_BREAK` from the bank alone.
+#[test]
+fn a_raft_rowed_to_the_beach_is_whole_and_one_driven_onto_it_at_speed_is_hurt() {
+    let mut rowed = afloat(56.0, 32.0, 0.0);
+    let mut blows = 0;
+    let mut met = 0.0f32;
+    for _ in 0..400 {
+        let impact = step(&mut rowed, Oars { stroke: 1.0, turn: 0.0 }, Wind::CALM, 0.0, (0.0, 0.0), &lake, 0.05);
+        met = met.max(impact);
+        blows += ram_blows(impact);
+    }
+    assert!(met > 0.0, "the rowed raft never reached the beach");
+    assert_eq!(blows, 0, "rowing in to land at {met:.2} b/s cost the raft {blows} blows");
+
+    let mut driven = afloat(61.0, 32.0, 0.0);
+    driven.vx = 5.5;
+    let mut impact = 0.0;
+    for _ in 0..100 {
+        impact = step(&mut driven, Oars::REST, Wind::CALM, 0.0, (0.0, 0.0), &lake, 0.05);
+        if impact > 0.0 {
+            break;
+        }
+    }
+    assert!(ram_blows(impact) >= 2, "a hull run aground at {impact:.2} b/s took {} blows", ram_blows(impact));
+    assert!(ram_blows(impact) < HITS_TO_BREAK, "one run onto a beach broke a whole raft");
+    // ...and once stopped against it, it is not rammed again every tick.
+    let after = step(&mut driven, Oars::REST, Wind::CALM, 0.0, (0.0, 0.0), &lake, 0.05);
+    assert_eq!(ram_blows(after), 0, "a raft lying against the bank went on being rammed");
+}

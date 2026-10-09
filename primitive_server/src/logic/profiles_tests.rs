@@ -733,3 +733,36 @@ fn a_missing_file_is_a_new_world_rather_than_an_error() {
     assert_eq!(profiles.load(&dir).expect("load"), 0);
     assert!(profiles.is_empty());
 }
+
+/// **"Упал от изнеможения, вышел и зашёл -- появился на спавне."** A body
+/// that left on the ground comes back on it: where it lay, on the clock it
+/// left on, with the pack still on it -- through the file, as a restart
+/// would read it. Not dead, so not at the spawn and not made whole.
+#[test]
+fn a_player_who_left_while_down_comes_back_down_where_they_lay() {
+    use primitive_shared::downed::{Cause, Down};
+    let dir = std::env::temp_dir().join(format!("primitive-profiles-down-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut profiles = Profiles::new();
+    let first = profiles.restore("spent", SPAWN, 20.0);
+    let mut down = Down::new(Cause::Hunger).expect("hunger downs a body");
+    down.tick(10.0);
+    let lay_at = (300.5, 41.0, -120.5);
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_STONE, 5);
+    let body = StoredBody { downed: Some((down, "starved".to_string())), fatigue: 0.9, ..StoredBody::default() };
+    profiles.store(first.uuid, pack, lay_at, 0.0, 0.0, 0.0, 3.0, 0, body);
+    profiles.save(&dir).expect("save");
+
+    let mut reloaded = Profiles::new();
+    reloaded.load(&dir).expect("load");
+    let back = reloaded.restore("spent", SPAWN, 20.0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(back.position, lay_at, "a body that left on the ground came back at the spawn");
+    assert_eq!(back.body.downed, Some((down, "starved".to_string())), "the ground and its clock were lost");
+    assert_eq!(back.health, 0.0, "a body on the ground came back with health it never had");
+    assert_eq!(back.nourishment, 3.0, "a body on the ground was fed on the way back");
+    assert_eq!(back.body.fatigue, 0.9);
+    assert_eq!(back.inventory.count(BLOCK_STONE), 5, "the pack was taken off a body that is not dead");
+    assert_eq!(back.died_at, None, "a body that is down was finished as a death");
+}

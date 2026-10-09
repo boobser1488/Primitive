@@ -76,7 +76,14 @@ use primitive_shared::injury::Injuries;
 use primitive_shared::inventory::{Equipment, Inventory};
 use primitive_shared::types::BlockId;
 
-const SAVE_FORMAT_VERSION: u32 = 12;
+const SAVE_FORMAT_VERSION: u32 = 13;
+/// The last version written before a body on the ground stayed on it
+/// across a reconnect.
+///
+/// Read through `ProfileV12`, and everybody in one comes back standing --
+/// which is what that version did with them anyway: a player who left while
+/// down died on the way out and was saved dead, never down.
+const VERSION_WITHOUT_A_DOWNED_BODY: u32 = 12;
 /// The last version written before a player's walk was written down.
 ///
 /// Read through `ProfileV11`, and everybody in one comes back having
@@ -340,6 +347,23 @@ pub struct Profile {
     /// It is small by construction: one cell an eight blocks square, a few
     /// thousand for a long life. See `primitive_shared::trail`.
     pub trail: primitive_shared::trail::Trail,
+    /// **On the ground when they left**: the clock where it stood, and the
+    /// words the death screen will say if it runs out. `None` standing.
+    ///
+    /// Saved, where it used to be the one state leaving could not keep: a
+    /// player who left while down died on the way out (`give_up` in the
+    /// connection's teardown), so collapsing from exhaustion and quitting
+    /// brought them back at the spawn with their pack in a corpse --
+    /// "упал от изнеможения, вышел и зашёл -- появился на спавне". The two
+    /// alternatives that rule weighed were a clock that stops while they are
+    /// away (a free pause at the worst moment) and one that runs on (a death
+    /// nobody was there for). The stopped clock is chosen now, because it is
+    /// no pause at all on the terms that matter: they come back exactly as
+    /// they lay, where they lay, needing exactly the rescue they needed, with
+    /// nothing knocked off the time and nothing added to it. Their health is
+    /// saved as the nought it is, and `restore` reads this, not the health,
+    /// to tell them from somebody who died.
+    pub downed: Option<(primitive_shared::downed::Down, String)>,
 }
 
 impl Profile {
@@ -360,6 +384,7 @@ impl Profile {
             discovered: Vec::new(),
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
             position: primitive_shared::geometry::wide(spawn),
             yaw: 0.0,
             pitch: 0.0,
@@ -419,6 +444,8 @@ pub struct StoredBody {
     pub injuries: Injuries,
     /// How much longer bad water is still taking. See `Profile::sick_for`.
     pub sick_for: f32,
+    /// On the ground, and the words for it. See `Profile::downed`.
+    pub downed: Option<(primitive_shared::downed::Down, String)>,
 }
 
 impl Default for StoredBody {
@@ -431,6 +458,7 @@ impl Default for StoredBody {
             fatigue: 0.0,
             injuries: Injuries::default(),
             sick_for: 0.0,
+            downed: None,
         }
     }
 }
@@ -439,6 +467,70 @@ impl Default for StoredBody {
 struct SaveFile {
     version: u32,
     profiles: Vec<Profile>,
+}
+
+// ---- what a player looked like while leaving on the ground was a death ----
+//
+// Positional, like every shape below it. See `VERSION_WITHOUT_A_DOWNED_BODY`.
+
+#[derive(Serialize, Deserialize)]
+struct ProfileV12 {
+    uuid: Uuid,
+    username: String,
+    inventory: Inventory,
+    position: (f64, f64, f64),
+    yaw: f32,
+    pitch: f32,
+    health: f32,
+    selected_slot: u8,
+    joins: u64,
+    operator: bool,
+    nourishment: f32,
+    equipment: Equipment,
+    hydration: f32,
+    body_c: f32,
+    wetness: f32,
+    sick_for: f32,
+    injuries: Injuries,
+    fatigue: f32,
+    discovered: Vec<BlockId>,
+    bags: Vec<(i32, i32, i32)>,
+    trail: primitive_shared::trail::Trail,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SaveFileV12 {
+    version: u32,
+    profiles: Vec<ProfileV12>,
+}
+
+impl From<ProfileV12> for Profile {
+    fn from(old: ProfileV12) -> Self {
+        Self {
+            uuid: old.uuid,
+            username: old.username,
+            inventory: old.inventory,
+            position: old.position,
+            yaw: old.yaw,
+            pitch: old.pitch,
+            health: old.health,
+            selected_slot: old.selected_slot,
+            joins: old.joins,
+            operator: old.operator,
+            nourishment: old.nourishment,
+            equipment: old.equipment,
+            hydration: old.hydration,
+            body_c: old.body_c,
+            wetness: old.wetness,
+            sick_for: old.sick_for,
+            injuries: old.injuries,
+            fatigue: old.fatigue,
+            discovered: old.discovered,
+            bags: old.bags,
+            trail: old.trail,
+            downed: None,
+        }
+    }
 }
 
 // ---- what a player looked like before anybody drew a map ----
@@ -501,6 +593,7 @@ impl From<ProfileV11> for Profile {
             discovered: old.discovered,
             bags: old.bags,
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -564,6 +657,7 @@ impl From<ProfileV10> for Profile {
             discovered: old.discovered,
             bags: old.bags,
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -628,6 +722,7 @@ impl From<ProfileV9> for Profile {
             discovered: old.discovered,
             bags: old.bags,
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -721,6 +816,7 @@ impl From<ProfileV4> for Profile {
             discovered: Vec::new(),
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -781,6 +877,7 @@ impl From<ProfileV7> for Profile {
             discovered: Vec::new(),
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -842,6 +939,7 @@ impl From<ProfileV8> for Profile {
             discovered: old.discovered,
             bags: old.bags,
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -913,6 +1011,7 @@ impl From<ProfileV6> for Profile {
             discovered: Vec::new(),
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -974,6 +1073,7 @@ impl From<ProfileV5> for Profile {
             discovered: Vec::new(),
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -1025,6 +1125,7 @@ impl From<ProfileV3> for Profile {
             discovered: Vec::new(),
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -1089,6 +1190,7 @@ impl From<ProfileV2> for Profile {
             discovered: Vec::new(),
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -1138,6 +1240,7 @@ impl From<ProfileV1> for Profile {
             discovered: Vec::new(),
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
+            downed: None,
         }
     }
 }
@@ -1247,6 +1350,8 @@ impl Profiles {
         // ...and the third of them: the illness that used to be cured by
         // quitting to the menu. See `Profile::sick_for`.
         profile.sick_for = body.sick_for;
+        // ...and the ground they were lying on. See `Profile::downed`.
+        profile.downed = body.downed;
         self.dirty = true;
     }
 
@@ -1407,6 +1512,13 @@ impl Profiles {
                 let payload: SaveFile = bincode::deserialize(&bytes)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
                 payload.profiles
+            }
+            VERSION_WITHOUT_A_DOWNED_BODY => {
+                // A world from before a body stayed down across a
+                // reconnect. See `VERSION_WITHOUT_A_DOWNED_BODY`.
+                let payload: SaveFileV12 = bincode::deserialize(&bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                payload.profiles.into_iter().map(Profile::from).collect()
             }
             VERSION_WITHOUT_A_TRAIL => {
                 // A world from before a map could be carried. Everybody
@@ -1577,6 +1689,19 @@ impl Profiles {
         let profile = self.join(username, spawn, max_health);
         let returning = profile.joins > 1;
         let position = profile.place_of_exit().unwrap_or(primitive_shared::geometry::wide(spawn));
+        // **Down is not dead.** A body on the ground has no health -- that is
+        // what put it there -- and every rule below that asks "did they die?"
+        // asked it of the health, which sent a player who left while down to
+        // the spawn, fed, watered and whole. The ground they lay on says it
+        // instead (`Profile::downed`), cleaned on the way in because it comes
+        // off a file: a clock that is not a number, or has run out, is no
+        // clock, and that body died.
+        let downed = profile
+            .downed
+            .clone()
+            .filter(|(down, _)| down.left.is_finite() && down.of.is_finite() && down.left > 0.0)
+            .map(|(down, words)| (primitive_shared::downed::Down { left: down.left.min(down.of.max(0.0)).max(f32::MIN_POSITIVE), ..down }, words));
+        let alive = profile.health > 0.0 || downed.is_some();
         Restored {
             uuid: profile.uuid,
             // **Cut to the length the worn set says it should be**, which
@@ -1609,6 +1734,8 @@ impl Profiles {
             // alternative is a profile nobody can ever play again.
             health: if profile.health > 0.0 {
                 profile.health.min(max_health)
+            } else if downed.is_some() {
+                0.0
             } else {
                 max_health
             },
@@ -1616,7 +1743,7 @@ impl Profiles {
             // alive, for the same reason: they are being put back at
             // spawn with nothing, and starting that two minutes from
             // starvation is a punishment for having quit.
-            nourishment: if profile.health > 0.0 {
+            nourishment: if alive {
                 profile.nourishment
             } else {
                 primitive_shared::food::MAX_NOURISHMENT
@@ -1628,7 +1755,7 @@ impl Profiles {
             // beside your own pack with the walk back skipped -- and a
             // player who drowned on the sea floor came back alive on the
             // sea floor, to drown again.
-            position: if returning && profile.health > 0.0 { position } else { primitive_shared::geometry::wide(spawn) },
+            position: if returning && alive { position } else { primitive_shared::geometry::wide(spawn) },
             yaw: profile.yaw,
             pitch: profile.pitch,
             selected_slot: (profile.selected_slot as usize)
@@ -1648,28 +1775,28 @@ impl Profiles {
                 // above give: they are being put back at spawn with
                 // nothing, and starting that parched is a punishment for
                 // having quit.
-                hydration: if profile.health > 0.0 {
+                hydration: if alive {
                     profile.hydration
                 } else {
                     primitive_shared::body::MAX_HYDRATION
                 },
-                body_c: if profile.health > 0.0 {
+                body_c: if alive {
                     profile.body_c
                 } else {
                     primitive_shared::body::NEUTRAL_C
                 },
-                wetness: if profile.health > 0.0 { profile.wetness } else { 0.0 },
+                wetness: if alive { profile.wetness } else { 0.0 },
                 // ...and the same for tiredness: a player who died is
                 // rebuilt rested, because dying is not a night's sleep
                 // but being put back at spawn with nothing already is
                 // punishment enough.
-                fatigue: if profile.health > 0.0 { profile.fatigue } else { 0.0 },
+                fatigue: if alive { profile.fatigue } else { 0.0 },
                 // ...and every wound heals on the way back: dying is a
                 // reset of the body, and a player rebuilt at spawn with a
                 // leg they broke before it would be carrying an injury from
                 // a life that ended. Repaired on the way in otherwise,
                 // because it comes off a file.
-                injuries: if profile.health > 0.0 {
+                injuries: if alive {
                     let mut wounds = profile.injuries;
                     wounds.sanitize();
                     wounds
@@ -1683,7 +1810,8 @@ impl Profiles {
                 // nobody could wait out. Clamped on the way in because it
                 // comes off a file, where a negative countdown would be an
                 // illness with no end.
-                sick_for: if profile.health > 0.0 { profile.sick_for.max(0.0) } else { 0.0 },
+                sick_for: if alive { profile.sick_for.max(0.0) } else { 0.0 },
+                downed,
             },
             // Knowledge and bags survive a death: dying costs what you
             // were carrying, not what you know, and the bags are the way
@@ -1696,7 +1824,7 @@ impl Profiles {
             // which was in the pack.
             trail: profile.trail.clone(),
             returning,
-            died_at: if profile.health > 0.0 { None } else { profile.place_of_exit() },
+            died_at: if alive { None } else { profile.place_of_exit() },
         }
     }
 }

@@ -342,6 +342,9 @@ pub enum DeckTransform {
 pub struct Riding {
     /// The deck the feet were on at the end of the last frame, as it was then.
     aboard: Option<(EntityId, Body)>,
+    /// How far that deck turned in the last `carry_player`. See
+    /// `turned_this_frame`.
+    turned: f32,
     /// The oars last sent, and when.
     last_row: Option<(Instant, Oars)>,
     /// The sail angle this client's own hand is asking for: which raft, the
@@ -388,6 +391,7 @@ impl Riding {
     /// looking at it as the raft comes about rather than having it swing
     /// across their screen.
     pub fn carry_player(&mut self, decks: &[RaftPose], position: &mut glam::DVec3, yaw: &mut f32) {
+        self.turned = 0.0;
         let Some((id, then)) = self.aboard else {
             return;
         };
@@ -396,8 +400,17 @@ impl Riding {
             return;
         };
         *position = carry(&then, &pose.now, *position);
-        *yaw += turned(&then, &pose.now);
+        let turn = turned(&then, &pose.now);
+        *yaw += turn;
+        self.turned = turn;
         self.aboard = Some((id, pose.now));
+    }
+
+    /// How far the deck under the feet turned in the last `carry_player`, in
+    /// radians: what the body is turned by (`OwnBody::carried_round`), so it
+    /// comes about with the raft and not after it. Nought off a deck.
+    pub fn turned_this_frame(&self) -> f32 {
+        self.turned
     }
 
     /// After physics: which deck the feet ended up on.

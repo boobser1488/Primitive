@@ -2480,6 +2480,17 @@ fn run(
                                     rising = logic::posture::Rising::default();
                                     looked_along_bed = false;
                                     breath = 1.0;
+                                    // ...and the body, the ground under it
+                                    // most of all. `Downed` is sent on change
+                                    // too, so a body that collapsed in one
+                                    // world and left (the profile keeps it
+                                    // down there, `Profile::downed`) opened
+                                    // the next world still crawling -- eye
+                                    // at the grass, hands refused -- with no
+                                    // message ever coming to stand it up.
+                                    // That world's server sends its own
+                                    // reading if this body is down in it.
+                                    body = ui::hud::BodyGauges::default();
                                     equipment = primitive_shared::inventory::Equipment::new();
                                     notice = None;
 
@@ -3485,6 +3496,9 @@ fn run(
                     // a view still easing up to it, was the figure leaping
                     // half a block under the player's own eyes.
                     let trail = glam::DVec3::Y * f64::from(player.view_step_lag());
+                    // The deck under the feet came about: so does the body
+                    // (`Animator::carried_round`), before it follows the look.
+                    own_body.carried_round(riding.turned_this_frame());
                     own_body.step(
                         dt,
                         &logic::own_body::Moment {

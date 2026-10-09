@@ -313,7 +313,9 @@ impl Rafts {
         Struck::Broke(body)
     }
 
-    /// Moves every raft that somebody is near by `dt`.
+    /// Moves every raft that somebody is near by `dt`, and answers the ones
+    /// that broke up against a bank doing it (`raft::ram_blows`): taken out of
+    /// the store, for the caller to throw their salvage on the water.
     pub fn step(
         &mut self,
         world: &World,
@@ -324,9 +326,10 @@ impl Rafts {
         players: &[(f32, f32, f32)],
         now: Instant,
         dt: f32,
-    ) {
+    ) -> Vec<Body> {
         let block = |x: i32, y: i32, z: i32| world.cached_block(x, y, z);
         let mut moved = false;
+        let mut wrecked = Vec::new();
         for raft in &mut self.rafts {
             raft.hurt = (raft.hurt - HURT_DECAY_PER_SECOND * dt).max(0.0);
             let oars = raft.oars_at(now);
@@ -347,7 +350,18 @@ impl Rafts {
             // with too (`WorldGen::river_current`); nothing on a lake or the
             // sea.
             let river = world.generator().river_current(raft.body.x as f32, raft.body.y, raft.body.z as f32);
-            raft::step(&mut raft.body, oars, wind, world_days, river, &block, dt);
+            let impact = raft::step(&mut raft.body, oars, wind, world_days, river, &block, dt);
+            // **A bank met at speed is a blow**, billed on the count a swing
+            // is (`HITS_TO_BREAK`), so a raft half broken by an axe and then
+            // run onto the rocks is the one raft that was both.
+            let blows = raft::ram_blows(impact);
+            if blows > 0 {
+                raft.hits += blows;
+                raft.hurt = 1.0;
+                if raft.hits >= raft::HITS_TO_BREAK {
+                    wrecked.push(raft.id);
+                }
+            }
             // Back into the world's range after the move, as the animals are
             // (`primitive_shared::wrap`): a raft sailed over the date line is
             // at the west end of it, and so is everyone standing on it, who
@@ -356,6 +370,19 @@ impl Rafts {
             moved |= raft.body != before;
         }
         self.dirty |= moved;
+        if wrecked.is_empty() {
+            return Vec::new();
+        }
+        self.dirty = true;
+        let mut bodies = Vec::new();
+        self.rafts.retain(|raft| {
+            let keep = !wrecked.contains(&raft.id);
+            if !keep {
+                bodies.push(raft.body);
+            }
+            keep
+        });
+        bodies
     }
 
     pub fn states(&self) -> impl Iterator<Item = EntityState> + '_ {
@@ -499,9 +526,7 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
     // and stops dead under the oars.
     let feet = ctx.world.wrap().with_copies_over_the_line(&feet, f64::from(STILL_BEYOND), |p| f64::from(p.0), |p, x| (x as f32, p.1, p.2));
     let mut rafts = lock(&ctx.rafts);
-    if !rafts.is_empty() {
-        rafts.step(&ctx.world, wind, ctx.clock.world_days(), &feet, now, dt);
-    }
+    let wrecked = if rafts.is_empty() { Vec::new() } else { rafts.step(&ctx.world, wind, ctx.clock.world_days(), &feet, now, dt) };
     let mut stood = Vec::new();
     for handle in handles {
         let mut state = lock(&handle.state);
@@ -560,6 +585,12 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
         rafts.let_go(handle.id);
     }
     drop(rafts);
+    // Run onto the rocks: what the timber gives back goes on the water where
+    // it broke, as an axe's would (`salvage`). Everybody aboard was already
+    // put in the water above -- the raft was gone when they were looked for.
+    for body in wrecked {
+        salvage(ctx, body);
+    }
     for handle in stood {
         handle.send(primitive_shared::protocol::ServerMessage::Oars { raft: None });
         handle.send(primitive_shared::protocol::ServerMessage::Posture {
@@ -831,6 +862,17 @@ pub(crate) fn strike(
     let Struck::Broke(body) = lock(&ctx.rafts).strike(id, 1) else {
         return;
     };
+    salvage(ctx, body);
+    handle.send(primitive_shared::protocol::ServerMessage::Chat {
+        from: None,
+        username: "server".to_string(),
+        text: "the raft comes apart".to_string(),
+    });
+}
+
+/// What a raft broken at `body` gives back, thrown on the water there: an
+/// axe's work and a bank's the same (`raft::SALVAGE`).
+fn salvage(ctx: &std::sync::Arc<crate::Context>, body: Body) {
     let now = Instant::now();
     {
         let mut items = lock(&ctx.items);
@@ -849,11 +891,6 @@ pub(crate) fn strike(
             );
         }
     }
-    handle.send(primitive_shared::protocol::ServerMessage::Chat {
-        from: None,
-        username: "server".to_string(),
-        text: "the raft comes apart".to_string(),
-    });
 }
 
 /// A player left the server: nobody is at their oars any more.

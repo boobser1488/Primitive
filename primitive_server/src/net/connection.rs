@@ -359,6 +359,12 @@ async fn run_connection(
         // ...and the illness, for the same reason: "если игрок выходит,
         // отравление проходит" was the third meter a reconnect cleared.
         state.vitals.set_sick_for(restored.body.sick_for);
+        // ...and down on the ground, if that is how they left: where they
+        // lay (`restore` keeps the place for a body that is down), on the
+        // clock they left on. See `profiles::Profile::downed`.
+        if let Some((down, words)) = restored.body.downed.clone() {
+            state.vitals.lie_down_again(down, words);
+        }
         state.injuries_reported = restored.body.injuries;
         state.inventory_dirty = true;
         state.equipment_dirty = true;
@@ -573,12 +579,12 @@ async fn run_connection(
     // the saddle came back standing in the middle of their own horse, a
     // metre and a half up.
     crate::horses::dismount(&ctx, &handle, None);
-    // **A player who leaves while on the ground dies as they go**, before
-    // the profile is written: the pack goes into a corpse where they lay
-    // and the profile is a dead one, which the next join brings back at the
-    // spawn. See `survival::Vitals::downed` for the two alternatives and
-    // why each was worse.
-    crate::give_up(&ctx, &handle);
+    // **A player who leaves while on the ground stays on it.** They used to
+    // die as they went (`give_up` here), so a body that collapsed from
+    // exhaustion and quit came back at the spawn with its pack in a corpse
+    // -- the owner's "вышел и зашёл -- появился на спавне". The profile now
+    // keeps the ground and the clock (`profiles::Profile::downed`), and the
+    // next join lays them down where they were.
     crate::store_profile(&ctx, &handle);
     // ...and off the oars of any raft, which would otherwise keep a rower
     // nobody can reach: nobody else could take them until the raft broke.

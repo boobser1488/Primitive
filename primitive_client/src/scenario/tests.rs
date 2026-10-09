@@ -806,6 +806,72 @@ fn stakes_are_waded_through_slowly_and_they_cut() {
     no_corrections(&s);
 }
 
+/// **"Ставлю несколько слоёв блоков под себя -- резко дёргает вверх."** A
+/// player jumps and lays a block under their own feet at every jump, four
+/// times, the way a column is climbed. The block goes in as soon as the
+/// feet are half a block up it (`geometry::block_overlaps_player`), the
+/// physics stands them on it in that frame (`settle_onto_step`) -- and it
+/// used to hand the jump on as it was, so every layer threw the player
+/// half a block higher than their own jump goes. Now each jump tops out
+/// where a plain jump from the same floor does, the column is four high,
+/// and the server agrees with every step of it.
+#[test]
+fn a_player_laying_blocks_under_their_own_jump_rises_no_higher_than_the_jump() {
+    let mut s = Scenario::new();
+    let (x, z) = FIELD;
+    s.stand_at(feet_on(x, z));
+    s.give(t::BLOCK_PLANKS, 8);
+    s.select(t::BLOCK_PLANKS);
+
+    // A plain jump first: how high this body goes off a floor.
+    let floor = s.feet().y;
+    s.hold(Action::Jump);
+    s.frame();
+    s.release(Action::Jump);
+    let mut plain = 0.0f64;
+    for _ in 0..120 {
+        s.frame();
+        plain = plain.max(s.feet().y - floor);
+        if s.player.grounded && s.player.velocity.y <= 0.0 {
+            break;
+        }
+    }
+    assert!(plain > 1.0, "a plain jump only rose {plain:.2}: no block could go under it");
+
+    for layer in 0..4 {
+        let floor = s.feet().y;
+        let cell = (x, floor.floor() as i32, z);
+        s.hold(Action::Jump);
+        s.frame();
+        s.release(Action::Jump);
+        let mut top = 0.0f64;
+        let mut placed = false;
+        // Looking straight down at the floor, the click held: the block goes
+        // in on the first frame the game lets it.
+        for _ in 0..120 {
+            if !placed {
+                s.look_at_face((cell.0, cell.1 - 1, cell.2), (0, 1, 0));
+                s.use_aimed();
+            }
+            s.frame();
+            placed |= s.block(cell) == Some(t::BLOCK_PLANKS);
+            top = top.max(s.feet().y - floor);
+            if placed && s.player.grounded && s.player.velocity.y <= 0.0 {
+                break;
+            }
+        }
+        assert!(placed, "layer {layer}: no block went in under the jump");
+        assert!(
+            top <= plain + 0.02,
+            "layer {layer}: the jump topped out {top:.2} over its floor against {plain:.2} for a plain one"
+        );
+    }
+    let column = (0..4).filter(|i| s.block((x, GROUND + 1 + i, z)) == Some(t::BLOCK_PLANKS)).count();
+    assert_eq!(column, 4, "the column is not four blocks");
+    assert!((s.feet().y - (GROUND + 5) as f64).abs() < 0.05, "standing at {:.2}, not on the column", s.feet().y);
+    no_corrections(&s);
+}
+
 // ---------------------------------------------------------------- hands
 
 #[test]
