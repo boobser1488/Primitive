@@ -83,8 +83,10 @@
 //! no multi-draw loops over the sub-draws (`renderer`'s solid pass), and
 //! a group cut to a window no longer joins the group beside it into one
 //! draw, so there it may cost a few hundred calls a frame for what it
-//! saves in vertices. `PRIMITIVE_OPT_SECTION_CULL=0` is the switch that
-//! answers it on the device.
+//! saves in vertices. So the cull is on by default only where the terrain
+//! is one multi-draw, and off on such a device until it is measured there
+//! (`opt::section_cull`); `PRIMITIVE_OPT_SECTION_CULL=1` is the switch that
+//! asks the question on the device.
 
 use primitive_shared::packed::{SECTIONS, SECTION_HEIGHT};
 

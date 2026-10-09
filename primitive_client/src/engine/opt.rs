@@ -606,15 +606,40 @@ pub fn heat_haze() -> Option<f32> {
     *OVERRIDE.get_or_init(|| number::<f32>("PRIMITIVE_OPT_HAZE").map(|strength| strength.clamp(0.0, 1.0)))
 }
 
-/// **The section cull, on unless the environment says otherwise**
-/// (`PRIMITIVE_OPT_SECTION_CULL=0`): the solid groups of a column drawn
-/// only over the sections sight can reach from the eye's, and a column
-/// none of whose sections it reaches not drawn at all. See
-/// `engine::sections` for why, and the `[F3]` line's `tris=` for what it
-/// takes away; the switch is there so one binary can be run both ways.
-pub fn section_cull() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SECTION_CULL", true))
+/// **The section cull**: the solid groups of a column drawn only over the
+/// sections sight can reach from the eye's, and a column none of whose
+/// sections it reaches not drawn at all. See `engine::sections` for why,
+/// and the `[F3]` line's `tris=` for what it takes away.
+///
+/// **On by default only where the terrain is drawn with multi-draw**
+/// (`multi_draw`: `MULTI_DRAW_INDIRECT` and `INDIRECT_FIRST_INSTANCE`,
+/// see `renderer::multi_draw_features`). There a cut group is one more
+/// entry in a buffer the pass hands over in one call, and the cull was
+/// measured as a win: the solid pass 4.27 ms to 3.58 on a GTX 1050 Ti.
+/// Without it -- GLES, the phones this game is played on first -- every
+/// sub-draw is a `draw_indexed` of its own, a group cut to its window no
+/// longer joins the group beside it, and the cull trades vertices for a
+/// few hundred calls a frame at a price nobody has measured on a device.
+/// Off there until somebody does: `PRIMITIVE_OPT_SECTION_CULL=1` turns it
+/// on (and `=0` off) on any device, which is how the question gets asked.
+pub fn section_cull(multi_draw: bool) -> bool {
+    section_cull_given(section_cull_override(), multi_draw)
+}
+
+/// What the environment says about the section cull, if anything.
+pub fn section_cull_override() -> Option<bool> {
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        std::env::var("PRIMITIVE_OPT_SECTION_CULL")
+            .ok()
+            .map(|_| flag_or("PRIMITIVE_OPT_SECTION_CULL", false))
+    })
+}
+
+/// `section_cull` with the environment passed in, so the default can be
+/// tested without one.
+pub fn section_cull_given(override_: Option<bool>, multi_draw: bool) -> bool {
+    override_.unwrap_or(multi_draw)
 }
 
 /// **The atlas fetch, taken away.** Every terrain fragment gets
@@ -924,8 +949,10 @@ pub fn announce() {
         (no_light(), "no-light"),
         (cheap_light(), "cheap-light"),
         (no_fog(), "no-fog"),
-        // Named only when off, as the grade is.
-        (!section_cull(), "section cull off"),
+        // Named only when the environment chose: otherwise it follows the
+        // device, and the renderer's "terrain draws" line says which.
+        (section_cull_override() == Some(false), "section cull off"),
+        (section_cull_override() == Some(true), "section cull on"),
         (depth16(), "depth16"),
         // Said either way, because on a desktop "off" is the unusual
         // state and on a phone "on" is -- and a reader of a measurement

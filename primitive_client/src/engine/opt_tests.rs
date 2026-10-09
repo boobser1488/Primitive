@@ -114,6 +114,14 @@ fn a_machine_nobody_is_measuring_compiles_the_shader_as_written() {
     );
 }
 
+#[test]
+fn the_section_cull_is_on_by_default_only_where_the_terrain_is_one_multi_draw() {
+    assert!(section_cull_given(None, true), "a desktop with multi-draw culls by default");
+    assert!(!section_cull_given(None, false), "a device that loops its draws does not, until measured");
+    assert!(section_cull_given(Some(true), false), "the environment turns it on anywhere");
+    assert!(!section_cull_given(Some(false), true), "the environment turns it off anywhere");
+}
+
 /// `{:?}` is what makes `-0.5` come out as `-0.5` and `-1` as `-1.0`;
 /// WGSL reads the second as an integer and refuses to assign it to an
 /// `f32`, which would be a shader that fails to compile on a phone

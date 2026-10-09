@@ -1499,6 +1499,9 @@ pub struct GraphicsState {
     /// Whether the driver will take a buffer of sub-draws at all. False
     /// falls back to one call per chunk, which is what this was before.
     multi_draw: bool,
+    /// Whether columns are drawn only over the sections in sight: decided
+    /// once, from `multi_draw` and the environment (`opt::section_cull`).
+    section_cull: bool,
     /// A single zero offset, for everything drawn through a terrain
     /// pipeline that is *not* a chunk: the entities, the falling blocks,
     /// the rain, the cracks. Those are built on the CPU each frame and
@@ -2632,9 +2635,12 @@ impl GraphicsState {
         let multi_draw = device
             .features()
             .contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+        // See `opt::section_cull` for why the cull follows the draws.
+        let section_cull = crate::engine::opt::section_cull(multi_draw);
         println!(
-            "terrain draws: {}",
-            if multi_draw { "one call a pass (indirect)" } else { "one call a chunk" }
+            "terrain draws: {}, section cull {}",
+            if multi_draw { "one call a pass (indirect)" } else { "one call a chunk" },
+            if section_cull { "on" } else { "off" }
         );
         let zero_offset = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("zero offset"),
@@ -2841,6 +2847,7 @@ impl GraphicsState {
             indirect,
             indirect_scratch: Vec::with_capacity(MAX_CHUNK_DRAWS),
             multi_draw,
+            section_cull,
             zero_offset,
             cloud_bind_group,
             transparent_pipeline,
@@ -4144,7 +4151,7 @@ impl GraphicsState {
         // eye's: see `update_section_walk` and `engine::sections`. Here,
         // before anything borrows the scene, because the walk files its
         // answer into the renderer's own map.
-        if crate::engine::opt::section_cull() {
+        if self.section_cull {
             self.update_section_walk(camera.position);
         }
 
@@ -4651,7 +4658,7 @@ impl GraphicsState {
                 None => f32::INFINITY,
             };
 
-            let section_cull = crate::engine::opt::section_cull();
+            let section_cull = self.section_cull;
 
             let mut draw_order: Vec<DrawEntry> =
                 Vec::with_capacity(self.chunk_meshes.len());
