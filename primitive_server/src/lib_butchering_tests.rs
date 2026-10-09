@@ -677,6 +677,10 @@ fn a_night_that_starves_a_sleeper_to_death_is_a_death_and_not_immortality() {
         let mut state = handle.state.lock().unwrap();
         state.vitals.hurt(survival::MAX_HEALTH - 0.5, "a test");
         state.vitals.spend_the_grace();
+        // Seeded, because the starvation rolls are seeded from the wall
+        // clock otherwise and a night of misses left the sleeper alive
+        // now and then -- the red full run that passed on its own.
+        state.vitals.set_hunger_seed(7);
     }
     while rx.try_recv().is_ok() {}
 

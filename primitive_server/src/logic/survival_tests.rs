@@ -206,8 +206,12 @@ fn the_cold_the_heat_the_hunger_the_thirst_and_a_sickness_take_health_and_none_o
             v.warm(body::Exposure::air(80.0), 0.0, 0.0, 0.0, 1.0);
         }),
         // Both on a one-second day, so their days of grace are seconds.
+        // The starvation rolls are seeded from the wall clock, so now and
+        // then every roll of the minute missed and a full run went red
+        // that passed on its own. A fixed seed makes it a fact.
         ("hunger", |v| {
             v.set_day_length(1.0);
+            v.set_hunger_seed(7);
             v.set_nourishment(0.0);
             v.digest(Effort::IDLE, 60.0);
         }),
