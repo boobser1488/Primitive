@@ -5707,7 +5707,14 @@ fn try_place_block(
     // it. Anything walk-through is replaced instead, which is both what
     // every other game does and what the player is plainly asking for.
     let aimed_at = chunks.block_at(hit.0, hit.1, hit.2).unwrap_or(BLOCK_AIR);
-    let replaces_target = primitive_shared::types::is_cross(aimed_at);
+    //
+    // A layer of fallen snow is built through the same way
+    // (`types::layer_placement` says why): a block aimed at the top of a
+    // drift is pressed into it, onto the ground under it. Put in the cell
+    // over the drift instead, it packed the drift into a whole block of
+    // snow that never thawed.
+    let replaces_target =
+        primitive_shared::types::is_cross(aimed_at) || primitive_shared::dig::is_snow_layer(aimed_at);
 
     let target = if replaces_target { hit } else { before };
 

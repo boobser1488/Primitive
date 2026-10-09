@@ -1336,6 +1336,22 @@ fn a_felled_tree_comes_to_rest_on_a_lip_in_its_lane_and_packs_it() {
     assert!(plan.packed.iter().any(|&(cell, _)| cell == (2, 21, 0)), "the lip under the log was not packed");
 }
 
+#[test]
+fn a_tree_felled_into_fallen_snow_lies_on_the_ground_under_it_and_leaves_no_snow_blocks() {
+    // A winter clearing: a half of snow on every cell of the lane. The trunk
+    // used to stop on the drift and pack it into whole snow blocks no thaw
+    // takes (`types::layer_placement`).
+    let g = 20;
+    let mut world = Wood::new(g).tree(0, 0, 4).put((-1, g + 1, 0), BLOCK_STONE).put((0, g + 1, -1), BLOCK_STONE).put((0, g + 1, 1), BLOCK_STONE);
+    for x in 1..=5 {
+        world = world.put((x, g + 1, 0), primitive_shared::dig::lowered(primitive_shared::types::BLOCK_SNOW, 2));
+    }
+    let plan = cut(&world, 0, 0);
+    let laid: Vec<(i32, i32, i32)> = plan.laid.iter().map(|&(cell, _)| cell).collect();
+    assert_eq!(laid, vec![(1, 21, 0), (2, 21, 0), (3, 21, 0)], "the trunk did not come down through the snow onto the ground");
+    assert!(plan.packed.is_empty(), "the felled trunk packed something under it: {:?}", plan.packed);
+}
+
 /// **The picture of the fall ends on the cells the server lays**, worked out
 /// from the plan the way `lib::fell_tree` sends it: every laid log's last pose
 /// is its own cell, unturned, and it starts in the trunk the axe cut.

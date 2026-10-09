@@ -1314,3 +1314,21 @@ fn a_carcass_never_goes_on_a_torch() {
     };
     assert_eq!(carcass_cell((0.5, FLOOR as f32 + 1.0, 0.5), column), None);
 }
+
+#[test]
+fn a_felled_tree_landing_on_an_animal_kills_it_as_it_kills_a_player() {
+    // The bug: only players were asked, and a deer in the lane lived on
+    // inside the logs written over it.
+    let ctx = test_context(ServerSettings::default(), RunOptions::embedded());
+    let (under, beside) = {
+        let mut animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
+        let under = animals.spawn(Species::Deer, (3.5, 20.0, 0.5)).expect("a deer");
+        let beside = animals.spawn(Species::Deer, (3.5, 20.0, 4.5)).expect("another deer");
+        (under, beside)
+    };
+    let laid: Vec<((i32, i32, i32), BlockId)> = (1..=5).map(|x| ((x, 20, 0), primitive_shared::types::BLOCK_LOG)).collect();
+    crush_anyone_under(&ctx, &laid);
+    let animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(animals.health(under), None, "the deer under the trunk is still alive");
+    assert!(animals.health(beside).is_some_and(|h| h > 0.0), "a deer four blocks off the lane was killed");
+}

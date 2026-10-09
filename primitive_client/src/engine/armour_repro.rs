@@ -177,9 +177,16 @@ fn every_garment_on_every_posture() {
         }
         let mut g = Geometry::default();
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        // `ARMOUR_HELD=none` photographs the empty hand, which is most of a
+        // player's early game and the case a first look at this sheet saw
+        // magenta in.
+        let held = match std::env::var("ARMOUR_HELD").as_deref() {
+            Ok("none") => None,
+            _ => Some(BLOCK_STONE_AXE),
+        };
         crate::logic::hand::Hand::new().build_into(
             true,
-            Some(BLOCK_STONE_AXE),
+            held,
             &layers,
             Some(&textures),
             crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light),
