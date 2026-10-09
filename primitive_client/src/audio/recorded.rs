@@ -128,7 +128,6 @@ const CHEST_CLOSE: &[&str] = &["chest/close_1.ogg", "chest/close_2.ogg", "chest/
 const CHEST_OPEN: &[&str] = &["chest/open_1.ogg", "chest/open_2.ogg", "chest/open_3.ogg", "chest/open_4.ogg", "chest/open_5.ogg", "chest/open_6.ogg"];
 const DIG_CERAMIC: &[&str] = &["dig/ceramic_1.ogg", "dig/ceramic_2.ogg", "dig/ceramic_3.ogg", "dig/ceramic_4.ogg", "dig/ceramic_5.ogg"];
 const DIG_CLOTH: &[&str] = &["dig/cloth_1.ogg", "dig/cloth_2.ogg", "dig/cloth_3.ogg", "dig/cloth_4.ogg"];
-const DIG_DIRT: &[&str] = &["dig/dirt_1.ogg", "dig/dirt_2.ogg", "dig/dirt_3.ogg", "dig/dirt_4.ogg"];
 const DIG_GLASS: &[&str] = &["dig/glass_1.ogg", "dig/glass_2.ogg", "dig/glass_3.ogg", "dig/glass_4.ogg", "dig/glass_5.ogg"];
 const DIG_GRASS: &[&str] = &["dig/grass_1.ogg", "dig/grass_2.ogg", "dig/grass_3.ogg", "dig/grass_4.ogg", "dig/grass_5.ogg"];
 const DIG_GRAVEL: &[&str] = &["dig/gravel_1.ogg", "dig/gravel_2.ogg", "dig/gravel_3.ogg", "dig/gravel_4.ogg"];
@@ -163,7 +162,14 @@ const PLAYER_STAKED: &[&str] = &["player/stake_1.ogg", "player/stake_2.ogg", "pl
 const PLAYER_SWIM: &[&str] = &["player/swim_1.ogg", "player/swim_2.ogg", "player/swim_3.ogg", "player/swim_4.ogg", "player/swim_5.ogg", "player/swim_6.ogg"];
 const PLAYER_WADE: &[&str] = &["player/wade_1.ogg", "player/wade_2.ogg", "player/wade_3.ogg", "player/wade_4.ogg", "player/wade_5.ogg", "player/wade_6.ogg"];
 const STEP_CLOTH: &[&str] = &["step/cloth_1.ogg", "step/cloth_2.ogg", "step/cloth_3.ogg"];
-const STEP_DIRT: &[&str] = &["step/dirt_1.ogg", "step/dirt_2.ogg", "step/dirt_3.ogg", "step/dirt_4.ogg", "step/dirt_5.ogg", "step/dirt_6.ogg"];
+/// Ten, where the other grounds have five or six: the last four were the
+/// dig's until it was given earth that moves (see the `Dig, Dirt` row),
+/// and they are the same pack's footsteps, so they are spent where a heel
+/// on soil is the right noise -- on the ground walked most.
+const STEP_DIRT: &[&str] = &[
+    "step/dirt_1.ogg", "step/dirt_2.ogg", "step/dirt_3.ogg", "step/dirt_4.ogg", "step/dirt_5.ogg",
+    "step/dirt_6.ogg", "step/dirt_7.ogg", "step/dirt_8.ogg", "step/dirt_9.ogg", "step/dirt_10.ogg",
+];
 const STEP_GRASS: &[&str] = &["step/grass_1.ogg", "step/grass_2.ogg", "step/grass_3.ogg", "step/grass_4.ogg", "step/grass_5.ogg"];
 const STEP_GRAVEL: &[&str] = &["step/gravel_1.ogg", "step/gravel_2.ogg", "step/gravel_3.ogg", "step/gravel_4.ogg", "step/gravel_5.ogg", "step/gravel_6.ogg"];
 const STEP_SAND: &[&str] = &["step/sand_1.ogg", "step/sand_2.ogg", "step/sand_3.ogg", "step/sand_4.ogg", "step/sand_5.ogg", "step/sand_6.ogg"];
@@ -313,7 +319,17 @@ pub const RECORDINGS: &[Recording] = &[
     // A pick on rock does ring, briefly. The clips are cut at 0.4 s so
     // four blows a second do not pile their tails into a drone.
     mat(Dig, M::Stone, 0.42, DIG_STONE),
-    mat(Dig, M::Dirt, 0.45, DIG_DIRT),
+    // **Earth moving, not a heel coming down.** This was four of Kenney's
+    // RPG footsteps (`footstep02`...): a dull knock with under a tenth of
+    // its energy above 2 kHz, where every recording of soil being moved
+    // the bank has puts nearly half or more there -- grains are hiss. With
+    // a stone axe's knock on a board under it (`soundscape::tool_voice`),
+    // a blow into the ground was a knock on timber. The soil the bank has --
+    // a spade into earth, a step in mud, two steps in loose soil -- is
+    // shared with the break, which a crumble then follows
+    // (`a_blow_into_earth_is_earth_moving_not_a_knock`). Quieter than the
+    // break, because the break is the same earth coming away whole.
+    mat(Dig, M::Dirt, 0.5, BREAK_DIRT),
     mat(Dig, M::Grass, 0.5, DIG_GRASS),
     mat(Dig, M::Wood, 0.47, DIG_WOOD),
     mat(Dig, M::Sand, 0.47, STEP_SAND),
@@ -342,7 +358,8 @@ pub const RECORDINGS: &[Recording] = &[
     // Kenney's concrete, so building a wall and walking along it are two
     // sounds.
     mat(Place, M::Stone, 0.56, PLACE_STONE),
-    mat(Place, M::Dirt, 0.5, DIG_DIRT),
+    // The same earth, set down: the knock it was is a board's.
+    mat(Place, M::Dirt, 0.5, BREAK_DIRT),
     mat(Place, M::Grass, 0.56, STEP_GRASS),
     mat(Place, M::Wood, 0.5, PLACE_WOOD),
     mat(Place, M::Sand, 0.56, STEP_SAND),

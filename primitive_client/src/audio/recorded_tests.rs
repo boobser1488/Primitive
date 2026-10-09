@@ -153,6 +153,34 @@ fn every_splash_is_a_body_going_in() {
 }
 
 #[test]
+fn a_blow_into_earth_is_earth_moving_not_a_knock() {
+    // Soil being dug, broken or thrown down is grains moving, and grains
+    // are hiss: every soil recording the bank has puts 46-84% of its
+    // energy above 2 kHz (a one-pole split, crude and enough). The heel
+    // on a floor the dig used to be put 3-7% there -- a knock, which is
+    // what the owner heard as wood. 40% sits between the two with room
+    // on both sides.
+    use crate::audio::bank::{Impact, Material};
+    for impact in [Impact::Dig, Impact::Break, Impact::Place] {
+        let row = RECORDINGS.iter().find(|r| r.sfx == Sfx::Material(impact, Material::Dirt)).unwrap();
+        for file in row.files {
+            let on_disk = std::fs::read(assets().join(DIR).join(file)).unwrap();
+            let clip = decode(&on_disk, 1.0, 44_100).unwrap();
+            let a = 1.0 - (-2.0 * std::f32::consts::PI * 2000.0 / 44_100.0f32).exp();
+            let (mut low, mut total, mut y) = (0.0f64, 0.0f64, 0.0f32);
+            for &s in &clip.samples {
+                let x = s as f32 / 32768.0;
+                y += a * (x - y);
+                low += (y * y) as f64;
+                total += (x * x) as f64;
+            }
+            let hiss = 1.0 - low / total.max(1e-12);
+            assert!(hiss > 0.4, "{file} is a knock, not earth: {:.0}% above 2 kHz", hiss * 100.0);
+        }
+    }
+}
+
+#[test]
 fn the_crickets_the_hooves_and_the_horse_each_have_room_not_to_repeat() {
     // The crickets and the hooves are laid end over end for minutes at
     // a time; a horse's snort is its calm call and its answer to being

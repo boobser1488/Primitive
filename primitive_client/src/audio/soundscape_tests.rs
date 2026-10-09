@@ -1187,8 +1187,8 @@ fn a_heavier_tool_knocks_slower_and_lower_than_a_light_one() {
         dig_seconds(flint) > dig_seconds(None),
         "a tool swung at a fist's rate"
     );
-    let (_, flint_gain, flint_pitch) = tool_voice(flint).expect("a flint knife has a voice");
-    let (_, iron_gain, iron_pitch) = tool_voice(iron).expect("an iron pick has a voice");
+    let (_, flint_gain, flint_pitch) = tool_voice(flint, Material::Stone).expect("a flint knife has a voice");
+    let (_, iron_gain, iron_pitch) = tool_voice(iron, Material::Stone).expect("an iron pick has a voice");
     assert!(iron_gain > flint_gain, "the heavier head was the quieter one");
     assert!(iron_pitch < flint_pitch, "the heavier head was the higher one");
 }
@@ -1199,17 +1199,68 @@ fn the_blow_carries_the_tool_as_well_as_the_block() {
     // The failure this exists to stop: a flint axe, a copper one and
     // a fist all made the same noise against the same log, which is
     // the whole of what a tool is, gone.
-    let flint = tool_voice(Some(BLOCK_FLINT_KNIFE)).expect("a flint knife has a voice");
-    let copper = tool_voice(Some(BLOCK_COPPER_AXE)).expect("a copper axe has a voice");
+    let flint = tool_voice(Some(BLOCK_FLINT_KNIFE), Material::Wood).expect("a flint knife has a voice");
+    let copper = tool_voice(Some(BLOCK_COPPER_AXE), Material::Wood).expect("a copper axe has a voice");
     assert_eq!(flint.0, Material::Stone, "a knapped edge is not stone");
     assert_eq!(copper.0, Material::Metal, "a cast head is not metal");
     // A fist and a block in the hand are not striking heads: setting
     // a slab of stone against a rock face is not a blow with it.
-    assert!(tool_voice(None).is_none(), "an empty hand rang");
-    assert!(tool_voice(Some(BLOCK_STONE)).is_none(), "a carried block rang");
+    assert!(tool_voice(None, Material::Stone).is_none(), "an empty hand rang");
+    assert!(tool_voice(Some(BLOCK_STONE), Material::Stone).is_none(), "a carried block rang");
     // ...and the tool never drowns the block. The rock is what the
     // player is working on; the tool is under it.
     assert!(copper.1 < 0.4, "the tool was as loud as the block at {}", copper.1);
+}
+
+/// **A tool rings only against something hard enough to ring it.** The
+/// head's own sound played under every blow whatever it struck, so a
+/// copper shovel in a garden clinked like metal on metal and a stone axe
+/// (timber, then, by the work it does) knocked like a board into the
+/// earth -- "копание земли звучит как дерево". Soil, sand, snow, turf and
+/// gravel take the edge in and are all that is heard.
+#[test]
+fn a_tool_rings_only_against_what_is_hard_enough_to_ring_it() {
+    use primitive_shared::types::{
+        BLOCK_COPPER_PICKAXE, BLOCK_COPPER_SHOVEL, BLOCK_DIRT, BLOCK_GRASS, BLOCK_LOG, BLOCK_SAND, BLOCK_STONE,
+        BLOCK_STONE_AXE,
+    };
+    let heard = |block, held| -> Vec<Sfx> { blow_sounds(block, Some(held)).into_iter().flatten().map(|(sfx, _, _)| sfx).collect() };
+    for soft in [BLOCK_DIRT, BLOCK_GRASS, BLOCK_SAND] {
+        for tool in [BLOCK_COPPER_SHOVEL, BLOCK_STONE_AXE] {
+            let sounds = heard(soft, tool);
+            assert!(
+                !sounds.iter().any(|sfx| matches!(sfx, Sfx::Material(_, Material::Wood | Material::Metal | Material::Stone))),
+                "{} into {} rang: {sounds:?}",
+                types::block_name(tool),
+                types::block_name(soft),
+            );
+        }
+    }
+    // ...and against rock and timber the head is still there.
+    assert!(heard(BLOCK_STONE, BLOCK_COPPER_PICKAXE).contains(&Sfx::Material(Impact::Dig, Material::Metal)));
+    assert!(heard(BLOCK_LOG, BLOCK_STONE_AXE).contains(&Sfx::Material(Impact::Dig, Material::Stone)));
+}
+
+/// **A spade into a meadow is earth under the grass.** Every blow into turf
+/// was the dry-leaf rustle and nothing else, and the sod coming out shed no
+/// soil; a tuft of tall grass still has no earth in it.
+#[test]
+fn a_blow_into_turf_moves_earth_and_a_tuft_does_not() {
+    use primitive_shared::types::{BLOCK_GRASS, BLOCK_TALL_GRASS};
+    let blow = |block| -> Vec<Sfx> { blow_sounds(block, None).into_iter().flatten().map(|(sfx, _, _)| sfx).collect() };
+    let turf = blow(BLOCK_GRASS);
+    assert!(turf.contains(&Sfx::Material(Impact::Dig, Material::Grass)), "the roots stopped tearing: {turf:?}");
+    assert!(turf.contains(&Sfx::Material(Impact::Dig, Material::Dirt)), "no earth under the turf: {turf:?}");
+    assert!(!blow(BLOCK_TALL_GRASS).contains(&Sfx::Material(Impact::Dig, Material::Dirt)), "a tuft had earth in it");
+
+    let broken = |block| {
+        let audio = Audio::silent();
+        Soundscape::new().on_block_broken(&audio, (0, 0, 0), block);
+        let heard = audio.heard.lock().unwrap().clone();
+        heard
+    };
+    assert!(broken(BLOCK_GRASS).contains(&Sfx::Crumble(Material::Dirt)), "a sod came out with no soil falling off it");
+    assert!(!broken(BLOCK_TALL_GRASS).contains(&Sfx::Crumble(Material::Dirt)), "a tuft shed soil");
 }
 
 #[test]

@@ -197,10 +197,10 @@ Licence: https://creativecommons.org/publicdomain/zero/1.0/
 | `step/dirt_4.ogg` | `Audio/footstep06.ogg` |
 | `step/dirt_5.ogg` | `Audio/footstep07.ogg` |
 | `step/dirt_6.ogg` | `Audio/footstep08.ogg` |
-| `dig/dirt_1.ogg` | `Audio/footstep02.ogg` |
-| `dig/dirt_2.ogg` | `Audio/footstep04.ogg` |
-| `dig/dirt_3.ogg` | `Audio/footstep05.ogg` |
-| `dig/dirt_4.ogg` | `Audio/footstep09.ogg` |
+| `step/dirt_7.ogg` | `Audio/footstep02.ogg` |
+| `step/dirt_8.ogg` | `Audio/footstep04.ogg` |
+| `step/dirt_9.ogg` | `Audio/footstep05.ogg` |
+| `step/dirt_10.ogg` | `Audio/footstep09.ogg` |
 | `dig/cloth_1.ogg` | `Audio/cloth1.ogg` |
 | `dig/cloth_2.ogg` | `Audio/cloth2.ogg` |
 | `dig/cloth_3.ogg` | `Audio/cloth3.ogg` |

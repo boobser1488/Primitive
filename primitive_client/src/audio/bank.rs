@@ -234,7 +234,11 @@ impl Material {
         if name == "ice" {
             return Material::Glass;
         }
-        if name == "snow" {
+        // ...and the thin layer of it lying on the ground. `snow_cover` is
+        // `Matter::Loose` with no name here, so it fell through to `Dirt`:
+        // walking across a snowfield or scraping the cover off a meadow
+        // was a boot on soil.
+        if matches!(name, "snow" | "snow_cover") {
             return Material::Snow;
         }
         if name == "sand" {
@@ -374,6 +378,16 @@ impl Material {
         // Flint tools: a stone edge on a wooden haft, and the edge is
         // what meets whatever is being hit.
         if name.starts_with("flint") {
+            return Material::Stone;
+        }
+        // **Every other tool is a stone head on a haft.** The metal ones
+        // are named above; what is left (`stone_axe`, `wedged_axe`,
+        // `wedged_pickaxe`, `stone_pickaxe`) is a knapped or ground stone
+        // lashed to wood. The axes fell through to `Work::Wood` below --
+        // the work an axe is *for* -- so a stone axe was timber, and its
+        // voice under every blow (`soundscape::tool_voice`) was a knock on
+        // a board: an axe into earth sounded like wood.
+        if def.tool.is_some() {
             return Material::Stone;
         }
 
@@ -1134,6 +1148,22 @@ pub fn crumble_of(material: Material) -> Option<Sfx> {
 /// rather than borrowing something wrong.
 pub fn slice_of(material: Material) -> Option<Sfx> {
     crumble_of(material).or_else(|| (material == Material::Grass).then_some(Sfx::Crumble(Material::Dirt)))
+}
+
+/// The soil under a turf, which a blow into it goes through -- `None` for
+/// anything that is not turf.
+///
+/// **Turf is grass to walk on and earth to dig.** [`Material::of`] has one
+/// answer a block, and for the meadow's turf that answer is `Grass`, which
+/// is right underfoot (a boot on a lawn) and was wrong under a spade: every
+/// blow into the most common ground in the game was the dry-leaf rustle and
+/// nothing else, and the block coming apart had no soil falling off it. The
+/// rustle stays -- the roots and the blades do tear -- and the earth is
+/// laid under it. Rejected: a thirteenth material for turf, which would be
+/// a fifth set of rows in every table for a block whose two halves the bank
+/// already has.
+pub fn sod_of(block: BlockId) -> Option<Material> {
+    primitive_shared::ground::is_turf(block).then_some(Material::Dirt)
 }
 
 /// How many material-and-impact combinations there are.
