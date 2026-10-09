@@ -115,7 +115,15 @@ fn what_the_eye_sees_of_its_own_body() {
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
     // What a player sees: the game's own default field of view, not the
     // rig's wider one.
-    rig.fov.set(crate::settings::ClientSettings::default().fov_degrees);
+    // `FIRST_PERSON_FOV=<degrees>` for the field of a report's machine: the
+    // owner plays at a hundred, where a look down takes in the chest a
+    // seventy-degree frame leaves out.
+    rig.fov.set(
+        std::env::var("FIRST_PERSON_FOV")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(crate::settings::ClientSettings::default().fov_degrees),
+    );
     // `FIGURE_SHADOWS=0`: the players' figures left out of the shadow pass,
     // as it was before "добавь тень от игрока" -- the "before" of the
     // shadow pictures from this one binary.

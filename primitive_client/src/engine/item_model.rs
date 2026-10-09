@@ -272,6 +272,25 @@ impl BowParts {
         vertices: &mut Vec<ItemVertex>,
         indices: &mut Vec<u32>,
     ) {
+        self.append_drawn_cord(frame, pull, layer, arrow, sky, block_light, 0.66, vertices, indices);
+    }
+
+    /// `append_drawn`, the string `cord` of a texel thick. Two thirds is a
+    /// cord on a bow seen from a few blocks; the archer's own, a third of a
+    /// block from the eye, wants less or it is a plank across the frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_drawn_cord(
+        &self,
+        frame: Mat4,
+        pull: f32,
+        layer: u32,
+        arrow: Option<(&ItemModel, u32, f32, f32)>,
+        sky: u8,
+        block_light: u8,
+        cord: f32,
+        vertices: &mut Vec<ItemVertex>,
+        indices: &mut Vec<u32>,
+    ) {
         self.stave.append_transformed(vertices, indices, frame, layer, sky, block_light);
         let fingers = self.nock_point(pull);
         let q = Vec3::new(self.string_texel[0], self.string_texel[1], 0.0);
@@ -287,7 +306,7 @@ impl BowParts {
             let transform = frame
                 * Mat4::from_translation((nock + fingers) * 0.5)
                 * Mat4::from_rotation_z(run.y.atan2(run.x))
-                * Mat4::from_scale(Vec3::new(length / self.texel, 0.66, 0.66))
+                * Mat4::from_scale(Vec3::new(length / self.texel, cord, cord))
                 * Mat4::from_translation(-q);
             let first = vertices.len();
             self.string.append_transformed(vertices, indices, transform, layer, sky, block_light);

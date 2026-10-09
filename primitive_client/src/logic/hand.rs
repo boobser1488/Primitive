@@ -840,8 +840,8 @@ pub struct BodyBow {
     pub raised: f32,
     /// How far the string is drawn, 0..1.
     pub draw: f32,
-    /// An arrow on the string.
-    pub nocked: bool,
+    /// The arrow on the string, if one is.
+    pub arrow: Option<BlockId>,
 }
 
 /// What the body's own fist holds rather than the view model. Not the
@@ -1764,7 +1764,7 @@ impl Hand {
             .map(|_| BodyBow {
                 raised: smooth(self.bow_up()),
                 draw: if self.loose_for.is_some() { 0.0 } else { self.draw },
-                nocked: self.nocked.is_some() && self.draw > 0.0 && self.loose_for.is_none(),
+                arrow: self.nocked.filter(|_| self.draw > 0.0 && self.loose_for.is_none()),
             });
         BodyMotion { swing, bow, shield: self.shield.is_some() && self.guard > 0.01 }
     }

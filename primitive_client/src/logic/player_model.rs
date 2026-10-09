@@ -611,6 +611,11 @@ pub struct Figure {
     /// Each part, rest to posed, in model units.
     bones: [Mat4; PART_COUNT],
     pub rig: Rig,
+    /// Joint caps over a shoulder or an elbow posed by hand
+    /// (`first_person_arm_figure`): the part whose picture each wears, its
+    /// rest-to-posed matrix, and its box at rest. None on a figure posed by
+    /// the animator.
+    caps: Vec<(usize, Mat4, Vec3, Vec3)>,
 }
 
 impl Figure {
@@ -652,7 +657,7 @@ impl Figure {
             Bone::Thigh(side) => thigh(side),
             Bone::Shin(side) => shin(side),
         });
-        Figure { root, turn: facing * incline, bones, rig: *rig }
+        Figure { root, turn: facing * incline, bones, rig: *rig, caps: Vec::new() }
     }
 
     /// Where a point of a part, at rest in model units, is drawn.
@@ -948,7 +953,14 @@ const AHEAD_DOWN: f32 = 5.0 * SCALE;
 /// and the collider still holds the boots (`feet_in_collider`). Five back
 /// -- the first try at a torso -- put the boots a third of a block off
 /// the collider.
-const EYE_OVER_CHEST: f32 = 2.5;
+///
+/// **Three and a half, with the body the eye sees thinned**
+/// (`FIRST_PERSON_DEPTH`): a thinner chest and shorter boots fit the
+/// collider further back, and set back this far the chest's front is an
+/// eighth of a block behind the eye's plumb line -- a look down at 45 to 90
+/// degrees sees its face and the belt, where at two and a half it stood a
+/// fiftieth of a block behind, edge on ("игрок всё ещё не видит грудь").
+const EYE_OVER_CHEST: f32 = 3.5;
 
 /// **How far behind the eye the neck is put**, in blocks, along the look:
 /// `EYE_OVER_CHEST` for a body on its feet, nothing
@@ -1034,8 +1046,10 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
         let torso = &PARTS[TORSO];
         let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
         for corner in 0..8 {
+            // The chest as the eye's body has it (`FIRST_PERSON_DEPTH`).
+            let deep = |axis: usize| if axis == 2 { FIRST_PERSON_DEPTH } else { 1.0 };
             let pick = |axis: usize, bit: usize| {
-                torso.at[axis] + if corner & bit == 0 { -0.5 } else { 0.5 } * torso.size[axis]
+                torso.at[axis] + if corner & bit == 0 { -0.5 } else { 0.5 } * torso.size[axis] * deep(axis)
             };
             let at = figure.place(TORSO, Vec3::new(pick(0, 1), pick(1, 2), pick(2, 4)));
             for axis in [0, 2] {
@@ -1051,7 +1065,7 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
 /// collider, in blocks: its half-width less half a boot's length, so the
 /// whole of each boot is over what the collider stands on.
 fn feet_in_collider() -> f32 {
-    primitive_shared::geometry::PLAYER_HALF_WIDTH - PARTS[SHIN_RIGHT].size[2] * 0.5 * SCALE
+    primitive_shared::geometry::PLAYER_HALF_WIDTH - PARTS[SHIN_RIGHT].size[2] * 0.5 * SCALE * FIRST_PERSON_DEPTH
 }
 
 
@@ -1176,14 +1190,45 @@ fn thin_the_body(figure: &mut Figure) {
 ///
 /// `append_figure_arms` draws the two arms of a figure, sleeves and all, and
 /// nothing else of it.
-/// `sides` says which, right then left: an arm can be where it is -- its
-/// fist holding a string -- and not be drawn.
-pub(crate) fn append_figure_arms(figure: &Figure, pose: &Pose, sides: [bool; 2], vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+/// `shown` says which of the four boxes are drawn -- the right upper arm and
+/// forearm, then the left's: an arm can be where it is and not be drawn.
+pub(crate) fn append_figure_arms(figure: &Figure, pose: &Pose, shown: [bool; 4], vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
     let keep = |part: usize, _face: usize| match part {
-        ARM_RIGHT | FOREARM_RIGHT => sides[0],
-        ARM_LEFT | FOREARM_LEFT => sides[1],
+        ARM_RIGHT => shown[0],
+        FOREARM_RIGHT => shown[1],
+        ARM_LEFT => shown[2],
+        FOREARM_LEFT => shown[3],
         _ => false,
     };
+    // The caps, in the picture of the arm's top band -- the sleeve where one
+    // is worn -- under each shown upper arm (the shoulder) and each shown
+    // forearm (the elbow).
+    let skin = skin_layer(pose.skin);
+    for (index, &(part, bone, min, max)) in figure.caps.iter().enumerate() {
+        // Three shoulder cubes, then the elbow's, a side.
+        let elbow = index % 4 == 3;
+        let side = if part == ARM_RIGHT { 0 } else { 2 };
+        if !shown[side + usize::from(elbow)] {
+            continue;
+        }
+        let p = &PARTS[part];
+        let band = bands(part, &pose.outfit).into_iter().last();
+        let (layer, colour) = match band.and_then(|(_, _, cover)| cover) {
+            Some(block) => (GARMENT_LAYER, garment_colour(block, [1.0; 3])),
+            None => (skin, [1.0; 3]),
+        };
+        push_box(
+            |unit| figure.root.transform_point3(bone.transform_point3(unit)),
+            min.to_array(),
+            max.to_array(),
+            |face| band_net(p.sheet, p.limb, face, (0.0, 0.25)),
+            |_| true,
+            layer,
+            colour,
+            vertices,
+            indices,
+        );
+    }
     append_figure_parts(figure, pose, [1.0; 3], keep, |_| f32::INFINITY, vertices, indices);
 }
 
@@ -1238,6 +1283,21 @@ pub(crate) fn first_person_arm_figure(
         let shoulder_turn = about(pivot, first);
         figure.bones[upper] = torso * shoulder_turn;
         figure.bones[fore] = torso * about(bent, second) * shoulder_turn;
+        // **The joints, capped.** Turned about its top, an arm's box swung
+        // its upper corners out through the shoulder and its elbow opened a
+        // wedge ("руки грубо вставлены в плечи и выходят через них"). The
+        // shoulder is three cubes about the turning point -- square to the
+        // chest, square to the arm, and half way between -- which together
+        // round the joint the way a ball would and hold the arm's corners at
+        // any turn; the elbow one, half way between its two bones. Each in
+        // the sleeve's picture.
+        let half = |turn: Quat| Quat::IDENTITY.slerp(turn, 0.5);
+        let (shoulder_at, elbow_at) = (pivot - Vec3::Y * SHOULDER_CAP_DROP, Vec3::new(joint.x, joint.y, hand.z));
+        let shoulder = |turn: Quat| (upper, torso * about(pivot, turn), shoulder_at, SHOULDER_CAP);
+        let elbow_cap = (upper, torso * about(bent, half(second)) * shoulder_turn, elbow_at, ELBOW_CAP);
+        for (part, bone, at, size) in [shoulder(Quat::IDENTITY), shoulder(half(first)), shoulder(first), elbow_cap] {
+            figure.caps.push((part, bone, at - Vec3::splat(size), at + Vec3::splat(size)));
+        }
     }
     Some(figure)
 }
@@ -1249,6 +1309,82 @@ pub(crate) fn first_person_shoulders(pose: &Pose, rig: &Rig, feet: Vec3, eye: Ve
     let figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
     [Side::Right, Side::Left].map(|side| figure.place(TORSO, shoulder(side)))
 }
+
+/// Where a figure's fist is, in the figure's space.
+pub(crate) fn fist_of(figure: &Figure, side: Side) -> Vec3 {
+    figure.place(if side == Side::Right { FOREARM_RIGHT } else { FOREARM_LEFT }, fist_local(side))
+}
+
+/// **A drawn bow as its own archer sees it**, in a pose of its own: the stave
+/// upright with `up`, the shot along `ahead`, the grip at `grip`; the string
+/// drawn back `draw` of a full draw in two lengths from the nocks to the
+/// arrow's tail; the arrow along the shot, its point at the stave.
+///
+/// Not `append_drawn_bow`: that is the bow between two fists of a body seen
+/// from outside, sized against it and laid along the line from one fist to
+/// the other. From the eye the drawing fist is beside the cheek, a third of a
+/// block off, and every bow laid that way was a stave edge on, taller than
+/// the frame, with the forearm over it. This is the picture a player expects
+/// of their own drawn bow -- upright left of the crosshair at its height,
+/// the arrow running to it -- with the body's left fist on the grip.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_bow_at_the_eye(
+    block: BlockId,
+    arrow: Option<BlockId>,
+    grip: Vec3,
+    ahead: Vec3,
+    up: Vec3,
+    height: f32,
+    draw: f32,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    textures: &crate::engine::texture::TextureManager,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    use crate::engine::item_model::{BOW_BELLY_AXIS, BOW_STRING_AXIS};
+    let Some(parts) = textures.bow_parts(block) else { return };
+    let [sx, sy] = BOW_STRING_AXIS;
+    let [bx, by] = BOW_BELLY_AXIS;
+    let rotation = Mat3::from_cols(up, ahead, up.cross(ahead))
+        * Mat3::from_cols(Vec3::new(sx, sy, 0.0), Vec3::new(bx, by, 0.0), Vec3::Z).transpose();
+    let [a, b] = parts.nocks;
+    let span = Vec3::new(a[0] - b[0], a[1] - b[1], 0.0).length().max(0.1);
+    let picture_grip = parts.string_middle() + Vec3::new(bx, by, 0.0) * parts.belly;
+    let frame = Mat4::from_translation(grip)
+        * Mat4::from_mat3(rotation)
+        * Mat4::from_scale(Vec3::splat(height / span))
+        * Mat4::from_translation(-picture_grip);
+    let lit = crate::logic::entities::sampled_light(origin.as_dvec3() + grip.as_dvec3(), light);
+    let arrow = arrow.and_then(|arrow| {
+        let model = textures.item_model(arrow)?;
+        let layer = layers.layer_for_item(arrow).unwrap_or_else(|| layers.layer_for_face(arrow, 0));
+        // On the face of the stave towards the eye, which is right of it:
+        // the picture's back, `up x ahead` being the archer's left.
+        Some((model, layer, crate::logic::hand::arrow_on_string(parts), -1.0))
+    });
+    let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+    // **Drawn back less than a body's full draw.** At the body's, the nock
+    // came to a seventh of a block from the eye -- past the cheek it is
+    // meant to stop at -- and the string was two planks across the frame.
+    parts.append_drawn_cord(frame, draw * crate::logic::hand::BOW_PULL * EYE_DRAW, layer, arrow, lit.0, lit.1, EYE_CORD, item_vertices, item_indices);
+}
+
+/// How much of the body's full draw the eye's own bow is drawn back
+/// (`append_bow_at_the_eye`).
+const EYE_DRAW: f32 = 0.45;
+/// How thick the eye's own bowstring is, in texels of the picture.
+const EYE_CORD: f32 = 0.25;
+
+/// **The first-person joint caps**: half their side, in model units -- a
+/// shoulder well over half the arm's four units, so the arm's corners
+/// at any turn about it stay inside -- and how far under the turning point
+/// the shoulder's sits, which keeps its top a rounded unit over the
+/// shoulder line instead of a cube standing on it.
+const SHOULDER_CAP: f32 = 2.3;
+const SHOULDER_CAP_DROP: f32 = 1.0;
+const ELBOW_CAP: f32 = 2.1;
 
 /// How far forward of hanging a first-person arm with nothing to reach for
 /// is, in radians at the shoulder.
@@ -1531,13 +1667,15 @@ pub(crate) struct HeldFor {
     /// of the view; leaned forward it runs away from the eye and out to the
     /// right, where a picture of somebody's own hand at work has it.
     pub haft_lean: f32,
+    /// A bow is carried in the left fist: the hand that will hold it out.
+    pub bow_left: bool,
 }
 
 impl HeldFor {
-    pub const OTHERS: HeldFor = HeldFor { face: Vec3::X, bow_size: 1.0, bow_cant: 0.0, haft_lean: 0.0 };
+    pub const OTHERS: HeldFor = HeldFor { face: Vec3::X, bow_size: 1.0, bow_cant: 0.0, haft_lean: 0.0, bow_left: false };
     /// Face up the arm and to the left -- towards the eye over the
     /// shoulder -- and a bow at a little over half the size.
-    pub const OWN_EYE: HeldFor = HeldFor { face: Vec3::new(-0.6, 1.0, 0.0), bow_size: 0.7, bow_cant: -0.2, haft_lean: 0.3 };
+    pub const OWN_EYE: HeldFor = HeldFor { face: Vec3::new(-0.6, 1.0, 0.0), bow_size: 0.7, bow_cant: -0.2, haft_lean: 0.3, bow_left: true };
 }
 
 /// `held_sprite_transform` in a figure already posed -- the player's own,
@@ -1550,6 +1688,9 @@ pub(crate) fn held_sprite_transform_on(
     model: &crate::engine::item_model::ItemModel,
     seen: HeldFor,
 ) -> Mat4 {
+    let left = seen.bow_left && primitive_shared::arms::is_bow(pose.outfit.holding);
+    // In the left fist the right fist's face, mirrored across the body.
+    let seen = if left { HeldFor { face: Vec3::new(-seen.face.x, seen.face.y, seen.face.z), ..seen } } else { seen };
     let (low, high) = model.drawn_box();
     let (low, high) = (Vec3::new(low[0], low[1], 0.0), Vec3::new(high[0], high[1], 0.0));
     // The drawing's own long axis, butt (bottom left) to head (top right):
@@ -1562,7 +1703,7 @@ pub(crate) fn held_sprite_transform_on(
                 // The haft leaves the fist `HAFT_OFFSET` forward of the
                 // forearm -- the angle `player_pose::haft_angle` measures.
                 Grip::Haft => (
-                    fist_frame(figure, Side::Right),
+                    fist_frame(figure, if left { Side::Left } else { Side::Right }),
                     crate::logic::player_pose::HAFT_OFFSET - std::f32::consts::FRAC_PI_2 - seen.haft_lean,
                     HAFT_LENGTH,
                     HAFT_GRIP,
