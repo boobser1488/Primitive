@@ -1383,18 +1383,16 @@ pub fn screen_growth(layout: Layout) -> f32 {
     layout.fit(screen_extent())
 }
 
-/// What [`screen_growth`] is measured against: the pack's width and a
-/// chest's height, whichever of the two is the larger each way.
+/// What [`screen_growth`] is measured against: a chest's extent.
 ///
-/// **The pack without its rail.** The rail is the pack's alone, and when
-/// it was measured here a window too narrow for it drew every screen in
-/// the game eight percent smaller -- the chest shrinking to make room for
-/// tabs it does not have. The pack gives way on its own now; see
-/// `inventory_screen::Rail`.
+/// **Not the pack's any more.** The pack is three columns under a row
+/// of tabs now (`inventory_screen`, "the shape of the pack"), far wider
+/// than any other screen, and measured here it drew every chest and
+/// every station smaller to make room for columns they do not have. The
+/// pack gives way on its own (`inventory_screen::grow_by`), and the
+/// screens opened in the world share the chest's growth.
 pub fn screen_extent() -> (f32, f32) {
-    let pack = crate::ui::inventory_screen::content_extent();
-    let chest = crate::ui::chest_screen::chest_extent();
-    (pack.0.max(chest.0), pack.1.max(chest.1))
+    crate::ui::chest_screen::chest_extent()
 }
 
 /// What this window is, and therefore how to lay a screen out on it.
@@ -1457,8 +1455,7 @@ impl Layout {
     }
 
     /// The same layout, for a finger or a pointer whatever the platform
-    /// says.
-    #[cfg(test)]
+    /// says -- what `for_screen` itself asks, with the platform's answer.
     ///
     /// **Never smaller than authored, under a finger.** Every screen is
     /// authored with its buttons a finger tall (`tappable`), and an
@@ -1653,12 +1650,6 @@ impl Layout {
         }
         let glass = wanted.min(self.aspect / across).min(1.0 / down);
         kept.max(glass.min(1.0))
-    }
-
-    /// Whether a screen of this extent is drawn whole at `growth` --
-    /// [`shrink_to_fit`](Self::shrink_to_fit) has nothing to take off it.
-    pub fn holds(&self, extent: (f32, f32), growth: f32) -> bool {
-        self.shrink_to_fit(growth, extent) >= growth - 1e-5
     }
 
     fn fit_wanted(&self, wanted: f32, extent: (f32, f32)) -> f32 {
@@ -1891,7 +1882,9 @@ pub fn shift(vertices: &mut [HotbarVertex], (dx, dy): (f32, f32)) {
 }
 
 /// [`shift`] straight up: what the chat's keyboard clearance was before
-/// the chat learnt to step sideways past the thumbs.
+/// the chat learnt to step sideways past the thumbs. Kept for the tests
+/// that lift a picture of the chat the way the frame once did.
+#[cfg(test)]
 pub fn lift(vertices: &mut [HotbarVertex], dy: f32) {
     if !dy.is_finite() || dy == 0.0 {
         return;
@@ -2386,9 +2379,8 @@ impl Painter {
     /// the screen. It was a groove four skin texels deep -- the loudest
     /// line on every stone panel, drawn under every title.
     pub fn rule(&mut self, x0: f32, x1: f32, y: f32, _colour: [f32; 4]) {
-        let half = RULE_THICKNESS / 2.0;
         #[cfg(test)]
-        record_furniture(Rect::new(x0, y - half, x1, y + half), Furniture::Rule);
+        record_furniture(Rect::new(x0, y - RULE_THICKNESS / 2.0, x1, y + RULE_THICKNESS / 2.0), Furniture::Rule);
         self.quad(Rect::new(x0, y - HAIR / 2.0, x1, y + HAIR / 2.0), self.theme.light);
     }
 
@@ -3080,26 +3072,6 @@ impl Painter {
             let colour = if enabled { self.theme.ink } else { self.theme.ink_dim };
             self.label_in(rect, text, scale, colour);
         }
-    }
-
-    /// One tab of a rail down the left of a panel: [`Painter::tab`]'s
-    /// faces turned a quarter, the amber bar down the edge that meets the
-    /// page. **The face only; the caller letters it** (a picture over a
-    /// word that may be two or three lines -- `inventory_screen::rail_label`),
-    /// and answers the ink to letter it in.
-    pub fn rail_tab(&mut self, rect: Rect, showing: bool, hovered: bool, enabled: bool) -> [f32; 4] {
-        if showing {
-            self.quad(rect, self.theme.row_selected);
-            self.quad(Rect::new(rect.x1 - HAIR * 2.0, rect.y0, rect.x1, rect.y1), self.theme.accent);
-            return self.theme.accent;
-        }
-        let (fill, edge) = match (enabled, hovered) {
-            (false, _) => (self.theme.disabled, self.theme.light),
-            (true, true) => (self.theme.button_hover, self.theme.edge_hover),
-            (true, false) => (self.theme.button, self.theme.edge),
-        };
-        self.flat_box(rect, fill, edge);
-        if enabled { self.theme.ink } else { self.theme.ink_dim }
     }
 
     /// One row of the settings screen: a label on the left, the current

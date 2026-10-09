@@ -32,7 +32,9 @@ fn the_interface_size_setting_makes_the_pack_bigger_until_the_glass_stops_it() {
             // is grown by what fits it and a chest together, so a pack
             // with room of its own to spare is still against the
             // glass when the chest is. See `widgets::screen_growth`.
-            let room_left = scale < layout.ceiling(widgets::screen_extent()) - 1e-3;
+            // ...or against its own, now that the pack is wider than a
+            // chest and gives way on its own (`grow_by`).
+            let room_left = scale < layout.ceiling(widgets::screen_extent()).min(layout.ceiling(extent())) - 1e-3;
             assert!(
                 scale > previous + 0.1 || !room_left,
                 "at {aspect:.2}, asking for {requested} drew the pack at {scale}, \

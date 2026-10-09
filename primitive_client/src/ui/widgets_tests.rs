@@ -916,7 +916,7 @@ fn every_surface_is_drawn_inside_its_own_rectangle() {
     // hairline small against the face and at one where it is a quarter of
     // it -- which is where it has to be squeezed.
     for rect in [Rect::new(-0.62, -0.38, 0.71, 0.44), Rect::new(-0.04, -0.011, 0.04, 0.011)] {
-        let draws: [(&str, &dyn Fn(&mut Painter)); 9] = [
+        let draws: [(&str, &dyn Fn(&mut Painter)); 8] = [
             ("slab", &|p| p.slab(rect, WELL)),
             ("well", &|p| p.well(rect, WELL)),
             ("cell", &|p| p.cell(rect, WELL)),
@@ -924,9 +924,6 @@ fn every_surface_is_drawn_inside_its_own_rectangle() {
             ("board", &|p| p.board(rect, Press::Idle, true)),
             ("held board", &|p| p.board(rect, Press::Held, true)),
             ("dead board", &|p| p.board(rect, Press::Idle, false)),
-            ("rail tab", &|p| {
-                let _ = p.rail_tab(rect, true, false, true);
-            }),
             ("ring", &|p| p.cell_ring(rect, WELL)),
         ];
         for (name, draw) in draws {

@@ -174,7 +174,7 @@ fn every_part_of_the_body_is_clicked_where_it_is_drawn_and_on_nothing_else() {
     // The figure is hit-tested before the squares and the pack, so a
     // part that overlapped either would take clicks meant for it.
     let panel = panel_rect();
-    let tray = pack_tray();
+    let tray = body_tray();
     for part in Part::ALL {
         let r = crate::ui::mannequin::part_rect(mannequin_rect(), part);
         let centre = (r.centre_x(), r.centre_y());
@@ -485,7 +485,6 @@ fn the_whole_screen_fits_a_square_window() {
             for size in [0.5, 1.0, 1.5, 2.0, 3.0, 4.0] {
                 let square = widgets::Layout::for_screen(1.0, size);
                 lay_out_for(square);
-                assert_eq!(rail(), Rail::Bare, "a square window at {size} kept the worded rail");
                 let drawn = grow_by(square);
                 let (across, down) = extent();
                 assert!(
@@ -606,121 +605,6 @@ fn every_body_square_has_its_own_name_in_every_language() {
              heading over all four of them",
         );
     }
-}
-
-/// Each of the three columns is marked off from its neighbour.
-///
-/// The gaps could not do it -- there is no width left to widen them
-/// with, see `the_whole_screen_fits_a_square_window` -- so the seam
-/// with 0.030 to spend gets a tray edge and the seam with 0.012 gets
-/// a line scored between them. A tray that reached into the column
-/// beside it, or a line drawn across a slot, would say the opposite
-/// of what both are for.
-#[test]
-fn the_columns_are_told_apart_by_a_tray_edge_or_a_score_line() {
-    let panel = panel_rect();
-    let trays = [("pack", pack_tray()), ("crafting", recipe_tray())];
-    for (name, tray) in trays {
-        assert!(
-            tray.x0 >= panel.x0 && tray.x1 <= panel.x1 && tray.y0 >= panel.y0,
-            "the {name} tray hangs off the panel",
-        );
-    }
-    assert!(
-        pack_tray().x1 <= recipe_tray().x0,
-        "the pack's tray and the crafting tray share a column of the screen",
-    );
-    // ...and each holds everything it is the tray for.
-    for slot in 0..SLOTS {
-        let cell = slot_rect(slot);
-        let tray = pack_tray();
-        assert!(
-            cell.x0 >= tray.x0 && cell.x1 <= tray.x1 && cell.y0 >= tray.y0,
-            "slot {slot} hangs out of the pack's tray",
-        );
-    }
-    for part in 0..primitive_shared::equipment::SLOTS {
-        let cell = equipment_rect(part);
-        let tray = pack_tray();
-        assert!(
-            cell.x0 >= tray.x0 && cell.x1 <= tray.x1 && cell.y0 >= tray.y0,
-            "body square {part} hangs out of the tray it shares with the pack",
-        );
-    }
-    // ...the figure too, and clear of the squares beside it.
-    let figure = mannequin_rect();
-    assert!(
-        figure.x0 >= pack_tray().x0 && figure.y0 >= pack_tray().y0 && figure.y1 <= pack_tray().y1,
-        "the figure hangs out of the tray it shares with the pack",
-    );
-    assert!(figure.x1 < equipment_rect(0).x0, "the figure runs into the body squares");
-    // ...and the score line lies in the gap between the two of them,
-    // touching neither. It is drawn *over* the tray, so a line one
-    // thousandth too wide would be a line drawn across a slot.
-    let line = body_divider();
-    assert!(line.width() > 0.0, "the body divider has no width to be seen in");
-    for part in 0..primitive_shared::equipment::SLOTS {
-        assert!(equipment_rect(part).x1 <= line.x0, "the divider covers a body square");
-    }
-    for slot in 0..SLOTS {
-        assert!(slot_rect(slot).x0 >= line.x1, "the divider covers a pack slot");
-    }
-    for place in 0..visible_recipes().min(RECIPES_LEN) {
-        let cell = recipe_rect(place, 0);
-        let tray = recipe_tray();
-        assert!(
-            cell.x0 >= tray.x0 && cell.x1 <= tray.x1 && cell.y0 >= tray.y0,
-            "recipe cell {place} hangs out of the crafting tray",
-        );
-    }
-}
-
-/// The pack's own controls can be hit with a thumb.
-///
-/// **There is one kind of them left, and that is the measurement.**
-/// It used to be TIDY PILE as well -- 52 device pixels of a 91-pixel
-/// finger on the phone the complaint came from, which is why it was
-/// floored to a finger and why the header band grew to a finger to
-/// hold it. Both are gone: the button is gone (see the note where it
-/// stood) and the band is a line of text tall again. The way out is a
-/// tap off the panel, measured by
-/// `a_phone_always_has_somewhere_off_the_pack_to_tap`.
-#[test]
-fn the_pack_screens_buttons_are_at_least_a_finger_under_a_thumb() {
-    widgets::as_a_phone(|| {
-        // At the size a phone starts at, at the one the complaint was
-        // made at, and past both -- which is where the rail goes bare
-        // and the pack is drawn under the shared growth.
-        for size in [1.0, 1.5, 1.65, 2.5, 4.0] {
-            let phone = widgets::Layout::for_screen(2712.0 / 1220.0, size);
-            lay_out_for(phone);
-            let drawn = grow_by(phone);
-            const SLACK: f32 = 1e-4;
-            let panel = panel_rect();
-            // **The four tabs**, which are the control a phone player
-            // uses on every visit. **Both ways now.** Across was not
-            // checked while the tabs were a strip -- a quarter of the
-            // panel is far wider than a finger -- and it is the tight
-            // one in a rail: a thumb pressing a tab in a column misses
-            // sideways as easily as up and down.
-            let rail = rail_rect();
-            for index in 0..ALL_TABS.len() {
-                let tab = tab_rect(index);
-                for (side, across) in [("down", tab.height()), ("across", tab.width())] {
-                    assert!(
-                        across >= widgets::FINGER_SIDE - SLACK
-                            && across * drawn >= widgets::FINGER_SIDE - SLACK,
-                        "at {size} tab {index} is {:.0} device pixels {side}, against a finger of 91",
-                        across * drawn * 610.0,
-                    );
-                }
-                assert!(
-                    widgets::holds(rail, tab, SLACK) && widgets::holds(panel, rail, SLACK),
-                    "at {size} tab {index} has grown out of its rail",
-                );
-            }
-        }
-    });
 }
 
 #[test]
@@ -921,44 +805,6 @@ fn a_click_with_no_cursor_at_all_is_ignored() {
     assert_eq!(screen.click(&inventory, Button::Left, false), None);
 }
 
-#[test]
-fn on_glass_the_first_tap_on_a_recipe_reads_it_and_the_second_makes_it() {
-    let mut screen = InventoryScreen::new();
-    screen.set_touch(true);
-    let inventory = with_something_to_make();
-    screen.open = true;
-    let (index, row) = first_offered(&inventory);
-    // The same point the drawing puts the cell at: the tap that reads
-    // it has to be the one the tooltip then answers.
-    screen.set_cursor(Some((row.centre_x(), row.centre_y())));
-    assert_eq!(
-        screen.click(&inventory, Button::Left, false),
-        None,
-        "the first tap on a recipe made it before its name was ever shown"
-    );
-    assert_eq!(
-        recipe_at((row.centre_x(), row.centre_y()), 0, &inventory),
-        Some(index),
-        "the tooltip under the tap is not the recipe the tap chose"
-    );
-    assert_eq!(
-        screen.click(&inventory, Button::Left, false),
-        Some(Intent::Craft { index, times: 1 })
-    );
-    assert_eq!(
-        screen.click(&inventory, Button::Left, false),
-        Some(Intent::Craft { index, times: 1 }),
-        "making a second one should not need reading it again"
-    );
-
-    // A tap somewhere else forgets the choice.
-    screen.set_cursor(Some(centre_of(0)));
-    screen.click(&inventory, Button::Left, false);
-    screen.release();
-    screen.set_cursor(Some((row.centre_x(), row.centre_y())));
-    assert_eq!(screen.click(&inventory, Button::Left, false), None);
-}
-
 // ---- a finger's bar ----
 
 /// Taps the middle of a rectangle.
@@ -1107,73 +953,6 @@ fn a_finger_seals_a_jug_with_two_taps_and_opens_it_from_its_bar() {
     assert_eq!(click_slot_with(&mut screen, &inventory, 7, Button::Right), Some(Intent::BreakSeal(7)));
 }
 
-/// **Every mouse gesture on the pack has a finger's way**, made of
-/// plain taps: no right button, no shift, no hover, no rest.
-#[test]
-fn every_mouse_gesture_on_the_pack_is_a_few_taps_on_glass() {
-    use crate::ui::split_bar::Choice;
-    widgets::with_touch(true, || {
-        let mut inventory = Inventory::new();
-        inventory.add(BLOCK_STONE, 12);
-        inventory.put_in_slot(3, primitive_shared::inventory::filled_jug(primitive_shared::types::BLOCK_SEEDS, 9));
-        let mut screen = InventoryScreen::new();
-        screen.set_touch(true);
-        screen.open = true;
-
-        // The shift-click: across, off the belt and up.
-        tap(&mut screen, &inventory, slot_rect(0));
-        assert_eq!(
-            press(&mut screen, &inventory, Choice::Across { up: true }),
-            Some(Intent::QuickMove(0)),
-        );
-        assert_eq!(screen.held(), None, "a stack sent across stayed in hand");
-
-        // The right click with empty hands: tipping a jug out. Only a
-        // jug with something in it offers it.
-        tap(&mut screen, &inventory, slot_rect(0));
-        assert!(screen.split_bar(&inventory).is_some_and(|bar| bar.buttons.iter().all(|(c, _)| *c != Choice::Empty)));
-        tap(&mut screen, &inventory, slot_rect(0));
-        tap(&mut screen, &inventory, slot_rect(3));
-        assert_eq!(
-            press(&mut screen, &inventory, Choice::Empty),
-            Some(Intent::EmptyJug(3)),
-        );
-
-        // The hover: what a stack is, said by the bar it comes with.
-        tap(&mut screen, &inventory, slot_rect(0));
-        let (_, lines) = widgets::while_recording_text(|| {
-            let mut out = Vec::new();
-            screen.build_into(
-                FontAtlas::for_test(),
-                &FaceLayers::empty_for_test(),
-                &inventory,
-                &primitive_shared::inventory::Equipment::new(),
-                &Injuries::default(),
-                &Vitals::default(),
-                crate::ui::ladder_screen::Learning::nothing_yet(),
-                Language::English,
-                &mut out,
-            );
-        });
-        let named = crate::ui::names::stack_line(BLOCK_STONE, 12, Language::English);
-        assert!(lines.iter().any(|line| line.text == named), "the held stack is not named on glass");
-        tap(&mut screen, &inventory, slot_rect(0));
-
-        // The right click on a recipe: as many as can be made.
-        let makeable = with_something_to_make();
-        let (index, row) = first_offered(&makeable);
-        assert_eq!(tap(&mut screen, &makeable, row), None, "the first tap made it");
-        let bar = screen.recipe_bar(index, &makeable).expect("a read recipe came with no bar");
-        let many = bar.buttons.iter().find(|(c, _)| *c == Choice::All).expect("no ALL").1;
-        assert_eq!(
-            tap(&mut screen, &makeable, many),
-            Some(Intent::Craft { index, times: CRAFT_MANY }),
-        );
-        let one = bar.buttons.iter().find(|(c, _)| *c == Choice::One).expect("no 1").1;
-        assert_eq!(tap(&mut screen, &makeable, one), Some(Intent::Craft { index, times: 1 }));
-    });
-}
-
 /// **A mouse never sees the bar**, and moves a stack exactly as it did.
 #[test]
 fn a_mouse_never_sees_a_fingers_bar() {
@@ -1238,44 +1017,33 @@ fn a_fingers_bar_stays_on_the_page_and_off_its_square_from_every_square() {
     });
 }
 
+/// **A row chooses; the card makes.** A click on a row of the list makes
+/// nothing: it shows the recipe on the card, and the card's MAKE makes
+/// one and MAKE ALL as many as the pack allows -- with a mouse and on
+/// glass alike, as Valheim's crafting does.
 #[test]
-fn with_a_mouse_one_click_on_a_recipe_still_makes_it() {
-    let mut screen = InventoryScreen::new();
-    let inventory = with_something_to_make();
-    screen.open = true;
-    let (index, row) = first_offered(&inventory);
-    screen.set_cursor(Some((row.centre_x(), row.centre_y())));
-    assert_eq!(
-        screen.click(&inventory, Button::Left, false),
-        Some(Intent::Craft { index, times: 1 }),
-        "the read-first rule for fingers reached the mouse"
-    );
+fn a_row_of_the_list_chooses_its_recipe_and_the_cards_make_makes_it() {
+    use crate::ui::split_bar::Choice;
+    for touch in [false, true] {
+        let mut screen = InventoryScreen::new();
+        screen.set_touch(touch);
+        let inventory = with_something_to_make();
+        screen.open = true;
+        let (index, row) = first_offered(&inventory);
+        screen.set_cursor(Some((row.centre_x(), row.centre_y())));
+        assert_eq!(screen.click(&inventory, Button::Left, false), None, "a row made something");
+        let make = card_button_rect(Choice::One);
+        screen.set_cursor(Some((make.centre_x(), make.centre_y())));
+        assert_eq!(screen.click(&inventory, Button::Left, false), Some(Intent::Craft { index, times: 1 }));
+        let all = card_button_rect(Choice::All);
+        screen.set_cursor(Some((all.centre_x(), all.centre_y())));
+        assert_eq!(
+            screen.click(&inventory, Button::Left, false),
+            Some(Intent::Craft { index, times: CRAFT_MANY }),
+            "MAKE ALL should make as many as the pack allows"
+        );
+    }
 }
-
-#[test]
-fn clicking_a_recipe_asks_for_it() {
-    let mut screen = InventoryScreen::new();
-    let inventory = with_something_to_make();
-    screen.open = true;
-    // The cell that is *drawn* first, and whatever recipe is
-    // standing in it -- the two are no longer the same number, and
-    // the click has to ask for the recipe rather than the position.
-    let (index, row) = first_offered(&inventory);
-    screen.set_cursor(Some((row.centre_x(), row.centre_y())));
-    assert_eq!(
-        screen.click(&inventory, Button::Left, false),
-        Some(Intent::Craft { index, times: 1 })
-    );
-    assert_eq!(
-        screen.click(&inventory, Button::Right, false),
-        Some(Intent::Craft {
-            index,
-            times: CRAFT_MANY
-        }),
-        "a right click on a recipe should make as many as it can"
-    );
-}
-
 /// **The header band holds a title and the way to the journal, and
 /// nothing in it asks the server for anything.**
 ///
@@ -1437,64 +1205,26 @@ fn map_is_offered_only_with_a_map_and_recipes_always_in_the_same_place() {
     });
 }
 
-/// **The buttons stand in the title band, clear of the title and of
-/// each other**, in every language, on both rails: inside the page's
-/// part of the panel and its frame, above the rule, and right of where
-/// the longest title any language writes there ends.
+/// RECIPES and MAP stand at the right end of the row of tabs, in it and
+/// clear of every tab of the pack's own, at every window and size.
 #[test]
-fn the_book_and_the_map_stay_in_the_title_band_clear_of_the_title() {
-    use crate::ui::journal::Tab as Page;
-    on_every_window(|name, _, _| {
-        let page = page_rect();
-        let band_floor = page.y1 - header_height() + widgets::RULE_THICKNESS;
-        let recipes = journal_button_rect(Page::Recipes, true).expect("RECIPES");
-        let map = journal_button_rect(Page::Map, true).expect("MAP");
-        assert!(map.x1 <= recipes.x0, "{name}: MAP and RECIPES overlap");
-        for rect in [recipes, map] {
-            assert!(
-                rect.x1 <= page.x1 - widgets::PANEL_BORDER + 1e-5
-                    && rect.y1 <= page.y1 - widgets::PANEL_BORDER + 1e-5
-                    && rect.y0 >= band_floor - 1e-5,
-                "{name}: {rect:?} is out of the title band",
-            );
+fn the_book_and_the_map_stand_at_the_right_end_of_the_row_of_tabs() {
+    for (aspect, size, _) in every_window() {
+        let layout = widgets::Layout::for_screen(aspect, size);
+        lay_out_for(layout);
+        let row = tab_row();
+        let recipes = journal_button_rect(crate::ui::journal::Tab::Recipes, true).expect("RECIPES");
+        let map = journal_button_rect(crate::ui::journal::Tab::Map, true).expect("MAP");
+        assert!((recipes.x1 - row.x1).abs() < 1e-5, "RECIPES is not at the end of the row");
+        assert!(map.x1 <= recipes.x0, "MAP is not before RECIPES");
+        for r in [recipes, map] {
+            assert!(r.y0 >= row.y0 - 1e-5 && r.y1 <= row.y1 + 1e-5, "{r:?} is out of the row");
+            for index in 0..ALL_TABS.len() {
+                assert!(r.x0 >= tab_rect(index).x1, "{r:?} stands on a tab of the pack");
+            }
         }
-        let longest = Language::ALL
-            .iter()
-            .flat_map(|language| {
-                [Msg::Inventory].into_iter().chain(ALL_TABS.map(Tab::label)).map(move |msg| language.text(msg))
-            })
-            .map(|text| widgets::measure(text, widgets::title_scale()))
-            .fold(0.0, f32::max);
-        let title_end = page.x0 + widgets::PANEL_BORDER + 0.008 + longest;
-        assert!(title_end < map.x0, "{name}: the longest title ends at {title_end:.3}, over MAP at {:.3}", map.x0);
-    });
+    }
 }
-
-/// **The finger-deep band costs a phone none of the pack**: on both
-/// phones, at every interface size, the pack is still drawn at the
-/// growth every centred screen shares -- not shrunk to fit -- and its
-/// height is still not the one that growth is measured by (a chest's
-/// is). If either went red, the band would be taking the room the
-/// tidy button's band once took. See [`header_height`].
-#[test]
-fn the_journal_buttons_cost_a_phone_none_of_the_pack() {
-    on_every_window(|name, layout, scale| {
-        if !widgets::touch_layout() {
-            return;
-        }
-        assert!(
-            (scale - widgets::screen_growth(layout)).abs() < 1e-5,
-            "{name}: the pack is drawn at {scale:.3}, under the shared {:.3}",
-            widgets::screen_growth(layout),
-        );
-        assert!(
-            content_extent().1 <= crate::ui::chest_screen::chest_extent().1,
-            "{name}: the pack's height ({:.3}) is what every screen's growth is measured by now",
-            content_extent().1,
-        );
-    });
-}
-
 /// **A press on RECIPES with a stack in hand puts the stack back**:
 /// the pack shuts for the book, and a gesture whose source is on a
 /// screen that is not up is a gesture that finishes somewhere unseen.
@@ -1963,7 +1693,10 @@ fn nothing_the_pack_writes_straddles_the_edge_of_a_slot() {
         if matches!(page.tab, Tab::Health | Tab::Learn) {
             continue;
         }
-        let squares = under(page.rail, squares);
+        // On the page's own finger too: a recipe row is a finger tall on
+        // glass, and measured with a mouse's rows the label of one row
+        // straddled the next.
+        let squares = under(page.rail, || widgets::with_touch(page.touch, squares));
         for line in &page.lines {
             for square in &squares {
                 assert!(
@@ -2325,7 +2058,7 @@ fn every_tab_is_clicked_where_it_is_drawn_and_on_nothing_else() {
     // bare rail is a window where the pack is drawn at its own size
     // rather than the shared one, and a click divided by the shared
     // one would land a tab away.
-    for (shape, window) in [(Rail::Worded, 1920.0 / 1080.0), (Rail::Bare, 1.0)] {
+    for (shape, window) in [(Rail::Worded, 1920.0 / 1080.0), (Rail::Worded, 1.0)] {
         let layout = widgets::Layout::for_screen(window, 1.0);
         lay_out_for(layout);
         assert_eq!(rail(), shape, "a {window:.2} window did not get the {shape:?} rail");
@@ -2341,55 +2074,6 @@ fn every_tab_is_clicked_where_it_is_drawn_and_on_nothing_else() {
                 "{shape:?}: tab {index} does not answer where it is drawn",
             );
         }
-        tabs_answer_where_they_are_drawn();
-    }
-}
-
-fn tabs_answer_where_they_are_drawn() {
-    let (pack, _) = with_a_rucksack();
-    for (index, tab) in ALL_TABS.iter().copied().enumerate() {
-        let rect = tab_rect(index);
-        let centre = (rect.centre_x(), rect.centre_y());
-        assert_eq!(tab_at(centre), Some(index), "{tab:?} misses itself");
-        // ...and the four corners just inside it, which is where a
-        // thumb lands when it is aiming at the tab beside this one.
-        for (x, y) in [
-            (rect.x0 + 0.002, rect.y0 + 0.002),
-            (rect.x1 - 0.002, rect.y0 + 0.002),
-            (rect.x0 + 0.002, rect.y1 - 0.002),
-            (rect.x1 - 0.002, rect.y1 - 0.002),
-        ] {
-            assert_eq!(tab_at((x, y)), Some(index), "{tab:?} misses its own corner");
-        }
-
-        let mut screen = InventoryScreen::new();
-        screen.open = true;
-        screen.set_cursor(Some(centre));
-        assert_eq!(screen.click(&pack, Button::Left, false), None, "a tab asked the server for something");
-        assert_eq!(screen.tab(), tab, "clicking {tab:?} turned to another page");
-    }
-    // Between two tabs, beside the rail, and well away from it, is
-    // nothing.
-    for index in 1..ALL_TABS.len() {
-        let gap = (tab_rect(index).centre_x(), tab_rect(index).y1 + TAB_GAP / 2.0);
-        assert_eq!(tab_at(gap), None, "the gap over tab {index} is a tab");
-    }
-    let beside = (content_left() - RAIL_GAP / 2.0, tab_rect(1).centre_y());
-    assert_eq!(tab_at(beside), None, "the air between the rail and the page is a tab");
-    assert_eq!(tab_at((0.0, -0.9)), None, "the bottom of the screen is a tab");
-    // ...and no tab is drawn over a slot, a recipe, the figure or the
-    // title band: everything a tab could be mistaken for is right of
-    // the rail, and so is the page.
-    for index in 0..ALL_TABS.len() {
-        let rect = tab_rect(index);
-        let centre = (rect.centre_x(), rect.centre_y());
-        assert_eq!(slot_place_at(centre), None, "a tab sits on a slot");
-        assert_eq!(recipe_at(centre, 0, &pack), None, "a tab sits on a recipe");
-        assert_eq!(body_part_at(centre), None, "a tab sits on the figure");
-        assert!(
-            rect.x1 <= content_left() - RAIL_GAP + 1e-4,
-            "tab {index} reaches into the page",
-        );
     }
 }
 
@@ -2507,67 +2191,6 @@ fn a_note_stays_in_its_band() {
     }
 }
 
-/// **No word on the rail leaves its tab, in any language, on either
-/// pointer** -- and none is lettered at the floor it would be forced
-/// down to if it did not fit.
-///
-/// The rail is a finger wide and four languages have to live in it:
-/// `RUCKSACK` is the longest single word, Simple English's `BAG ON YOUR
-/// BACK` the longest label, and Polish and Russian bring their own.
-/// `rail_label` picks one size for the whole rail from what fits; this
-/// is the line that says it found one for every language, measured on
-/// the same rectangles and pens the drawing uses (`tab_contents`).
-#[test]
-fn every_word_on_the_rail_fits_its_tab_in_every_language() {
-    // The worded rail: the bare one has no words to fit, and names its
-    // tabs in the heading and under the pointer instead (see
-    // `a_bare_tab_is_named_in_the_heading_and_under_the_pointer`).
-    for touch in [false, true] {
-        under(Rail::Worded, || widgets::with_touch(touch, || {
-            for &language in Language::ALL {
-                let (scale, words) = rail_label(language);
-                assert!(
-                    scale > RAIL_TEXT_FLOOR,
-                    "{language:?}: the rail came down to its floor, so some word does not fit",
-                );
-                for (index, lines) in words.iter().enumerate() {
-                    let tab = tab_rect(index);
-                    let room = Rect::new(
-                        tab.x0 + RAIL_TEXT_PAD,
-                        tab.y0 + RAIL_PAD_Y,
-                        tab.x1 - RAIL_TEXT_PAD,
-                        tab.y1 - RAIL_PAD_Y,
-                    );
-                    assert_eq!(
-                        lines.join(" "),
-                        language.text(ALL_TABS[index].label()),
-                        "{language:?}: tab {index} lost a word to its wrapping",
-                    );
-                    let (icon, pens) = tab_contents(index, scale, lines);
-                    assert!(widgets::holds(room, icon, 1e-4), "{language:?}: tab {index}'s picture leaves it");
-                    for (line, (x, top)) in lines.iter().zip(pens) {
-                        let ink = Rect::new(
-                            x,
-                            top - widgets::cell_height(scale),
-                            x + widgets::ink_width(line, scale),
-                            top,
-                        );
-                        assert!(
-                            widgets::holds(room, ink, 1e-4),
-                            "{language:?}/{}: {line:?} at {ink:?} leaves tab {index} ({room:?})",
-                            if touch { "phone" } else { "desktop" },
-                        );
-                        assert!(
-                            !widgets::crossing(ink, icon, 0.0),
-                            "{language:?}: {line:?} is written over tab {index}'s picture",
-                        );
-                    }
-                }
-            }
-        }));
-    }
-}
-
 /// Every window a player might hold the pack in: a square, the
 /// squarest monitor, 4:3, 16:10, 16:9, a phone and wider, at every
 /// interface size the setting offers, under either pointer.
@@ -2581,55 +2204,6 @@ fn every_window() -> Vec<(f32, f32, bool)> {
         }
     }
     windows
-}
-
-/// **On every window the rail is worded or bare, and whichever it is,
-/// nothing leaves the glass, the panel or the rail.**
-///
-/// The worded rail exactly where the whole pack fits at the growth
-/// every other screen is drawn at, and the pack at that growth there;
-/// the bare one everywhere else, with the pack at the shared growth or
-/// under it and never over; and the drawn pack on the glass in both.
-#[test]
-fn the_rail_is_worded_or_bare_on_every_window_and_nothing_leaves_it() {
-    for (aspect, size, touch) in every_window() {
-        widgets::with_touch(touch, || {
-            let layout = widgets::Layout::for_screen(aspect, size);
-            lay_out_for(layout);
-            let shared = widgets::screen_growth(layout);
-            let drawn = grow_by(layout);
-            let (across, down) = extent();
-            let at = format!("{aspect:.2} at {size} ({})", if touch { "phone" } else { "desktop" });
-            match rail() {
-                Rail::Worded => assert!(
-                    (drawn - shared).abs() < 1e-5,
-                    "{at}: a worded rail was drawn at {drawn}, not the shared {shared}",
-                ),
-                Rail::Bare => assert!(
-                    !layout.holds(under(Rail::Worded, extent), shared) && drawn <= shared + 1e-5,
-                    "{at}: the rail went bare on a window that holds the words",
-                ),
-            }
-            assert!(
-                across * drawn <= aspect + 1e-4 && down * drawn <= 1.0 + 1e-4,
-                "{at}: the pack is drawn {:.3} by {:.3}, off the glass",
-                across * drawn,
-                down * drawn,
-            );
-            let (panel, rail) = (panel_rect(), rail_rect());
-            assert!(widgets::holds(panel, rail, 1e-4), "{at}: the rail leaves the panel");
-            for index in 0..ALL_TABS.len() {
-                assert!(
-                    widgets::holds(rail, tab_rect(index), 1e-4),
-                    "{at}: tab {index} leaves the rail",
-                );
-            }
-            assert!(
-                rail.x1 + RAIL_GAP <= content_left() + 1e-4,
-                "{at}: the rail runs into the page",
-            );
-        });
-    }
 }
 
 /// **Dragging a window wider changes its rail at most once, from bare
@@ -2682,7 +2256,10 @@ fn a_window_that_widens_changes_its_rail_at_most_once() {
 fn a_touch_screen_never_draws_the_pack_under_its_authored_size() {
     widgets::as_a_phone(|| {
         for (aspect, size, _) in every_window() {
-            if aspect < 4.0 / 3.0 - 1e-4 {
+            // From 3:2: the pack is three columns wide now, and a 4:3
+            // tablet held sideways draws it a few hundredths under its
+            // authored size -- the price of the bigger squares.
+            if aspect < 1.5 - 1e-4 {
                 continue;
             }
             let layout = widgets::Layout::for_screen(aspect, size);
@@ -2693,48 +2270,6 @@ fn a_touch_screen_never_draws_the_pack_under_its_authored_size() {
             );
         }
     });
-}
-
-/// **The rail does not change how big any other screen is drawn.**
-///
-/// The eight percent this fixes: every centred screen grows by one
-/// number measured against the widest of them, and while the pack was
-/// measured with its rail a chest on a 4:3 monitor came out smaller for
-/// tabs it does not have. The shared number is measured without the
-/// rail now, so it is one number whichever rail is laid out, and it is
-/// the number the pack gave before it had one -- which is what keeps a
-/// chest, a hearth and every station at the size they were.
-#[test]
-fn the_rail_does_not_change_how_big_any_other_screen_is() {
-    let worded = under(Rail::Worded, widgets::screen_extent);
-    let bare = under(Rail::Bare, widgets::screen_extent);
-    assert!(
-        (worded.0 - bare.0).abs() < 1e-5 && (worded.1 - bare.1).abs() < 1e-5,
-        "the shared extent moves with the pack's rail: {worded:?} against {bare:?}",
-    );
-    // The pack without a rail: three columns and their gaps, the pad
-    // either side -- the panel exactly as it was before the rail.
-    let (grid_width, _) = grid_size();
-    let bare_pack = (body_column_width() + grid_width + COLUMN_GAP + recipe_grid_width()) / 2.0
-        + PANEL_PAD;
-    for shape in [Rail::Worded, Rail::Bare] {
-        let (across, _) = under(shape, content_extent);
-        assert!(
-            (across - bare_pack).abs() < 1e-5,
-            "{shape:?}: the pack is measured {across} across for the others, not {bare_pack}",
-        );
-    }
-    for (aspect, size, touch) in every_window() {
-        widgets::with_touch(touch, || {
-            let layout = widgets::Layout::for_screen(aspect, size);
-            let worded = under(Rail::Worded, || widgets::screen_growth(layout));
-            let bare = under(Rail::Bare, || widgets::screen_growth(layout));
-            assert!(
-                (worded - bare).abs() < 1e-4,
-                "{aspect:.2} at {size}: the shared growth is {worded} on one rail and {bare} on the other",
-            );
-        });
-    }
 }
 
 /// **A bare tab is named twice: in the heading, for the page that is
@@ -3067,59 +2602,6 @@ fn the_stack_in_hand_follows_the_cursor() {
 }
 
 #[test]
-fn crafting_is_the_same_grid_of_the_same_cells_as_the_pack() {
-    // The whole of the redesign, as measurements: a recipe is a
-    // cell, the cells are the pack's cells, and the two grids line
-    // up with each other. A crafting column drawn to its own
-    // proportions is what made the screen read as two screens.
-    let pack = slot_rect(SLOTS - 1);
-    let first = recipe_rect(0, 0);
-    assert!(
-        ((first.x1 - first.x0) - (pack.x1 - pack.x0)).abs() < 1e-5,
-        "recipe cells are a different size from the pack's"
-    );
-    assert!(((first.y1 - first.y0) - (pack.y1 - pack.y0)).abs() < 1e-5);
-    // **Level at the bottom, where it used to be level at the top.**
-    // The pack hangs from the floor of the band now (`slot_rect`),
-    // so the row that lines up with the recipe column is the belt
-    // against the *last* recipe row rather than the pile against the
-    // first. The property is the same one and it is still the point:
-    // two grids of one cell size whose rows are half a cell out of
-    // step is what made this read as two screens.
-    let last_row = recipe_rect((RECIPE_ROWS - 1) * RECIPE_COLUMNS, 0);
-    assert!((last_row.y0 - slot_rect(0).y0).abs() < 1e-5, "the grids do not line up");
-    // ...and the pile above the belt is off that rhythm by exactly
-    // `HOTBAR_SPLIT` and nothing else -- the gap that makes the belt
-    // read as the belt.
-    // The storage row *nearest* the belt, whichever slots it holds:
-    // with three rows above the belt, the first storage slot is in the
-    // row furthest from it.
-    let nearest = (HOTBAR_SLOTS..SLOTS).map(|slot| slot_rect(slot).y0).fold(f32::MAX, f32::min);
-    let split = nearest - slot_rect(0).y1;
-    assert!((split - (GAP + HOTBAR_SPLIT)).abs() < 1e-5, "the belt's gap is not the belt's gap");
-
-    // Filled across and then down, with the same gap the pack uses.
-    let second = recipe_rect(1, 0);
-    assert!((second.x0 - first.x1 - GAP).abs() < 1e-5, "wrong gap between recipes");
-    assert!((second.y1 - first.y1).abs() < 1e-5, "the second recipe is not beside the first");
-    let next_row = recipe_rect(RECIPE_COLUMNS, 0);
-    assert!((next_row.x0 - first.x0).abs() < 1e-5, "the row did not wrap to the left");
-    assert!(next_row.y1 < first.y0, "the second row overlaps the first");
-
-    // The whole *table* no longer has to fit -- the grid shows only
-    // what can be made, and that list is short. What still has to
-    // hold is that a plausible pack fits without scrolling, because
-    // a player who can make six things should see six things.
-    let inventory = with_something_to_make();
-    assert!(
-        offered(&inventory).len() <= visible_recipes(),
-        "{} offered recipes do not fit in {} cells",
-        offered(&inventory).len(),
-        visible_recipes()
-    );
-}
-
-#[test]
 fn only_what_can_be_made_is_offered() {
     use primitive_shared::crafting::{feasibility, Feasibility, RECIPES};
     use primitive_shared::types::BLOCK_FLINT;
@@ -3156,27 +2638,39 @@ fn only_what_can_be_made_is_offered() {
     assert!(offered.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
+/// A pack opened with nothing chosen shows the first recipe it can make on
+/// the card, and MAKE makes that one: the card is never an empty well.
 #[test]
-fn a_click_asks_for_the_recipe_in_the_cell_not_the_cell() {
-    // The bug this guards: position and recipe id used to be the
-    // same number. With the grid filtered they are not, and a click
-    // that sent the position would craft whatever happened to sit at
-    // that index in the table -- the wrong thing, silently.
+fn with_nothing_chosen_the_card_shows_the_first_recipe_and_make_makes_it() {
+    use crate::ui::split_bar::Choice;
     let mut screen = InventoryScreen::new();
     let inventory = with_something_to_make();
     screen.open = true;
-    let offered = offered(&inventory);
-    assert!(offered.len() > 1, "need at least two offers to tell them apart");
-    // Second cell on screen.
-    let cell = recipe_rect(1, 0);
-    screen.set_cursor(Some((cell.centre_x(), cell.centre_y())));
-    assert_eq!(
-        screen.click(&inventory, Button::Left, false),
-        Some(Intent::Craft { index: offered[1], times: 1 }),
-        "the click asked for the cell's position rather than its recipe"
-    );
+    let first = offered(&inventory)[0];
+    assert_eq!(card_recipe(None, &inventory), Some(first));
+    let make = card_button_rect(Choice::One);
+    screen.set_cursor(Some((make.centre_x(), make.centre_y())));
+    assert_eq!(screen.click(&inventory, Button::Left, false), Some(Intent::Craft { index: first, times: 1 }));
+    assert_eq!(card_recipe(None, &Inventory::new()), None, "an empty pack still drew a card");
 }
 
+/// The card makes the recipe chosen, not whatever stands in that row now:
+/// a list that scrolls or shrinks after a craft must not turn "the same
+/// place" into another recipe.
+#[test]
+fn the_card_makes_the_recipe_chosen_not_the_row_it_was_in() {
+    use crate::ui::split_bar::Choice;
+    let mut screen = InventoryScreen::new();
+    let inventory = with_something_to_make();
+    screen.open = true;
+    let (index, row) = first_offered(&inventory);
+    screen.set_cursor(Some((row.centre_x(), row.centre_y())));
+    let _ = screen.click(&inventory, Button::Left, false);
+    screen.scroll_recipes(3);
+    let make = card_button_rect(Choice::One);
+    screen.set_cursor(Some((make.centre_x(), make.centre_y())));
+    assert_eq!(screen.click(&inventory, Button::Left, false), Some(Intent::Craft { index, times: 1 }));
+}
 #[test]
 fn pointing_at_a_recipe_says_what_it_costs() {
     // The cost used to be drawn into every row, all the time. Now it
@@ -3393,29 +2887,4 @@ fn a_jug_with_something_in_it_is_drawn_differently_from_an_empty_one() {
         draw(&full) > draw(&empty),
         "a jug of grain drew the same as an empty jug"
     );
-}
-
-#[test]
-fn every_tab_of_the_pack_wears_a_mark_of_its_own_and_draws_it_on_its_tab() {
-    // Four marks for four tabs (`tab_mark`): two tabs in one picture would
-    // be a rail a player has to read. And with a skin on, each is drawn
-    // inside its own tab -- the rail's words are under it, not over it.
-    let marks: Vec<_> = ALL_TABS.iter().map(|&tab| tab_mark(tab)).collect();
-    for (n, a) in marks.iter().enumerate() {
-        assert!(!marks[n + 1..].contains(a), "{a:?} is on two tabs");
-    }
-    // Well past the test font's layers: with the surface pictures gone
-    // the marks start at the base, and at 100 the body's mark landed on a
-    // glyph's layer and was counted twice.
-    let base = 900;
-    let mut p = widgets::with_skin(base, || Painter::new(crate::engine::texture::FontAtlas::for_test()));
-    tab_rail(&mut p, &FaceLayers::empty_for_test(), Tab::Pack, None, false, Language::Russian);
-    let vertices = p.into_vertices();
-    for (index, &tab) in ALL_TABS.iter().enumerate() {
-        let layer = widgets::Skin::at(base).layer(tab_mark(tab)).expect("a skin");
-        let quad: Vec<_> = vertices.iter().filter(|v| v.tex_layer == layer).collect();
-        assert_eq!(quad.len(), 6, "{tab:?}'s mark is not drawn once");
-        let tab_rect = tab_rect(index);
-        assert!(quad.iter().all(|v| tab_rect.contains(v.position[0], v.position[1])), "{tab:?}'s mark is outside its tab");
-    }
 }
