@@ -1,5 +1,6 @@
 //! A meadow drawn as a meadow: the low blades that cover open turf between
-//! the tufts, as thick as the player's graphics step allows.
+//! the tufts, as thick as the world grows them (`Density`) and as far out as
+//! the player's graphics step draws them (`Reach`).
 //!
 //! ## What was wrong
 //!
@@ -26,7 +27,7 @@
 //!   random turn, drawn with the tufts in the cut-out pass. The world is
 //!   unchanged: nothing here can be mined, collided with, aimed at or sent.
 //!   What it costs is triangles and fill, so it is a graphics step
-//!   (`Density`) with a ring round the player it is drawn in.
+//!   (`Reach`) with a ring round the player it is drawn in.
 //!
 //! ## Where it grows thick
 //!
@@ -51,8 +52,8 @@
 //!
 //! ## Where it stops
 //!
-//! The mesher lays blades in chunks within `Density::mesh_line`; **the
-//! vertex shader sinks them into the ground** toward `Density::fade_line`,
+//! The mesher lays blades in chunks within `Reach::mesh_line`; **the
+//! vertex shader sinks them into the ground** toward `Reach::fade_line`,
 //! measured from the eye, so the edge of the lawn is grass getting shorter
 //! rather than a ring where it ends. Every chunk the fade can reach is
 //! inside the mesh line whichever corner of its chunk the player stands in
@@ -63,61 +64,67 @@ use primitive_shared::types::{self, BlockId};
 use crate::engine::mesh::{cell_hash, pack_light, Vertex};
 use crate::engine::sway::{reach_bits, COVER_BIT};
 
-/// How thick the turf's own blades are drawn. A graphics step: see
-/// `settings::Graphics`.
+/// How thick the turf's own blades grow: **the world's, not the player's**
+/// since it was chosen on the new-world form (`primitive_shared::meadow`).
+/// Re-exported here because every caller of the mesher already says
+/// `meadow::Density`.
+pub use primitive_shared::meadow::Density;
+
+/// How far from the eye the turf's blades are drawn: the graphics half of
+/// what used to be one step (`settings::Graphics::grass_reach`).
+///
+/// **Its own enum rather than a number of blocks**, because the three lines
+/// are the three a density step used to carry, and the costs measured
+/// beside `Density::clumps` were taken at exactly those lines. The aliases
+/// are the old step's names: a settings file written before the split says
+/// `grass_density = "off"` on a phone, and that phone must go on drawing no
+/// blades -- read as anything else it would be paying for a meadow nobody
+/// asked it to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Density {
-    /// The tufts alone, as the game drew grass before.
+pub enum Reach {
+    /// No blades at all, whatever the world grows: the tufts alone.
     Off,
-    Sparse,
+    #[serde(alias = "sparse")]
+    Near,
     #[default]
-    Thick,
-    Lush,
+    #[serde(alias = "thick")]
+    Middle,
+    #[serde(alias = "lush")]
+    Far,
 }
 
-impl Density {
-    pub const ALL: [Density; 4] = [Density::Off, Density::Sparse, Density::Thick, Density::Lush];
+impl Reach {
+    pub const ALL: [Reach; 4] = [Reach::Off, Reach::Near, Reach::Middle, Reach::Far];
 
     /// One step along, held at both ends.
-    pub fn step(self, delta: i32) -> Density {
-        let at = Self::ALL.iter().position(|d| *d == self).unwrap_or(2) as i32;
+    pub fn step(self, delta: i32) -> Reach {
+        let at = Self::ALL.iter().position(|r| *r == self).unwrap_or(2) as i32;
         Self::ALL[(at + delta).clamp(0, Self::ALL.len() as i32 - 1) as usize]
-    }
-
-    /// How many blade clumps an open cell of turf holds, on average.
-    ///
-    /// **Measured, not guessed** (`CHANGELOG.md`, "Луг стал лугом"): on a
-    /// GTX 1050 Ti at 1920x1080, world `night`, the cut-out pass is 1.25 ms
-    /// with the blades off, 1.44 sparse, 1.69 thick and 1.96 lush -- the
-    /// cost grows faster than the triangles, because what is paid for is
-    /// the alpha-cut pixels near the eye. `Sparse` is a lawn with the ground
-    /// showing through it, `Thick` a hayfield, `Lush` a meadow nobody has
-    /// grazed.
-    pub fn clumps(self) -> f32 {
-        match self {
-            Density::Off => 0.0,
-            Density::Sparse => 1.0,
-            Density::Thick => 2.2,
-            Density::Lush => 3.5,
-        }
     }
 
     /// How far from the eye, in blocks, the blades have sunk into the
     /// ground. Nought is none drawn.
     pub fn fade_line(self) -> f32 {
         match self {
-            Density::Off => 0.0,
-            Density::Sparse => 24.0,
-            Density::Thick => 36.0,
-            Density::Lush => 52.0,
+            Reach::Off => 0.0,
+            Reach::Near => 24.0,
+            Reach::Middle => 36.0,
+            Reach::Far => 52.0,
         }
+    }
+
+    /// The reach the one step drew `density` at before the two were split,
+    /// so a photograph a repro took then is the same picture now.
+    #[cfg(test)]
+    pub fn as_drawn_before(density: Density) -> Reach {
+        Reach::ALL[Density::ALL.iter().position(|d| *d == density).unwrap_or(2)]
     }
 
     /// How far out, in chunks from the player's, a chunk is meshed with its
     /// blades. See `meshes_blades_at`.
     pub fn mesh_line(self) -> f32 {
-        if self == Density::Off {
+        if self == Reach::Off {
             return 0.0;
         }
         // A point at the fade line can be in a chunk this far from the
@@ -134,8 +141,8 @@ const HYSTERESIS: f32 = 0.5;
 
 /// Whether a chunk `distance_chunks` from the player's is meshed with the
 /// turf's blades, given whether it was last time.
-pub fn meshes_blades_at(distance_chunks: f32, density: Density, current: bool) -> bool {
-    let line = density.mesh_line();
+pub fn meshes_blades_at(distance_chunks: f32, reach: Reach, current: bool) -> bool {
+    let line = reach.mesh_line();
     if line <= 0.0 {
         return false;
     }

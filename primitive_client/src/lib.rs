@@ -1609,6 +1609,9 @@ fn run(
                                 // ...and how often its ground moves, which
                                 // is a setting of the world rather than a
                                 // part of its ground (`Worlds::set_ground_events`).
+                                if let Err(e) = worlds.set_grass(index, menu.world_grass) {
+                                    eprintln!("could not record the new world's meadow: {e}");
+                                }
                                 if let Err(e) = worlds.set_ground_events(index, menu.world_events) {
                                     eprintln!("could not write the world's ground setting: {e}");
                                 }
@@ -2397,6 +2400,10 @@ fn run(
                                     // world's climate until something
                                     // happened to dirty it.
                                     mesher.set_world(worldgen.clone());
+                                    // ...and how thick its meadow grows,
+                                    // which is the world's and not the
+                                    // player's (`Mesher::set_meadow`).
+                                    mesher.set_meadow(meadow_override().unwrap_or(welcome.grass));
                                     // ...and the sky over it is this seed's
                                     // (`engine::stars`), or every world
                                     // would share the first one's stars.
@@ -4845,7 +4852,7 @@ fn frame_params(
             [f64::from(render_origin.x), f64::from(render_origin.y), f64::from(render_origin.z)],
             f64::from(sky.elapsed()),
         ),
-        blade_line: settings.grass_density.fade_line(),
+        blade_line: settings.grass_reach.fade_line(),
         // Flat here, and set by the one caller that knows the planet
         // (`engine::curvature`): the menu's backdrop has no world to be round.
         curvature: 0.0,
@@ -7431,8 +7438,13 @@ fn mark_urgent(
 /// against this and queues the ones that differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Vegetation {
-    /// The player's grass step (`ClientSettings::grass_density`).
+    /// How thick the world's meadow grows (`Welcome::grass`), chosen when
+    /// the world was made.
     pub blades: crate::engine::meadow::Density,
+    /// How far out the player draws it (`ClientSettings::grass_reach`).
+    /// Both halves in the key, because either one changed rebuilds the
+    /// chunks inside the line and nothing else.
+    pub reach: crate::engine::meadow::Reach,
     /// The season the flowers are drawn in, or `None` for every flower in
     /// flower -- the tools' and the tests' world.
     pub season: Option<primitive_shared::season::Season>,
@@ -7442,7 +7454,8 @@ impl Vegetation {
     /// No blades and every flower out: the world as the mesher drew it
     /// before either existed.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) const NONE: Vegetation = Vegetation { blades: crate::engine::meadow::Density::Off, season: None };
+    pub(crate) const NONE: Vegetation =
+        Vegetation { blades: crate::engine::meadow::Density::Off, reach: crate::engine::meadow::Reach::Off, season: None };
 }
 
 /// What the detail scan was last run for (`frame::streaming::mesh`): the
@@ -7477,17 +7490,38 @@ struct Detail {
     season: Option<primitive_shared::season::Season>,
 }
 
-/// What blades a chunk `distance` away is given at the player's step `wanted`,
-/// knowing what it was built with. See `meadow::meshes_blades_at`.
-fn blades_at(
-    distance: f32,
-    wanted: crate::engine::meadow::Density,
-    built: crate::engine::meadow::Density,
-) -> crate::engine::meadow::Density {
+/// `PRIMITIVE_MEADOW=off|sparse|thick|lush`: the world's meadow, overridden.
+///
+/// **A hook rather than a world made four times**, for the reason every
+/// switch in `CLAUDE.md` is one: the cost of each thickness was measured by
+/// running one binary once a step, and since the thickness became the
+/// world's (`Welcome::grass`) the only other way to change it is the
+/// new-world form -- which a phone cannot be made to tap.
+fn meadow_override() -> Option<crate::engine::meadow::Density> {
+    use crate::engine::meadow::Density;
+    let raw = std::env::var("PRIMITIVE_MEADOW").ok()?;
+    let density = match raw.trim() {
+        "off" | "0" => Density::Off,
+        "sparse" | "1" => Density::Sparse,
+        "thick" | "2" => Density::Thick,
+        "lush" | "3" => Density::Lush,
+        other => {
+            eprintln!("PRIMITIVE_MEADOW={other} is none of off, sparse, thick, lush; ignored");
+            return None;
+        }
+    };
+    println!("[opt] meadow={density:?} (PRIMITIVE_MEADOW), whatever the world says");
+    Some(density)
+}
+
+/// What blades a chunk `distance` away is given at the world's density and
+/// the player's reach, knowing what it was built with. See
+/// `meadow::meshes_blades_at`.
+fn blades_at(distance: f32, wanted: Vegetation, built: crate::engine::meadow::Density) -> crate::engine::meadow::Density {
     // "Currently in" means "built with blades of any step": a step changed
     // under a chunk inside the line keeps it inside while its mesh catches up.
-    if crate::engine::meadow::meshes_blades_at(distance, wanted, built != crate::engine::meadow::Density::Off) {
-        wanted
+    if crate::engine::meadow::meshes_blades_at(distance, wanted.reach, built != crate::engine::meadow::Density::Off) {
+        wanted.blades
     } else {
         crate::engine::meadow::Density::Off
     }
@@ -7588,7 +7622,7 @@ fn restripe_detail_levels(
         // full detail: a coarse chunk draws neither, whichever side of the
         // line it is.
         let vegetation_moved = built.level == 0
-            && (blades_at(distance, vegetation.blades, built.blades) != built.blades
+            && (blades_at(distance, vegetation, built.blades) != built.blades
                 || built.season != vegetation.season);
         if moved || relief_moved || leaves_moved || vegetation_moved || (quality_changed && built.level > 0) {
             changed.push((pos, distance));
@@ -7725,7 +7759,7 @@ fn dispatch_meshing(
         let blades = if level == 0 {
             blades_at(
                 chunk_distance(pos, player_chunk),
-                vegetation.blades,
+                vegetation,
                 chunk_lod.get(&pos).map_or(crate::engine::meadow::Density::Off, |built| built.blades),
             )
         } else {

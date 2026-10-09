@@ -17,6 +17,7 @@
 //! | `lightning`  | what a bolt is drawn to, and what it does where it lands |
 //! | `drought`    | the dry summer: when it comes, where it bites, what it does to fire, field and herd |
 //! | `upheaval`   | the ground moving on its own: slides, sagging roofs, quakes |
+//! | `meadow`     | how thick a world's meadow grows, chosen when it is made |
 //! | `showcase`   | the test world: a flat field with one of everything on it |
 
 pub mod worldgen;
@@ -33,4 +34,5 @@ pub mod moon;
 pub mod lightning;
 pub mod drought;
 pub mod upheaval;
+pub mod meadow;
 pub mod showcase;

@@ -218,8 +218,8 @@ fn the_blades_are_meshed_everywhere_they_can_still_be_seen() {
     // The eye anywhere in its chunk, a point on the fade line in any
     // direction: the chunk that point is in must be meshed with blades,
     // coming in fresh (the stricter side of the margin).
-    for density in [Density::Sparse, Density::Thick, Density::Lush] {
-        let line = density.fade_line();
+    for reach in [Reach::Near, Reach::Middle, Reach::Far] {
+        let line = reach.fade_line();
         for eye in [(0.1, 0.1), (15.9, 15.9), (8.0, 8.0), (0.1, 15.9)] {
             for step in 0..64 {
                 let angle = step as f32 / 64.0 * std::f32::consts::TAU;
@@ -227,11 +227,11 @@ fn the_blades_are_meshed_everywhere_they_can_still_be_seen() {
                 let chunk = ((point.0 / 16.0).floor(), (point.1 / 16.0).floor());
                 let distance = (chunk.0 * chunk.0 + chunk.1 * chunk.1).sqrt();
                 assert!(
-                    meshes_blades_at(distance, density, false),
-                    "{density:?}: a point on the fade line in a chunk {distance} away is not meshed"
+                    meshes_blades_at(distance, reach, false),
+                    "{reach:?}: a point on the fade line in a chunk {distance} away is not meshed"
                 );
             }
         }
     }
-    assert!(!meshes_blades_at(0.0, Density::Off, true));
+    assert!(!meshes_blades_at(0.0, Reach::Off, true));
 }

@@ -1213,9 +1213,14 @@ pub enum Msg {
     PresetMedium,
     PresetHigh,
     PresetUltra,
-    /// The meadow's thickness and its three steps past OFF. See
-    /// `engine::meadow::Density`.
+    /// The meadow's thickness and its three steps past OFF, on the
+    /// new-world form. See `primitive_shared::meadow::Density`.
     GrassDensity,
+    /// How far out the meadow is drawn, on the graphics page. See
+    /// `engine::meadow::Reach`.
+    GrassReach,
+    /// The line under the new-world form for the meadow's row.
+    GrassDensityHelp,
     GrassSparse,
     GrassThick,
     GrassLush,
@@ -2346,6 +2351,8 @@ pub const STRINGS: &[Line] = &[
     // player is choosing is how the grass looks, and the step's numbers are
     // `meadow::Density::clumps`'s business.
     Line { msg: Msg::GrassDensity, en: "GRASS DENSITY", simple: "HOW THICK THE GRASS IS", ru: "ГУСТОТА ТРАВЫ", pl: "GĘSTOŚĆ TRAWY" },
+    Line { msg: Msg::GrassReach, en: "GRASS DISTANCE", simple: "HOW FAR GRASS SHOWS", ru: "ДАЛЬНОСТЬ ТРАВЫ", pl: "ZASIĘG TRAWY" },
+    Line { msg: Msg::GrassDensityHelp, en: "how thick the meadow grows; fixed with the world, how far it is drawn is in graphics", simple: "how much grass grows here; you cannot change it later", ru: "какой густоты луга в этом мире; задаётся раз, дальность травы -- в графике", pl: "jak gęsto rośnie łąka; ustalane raz, zasięg trawy jest w grafice" },
     Line { msg: Msg::GrassSparse,  en: "SPARSE", simple: "THIN",      ru: "РЕДКАЯ",  pl: "RZADKA" },
     Line { msg: Msg::GrassThick,   en: "THICK",  simple: "THICK",     ru: "ГУСТАЯ",  pl: "GĘSTA" },
     Line { msg: Msg::GrassLush,    en: "LUSH",   simple: "VERY THICK", ru: "ПЫШНАЯ", pl: "BUJNA" },

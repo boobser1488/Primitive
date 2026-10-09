@@ -194,7 +194,7 @@ fn every_step_is_a_different_picture_from_the_one_beside_it() {
         assert!(cheap.sky_scale >= dear.sky_scale, "{:?} draws a finer sky than {:?}", pair[0], pair[1]);
         assert!(cheap.detail_distance <= dear.detail_distance, "{:?} draws tufts further than {:?}", pair[0], pair[1]);
         assert!(
-            cheap.grass_density.clumps() <= dear.grass_density.clumps(),
+            cheap.grass_reach.fade_line() <= dear.grass_reach.fade_line(),
             "{:?} draws a thicker meadow than {:?}",
             pair[0],
             pair[1]

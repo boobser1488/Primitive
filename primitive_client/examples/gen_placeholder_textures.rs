@@ -4120,7 +4120,10 @@ fn generate_toadstool() -> RgbaImage {
     const STALK_DARK: [u8; 3] = [192, 184, 166];
 
     let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
-    for y in 9..15i32 {
+    // **Down to the bottom row** ("гриб левитирует"): the stalk ended a
+    // texel short of it, and a cross is drawn from the floor of its cell, so
+    // every toadstool stood a sixteenth over the ground it grew from.
+    for y in 9..16i32 {
         put_opaque(&mut img, 7, y, STALK);
         put_opaque(&mut img, 8, y, STALK_DARK);
     }

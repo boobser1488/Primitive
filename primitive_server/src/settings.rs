@@ -72,6 +72,12 @@ pub struct ServerSettings {
     /// is `rare`, the owner's default.
     #[serde(default)]
     pub ground_events: primitive_shared::upheaval::Frequency,
+    /// How thick the world's meadow grows (`primitive_shared::meadow`).
+    /// Nothing on the server reads it: it is sent in `Welcome`, so every
+    /// client draws the same meadow over the same world. A file without it
+    /// is `thick`, which is what a desktop drew before it was a world's.
+    #[serde(default)]
+    pub grass_density: primitive_shared::meadow::Density,
     /// Hard cap on simultaneous players. Beyond this, new connections are
     /// answered with `Rejected(ServerFull)` instead of being silently
     /// dropped, so the client can say something useful.
@@ -314,6 +320,7 @@ impl Default for ServerSettings {
             world_planet: primitive_shared::worldgen::PlanetSize::default(),
             world_landing: None,
             ground_events: primitive_shared::upheaval::Frequency::Rare,
+            grass_density: primitive_shared::meadow::Density::Thick,
             max_players: 256,
 
             tick_rate_hz: 20.0,
@@ -434,6 +441,7 @@ const KEY_NOTES: &[(&str, &str)] = &[
     ("world_planet", "Размер планеты, если world_scale = Planet."),
     ("world_landing", "Где на планете появляются новые игроки, [x, z]; без строки -- выбирается само."),
     ("ground_events", "Как часто случаются оползни и провалы (Never, Rare, ...)."),
+    ("grass_density", "Густота травы мира: off, sparse, thick, lush. Видят все игроки; дальность -- в их графике."),
     ("max_players", "Сколько игроков может быть на сервере одновременно."),
     ("tick_rate_hz", "Тактов мира в секунду. 20 -- как задумано; больше -- дороже, меньше -- рывками."),
     ("interest_radius_blocks", "Дальше этого (в блоках) другие игроки и звери не присылаются."),

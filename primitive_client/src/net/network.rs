@@ -55,6 +55,8 @@ pub struct WelcomeInfo {
     /// Where the world is cut from its planet, as the server found it.
     /// See `ServerMessage::Welcome::origin`.
     pub origin: Option<primitive_shared::worldgen::WorldOrigin>,
+    /// How thick the world's meadow grows. See `ServerMessage::Welcome::grass`.
+    pub grass: primitive_shared::meadow::Density,
 }
 
 pub struct NetworkHandle {
@@ -358,6 +360,7 @@ pub async fn connect(
             planet,
             landing,
             origin,
+            grass,
         } => {
             if protocol_version != PROTOCOL_VERSION {
                 return Err(ConnectError::Failed(format!(
@@ -380,6 +383,7 @@ pub async fn connect(
                 planet,
                 landing,
                 origin,
+                grass,
             }
         }
         _ => unreachable!("the loop above breaks only on Welcome"),

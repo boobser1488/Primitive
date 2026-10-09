@@ -150,6 +150,29 @@ fn digging_out_the_floor_under_a_thing_set_down_drops_the_thing() {
     assert_eq!(on_the_ground(&ctx), [(BLOCK_COPPER_KNIFE, 1)], "the knife went with the floor");
 }
 
+/// **"Кровать и другие модели можно заставить левитировать."** A table on
+/// a stone floor, and the floor dug out from under it: the table comes down
+/// with the floor, as a plant does, rather than standing on air.
+#[test]
+fn digging_out_the_floor_under_a_table_brings_the_table_down() {
+    let (ctx, _handle, _rx) = a_hunter();
+    a_floor(&ctx);
+    let table = primitive_shared::types::BLOCK_TABLE;
+    assert!(ctx.world.set_block(SPOT.0, SPOT.1, SPOT.2, table));
+
+    // A bite off the floor's top is still a floor: the table stays, drawn on
+    // the bite (`geometry::standing_rest`).
+    let bitten = primitive_shared::dig::lowered(BLOCK_STONE, 3);
+    assert!(ctx.world.set_block(SPOT.0, SPOT.1 - 1, SPOT.2, bitten));
+    collapse_unsupported(&ctx, SPOT.0, SPOT.1 - 1, SPOT.2);
+    assert_eq!(ctx.world.cached_block(SPOT.0, SPOT.1, SPOT.2), Some(table), "a bite off the floor took the table");
+
+    assert!(ctx.world.set_block(SPOT.0, SPOT.1 - 1, SPOT.2, BLOCK_AIR));
+    collapse_unsupported(&ctx, SPOT.0, SPOT.1 - 1, SPOT.2);
+    assert_eq!(ctx.world.cached_block(SPOT.0, SPOT.1, SPOT.2), Some(BLOCK_AIR), "the table stands on air");
+    assert!(!on_the_ground(&ctx).is_empty(), "the table went and dropped nothing");
+}
+
 #[test]
 fn a_thing_set_down_that_rots_to_nothing_leaves_its_cell_empty() {
     // The rot clock is the one hand that can empty a store, and every

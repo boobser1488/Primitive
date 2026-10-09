@@ -38,7 +38,7 @@ fn owners_settings() -> ClientSettings {
     let mut settings = super::view_distance_repro::players_settings();
     settings.fov_degrees = 95.0;
     settings.anisotropy = 16;
-    settings.grass_density = Density::default();
+    settings.grass_reach = crate::engine::meadow::Reach::default();
     settings.sanitize();
     settings
 }
@@ -175,7 +175,7 @@ fn what_the_seams_and_the_brows_look_like() {
     let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
 
     let chunks = handmade();
-    let world = meshes(&textures, &WorldGen::new(0), &chunks, settings.grass_density);
+    let world = meshes(&textures, &WorldGen::new(0), &chunks, Density::default());
     let eye = |x: f64, ground: f64, z: f64| DVec3::new(x, ground + 1.0 + 1.62, z);
     for (seat, from, to) in [
         // The flat meadow, looking along its rows and across them.
@@ -230,7 +230,7 @@ fn what_the_seams_and_the_brows_look_like() {
         let (cx, cz) = (sx.div_euclid(16), sz.div_euclid(16));
         let chunks: Vec<Chunk> =
             (-3..=3).flat_map(|dz| (-3..=3).map(move |dx| ChunkPos::new(cx + dx, cz + dz))).map(|p| generator.generate_chunk(p)).collect();
-        let world = meshes(&textures, &generator, &chunks, settings.grass_density);
+        let world = meshes(&textures, &generator, &chunks, Density::default());
         let ground = ground_at(&chunks, sx, sz).unwrap_or(64) as f64;
         let from = eye(sx as f64 + 0.5, ground, sz as f64 + 0.5);
         for (look, (dx, dz)) in [("n", (0.0, -1.0)), ("e", (1.0, 0.0)), ("s", (0.0, 1.0)), ("w", (-1.0, 0.0))] {

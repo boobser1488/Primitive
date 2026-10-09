@@ -118,7 +118,7 @@ fn what_part_blocks_snow_and_water_look_like() {
     let textures = TextureManager::load(device, queue, assets, 16).expect("textures load");
     let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
     let mut settings = ClientSettings { fov_degrees: 70.0, anisotropy: 16, ..ClientSettings::default() };
-    settings.grass_density = Density::Thick;
+    settings.grass_reach = crate::engine::meadow::Reach::Middle;
     settings.sanitize();
     let draw = |meshes: &[(ChunkPos, MeshBuffers)], eye: Vec3, yaw: f32, pitch: f32, water: Option<WaterTint>| {
         let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
