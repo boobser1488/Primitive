@@ -1784,7 +1784,10 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // and the version line all centred on the column's middle instead
     // of on zero. Same count and same colours: over the bare backdrop
     // the screen still wears the one flat scrim.
-    ("main", 552, 5211202709815662655, 15841197760314122907),
+    // The colour hash alone moved on all three when the menus left the
+    // dark material for stone and clay (`ui::style`, "Three variants"):
+    // the same count and every position untouched.
+    ("main", 552, 5211202709815662655, 14536074768876182235),
     // Five rows since the extensions screen got a way in, and a
     // key to the gauges under the title since a player asked what
     // the bar under the temperature was. See `Menu::gauge_legend`.
@@ -1805,7 +1808,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and one row fewer: health left the HUD for the body page, so
     // the key to the HUD's meters no longer names it -- a mark and a
     // line of text, 108 vertices, and every row under it one up.
-    ("paused", 1044, 4294346537447839397, 4209642725467605623),
+    ("paused", 1044, 4294346537447839397, 11600326404854384631),
     // Shape only: the three buttons and BACK stand on columns cut from
     // the panel (see `columns`) instead of widths of their own.
     // 744 since the list grew up: RENAME and COPY fill the two
@@ -1814,7 +1817,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // a seed and an age, the panel is as tall as the worlds in it
     // (rule 2 in `widgets`) with the title following it down, and an
     // unchosen world's name is written in the bright ink.
-    ("worlds", 744, 9474174097369742639, 12399996314466520663),
+    ("worlds", 744, 9474174097369742639, 18102606594610950391),
     // Two placeholders where there were none, and the seed row no
     // longer writing its fallback into the field as if it were a
     // value: the vertex count is the writing that is now there and
@@ -1854,21 +1857,21 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // the same terms: the type's stepper a half row, a heading and a
     // stepper of the meadow the other half. 2154: one stepper and one
     // label more.
-    ("world_form", 2154, 5457004421955469942, 16092728362863208635),
+    ("world_form", 2154, 5457004421955469942, 17690464424148091707),
     // The rename form: the new-world form with four rows taken out,
     // laid out by the same `FormRows` so its box dodges a phone's
     // keyboard the same way. New, so there is nothing for it to
     // have moved from.
     // A second row, the world's commands switch, under its name.
-    ("rename_world", 942, 2708868994171130719, 4979739738148562751),
+    ("rename_world", 942, 2708868994171130719, 6387304359638197391),
     // Shape only, as the world list.
-    ("servers", 726, 3716843901705347057, 12222862724755283607),
+    ("servers", 726, 3716843901705347057, 16306969820110598487),
     // Shape only: SAVE and CANCEL on the panel's two halves.
     // A third row, on purpose: the server's own password, drawn as
     // stars (see `Menu::build_form`). The panel grew downwards by one
     // pitch and the title went up to make room; nothing else on the
     // screen changed shape.
-    ("server_form", 1230, 4295255603188020245, 16413588977031481227),
+    ("server_form", 1230, 4295255603188020245, 1649277827983365851),
     // Twenty rows since the detail-distance row was added (see
     // `Setting::LodDistance`), and once again the only thing that
     // moved is the scrollbar thumb: the same vertex count, because
@@ -1972,7 +1975,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // page's ninth: this fingerprint is the GAME page, which the row is
     // not on, so not one number here moved -- checked with
     // `print_goldens` rather than assumed.
-    ("settings", 2652, 913790614277697271, 52442500788264735),
+    ("settings", 2652, 913790614277697271, 3175384800671824415),
     // More actions to bind than when this was taken, so more rows.
     // The last of them is GIVE (`keybinds::Action::Give`), which is
     // ninety more vertices -- a row's well, its word and its key --
@@ -2002,18 +2005,18 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // Both at once, LOOK AROUND and the two chat keys: twenty-two rows.
     // One row fewer in its places: TOGGLE FOG went with the fog's
     // setting, and every row under it moved up one.
-    ("controls", 1884, 5459784828742122358, 15690376298886616519),
+    ("controls", 1884, 5459784828742122358, 16134342861953066455),
     // Shape only: BACK is the middle third of the panel (`columns`).
-    ("credits", 648, 16190351403520522078, 6384021605715585251),
+    ("credits", 648, 16190351403520522078, 17612063994743587267),
     // Shape only, as the credits.
-    ("extensions", 378, 10804147285688997127, 6591037710668620099),
+    ("extensions", 378, 10804147285688997127, 4978715675864065043),
     // Colour only, here and on `failed`: `widgets::ink::danger()` is a
     // coral now, because the old red measured 1.7:1 on a menu panel.
-    ("confirm", 450, 9184632828895522294, 8920609385075100635),
+    ("confirm", 450, 9184632828895522294, 13988300594944725275),
     // ...and a tip under CANCEL (`ui::tips`), the load's one line of
     // advice.
-    ("connecting", 1926, 17927761691726161092, 11826065486339571931),
-    ("failed", 324, 4127804580090476399, 1292434957536426927),
+    ("connecting", 1926, 17927761691726161092, 8143976040652389531),
+    ("failed", 324, 4127804580090476399, 11168383270111985135),
     ];
 
     for (name, screen) in golden_screens() {
@@ -2501,6 +2504,45 @@ fn renaming_opens_a_form_that_can_be_typed_into_and_left() {
     // back to the list rather than to the main menu.
     menu.key(Key::Escape);
     assert_eq!(menu.screen, Screen::Worlds);
+}
+
+#[test]
+fn the_first_launch_asks_for_a_name_and_cannot_be_got_past_without_one() {
+    let mut menu = Menu::new(ServerList::default());
+    menu.begin_choosing_name();
+    assert_eq!(menu.screen, Screen::ChoosingName);
+    assert!(menu.accepts_text(), "the name box refuses letters");
+    // Neither Escape nor Enter on an empty box is a way past it: "skip"
+    // would be the `player` the screen exists to replace.
+    assert_eq!(menu.key(Key::Escape), None);
+    assert_eq!(menu.key(Key::Enter), None);
+    assert_eq!(menu.screen, Screen::ChoosingName);
+    build(&mut menu);
+    assert!(hot_rect(&menu, &Action::CommitName).is_none(), "an empty name can be pressed");
+    for c in "Ада".chars() {
+        menu.type_char(c);
+    }
+    build(&mut menu);
+    assert!(hot_rect(&menu, &Action::CommitName).is_some(), "a typed name cannot be kept");
+    assert_eq!(menu.key(Key::Enter), Some(Action::CommitName));
+    assert_eq!(menu.screen, Screen::Main);
+}
+
+#[test]
+fn the_name_screen_is_typed_into_on_a_phone_through_the_box_it_draws() {
+    let fixture = Fixture::new();
+    let layout = widgets::Layout::touch_for_screen(PHONE, 1.5);
+    let mut menu = Menu::new(ServerList::default());
+    menu.begin_choosing_name();
+    menu.type_char('A');
+    let _ = menu.build(&MenuContext { layout, ..fixture.ctx() });
+    for wanted in [Action::Focus(Field::Name), Action::CommitName] {
+        let rect = hot_rect(&menu, &wanted).unwrap_or_else(|| panic!("{wanted:?} is not pressable"));
+        // The finger floor, and pressed where it is drawn.
+        assert!(rect.height() >= layout.finger() - 1e-4, "{wanted:?} is {} tall", rect.height());
+        menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        assert_eq!(menu.hovered().cloned(), Some(wanted));
+    }
 }
 
 #[test]

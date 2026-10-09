@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn the_world_constant_is_the_material_the_sheet_ships() {
+    // `widgets::WORLD` stands in for the sheet where a colour is needed
+    // as a constant; a sheet moved to another material without it is a
+    // belt of one material under screens of another.
+    let shipped = Style::parse(DEFAULT_SHEET).expect("the sheet").material(Surface::World).theme();
+    assert_eq!(shipped.panel, crate::ui::widgets::WORLD.panel);
+    assert_eq!(shipped.well, crate::ui::widgets::WELL);
+    assert_eq!(shipped.tray, crate::ui::widgets::TRAY);
+}
+
+#[test]
+fn every_screen_but_a_page_to_read_is_drawn_in_one_material() {
+    // The owner's ask was one interface, not a menu in one material, the
+    // pack in another and the settings in a third.
+    let sheet = Style::parse(DEFAULT_SHEET).expect("the sheet");
+    for surface in [Surface::Menu, Surface::Bag, Surface::System] {
+        assert_eq!(sheet.material(surface), sheet.material(Surface::World), "{surface:?}");
+    }
+}
+
+#[test]
 fn the_built_in_sheet_parses_and_names_every_role() {
     let sheet = Style::parse(DEFAULT_SHEET).expect("parses");
     assert!(sheet.size(Text::Title) > sheet.size(Text::Body), "a title is bigger than body text");
@@ -114,7 +135,7 @@ fn every_surface_writes_in_the_sheets_inks() {
 #[test]
 fn every_material_carries_its_writing_at_body_contrast() {
     use crate::ui::widgets::contrast;
-    for material in [Material::Stone, Material::Dark, Material::Paper, Material::Leather, Material::Metal] {
+    for material in [Material::Stone, Material::Dark, Material::Paper, Material::Leather, Material::Metal, Material::Wood, Material::Clay] {
         let theme = material.theme();
         let light = theme.is_light();
         for (role, floor) in [(Ink::Text, 4.5), (Ink::Faded, 3.0), (Ink::Accent, 4.5), (Ink::Danger, 4.5), (Ink::Good, 4.5)] {

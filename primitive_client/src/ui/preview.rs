@@ -311,17 +311,46 @@ fn key(v: f32) -> i32 {
     (v * 10_000.0).round() as i32
 }
 
+thread_local! {
+    static SKIN_DIR: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Paints the rest of `body` with the skin's pictures out of `dir`
+/// instead of the ones compiled in.
+///
+/// For the style comparison (`snapshot::ui_variants_snapshot`): three
+/// skins drawn by `tools/draw_ui_skin.py` into scratch folders, pictured
+/// by one binary, so the only difference between the sheets is the skin
+/// and its material. A thread-local for `widgets::with_skin`'s reason.
+pub fn with_skin_dir<T>(dir: std::path::PathBuf, body: impl FnOnce() -> T) -> T {
+    let before = SKIN_DIR.with(|cell| cell.replace(Some(dir)));
+    let answer = body();
+    SKIN_DIR.with(|cell| *cell.borrow_mut() = before);
+    answer
+}
+
 /// One of the interface's own pictures, decoded once for the process,
 /// off the copy compiled into the binary (`embedded::TEXTURES`) -- the
-/// same copy the atlas is built from.
+/// same copy the atlas is built from -- or out of `with_skin_dir`'s folder.
 pub fn skin_picture(piece: crate::ui::widgets::Piece) -> &'static image::RgbaImage {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static image::RgbaImage>>> = OnceLock::new();
+    /// A picture by the folder it came out of (none: compiled in) and its name.
+    type Key = (Option<std::path::PathBuf>, &'static str);
+    static CACHE: OnceLock<Mutex<HashMap<Key, &'static image::RgbaImage>>> = OnceLock::new();
+    let dir = SKIN_DIR.with(|cell| cell.borrow().clone());
     let mut cache = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().expect("the skin cache");
-    cache.entry(piece.file()).or_insert_with(|| {
-        let bytes = crate::embedded::texture(piece.file()).expect("the skin is compiled in");
-        let image = image::load_from_memory(bytes).expect("a skin picture").to_rgba8();
+    cache.entry((dir.clone(), piece.file())).or_insert_with(|| {
+        // A picture the other skin's folder does not have -- the vital
+        // icons are drawn by their own tool -- is the game's own.
+        let name = piece.file().trim_start_matches("ui/");
+        let image = match dir.map(|dir| dir.join(name)).filter(|path| path.exists()) {
+            Some(path) => image::open(&path).expect("a skin picture").to_rgba8(),
+            None => {
+                let bytes = crate::embedded::texture(piece.file()).expect("the skin is compiled in");
+                image::load_from_memory(bytes).expect("a skin picture").to_rgba8()
+            }
+        };
         // Leaked: fifteen pictures of a few kilobytes, against handing
         // out a reference into a lock held for as long as a caller draws.
         let leaked: &'static image::RgbaImage = Box::leak(Box::new(image));
@@ -348,6 +377,8 @@ pub enum Shot {
     Main,
     Worlds,
     NewWorld,
+    /// The first launch's name screen.
+    ChooseName,
     Settings,
     /// A page of the settings other than the first. Each is its own entry
     /// because the elements of a page exist only while it is on screen: a
@@ -379,6 +410,7 @@ impl Shot {
         Shot::Main,
         Shot::Worlds,
         Shot::NewWorld,
+        Shot::ChooseName,
         Shot::Settings,
         Shot::SettingsPage(crate::ui::menu::SettingsTab::Graphics),
         Shot::SettingsPage(crate::ui::menu::SettingsTab::Light),
@@ -412,6 +444,7 @@ impl Shot {
             Shot::Main => "main",
             Shot::Worlds => "worlds",
             Shot::NewWorld => "new_world",
+            Shot::ChooseName => "choose_name",
             Shot::Settings => "settings",
             Shot::SettingsPage(tab) => match tab {
                 crate::ui::menu::SettingsTab::Game => "settings",
@@ -474,6 +507,7 @@ pub fn build(shot: Shot, language: Language, width: u32, height: u32, scale: f32
             Shot::Main => Some(Screen::Main),
             Shot::Worlds => Some(Screen::Worlds),
             Shot::NewWorld => Some(Screen::CreatingWorld),
+            Shot::ChooseName => Some(Screen::ChoosingName),
             Shot::Settings | Shot::SettingsPage(_) => Some(Screen::Settings),
             Shot::Controls => Some(Screen::Controls),
             Shot::Orbit => Some(Screen::Orbit),
@@ -634,18 +668,18 @@ fn grown_about(r: Rect, (ax, ay): (f32, f32), by: f32) -> Rect {
 /// where things stand. The gauges are the game's own (`hud::build_into`),
 /// every one of them up, as a body in trouble shows them.
 fn hud(font: FontAtlas, aspect: f32, scale: f32) -> Vec<HotbarVertex> {
-    use crate::ui::hotbar::{BACKDROP, BOTTOM, GAP, MAX_SLOTS, PAD, SELECTED_RING, SLOT, TOP};
-    use crate::ui::widgets::{Painter, Piece, FIELD_TILE, WELL};
+    use crate::ui::hotbar::{BOTTOM, GAP, MAX_SLOTS, PAD, SELECTED_RING, SLOT, TOP};
+    use crate::ui::widgets::{Painter, Piece, FIELD_TILE};
     let mut p = Painter::onto(font, Vec::new());
     let total = (SLOT + GAP) * MAX_SLOTS as f32 - GAP;
-    let backdrop = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    if !p.nine(backdrop, Piece::Panel, BACKDROP, Some(FIELD_TILE)) {
-        p.quad(backdrop, BACKDROP);
+    let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
+    if !p.nine(board, Piece::Panel, crate::ui::hotbar::backdrop(), Some(FIELD_TILE)) {
+        p.quad(board, crate::ui::hotbar::backdrop());
     }
     for slot in 0..MAX_SLOTS {
         let centre = crate::ui::hotbar::slot_centre(slot, MAX_SLOTS);
         let cell = Rect::new(centre - SLOT / 2.0, BOTTOM, centre + SLOT / 2.0, BOTTOM + SLOT);
-        p.cell(cell, WELL);
+        p.cell(cell, p.theme().well);
         if slot == 0 {
             let _ = p.cell_mark(cell, Piece::SlotSelected, SELECTED_RING);
         }

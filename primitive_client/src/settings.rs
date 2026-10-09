@@ -12,12 +12,25 @@ use crate::logic::menu_scene::Place;
 /// this value and "" is not something to show anybody.
 pub const MENU_SCENE_ANY: &str = "random";
 
+/// The name a player has before they have been asked for one.
+pub const DEFAULT_USERNAME: &str = "player";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientSettings {
     pub server_addr: String,
     /// Sent to the server in the handshake and shown to other players.
     pub username: String,
+    /// Whether the player has said what they are called -- on the screen
+    /// a first launch opens on (`menu::Screen::ChoosingName`).
+    ///
+    /// **A flag and not "the name is still `player`"**, because `player`
+    /// is a name somebody may pick, and asking them again every launch
+    /// for having picked it would be a screen that cannot be got past.
+    /// The name alone still answers for files written before the flag:
+    /// see [`ClientSettings::needs_a_name`].
+    #[serde(default)]
+    pub username_chosen: bool,
     pub window_width: u32,
     pub window_height: u32,
     /// Start in fullscreen, and stay there next time.
@@ -1739,7 +1752,8 @@ impl Default for ClientSettings {
         Self {
             touch_layout: TouchLayout::default(),
             server_addr: "127.0.0.1:7878".to_string(),
-            username: "player".to_string(),
+            username: DEFAULT_USERNAME.to_string(),
+            username_chosen: false,
             window_width: 1280,
             window_height: 720,
             fullscreen: false,
@@ -1910,6 +1924,16 @@ impl ClientSettings {
     pub fn sanitize(&mut self) {
         self.clamp();
         self.keybinds.sanitize();
+    }
+
+    /// Whether a launch should open on the name screen.
+    ///
+    /// Not only the flag: a settings file from before the screen existed
+    /// has no flag, and a player who had typed a name into the settings
+    /// row then has said what they are called already. Only the untouched
+    /// default with no flag is somebody nobody has asked.
+    pub fn needs_a_name(&self) -> bool {
+        !self.username_chosen && self.username == DEFAULT_USERNAME
     }
 
     /// `PRIMITIVE_RESOLUTION=<auto|60..100>`, `PRIMITIVE_VSYNC=<0|1>`

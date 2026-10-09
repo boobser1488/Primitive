@@ -71,6 +71,38 @@
 //! one chosen backwards from a contrast it has to reach. A surface in the
 //! sheet is a material name, not a colour, so nobody editing the sheet
 //! can make the stone unreadable by nudging one hex digit.
+//!
+//! ## Three variants, and why stone and clay
+//!
+//! The owner asked for the whole interface redone in one style, "not
+//! flat rectangles", and for three to choose between. Each is a skin
+//! (`tools/draw_ui_skin.py`, `UI_SKIN_VARIANT`) plus a material in this
+//! sheet, pictured on the same four screens by
+//! `snapshot::ui_variants_snapshot`. All three cost the same to draw --
+//! the same seventeen pictures, the same nine-slices, the same quads; a
+//! variant is different pixels in the same layers, so the atlas does not
+//! grow by one -- which left the choice to the two things that differ.
+//!
+//! 1. **Tanned hide and parchment, stitched.** The pack and a chest in
+//!    leather, the menus and the settings on parchment. Rejected for
+//!    what parchment does to the menu: a light material is written on in
+//!    dark ink (`Theme::is_light`), and the menu also writes *off* its
+//!    panels -- the game's name, the version, the help line under a form
+//!    -- straight onto the dark wallpaper, where dark ink vanishes. And
+//!    a leather pack beside a parchment menu was two materials again.
+//! 2. **Dark carved wood, bone set into it.** One material everywhere,
+//!    warm and readable. Rejected for the buttons: a pressable board is
+//!    the panel's brown a shade lighter, told apart by a rim of bone a
+//!    texel wide, and on a phone at arm's length that is a button the
+//!    thumb has to look for.
+//! 3. **Dressed stone in relief, buttons of fired clay** -- chosen.
+//!    What can be pressed is terracotta and what cannot is warm grey, so
+//!    every tap target in the game is found by colour before it is read,
+//!    in daylight on a phone as at a desk; and stone and fired clay are
+//!    the first two things this game's player ever makes anything out
+//!    of. Its pictures: a chipped edge, a zigzag cut in relief with a
+//!    boss in each corner, a chamfered cell, a tile with an incised line
+//!    and a stamped dot in each corner.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -158,6 +190,10 @@ pub enum Material {
     Leather,
     /// Iron and bronze plate: the settings.
     Metal,
+    /// Dark carved wood with bone set into it.
+    Wood,
+    /// Dressed stone, with buttons of fired clay: what the interface wears.
+    Clay,
 }
 
 impl Material {
@@ -168,6 +204,8 @@ impl Material {
             Material::Paper => Theme::PAPER,
             Material::Leather => Theme::LEATHER,
             Material::Metal => Theme::METAL,
+            Material::Wood => Theme::WOOD,
+            Material::Clay => Theme::CLAY,
         }
     }
 }

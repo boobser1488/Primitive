@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn a_new_player_is_asked_their_name_and_one_who_has_given_it_is_not() {
+    assert!(ClientSettings::default().needs_a_name());
+    let chosen = ClientSettings { username_chosen: true, ..ClientSettings::default() };
+    assert!(!chosen.needs_a_name(), "asked again after answering");
+    // A file from before the screen: no flag, but a name typed into the
+    // settings row is an answer already.
+    let old: ClientSettings = toml::from_str("username = \"Ada\"").expect("an old settings file");
+    assert!(!old.needs_a_name(), "a player with a name is asked for one");
+    // ...and somebody who picked `player` on purpose is not asked forever.
+    let picked: ClientSettings = toml::from_str("username = \"player\"\nusername_chosen = true").expect("a settings file");
+    assert!(!picked.needs_a_name());
+}
+
 /// The mods folder is looked for where the game is, not where the
 /// game happens to have been started from.
 ///

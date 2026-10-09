@@ -59,14 +59,17 @@ danger = "#7c1d16"
 good = "#164516"
 
 # ---- what each kind of screen is drawn on ----
-# stone: the world's slab   dark: the menu's   paper: parchment, dark ink
-# leather: tanned hide      metal: iron and bronze plate
+# stone: the old slab      dark: the old menu    paper: parchment, dark ink
+# leather: tanned hide      metal: iron plate     clay: stone and fired clay
+# wood: carved wood, bone inlay. clay: the whole interface, one material,
+# so a menu, a chest and the pack read as one thing made by one hand;
+# only a page to read is parchment (see ui::style, "Three variants").
 [material]
-menu = "dark"
-world = "stone"
+menu = "clay"
+world = "clay"
 reading = "paper"
-bag = "leather"
-system = "metal"
+bag = "clay"
+system = "clay"
 
 # ---- per-element overrides ----
 # Keyed by the element's id, "<screen>.<element>". The editor shows the
