@@ -7062,12 +7062,25 @@ fn water_lids_over(s: &Scenario, x: i32, z: i32) -> Vec<f32> {
 /// whole.** "Ставлю блок в болоте рядом с мёртвым деревом -- вода над блоком
 /// становится прозрачной."
 ///
-/// **Written for the report and not reproduced by it** (2026-10-09): with a
-/// snag of drowned pieces as the generator stands one and with a dead tree
-/// of log cubes, a block laid by the player's own gesture on the bed beside
-/// the foot leaves every lid along the pool drawn, from the bank and from
-/// above. Kept as the guard on the property the report names, so the case
-/// that does break it can be added here as soon as it is known.
+/// **Not reproduced as a hole** (2026-10-09), twice. The first version of
+/// this never put a block in the pool at all: aimed at the bed from three
+/// blocks back, the ray met the bank's turf first, and the dirt went on the
+/// bank in front of the camera -- every lid was still there because nothing
+/// had happened to the pool. And it dug its pool by filling the water in
+/// before taking the turf off the top, so the turf over the pool fell into
+/// it (turf falls, `blocks`) and raised its bed by a cell, now here and now
+/// there, depending on which got to the server first.
+///
+/// Now the block is laid the way a player in a swamp lays one -- aimed at
+/// the snag, the one thing standing in the pool to aim at -- and lands in
+/// the water beside its foot with a cell of the pool over it. That lid is
+/// drawn, with the drowned snag and with a dead tree of log cubes, and so is
+/// every other along the pool. What *is* different over the block is how
+/// clear the lid is drawn: it carries a depth of one cell rather than the
+/// pool's two (`mesh::liquid_depth_below`), and over a block lit a cell
+/// nearer the sky -- which is the block seen plainly through the water the
+/// shots show. The mesh side is held for every block kind by
+/// `every_block_laid_beside_a_snag_leaves_the_lid_of_the_pond_whole`.
 #[test]
 fn a_block_laid_in_a_swamp_pool_beside_a_snag_leaves_the_water_over_it_drawn() {
     for (name, pieces) in [("pieces", true), ("logs", false)] {
@@ -7076,8 +7089,9 @@ fn a_block_laid_in_a_swamp_pool_beside_a_snag_leaves_the_water_over_it_drawn() {
         let g = GROUND;
         s.stand_at(feet_on(x0 - 1, z));
         // A pool two deep in the field, its surface the top of cell g - 1.
-        s.fill((x0 + 1, g - 2, z - 1), (x0 + 7, g - 1, z + 1), t::BLOCK_WATER);
+        // The turf comes off first: water put in under it first lets it fall.
         s.fill((x0 + 1, g, z - 1), (x0 + 7, g, z + 1), t::BLOCK_AIR);
+        s.fill((x0 + 1, g - 2, z - 1), (x0 + 7, g - 1, z + 1), t::BLOCK_WATER);
         // A snag as the generator stands one (`place_swamp_growth`): drowned
         // under the surface, dry over it, thinning to a twig -- or a dead
         // tree of log cubes (`place_tree` with no canopy).
@@ -7095,21 +7109,30 @@ fn a_block_laid_in_a_swamp_pool_beside_a_snag_leaves_the_water_over_it_drawn() {
             cells.push(((snag, g + dy, z), id));
         }
         s.build(&cells);
-        let beside = x0 + 5;
-        s.stand_at(feet_on(beside, z + 3));
+        // From the bank in front of the snag, aimed at its piece just under
+        // the surface: the block goes in the water on this side of it.
+        s.stand_at(feet_on(snag + 1, z + 2));
         s.give(t::BLOCK_DIRT, 8);
         s.select(t::BLOCK_DIRT);
-        s.look_at_face((beside, g - 3, z), (0, 1, 0));
+        s.look_at(DVec3::new(snag as f64 + 0.5, g as f64 - 0.5, z as f64 + 0.5));
         s.seconds(0.5);
-        let lids_before: Vec<_> = (x0 + 1..=x0 + 7).map(|x| water_lids_over(&s, x, z).len()).collect();
-        s.shot(&format!("swamp_{name}_before"));
+        let aimed = s.aimed();
+        let row = z + 1;
+        let lids_before: Vec<_> = (x0 + 1..=x0 + 7).map(|x| water_lids_over(&s, x, row).len()).collect();
         s.use_aimed();
         s.seconds(2.0);
-        let column: Vec<_> = (g - 3..=g).map(|y| s.block((beside, y, z)).map(t::block_name)).collect();
-        let lids_after: Vec<_> = (x0 + 1..=x0 + 7).map(|x| water_lids_over(&s, x, z).len()).collect();
-        s.look_at(DVec3::new(beside as f64 + 0.5, (g - 1) as f64, z as f64 + 0.5));
+        let column: Vec<_> = (g - 3..=g).map(|y| s.block((snag, y, row)).map(t::block_name)).collect();
+        let lids_after: Vec<_> = (x0 + 1..=x0 + 7).map(|x| water_lids_over(&s, x, row).len()).collect();
+        s.stand_at(feet_on(snag, z + 2));
+        s.look_at(DVec3::new(snag as f64 + 0.5, (g - 2) as f64, row as f64 + 0.3));
         s.seconds(0.5);
         s.shot(&format!("swamp_{name}_after"));
+        // Water over it at whatever level the pool settled to: the dirt
+        // took a cell of it, and the flow spreads the loss.
+        assert!(
+            s.block((snag, g - 2, row)) == Some(t::BLOCK_DIRT) && s.block((snag, g - 1, row)).is_some_and(t::is_liquid),
+            "{name}: the dirt aimed at the snag ({aimed:?}) is not on the bed beside it under a cell of the pool: {column:?}"
+        );
         assert!(
             lids_before.iter().zip(&lids_after).all(|(before, after)| after >= before),
             "{name}: a block laid in the pool took the lid off the water: {lids_before:?} -> {lids_after:?}, the column beside {column:?}"

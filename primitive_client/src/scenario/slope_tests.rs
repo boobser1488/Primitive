@@ -284,10 +284,18 @@ fn a_felled_tree_falls_whole_onto_its_slope_and_its_last_frame_is_the_logs_the_s
         let pose = fall.laid_pose(cell, primitive_shared::fall::FALL_SECONDS);
         assert_eq!(pose.rotation, primitive_shared::fall::IDENTITY);
         assert_eq!(pose.centre, [f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.5, f64::from(cell.2) + 0.5]);
-        // Nothing lies a quarter over a lip: every lip under the trunk is
-        // packed whole.
-        let under = s.block((cell.0, cell.1 - 1, cell.2)).unwrap();
-        assert!(!primitive_shared::dig::is_dug(under), "the log at {cell:?} lies over a lip, {}", t::block_name(under));
+    }
+    // **The lips under the trunk are still lips** -- "падающее дерево при
+    // приземлении заменяет плавные переходы под собой на полные блоки". They
+    // used to be packed whole under the logs, and the slope was a stair for
+    // good once the logs were carried off (`felling::Felled`).
+    for (dx, quarters) in [(1, 3u8), (2, 2), (3, 1)] {
+        assert_eq!(
+            s.block((x0 + dx, g, z)),
+            Some(lowered(t::BLOCK_GRASS, quarters)),
+            "the lip under the log at x {} was not left as it was",
+            x0 + dx
+        );
     }
     no_corrections(&s);
 }

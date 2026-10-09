@@ -10275,7 +10275,15 @@ fn broken_course(hash: u32) -> i32 {
                 if !rootable {
                     continue;
                 }
-                if self.is_cave(gx, ground, gz) {
+                // **The cell under the ground too** -- "деревья растут в
+                // воздухе над небольшими пещерками". A trunk's foot is set
+                // into the ground cell itself, so where a small cave took the
+                // cell under it the turf that roofed the hole was the cell the
+                // trunk replaced, and the tree stood on its own log over air:
+                // five trunks in 2,150 over two seeds' worth of country.
+                // `spawn_quality` and the deadfall ask both cells for the same
+                // reason.
+                if self.is_cave(gx, ground, gz) || self.is_cave(gx, ground - 1, gz) {
                     continue;
                 }
                 if kind == TreeKind::Conifer && self.lap.is_some() && self.fir_crowded(gx, gz, biome) {
