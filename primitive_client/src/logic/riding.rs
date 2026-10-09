@@ -214,14 +214,22 @@ impl Steering {
         // trimming a sail this client only watches.
         self.body.sail_angle = raft::trim_clamped(trim.unwrap_or(server.sail_angle));
         raft::step(&mut self.body, self.oars, wind, world_days, river, block, dt);
-        // The water decides the height and the server decides whether the
-        // sail is up at all: the client has nothing to predict about either.
-        self.body.y = server.y;
+        // The server decides whether the sail is up at all: the client has
+        // nothing to predict about it.
         self.body.sail = server.sail;
-        if !ease_toward(&mut self.body, server, age, dt) {
+        // **The height is eased to the server's, not taken from it.** It was
+        // taken as it came, and the server's waterline moves a tick at a
+        // time (`raft::settle`): wherever the water under a raft is not one
+        // level -- a river's eighths, a pond somebody is filling -- the
+        // rower's deck, and the view it carries, went up and down in steps
+        // twenty times a second while a passenger's beside it (`Glide`)
+        // rose smoothly (`the_rowers_deck_rises_with_the_water_smoothly_rather_than_a_tick_at_a_time`).
+        let blend = 1.0 - (-dt.max(0.0) / CORRECTION_SECONDS).exp();
+        self.body.y += (server.y - self.body.y) * blend;
+        let guard = shore(&self.body, &server, block);
+        if !ease_toward(&mut self.body, server, age, dt, &guard) {
             return;
         }
-        let blend = 1.0 - (-dt.max(0.0) / CORRECTION_SECONDS).exp();
         self.body.vx += (server.vx - self.body.vx) * blend;
         self.body.vz += (server.vz - self.body.vz) * blend;
         self.body.spin += (server.spin - self.body.spin) * blend;
@@ -235,7 +243,18 @@ impl Steering {
 /// One rule for both ways a raft is drawn ahead (`Steering`, `Glide`), so the
 /// rower's raft and the one they are watching settle onto the server the same
 /// way and by the same numbers.
-fn ease_toward(body: &mut Body, server: Body, age: f32, dt: f32) -> bool {
+///
+/// **Each axis of the easing is kept only where the hull fits** (`shore`).
+/// The aim is the server's raft carried on by its velocity, and in the tick
+/// before the server stops a raft at a bank that velocity is still the full
+/// speed -- so the aim was inside the bank, and both rafts drawn ahead were
+/// eased into it: the passenger's ran a tenth of a block up the beach and
+/// slid back off it over a correction's length, carrying everybody on it,
+/// and the rower's, once inside, was a raft that did not fit where it was,
+/// which `raft::step` holds still -- the oars stopped answering until the
+/// easing had dragged it out again
+/// (`a_raft_drawn_ahead_of_the_server_is_never_drawn_into_the_bank_it_stops_at`).
+fn ease_toward(body: &mut Body, server: Body, age: f32, dt: f32, fits: &impl Fn(&Body) -> bool) -> bool {
     let age = age.clamp(0.0, 0.5);
     let (tx, tz) = (server.x + f64::from(server.vx * age), server.z + f64::from(server.vz * age));
     let (ex, ez) = (tx - body.x, tz - body.z);
@@ -246,15 +265,41 @@ fn ease_toward(body: &mut Body, server: Body, age: f32, dt: f32) -> bool {
     }
     let blend = 1.0 - (-dt.max(0.0) / CORRECTION_SECONDS).exp();
     if off > f64::from(CORRECTION_DEAD_ZONE) {
-        body.x += ex * f64::from(blend);
-        body.z += ez * f64::from(blend);
+        let eased = Body { x: body.x + ex * f64::from(blend), ..*body };
+        if fits(&eased) {
+            body.x = eased.x;
+        }
+        let eased = Body { z: body.z + ez * f64::from(blend), ..*body };
+        if fits(&eased) {
+            body.z = eased.z;
+        }
     }
     let aim = Body { yaw: server.yaw + server.spin * age, ..server };
     let yaw_off = turned(body, &aim);
     if yaw_off.abs() > 0.01 {
-        body.yaw = (body.yaw + yaw_off * blend).rem_euclid(std::f32::consts::TAU);
+        let eased = Body { yaw: (body.yaw + yaw_off * blend).rem_euclid(std::f32::consts::TAU), ..*body };
+        if fits(&eased) {
+            body.yaw = eased.yaw;
+        }
     }
     true
+}
+
+/// Whether a raft drawn ahead of the server may be put at a pose: where the
+/// hull fits (`raft::fits`) -- **but only while this client's world agrees
+/// with the server's about the raft.** A raft drawn where its hull does not
+/// fit, or a server raft that does not fit in this client's copy of the
+/// world, is this client's world being out of date (a chunk not here yet, a
+/// block the server has not heard about), and a test against it would hold
+/// the raft off the server's for as long as that lasted. Then anything goes,
+/// as it did before there was a test at all.
+fn shore<'a, F>(body: &Body, server: &Body, block: &'a F) -> impl Fn(&Body) -> bool + 'a
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    let fits = |b: &Body| raft::fits(b.x, b.y, b.z, b.yaw, block);
+    let agreed = fits(body) && fits(server);
+    move |b: &Body| !agreed || raft::fits(b.x, b.y, b.z, b.yaw, block)
 }
 
 /// A raft nobody on this client is rowing, as it is drawn and stood on: carried
@@ -299,11 +344,19 @@ impl Glide {
     /// One frame: on by the server's velocity, then toward the server's raft as
     /// it will be `age` seconds after its snapshot.
     ///
-    /// Not tested against the shore (`raft::fits`). The glide is never more
-    /// than a snapshot's age ahead of a raft the server has already stopped --
-    /// a tenth of a block -- and it is eased back out of the bank in less time
-    /// than it takes to see that it went in.
-    pub fn advance(&mut self, server: Body, age: f32, dt: f32) {
+    /// **Tested against the shore** (`raft::fits`, through `shore`), an axis
+    /// at a time as `raft::step` moves one. It was not, on the argument that
+    /// a glide is never more than a snapshot's age ahead of a raft the server
+    /// has already stopped and is eased back out of the bank before anyone
+    /// sees it go in. They saw it: a tenth of a block up the beach at a
+    /// rower's pace, more behind a late snapshot or under sail, and then a
+    /// slide back off it over a correction's length with every passenger
+    /// carried along -- a raft that ran aground and was pushed off again
+    /// each time it touched a bank.
+    pub fn advance<F>(&mut self, server: Body, age: f32, dt: f32, block: &F)
+    where
+        F: Fn(i32, i32, i32) -> Option<BlockId>,
+    {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.body.vx = server.vx;
         self.body.vz = server.vz;
@@ -314,15 +367,25 @@ impl Glide {
         // somebody at that mast braced the yard, and a yard that swung there
         // over half a second would be a control with lag drawn onto it.
         self.body.sail_angle = server.sail_angle;
-        self.body.x += f64::from(self.body.vx * dt);
-        self.body.z += f64::from(self.body.vz * dt);
-        self.body.yaw = (self.body.yaw + self.body.spin * dt).rem_euclid(std::f32::consts::TAU);
+        let guard = shore(&self.body, &server, block);
+        let on = Body { x: self.body.x + f64::from(self.body.vx * dt), ..self.body };
+        if guard(&on) {
+            self.body.x = on.x;
+        }
+        let on = Body { z: self.body.z + f64::from(self.body.vz * dt), ..self.body };
+        if guard(&on) {
+            self.body.z = on.z;
+        }
+        let on = Body { yaw: (self.body.yaw + self.body.spin * dt).rem_euclid(std::f32::consts::TAU), ..self.body };
+        if guard(&on) {
+            self.body.yaw = on.yaw;
+        }
         // The waterline settles on the server a step at a time (`raft::settle`),
         // and a deck that took those steps as they came would jolt whoever is
         // standing on it.
         let blend = 1.0 - (-dt / CORRECTION_SECONDS).exp();
         self.body.y += (server.y - self.body.y) * blend;
-        ease_toward(&mut self.body, server, age, dt);
+        ease_toward(&mut self.body, server, age, dt, &guard);
     }
 }
 

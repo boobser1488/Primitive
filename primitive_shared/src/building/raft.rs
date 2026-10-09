@@ -561,10 +561,16 @@ where
 /// Whether the hull fits at this pose: water under every part of it deep
 /// enough to float in, and nothing solid anywhere from the keel to the deck.
 ///
-/// **Sampled every half block over the deck**, not only at its corners. A
-/// corner test lets a raft straddle a single rock in the middle of a lake,
-/// or push its middle up a spit of sand between two corners that are both
-/// still over water.
+/// **The deck's own rectangle against every column under it**, exactly. It
+/// used to be sampled every half block over the deck, which caught a rock
+/// in the middle of a lake and missed every corner of the shore that fell
+/// between two samples: a raft let into a bank at a slant came to rest with
+/// a quarter of a block of its bow up the beach, on every jagged coast the
+/// generator makes (`a_raft_driven_into_a_jagged_shore_never_rests_with_any_of_its_deck_over_land`).
+/// Now each column the deck could touch says what in it a hull cannot
+/// share (`column_blocks`), and a separating-axis test between that and the
+/// turned rectangle says whether they meet. Touching is not meeting, so a
+/// raft lies flush against a bank rather than a hair off it.
 ///
 /// A cell nobody has loaded is not water. On the server that stops a raft at
 /// the edge of the world anyone has seen, rather than letting it sail into
@@ -573,17 +579,24 @@ pub fn fits<F>(x: f64, y: f32, z: f64, yaw: f32, block: &F) -> bool
 where
     F: Fn(i32, i32, i32) -> Option<BlockId>,
 {
-    const SPACING: f32 = 0.5;
     let (sin, cos) = yaw.sin_cos();
-    let along_steps = (HALF_LENGTH * 2.0 / SPACING).round() as i32;
-    let across_steps = (HALF_WIDTH * 2.0 / SPACING).round() as i32;
-    for i in 0..=along_steps {
-        let along = -HALF_LENGTH + i as f32 * SPACING;
-        for j in 0..=across_steps {
-            let across = -HALF_WIDTH + j as f32 * SPACING;
-            let px = x + f64::from(along * cos - across * sin);
-            let pz = z + f64::from(along * sin + across * cos);
-            if !floats_at(px, pz, y, block) {
+    let (sa, ca) = (sin.abs(), cos.abs());
+    // The turned deck's reach along the world's axes.
+    let reach_x = HALF_LENGTH * ca + HALF_WIDTH * sa;
+    let reach_z = HALF_LENGTH * sa + HALF_WIDTH * ca;
+    let (x0, x1) = ((x - f64::from(reach_x)).floor() as i32, (x + f64::from(reach_x)).floor() as i32);
+    let (z0, z1) = ((z - f64::from(reach_z)).floor() as i32, (z + f64::from(reach_z)).floor() as i32);
+    for ix in x0..=x1 {
+        for iz in z0..=z1 {
+            // Measured from the middle of the raft in f32, which is exact
+            // enough here and stays so a million blocks out: the difference
+            // is taken in f64 first.
+            let (cx, cz) = ((f64::from(ix) - x) as f32, (f64::from(iz) - z) as f32);
+            let mut meets = false;
+            let clear = column_blocks(ix, iz, y, block, |lo, hi| {
+                meets |= deck_meets(cos, sin, reach_x, reach_z, [cx + lo[0], cz + lo[1]], [cx + hi[0], cz + hi[1]]);
+            });
+            if !clear || meets {
                 return false;
             }
         }
@@ -591,12 +604,32 @@ where
     true
 }
 
-/// One sample of [`fits`].
-fn floats_at<F>(px: f64, pz: f64, y: f32, block: &F) -> bool
+/// How far a deck has to overlap something before it counts, in blocks: a
+/// hull lying flush against a bank touches it and is not inside it.
+const TOUCHING: f32 = 1e-3;
+
+/// Whether the deck, turned by (`cos`, `sin`) about its middle, overlaps the
+/// rectangle `lo..hi` measured from that middle, flat. Separating axes: the
+/// world's two and the deck's two.
+fn deck_meets(cos: f32, sin: f32, reach_x: f32, reach_z: f32, lo: [f32; 2], hi: [f32; 2]) -> bool {
+    let (hx, hz) = ((hi[0] - lo[0]) * 0.5, (hi[1] - lo[1]) * 0.5);
+    let (mx, mz) = ((hi[0] + lo[0]) * 0.5, (hi[1] + lo[1]) * 0.5);
+    let along = (mx * cos + mz * sin).abs();
+    let across = (-mx * sin + mz * cos).abs();
+    mx.abs() < hx + reach_x - TOUCHING
+        && mz.abs() < hz + reach_z - TOUCHING
+        && along < HALF_LENGTH + hx * cos.abs() + hz * sin.abs() - TOUCHING
+        && across < HALF_WIDTH + hx * sin.abs() + hz * cos.abs() - TOUCHING
+}
+
+/// What a hull with its waterline at `y` cannot share in one column of the
+/// world: hands `visit` each such footprint, flat and in the cell's own frame
+/// (0..1 both ways), and answers `false` when it is the whole column -- a
+/// bank, the shallows, or a cell nobody has loaded.
+fn column_blocks<F>(ix: i32, iz: i32, y: f32, block: &F, mut visit: impl FnMut([f32; 2], [f32; 2])) -> bool
 where
     F: Fn(i32, i32, i32) -> Option<BlockId>,
 {
-    let (ix, iz) = (px.floor() as i32, pz.floor() as i32);
     let waterline = (y - 0.05).floor() as i32;
     let Some(here) = block(ix, waterline, iz) else {
         return false;
@@ -618,10 +651,8 @@ where
         // Asked in the cell's own frame, for `geometry::for_each_block_box_f64`'s
         // reason: a box built out in the world has no halves left far away.
         if let Some((lo, hi)) = block_box(cell, 0, cy, 0) {
-            let (px, pz) = ((px - f64::from(ix)) as f32, (pz - f64::from(iz)) as f32);
-            let inside = (lo[0]..hi[0]).contains(&px) && (lo[2]..hi[2]).contains(&pz);
-            if inside && lo[1] < y + FREEBOARD && hi[1] > y - DRAFT {
-                return false;
+            if lo[1] < y + FREEBOARD && hi[1] > y - DRAFT {
+                visit([lo[0], lo[2]], [hi[0], hi[2]]);
             }
         }
     }
@@ -722,7 +753,8 @@ const SEA_PROBE: i32 = 29;
 /// **A raft that does not fit where it already is does not move.** That is
 /// a raft somebody built a block into or drained the lake from under, and
 /// letting it move would let it be rowed across dry land. It settles and
-/// waits for the water to come back or for somebody to break it up.
+/// waits for the water to come back or for somebody to break it up -- unless
+/// it is only grazing a bank, in which case it is eased off it (`edged_off`).
 ///
 /// `river` is the current of the river the raft is on, where it is, in
 /// blocks a second: `WorldGen::river_current`, which the server and the
@@ -817,6 +849,17 @@ where
         body.vx = 0.0;
         body.vz = 0.0;
         body.spin = 0.0;
+        // **A hull only grazing a bank is eased off it** (`edged_off`), and
+        // that is for the rafts that were already afloat when `fits` grew
+        // exact: moored at a slant, a corner of the deck rested up a beach
+        // where the old samples could not see it, and every such raft in
+        // every save would otherwise wake up not fitting where it lay --
+        // held still for ever. A raft on a drained pond has no water within
+        // reach and waits as it always did.
+        if let Some((x, z)) = edged_off(body, block) {
+            body.x = x;
+            body.z = z;
+        }
         settle(body, block, dt);
         // Already aground: nothing was *met* this step, so nothing is billed
         // -- a raft left on a drained pond is not rammed every tick.
@@ -825,26 +868,38 @@ where
 
     // The speed each stop takes off, squared and summed: a hull driven into
     // a corner is stopped on both axes and hits with the whole of its speed.
+    //
+    // **A stopped axis goes as far as the bank first** (`as_far_as_fits`).
+    // It used to stay where the step began, short of the bank by whatever
+    // that step would have covered: a tenth of a block on the server's
+    // twentieth of a second, a hundredth on a rower's frame. So the two
+    // sides stopped a raft in different places -- by exactly the length of
+    // their steps -- and the rower's prediction, flush against the bank,
+    // was eased back off it toward the server's every time it touched
+    // (`a_raft_stops_against_a_bank_in_the_same_place_whatever_its_step`).
     let mut stopped = 0.0f32;
-    let x = body.x + f64::from(body.vx * dt);
-    if fits(x, body.y, body.z, body.yaw, block) {
-        body.x = x;
-    } else {
+    let to = f64::from(body.vx * dt);
+    let (y, z, yaw) = (body.y, body.z, body.yaw);
+    let x0 = body.x;
+    let share = as_far_as_fits(|t| fits(x0 + to * f64::from(t), y, z, yaw, block));
+    body.x = x0 + to * f64::from(share);
+    if share < 1.0 {
         stopped += body.vx * body.vx;
         body.vx = 0.0;
     }
-    let z = body.z + f64::from(body.vz * dt);
-    if fits(body.x, body.y, z, body.yaw, block) {
-        body.z = z;
-    } else {
+    let to = f64::from(body.vz * dt);
+    let (x, z0) = (body.x, body.z);
+    let share = as_far_as_fits(|t| fits(x, y, z0 + to * f64::from(t), yaw, block));
+    body.z = z0 + to * f64::from(share);
+    if share < 1.0 {
         stopped += body.vz * body.vz;
         body.vz = 0.0;
     }
     if body.spin != 0.0 {
-        let yaw = (body.yaw + body.spin * dt).rem_euclid(std::f32::consts::TAU);
-        if fits(body.x, body.y, body.z, yaw, block) {
-            body.yaw = yaw;
-        } else {
+        let (x, z, turn) = (body.x, body.z, body.spin * dt);
+        let share = as_far_as_fits(|t| fits(x, y, z, (yaw + turn * t).rem_euclid(std::f32::consts::TAU), block));
+        body.yaw = (yaw + turn * share).rem_euclid(std::f32::consts::TAU);
+        if share < 1.0 {
             // The end of the hull is what meets the bank, at the spin times
             // the half length.
             let swing = body.spin * HALF_LENGTH;
@@ -854,6 +909,46 @@ where
     }
     settle(body, block, dt);
     stopped.sqrt()
+}
+
+/// The nearest place, within half a block, where a raft that does not fit
+/// would -- searched outward an eighth of a block at a time in eight
+/// directions -- or `None`, where it is not only grazing a bank but aground.
+fn edged_off<F>(body: &Body, block: &F) -> Option<(f64, f64)>
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    const DIAGONAL: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    let ways = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (DIAGONAL, DIAGONAL), (DIAGONAL, -DIAGONAL), (-DIAGONAL, DIAGONAL), (-DIAGONAL, -DIAGONAL)];
+    (1..=4).find_map(|ring| {
+        let reach = f64::from(ring) * 0.125;
+        ways.iter()
+            .map(|(dx, dz)| (body.x + dx * reach, body.z + dz * reach))
+            .find(|&(x, z)| fits(x, body.y, z, body.yaw, block))
+    })
+}
+
+/// How much of a move, from none to all of it, can be made before the hull
+/// meets something: 1 when the whole of it fits, and otherwise the furthest
+/// share that does, to within a sixty-fourth of the move.
+///
+/// Halving rather than walking: a bank is met in six tries whatever the
+/// speed, and only on a step that meets one -- an open-water step costs the
+/// one `fits` it always cost.
+fn as_far_as_fits(fits_at: impl Fn(f32) -> bool) -> f32 {
+    if fits_at(1.0) {
+        return 1.0;
+    }
+    let (mut good, mut bad) = (0.0f32, 1.0f32);
+    for _ in 0..6 {
+        let mid = (good + bad) * 0.5;
+        if fits_at(mid) {
+            good = mid;
+        } else {
+            bad = mid;
+        }
+    }
+    good
 }
 
 /// Eases the waterline toward the surface under the middle of the raft.

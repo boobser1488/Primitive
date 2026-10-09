@@ -1140,7 +1140,10 @@ impl Entities {
                 continue;
             };
             let age = now.saturating_duration_since(entity.updated_at).as_secs_f32() + tick;
-            self.glides.entry(id).or_insert_with(|| Glide::new(server)).advance(server, age, dt);
+            self.glides
+                .entry(id)
+                .or_insert_with(|| Glide::new(server))
+                .advance(server, age, dt, &|x, y, z| chunks.block_at(x, y, z));
         }
         let Some(id) = rowed else {
             return;

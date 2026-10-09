@@ -190,6 +190,76 @@ fn a_raft_under_way_is_not_pulled_back_toward_where_the_last_snapshot_saw_it() {
     assert!(steering.body.x >= x, "the rower's raft went backwards: {x} -> {}", steering.body.x);
 }
 
+/// Water ten deep with its surface in cell 19, and a stone bank from x = 40
+/// east.
+fn banked(x: i32, y: i32, _z: i32) -> Option<BlockId> {
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_STONE, BLOCK_WATER};
+    Some(match y {
+        y if y < 10 => BLOCK_STONE,
+        y if y <= 21 && x >= 40 => BLOCK_STONE,
+        y if y < 20 => BLOCK_WATER,
+        _ => BLOCK_AIR,
+    })
+}
+
+/// **"Заезд на сушу" and "выталкивание", as a passenger and a rower saw
+/// them.** A raft run at the bank under sail, the server stepping it twenty
+/// times a second and its snapshots arriving a tick and a little late; the
+/// raft a passenger is carried on (`Glide`) and the one its rower predicts
+/// (`Steering`) are drawn ahead of those snapshots by the server's velocity
+/// -- which, in the tick before the bank, is still the full speed. Neither is
+/// ever drawn with its hull inside the bank, and the rower's, once against
+/// it, still answers the oars.
+#[test]
+fn a_raft_drawn_ahead_of_the_server_is_never_drawn_into_the_bank_it_stops_at() {
+    let dt = 1.0 / 144.0;
+    let tick = 0.05;
+    let late = 0.03;
+    let mut server = raft::launch([33.5, 19.5, 8.5], 0.0, &banked).expect("room on the water");
+    server.vx = 4.0;
+    let mut snapshot = server;
+    let mut glide = Glide::new(server);
+    let mut steering = Steering::new(3, server);
+    let (mut since_tick, mut since_snapshot) = (0.0f32, 0.0f32);
+    let oars = Oars { stroke: 1.0, turn: 0.0 };
+    let fits = |b: &Body| raft::fits(b.x, b.y, b.z, b.yaw, &banked);
+    for frame in 0..(4.0 / dt) as u32 {
+        since_tick += dt;
+        since_snapshot += dt;
+        if since_tick >= tick {
+            since_tick -= tick;
+            raft::step(&mut server, oars, Wind::CALM, 0.0, (0.0, 0.0), &banked, tick);
+        }
+        // The snapshot of the tick before, `late` after it was taken.
+        if since_snapshot >= tick + late {
+            since_snapshot = late;
+            snapshot = server;
+        }
+        let age = since_snapshot + tick;
+        glide.advance(snapshot, age, dt, &banked);
+        steering.predict(snapshot, age, oars, None, Wind::CALM, 0.0, (0.0, 0.0), &banked, dt);
+        assert!(fits(&glide.body), "frame {frame}: the passenger's raft was drawn into the bank at {:?}", glide.body);
+        assert!(fits(&steering.body), "frame {frame}: the rower's raft was drawn into the bank at {:?}", steering.body);
+    }
+    let front = steering.body.x + f64::from(raft::HALF_LENGTH);
+    assert!(front > 39.99, "the rower's raft stopped short of the bank, at {front}");
+    assert!((glide.body.x - server.x).abs() <= f64::from(CORRECTION_DEAD_ZONE) + 0.005, "the passenger's raft settled at {} with the server's at {}", glide.body.x, server.x);
+}
+
+/// The server's waterline moves a tick at a time (`raft::settle`). The deck a
+/// rower sits on -- and the view it carries -- rises with it smoothly, as a
+/// passenger's does, and not by the whole of each tick in one frame.
+#[test]
+fn the_rowers_deck_rises_with_the_water_smoothly_rather_than_a_tick_at_a_time() {
+    let server = raft::launch([20.5, 19.5, 8.5], 0.0, &banked).expect("room on the water");
+    let mut steering = Steering::new(3, server);
+    let risen = Body { y: server.y + 0.125, ..server };
+    let was = steering.body.y;
+    steering.predict(risen, 0.05, Oars::REST, None, Wind::CALM, 0.0, (0.0, 0.0), &banked, 1.0 / 144.0);
+    let rose = steering.body.y - was;
+    assert!(rose.abs() < 0.125 * 0.1, "the rower's deck went up {rose} in one frame for an eighth the server rose in a tick");
+}
+
 #[test]
 fn a_raft_nobody_here_rows_is_drawn_on_through_a_late_snapshot_rather_than_held() {
     // Two blocks a second along x; snapshots every twentieth, and the third
@@ -207,7 +277,8 @@ fn a_raft_nobody_here_rows_is_drawn_on_through_a_late_snapshot_rather_than_held(
             since = 0.0;
         }
         let was = glide.body.x;
-        glide.advance(server, since + tick, dt);
+        // No world: nothing here to stop the raft on.
+        glide.advance(server, since + tick, dt, &|_, _, _| None);
         since += dt;
         steps.push(glide.body.x - was);
     }
