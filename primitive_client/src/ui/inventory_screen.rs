@@ -1144,7 +1144,11 @@ impl InventoryScreen {
         }
 
         // The three columns' floors, before anything that stands on them.
-        for tray in [body_tray(), pack_tray(), recipe_tray()] {
+        // The list's floor only when there is a list: under "nothing can
+        // be made" it was an empty well the height of five rows -- the
+        // empty MAKING panel this column was redrawn to be rid of.
+        let listed = !offered(inventory).is_empty();
+        for tray in [Some(body_tray()), Some(pack_tray()), listed.then(recipe_tray)].into_iter().flatten() {
             p.well(tray, p.theme().tray);
         }
         let hovered_recipe = self.cursor.and_then(|c| recipe_at(c, self.recipe_scroll, inventory));
@@ -1978,7 +1982,13 @@ fn tab_row_draw(
     }
     for page in JOURNAL_PAGES {
         if let Some(rect) = journal_button_rect(page, carries_map) {
-            p.button(rect, language.text(journal_button_label(page)), hovered(rect), true);
+            // Drawn as tabs of the same row, in the same small print:
+            // as buttons they wrote their words at the button size, and on
+            // a phone MAP and RECIPES stood in letters twice the height of
+            // the four tabs beside them.
+            p.tab(rect, "", false, hovered(rect), true);
+            let (word, scale) = widgets::fit_line(language.text(journal_button_label(page)), widgets::size::note(), rect.width() - TAB_PAD * 2.0);
+            p.label_in(rect, &word, scale, widgets::ink::text());
         }
     }
 }
