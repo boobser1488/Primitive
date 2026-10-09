@@ -334,6 +334,14 @@ const CLOUD_PIXEL: f32 = 0.026;
 /// out of step and a cloud is the wrong size.
 const CLOUD_TILE: f32 = 6.0;
 
+/// The brightness of the air (the fog colour's luminance) below which a
+/// cloud dims with the sky instead of keeping its own floor. Under the
+/// darkest the day gets -- a storm at noon -- and over the deep blue an
+/// hour past sunset, so the day is untouched and the night follows the
+/// moon. `a_night_cloud_is_a_little_lighter_than_the_night_sky` holds both
+/// ends.
+const CLOUD_DARK_BELOW: f32 = 0.25;
+
 /// The cloud field.
 ///
 /// **Was four octaves of value noise computed here**, plus a second
@@ -810,6 +818,24 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
         var cloud = mix(sunlit, shaded, relief) + mottle;
         // Warmed by a low sun, like everything else in the sky is.
         cloud = cloud * mix(vec3<f32>(0.30, 0.33, 0.42), vec3<f32>(1.0), daylight);
+        // **...and after dark, lit by the air it hangs in.** The line above
+        // takes a cloud down to about a third of its noon brightness and no
+        // further, while the sky behind it goes from noon to midnight by a
+        // factor of twenty-five: at midnight the deck came out five to six
+        // times as bright as the sky round it and five times the moonlit
+        // ground under it (measured off the game at 0.92, ULTRA and MEDIUM
+        // alike: cloud 163 of 255, sky 53, sand 25) -- a lamp-lit ceiling
+        // over a dark world, and the brightest thing in a night frame, with
+        // every hole in a canopy against it a white speck. Scaled by the
+        // air's own brightness (the fog colour, which carries the hour, the
+        // moon and the weather) once that falls below `CLOUD_DARK_BELOW`, so
+        // a night cloud stays a little lighter than the night sky -- the
+        // same proportion whether the moon is full or new -- and the same
+        // thing the murk under water already does (`Fog::color`). Above the
+        // threshold this is one: noon, a storm at noon and the sunset the
+        // deck catches below are exactly what they were.
+        let air = dot(globals.fog_color.rgb, GRADE_LUMA);
+        cloud = cloud * min(air / CLOUD_DARK_BELOW, 1.0);
         // **Past the Simple step, the deck catches the sunset.** Cloud on
         // the sun's side of a low sky is lit from underneath by light that
         // has crossed the most air, and that underside is the colour of
@@ -839,7 +865,13 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
         // or a distant cloud on the sun's side would fade to lavender
         // against an orange horizon.
         cloud = mix(cloud, glow_over(globals.fog_color.rgb, dir), haze);
-        colour = mix(colour, cloud, amount * edge_on * 0.96);
+        // The stars are taken out from behind the deck first. The 0.96 lets
+        // a twenty-fifth of the sky through even a thick cloud, which was
+        // nothing while a night cloud was five times the sky -- and once it
+        // is lit by the night it hangs in (above), a twenty-fifth of a star
+        // is a speck on a cloud as dark as the sky: every thick bank was
+        // dotted with the stars behind it.
+        colour = mix(colour - stars * (amount * edge_on), cloud, amount * edge_on * 0.96);
     }
 
     // Under water the sky is not the sky: it is the surface seen from

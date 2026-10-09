@@ -2684,7 +2684,10 @@ impl GraphicsState {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    // The vertex stage reads the texture's size, so the
+                    // sharpened coordinate is interpolated rather than
+                    // worked out per fragment (`sky_blit.wgsl`).
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -2700,8 +2703,10 @@ impl GraphicsState {
                 },
             ],
         });
-        // Linear, so the small texture's own pixels do not show as a
-        // grid over the sky.
+        // Linear, for the one screen pixel `fs_blit` lets blend between two
+        // of the small texture's pixels -- nearest would make that edge
+        // crawl as the view turns. Everywhere else the coordinate is held
+        // on a texel's centre and this reads it flat.
         let sky_blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("sky blit sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,

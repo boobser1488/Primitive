@@ -651,3 +651,99 @@ fn a_bolt_lights_the_world_for_an_instant_and_then_leaves_it_as_dark_as_it_was()
         sky.sun_intensity()
     );
 }
+
+/// **The small sky is enlarged in flat squares, not in ramps.**
+///
+/// `fs_blit` used to be one linear fetch at the screen's own coordinate,
+/// and at MEDIUM's third that is a three-pixel ramp across every edge of
+/// the cloud grid: the deck was the one soft thing in a frame of sharp
+/// texels. What has to hold is the shape of the arithmetic, worked here
+/// as the shader works it: at three screen pixels a texel, the coordinate
+/// sits on the texel's centre (one colour) for all but the last screen
+/// pixel before the next texel, and the blend happens inside that one.
+/// Read as source as well, so the bare fetch cannot come back unnoticed.
+#[test]
+fn the_small_sky_is_enlarged_in_flat_squares_and_not_in_ramps() {
+    let source = include_str!("sky_blit.wgsl").replace("\r\n", "\n");
+    assert!(
+        !source.contains("textureSample(sky_texture, sky_sampler, in.uv)"),
+        "the sky is stretched with a bare linear fetch again"
+    );
+    assert!(source.contains("fwidth(texel)"), "the ramp is no longer one screen pixel wide");
+
+    // The shader's own expression, for one axis.
+    let fetched = |texel: f32, enlarged: f32| {
+        let inside = ((texel.fract() - 0.5) * enlarged + 0.5).clamp(0.0, 1.0);
+        texel.floor() + inside
+    };
+    // The three screen pixels between the centres of texels 4 and 5 (the
+    // coordinate is shifted by half a texel, so centres are whole
+    // numbers): the outer two read one texel each, exactly, and only the
+    // one on the edge between them blends.
+    let enlarged = 3.0;
+    let read: Vec<f32> = (0..3).map(|screen| fetched(4.0 + (screen as f32 + 0.5) / enlarged, enlarged)).collect();
+    assert_eq!(read[0], 4.0, "the pixel inside texel 4 blends: {read:?}");
+    assert_eq!(read[2], 5.0, "the pixel inside texel 5 blends: {read:?}");
+    assert!(read[1] > 4.0 && read[1] < 5.0, "the pixel on the edge does not blend: {read:?}");
+    // Not enlarged at all, it is the plain linear coordinate again.
+    for texel in [3.1f32, 3.5, 3.9] {
+        assert!((fetched(texel, 1.0) - texel).abs() < 1e-6);
+    }
+}
+
+/// **A night cloud is a little lighter than the night sky, not a lamp.**
+///
+/// The deck used to be dimmed by the sun to a fixed third of its noon
+/// brightness and no further, while the sky behind it fell twenty-five
+/// times over: photographed at 0.92 the clouds were 163 of 255 against a
+/// sky of 53 and moonlit sand of 25 -- the brightest thing in a night frame.
+/// The shader now scales a cloud by the air's luminance below
+/// `CLOUD_DARK_BELOW`. This works the shader's own arithmetic through on
+/// the CPU's sky for the two midnights the moon makes, and for the two
+/// days the threshold must leave alone, reading the threshold from the
+/// source so the two cannot drift apart.
+#[test]
+fn a_night_cloud_is_a_little_lighter_than_the_night_sky() {
+    let source = include_str!("sky.wgsl").replace("\r\n", "\n");
+    assert!(
+        source.contains("cloud = cloud * min(air / CLOUD_DARK_BELOW, 1.0);"),
+        "the cloud no longer dims with the air after dark"
+    );
+    assert!(
+        source.contains("colour = mix(colour - stars * (amount * edge_on), cloud, amount * edge_on * 0.96);"),
+        "the stars show through a night cloud again"
+    );
+    let threshold: f32 = source
+        .lines()
+        .find_map(|l| l.strip_prefix("const CLOUD_DARK_BELOW: f32 = "))
+        .and_then(|v| v.trim_end_matches(';').parse().ok())
+        .expect("sky.wgsl declares CLOUD_DARK_BELOW");
+    let settings = crate::settings::ClientSettings::default();
+    let air = |sky: &Sky| crate::engine::fog::Fog::for_frame(&settings, sky, 12, true, None).color;
+    // A fair cloud's sunlit side through the shader's two scales.
+    let cloud_luma = |sky: &Sky| {
+        let floor = Vec3::new(0.30, 0.33, 0.42).lerp(Vec3::ONE, sky.sun_intensity().clamp(0.0, 1.0));
+        let lit = Vec3::new(1.02, 0.99, 0.95) * floor;
+        lit.dot(LUMA) * (air(sky).dot(LUMA) / threshold).min(1.0)
+    };
+    // The overhead sky the cloud is seen against: the fog colour times
+    // the graded zenith tint `fs_sky` takes it to.
+    let sky_luma = |sky: &Sky| (air(sky) * Vec3::new(0.57, 0.72, 1.10)).dot(LUMA);
+
+    for (name, sky) in [("a full moon", on_day(0.0, 1.0)), ("a new moon", on_day(0.0, 5.0)), ("0.92", on_day(0.92, 1.92))] {
+        let ratio = cloud_luma(&sky) / sky_luma(&sky);
+        assert!(
+            (1.1..=2.5).contains(&ratio),
+            "under {name} a cloud is {ratio:.2} times the sky behind it (cloud {:.4}, sky {:.4})",
+            cloud_luma(&sky),
+            sky_luma(&sky)
+        );
+    }
+    // The day is not touched: clear noon and a storm at noon keep the
+    // scale at one.
+    let storm = weathered(primitive_shared::weather::Weather::Storm, 30.0, |_| {});
+    for (name, sky) in [("noon", on_day(0.5, 1.5)), ("a storm at noon", storm), ("sunset", on_day(0.745, 1.745))] {
+        let lum = air(&sky).dot(LUMA);
+        assert!(lum >= threshold, "{name} dims its clouds: the air is {lum:.3}");
+    }
+}
