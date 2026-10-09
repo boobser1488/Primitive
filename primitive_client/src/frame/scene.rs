@@ -56,6 +56,13 @@ pub struct Dynamic {
     figure_watch: FigureWatch,
     pub break_mesh: DynamicMesh,
     pub hand_mesh: DynamicMesh,
+    /// The player's own arms (`OwnBody::build_hands_into`), drawn with the
+    /// hand (`renderer::Scene::arms_mesh`).
+    pub arms_mesh: DynamicMesh,
+    /// What the body's right fist holds: a block or a model in the
+    /// terrain's format, a tool in the dropped items'.
+    pub own_held_mesh: DynamicMesh,
+    pub own_item_mesh: DynamicMesh,
     /// How many of `particle_mesh`'s indices go before the water. Kept
     /// with the mesh, because the mesh is not rebuilt every frame and the
     /// two have to describe the same buffer. See
@@ -84,6 +91,7 @@ pub struct Dynamic {
     /// of its own rather than more geometry in the item one.
     hand_vertices: Vec<hand_mod::HandVertex>,
     hand_indices: Vec<u32>,
+    own_hands: crate::logic::own_body::FirstPersonHands,
 }
 
 impl Dynamic {
@@ -98,6 +106,9 @@ impl Dynamic {
             figure_watch: FigureWatch::default(),
             break_mesh: graphics.new_dynamic_mesh(),
             hand_mesh: graphics.new_dynamic_mesh(),
+            arms_mesh: graphics.new_dynamic_mesh(),
+            own_held_mesh: graphics.new_dynamic_mesh(),
+            own_item_mesh: graphics.new_dynamic_mesh(),
             particles_behind_water: 0,
             entity_vertices: Vec::new(),
             entity_indices: Vec::new(),
@@ -113,6 +124,7 @@ impl Dynamic {
             break_indices: Vec::new(),
             hand_vertices: Vec::new(),
             hand_indices: Vec::new(),
+            own_hands: Default::default(),
         }
     }
 }
@@ -354,15 +366,19 @@ pub fn build(
     dynamic.hand_vertices.clear();
     dynamic.hand_indices.clear();
     let shown_in_hand = shown_in_hand(inventory.block_in(input.hotbar_slot));
+    let hand_shown = world_ready
+        && loading.is_none()
+        && !paused
+        && !death.is_open()
+        && !inventory_screen.open
+        && !chest_screen.is_open()
+        && !station_screen.is_open()
+        && !journal.is_open();
+    // The body's own fist holds what is held while there is a body to hold
+    // it, and the view model draws only the shield and the rod.
+    hand.set_body_holds(own_body.is_some() && hand_shown);
     hand.build_into(
-        world_ready
-            && loading.is_none()
-            && !paused
-            && !death.is_open()
-            && !inventory_screen.open
-            && !chest_screen.is_open()
-            && !station_screen.is_open()
-            && !journal.is_open(),
+        hand_shown,
         shown_in_hand,
         face_layers,
         Some(&graphics.textures),
@@ -443,10 +459,29 @@ pub fn build(
     mining.build_overlay_into(render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
     // ...and the player's own torso and legs, in the same pass as
     // everybody else's: the same skin, the same light.
+    // ...and its arms, with what the right hand holds in its fist, in
+    // meshes of their own: drawn in the hand's slice of the depth range
+    // (`OwnBody::build_hands_into`).
+    dynamic.own_hands.clear();
     if let Some(own_body) = own_body {
         own_body.build_into(render_origin, light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+        if hand_shown {
+            own_body.build_hands_into(
+                render_origin,
+                light,
+                camera.view_to_world_about(render_origin),
+                hand.body_motion(shown_in_hand),
+                shown_in_hand,
+                face_layers,
+                Some(&graphics.textures),
+                &mut dynamic.own_hands,
+            );
+        }
     }
     graphics.write_dynamic_mesh(&mut dynamic.actor_mesh, &dynamic.actor_vertices, &dynamic.actor_indices);
+    graphics.write_dynamic_mesh(&mut dynamic.arms_mesh, &dynamic.own_hands.arms.0, &dynamic.own_hands.arms.1);
+    graphics.write_dynamic_mesh(&mut dynamic.own_held_mesh, &dynamic.own_hands.held.0, &dynamic.own_hands.held.1);
+    graphics.write_dynamic_mesh(&mut dynamic.own_item_mesh, &dynamic.own_hands.items.0, &dynamic.own_hands.items.1);
 
     dynamic.break_vertices.clear();
     dynamic.break_indices.clear();

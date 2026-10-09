@@ -140,6 +140,13 @@ impl Camera {
     ///
     /// The shift is a whole number of blocks and changes rarely, so it
     /// is exact and nothing it is subtracted from loses a bit to it.
+    /// The eye's own space -- x right, y up, -z ahead -- to the world less
+    /// `origin`: where a point fixed to the view, such as the hand holding
+    /// something (`own_body::OwnBody::build_hands_into`), is in the world.
+    pub fn view_to_world_about(&self, origin: Vec3) -> Mat4 {
+        Mat4::look_to_rh(self.eye_from(origin), self.view_forward(), self.view_up()).inverse()
+    }
+
     pub fn view_proj_about(&self, origin: Vec3) -> Mat4 {
         let view = Mat4::look_to_rh(self.eye_from(origin), self.view_forward(), self.view_up());
         let proj = Mat4::perspective_rh(self.fov_y_radians, self.aspect, self.z_near, self.z_far);

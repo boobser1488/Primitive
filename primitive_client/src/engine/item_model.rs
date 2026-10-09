@@ -205,11 +205,24 @@ impl BowParts {
         };
         let nocks = [nock(high, Some(high + 1)), nock(low, low.checked_sub(1))];
 
+        // **The string is a band as wide as one of the picture's own pixels,
+        // not one texel of the diagonal.** The atlas holds every picture at
+        // its own size (`texture::resize_to`, nearest), so a sixteen-texel
+        // bow arrives at thirty-two with each pixel of its string a square of
+        // four -- three diagonals, of which the cut took the middle one. The
+        // other two stayed on the stave: a dotted line of the painted string
+        // along the drawn bow, beside the string drawn back to the fingers --
+        // "двойная тетива". A pixel of the picture is `n / 16` texels.
+        let pixel = (n / 16).max(1);
         let mut stave = vec![false; n * n];
         let mut belly = 0.0f32;
         for y in 0..n {
             for x in 0..n {
-                let cut = x + y == n - 1 && (low..=high).contains(&x);
+                let off = (x + y) as isize - (n - 1) as isize;
+                let cut = off.unsigned_abs() < pixel
+                    && (low.saturating_sub(pixel)..=high + pixel).contains(&x)
+                    && solid(x, y)
+                    && strung.contains(&colour(x, y));
                 if solid(x, y) && !cut {
                     stave[y * n + x] = true;
                     let c = centre(x, y);
@@ -259,6 +272,25 @@ impl BowParts {
         vertices: &mut Vec<ItemVertex>,
         indices: &mut Vec<u32>,
     ) {
+        self.append_drawn_cord(frame, pull, layer, arrow, sky, block_light, 0.66, vertices, indices);
+    }
+
+    /// `append_drawn`, the string `cord` of a texel thick. Two thirds is a
+    /// cord on a bow seen from a few blocks; the archer's own, a third of a
+    /// block from the eye, wants less or it is a plank across the frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_drawn_cord(
+        &self,
+        frame: Mat4,
+        pull: f32,
+        layer: u32,
+        arrow: Option<(&ItemModel, u32, f32, f32)>,
+        sky: u8,
+        block_light: u8,
+        cord: f32,
+        vertices: &mut Vec<ItemVertex>,
+        indices: &mut Vec<u32>,
+    ) {
         self.stave.append_transformed(vertices, indices, frame, layer, sky, block_light);
         let fingers = self.nock_point(pull);
         let q = Vec3::new(self.string_texel[0], self.string_texel[1], 0.0);
@@ -274,7 +306,7 @@ impl BowParts {
             let transform = frame
                 * Mat4::from_translation((nock + fingers) * 0.5)
                 * Mat4::from_rotation_z(run.y.atan2(run.x))
-                * Mat4::from_scale(Vec3::new(length / self.texel, 0.66, 0.66))
+                * Mat4::from_scale(Vec3::new(length / self.texel, cord, cord))
                 * Mat4::from_translation(-q);
             let first = vertices.len();
             self.string.append_transformed(vertices, indices, transform, layer, sky, block_light);
@@ -298,12 +330,22 @@ impl BowParts {
             let drawn = Vec3::new(high[0] - low[0], high[1] - low[1], 0.0);
             let drawn_length = drawn.length().max(1e-3);
             let towards = BOW_BELLY_AXIS[1].atan2(BOW_BELLY_AXIS[0]) - drawn.y.atan2(drawn.x);
-            // Beside the stave and not through it: the arrow rests on the
-            // bow hand, a plate's thickness off the stave's own plane, on
-            // whichever face the caller's eye is.
-            let beside = Vec3::new(0.0, 0.0, THICKNESS * 1.5 * side.signum());
+            // **On the string at the nock, beside the stave at the grip.** The
+            // nock is in the string, which is in the stave's own plane; past
+            // the stave the shaft rests on the bow hand, a plate's thickness
+            // to whichever face the caller's eye is. So the arrow leaves the
+            // fingers exactly and leans out by that much over the draw.
+            //
+            // It was laid parallel to the stave and a plate and a half off it
+            // all along its length, nock included: from the eye, a third of a
+            // block off, the shaft stood a hand's width beside the string it
+            // was meant to be on -- "стрела рисуется вне лука".
+            let to_grip = (pull + self.belly).max(self.texel);
+            let lean = side.signum() * THICKNESS.atan2(to_grip);
+            let string_axis = Vec3::new(BOW_STRING_AXIS[0], BOW_STRING_AXIS[1], 0.0);
             let transform = frame
-                * Mat4::from_translation(fingers + beside)
+                * Mat4::from_translation(fingers)
+                * Mat4::from_axis_angle(string_axis, lean)
                 * Mat4::from_rotation_z(towards)
                 * Mat4::from_scale(Vec3::splat(length / drawn_length))
                 * Mat4::from_translation(-Vec3::new(low[0], low[1], 0.0));

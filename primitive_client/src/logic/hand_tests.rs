@@ -707,7 +707,8 @@ fn a_spear_is_drawn_corner_to_corner_with_its_head_at_the_top() {
 
 /// **A drawn bow is upright beside the line of sight, its string comes
 /// back towards the eye with the draw, and the arrow on it points away
-/// to just left of the crosshair.** It was the picture square to the
+/// to just right of the crosshair** -- in the right hand, where everything
+/// else held is ("лук со стрелой должны быть справа"). It was the picture square to the
 /// eye, a bow seen from beside the archer, its painted string straight
 /// whatever the draw.
 #[test]
@@ -742,7 +743,7 @@ fn a_drawn_bow_stands_by_the_crosshair_with_its_string_back_to_the_eye_and_its_a
     assert!(full.z > upper.z + 0.15, "the string at {full} is not back past the nocks at {upper}");
     let (fingers_on_screen, point_on_screen) = (projection.project_point3(full), projection.project_point3(point));
     assert!(point.z < full.z - 0.3, "the arrow points from {full} to {point}, not away");
-    assert!(point_on_screen.x < 0.0 && point_on_screen.x > -0.6, "the arrow's point is drawn at {point_on_screen}");
+    assert!(point_on_screen.x > 0.0 && point_on_screen.x < 0.6, "the arrow's point is drawn at {point_on_screen}");
     assert!(point_on_screen.y < 0.0 && point_on_screen.y > -0.5, "the arrow's point is drawn at {point_on_screen}");
     assert!(fingers_on_screen.y < point_on_screen.y, "the arrow runs down towards the eye from {point_on_screen} to {fingers_on_screen}");
     // **Along the line of sight**, so it is drawn pointing at the
@@ -784,7 +785,7 @@ fn a_drawn_bow_fits_the_frame_at_every_stage_and_leaves_the_crosshair_clear() {
             for p in points {
                 let s = projection.project_point3(frame.transform_point3(p));
                 assert!(s.x.abs() < 0.97 && s.y.abs() < 0.97, "at {aspect} and a draw of {draw}, {p} is drawn at {s}, off the frame");
-                assert!(s.x < -0.1, "at {aspect} and a draw of {draw}, {p} is drawn at {s}, over the crosshair");
+                assert!(s.x > 0.1, "at {aspect} and a draw of {draw}, {p} is drawn at {s}, over the crosshair or left of it");
             }
         }
     }
@@ -1688,4 +1689,56 @@ fn what_the_hand_does_frame_by_frame() {
             );
         }
     }
+}
+
+/// **The arrow leaves the string at the nock.** It was laid parallel to
+/// the stave a plate and a half off its plane all along, nock included:
+/// from the eye, a third of a block away, the shaft stood a hand's width
+/// beside the string it was meant to be on -- "стрела рисуется вне лука".
+#[test]
+fn a_drawn_arrow_is_on_the_string_at_the_fingers() {
+    use primitive_shared::arms::BLOCK_BOW;
+    let image = image::load_from_memory(crate::embedded::texture("arms/bow.png").expect("shipped")).expect("a PNG").to_rgba8();
+    let model = crate::engine::item_model::ItemModel::from_image(&image);
+    let parts = crate::engine::item_model::BowParts::from_image(&image).expect("a bow with a string");
+    let arrow_image =
+        image::load_from_memory(crate::embedded::texture("arms/flint_arrow.png").expect("shipped")).expect("a PNG").to_rgba8();
+    let arrow = crate::engine::item_model::ItemModel::from_image(&arrow_image);
+    for draw in [0.3, 0.6, 1.0] {
+        let mut hand = Hand::new();
+        for _ in 0..30 {
+            hand.set_arms(Some(draw), None, 1.0 / 60.0);
+        }
+        let frame = hand.bow_transform(Mat4::IDENTITY, BLOCK_BOW, &model, Some(&parts));
+        let pull = hand.draw * BOW_PULL;
+        let fingers = frame.transform_point3(parts.nock_point(pull));
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        parts.append_drawn(frame, pull, 0, Some((&arrow, 1, arrow_on_string(&parts), 1.0)), 15, 0, &mut vertices, &mut indices);
+        let skip = parts.stave.quads.len() * 4 + 2 * parts.string.quads.len() * 4;
+        let nearest = vertices[skip..]
+            .iter()
+            .map(|v| (Vec3::from_array(v.position) - fingers).length())
+            .fold(f32::MAX, f32::min);
+        assert!(nearest < 0.03, "at a draw of {draw} the arrow is {nearest} from the fingers on the string");
+    }
+}
+
+/// **With the body holding it, the view model does not draw it as well.**
+/// The tool in the body's fist and the old picture in the corner of the
+/// frame were two of it ("старую руку из угла экрана убрать"). The fishing
+/// rod stays the view model's: its line and float hang from that tip.
+#[test]
+fn what_the_body_holds_is_not_drawn_again_in_the_corner_of_the_frame() {
+    use primitive_shared::types::{BLOCK_FISHING_ROD, BLOCK_STONE_AXE};
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let drawn = |hand: &Hand, held| {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        hand.build_into(true, Some(held), &layers, None, (15, 0), None, &mut vertices, &mut indices);
+        vertices.len()
+    };
+    let hand = Hand::new();
+    assert!(drawn(&hand, BLOCK_STONE_AXE) > 0, "the view model drew no axe without a body: the test is testing nothing");
+    hand.set_body_holds(true);
+    assert_eq!(drawn(&hand, BLOCK_STONE_AXE), 0, "the axe the body holds was drawn in the corner too");
+    assert!(drawn(&hand, BLOCK_FISHING_ROD) > 0, "the rod, which the body does not hold, was not drawn");
 }

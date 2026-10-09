@@ -446,3 +446,43 @@ fn the_foot_of_a_model_is_the_lowest_texel_the_artist_drew() {
 fn the_vertex_is_the_size_the_pipeline_expects() {
     assert_eq!(std::mem::size_of::<ItemVertex>(), 24);
 }
+
+/// "Двойная тетива": the drawn bow kept a dotted line of the painted string
+/// along its stave beside the string drawn back to the fingers. The atlas
+/// holds the sixteen-texel bow at thirty-two, each pixel of its string a
+/// square of four on three diagonals, and the cut took only the middle one.
+/// No texel of the string's colour may be left on the stave at any size the
+/// atlas keeps a picture at.
+#[test]
+fn a_bow_cut_from_its_picture_keeps_none_of_its_string_at_any_size() {
+    for file in ["arms/bow.png", "arms/composite_bow.png"] {
+        let image = image::load_from_memory(crate::embedded::texture(file).expect("shipped")).expect("a PNG").to_rgba8();
+        for size in [16u32, 32, 64] {
+            let image = image::imageops::resize(&image, size, size, image::imageops::FilterType::Nearest);
+            let parts = BowParts::from_image(&image).expect("a bow with a string");
+            let n = size as usize;
+            let strung = image.get_pixel(n as u32 / 2, n as u32 / 2 - 1).0;
+            // Every texel of the stave model's flat faces, back in picture texels.
+            let mut left = 0;
+            for quad in &parts.stave.quads {
+                let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+                for c in &quad.corners {
+                    for a in 0..2 {
+                        lo[a] = lo[a].min(c[a]);
+                        hi[a] = hi[a].max(c[a]);
+                    }
+                }
+                let to_texel = |v: f32| ((v + 0.5) * n as f32).round() as i64;
+                for tx in to_texel(lo[0])..to_texel(hi[0]) {
+                    for ty in to_texel(lo[1])..to_texel(hi[1]) {
+                        let (x, y) = (tx as u32, (n as i64 - 1 - ty) as u32);
+                        if x < size && y < size && (x + y) as i64 - (n as i64 - 1) <= 2 && (x + y) as i64 - (n as i64 - 1) >= -2 && image.get_pixel(x, y).0 == strung {
+                            left += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(left, 0, "{file} at {size}: {left} texels of the string are still on the stave");
+        }
+    }
+}

@@ -91,10 +91,14 @@ struct Shot {
     /// The time of day: noon, or a low sun for a shadow long enough to see
     /// ("добавь тень от игрока").
     hour: f32,
+    /// What the hand is doing: a blow caught at this phase, or a bow at
+    /// full draw with an arrow on it.
+    swing: Option<f32>,
+    bow: bool,
 }
 
 const fn shot(name: &'static str, posture: Posture, feet: Vec3, pitch: f32) -> Shot {
-    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None, hour: 0.5 }
+    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None, hour: 0.5, swing: None, bow: false }
 }
 
 #[test]
@@ -111,7 +115,15 @@ fn what_the_eye_sees_of_its_own_body() {
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
     // What a player sees: the game's own default field of view, not the
     // rig's wider one.
-    rig.fov.set(crate::settings::ClientSettings::default().fov_degrees);
+    // `FIRST_PERSON_FOV=<degrees>` for the field of a report's machine: the
+    // owner plays at a hundred, where a look down takes in the chest a
+    // seventy-degree frame leaves out.
+    rig.fov.set(
+        std::env::var("FIRST_PERSON_FOV")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(crate::settings::ClientSettings::default().fov_degrees),
+    );
     // `FIGURE_SHADOWS=0`: the players' figures left out of the shadow pass,
     // as it was before "добавь тень от игрока" -- the "before" of the
     // shadow pictures from this one binary.
@@ -130,6 +142,13 @@ fn what_the_eye_sees_of_its_own_body() {
         shot("standing-90", Posture::Standing, STAND, plumb),
         Shot { body: false, ..shot("standing-90-without", Posture::Standing, STAND, plumb) },
         shot("standing-level", Posture::Standing, STAND, 0.0),
+        shot("standing-20", Posture::Standing, STAND, -20f32.to_radians()),
+        Shot { swing: Some(0.35), ..shot("swing-wind-20", Posture::Standing, STAND, -20f32.to_radians()) },
+        Shot { swing: Some(0.7), ..shot("swing-land-20", Posture::Standing, STAND, -20f32.to_radians()) },
+        Shot { swing: Some(0.7), ..shot("swing-land-60", Posture::Standing, STAND, sixty) },
+        Shot { bow: true, ..shot("bow-drawn-level", Posture::Standing, STAND, 0.0) },
+        Shot { bow: true, ..shot("bow-drawn-20", Posture::Standing, STAND, -20f32.to_radians()) },
+        Shot { bow: true, ..shot("bow-drawn-60", Posture::Standing, STAND, sixty) },
         Shot { bare: true, ..shot("bare-60", Posture::Standing, STAND, sixty) },
         Shot { speed: walking, ..shot("walking-45", Posture::Standing, STAND, half) },
         Shot { speed: walking, ..shot("walking-60", Posture::Standing, STAND, sixty) },
@@ -162,7 +181,13 @@ fn what_the_eye_sees_of_its_own_body() {
     ];
     let mut taken = Vec::new();
     for s in &shots {
-        let held = if s.digging { BLOCK_STONE_PICKAXE } else { BLOCK_STONE_AXE };
+        let held = if s.bow {
+            primitive_shared::arms::BLOCK_BOW
+        } else if s.digging {
+            BLOCK_STONE_PICKAXE
+        } else {
+            BLOCK_STONE_AXE
+        };
         let outfit = if s.bare { Outfit { holding: held, ..Outfit::BARE } } else { dressed(held) };
         // A sleeper's snapshot yaw is the way their head lies; the eye looks
         // the other way, down the bed (`Resting::look_on_lying_down`).
@@ -260,9 +285,23 @@ fn what_the_eye_sees_of_its_own_body() {
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
         }
-        // The hand, as the frame draws it over everything: the body under
-        // it must not be a second pair of arms.
-        crate::logic::hand::Hand::new().build_into(
+        // The hand, as the frame draws it over everything, and the arms of
+        // the body holding what is held (`OwnBody::build_hands_into`) --
+        // `FIRST_PERSON_ARMS=0` leaves them out and the view model holds
+        // it, as it did: the "before" from this one binary.
+        let mut hand = crate::logic::hand::Hand::new();
+        if let Some(phase) = s.swing {
+            hand.freeze(phase);
+        }
+        if s.bow {
+            hand.nock(Some(primitive_shared::arms::BLOCK_FLINT_ARROW));
+            for _ in 0..30 {
+                hand.set_arms(Some(1.0), None, 1.0 / FPS);
+            }
+        }
+        let arms = s.body && std::env::var("FIRST_PERSON_ARMS").as_deref() != Ok("0");
+        hand.set_body_holds(arms);
+        hand.build_into(
             true,
             Some(outfit.holding),
             &layers,
@@ -272,8 +311,25 @@ fn what_the_eye_sees_of_its_own_body() {
             &mut g.hand.0,
             &mut g.hand.1,
         );
-        let models = models(device, &g);
         let look = Vec3::new(look_yaw.cos() * s.pitch.cos(), s.pitch.sin(), look_yaw.sin() * s.pitch.cos());
+        if arms {
+            let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+            let mut hands = crate::logic::own_body::FirstPersonHands::default();
+            body.build_hands_into(
+                ORIGIN,
+                &world.light,
+                to_world,
+                hand.body_motion(Some(outfit.holding)),
+                Some(outfit.holding),
+                &layers,
+                Some(&textures),
+                &mut hands,
+            );
+            g.arms = hands.arms;
+            g.held = hands.held;
+            g.held_items = hands.items;
+        }
+        let models = models(device, &g);
         if s.name == "shadow-afternoon-60" {
             // **What the figure costs the shadow pass**: the pass alone, a
             // few hundred times, without the figure and with it, on this
