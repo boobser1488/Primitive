@@ -567,6 +567,63 @@ impl Theme {
         ink_dim: [0.62, 0.66, 0.73, 1.0],
         accent: [1.00, 0.78, 0.28, 1.0],
     };
+
+    /// **Dark carved wood with bone set into it** -- the second variant of
+    /// the style comparison (`ui::style`, "Three variants"), kept because
+    /// a sheet may still choose it and measured like every other material.
+    ///
+    /// Walnut rather than oak, because the board has to carry pale ink at
+    /// body contrast with room to spare. Its weakness is the reason it
+    /// lost: a button is the panel's brown a shade lighter, told apart by
+    /// a rim of bone a texel wide, and on a phone at arm's length that is
+    /// a button that has to be looked for.
+    pub const WOOD: Theme = Theme {
+        panel: [0.095, 0.058, 0.034, 1.0],
+        light: [0.240, 0.160, 0.095, 1.0],
+        dark: [0.030, 0.018, 0.010, 1.0],
+        well: [0.040, 0.025, 0.015, 1.0],
+        well_dark: [0.018, 0.011, 0.007, 1.0],
+        well_light: [0.230, 0.150, 0.090, 1.0],
+        button: [0.135, 0.085, 0.048, 1.0],
+        button_hover: [0.175, 0.112, 0.065, 1.0],
+        tray: [0.070, 0.043, 0.025, 1.0],
+        disabled: [0.085, 0.058, 0.040, 1.0],
+        field: [0.035, 0.022, 0.013, 1.0],
+        row: [0.110, 0.068, 0.040, 1.0],
+        row_selected: [0.095, 0.120, 0.060, 1.0],
+        ink: [0.95, 0.94, 0.91, 1.0],
+        ink_dim: [0.72, 0.71, 0.68, 1.0],
+        accent: [1.00, 0.78, 0.28, 1.0],
+    };
+
+    /// **Dressed stone, with fired clay for everything that is pressed:
+    /// the material the whole interface wears.** See `ui::style`'s module
+    /// notes for the comparison it won.
+    ///
+    /// The one theme whose buttons are not its panel's colour lifted, and
+    /// that is the whole idea: what can be pressed is terracotta and what
+    /// cannot is grey, which a thumb finds at a glance in any light. The
+    /// terracotta is as light as it can be and still carry the ink at
+    /// 4.5:1; the stone is warm grey, so a panel over the world reads as
+    /// the world's own rock and not as the menu's old blue-black.
+    pub const CLAY: Theme = Theme {
+        panel: [0.120, 0.112, 0.100, 1.0],
+        light: [0.290, 0.270, 0.240, 1.0],
+        dark: [0.040, 0.037, 0.033, 1.0],
+        well: [0.050, 0.046, 0.041, 1.0],
+        well_dark: [0.024, 0.022, 0.020, 1.0],
+        well_light: [0.300, 0.280, 0.250, 1.0],
+        button: [0.250, 0.105, 0.055, 1.0],
+        button_hover: [0.310, 0.135, 0.070, 1.0],
+        tray: [0.085, 0.079, 0.071, 1.0],
+        disabled: [0.110, 0.100, 0.090, 1.0],
+        field: [0.045, 0.042, 0.038, 1.0],
+        row: [0.130, 0.118, 0.104, 1.0],
+        row_selected: [0.130, 0.160, 0.105, 1.0],
+        ink: [0.95, 0.94, 0.91, 1.0],
+        ink_dim: [0.72, 0.71, 0.68, 1.0],
+        accent: [1.00, 0.78, 0.28, 1.0],
+    };
 }
 
 // ---------------------------------------------------------------- skin
@@ -1062,9 +1119,21 @@ pub const BEVEL: f32 = 0.008;
 /// has to know about it.
 pub const SHADOW_OFFSET: f32 = 0.010;
 
+/// The material the world's screens are drawn in, as a constant -- for
+/// the few colours that are needed where no painter is (`const` gauges,
+/// the hotbar's cells).
+///
+/// **It has to be the sheet's `[material] world`**, and a constant cannot
+/// read the sheet; `the_world_constant_is_the_material_the_sheet_ships`
+/// holds the two together. These were `Theme::STONE`'s named outright,
+/// so a sheet that moved the world to another material left the belt's
+/// cells and the gauges' wells behind in the old one -- the "two
+/// programs" the sheet exists to stop.
+pub const WORLD: Theme = Theme::CLAY;
+
 /// A slot: a well *cut into* the stone, so its bevel runs the other way.
-pub const WELL: [f32; 4] = Theme::STONE.well;
-pub const WELL_DARK: [f32; 4] = Theme::STONE.well_dark;
+pub const WELL: [f32; 4] = WORLD.well;
+pub const WELL_DARK: [f32; 4] = WORLD.well_dark;
 
 // No `BUTTON` or `BUTTON_HOVER` here any more: the chest screen was their
 // last reader, and it asks its painter's theme now, because a body is
@@ -1072,7 +1141,7 @@ pub const WELL_DARK: [f32; 4] = Theme::STONE.well_dark;
 // named as a constant is a button that cannot follow its screen's material.
 
 /// The shallow tray a group of slots stands in. See `Theme::tray`.
-pub const TRAY: [f32; 4] = Theme::STONE.tray;
+pub const TRAY: [f32; 4] = WORLD.tray;
 
 // Something is wrong, and something is working (`ink::danger`,
 // `ink::good`).
@@ -1153,7 +1222,7 @@ pub const SCRIM: [f32; 4] = [0.03, 0.03, 0.04, 0.62];
 /// the stone's cast and the stone's lit edge, so it reads as part of the
 /// slab it is lying on.
 pub const NOTE_BACK: [f32; 4] = [0.050, 0.043, 0.036, 0.97];
-pub const NOTE_FRAME: [f32; 4] = Theme::STONE.light;
+pub const NOTE_FRAME: [f32; 4] = WORLD.light;
 /// The hairline round a note.
 pub const NOTE_EDGE: f32 = 0.002;
 /// A note is a second line about something else on the screen, so it is
@@ -2391,6 +2460,16 @@ pub enum Furniture {
     /// lines of text to each other could see it either. It was being
     /// drawn straight through the bottom of every title in the game.
     Rule,
+    /// A button's board ([`Painter::board`]). Its label belongs inside
+    /// it; a label that crosses its edge is a word too long for the
+    /// button, which is what a language with longer words finds first.
+    Button,
+    /// A text box ([`Painter::text_field`]): the same rule as a button.
+    Field,
+    /// A panel ([`Painter::panel`], [`Painter::deep_panel`]). Writing
+    /// that starts on one and runs off its edge is writing the layout did
+    /// not leave room for.
+    Panel,
 }
 
 #[cfg(test)]
@@ -2481,12 +2560,20 @@ impl Default for Painter {
 }
 
 impl Painter {
+    /// A painter in the sheet's world material.
+    ///
+    /// **The sheet's, not a named theme.** This was `Theme::STONE`
+    /// written out here, so the belt, the chat, the death screen and
+    /// every other screen built through `new` or `onto` stayed stone
+    /// whatever `[material] world` said -- one interface on the screens
+    /// that asked the sheet and another on the ones that did not.
     pub fn new(font: crate::engine::texture::FontAtlas) -> Self {
-        crate::ui::style::writing_on(Theme::STONE.is_light());
+        let theme = crate::ui::style::theme(crate::ui::style::Surface::World);
+        crate::ui::style::writing_on(theme.is_light());
         Self {
             vertices: Vec::new(),
             font,
-            theme: Theme::STONE.styled(),
+            theme,
             skin: skin(),
             content: 1.0,
         }
@@ -2504,11 +2591,12 @@ impl Painter {
         font: crate::engine::texture::FontAtlas,
         vertices: Vec<HotbarVertex>,
     ) -> Self {
-        crate::ui::style::writing_on(Theme::STONE.is_light());
+        let theme = crate::ui::style::theme(crate::ui::style::Surface::World);
+        crate::ui::style::writing_on(theme.is_light());
         Self {
             vertices,
             font,
-            theme: Theme::STONE.styled(),
+            theme,
             skin: skin(),
             content: 1.0,
         }
@@ -2875,6 +2963,8 @@ impl Painter {
     }
 
     pub fn panel(&mut self, rect: Rect) {
+        #[cfg(test)]
+        record_furniture(rect, Furniture::Panel);
         self.slab(rect, self.theme.panel);
     }
 
@@ -3102,6 +3192,8 @@ impl Painter {
     /// the inventory, the chest, the death screen -- so they cannot
     /// drift into looking like three different games.
     pub fn deep_panel(&mut self, rect: Rect) {
+        #[cfg(test)]
+        record_furniture(rect, Furniture::Panel);
         // A shadow under it, and then the slab. The shadow is what makes
         // it an object lying on the world rather than a hole cut in it;
         // the bevel does the rest.
@@ -3356,6 +3448,8 @@ impl Painter {
     /// («текстура сжата и маленькая»). They letter themselves (see there),
     /// which is why the board comes without a label.
     pub fn board(&mut self, rect: Rect, press: Press, enabled: bool) {
+        #[cfg(test)]
+        record_furniture(rect, Furniture::Button);
         let face = if !enabled {
             self.theme.disabled
         } else if press == Press::Hovered {
@@ -3619,6 +3713,8 @@ impl Painter {
         focused: bool,
         caret: bool,
     ) {
+        #[cfg(test)]
+        record_furniture(rect, Furniture::Field);
         // A well with writing in it. Focus is a bright rim inside the
         // well rather than a coloured frame around it -- see `button`
         // for why nothing here grows an outline.

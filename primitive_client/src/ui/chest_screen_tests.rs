@@ -248,6 +248,16 @@ fn the_hit_test_finds_the_slot_that_was_drawn() {
 /// screen is drawn in, and a chest did not move with it.
 #[test]
 fn a_body_wears_the_packs_material_and_a_chest_keeps_the_stone() {
+    // The shipped sheet draws the pack and the world in one material now
+    // (`ui::style`, "Three variants"), so the two are told apart under a
+    // sheet that still keeps them different: what is being held is that a
+    // body *asks for* the pack's surface, whichever material that is.
+    let mut sheet = crate::ui::style::Style::parse(crate::ui::style::DEFAULT_SHEET).expect("the sheet");
+    sheet.material.bag = crate::ui::style::Material::Leather;
+    crate::ui::style::with_style(sheet, a_body_wears_the_packs_material_under_this_sheet);
+}
+
+fn a_body_wears_the_packs_material_under_this_sheet() {
     use crate::ui::style::{theme, Surface};
     let tints = |screen: &ChestScreen| -> Vec<[f32; 4]> {
         screen

@@ -108,7 +108,19 @@ pub const RIGHT: f32 = -LEFT;
 /// where they should fail rather than the test suite.
 const _: () = assert!(BOTTOM > -1.0 && BOTTOM + SLOT < 1.0);
 const _: () = assert!(crate::logic::inventory::SLOTS >= MAX_SLOTS);
-pub(crate) const BACKDROP: [f32; 4] = [0.05, 0.06, 0.09, 0.72];
+/// The belt's board, and the gauges' beside it: the world material's panel
+/// a quarter darker and a fifth see-through.
+///
+/// **Read from the sheet, not written here.** It was a blue-black of its
+/// own, chosen before the screens had a material, and once they did it
+/// was the one cold surface under a warm interface. A quarter darker
+/// than the panel because it stands over the sky, which is the
+/// brightest thing it is ever drawn on; see-through so the belt does
+/// not wall off the bottom of the view.
+pub(crate) fn backdrop() -> [f32; 4] {
+    let p = crate::ui::style::theme(crate::ui::style::Surface::World).panel;
+    [p[0] * 0.75, p[1] * 0.75, p[2] * 0.75, 0.80]
+}
 /// The recess each slot sits in.
 ///
 /// The bar used to be frames drawn straight over the world, so an empty
@@ -270,16 +282,16 @@ pub fn build_into(
     // interfaces stacked on one screen -- which is what the player was
     // looking at when he asked for this.
     let mut p = Painter::onto(textures.font, std::mem::take(out));
-    let backdrop = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    if !p.nine(backdrop, Piece::Panel, BACKDROP, Some(crate::ui::widgets::FIELD_TILE)) {
+    let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
+    if !p.nine(board, Piece::Panel, backdrop(), Some(crate::ui::widgets::FIELD_TILE)) {
         push_quad(
             &mut p.vertices,
-            backdrop.x0,
-            backdrop.y0,
-            backdrop.x1,
-            backdrop.y1,
+            board.x0,
+            board.y0,
+            board.x1,
+            board.y1,
             UNTEXTURED,
-            BACKDROP,
+            backdrop(),
         );
     }
 
@@ -313,7 +325,7 @@ pub fn build_into(
         // picture, the belt's ten slots were invisible to it -- which is
         // how the counts on the belt came to be sitting on their own
         // edges while the same test watched the pack.
-        let skinned = p.cell_picture(cell, crate::ui::widgets::WELL);
+        let skinned = p.cell_picture(cell, p.theme().well);
         if !skinned {
             let (top, bottom) = if is_selected {
                 (CELL_SELECTED_TOP, CELL_SELECTED_BOTTOM)

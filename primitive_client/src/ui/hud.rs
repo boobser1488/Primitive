@@ -2149,8 +2149,8 @@ pub fn build_into(
         let mut painter = Painter::onto(font, std::mem::take(out));
         // The belt's own backdrop, so the two blocks read as one
         // interface: the same picture, the same tint, the same tiling.
-        if !painter.nine(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::BACKDROP, Some(widgets::FIELD_TILE)) {
-            painter.quad(GAUGE_PANEL, crate::ui::hotbar::BACKDROP);
+        if !painter.nine(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::backdrop(), Some(widgets::FIELD_TILE)) {
+            painter.quad(GAUGE_PANEL, crate::ui::hotbar::backdrop());
         }
         stamina_bar(&mut painter, stamina, exhausted);
         nourishment_bar(&mut painter, nourishment);

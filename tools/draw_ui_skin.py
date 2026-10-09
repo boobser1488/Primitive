@@ -28,7 +28,11 @@ from PIL import Image
 
 N = 32
 GAIN = 2.5
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "assets", "textures", "ui")
+# `UI_SKIN_OUT` writes somewhere else: the style comparison draws all
+# three variants into a scratch folder, and only the chosen one is ever
+# written over the game's own pictures (see VARIANTS at the bottom).
+OUT = os.environ.get("UI_SKIN_OUT") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), os.pardir, "assets", "textures", "ui")
 
 # One texel of the skin is one font pixel on the screen (widgets::PIXEL),
 # so the border, the stitching and the letters are all drawn at the same
@@ -446,9 +450,9 @@ def rule():
     return m, a
 
 
-def main():
-    os.makedirs(OUT, exist_ok=True)
-    pieces = {
+def hide_pieces():
+    """Variant one: tanned hide, a stitched channel, four rivets."""
+    return {
         "panel.png": panel(),
         # A shallow tray: a group of slots stands in one, and it has to
         # read as a different *place* from the panel without reading as
@@ -473,6 +477,469 @@ def main():
         "rail_on.png": board(1.10, 2.05, 0.46, 4203, open_right=True),
         "rail_off.png": board(0.86, 1.45, 0.40, 4204, right_line=True),
     }
+
+
+# ======================================================== variant two: wood
+#
+# Dark wood with a carved border and bone set into it. The *colour* is
+# still the theme's (`Theme::WOOD`): what these pictures add is the grain
+# that runs along a plank, the carving and the inlay, all as light and
+# shade about 1.0.
+
+
+def streaks(seed, period, amount):
+    """Grain that runs along the rows: one multiplier a row, 1.0 in the mean.
+
+    High-passed over five rows, for `grain`'s reason: a run of four dark
+    rows is a stripe the eye finds again every tile, and the blotch test
+    in widgets_tests.rs measures exactly a four-by-four patch. What is
+    left is fine lines along the plank and no band wider than a texel or
+    two.
+    """
+    rng = random.Random(seed)
+    r = [rng.gauss(0.0, 1.0) for _ in range(period)]
+    hp = [r[i] - sum(r[(i + j) % period] for j in range(-2, 3)) / 5.0 for i in range(period)]
+    mean = sum(hp) / period
+    sd = math.sqrt(sum((v - mean) ** 2 for v in hp) / period) or 1.0
+    return [1.0 + max(-2.0, min(2.0, (v - mean) / sd)) * amount for v in hp]
+
+
+def plank(seed, period, amount=0.016, along=0.030):
+    """A tileable wood field: texel grain times row streaks."""
+    g = grain(seed, period, amount)
+    s = streaks(seed + 1, period, along)
+    return [[g[y][x] * s[y % period] for x in range(N)] for y in range(N)]
+
+
+def inlay(m, cx, cy, radius):
+    """A diamond of bone pinned into the wood, with a dark gap round it.
+
+    A diamond and not a disc: at seven texels a circle is an octagon with
+    a lump on each side, and a diamond is exactly what a hand-cut piece
+    of bone looks like at this size.
+    """
+    for y in range(cy - radius - 1, cy + radius + 2):
+        for x in range(cx - radius - 1, cx + radius + 2):
+            if not (0 <= x < N and 0 <= y < N):
+                continue
+            d = abs(x - cx) + abs(y - cy)
+            if d <= radius - 1:
+                # Lit on its upper-left facets, the way every bevel here is.
+                m[y][x] = 2.40 if (x - cx) + (y - cy) < 0 else 2.05
+            elif d == radius:
+                m[y][x] = 0.38
+
+
+def wood_panel():
+    """A board of dark wood: a bead, a carved rope, bone at the corners."""
+    wood = plank(7501, 16, 0.016, 0.022)
+    m = blank()
+    a = blank(1.0)
+    for y in range(N):
+        for x in range(N):
+            t, l, b, r, d = depths(x, y)
+            lit = lit_side(x, y)
+            v = wood[y][x]
+            if d == 0:
+                v = 0.20
+            elif d == 1:
+                v = 1.95 if lit else 0.42
+            elif d == 2:
+                v = 1.30 if lit else 0.72
+            elif d == 3:
+                v = 0.48            # the groove the rope is carved between
+            elif d in (4, 5):
+                # A twisted rope: a diagonal of period four, so it carries
+                # on across a tile of the sixteen-texel edge strip. Four
+                # steps of light round each twist read as a strand that
+                # turns, where two would read as stitches -- which is the
+                # other variant.
+                along = x if (d == t or d == b) else y
+                v = (2.05, 1.45, 0.82, 0.50)[(along + d) % 4]
+            elif d == 6:
+                v = 0.55
+            elif d == 7:
+                v = 1.18 if lit else 0.84
+            m[y][x] = v
+    for cy in (4, N - 5):
+        for cx in (4, N - 5):
+            inlay(m, cx, cy, 3)
+    return m, a
+
+
+def wood_hollow(lip_dark, lip_light, seed):
+    """A hollow chiselled into the board: a steep lip and a planed floor."""
+    floor = plank(seed, N - 12, 0.014, 0.017)
+    m = blank()
+    a = blank(1.0)
+    for y in range(N):
+        for x in range(N):
+            t, l, b, r, d = depths(x, y)
+            lit = lit_side(x, y)
+            if d == 0:
+                v = 0.90
+            elif d == 1:
+                v = lip_dark if lit else lip_light
+            elif d == 2:
+                v = (lip_dark + 1.0) / 2.0 if lit else (lip_light + 1.0) / 2.0
+            elif d == 3:
+                # The chisel's last cut: a hairline of shade along the
+                # foot of the wall, which is what says "carved" rather
+                # than "pressed".
+                v = 0.86 if lit else 1.06
+            else:
+                v = floor[y][x]
+            m[y][x] = v
+    return m, a
+
+
+def wood_slot(seed):
+    """A cell routed out of the board, with a lip of end grain."""
+    floor = plank(seed, N, 0.014, 0.022)
+    m = blank()
+    a = blank(1.0)
+    for y in range(N):
+        for x in range(N):
+            t, l, b, r, d = depths(x, y)
+            lit = lit_side(x, y)
+            if d == 0:
+                v = 0.46
+            elif d in (1, 2):
+                v = 0.36 if lit else 1.78
+            elif d == 3:
+                v = 0.84
+            else:
+                dx = (x - 15.5) / 12.0
+                dy = (y - 15.5) / 12.0
+                v = (1.0 - 0.13 * min(1.0, dx * dx + dy * dy)) * floor[y][x]
+            m[y][x] = v
+    return m, a
+
+
+def wood_board(face, seed, pressed=False, bottom_line=False, open_bottom=False,
+               open_right=False, right_line=False):
+    """A button: a plank framed in a strip of bone.
+
+    **The bone rim is the point of this variant for a thumb.** On a dark
+    board a raised button is told from the panel by a bevel a texel
+    wide, which at arm's length on a phone is nothing; a pale rim all
+    the way round is a target that can be found without looking for it.
+    """
+    wood = plank(seed, 20, 0.016, 0.030)
+    m = blank()
+    a = blank(1.0)
+    for y in range(N):
+        for x in range(N):
+            t, l, b, r, d = depths(x, y)
+            lit = lit_side(x, y) != pressed
+            v = face * wood[y][x]
+            if d == 0:
+                v = 0.24 if not (open_bottom and d == b) else v
+            elif d == 1:
+                v = 2.30 if lit else 1.50
+            elif d == 2:
+                v = 0.46
+            elif d == 3:
+                v = 1.55 * face if lit else 0.62 * face
+            if bottom_line and b <= 1:
+                v = 0.30
+            if open_right and r <= 3 and r < min(t, b):
+                v = face * wood[y][x]
+            if right_line and r <= 1:
+                v = 0.30
+            m[y][x] = v
+    return m, a
+
+
+def wood_grip():
+    m, a = wood_board(1.05, 5611)
+    for y in range(N):
+        for x in range(N):
+            if 7 <= x <= N - 8 and 11 <= y <= 21 and (y - 11) % 5 in (0, 1):
+                m[y][x] = 2.30 if (y - 11) % 5 == 0 else 0.45
+    return m, a
+
+
+def wood_rule():
+    """A carved line with a bead of light under it."""
+    m = blank()
+    a = blank(0.0)
+    for y in range(N):
+        v, alpha = 1.0, 0.0
+        if y == 14:
+            v, alpha = 0.30, 0.90
+        elif y == 15:
+            v, alpha = 0.45, 0.80
+        elif y in (16, 17):
+            v, alpha = 2.10, 0.60
+        m[y] = [v] * N
+        a[y] = [alpha] * N
+    return m, a
+
+
+def wood_pieces():
+    """Variant two: dark carved wood with bone set into it."""
+    return {
+        "panel.png": wood_panel(),
+        "tray.png": wood_hollow(0.62, 1.45, 3501),
+        "well.png": wood_hollow(0.34, 1.85, 3502),
+        "slot.png": wood_slot(3601),
+        "slot_hover.png": slot_hover(),
+        "slot_selected.png": slot_selected(),
+        "slot_blocked.png": slot_blocked(),
+        "button.png": wood_board(1.0, 4501),
+        "button_hover.png": wood_board(1.16, 4502),
+        "button_down.png": wood_board(0.84, 4503, pressed=True),
+        "tab_on.png": wood_board(1.10, 4601, open_bottom=True),
+        "tab_off.png": wood_board(0.86, 4602, bottom_line=True),
+        "track.png": wood_hollow(0.44, 1.55, 3503),
+        "grip.png": wood_grip(),
+        "rule.png": wood_rule(),
+        "rail_on.png": wood_board(1.10, 4603, open_right=True),
+        "rail_off.png": wood_board(0.86, 4604, right_line=True),
+    }
+
+
+# ====================================================== variant three: stone
+#
+# Dressed stone with a zigzag cut in relief, and fired clay for what is
+# pressed. The theme (`Theme::CLAY`) gives the stone its grey and the
+# buttons their terracotta; these pictures give the chips, the relief and
+# the stamped dots a potter presses into a rim with a stick.
+
+
+def chipped(rng, value, chance=0.16):
+    """An edge texel knocked off now and then: stone is not cut by a lathe."""
+    return 0.95 if rng.random() < chance else value
+
+
+def stone_panel():
+    rng = random.Random(7601)
+    rock = grain(7601, 16, 0.030)
+    m = blank()
+    a = blank(1.0)
+    # The zigzag: a ridge three rows deep with a period of four, which
+    # divides the sixteen-texel edge strip so the line closes on itself
+    # across a tile.
+    ridge = (0, 1, 2, 1)
+    for y in range(N):
+        for x in range(N):
+            t, l, b, r, d = depths(x, y)
+            lit = lit_side(x, y)
+            v = rock[y][x]
+            if d == 0:
+                v = 0.20
+            elif d == 1:
+                v = chipped(rng, 1.90 if lit else 0.45)
+            elif d == 2:
+                v = 1.25 if lit else 0.74
+            elif d == 3:
+                v = 0.55
+            elif d in (4, 5, 6):
+                along = x if (d == t or d == b) else y
+                # Rows counted inward, so the zigzag points the same way
+                # on all four sides.
+                row = d - 4
+                line = ridge[along % 4]
+                if row == line:
+                    v = 1.85
+                elif row == line + 1:
+                    v = 0.55
+                else:
+                    v = 0.92
+            elif d == 7:
+                v = 0.60 if lit else 1.15
+            m[y][x] = v
+    # A round boss in each corner: the stone left standing where the
+    # mason cut round it.
+    for cy in (4, N - 5):
+        for cx in (4, N - 5):
+            for y in range(cy - 3, cy + 4):
+                for x in range(cx - 3, cx + 4):
+                    dd = math.hypot(x - cx, y - cy)
+                    if dd <= 1.3:
+                        m[y][x] = 2.15
+                    elif dd <= 2.6:
+                        m[y][x] = 1.55 if (x - cx) + (y - cy) < 0 else 0.48
+                    elif dd <= 3.2:
+                        m[y][x] = 0.42
+    return m, a
+
+
+def stone_hollow(lip_dark, lip_light, seed):
+    rng = random.Random(seed)
+    floor = grain(seed, N - 12, 0.026)
+    m = blank()
+    a = blank(1.0)
+    for y in range(N):
+        for x in range(N):
+            t, l, b, r, d = depths(x, y)
+            lit = lit_side(x, y)
+            if d == 0:
+                v = 0.88
+            elif d == 1:
+                v = chipped(rng, lip_dark if lit else lip_light, 0.10)
+            elif d == 2:
+                v = (lip_dark + 1.0) / 2.0 if lit else (lip_light + 1.0) / 2.0
+            else:
+                v = floor[y][x]
+            m[y][x] = v
+    return m, a
+
+
+def stone_slot(seed):
+    """A square hole with a chamfer: three steps from lip to floor."""
+    floor = grain(seed, N, 0.024)
+    m = blank()
+    a = blank(1.0)
+    for y in range(N):
+        for x in range(N):
+            t, l, b, r, d = depths(x, y)
+            lit = lit_side(x, y)
+            if d == 0:
+                v = 0.48
+            elif d == 1:
+                v = 0.34 if lit else 1.80
+            elif d == 2:
+                v = 0.55 if lit else 1.45
+            elif d == 3:
+                v = 0.80 if lit else 1.12
+            else:
+                dx = (x - 15.5) / 12.0
+                dy = (y - 15.5) / 12.0
+                v = (1.0 - 0.13 * min(1.0, dx * dx + dy * dy)) * floor[y][x]
+            m[y][x] = v
+    return m, a
+
+
+def clay_board(face, seed, pressed=False, bottom_line=False, open_bottom=False,
+               open_right=False, right_line=False):
+    """A fired clay tile: an incised line inside its rim, a stamped dot
+    in each corner.
+
+    The corners are cut off (alpha 0 on the corner texel): a tile with
+    square corners is a rectangle out of code, and one texel taken off
+    each is the cheapest thing that says "made by hand".
+    """
+    clay = grain(seed, 20, 0.034)
+    m = blank()
+    a = blank(1.0)
+    for y in range(N):
+        for x in range(N):
+            t, l, b, r, d = depths(x, y)
+            lit = lit_side(x, y) != pressed
+            v = face * clay[y][x]
+            corner = min(t, b) + min(l, r)
+            if corner == 0 and not (open_bottom and b == 0) and not (open_right and r == 0):
+                a[y][x] = 0.0
+            if d == 0:
+                v = 0.30 if not (open_bottom and d == b) else v
+            elif d == 1:
+                v = 1.90 if lit else 0.50
+            elif d == 2:
+                v = 1.30 * face if lit else 0.74 * face
+            elif d == 4:
+                # An incised line inside the rim, the same all the way
+                # along. **Not a ring of dots**, which was the first cut:
+                # a button's frame is *stretched* along its edge, not
+                # tiled (`Painter::board`), and on a button eight times
+                # wider than tall every dot came out a dash.
+                v = 0.62 * face
+            if 3 <= t <= 4 and 3 <= l <= 4 or 3 <= t <= 4 and 3 <= r <= 4 \
+                    or 3 <= b <= 4 and 3 <= l <= 4 or 3 <= b <= 4 and 3 <= r <= 4:
+                # ...and a stick pressed into each corner, where the
+                # nine-slice keeps the picture whole: a stamped dot that
+                # stays a dot at any width.
+                v = 0.42
+            if bottom_line and b <= 1:
+                v = 0.30
+            if open_right and r <= 3 and r < min(t, b):
+                v = face * clay[y][x]
+                a[y][x] = 1.0
+            if right_line and r <= 1:
+                v = 0.30
+            m[y][x] = v
+    return m, a
+
+
+def clay_grip():
+    m, a = clay_board(1.05, 5711)
+    for y in range(N):
+        for x in range(N):
+            if 7 <= x <= N - 8 and 11 <= y <= 21 and (y - 11) % 5 in (0, 1):
+                m[y][x] *= 0.50 if (y - 11) % 5 == 0 else 1.50
+    return m, a
+
+
+def stone_rule():
+    """An incised line: a dark cut and the lit lip below it."""
+    m = blank()
+    a = blank(0.0)
+    for y in range(N):
+        v, alpha = 1.0, 0.0
+        if y in (14, 15):
+            v, alpha = 0.32, 0.88
+        elif y == 16:
+            v, alpha = 1.95, 0.60
+        m[y] = [v] * N
+        a[y] = [alpha] * N
+    return m, a
+
+
+def stone_pieces():
+    """Variant three: dressed stone in relief, buttons of fired clay."""
+    return {
+        "panel.png": stone_panel(),
+        "tray.png": stone_hollow(0.62, 1.45, 3701),
+        "well.png": stone_hollow(0.34, 1.85, 3702),
+        "slot.png": stone_slot(3801),
+        "slot_hover.png": slot_hover(),
+        "slot_selected.png": slot_selected(),
+        "slot_blocked.png": slot_blocked(),
+        "button.png": clay_board(1.0, 4701),
+        "button_hover.png": clay_board(1.16, 4702),
+        "button_down.png": clay_board(0.84, 4703, pressed=True),
+        "tab_on.png": clay_board(1.10, 4801, open_bottom=True),
+        "tab_off.png": clay_board(0.86, 4802, bottom_line=True),
+        "track.png": stone_hollow(0.44, 1.55, 3703),
+        "grip.png": clay_grip(),
+        "rule.png": stone_rule(),
+        "rail_on.png": clay_board(1.10, 4803, open_right=True),
+        "rail_off.png": clay_board(0.86, 4804, right_line=True),
+    }
+
+
+VARIANTS = {"hide": hide_pieces, "wood": wood_pieces, "stone": stone_pieces}
+
+# Which variant the game wears. `UI_SKIN_VARIANT` draws another one, for
+# the comparison sheets; see `ui::style`'s module notes for why this one.
+VARIANT = os.environ.get("UI_SKIN_VARIANT", "stone")
+
+
+def blotch(m, border):
+    """The test's own measure (widgets_tests.rs), so a variant that would
+    fail it is caught here, while it is being drawn."""
+    side = N - 2 * border
+    at = lambda x, y: m[border + y][border + x]
+    vals = [at(x, y) for y in range(side) for x in range(side)]
+    mean = sum(vals) / len(vals)
+    spread = math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals)) / mean
+    worst = 0.0
+    for y in range(side - 3):
+        for x in range(side - 3):
+            patch = sum(at(x + i, y + j) for j in range(4) for i in range(4)) / 16.0
+            worst = max(worst, abs(patch - mean) / mean)
+    return worst, spread
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    pieces = VARIANTS[VARIANT]()
+    for name, border in (("panel.png", 8), ("tray.png", 6), ("well.png", 6), ("track.png", 6)):
+        worst, spread = blotch(pieces[name][0], border)
+        print(f"{name:20s} blotch {worst * 100:.2f}% spread {spread * 100:.2f}%")
+        if worst >= 0.02 or spread <= 0.01:
+            raise SystemExit(name + " would fail the blotch test")
     images = []
     for name, (m, a) in pieces.items():
         images.append((name, save(m, a, name)))

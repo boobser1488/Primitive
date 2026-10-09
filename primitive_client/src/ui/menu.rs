@@ -237,6 +237,17 @@ pub enum Screen {
     /// field, for `Confirm`'s reason: it is impossible to arrive here and
     /// rename a world other than the one that was asked about.
     RenamingWorld(usize),
+    /// The first launch's question: what the player is called.
+    ///
+    /// **Before the main menu, and once.** The name was a settings row
+    /// with `player` in it, and a player who never opened the settings
+    /// walked onto a server as `player` beside two others of the same
+    /// name. A screen with one box on it, shaped like `RenamingWorld`,
+    /// because that is the form a phone already knows how to type into
+    /// (`accepts_text`, the field boxes the keyboard is raised for).
+    /// There is no way past it but a name: Escape and Back do nothing
+    /// here, since "skip" would be the `player` it exists to replace.
+    ChoosingName,
     Servers,
     /// The add/edit server form. `Some(index)` edits an existing entry.
     Editing(Option<usize>),
@@ -439,6 +450,23 @@ impl FormRows {
             label_column: 0.0,
             label_size: content.at(0.9),
         }
+    }
+
+    /// A row's label as it can be written, and the size to write it at.
+    ///
+    /// Over its box (a desktop) a label has the panel's width and comes
+    /// back as it was. Beside it (a phone) it has the label column and no
+    /// more, and «SERVER PASSWORD», «ПАРОЛЬ СЕРВЕРА» were wider than that:
+    /// they ran into the box they name (`ui::overflow_tests`). Shrunk to
+    /// the column first and cut short only past the legible floor, for
+    /// `widgets::fitted_scale`'s reason.
+    fn label(&self, text: &str) -> (String, f32) {
+        if self.label_column <= 0.0 {
+            return (text.to_string(), self.label_size);
+        }
+        let room = self.label_column * 0.95;
+        let size = widgets::fitted_scale(text, self.label_size, room, 0.6);
+        (widgets::fit(text, size, room), size)
     }
 
     /// The bottom of a panel holding `count` of these.
@@ -1628,6 +1656,10 @@ pub enum Action {
     /// Write the name that is in the box. Carried out by `main.rs`,
     /// which owns the saves folder.
     CommitRename(usize),
+    /// Keep the name in the first launch's box as the player's own.
+    /// Carried out by `main.rs`, which owns the settings file; the menu
+    /// only moves on to the main screen.
+    CommitName,
     /// Duplicate a world, keeping the original exactly as it is.
     ///
     /// **No confirmation gate, unlike DELETE**, and the asymmetry is the
@@ -2917,15 +2949,20 @@ impl Menu {
                 _ => None,
             },
 
-            Screen::Editing(_) | Screen::CreatingWorld | Screen::RenamingWorld(_) => {
+            Screen::Editing(_) | Screen::CreatingWorld | Screen::RenamingWorld(_) | Screen::ChoosingName => {
                 let save = match self.screen {
                     Screen::CreatingWorld => Action::CreateWorld,
                     Screen::RenamingWorld(index) => Action::CommitRename(index),
+                    Screen::ChoosingName => Action::CommitName,
                     _ => Action::Save,
                 };
                 match key {
                     Key::Tab => self.cycle_field(),
+                    // An empty box is not a name: Enter on it stays put
+                    // rather than storing nothing (`Screen::ChoosingName`).
+                    Key::Enter if matches!(self.screen, Screen::ChoosingName) && self.name_input.text().trim().is_empty() => {}
                     Key::Enter => return Some(self.apply(save)),
+                    Key::Escape if matches!(self.screen, Screen::ChoosingName) => {}
                     Key::Escape => return Some(self.apply(Action::Cancel)),
                     Key::Char(c) => self.type_char(c),
                     // Up and down do nothing on a form: there is no
@@ -3160,6 +3197,7 @@ impl Menu {
             Screen::Editing(_)
                 | Screen::CreatingWorld
                 | Screen::RenamingWorld(_)
+                | Screen::ChoosingName
                 | Screen::ServerPassword { .. }
         ) || (matches!(self.screen, Screen::Settings) && self.editing_username)
             || (matches!(self.screen, Screen::ServerForm)
@@ -3285,7 +3323,7 @@ impl Menu {
             // One box, so Tab is a no-op rather than a jump into a
             // field this screen does not draw -- which would be a
             // keystroke that types into nothing visible.
-            (Screen::RenamingWorld(_), _) => Field::Name,
+            (Screen::RenamingWorld(_) | Screen::ChoosingName, _) => Field::Name,
             (Screen::ServerPassword { .. }, _) => Field::Password,
             (Screen::ServerForm, _) => {
                 let next = self.server_form.as_ref().and_then(|f| f.next_field());
@@ -3298,6 +3336,18 @@ impl Menu {
             (_, Field::Address) => Field::Password,
             _ => Field::Name,
         };
+    }
+
+    /// Opens the first launch's name screen, the box empty and in focus.
+    ///
+    /// Empty rather than holding `player`: a box with a name already in
+    /// it is a box a player presses Enter on, and the point of asking is
+    /// the answer. The placeholder says what the name is for.
+    pub fn begin_choosing_name(&mut self) {
+        self.name_input.clear();
+        self.focus = Field::Name;
+        self.notice = None;
+        self.screen = Screen::ChoosingName;
     }
 
     /// Starts typing into the name row of the settings screen.
@@ -3407,6 +3457,8 @@ impl Menu {
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
                     | Screen::Confirm { .. } => Screen::Worlds,
+                    // Nowhere to go back to before a name: see the screen.
+                    Screen::ChoosingName => Screen::ChoosingName,
                     _ => Screen::Main,
                 };
             }
@@ -3521,6 +3573,7 @@ impl Menu {
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
                     | Screen::Confirm { .. } => Screen::Worlds,
+                    Screen::ChoosingName => Screen::ChoosingName,
                     // Cancelling the add/edit server form returns to the
                     // server list.
                     _ => Screen::Servers,
@@ -3582,6 +3635,12 @@ impl Menu {
             Action::CommitRename(_) => {
                 // Carried out by `main.rs`; this only closes the form.
                 self.screen = Screen::Worlds;
+            }
+            Action::CommitName => {
+                // Carried out by `main.rs`, which stores it; the menu
+                // only opens on what the name was standing in front of.
+                self.notice = None;
+                self.screen = Screen::Main;
             }
             Action::AskDeleteWorld(index) => {
                 self.world_selected = *index;
@@ -4435,6 +4494,7 @@ impl Menu {
             Screen::RenamingWorld(index) => {
                 self.build_rename_world(&mut p, hover, ctx, index)
             }
+            Screen::ChoosingName => self.build_choose_name(&mut p, hover, ctx),
             Screen::ServerForm => self.build_server_form(&mut p, hover, ctx),
             Screen::ServerPassword { index, wrong } => {
                 self.build_server_password(&mut p, hover, ctx, index, wrong)
@@ -4681,6 +4741,59 @@ impl Menu {
     /// the same place and dodges the on-screen keyboard the same way. A
     /// screen with one field on it that was arranged by hand would be the
     /// one form on this menu whose field a phone's keyboard could cover.
+    /// The first launch's name screen: one box, one button, one line.
+    ///
+    /// Laid out by the rename form's own plan (`FormRows`), so the box
+    /// stands where the box of every other one-field form stands, and on
+    /// a phone with its keyboard up the panel is moved above it by the
+    /// same arithmetic -- the title goes, as it goes there.
+    fn build_choose_name(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let rows = FormRows::plan(layout, 1, (0.48, 0.22, 0.08, 0.03));
+        if layout.keyboard_top().is_none() {
+            self.title(p, say(ctx, Msg::WhatAreYouCalled), 0.74);
+        }
+        let half_width = layout.panel_half_width(0.95);
+        let panel = Rect::new(-half_width, rows.panel_bottom(1), half_width, rows.top);
+        p.panel(panel);
+
+        let pad = layout.at(0.05);
+        let (label_x, label_y, rect) = rows.row(panel, pad, 0);
+        let (label, size) = rows.label(say(ctx, Msg::Name));
+        p.text(&label, label_x, label_y, size, widgets::ink::faded());
+        p.text_field(rect, &self.name_input, say(ctx, Msg::UsernamePlaceholder), self.focus == Field::Name, self.caret_visible());
+        self.hot.push((rect, Action::Focus(Field::Name)));
+        self.field_boxes.push((rect, Field::Name));
+
+        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
+        let notice_y = panel.y0 - content.at(0.06);
+        p.text_centred(say(ctx, Msg::NameScreenNote), 0.0, notice_y, content.at(0.8), widgets::ink::faded());
+
+        // One button, in the middle third of the panel's width: the
+        // middle so the screen is symmetrical about the box above it, a
+        // third so it is a button and not a second panel.
+        let button_height = content.at(0.10).max(content.finger());
+        let button_y = notice_y - content.at(0.09) - button_height / 2.0;
+        let (x0, x1) = columns((panel.x0, panel.x1), 3, layout.at(BUTTON_GAP), 1, 1);
+        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
+        self.add_button(
+            p,
+            cursor,
+            Rect::new(x0, y0, x1, y1),
+            say(ctx, Msg::Done),
+            Action::CommitName,
+            !self.name_input.text().trim().is_empty(),
+        );
+        p.text_centred(
+            say(ctx, crate::ui::lang::by_input(Msg::NameScreenHelp, Msg::NameScreenHelpTouch)),
+            0.0,
+            button_y - button_height / 2.0 - content.at(0.11),
+            0.8,
+            widgets::ink::faded(),
+        );
+    }
+
     fn build_rename_world(
         &mut self,
         p: &mut Painter,
@@ -4705,7 +4818,8 @@ impl Menu {
 
         let pad = layout.at(0.05);
         let (label_x, label_y, rect) = rows.row(panel, pad, 0);
-        p.text(say(ctx, Msg::Name), label_x, label_y, rows.label_size, widgets::ink::faded());
+        let (label, size) = rows.label(say(ctx, Msg::Name));
+        p.text(&label, label_x, label_y, size, widgets::ink::faded());
         p.text_field(
             rect,
             &self.name_input,
@@ -4717,7 +4831,8 @@ impl Menu {
         self.field_boxes.push((rect, Field::Name));
 
         let (label_x, label_y, rect) = rows.row(panel, pad, 1);
-        p.text(say(ctx, Msg::CommandsAndTesting), label_x, label_y, rows.label_size, widgets::ink::faded());
+        let (label, size) = rows.label(say(ctx, Msg::CommandsAndTesting));
+        p.text(&label, label_x, label_y, size, widgets::ink::faded());
         let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
         self.add_button(p, cursor, rect, value, Action::ToggleCommands, true);
 
@@ -4843,14 +4958,53 @@ impl Menu {
         p.panel(panel);
 
         let pad = layout.at(0.05);
+        // **On a phone the label is beside its box, not over it**
+        // (`FormRows`), and the label column is all the room it has. The
+        // labels were fitted to the *box's* width as if they were still
+        // over it, so «HOW BIG THE WORLD IS», «ZIEMIA SIĘ RUSZA» and the
+        // rest ran out of the column into the stepper -- and the second
+        // half of a shared row wrote its label at the stepper's own left
+        // edge, inside it, under its arrow. Found by
+        // `ui::overflow_tests`, which no screen of this form passed on a
+        // phone in any language.
+        let beside = rows.label_column > 0.0;
+        let label_room = rows.label_column - layout.at(0.02);
+        // A label shrunk to its room, and cut short only if shrinking to
+        // the legible floor was not enough.
+        let fitted = |text: &str, room: f32| -> (String, f32) {
+            let size = widgets::fitted_scale(text, rows.label_size, room, 0.6);
+            (widgets::fit(text, size, room), size)
+        };
         for (slot, (index, msg)) in shown.into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, slot);
             // The ground's row is half a row (see `5` below), so its label
             // has half the room and is set smaller rather than run into
             // its neighbour's.
-            let room = if index == 5 || index == 2 { rect.width() / 2.0 - layout.at(0.03) } else { f32::INFINITY };
-            let size = widgets::fitted_scale(say(ctx, msg), rows.label_size, room, 0.6);
-            p.text(say(ctx, msg), label_x, label_y, size, widgets::ink::faded());
+            let room = if beside {
+                label_room
+            } else if index == 5 || index == 2 {
+                rect.width() / 2.0 - layout.at(0.03)
+            } else {
+                f32::INFINITY
+            };
+            let (label, size) = fitted(say(ctx, msg), room);
+            p.text(&label, label_x, label_y, size, widgets::ink::faded());
+            // The second half of a shared row, split into its own label
+            // and its own control: over it on a desktop, beside it on a
+            // phone, where the half gives up a label column of its own.
+            let second = |half: Rect| -> (Rect, f32) {
+                if beside {
+                    // Two fifths of the half at most: the stepper keeps
+                    // room for two arrows and a word between them, which
+                    // the full label column did not leave it («ГУСТАЯ»
+                    // ran out under its own arrow).
+                    let column = rows.label_column.min(half.width() * 0.4);
+                    let control = Rect::new(half.x0 + column, half.y0, half.x1, half.y1);
+                    (control, column - layout.at(0.02))
+                } else {
+                    (half, half.width())
+                }
+            };
             match index {
                 0 => {
                     // **A die at the end of the name, the seed's twin**: one
@@ -4921,9 +5075,10 @@ impl Menu {
                     let commands = Rect::new(middle + gap / 2.0, rect.y0, rect.x1, rect.y1);
                     let value = say(ctx, events_label(self.world_events));
                     self.stepper(p, cursor, layout, ground, value, Action::StepEvents(-1), Action::StepEvents(1));
-                    let heading = say(ctx, Msg::CommandsAndTesting);
-                    let size = widgets::fitted_scale(heading, rows.label_size, commands.width(), 0.6);
-                    p.text(heading, commands.x0, label_y, size, widgets::ink::faded());
+                    let (control, room) = second(commands);
+                    let (heading, size) = fitted(say(ctx, Msg::CommandsAndTesting), room);
+                    p.text(&heading, commands.x0, label_y, size, widgets::ink::faded());
+                    let commands = control;
                     let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
                     self.add_button(p, cursor, commands, value, Action::ToggleCommands, true);
                 }
@@ -4974,9 +5129,10 @@ impl Menu {
                     let grass = Rect::new(middle + gap / 2.0, rect.y0, rect.x1, rect.y1);
                     let value = say(ctx, preset_label(self.world_preset));
                     self.stepper(p, cursor, layout, kind, value, Action::StepPreset(-1), Action::StepPreset(1));
-                    let heading = say(ctx, Msg::GrassDensity);
-                    let size = widgets::fitted_scale(heading, rows.label_size, grass.width(), 0.6);
-                    p.text(heading, grass.x0, label_y, size, widgets::ink::faded());
+                    let (control, room) = second(grass);
+                    let (heading, size) = fitted(say(ctx, Msg::GrassDensity), room);
+                    p.text(&heading, grass.x0, label_y, size, widgets::ink::faded());
+                    let grass = control;
                     let value = say(ctx, grass_label(self.world_grass));
                     self.stepper(p, cursor, layout, grass, value, Action::StepGrass(-1), Action::StepGrass(1));
                 }
@@ -6533,7 +6689,8 @@ impl Menu {
         let stars = masked(&self.password_input);
         for (index, msg) in [Msg::Name, Msg::Address, Msg::ServerPassword].into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, index);
-            p.text(say(ctx, msg), label_x, label_y, rows.label_size, widgets::ink::faded());
+            let (label, size) = rows.label(say(ctx, msg));
+            p.text(&label, label_x, label_y, size, widgets::ink::faded());
             let (text, field, action, hint) = match index {
                 0 => (
                     &self.name_input,

@@ -721,7 +721,9 @@ fn nothing_the_hud_writes_sits_on_the_edge_of_a_groove_or_a_slot() {
         let inner = match piece.what {
             Furniture::Cell => crate::ui::widgets::cell_inner(piece.rect),
             Furniture::Track => piece.rect,
-            Furniture::Rule => continue,
+            // The containers a line is meant to be *in* are the
+            // all-screens overflow guard's business (`ui::overflow_tests`).
+            Furniture::Rule | Furniture::Button | Furniture::Field | Furniture::Panel => continue,
         };
         for line in &lines {
             let touches = line.rect.x0 < piece.rect.x1

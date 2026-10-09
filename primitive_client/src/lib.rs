@@ -1418,6 +1418,15 @@ fn run(
         }
     }
 
+    // **The name, asked once, before the main menu** (`Screen::ChoosingName`).
+    // Only when the menu is where this launch is opening: a run started by
+    // `PRIMITIVE_AUTOSTART`, `PRIMITIVE_AUTOCONNECT` or the IME probe is a
+    // run nobody is sitting at, and a question in front of it would stop
+    // every unattended measurement on a device with a fresh install.
+    if settings.needs_a_name() && matches!(menu.screen, Screen::Main) && autostart_play.is_none() && ime_probe.is_none() {
+        menu.begin_choosing_name();
+    }
+
     // What the player has to work with, which is not the same list on
     // every machine. Printing the keyboard one on a phone is printing
     // instructions for hardware that is not there.
@@ -1729,8 +1738,27 @@ fn run(
                         let typed = menu.name_input.text().trim();
                         if !typed.is_empty() {
                             settings.username = typed.to_string();
+                            settings.username_chosen = true;
                             settings.sanitize();
                             settings_dirty = true;
+                        }
+                    }
+
+                    Action::CommitName => {
+                        let typed = menu.name_input.text().trim();
+                        if !typed.is_empty() {
+                            settings.username = typed.to_string();
+                        }
+                        settings.username_chosen = true;
+                        settings.sanitize();
+                        // Written now rather than on leaving a settings
+                        // screen, which is when the rest are: this screen
+                        // is not one, and a player who names themselves
+                        // and quits from the main menu has to be asked
+                        // nothing the next time.
+                        if let Err(e) = settings.save() {
+                            eprintln!("{e}");
+                            menu.notice = Some((e.into(), false));
                         }
                     }
 

@@ -781,6 +781,12 @@ pub enum Msg {
     ServerNamePlaceholder,
     AddressPlaceholder,
     UsernamePlaceholder,
+    /// The first launch's question, over the one box it asks for.
+    WhatAreYouCalled,
+    /// The line under it: what the name is for, and where it changes.
+    NameScreenNote,
+    NameScreenHelp,
+    NameScreenHelpTouch,
     // ---- what the strips over the hotbar are ----
     //
     // Printed once, on the pause screen, beside the same marks the
@@ -1897,6 +1903,10 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ServerNamePlaceholder, en: "what to call this server", simple: "what to call it", ru: "как назвать сервер", pl: "jak nazwać serwer" },
     Line { msg: Msg::AddressPlaceholder, en: "host or host:port", simple: "where the server is", ru: "адрес или адрес:порт", pl: "adres lub adres:port" },
     Line { msg: Msg::UsernamePlaceholder, en: "the name others will see", simple: "the name others will see", ru: "имя, которое видят другие", pl: "imię, które widzą inni" },
+    Line { msg: Msg::WhatAreYouCalled, en: "WHAT ARE YOU CALLED?", simple: "WHAT IS YOUR NAME?", ru: "КАК ТЕБЯ ЗОВУТ?", pl: "JAK MASZ NA IMIĘ?" },
+    Line { msg: Msg::NameScreenNote, en: "others see it on a server; it changes in SETTINGS", simple: "other players see it; change it in SETTINGS", ru: "его видят другие на сервере; сменить можно в НАСТРОЙКАХ", pl: "widzą je inni na serwerze; zmienisz je w USTAWIENIACH" },
+    Line { msg: Msg::NameScreenHelp, en: "enter carries on", simple: "press enter to go on", ru: "ввод продолжает", pl: "enter dalej" },
+    Line { msg: Msg::NameScreenHelpTouch, en: "tap the box to type, then DONE", simple: "tap the box to type, then DONE", ru: "коснитесь поля, чтобы ввести, потом ГОТОВО", pl: "dotknij pola, by pisać, potem GOTOWE" },
 
     Line { msg: Msg::GaugesTitle,  en: "THE BARS",     simple: "WHAT THE BARS MEAN", ru: "ПОЛОСЫ", pl: "PASKI" },
     Line { msg: Msg::GaugeWarmth,  en: "WARMTH",       simple: "HOW WARM YOU ARE", ru: "ТЕПЛО", pl: "CIEPŁO" },
