@@ -171,6 +171,7 @@ fn every_garment_on_every_posture() {
                     own: Some(&own),
                     horse_yaw: None,
                     ground: None,
+                    clear: None,
                     free_look: None,
                 },
             );

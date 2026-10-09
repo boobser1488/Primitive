@@ -36,6 +36,19 @@ const FPS: f32 = 60.0;
 /// Where the player stands: on open grass in the sun, facing +X.
 const STAND: Vec3 = Vec3::new(8.5, GROUND, 9.5);
 
+/// A wall three blocks high along x = 7, and where a player stands with
+/// their back against it: the collider's back a hundredth off its face.
+const WALLED: [(usize, usize, usize, BlockId); 18] = {
+    let mut out = [(7, 4, 7, BLOCK_COBBLESTONE); 18];
+    let mut i = 0;
+    while i < 18 {
+        out[i] = (7, 4 + i % 3, 7 + i / 3, BLOCK_COBBLESTONE);
+        i += 1;
+    }
+    out
+};
+const AGAINST: Vec3 = Vec3::new(8.0 + primitive_shared::geometry::PLAYER_HALF_WIDTH + 0.01, GROUND, 9.5);
+
 fn dressed(holding: BlockId) -> Outfit {
     let mut outfit = Outfit::BARE;
     outfit.worn[Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
@@ -95,10 +108,13 @@ struct Shot {
     /// full draw with an arrow on it.
     swing: Option<f32>,
     bow: bool,
+    /// Standing with the back to a wall three blocks high (`WALLED`): the
+    /// body the eye sees may not stand off the collider into it.
+    wall: bool,
 }
 
 const fn shot(name: &'static str, posture: Posture, feet: Vec3, pitch: f32) -> Shot {
-    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None, hour: 0.5, swing: None, bow: false }
+    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None, hour: 0.5, swing: None, bow: false, wall: false }
 }
 
 #[test]
@@ -112,6 +128,7 @@ fn what_the_eye_sees_of_its_own_body() {
     std::fs::create_dir_all(&out).expect("output directory");
     let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
     let world = world(device, queue, &textures);
+    let walled = world_with(device, queue, &textures, &WALLED);
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
     // What a player sees: the game's own default field of view, not the
     // rig's wider one.
@@ -139,6 +156,9 @@ fn what_the_eye_sees_of_its_own_body() {
     let shots = [
         shot("standing-45", Posture::Standing, STAND, half),
         shot("standing-60", Posture::Standing, STAND, sixty),
+        shot("standing-75", Posture::Standing, STAND, -75f32.to_radians()),
+        Shot { wall: true, ..shot("wall-behind-60", Posture::Standing, AGAINST, sixty) },
+        Shot { wall: true, ..shot("wall-behind-90", Posture::Standing, AGAINST, plumb) },
         shot("standing-90", Posture::Standing, STAND, plumb),
         Shot { body: false, ..shot("standing-90-without", Posture::Standing, STAND, plumb) },
         shot("standing-level", Posture::Standing, STAND, 0.0),
@@ -149,6 +169,7 @@ fn what_the_eye_sees_of_its_own_body() {
         Shot { bow: true, ..shot("bow-drawn-level", Posture::Standing, STAND, 0.0) },
         Shot { bow: true, ..shot("bow-drawn-20", Posture::Standing, STAND, -20f32.to_radians()) },
         Shot { bow: true, ..shot("bow-drawn-60", Posture::Standing, STAND, sixty) },
+        Shot { bow: true, ..shot("bow-drawn-level-half", Posture::Standing, STAND, 0.0) },
         Shot { bare: true, ..shot("bare-60", Posture::Standing, STAND, sixty) },
         Shot { speed: walking, ..shot("walking-45", Posture::Standing, STAND, half) },
         Shot { speed: walking, ..shot("walking-60", Posture::Standing, STAND, sixty) },
@@ -202,6 +223,7 @@ fn what_the_eye_sees_of_its_own_body() {
         // the shot stands: the stride is caught mid-step, the crouch is
         // down, the body has come round to the look.
         let mut body = OwnBody::new();
+        let world = if s.wall { &walled } else { &world };
         let frames = (1.5 * FPS) as usize;
         let mut eye = Vec3::ZERO;
         for frame in 0..=frames {
@@ -218,7 +240,14 @@ fn what_the_eye_sees_of_its_own_body() {
                     on_ground: true,
                     own: Some(&own),
                     horse_yaw: s.horse.then_some(0.0),
-                    ground: None,
+                    // The world's own answers, as the game gives them: the
+                    // body stands off the collider only into air.
+                    ground: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                        crate::logic::physics::ground_under(&world.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
+                    }),
+                    clear: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                        crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
+                    }),
                     free_look: None,
                 },
             );
@@ -273,7 +302,7 @@ fn what_the_eye_sees_of_its_own_body() {
             crate::logic::player_model::append_rigged(&pose, &rig_now, s.feet - ORIGIN, [1.0; 3], &mut g.figures.0, &mut g.figures.1);
             let models = models(device, &g);
             let at = s.feet + Vec3::Y * 0.3;
-            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (s.feet + off, at), s.hour);
+            rig.frame(Look::After, Quality::Balanced, true, world, &models, (s.feet + off, at), s.hour);
             let picture = rig.read();
             let path = format!("{out}/{}.png", s.name);
             picture.save(&path).expect("write png");
@@ -295,8 +324,11 @@ fn what_the_eye_sees_of_its_own_body() {
         }
         if s.bow {
             hand.nock(Some(primitive_shared::arms::BLOCK_FLINT_ARROW));
+            // Half a second at full draw; `-half` shots hold the string
+            // half way, which is where a drawing hand is in the frame.
+            let draw = if s.name.ends_with("-half") { 0.4 } else { 1.0 };
             for _ in 0..30 {
-                hand.set_arms(Some(1.0), None, 1.0 / FPS);
+                hand.set_arms(Some(draw), None, 1.0 / FPS);
             }
         }
         let arms = s.body && std::env::var("FIRST_PERSON_ARMS").as_deref() != Ok("0");
@@ -319,6 +351,7 @@ fn what_the_eye_sees_of_its_own_body() {
                 ORIGIN,
                 &world.light,
                 to_world,
+                rig.fov.get().to_radians(),
                 hand.body_motion(Some(outfit.holding)),
                 Some(outfit.holding),
                 &layers,
@@ -337,13 +370,13 @@ fn what_the_eye_sees_of_its_own_body() {
             rig.shadow_repeats.set(400);
             for cast in [false, true, false, true] {
                 rig.cast_figures.set(cast);
-                rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), s.hour);
+                rig.frame(Look::After, Quality::Balanced, true, world, &models, (eye, eye + look), s.hour);
                 println!("[shadow pass] figures {}: {:.4} ms", if cast { "cast" } else { "left out" }, rig.shadow_ms.get());
             }
             rig.shadow_repeats.set(0);
             rig.cast_figures.set(casting);
         }
-        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), s.hour);
+        rig.frame(Look::After, Quality::Balanced, true, world, &models, (eye, eye + look), s.hour);
         let picture = rig.read();
         let path = format!("{out}/{}.png", s.name);
         picture.save(&path).expect("write png");
@@ -498,6 +531,9 @@ fn how_big_a_body_is_and_where_its_feet_stand() {
                     horse_yaw: None,
                     ground: Some(&|low: glam::DVec3, high: glam::DVec3| {
                         crate::logic::physics::ground_under(&world.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
+                    }),
+                    clear: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                        crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
                     }),
                     free_look: None,
                 },

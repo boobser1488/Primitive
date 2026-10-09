@@ -2672,6 +2672,20 @@ pub fn ground_under(chunks: &impl Solids, min: Vec3, max: Vec3) -> Option<f32> {
     top
 }
 
+/// **Whether nothing solid is inside the region** `min`..`max`: where the
+/// body the eye sees may stand off the collider (`own_body::OwnBody`). A box
+/// that only touches the region -- the floor under it, a wall flush with its
+/// side -- is not inside it.
+pub fn clear_of_solids(chunks: &impl Solids, min: Vec3, max: Vec3) -> bool {
+    const TOUCH: f32 = 1e-4;
+    let mut clear = true;
+    for_each_solid(chunks, min, max, |bmin, bmax| {
+        let inside = (0..3).all(|axis| bmin[axis] < max[axis] - TOUCH && bmax[axis] > min[axis] + TOUCH);
+        clear &= !inside;
+    });
+    clear
+}
+
 /// Hands every solid block box overlapping the world-space region to
 /// `visit`.
 ///

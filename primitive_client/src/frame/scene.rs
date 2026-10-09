@@ -470,6 +470,7 @@ pub fn build(
                 render_origin,
                 light,
                 camera.view_to_world_about(render_origin),
+                camera.fov_y_radians,
                 hand.body_motion(shown_in_hand),
                 shown_in_hand,
                 face_layers,

@@ -1104,6 +1104,9 @@ impl Scenario {
                 ground: Some(&|low, high| {
                     crate::logic::physics::ground_under(&self.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
                 }),
+                clear: Some(&|low, high| {
+                    crate::logic::physics::clear_of_solids(&self.chunks, low.as_vec3(), high.as_vec3())
+                }),
                 free_look: None,
             },
         );
