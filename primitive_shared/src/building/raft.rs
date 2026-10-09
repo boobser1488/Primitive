@@ -181,6 +181,32 @@ pub const TIRED_STROKE: f32 = 0.4;
 /// Several, so that a swing at something beside the raft that lands on it
 /// by accident costs a moment and not the raft.
 pub const HITS_TO_BREAK: u32 = 5;
+/// **How fast a hull may meet a bank and only bump it**, in blocks a second
+/// of the speed the bank stops.
+///
+/// Above a rower's best (`ROW_THRUST` over `DRAG_ALONG`, two blocks a
+/// second), so pulling in to land -- the commonest collision there is --
+/// never costs anything; below a sail's run before the wind (near five). A
+/// raft let fly before a gale into a rocky shore is a raft that comes apart
+/// (`ram_blows`), and that is the decision a sail asks of its crew: how near
+/// the coast to keep it up. It used to be no decision at all -- every bank
+/// at every speed was a dead stop and nothing more.
+pub const RAM_SPEED: f32 = 2.5;
+/// Each this much more speed into a bank is another blow, toward
+/// `HITS_TO_BREAK`: a sail's full run into the rocks is three, twice that
+/// is the raft.
+pub const RAM_PER_BLOW: f32 = 0.75;
+
+/// How many blows a hull takes from meeting a bank at `impact` blocks a
+/// second (what `step` answers): none at a bump, then one for reaching
+/// `RAM_SPEED` and one more each `RAM_PER_BLOW` past it.
+pub fn ram_blows(impact: f32) -> u32 {
+    if !impact.is_finite() || impact < RAM_SPEED {
+        return 0;
+    }
+    1 + ((impact - RAM_SPEED) / RAM_PER_BLOW) as u32
+}
+
 /// What a broken raft gives back.
 ///
 /// **The things that were *made* come back whole and the lashing does
@@ -704,12 +730,18 @@ const SEA_PROBE: i32 = 29;
 /// up for the reason `block` is -- this module has no world -- and nothing at
 /// all on a lake, the sea or a player's own pond.
 #[allow(clippy::too_many_arguments)]
-pub fn step<F>(body: &mut Body, oars: Oars, wind: Wind, world_days: f32, river: (f32, f32), block: &F, dt: f32) -> bool
+///
+/// **Answers how hard it hit**: the speed, in blocks a second, that a bank
+/// took off it this step -- the axes it stopped and the swing of its ends
+/// if a turn was stopped -- and nought for a step that met nothing. What
+/// that costs the hull is `ram_blows`; the server bills it, and a rower's
+/// prediction ignores it, because only the server breaks anything.
+pub fn step<F>(body: &mut Body, oars: Oars, wind: Wind, world_days: f32, river: (f32, f32), block: &F, dt: f32) -> f32
 where
     F: Fn(i32, i32, i32) -> Option<BlockId>,
 {
     if !dt.is_finite() || dt <= 0.0 || !body.is_sane() {
-        return false;
+        return 0.0;
     }
     let oars = oars.clamped();
     let (fx, fz) = body.forward();
@@ -786,35 +818,42 @@ where
         body.vz = 0.0;
         body.spin = 0.0;
         settle(body, block, dt);
-        return true;
+        // Already aground: nothing was *met* this step, so nothing is billed
+        // -- a raft left on a drained pond is not rammed every tick.
+        return 0.0;
     }
 
-    let mut struck = false;
+    // The speed each stop takes off, squared and summed: a hull driven into
+    // a corner is stopped on both axes and hits with the whole of its speed.
+    let mut stopped = 0.0f32;
     let x = body.x + f64::from(body.vx * dt);
     if fits(x, body.y, body.z, body.yaw, block) {
         body.x = x;
     } else {
+        stopped += body.vx * body.vx;
         body.vx = 0.0;
-        struck = true;
     }
     let z = body.z + f64::from(body.vz * dt);
     if fits(body.x, body.y, z, body.yaw, block) {
         body.z = z;
     } else {
+        stopped += body.vz * body.vz;
         body.vz = 0.0;
-        struck = true;
     }
     if body.spin != 0.0 {
         let yaw = (body.yaw + body.spin * dt).rem_euclid(std::f32::consts::TAU);
         if fits(body.x, body.y, body.z, yaw, block) {
             body.yaw = yaw;
         } else {
+            // The end of the hull is what meets the bank, at the spin times
+            // the half length.
+            let swing = body.spin * HALF_LENGTH;
+            stopped += swing * swing;
             body.spin = 0.0;
-            struck = true;
         }
     }
     settle(body, block, dt);
-    struck
+    stopped.sqrt()
 }
 
 /// Eases the waterline toward the surface under the middle of the raft.

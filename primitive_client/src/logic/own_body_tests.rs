@@ -96,21 +96,20 @@ fn the_first_person_body_is_the_legs_and_the_upright_chest_and_never_the_head_or
     }
 }
 
-/// **Looking down, the chest is its front, behind the boots**: leaned back
-/// from the hips (`own_body::RECLINE`) so its lacing and its belt face the
-/// eye, rather than a plate of its top; behind the toes, so it never hides
-/// the feet; and on a seat cut under the eye rather than through it.
+/// **Looking down, the chest stands upright behind the boots**: on the hips
+/// and not leaned back off them (`OwnBody::seen_by_the_eye`); behind the
+/// toes, so it never hides the feet; and on a seat cut under the eye rather
+/// than through it.
 #[test]
-fn looking_down_the_chest_faces_the_eye_and_stands_behind_the_boots() {
-    let (_, vertices, eye) = settled(Posture::Standing, Outfit::BARE, 0.0, -1.5);
-    let eye = eye.as_vec3();
+fn looking_down_the_chest_stands_upright_and_behind_the_boots() {
+    let (_, vertices, _) = settled(Posture::Standing, Outfit::BARE, 0.0, -1.5);
     // The torso is drawn first, its faces in the mesher's order: -Z, the
     // figure's front, last.
     let torso = &vertices[..24];
     let middle = torso.iter().sum::<Vec3>() / 24.0;
     let front = torso[20..24].iter().sum::<Vec3>() / 4.0;
-    let facing = (front - middle).normalize().dot((eye - front).normalize());
-    assert!(facing > 0.5, "the chest's front is {:.0} degrees off the eye", facing.acos().to_degrees());
+    let out = (front - middle).normalize();
+    assert!(out.y.abs() < 0.05, "the chest's front is tipped {:.0} degrees off upright", out.y.asin().to_degrees());
     // Facing +x: the toes are the legs' furthest corners along it.
     let toes = vertices[24..].iter().map(|v| v.x).fold(f32::MIN, f32::max);
     let chest = torso.iter().map(|v| v.x).fold(f32::MIN, f32::max);
@@ -173,6 +172,28 @@ fn looking_ahead_the_body_stays_out_of_the_view() {
             let (_, vertices, eye) = settled(posture, Outfit::BARE, look_yaw, 0.0);
             let angle = clearance(&vertices, eye.as_vec3(), look_yaw, 0.0);
             assert!(angle > half, "{posture:?} looking {look_yaw}: the body is {angle} degrees under the look");
+        }
+    }
+}
+
+/// "Корпус неестественно выгибается назад и проходит сквозь блоки": the
+/// chest leaned back a third of a right angle as the look went down, and
+/// its top stood four tenths of a block behind the hips -- through the
+/// wall at the player's back. Every look, up to straight down and straight
+/// up, keeps every corner of the chest over what the collider covers.
+#[test]
+fn the_first_person_chest_never_leaves_the_collider() {
+    let half = primitive_shared::geometry::PLAYER_HALF_WIDTH + 1e-3;
+    for look_yaw in [0.0f32, 0.8, 2.4, -1.9] {
+        for pitch in [-std::f32::consts::FRAC_PI_2, -1.2, -0.6, 0.0, 0.7, 1.5] {
+            let (_, vertices, _) = settled(Posture::Standing, Outfit::BARE, look_yaw, pitch);
+            for corner in &vertices[..24] {
+                let off = *corner - FEET.as_vec3();
+                assert!(
+                    off.x.abs() <= half && off.z.abs() <= half,
+                    "looking {look_yaw} at {pitch}, a corner of the chest stands at {off} from the collider's middle"
+                );
+            }
         }
     }
 }

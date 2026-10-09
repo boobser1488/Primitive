@@ -566,8 +566,8 @@ pub struct Motion {
     /// and a rate that changes may only move a phase that is integrated.
     /// Nought for everything that does not fly.
     pub beat: f32,
-    /// How recently it was struck, 0..1, or `None`. Both the red flash and
-    /// the flinch -- see `STAGGER_ROLL`.
+    /// How recently it was struck, 0..1, or `None`. Only the flinch reads it
+    /// -- see `STAGGER_ROLL` for why there is no longer a tint.
     pub hurt: Option<f32>,
     /// How far the head is carried off level, in radians: negative is down.
     ///
@@ -952,6 +952,13 @@ const TAIL_DROP: f32 = 0.55;
 /// move. A quarter of a radian away from the blow and a few sixteenths back
 /// off it, decaying with the same number the tint decays with, is a flinch --
 /// and it costs nothing, because the number was already being sent.
+///
+/// **And now there is no tint at all.** The flash was the body lit to full
+/// block light, and the owner asked for it gone: a deer glowing like a torch
+/// for a quarter of a second read as a game marking a hit, not as an animal
+/// being struck, and the flinch already says the blow landed. `hurt` still
+/// arrives and still drives the flinch, the blood and the cry; it no longer
+/// reaches the light the body is drawn in.
 ///
 /// Away from the blow would need to know which side it came from, which is not
 /// on the wire. Sideways is what is left, and it is enough: what an eye reads
@@ -1645,13 +1652,13 @@ pub(crate) fn build_parts(
             Gait::Still => secondary(part.name, age, phase, swing),
         };
         append_part_posed(
-            part, species, centre, yaw, angle, pose, dressing, hurt, layers, light,
+            part, species, centre, yaw, angle, pose, dressing, layers, light,
             vertices, indices,
         );
     }
 
     if tack & (TACK_SADDLE | TACK_BAGS | TACK_HALTER) != 0 {
-        append_tack(model, tack, centre, yaw, nod, pose, hurt, layers, light, vertices, indices);
+        append_tack(model, tack, centre, yaw, nod, pose, layers, light, vertices, indices);
     }
 
     // **What a fox has in its jaws** (`horse::TACK_CARRYING`): a bundle of
@@ -1672,7 +1679,7 @@ pub(crate) fn build_parts(
                 ..PART
             };
             append_part_posed(
-                &kill, Species::Fowl, centre, yaw, nod, pose, Dressing::Coat, hurt, layers, light,
+                &kill, Species::Fowl, centre, yaw, nod, pose, Dressing::Coat, layers, light,
                 vertices, indices,
             );
         }
@@ -1864,7 +1871,6 @@ fn append_tack(
     yaw: f32,
     nod: f32,
     pose: Pose,
-    hurt: Option<f32>,
     layers: &FaceLayers,
     light: (u8, u8),
     vertices: &mut Vec<crate::engine::mesh::Vertex>,
@@ -1877,10 +1883,6 @@ fn append_tack(
     // The head's own joint, so the halter nods exactly as the head does.
     let head_joint = head.pivot.unwrap_or([head.at[1] + head.size[1] * 0.5, head.at[2]]);
     let (sky, block_light) = light;
-    let block_light = match hurt {
-        Some(flash) => block_light.max((primitive_shared::types::MAX_LIGHT as f32 * flash) as u8),
-        None => block_light,
-    };
     for strap in crate::logic::models::tack().iter().filter(|strap| strap.worn(tack)) {
         let size = std::array::from_fn(|a| strap.to[a] - strap.from[a]);
         let part = Part {
@@ -2008,7 +2010,7 @@ pub fn build_fallen(
     };
     let pose = fallen_pose(species);
     for part in fallen_parts(species, stage) {
-        append_part_posed(part, species, ground, yaw, 0.0, pose, dressing, None, layers, light, vertices, indices);
+        append_part_posed(part, species, ground, yaw, 0.0, pose, dressing, layers, light, vertices, indices);
     }
 }
 
@@ -2081,7 +2083,7 @@ pub(crate) fn bones_of(
 ) {
     let pose = resting_pose(bones, 0.0, |_| 0.0);
     for part in bones {
-        append_part_posed(part, species, ground, yaw, 0.0, pose, Dressing::Bones, None, layers, light, vertices, indices);
+        append_part_posed(part, species, ground, yaw, 0.0, pose, Dressing::Bones, layers, light, vertices, indices);
     }
 }
 
@@ -2558,17 +2560,12 @@ fn append_part_posed(
     swing: f32,
     pose: Pose,
     dressing: Dressing,
-    hurt: Option<f32>,
     layers: &FaceLayers,
     light: (u8, u8),
     vertices: &mut Vec<crate::engine::mesh::Vertex>,
     indices: &mut Vec<u32>,
 ) {
     let (sky, block_light) = light;
-    let block_light = match hurt {
-        Some(flash) => block_light.max((primitive_shared::types::MAX_LIGHT as f32 * flash) as u8),
-        None => block_light,
-    };
 
     // Which of the box's own faces looks forward. The mesher's face
     // order is 0 +Y, 1 -Y, 2 +X, 3 -X, 4 +Z, 5 -Z, and an animal faces

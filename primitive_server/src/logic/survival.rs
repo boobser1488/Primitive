@@ -532,12 +532,11 @@ pub struct Vitals {
     /// fed and bandaged and bitten. What it cannot do is heal (see
     /// `regenerate`), and what it has instead of health is a clock.
     ///
-    /// **Not saved.** A player who leaves while down dies on the way out
-    /// (the teardown in `net::connection` calls `give_up`), because the
-    /// alternatives were both worse: a clock that stopped while they were
-    /// away is a free pause at the worst moment of a fight, and one that
-    /// kept running is a death nobody was there for -- and the pack would
-    /// have had to lie somewhere for it.
+    /// **Saved, with the clock stopped** (`profiles::Profile::downed`). A
+    /// player who left while down used to die on the way out, and the owner
+    /// found the cost: collapsing from exhaustion and quitting was a walk
+    /// back from the spawn. The profile's note says why a stopped clock is
+    /// the lesser of the two it was weighed against.
     downed: Option<primitive_shared::downed::Down>,
     /// The server's words for what put the body down: what the death screen
     /// says if the clock runs out.
@@ -959,6 +958,28 @@ impl Vitals {
             return self.die(&words);
         }
         Outcome::Unchanged
+    }
+
+    /// What the death screen will say if the clock runs out: saved beside
+    /// the clock (`profiles::Profile::downed`).
+    pub fn downed_words(&self) -> &str {
+        &self.downed_words
+    }
+
+    /// **Back on the ground as the profile left it**, on a join: the clock
+    /// where it stood and the words beside it, and no health, which is what
+    /// put the body there. After `set_health`, which stands any body up.
+    /// The client hears it on the next tick (`take_downed_report`).
+    pub fn lie_down_again(&mut self, down: primitive_shared::downed::Down, words: String) {
+        if self.dead {
+            return;
+        }
+        self.health = 0.0;
+        self.last_reported = 0.0;
+        self.downed = Some(down);
+        self.downed_words = words;
+        self.rescued = false;
+        self.downed_dirty = true;
     }
 
     /// Lets a downed body die now, rather than wait for the clock: the

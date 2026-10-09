@@ -1595,6 +1595,25 @@ impl Animator {
         self.action = Some((action, 0.0, gesture_seconds(action, held).max(1e-3), crate::logic::hand::heft(held), spear));
     }
 
+    /// **Turned by what the body stands on**: a deck coming about turns the
+    /// feet on it by as much, before the body is asked to follow the look.
+    ///
+    /// Without it a raft that swung through a quarter turn left the figure
+    /// facing where it had faced -- the feet skating round on the planks, the
+    /// legs then stepping round to catch up as if the player had turned on
+    /// the spot -- because the body only ever follows the head, and the head
+    /// had been carried round with the deck (`Riding::carry_player`) while
+    /// the body had not. The owner: "игрок должен поворачиваться вместе с
+    /// плотом".
+    pub fn carried_round(&mut self, turn: f32) {
+        if !turn.is_finite() || turn == 0.0 {
+            return;
+        }
+        if let Some(body) = self.body_yaw.as_mut() {
+            *body = (*body + turn).rem_euclid(std::f32::consts::TAU);
+        }
+    }
+
     /// A blow taken, somewhere.
     pub fn flinch(&mut self, part: primitive_shared::injury::Part) {
         self.flinch = Some((part, 0.0));
