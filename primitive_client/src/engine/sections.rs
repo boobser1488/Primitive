@@ -40,7 +40,7 @@
 //!   It is what "vertical chunks" usually means, and it buys the one thing
 //!   this does not: an edit re-meshes sixteen blocks of height instead of
 //!   the column. Measured, that is not worth buying -- a whole column
-//!   meshes in 0.35 ms on a worker (`[F3]` mesh_time/s over meshed/s at a
+//!   meshes in 0.4 ms on a worker (`[F3]` mesh_time/s over meshed/s at a
 //!   render distance of 24), less than a frame, while the price is
 //!   twenty-four times the arena blocks, the draws and the map entries,
 //!   and a seam -- with its T-junctions and its light -- every sixteen
@@ -58,6 +58,33 @@
 //!   one word, and a save holds only the edits (`edits.bin`), not the
 //!   blocks. Nothing on the wire or the disk had to change, which is also
 //!   why every old world loads.
+//! * **Streaming by the player's height** (no meshes for the deep
+//!   sections while the player is on the surface). The mesh is a column,
+//!   so leaving its deep part out means meshing it again the moment the
+//!   player goes down a cave -- a wait at the mouth of every cave for
+//!   triangles that, kept, cost only arena space: the walk already keeps
+//!   them off the GPU's pipeline. Not measured as worth it: the arena
+//!   held 424 MB with or without the cull, and the frame does not wait
+//!   on memory.
+//!
+//! **What it measured** (render distance 24, the `night` world standing
+//! at spawn, 1920x1080, a GTX 1050 Ti, the old binary and the new one
+//! run in turn): the solid pass 4.27 ms to 3.58, its triangles 1846
+//! thousand to 1542 thousand, the GPU's frame less the shadow stage --
+//! which comes and goes between runs on its own -- 9.6-9.9 ms to 9.1,
+//! and 78 fps to 81 with the shadow drawn, 90 to 93-95 without. The
+//! mesher pays for the joins inside its noise (0.38-0.44 ms a column
+//! either way), the GPU's memory does not change, and the walk costs the
+//! main thread 1.5-1.9 ms each time it runs, which at this distance is
+//! about fifty times in a forty-second run, nearly all of them while the
+//! world streams in.
+//!
+//! **Not measured, and labelled so**: a phone. A device whose driver has
+//! no multi-draw loops over the sub-draws (`renderer`'s solid pass), and
+//! a group cut to a window no longer joins the group beside it into one
+//! draw, so there it may cost a few hundred calls a frame for what it
+//! saves in vertices. `PRIMITIVE_OPT_SECTION_CULL=0` is the switch that
+//! answers it on the device.
 
 use primitive_shared::packed::{SECTIONS, SECTION_HEIGHT};
 
@@ -320,7 +347,19 @@ pub struct Walk {
     /// step later by the straight line from the eye, found the section
     /// already done and the cave behind it was never drawn. That is the
     /// known blind spot of the walk this copies; six bits a section close
-    /// it for the price of walking an open section more than once.
+    /// it for the price of walking a section more than once.
+    ///
+    /// **Except a section of open air, which is walked once.** Its joins
+    /// do not depend on the face it was entered by -- every face reaches
+    /// every other -- and the one exit the entry face forbids, straight
+    /// back, the rule against reversing forbids already. A second entry
+    /// differs from the first only in the directions its line has gone,
+    /// and there the first line in wins, as it does in the walk this
+    /// copies -- the blind spot above is about joins, which air does not
+    /// have. Walking air again was most of the walk: the sky over the ground is nearly
+    /// every section the walk visits, and it was being entered from up to
+    /// six sides each. Measured at a render distance of 24 on the `night`
+    /// world, 2.5 ms a walk before this.
     entered: Vec<u8>,
     queue: std::collections::VecDeque<(u32, u8, u8, u8)>,
 }
@@ -410,7 +449,7 @@ impl Walk {
                 if self.entered[entry] & (1 << (face ^ 1)) != 0 {
                     continue;
                 }
-                self.entered[entry] |= 1 << (face ^ 1);
+                self.entered[entry] |= if self.joins[entry] == ALL_JOINED { 0x3f } else { 1 << (face ^ 1) };
                 self.seen[next] |= 1 << next_section;
                 self.queue
                     .push_back((next as u32, next_section as u8, (face ^ 1) as u8, went | (1 << face)));

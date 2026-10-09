@@ -163,17 +163,25 @@ fn nothing_the_section_cull_leaves_out_can_be_seen_from_the_ground() {
     let gen = night();
     let (sx, sz) = gen.spawn_column();
     let centre = ChunkPos::new(sx.div_euclid(16), sz.div_euclid(16));
-    let patch = patch(&gen, centre);
-    let ground = patch.chunks.get(centre).unwrap().height_at(sx.rem_euclid(16) as usize, sz.rem_euclid(16) as usize);
-    let eye = [sx as f32 + 0.5, ground as f32 + 2.62, sz as f32 + 0.5];
-    let (left_out, seen) = seen_but_left_out(&patch, eye);
-    assert!(left_out > 0, "the walk from the ground left nothing out: the test is testing nothing");
-    assert!(
-        seen.is_empty(),
-        "{} of {left_out} triangles left out are in sight of {eye:?}, the first {:?}",
-        seen.len(),
-        seen.first()
-    );
+    // Spawn, and patches further out with other ground under them: a
+    // hill, a hollow, a shore -- whatever the generator put there.
+    for step in 0..4 {
+        let centre = ChunkPos::new(centre.x + step * 6, centre.z - step * 4);
+        let patch = patch(&gen, centre);
+        // Five eyes a patch: the middle of the chunk and four corners.
+        for (x, z) in [(8, 8), (1, 1), (14, 1), (1, 14), (14, 14)] {
+            let ground = patch.chunks.get(centre).unwrap().height_at(x, z);
+            let eye = [(centre.x * 16 + x as i32) as f32 + 0.5, ground as f32 + 2.62, (centre.z * 16 + z as i32) as f32 + 0.5];
+            let (left_out, seen) = seen_but_left_out(&patch, eye);
+            assert!(left_out > 0, "the walk from {eye:?} left nothing out: the test is testing nothing");
+            assert!(
+                seen.is_empty(),
+                "{} of {left_out} triangles left out are in sight of {eye:?}, the first {:?}",
+                seen.len(),
+                seen.first()
+            );
+        }
+    }
 }
 
 #[test]
