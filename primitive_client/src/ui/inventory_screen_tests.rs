@@ -3395,3 +3395,25 @@ fn a_jug_with_something_in_it_is_drawn_differently_from_an_empty_one() {
         "a jug of grain drew the same as an empty jug"
     );
 }
+
+#[test]
+fn every_tab_of_the_pack_wears_a_mark_of_its_own_and_draws_it_on_its_tab() {
+    // Four marks for four tabs (`tab_mark`): two tabs in one picture would
+    // be a rail a player has to read. And with a skin on, each is drawn
+    // inside its own tab -- the rail's words are under it, not over it.
+    let marks: Vec<_> = ALL_TABS.iter().map(|&tab| tab_mark(tab)).collect();
+    for (n, a) in marks.iter().enumerate() {
+        assert!(!marks[n + 1..].contains(a), "{a:?} is on two tabs");
+    }
+    let base = 100;
+    let mut p = widgets::with_skin(base, || Painter::new(crate::engine::texture::FontAtlas::for_test()));
+    tab_rail(&mut p, &FaceLayers::empty_for_test(), Tab::Pack, None, false, Language::Russian);
+    let vertices = p.into_vertices();
+    for (index, &tab) in ALL_TABS.iter().enumerate() {
+        let layer = widgets::Skin::at(base).layer(tab_mark(tab)).expect("a skin");
+        let quad: Vec<_> = vertices.iter().filter(|v| v.tex_layer == layer).collect();
+        assert_eq!(quad.len(), 6, "{tab:?}'s mark is not drawn once");
+        let tab_rect = tab_rect(index);
+        assert!(quad.iter().all(|v| tab_rect.contains(v.position[0], v.position[1])), "{tab:?}'s mark is outside its tab");
+    }
+}

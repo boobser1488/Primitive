@@ -808,6 +808,15 @@ def stone_slot(seed):
                 dx = (x - 15.5) / 12.0
                 dy = (y - 15.5) / 12.0
                 v = (1.0 - 0.13 * min(1.0, dx * dx + dy * dy)) * floor[y][x]
+                # The shadow the upper-left lip casts on the floor, three
+                # texels falling off: light comes from the upper left on
+                # every picture in the game, so a hole is darkest just
+                # under its lit-from-behind rim. Without it the floor was
+                # one flat value right up to the chamfer and a slot read
+                # as a square drawn on the stone rather than cut into it.
+                near = min(t, l)
+                if near <= 6:
+                    v *= (0.72, 0.83, 0.93)[near - 4]
             m[y][x] = v
     return m, a
 

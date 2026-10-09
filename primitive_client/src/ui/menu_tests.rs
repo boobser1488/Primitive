@@ -1180,6 +1180,10 @@ fn a_talkative_manifest_never_writes_under_its_panel() {
             let button_height = layout.at(0.10).max(layout.finger());
             let button_top = -0.83 + layout.at(0.08) + button_height;
             let panel_bottom = button_top + layout.at(0.08);
+            // Less the panel's shadow, which is the one thing a panel
+            // draws outside itself (`widgets::SHADOW_OFFSET`) and is not
+            // writing.
+            let panel_bottom = panel_bottom - widgets::SHADOW_OFFSET;
             for v in &out {
                 assert!(
                     v.position[1] <= button_top + 1e-4
@@ -1787,7 +1791,14 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // The colour hash alone moved on all three when the menus left the
     // dark material for stone and clay (`ui::style`, "Three variants"):
     // the same count and every position untouched.
-    ("main", 552, 5211202709815662655, 14536074768876182235),
+    // **The layout pass**: every screen with a panel draws twelve
+    // vertices more and moved in shape and colour -- the panel's
+    // shadow, two quads (`Painter::panel`) -- and the main menu draws
+    // its band while its scene is being built (the fixture's backdrop
+    // is on and bare), a scored line under the subtitle, and the
+    // whole stack a tenth lower (`build_main`). The world form is on
+    // its four-column grid as well.
+    ("main", 588, 12933342615801589795, 15218127674337653275),
     // Five rows since the extensions screen got a way in, and a
     // key to the gauges under the title since a player asked what
     // the bar under the temperature was. See `Menu::gauge_legend`.
@@ -1817,7 +1828,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // a seed and an age, the panel is as tall as the worlds in it
     // (rule 2 in `widgets`) with the title following it down, and an
     // unchosen world's name is written in the bright ink.
-    ("worlds", 744, 9474174097369742639, 18102606594610950391),
+    ("worlds", 756, 1473661424258765767, 3363791416315845047),
     // Two placeholders where there were none, and the seed row no
     // longer writing its fallback into the field as if it were a
     // value: the vertex count is the writing that is now there and
@@ -1857,21 +1868,21 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // the same terms: the type's stepper a half row, a heading and a
     // stepper of the meadow the other half. 2154: one stepper and one
     // label more.
-    ("world_form", 2154, 5457004421955469942, 17690464424148091707),
+    ("world_form", 2166, 13920453133004747854, 13416475987971631867),
     // The rename form: the new-world form with four rows taken out,
     // laid out by the same `FormRows` so its box dodges a phone's
     // keyboard the same way. New, so there is nothing for it to
     // have moved from.
     // A second row, the world's commands switch, under its name.
-    ("rename_world", 942, 2708868994171130719, 6387304359638197391),
+    ("rename_world", 954, 14093508145548327383, 13928334631924751055),
     // Shape only, as the world list.
-    ("servers", 726, 3716843901705347057, 16306969820110598487),
+    ("servers", 738, 13638326419784999833, 17863409115654337687),
     // Shape only: SAVE and CANCEL on the panel's two halves.
     // A third row, on purpose: the server's own password, drawn as
     // stars (see `Menu::build_form`). The panel grew downwards by one
     // pitch and the title went up to make room; nothing else on the
     // screen changed shape.
-    ("server_form", 1230, 4295255603188020245, 1649277827983365851),
+    ("server_form", 1242, 4858154549846059949, 2652062729659451931),
     // Twenty rows since the detail-distance row was added (see
     // `Setting::LodDistance`), and once again the only thing that
     // moved is the scrollbar thumb: the same vertex count, because
@@ -1975,7 +1986,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // page's ninth: this fingerprint is the GAME page, which the row is
     // not on, so not one number here moved -- checked with
     // `print_goldens` rather than assumed.
-    ("settings", 2652, 913790614277697271, 3175384800671824415),
+    ("settings", 2664, 14806312623294514615, 11662954782358533087),
     // More actions to bind than when this was taken, so more rows.
     // The last of them is GIVE (`keybinds::Action::Give`), which is
     // ninety more vertices -- a row's well, its word and its key --
@@ -2005,11 +2016,11 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // Both at once, LOOK AROUND and the two chat keys: twenty-two rows.
     // One row fewer in its places: TOGGLE FOG went with the fog's
     // setting, and every row under it moved up one.
-    ("controls", 1884, 5459784828742122358, 16134342861953066455),
+    ("controls", 1896, 10846556201503252726, 11296019030479420567),
     // Shape only: BACK is the middle third of the panel (`columns`).
-    ("credits", 648, 16190351403520522078, 17612063994743587267),
+    ("credits", 660, 3385402333968588846, 7543978781549654019),
     // Shape only, as the credits.
-    ("extensions", 378, 10804147285688997127, 4978715675864065043),
+    ("extensions", 390, 9145161898473946535, 4591711904026349011),
     // Colour only, here and on `failed`: `widgets::ink::danger()` is a
     // coral now, because the old red measured 1.7:1 on a menu panel.
     ("confirm", 450, 9184632828895522294, 13988300594944725275),
@@ -4353,6 +4364,68 @@ fn the_main_menu_stands_at_the_left_and_leaves_the_scene_clear_on_the_right() {
             assert!(v.position[0] <= right_third, "something is drawn over the scene's right third at {:?}", v.position);
         }
     }
+}
+
+#[test]
+fn with_no_scene_coming_the_main_menu_stands_in_the_middle_clear_of_its_version_line() {
+    // The backdrop switched off: nothing will ever stand on the right, so
+    // the column stands in the middle (`MenuColumn::centred`) -- every
+    // button centred on the glass, finger-sized, pressed where it is
+    // drawn, and nothing it draws down as far as the version line under
+    // it, at the top of the interface-size range on a phone as well.
+    for layout in [
+        widgets::Layout::desktop(),
+        widgets::Layout::for_screen(16.0 / 9.0, 2.0),
+        widgets::Layout::touch_for_screen(16.0 / 9.0, 1.5),
+        widgets::Layout::touch_for_screen(PHONE, 1.0),
+        widgets::Layout::touch_for_screen(PHONE, 2.0),
+    ] {
+        let fixture = Fixture::new();
+        let settings = ClientSettings { menu_background: false, ..ClientSettings::default() };
+        let ctx = MenuContext { layout, settings: &settings, ..fixture.ctx() };
+        let mut menu = Menu::new(ServerList::default());
+        let mut out = Vec::new();
+        menu.build_into(&ctx, &mut out);
+        assert!(!menu.hot.is_empty());
+        for (rect, action) in menu.hot.clone() {
+            assert!(rect.centre_x().abs() < 1e-4, "{action:?} is off the middle at {rect:?}");
+            assert!(rect.height() + 1e-4 >= layout.finger(), "{action:?} is shorter than a finger");
+            let mut fresh = Menu::new(ServerList::default());
+            fresh.build_into(&ctx, &mut Vec::new());
+            fresh.cursor = Some((rect.centre_x(), rect.centre_y()));
+            assert_eq!(fresh.click(), Some(action.clone()), "{action:?} is not pressed where it is drawn");
+        }
+        // The version line's top is -0.82. The panel and its shadow are
+        // the untextured quads under the buttons (the letters are glyphs,
+        // and the scrim runs off the glass).
+        let lowest_button = menu.hot.iter().map(|(r, _)| r.y0).fold(f32::MAX, f32::min);
+        let panel_foot = out
+            .iter()
+            .filter(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED)
+            .map(|v| v.position[1])
+            .filter(|&y| y > -0.99 && y < lowest_button)
+            .fold(f32::MAX, f32::min);
+        assert!(panel_foot > -0.82 + 1e-4, "the panel under the buttons reaches the version line at {panel_foot}");
+    }
+}
+
+#[test]
+fn the_new_world_forms_half_rows_meet_where_create_and_cancel_meet() {
+    // One grid for the form: on a desktop the seam down the middle of a
+    // half row (TYPE | GRASS) is the seam between CREATE and CANCEL, and
+    // the dice on the name and seed rows are one width, the last column.
+    let mut menu = Menu::new(ServerList::default());
+    menu.screen = Screen::CreatingWorld;
+    let _ = build(&mut menu);
+    let rect = |wanted: Action| hot_rect(&menu, &wanted).unwrap_or_else(|| panic!("no {wanted:?}"));
+    let create = rect(Action::CreateWorld);
+    let cancel = rect(Action::Cancel);
+    let kind_right = rect(Action::StepPreset(1));
+    let grass_left = rect(Action::StepGrass(-1));
+    assert!((kind_right.x1 - create.x1).abs() < 1e-4, "the left half row ends at {} and CREATE at {}", kind_right.x1, create.x1);
+    assert!((grass_left.x0 - cancel.x0).abs() < 1e-4, "the right half row starts at {} and CANCEL at {}", grass_left.x0, cancel.x0);
+    let (name_die, seed_die) = (rect(Action::RollName), rect(Action::RollSeed));
+    assert!((name_die.width() - seed_die.width()).abs() < 1e-5 && (name_die.x0 - seed_die.x0).abs() < 1e-5, "the two dice are not one column");
 }
 
 #[test]

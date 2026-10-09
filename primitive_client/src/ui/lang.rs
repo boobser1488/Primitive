@@ -1324,6 +1324,12 @@ pub enum Msg {
     // ---- «команды и тестирование», a world's switch (`World::commands`) ----
     /// Its label, on the new-world form and on the world's own settings.
     CommandsAndTesting,
+    /// ...and the one word of it, where a phone gives the label of the
+    /// second half of a row a third of a half (`build_world_form`): the
+    /// whole name was cut to «КОМАНДЫ И Т..» there in every language.
+    CommandsShort,
+    /// The grass row's one word, for the same place.
+    GrassShort,
     /// The line under the form, switched on and switched off.
     CommandsOnHelp,
     CommandsOffHelp,
@@ -2436,6 +2442,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::GroundRareHelp, en: "now and then a wet slope slides, a wide hall sags, the mountains shake - always with a warning first", simple: "sometimes the land moves, but it always warns you first", ru: "изредка сползает мокрый склон, проседает широкий зал, трясёт у гор - всегда с предупреждением", pl: "czasem osuwa się mokre zbocze, zapada szeroka sala, trzęsie się przy górach - zawsze z ostrzeżeniem" },
     Line { msg: Msg::GroundLifelikeHelp, en: "four times as often: build away from loose cliffs and prop your halls", simple: "the land moves often - do not build under loose hills", ru: "вчетверо чаще: стройтесь подальше от рыхлых обрывов и ставьте подпорки", pl: "cztery razy częściej: buduj z dala od luźnych urwisk i stawiaj stemple" },
     Line { msg: Msg::CommandsAndTesting, en: "COMMANDS AND TESTING", simple: "CHEATS", ru: "КОМАНДЫ И ТЕСТИРОВАНИЕ", pl: "KOMENDY I TESTY" },
+    Line { msg: Msg::CommandsShort, en: "COMMANDS", simple: "CHEATS", ru: "КОМАНДЫ", pl: "KOMENDY" },
+    Line { msg: Msg::GrassShort, en: "GRASS", simple: "GRASS", ru: "ТРАВА", pl: "TRAWA" },
     Line { msg: Msg::CommandsOnHelp, en: "chat commands work here: /time, /give, /tp, /fly", simple: "you can type /give, /time and other cheats in chat", ru: "команды чата работают: /time, /give, /tp, /fly", pl: "komendy czatu działają: /time, /give, /tp, /fly" },
     Line { msg: Msg::CommandsOffHelp, en: "a plain survival world: chat commands are refused", simple: "no cheats: commands in chat do nothing", ru: "обычное выживание: команды чата не работают", pl: "zwykłe przetrwanie: komendy czatu nie działają" },
     Line { msg: Msg::Notice(Notice::DroughtSigns), en: "hot days and no clouds coming: the bare earth is cracking. A drought is near - water the fields, fill the jugs", simple: "it is hot and dry and the ground cracks - a drought is coming, get water", ru: "жара который день, облаков нет, голая земля трескается: близится засуха - полейте поле, наберите воды", pl: "upał od dni, chmur brak, goła ziemia pęka: nadchodzi susza - podlej pole, nabierz wody" },

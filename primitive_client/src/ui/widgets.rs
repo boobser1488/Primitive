@@ -706,6 +706,13 @@ pub enum Piece {
     /// turned to blood. On the body page, beside the state of the body --
     /// the HUD has no health meter to label any more.
     Heart,
+    /// The pack's four tabs, drawn whole like the three above: the body,
+    /// the bundle of belongings, the rucksack and the path. See
+    /// `inventory_screen::tab_mark`.
+    TabBody,
+    TabBundle,
+    TabRucksack,
+    TabPath,
 }
 
 impl Piece {
@@ -717,7 +724,7 @@ impl Piece {
     /// `texture::EXTRA_TEXTURES`, and the harness that turns a vertex
     /// list back into pixels without a card (`ui::preview`).
     #[cfg(test)]
-    pub const ALL: [Piece; 20] = [
+    pub const ALL: [Piece; 24] = [
         Piece::Panel,
         Piece::Tray,
         Piece::Well,
@@ -738,6 +745,10 @@ impl Piece {
         Piece::Stomach,
         Piece::Drop,
         Piece::Heart,
+        Piece::TabBody,
+        Piece::TabBundle,
+        Piece::TabRucksack,
+        Piece::TabPath,
     ];
 
     /// The file it is drawn in, under `assets/textures/`.
@@ -2669,12 +2680,8 @@ impl Painter {
     /// the difference between a panel that looks like a rectangle of
     /// paint and one that looks like a surface with light falling on it,
     /// and it is free.
-    /// Two colours down a quad.
-    ///
-    /// Nothing draws one any more -- the panels are stone with a bevel
-    /// rather than glass with a gradient -- but it is four lines and the
-    /// next thing that wants a sky or a bar will want it.
-    #[allow(dead_code)]
+    /// Two colours down a quad: the HUD's meters, lit from above
+    /// (`hud::lit_fill`).
     pub fn vgradient(&mut self, rect: Rect, top: [f32; 4], bottom: [f32; 4]) {
         for (position, colour) in [
             ([rect.x0, rect.y0], bottom),
@@ -2728,10 +2735,17 @@ impl Painter {
     /// to the five-cell mark it had before there were pictures.
     #[must_use]
     pub fn mark(&mut self, rect: Rect, piece: Piece) -> bool {
+        self.mark_tinted(rect, piece, [1.0, 1.0, 1.0, 1.0])
+    }
+
+    /// The same, multiplied by `tint`: a mark greyed with the control it
+    /// labels (a tab that cannot be opened) without a second picture.
+    #[must_use]
+    pub fn mark_tinted(&mut self, rect: Rect, piece: Piece, tint: [f32; 4]) -> bool {
         let Some(layer) = self.skin.layer(piece) else {
             return false;
         };
-        self.picture(rect, layer, (0.0, 0.0, 1.0, 1.0), [1.0, 1.0, 1.0, 1.0]);
+        self.picture(rect, layer, (0.0, 0.0, 1.0, 1.0), tint);
         true
     }
 
@@ -2768,12 +2782,26 @@ impl Painter {
     /// hollow and wrong for a panel -- see [`FIELD_TILE`].
     #[must_use]
     pub fn nine(&mut self, rect: Rect, piece: Piece, colour: [f32; 4], tile: Option<f32>) -> bool {
+        self.nine_framed(rect, piece, colour, tile, piece.screen_border())
+    }
+
+    /// `nine` with the frame drawn `frame` thick on the screen rather than
+    /// the piece's own width.
+    ///
+    /// **For a board whose contents stand closer to its edge than a
+    /// panel's frame is wide** -- the belt and the gauges' panel, which
+    /// keep their slots and meters a pad of 0.014 and 0.016 from the edge
+    /// so the HUD stays low. Drawn at the panel's 0.030 the zigzag and the
+    /// corner bosses ran under the first slot and the meters' marks, and
+    /// the HUD read as things laid over a frame rather than set in one.
+    /// The frame squeezed to the pad is the same picture, smaller.
+    #[must_use]
+    pub fn nine_framed(&mut self, rect: Rect, piece: Piece, colour: [f32; 4], tile: Option<f32>, frame: f32) -> bool {
         let Some(layer) = self.skin.layer(piece) else {
             return false;
         };
         let inset = piece.border_texels() / SKIN_RESOLUTION;
-        let border = piece
-            .screen_border()
+        let border = frame
             .min(rect.width() * 0.25)
             .min(rect.height() * 0.25)
             .max(0.0);
@@ -2962,10 +2990,31 @@ impl Painter {
         );
     }
 
+    /// A menu's panel: the slab, with the shadow it casts.
+    ///
+    /// **The shadow is new to the menus and old to the pack.** The pack,
+    /// a chest and a station have always lain on the world with a shadow
+    /// under them (`deep_panel`); the menus' panels were drawn flush with
+    /// the dark behind them, so the same stone read as an object on one
+    /// screen and as a hole cut in the wallpaper on the next. One panel,
+    /// one way of standing on what is behind it.
     pub fn panel(&mut self, rect: Rect) {
         #[cfg(test)]
         record_furniture(rect, Furniture::Panel);
+        self.shadow(rect);
         self.slab(rect, self.theme.panel);
+    }
+
+    /// What a panel casts, down and to the right of it, in two steps: a
+    /// soft wide one and a darker one close in. One step was a flat dark
+    /// copy of the panel showing past its corner -- a second panel, not
+    /// a shadow; two is the least that reads as light falling off.
+    fn shadow(&mut self, rect: Rect) {
+        const FAR: [f32; 4] = [0.0, 0.0, 0.0, 0.22];
+        const NEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.30];
+        let at = |by: f32| Rect::new(rect.x0 + by, rect.y0 - by, rect.x1 + by, rect.y1 - by);
+        self.quad(at(SHADOW_OFFSET), FAR);
+        self.quad(at(SHADOW_OFFSET / 2.0), NEAR);
     }
 
     /// A note beside the pointer: a few lines in a dark box, kept inside
@@ -3197,17 +3246,7 @@ impl Painter {
         // A shadow under it, and then the slab. The shadow is what makes
         // it an object lying on the world rather than a hole cut in it;
         // the bevel does the rest.
-        const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.35];
-        const OFFSET: f32 = SHADOW_OFFSET;
-        self.quad(
-            Rect::new(
-                rect.x0 + OFFSET,
-                rect.y0 - OFFSET,
-                rect.x1 + OFFSET,
-                rect.y1 - OFFSET,
-            ),
-            SHADOW,
-        );
+        self.shadow(rect);
         self.slab(rect, self.theme.panel);
     }
 
@@ -3286,6 +3325,25 @@ impl Painter {
             self.rule(band.x0, band.x1, rule_y, self.theme.dark);
             return band.y0;
         };
+        // **The title on a plaque cut into the stone**: a shallow tray as
+        // long as the word, from the frame to the rule. A title printed
+        // straight on the panel was the same grey ground as the captions
+        // under it, told apart only by size and amber; the plaque makes it
+        // the panel's name rather than its first line, the way a cut
+        // cartouche names a door. Sunk, not raised, because a raised tile
+        // on this skin is a button (`ui::style`, "stone and clay") and a
+        // title must never look pressable. Kept inside the words' own room,
+        // so nothing beside the title on the band -- the pack's MAP and
+        // RECIPES -- has to move for it.
+        let plaque = Rect::new(
+            band.x0,
+            words.y0.max(at.y0 - cap * 0.6),
+            (at.x0 + ink_width(title, scale) + (at.x0 - band.x0) + 0.006).min(band.x1),
+            words.y1.min(at.y1 + cap * 0.6),
+        );
+        if plaque.height() > 0.0 && plaque.width() > 0.0 {
+            self.well(plaque, self.theme.tray);
+        }
         self.text(
             title,
             at.x0,

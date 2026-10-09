@@ -1,7 +1,7 @@
 """Draws the marks for hunger, thirst and health: a stomach, a drop of
 water and a heart.
 
-    python tools/draw_vital_icons.py            # writes assets/textures/ui/{stomach,drop,heart}.png
+    python tools/draw_vital_icons.py            # writes assets/textures/ui/{stomach,drop,heart,tab_*}.png
     python tools/draw_vital_icons.py --sheet out.png    # all three at 8x, and small
 
 **The heart came last, and is the stomach recoloured.** Health was a
@@ -104,6 +104,156 @@ HEART = """
 """
 
 
+# ---- the pack's four tabs: the body, the bundle, the rucksack, the path ----
+#
+# **Marks of their own, drawn by this recipe, rather than four block
+# icons.** The rail used to stand a bandage, a stone axe, a rucksack and an
+# iron ingot in its tabs -- pictures of things, made to sit in a slot, each
+# in its own light and palette, and an ingot does not say "the path from
+# stone to iron" to anybody. The tabs are the interface's own words, so
+# they are drawn as the interface's own marks: the same outline, the same
+# four steps, the same glint as the stomach and the drop beside the meters,
+# which is what makes the rail read as one set. And a picture in the skin
+# is the same picture in `ui::snapshot` as on the glass, where a block icon
+# was a grey plate in every layout review.
+
+# A figure, arms apart from the body by a texel so it reads as a person at
+# twelve pixels rather than as a bottle.
+BODY = """
+................
+......####......
+.....######.....
+.....######.....
+......####......
+...##########...
+..############..
+..###.####.###..
+..###.####.###..
+..###.####.###..
+..##..####..##..
+.....######.....
+....###..###....
+....###..###....
+....###..###....
+................
+"""
+BODY_PALETTE = [  # linen over skin: what a body page is about
+    (66, 42, 30), (150, 104, 78), (196, 150, 114), (226, 190, 148), (248, 226, 194),
+]
+
+# A bundle of belongings tied at the neck: everything a player owns before
+# they own a bag.
+BUNDLE = """
+................
+................
+......#..#......
+.......##.......
+......####......
+.....######.....
+...##########...
+..############..
+.##############.
+.##############.
+.##############.
+.##############.
+.##############.
+..############..
+...##########...
+................
+"""
+BUNDLE_PALETTE = [  # undyed hemp cloth
+    (64, 44, 24), (140, 104, 64), (184, 146, 96), (214, 184, 132), (240, 220, 176),
+]
+
+# A rucksack: a carrying loop, a flap, a pocket.
+RUCKSACK = """
+................
+......####......
+.....#....#.....
+...##########...
+..############..
+..############..
+..############..
+..############..
+..############..
+..############..
+..############..
+..############..
+..############..
+..############..
+...##########...
+................
+"""
+RUCKSACK_PALETTE = [  # tanned leather, a step darker than the bundle
+    (48, 28, 16), (110, 66, 36), (150, 96, 54), (186, 130, 78), (222, 178, 120),
+]
+
+# Three dressed steps going up to the right: the way from stone to iron.
+PATH = """
+................
+................
+..........#####.
+..........#####.
+..........#####.
+.......########.
+.......########.
+.......########.
+....###########.
+....###########.
+....###########.
+.##############.
+.##############.
+.##############.
+................
+................
+"""
+PATH_PALETTE = [  # the interface's own dressed stone
+    (40, 38, 36), (100, 96, 90), (140, 134, 124), (176, 170, 158), (214, 208, 196),
+]
+
+
+def body():
+    return shade(from_art(BODY), BODY_PALETTE, [(6, 2), (7, 2)])
+
+
+def bundle():
+    im = shade(from_art(BUNDLE), BUNDLE_PALETTE, [(4, 8), (5, 8)])
+    # The cord round the neck, in the outline's tone: two straight runs.
+    for x in range(5, 11):
+        im.putpixel((x, 5), BUNDLE_PALETTE[0] + (255,))
+    return im
+
+
+def rucksack():
+    im = shade(from_art(RUCKSACK), RUCKSACK_PALETTE, [(4, 4), (5, 4)])
+    dark = RUCKSACK_PALETTE[0] + (255,)
+    # The flap's edge across the bag, and the pocket under it: straight
+    # cuts in the outline's tone, the way a stitched seam reads at size.
+    for x in range(3, 13):
+        im.putpixel((x, 8), dark)
+    for x in range(5, 11):
+        im.putpixel((x, 10), dark)
+        im.putpixel((x, 13), dark)
+    for y in range(10, 14):
+        im.putpixel((5, y), dark)
+        im.putpixel((10, y), dark)
+    # A buckle on the flap, two pixels of the glint.
+    for x in (7, 8):
+        im.putpixel((x, 9), RUCKSACK_PALETTE[4] + (255,))
+    return im
+
+
+def steps():
+    im = shade(from_art(PATH), PATH_PALETTE, [(11, 3), (12, 3)])
+    # Each tread's lit nose, so the steps read as steps and not as a
+    # bar chart.
+    light = PATH_PALETTE[3] + (255,)
+    for x0, x1, y in ((11, 14, 3), (8, 14, 6), (5, 14, 9), (2, 14, 12)):
+        for x in range(x0, x1):
+            im.putpixel((x, y), light)
+    return im
+
+
 def drop_mask():
     """A circle at the bottom and a cone to a point at the top, the
     tangents of the one meeting the sides of the other."""
@@ -188,8 +338,8 @@ def sheet(path):
     """Both at 8x, and both at twelve pixels over the gauge panel's dark --
     the size a desktop's HUD draws them -- each pixel the average of the
     texels under it, which is roughly what the mip chain gives."""
-    pictures = [stomach(), drop(), heart()]
-    big = Image.new("RGBA", (N * 8 * 3 + 32, N * 8 + 16 + 40), (52, 46, 40, 255))
+    pictures = [stomach(), drop(), heart(), body(), bundle(), rucksack(), steps()]
+    big = Image.new("RGBA", (N * 8 * len(pictures) + 8 * len(pictures) + 8, N * 8 + 16 + 40), (52, 46, 40, 255))
     for i, p in enumerate(pictures):
         big.alpha_composite(p.resize((N * 8, N * 8), Image.NEAREST), (8 + i * (N * 8 + 8), 8))
         for k, size in enumerate((12, 18, 24)):
@@ -205,4 +355,6 @@ if __name__ == "__main__":
         stomach().save(OUT / "stomach.png")
         drop().save(OUT / "drop.png")
         heart().save(OUT / "heart.png")
-        print("wrote", OUT / "stomach.png", OUT / "drop.png", OUT / "heart.png")
+        for name, draw in (("tab_body", body), ("tab_bundle", bundle), ("tab_rucksack", rucksack), ("tab_path", steps)):
+            draw().save(OUT / (name + ".png"))
+        print("wrote the three vital marks and the four tab marks to", OUT)

@@ -4975,6 +4975,34 @@ impl Menu {
             let size = widgets::fitted_scale(text, rows.label_size, room, 0.6);
             (widgets::fit(text, size, room), size)
         };
+        // **One grid for the whole form: four columns across a row, with
+        // the gap CREATE and CANCEL stand apart by.** Each row used to cut
+        // itself up with its own numbers -- a half-row split three
+        // hundredths apart, a die sixteen hundredths wide a hundredth off
+        // its box -- so the die buttons were narrower than their own word
+        // («НАУГАД» was squeezed to a note), the seams of the half rows met
+        // nothing, and no edge on the form lined up with another. On four
+        // columns a half row is two of them, the die is the last one, and
+        // on a desktop the seam down the middle of every half row is the
+        // seam between CREATE and CANCEL under the panel: one set of
+        // vertical lines the eye can run down.
+        //
+        // Rejected: a die exactly a finger wide. It fits the word on a
+        // phone and is a sliver beside a box three quarters of a metre
+        // across on a desktop; a column is the size of everything else.
+        let grid_gap = layout.at(BUTTON_GAP);
+        let halves = |rect: Rect| -> (Rect, Rect) {
+            let (a0, a1) = columns((rect.x0, rect.x1), 2, grid_gap, 0, 0);
+            let (b0, b1) = columns((rect.x0, rect.x1), 2, grid_gap, 1, 1);
+            (Rect::new(a0, rect.y0, a1, rect.y1), Rect::new(b0, rect.y0, b1, rect.y1))
+        };
+        // The box, and the die at its end: the last of the four columns,
+        // and never narrower than a finger.
+        let rolled = |rect: Rect| -> (Rect, Rect) {
+            let (x0, _) = columns((rect.x0, rect.x1), 4, grid_gap, 3, 3);
+            let x0 = x0.min(rect.x1 - layout.finger());
+            (Rect::new(rect.x0, rect.y0, x0 - grid_gap, rect.y1), Rect::new(x0, rect.y0, rect.x1, rect.y1))
+        };
         for (slot, (index, msg)) in shown.into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, slot);
             // The ground's row is half a row (see `5` below), so its label
@@ -4992,13 +5020,16 @@ impl Menu {
             // The second half of a shared row, split into its own label
             // and its own control: over it on a desktop, beside it on a
             // phone, where the half gives up a label column of its own.
-            let second = |half: Rect| -> (Rect, f32) {
+            let second = |half: Rect, words: Msg| -> (Rect, f32) {
                 if beside {
                     // Two fifths of the half at most: the stepper keeps
                     // room for two arrows and a word between them, which
                     // the full label column did not leave it («ГУСТАЯ»
-                    // ran out under its own arrow).
-                    let column = rows.label_column.min(half.width() * 0.4);
+                    // ran out under its own arrow). **And no wider than
+                    // its word**, now that the word is one word: what the
+                    // label does not need is the stepper's.
+                    let wanted = widgets::ink_width(say(ctx, words), rows.label_size) + layout.at(0.03);
+                    let column = rows.label_column.min(half.width() * 0.4).min(wanted);
                     let control = Rect::new(half.x0 + column, half.y0, half.x1, half.y1);
                     (control, column - layout.at(0.02))
                 } else {
@@ -5015,9 +5046,7 @@ impl Menu {
                     // world that needed the keyboard up; now it needs a
                     // finger. Laid out exactly as the seed's button is, so
                     // the two rows read as one pattern.
-                    let roll = layout.at(0.16).max(layout.finger()).min(rect.width() / 3.0);
-                    let field = Rect::new(rect.x0, rect.y0, rect.x1 - roll - layout.at(0.01), rect.y1);
-                    let button = Rect::new(rect.x1 - roll, rect.y0, rect.x1, rect.y1);
+                    let (field, button) = rolled(rect);
                     p.text_field(
                         field,
                         &self.name_input,
@@ -5044,9 +5073,7 @@ impl Menu {
                     // see the number before the world is made from it --
                     // or to roll again. The box is what is left, and it is
                     // the box that hit-tests as the box.
-                    let roll = layout.at(0.16).max(layout.finger()).min(rect.width() / 3.0);
-                    let field = Rect::new(rect.x0, rect.y0, rect.x1 - roll - layout.at(0.01), rect.y1);
-                    let button = Rect::new(rect.x1 - roll, rect.y0, rect.x1, rect.y1);
+                    let (field, button) = rolled(rect);
                     p.text_field(
                         field,
                         &self.seed_input,
@@ -5069,14 +5096,16 @@ impl Menu {
                     // off the bottom of the glass. Both are settings of what
                     // happens in the world rather than of what it is, so they
                     // share a line; each keeps its own label over its own box.
-                    let gap = layout.at(0.03);
-                    let middle = (rect.x0 + rect.x1) / 2.0;
-                    let ground = Rect::new(rect.x0, rect.y0, middle - gap / 2.0, rect.y1);
-                    let commands = Rect::new(middle + gap / 2.0, rect.y0, rect.x1, rect.y1);
+                    let (ground, commands) = halves(rect);
                     let value = say(ctx, events_label(self.world_events));
                     self.stepper(p, cursor, layout, ground, value, Action::StepEvents(-1), Action::StepEvents(1));
-                    let (control, room) = second(commands);
-                    let (heading, size) = fitted(say(ctx, Msg::CommandsAndTesting), room);
+                    // One word beside the control on a phone, the whole name
+                    // over it on a desktop: the phone's label has a third of
+                    // half a row, where the whole name came out as
+                    // «КОМАНДЫ И Т..» at the smallest size there is.
+                    let name = if beside { Msg::CommandsShort } else { Msg::CommandsAndTesting };
+                    let (control, room) = second(commands, name);
+                    let (heading, size) = fitted(say(ctx, name), room);
                     p.text(&heading, commands.x0, label_y, size, widgets::ink::faded());
                     let commands = control;
                     let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
@@ -5123,14 +5152,12 @@ impl Menu {
                     // scale's words are the longest on the form; the type's
                     // are one short word, and both say what kind of country
                     // this is rather than where it is.
-                    let gap = layout.at(0.03);
-                    let middle = (rect.x0 + rect.x1) / 2.0;
-                    let kind = Rect::new(rect.x0, rect.y0, middle - gap / 2.0, rect.y1);
-                    let grass = Rect::new(middle + gap / 2.0, rect.y0, rect.x1, rect.y1);
+                    let (kind, grass) = halves(rect);
                     let value = say(ctx, preset_label(self.world_preset));
                     self.stepper(p, cursor, layout, kind, value, Action::StepPreset(-1), Action::StepPreset(1));
-                    let (control, room) = second(grass);
-                    let (heading, size) = fitted(say(ctx, Msg::GrassDensity), room);
+                    let name = if beside { Msg::GrassShort } else { Msg::GrassDensity };
+                    let (control, room) = second(grass, name);
+                    let (heading, size) = fitted(say(ctx, name), room);
                     p.text(&heading, grass.x0, label_y, size, widgets::ink::faded());
                     let grass = control;
                     let value = say(ctx, grass_label(self.world_grass));
@@ -6445,7 +6472,7 @@ impl Menu {
     /// Named because two things measure from it: the title, and the key
     /// to the gauges written in the band under it. They used to share a
     /// bare `0.52` written twice, forty lines apart. It is also higher
-    /// than it was, at the main menu's own height: at 0.52 that band came
+    /// than it was, where the main menu's title stood then: at 0.52 that band came
     /// to a hundredth of a screen more than the legend's own letters, so
     /// the key read as a line squeezed between the title and RESUME
     /// rather than as a caption with room of its own.
@@ -6482,41 +6509,108 @@ impl Menu {
         // world clear on the right** -- see `MenuColumn` for why, and for
         // what was tried instead.
         let layout = ctx.layout;
-        let column = MenuColumn::of(layout);
+        // **Where the column stands depends on whether a scene is wanted,
+        // not on whether one has arrived.** With the backdrop switched on
+        // the column keeps to the left so the world on the right is the
+        // other half of the composition (`MenuColumn`). With it switched
+        // off there is nothing on the right ever to balance it, and a
+        // column against the left edge of an empty glass was three
+        // quarters of a screen of nothing -- so the whole menu stands in
+        // the middle, the buttons on a panel of their own.
+        //
+        // Asked of the setting rather than of `ctx.background` because the
+        // scene is built on another thread and arrives a moment after the
+        // menu does: keyed to its arrival, the menu would open centred and
+        // then jump to the left under the player's pointer.
+        let beside_a_scene = ctx.settings.menu_background;
+        let column = if beside_a_scene { MenuColumn::of(layout) } else { MenuColumn::centred(layout) };
         match ctx.background {
             // The scene is the one thing behind this screen worth seeing,
             // so it is left alone right of the column, and the column
             // stands on a solid slab of the menu's own panel -- see
             // `MenuColumn::band` for why it is not a veil any more.
             Backdrop::Scene(_) => column.band(p),
-            // No scene: nothing to keep clear, and the flat dark the menu
-            // has always been.
-            Backdrop::Bare => p.scrim(MENU_SCRIM),
+            // No scene: the flat dark the menu has always been -- and, while
+            // a scene is still being built, the band it will stand on, so
+            // nothing moves when the world appears behind it.
+            Backdrop::Bare => {
+                p.scrim(MENU_SCRIM);
+                if beside_a_scene {
+                    column.band(p);
+                }
+            }
         }
         // The game's name, or "VOXEL GAME" in the build without one
         // (`brand`).
-        self.title_at(p, crate::brand::TITLE, column.centre, 0.62);
+        // **The whole stack a tenth lower than it stood**, so the name and
+        // the buttons sit in the middle of the glass between the top edge
+        // and the version line: at 0.62 the stack's middle was a tenth
+        // above the screen's, and under the last button stood four tenths
+        // of empty slab -- the column read as hung from the top rather
+        // than standing.
+        const DROP: f32 = 0.10;
+        // The band between the subtitle and the version line, and what
+        // five buttons and four gaps come to inside it. See
+        // `Layout::within`.
+        const STACK: f32 = 0.105 * 5.0 + 0.03 * 4.0;
+        // Where the version line is written, and the air kept over it.
+        const VERSION_TOP: f32 = -0.82;
+        // As much as two buttons stand apart and more: at the gap alone a
+        // phone's panel read as sitting on the version line.
+        const VERSION_AIR: f32 = 0.06;
+        // In the middle the buttons stand on a panel, and its pad comes out
+        // of the room: measured to the buttons alone, a phone's
+        // finger-high column put the panel's foot on the version line.
+        let panel_pad = if beside_a_scene { 0.0 } else { layout.at(0.03) + widgets::PANEL_BORDER };
+        let content = layout.within(0.2525 - DROP + 0.75 - panel_pad, STACK);
+        let width = column.width;
+        let height = content.at(0.105).max(content.finger());
+        let pitch = height + content.at(0.03);
+        let shown = if crate::brand::CREDITS { 5 } else { 4 };
+        let stack = height * shown as f32 + content.at(0.03) * (shown as f32 - 1.0);
+        // **...and lifted back up, as far as it takes, when a finger-high
+        // column would run onto the version line.** `within` shrinks the
+        // buttons to their room, but the finger is a floor under that, and
+        // on a phone at the top of the size range five fingers and their
+        // gaps are taller than the room: the last button was drawn over the
+        // version, and a tenth lower it would have been at the foot of the
+        // glass. Never so far the title leaves the top of it.
+        let foot = 0.2525 - DROP - stack - panel_pad;
+        let lift = (VERSION_TOP + VERSION_AIR - foot).clamp(0.0, 0.95 - (0.62 - DROP));
+        let shift = lift - DROP;
+        self.title_at(p, crate::brand::TITLE, column.centre, 0.62 + shift);
         // Fitted to the column: "мир из блоков" is short, but a column is
         // narrower than the glass the line was written for.
         let subtitle = say(ctx, Msg::Subtitle);
         let heading = crate::ui::style::size(crate::ui::style::Text::Heading);
         let heading = widgets::fitted_scale(subtitle, heading, column.width, 0.7);
-        p.text_centred(subtitle, column.centre, 0.44, heading, widgets::ink::faded());
+        p.text_centred(subtitle, column.centre, 0.44 + shift, heading, widgets::ink::faded());
+        let top = 0.2525 + shift;
 
-        // The band between the subtitle and the version line, and what
-        // five buttons and four gaps come to inside it. See
-        // `Layout::within`.
-        const TOP: f32 = 0.2525;
-        const STACK: f32 = 0.105 * 5.0 + 0.03 * 4.0;
-        let content = layout.within(TOP + 0.75, STACK);
-
-        let width = column.width;
-        let height = content.at(0.105).max(content.finger());
-        let pitch = height + content.at(0.03);
+        // **A scored line between the name and the buttons**, midway from
+        // the subtitle's foot to the first button: the name is something
+        // read and the buttons are something pressed, and with nothing
+        // between them the subtitle read as the first button's caption.
+        // Two thirds of the column wide, so it marks the middle without
+        // reaching for the edges the buttons already draw.
+        // Only on the band: in the middle the buttons stand on a panel,
+        // whose own edge is that line.
+        let subtitle_foot = 0.44 + shift - widgets::cell_height(heading);
+        if beside_a_scene {
+            p.rule(column.centre - width / 3.0, column.centre + width / 3.0, (subtitle_foot + top) / 2.0, p.theme().dark);
+        } else {
+            // The buttons on a panel, standing in the middle: what makes a
+            // column in the middle of the glass a menu rather than five
+            // tiles floating in the dark. Its pad is the gap between two
+            // buttons plus the frame, so the buttons stand off the frame
+            // the way they stand off each other.
+            let pad = panel_pad;
+            p.panel(Rect::new(column.centre - width / 2.0 - pad, top - stack - pad, column.centre + width / 2.0 + pad, top + pad));
+        }
         // Measured from the top of the first button rather than from its
         // centre, so a taller column grows downward into the air it has
         // rather than up through the subtitle.
-        let mut y = TOP - height / 2.0;
+        let mut y = top - height / 2.0;
         for (index, (label, action)) in [
             (say(ctx, Msg::Singleplayer), Action::OpenWorlds),
             (say(ctx, Msg::Multiplayer), Action::OpenServers),
@@ -6536,7 +6630,7 @@ impl Menu {
             y -= pitch;
         }
 
-        p.text_centred(ctx.version, column.centre, -0.82, 0.8, widgets::ink::faded());
+        p.text_centred(ctx.version, column.centre, VERSION_TOP, 0.8, widgets::ink::faded());
     }
 
     fn build_servers(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -7237,6 +7331,15 @@ impl MenuColumn {
         let width = (layout.panel_half_width(0.45) * 2.0).min(room);
         let left = -layout.aspect() + margin;
         Self { centre: left + width / 2.0, width, edge: left + width + Self::PAD, glass_left: -layout.aspect() }
+    }
+
+    /// The same column in the middle of the glass, for a menu with no
+    /// scene to stand beside (`menu_background` off): as wide as the left
+    /// one, so switching the backdrop moves the menu and does not resize
+    /// it. It has no band, so `edge` is only its right side.
+    fn centred(layout: widgets::Layout) -> Self {
+        let left = Self::of(layout);
+        Self { centre: 0.0, width: left.width, edge: left.width / 2.0, glass_left: -layout.aspect() }
     }
 
     /// The slab behind the column: the menu's own panel, solid, from off
