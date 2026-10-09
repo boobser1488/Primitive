@@ -891,13 +891,21 @@ pub fn topple(plan: &mut Felled, stump: (i32, i32, i32), look: &impl Fn(i32, i32
             })
         };
         // ...and resting: some piece of it with something under it that holds
-        // a body up, which is not the tree.
+        // a body up, which is not the tree -- **and is not something the log
+        // would be written over**. A layer of fallen snow holds a body up a
+        // quarter of a block and is pressed out by a log
+        // (`types::layer_placement`); counted as a rest, the trunk stopped on
+        // the drift and packed it into whole snow blocks no thaw takes.
         let resting = |dy: i32| {
-            turned.iter().any(|&((x, y, z), _)| {
+            turned.iter().any(|&((x, y, z), block)| {
                 let under = (x, y + dy - 1, z);
                 !cells.contains(&(x, y - 1, z))
                     && !gone.contains(&under)
-                    && look(under.0, under.1, under.2).is_some_and(|b| collision_height(b) > 0.0 && !is_liquid(b))
+                    && look(under.0, under.1, under.2).is_some_and(|b| {
+                        collision_height(b) > 0.0
+                            && !is_liquid(b)
+                            && !matches!(layer_placement(b, block), Some(Placement::Fresh))
+                    })
             })
         };
         let mut dy = 0;

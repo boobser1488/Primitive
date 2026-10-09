@@ -13264,6 +13264,40 @@ fn crush_anyone_under(
         };
         report_vitals(ctx, &handle, outcome);
     }
+    // **And whatever animal stands there, on the same terms.** Only players
+    // were asked, so a deer, a boar or a tethered horse in the lane of a
+    // falling trunk lived on inside the logs written over it -- standing in
+    // a wall of wood, where nothing in the animals' step gets a body out of
+    // a solid. A falling stone already kills them (`collapse`); a tree that
+    // spared them would be the one weight in the game that knows who it is
+    // landing on. Killed through `Animals::hurt`, the one way to die, so the
+    // carcass is laid where a carcass can lie.
+    let mut animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
+    let under: Vec<primitive_shared::protocol::EntityId> = animals
+        .states()
+        .into_iter()
+        .filter_map(|state| {
+            let primitive_shared::protocol::EntityKind::Animal { species, .. } = state.kind else {
+                return None;
+            };
+            let (hx, _, hz) = species.half_extents();
+            let (ax, ay, az) = (state.x, state.y, state.z);
+            let (hx, hz, height) = (f64::from(hx), f64::from(hz), f64::from(species.height()));
+            laid.iter()
+                .any(|&((cx, cy, cz), _)| {
+                    ax + hx > f64::from(cx)
+                        && ax - hx < f64::from(cx) + 1.0
+                        && az + hz > f64::from(cz)
+                        && az - hz < f64::from(cz) + 1.0
+                        && ay + height > f64::from(cy)
+                        && ay < f64::from(cy) + 1.0
+                })
+                .then_some(state.id)
+        })
+        .collect();
+    for id in under {
+        let _ = animals.hurt(id, f32::MAX);
+    }
 }
 
 /// Empties a chest into the world, because the block holding it is gone.

@@ -1192,7 +1192,16 @@ impl FallingBlocks {
                 return None;
             };
 
-            let landed = if can_be_displaced_by_falling(occupant) {
+            // **A layer of fallen snow is pressed out by what lands on it**,
+            // as a block a player sets on it is (`types::layer_placement`).
+            // Stepped over like stone, the sand of a collapse, the earth of
+            // a thaw's landslide or a quake's rock came to rest in the cell
+            // over the drift -- hanging up to three quarters of a block in
+            // the air over the snow, and over the ground once it thawed.
+            // Not in `can_be_displaced_by_falling` itself: that is also the
+            // list the water reads as "water may be here", and a stream
+            // must not wash a snowdrift away cell by cell.
+            let landed = if can_be_displaced_by_falling(occupant) || primitive_shared::dig::is_snow_layer(occupant) {
                 carried
             } else if let Some((merged, spilled)) =
                 is_partial(occupant).then(|| merge_layers(occupant, carried)).flatten()
@@ -1217,6 +1226,16 @@ impl FallingBlocks {
 
             world.set(gx, gy, gz, landed);
             self.dropped += 1;
+            // **And a lip under it is packed whole** (`types::packs_a_lip`),
+            // as under a block a player sets there or a felled trunk: the
+            // spoil of a landslide comes down a slope of lips, and every
+            // block of it stood a quarter or more over the turf with
+            // daylight under it. After the write, so a lip under a block
+            // that did not land stays a lip.
+            if let Some(packed) = world.block(gx, gy - 1, gz).and_then(|under| primitive_shared::types::packs_a_lip(landed, under)) {
+                world.set(gx, gy - 1, gz, packed);
+                changes.push(BlockChange { global_x: gx, global_y: gy - 1, global_z: gz, block_id: packed });
+            }
             // It may itself be unsupported (a block was mined out from
             // under it mid-fall), and whatever is above it now has
             // something to rest on.

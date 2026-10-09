@@ -8231,8 +8231,20 @@ pub fn layer_placement(existing: BlockId, wanted: BlockId) -> Option<Placement> 
     // Something you build through: a tuft of grass, a stone lying on
     // the ground, water, air. Anything may replace it, as it always
     // could.
+    //
+    // **And a layer of fallen snow** (`dig::is_snow_layer`), which is
+    // weather lying on the ground and not ground. It was not in this list,
+    // so a block set on a drift went into the cell over it and packed the
+    // drift whole under it (`packs_a_lip`, written for the turf's lips): a
+    // quarter of snow became a whole block of it -- one that no thaw takes,
+    // because whole snow is a peak or a player's wall, and that gave a whole
+    // snow block to the spade, which the layer exists not to. A felled trunk
+    // stopped on the drift the same way and left a row of snow blocks under
+    // it in spring. Built into, the snow is pressed out and the block stands
+    // on the ground under it, which is where a log or a stone dropped into
+    // snow ends up.
     let replaceable = is_air(existing) || is_liquid(existing) || is_cross(existing)
-        || is_flat(existing);
+        || is_flat(existing) || crate::dig::is_snow_layer(existing);
     // **But not by another of its own kind.** A plant set into a plant, or
     // a stone set down on a stone lying there, used to be written straight
     // over it, and the one that was there went nowhere -- no drop, no
@@ -11366,6 +11378,26 @@ mod pebble_tests {
         assert_eq!(layer_placement(BLOCK_TALL_GRASS, BLOCK_PEBBLE), None);
         assert_eq!(layer_placement(BLOCK_TALL_GRASS, BLOCK_COBBLESTONE), Some(Placement::Fresh));
         assert_eq!(layer_placement(BLOCK_AIR, BLOCK_BERRY_BUSH), Some(Placement::Fresh));
+    }
+
+    #[test]
+    fn a_block_set_on_fallen_snow_presses_the_snow_out_and_never_packs_it_into_a_snow_block() {
+        // The bug: the block went over the drift and `packs_a_lip` made the
+        // drift a whole snow block, which never thawed and dug out whole.
+        for quarters in 1..=3 {
+            let drift = crate::dig::lowered(BLOCK_SNOW, quarters);
+            assert!(crate::dig::is_snow_layer(drift));
+            for block in [BLOCK_STONE, BLOCK_COBBLESTONE, BLOCK_LOG, BLOCK_BERRY_BUSH] {
+                assert_eq!(
+                    layer_placement(drift, block),
+                    Some(Placement::Fresh),
+                    "{} could not be built into {quarters} quarters of snow",
+                    block_name(block)
+                );
+            }
+        }
+        // ...and whole snow, a peak's or a wall's, is still not built through.
+        assert_eq!(layer_placement(BLOCK_SNOW, BLOCK_STONE), None);
     }
 
     #[test]

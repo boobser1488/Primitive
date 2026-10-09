@@ -1404,3 +1404,37 @@ fn a_block_that_lands_in_the_same_tick_it_reaches_somebody_still_hits_them() {
     // Asked again, it is gone: a landing is reported once.
     assert!(sim.strikes(&[body]).is_empty());
 }
+
+#[test]
+fn sand_falling_onto_fallen_snow_presses_it_out_and_lies_on_the_ground_under_it() {
+    // The bug: the snow layer was stepped over like stone, and the sand
+    // stood in the cell over it with daylight under it.
+    let world = TestWorld::default();
+    world.put(0, 0, 0, BLOCK_STONE);
+    world.put(0, 1, 0, primitive_shared::dig::lowered(primitive_shared::types::BLOCK_SNOW, 1));
+    world.put(0, 10, 0, BLOCK_SAND);
+    let mut sim = FallingBlocks::new();
+    sim.on_block_changed(0, 10, 0);
+    settle(&mut sim, &world, 100);
+    assert_eq!(world.get(0, 1, 0), BLOCK_SAND, "the sand did not come down through the snow");
+    assert_eq!(world.get(0, 2, 0), BLOCK_AIR, "the sand stood over the snow");
+}
+
+#[test]
+fn a_block_falling_onto_a_lip_packs_the_lip_whole_rather_than_hanging_over_it() {
+    // The spoil of a landslide comes down slopes of lips; it hung a quarter
+    // or more over each one.
+    let world = TestWorld::default();
+    world.put(0, 0, 0, BLOCK_STONE);
+    world.put(0, 1, 0, primitive_shared::dig::lowered(primitive_shared::types::BLOCK_GRASS, 1));
+    world.put(0, 10, 0, BLOCK_SAND);
+    let mut sim = FallingBlocks::new();
+    sim.on_block_changed(0, 10, 0);
+    settle(&mut sim, &world, 100);
+    assert_eq!(world.get(0, 2, 0), BLOCK_SAND, "the sand did not land on the lip");
+    assert!(
+        primitive_shared::types::has_full_top(world.get(0, 1, 0)),
+        "the lip under the sand was left a lip: {}",
+        primitive_shared::types::block_name(world.get(0, 1, 0))
+    );
+}
