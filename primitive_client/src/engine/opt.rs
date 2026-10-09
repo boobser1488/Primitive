@@ -606,6 +606,17 @@ pub fn heat_haze() -> Option<f32> {
     *OVERRIDE.get_or_init(|| number::<f32>("PRIMITIVE_OPT_HAZE").map(|strength| strength.clamp(0.0, 1.0)))
 }
 
+/// **The section cull, on unless the environment says otherwise**
+/// (`PRIMITIVE_OPT_SECTION_CULL=0`): the solid groups of a column drawn
+/// only over the sections sight can reach from the eye's, and a column
+/// none of whose sections it reaches not drawn at all. See
+/// `engine::sections` for why, and the `[F3]` line's `tris=` for what it
+/// takes away; the switch is there so one binary can be run both ways.
+pub fn section_cull() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SECTION_CULL", true))
+}
+
 /// **The atlas fetch, taken away.** Every terrain fragment gets
 /// `FLAT_ALBEDO` and the shading runs on it unchanged.
 ///
@@ -913,6 +924,8 @@ pub fn announce() {
         (no_light(), "no-light"),
         (cheap_light(), "cheap-light"),
         (no_fog(), "no-fog"),
+        // Named only when off, as the grade is.
+        (!section_cull(), "section cull off"),
         (depth16(), "depth16"),
         // Said either way, because on a desktop "off" is the unusual
         // state and on a phone "on" is -- and a reader of a measurement

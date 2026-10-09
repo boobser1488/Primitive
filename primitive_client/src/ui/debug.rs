@@ -210,6 +210,9 @@ pub struct FrameInfo {
     /// it and was, when it was first counted, the larger of the two.
     pub cutout_indices: u32,
     pub chunks_culled: usize,
+    /// How many section walks have run, and their milliseconds, since
+    /// the renderer was made (`Renderer::section_walks`).
+    pub section_walks: (u32, f32),
     /// How many loaded chunks were meshed at each detail level: full
     /// detail, then the two coarse bands (`engine::lod`).
     ///
@@ -518,7 +521,7 @@ impl DebugStats {
             "[F3] fps={:.0} frame(avg/p95/p99)={:.1}/{:.1}/{:.1}ms still={:.0}% | chunks loaded={} pending={} \
              mesh_queue={} arrivals={} lighting={} | meshed/s={} mesh_time/s={:.1}ms | \
              integrated/s={} chunk_time/s={:.1}ms upload/s={:.1}ms | \
-             players={} entities={} draws={} tris={}k/{}k cut={}k culled={} detail={}/{}/{} | \
+             players={} entities={} draws={} tris={}k/{}k cut={}k culled={} walks={}/{:.1}ms detail={}/{}/{} | \
              net in/out per s={}/{} | corrections={} stale_meshes={} |              frame sim/encode/wait/present={:.3}/{:.3}/{:.3}/{:.3}ms gpu={} aniso={}x msaa={}x sky/{} present={} |              gpu stages: {} | {}x{} ({:.1} Mpx) | time={} {} sun={:.0}% |              mem blocks={:.1}MB light={:.1}MB arena={:.1}/{:.1}MB",
             self.fps(),
             self.frame_times.iter().sum::<Duration>().as_secs_f32() * 1000.0
@@ -543,6 +546,8 @@ impl DebugStats {
             info.solid_indices_in_view / 3000,
             info.cutout_indices / 3000,
             info.chunks_culled,
+            info.section_walks.0,
+            info.section_walks.1,
             info.chunk_levels[0],
             info.chunk_levels[1],
             info.chunk_levels[2],

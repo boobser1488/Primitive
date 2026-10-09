@@ -89,6 +89,34 @@ pub struct GpuMesh {
     pub top: f32,
 }
 
+/// One column's sections as the renderer keeps them: the mesh's index of
+/// them, what the last walk made of it, and -- worked out once a walk
+/// rather than once a frame -- the run of each direction group that
+/// leaves and the lowest height any of it stands at.
+struct ColumnSections {
+    index: Box<crate::engine::sections::SectionIndex>,
+    shown: crate::engine::sections::Shown,
+    window: [(u32, u32); 6],
+    low: f32,
+}
+
+impl ColumnSections {
+    fn new(index: &crate::engine::sections::SectionIndex) -> Self {
+        Self { index: Box::new(index.clone()), shown: crate::engine::sections::Shown::Whole, window: [(0, 0); 6], low: 0.0 }
+    }
+
+    fn show(&mut self, shown: crate::engine::sections::Shown) {
+        self.shown = shown;
+        if let crate::engine::sections::Shown::Sections(lo, hi) = shown {
+            self.window = self.index.window(lo, hi);
+            // The lowest foot any group reaches down to: a wall sorted by
+            // its foot still stands that low.
+            let lowest = self.index.reach.iter().map(|reach| reach[lo as usize]).min().unwrap_or(lo);
+            self.low = (lowest as usize * primitive_shared::packed::SECTION_HEIGHT) as f32;
+        }
+    }
+}
+
 impl GpuMesh {
     /// The chunk's index range inside the shared buffer, for one pass.
     #[inline]
@@ -1616,6 +1644,21 @@ pub struct GraphicsState {
     /// `clear_chunk_meshes`, and both return the space -- there is no
     /// spelling of "forget a chunk" that leaks.
     chunk_meshes: HashMap<ChunkPos, GpuMesh>,
+    /// Each meshed column's sections (`sections::SectionIndex`) and what
+    /// the last walk from the eye made of them. Beside `chunk_meshes`
+    /// rather than inside `GpuMesh`, which a dozen offscreen tools build
+    /// by hand and which none of them needs this for.
+    chunk_sections: HashMap<ChunkPos, ColumnSections>,
+    section_walk: crate::engine::sections::Walk,
+    /// The eye's chunk and section when the walk last ran, whether a mesh
+    /// has come or gone since, and how many frames ago it ran.
+    walked_from: Option<(ChunkPos, i32)>,
+    sections_changed: bool,
+    /// A mesh came or went in the eye's chunk or one beside it -- the
+    /// player dug, built or opened something -- which is walked over on
+    /// the next frame rather than the twentieth.
+    changed_near_eye: bool,
+    frames_since_walk: u32,
 
     pub textures: TextureManager,
     pub draw_calls_last_frame: u32,
@@ -1633,6 +1676,13 @@ pub struct GraphicsState {
     /// (`lod::StoneDetail`); it should take one line of the console now.
     pub cutout_indices_last_frame: u32,
     pub chunks_culled_last_frame: usize,
+    /// How many times the section walk has run since the renderer was
+    /// made, and the milliseconds all of them took -- on the `[F3]` line,
+    /// because the walk is the one part of the section cull that costs
+    /// the main thread, and whether it runs once a second or every frame
+    /// is the whole of its price. See `update_section_walk`.
+    pub section_walks: u32,
+    pub section_walk_ms: f32,
     /// How long the last frame spent recording draws, and how long it
     /// then spent handing them over. Split because they answer different
     /// questions: the first is work this code does, the second is mostly
@@ -1882,6 +1932,22 @@ pub(crate) fn solid_ranges_facing(
     vertical: (f32, f32),
     leaves_end: Option<u32>,
 ) -> Ranges {
+    solid_ranges_facing_within(eye, chunk_min, groups, vertical, leaves_end, None)
+}
+
+/// `solid_ranges_facing`, with each direction group cut down to the run
+/// a column shown over only some of its sections has to draw
+/// (`sections::SectionIndex::window`). `None` is the whole group. The
+/// models' group and the far leaves are never cut: they are not sorted
+/// by section, and they are a few hundred indices a column.
+pub(crate) fn solid_ranges_facing_within(
+    eye: [f32; 3],
+    chunk_min: [f32; 3],
+    groups: &[u32; 7],
+    vertical: (f32, f32),
+    leaves_end: Option<u32>,
+    window: Option<&[(u32, u32); 6]>,
+) -> Ranges {
     use primitive_shared::types::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
     let mut ranges = Ranges::new();
     // Racks, models, anything not a cube face: from no one direction.
@@ -1900,7 +1966,11 @@ pub(crate) fn solid_ranges_facing(
             }
         };
         if seen {
-            ranges.push(groups[face], groups[face + 1]);
+            let (from, to) = match window {
+                Some(window) => window[face],
+                None => (groups[face], groups[face + 1]),
+            };
+            ranges.push(from, to);
         }
     }
     if let Some(end) = leaves_end {
@@ -2822,12 +2892,20 @@ impl GraphicsState {
             overlay_key: None,
             arena,
             chunk_meshes: HashMap::new(),
+            chunk_sections: HashMap::new(),
+            section_walk: Default::default(),
+            walked_from: None,
+            sections_changed: false,
+            changed_near_eye: false,
+            frames_since_walk: 0,
             textures,
             draw_calls_last_frame: 0,
             solid_indices_last_frame: 0,
             solid_indices_in_view_last_frame: 0,
             cutout_indices_last_frame: 0,
             chunks_culled_last_frame: 0,
+            section_walks: 0,
+            section_walk_ms: 0.0,
             encode_time_last_frame: std::time::Duration::ZERO,
             present_time_last_frame: std::time::Duration::ZERO,
             acquire_time_last_frame: std::time::Duration::ZERO,
@@ -3851,11 +3929,81 @@ impl GraphicsState {
             top: buffers.top,
         };
         let mut top = buffers.top;
+        // Shown whole until the walk has been over it: a column must never
+        // be missing for a frame because it is new. See `sections::Shown`.
+        self.chunk_sections.insert(pos, ColumnSections::new(&buffers.sections));
+        self.note_section_change(pos);
         if let Some(old) = self.chunk_meshes.insert(pos, mesh) {
             self.arena.free(old.vertex_block, old.index_block);
             top = top.max(old.top);
         }
         self.touch_shadows(pos, top);
+    }
+
+    /// Walks the sections again from the eye if it has moved into another
+    /// one, if a mesh beside the eye has changed, or if meshes further off
+    /// have come or gone and the last walk is twenty frames old; and files
+    /// what each column shows.
+    ///
+    /// **Not every frame**: the answer depends on nothing but the eye's
+    /// section and the meshes, and the frustum is not part of it, so
+    /// turning the head costs nothing here. **And not on every mesh**:
+    /// while the world streams in one lands nearly every frame, and a
+    /// column that landed since the walk is drawn whole anyway -- so a
+    /// far column waiting for the walk costs triangles, never a hole. It
+    /// was every fourth frame, and at a walk of 6 ms that was a hitch
+    /// every fourth frame for the whole of the streaming. A change beside
+    /// the eye is the player's own digging, and is walked the next frame:
+    /// the cave behind a hole they have just opened is never missing.
+    fn update_section_walk(&mut self, eye: glam::DVec3) {
+        use primitive_shared::types::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
+        const WALK_EVERY: u32 = 20;
+        let eye_chunk = ChunkPos::new(
+            (eye.x.floor() as i32).div_euclid(CHUNK_SIZE_X as i32),
+            (eye.z.floor() as i32).div_euclid(CHUNK_SIZE_Z as i32),
+        );
+        let eye_section = (eye.y.floor() as i32).div_euclid(primitive_shared::packed::SECTION_HEIGHT as i32);
+        self.frames_since_walk = self.frames_since_walk.saturating_add(1);
+        let moved = self.walked_from != Some((eye_chunk, eye_section));
+        let due = self.changed_near_eye || (self.sections_changed && self.frames_since_walk >= WALK_EVERY);
+        if !moved && !due {
+            return;
+        }
+        self.walked_from = Some((eye_chunk, eye_section));
+        self.sections_changed = false;
+        self.changed_near_eye = false;
+        self.frames_since_walk = 0;
+        // Out to the farthest column loaded, so nothing loaded is outside
+        // the walk; a column outside it would be drawn whole regardless.
+        let radius = self
+            .chunk_sections
+            .keys()
+            .map(|pos| (pos.x - eye_chunk.x).abs().max((pos.z - eye_chunk.z).abs()))
+            .max()
+            .unwrap_or(0)
+            .min(64);
+        let columns = self.chunk_sections.iter().map(|(pos, column)| {
+            let top = self.chunk_meshes.get(pos).map_or(f32::MIN, |mesh| mesh.top);
+            ((pos.x - eye_chunk.x, pos.z - eye_chunk.z), &column.index.joins, top)
+        });
+        let started = std::time::Instant::now();
+        let shown = self.section_walk.run(eye.y as f32, radius, columns);
+        for (pos, column) in self.chunk_sections.iter_mut() {
+            column.show(shown((pos.x - eye_chunk.x, pos.z - eye_chunk.z)));
+        }
+        self.section_walks += 1;
+        self.section_walk_ms += started.elapsed().as_secs_f32() * 1000.0;
+    }
+
+    /// A column's mesh came or went: walk again, soon if it is beside the
+    /// eye. See `update_section_walk`.
+    fn note_section_change(&mut self, pos: ChunkPos) {
+        self.sections_changed = true;
+        if let Some((eye, _)) = self.walked_from {
+            if (pos.x - eye.x).abs() <= 1 && (pos.z - eye.z).abs() <= 1 {
+                self.changed_near_eye = true;
+            }
+        }
     }
 
     /// Forgets one chunk, giving its space back.
@@ -3864,6 +4012,9 @@ impl GraphicsState {
             self.arena.free(old.vertex_block, old.index_block);
             self.touch_shadows(pos, old.top);
         }
+        if self.chunk_sections.remove(&pos).is_some() {
+            self.note_section_change(pos);
+        }
     }
 
     /// Forgets the whole world -- leaving a session, or joining another.
@@ -3871,6 +4022,8 @@ impl GraphicsState {
         for (_, mesh) in self.chunk_meshes.drain() {
             self.arena.free(mesh.vertex_block, mesh.index_block);
         }
+        self.chunk_sections.clear();
+        self.walked_from = None;
         self.arena.release_all();
         self.shadow_cache.forget();
         self.lamp_volume = None;
@@ -3982,6 +4135,13 @@ impl GraphicsState {
         // enough for the GPU to be done with it -- can be handed out
         // again. See `arena::QUARANTINE_FRAMES`.
         self.arena.begin_frame();
+        // **Which sections of which columns sight can reach** from the
+        // eye's: see `update_section_walk` and `engine::sections`. Here,
+        // before anything borrows the scene, because the walk files its
+        // answer into the renderer's own map.
+        if crate::engine::opt::section_cull() {
+            self.update_section_walk(camera.position);
+        }
 
         let mut overlay = std::mem::take(&mut self.overlay_scratch);
         let overlay_key = (
@@ -4486,10 +4646,27 @@ impl GraphicsState {
                 None => f32::INFINITY,
             };
 
-            let mut draw_order: Vec<(f32, [f32; 4], &GpuMesh)> =
+            let section_cull = crate::engine::opt::section_cull();
+
+            let mut draw_order: Vec<(f32, [f32; 4], &GpuMesh, Option<[(u32, u32); 6]>)> =
                 Vec::with_capacity(self.chunk_meshes.len());
             for (pos, gpu_mesh) in self.chunk_meshes.iter() {
-                if gpu_mesh.num_indices == 0 || !frustum.contains_chunk(*pos, origin) {
+                if gpu_mesh.num_indices == 0 {
+                    continue;
+                }
+                // What of the column is in sight, and the frustum asked
+                // about that slab rather than the whole 384 blocks of it.
+                let mut window = None;
+                let column = if section_cull { self.chunk_sections.get(pos) } else { None };
+                let in_frustum = match column.map(|column| (column.shown, column)) {
+                    Some((crate::engine::sections::Shown::Hidden, _)) => false,
+                    Some((crate::engine::sections::Shown::Sections(..), column)) => {
+                        window = Some(column.window);
+                        frustum.contains_column_slab(*pos, origin, column.low, gpu_mesh.top.max(column.low))
+                    }
+                    _ => frustum.contains_chunk(*pos, origin),
+                };
+                if !in_frustum {
                     continue;
                 }
                 let centre_x = (pos.x as f32 + 0.5) * 16.0;
@@ -4512,7 +4689,7 @@ impl GraphicsState {
                     (pos.z * primitive_shared::types::CHUNK_SIZE_Z as i32) as f32 - origin.z,
                     0.0,
                 ];
-                draw_order.push((distance_squared, offset, gpu_mesh));
+                draw_order.push((distance_squared, offset, gpu_mesh, window));
             }
             self.chunks_culled_last_frame =
                 self.chunk_meshes.len().saturating_sub(draw_order.len());
@@ -4535,7 +4712,7 @@ impl GraphicsState {
             // One upload for the whole world, in the order the passes
             // walk it -- so a chunk's place in `draw_order` is also its
             // instance index in every pass.
-            let offsets: Vec<[f32; 4]> = draw_order.iter().map(|(_, offset, _)| *offset).collect();
+            let offsets: Vec<[f32; 4]> = draw_order.iter().map(|(_, offset, _, _)| *offset).collect();
             if !offsets.is_empty() {
                 self.queue
                     .write_buffer(&self.chunk_offsets, 0, bytemuck::cast_slice(&offsets));
@@ -4581,17 +4758,18 @@ impl GraphicsState {
             // which is what blending needs.
             let (solid_draws, cutout_draws, water_draws) = if self.multi_draw {
                 self.indirect_scratch.clear();
-                for (slot, (_, offset, mesh)) in draw_order.iter().enumerate() {
+                for (slot, (_, offset, mesh, window)) in draw_order.iter().enumerate() {
                     // Solid leaves ride with the terrain: see the cut-out pass below.
                     let leaves_end = mesh.leaves_solid.then_some(mesh.leaf_end);
                     solid_indices_in_view += leaves_end.unwrap_or(mesh.solid_indices);
                     let chunk_min = [offset[0], offset[1], offset[2]];
-                    let ranges = solid_ranges_facing(
+                    let ranges = solid_ranges_facing_within(
                         eye,
                         chunk_min,
                         &mesh.solid_groups,
                         (mesh.up_faces_from, mesh.down_faces_to),
                         leaves_end,
+                        window.as_ref(),
                     );
                     for (from, to) in ranges.iter() {
                         let range = mesh.indices(from, to);
@@ -4606,7 +4784,7 @@ impl GraphicsState {
                     }
                 }
                 let solid = self.indirect_scratch.len();
-                for (slot, (distance, _, mesh)) in draw_order.iter().enumerate() {
+                for (slot, (distance, _, mesh, _)) in draw_order.iter().enumerate() {
                     let range = cutout_range(
                         (mesh.solid_indices, mesh.leaf_end, mesh.sprite_end),
                         mesh.leaves_solid,
@@ -4630,7 +4808,7 @@ impl GraphicsState {
                     }
                 }
                 let cutout = self.indirect_scratch.len() - solid;
-                for (slot, (_, _, mesh)) in draw_order.iter().enumerate().rev() {
+                for (slot, (_, _, mesh, _)) in draw_order.iter().enumerate().rev() {
                     if mesh.sprite_end < mesh.num_indices {
                         let range = mesh.indices(mesh.sprite_end, mesh.num_indices);
                         self.indirect_scratch.push(IndirectDraw {
@@ -4701,7 +4879,7 @@ impl GraphicsState {
                     draw_calls += 1;
                 }
             } else {
-            for (slot, (_, offset, gpu_mesh)) in draw_order.iter().enumerate() {
+            for (slot, (_, offset, gpu_mesh, window)) in draw_order.iter().enumerate() {
                 // A chunk whose leaves are drawn solid can have them in
                 // *this* draw.
                 //
@@ -4716,12 +4894,13 @@ impl GraphicsState {
                 let leaves_end = gpu_mesh.leaves_solid.then_some(gpu_mesh.leaf_end);
                 solid_indices_in_view += leaves_end.unwrap_or(gpu_mesh.solid_indices);
                 let chunk_min = [offset[0], offset[1], offset[2]];
-                let ranges = solid_ranges_facing(
+                let ranges = solid_ranges_facing_within(
                     eye,
                     chunk_min,
                     &gpu_mesh.solid_groups,
                     (gpu_mesh.up_faces_from, gpu_mesh.down_faces_to),
                     leaves_end,
+                    window.as_ref(),
                 );
                 for (from, to) in ranges.iter() {
                     solid_indices_sent += to - from;
@@ -4851,7 +5030,7 @@ impl GraphicsState {
                 let ranges: Vec<(usize, bool, std::ops::Range<u32>, i32)> = draw_order
                     .iter()
                     .enumerate()
-                    .filter_map(|(slot, (distance, _, mesh))| {
+                    .filter_map(|(slot, (distance, _, mesh, _))| {
                         let range = cutout_range(
                             (mesh.solid_indices, mesh.leaf_end, mesh.sprite_end),
                             mesh.leaves_solid,
@@ -5089,7 +5268,7 @@ impl GraphicsState {
                 pass.multi_draw_indexed_indirect(&self.indirect, water_at, water_draws);
                 draw_calls += 1;
             }
-            for (slot, (_, _, mesh)) in draw_order.iter().enumerate().rev().filter(|_| !self.multi_draw) {
+            for (slot, (_, _, mesh, _)) in draw_order.iter().enumerate().rev().filter(|_| !self.multi_draw) {
                 if mesh.sprite_end >= mesh.num_indices {
                     continue; // no water in this chunk
                 }
