@@ -31,6 +31,30 @@
 //! along the same line are merged into one quad.
 //!
 //! The result is built once, at load, and only transformed per frame.
+//!
+//! ## ...and the things that are not pictures any more
+//!
+//! A tool, a pot, a loaf and an ingot are built of boxes now
+//! (`logic::item_parts`, `assets/models/items/*.bbmodel`): a haft a
+//! long squared stick, an axe's head a block across it with a lashing
+//! round, a jug a ring of walls. They come out of this same type -- a
+//! list of quads in the picture's own frame -- so every pose that was
+//! tuned on the plate (the grip in the hand, the lay of a spear, the
+//! drawn bow, the foot on the ground) holds the model without knowing it
+//! is one. What is new is that a quad may wear a picture of its own
+//! (`Quad::layer`): the haft the post's grain, the head the metal's.
+//!
+//! **Rejected: thickening the picture.** For a day every picture was a
+//! depth map -- a jug turned about its upright, a haft as deep as it was
+//! wide, a blade left a plate -- built by stacking texel columns. It cost
+//! nothing to author and it was wrong in the way that matters: a sprite
+//! swollen along its normal is still a sprite, its sides the stretched
+//! colour of its outline, and seen from the edge an axe was a brown slab
+//! with an orange rim and no head across it. The owner's verdict was
+//! "не нужно утолщение, нужны полноценные 3D-модели", and a solid built
+//! of parts is the only thing that has a side worth looking at. Items
+//! with no file are still the one-texel plate below, which is honest for
+//! a leaf, a feather or a scrap of hide.
 
 use glam::{Mat4, Vec3};
 use image::RgbaImage;
@@ -305,12 +329,26 @@ impl BowParts {
 pub struct Quad {
     pub corners: [[f32; 3]; 4],
     pub uv: [[f32; 2]; 4],
+    /// The picture this quad wears, where it is not the item's own: a box of
+    /// a parts model (`logic::item_parts`) wears its material's. `None` for
+    /// every quad of a plate, which wears whatever layer it is drawn with.
+    pub layer: Option<u32>,
 }
 
-/// A sprite with a thickness. Built once per texture at load.
+/// A sprite with a thickness, or a model of parts in the sprite's frame.
+/// Built once per texture at load.
 #[derive(Debug, Clone, Default)]
 pub struct ItemModel {
     pub quads: Vec<Quad>,
+    /// Where the hand closes on it, in the sprite's own space -- the `grip`
+    /// locator of its file. `None` for a plate, which is gripped by its
+    /// drawing's diagonal (`player_model::held_sprite_transform`).
+    pub grip: Option<[f32; 3]>,
+    /// **Stands on its foot when it comes to rest**, rather than falling on
+    /// its back as a plate does: a pot, a bowl, a loaf, an ingot -- a parts
+    /// model whose boxes are in the group `upright` (`item_parts`). A jug
+    /// laid on its back on the grass was a jug spilt.
+    pub stands: bool,
 }
 
 impl ItemModel {
@@ -400,7 +438,7 @@ impl ItemModel {
     pub fn from_mask(solid: &[bool], width: usize, height: usize) -> Self {
         let mut quads = Vec::new();
         if width == 0 || height == 0 {
-            return Self { quads };
+            return Self { quads, grip: None, stands: false };
         }
         let at = |x: usize, y: usize| solid[y * width + x];
 
@@ -472,7 +510,22 @@ impl ItemModel {
             }
         }
 
-        Self { quads }
+        Self { quads, grip: None, stands: false }
+    }
+
+    /// How far the model reaches behind the picture's plane, in the sprite's
+    /// own units: what a thing laid on its back has under its middle.
+    ///
+    /// A plate has a thirty-second of a frame there and lay "on" the floor at
+    /// its plane to within a hair. A loaf of boxes five texels deep laid the
+    /// same way is half a loaf under the grass, so lying is lifted by this
+    /// (`entities::lying_lift`). Laid flat, the picture's back is what faces
+    /// down (`append_tipped` turns its front to the sky).
+    pub fn back(&self) -> f32 {
+        self.quads
+            .iter()
+            .flat_map(|quad| quad.corners.iter())
+            .fold(0.0f32, |deepest, corner| deepest.max(-corner[2]))
     }
 
     /// Appends the model to a vertex list, moved, spun about the
@@ -584,7 +637,7 @@ impl ItemModel {
                 vertices.push(ItemVertex {
                     position: position.to_array(),
                     uv: *uv,
-                    packed: (layer << 16) | light,
+                    packed: (quad.layer.unwrap_or(layer) << 16) | light,
                 });
             }
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -695,11 +748,13 @@ fn flat_face(rect: Rect, width: usize, height: usize, front: bool) -> Quad {
         Quad {
             corners: [[x0, y1, z], [x1, y1, z], [x1, y0, z], [x0, y0, z]],
             uv: [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+            layer: None,
         }
     } else {
         Quad {
             corners: [[x1, y1, z], [x0, y1, z], [x0, y0, z], [x1, y0, z]],
             uv: [[u1, v1], [u0, v1], [u0, v0], [u1, v0]],
+            layer: None,
         }
     }
 }
@@ -737,18 +792,22 @@ fn rim_face(rect: Rect, width: usize, height: usize, side: Side) -> Quad {
         Side::Left => Quad {
             corners: [[x0, y1, back], [x0, y1, front], [x0, y0, front], [x0, y0, back]],
             uv: [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+            layer: None,
         },
         Side::Right => Quad {
             corners: [[x1, y1, front], [x1, y1, back], [x1, y0, back], [x1, y0, front]],
             uv: [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+            layer: None,
         },
         Side::Top => Quad {
             corners: [[x0, y0, front], [x1, y0, front], [x1, y0, back], [x0, y0, back]],
             uv: [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+            layer: None,
         },
         Side::Bottom => Quad {
             corners: [[x0, y1, back], [x1, y1, back], [x1, y1, front], [x0, y1, front]],
             uv: [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+            layer: None,
         },
     }
 }

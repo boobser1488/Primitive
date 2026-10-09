@@ -42,7 +42,7 @@ fn same_animal(a: &[Part], b: &[Part], species: Species) -> bool {
 fn every_file_in_assets_models_is_built_in_and_every_built_in_model_reads() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/models");
     let mut on_disk = Vec::new();
-    for folder in ["animals", "skeletons", "furniture", "misc", "workstations"] {
+    for folder in ["animals", "skeletons", "furniture", "misc", "workstations", "items"] {
         for entry in std::fs::read_dir(root.join(folder)).expect("the folder is there") {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|e| e == "bbmodel") {
@@ -69,6 +69,7 @@ fn every_file_in_assets_models_is_built_in_and_every_built_in_model_reads() {
     for prop in Prop::ALL {
         assert!(!library.prop(prop).is_empty(), "{prop:?} has no model");
     }
+    assert!(library.items.iter().all(|(_, parts)| !parts.boxes.is_empty()));
 }
 
 /// The writer and the reader are exact inverses, to the bit of every

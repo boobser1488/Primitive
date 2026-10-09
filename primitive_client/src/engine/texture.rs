@@ -2252,6 +2252,9 @@ impl TextureManager {
                 resolution,
             ));
             extra_layers.push((images.len() - 1) as u32);
+            // Named, so an item's parts can wear a furniture material by its
+            // path (`item_parts`) -- the same layer, not a second copy.
+            layer_of_file.entry(filename.to_string()).or_insert((images.len() - 1) as u32);
 
             // **The fire's second sheet, which is not a file.**
             //
@@ -2286,6 +2289,30 @@ impl TextureManager {
                 let derived =
                     mirrored_flame_sheet(&images[first..first + FLAME_FRAMES as usize]);
                 images.extend(derived);
+            }
+        }
+
+        // **The items built of parts** (`logic::item_parts`), over the
+        // plates cut above: every picture is in the array by now, and a part
+        // wears one of them by its path. A file naming a picture the atlas
+        // does not have keeps the plate and says which -- an atlas grown by
+        // an item model is a layer the GLES split pays for on every phone.
+        for &(block_id, name) in ALL_BLOCK_IDS {
+            let Some(parts) = crate::logic::models::item(name) else { continue };
+            let layer_of = |path: &str| layer_of_file.get(path).copied();
+            match parts.build(layer_of, |_| true) {
+                Ok(model) => {
+                    // A bow drawn back is its stave and a string pulled to
+                    // the fingers as a piece of its own (`BowParts`): the
+                    // stave is the model without its `string` boxes.
+                    if let Some(bow) = bow_parts.get_mut(&block_id) {
+                        if let Ok(stave) = parts.build(layer_of, |b| !b.string) {
+                            bow.stave = stave;
+                        }
+                    }
+                    item_models.insert(block_id, model);
+                }
+                Err(e) => eprintln!("warning: models/{}: {e}; drawing its picture instead", crate::logic::item_parts::file(name)),
             }
         }
 

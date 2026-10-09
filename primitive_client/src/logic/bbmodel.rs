@@ -446,6 +446,11 @@ pub struct Face {
 pub struct Group {
     pub name: String,
     pub origin: [f64; 3],
+    /// Degrees about x, y and z, turned about `origin` -- what Blockbench
+    /// turns a bone by. Every box inside turns with it; only the item files
+    /// read it (`logic::item_parts`), where a tool's whole upright body is
+    /// laid along its picture's diagonal by one group.
+    pub rotation: [f64; 3],
 }
 
 impl Document {
@@ -493,6 +498,7 @@ impl Document {
                     above.push(Group {
                         name: group.get("name").and_then(Json::as_str).unwrap_or("").to_string(),
                         origin: triple(group.get("origin")).unwrap_or([0.0; 3]),
+                        rotation: triple(group.get("rotation")).unwrap_or([0.0; 3]),
                     });
                     for child in node.get("children").and_then(Json::as_list).unwrap_or(&[]) {
                         walk(child, declared, above, out);

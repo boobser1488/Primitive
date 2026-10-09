@@ -2285,6 +2285,11 @@ mod first_person_body_repro;
 #[path = "armour_repro.rs"]
 mod armour_repro;
 
+/// Every item built of parts, held, dropped and close. A child of this file
+/// for its rig, its world and its grass.
+#[path = "item_parts_repro.rs"]
+mod item_parts_repro;
+
 /// **What is in the hand, wherever the render origin happens to stand.**
 /// Written for "освещение или что-то другое странно влияет на предметы в
 /// руках", the night after the grade and the air's light went in.

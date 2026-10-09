@@ -1368,12 +1368,21 @@ pub fn held_sprite_transform(
                 }
             };
             let along = Vec3::new(0.0, rise.sin(), -rise.cos());
+            // **Where the model says the hand goes**, for a haft or a spear
+            // built of parts (its `grip` locator, `item_parts`); a plate is
+            // gripped a share of the way up its drawing's diagonal. The rod
+            // keeps its share: it is held by the very end of whatever is
+            // drawn, which no locator could say better.
+            let fist = match (grip, model.grip) {
+                (Grip::Haft | Grip::Spear, Some(at)) => Vec3::from(at),
+                _ => low + drawn * grip_at,
+            };
             // The picture's face to the figure's right, so the side a
             // right-handed tool is watched from shows it as it was drawn.
             frame
                 * laid_along(drawn, along, Vec3::X)
                 * Mat4::from_scale(Vec3::splat(reach / length))
-                * Mat4::from_translation(-(low + drawn * grip_at))
+                * Mat4::from_translation(-fist)
         }
         Grip::Palm | Grip::Block => {
             let [width, height] = model.silhouette();

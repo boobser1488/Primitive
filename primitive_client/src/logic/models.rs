@@ -290,6 +290,8 @@ pub(crate) struct Library {
     props: Vec<&'static [PropBox]>,
     /// The player (`player_file`, `player.bbmodel`).
     player: &'static crate::logic::player_file::PlayerModel,
+    /// The items built of parts, by their row's name (`item_parts`).
+    items: Vec<(&'static str, &'static crate::logic::item_parts::PartsModel)>,
 }
 
 static LIBRARY: OnceLock<Library> = OnceLock::new();
@@ -343,6 +345,18 @@ pub(crate) fn prop(prop: Prop) -> &'static [PropBox] {
     library().props[prop as usize]
 }
 
+/// The parts of an item, by its row's name in `blocks.toml`, if it has a
+/// file (`item_parts`). Asked once a row, while the atlas is built.
+pub(crate) fn item(row: &str) -> Option<&'static crate::logic::item_parts::PartsModel> {
+    library().items.iter().find(|(name, _)| *name == row).map(|(_, parts)| *parts)
+}
+
+/// Every row that has a parts model.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn item_rows() -> impl Iterator<Item = &'static str> {
+    library().items.iter().map(|(name, _)| *name)
+}
+
 impl Library {
     /// Every model from `disk` where it has a file that reads, else the
     /// built-in one.
@@ -367,7 +381,19 @@ impl Library {
             crate::logic::player_file::FILE,
             crate::logic::player_file::PlayerModel::from_document,
         )));
-        Library { animals, stallion, tack, skeletons, props, player }
+        // **The built-in list is the list of items**, as `Prop::ALL` is of
+        // props: a file beside the game replaces one, and a file nobody
+        // built in is not looked for -- a row gains a model by a rebuild,
+        // which is what puts it in the APK too.
+        let items = crate::embedded::MODELS
+            .iter()
+            .filter_map(|(path, _)| path.strip_prefix(crate::logic::item_parts::FOLDER)?.strip_suffix(".bbmodel"))
+            .map(|row| {
+                let parts = read_one(disk, &crate::logic::item_parts::file(row), crate::logic::item_parts::parts_of);
+                (row, &*Box::leak(Box::new(parts)))
+            })
+            .collect();
+        Library { animals, stallion, tack, skeletons, props, player, items }
     }
 
     #[cfg(test)]
