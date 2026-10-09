@@ -416,3 +416,111 @@ fn a_raft_rowed_to_the_beach_is_whole_and_one_driven_onto_it_at_speed_is_hurt() 
     let after = step(&mut driven, Oars::REST, Wind::CALM, 0.0, (0.0, 0.0), &lake, 0.05);
     assert_eq!(ram_blows(after), 0, "a raft lying against the bank went on being rammed");
 }
+
+/// Whether a point, flat, is somewhere a hull with its waterline at `y`
+/// cannot be: what the deck must never be over.
+fn over_land<F>(px: f64, pz: f64, y: f32, block: &F) -> bool
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    let (ix, iz) = (px.floor() as i32, pz.floor() as i32);
+    let (fx, fz) = ((px - f64::from(ix)) as f32, (pz - f64::from(iz)) as f32);
+    let mut inside = false;
+    let clear = column_blocks(ix, iz, y, block, |lo, hi| {
+        inside |= (lo[0]..hi[0]).contains(&fx) && (lo[1]..hi[1]).contains(&fz);
+    });
+    !clear || inside
+}
+
+/// How many points of a fine grid over the deck -- a hair inside its edges,
+/// so a hull lying flush against a bank is not counted -- are over land.
+fn deck_over_land<F>(body: &Body, block: &F) -> usize
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    let (sin, cos) = body.yaw.sin_cos();
+    let mut dry = 0;
+    for i in 0..=60 {
+        for j in 0..=40 {
+            let along = (-HALF_LENGTH + i as f32 * 0.05) * 0.995;
+            let across = (-HALF_WIDTH + j as f32 * 0.05) * 0.995;
+            let px = body.x + f64::from(along * cos - across * sin);
+            let pz = body.z + f64::from(along * sin + across * cos);
+            if over_land(px, pz, body.y, block) {
+                dry += 1;
+            }
+        }
+    }
+    dry
+}
+
+/// The lake with its north-east cut off by a coast that runs at a slant,
+/// which on a grid of blocks is a staircase -- every coast the generator
+/// makes that does not run due north or due east.
+fn jagged(x: i32, y: i32, z: i32) -> Option<BlockId> {
+    if y == 10 && x + z >= 80 {
+        return Some(BLOCK_SAND);
+    }
+    lake(x, y, z)
+}
+
+/// **"Заезд на сушу".** Sampled every half block, the deck missed every
+/// corner of a staircase coast that fell between two samples: a raft rowed
+/// into one at a slant came to rest with a corner of its bow a quarter of a
+/// block up the beach -- 27 of these 2,501 points, on real coasts of a real
+/// world, before `fits` measured the rectangle itself.
+#[test]
+fn a_raft_driven_into_a_jagged_shore_never_rests_with_any_of_its_deck_over_land() {
+    for yaw in [0.0, 0.3, 0.6, FRAC_PI_2 * 0.5, 1.0, 1.3] {
+        for turn in [0.0, 1.0, -1.0] {
+            let mut raft = launch([30.5, 10.5, 30.5], yaw, &jagged).expect("the middle of the lake has room");
+            for tick in 0..400 {
+                step(&mut raft, Oars { stroke: 1.0, turn: if tick > 100 { turn } else { 0.0 } }, Wind::CALM, 0.0, (0.0, 0.0), &jagged, 0.05);
+                let dry = deck_over_land(&raft, &jagged);
+                assert_eq!(dry, 0, "rowed in at {yaw} turning {turn}, tick {tick}: {dry} points of the deck over land at {raft:?}");
+            }
+            if turn == 0.0 {
+                assert!(raft.x + raft.z > 76.0, "rowed in at {yaw}, the raft never reached the coast: {raft:?}");
+            }
+        }
+    }
+}
+
+/// **A bank stops a raft where the bank is, not where the step was.** The
+/// server steps a raft twenty times a second and a rower's prediction once a
+/// frame; a stopped axis that stayed where its step began left the server's
+/// raft a tenth of a block off the bank and the rower's a hundredth, and the
+/// rower's was eased back off the bank toward the server's every time it
+/// touched -- the shove off the shore a rower felt pulling in to land.
+#[test]
+fn a_raft_stops_against_a_bank_in_the_same_place_whatever_its_step() {
+    let stopped = |dt: f32| {
+        let mut raft = afloat(56.0, 32.0, 0.0);
+        raft.vx = 2.0;
+        for _ in 0..(10.0 / dt) as u32 {
+            step(&mut raft, Oars { stroke: 1.0, turn: 0.0 }, Wind::CALM, 0.0, (0.0, 0.0), &lake, dt);
+        }
+        raft.x
+    };
+    let (server, rower) = (stopped(0.05), stopped(1.0 / 144.0));
+    assert!((server - rower).abs() < 0.005, "the server's raft stopped at {server} and the rower's at {rower}");
+    assert!(server + f64::from(HALF_LENGTH) > 64.0 - 0.005, "the raft stopped short of the bank at {server}");
+}
+
+/// A raft moored before `fits` was exact may lie with a corner up the bank.
+/// It is eased off it on its next step rather than held still for ever as a
+/// raft that does not fit where it is -- and a raft truly aground stays put.
+#[test]
+fn a_raft_left_with_a_corner_up_a_bank_is_eased_off_it_and_one_aground_is_not_moved() {
+    let y = afloat(30.5, 30.5, 0.0).y;
+    let mut grazing = Body::at_rest(48.0, y, 30.3, 0.0);
+    assert!(!fits(grazing.x, grazing.y, grazing.z, grazing.yaw, &jagged), "the test's raft is not over the bank");
+    step(&mut grazing, Oars::REST, Wind::CALM, 0.0, (0.0, 0.0), &jagged, 0.05);
+    assert!(fits(grazing.x, grazing.y, grazing.z, grazing.yaw, &jagged), "the raft is still up the bank: {grazing:?}");
+    assert!((grazing.x - 48.0).hypot(grazing.z - 30.3) <= 0.5 + 1e-6, "the raft was moved too far: {grazing:?}");
+
+    let mut aground = Body::at_rest(80.5, y, 80.5, 0.0);
+    let before = aground;
+    step(&mut aground, Oars { stroke: 1.0, turn: 0.0 }, Wind::CALM, 0.0, (0.0, 0.0), &jagged, 0.05);
+    assert_eq!((aground.x, aground.z), (before.x, before.z), "a raft on dry land was moved");
+}
