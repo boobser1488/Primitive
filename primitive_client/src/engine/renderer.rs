@@ -5419,15 +5419,20 @@ impl GraphicsState {
             // The player's own arms, in the hand's slice: the world's
             // projection and the figures' pipeline and skins, but nearer
             // than anything in the world, as the thing they hold is.
+            //
+            // **Out of the sun's shadow map**, they and what they hold: they
+            // are a view model (`OwnBody::build_hands_into`), drawn nowhere
+            // near where they are in the world, and the map read at where
+            // they are drawn found the player's own head and chest in front
+            // of them -- dark wedges across both arms that moved with every
+            // turn of the look. Their light is the light where the body
+            // stands, as the light word already says.
             if let Some(arms) = arms_mesh.filter(|mesh| !mesh.is_empty() && !params.speck_hunt) {
                 let (width, height) = (self.config.width as f32, self.config.height as f32);
                 pass.set_viewport(0.0, 0.0, width, height, 0.0, HAND_DEPTH_SLICE);
-                pass.set_pipeline(receivers.map_or(&self.actor_pipeline, |r| &r.actor));
+                pass.set_pipeline(&self.actor_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.player_skin_bind_group, &[]);
-                if let (Some(_), Some(group)) = (receivers, shadow_group) {
-                    pass.set_bind_group(2, group, &[]);
-                }
                 pass.set_vertex_buffer(0, arms.vertex_buffer.slice(..));
                 pass.set_index_buffer(arms.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..arms.index_count, 0, 0..1);
@@ -5446,11 +5451,8 @@ impl GraphicsState {
                     draw_calls += 1;
                 }
                 if let Some(items) = own_item_mesh.filter(|mesh| !mesh.is_empty()) {
-                    pass.set_pipeline(receivers.map_or(&self.item_pipeline, |r| &r.item));
+                    pass.set_pipeline(&self.item_pipeline);
                     pass.set_bind_group(1, &self.texture_bind_group, &[]);
-                    if let (Some(_), Some(group)) = (receivers, shadow_group) {
-                        pass.set_bind_group(2, group, &[]);
-                    }
                     pass.set_vertex_buffer(0, items.vertex_buffer.slice(..));
                     pass.set_index_buffer(items.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..items.index_count, 0, 0..1);

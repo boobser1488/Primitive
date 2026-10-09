@@ -853,9 +853,16 @@ impl<'a> Rig<'a> {
             draw_mesh(&mut pass, &models.item, item, globals, &self.texture_bind, shadowed, None);
             draw_mesh(&mut pass, &models.actor, actor, globals, &self.skin_bind, shadowed, None);
             pass.set_viewport(0.0, 0.0, self.width as f32, self.height as f32, 0.0, HAND_DEPTH_SLICE);
-            draw_mesh(&mut pass, &models.arms, actor, globals, &self.skin_bind, shadowed, None);
+            // The arms and what they hold, out of the sun's map: see
+            // `renderer`'s own arms pass.
+            let (plain_actor, plain_item) = match look {
+                Look::Before => (actor, item),
+                Look::After => (&step.look.actor_pipeline, &step.look.item_pipeline),
+            };
+            let unshadowed = if look == Look::After { None } else { shadowed };
+            draw_mesh(&mut pass, &models.arms, plain_actor, globals, &self.skin_bind, unshadowed, None);
             draw_mesh(&mut pass, &models.held, cutout, globals, &self.texture_bind, group, Some(&self.zero_offset));
-            draw_mesh(&mut pass, &models.held_items, item, globals, &self.texture_bind, shadowed, None);
+            draw_mesh(&mut pass, &models.held_items, plain_item, globals, &self.texture_bind, unshadowed, None);
             draw_mesh(&mut pass, &models.hand, hand, globals, &self.ui_texture_bind, shadowed, None);
         }
         self.queue.submit(std::iter::once(encoder.finish()));

@@ -549,6 +549,27 @@ fn an_archer_holds_the_bow_upright_out_along_the_shot_with_the_string_back_at_th
     assert!((fingers - right).length() < 0.01, "the string is drawn to {fingers}, the hand is at {right}");
 }
 
+/// "Лук повёрнут не той стороной": somebody else's drawn bow bulges away
+/// from them, its string on the side of their chest -- nearer the chest
+/// than the middle of the stave is.
+#[test]
+fn another_player_s_drawn_bow_has_its_string_on_the_side_of_their_chest() {
+    let bytes = crate::embedded::texture("arms/bow.png").expect("a picture this build ships");
+    let image = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
+    let parts = crate::engine::item_model::BowParts::from_image(&image).expect("a bow with a string");
+    let pose = Pose { draw: 0.5, nocked: true, ..holding(primitive_shared::arms::BLOCK_BOW) };
+    let figure = Figure::new(&pose, &rig(&pose), Vec3::ZERO);
+    let (frame, _) = drawn_bow_frame(&pose, &figure, &parts);
+    let chest = figure.place(TORSO, PARTS[TORSO].at.into());
+    let string = frame.transform_point3(parts.string_middle());
+    let stave: Vec<Vec3> = parts.stave.quads.iter().flat_map(|q| q.corners.map(|c| frame.transform_point3(Vec3::from(c)))).collect();
+    let middle = stave.iter().sum::<Vec3>() / stave.len() as f32;
+    assert!(
+        (string - chest).length() < (middle - chest).length(),
+        "the string at rest, {string}, is further from the chest at {chest} than the stave at {middle}"
+    );
+}
+
 /// Whether the segment `from`..`to` (in the figure's space) passes through
 /// box `part` of the figure, grown by `margin` model units a side.
 fn crosses(figure: &Figure, part: usize, from: Vec3, to: Vec3, margin: f32) -> bool {
