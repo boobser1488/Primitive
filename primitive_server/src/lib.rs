@@ -6938,6 +6938,34 @@ pub(crate) fn collapse_unsupported(
         });
     }
 
+    // **And a thing that stands on it, once there is nothing under its feet**
+    // ("кровать и другие модели можно заставить левитировать"). A bed, a
+    // table, a chest or a barrel does not `needs_support` -- a cube is
+    // placeable anywhere, and they are cubes to that rule -- so the floor dug
+    // out from under one left it standing on air. Lowered by a bite it
+    // follows the top down (`geometry::standing_rest` reads the ground
+    // again); with no box under it at all it comes down, as a plant does,
+    // and a bed takes its other half with it (`break_bed_partner`).
+    //
+    // Only when the ground is not something a body could stand on: asked as
+    // "no level top" (`standing_drop`) it would also take down a rack's
+    // upper row whenever its lower row changed, which is the same rack, and
+    // a chest stood on a table, which has legs under it.
+    if !primitive_shared::types::is_collidable(ground) {
+        if let Some(block) = ctx.world.cached_block(x, y + 1, z) {
+            if primitive_shared::types::is_standing_model(block) && ctx.world.set_block(x, y + 1, z, BLOCK_AIR) {
+                // A chest's or a barrel's goods on the floor, as a player's
+                // break spills them: the drop below is only the box.
+                if primitive_shared::blocks::definition(block).container {
+                    spill_chest(ctx, (x, y + 1, z));
+                }
+                spawn_block_drop(ctx, block, (x, y + 1, z));
+                break_bed_partner(ctx, (x, y + 1, z), block);
+                broken.push(BlockChange { global_x: x, global_y: y + 1, global_z: z, block_id: BLOCK_AIR });
+            }
+        }
+    }
+
     // **And the shelves growing out of its sides.**
     //
     // The run above walks straight up, which is where every other

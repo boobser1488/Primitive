@@ -25,9 +25,17 @@ impl Ground for Field {
         for x in (centre.0 - e).floor() as i32..=(centre.0 + e).floor() as i32 {
             for y in (centre.1 - e).floor() as i32..=(centre.1 + e).floor() as i32 {
                 for z in (centre.2 - e).floor() as i32..=(centre.2 + e).floor() as i32 {
+                    // The block's own box, as `items::overlap_top_sized` asks
+                    // it: a lip is three quarters of a cell, not a cell.
                     let block = self.block((x, y, z));
-                    if types::is_collidable(block) {
-                        best = Some(best.map_or(f64::from(y + 1), |b: f64| b.max(f64::from(y + 1))));
+                    if !types::is_collidable(block) && primitive_shared::dig::part_box(block).is_none() {
+                        continue;
+                    }
+                    if let Some((min, max)) = primitive_shared::geometry::block_box(block, x, y, z) {
+                        let (min, max) = (min.map(f64::from), max.map(f64::from));
+                        if centre.0 - e < max[0] && centre.0 + e > min[0] && centre.2 - e < max[2] && centre.2 + e > min[2] && centre.1 - e < max[1] {
+                            best = Some(best.map_or(max[1], |b: f64| b.max(max[1])));
+                        }
                     }
                 }
             }
@@ -93,6 +101,44 @@ fn a_tumbleweed_hops_a_step_it_meets() {
     let b = run(&field, (1.0, 0.0), 8.0);
     assert!(b.position.0 > 12.0, "it stopped at a step of one block: {:?}", b.position);
     assert!(b.position.1 > 11.0, "it went on at the lower level: {:?}", b.position);
+}
+
+/// **"Перекати-поле игнорирует плавные переходы: перелетает или
+/// застревает."** A gentle slope as the generator lays it: a quarter, a
+/// half and three quarters of turf (`dig::lowered`), then the next level,
+/// and on along it. The ball rolls up the ramp the way a player walks it --
+/// never more than a skip off the turf under it, and all the way to the top.
+#[test]
+fn a_tumbleweed_rolls_up_a_ramp_of_lips_and_neither_flies_nor_sticks() {
+    let mut field = Field::floor();
+    for z in -20..20 {
+        for (i, quarters) in [1u8, 2, 3].into_iter().enumerate() {
+            field.blocks.insert((6 + i as i32, 10, z), primitive_shared::dig::lowered(types::BLOCK_DRY_TURF, quarters));
+        }
+        for x in 9..80 {
+            field.blocks.insert((x, 10, z), types::BLOCK_DRY_TURF);
+        }
+    }
+    let mut b = ball();
+    let mut highest_over = 0.0f64;
+    for _ in 0..(8.0 * 20.0) as usize {
+        roll(&mut b, (1.0, 0.0), 0.05, &field);
+        // The ground under the ball's middle: the lip's top, or the floor.
+        let x = b.position.0.floor() as i32;
+        let under = match x {
+            6 => 10.25,
+            7 => 10.5,
+            8 => 10.75,
+            9.. => 11.0,
+            _ => 10.0,
+        };
+        highest_over = highest_over.max(b.position.1 - f64::from(RADIUS) - under);
+    }
+    assert!(b.position.0 > 14.0, "it stuck on the ramp: {:?}", b.position);
+    assert!(b.position.1 >= 11.0 + f64::from(RADIUS) - 1e-3, "it is not on the upper level: {:?}", b.position);
+    // A skip is a fifth of a block (`SKIP`); the hop over a whole step
+    // is more than a block, and that is what a lip must not be.
+    assert!(highest_over < 0.45, "it flew {highest_over:.2} over a ramp of quarter steps");
 }
 
 #[test]

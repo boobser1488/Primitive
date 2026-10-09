@@ -372,22 +372,23 @@ pub struct ClientSettings {
     /// felt. Grass is not in this: a tuft was never flat.
     #[serde(default = "default_relief_chunks")]
     pub relief_chunks: i32,
-    /// How thick the turf's own blades are drawn between the tufts
-    /// (`engine::meadow`): off, sparse, thick, lush. "сделай так, чтобы
-    /// трава и растительность была густой, как в жизни".
+    /// How far from the eye the turf's own blades are drawn
+    /// (`engine::meadow::Reach`): off, near, middle, far.
     ///
-    /// **A graphics step and not a world rule**: the blades are the mesher's
-    /// and nobody else's -- they cannot be pulled up, walked into or aimed
-    /// at -- so a phone can draw bare turf and a desktop a hayfield over the
-    /// same world. What each step costs is measured beside
-    /// `meadow::Density::clumps`. Off on a phone by default, where nothing of
-    /// it has been measured yet, and thick on a desktop.
-    #[serde(default = "default_grass_density")]
-    pub grass_density: crate::engine::meadow::Density,
+    /// **Only how far, since the world says how thick** (`World::grass`,
+    /// chosen when the world is made). It was one step for both, and the
+    /// owner asked for the thickness to be the world's and the rest to stay
+    /// here. Read from `grass_density` too, the name the one step had, so a
+    /// phone that had it off keeps it off. What it costs is measured beside
+    /// `meadow::Density::clumps`, and all of it is paid inside this line.
+    /// Off on a phone by default, where nothing of it has been measured yet,
+    /// and middle on a desktop.
+    #[serde(default = "default_grass_reach", alias = "grass_density")]
+    pub grass_reach: crate::engine::meadow::Reach,
     /// How much the wind moves the grass, the plants and the leaves
     /// (`engine::sway`): off, gentle, or as the world's wind blows. Applied
     /// the frame it is changed -- it is a number the shader reads, not a
-    /// mesh. Off on a phone by default, for `grass_density`'s reason.
+    /// mesh. Off on a phone by default, for `grass_reach`'s reason.
     #[serde(default = "default_wind_sway")]
     pub wind_sway: crate::engine::sway::Sway,
     /// How much a planet's horizon bends for the eye (`engine::curvature`):
@@ -1432,11 +1433,11 @@ fn default_relief_chunks() -> i32 {
     }
 }
 
-fn default_grass_density() -> crate::engine::meadow::Density {
+fn default_grass_reach() -> crate::engine::meadow::Reach {
     if cfg!(target_os = "android") {
-        crate::engine::meadow::Density::Off
+        crate::engine::meadow::Reach::Off
     } else {
-        crate::engine::meadow::Density::Thick
+        crate::engine::meadow::Reach::Middle
     }
 }
 
@@ -1795,7 +1796,7 @@ impl Default for ClientSettings {
             transparent_leaves_chunks: default_transparent_leaves_chunks(),
             transparent_leaves: None,
             relief_chunks: default_relief_chunks(),
-            grass_density: default_grass_density(),
+            grass_reach: default_grass_reach(),
             wind_sway: default_wind_sway(),
             curvature: crate::engine::curvature::Curvature::default(),
             shadows: crate::engine::shadow::Mode::Off,
@@ -1948,13 +1949,16 @@ impl ClientSettings {
         // was taken by running one binary once a step, and a phone cannot be
         // made to tap a row.
         if let Some(raw) = var("PRIMITIVE_GRASS") {
-            use crate::engine::meadow::Density;
+            // How far out, now that how thick is the world's
+            // (`PRIMITIVE_MEADOW` overrides that one). The old step's names
+            // still work, for the bench scripts that were written with them.
+            use crate::engine::meadow::Reach;
             match raw.trim() {
-                "off" | "0" => self.grass_density = Density::Off,
-                "sparse" | "1" => self.grass_density = Density::Sparse,
-                "thick" | "2" => self.grass_density = Density::Thick,
-                "lush" | "3" => self.grass_density = Density::Lush,
-                other => eprintln!("PRIMITIVE_GRASS={other} is none of off, sparse, thick, lush; ignored"),
+                "off" | "0" => self.grass_reach = Reach::Off,
+                "near" | "sparse" | "1" => self.grass_reach = Reach::Near,
+                "middle" | "thick" | "2" => self.grass_reach = Reach::Middle,
+                "far" | "lush" | "3" => self.grass_reach = Reach::Far,
+                other => eprintln!("PRIMITIVE_GRASS={other} is none of off, near, middle, far; ignored"),
             }
         }
         if let Some(raw) = var("PRIMITIVE_WIND") {
@@ -2032,7 +2036,7 @@ pub struct Graphics {
     pub cloudiness: f32,
     pub transparent_leaves_chunks: i32,
     pub relief_chunks: i32,
-    pub grass_density: crate::engine::meadow::Density,
+    pub grass_reach: crate::engine::meadow::Reach,
     pub wind_sway: crate::engine::sway::Sway,
     pub curvature: crate::engine::curvature::Curvature,
 }
@@ -2123,7 +2127,7 @@ impl Preset {
         use crate::engine::lamp_shadow::FireShadows;
         use crate::engine::lighting::Quality as Light;
         use crate::engine::lod::Quality as Lod;
-        use crate::engine::meadow::Density;
+        use crate::engine::meadow::Reach;
         use crate::engine::shadow::{Mode, PlantShadows};
         use crate::engine::sway::Sway;
         match self {
@@ -2154,7 +2158,7 @@ impl Preset {
                 cloudiness: 0.45,
                 transparent_leaves_chunks: 6,
                 relief_chunks: 4,
-                grass_density: Density::Thick,
+                grass_reach: Reach::Middle,
                 wind_sway: Sway::Full,
                 curvature: crate::engine::curvature::Curvature::AsIs,
             },
@@ -2196,7 +2200,7 @@ impl Preset {
                 relief_chunks: 2,
                 // The phone's: none of the meadow's cost has been measured on
                 // one, and LOW is the step that holds sixty frames there.
-                grass_density: Density::Off,
+                grass_reach: Reach::Off,
                 wind_sway: Sway::Off,
                 curvature: crate::engine::curvature::Curvature::AsIs,
             },
@@ -2230,7 +2234,7 @@ impl Preset {
                 cloudiness: 0.0,
                 transparent_leaves_chunks: 0,
                 relief_chunks: 0,
-                grass_density: Density::Off,
+                grass_reach: Reach::Off,
                 wind_sway: Sway::Off,
                 curvature: crate::engine::curvature::Curvature::AsIs,
             },
@@ -2260,7 +2264,7 @@ impl Preset {
                 cloudiness: 0.45,
                 transparent_leaves_chunks: 8,
                 relief_chunks: 6,
-                grass_density: Density::Thick,
+                grass_reach: Reach::Middle,
                 wind_sway: Sway::Full,
                 curvature: crate::engine::curvature::Curvature::AsIs,
             },
@@ -2299,7 +2303,7 @@ impl Preset {
                 cloudiness: 0.45,
                 transparent_leaves_chunks: crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE,
                 relief_chunks: 4,
-                grass_density: Density::Lush,
+                grass_reach: Reach::Far,
                 wind_sway: Sway::Full,
                 curvature: crate::engine::curvature::Curvature::AsIs,
             },
@@ -2369,7 +2373,7 @@ impl ClientSettings {
             cloudiness: self.cloudiness,
             transparent_leaves_chunks: self.transparent_leaves_chunks,
             relief_chunks: self.relief_chunks,
-            grass_density: self.grass_density,
+            grass_reach: self.grass_reach,
             wind_sway: self.wind_sway,
             curvature: self.curvature,
         }
@@ -2406,7 +2410,7 @@ impl ClientSettings {
             cloudiness,
             transparent_leaves_chunks,
             relief_chunks,
-            grass_density,
+            grass_reach,
             wind_sway,
             curvature,
         } = graphics;
@@ -2431,7 +2435,7 @@ impl ClientSettings {
         self.cloudiness = cloudiness;
         self.transparent_leaves_chunks = transparent_leaves_chunks;
         self.relief_chunks = relief_chunks;
-        self.grass_density = grass_density;
+        self.grass_reach = grass_reach;
         self.wind_sway = wind_sway;
         self.curvature = curvature;
     }
@@ -2507,6 +2511,10 @@ impl ClientSettings {
             world_landing: world.landing,
             // ...and how often its ground moves, which the form asked.
             ground_events: world.ground_events,
+            // ...and how thick its meadow grows, which the form asked too:
+            // the server sends it in `Welcome`, so a world's own player and
+            // a guest on it see the same meadow.
+            grass_density: world.grass,
             max_players: 4,
             // **Eight times what a shared server sends.**
             //

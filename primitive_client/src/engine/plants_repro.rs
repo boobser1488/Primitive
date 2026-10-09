@@ -50,7 +50,7 @@ const HALF: i32 = 3;
 
 fn settings() -> ClientSettings {
     let mut settings = ClientSettings { fov_degrees: 75.0, anisotropy: 16, ..ClientSettings::default() };
-    settings.grass_density = Density::default();
+    settings.grass_reach = crate::engine::meadow::Reach::default();
     settings.sanitize();
     settings
 }

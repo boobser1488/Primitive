@@ -51,6 +51,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use primitive_shared::meadow::Density;
 use primitive_shared::season::{self, Season};
 use primitive_shared::upheaval::Frequency;
 use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
@@ -108,6 +109,12 @@ struct WorldMeta {
     /// a thing that may change under a world with edits in it.
     #[serde(default)]
     ground_events: Frequency,
+    /// How thick its meadow grows (`primitive_shared::meadow::Density`),
+    /// chosen on the new-world form and never changed after: it is what the
+    /// country looks like. **Absent is thick**, which is what a desktop drew
+    /// every world in before the choice moved here from the graphics.
+    #[serde(default)]
+    grass: Density,
     /// Whether the chat's commands work here -- `/time`, `/give`, `/tp`,
     /// `/fly`: everything an operator may do. See `World::commands`.
     ///
@@ -137,6 +144,7 @@ impl Default for WorldMeta {
             scale: Scale::unrecorded(),
             planet: PlanetSize::default(),
             ground_events: Frequency::default(),
+            grass: Density::default(),
             commands: true,
             landing: None,
             last_played: 0,
@@ -166,6 +174,9 @@ pub struct World {
     /// How often the ground moves on its own: a world setting, chosen on
     /// the new-world form. See `upheaval::Frequency`.
     pub ground_events: Frequency,
+    /// How thick its meadow grows: chosen on the new-world form and sent to
+    /// whoever plays it (`Welcome::grass`). See `WorldMeta::grass`.
+    pub grass: Density,
     /// «Команды и тестирование»: whether this world's one player is its
     /// operator. Off for a new world, so that a survival game is not one
     /// `/give` away from not being one; the form and the world's settings
@@ -355,6 +366,7 @@ impl Worlds {
                         scale: meta.scale,
                         planet: meta.planet,
                         ground_events: meta.ground_events,
+                        grass: meta.grass,
                         commands: meta.commands,
                         landing: meta.landing,
                         world_time: read_clock(&directory),
@@ -455,6 +467,7 @@ impl Worlds {
             scale,
             planet,
             ground_events: Frequency::default(),
+            grass: Density::default(),
             commands: false,
             landing: None,
             last_played: 0,
@@ -471,6 +484,7 @@ impl Worlds {
                 scale,
                 planet,
                 ground_events: Frequency::default(),
+                grass: Density::default(),
                 commands: false,
                 landing: None,
                 world_time: None,
@@ -506,6 +520,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            grass: world.grass,
             commands: world.commands,
             landing: world.landing,
             last_played: world.last_played,
@@ -545,6 +560,7 @@ impl Worlds {
             scale: source.scale,
             planet: source.planet,
             ground_events: source.ground_events,
+            grass: source.grass,
             commands: source.commands,
             landing: source.landing,
             last_played: source.last_played,
@@ -559,6 +575,7 @@ impl Worlds {
             scale: source.scale,
             planet: source.planet,
             ground_events: source.ground_events,
+            grass: source.grass,
             commands: source.commands,
             landing: source.landing,
             world_time: read_clock(&directory),
@@ -605,6 +622,31 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: frequency,
+            grass: world.grass,
+            commands: world.commands,
+            landing: world.landing,
+            last_played: world.last_played,
+        };
+        write_meta(&world.directory, &meta)
+    }
+
+    /// Writes how thick a new world's meadow grows. See `World::grass`.
+    ///
+    /// Its own door for `set_ground_events`' reason, and called only by the
+    /// form that made the world: there is no screen that changes it after,
+    /// because the owner asked for it to be fixed when the world is made.
+    pub fn set_grass(&mut self, index: usize, density: Density) -> Result<(), String> {
+        let world = self.worlds.get_mut(index).ok_or_else(|| "no such world".to_string())?;
+        world.grass = density;
+        let meta = WorldMeta {
+            name: world.name.clone(),
+            seed: world.seed,
+            preset: world.preset,
+            zone: world.zone,
+            scale: world.scale,
+            planet: world.planet,
+            ground_events: world.ground_events,
+            grass: density,
             commands: world.commands,
             landing: world.landing,
             last_played: world.last_played,
@@ -626,6 +668,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            grass: world.grass,
             commands: on,
             landing: world.landing,
             last_played: world.last_played,
@@ -645,6 +688,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            grass: world.grass,
             commands: world.commands,
             landing: world.landing,
             last_played: world.last_played,
@@ -668,6 +712,7 @@ impl Worlds {
             scale: world.scale,
             planet: world.planet,
             ground_events: world.ground_events,
+            grass: world.grass,
             commands: world.commands,
             landing: world.landing,
             last_played: now,
@@ -814,6 +859,7 @@ fn adopt(directory: &Path) -> Option<World> {
         scale: Scale::unrecorded(),
         planet: PlanetSize::default(),
         ground_events: Frequency::default(),
+        grass: Density::default(),
         // From before the switch, so it keeps what it had. See `WorldMeta::commands`.
         commands: true,
         landing: None,

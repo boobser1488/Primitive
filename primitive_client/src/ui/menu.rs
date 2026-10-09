@@ -30,6 +30,7 @@ use crate::ui::field::{Motion, TextField};
 use crate::ui::widgets::{self, Painter, Rect};
 use crate::logic::worlds::{self, Worlds};
 use crate::ui::lang::{Language, Msg};
+use primitive_shared::meadow::Density;
 use primitive_shared::upheaval::Frequency;
 use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
 
@@ -579,6 +580,8 @@ pub enum FormRow {
     Scale,
     /// How often the ground moves on its own (`upheaval::Frequency`).
     Events,
+    /// How thick the meadow grows (`meadow::Density`).
+    Grass,
     /// «Команды и тестирование»: whether the world's player is its
     /// operator. See `World::commands`.
     Commands,
@@ -733,10 +736,12 @@ pub enum Setting {
     /// Under the grass-and-stone distance, which says how far they are
     /// drawn at all: the two are one question about the same things.
     ReliefDistance,
-    /// How thick the turf's own blades are (`engine::meadow`). Under the
-    /// two rows about what lies on the ground, as the third question about
-    /// it: how much grass.
-    GrassDensity,
+    /// How far out the turf's own blades are drawn (`engine::meadow::Reach`).
+    /// Under the two rows about what lies on the ground, as the third
+    /// question about it: how far the grass goes. **How thick it is left this
+    /// screen** for the new-world form (`MenuState::world_grass`): it is the
+    /// world's now, fixed when the world is made.
+    GrassReach,
     /// How much the wind moves the plants (`engine::sway`). Under the
     /// meadow's thickness, because what it moves is mostly that meadow.
     WindSway,
@@ -833,7 +838,7 @@ impl Setting {
         Setting::TransparentLeaves,
         Setting::DetailDistance,
         Setting::ReliefDistance,
-        Setting::GrassDensity,
+        Setting::GrassReach,
         Setting::WindSway,
         Setting::HeatHaze,
         Setting::Curvature,
@@ -883,7 +888,7 @@ impl Setting {
             Setting::FireShadows => Msg::FireShadows,
             Setting::DetailDistance => Msg::DetailDistance,
             Setting::ReliefDistance => Msg::ReliefDistance,
-            Setting::GrassDensity => Msg::GrassDensity,
+            Setting::GrassReach => Msg::GrassReach,
             Setting::WindSway => Msg::WindSway,
             Setting::HeatHaze => Msg::HeatHaze,
             Setting::Curvature => Msg::Curvature,
@@ -1076,16 +1081,15 @@ impl Setting {
                     .to_string()
             }
             Setting::DetailDistance => format!("{:.0}%", settings.detail_distance * 100.0),
-            Setting::GrassDensity => {
-                use crate::engine::meadow::Density;
-                language
-                    .text(match settings.grass_density {
-                        Density::Off => Msg::Off,
-                        Density::Sparse => Msg::GrassSparse,
-                        Density::Thick => Msg::GrassThick,
-                        Density::Lush => Msg::GrassLush,
-                    })
-                    .to_string()
+            // In blocks, the shadows' way: a distance is a number, and the
+            // number is where the blades have sunk into the ground.
+            Setting::GrassReach => {
+                let line = settings.grass_reach.fade_line();
+                if line > 0.0 {
+                    format!("{line:.0} {}", crate::ui::lang::counted(language, line as u64, Msg::Blocks))
+                } else {
+                    language.text(Msg::Off).to_string()
+                }
             }
             Setting::WindSway => {
                 use crate::engine::sway::Sway;
@@ -1339,7 +1343,7 @@ impl Setting {
             Setting::FireShadows => settings.fire_shadows = settings.fire_shadows.step(delta),
             Setting::DetailDistance => settings.detail_distance += 0.1 * d,
             // Walked, not wrapped, both: see `Setting::Lighting`.
-            Setting::GrassDensity => settings.grass_density = settings.grass_density.step(delta),
+            Setting::GrassReach => settings.grass_reach = settings.grass_reach.step(delta),
             Setting::WindSway => settings.wind_sway = settings.wind_sway.step(delta),
             Setting::Curvature => settings.curvature = settings.curvature.step(delta),
             Setting::ReliefDistance => {
@@ -1626,6 +1630,8 @@ pub enum Action {
     StepScale(i32),
     /// Step how often the ground moves on its own. See `upheaval::Frequency`.
     StepEvents(i32),
+    /// Step how thick the new world's meadow grows. See `meadow::Density`.
+    StepGrass(i32),
     /// Turn «команды и тестирование» on or off, on the new-world form or
     /// in a world's settings. See `World::commands`.
     ToggleCommands,
@@ -1774,6 +1780,10 @@ pub struct Menu {
     /// default) or as in life. See `upheaval::Frequency` -- and
     /// `Worlds::set_ground_events`, which writes it beside the seed.
     pub world_events: Frequency,
+    /// How thick the new world's meadow grows: «густота травы», chosen here
+    /// and written beside the seed (`Worlds::set_grass`), never changed
+    /// after. How far it is drawn is the graphics page's (`GrassReach`).
+    pub world_grass: Density,
     /// Whether the world on the form -- the new one, or the one whose
     /// settings are open -- lets its player use the chat's commands. Off
     /// for a new world; see `World::commands`.
@@ -2118,6 +2128,16 @@ fn events_label(frequency: Frequency) -> Msg {
     }
 }
 
+/// What to call how thick a world's meadow grows, on the new-world form.
+fn grass_label(density: Density) -> Msg {
+    match density {
+        Density::Off => Msg::Off,
+        Density::Sparse => Msg::GrassSparse,
+        Density::Thick => Msg::GrassThick,
+        Density::Lush => Msg::GrassLush,
+    }
+}
+
 fn commands_help(on: bool) -> Msg {
     if on {
         Msg::CommandsOnHelp
@@ -2278,6 +2298,7 @@ impl Menu {
             world_planet: PlanetSize::default(),
             orbit: None,
             world_events: Frequency::default(),
+            world_grass: Density::default(),
             world_commands: false,
             explaining: FormRow::default(),
             focus: Field::Name,
@@ -3448,6 +3469,10 @@ impl Menu {
                 self.world_events = self.world_events.step(*delta);
                 self.explaining = FormRow::Events;
             }
+            Action::StepGrass(delta) => {
+                self.world_grass = self.world_grass.step(*delta);
+                self.explaining = FormRow::Grass;
+            }
             Action::ToggleCommands => {
                 self.world_commands = !self.world_commands;
                 self.explaining = FormRow::Commands;
@@ -3512,6 +3537,8 @@ impl Menu {
                 // ...and the ground, back to the owner's default, for the
                 // zone's reason.
                 self.world_events = Frequency::default();
+                // ...and the meadow, for the zone's reason.
+                self.world_grass = Density::default();
                 // ...and the commands, off: see `World::commands`.
                 self.world_commands = false;
                 self.explaining = FormRow::default();
@@ -4803,7 +4830,7 @@ impl Menu {
             // The ground's row is half a row (see `5` below), so its label
             // has half the room and is set smaller rather than run into
             // its neighbour's.
-            let room = if index == 5 { rect.width() / 2.0 - layout.at(0.03) } else { f32::INFINITY };
+            let room = if index == 5 || index == 2 { rect.width() / 2.0 - layout.at(0.03) } else { f32::INFINITY };
             let size = widgets::fitted_scale(say(ctx, msg), rows.label_size, room, 0.6);
             p.text(say(ctx, msg), label_x, label_y, size, widgets::ink::faded());
             match index {
@@ -4914,8 +4941,26 @@ impl Menu {
                     // field, because it is a choice from a short list
                     // and typing "tset" should not be able to produce a
                     // world nobody meant to make.
+                    //
+                    // **Half a row, and «густота травы» the other half**,
+                    // for the ground row's reason: a seventh row puts
+                    // CREATE off the bottom of the glass. Beside the type
+                    // rather than beside the zone or the scale, because the
+                    // zone's row is not there on a landed planet and the
+                    // scale's words are the longest on the form; the type's
+                    // are one short word, and both say what kind of country
+                    // this is rather than where it is.
+                    let gap = layout.at(0.03);
+                    let middle = (rect.x0 + rect.x1) / 2.0;
+                    let kind = Rect::new(rect.x0, rect.y0, middle - gap / 2.0, rect.y1);
+                    let grass = Rect::new(middle + gap / 2.0, rect.y0, rect.x1, rect.y1);
                     let value = say(ctx, preset_label(self.world_preset));
-                    self.stepper(p, cursor, layout, rect, value, Action::StepPreset(-1), Action::StepPreset(1));
+                    self.stepper(p, cursor, layout, kind, value, Action::StepPreset(-1), Action::StepPreset(1));
+                    let heading = say(ctx, Msg::GrassDensity);
+                    let size = widgets::fitted_scale(heading, rows.label_size, grass.width(), 0.6);
+                    p.text(heading, grass.x0, label_y, size, widgets::ink::faded());
+                    let value = say(ctx, grass_label(self.world_grass));
+                    self.stepper(p, cursor, layout, grass, value, Action::StepGrass(-1), Action::StepGrass(1));
                 }
             }
         }
@@ -4940,6 +4985,7 @@ impl Menu {
                 FormRow::Zone => zone_help(self.world_zone),
                 FormRow::Scale => scale_help(self.world_scale, self.world_planet),
                 FormRow::Events => events_help(self.world_events),
+                FormRow::Grass => Msg::GrassDensityHelp,
                 FormRow::Commands => commands_help(self.world_commands),
             };
             p.text_centred(

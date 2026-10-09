@@ -314,6 +314,7 @@ fn test_world() -> crate::logic::worlds::World {
         scale: primitive_shared::worldgen::Scale::Earth,
         planet: primitive_shared::worldgen::PlanetSize::default(),
         ground_events: primitive_shared::upheaval::Frequency::Rare,
+        grass: primitive_shared::meadow::Density::default(),
         commands: true,
         landing: None,
         world_time: None,

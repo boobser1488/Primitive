@@ -154,7 +154,9 @@ pub fn mesh(
     // player walked out of the chunk they were standing
     // in. Bumping the version of every coarse chunk is
     // what `restripe_detail_levels` does about it.
-    let vegetation = crate::Vegetation { blades: settings.grass_density, season: Some(season) };
+    // How thick the meadow grows is the world's (`Mesher::meadow`, from
+    // `Welcome::grass`); how far out it is drawn is the player's.
+    let vegetation = crate::Vegetation { blades: mesher.meadow(), reach: settings.grass_reach, season: Some(season) };
     let lod_key = (
         player_chunk,
         settings.lod_distance_chunks,

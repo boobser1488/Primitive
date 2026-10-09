@@ -723,7 +723,13 @@ impl Particles {
     /// A block coming apart: a handful of chips of it, thrown outward.
     pub fn block_broken(&mut self, at: (i32, i32, i32), block: BlockId) {
         let centre = Vec3::new(at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
-        for _ in 0..CHIPS {
+        // **A tuft is not a block** ("при ломании маленького пучка травы
+        // слишком много частиц"): a plant or a thing lying flat throws a
+        // few, and smaller -- and the turf under a tuft is mown by the same
+        // swing (`grass_cut`), which throws its own on top of these.
+        let small = primitive_shared::types::is_cross(block) || primitive_shared::types::is_flat(block);
+        let (count, scale) = if small { (CHIPS_SMALL, 0.7) } else { (CHIPS, 1.0) };
+        for _ in 0..count {
             // Every number first, then the particle: the emitter borrows
             // the pool and the generator is part of it.
             let spread = Vec3::new(
@@ -737,7 +743,7 @@ impl Particles {
                 self.between(-2.2, 2.2),
             );
             let life = self.between(0.5, 1.1);
-            let size = self.between(0.045, 0.085);
+            let size = self.between(CHIP_SIZE.0, CHIP_SIZE.1) * scale;
             // **One texel of the block, picked per chip.** Whole-texture
             // chips read as a wall shrunk to a speck -- mortar lines and
             // all -- where what a broken block throws is *grit the
@@ -768,7 +774,7 @@ impl Particles {
     /// set, so `block_broken` -- which is for a cell that emptied -- never
     /// saw it, and the one thing a player's swing at a meadow did was swap
     /// the picture on one face. On a phone, which draws no blades by default
-    /// (`settings::grass_density`), that was the whole of it: "трава не
+    /// (`settings::grass_reach`), that was the whole of it: "трава не
     /// ломается". So the cut throws what was cut, from where it stood.
     ///
     /// **Chips of the grass top's own picture**, not of the stubble left
@@ -782,7 +788,7 @@ impl Particles {
             let spread = Vec3::new(self.between(-0.45, 0.45), self.between(0.0, 0.3), self.between(-0.45, 0.45));
             let velocity = Vec3::new(self.between(-1.4, 1.4), self.between(1.2, 2.8), self.between(-1.4, 1.4));
             let life = self.between(0.6, 1.2);
-            let size = self.between(0.04, 0.07);
+            let size = self.between(GRASS_CUT_SIZE.0, GRASS_CUT_SIZE.1);
             let texel = (
                 (self.random() * TEXTURE_GRID as f32) as u8,
                 (self.random() * TEXTURE_GRID as f32) as u8,
@@ -1637,12 +1643,26 @@ impl Particles {
             // Which corner of the picture this particle wears. A chip
             // takes one texel of its block; everything else takes the
             // whole of its own small picture.
+            //
+            // **A chip is its texel's middle at all four corners**, not the
+            // texel's square ("некоторые частицы видны только тонкой полоской
+            // с краю"). Spread over the square, the corners sat on the
+            // texel's edges: the frame is multisampled and this pass's
+            // coordinate is not `centroid`, so a pixel on the quad's rim
+            // read a little past the edge, in the next texel -- and the
+            // trilinear minification of a speck a few pixels wide mixed the
+            // neighbours in as well. A chip of a tuft's mostly empty picture
+            // was cut away whole except that rim: a thin bright slice down
+            // one side of nothing. One point is one colour, the one the chip
+            // is, and with no change across the quad the sampler stays on
+            // the full-size picture. A chip of an empty texel is now simply
+            // not there.
             let (u0, v0, u1, v1) = match particle.look {
                 Look::Chip(_) => {
                     let step = 1.0 / TEXTURE_GRID as f32;
-                    let u = particle.texel.0 as f32 * step;
-                    let v = particle.texel.1 as f32 * step;
-                    (u, v, u + step, v + step)
+                    let u = (particle.texel.0 as f32 + 0.5) * step;
+                    let v = (particle.texel.1 as f32 + 0.5) * step;
+                    (u, v, u, v)
                 }
                 _ => (0.0, 0.0, 1.0, 1.0),
             };
@@ -1982,13 +2002,25 @@ const DUST_DRIVE: f32 = 3.5;
 /// see through, and one you cannot is brown confetti.
 const DUST_ALPHA: f32 = 0.5;
 
-/// How many chips a broken block throws.
-const CHIPS: usize = 12;
+/// How many chips a broken block throws. Twelve until the owner said
+/// "частицы: меньше и мельче" -- a block coming apart read as a fountain.
+const CHIPS: usize = 8;
 
-/// How many specks a mown turf throws: more than a block's chips, because
-/// they are smaller and lighter and what they have to say -- *the grass
-/// went* -- is said from standing height at a cell under the feet.
-const GRASS_CUT: usize = 18;
+/// ...and a plant or a thing that lies flat: a tuft is a pinch of blades,
+/// and twelve chips of it, with the mown turf's own specks over them, was
+/// thirty specks for a pinch.
+const CHIPS_SMALL: usize = 3;
+
+/// How big a chip is, half its width in blocks: two thirds of what it was
+/// (0.045 to 0.085), grit rather than gravel.
+const CHIP_SIZE: (f32, f32) = (0.03, 0.055);
+
+/// How many specks a mown turf throws. Eighteen until "меньше и мельче":
+/// a cut under every tuft broken made each swing at a meadow a burst.
+const GRASS_CUT: usize = 8;
+
+/// How big a speck of mown grass is: smaller than a chip, for its lightness.
+const GRASS_CUT_SIZE: (f32, f32) = (0.025, 0.045);
 
 /// How many grains a slope about to go sheds each time the server says so
 /// (every few seconds while the warning stands): a trickle, a third of a

@@ -1590,6 +1590,7 @@ fn a_choice_on_the_world_form_steps_the_way_its_arrow_points() {
             (Action::StepPreset(-1), Action::StepPreset(1)),
             (Action::StepZone(-1), Action::StepZone(1)),
             (Action::StepEvents(-1), Action::StepEvents(1)),
+            (Action::StepGrass(-1), Action::StepGrass(1)),
         ] {
             let left = hot_rect(&menu, &back).expect("a way back");
             // The right-most target that steps forward is the arrow;
@@ -1849,7 +1850,11 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // and the panel a row shorter.
     // ...and «команды и тестирование» beside the ground on the sixth
     // row (`World::commands`): half a row each, a seventh not fitting.
-    ("world_form", 1950, 14294013128764714630, 8409291901979156631),
+    // ...and «густота травы» beside the world type (`World::grass`), on
+    // the same terms: the type's stepper a half row, a heading and a
+    // stepper of the meadow the other half. 2154: one stepper and one
+    // label more.
+    ("world_form", 2154, 5457004421955469942, 16092728362863208635),
     // The rename form: the new-world form with four rows taken out,
     // laid out by the same `FormRows` so its box dodges a phone's
     // keyboard the same way. New, so there is nothing for it to
@@ -1925,7 +1930,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // arrows) less the letters the reshuffle saved. The fires' row is
     // twenty-second of twenty-nine, below the fold, and draws nothing
     // here.
-    // ...and the meadow's two rows (`Setting::GrassDensity`,
+    // ...and the meadow's two rows (`Setting::GrassReach`, then `GrassDensity`,
     // `Setting::WindSway`), thirty-one: both under the stones' distance,
     // below the fold, so the count and the colours are what they were
     // and only the thumb shortened again.
@@ -2378,6 +2383,7 @@ fn a_worlds_row_says_the_day_the_season_the_size_and_when_it_was_played() {
         scale: Scale::Landforms,
         planet: primitive_shared::worldgen::PlanetSize::default(),
         ground_events: primitive_shared::upheaval::Frequency::Rare,
+        grass: primitive_shared::meadow::Density::default(),
         commands: true,
         landing: None,
         world_time: Some(93.5),
@@ -2414,6 +2420,7 @@ fn a_world_nobody_has_opened_says_so_and_stops() {
         scale: Scale::Landforms,
         planet: primitive_shared::worldgen::PlanetSize::default(),
         ground_events: primitive_shared::upheaval::Frequency::Rare,
+        grass: primitive_shared::meadow::Density::default(),
         commands: true,
         landing: None,
         world_time: None,

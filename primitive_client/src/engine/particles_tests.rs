@@ -1375,3 +1375,44 @@ fn blood_lies_on_the_ground_under_grass_on_a_lip_a_layer_and_a_slab() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// **"Частицы: меньше и мельче; от маленького пучка травы слишком много."**
+/// A tuft throws a pinch, fewer than a block's handful and smaller, and a
+/// block's handful is smaller than the twelve it was.
+#[test]
+fn a_tuft_throws_a_pinch_of_chips_and_a_block_a_small_handful() {
+    let mut block = Particles::new();
+    block.block_broken((3, 30, 4), BLOCK_STONE);
+    let mut tuft = Particles::new();
+    tuft.block_broken((3, 30, 4), primitive_shared::types::BLOCK_TALL_GRASS);
+    assert!(block.len() < 12, "a block threw {} chips", block.len());
+    assert!(tuft.len() * 2 < block.len(), "a tuft threw {} chips against a block's {}", tuft.len(), block.len());
+    let biggest = |p: &Particles| p.live.iter().map(|c| c.size).fold(0.0f32, f32::max);
+    assert!(biggest(&tuft) < biggest(&block) + 1e-6 && biggest(&block) <= CHIP_SIZE.1);
+}
+
+/// **"Некоторые частицы видны только тонкой полоской с краю."** A chip wore
+/// its texel's whole square, and a pixel on the quad's rim read past the
+/// square's edge into the next texel: a chip of an empty texel of a tuft
+/// was a thin slice of its neighbour. Every corner of a chip now reads one
+/// point, the middle of its texel.
+#[test]
+fn a_chip_reads_one_point_of_its_texel_and_never_its_neighbours() {
+    let mut particles = Particles::new();
+    particles.block_broken((3, 30, 4), primitive_shared::types::BLOCK_TALL_GRASS);
+    let layers = FaceLayers::empty_for_test();
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    particles.build_into(Vec3::ZERO, Vec3::X, Vec3::Y, &layers, &LightMap::new(), &mut vertices, &mut indices);
+    assert!(!vertices.is_empty());
+    for (chip, quad) in particles.live.iter().zip(vertices.chunks(4)) {
+        let middle = [(chip.texel.0 as f32 + 0.5) / 16.0, (chip.texel.1 as f32 + 0.5) / 16.0];
+        for corner in quad {
+            assert!(
+                (corner.uv[0] - middle[0]).abs() < 1e-6 && (corner.uv[1] - middle[1]).abs() < 1e-6,
+                "a chip of texel {:?} reads {:?}",
+                chip.texel,
+                corner.uv
+            );
+        }
+    }
+}

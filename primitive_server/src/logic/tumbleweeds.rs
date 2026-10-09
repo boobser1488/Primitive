@@ -73,6 +73,19 @@ const TERMINAL: f32 = -20.0;
 /// What a hop over a one-block step starts at, in blocks a second: v²/2g a
 /// little over a block.
 const HOP: f32 = 7.0;
+/// **The highest rise a ball rolls up without leaving the ground**, in
+/// blocks: a lip of turf (`dig::lowered`, three quarters at the most), a
+/// layer of snow, a slab, a bitten block's ledge.
+///
+/// What it fixes ("перекати-поле игнорирует плавные переходы"): every box in
+/// the way was a wall, so a ball meeting the quarter steps the generator lays
+/// up every gentle slope either took the one-block hop (`HOP`) over a step a
+/// fourth that high -- flying a block over a meadow that only rose a
+/// sixteenth -- or, already off the ground in a skip, waited against the lip
+/// with nothing to lift it, stuck at the foot of a ramp a player walks up.
+/// Rolled up instead, as a ball does: put on the box's top when the room
+/// over it is clear. A whole block is still a step to hop, and two a wall.
+const STEP_UP: f64 = 0.8;
 /// ...and the little skip it makes every `SKIP_EVERY` blocks it rolls.
 const SKIP: f32 = 2.8;
 const SKIP_EVERY: f32 = 1.7;
@@ -177,9 +190,22 @@ pub fn roll(ball: &mut Rolling, wind: (f32, f32), dt: f32, ground: &impl Ground)
         } else {
             next.2 += step;
         }
-        if ground.top(next, half).is_none() {
+        let Some(top) = ground.top(next, half) else {
             ball.position = next;
             continue;
+        };
+        // A lip, a layer or a slab: rolled up onto, not hopped. In the air
+        // too, which is what unsticks a ball that met a lip mid-skip.
+        let rise = top - (ball.position.1 - f64::from(half));
+        if rise <= STEP_UP {
+            let up = (next.0, top + f64::from(half) + 1e-3, next.2);
+            if ground.top(up, half).is_none() {
+                ball.position = up;
+                if ball.velocity.1 < 0.0 {
+                    ball.velocity.1 = 0.0;
+                }
+                continue;
+            }
         }
         // **A step of one block is hopped; two is a wall.** Asked a block
         // up: clear there means the thing in the way is a step.

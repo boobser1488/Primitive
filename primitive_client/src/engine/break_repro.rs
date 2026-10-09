@@ -46,7 +46,7 @@ fn out_dir() -> String {
 
 fn settings(density: Density) -> ClientSettings {
     let mut settings = ClientSettings { fov_degrees: 75.0, anisotropy: 16, ..ClientSettings::default() };
-    settings.grass_density = density;
+    settings.grass_reach = crate::engine::meadow::Reach::as_drawn_before(density);
     settings.sanitize();
     settings
 }

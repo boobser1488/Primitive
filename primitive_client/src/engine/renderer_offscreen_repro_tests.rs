@@ -10856,7 +10856,7 @@ pub(crate) fn draw_scene_in_water(
     globals.breeze = OFFSCREEN_BREEZE
         .with(std::cell::Cell::get)
         .unwrap_or(crate::engine::sway::Breeze::CALM)
-        .uniform(settings.grass_density.fade_line());
+        .uniform(settings.grass_reach.fade_line());
     globals.anim = [
         textures.flame_layer() as f32,
         crate::engine::texture::FLAME_FRAMES as f32,

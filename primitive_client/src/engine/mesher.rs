@@ -132,6 +132,9 @@ pub struct Mesher {
     /// The generator for the world currently being played, shared with
     /// every job in flight. See `set_world`.
     world: Arc<WorldGen>,
+    /// How thick the meadow of the world being played grows. See
+    /// `set_meadow`.
+    meadow: crate::engine::meadow::Density,
 }
 
 impl Mesher {
@@ -231,6 +234,7 @@ impl Mesher {
             // real seed. Until then nothing has been submitted, so the
             // placeholder never colours anything.
             world: Arc::new(WorldGen::new(0)),
+            meadow: crate::engine::meadow::Density::default(),
         }
     }
 
@@ -246,6 +250,22 @@ impl Mesher {
     /// disconnect anyway.
     pub fn set_world(&mut self, world: WorldGen) {
         self.world = Arc::new(world);
+    }
+
+    /// The world's meadow (`Welcome::grass`), learned with its generator.
+    ///
+    /// **Here, beside the generator, rather than in the settings**, because
+    /// it is a fact about the world the mesher is building and not about the
+    /// player: it was a graphics step until the owner asked for it to be
+    /// chosen once, when the world is made, and a value parked in the
+    /// settings would be written into the player's file and carried into the
+    /// next world they open.
+    pub fn set_meadow(&mut self, density: crate::engine::meadow::Density) {
+        self.meadow = density;
+    }
+
+    pub fn meadow(&self) -> crate::engine::meadow::Density {
+        self.meadow
     }
 
     /// Mesh jobs the workers haven't returned yet.

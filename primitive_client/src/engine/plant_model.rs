@@ -89,6 +89,19 @@ pub struct Strip {
     pub whole: bool,
     /// The tip's picture rather than the shape's.
     pub tip: bool,
+    /// **How far along the plant each corner is from its root**, as the
+    /// height a cross's corner would stand at to sway as far
+    /// (`mesh::Root::reach`), or `None` to read the corner's own height.
+    ///
+    /// For a frond: the height its foot leaves the plant at, and the length
+    /// of rachis out to the corner on top. Read by height alone, a frond
+    /// that runs out nearly level swayed as one stiff plank by the height
+    /// of its foot, and its drooping tip -- a little lower than its knee --
+    /// swayed *less* than the knee: the end of the leaf lagging the leaf,
+    /// «папоротник и его головка двигаются немного отдельно». Along the
+    /// rachis, a frond bends from its foot like the lever it is, and its tip
+    /// is the part of it that moves most.
+    pub along: Option<[f32; 4]>,
 }
 
 /// One box of a shape, in sixteenths of the cell, already on the texel grid:
@@ -222,6 +235,16 @@ pub fn fern(cell: [i32; 3], block: BlockId, look: Fern) -> Shape {
     }
     let crown = Vec3::new(spot.middle[0], foot, spot.middle[1]);
     let stance_seed = unit(word, 16);
+    // **Where each frond leaves the plant: a ring round the crown, not its
+    // one middle point** ("листья растут из одной точки"). A fern's fronds
+    // come up out of a rhizome a hand across, each from its own bud, and a
+    // bracken's pinnae leave its stalk one above the other; every frond
+    // drawn out of one point made a clump that read as a pinwheel pinned to
+    // the ground. On the ground, a ring a little over a texel to two texels
+    // out; on a bracken, the stalk's own width round and a texel or two down
+    // it per frond -- off the stalk the frond would hang in the air beside it
+    // ("папоротник висит в воздухе", `a_brackens_fronds_leave_...`).
+    let on_stalk = foot > 1.0 / 16.0;
     for i in 0..count {
         let jitter = (unit(word, 8 + (i % 3) * 8) - 0.5) * 0.5;
         let angle = spot.turn + i as f32 * std::f32::consts::TAU / count as f32 + jitter;
@@ -241,9 +264,18 @@ pub fn fern(cell: [i32; 3], block: BlockId, look: Fern) -> Shape {
         let widest = 0.24 * length;
         let across = Vec3::new(-sin, 0.0, cos);
         let out = Vec3::new(cos, 0.0, sin);
+        let bud = unit(word.rotate_left(5 * i + 3), 0);
+        let base = if on_stalk {
+            // Down the stalk by up to a fifth of the height it is held at,
+            // never under the stalk's own foot.
+            let down = (0.2 * foot * (i as f32 / count as f32 + 0.3 * bud)).min(foot - 1.0 / 16.0);
+            crown + out * (0.5 / 16.0) - Vec3::Y * down
+        } else {
+            crown + out * (0.06 + 0.08 * bud) + across * ((bud - 0.5) * 0.04)
+        };
         // The rachis: three straight pieces, each turned down from the slant
         // by its bend.
-        let mut rib = [crown; PIECES + 1];
+        let mut rib = [base; PIECES + 1];
         for piece in 0..PIECES {
             let pitch = (slant - BENDS[piece]).to_radians();
             rib[piece + 1] = rib[piece] + (out * pitch.cos() + Vec3::Y * pitch.sin()) * (length / PIECES as f32);
@@ -258,23 +290,29 @@ pub fn fern(cell: [i32; 3], block: BlockId, look: Fern) -> Shape {
             (at, [at - across * w - hang, at + across * w - hang])
         });
         // A frond that would stand further out than `FROND_SPREAD` is drawn
-        // shorter rather than cut: the whole of it pulled in toward the
-        // crown, so its shape is the shape every frond has.
+        // shorter rather than cut: the whole of it pulled in toward its own
+        // foot, so its shape is the shape every frond has. Measured from the
+        // foot against what the ring left of the spread, so the clump as a
+        // whole still ends at `FROND_SPREAD` from its crown.
+        let room = FROND_SPREAD - ((base - crown) * Vec3::new(1.0, 0.0, 1.0)).length();
         let mut fit = 1.0f32;
         for (at, edges) in &knots {
             for p in [*at, edges[0], edges[1]] {
-                let off = (p - crown) * Vec3::new(1.0, 0.0, 1.0);
-                if off.length() > FROND_SPREAD {
-                    fit = fit.min(FROND_SPREAD / off.length());
+                let off = (p - base) * Vec3::new(1.0, 0.0, 1.0);
+                if off.length() > room {
+                    fit = fit.min(room / off.length());
                 }
             }
         }
         // Never under the ground nor through the ceiling of its cell: a
         // frond is drawn over the grass and under whatever is above.
         let held = |p: Vec3| -> [f32; 3] {
-            let q = crown + (p - crown) * fit;
+            let q = base + (p - base) * fit;
             [q.x, q.y.clamp(0.0, 1.0), q.z]
         };
+        // How far along the frond each knot is, for the wind (`Strip::along`):
+        // its foot's height, and the rachis out to it.
+        let along = |k: usize| base.y + fit * length * k as f32 / PIECES as f32;
         for piece in 0..PIECES {
             let (a, b) = (piece, piece + 1);
             // Up the picture is out along the frond, its foot the bottom row.
@@ -290,6 +328,7 @@ pub fn fern(cell: [i32; 3], block: BlockId, look: Fern) -> Shape {
                     uv: [[RACHIS_U, va], [RACHIS_U, vb], [ub, vb], [ua, va]],
                     whole: false,
                     tip: false,
+                    along: Some([along(a), along(b), along(b), along(a)]),
                 });
             }
         }
@@ -343,6 +382,7 @@ pub fn vine(cell: [i32; 3], block: BlockId, hanging: Hanging) -> Shape {
             corners: [[a[0], 0.0, a[1]], [b[0], 0.0, b[1]], [b[0], 1.0, b[1]], [a[0], 1.0, a[1]]],
             uv: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
             whole: true,
+            along: None,
             tip: !hanging.continues_below,
         });
     }
@@ -392,9 +432,10 @@ pub(crate) fn emit(
     for strip in &shape.strips {
         let base = vertices.len() as u32;
         let layer = if strip.tip { art.tip } else { art.shape };
-        for (corner, uv) in strip.corners.into_iter().zip(strip.uv) {
+        for (i, (corner, uv)) in strip.corners.into_iter().zip(strip.uv).enumerate() {
             let position = [at[0] + corner[0], at[1] + corner[1], at[2] + corner[2]];
-            let reach = sway.map_or(0, |root| crate::engine::sway::reach_bits(root.reach(corner[1])));
+            let lever = strip.along.map_or(corner[1], |along| along[i]);
+            let reach = sway.map_or(0, |root| crate::engine::sway::reach_bits(root.reach(lever)));
             // **A frond that sways wears a part coordinate** (`mesh::PART_UV_BIT`):
             // the fine one has no room for the reach, and a fern drawn with
             // it stood stiff over a stalk bending in the same wind.

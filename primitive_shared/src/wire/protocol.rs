@@ -666,7 +666,11 @@ pub type PlayerId = u64;
 /// with it. A bump rather than "66 still", for v63's reason: a 66 build in
 /// the owner's hands handed a seagrass cut under water would refuse the
 /// item as an invented id and the recipe index as past its table.
-pub const PROTOCOL_VERSION: u32 = 67;
+///
+/// **68: the world's meadow** -- `ServerMessage::Welcome::grass` appended
+/// (`meadow::Density`). A 67 client reads a `Welcome` one field short and
+/// takes the next message's bytes for it.
+pub const PROTOCOL_VERSION: u32 = 68;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -2708,6 +2712,12 @@ pub enum ServerMessage {
         /// with other code than its server's would cut another world.
         /// Appended on sixty-one.
         origin: Option<crate::worldgen::WorldOrigin>,
+        /// **How thick the world's meadow grows** (`meadow::Density`),
+        /// chosen when the world was made. A graphics step until sixty-eight,
+        /// so a guest who turned it down saw a lawn where the host saw a
+        /// hayfield; the player keeps only how far out it is drawn.
+        /// Appended on sixty-eight.
+        grass: crate::meadow::Density,
     },
     /// The answer to `ClientMessage::AmIAnOperator`.
     ///

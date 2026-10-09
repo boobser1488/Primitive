@@ -5893,7 +5893,7 @@ fn grass_held_under_the_button_is_cut_in_the_frame_the_server_says_so_with_a_rus
 fn on_glass_a_thumb_rested_on_the_meadow_cuts_the_grass_and_goes_no_further() {
     use crate::platform::touch::Touch;
     use crate::platform::{Size, TouchPhase};
-    // The phone draws no blades by default (`settings::grass_density`), so
+    // The phone draws no blades by default (`settings::grass_reach`), so
     // what tells a thumb its grass is cut is the stubble on the turf's top,
     // the rustle and the cut grass flying -- and a thumb is held longer than
     // a click, which is the hold most likely to go on into the sod.

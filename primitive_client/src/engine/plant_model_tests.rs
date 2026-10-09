@@ -79,10 +79,18 @@ fn a_ferns_fronds_bend_in_the_wind_and_wear_the_picture_they_always_did() {
                 assert!((a[0] - b[0]).abs() <= 0.5 / 64.0 + 1e-6 && (a[1] - b[1]).abs() <= 0.5 / 64.0 + 1e-6, "{block}: {a:?} against {b:?}");
                 assert_eq!(bent.tex_layer(), still.tex_layer());
             }
-            // Higher is further from the root, never nearer.
-            let mut by_height: Vec<(f32, u32)> = swaying.iter().map(|v| (v.position[1], reach_of(v))).collect();
-            by_height.sort_by(|a, b| a.0.total_cmp(&b.0));
-            assert!(by_height.windows(2).all(|w| w[1].1 + 1 >= w[0].1), "{block}: a reach fell as the frond rose");
+            // Further out along a frond is further from the root, never
+            // nearer -- its drooping tip too, which is lower than its knee
+            // and used to sway less than it (`Strip::along`).
+            for frond in swaying[..drawn.strips.len() * 4].chunks(PIECES * 2 * 4) {
+                let foot = Vec3::from(frond[0].position);
+                let mut along: Vec<(f32, u32)> =
+                    frond.iter().map(|v| (Vec3::from(v.position).distance(foot), reach_of(v))).collect();
+                along.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert!(along.windows(2).all(|w| w[1].1 + 1 >= w[0].1), "{block}: a reach fell out along a frond");
+                let tip = along.last().unwrap().1;
+                assert!(tip > along[0].1, "{block} at {cell:?}: the tip of a frond sways no further than its foot");
+            }
         }
     }
     // The stalk's foot in the upper cell carries what the cross under it
@@ -95,20 +103,31 @@ fn a_ferns_fronds_bend_in_the_wind_and_wear_the_picture_they_always_did() {
     );
 }
 
+/// **"Листья растут из одной точки."** Every frond of a fern left one
+/// point at its middle, and a clump read as a pinwheel pinned to the grass.
+/// Each leaves its own bud now, on a ring round the crown a hand across --
+/// near it, on the ground, and no two from the same place.
 #[test]
-fn a_fern_is_fronds_out_of_one_crown() {
+fn a_ferns_fronds_leave_a_ring_round_its_crown_and_not_one_point() {
     for cell in cells() {
         let fern = shape(cell, BLOCK_FERN, form(BLOCK_FERN), Hanging::default()).unwrap();
         // Four fronds of six pieces at the fewest: below that a fern is
         // a few sticks and not a clump.
         assert!(fern.strips.len() >= 24, "a fern of {} pieces", fern.strips.len());
         let middle = spot(cell, BLOCK_FERN).middle;
-        // Every frond leaves from the crown: the rib's first corner of
-        // its first leaflet is close to the middle and on the ground.
-        for frond in fern.strips.chunks(6) {
-            let rib = frond[0].corners[0];
+        let feet: Vec<[f32; 3]> = fern.strips.chunks(PIECES * 2).map(|frond| frond[0].corners[0]).collect();
+        for rib in &feet {
             let off = ((rib[0] - middle[0]).powi(2) + (rib[2] - middle[1]).powi(2)).sqrt();
-            assert!(off < 0.02 && rib[1] < 0.1, "a frond of the fern at {cell:?} starts at {rib:?}, off its crown");
+            assert!(
+                (0.04..0.16).contains(&off) && rib[1] < 0.1,
+                "a frond of the fern at {cell:?} starts at {rib:?}, {off} off its crown"
+            );
+        }
+        for (i, a) in feet.iter().enumerate() {
+            for b in &feet[i + 1..] {
+                let apart = ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                assert!(apart > 0.03, "two fronds of the fern at {cell:?} leave one point: {a:?} and {b:?}");
+            }
         }
     }
 }
@@ -350,4 +369,42 @@ fn fern_sway_before_and_after() {
     let path = std::path::Path::new(&dir).join("fern_sway_before_and_after.png");
     picture.save(&path).expect("the picture was not written");
     println!("wrote {}", path.display());
+}
+
+/// **"Гриб левитирует."** A mushroom and a toadstool are crosses drawn from
+/// the floor of their cell, and both pictures ended their stalk a texel
+/// short of the bottom row: every one stood a sixteenth over the ground it
+/// grew from. The stalk reaches the bottom row now.
+///
+/// Asked of **every cross that stands on the ground** and not of the two
+/// alone: a cross's quad starts at its cell's floor and its picture's
+/// bottom row is that floor, so any of them drawn with air under it is the
+/// same float. A hanging thing is held from its top and is left out.
+#[test]
+fn a_mushroom_stands_on_the_ground_and_not_a_texel_over_it() {
+    use primitive_shared::types::{block_kind, block_name, is_cross, is_known_block};
+    let named = |name: &str| (0..1024u16).find(|&id| is_known_block(id) && block_name(id) == name);
+    let mut asked = Vec::new();
+    for line in crate::embedded::BLOCKS_TOML.lines() {
+        let Some((name, file)) = line.split_once('=') else { continue };
+        let (name, file) = (name.trim(), file.trim().trim_matches('"'));
+        if !file.ends_with(".png") || name.contains(['.', '[']) {
+            continue;
+        }
+        let Some(id) = named(name) else { continue };
+        if !is_cross(id) || crate::engine::mesh::rooted_at(id).is_some_and(|root| matches!(root, crate::engine::mesh::Root::Top { .. })) {
+            continue;
+        }
+        let Some(png) = crate::embedded::texture(file) else { continue };
+        let picture = image::load_from_memory(png).expect("the picture decodes").to_rgba8();
+        let bottom = picture.height() - 1;
+        asked.push(block_kind(id));
+        assert!(
+            (0..picture.width()).any(|x| picture.get_pixel(x, bottom)[3] > 0),
+            "{name} ({file}): nothing in the bottom row, so it floats over its ground"
+        );
+    }
+    for kind in [primitive_shared::types::BLOCK_MUSHROOM, primitive_shared::types::BLOCK_TOADSTOOL] {
+        assert!(asked.contains(&kind), "{} was not asked", block_name(kind));
+    }
 }
