@@ -1864,13 +1864,17 @@ impl Entities {
                     // the server has parked it, it is an object on the
                     // ground and it behaves like one -- see
                     // `has_settled`.
-                    let tip = tipped_over(entity, now);
+                    // How far it has come to rest, and how far that has
+                    // laid it down: the same for a plate, nothing for a
+                    // pot, which settles on its foot (`ItemModel::stands`).
+                    let rest = tipped_over(entity, now);
+                    let tip = if model.stands { 0.0 } else { rest };
                     let settled = has_settled(entity);
                     // The hover goes as it tips: an item on its side
                     // resting a finger's width above the ground is the
                     // fault `item_bob` was written to prevent, wearing a
                     // different hat.
-                    let bob = item_bob(phase) * (1.0 - tip);
+                    let bob = item_bob(phase) * (1.0 - rest);
                     let scale = dropped_scale(model);
                     // **Standing on the box, not centred in it.** The
                     // server's position is the middle of the collision
@@ -2251,16 +2255,19 @@ pub fn build_set_down_into(
                 // and six tenths of the level was a pot in a cave.
                 let off = ((1.0 - primitive_shared::clay::shade(item)[0]) * 5.0).round() as u8;
                 let (sky, block_light) = (sky.saturating_sub(off), block_light.saturating_sub(off));
-                // On the floor by its underside, not by its middle: see
+                // On the floor by its back, not by its plane: see
                 // `lying_lift`.
-                let at = (floor - origin.as_dvec3()).as_vec3() + Vec3::Y * model.half_depth() * dropped_scale(model);
+                // A pot stands on its foot instead (`ItemModel::stands`).
+                let scale = dropped_scale(model);
+                let (lift, tip) = if model.stands { (-model.foot() * scale, 0.0) } else { (model.back() * scale, 1.0) };
+                let at = (floor - origin.as_dvec3()).as_vec3() + Vec3::Y * lift;
                 model.append_tipped(
                     item_vertices,
                     item_indices,
                     [at.x, at.y, at.z],
-                    dropped_scale(model),
+                    scale,
                     yaw,
-                    1.0,
+                    tip,
                     layers.layer_for_item(item).unwrap_or_else(|| layers.layer_for_face(item, 0)),
                     sky,
                     block_light,
@@ -2319,15 +2326,16 @@ fn dropped_lift(model: &crate::engine::item_model::ItemModel, scale: f32) -> f32
     -ITEM_SCALE * 0.5 - model.foot() * scale
 }
 
-/// ...and lying flat: the box's floor plus half the thing's own depth.
+/// ...and lying flat: the box's floor plus what the thing has behind its
+/// picture's plane.
 ///
-/// **Half the depth, because a model is centred on its picture's plane**
-/// (`ItemModel::from_depth`). Laid on its face the plane is level, and a
-/// plate a thirty-second of a frame either side of it was "on the floor"
-/// at the plane to within a hair -- which is what this used to say. A loaf
-/// seven texels deep laid at its plane is half a loaf under the grass.
+/// **By its back, because a model is centred on its picture's plane**
+/// (`item_parts`). Laid on its back the plane is level, and a plate a
+/// thirty-second of a frame either side of it was "on the floor" at the
+/// plane to within a hair -- which is what this used to say. A loaf of boxes
+/// five texels deep laid at its plane is half a loaf under the grass.
 fn lying_lift(model: &crate::engine::item_model::ItemModel, scale: f32) -> f32 {
-    -ITEM_SCALE * 0.5 + model.half_depth() * scale
+    -ITEM_SCALE * 0.5 + model.back() * scale
 }
 
 /// Where a ray enters an axis-aligned box, if it does at all.

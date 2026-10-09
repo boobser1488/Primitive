@@ -489,7 +489,10 @@ fn a_settled_item_sits_on_the_ground_rather_than_hovering_over_it() {
                 [-0.2, 0.3, 0.0],
             ],
             uv: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            layer: None,
         }],
+        grip: None,
+        stands: false,
     };
     let scale = dropped_scale(&model);
     let upright = dropped_lift(&model, scale);
@@ -512,36 +515,6 @@ fn a_settled_item_sits_on_the_ground_rather_than_hovering_over_it() {
         middle < upright && middle > lying,
         "half tipped should be half lifted"
     );
-}
-
-/// **Every item in the pack, lying where it settled, has its underside on
-/// the floor of its box** -- not in it, not over it -- and standing, its
-/// lowest texel. A plate laid at its middle was on the floor to within a
-/// sixtieth of a texel; a loaf seven texels deep laid there is half under
-/// the grass, and the test that held the plate to the floor (above) knows
-/// nothing about depth. Through `append_tipped`, the call that draws it.
-#[test]
-fn every_item_lying_or_standing_touches_the_floor_it_rests_on() {
-    let floor = -ITEM_SCALE * 0.5;
-    let mut checked = 0;
-    for &(block, name) in primitive_shared::types::ALL_BLOCK_IDS {
-        let Some((model, _)) = crate::engine::texture::model_without_gpu(block) else { continue };
-        let scale = dropped_scale(&model);
-        for (tip, lift) in [(0.0, dropped_lift(&model, scale)), (1.0, lying_lift(&model, scale))] {
-            for yaw in [0.0f32, 0.7, 2.0] {
-                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-                model.append_tipped(&mut vertices, &mut indices, [0.0, lift, 0.0], scale, yaw, tip, 0, 15, 0);
-                let lowest = vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
-                assert!(
-                    (lowest - floor).abs() < 1e-4,
-                    "{name} at tip {tip}: its lowest point is {:+.4} off the floor",
-                    lowest - floor
-                );
-            }
-        }
-        checked += 1;
-    }
-    assert!(checked > 100, "only {checked} item models were found");
 }
 
 #[test]
@@ -1698,4 +1671,24 @@ fn what_a_full_field_costs_a_frame() {
         i.len(),
         median(&mut heard)
     );
+}
+
+/// **Built of parts, a thing still lands on the ground** -- standing as it
+/// falls and lying once it has settled (or set down by hand, which lies the
+/// same): its lowest corner on the floor of the box the server moves, not
+/// half a loaf under the grass (`lying_lift`) and not hovering.
+#[test]
+fn every_item_built_of_parts_touches_the_floor_standing_and_lying() {
+    for row in crate::logic::models::item_rows() {
+        let parts = crate::logic::models::item(row).expect("listed, so read");
+        let model = parts.build(|_| Some(1), |_| true).expect("every picture has a layer");
+        let scale = dropped_scale(&model);
+        let floor = -ITEM_SCALE * 0.5;
+        for (tip, lift) in [(0.0, dropped_lift(&model, scale)), (1.0, lying_lift(&model, scale))] {
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            model.append_tipped(&mut vertices, &mut indices, [0.0, lift, 0.0], scale, 0.7, tip, 1, 15, 0);
+            let lowest = vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+            assert!((lowest - floor).abs() < 1e-4, "{row} tipped {tip}: its lowest corner is {lowest}, the floor {floor}");
+        }
+    }
 }

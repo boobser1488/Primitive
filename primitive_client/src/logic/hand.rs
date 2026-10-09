@@ -1497,7 +1497,10 @@ impl Hand {
                         Vec3::from_array(quad[3].position),
                     ];
                     let uv = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
-                    push_quad(vertices, indices, corners, uv, layer, tint, light);
+                    // The layer each quad was built with, not the item's: a
+                    // model of parts wears the post on its haft and the
+                    // metal on its head (`item_parts`).
+                    push_quad(vertices, indices, corners, uv, quad[0].packed >> 16, tint, light);
                 }
                 // **The flame, and it is the campfire's own.** A torch
                 // burning in the hand is the one thing in this game a
@@ -1685,7 +1688,7 @@ impl Hand {
         for quad in scratch.chunks_exact(4) {
             let corners = std::array::from_fn(|k| Vec3::from_array(quad[k].position));
             let uv = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
-            push_quad(vertices, indices, corners, uv, layer, tint, light);
+            push_quad(vertices, indices, corners, uv, quad[0].packed >> 16, tint, light);
         }
     }
 

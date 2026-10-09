@@ -43,6 +43,8 @@ pub mod fishing;
 pub mod free_look;
 pub mod ground;
 pub mod hand;
+/// Items built of boxes, in their pictures' frames (`items/*.bbmodel`).
+pub mod item_parts;
 pub mod inventory;
 pub mod map;
 pub mod menu_scene;
