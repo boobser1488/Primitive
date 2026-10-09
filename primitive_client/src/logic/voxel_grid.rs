@@ -235,9 +235,30 @@ fn every_face_of_a_player_is_on_the_texel_grid_and_one_texel_to_a_sixteenth() {
         dressed.worn[slot.index()] = block;
     }
     dressed.worn[Slot::Back.index()] = BLOCK_RUCKSACK;
+    // ...and everything else that stands off the body (`player_model::Trim`):
+    // a hood, a cloak's cape and mantle, snowshoes, and the two caps' brim
+    // and peak over a tunic's belt and boots' toes.
+    let set = |blocks: &[primitive_shared::types::BlockId]| {
+        let mut outfit = primitive_shared::protocol::Outfit::BARE;
+        for &block in blocks {
+            outfit.worn[primitive_shared::equipment::slot_of(block).expect("worn").index()] = block;
+        }
+        outfit
+    };
+    use primitive_shared::types as t;
+    let furred = set(&[t::BLOCK_FUR_HOOD, t::BLOCK_FUR_CLOAK, t::BLOCK_SNOWSHOES, BLOCK_RUCKSACK]);
+    let capped = set(&[t::BLOCK_WOOL_CAP, t::BLOCK_LEATHER_TUNIC, t::BLOCK_LEATHER_BOOTS]);
+    let peaked = set(&[t::BLOCK_LEATHER_CAP]);
     let mut found = Vec::new();
     for skin in 0..SKINS as u8 {
-        for (what, outfit) in [("bare", primitive_shared::protocol::Outfit::BARE), ("dressed", dressed)] {
+        let outfits = [
+            ("bare", primitive_shared::protocol::Outfit::BARE),
+            ("dressed", dressed),
+            ("furred", furred),
+            ("capped", capped),
+            ("peaked", peaked),
+        ];
+        for (what, outfit) in outfits {
             let pose = Pose { skin, outfit, ..Pose::default() };
             let (mut vertices, mut indices) = (Vec::new(), Vec::new());
             append(&pose, Vec3::ZERO, [1.0; 3], &mut vertices, &mut indices);
