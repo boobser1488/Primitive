@@ -1798,7 +1798,13 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // is on and bare), a scored line under the subtitle, and the
     // whole stack a tenth lower (`build_main`). The world form is on
     // its four-column grid as well.
-    ("main", 588, 12933342615801589795, 15218127674337653275),
+    // **Charcoal** (`ui::style`, "Charcoal"): every colour moved and
+    // every screen with a surface on it lost vertices -- a panel is a
+    // fill and a hairline, not a picture with a shadow and a plaque --
+    // and the main and pause menus most of all, their entries being
+    // words now (`Painter::menu_item`). The confirm and failure screens
+    // moved in shape alone: their long lines are fitted to the glass.
+    ("main", 438, 7576938868210280649, 14429073712726128395),
     // Five rows since the extensions screen got a way in, and a
     // key to the gauges under the title since a player asked what
     // the bar under the temperature was. See `Menu::gauge_legend`.
@@ -1819,7 +1825,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and one row fewer: health left the HUD for the body page, so
     // the key to the HUD's meters no longer names it -- a mark and a
     // line of text, 108 vertices, and every row under it one up.
-    ("paused", 1044, 4294346537447839397, 11600326404854384631),
+    ("paused", 936, 13480894644324988789, 12656758018274221075),
     // Shape only: the three buttons and BACK stand on columns cut from
     // the panel (see `columns`) instead of widths of their own.
     // 744 since the list grew up: RENAME and COPY fill the two
@@ -1828,7 +1834,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // a seed and an age, the panel is as tall as the worlds in it
     // (rule 2 in `widgets`) with the title following it down, and an
     // unchosen world's name is written in the bright ink.
-    ("worlds", 756, 1473661424258765767, 3363791416315845047),
+    ("worlds", 756, 10181480104278499211, 2300683330494526339),
     // Two placeholders where there were none, and the seed row no
     // longer writing its fallback into the field as if it were a
     // value: the vertex count is the writing that is now there and
@@ -1868,21 +1874,21 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // the same terms: the type's stepper a half row, a heading and a
     // stepper of the meadow the other half. 2154: one stepper and one
     // label more.
-    ("world_form", 2166, 13920453133004747854, 13416475987971631867),
+    ("world_form", 2160, 1353085010505342136, 18186234738319154011),
     // The rename form: the new-world form with four rows taken out,
     // laid out by the same `FormRows` so its box dodges a phone's
     // keyboard the same way. New, so there is nothing for it to
     // have moved from.
     // A second row, the world's commands switch, under its name.
-    ("rename_world", 954, 14093508145548327383, 13928334631924751055),
+    ("rename_world", 948, 4550339480449510385, 9525120471350829139),
     // Shape only, as the world list.
-    ("servers", 738, 13638326419784999833, 17863409115654337687),
+    ("servers", 738, 919618228459215473, 9974297361123288511),
     // Shape only: SAVE and CANCEL on the panel's two halves.
     // A third row, on purpose: the server's own password, drawn as
     // stars (see `Menu::build_form`). The panel grew downwards by one
     // pitch and the title went up to make room; nothing else on the
     // screen changed shape.
-    ("server_form", 1242, 4858154549846059949, 2652062729659451931),
+    ("server_form", 1236, 4441512105809491839, 5119391903375317667),
     // Twenty rows since the detail-distance row was added (see
     // `Setting::LodDistance`), and once again the only thing that
     // moved is the scrollbar thumb: the same vertex count, because
@@ -1986,7 +1992,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // page's ninth: this fingerprint is the GAME page, which the row is
     // not on, so not one number here moved -- checked with
     // `print_goldens` rather than assumed.
-    ("settings", 2664, 14806312623294514615, 11662954782358533087),
+    ("settings", 2406, 17926435092992937298, 940469886203639091),
     // More actions to bind than when this was taken, so more rows.
     // The last of them is GIVE (`keybinds::Action::Give`), which is
     // ninety more vertices -- a row's well, its word and its key --
@@ -2016,18 +2022,18 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // Both at once, LOOK AROUND and the two chat keys: twenty-two rows.
     // One row fewer in its places: TOGGLE FOG went with the fog's
     // setting, and every row under it moved up one.
-    ("controls", 1896, 10846556201503252726, 11296019030479420567),
+    ("controls", 1632, 3347201187940908486, 15984056780534877983),
     // Shape only: BACK is the middle third of the panel (`columns`).
-    ("credits", 660, 3385402333968588846, 7543978781549654019),
+    ("credits", 660, 1808430595365930062, 16255265559034321479),
     // Shape only, as the credits.
-    ("extensions", 390, 9145161898473946535, 4591711904026349011),
+    ("extensions", 390, 10203330458609478095, 14918069143344326627),
     // Colour only, here and on `failed`: `widgets::ink::danger()` is a
     // coral now, because the old red measured 1.7:1 on a menu panel.
-    ("confirm", 450, 9184632828895522294, 13988300594944725275),
+    ("confirm", 450, 17398714966029022206, 17677132869537127563),
     // ...and a tip under CANCEL (`ui::tips`), the load's one line of
     // advice.
-    ("connecting", 1926, 17927761691726161092, 8143976040652389531),
-    ("failed", 324, 4127804580090476399, 11168383270111985135),
+    ("connecting", 1926, 7798673706057226456, 1490726505957621763),
+    ("failed", 324, 9698528845100018023, 11497816310893826663),
     ];
 
     for (name, screen) in golden_screens() {
