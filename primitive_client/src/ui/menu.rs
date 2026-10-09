@@ -328,45 +328,11 @@ pub enum Screen {
     Orbit,
 }
 
-/// Two buttons side by side, brought back onto the glass.
-///
-/// `split` is how far each sits from the middle and `width` how wide it
-/// is, both at the size that was asked for. At the top of the
-/// interface-size range that pair is wider than a 4:3 window -- so both
-/// are scaled by whatever it takes to fit, together, which keeps the
-/// gap between them proportional instead of squeezing one of them into
-/// the other.
-fn side_by_side(layout: widgets::Layout, split: f32, width: f32) -> (f32, f32) {
-    let reach = split + width / 2.0;
-    let room = layout.edge();
-    if reach <= room || reach <= 0.0 {
-        return (split, width);
-    }
-    let shrink = room / reach;
-    (split * shrink, width * shrink)
-}
-
-/// Air between two buttons standing side by side under a panel: the four
-/// hundredths the settings screen has always left between CONTROLS and DONE.
-const BUTTON_GAP: f32 = 0.04;
-
-/// Columns `from..=to` of a row of `count` equal buttons laid across
-/// `span`, with `gap` between neighbours.
-///
-/// **Why the buttons under a panel are cut from the panel.** Each screen
-/// sized its own: three thirds of the width with a tenth taken off, four
-/// quarters with a twenty-fifth, and a BACK half a unit wide under both.
-/// No two screens agreed and nothing lined up with anything -- the world
-/// list's row stopped five hundredths inside the panel's edges, the server
-/// list's two, and BACK lined up with neither. Laid out of the panel's own
-/// width the row's outer edges *are* the panel's, and a button alone on the
-/// next row is one or two of the same columns, so the eye runs straight
-/// down the screen along one set of lines.
-///
-/// Rejected: one button width for every screen. It is the obvious
-/// consistency and it is wrong both ways -- four of the forms' buttons are
-/// wider than a desktop panel, and one of the lists' is a sliver under a
-/// phone's panel twice as wide.
+/// Columns `from..=to` of a row of `count` equal parts laid across
+/// `span`, with `gap` between neighbours: how a form row is shared by two
+/// controls, or by a field and its RANDOM button, so the parts' outer
+/// edges are the row's. The buttons under a screen are not cut this way
+/// any more -- they stand on the frame's bar (`Frame`).
 fn columns(span: (f32, f32), count: usize, gap: f32, from: usize, to: usize) -> (f32, f32) {
     let count = count.max(1) as f32;
     let width = ((span.1 - span.0) - gap * (count - 1.0)) / count;
@@ -374,6 +340,180 @@ fn columns(span: (f32, f32), count: usize, gap: f32, from: usize, to: usize) -> 
         span.0 + from as f32 * (width + gap),
         span.0 + to as f32 * (width + gap) + width,
     )
+}
+
+// ---- the frame every full-screen menu is laid into ----
+//
+// **The owner's three rules, as one piece of arithmetic.** "Sizes from
+// three or four fixed values: one button height in the whole game, the
+// buttons of one column the same width, gaps a multiple of one step";
+// "the screen's title always in one place"; "the actions -- Create,
+// Cancel, Back -- always at the bottom right, in one order". Every menu
+// screen used to lay itself out from a title height of its own (0.42 on
+// the delete question, 0.62 on a failed connection, 0.74 on a form, 0.86
+// on the server list) with its buttons under its panel in columns cut
+// from that panel, a BACK on a row of its own in the middle of one, a
+// DONE centred under another. Each was reasonable alone; screen to screen
+// nothing was where it had been, which is what "тупое расположение" was
+// about.
+//
+// [`Frame`] is the answer: the title's capitals at [`TITLE_TOP`], the
+// action bar on [`BAR_FLOOR`] with its buttons right-aligned in the order
+// given -- the action the screen is for first, the way out last, in the
+// corner -- every one of them [`button_height`] tall and as wide as the
+// widest word on that bar, the help line or the notice on the same row at
+// the left, and the body between the two, everything aligned to the
+// frame's two edges. Gaps are [`STEP`]s.
+//
+// Rejected:
+//
+// * **A frame per screen kind** (forms, lists, dialogs). Three frames is
+//   three places for the title and three corners for BACK, which is the
+//   complaint again in a tidier file.
+// * **The actions centred under the panel**, which is what the forms did.
+//   Centred is where one button looks right; with two it is a pair whose
+//   order a player has to read, and with six (the world list) it was two
+//   rows of three with BACK in the middle of the lower one.
+// * **One button width for the whole game.** A word that fits a desktop's
+//   bar is wider than a phone's finger-wide button; the rule kept is one
+//   width *per bar*, which is what the eye compares.
+
+/// One step: every gap and pad of a menu screen is a whole number of
+/// these, grown with the interface (`Layout::at`).
+const STEP: f32 = 0.02;
+
+/// Where every screen's name stands -- the top of its capitals -- on
+/// every screen, at every size. Not grown: a title is read once and
+/// never pressed, and the band under it is what the size setting is for.
+const TITLE_TOP: f32 = 0.92;
+
+/// The floor of the action bar: three steps' air under it at the bottom
+/// of the glass. On a phone a form's bar is under the keyboard while it
+/// is up, as the buttons under a form always were: the keyboard goes
+/// down with BACK, and a form whose six rows have to stand over the
+/// keys has no room left for a bar beside them.
+const BAR_FLOOR: f32 = -0.94;
+
+/// The one height every menu button has: a tenth of the glass at a
+/// desktop's size, grown with the setting up to a fifth of it, never
+/// under a finger.
+///
+/// **Capped, because the bar and the title are what a screen cannot give
+/// up.** At size four an uncapped button was two fifths of the glass, the
+/// bar and its help line took most of a phone, and the settings' rows
+/// were squeezed into what was left until their buttons were under a
+/// finger. A fifth of the glass is already a button a thumb cannot miss.
+fn button_height(layout: widgets::Layout) -> f32 {
+    layout.at(0.10).min(0.20).max(layout.finger())
+}
+
+/// One [`STEP`] at this layout's size, grown with the setting up to twice
+/// its desktop size -- for the frame's own gaps, for `button_height`'s
+/// reason.
+fn step(layout: widgets::Layout) -> f32 {
+    layout.at(STEP).min(STEP * 2.0)
+}
+
+/// A menu screen's frame: its column, its body and its action bar. See
+/// the notes above.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    layout: widgets::Layout,
+    /// The band between the title and the action bar, as wide as the
+    /// screen's column. A screen lays its panel out in here.
+    body: Rect,
+    /// The bar's bottom row: the help line at its left, the buttons at
+    /// its right.
+    bar: Rect,
+    /// How wide every button on the bar is, and how many stand on a row.
+    button_width: f32,
+    per_row: usize,
+    /// How many buttons the bar carries.
+    count: usize,
+    /// Whether the help line has a row of its own over the bar, because
+    /// the buttons left it too little room beside them.
+    help_above: bool,
+    /// Whether the screen's name is drawn. Always, but on a phone's forms:
+    /// there the fields are packed against the top of the glass, over the
+    /// keyboard, and the title gives its band to them.
+    titled: bool,
+}
+
+impl Frame {
+    /// The frame for a screen whose column is `half_width` each side of
+    /// the middle, carrying `actions` (their labels, in bar order) and a
+    /// help line `help` (empty for none). `typed` is a screen with fields
+    /// a phone's keyboard comes up for (see `titled`).
+    fn of(layout: widgets::Layout, half_width: f32, actions: &[&str], help: &str, typed: bool) -> Self {
+        let half = half_width.min(layout.edge());
+        let gap = step(layout);
+        let span = half * 2.0;
+        let count = actions.len();
+        // The one button height, unless the bar would need more than a third
+        // of the glass for it -- six actions at size four on a 4:3 window
+        // came to six rows and ran off the top. Then the buttons are made
+        // shorter, never under a finger, and narrower with their words.
+        let mut height = button_height(layout);
+        let (mut button_width, mut per_row, mut rows) = (span, 1, count.max(1));
+        for _ in 0..12 {
+            let widest = actions.iter().map(|label| widgets::button_width_for(label, height)).fold(layout.at(0.36), f32::max);
+            button_width = widest.min(span);
+            per_row = (((span + gap) / (button_width + gap)).floor() as usize).max(1);
+            rows = count.div_ceil(per_row).max(1);
+            // Rows filled evenly: six on two rows is three and three, not
+            // five and PLAY alone over them.
+            per_row = count.div_ceil(rows).max(1);
+            if rows as f32 * (height + gap) <= 0.66 || height <= layout.finger() {
+                break;
+            }
+            height = (height * 0.85).max(layout.finger());
+        }
+        let bar = Rect::new(-half, BAR_FLOOR, half, BAR_FLOOR + height);
+        // The help line beside the bottom row if it fits there at the
+        // quiet size, over the bar if not.
+        let in_bottom_row = count - (rows - 1) * per_row;
+        let buttons = in_bottom_row as f32 * (button_width + gap);
+        let room = span - buttons - gap;
+        let help_above = !help.is_empty() && widgets::measure(help, layout.at(widgets::size::note())) > room;
+        let mut bar_top = bar.y1 + (rows - 1) as f32 * (height + gap);
+        if help_above {
+            bar_top += widgets::line_height(layout.at(widgets::size::note())) + gap;
+        }
+        let titled = !(typed && layout.keyboard_top().is_some());
+        let body_top = if titled {
+            TITLE_TOP - widgets::cell_height(crate::ui::style::size(crate::ui::style::Text::Display)) - step(layout) * 2.0
+        } else {
+            TITLE_TOP
+        };
+        let body = Rect::new(-half, bar_top + step(layout) * 2.0, half, body_top);
+        Self { layout, body, bar, button_width, per_row, count, help_above, titled }
+    }
+
+    /// Where the `index`th action of the bar is: right-aligned, the last
+    /// in the bottom-right corner, rows filling upward.
+    fn action(&self, index: usize) -> Rect {
+        let height = self.bar.height();
+        let gap = step(self.layout);
+        let from_end = self.count - 1 - index;
+        let (row, column_from_right) = (from_end / self.per_row, from_end % self.per_row);
+        let x1 = self.bar.x1 - column_from_right as f32 * (self.button_width + gap);
+        let y0 = self.bar.y0 + row as f32 * (height + gap);
+        Rect::new(x1 - self.button_width, y0, x1, y0 + height)
+    }
+
+    /// The room the help line or a notice has: left of the bottom row's
+    /// buttons, or a row of its own over the bar.
+    fn help_room(&self) -> Rect {
+        let gap = step(self.layout);
+        if self.help_above {
+            let rows = self.count.div_ceil(self.per_row).max(1);
+            let y0 = self.bar.y1 + (rows - 1) as f32 * (self.bar.height() + gap) + gap;
+            let line = widgets::line_height(self.layout.at(widgets::size::note()));
+            return Rect::new(self.bar.x0, y0, self.bar.x1, y0 + line);
+        }
+        let leftmost = if self.count == 0 { self.bar.x1 + gap } else { self.action(self.count.saturating_sub(self.per_row.min(self.count))).x0 };
+        Rect::new(self.bar.x0, self.bar.y0, leftmost - gap, self.bar.y1)
+    }
 }
 
 /// Where a form's rows go and how big they are.
@@ -417,34 +557,34 @@ struct FormRows {
 }
 
 impl FormRows {
-    /// Lays `count` rows out for this screen.
-    ///
-    /// `desktop` is the arrangement that has to come out unchanged on a
-    /// desktop: the panel top, the pitch, and the air above and below.
-    fn plan(layout: widgets::Layout, count: usize, desktop: (f32, f32, f32, f32)) -> Self {
-        let (top, pitch, head, tail) = desktop;
-        if let Some(_keyboard) = layout.keyboard_top() {
-            // Packed against the top of the glass and onto one line
-            // each, so that even the last of them clears the keyboard.
-            let field = layout.at(0.11).max(layout.finger());
-            let pitch = field + layout.at(0.02);
+    /// The same rows, laid into a screen's [`Frame`]: the panel's top is
+    /// the top of the frame's body, and the rows are squeezed (never
+    /// grown past what was asked) to the body less one line for the
+    /// explanation under the panel (`Menu::explain_under`).
+    fn in_frame(layout: widgets::Layout, count: usize, frame: &Frame, (pitch, head, tail): (f32, f32, f32)) -> Self {
+        let explanation = widgets::line_height(layout.at(widgets::size::note())) + layout.at(STEP);
+        if layout.keyboard_top().is_some() {
+            // Labels beside the fields, one line a row, a finger tall --
+            // and at a large size squeezed to the body, so the last row
+            // does not run down into the bar.
+            let stack = (0.11 + STEP) * count as f32 + STEP * 3.0;
+            let content = layout.squeezed(frame.body.height() - explanation, stack);
+            let field = content.at(0.11).max(layout.finger());
             return Self {
-                top: 0.86,
-                pitch,
+                top: frame.body.y1,
+                pitch: field + content.at(STEP),
                 field,
                 label_drop: 0.0,
-                head: layout.at(0.03),
-                tail: layout.at(0.03),
-                label_column: layout.at(0.42),
-                label_size: layout.content(),
+                head: content.at(STEP * 1.5),
+                tail: content.at(STEP * 1.5),
+                label_column: content.at(0.42),
+                label_size: content.content(),
             };
         }
-        // The vertical band the stack has, and what it comes to at a
-        // desktop's size -- see `Layout::within`.
-        let stack = head + 0.16 + pitch * (count as f32 - 1.0) + 0.11 + tail + 0.44;
-        let content = layout.within(top + 1.0 - 0.03, stack);
+        let stack = head + 0.16 + pitch * (count as f32 - 1.0) + 0.11 + tail;
+        let content = layout.squeezed(frame.body.height() - explanation, stack);
         Self {
-            top,
+            top: frame.body.y1,
             pitch: content.at(pitch),
             field: content.at(0.11).max(content.finger()),
             label_drop: content.at(0.16),
@@ -554,8 +694,11 @@ impl ListRows {
         // finger that has to hit it -- and its buttons sit inside it by
         // `inset`, so the row has to be a finger *plus* that, or the
         // button comes out a finger short of one.
-        let row_height = layout.at(Self::HEIGHT).max(layout.finger() + inset * 2.0);
         let pad = layout.at(0.03);
+        // Never taller than the panel can hold: at size four a settings
+        // row was taller than the panel under the tabs and was drawn half
+        // out of the bottom of it.
+        let row_height = layout.at(Self::HEIGHT).max(layout.finger() + inset * 2.0).min(panel.height() - pad * 2.0);
         // `n` rows have `n - 1` gaps between them, not `n`: counting a
         // gap after the last row threw away a whole row whenever the
         // arithmetic landed just short, which on the phone's shape it
@@ -4104,60 +4247,40 @@ impl Menu {
         index: usize,
         wrong: bool,
     ) {
-        // The rename form's shape: one box, its buttons under it.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        let rows = FormRows::plan(layout, 1, (0.48, 0.22, 0.08, 0.03));
-        if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, Msg::AskServerPassword), 0.74);
-        }
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(1), half_width, rows.top);
-        p.panel(panel);
-        let pad = layout.at(0.05);
-        let (label_x, label_y, rect) = rows.row(panel, pad, 0);
-        let label = self
-            .servers
-            .servers
-            .get(index)
-            .map(|entry| entry.name.clone())
-            .unwrap_or_default();
-        let heading = format!("{} -- {}", say(ctx, Msg::ServerPassword), label);
-        let room = rect.width();
-        p.text(&widgets::fit(&heading, rows.label_size, room), label_x, label_y, rows.label_size, widgets::ink::faded());
-        let masked = masked(&self.password_input);
-        p.text_field(rect, &masked, "", self.focus == Field::Password, self.caret_visible());
-        self.hot.push((rect, Action::Focus(Field::Password)));
-        self.field_boxes.push((rect, Field::Password));
-
-        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
-        let notice_y = panel.y0 - content.at(0.06);
         let (line, colour) = if wrong {
             (say(ctx, Msg::ServerPasswordWrong), widgets::ink::danger())
         } else {
             (say(ctx, Msg::ServerAsksPassword), widgets::ink::faded())
         };
-        p.text_centred(line, 0.0, notice_y, content.at(0.85), colour);
-
-        let button_height = content.at(0.10).max(content.finger());
-        let button_y = notice_y - content.at(0.09) - button_height / 2.0;
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
         let typed = !self.password_input.is_empty();
-        for (column, (msg, action, enabled)) in [
-            (Msg::EnterOnce, Action::ConnectWithPassword { index, remember: false }, typed),
-            (Msg::EnterAndRemember, Action::ConnectWithPassword { index, remember: true }, typed),
-            (Msg::Back, Action::Back, true),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (x0, x1) = columns(span, 3, column_gap, column, column);
-            self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, msg), action, enabled);
+        let actions = [
+            (say(ctx, Msg::EnterOnce), Action::ConnectWithPassword { index, remember: false }, typed),
+            (say(ctx, Msg::EnterAndRemember), Action::ConnectWithPassword { index, remember: true }, typed),
+            (say(ctx, Msg::Back), Action::Back, true),
+        ];
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), line, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, Msg::AskServerPassword));
         }
+        let rows = FormRows::in_frame(layout, 1, &frame, (0.22, 0.08, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(1), frame.body.x1, rows.top);
+        p.panel(panel);
+        let pad = layout.at(STEP * 2.5);
+        let (label_x, label_y, rect) = rows.row(panel, pad, 0);
+        let label = self.servers.servers.get(index).map(|entry| entry.name.clone()).unwrap_or_default();
+        let heading = format!("{} -- {}", say(ctx, Msg::ServerPassword), label);
+        p.text(&widgets::fit(&heading, rows.label_size, rect.width()), label_x, label_y, rows.label_size, widgets::ink::faded());
+        let masked = masked(&self.password_input);
+        p.text_field(rect, &masked, "", self.focus == Field::Password, self.caret_visible());
+        self.hot.push((rect, Action::Focus(Field::Password)));
+        self.field_boxes.push((rect, Field::Password));
+        // The server's own line in the help line's place, in its colour.
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), line, Some(colour));
     }
 
+    #[allow(clippy::too_many_arguments)] // a screen, its cursor and what the two keys were
     fn build_key_changed(
         &mut self,
         p: &mut Painter,
@@ -4169,40 +4292,34 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        let why = widgets::wrap(say(ctx, Msg::KeyChangedWhy), 56);
-        let stack = 0.30 + widgets::line_height(0.9) * (why.len() + 3) as f32 + 0.12;
-        let content = layout.within(0.40 + 0.70, stack);
-        self.title(p, say(ctx, Msg::KeyChangedTitle), 0.62);
+        let actions = [
+            (say(ctx, Msg::TrustNewKey), Action::TrustNewKey(index), true),
+            (say(ctx, Msg::Back), Action::Back, true),
+        ];
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), "", false);
+        self.title(p, layout, say(ctx, Msg::KeyChangedTitle));
+        // A warning read top to bottom in the body: the server, why this
+        // matters, and the two keys.
+        let room = frame.body.width();
+        let size = layout.at(0.85);
+        let why = widgets::wrap_to(say(ctx, Msg::KeyChangedWhy), size, room);
+        let step = widgets::line_height(size);
         let label = self.servers.servers.get(index).map(|e| e.name.clone()).unwrap_or_default();
-        p.text_centred(&label, 0.0, 0.40, content.at(1.1), widgets::ink::text());
-        let mut y = 0.26;
-        let step = widgets::line_height(content.at(0.85));
+        let (label, label_size) = widgets::fit_line(&label, layout.at(1.1), room);
+        let mut y = frame.body.y1;
+        p.text_centred(&label, 0.0, y, label_size, widgets::ink::text());
+        y -= widgets::line_height(label_size) + layout.at(STEP);
         for line in &why {
-            p.text_centred(line, 0.0, y, content.at(0.85), widgets::ink::danger());
+            p.text_centred(line, 0.0, y, size, widgets::ink::danger());
             y -= step;
         }
-        y -= step * 0.5;
-        for (msg, print, colour) in [
-            (Msg::KeyWas, remembered, widgets::ink::faded()),
-            (Msg::KeyNow, offered, widgets::ink::text()),
-        ] {
-            p.text_centred(&format!("{}: {print}", say(ctx, msg)), 0.0, y, content.at(0.85), colour);
+        y -= layout.at(STEP);
+        for (msg, print, colour) in [(Msg::KeyWas, remembered, widgets::ink::faded()), (Msg::KeyNow, offered, widgets::ink::text())] {
+            let (line, scale) = widgets::fit_line(&format!("{}: {print}", say(ctx, msg)), size, room);
+            p.text_centred(&line, 0.0, y, scale, colour);
             y -= step;
         }
-        let height = content.at(0.10).max(content.finger());
-        let (split, width) = side_by_side(layout, content.at(0.30), content.at(0.55));
-        let button_y = (y - content.at(0.08) - height / 2.0).min(-0.40);
-        // BACK on the left, where the eye lands first, and the yes on the
-        // right: the default answer to "somebody may be pretending" is no.
-        self.add_button(p, cursor, Rect::centred(-split, button_y, width, height), say(ctx, Msg::Back), Action::Back, true);
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(split, button_y, width, height),
-            say(ctx, Msg::TrustNewKey),
-            Action::TrustNewKey(index),
-            true,
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
     }
 
     // --- layout ---
@@ -4512,229 +4629,71 @@ impl Menu {
     }
 
     fn build_worlds(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
-        // A list, so it gets the treatment the settings list got: rows
-        // as tall as the finger that has to hit them, and *fewer of
-        // them* when there is no room -- never the same number squeezed.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-
-        // Built from the bottom of the glass upward, because that is
-        // where the furniture under the list is pinned; the panel takes
-        // what is left between it and the title.
-        let help_top = -0.83;
-        let button_height = layout.at(0.10).max(layout.finger());
-        let back_y0 = help_top + layout.at(0.08);
-        let row_y0 = back_y0 + button_height + layout.at(0.08);
-        let notice_y = row_y0 + button_height + layout.at(0.11);
-
         let worlds = ctx.worlds.list();
+        let any = !worlds.is_empty();
+        let selected = self.world_selected;
+        // The bar in its one order: what the screen is for, then what can
+        // be done to the chosen world, then the way out in the corner.
+        let actions = [
+            (say(ctx, Msg::Play), Action::PlayWorld(selected), any),
+            (say(ctx, Msg::New), Action::NewWorld, true),
+            (say(ctx, Msg::Rename), Action::RenameWorld(selected), any),
+            (say(ctx, Msg::CopyWorld), Action::CopyWorld(selected), any),
+            (say(ctx, Msg::Delete), Action::AskDeleteWorld(selected), any),
+            (say(ctx, Msg::Back), Action::Back, true),
+        ];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::WorldsHelpWithRename, Msg::WorldsHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(1.4), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, false);
+        self.title(p, layout, say(ctx, Msg::Worlds));
 
-        let half_width = layout.panel_half_width(0.95);
-        let floor = notice_y + layout.at(0.06);
-        // **Rule 2 at the top of `widgets`: a panel is sized to what is
-        // in it, never to the worst case.** This one reached from the
-        // furniture to a fixed 0.66 whatever was in the list, so the
-        // screen a player actually has -- three or four worlds on a
-        // panel with room for eight -- was a slab with a hole in the
-        // bottom two thirds of it.
-        //
-        // **Its floor stays where it always was and its top is what
-        // moves.** The other way round -- top pinned, floor rising --
-        // would pull the whole list up the glass as worlds are added,
-        // so the row a thumb reaches for would be somewhere new every
-        // time one is made. The title follows the top down instead,
-        // which is a word moving rather than a target moving.
-        //
-        // Three rows is the floor: below that the panel is smaller than
-        // the sentence an empty list has to hold, and a list is a place
-        // before it is a list.
-        let pad = layout.at(0.03);
-        let gap = layout.at(0.014);
+        // The list's panel fills the body from the top down, as tall as
+        // the worlds in it (three at least) and no taller than the body.
+        let pad = layout.at(STEP * 1.5);
+        let gap = layout.at(STEP * 0.5);
         let row_height = layout.at(0.11).max(layout.finger());
         let wanted = worlds.len().max(3) as f32;
-        let top = (floor + pad * 2.0 + row_height * wanted + gap * (wanted - 1.0)).min(0.66);
-        let panel = Rect::new(-half_width, floor, half_width, top);
+        let tall = pad * 2.0 + row_height * wanted + gap * (wanted - 1.0);
+        let panel = Rect::new(frame.body.x0, (frame.body.y1 - tall).max(frame.body.y0), frame.body.x1, frame.body.y1);
+        let row_height = row_height.min(panel.height() - pad * 2.0);
         p.panel(panel);
-        // **The title follows the panel down**, and never further up
-        // than the 0.86 it has always been at. A heading pinned to the
-        // top of the glass over a panel that is now as tall as its
-        // contents is a word on its own in an empty half of the screen,
-        // which is the hole rule 2 moved rather than closed.
-        self.title(
-            p,
-            say(ctx, Msg::Worlds),
-            (panel.y1 + layout.at(0.06) + widgets::cell_height(3.0)).min(0.86),
-        );
         if worlds.is_empty() {
-            p.text_centred(
+            let (line, scale) = widgets::fit_line(
                 say(ctx, crate::ui::lang::by_input(Msg::NoWorldsYet, Msg::NoWorldsYetTouch)),
-                panel.centre_x(),
-                // Down from the top by a fixed amount, or by a share of
-                // the panel -- whichever is less. Scaled on its own it
-                // ends up under the last row it is standing in for.
-                panel.y1 - layout.at(0.41).min(panel.height() * 0.43),
                 layout.content(),
-                widgets::ink::faded(),
+                panel.width() - pad * 2.0,
             );
+            let cap = widgets::cap_height(scale);
+            p.text_centred(&line, panel.centre_x(), panel.centre_y() + cap / 2.0, scale, widgets::ink::faded());
         }
 
-        let mut y = panel.y1 - pad - row_height;
-        // `n` rows have `n - 1` gaps between them; counting one after
-        // the last throws away a row that had room for itself.
-        let visible = (((panel.height() - pad * 2.0 + gap + 0.002) / (row_height + gap)) as usize)
-            .max(1);
-        // The panel decides how many rows fit, so the input handler is
-        // told rather than asked: the wheel arrives between frames and
-        // has no panel to measure.
+        let visible = (((panel.height() - pad * 2.0 + gap + 0.002) / (row_height + gap)) as usize).max(1);
         self.world_visible = visible;
-        // Clamped, not re-shown. **The wheel is allowed to scroll the
-        // selection off the screen**, which is the whole difference
-        // between a list you can look around and one that snaps back to
-        // the highlight the instant you let go of the wheel. The
-        // selection is brought back into view when it *moves* (see
-        // `show_world`) and when the screen is opened, and at no other
-        // time.
         self.world_scroll = self.clamp_scroll(self.world_scroll as i32);
         let first = self.world_scroll;
         let now = worlds::unix_now();
-
-        // Room for the scrollbar, taken out of the rows whether or not
-        // there is one to draw: a list that reflows the moment it grows
-        // past the window is a list where every row shifts sideways when
-        // you add a world.
         let gutter = layout.at(0.022);
-
-        // By index, not by iterator: the index *is* the row's identity
-        // -- it goes into `Action::PlayWorld` and is compared against
-        // the selection -- so enumerating a slice would only put it back.
+        let mut y = panel.y1 - pad - row_height;
         #[allow(clippy::needless_range_loop)]
         for index in first..worlds.len().min(first + visible) {
             let world = &worlds[index];
             let rect = Rect::new(panel.x0 + pad, y, panel.x1 - pad - gutter, y + row_height);
-            let selected = index == self.world_selected;
-
-            p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
-            if selected || self.is_hovered(rect, cursor) {
-                p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
-            }
-            // **What the world *is*, not what its file is.** The row
-            // used to be a seed and "3 d ago", which answers neither of
-            // the two questions anybody opens this screen with: which of
-            // these was I last in, and which one is the one I got through
-            // the winter in. See `world_detail`.
+            let chosen = index == self.world_selected;
+            self.list_row(p, cursor, rect, chosen);
             let detail = world_detail(world, now, ctx.settings.language);
-            p.row_labels(
-                rect,
-                layout.at(0.025),
-                &world.name,
-                // **The name is the bright ink whether the row is
-                // chosen or not.** It was the quiet one, so a list of
-                // four worlds was four dim names and four dim detail
-                // lines at the same weight, with nothing to run an eye
-                // down. What the highlight says is already said by the
-                // row's own fill and its amber edge; what the ink has to
-                // say is "this is the name and that is the note".
-                widgets::ink::text(),
-                &detail,
-                widgets::ink::faded(),
-                layout.content(),
-            );
-
-            // Same rule as the server list: click to select, click the
-            // selected row again to play.
-            let action = if selected {
-                Action::PlayWorld(index)
-            } else {
-                Action::SelectWorld(index)
-            };
+            p.row_labels(rect, layout.at(0.025), &world.name, widgets::ink::text(), &detail, widgets::ink::faded(), layout.content());
+            let action = if chosen { Action::PlayWorld(index) } else { Action::SelectWorld(index) };
             self.hot.push((rect, action));
             y -= row_height + gap;
         }
-
-        // The scrollbar: a track down the gutter with a thumb on it as
-        // long a share of the track as the window is of the list.
-        //
-        // Only when there is something to scroll. A full-length thumb
-        // that can never move is not information, it is furniture --
-        // and, worse, it is furniture that says "there is more" to
-        // anybody glancing at it.
         p.scrollbar(
-            Rect::new(
-                panel.x1 - pad - gutter + layout.at(0.006),
-                panel.y0 + pad,
-                panel.x1 - pad,
-                panel.y1 - pad,
-            ),
+            Rect::new(panel.x1 - pad - gutter + layout.at(0.006), panel.y0 + pad, panel.x1 - pad, panel.y1 - pad),
             first,
             visible,
             worlds.len(),
         );
-
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
-            p.text_centred(&text, 0.0, notice_y, layout.at(0.9), colour);
-        }
-
-        let any = !worlds.is_empty();
-        let selected = self.world_selected;
-        // Three across, cut from the panel's own width so the row ends
-        // where the panel does, and BACK under the middle one -- see
-        // `columns`. On a 22:9 screen the panel is twice as wide, and the
-        // buttons are as wide as the room they stand under.
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        // **Six buttons in the two rows that were already there.** The
-        // screen had PLAY, NEW, DELETE and a BACK alone under the middle
-        // column, so a third of the furniture was empty air -- and the
-        // two things a list of saves has always wanted, a new name and a
-        // spare copy, had nowhere to be. RENAME and COPY take the two
-        // columns beside BACK, which stays in the middle where it is
-        // drawn today: nothing moved, two things arrived.
-        //
-        // The five that act on a world are dark until there is one, so
-        // the screen a new install opens on offers exactly the one thing
-        // there is to do.
-        for (row_y, buttons) in [
-            (
-                row_y0,
-                [
-                    (say(ctx, Msg::Play), Action::PlayWorld(selected), any),
-                    (say(ctx, Msg::New), Action::NewWorld, true),
-                    (say(ctx, Msg::Delete), Action::AskDeleteWorld(selected), any),
-                ],
-            ),
-            (
-                back_y0,
-                [
-                    (say(ctx, Msg::Rename), Action::RenameWorld(selected), any),
-                    (say(ctx, Msg::Back), Action::Back, true),
-                    (say(ctx, Msg::CopyWorld), Action::CopyWorld(selected), any),
-                ],
-            ),
-        ] {
-            for (column, (label, action, enabled)) in buttons.into_iter().enumerate() {
-                let (x0, x1) = columns(span, 3, column_gap, column, column);
-                self.add_button(
-                    p,
-                    cursor,
-                    Rect::new(x0, row_y, x1, row_y + button_height),
-                    label,
-                    action,
-                    enabled,
-                );
-            }
-        }
-
-        p.text_centred(
-            say(
-                ctx,
-                crate::ui::lang::by_input(Msg::WorldsHelpWithRename, Msg::WorldsHelpTouch),
-            ),
-            0.0,
-            help_top,
-            0.8,
-            widgets::ink::faded(),
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     /// The rename form: one box, two buttons, and the name that is in it.
@@ -4750,52 +4709,42 @@ impl Menu {
     /// stands where the box of every other one-field form stands, and on
     /// a phone with its keyboard up the panel is moved above it by the
     /// same arithmetic -- the title goes, as it goes there.
+    /// One row of a list a player picks from -- worlds, servers,
+    /// extensions: the row's band, the amber's brown and an amber outline
+    /// on the chosen one, a lighter outline under the pointer. One
+    /// function so the three lists cannot drift into three looks.
+    fn list_row(&self, p: &mut Painter, cursor: Option<(f32, f32)>, rect: Rect, chosen: bool) {
+        p.well(rect, if chosen { p.theme().row_selected } else { p.theme().row });
+        if chosen {
+            p.flat_box(rect, [0.0; 4], widgets::ink::accent());
+        } else if self.is_hovered(rect, cursor) {
+            p.flat_box(rect, [0.0; 4], p.theme().edge_hover);
+        }
+    }
+
     fn build_choose_name(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        let rows = FormRows::plan(layout, 1, (0.48, 0.22, 0.08, 0.03));
-        if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, Msg::WhatAreYouCalled), 0.74);
+        let actions = [(say(ctx, Msg::Done), Action::CommitName, !self.name_input.text().trim().is_empty())];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::NameScreenHelp, Msg::NameScreenHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &[actions[0].0], help, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, Msg::WhatAreYouCalled));
         }
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(1), half_width, rows.top);
+        let rows = FormRows::in_frame(layout, 1, &frame, (0.22, 0.08, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(1), frame.body.x1, rows.top);
         p.panel(panel);
-
-        let pad = layout.at(0.05);
+        let pad = layout.at(STEP * 2.5);
         let (label_x, label_y, rect) = rows.row(panel, pad, 0);
         let (label, size) = rows.label(say(ctx, Msg::Name));
         p.text(&label, label_x, label_y, size, widgets::ink::faded());
         p.text_field(rect, &self.name_input, say(ctx, Msg::UsernamePlaceholder), self.focus == Field::Name, self.caret_visible());
         self.hot.push((rect, Action::Focus(Field::Name)));
         self.field_boxes.push((rect, Field::Name));
-
-        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
-        let notice_y = panel.y0 - content.at(0.06);
-        let (note, note_scale) = widgets::fit_line(say(ctx, Msg::NameScreenNote), content.at(0.8), layout.edge() * 2.0);
-        p.text_centred(&note, 0.0, notice_y, note_scale, widgets::ink::faded());
-
-        // One button, in the middle third of the panel's width: the
-        // middle so the screen is symmetrical about the box above it, a
-        // third so it is a button and not a second panel.
-        let button_height = content.at(0.10).max(content.finger());
-        let button_y = notice_y - content.at(0.09) - button_height / 2.0;
-        let (x0, x1) = columns((panel.x0, panel.x1), 3, layout.at(BUTTON_GAP), 1, 1);
-        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(x0, y0, x1, y1),
-            say(ctx, Msg::Done),
-            Action::CommitName,
-            !self.name_input.text().trim().is_empty(),
-        );
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::NameScreenHelp, Msg::NameScreenHelpTouch)),
-            0.0,
-            button_y - button_height / 2.0 - content.at(0.11),
-            0.8,
-            widgets::ink::faded(),
-        );
+        // Who sees the name, and where it is changed later: under the box
+        // it is about, inside the body.
+        self.explain_under(p, layout, panel, say(ctx, Msg::NameScreenNote));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_rename_world(
@@ -4807,143 +4756,42 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        // **Two rows since a world has a setting that may change after it
-        // is made**: «команды и тестирование» (`World::commands`). This is
-        // the screen a world's own settings were already on -- its name --
-        // so the switch is a row of it rather than a screen of its own.
-        let rows = FormRows::plan(layout, 2, (0.48, 0.22, 0.08, 0.03));
-        if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, Msg::RenameThisWorld), 0.74);
+        let actions = [
+            (say(ctx, Msg::Rename), Action::CommitRename(index), !self.name_input.text().trim().is_empty()),
+            (say(ctx, Msg::Cancel), Action::Cancel, true),
+        ];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::RenameFormHelp, Msg::RenameFormHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, Msg::RenameThisWorld));
         }
-
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(2), half_width, rows.top);
+        let rows = FormRows::in_frame(layout, 2, &frame, (0.22, 0.08, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(2), frame.body.x1, rows.top);
         p.panel(panel);
-
-        let pad = layout.at(0.05);
+        let pad = layout.at(STEP * 2.5);
         let (label_x, label_y, rect) = rows.row(panel, pad, 0);
         let (label, size) = rows.label(say(ctx, Msg::Name));
         p.text(&label, label_x, label_y, size, widgets::ink::faded());
-        p.text_field(
-            rect,
-            &self.name_input,
-            say(ctx, Msg::WorldNamePlaceholder),
-            self.focus == Field::Name,
-            self.caret_visible(),
-        );
+        p.text_field(rect, &self.name_input, say(ctx, Msg::WorldNamePlaceholder), self.focus == Field::Name, self.caret_visible());
         self.hot.push((rect, Action::Focus(Field::Name)));
         self.field_boxes.push((rect, Field::Name));
-
         let (label_x, label_y, rect) = rows.row(panel, pad, 1);
         let (label, size) = rows.label(say(ctx, Msg::CommandsAndTesting));
         p.text(&label, label_x, label_y, size, widgets::ink::faded());
         let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
         self.add_button(p, cursor, rect, value, Action::ToggleCommands, true);
-
-        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
-        let notice_y = panel.y0 - content.at(0.06);
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
-            p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
-        } else {
-            // **The folder is not moving, and saying so is the point.**
-            // A player renaming a save is asking "will this lose it"; the
-            // honest answer is a sentence, and it is the same sentence
-            // `Worlds::rename` explains itself with. Once the switch has
-            // been touched, the line says what it does instead.
-            p.text_centred(
-                say(ctx, if self.explaining == FormRow::Commands { commands_help(self.world_commands) } else { Msg::NameHelp }),
-                0.0,
-                notice_y,
-                content.at(0.8),
-                widgets::ink::faded(),
-            );
-        }
-
-        let button_height = content.at(0.10).max(content.finger());
-        let button_y = notice_y - content.at(0.09) - button_height / 2.0;
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
-        let (x0, x1) = columns(span, 2, column_gap, 0, 0);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(x0, y0, x1, y1),
-            say(ctx, Msg::Rename),
-            Action::CommitRename(index),
-            !self.name_input.text().trim().is_empty(),
-        );
-        let (x0, x1) = columns(span, 2, column_gap, 1, 1);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Cancel), Action::Cancel, true);
-
-        // **Not the new-world form's line**, which names a key this
-        // screen has not got: there is one box here, so "tab switches
-        // field" is an instruction to press a key that does nothing.
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::RenameFormHelp, Msg::RenameFormHelpTouch)),
-            0.0,
-            button_y - button_height / 2.0 - content.at(0.11),
-            0.8,
-            widgets::ink::faded(),
-        );
+        // What the row being worked on does, under the panel -- or the
+        // notice, which takes the help line's place on the bar.
+        let explained = if self.explaining == FormRow::Commands { commands_help(self.world_commands) } else { Msg::NameHelp };
+        self.explain_under(p, layout, panel, say(ctx, explained));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_world_form(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
-        // **The screen standing between a phone and playing at all**,
-        // drawn for a desktop at 40% of the width of a 22:9 screen with
-        // empty margins all round it.
-        //
-        // Sideways it has room to spare, so the panel takes the width
-        // and the fields get long -- which is what a field being typed
-        // into wants anyway. Downwards it has almost none, and what
-        // gives there is the *arrangement*: see `FormRows`.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        // The title goes where the rows need the room. It is decoration:
-        // a player who has just pressed NEW knows what screen this is.
-        // Four rows since the world is laid somewhere on the planet: the
-        // zone is a choice nobody can make later (`worldgen::Zone`), so it
-        // is on the form rather than in a settings file.
-        //
-        // **A tighter pitch since that fourth row, and it is a fix.** The
-        // arrangement was drawn for three rows -- a panel top of 0.44, a
-        // row every 0.28 and 0.13 of air over the first -- and CLIMATE was
-        // added under it at the same pitch. The panel grew down by a whole
-        // row, CREATE and CANCEL ended on the bottom edge of the glass,
-        // and the line under them saying what the keys do was drawn off
-        // it altogether. 0.22 keeps each label as close to its own box
-        // as it was and closes the gap to the *next* label instead, which
-        // is the gap that was only ever air; the panel starts a little
-        // higher, under a title moved up to match.
-        //
-        // **Five rows since the country's size came onto it.** That was a
-        // constant in `Worlds::create_in` -- every world was the newest
-        // generator and nobody could ask for the archipelago -- and it is
-        // the one choice here with no better answer, so it is a row.
-        // `FormRows` takes the count, so the pitch closes to hold it and
-        // the panel does not grow off the bottom of a phone; what pays
-        // for the fifth row is the air between labels, which was only
-        // ever air.
-        //
-        // **Six since the ground moves on its own** (`upheaval::Frequency`):
-        // a setting of the world, so a row of the form that makes one -- the
-        // same stepper, the same pitch closing to hold it.
-        //
-        // **And the sixth closed the pitch by hand**, because `FormRows`
-        // only ever grows the content and never shrinks it below a
-        // desktop's size: at 0.22 the sixth row put CREATE and CANCEL off
-        // the bottom of every screen. Two hundredths off the pitch, three
-        // off the air over the first row and the panel lifted by a tenth
-        // (the title still clears it) leave the panel's foot exactly where
-        // five rows had it.
-        // **No zone row where the globe chooses the place.** A planet
-        // world is landed from orbit (`ui::orbit`), on the place the player
-        // points at, so a stepper here saying "where you wake" was a second
-        // answer to the same question, and the one that lost: "в главном
-        // меню есть выбор где проснетесь, хотя игрок выбирает на модели
-        // земли". The test world is not landed from orbit and keeps it, and
-        // so does every scale that is not a planet.
+        // The climate row is gone where the whole planet is generated: the
+        // landing on the globe picks the climate (`Screen::Orbit`).
         let globe_lands = self.world_scale == Scale::Planet && self.world_preset != Preset::Test;
         let shown: Vec<(usize, Msg)> =
             [Msg::Name, Msg::Seed, Msg::WorldType, Msg::Climate, Msg::WorldScale, Msg::GroundMoves]
@@ -4952,56 +4800,31 @@ impl Menu {
                 .filter(|&(index, _)| !(globe_lands && index == 3))
                 .collect();
         let row_count = shown.len();
-        let rows = FormRows::plan(layout, row_count, (0.58, 0.20, 0.05, 0.03));
-        if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, Msg::NewWorld), 0.74);
+        let actions = [(say(ctx, Msg::Create), Action::CreateWorld, true), (say(ctx, Msg::Cancel), Action::Cancel, true)];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::WorldFormHelp, Msg::WorldFormHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, Msg::NewWorld));
         }
-
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(row_count), half_width, rows.top);
+        let rows = FormRows::in_frame(layout, row_count, &frame, (0.20, 0.05, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(row_count), frame.body.x1, rows.top);
         p.panel(panel);
 
-        let pad = layout.at(0.05);
-        // **On a phone the label is beside its box, not over it**
-        // (`FormRows`), and the label column is all the room it has. The
-        // labels were fitted to the *box's* width as if they were still
-        // over it, so «HOW BIG THE WORLD IS», «ZIEMIA SIĘ RUSZA» and the
-        // rest ran out of the column into the stepper -- and the second
-        // half of a shared row wrote its label at the stepper's own left
-        // edge, inside it, under its arrow. Found by
-        // `ui::overflow_tests`, which no screen of this form passed on a
-        // phone in any language.
+        let pad = layout.at(STEP * 2.5);
         let beside = rows.label_column > 0.0;
-        let label_room = rows.label_column - layout.at(0.02);
-        // A label shrunk to its room, and cut short only if shrinking to
-        // the legible floor was not enough.
+        let label_room = rows.label_column - layout.at(STEP);
         let fitted = |text: &str, room: f32| -> (String, f32) {
             let size = widgets::fitted_scale(text, rows.label_size, room, 0.6);
             (widgets::fit(text, size, room), size)
         };
-        // **One grid for the whole form: four columns across a row, with
-        // the gap CREATE and CANCEL stand apart by.** Each row used to cut
-        // itself up with its own numbers -- a half-row split three
-        // hundredths apart, a die sixteen hundredths wide a hundredth off
-        // its box -- so the die buttons were narrower than their own word
-        // («НАУГАД» was squeezed to a note), the seams of the half rows met
-        // nothing, and no edge on the form lined up with another. On four
-        // columns a half row is two of them, the die is the last one, and
-        // on a desktop the seam down the middle of every half row is the
-        // seam between CREATE and CANCEL under the panel: one set of
-        // vertical lines the eye can run down.
-        //
-        // Rejected: a die exactly a finger wide. It fits the word on a
-        // phone and is a sliver beside a box three quarters of a metre
-        // across on a desktop; a column is the size of everything else.
-        let grid_gap = layout.at(BUTTON_GAP);
+        let grid_gap = layout.at(STEP);
         let halves = |rect: Rect| -> (Rect, Rect) {
-            let (a0, a1) = columns((rect.x0, rect.x1), 2, grid_gap, 0, 0);
-            let (b0, b1) = columns((rect.x0, rect.x1), 2, grid_gap, 1, 1);
+            let (a0, a1) = columns((rect.x0, rect.x1), 2, grid_gap * 2.0, 0, 0);
+            let (b0, b1) = columns((rect.x0, rect.x1), 2, grid_gap * 2.0, 1, 1);
             (Rect::new(a0, rect.y0, a1, rect.y1), Rect::new(b0, rect.y0, b1, rect.y1))
         };
-        // The box, and the die at its end: the last of the four columns,
-        // and never narrower than a finger.
+        // A field and its RANDOM button: the button a quarter of the row
+        // and never under a finger, the field the rest.
         let rolled = |rect: Rect| -> (Rect, Rect) {
             let (x0, _) = columns((rect.x0, rect.x1), 4, grid_gap, 3, 3);
             let x0 = x0.min(rect.x1 - layout.finger());
@@ -5009,153 +4832,61 @@ impl Menu {
         };
         for (slot, (index, msg)) in shown.into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, slot);
-            // The ground's row is half a row (see `5` below), so its label
-            // has half the room and is set smaller rather than run into
-            // its neighbour's.
             let room = if beside {
                 label_room
             } else if index == 5 || index == 2 {
-                rect.width() / 2.0 - layout.at(0.03)
+                rect.width() / 2.0 - grid_gap * 2.0
             } else {
-                f32::INFINITY
+                rect.width()
             };
             let (label, size) = fitted(say(ctx, msg), room);
             p.text(&label, label_x, label_y, size, widgets::ink::faded());
-            // The second half of a shared row, split into its own label
-            // and its own control: over it on a desktop, beside it on a
-            // phone, where the half gives up a label column of its own.
+            // The second control of a shared row, with its own name over it
+            // on a desktop, beside it on a phone.
             let second = |half: Rect, words: Msg| -> (Rect, f32) {
                 if beside {
-                    // Two fifths of the half at most: the stepper keeps
-                    // room for two arrows and a word between them, which
-                    // the full label column did not leave it («ГУСТАЯ»
-                    // ran out under its own arrow). **And no wider than
-                    // its word**, now that the word is one word: what the
-                    // label does not need is the stepper's.
-                    let wanted = widgets::ink_width(say(ctx, words), rows.label_size) + layout.at(0.03);
+                    let wanted = widgets::ink_width(say(ctx, words), rows.label_size) + grid_gap * 1.5;
                     let column = rows.label_column.min(half.width() * 0.4).min(wanted);
-                    let control = Rect::new(half.x0 + column, half.y0, half.x1, half.y1);
-                    (control, column - layout.at(0.02))
+                    (Rect::new(half.x0 + column, half.y0, half.x1, half.y1), column - grid_gap)
                 } else {
                     (half, half.width())
                 }
             };
             match index {
                 0 => {
-                    // **A die at the end of the name, the seed's twin**: one
-                    // to three invented place names out of the planet's own
-                    // vocabulary (`placenames::world_name`), and the box
-                    // opens on one already. A blank box that wanted a name
-                    // typed was the one thing between a phone and a new
-                    // world that needed the keyboard up; now it needs a
-                    // finger. Laid out exactly as the seed's button is, so
-                    // the two rows read as one pattern.
                     let (field, button) = rolled(rect);
-                    p.text_field(
-                        field,
-                        &self.name_input,
-                        say(ctx, Msg::WorldNamePlaceholder),
-                        self.focus == Field::Name,
-                        self.caret_visible(),
-                    );
+                    p.text_field(field, &self.name_input, say(ctx, Msg::WorldNamePlaceholder), self.focus == Field::Name, self.caret_visible());
                     self.hot.push((field, Action::Focus(Field::Name)));
                     self.field_boxes.push((field, Field::Name));
                     self.add_button(p, cursor, button, say(ctx, Msg::RollSeed), Action::RollName, true);
                 }
                 1 => {
-                    // **What a blank field will actually do, as a
-                    // placeholder rather than as a value**: roll a seed.
-                    // It used to be the settings' one fixed number, so
-                    // every world nobody typed a seed for was the same
-                    // world ("возможность выбрать случайный сид"). A
-                    // placeholder rather than a number written in, for the
-                    // reason it always was one: a number in the box reads
-                    // as one somebody chose.
-                    //
-                    // **And a button to roll one now**, at the end of the
-                    // box and a finger wide, for the player who wants to
-                    // see the number before the world is made from it --
-                    // or to roll again. The box is what is left, and it is
-                    // the box that hit-tests as the box.
                     let (field, button) = rolled(rect);
-                    p.text_field(
-                        field,
-                        &self.seed_input,
-                        say(ctx, Msg::SeedRandom),
-                        self.focus == Field::Seed,
-                        self.caret_visible(),
-                    );
+                    p.text_field(field, &self.seed_input, say(ctx, Msg::SeedRandom), self.focus == Field::Seed, self.caret_visible());
                     self.hot.push((field, Action::Focus(Field::Seed)));
                     self.field_boxes.push((field, Field::Seed));
                     self.add_button(p, cursor, button, say(ctx, Msg::RollSeed), Action::RollSeed, true);
                 }
                 5 => {
-                    // How often the ground moves on its own: off, rare or
-                    // as in life. A stepper for the zone's reason.
-                    //
-                    // **Half a row, and «команды и тестирование» the other
-                    // half.** A seventh row does not fit: the sixth already
-                    // closed the pitch by hand (above), and `FormRows` never
-                    // shrinks below a desktop's size, so a seventh put CREATE
-                    // off the bottom of the glass. Both are settings of what
-                    // happens in the world rather than of what it is, so they
-                    // share a line; each keeps its own label over its own box.
                     let (ground, commands) = halves(rect);
                     let value = say(ctx, events_label(self.world_events));
                     self.stepper(p, cursor, layout, ground, value, Action::StepEvents(-1), Action::StepEvents(1));
-                    // One word beside the control on a phone, the whole name
-                    // over it on a desktop: the phone's label has a third of
-                    // half a row, where the whole name came out as
-                    // «КОМАНДЫ И Т..» at the smallest size there is.
                     let name = if beside { Msg::CommandsShort } else { Msg::CommandsAndTesting };
                     let (control, room) = second(commands, name);
                     let (heading, size) = fitted(say(ctx, name), room);
                     p.text(&heading, commands.x0, label_y, size, widgets::ink::faded());
-                    let commands = control;
                     let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
-                    self.add_button(p, cursor, commands, value, Action::ToggleCommands, true);
+                    self.add_button(p, cursor, control, value, Action::ToggleCommands, true);
                 }
                 4 => {
-                    // How big the country is: the archipelago the game
-                    // shipped with, or the planet. See `Scale`.
                     let value = say(ctx, scale_label(self.world_scale, self.world_planet));
                     self.stepper(p, cursor, layout, rect, value, Action::StepScale(-1), Action::StepScale(1));
                 }
                 3 => {
-                    // The zone: stepped, on the world type's terms, and
-                    // for its reason -- a latitude typed as a number is a
-                    // world laid on the ice by a typo.
-                    //
-                    // **What this row chooses is where the player wakes up
-                    // on the planet, not which planet they get.** A seed is
-                    // one globe (`worldgen::PLANET_ORIGIN_DEGREES`) and a
-                    // zone is a place on it, so the same seed in two zones
-                    // is two countries of one world rather than two worlds.
-                    // The row is still headed `Msg::Climate`, which says
-                    // the true thing about *living* there and nothing about
-                    // the choice being a place; the wording that would say
-                    // both lives in `ui::lang`, which this change did not
-                    // own. Whoever moves it: the label wants to read "where
-                    // you wake" rather than "climate", and the four help
-                    // lines want the latitude in them, which they already
-                    // have.
                     let value = say(ctx, zone_label(self.world_zone));
                     self.stepper(p, cursor, layout, rect, value, Action::StepZone(-1), Action::StepZone(1));
                 }
                 _ => {
-                    // The world type: a stepped row rather than a text
-                    // field, because it is a choice from a short list
-                    // and typing "tset" should not be able to produce a
-                    // world nobody meant to make.
-                    //
-                    // **Half a row, and «густота травы» the other half**,
-                    // for the ground row's reason: a seventh row puts
-                    // CREATE off the bottom of the glass. Beside the type
-                    // rather than beside the zone or the scale, because the
-                    // zone's row is not there on a landed planet and the
-                    // scale's words are the longest on the form; the type's
-                    // are one short word, and both say what kind of country
-                    // this is rather than where it is.
                     let (kind, grass) = halves(rect);
                     let value = say(ctx, preset_label(self.world_preset));
                     self.stepper(p, cursor, layout, kind, value, Action::StepPreset(-1), Action::StepPreset(1));
@@ -5163,68 +4894,25 @@ impl Menu {
                     let (control, room) = second(grass, name);
                     let (heading, size) = fitted(say(ctx, name), room);
                     p.text(&heading, grass.x0, label_y, size, widgets::ink::faded());
-                    let grass = control;
                     let value = say(ctx, grass_label(self.world_grass));
-                    self.stepper(p, cursor, layout, grass, value, Action::StepGrass(-1), Action::StepGrass(1));
+                    self.stepper(p, cursor, layout, control, value, Action::StepGrass(-1), Action::StepGrass(1));
                 }
             }
         }
 
-        // Under the panel, and following it down rather than pinned to
-        // the bottom of the glass: on a screen with no vertical room the
-        // panel is what moves, and furniture measured from the edge ends
-        // up underneath it.
-        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
-        let notice_y = panel.y0 - content.at(0.06);
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
-            p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
-        } else {
-            // What the chosen type *is*, under the row that chose it:
-            // "TEST" means nothing until something says the world is a
-            // flat field with one of everything already built on it.
-            let help = match self.explaining {
-                FormRow::Name => Msg::NameHelp,
-                FormRow::Seed => Msg::SeedHelp,
-                FormRow::Preset => preset_help(self.world_preset),
-                FormRow::Zone => zone_help(self.world_zone),
-                FormRow::Scale => scale_help(self.world_scale, self.world_planet),
-                FormRow::Events => events_help(self.world_events),
-                FormRow::Grass => Msg::GrassDensityHelp,
-                FormRow::Commands => commands_help(self.world_commands),
-            };
-            p.text_centred(
-                say(ctx, help),
-                0.0,
-                notice_y,
-                content.at(0.8),
-                widgets::ink::faded(),
-            );
-        }
-
-        let button_height = content.at(0.10).max(content.finger());
-        let button_y = notice_y - content.at(0.09) - button_height / 2.0;
-        // The two halves of the panel over them, so the pair ends where the
-        // panel does, as the rows under the lists do. See `columns`.
-        //
-        // Tried first and dropped: the middle two quarters. It kept the pair
-        // the width it had always been, and under a panel twice as wide as
-        // the two of them it read as the same small afterthought it was.
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
-        let (x0, x1) = columns(span, 2, column_gap, 0, 0);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Create), Action::CreateWorld, true);
-        let (x0, x1) = columns(span, 2, column_gap, 1, 1);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Cancel), Action::Cancel, true);
-
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::WorldFormHelp, Msg::WorldFormHelpTouch)),
-            0.0,
-            button_y - button_height / 2.0 - content.at(0.11),
-            0.8,
-            widgets::ink::faded(),
-        );
+        // What the row being worked on does, under the panel.
+        let explained = match self.explaining {
+            FormRow::Name => Msg::NameHelp,
+            FormRow::Seed => Msg::SeedHelp,
+            FormRow::Preset => preset_help(self.world_preset),
+            FormRow::Zone => zone_help(self.world_zone),
+            FormRow::Scale => scale_help(self.world_scale, self.world_planet),
+            FormRow::Events => events_help(self.world_events),
+            FormRow::Grass => Msg::GrassDensityHelp,
+            FormRow::Commands => commands_help(self.world_commands),
+        };
+        self.explain_under(p, layout, panel, say(ctx, explained));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_settings(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -5254,29 +4942,19 @@ impl Menu {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
 
-        // Measured from the edge of the window rather than written down
-        // as `0.90`, which is the top of a screen that is not being
-        // scaled and half a title above the top of one that is.
-        const EDGE: f32 = 1.0;
-        let title_top = EDGE - 0.10;
-        self.title(p, say(ctx, Msg::Settings), title_top);
-        let help_top = -EDGE + 0.10;
-
-        // The two buttons under the panel get pressed, so they get a
-        // finger; everything else down here is only read.
-        let footer_height = layout.at(0.10).max(layout.finger());
-        let footer_y0 = help_top + 0.07;
-        let footer_y1 = footer_y0 + footer_height;
-
-        let half_width = layout.panel_half_width(1.15);
-        // **The strip of pages stands where the panel's top used to be, and
-        // the panel starts under it** -- a tab is a piece of the panel
-        // pulled up, so the two meet with no air between them. What the
-        // strip costs is one row of the window on a desktop (eleven to
-        // ten), which the pages were cut to fit: see `SettingsTab`.
-        let strip_top = title_top - 0.14;
-        let tab_height = layout.at(Self::SETTINGS_TAB_HEIGHT).max(layout.finger());
-        let panel = Rect::new(-half_width, footer_y1 + 0.11, half_width, strip_top - tab_height);
+        // In the frame every screen has (`Frame`): the name at the top, DONE
+        // in the bottom-right corner with the help line at its left, and
+        // the pages and their panel between, the panel's edges the bar's.
+        let help = say(ctx, if layout.is_touch() { Msg::SettingsHelp } else { Msg::SettingsTabsHelp });
+        let actions = [(say(ctx, Msg::Done), Action::Back, true)];
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &[actions[0].0], help, false);
+        self.title(p, layout, say(ctx, Msg::Settings));
+        // **The strip of pages stands at the top of the body, and the panel
+        // starts under it** -- a tab is a piece of the panel pulled up, so
+        // the two meet with no air between them.
+        let strip_top = frame.body.y1;
+        let tab_height = layout.at(Self::SETTINGS_TAB_HEIGHT).min(0.17).max(layout.finger());
+        let panel = Rect::new(frame.body.x0, frame.body.y0, frame.body.x1, strip_top - tab_height);
         p.panel(panel);
         self.settings_tabs(p, cursor, ctx, Rect::new(panel.x0, panel.y1, panel.x1, strip_top));
         let tab = self.settings_tab;
@@ -5348,7 +5026,11 @@ impl Menu {
 
             if setting.is_text() {
                 p.well(row, p.theme().row);
-                p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), widgets::ink::text());
+                // Fitted to what the name field leaves of the row: at size
+                // three on a 4:3 window `NAME` ran into `player`.
+                let room = row.width() - layout.at(0.78).max(controls) - 0.025 - step(layout);
+                let (label, scale) = widgets::fit_line(setting.label_in(ctx.settings), layout.content(), room);
+                p.label_left(row, &label, 0.025, scale, widgets::ink::text());
                 // The name field ends where the buttons on every other
                 // row begin, so the right-hand edge of the screen is one
                 // line rather than two.
@@ -5426,45 +5108,7 @@ impl Menu {
         // only when there is something to scroll.
         p.scrollbar(rows.track(layout, panel), first, visible, count);
 
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
-            p.text_centred(&text, 0.0, panel.y0 - 0.08, 0.9, colour);
-        }
-
-        // **One button under the panel now, centred: DONE.** There were
-        // two -- CONTROLS (or BUTTONS on a phone) beside DONE -- and the
-        // first of them is the CONTROLS page's door now, where a player
-        // looking for the keys looks. Two ways to the one screen is one
-        // of them nobody uses and both of them taking room.
-        //
-        // As wide as one of the pair was. Never wider than the panel above
-        // it, which is what keeps it inside the glass at the top of the
-        // scale: at 4.0 a button at its asked-for width is wider than the
-        // window.
-        let footer_width = layout
-            .at(0.60)
-            .max(layout.finger() * 2.0)
-            .min(half_width * 2.0 - 0.04);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(-footer_width / 2.0, footer_y0, footer_width / 2.0, footer_y1),
-            say(ctx, Msg::Done),
-            Action::Back,
-            true,
-        );
-        // The help line says the pages turn -- on a desktop, where there
-        // are arrow keys to turn them with. A phone's pages are turned by
-        // the tabs under the thumb, and the line it gets is the one it
-        // always had.
-        let help = if layout.is_touch() { Msg::SettingsHelp } else { Msg::SettingsTabsHelp };
-        p.text_centred(
-            say(ctx, help),
-            0.0,
-            help_top,
-            0.8,
-            widgets::ink::faded(),
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     /// How tall a settings tab is on a desktop: a little under a row
@@ -5731,8 +5375,7 @@ impl Menu {
         let touch = self.placed_controls(ctx.settings.ui_scale);
         crate::ui::hud::touch_controls(p, &touch, |_| false, ctx.settings.language);
 
-        const EDGE: f32 = 1.0;
-        self.title(p, say(ctx, Msg::ArrangeControls), EDGE - 0.10);
+        self.title(p, layout, say(ctx, Msg::ArrangeControls));
         // One line, at the top where the controls are not. The bottom
         // corners belong to the thumbs and to the things being moved.
         //
@@ -5741,7 +5384,8 @@ impl Menu {
         // in far enough that the line ran under them and their labels
         // were written across it. The room is the gap the nearest one
         // leaves either side of the middle.
-        let (top, wanted) = (EDGE - 0.24, layout.content() * 0.9);
+        let title_foot = TITLE_TOP - widgets::cell_height(crate::ui::style::size(crate::ui::style::Text::Display));
+        let (top, wanted) = (title_foot - STEP, layout.content() * 0.9);
         let band = (top - widgets::cell_height(wanted), top);
         let mut half_room = layout.edge();
         // The controls are placed in pixels (`hud::touch_controls` says
@@ -5758,26 +5402,29 @@ impl Menu {
         let (line, scale) = widgets::fit_line(say(ctx, Msg::DragToArrange), wanted, half_room * 2.0);
         p.text_centred(&line, 0.0, top, scale, widgets::ink::faded());
 
-        let footer_height = layout.at(0.10).max(layout.finger());
-        let footer_y0 = -EDGE + 0.06;
-        let footer_y1 = footer_y0 + footer_height;
-        let half = layout.panel_half_width(0.42);
+        // RESET and DONE under the hint, in the middle of the top of the
+        // glass: the one place every arrangement leaves free. At the
+        // bottom middle -- where they stood -- the thumbs grow into them
+        // at a large size and BOW/DIG UP was written across DONE. This
+        // screen is the one exception to the bar in the bottom-right
+        // corner (`Frame`), because that corner is a thumb's.
+        let height = button_height(layout);
+        let width = [say(ctx, Msg::ResetControls), say(ctx, Msg::Done)]
+            .iter()
+            .map(|label| widgets::button_width_for(label, height))
+            .fold(layout.at(0.36), f32::max)
+            .min(half_room - layout.at(STEP));
+        let y1 = band.0 - layout.at(STEP * 2.0);
+        let gap = layout.at(STEP) / 2.0;
         self.add_button(
             p,
             self.cursor,
-            Rect::new(-half - 0.02, footer_y0, -0.02, footer_y1),
+            Rect::new(-width - gap, y1 - height, -gap, y1),
             say(ctx, Msg::ResetControls),
             Action::ResetTouchControls,
             true,
         );
-        self.add_button(
-            p,
-            self.cursor,
-            Rect::new(0.02, footer_y0, half + 0.02, footer_y1),
-            say(ctx, Msg::Done),
-            Action::Back,
-            true,
-        );
+        self.add_button(p, self.cursor, Rect::new(gap, y1 - height, width + gap, y1), say(ctx, Msg::Done), Action::Back, true);
     }
 
     fn build_controls(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -5803,17 +5450,16 @@ impl Menu {
 
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        const EDGE: f32 = 1.0;
-        let title_top = EDGE - 0.10;
-        self.title(p, say(ctx, Msg::Controls), title_top);
-        let help_top = -EDGE + 0.10;
-
-        let footer_height = layout.at(0.10).max(layout.finger());
-        let footer_y0 = help_top + 0.07;
-        let footer_y1 = footer_y0 + footer_height;
-
-        let half_width = layout.panel_half_width(1.05);
-        let panel = Rect::new(-half_width, footer_y1 + 0.11, half_width, title_top - 0.14);
+        // The settings screen's twin in the same frame: RESET and DONE in
+        // the bottom-right corner, DONE last.
+        let actions = [
+            (say(ctx, Msg::ResetToDefaults), Action::ResetKeys, true),
+            (say(ctx, Msg::Done), Action::Back, true),
+        ];
+        let help = say(ctx, Msg::ControlsHelp);
+        let frame = Frame::of(layout, layout.panel_half_width(1.05), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, false);
+        self.title(p, layout, say(ctx, Msg::Controls));
+        let panel = frame.body;
         p.panel(panel);
 
         let rows = ListRows::plan(layout, panel);
@@ -5850,7 +5496,11 @@ impl Menu {
             // see.
             let row = rows.row(panel, index);
             p.well(row, p.theme().row);
-            p.label_left(row, action.label(ctx.settings.language), layout.at(0.025), layout.at(0.95), widgets::ink::text());
+            // Fitted to what the key's button leaves of the row: at a large
+            // size `WALK FORWARD` ran under its own key.
+            let room = row.width() - controls - layout.at(0.025) - layout.at(STEP);
+            let (name, scale) = widgets::fit_line(action.label(ctx.settings.language), layout.at(0.95), room);
+            p.label_left(row, &name, layout.at(0.025), scale, widgets::ink::text());
 
             let button = Rect::new(
                 row.x1 - controls,
@@ -5892,112 +5542,41 @@ impl Menu {
         // there is something below the fold.
         p.scrollbar(rows.track(layout, panel), first, visible, count);
 
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
-            p.text_centred(&text, 0.0, panel.y0 - 0.06, 0.85, colour);
-        }
-
-        let footer_half = layout
-            .at(0.60)
-            .max(layout.finger() * 2.0)
-            .min(half_width - 0.02);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(-footer_half - 0.02, footer_y0, -0.02, footer_y1),
-            say(ctx, Msg::ResetToDefaults),
-            Action::ResetKeys,
-            true,
-        );
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(0.02, footer_y0, footer_half + 0.02, footer_y1),
-            say(ctx, Msg::Done),
-            Action::Back,
-            true,
-        );
-        p.text_centred(
-            say(ctx, Msg::ControlsHelp),
-            0.0,
-            help_top,
-            0.75,
-            widgets::ink::faded(),
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_credits(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        // At the main menu's height, which is the screen this one is
-        // opened from.
-        self.title(p, say(ctx, Msg::Credits), 0.62);
-
-        // A fixed number of rows, so unlike the lists this one grows by
-        // however much all of them together can afford.
-        // Air, the rows, the space the version line sits in, and the
-        // button under the panel: what the screen comes to at a
-        // desktop's size, which is what `within` needs.
-        //
-        // **The foot is 0.22, and it was 0.35.** Four credits and a
-        // version number sat in a panel whose lower third was empty, and
-        // an empty third of a panel reads as something that failed to
-        // load. What the foot holds is one line of small print and its
-        // air, and this is that.
-        const FOOT: f32 = 0.22;
-        let stack = 0.05 + 0.115 * CREDITS.len() as f32 + FOOT + 0.18 + 0.105;
-        let panel_top = 0.40;
-        let content = layout.within(panel_top + 1.0 - 0.03, stack);
-
+        let actions = [(say(ctx, Msg::Back), Action::Back, true)];
+        let frame = Frame::of(layout, layout.panel_half_width(1.0), &[actions[0].0], ctx.version, false);
+        self.title(p, layout, say(ctx, Msg::Credits));
+        // A row a credit, squeezed to the body: the role at the left, the
+        // name at the right. The version stands in the help line's place.
+        let stack = 0.05 * 2.0 + 0.115 * CREDITS.len() as f32;
+        let content = layout.squeezed(frame.body.height(), stack);
         let row_height = content.at(0.115);
         let head = content.at(0.05);
-        let foot = content.at(FOOT);
-        let half_width = layout.panel_half_width(1.0);
         let panel = Rect::new(
-            -half_width,
-            panel_top - head - row_height * CREDITS.len() as f32 - foot,
-            half_width,
-            panel_top,
+            frame.body.x0,
+            frame.body.y1 - head * 2.0 - row_height * CREDITS.len() as f32,
+            frame.body.x1,
+            frame.body.y1,
         );
         p.panel(panel);
-
-        // Role on the left, who did it on the right. Two columns rather
-        // than one line each, because the question a credits screen
-        // answers is "who did the art", and a list of names does not
-        // answer it.
         let pad = content.at(0.04);
         let mut y = panel.y1 - head - row_height;
         for (role, who) in CREDITS {
             let row = Rect::new(panel.x0 + pad, y, panel.x1 - pad, y + row_height);
-            p.label_left(row, say(ctx, *role), content.at(0.02), content.at(0.9), widgets::ink::faded());
-            let width = widgets::measure(who, content.at(1.1));
-            p.label_left(
-                Rect::new(row.x1 - width, row.y0, row.x1, row.y1),
-                who,
-                0.0,
-                content.at(1.1),
-                widgets::ink::text(),
-            );
+            let half = row.width() / 2.0 - pad;
+            let (role, role_scale) = widgets::fit_line(say(ctx, *role), content.at(0.9), half);
+            p.label_left(row, &role, 0.0, role_scale, widgets::ink::faded());
+            let (who, who_scale) = widgets::fit_line(who, content.at(1.1), half);
+            let width = widgets::measure(&who, who_scale);
+            p.label_left(Rect::new(row.x1 - width, row.y0, row.x1, row.y1), &who, 0.0, who_scale, widgets::ink::text());
             y -= row_height;
         }
-
-        p.text_centred(ctx.version, 0.0, panel.y0 + content.at(0.09), content.at(0.8), widgets::ink::faded());
-
-        let height = content.at(0.105).max(content.finger());
-        // The middle third of the panel, as under every list. See `columns`.
-        let (x0, x1) = columns((panel.x0, panel.x1), 3, layout.at(BUTTON_GAP), 1, 1);
-        let centre_y = panel.y0 - content.at(0.18);
-        self.add_button(
-            p,
-            cursor,
-            // Centred rather than measured from its top edge: there is
-            // a screen of room under this panel, so a button grown for a
-            // finger can spread both ways without meeting anything.
-            Rect::new(x0, centre_y - height / 2.0, x1, centre_y + height / 2.0),
-            say(ctx, Msg::Back),
-            Action::Back,
-            true,
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), ctx.version, None);
     }
 
     /// What is extending the server, in two panes: the list on the left
@@ -6020,34 +5599,21 @@ impl Menu {
     fn build_extensions(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, Msg::Extensions), 0.86);
-
-        let help_top = -0.83;
-        let button_height = layout.at(0.10).max(layout.finger());
-        let back_y0 = help_top + layout.at(0.08);
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(
-            -half_width,
-            back_y0 + button_height + layout.at(0.08),
-            half_width,
-            0.66,
-        );
+        let actions = [(say(ctx, Msg::Back), Action::Back, true)];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::ExtensionsHelp, Msg::ExtensionsHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &[actions[0].0], help, false);
+        self.title(p, layout, say(ctx, Msg::Extensions));
+        let panel = frame.body;
         p.panel(panel);
 
-        let pad = layout.at(0.03);
-        let gap = layout.at(0.014);
+        let pad = layout.at(STEP * 1.5);
+        let gap = layout.at(STEP * 0.5);
         let items = self.extensions.items().len();
-
-        // The list gets a little under half, because the names in it are
-        // short and the prose beside it is not.
+        // The list on the left and what the chosen one is on the right.
         let list_width = (panel.width() - pad * 3.0) * 0.42;
         let list = Rect::new(panel.x0 + pad, panel.y0 + pad, panel.x0 + pad + list_width, panel.y1 - pad);
         let detail = Rect::new(list.x1 + pad, panel.y0 + pad, panel.x1 - pad, panel.y1 - pad);
-
         if items == 0 {
-            // The empty screen is the ordinary one, so it gets a whole
-            // sentence rather than a dash. Which sentence depends on
-            // something the list itself cannot say -- see `Extensions`.
             let msg = empty_extensions_line(&self.extensions, this_build_loads_mods());
             let scale = layout.content();
             let width = (panel.width() - pad * 2.0).max(0.1);
@@ -6058,82 +5624,35 @@ impl Menu {
                 y -= widgets::line_height(scale);
             }
         } else {
-            let row_height = layout.at(0.10).max(layout.finger());
+            let row_height = layout.at(0.10).max(layout.finger()).min(list.height());
             let gutter = layout.at(0.022);
             let visible = (((list.height() + gap + 0.002) / (row_height + gap)) as usize).max(1);
             self.extension_visible = visible;
             self.extension_scroll = self.clamp_extension_scroll(self.extension_scroll as i32);
             let first = self.extension_scroll;
             let mut y = list.y1 - row_height;
-
             for index in first..items.min(first + visible) {
                 let rect = Rect::new(list.x0, y, list.x1 - gutter, y + row_height);
-                let selected = index == self.extension_selected;
-                let hovered = self.is_hovered(rect, cursor);
-                p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
-                if selected || hovered {
-                    p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
-                }
+                let chosen = index == self.extension_selected;
+                self.list_row(p, cursor, rect, chosen);
                 let item = &self.extensions.items()[index];
                 let name = item.name.clone();
-                // The kind and the version on the quiet line: what a
-                // player scanning the list wants is the names, and
-                // "which loader was this" is the question they ask
-                // second.
                 let second = format!("{} {}", say(ctx, kind_msg(item.kind)), item.version);
-                // The one row that is not running is marked on the row
-                // rather than only in the pane beside it: a list where
-                // the dead entry looks exactly like the live ones is a
-                // list an operator has to click through to read.
-                let live = item.enabled;
-                p.row_labels(
-                    rect,
-                    layout.at(0.025),
-                    &name,
-                    if !live {
-                        widgets::ink::danger()
-                    } else if selected {
-                        widgets::ink::text()
-                    } else {
-                        widgets::ink::faded()
-                    },
-                    second.trim(),
-                    widgets::ink::faded(),
-                    layout.content(),
-                );
+                let ink = if !item.enabled {
+                    widgets::ink::danger()
+                } else if chosen {
+                    widgets::ink::text()
+                } else {
+                    widgets::ink::faded()
+                };
+                p.row_labels(rect, layout.at(0.025), &name, ink, second.trim(), widgets::ink::faded(), layout.content());
                 self.hot.push((rect, Action::SelectExtension(index)));
                 y -= row_height + gap;
             }
-
-            p.scrollbar(
-                Rect::new(list.x1 - gutter + layout.at(0.006), list.y0, list.x1, list.y1),
-                first,
-                visible,
-                items,
-            );
-
+            p.scrollbar(Rect::new(list.x1 - gutter + layout.at(0.006), list.y0, list.x1, list.y1), first, visible, items);
             self.build_extension_detail(p, ctx, detail);
         }
-
-        // The middle third of the panel, the column BACK stands in under
-        // every list in the menu. See `columns`.
-        let (x0, x1) = columns((panel.x0, panel.x1), 3, layout.at(BUTTON_GAP), 1, 1);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(x0, back_y0, x1, back_y0 + button_height),
-            say(ctx, Msg::Back),
-            Action::Back,
-            true,
-        );
-
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::ExtensionsHelp, Msg::ExtensionsHelpTouch)),
-            0.0,
-            help_top,
-            0.8,
-            widgets::ink::faded(),
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     /// Everything the highlighted extension says about itself.
@@ -6268,53 +5787,22 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, question), 0.42);
-        // A question, a warning and two answers: the emptiest screen in
-        // the game, and the one the old single cap held to five percent
-        // because the settings panel could not grow.
-        let content = layout.within(0.24 + 0.60, 0.60);
+        // The answer first and CANCEL in the corner, where it is on every
+        // screen: the safe answer is the one a player's hand already knows.
+        let actions = [(say(ctx, confirm_label), action, true), (say(ctx, Msg::Cancel), Action::Cancel, true)];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::ConfirmHelp, Msg::ConfirmHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, false);
+        self.title(p, layout, say(ctx, question));
+        let room = frame.body.width();
+        let mut y = frame.body.y1;
         if !detail.is_empty() {
-            // Fitted to the glass: it is a world's name, and a name can
-            // be longer than the window is wide (`widgets::fit_line`).
-            let (detail, scale) = widgets::fit_line(detail, content.at(1.2), layout.edge() * 2.0);
-            p.text_centred(&detail, 0.0, 0.18, scale, widgets::ink::text());
+            let (detail, scale) = widgets::fit_line(detail, layout.at(1.2), room);
+            p.text_centred(&detail, 0.0, y, scale, widgets::ink::text());
+            y -= widgets::line_height(scale) + layout.at(STEP);
         }
-        p.text_centred(
-            say(ctx, Msg::CannotBeUndone),
-            0.0,
-            0.02,
-            content.at(0.9),
-            widgets::ink::danger(),
-        );
-
-        let height = content.at(0.10).max(content.finger());
-        let (split, width) = side_by_side(layout, content.at(0.32), content.at(0.56));
-        let button_y = 0.02 - content.at(0.30);
-        // Cancel first and on the left, where the eye lands: the safe
-        // answer should be the easy one to hit.
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(-split, button_y, width, height),
-            say(ctx, Msg::Cancel),
-            Action::Cancel,
-            true,
-        );
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(split, button_y, width, height),
-            say(ctx, confirm_label),
-            action,
-            true,
-        );
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::ConfirmHelp, Msg::ConfirmHelpTouch)),
-            0.0,
-            button_y - height / 2.0 - content.at(0.13),
-            0.8,
-            widgets::ink::faded(),
-        );
+        let (warning, scale) = widgets::fit_line(say(ctx, Msg::CannotBeUndone), layout.at(0.9), room);
+        p.text_centred(&warning, 0.0, y, scale, widgets::ink::danger());
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     /// The backdrop every full-screen menu starts with.
@@ -6523,24 +6011,72 @@ impl Menu {
     /// to a hundredth of a screen more than the legend's own letters, so
     /// the key read as a line squeezed between the title and RESUME
     /// rather than as a caption with room of its own.
-    const PAUSE_TITLE_TOP: f32 = 0.62;
+    /// How tall the band the key to the gauges stands in is, under the
+    /// pause screen's title.
+    const LEGEND_BAND: f32 = 0.12;
 
     /// A menu screen's own name, in the sheet's `display` role.
     ///
     /// **Placed, so the sheet can move it**: the title is the element the
     /// audit found at a different height on every screen, and the one an
     /// owner most wants to nudge without a rebuild.
-    fn title(&self, p: &mut Painter, text: &str, y: f32) {
-        self.title_at(p, text, 0.0, y);
+    fn title(&self, p: &mut Painter, layout: widgets::Layout, text: &str) {
+        self.title_at(p, text, 0.0, TITLE_TOP, layout.edge() * 2.0);
+    }
+
+    /// Draws a frame's action bar, and at its left the notice if there is
+    /// one, else `help` -- in `help_ink` if given, the quiet ink if not.
+    ///
+    /// **One status line, in one place.** A notice ("server added",
+    /// "the address is required") was written under each screen's panel
+    /// at a height of that screen's own, and the help line under its
+    /// buttons; now the two take turns in the one slot every screen has.
+    #[allow(clippy::too_many_arguments)] // a screen, its frame, its actions and its line
+    fn action_bar(
+        &mut self,
+        p: &mut Painter,
+        cursor: Option<(f32, f32)>,
+        ctx: &MenuContext,
+        frame: &Frame,
+        actions: Vec<(&str, Action, bool)>,
+        help: &str,
+        help_ink: Option<[f32; 4]>,
+    ) {
+        for (index, (label, action, enabled)) in actions.into_iter().enumerate() {
+            self.add_button(p, cursor, frame.action(index), label, action, enabled);
+        }
+        let (text, colour) = match self.notice_line(ctx) {
+            Some((text, good)) => (text, if good { widgets::ink::good() } else { widgets::ink::danger() }),
+            None => (help.to_string(), help_ink.unwrap_or_else(widgets::ink::faded)),
+        };
+        let room = frame.help_room();
+        if text.is_empty() || room.width() <= 0.0 {
+            return;
+        }
+        let (line, scale) = widgets::fit_line(&text, frame.layout.at(widgets::size::note()), room.width());
+        p.label_left(room, &line, 0.0, scale, colour);
+    }
+
+    /// One line under a form's panel saying what the row being worked on
+    /// does -- the room `FormRows::in_frame` keeps for it.
+    fn explain_under(&self, p: &mut Painter, layout: widgets::Layout, panel: Rect, text: &str) {
+        let (line, scale) = widgets::fit_line(text, layout.at(widgets::size::note()), panel.width());
+        p.text(&line, panel.x0, panel.y0 - layout.at(STEP), scale, widgets::ink::faded());
     }
 
     /// The same, centred on `x` rather than on the middle of the glass:
     /// the main menu's column stands at the left (`MenuColumn`).
-    fn title_at(&self, p: &mut Painter, text: &str, x: f32, y: f32) {
+    ///
+    /// Fitted to `room` and kept on the glass: the game's name at the size
+    /// it is set at was wider than a 4:3 window's column at a small
+    /// interface size, and stood half off the left edge.
+    fn title_at(&self, p: &mut Painter, text: &str, x: f32, y: f32, room: f32) {
         let scale = crate::ui::style::size(crate::ui::style::Text::Display);
         let (scale, colour) = crate::ui::style::text_of("title", scale, widgets::ink::gold());
+        let scale = widgets::fitted_scale(text, scale, room, 0.4);
         let height = widgets::cell_height(scale);
         let half = widgets::ink_width(text, scale) / 2.0;
+        let x = if half * 2.0 >= room { 0.0 } else { x.clamp(-room / 2.0 + half, room / 2.0 - half) };
         if let Some(at) = crate::ui::style::place("title", Rect::new(x - half, y - height, x + half, y)) {
             p.text_centred(text, at.centre_x(), at.y1, scale, colour);
         }
@@ -6625,7 +6161,7 @@ impl Menu {
         let foot = 0.2525 - DROP - stack - panel_pad;
         let lift = (VERSION_TOP + VERSION_AIR - foot).clamp(0.0, 0.95 - (0.62 - DROP));
         let shift = lift - DROP;
-        self.title_at(p, crate::brand::TITLE, column.centre, 0.62 + shift);
+        self.title_at(p, crate::brand::TITLE, column.centre, 0.62 + shift, layout.edge() * 2.0);
         // Fitted to the column: "мир из блоков" is short, but a column is
         // narrower than the glass the line was written for.
         let subtitle = say(ctx, Msg::Subtitle);
@@ -6681,265 +6217,128 @@ impl Menu {
     }
 
     fn build_servers(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
-        // The world list's twin -- see `build_worlds` for why it is
-        // built from the bottom of the glass upward.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, Msg::Servers), 0.86);
+        let any = !self.servers.servers.is_empty();
+        let selected = self.selected;
+        let actions = [
+            (say(ctx, Msg::Play), Action::Connect(selected), any),
+            (say(ctx, Msg::Add), Action::Add, true),
+            (say(ctx, Msg::Edit), Action::Edit(selected), any),
+            (say(ctx, Msg::Delete), Action::Delete(selected), any),
+            (say(ctx, Msg::Back), Action::Back, true),
+        ];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::ServersHelp, Msg::ServersHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(1.4), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, false);
+        self.title(p, layout, say(ctx, Msg::Servers));
 
-        let help_top = -0.83;
-        let button_height = layout.at(0.10).max(layout.finger());
-        let back_y0 = help_top + layout.at(0.08);
-        let row_y0 = back_y0 + button_height + layout.at(0.08);
-        let notice_y = row_y0 + button_height + layout.at(0.11);
-
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, notice_y + layout.at(0.06), half_width, 0.66);
+        let pad = layout.at(STEP * 1.5);
+        let gap = layout.at(STEP * 0.5);
+        let row_height = layout.at(0.11).max(layout.finger());
+        let wanted = self.servers.servers.len().max(3) as f32;
+        let tall = pad * 2.0 + row_height * wanted + gap * (wanted - 1.0);
+        let panel = Rect::new(frame.body.x0, (frame.body.y1 - tall).max(frame.body.y0), frame.body.x1, frame.body.y1);
+        let row_height = row_height.min(panel.height() - pad * 2.0);
         p.panel(panel);
-
         if self.servers.servers.is_empty() {
-            p.text_centred(
+            let (line, scale) = widgets::fit_line(
                 say(ctx, crate::ui::lang::by_input(Msg::NoServersYet, Msg::NoServersYetTouch)),
-                panel.centre_x(),
-                panel.y1 - layout.at(0.41).min(panel.height() * 0.43),
                 layout.content(),
-                widgets::ink::faded(),
+                panel.width() - pad * 2.0,
             );
+            let cap = widgets::cap_height(scale);
+            p.text_centred(&line, panel.centre_x(), panel.centre_y() + cap / 2.0, scale, widgets::ink::faded());
         }
 
-        let pad = layout.at(0.03);
-        let gap = layout.at(0.014);
-        let row_height = layout.at(0.11).max(layout.finger());
-        let mut y = panel.y1 - pad - row_height;
-        let visible = (((panel.height() - pad * 2.0 + gap + 0.002) / (row_height + gap)) as usize)
-            .max(1);
-        // **Scrolled by an offset, like the world list.** It used to
-        // derive the first visible row from the selection, which meant
-        // the wheel could not move it and a thumb dragged down it did
-        // nothing at all -- the list simply refused to go anywhere until
-        // the selection was walked with the arrow keys, which a phone
-        // has not got.
+        let visible = (((panel.height() - pad * 2.0 + gap + 0.002) / (row_height + gap)) as usize).max(1);
         self.server_visible = visible;
         self.server_scroll = self.clamp_server_scroll(self.server_scroll as i32);
         let first = self.server_scroll;
         let gutter = layout.at(0.022);
-
+        let mut y = panel.y1 - pad - row_height;
         for index in first..self.servers.servers.len().min(first + visible) {
-            let entry = &self.servers.servers[index];
             let rect = Rect::new(panel.x0 + pad, y, panel.x1 - pad - gutter, y + row_height);
-            let selected = index == self.selected;
-            let hovered = self.is_hovered(rect, cursor);
-
-            p.well(rect, if selected { p.theme().row_selected } else { p.theme().row });
-            if selected || hovered {
-                p.border(rect, 0.003, if selected { widgets::ink::accent() } else { p.theme().dark });
-            }
+            let chosen = index == self.selected;
+            self.list_row(p, cursor, rect, chosen);
+            let entry = &self.servers.servers[index];
             p.row_labels(
                 rect,
                 layout.at(0.025),
                 &entry.name,
-                if selected { widgets::ink::text() } else { widgets::ink::faded() },
+                if chosen { widgets::ink::text() } else { widgets::ink::faded() },
                 &entry.address,
                 widgets::ink::faded(),
                 layout.content(),
             );
-
-            // A row both selects and, on the already-selected row,
-            // connects -- so a second click plays.
-            let action = if selected {
-                Action::Connect(index)
-            } else {
-                Action::Select(index)
-            };
+            let action = if chosen { Action::Connect(index) } else { Action::Select(index) };
             self.hot.push((rect, action));
             y -= row_height + gap;
         }
-
         p.scrollbar(
-            Rect::new(
-                panel.x1 - pad - gutter + layout.at(0.006),
-                panel.y0 + pad,
-                panel.x1 - pad,
-                panel.y1 - pad,
-            ),
+            Rect::new(panel.x1 - pad - gutter + layout.at(0.006), panel.y0 + pad, panel.x1 - pad, panel.y1 - pad),
             first,
             visible,
             self.servers.servers.len(),
         );
-
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
-            p.text_centred(&text, 0.0, notice_y, layout.at(0.9), colour);
-        }
-
-        let any = !self.servers.servers.is_empty();
-        let selected = self.selected;
-        // Four across, cut from the panel -- see the world list -- and
-        // BACK under the middle two, which is where the middle of a row of
-        // four is.
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        for (column, label, action, enabled) in [
-            (0, say(ctx, Msg::Play), Action::Connect(selected), any),
-            (1, say(ctx, Msg::Add), Action::Add, true),
-            (2, say(ctx, Msg::Edit), Action::Edit(selected), any),
-            (3, say(ctx, Msg::Delete), Action::Delete(selected), any),
-        ] {
-            let (x0, x1) = columns(span, 4, column_gap, column, column);
-            self.add_button(p, cursor, Rect::new(x0, row_y0, x1, row_y0 + button_height), label, action, enabled);
-        }
-        let (x0, x1) = columns(span, 4, column_gap, 1, 2);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(x0, back_y0, x1, back_y0 + button_height),
-            say(ctx, Msg::Back),
-            Action::Back,
-            true,
-        );
-
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::ServersHelp, Msg::ServersHelpTouch)),
-            0.0,
-            help_top,
-            0.8,
-            widgets::ink::faded(),
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_form(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext, editing: bool) {
-        // The create-world form one row shorter -- see it, and see
-        // `FormRows`, for why the width and the height get different
-        // answers and why a phone gets a different arrangement.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        // Three rows since the server's own password joined the name and
-        // the address: the third box is drawn as stars, and what is typed
-        // into it is kept in the keyring rather than in `servers.toml` --
-        // see `net::trust`.
-        let rows = FormRows::plan(layout, 3, (0.56, 0.32, 0.14, 0.12));
-        if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, if editing { Msg::EditServer } else { Msg::AddServer }), 0.80);
+        let actions = [(say(ctx, Msg::Save), Action::Save, true), (say(ctx, Msg::Cancel), Action::Cancel, true)];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::ServerFormHelp, Msg::ServerFormHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, if editing { Msg::EditServer } else { Msg::AddServer }));
         }
-
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(3), half_width, rows.top);
+        let rows = FormRows::in_frame(layout, 3, &frame, (0.32, 0.14, 0.12));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(3), frame.body.x1, rows.top);
         p.panel(panel);
-
-        let pad = layout.at(0.05);
+        let pad = layout.at(STEP * 2.5);
         let stars = masked(&self.password_input);
         for (index, msg) in [Msg::Name, Msg::Address, Msg::ServerPassword].into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, index);
             let (label, size) = rows.label(say(ctx, msg));
             p.text(&label, label_x, label_y, size, widgets::ink::faded());
-            let (text, field, action, hint) = match index {
-                0 => (
-                    &self.name_input,
-                    Field::Name,
-                    Action::Focus(Field::Name),
-                    Msg::ServerNamePlaceholder,
-                ),
-                1 => (
-                    &self.address_input,
-                    Field::Address,
-                    Action::Focus(Field::Address),
-                    Msg::AddressPlaceholder,
-                ),
-                _ => (
-                    &stars,
-                    Field::Password,
-                    Action::Focus(Field::Password),
-                    Msg::ServerPasswordHint,
-                ),
+            let (text, field, hint) = match index {
+                0 => (&self.name_input, Field::Name, Msg::ServerNamePlaceholder),
+                1 => (&self.address_input, Field::Address, Msg::AddressPlaceholder),
+                _ => (&stars, Field::Password, Msg::ServerPasswordHint),
             };
-            p.text_field(
-                rect,
-                text,
-                say(ctx, hint),
-                self.focus == field,
-                self.caret_visible(),
-            );
-            self.hot.push((rect, action));
+            p.text_field(rect, text, say(ctx, hint), self.focus == field, self.caret_visible());
+            self.hot.push((rect, Action::Focus(field)));
             self.field_boxes.push((rect, field));
         }
-
-        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
-        let notice_y = panel.y0 - content.at(0.08);
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::ink::good() } else { widgets::ink::danger() };
-            p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
-        } else {
-            p.text_centred(
-                say(ctx, Msg::AddressHelp),
-                0.0,
-                notice_y,
-                content.at(0.8),
-                widgets::ink::faded(),
-            );
-        }
-
-        let button_height = content.at(0.10).max(content.finger());
-        let button_y = notice_y - content.at(0.13) - button_height / 2.0;
-        // The two halves of the panel, as on the world form.
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
-        let (x0, x1) = columns(span, 2, column_gap, 0, 0);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Save), Action::Save, true);
-        let (x0, x1) = columns(span, 2, column_gap, 1, 1);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Cancel), Action::Cancel, true);
-
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::ServerFormHelp, Msg::ServerFormHelpTouch)),
-            0.0,
-            button_y - button_height / 2.0 - content.at(0.13),
-            0.8,
-            widgets::ink::faded(),
-        );
+        self.explain_under(p, layout, panel, say(ctx, Msg::AddressHelp));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_connecting(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext, label: &str) {
-        // Three things on an otherwise empty screen, so `within` gives
-        // it very nearly everything it asks for.
         let layout = ctx.layout;
-        let height = layout.at(0.10).max(layout.finger());
         let aspect = layout.aspect();
         let seconds = crate::ui::tips::clock();
         let tip = crate::ui::tips::tip_at(seconds, self.world_selected as u32);
+        let actions = [(say(ctx, Msg::Cancel), Action::Cancel, true)];
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &[actions[0].0], "", false);
         if let Some(orbit) = &self.orbit {
-            // **The planet goes on forming behind the load**: the screen
-            // after the orbit is the same planet, turning, under its own
-            // night and cloud, rather than a cut to a bar. See
-            // `orbit::paint_loading`.
+            // Over the planet being landed on: the globe above, the name
+            // and a tip under it, CANCEL in the corner every screen has it in.
             crate::ui::orbit::paint_space(p, Rect::new(-aspect, -1.0, aspect, 1.0));
             crate::ui::orbit::paint_loading(p, orbit, Rect::new(-aspect, -0.30, aspect, 0.98), orbit.clock);
-            p.text_centred(label, 0.0, -0.32, layout.at(1.0), widgets::ink::text());
-            crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, -0.46, (aspect * 1.6).min(2.4), layout.at(0.85));
-            self.add_button(
-                p,
-                cursor,
-                Rect::centred(0.0, -0.98 + 0.03 + height / 2.0, layout.at(0.6).min(layout.edge() * 2.0), height),
-                say(ctx, Msg::Cancel),
-                Action::Cancel,
-                true,
-            );
+            let (label, scale) = widgets::fit_line(label, layout.at(1.0), frame.body.width());
+            p.text_centred(&label, 0.0, -0.32, scale, widgets::ink::text());
+            crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, -0.46, frame.body.width().min(2.4), layout.at(0.85));
+            self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
             return;
         }
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, Msg::Connecting), 0.42);
-        let content = layout.within(0.20 + 0.70, 0.45);
-        p.text_centred(label, 0.0, 0.16, content.at(1.2), widgets::ink::text());
-        let height = content.at(0.10).max(content.finger());
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(0.0, -0.20, content.at(0.6).min(layout.edge() * 2.0), height),
-            say(ctx, Msg::Cancel),
-            Action::Cancel,
-            true,
-        );
-        // A tip under the button: see `ui::tips`.
-        crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, -0.20 - height / 2.0 - 0.12, (aspect * 1.6).min(2.4), content.at(0.85));
+        self.title(p, layout, say(ctx, Msg::Connecting));
+        let (label, scale) = widgets::fit_line(label, layout.at(1.2), frame.body.width());
+        p.text_centred(&label, 0.0, frame.body.y1, scale, widgets::ink::text());
+        let tip_top = frame.body.y1 - widgets::line_height(scale) - layout.at(STEP * 2.0);
+        crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, tip_top, frame.body.width().min(2.4), layout.at(0.85));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
     }
 
     /// Whether the orbit's mark is somewhere a player can be put down:
@@ -7096,54 +6495,28 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, Msg::CannotConnect), 0.62);
-        // The reason can run to several lines, so what this screen
-        // stacks is not a constant. Measured before anything is drawn,
-        // or a long error grows the text and then finds the buttons
-        // already off the bottom.
-        //
-        // Wrapped to the glass at the size it is drawn, not at a count
-        // of characters (`widgets::wrap_to`); the count is the first
-        // guess, to size the stack, and the second pass is the truth.
-        let room = layout.edge() * 2.0;
-        let lines = widgets::wrap_to(reason, 0.9, room);
-        let stack = 0.18 + widgets::line_height(0.9) * lines.len() as f32 + 0.10;
-        let content = layout.within(0.40 + 0.70, stack);
-        let lines = widgets::wrap_to(reason, content.at(0.9), room);
-
-        let (label, label_scale) = widgets::fit_line(label, content.at(1.2), room);
-        p.text_centred(&label, 0.0, 0.38, label_scale, widgets::ink::text());
-
-        // The reason is shown in full, wrapped. A truncated network
-        // error tells the player nothing about what to fix.
-        let mut y = 0.20;
-        for line in lines {
-            p.text_centred(&line, 0.0, y, content.at(0.9), widgets::ink::danger());
-            y -= widgets::line_height(content.at(0.9));
+        let actions = [(say(ctx, Msg::Retry), Action::Retry, true), (say(ctx, Msg::Back), Action::Back, true)];
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), "", false);
+        self.title(p, layout, say(ctx, Msg::CannotConnect));
+        // The server, and the reason in full, wrapped to the body: a
+        // truncated network error tells the player nothing about what to fix.
+        let room = frame.body.width();
+        let (label, label_scale) = widgets::fit_line(label, layout.at(1.2), room);
+        p.text_centred(&label, 0.0, frame.body.y1, label_scale, widgets::ink::text());
+        let mut y = frame.body.y1 - widgets::line_height(label_scale) - layout.at(STEP);
+        // As big as asked, unless the wrapped reason would run past the
+        // body into the bar: then smaller until it fits.
+        let mut size = layout.at(0.9);
+        let mut lines = widgets::wrap_to(reason, size, room);
+        while size > 0.4 && widgets::line_height(size) * lines.len() as f32 > y - frame.body.y0 {
+            size *= 0.9;
+            lines = widgets::wrap_to(reason, size, room);
         }
-
-        let height = content.at(0.10).max(content.finger());
-        let (split, width) = side_by_side(layout, content.at(0.28), content.at(0.5));
-        // Below whatever the reason came to, rather than at a fixed
-        // -0.36: a five-line error used to be drawn straight through
-        // them.
-        let button_y = (y - content.at(0.10) - height / 2.0).min(-0.36);
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(-split, button_y, width, height),
-            say(ctx, Msg::Retry),
-            Action::Retry,
-            true,
-        );
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(split, button_y, width, height),
-            say(ctx, Msg::Back),
-            Action::Back,
-            true,
-        );
+        for line in lines {
+            p.text_centred(&line, 0.0, y, size, widgets::ink::danger());
+            y -= widgets::line_height(size);
+        }
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
     }
 
     fn build_paused(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -7152,26 +6525,29 @@ impl Menu {
         // pause rather than a disconnect.
         let layout = ctx.layout;
         p.scrim(widgets::SCRIM);
-        self.title(p, say(ctx, Msg::Paused), Self::PAUSE_TITLE_TOP);
-        self.gauge_legend(p, ctx);
+        self.title(p, layout, say(ctx, Msg::Paused));
+        // The key to the gauges in a band of its own under the title, and
+        // the entries on one panel under that, in the frame's steps.
+        let title_foot = TITLE_TOP - widgets::cell_height(crate::ui::style::size(crate::ui::style::Text::Display));
+        let legend = (title_foot - STEP - Self::LEGEND_BAND, title_foot - STEP);
+        self.gauge_legend(p, ctx, legend);
 
-        // Nothing under the column, so it has the rest of the screen --
-        // see `build_main`, which is the same shape with a version line
-        // in the way.
-        const TOP: f32 = 0.2525;
-        const STACK: f32 = 0.105 * 5.0 + 0.03 * 4.0;
-        let content = layout.within(TOP + 0.95, STACK);
-
-        let width = layout.panel_half_width(0.45) * 2.0;
-        let height = content.at(0.105).max(content.finger());
-        let pitch = height + content.at(0.03);
+        // The entries are the menu's one button height, squeezed only if
+        // five of them would not stand between the key and the floor --
+        // and never under a finger.
+        let pad = layout.at(STEP * 1.5);
+        let gap = layout.at(STEP);
+        let top = legend.0 - STEP * 2.0;
+        let room = top - BAR_FLOOR - pad * 2.0;
+        let height = button_height(layout).min((room - gap * 4.0) / 5.0).max(layout.finger());
+        let pitch = height + gap;
+        let width = (layout.panel_half_width(0.45) * 2.0).min((layout.edge() - pad) * 2.0);
         // The entries on one panel: words over a dimmed world read as a
         // list once they stand on the same ground (`Painter::menu_item`),
         // and the panel is what keeps them readable over a bright one.
-        let pad = layout.at(0.03);
-        let stack = height * 5.0 + content.at(0.03) * 4.0;
-        p.panel(Rect::new(-width / 2.0 - pad, TOP - stack - pad, width / 2.0 + pad, TOP + pad));
-        let mut y = TOP - height / 2.0;
+        let stack = height * 5.0 + gap * 4.0;
+        p.panel(Rect::new(-width / 2.0 - pad, top - stack - pad * 2.0, width / 2.0 + pad, top));
+        let mut y = top - pad - height / 2.0;
         for (index, (label, action)) in [
             (say(ctx, Msg::Resume), Action::Resume),
             (say(ctx, Msg::Settings), Action::OpenSettings),
@@ -7218,7 +6594,7 @@ impl Menu {
     /// player has asked for. Under the buttons would have been nearer
     /// the bars it explains and is not available: at a large interface
     /// size the column already reaches down into the gauges.
-    fn gauge_legend(&self, p: &mut Painter, ctx: &MenuContext) {
+    fn gauge_legend(&self, p: &mut Painter, ctx: &MenuContext, (band_bottom, band_top): (f32, f32)) {
         use crate::ui::hud;
         let layout = ctx.layout;
         let items = hud::GAUGE_LEGEND;
@@ -7248,10 +6624,8 @@ impl Menu {
         // size -- and it gives all the way down rather than clipping,
         // because a key with the last two entries cut off is a key that
         // has stopped answering the question it exists for.
-        const BUTTONS_TOP: f32 = 0.2525;
-        let title_bottom = Self::PAUSE_TITLE_TOP - widgets::cell_height(3.0);
-        let centre_y = (title_bottom + BUTTONS_TOP) / 2.0;
-        let band = title_bottom - BUTTONS_TOP;
+        let centre_y = (band_bottom + band_top) / 2.0;
+        let band = band_top - band_bottom;
 
         let wanted = layout.content() * 1.25;
         let room = layout.edge() * 2.0 * 0.94;
