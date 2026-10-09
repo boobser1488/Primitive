@@ -1315,6 +1315,28 @@ fn run(
     // much slower than it did" was a complaint about exactly the part it
     // left out.
     let mut autostart_play: Option<usize> = None;
+    // `PRIMITIVE_PACK=<body|pack|rucksack|learn>` opens the pack on
+    // that page once the world has stood two seconds -- with
+    // `PRIMITIVE_SHOT`, a picture of the real renderer drawing it. **For
+    // the reason every hook here has one**: the interface's layout is
+    // checked by `ui::snapshot` without a GPU, and what the player
+    // actually sees -- the world behind the panel, the real font atlas,
+    // the window's own size -- could only be seen by somebody pressing
+    // Tab. Read here and spent once, at the use site.
+    let mut open_pack: Option<inventory_screen::Tab> = std::env::var("PRIMITIVE_PACK").ok().and_then(|page| {
+        use inventory_screen::Tab;
+        let tab = match page.trim() {
+            "body" | "health" => Tab::Health,
+            "pack" => Tab::Pack,
+            "rucksack" | "backpack" => Tab::Backpack,
+            "learn" | "path" => Tab::Learn,
+            other => {
+                eprintln!("[pack] no page called \"{other}\"");
+                return None;
+            }
+        };
+        Some(tab)
+    });
     if let Ok(wanted) = std::env::var("PRIMITIVE_AUTOSTART") {
         let index = worlds
             .list()
@@ -1370,6 +1392,28 @@ fn run(
         println!("[orbit] seed {seed}, {size:?}");
         menu.orbit = Some(orbit);
         menu.open(Screen::Orbit);
+    }
+
+    // Dev affordance: `PRIMITIVE_MENU=<worlds|new_world|servers|settings|credits>`
+    // opens the menu on that screen instead of the main one -- with
+    // `PRIMITIVE_SHOT`, the screen as the real renderer draws it over the
+    // real backdrop, at the window's own size. Each is a click or two
+    // deep, and a click is what an unattended run does not have.
+    if let Ok(raw) = std::env::var("PRIMITIVE_MENU") {
+        let screen = match raw.trim() {
+            "worlds" => Some(Screen::Worlds),
+            "new_world" => Some(Screen::CreatingWorld),
+            "servers" => Some(Screen::Servers),
+            "settings" => Some(Screen::Settings),
+            "credits" => Some(Screen::Credits),
+            other => {
+                eprintln!("[menu] no screen called \"{other}\"");
+                None
+            }
+        };
+        if let Some(screen) = screen {
+            menu.open(screen);
+        }
     }
 
     // Dev affordance: `PRIMITIVE_AUTOCONNECT=<host:port>` joins a server
@@ -2195,6 +2239,18 @@ fn run(
                     // WORLD once the world has stood that long** -- the
                     // pause menu's own action, not a copy of it. See
                     // `leave_after` for the bug it was written to catch.
+                    // `PRIMITIVE_PACK`: the pack, opened on its page the
+                    // way the Inventory key opens it, once.
+                    if let (Some(tab), Some(since)) = (open_pack, world_ready_since) {
+                        if net.is_some() && since.elapsed().as_secs_f32() >= 2.0 {
+                            open_pack = None;
+                            chat.close();
+                            inventory_screen.open_at(Some((0.0, 0.0)));
+                            inventory_screen.set_tab(tab);
+                            println!("[pack] open on {tab:?}");
+                        }
+                    }
+
                     if let (Some(seconds), Some(since)) = (leave_after, world_ready_since) {
                         if net.is_some() && since.elapsed().as_secs_f32() >= seconds {
                             println!("[leave] leaving the world");
