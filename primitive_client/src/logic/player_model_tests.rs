@@ -456,6 +456,40 @@ fn holding(block: BlockId) -> Pose {
     Pose { outfit, ..Pose::default() }
 }
 
+/// **Every haft in the pack is gripped on the haft**: the fist closes,
+/// `HAFT_GRIP` up the drawing's diagonal, within a texel of something drawn
+/// and within the thing's own depth. The test below holds the fist to that
+/// point for an axe and a stick; this one holds the point to the wood for
+/// every tool, so a picture drawn off the diagonal -- a fist closing on air
+/// beside a saw's grip -- is named rather than found by a player.
+#[test]
+fn every_tool_held_by_a_haft_closes_the_fist_on_something_drawn() {
+    let mut checked = 0;
+    for &(block, name) in primitive_shared::types::ALL_BLOCK_IDS {
+        if Grip::of(block, true) != Grip::Haft || primitive_shared::types::is_torch(block) {
+            continue;
+        }
+        let Some((model, picture)) = crate::engine::texture::model_without_gpu(block) else { continue };
+        let image = image::open(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures")).join(&picture))
+            .expect("the picture")
+            .to_rgba8();
+        let n = image.width() as f32;
+        let (low, high) = model.drawn_box();
+        let grip = [low[0] + (high[0] - low[0]) * HAFT_GRIP, low[1] + (high[1] - low[1]) * HAFT_GRIP];
+        // The grip in texels, image rows downwards.
+        let (gx, gy) = ((grip[0] + 0.5) * n, (0.5 - grip[1]) * n);
+        let near = image.enumerate_pixels().filter(|(_, _, p)| p.0[3] >= 128).map(|(x, y, _)| {
+            let (dx, dy) = (x as f32 + 0.5 - gx, y as f32 + 0.5 - gy);
+            (dx * dx + dy * dy).sqrt()
+        });
+        let nearest = near.fold(f32::MAX, f32::min);
+        assert!(nearest <= 1.5, "{name} ({picture}): the fist closes {nearest:.1} texels from anything drawn");
+        assert!(model.half_depth() * 2.0 <= 0.5, "{name}: a haft deeper than half its picture");
+        checked += 1;
+    }
+    assert!(checked >= 20, "only {checked} hafts were found");
+}
+
 /// **An axe is held by its haft, with its head forward**, the fist at the
 /// grip to the millimetre; at the top of a blow it is up over the shoulder
 /// and not behind the back, and where it lands it is out in front.
