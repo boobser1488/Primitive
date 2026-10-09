@@ -5313,3 +5313,53 @@ fn block_colour(block: crate::types::BlockId) -> [u8; 3] {
         _ => [255, 0, 255],
     }
 }
+
+/// **No trunk stands over a hole** -- "иногда деревья растут в воздухе над
+/// небольшими пещерками". A trunk's foot is set into the ground cell, so a
+/// small cave one cell under the surface left the tree on its own log over
+/// air. Swept over 24 by 24 chunks of two seeds it was five trunks in 2,150;
+/// these are the five chunks they were in, plus a patch round the first.
+#[test]
+fn no_trunk_stands_over_a_small_cave() {
+    use crate::types::{block_name, is_air, is_branch, is_leafy};
+    let mut bad = Vec::new();
+    let mut feet = 0usize;
+    let mut chunks: Vec<(u32, i32, i32)> = vec![(7, -7, -4), (1337, -8, -5), (1337, -6, -1), (1337, -4, -11), (1337, 10, -2)];
+    chunks.extend((-2..2).flat_map(|cx| (-2..2).map(move |cz| (7u32, cx, cz))));
+    for (seed, cx, cz) in chunks {
+        let gen = WorldGen::new(seed);
+        let chunk = gen.generate_chunk(ChunkPos::new(cx, cz));
+        let wood = |b: BlockId| crate::wood::is_log(b) || is_branch(b);
+        for y in 2..CHUNK_SIZE_Y - 1 {
+            for z in 1..CHUNK_SIZE_Z - 1 {
+                for x in 1..CHUNK_SIZE_X - 1 {
+                    let here = chunk.get(x, y, z);
+                    if !wood(here) || !wood(chunk.get(x, y + 1, z)) {
+                        continue;
+                    }
+                    let below = chunk.get(x, y - 1, z);
+                    if wood(below) || is_leafy(below) {
+                        continue;
+                    }
+                    let sides = [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+                        .iter()
+                        .any(|&(dx, dz)| wood(chunk.get((x as i32 + dx) as usize, y, (z as i32 + dz) as usize)));
+                    if sides {
+                        continue;
+                    }
+                    feet += 1;
+                    if is_air(below) || !crate::types::is_collidable(below) {
+                        bad.push(format!(
+                            "seed {seed} chunk ({cx},{cz}) ({x},{y},{z}) {} over {} / {}",
+                            block_name(here),
+                            block_name(below),
+                            block_name(chunk.get(x, y - 2, z))
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(feet > 20, "only {feet} trunk feet were found to check");
+    assert!(bad.is_empty(), "{} of {feet} trunks stand over air:\n{}", bad.len(), bad.join("\n"));
+}

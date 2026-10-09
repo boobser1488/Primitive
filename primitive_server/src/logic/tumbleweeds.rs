@@ -123,8 +123,8 @@ pub trait Ground {
 
 /// Does this hold a ball that rolls into it? The thorny and the woody: a
 /// bush in fruit or bare, a dog rose, heather, wormwood, camelthorn, a thistle, a cactus, a
-/// hedge's leaves, a stake -- "застревают в кустах и заборах". Not grass:
-/// grass is what it rolls over.
+/// hedge's leaves, a stake, a wattle -- "застревают в кустах и заборах". Not
+/// grass: grass is what it rolls through ([`brush`]).
 pub fn snags(block: BlockId) -> bool {
     matches!(
         types::block_kind(block),
@@ -143,8 +143,41 @@ pub fn snags(block: BlockId) -> bool {
             // shrubs of the country a tumbleweed rolls across.
             | types::BLOCK_WORMWOOD
             | types::BLOCK_CAMELTHORN
+            // A wattle is a fence a ball is caught against, not a step it
+            // hops: one block of it was hopped like a ledge, which put a
+            // tumbleweed over every hurdle a player had woven to stop one.
+            | types::BLOCK_WATTLE
     )
 }
+
+/// **Grass, a crop, a fern, a flower: what a ball rolls *through*.** Every
+/// cross-shaped plant that does not snag it ([`snags`]) -- and nothing that
+/// stands in water, where the ball is not rolling.
+///
+/// "Перекати-поле игнорирует траву": a plant has no box, so to the ball a
+/// meadow of tall grass was bare ground -- it went through at the wind's
+/// whole speed, stems and all, as if they were not drawn. They are a
+/// tangle of stems to a ball of stems: it is slowed in them and bobs
+/// through them in short skips (`BRUSH_SPEED`, `BRUSH_SKIP_EVERY`).
+///
+/// Rejected: **a box for the grass**, which is the other way to make a
+/// ball notice it. A box is a step, and a ball meets a step by rolling up
+/// it or hopping it -- a meadow would be crossed as a staircase, a block
+/// over the tufts, which is the "перелетает" half of the same report.
+pub fn brush(block: BlockId) -> bool {
+    types::is_cross(block) && !snags(block) && !types::is_liquid(block)
+}
+
+/// What a ball keeps of the wind's speed while it is pushing through brush.
+const BRUSH_SPEED: f32 = 0.45;
+/// ...and how quickly the stems take the rest off it, per second -- in a
+/// skip as much as rolling, since a skip among stems is still among them.
+/// At the ground's own grip, with the skips in the air at the air's, a ball
+/// crossed five blocks of tall grass two ticks slower than bare turf.
+const BRUSH_GRIP: f32 = 4.0;
+/// ...and how often it skips there, in blocks: about twice as often as on
+/// bare ground, which is the bobbing through the stems a ball of them does.
+const BRUSH_SKIP_EVERY: f32 = 0.8;
 
 /// One tick of a ball in a wind (`raft::Wind::vector`, x and z, as long as
 /// it is strong).
@@ -161,10 +194,21 @@ pub fn roll(ball: &mut Rolling, wind: (f32, f32), dt: f32, ground: &impl Ground)
     // nothing and goes at what the air goes at; what differs is how soon,
     // which is the grip.
     let strength = (wind.0 * wind.0 + wind.1 * wind.1).sqrt();
+    // The cell its middle is in: on the ground, the cell over the floor,
+    // which is where a tuft stands.
+    let cell = |p: (f64, f64, f64)| (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32);
+    let in_brush = brush(ground.block(cell(ball.position)));
     if strength >= STILL {
         let speed = ROLL_SPEED * ((strength - STILL) / (1.0 - STILL)).clamp(0.15, 1.0);
+        let speed = if in_brush { speed * BRUSH_SPEED } else { speed };
         let target = (wind.0 / strength * speed, wind.1 / strength * speed);
-        let rate = if ball.on_ground { GRIP } else { AIR_GRIP };
+        let rate = if in_brush {
+            BRUSH_GRIP
+        } else if ball.on_ground {
+            GRIP
+        } else {
+            AIR_GRIP
+        };
         let k = 1.0 - (-rate * dt).exp();
         ball.velocity.0 += (target.0 - ball.velocity.0) * k;
         ball.velocity.2 += (target.1 - ball.velocity.2) * k;
@@ -243,14 +287,14 @@ pub fn roll(ball: &mut Rolling, wind: (f32, f32), dt: f32, ground: &impl Ground)
     // ground that is not a floor.
     let moved = ((ball.position.0 - start.0).powi(2) + (ball.position.2 - start.2).powi(2)).sqrt() as f32;
     ball.travelled += moved;
-    if ball.on_ground && ball.travelled > SKIP_EVERY && moved > 0.5 * dt {
+    let skip_every = if in_brush { BRUSH_SKIP_EVERY } else { SKIP_EVERY };
+    if ball.on_ground && ball.travelled > skip_every && moved > 0.5 * dt {
         ball.velocity.1 = ball.velocity.1.max(SKIP);
         ball.travelled = 0.0;
     }
 
     // **Snagged**: rolled into a bush or against a stake. The cell its
     // middle is in, and the one ahead of it at its own height.
-    let cell = |p: (f64, f64, f64)| (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32);
     let (vx, vz) = (ball.velocity.0, ball.velocity.2);
     let ahead = if vx.abs() + vz.abs() > 0.05 {
         let length = (vx * vx + vz * vz).sqrt();

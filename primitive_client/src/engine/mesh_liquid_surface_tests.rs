@@ -540,3 +540,79 @@ fn submerged_water_keeps_full_height() {
     };
     assert_eq!(drop, 0.0, "only the topmost liquid layer is lowered");
 }
+
+/// **Every block there is, laid in a pond beside a snag, leaves the lid of
+/// every open cell of the pond whole** -- "ставлю блок в болоте рядом с
+/// мёртвым деревом, вода над блоком становится прозрачной".
+///
+/// A pond three deep with a snag standing in it as the generator stands one
+/// (drowned pieces under the surface, dry over it), and each kind in turn on
+/// the bed, in the middle of the column, in the surface cell and over the
+/// surface, beside the snag's foot -- with and without the snag. Every cell
+/// of water that is still a surface must be covered by its lid, corner to
+/// corner. This is the face-culling question asked of the whole block table
+/// at once: no neighbour, see-through or partial, may take the top off water
+/// that has air over it.
+///
+/// Over the surface, three answers are right and are left out: a liquid
+/// (kelp, a drowned piece, water itself) raises the pond to that cell; ice
+/// is a lid (`fluid::is_lid`); a coating (ash, a cover of snow) *is* the top
+/// of what it lies on (`types::hides_the_floor`).
+///
+/// Written for the report and passing the day it was written: the hole the
+/// player saw is not in the mesh. What a block a cell under the surface does
+/// change is the depth the lid over it carries (`liquid_depth_below`), and so
+/// how clear it is drawn -- see the scenario of the same report.
+#[test]
+fn every_block_laid_beside_a_snag_leaves_the_lid_of_the_pond_whole() {
+    use primitive_shared::types::{branch, drowned, hides_the_floor, is_liquid, KIND_MASK};
+    let snag_wet = drowned(branch(10));
+    let snag_dry = branch(10);
+    let mut holes = Vec::new();
+    for id in 1..=KIND_MASK {
+        if !primitive_shared::blocks::is_defined(id) || primitive_shared::types::is_air(id) {
+            continue;
+        }
+        for at_y in [3, 4, 5, 6] {
+            if at_y == 6 && (is_liquid(id) || primitive_shared::fluid::is_lid(id) || hides_the_floor(id)) {
+                continue;
+            }
+            for snag in [false, true] {
+                let fill = |x: i32, y: i32, z: i32| match (x, y, z) {
+                    (9, _, 8) if y == at_y => id,
+                    (10, 3..=5, 8) if snag => snag_wet,
+                    (10, 6..=8, 8) if snag => snag_dry,
+                    _ if y <= 2 => BLOCK_STONE,
+                    _ if y <= 5 => BLOCK_WATER,
+                    _ => BLOCK_AIR,
+                };
+                let mesh = super::transparency_tests::mesh_of(&super::transparency_tests::cache_of(fill));
+                for (cx, cz) in [(8, 8), (9, 8), (10, 8), (9, 7), (9, 9), (8, 7), (8, 9)] {
+                    let surface_cell = primitive_shared::types::is_liquid(fill(cx, 5, cz)) && !primitive_shared::types::is_liquid(fill(cx, 6, cz));
+                    if !surface_cell {
+                        continue;
+                    }
+                    let inside = |p: [f32; 3]| {
+                        (cx as f32 - 0.001..=cx as f32 + 1.001).contains(&p[0])
+                            && (cz as f32 - 0.001..=cz as f32 + 1.001).contains(&p[2])
+                            && p[1] > 5.3
+                            && p[1] < 6.01
+                    };
+                    let mut area = 0.0;
+                    for tri in mesh.indices[mesh.sprite_end as usize..].chunks_exact(3) {
+                        let p = [0, 1, 2].map(|k| mesh.vertices[tri[k] as usize].position);
+                        if !p.iter().all(|&q| inside(q)) {
+                            continue;
+                        }
+                        let p = p.map(glam::Vec3::from);
+                        area += (p[1] - p[0]).cross(p[2] - p[0]).y.abs() * 0.5;
+                    }
+                    if area < 0.999 {
+                        holes.push(format!("{} at y {at_y} snag {snag}: cell ({cx},{cz}) surface area {area:.3}", primitive_shared::types::block_name(id)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(holes.is_empty(), "{} holes:\n{}", holes.len(), holes.join("\n"));
+}

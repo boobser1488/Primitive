@@ -13468,7 +13468,6 @@ pub(crate) fn fell_tree(
             due,
             stump,
             laid: plan.laid,
-            packed: plan.packed,
             wood: plan.wood,
         });
     }
@@ -13591,13 +13590,13 @@ pub struct TreeComingDown {
     due: u64,
     stump: (i32, i32, i32),
     laid: Vec<((i32, i32, i32), primitive_shared::types::BlockId)>,
-    packed: Vec<((i32, i32, i32), primitive_shared::types::BlockId)>,
     wood: primitive_shared::types::BlockId,
 }
 
 /// **The trees whose fall is over by `tick` land**: their logs written where
-/// the picture of the fall ends (`fall::TreeFall::laid_pose`), the lips under
-/// them packed, and whoever is standing there crushed.
+/// the picture of the fall ends (`fall::TreeFall::laid_pose`), and whoever is
+/// standing there crushed. The ground under them is left as it was, lips and
+/// all (see `felling::Felled`).
 ///
 /// **A cell taken while the trunk was in the air keeps what took it** -- a
 /// block put down in the lane -- and that log is dropped at the stump as
@@ -13623,7 +13622,6 @@ pub(crate) fn land_trees(ctx: &Arc<Context>, tick: u64) {
         crush_anyone_under(ctx, &fall.laid);
         let mut changes: Vec<BlockChange> = Vec::new();
         let mut spare = 0u32;
-        let mut written: Vec<(i32, i32, i32)> = Vec::new();
         for &((x, y, z), block) in &fall.laid {
             let free = ctx.world.cached_block(x, y, z).is_some_and(|here| {
                 matches!(primitive_shared::types::layer_placement(here, block), Some(primitive_shared::types::Placement::Fresh))
@@ -13632,24 +13630,7 @@ pub(crate) fn land_trees(ctx: &Arc<Context>, tick: u64) {
                 spare += 1;
                 continue;
             }
-            written.push((x, y, z));
             changes.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: block });
-        }
-        for &((x, y, z), _) in &fall.packed {
-            // Only under a log that was written, and only a lip still: what is
-            // there now is asked, not what the plan saw.
-            if !written.contains(&(x, y + 1, z)) {
-                continue;
-            }
-            let lying = primitive_shared::types::oriented(fall.wood, primitive_shared::types::Axis::X);
-            let Some(packed) =
-                ctx.world.cached_block(x, y, z).and_then(|ground| primitive_shared::types::packs_a_lip(lying, ground))
-            else {
-                continue;
-            };
-            if ctx.world.set_block(x, y, z, packed) {
-                changes.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: packed });
-            }
         }
         {
             let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());

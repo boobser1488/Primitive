@@ -208,10 +208,17 @@ pub struct Felled {
     /// the fall turns it toward (`fall::TreeFall::toward`). Nought when
     /// nothing was laid.
     pub toward: (i32, i32),
-    /// Lips under the laid logs, packed whole (`types::packs_a_lip`): a log
-    /// is a whole block on the grid, and over a lip it lay a quarter over
-    /// the turf with daylight under it. Written with the logs, not before.
-    pub packed: Vec<((i32, i32, i32), BlockId)>,
+    // **No lips are packed under a felled trunk any more** -- "падающее
+    // дерево при приземлении заменяет плавные переходы под собой на полные
+    // блоки". There was a list here of the lips under the laid logs, made
+    // whole when the logs landed (`types::packs_a_lip`, the rule for a block
+    // a player puts down), because over a lip a log lay a quarter of a block
+    // above the turf. A placed block stays; a felled log is picked up within
+    // the minute, and what it left behind was a hillside of whole steps where
+    // the gentle slope had been -- for good, since nothing makes a lip again.
+    // A quarter of daylight under a log that is about to be carried off is
+    // the cheaper picture. Rejected as well: the log taking the lip's cell,
+    // which leaves a hole in the slope instead of a step once it is lifted.
     /// The tree's wood as it stood, cell and block: what is turned over as
     /// one rigid thing and laid where it comes to rest ([`topple`]).
     pub pieces: Vec<((i32, i32, i32), BlockId)>,
@@ -756,8 +763,8 @@ fn lay_timber(
             }
             // **...and one higher, over a lip**: the rise of a terrace is a
             // lowered block at the stump's height, and a trunk falling up a
-            // gentle slope lies on it, packed whole under the log
-            // (`types::packs_a_lip`). Only over a lip: a whole block in the
+            // gentle slope lies on it -- the lip left as it is, `packs_a_lip`
+            // asked only whether it is one. Only over a lip: a whole block in the
             // lane is a wall, and the lane ends there as it always has.
             if look(cx, height, cz).is_some_and(|b| primitive_shared::types::packs_a_lip(timber_along(Axis::X), b).is_some())
                 && look(cx, height + 1, cz).is_some_and(is_air)
@@ -802,23 +809,15 @@ fn lay_timber(
     // one are drawn the same way round.
     let axis = Axis::of_normal(dx, 0, dz).unwrap_or(Axis::X);
     plan.toward = (dx, dz);
+    // A lip under a log is left a lip: see the note where `Felled` once
+    // listed the lips it packed.
     for cell in cells {
         plan.laid.push((cell, timber_along(axis)));
-        // A lip under the log is packed whole (`types::packs_a_lip`), or the
-        // log lies a quarter over it.
-        if let Some(packed) = look(cell.0, cell.1 - 1, cell.2)
-            .and_then(|under| primitive_shared::types::packs_a_lip(timber_along(axis), under))
-        {
-            plan.packed.push(((cell.0, cell.1 - 1, cell.2), packed));
-        }
     }
     // ...and the stump's own cell takes the butt of it, if it is free.
     // That is what makes a felled tree read as having come *from* here.
     if room < length && look(x, y, z).is_some_and(is_air) {
         plan.laid.push(((x, y, z), timber_along(axis)));
-        if let Some(packed) = look(x, y - 1, z).and_then(|under| primitive_shared::types::packs_a_lip(timber_along(axis), under)) {
-            plan.packed.push(((x, y - 1, z), packed));
-        }
     }
     plan.spare = total.max(length as u32).saturating_sub(plan.laid.len() as u32);
 }
@@ -923,23 +922,13 @@ pub fn topple(plan: &mut Felled, stump: (i32, i32, i32), look: &impl Fn(i32, i32
         }
         plan.toward = (dx, dz);
         plan.drop = dy;
+        // Resting on a lip is resting on it: the lip stays a lip, the log a
+        // quarter over its turf (see the note in `Felled`).
         plan.laid = turned.iter().map(|&((x, y, z), block)| ((x, y + dy, z), block)).collect();
-        plan.packed = plan
-            .laid
-            .iter()
-            .filter_map(|&((x, y, z), block)| {
-                if cells.contains(&(x, y - 1 - dy, z)) {
-                    return None;
-                }
-                let under = look(x, y - 1, z)?;
-                primitive_shared::types::packs_a_lip(block, under).map(|whole| ((x, y - 1, z), whole))
-            })
-            .collect();
         plan.spare = 0;
         return;
     }
     plan.laid.clear();
-    plan.packed.clear();
     plan.drop = 0;
     plan.spare = total;
 }

@@ -1456,3 +1456,37 @@ fn a_ray_at_a_pad_of_a_crown_cuts_the_crown_and_a_ray_through_its_air_does_not()
     let walked = ray_enters_block(&chunks, [8.5, top as f32 + 0.99, 8.5], [0.0, -1.0, 0.0], [8, top, 8], 0.0, 1.0, false);
     assert!(walked.is_none(), "the walk stopped on a crowned clump's own cell");
 }
+
+/// **A layer laid under a standing player lifts the feet at once and the
+/// view the way a step does** -- "ставлю под себя слои земли, игрока резко
+/// ставит на новый слой". Layer on layer, a quarter at a time: each one
+/// arrives in the cell the feet are in, the collider is stood on its top
+/// in the frame it arrives, and the eye follows over the step's easing
+/// rather than in that frame.
+#[test]
+fn a_layer_laid_under_a_standing_player_lifts_the_view_as_gently_as_a_step() {
+    let mut chunks = floor_world();
+    let dt = 1.0 / 60.0;
+    let mut player = Player::new(Vec3::new(8.5, 10.0, 8.5).as_dvec3(), DEFAULT_MOVE_SPEED);
+    for _ in 0..30 {
+        player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, dt);
+    }
+    let view = |p: &Player| p.eye_position().y as f32 - p.view_step_lag();
+    let mut seen = vec![(player.position.y as f32, view(&player))];
+    for quarters in 1..=3u8 {
+        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
+        chunk.set(8, 10, 8, primitive_shared::dig::lowered(primitive_shared::types::BLOCK_DIRT, quarters));
+        chunks.insert(chunk);
+        for _ in 0..30 {
+            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, dt);
+            seen.push((player.position.y as f32, view(&player)));
+        }
+    }
+    let feet = seen.last().unwrap().0;
+    assert!((feet - 10.75).abs() < 0.02, "the feet are not on the third quarter: {feet}");
+    let worst = |pick: fn(&(f32, f32)) -> f32| seen.windows(2).map(|w| (pick(&w[1]) - pick(&w[0])).abs()).fold(0.0f32, f32::max);
+    assert!(worst(|h| h.0) > 0.2, "the collider no longer takes a layer at once ({:.3})", worst(|h| h.0));
+    // A quarter eased over `STEP_SMOOTHING_SECONDS`: a few hundredths a
+    // frame at the sharpest, where the snap was the whole quarter.
+    assert!(worst(|h| h.1) < 0.08, "the view was put on the layer in one frame: {:.3} a frame", worst(|h| h.1));
+}

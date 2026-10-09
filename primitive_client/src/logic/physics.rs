@@ -2155,6 +2155,19 @@ impl Player {
                     (rise * rise + 2.0 * GRAVITY * offset.y).max(0.0).sqrt()
                 };
                 self.grounded = true;
+                // **...and the view follows it the way it follows a step.**
+                // A layer laid under a player standing still arrives in the
+                // cell the feet are in, and this is the door it comes in by
+                // -- before `settle_onto_step`, which eases its own lift and
+                // so never saw it. The feet went up a quarter in one frame
+                // and the eye with them: "ставлю под себя слои земли, игрока
+                // резко ставит на новый слой", where a walked step glides.
+                // Only a step's worth: past that this is a rescue from inside
+                // a block, and a view trailing a whole block behind the feet
+                // would be drawn from inside what buried them.
+                if offset.y <= PLAYER_STEP_HEIGHT + step {
+                    self.step_lag.feet_moved(offset.y);
+                }
                 return;
             }
         }

@@ -1305,7 +1305,7 @@ fn on_a_terrace_edge() -> Wood {
 }
 
 #[test]
-fn a_tree_felled_down_a_hillside_lies_whole_on_its_highest_ground_with_the_lips_under_it_packed() {
+fn a_tree_felled_down_a_hillside_lies_whole_on_its_highest_ground_and_leaves_the_lips_under_it_lips() {
     let world = on_a_terrace_edge();
     let plan = cut(&world, 0, 0);
     assert_eq!(plan.toward, (1, 0));
@@ -1315,25 +1315,27 @@ fn a_tree_felled_down_a_hillside_lies_whole_on_its_highest_ground_with_the_lips_
     // on its highest ground and reaches out over the step past it.
     assert_eq!(laid, vec![(1, 21, 0), (2, 21, 0), (3, 21, 0), (4, 21, 0), (5, 21, 0)]);
     assert_eq!(plan.drop, -1);
-    // The three lips under the first three logs are packed whole, and only those.
-    let packed: Vec<(i32, i32, i32)> = plan.packed.iter().map(|&(cell, _)| cell).collect();
-    assert_eq!(packed, vec![(1, 20, 0), (2, 20, 0), (3, 20, 0)]);
-    for &(_, whole) in &plan.packed {
-        assert!(primitive_shared::types::has_full_top(whole), "a lip was packed into {}", primitive_shared::types::block_name(whole));
+    // The three logs over the lips rest on them and write nothing into their
+    // cells: the plan's logs are all a landing writes (`lib::land_trees`), and
+    // the lips used to be packed into whole blocks for good -- "падающее
+    // дерево заменяет плавные переходы под собой на полные блоки".
+    for x in 1..=3 {
+        assert!(!laid.contains(&(x, 20, 0)), "the trunk was laid into the lip at x {x}");
     }
 }
 
 #[test]
-fn a_felled_tree_comes_to_rest_on_a_lip_in_its_lane_and_packs_it() {
+fn a_felled_tree_comes_to_rest_on_a_lip_in_its_lane_and_leaves_it_a_lip() {
     // A lip at the stump's height in the lane: the turned trunk meets it
-    // before the ground and rests on it, and the lip under the log is packed.
+    // before the ground and rests on it, and the lip under the log is left a
+    // lip rather than packed whole.
     let g = 20;
     let mut world = Wood::new(g).tree(0, 0, 4).put((-1, g + 1, 0), BLOCK_STONE).put((0, g + 1, -1), BLOCK_STONE).put((0, g + 1, 1), BLOCK_STONE);
     world = world.put((2, g + 1, 0), primitive_shared::dig::lowered(primitive_shared::types::BLOCK_GRASS, 1));
     let plan = cut(&world, 0, 0);
     let laid: Vec<(i32, i32, i32)> = plan.laid.iter().map(|&(cell, _)| cell).collect();
     assert_eq!(laid, vec![(1, 22, 0), (2, 22, 0), (3, 22, 0)], "the trunk went through the lip or past it");
-    assert!(plan.packed.iter().any(|&(cell, _)| cell == (2, 21, 0)), "the lip under the log was not packed");
+    assert!(!laid.contains(&(2, 21, 0)), "the trunk was laid into the lip");
 }
 
 #[test]
@@ -1349,7 +1351,6 @@ fn a_tree_felled_into_fallen_snow_lies_on_the_ground_under_it_and_leaves_no_snow
     let plan = cut(&world, 0, 0);
     let laid: Vec<(i32, i32, i32)> = plan.laid.iter().map(|&(cell, _)| cell).collect();
     assert_eq!(laid, vec![(1, 21, 0), (2, 21, 0), (3, 21, 0)], "the trunk did not come down through the snow onto the ground");
-    assert!(plan.packed.is_empty(), "the felled trunk packed something under it: {:?}", plan.packed);
 }
 
 /// **The picture of the fall ends on the cells the server lays**, worked out
