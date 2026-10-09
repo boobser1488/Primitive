@@ -1236,7 +1236,10 @@ fn run(
     let mut world_ready_since: Option<Instant> = None;
     // Whether `PRIMITIVE_CHAT_SEND`'s line has already gone. See the
     // send site: the world becoming ready is not a once-per-run event.
-    let mut chat_line_sent = false;
+    // The lines of `PRIMITIVE_CHAT_SEND` still to say, and when the last
+    // one went. See where they are sent.
+    let mut chat_lines: Option<std::collections::VecDeque<String>> = None;
+    let mut chat_line_at = std::time::Instant::now();
 
     // **`PRIMITIVE_LOOK=<yaw> <pitch>` aims the camera.**
     //
@@ -3271,11 +3274,30 @@ fn run(
                         // so a measurement driven from the environment
                         // quietly stopped being the measurement asked
                         // for.
-                        if !chat_line_sent {
-                            chat_line_sent = true;
-                            if let Ok(line) = std::env::var("PRIMITIVE_CHAT_SEND") {
+                        //
+                        // **Several lines, split on ` ; `, three seconds
+                        // apart and only while the world is there.** A
+                        // forest fire to photograph is `/biometp forest`,
+                        // then `/drought 1`, then `/lightning` -- and a
+                        // bolt thrown in the same breath as the teleport
+                        // lands in country that has not been generated,
+                        // so each line waits for the ground the one
+                        // before it may have moved the player onto --
+                        // which is why it is sent below, every frame the
+                        // world is ready, and not only on the frame it
+                        // became so.
+                    }
+                    if world_ready {
+                        let pending = chat_lines.get_or_insert_with(|| {
+                            std::env::var("PRIMITIVE_CHAT_SEND")
+                                .map(|all| all.split(" ; ").map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+                                .unwrap_or_default()
+                        });
+                        if chat_line_at.elapsed().as_secs_f32() >= 3.0 {
+                            if let Some(line) = pending.pop_front() {
                                 println!("[chat] sending {line:?}");
                                 net.send(ClientMessage::Chat(line));
+                                chat_line_at = std::time::Instant::now();
                             }
                         }
                     }
