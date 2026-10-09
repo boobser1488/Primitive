@@ -192,6 +192,26 @@ pub fn button_label_scale(rect: Rect, text: &str, content: f32) -> f32 {
     fitted_scale(text, tall_enough, usable, BUTTON_TEXT_FLOOR)
 }
 
+/// The words a button is lettered with, and the size: [`button_label_scale`],
+/// and then shortened with `..` if even at the smallest size it allows
+/// they are wider than the button.
+///
+/// **A label never runs out of its button.** `button_label_scale` shrinks
+/// a word to two thirds and then gives up and lets it overflow, on the
+/// argument that an overfull button is a layout decision. The sweep
+/// (`ui::overflow_tests`) found what that decision looks like at the ends
+/// of the interface-size range: `RESET TO DEFAULTS` written across the
+/// buttons either side of its own. A shortened word says less than a
+/// whole one and covers nothing.
+pub fn button_words(rect: Rect, text: &str, content: f32) -> (String, f32) {
+    let scale = button_label_scale(rect, text, content);
+    let usable = (rect.width() - button_text_pad() * 2.0).max(0.0);
+    if measure(text, scale) <= usable {
+        return (text.to_string(), scale);
+    }
+    (fit(text, scale, usable), scale)
+}
+
 /// How far the pen advances over a string -- what to use for laying out
 /// and for fitting text into a box.
 pub fn measure(text: &str, scale: f32) -> f32 {
@@ -1431,15 +1451,23 @@ impl Layout {
             } else {
                 1.0
             },
-            touch: crate::ui::lang::touch_primary(),
+            touch: false,
         }
+        .with_touch(crate::ui::lang::touch_primary())
     }
 
     /// The same layout, for a finger or a pointer whatever the platform
     /// says.
     #[cfg(test)]
+    ///
+    /// **Never smaller than authored, under a finger.** Every screen is
+    /// authored with its buttons a finger tall (`tappable`), and an
+    /// interface size under one shrank them below it: at 0.5 a phone's
+    /// world form had steppers 0.08 across against the 0.15 a finger
+    /// needs. A phone answers a size under one as one.
     pub fn with_touch(self, touch: bool) -> Self {
-        Self { touch, ..self }
+        let requested = if touch { self.requested.max(1.0) } else { self.requested };
+        Self { touch, requested, ..self }
     }
 
     /// A desktop window with the scale left alone: the layout every
@@ -1519,6 +1547,19 @@ impl Layout {
     /// its heights and the original for `panel_half_width` -- a create-
     /// world form on a phone wants long fields much more than it wants
     /// tall ones, and the two answers are different numbers.
+    ///
+    /// **Squeezed below the authored size when the room is short**, which
+    /// [`within`](Self::within) refuses to do: a menu screen's body is
+    /// what is left between a title and an action bar that are both fixed
+    /// (`menu::Frame`), and content that does not fit it overlaps one of
+    /// them. Down to half, where writing stops being legible; anything
+    /// pressed keeps its finger floor, which is not scaled by this.
+    pub fn squeezed(&self, room: f32, stack: f32) -> Layout {
+        Layout { requested: self.requested.min(room.max(0.001) / stack.max(0.001)).max(0.5), ..*self }
+    }
+
+    /// [`squeezed`](Self::squeezed), floored at the authored size: what a
+    /// screen laid out by hand asks.
     pub fn within(&self, room: f32, stack: f32) -> Layout {
         Layout {
             requested: self
@@ -1824,7 +1865,7 @@ pub fn scale_to_fit(rect: Rect, text: &str, fill: f32) -> f32 {
     by_width.min(by_height).max(0.0)
 }
 
-/// Slides a run of finished interface geometry straight up the glass.
+/// Moves a run of finished interface geometry across and up the glass.
 ///
 /// **The one thing `scale_about` cannot express.** Growing a widget
 /// about the corner it is pinned to keeps it in that corner, which is
@@ -1839,6 +1880,18 @@ pub fn scale_to_fit(rect: Rect, text: &str, fill: f32) -> f32 {
 /// whatever inverts the growth has to subtract it first. See
 /// `chat::keyboard_lift`, which both sides call so there is only one
 /// number.
+pub fn shift(vertices: &mut [HotbarVertex], (dx, dy): (f32, f32)) {
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return;
+    }
+    for v in vertices {
+        v.position[0] += dx;
+        v.position[1] += dy;
+    }
+}
+
+/// [`shift`] straight up: what the chat's keyboard clearance was before
+/// the chat learnt to step sideways past the thumbs.
 pub fn lift(vertices: &mut [HotbarVertex], dy: f32) {
     if !dy.is_finite() || dy == 0.0 {
         return;
@@ -2920,7 +2973,8 @@ impl Painter {
             Press::Held => self.theme.disabled,
         };
         self.flat_box(rect, fill, self.theme.accent);
-        let scale = button_label_scale(rect, text, self.content);
+        let (words, scale) = button_words(rect, text, self.content);
+        let text = words.as_str();
         self.label_in(rect, text, scale, self.theme.accent);
     }
 
@@ -2956,7 +3010,8 @@ impl Painter {
         } else {
             self.theme.ink
         };
-        let scale = button_label_scale(rect, text, self.content) * label_scale;
+        let (words, scale) = button_words(rect, text, self.content);
+        let (text, scale) = (words.as_str(), scale * label_scale);
         self.label_in(rect, text, scale, colour);
     }
 
@@ -2999,7 +3054,8 @@ impl Painter {
         // width. A settings row is a third the height of a menu button
         // and its switch was still lettered like one, which is what made
         // the settings screen read as shouting.
-        let scale = button_label_scale(rect, text, self.content);
+        let (words, scale) = button_words(rect, text, self.content);
+        let text = words.as_str();
         self.label_in(rect, text, scale, colour);
     }
 
@@ -3011,7 +3067,8 @@ impl Painter {
     /// word on the page you are on must not be a different size from its
     /// neighbours.
     pub fn tab(&mut self, rect: Rect, text: &str, showing: bool, hovered: bool, enabled: bool) {
-        let scale = button_label_scale(rect, text, self.content);
+        let (words, scale) = button_words(rect, text, self.content);
+        let text = words.as_str();
         if showing {
             #[cfg(test)]
             record_furniture(rect, Furniture::Button);
@@ -3070,8 +3127,14 @@ impl Painter {
         // player came to read; the label gives way to it, shrinking and
         // then shortening with `..`.
         let reading_gap = 0.014 * style.text;
-        let reading_room = (style.controls - 0.05 * style.text).max(0.0);
+        // The reading has at most half of what the buttons leave of the
+        // row, and is shortened past that: at size four on a 4:3 window
+        // `SIMPLE ENGLISH` was wider than the row and began before it.
+        let left_of_controls = (rect.width() - style.controls - reading_gap * 2.0 - 0.025).max(0.0);
+        let reading_room = (style.controls - 0.05 * style.text).max(0.0).min(left_of_controls * 0.5);
         let value_size = fitted_scale(value, style.text * style.value, reading_room, 0.7);
+        let value = fit(value, value_size, reading_room);
+        let value = value.as_str();
         let value_width = measure(value, value_size);
         let label_room = (rect.width() - style.controls - reading_gap * 2.0 - value_width - 0.025).max(0.0);
         let label_size = fitted_scale(label, style.text, label_room, 0.7);

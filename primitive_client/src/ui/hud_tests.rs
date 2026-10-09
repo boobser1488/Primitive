@@ -508,7 +508,9 @@ fn the_gauge_panel_stands_in_the_right_corner_on_the_belt_s_floor_clear_of_it() 
         // grows about the bottom middle, the panel about its corner.
         let drawn = GaugesDrawn { range: 0..0, anchor, left: Some(at.x0) };
         for &scale in &sizes {
-            let belt_right = hotbar::RIGHT * scale;
+            // The belt by what it is grown by, which gives way with the
+            // panel on a narrow window (`belt_growth`).
+            let belt_right = hotbar::RIGHT * belt_growth(aspect, scale, false);
             let panel_left = aspect + (at.x0 - aspect) * drawn.growth(scale);
             assert!(panel_left >= belt_right + PANEL_GAP - 1e-5, "the panel is on the belt at {aspect}, size {scale}");
             assert!(drawn.growth(scale) <= scale, "the panel grew past everything else");

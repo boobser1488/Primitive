@@ -196,6 +196,85 @@ pub fn keyboard_lift(touch: bool, typing: bool, scale: f32) -> f32 {
     ((widgets::KEYBOARD_TOP + CLEARANCE) - grown_bottom).max(0.0)
 }
 
+/// How much the chat is grown, and how far it is then moved -- across
+/// and up -- at interface size `scale` on a window this shape.
+///
+/// **The chat used to know about one neighbour: the keyboard.** It was
+/// grown about the bottom-left corner by as much as fitted there, and on
+/// a 4:3 window the open log reaches past the middle of the glass -- over
+/// the notice and the first minute's line that stand over the belt, and
+/// at a large size over the belt itself -- while on a narrow desktop it
+/// reached the gauges in the other corner, and on a phone it lay over the
+/// stick and SHIFT. The owner saw it as "everything runs into
+/// everything". So the chat steps right past the thumb controls in its
+/// corner, its bottom clears whatever it would otherwise reach across --
+/// the middle column (`hud::CENTRE_TOP` over the belt), the gauges' panel,
+/// the thumbs on the right, the keyboard -- and if, moved that far, it
+/// would leave the glass or meet the phone's gauges in the top-left, it
+/// is grown less until it fits. While a line is being typed the thumbs
+/// are not drawn (`frame::interface`), so they are not in its way.
+///
+/// **One function for the drawing and both hit-tests**, for
+/// [`keyboard_lift`]'s reason: what draws and what is pressed must be
+/// inverses, and the way to keep two of those in step is to have one
+/// number -- here, one pair.
+pub fn placement(aspect: f32, scale: f32, touch: bool, typing: bool) -> (f32, (f32, f32)) {
+    const GAP: f32 = 0.02;
+    let belt = crate::ui::hud::belt_growth(aspect, scale, touch);
+    let centre_half = crate::ui::hotbar::RIGHT * belt;
+    let centre_top = -1.0 + (crate::ui::hud::CENTRE_TOP + 1.0) * belt;
+    let gauges = crate::ui::hud::gauges_on_glass(aspect, scale, touch);
+    let thumbs = if touch && !typing { crate::ui::hud::thumbs_on_glass(aspect, scale) } else { Vec::new() };
+    let meet = |a: widgets::Rect, b: &widgets::Rect| a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    let at = |grown: f32, (dx, dy): (f32, f32)| {
+        widgets::Rect::new(
+            -aspect + dx,
+            -1.0 + (authored_bottom(touch) + 1.0) * grown + dy,
+            -aspect + dx + EXTENT.0 * grown,
+            -1.0 + EXTENT.1 * grown + dy,
+        )
+    };
+    let settle = |grown: f32| {
+        let mut shift = (0.0f32, keyboard_lift(touch, typing, grown));
+        for _ in 0..4 {
+            for thumb in thumbs.iter().filter(|t| t.centre_x() < 0.0) {
+                if meet(at(grown, shift), thumb) {
+                    shift.0 = shift.0.max(thumb.x1 + GAP + aspect);
+                }
+            }
+            let r = at(grown, shift);
+            let mut floor = f32::MIN;
+            if r.x1 > -centre_half - GAP {
+                floor = floor.max(centre_top + GAP);
+            }
+            // A desktop's gauges stand in the bottom-right corner; a phone's
+            // hang from the top-left and are a ceiling, below.
+            if let Some(g) = gauges.filter(|g| !touch && r.x1 > g.x0 - GAP) {
+                floor = floor.max(g.y1 + GAP);
+            }
+            for thumb in thumbs.iter().filter(|t| t.centre_x() >= 0.0 && r.x1 > t.x0 - GAP) {
+                floor = floor.max(thumb.y1 + GAP);
+            }
+            shift.1 += (floor - r.y0).max(0.0);
+        }
+        shift
+    };
+    let mut grown = widgets::Layout::for_screen(aspect, scale).with_touch(touch).fit_from_corner(EXTENT);
+    for _ in 0..30 {
+        let shift = settle(grown);
+        let r = at(grown, shift);
+        let mut ceiling = 1.0 - GAP;
+        if let Some(g) = gauges.filter(|g| touch && g.x0 < r.x1) {
+            ceiling = ceiling.min(g.y0 - GAP);
+        }
+        if r.y1 <= ceiling && r.x1 <= aspect - GAP {
+            return (grown, shift);
+        }
+        grown *= 0.94;
+    }
+    (grown, settle(grown))
+}
+
 /// The lowest point the widget draws, before it is grown.
 ///
 /// **Not the box: the buttons.** They are floored to a finger and

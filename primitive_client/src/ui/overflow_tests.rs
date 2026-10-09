@@ -1,34 +1,37 @@
 //! Every screen the editor can show, in every state `preview::Shot`
-//! knows, in every language the game speaks, at three desktop shapes and
-//! a phone's, at the interface size a player starts with and at a large
-//! one: no line of text leaves the thing it is written on, lands on
-//! another line, crosses a rule or a slot, or falls off the glass; no two
-//! controls are drawn over each other; every label stands clear of its
-//! button's outline; and on a phone every button is at least a finger.
+//! knows, in every language the game speaks, at every window the owner
+//! plays on and across the whole range of interface sizes the settings
+//! offer: **no two things on a screen are drawn over each other unless
+//! one is meant to hold the other**, nothing leaves the glass, every
+//! label stands clear of its button's outline, and on a phone every
+//! button is at least a finger. The HUD is checked the way the frame
+//! composes it -- the belt, the gauges, the chat and the first-minute
+//! line together, each grown about its own corner.
 //!
 //! **Why one sweep rather than a guard per screen.** The guards this
 //! crate already had were written screen by screen, each after a player
 //! found the screen it guards -- `ВКЛ/ВЫКЛ` wider than its switch, a
 //! count on the lip of its slot, a title under its own rule -- and every
-//! one was written in the language the bug was found in. A word that
-//! fits in English and not in Polish was found by a Polish player or not
-//! at all. This walks `preview::Shot::ALL` against `Language`, window and
-//! size and asks every question of all of them, so a new screen or a new
-//! string is checked by being added, not by somebody remembering to.
+//! one was written in the language the bug was found in. This walks
+//! `preview::Shot::ALL` against `Language`, window and size and asks every
+//! question of all of them, so a new screen or a new string is checked by
+//! being added, not by somebody remembering to.
 //!
-//! **States, not only screens.** The owner's "text and elements run into
-//! each other" was found on screens in the state play leaves them in --
-//! a world list with a long name in it, the pack on its other pages --
-//! which the sweep never built. `Shot` carries those states now
-//! (`Shot::WorldsFull` and the rest), and the large interface size is in
-//! the sweep because that is where a layout that only just fits stops
-//! fitting.
+//! **What the first sweep missed, and why the owner still saw overlaps.**
+//! It was taken at interface size 1 and 2 only, it compared text with the
+//! frame it was written on and controls with controls but never a slot
+//! with a button or a panel with a panel, and it never put the HUD's
+//! pieces on one screen: the belt grows about the bottom of the glass,
+//! the gauges about their own corner and the chat about the bottom-left,
+//! so at a large size they walk into each other in a way no single
+//! screen's picture shows. Now every pair is asked, sizes run from 0.5 to
+//! 4.0, and the HUD has a composite of its own.
 //!
 //! What is measured is the painter's own record of what it drew
 //! (`while_recording_text`, `while_recording_furniture`): the box each
-//! line occupies and each button, field and panel, in the space they were
-//! drawn in. Not the pixels -- a pixel cannot say which word it belongs
-//! to, and the failure message has to.
+//! line occupies and each button, field, panel, slot, groove and rule, in
+//! the space they were drawn in. Not the pixels -- a pixel cannot say
+//! which word it belongs to, and the failure message has to.
 
 use crate::ui::lang::Language;
 use crate::ui::preview::{self, Shot};
@@ -39,15 +42,20 @@ use crate::ui::widgets::{
 
 const LANGUAGES: [Language; 4] = [Language::English, Language::SimpleEnglish, Language::Russian, Language::Polish];
 
-/// The windows the sweep is taken at: a 16:9 desktop, an ultrawide 21:9,
-/// a squarer 4:3 (where the pack's rail loses its words), and the
-/// 2712x1220 phone the touch layout was built for, with a finger.
-const WINDOWS: [(u32, u32, bool); 4] = [(1280, 720, false), (2560, 1080, false), (1024, 768, false), (2712, 1220, true)];
+/// The windows the sweep is taken at: the three 16:9 monitors the owner
+/// named, a 21:9 ultrawide, a squarer 4:3 (where the pack's rail loses
+/// its words), and the 2712x1220 phone the touch layout was built for,
+/// with a finger. The three 16:9 sizes lay out alike today -- the
+/// interface is laid out in its own space, not in pixels -- and they are
+/// here so that the day something is laid out in pixels, it is caught.
+const WINDOWS: [(u32, u32, bool); 6] =
+    [(1280, 720, false), (1920, 1080, false), (2560, 1440, false), (3440, 1440, false), (1024, 768, false), (2712, 1220, true)];
 
-/// The interface size a desktop starts at, and a large one from the
-/// settings' range (`ClientSettings::sanitize` allows 0.5 to 4.0): two
-/// is where a layout that only just fits at one stops fitting.
-const SIZES: [f32; 2] = [1.0, 2.0];
+/// The interface sizes: both ends of the range the settings allow
+/// (`ClientSettings::sanitize`, 0.5 to 4.0) and the sizes between that a
+/// player actually picks. A layout that only just fits fails between the
+/// ends, not at them.
+const SIZES: [f32; 6] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
 
 /// One screen, built and recorded.
 struct Seen {
@@ -276,9 +284,218 @@ fn every_button_on_a_phone_is_at_least_a_finger_on_its_short_side() {
         for piece in screen.furniture.iter().filter(|p| p.what == Furniture::Button) {
             let short = piece.rect.width().min(piece.rect.height()) * screen.grow;
             if short < FINGER_SIDE * 0.98 {
-                problems.push(format!("{}: a button {short:.3} across, under a finger ({FINGER_SIDE})", screen.name));
+                problems.push(format!("{}: a button {short:.3} across at {:?}, under a finger ({FINGER_SIDE})", screen.name, piece.rect));
             }
         }
     }
     report("buttons on a phone are smaller than a finger", problems);
+}
+
+/// One thing drawn on a screen, for the all-pairs sweep: a line of text
+/// (its ink) or a piece of furniture.
+#[derive(Clone, Copy)]
+struct Element<'a> {
+    rect: Rect,
+    what: Option<Furniture>,
+    text: &'a str,
+}
+
+/// Whether two things on one screen may share the glass.
+///
+/// **Only by nesting.** A label on a button, a slot on a panel, a count
+/// in the room a slot leaves (`cell_inner`), a field in a form -- one
+/// holds the other. Anything else that shares space is two things drawn
+/// over each other: a slot under a button, a caption across a groove, a
+/// panel half over another. Text never shares with text (a line and its
+/// own shadow are the same words and are skipped), and nothing is ever
+/// written across a rule.
+fn may_share(a: &Element, b: &Element) -> bool {
+    match (a.what, b.what) {
+        (None, None) => a.text.contains(b.text.trim()) || b.text.contains(a.text.trim()),
+        (Some(f), None) => text_may_stand_on(f, a.rect, b.rect),
+        (None, Some(f)) => text_may_stand_on(f, b.rect, a.rect),
+        (Some(_), Some(_)) => a.rect == b.rect || holds(a.rect, b.rect, HAIR) || holds(b.rect, a.rect, HAIR),
+    }
+}
+
+fn text_may_stand_on(what: Furniture, on: Rect, word: Rect) -> bool {
+    match what {
+        Furniture::Rule => false,
+        Furniture::Cell => holds(cell_inner(on), word, PIXEL),
+        _ => holds(on, word, 0.0),
+    }
+}
+
+#[test]
+fn no_two_things_on_any_screen_are_drawn_over_each_other_unless_one_holds_the_other() {
+    let mut problems = Vec::new();
+    for screen in every_screen() {
+        // The HUD's pieces are grown about corners of their own, so their
+        // recorded places say nothing about where they land together:
+        // `the_hud_pieces_never_meet_and_never_leave_the_glass_at_any_size`
+        // takes them as the frame draws them.
+        if screen.shot == Shot::Hud {
+            continue;
+        }
+        let mut elements: Vec<Element> = screen
+            .lines
+            .iter()
+            .map(|line| Element { rect: ink(line), what: None, text: &line.text })
+            .chain(screen.furniture.iter().map(|piece| Element { rect: piece.rect, what: Some(piece.what), text: "" }))
+            .collect();
+        // Sorted by left edge and swept: two things can only meet while the
+        // second starts before the first ends.
+        elements.sort_by(|a, b| a.rect.x0.total_cmp(&b.rect.x0));
+        for (i, a) in elements.iter().enumerate() {
+            for b in &elements[i + 1..] {
+                if b.rect.x0 >= a.rect.x1 - HAIR {
+                    break;
+                }
+                let slack = if a.what.is_some() && b.what.is_some() { HAIR } else { 0.0 };
+                if crossing(a.rect, b.rect, slack) && !may_share(a, b) {
+                    let name = |e: &Element| match e.what {
+                        Some(f) => format!("a {f:?} at {:?}", e.rect),
+                        None => format!("{:?}", e.text),
+                    };
+                    problems.push(format!("{}: {} is drawn over {}", screen.name, name(a), name(b)));
+                }
+            }
+        }
+    }
+    report("pairs of things are drawn over each other", problems);
+}
+
+#[test]
+fn every_control_slot_and_panel_is_on_the_glass_at_every_size() {
+    // The other half of "on the glass", which the text check could not
+    // say: a button whose label is shortened to fit but whose face runs
+    // off the side of a 4:3 window at size four. Recorded before the
+    // frame grows a screen about the middle, so the glass is shrunk by
+    // the same factor instead.
+    let mut problems = Vec::new();
+    for screen in every_screen().iter().filter(|s| s.shot != Shot::Hud) {
+        let (half_w, half_h) = (screen.aspect / screen.grow, 1.0 / screen.grow);
+        let glass = Rect::new(-half_w, -half_h, half_w, half_h);
+        for piece in &screen.furniture {
+            if !holds(glass, piece.rect, HAIR) {
+                problems.push(format!("{}: a {:?} at {:?} is off the glass", screen.name, piece.what, piece.rect));
+            }
+        }
+    }
+    report("things are off the glass", problems);
+}
+
+/// The HUD as `frame::interface` composes it, one rectangle a piece: the
+/// belt grown about the bottom of the glass, the gauges about their own
+/// corner, the first minute's line with the belt, the chat about the
+/// bottom-left and moved where `chat::placement` moves it -- either open
+/// with a long line being typed, or showing its last lines -- and on a
+/// phone, while nothing is typed, every thumb control where
+/// `platform::touch::Layout` puts it.
+fn hud_pieces(w: u32, h: u32, scale: f32, touch: bool, typing: bool, language: Language) -> Vec<(String, Rect)> {
+    use crate::ui::hotbar::{BOTTOM, GAP, MAX_SLOTS, PAD, SLOT, TOP};
+    use crate::ui::widgets::{anchor, scale_about, Painter};
+    let aspect = w as f32 / h as f32;
+    let font = preview::font();
+    let bounds = |v: &[crate::ui::hotbar::HotbarVertex]| {
+        v.iter().fold(Rect::new(f32::MAX, f32::MAX, f32::MIN, f32::MIN), |r, v| {
+            Rect::new(r.x0.min(v.position[0]), r.y0.min(v.position[1]), r.x1.max(v.position[0]), r.y1.max(v.position[1]))
+        })
+    };
+    let mut pieces = Vec::new();
+    crate::ui::widgets::pretend_touch(Some(touch));
+
+    let total = (SLOT + GAP) * MAX_SLOTS as f32 - GAP;
+    let belt = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
+    let belt_growth = crate::ui::hud::belt_growth(aspect, scale, touch);
+    let grow_bottom =
+        |r: Rect| Rect::new(r.x0 * belt_growth, -1.0 + (r.y0 + 1.0) * belt_growth, r.x1 * belt_growth, -1.0 + (r.y1 + 1.0) * belt_growth);
+    pieces.push(("the belt".to_string(), grow_bottom(belt)));
+
+    let mut v = Vec::new();
+    let body = crate::ui::hud::BodyGauges { hydration: 0.15, fatigue: 0.8, ..crate::ui::hud::BodyGauges::default() };
+    let mut attention = crate::ui::hud::Attention::default();
+    let gauges = crate::ui::hud::build_into(
+        font,
+        0.2,
+        false,
+        0.4,
+        0.15,
+        body,
+        &primitive_shared::inventory::Inventory::new(),
+        None,
+        &mut attention,
+        std::time::Instant::now(),
+        aspect,
+        &mut v,
+    );
+    scale_about(&mut v[gauges.range.clone()], gauges.anchor, gauges.growth(scale));
+    if !gauges.range.is_empty() {
+        pieces.push(("the gauges".to_string(), bounds(&v[gauges.range.clone()])));
+    }
+
+    let mut p = Painter::onto(font, Vec::new());
+    crate::ui::hud::first_minute_line(&mut p, language.text(crate::ui::lang::Msg::StepStone));
+    let mut v = p.into_vertices();
+    scale_about(&mut v, anchor::BOTTOM(aspect), belt_growth);
+    pieces.push(("the first minute's line".to_string(), bounds(&v)));
+
+    let now = std::time::Instant::now();
+    let mut chat = crate::ui::chat::Chat::new();
+    chat.note("Ada joined the game", now);
+    chat.said("Ada", false, "the copper is in the hills past the lake, under the birches by the falls", now);
+    if typing {
+        chat.open(now);
+        for c in "on my way, bringing the flint and the long rope from the camp".chars() {
+            chat.type_char(c);
+        }
+    }
+    let mut v = Vec::new();
+    chat.build_into(font, aspect, touch, language, now, &mut v);
+    let (grown, shift) = crate::ui::chat::placement(aspect, scale, touch, chat.is_typing());
+    scale_about(&mut v, anchor::BOTTOM_LEFT(aspect), grown);
+    crate::ui::widgets::shift(&mut v, shift);
+    pieces.push(("the chat".to_string(), bounds(&v)));
+
+    // The thumbs are not drawn while a line is typed (`frame::interface`).
+    if touch && !typing {
+        let size = crate::platform::Size { width: w, height: h };
+        let controls = crate::platform::touch::Layout::for_arranging(size, crate::settings::TouchLayout::default(), scale);
+        let to_len = |pixels: f32| pixels * 2.0 / h as f32;
+        for (n, placed) in controls.others_than_the_stick().into_iter().chain(std::iter::once(controls.stick)).enumerate() {
+            if !placed.shown {
+                continue;
+            }
+            let (cx, cy) = crate::ui::widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), (w, h), 1.0);
+            let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
+            pieces.push((format!("thumb control {n}"), Rect::new(cx - hx, cy - hy, cx + hx, cy + hy)));
+        }
+    }
+    crate::ui::widgets::pretend_touch(None);
+    pieces
+}
+
+#[test]
+fn the_hud_pieces_never_meet_and_never_leave_the_glass_at_any_size() {
+    let mut problems = Vec::new();
+    for (w, h, touch) in WINDOWS {
+        let aspect = w as f32 / h as f32;
+        let glass = Rect::new(-aspect, -1.0, aspect, 1.0);
+        for size in SIZES {
+            for (language, typing) in LANGUAGES.into_iter().flat_map(|l| [(l, false), (l, true)]) {
+                let pieces = hud_pieces(w, h, size, touch, typing, language);
+                for (i, (a, ra)) in pieces.iter().enumerate() {
+                    if !holds(glass, *ra, HAIR) {
+                        problems.push(format!("{w}x{h} at {size} {language:?} typing={typing}: {a} is off the glass at {ra:?}"));
+                    }
+                    for (b, rb) in &pieces[i + 1..] {
+                        if crossing(*ra, *rb, HAIR) {
+                            problems.push(format!("{w}x{h} at {size} {language:?} typing={typing}: {a} {ra:?} meets {b} {rb:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    report("HUD pieces meet or leave the glass", problems);
 }
