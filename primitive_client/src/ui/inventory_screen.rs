@@ -3509,7 +3509,7 @@ fn crafting_panel(
         item_picture(p, icon, layers, block, [1.0; 4]);
         let tally = format!("{have}/{amount}");
         let tally_width = widgets::ink_width(&tally, note);
-        let enough = have >= amount as u32;
+        let enough = have >= amount;
         let row = Rect::new(icon.x1, y - line, card.x1 - pad, y);
         let (ingredient, s) =
             widgets::fit_line(&crate::ui::names::block(block, language), note, row.width() - tally_width - 0.03);

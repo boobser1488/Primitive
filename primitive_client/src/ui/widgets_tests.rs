@@ -907,6 +907,9 @@ fn drawn_bounds(vertices: &[HotbarVertex]) -> (f32, f32, f32, f32) {
     )
 }
 
+/// One surface of the painter, named, for the test under it.
+type Surface<'a> = (&'a str, &'a dyn Fn(&mut Painter));
+
 #[test]
 fn every_surface_is_drawn_inside_its_own_rectangle() {
     // Rule 7 of this file: a widget that drew a hairline past its own
@@ -916,7 +919,7 @@ fn every_surface_is_drawn_inside_its_own_rectangle() {
     // hairline small against the face and at one where it is a quarter of
     // it -- which is where it has to be squeezed.
     for rect in [Rect::new(-0.62, -0.38, 0.71, 0.44), Rect::new(-0.04, -0.011, 0.04, 0.011)] {
-        let draws: [(&str, &dyn Fn(&mut Painter)); 8] = [
+        let draws: [Surface; 8] = [
             ("slab", &|p| p.slab(rect, WELL)),
             ("well", &|p| p.well(rect, WELL)),
             ("cell", &|p| p.cell(rect, WELL)),

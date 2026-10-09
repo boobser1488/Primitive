@@ -6586,7 +6586,7 @@ impl Menu {
         // sizes five buttons would reach the floor, and a key with no room
         // was a key printed upside down under it. The entries give way
         // instead, down to a finger.
-        let legend_top = (top - stack - layout.at(STEP * 3.0)).min(-0.30).max(BAR_FLOOR + 0.34);
+        let legend_top = (top - stack - layout.at(STEP * 3.0)).clamp(BAR_FLOOR + 0.34, -0.30);
         let legend_floor = self.gauge_legend(p, ctx, &column, (BAR_FLOOR, legend_top));
 
         // The entries, squeezed only if five of them would not stand
