@@ -4743,7 +4743,7 @@ impl Menu {
         self.field_boxes.push((rect, Field::Name));
         // Who sees the name, and where it is changed later: under the box
         // it is about, inside the body.
-        self.explain_under(p, layout, panel, say(ctx, Msg::NameScreenNote));
+        self.explain_under(p, layout, panel, frame.body.y0, say(ctx, Msg::NameScreenNote));
         self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
@@ -4783,7 +4783,7 @@ impl Menu {
         // What the row being worked on does, under the panel -- or the
         // notice, which takes the help line's place on the bar.
         let explained = if self.explaining == FormRow::Commands { commands_help(self.world_commands) } else { Msg::NameHelp };
-        self.explain_under(p, layout, panel, say(ctx, explained));
+        self.explain_under(p, layout, panel, frame.body.y0, say(ctx, explained));
         self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
@@ -4911,7 +4911,7 @@ impl Menu {
             FormRow::Grass => Msg::GrassDensityHelp,
             FormRow::Commands => commands_help(self.world_commands),
         };
-        self.explain_under(p, layout, panel, say(ctx, explained));
+        self.explain_under(p, layout, panel, frame.body.y0, say(ctx, explained));
         self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
@@ -6044,11 +6044,48 @@ impl Menu {
         p.label_left(room, &line, 0.0, scale, colour);
     }
 
-    /// One line under a form's panel saying what the row being worked on
-    /// does -- the room `FormRows::in_frame` keeps for it.
-    fn explain_under(&self, p: &mut Painter, layout: widgets::Layout, panel: Rect, text: &str) {
-        let (line, scale) = widgets::fit_line(text, layout.at(widgets::size::note()), panel.width());
-        p.text(&line, panel.x0, panel.y0 - layout.at(STEP), scale, widgets::ink::faded());
+    /// What the row being worked on does, on a card of its own under the
+    /// form's panel that runs down to the frame's `floor` -- or, where
+    /// there is no room for a card, one line under the panel in the room
+    /// `FormRows::in_frame` keeps for it.
+    ///
+    /// **A card, because the line under the panel was the screen's one
+    /// answer printed as a footnote.** "Oceans, mountains, rivers and
+    /// caves -- the usual game" is what a player choosing a world type
+    /// needs, and it stood in small print a step under the panel with
+    /// a third of the glass empty between it and the buttons: the form
+    /// looked unfinished and the explanation looked like a stray. Valheim
+    /// puts the description of what is chosen on a panel of its own under
+    /// the choice; so does this, and the empty third is that panel.
+    /// Rejected: the panel itself grown to the floor with the line at its
+    /// foot -- one box with a hole in the middle, the rows and the words
+    /// further apart than either is from the edge.
+    fn explain_under(&self, p: &mut Painter, layout: widgets::Layout, panel: Rect, floor: f32, text: &str) {
+        let gap = layout.at(STEP);
+        let pad = layout.at(STEP * 1.5);
+        let size = layout.at(widgets::size::body());
+        let card = Rect::new(panel.x0, floor, panel.x1, panel.y0 - gap);
+        let room = card.width() - pad * 2.0;
+        // As big as the body text, smaller if the card is short, and never
+        // under the note size the line had: past that it is a line again.
+        let mut scale = size;
+        let mut lines = widgets::wrap_to(text, scale, room);
+        let note = layout.at(widgets::size::note());
+        while scale > note && widgets::line_height(scale) * lines.len() as f32 > card.height() - pad * 2.0 {
+            scale = (scale * 0.9).max(note);
+            lines = widgets::wrap_to(text, scale, room);
+        }
+        if widgets::line_height(scale) * lines.len() as f32 > card.height() - pad * 2.0 {
+            let (line, scale) = widgets::fit_line(text, note, panel.width());
+            p.text(&line, panel.x0, panel.y0 - gap, scale, widgets::ink::faded());
+            return;
+        }
+        p.panel(card);
+        let mut y = card.y1 - pad;
+        for line in lines {
+            p.text(&line, card.x0 + pad, y, scale, widgets::ink::faded());
+            y -= widgets::line_height(scale);
+        }
     }
 
     /// The same, centred on `x` rather than on the middle of the glass:
@@ -6297,7 +6334,7 @@ impl Menu {
             self.hot.push((rect, Action::Focus(field)));
             self.field_boxes.push((rect, field));
         }
-        self.explain_under(p, layout, panel, say(ctx, Msg::AddressHelp));
+        self.explain_under(p, layout, panel, frame.body.y0, say(ctx, Msg::AddressHelp));
         self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 

@@ -1875,13 +1875,19 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // the same terms: the type's stepper a half row, a heading and a
     // stepper of the meadow the other half. 2154: one stepper and one
     // label more.
-    ("world_form", 2160, 6414716605030110607, 18186234738319154011),
+    // ...and what the row being worked on does on a card of its own
+    // under the form, down to the bar (`Menu::explain_under`), wrapped
+    // at the body size where it was one line of small print.
+    ("world_form", 2202, 16548052405098638287, 2276351259028040123),
     // The rename form: the new-world form with four rows taken out,
     // laid out by the same `FormRows` so its box dodges a phone's
     // keyboard the same way. New, so there is nothing for it to
     // have moved from.
     // A second row, the world's commands switch, under its name.
-    ("rename_world", 948, 9756298022106979844, 9525120471350829139),
+    // ...and what the row being worked on does on a card of its own
+    // under the form, down to the bar (`Menu::explain_under`), wrapped
+    // at the body size where it was one line of small print.
+    ("rename_world", 990, 17465361199596954174, 37731160201629027),
     // Shape only, as the world list.
     ("servers", 738, 5453785828851715765, 9974297361123288511),
     // Shape only: SAVE and CANCEL on the panel's two halves.
@@ -1889,7 +1895,10 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // stars (see `Menu::build_form`). The panel grew downwards by one
     // pitch and the title went up to make room; nothing else on the
     // screen changed shape.
-    ("server_form", 1236, 4817833260258445847, 5119391903375317667),
+    // ...and what the row being worked on does on a card of its own
+    // under the form, down to the bar (`Menu::explain_under`), wrapped
+    // at the body size where it was one line of small print.
+    ("server_form", 1278, 10493057509217956729, 6611379856736749571),
     // Twenty rows since the detail-distance row was added (see
     // `Setting::LodDistance`), and once again the only thing that
     // moved is the scrollbar thumb: the same vertex count, because
