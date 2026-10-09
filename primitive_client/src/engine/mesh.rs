@@ -2722,30 +2722,48 @@ impl Neighbourhood {
     }
 
     /// Where the neighbouring chunks' meshers may have put a corner on
-    /// our seam, as a bitset over the chunk's corner lattice.
+    /// our seam, as a bitset over the chunk's corner lattice: **every
+    /// corner of every seam**, up to the skyline.
     ///
-    /// A face in the chunk next door cannot be one rectangle with the
-    /// face beside it if the two differ in block or light, so every ring
-    /// cell whose signature differs from the cell beside it along the
-    /// seam, or the cell below it, has all four of its seam-plane corners
-    /// marked. That is a superset of where the neighbour's quads actually
-    /// end -- its ambient occlusion can differ where these do not, and
-    /// its greedy scan can stop for reasons a row further in -- and a
-    /// superset is the right side to err on: a mark that was not needed
-    /// costs one extra vertex, a mark that was needed and missing costs a
-    /// crack.
+    /// A rectangle that runs along a seam is given a vertex at every whole
+    /// block of it, so whatever the chunk next door ends its own rectangles
+    /// at -- every corner of a face is a whole block -- the two sides share
+    /// it. Nothing is predicted, so nothing can be predicted wrong.
     ///
-    /// **Taken out once, and put back on a different world.** On natural
-    /// terrain this changed nothing measurable -- eighteen near-field
-    /// pixels with it and without, the floor of the instrument -- and it
-    /// went, because a mark that buys nothing is a cost. The test world
-    /// is not natural terrain: every plot is one material and the lanes
-    /// between them lie exactly on the chunk seams, so a thirteen-long
-    /// rectangle of cobble ends at a seam against gravel rectangles that
-    /// end somewhere else, and the player photographed the result as
-    /// dotted lines along every seam. With the closing done by inserting
-    /// vertices rather than cutting, these marks add vertices along the
-    /// seam and nothing cascades from them.
+    /// **This used to be a prediction, and the prediction stopped holding
+    /// at the edge of sight.** It marked the corners of every ring cell
+    /// whose signature (block, light) differed from the cell beside it or
+    /// under it, which is where the neighbour's rectangles end *if the
+    /// neighbour is meshed from the same cells*. A coarse chunk
+    /// (`lod::coarsen`) is not: its rectangles end where its 2x2 cells
+    /// change, lit flat, and a full chunk's end where its corner shade
+    /// changes, which no ring signature says either. Every such corner sat
+    /// inside a rectangle's edge across the seam -- "старые трещины
+    /// Т-стыков вернулись, в пещерах перед самым туманом", where a
+    /// mountain's chunks go coarse at twelve chunks with the bands set at
+    /// twenty-four (`lod::band_start`). Over the places
+    /// `coarsening_a_chunk_puts_no_t_junction_on_its_seams` walks, two coarse
+    /// chunks side by side left up to 76 T-junctions on their seam and a
+    /// fine one beside a coarse one up to 6 where full detail left none.
+    ///
+    /// **What it costs, measured** (`lod::what_a_coarse_chunk_costs`, the
+    /// same chunks before and after): +123 solid triangles in 1 781 217 at
+    /// full detail and +3 410 in 748 286 coarse -- under half a per cent,
+    /// because only a rectangle with an edge on a seam takes a vertex, and
+    /// one more vertex on an edge is one more triangle. Rejected on the way:
+    /// *leaving a coarse chunk's edge ring at full detail*, so its seam
+    /// would be read off real cells as the prediction wants -- 24% more
+    /// triangles in every coarse chunk, and still short against the corner
+    /// shade of a full neighbour.
+    ///
+    /// The history before that, kept because it explains the numbers in
+    /// `mark_corners`: marking the seam was taken out once on natural
+    /// terrain, where it changed nothing measurable, and put back for the
+    /// test world, whose plots meet on the seams; with the closing done by
+    /// inserting vertices rather than cutting, a mark adds a vertex and
+    /// nothing cascades from it -- which is also why marking all of them is
+    /// cheap now where marking all of them by cutting cost a flat roof
+    /// forty-six quads.
     ///
     /// Indexed exactly as the lattice in `mark_corners` is:
     /// `lattice_index(x, y, z)`.
@@ -2755,55 +2773,21 @@ impl Neighbourhood {
             let i = lattice_index(x, y, z);
             marks[i / 64] |= 1 << (i % 64);
         };
-        let signature = |lx: i32, y: i32, lz: i32| -> (BlockId, u8) {
-            let block = self.block(lx, y, lz);
-            let light = if (0..CHUNK_SIZE_Y as i32).contains(&y) {
-                self.light[padded_index((lx + PAD) as usize, y as usize, (lz + PAD) as usize)]
-            } else {
-                0
-            };
-            (block, light)
-        };
-        let ceiling = self.ceiling().clamp(0, CHUNK_SIZE_Y as i32) as usize;
-        for y in 0..ceiling {
-            for t in 0..CHUNK_SIZE_X.max(CHUNK_SIZE_Z) {
-                // West and east seams run along z; south and north along x.
-                for (lx, lz, seam_x, seam_z) in [
-                    (-1, t as i32, Some(0usize), None),
-                    (CHUNK_SIZE_X as i32, t as i32, Some(LATTICE_X - 1), None),
-                    (t as i32, -1, None, Some(0usize)),
-                    (t as i32, CHUNK_SIZE_Z as i32, None, Some(LATTICE_Z - 1)),
-                ] {
-                    let along = if seam_x.is_some() { CHUNK_SIZE_Z } else { CHUNK_SIZE_X };
-                    if t >= along {
-                        continue;
-                    }
-                    let here = signature(lx, y as i32, lz);
-                    let (before_x, before_z) =
-                        if seam_x.is_some() { (lx, lz - 1) } else { (lx - 1, lz) };
-                    let changes = (t > 0 && signature(before_x, y as i32, before_z) != here)
-                        || (y > 0 && signature(lx, y as i32 - 1, lz) != here);
-                    if !changes {
-                        continue;
-                    }
-                    let (x0, z0) = match (seam_x, seam_z) {
-                        (Some(x), None) => (x, t),
-                        (None, Some(z)) => (t, z),
-                        _ => unreachable!(),
-                    };
-                    let (x1, z1) = match (seam_x, seam_z) {
-                        (Some(_), None) => (x0, z0 + 1),
-                        _ => (x0 + 1, z0),
-                    };
-                    for (x, z) in [(x0, z0), (x1, z1)] {
-                        mark(x, y, z);
-                        mark(x, y + 1, z);
-                    }
-                }
+        // One plane over the skyline: the top of the highest block there is.
+        let top = (self.ceiling().clamp(0, CHUNK_SIZE_Y as i32) as usize).min(LATTICE_Y - 1);
+        for y in 0..=top {
+            for t in 0..LATTICE_Z {
+                mark(0, y, t);
+                mark(LATTICE_X - 1, y, t);
+            }
+            for t in 0..LATTICE_X {
+                mark(t, y, 0);
+                mark(t, y, LATTICE_Z - 1);
             }
         }
         marks
     }
+
 
     /// The block one step away from `base`, which is the padded index
     /// of the cell being meshed.
@@ -4321,11 +4305,21 @@ pub fn build_mesh(
                             let (cx, cz) = ((k / 2) as i32, (k % 2) as i32);
                             let (mut sum, mut count) = (0.0f32, 0.0f32);
                             let (mut chill, mut silt) = (0.0f32, 0.0f32);
+                            // The highest pinned column at this corner, if
+                            // any: a fall or a column under more water, which
+                            // the corner stands at rather than averages
+                            // (`neighbour_surface`). Every cell round the
+                            // corner sees the same four, so they all stand at
+                            // the same pin and the surface stays one sheet.
+                            let mut pinned: Option<f32> = None;
                             for dx in cx - 1..=cx {
                                 for dz in cz - 1..=cz {
-                                    let Some((height, dy)) = neighbour_surface(cache, cell, y, dx, dz, over_water) else {
+                                    let Some((height, dy, pin)) = neighbour_surface(cache, cell, y, dx, dz, over_water) else {
                                         continue;
                                     };
+                                    if pin {
+                                        pinned = Some(pinned.map_or(height, |p: f32| p.max(height)));
+                                    }
                                     sum += height;
                                     count += 1.0;
                                     let (c, t) = water_pair(x + dx, y + dy, z + dz);
@@ -4335,7 +4329,10 @@ pub fn build_mesh(
                             }
                             codes[k] = crate::engine::water::WaterTint { chill: chill / count, silt: silt / count, depth: 1.0 }
                                 .code();
-                            sum / count
+                            // Never under the average: a stream lying on
+                            // the sea counts a cell higher than any pin.
+                            let mean = sum / count;
+                            pinned.map_or(mean, |pin| pin.max(mean))
                         });
                         Some((tops, codes))
                     } else {
@@ -4567,7 +4564,7 @@ pub fn build_mesh(
                         && over_water
                         && face_index >= 2
                         && !is_liquid(neighbor_id)
-                        && neighbour_surface(cache, cell, y, n[0], n[2], true).is_some_and(|(_, dy)| dy == -1)
+                        && neighbour_surface(cache, cell, y, n[0], n[2], true).is_some_and(|(_, dy, _)| dy == -1)
                     {
                         continue;
                     }
@@ -4597,6 +4594,8 @@ pub fn build_mesh(
                     let layer = moss_layer.unwrap_or_else(|| {
                         if wrapped {
                             textures.turf_edge(pictured).unwrap_or_else(|| textures.layer_for_face(pictured, 0))
+                        } else if face_index == 0 && flares_into(id, above) {
+                            textures.layer_for_face(pictured, 2)
                         } else {
                             textures.layer_for_face(pictured, face_index)
                         }
@@ -5125,7 +5124,21 @@ pub fn build_mesh(
                     };
                     // ...and when the *light* is: see `corner_brightness`.
                     let bright = |k: usize| corner_brightness(ao_values[k], corner_lights[k]);
-                    if bright(0) + bright(2) > bright(1) + bright(3) {
+                    // **A sloped lid of water folds along its contour.** Its
+                    // four corners stand at four heights (`liquid_corners`),
+                    // so the diagonal is a crease in the surface, and chosen
+                    // by light it was a ridge on one cell and a valley on the
+                    // next down the same stream: the running water came out
+                    // dented. Along the diagonal whose two ends stand nearer
+                    // level, the crease runs across the slope and every cell
+                    // of a stream bends the same way, down the flow. A flat
+                    // lid has no crease and keeps the light's choice.
+                    let lid_fold = liquid_corners.filter(|_| face_index == 0).and_then(|tops| {
+                        let h = |k: usize| tops[(face.corners[k][0] as usize) * 2 + face.corners[k][2] as usize];
+                        let (along_02, along_13) = ((h(0) - h(2)).abs(), (h(1) - h(3)).abs());
+                        ((along_02 - along_13).abs() > 1e-4).then_some(along_02 < along_13)
+                    });
+                    if lid_fold.unwrap_or_else(|| bright(0) + bright(2) > bright(1) + bright(3)) {
                         target.extend_from_slice(&[
                             base,
                             base + 1,
@@ -5913,16 +5926,29 @@ pub(crate) const MAX_WATER_DEPTH: u32 = 24;
 ///   depth -- what every corner always counted.
 /// * Water at this level under a surface one cell up is that surface, a
 ///   cell higher: a stream lying on the sea, seen from the sea.
-/// * Water at this level under more water than that is counted at its own
-///   height, as it always was: a column's slice reaches the cell above's
-///   underhang and no further, and what stands over it is a fall, not a
-///   surface this corner can reach.
+/// * Water at this level under more water than that, or with air under it
+///   (a fall, or the front of one), is **pinned** at the height it is drawn
+///   to, `fluid::drawn_top`: the third value is `true`, and a corner that
+///   counts a pinned column stands at it rather than at an average (see
+///   `liquid_corners`).
 /// * And, for a cell that is itself lying on water, a surface one cell
 ///   down under nothing wet: the sea, seen from the stream lying on it.
 ///
 /// The second and fourth are each other's mirror, so the two cells either
 /// side of a step average the same four surfaces and meet exactly.
-fn neighbour_surface(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i32, over_water: bool) -> Option<(f32, i32)> {
+///
+/// **Why the third is pinned, and was not.** It used to be counted at its
+/// depth, "as it always was" -- and a column with water over it, or with air
+/// under it, is not drawn at its depth: it is drawn to `1 - SURFACE_DROP`
+/// whatever its depth says (`drawn_top`). The corner beside it averaged an
+/// eighth-full fall front as an eighth, so where a stream ran into a fall or
+/// over a ledge its surface bent *down* to meet a column that stood almost a
+/// whole cell up -- and the faces between two cells of water are never
+/// drawn, so what was left between the bent surface and the column's top was
+/// a slot to the bed: the pits and the unnatural bends on running water
+/// ("на наклонах течения дырки и изгибы"). Pinned, the surface rises to the
+/// column it meets, which is where a stream's water is on its way.
+fn neighbour_surface(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i32, over_water: bool) -> Option<(f32, i32, bool)> {
     use primitive_shared::fluid::{is_falling, is_lid, surface_height};
     use primitive_shared::types::{block_kind, BLOCK_FISH_TRAP, BLOCK_WATER};
     // A trap counts as the full water it is drawn holding, whether this
@@ -5942,15 +5968,20 @@ fn neighbour_surface(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i3
         if is_liquid(up) {
             let over = cache.block_near(cell, y, dx, 2, dz);
             if !is_liquid(over) && !is_lid(over) {
-                return Some((1.0 + surface_height(up), 1));
+                return Some((1.0 + surface_height(up), 1, false));
             }
+            return Some((primitive_shared::fluid::drawn_top(near, up, BLOCK_WATER), 0, true));
         }
-        return Some((surface_height(near), 0));
+        let below = cache.block_near(cell, y, dx, -1, dz);
+        if is_falling(near, below) {
+            return Some((primitive_shared::fluid::drawn_top(near, up, below), 0, true));
+        }
+        return Some((surface_height(near), 0, false));
     }
     if over_water && !is_lid(near) {
         let under = cache.block_near(cell, y, dx, -1, dz);
         if is_liquid(under) && !is_falling(under, cache.block_near(cell, y, dx, -2, dz)) {
-            return Some((surface_height(under) - 1.0, -1));
+            return Some((surface_height(under) - 1.0, -1, false));
         }
     }
     None
@@ -6208,6 +6239,24 @@ fn standing_drop_here(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -
         return 0.0;
     }
     primitive_shared::geometry::standing_rest(id, |dx, dy, dz| cache.block_near(cell, y, dx, dy, dz))
+}
+
+/// **Whether this log's top is the flare of a trunk of pieces going on up**
+/// -- an upright log with a piece of its own wood standing on it -- and so
+/// wears its bark rather than its cut end.
+///
+/// The generator puts the log of a trunk's bark in the ground cell under a
+/// trunk of pieces on a slope (`worldgen::lips`), a foot wider than the
+/// piece on it, so that "it reads as the flare". It did not: the two
+/// sixteenths of its top round the piece wore `birch_log_top.png`, a ring of
+/// tan end grain with its dark rim, and from a standing eye that is a brown
+/// seam round the foot of every birch on a hillside -- the screenshot of
+/// "стык у берёзы". A trunk going on is not cut there; the palm learned the
+/// same thing (`palm_trunk_block`: the cut end only where nothing of the
+/// tree goes on).
+fn flares_into(log: BlockId, above: BlockId) -> bool {
+    use primitive_shared::types::{block_axis, block_kind, is_branch, piece_log, Axis};
+    block_axis(log) == Axis::Y && is_branch(above) && piece_log(above) == Some(block_kind(log))
 }
 
 /// How far below its cell a cross in the cache is drawn: `types::stand_drop`,

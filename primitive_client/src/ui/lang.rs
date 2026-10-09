@@ -1232,6 +1232,11 @@ pub enum Msg {
     /// The air shimmering over hot ground and over a fire. See
     /// `engine::haze`.
     HeatHaze,
+    /// What a water surface reflects, and its two steps past OFF. See
+    /// `engine::water::Reflections`.
+    WaterReflections,
+    WaterReflectSky,
+    WaterReflectFull,
     // ---- fishing, read off the float ----
     /// A strike while the float only trembled: the fish was nosing the
     /// bait and has gone, and the cast with it (`fishing::Bite`).
@@ -2358,6 +2363,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::GrassLush,    en: "LUSH",   simple: "VERY THICK", ru: "ПЫШНАЯ", pl: "BUJNA" },
     Line { msg: Msg::WindSway, en: "WIND IN THE GRASS", simple: "GRASS MOVES IN THE WIND", ru: "ВЕТЕР В ТРАВЕ", pl: "WIATR W TRAWIE" },
     Line { msg: Msg::HeatHaze, en: "HEAT HAZE", simple: "HOT AIR SHAKES THE VIEW", ru: "МАРЕВО", pl: "DRGANIE POWIETRZA" },
+    Line { msg: Msg::WaterReflections, en: "WATER REFLECTIONS", simple: "WATER SHOWS THE SKY", ru: "ОТРАЖЕНИЯ В ВОДЕ", pl: "ODBICIA W WODZIE" },
+    Line { msg: Msg::WaterReflectSky,  en: "SKY",           simple: "JUST THE SKY",     ru: "НЕБО",          pl: "NIEBO" },
+    Line { msg: Msg::WaterReflectFull, en: "SKY AND SUN",   simple: "SKY AND SUN",      ru: "НЕБО И СОЛНЦЕ", pl: "NIEBO I SŁOŃCE" },
     Line { msg: Msg::WindGentle,   en: "GENTLE", simple: "A LITTLE",  ru: "СЛАБЫЙ",  pl: "SŁABY" },
     Line { msg: Msg::WindFull,     en: "FULL",   simple: "AS IT BLOWS", ru: "ПОЛНЫЙ", pl: "PEŁNY" },
     Line { msg: Msg::FishingStruckTooSoon, en: "too soon: it was only nibbling", simple: "too early - the fish was only nibbling", ru: "рано: рыба только трогала наживку", pl: "za wcześnie: ryba tylko skubała" },

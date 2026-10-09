@@ -543,6 +543,12 @@ pub struct ClientSettings {
     /// frame with nothing hot in view it costs nothing either way.
     #[serde(default = "default_heat_haze")]
     pub heat_haze: bool,
+    /// What a water surface reflects (`engine::water::Reflections`): the
+    /// row ОТРАЖЕНИЯ В ВОДЕ. The whole of it on a desktop and the sky alone
+    /// on a phone, which is LOW's step -- the glow round the sun is the
+    /// dearer half of the term and a phone holds sixty frames on LOW.
+    #[serde(default = "default_water_reflections")]
+    pub water_reflections: crate::engine::water::Reflections,
     /// How much a coarse chunk is allowed to give up.
     ///
     /// The other half of the setting above, and the one that decides
@@ -1699,6 +1705,16 @@ fn default_ground_variation() -> bool {
     !cfg!(target_os = "android")
 }
 
+/// The whole on a desktop, the sky alone on a phone: see
+/// `ClientSettings::water_reflections`.
+fn default_water_reflections() -> crate::engine::water::Reflections {
+    if cfg!(target_os = "android") {
+        crate::engine::water::Reflections::Sky
+    } else {
+        crate::engine::water::Reflections::Full
+    }
+}
+
 /// On a desktop, off on a phone: see `ClientSettings::heat_haze`.
 fn default_heat_haze() -> bool {
     !cfg!(target_os = "android")
@@ -1810,6 +1826,7 @@ impl Default for ClientSettings {
             block_shade: default_block_shade(),
             ground_variation: default_ground_variation(),
             heat_haze: default_heat_haze(),
+            water_reflections: default_water_reflections(),
             lod_quality: crate::engine::lod::Quality::default(),
             cloudiness: 0.45,
             language: crate::ui::lang::Language::English,
@@ -2028,6 +2045,7 @@ pub struct Graphics {
     pub block_shade: bool,
     pub ground_variation: bool,
     pub heat_haze: bool,
+    pub water_reflections: crate::engine::water::Reflections,
     pub sky_scale: u32,
     pub ambient_occlusion: f32,
     pub detail_distance: f32,
@@ -2150,6 +2168,7 @@ impl Preset {
                 block_shade: true,
                 ground_variation: true,
                 heat_haze: true,
+                water_reflections: crate::engine::water::Reflections::Full,
                 sky_scale: 3,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.7,
@@ -2182,6 +2201,7 @@ impl Preset {
                 block_shade: false,
                 ground_variation: false,
                 heat_haze: false,
+                water_reflections: crate::engine::water::Reflections::Sky,
                 sky_scale: 3,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.7,
@@ -2226,6 +2246,7 @@ impl Preset {
                 block_shade: false,
                 ground_variation: false,
                 heat_haze: false,
+                water_reflections: crate::engine::water::Reflections::Off,
                 sky_scale: 4,
                 ambient_occlusion: 0.0,
                 detail_distance: 0.2,
@@ -2256,6 +2277,7 @@ impl Preset {
                 block_shade: true,
                 ground_variation: true,
                 heat_haze: true,
+                water_reflections: crate::engine::water::Reflections::Full,
                 sky_scale: 2,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.85,
@@ -2295,6 +2317,7 @@ impl Preset {
                 block_shade: true,
                 ground_variation: true,
                 heat_haze: true,
+                water_reflections: crate::engine::water::Reflections::Full,
                 sky_scale: 1,
                 ambient_occlusion: 0.6,
                 detail_distance: 1.0,
@@ -2365,6 +2388,7 @@ impl ClientSettings {
             block_shade: self.block_shade,
             ground_variation: self.ground_variation,
             heat_haze: self.heat_haze,
+            water_reflections: self.water_reflections,
             sky_scale: self.sky_scale,
             ambient_occlusion: self.ambient_occlusion,
             detail_distance: self.detail_distance,
@@ -2402,6 +2426,7 @@ impl ClientSettings {
             block_shade,
             ground_variation,
             heat_haze,
+            water_reflections,
             sky_scale,
             ambient_occlusion,
             detail_distance,
@@ -2427,6 +2452,7 @@ impl ClientSettings {
         self.block_shade = block_shade;
         self.ground_variation = ground_variation;
         self.heat_haze = heat_haze;
+        self.water_reflections = water_reflections;
         self.sky_scale = sky_scale;
         self.ambient_occlusion = ambient_occlusion;
         self.detail_distance = detail_distance;

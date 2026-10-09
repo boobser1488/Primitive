@@ -340,7 +340,7 @@ pub fn mip_bias() -> f32 {
 /// does nothing: one list means one test
 /// (`the_shader_still_carries_every_line_a_switch_replaces`) covers all of
 /// them.
-const SWITCH_LINES: [&str; 9] = [
+const SWITCH_LINES: [&str; 10] = [
     "const MIP_BIAS: f32 = 0.0;",
     "const SKIP_TEXTURE: bool = false;",
     "const SKIP_MOTTLE: bool = false;",
@@ -350,6 +350,7 @@ const SWITCH_LINES: [&str; 9] = [
     "const CHEAP_LIGHT: bool = false;",
     "const GROUND_LOOK: bool = true;",
     GRADE_SWITCH,
+    "const WATER_REFLECT: u32 = 2u;",
 ];
 
 /// The line the grade is switched off by, in each of the three shaders
@@ -391,6 +392,12 @@ pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str
         if on {
             out = rewrite(out, line, replacement);
         }
+    }
+    // ...and the third, the water's reflections, which has three values
+    // rather than two. See `water_reflections`.
+    let reflect = water_reflections();
+    if reflect != crate::engine::water::Reflections::Full {
+        out = rewrite(out, SWITCH_LINES[9], &format!("const WATER_REFLECT: u32 = {}u;", reflect.level()));
     }
     graded(out)
 }
@@ -778,6 +785,38 @@ pub fn set_ground_variation(on: bool) -> bool {
     ground_variation() != before
 }
 
+/// **What the water reflects** (`water::Reflections`) -- the third thing in
+/// this module the player owns, handed over and compiled in the way
+/// `ground_variation` is. `PRIMITIVE_OPT_WATER=off|sky|full` overrules the
+/// settings, so a phone can be priced at each step without a hand on it.
+pub fn water_reflections() -> crate::engine::water::Reflections {
+    use crate::engine::water::Reflections;
+    let forced = WATER_OVERRIDE.get_or_init(|| {
+        std::env::var("PRIMITIVE_OPT_WATER").ok().and_then(|value| match value.trim() {
+            "off" | "0" => Some(Reflections::Off),
+            "sky" | "1" => Some(Reflections::Sky),
+            "full" | "2" => Some(Reflections::Full),
+            _ => None,
+        })
+    });
+    forced.unwrap_or_else(|| Reflections::ALL[WATER.load(std::sync::atomic::Ordering::Relaxed) as usize])
+}
+
+/// What `PRIMITIVE_OPT_WATER` says, if it says anything.
+static WATER_OVERRIDE: OnceLock<Option<crate::engine::water::Reflections>> = OnceLock::new();
+
+/// What the settings say, as a place in `Reflections::ALL`: the whole of it
+/// until a settings file is read, which is what the shader's own text says.
+static WATER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// Hands the setting over, and says whether the shader would come out
+/// different. See `set_block_shade`.
+pub fn set_water_reflections(reflections: crate::engine::water::Reflections) -> bool {
+    let before = water_reflections();
+    WATER.store(reflections.level() as u8, std::sync::atomic::Ordering::Relaxed);
+    water_reflections() != before
+}
+
 /// **A 16-bit depth buffer in place of the 32-bit float one.**
 ///
 /// Colour and depth are 8 bytes a pixel of tile memory on a tile-based
@@ -885,6 +924,9 @@ pub fn announce() {
         (ground_variation() && cfg!(target_os = "android"), "ground on"),
         // Named only when off: on is every stock run.
         (!grade(), "grade off"),
+        // Named only below the top step, as the grade is.
+        (water_reflections() == crate::engine::water::Reflections::Off, "water reflections off"),
+        (water_reflections() == crate::engine::water::Reflections::Sky, "water reflections sky"),
     ] {
         if set {
             on.push(name.into());

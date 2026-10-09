@@ -44,6 +44,56 @@
 
 use glam::Vec3;
 
+/// **What a water surface gives back of the sky over it**: the row ОТРАЖЕНИЯ
+/// В ВОДЕ, and the strength `WATER_REFLECT` is compiled into the terrain
+/// shader at (`engine::opt::water_reflections`).
+///
+/// Three steps in one row rather than an on/off row and a quality row
+/// beside it, for the reason `lamp_shadow::FireShadows` is one row: "off"
+/// is the bottom of the same scale, and a quality row that does nothing
+/// while its switch is off is a row a player steps and sees nothing move.
+///
+/// What each step is, and what it costs, all of it per water fragment and
+/// nothing per triangle -- there is no second pass and no reflection
+/// texture at any step, which is what keeps a phone able to afford the
+/// middle one:
+///
+/// * `Off` -- the lake as it was before it reflected anything: its own
+///   picture, its depth tint and its alpha.
+/// * `Sky` -- Fresnel against the horizon's colour alone: a window looked
+///   into and a mirror looked along, for one mix. No sun on it.
+/// * `Full` -- the sky with its glow round the sun (`glow_over`) mirrored,
+///   and the sun's own glitter laid on it: what the water had before this
+///   row, and therefore the desktop's default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reflections {
+    Off,
+    Sky,
+    #[default]
+    Full,
+}
+
+impl Reflections {
+    /// Every step, cheapest first, as the row walks them.
+    pub const ALL: [Reflections; 3] = [Reflections::Off, Reflections::Sky, Reflections::Full];
+
+    /// The number the shader's `WATER_REFLECT` is compiled at.
+    pub fn level(self) -> u32 {
+        match self {
+            Reflections::Off => 0,
+            Reflections::Sky => 1,
+            Reflections::Full => 2,
+        }
+    }
+
+    /// Walked, not wrapped, for the reason `Setting::Lighting` gives.
+    pub fn step(self, delta: i32) -> Self {
+        let at = Self::ALL.iter().position(|step| *step == self).unwrap_or(2) as i32;
+        Self::ALL[(at + delta).clamp(0, Self::ALL.len() as i32 - 1) as usize]
+    }
+}
+
 /// The middle of `terrain/water.png`, in linear light.
 ///
 /// The picture is 16x16 of one blue, dithered by a few values either way;

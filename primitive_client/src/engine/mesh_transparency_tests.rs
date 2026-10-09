@@ -380,6 +380,94 @@ fn a_step_is_drawn_exactly_where_it_is_walked_into() {
     assert!(shapes.contains(&3), "no inside corner was ever made: {shapes:?}");
 }
 
+/// **A running stream's lid meets the fall at its end, at the fall's top.**
+/// "Дырки и неестественные изгибы" on running water: a stream thins
+/// eighth by eighth to a ledge and pours over it. The cell over the drop is
+/// a fall's front, drawn to `1 - SURFACE_DROP` (`fluid::drawn_top`), and the
+/// corners beside it used to average it as the eighth or two it holds -- the
+/// stream's lid bent down to under the column's top, and since the faces
+/// between two cells of water are never drawn, the bed showed through the
+/// slot.
+#[test]
+fn a_running_stream_meets_the_top_of_its_fall_with_no_slot_between() {
+    use primitive_shared::fluid::{with_depth, SURFACE_DROP};
+    use primitive_shared::types::BLOCK_AIR;
+    const Y: i32 = 20;
+    // Depths along x, eighths: a stream running from x = 2 to the ledge at
+    // x = 9, where the floor drops away.
+    let depth = |x: i32| -> Option<u8> { (2..=9).contains(&x).then(|| (10 - x).clamp(2, 8) as u8) };
+    let cache = cache_of(|x, y, z| {
+        let floor = if x >= 9 { Y - 3 } else { Y - 1 };
+        if y <= floor {
+            return BLOCK_STONE;
+        }
+        if y == Y && (6..=8).contains(&z) {
+            if let Some(d) = depth(x) {
+                return with_depth(d);
+            }
+        }
+        if y == Y && !(6..=8).contains(&z) && x < 9 {
+            return BLOCK_STONE;
+        }
+        BLOCK_AIR
+    });
+    let mut out = MeshBuffers::default();
+    build_mesh(ChunkPos::new(0, 0), &cache, &FaceLayers::empty_for_test(), &primitive_shared::worldgen::WorldGen::new(0), &mut out);
+    let lids: Vec<[[f32; 3]; 3]> = out.indices[out.sprite_end as usize..]
+        .chunks(3)
+        .map(|tri| std::array::from_fn(|k| out.vertices[tri[k] as usize].position))
+        .filter(|tri: &[[f32; 3]; 3]| {
+            tri.iter().all(|p| p[1] > Y as f32 && p[1] < Y as f32 + 1.0)
+                && tri.iter().all(|p| (6.0..=9.0).contains(&p[2]))
+        })
+        .collect();
+    assert!(!lids.is_empty(), "the stream drew no lid");
+    // Every lid corner on the ledge's line stands at the fall's drawn top.
+    let fall_top = Y as f32 + 1.0 - SURFACE_DROP;
+    let on_ledge: Vec<f32> = lids.iter().flatten().filter(|p| (p[0] - 9.0).abs() < 1e-4).map(|p| p[1]).collect();
+    assert!(!on_ledge.is_empty(), "no lid reaches the ledge");
+    for h in &on_ledge {
+        assert!((h - fall_top).abs() < 1e-4, "the stream's lid meets the fall at {h}, the fall's top is {fall_top}");
+    }
+}
+
+/// **The log a trunk of pieces stands on wears bark on top, not its cut
+/// end.** "Стык у берёзы": on a slope the generator puts the log of the
+/// trunk's bark in the ground cell under its foot (`worldgen::lips`), a
+/// flare two sixteenths wider than the piece on it each way -- and its top
+/// wore the end grain, a ring of tan with a dark rim round every birch's
+/// foot. A log with nothing on it, or a piece of another wood, is still cut.
+#[test]
+fn the_log_under_a_trunk_of_pieces_wears_bark_on_top_and_only_a_bare_log_shows_its_cut() {
+    use primitive_shared::types::{birch_branch, branch, BLOCK_AIR, BLOCK_BIRCH_LOG, BLOCK_LOG};
+    let textures = FaceLayers::numbered_for_test();
+    let vertex_layer = |block: BlockId, face: usize| textures.layer_for_face(block, face) & (MAX_TEXTURE_LAYERS - 1);
+    let tops_wearing = |log: BlockId, above: BlockId, layer: u32| {
+        let cache = cache_of(|x, y, z| match (x, y, z) {
+            (_, 0..=19, _) => BLOCK_STONE,
+            (7, 20, 7) => log,
+            (7, 21, 7) => above,
+            _ => BLOCK_AIR,
+        });
+        let mut out = MeshBuffers::default();
+        build_mesh(ChunkPos::new(0, 0), &cache, &textures, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
+        // The corners of the log's top: at its height, inside its column.
+        out.vertices
+            .iter()
+            .filter(|v| v.tex_layer() == layer && (v.position[1] - 21.0).abs() < 1e-4)
+            .filter(|v| (7.0..=8.0).contains(&v.position[0]) && (7.0..=8.0).contains(&v.position[2]))
+            .count()
+    };
+    for (log, own, other) in [(BLOCK_BIRCH_LOG, birch_branch(12), branch(12)), (BLOCK_LOG, branch(12), birch_branch(12))] {
+        let (cut, bark) = (vertex_layer(log, 0), vertex_layer(log, 2));
+        assert_ne!(cut, bark, "the fixture gives log {log}'s top and side one layer");
+        assert_eq!(tops_wearing(log, own, cut), 0, "log {log} under its own piece still shows its cut end");
+        assert!(tops_wearing(log, own, bark) >= 4, "log {log} under its own piece has no bark on top");
+        assert!(tops_wearing(log, BLOCK_AIR, cut) >= 4, "a bare log {log} lost its cut end");
+        assert!(tops_wearing(log, other, cut) >= 4, "log {log} under another wood's piece lost its cut end");
+    }
+}
+
 #[test]
 fn a_palm_trunk_shows_its_cut_end_only_where_nothing_of_the_palm_goes_on() {
     // **"добавь palm_top это спил как у log".** A palm's trunk is drawn in
