@@ -110,6 +110,38 @@ struct FaceTextures {
     west: Option<String>,
 }
 
+/// The file a block's item model is cut from: its carried picture where it
+/// has one, its top otherwise -- the layer `TextureManager::load` reads the
+/// silhouette from, named, so `item_bulk` can tell what it shows.
+fn model_picture(spec: Option<&TextureSpec>) -> Option<&str> {
+    spec.and_then(|s| s.for_item().or_else(|| s.for_face(0)))
+}
+
+/// **A block's item model without a GPU**: the picture `load` would cut it
+/// from, read off disk and given the same bulk. `None` for a block `load`
+/// gives no model. For the tests that hold every model in the pack to a
+/// property -- grip, foot, cost -- and cannot open a device to do it.
+#[cfg(test)]
+pub(crate) fn model_without_gpu(block: BlockId) -> Option<(ItemModel, String)> {
+    use std::sync::OnceLock;
+    static CONFIG: OnceLock<BlocksToml> = OnceLock::new();
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
+    let config = CONFIG.get_or_init(|| {
+        toml::from_str(&std::fs::read_to_string(dir.join("blocks.toml")).expect("blocks.toml")).expect("a valid blocks.toml")
+    });
+    let block = primitive_shared::types::block_kind(block);
+    let &(_, name) = ALL_BLOCK_IDS.iter().find(|(id, _)| *id == block)?;
+    let spec = config.textures.get(name);
+    let carried = spec.and_then(|s| s.for_item()).is_some();
+    if !(is_item(block) || is_cross(block) || is_flat(block) || carried) {
+        return None;
+    }
+    let picture = model_picture(spec)?;
+    let image = image::open(dir.join(picture)).ok()?.to_rgba8();
+    let model = ItemModel::from_image_with(&image, crate::engine::item_bulk::bulk_when_loading(picture));
+    (!model.quads.is_empty()).then(|| (model, picture.to_string()))
+}
+
 impl TextureSpec {
     /// Filename for the carried picture, or `None` to use a face.
     fn for_item(&self) -> Option<&str> {
@@ -2183,7 +2215,11 @@ impl TextureManager {
                 } else {
                     face_layers[block_id as usize * SLOTS] as usize
                 };
-                let model = ItemModel::from_image(&images[layer]);
+                // Given the depth of the thing it shows (`item_bulk`), named
+                // by the same file the layer was read from.
+                let picture = model_picture(spec).unwrap_or("");
+                let bulk = crate::engine::item_bulk::bulk_when_loading(picture);
+                let model = ItemModel::from_image_with(&images[layer], bulk);
                 if model.quads.is_empty() {
                     eprintln!(
                         "warning: '{name}' has no opaque texels, so a dropped one                          would be invisible; drawing it as a cube instead"
