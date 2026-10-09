@@ -47,14 +47,16 @@
 //!   `BLOCK_BURNING_LOG` for [`LOG_BURN_SECONDS`], then `BLOCK_CHARRED_LOG`.
 //! * **Boards**, pegged or not ([`Fuel::Boards`]): `BLOCK_BURNING_PLANKS`,
 //!   then `BLOCK_CHARRED_PLANKS`.
-//! * **Leaves** ([`Fuel::Leaves`]) and **wool** ([`Fuel::Tinder`]): gone at
-//!   once, and the cell stays hot for [`FLASH_SECONDS`] -- a canopy over a
-//!   campfire goes up in a breath and takes the tree's crown with it.
+//! * **Leaves** ([`Fuel::Leaves`]): `BLOCK_BURNING_LEAVES` for
+//!   [`CROWN_BURN_SECONDS`], then gone. **Wool** ([`Fuel::Tinder`]) and the
+//!   undergrowth burn as `BLOCK_BURNING_GRASS` for
+//!   [`UNDERGROWTH_BURN_SECONDS`]. Both give [`FLARE_HEAT`], more than a
+//!   burning trunk: what is thin burns fast and hot.
 //! * **Roofs** burn as what they are made of: a thatch is tinder, a roof of
 //!   branches is leaves, a plank step is boards. Tiles do not burn, which is
 //!   the reason to fire them. See [`fuel`].
 //! * **The undergrowth** ([`Fuel::Grass`]) -- every tuft, fern, crop and
-//!   bush -- goes in six seconds and leaves ash where it stood. It is the
+//!   bush -- catches in six seconds and leaves ash where it stood. It is the
 //!   floor of the world and it is continuous, which is what makes a
 //!   burning tree into a burning wood: the fire runs along the ground with
 //!   the wind and climbs the next trunk it reaches. **How fast it catches
@@ -62,6 +64,26 @@
 //!   high summer, half again as much at midwinter. Green timber and
 //!   anything the rain has soaked take four times as long
 //!   ([`damp_factor`]), which is the reason a wet wall is worth building.
+//!
+//! ## Why leaves and grass burn for a while, and why fire falls
+//!
+//! **They used to flash**: a leaf or a tuft that caught went straight to
+//! air, and the cell counted as a flame for four seconds. That was twelve
+//! of heat to the cell beside it -- about what a leaf needs in spring, so a
+//! crown fire lit half its neighbours and died -- and twelve against a
+//! trunk's hundred and fifty, so a grass fire could run to the foot of a
+//! tree and never climb it, whatever the note above said. With nothing to
+//! draw either, a bolt into a dry wood made some leaves vanish and nothing
+//! else. Now a crown burns for half a minute and a tuft for twelve seconds,
+//! as blocks that give light and carry a flame (`mesh::flame_block`).
+//!
+//! **And what burns drops** ([`fallen_on`]): a flame licks the first thing
+//! under it -- the cell below if it touches, or whatever the burning
+//! twigs and leaves land on through the air beneath. Flames used to reach
+//! only sideways and up, which is right for a campfire on a plank floor
+//! (and a hearth still does not burn down) but meant a crown could never
+//! light the trunk it stood on, nor the grass under it, nor a bolt that lit
+//! a trunk's top ever reach the rest of it.
 //!
 //! Char does not burn again. Neither does a hearth, a chest, a tool or
 //! furniture: a table beside a fire is not what the player asked about, and
@@ -112,7 +134,7 @@
 
 use crate::types::{
     block_axis, block_kind, blocks_the_sky, is_leafy, oriented, BlockId, BLOCK_AIR, BLOCK_BIRCH_PLANKS, BLOCK_BRICKS,
-    BLOCK_BURNING_LOG, BLOCK_BURNING_PLANKS, BLOCK_CAMPFIRE_LIT, BLOCK_CHARRED_LOG,
+    BLOCK_BURNING_GRASS, BLOCK_BURNING_LEAVES, BLOCK_BURNING_LOG, BLOCK_BURNING_PLANKS, BLOCK_CAMPFIRE_LIT, BLOCK_CHARRED_LOG,
     BLOCK_CHARRED_PLANKS, BLOCK_COBBLESTONE, BLOCK_FIREPIT_LIT, BLOCK_PLANKS, BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_LIT,
     BLOCK_STANDING_TORCH_OUT, BLOCK_WOOL, VARIANT_MASK, VARIANT_SHIFT,
 };
@@ -164,10 +186,42 @@ pub const LOG_BURN_SECONDS: f32 = 180.0;
 /// ...and boards. Half a trunk's time, because boards are thin.
 pub const BOARDS_BURN_SECONDS: f32 = 90.0;
 
-/// How long the cell a leaf or a tuft of wool was in stays hot after it has
-/// gone, in seconds. A flash, which is what a canopy going up is: long
-/// enough to light the next leaf, not long enough to be a fire.
-pub const FLASH_SECONDS: f32 = 4.0;
+/// How long a crown's leaves burn, in seconds.
+///
+/// Half a minute: long enough for a crown to be seen burning from across a
+/// valley, and -- with [`FLARE_HEAT`] falling on the trunk under it -- long
+/// enough to light that trunk in an ordinary season, which is how a crown
+/// fire becomes standing trees burning rather than trees losing their
+/// leaves. Rejected: ten seconds, the length of the flash it replaces once
+/// heat is added. It lit the next leaf and nothing under it.
+pub const CROWN_BURN_SECONDS: f32 = 30.0;
+
+/// ...and the undergrowth, a fleece and a thatch. Twelve seconds: a tuft is
+/// a handful of straw, and a grass fire is a line that moves, not a field
+/// alight at once.
+pub const UNDERGROWTH_BURN_SECONDS: f32 = 12.0;
+
+/// Heat a burning crown or tuft gives each cell it licks, a second.
+///
+/// **Above a burning trunk's [`BLAZE_HEAT`]**, because thin fuel burns hot
+/// and short: a leaf beside a burning leaf catches in a couple of seconds,
+/// and a trunk under a burning crown gathers over the crown's half minute
+/// more than it needs in summer and about what it needs in spring. A tuft
+/// beside a log wall gives it a hundred: a grass fire scorches a wall in an
+/// ordinary year and lights it in a dry one, which is the reason to scythe
+/// round a house.
+pub const FLARE_HEAT: f32 = 8.0;
+
+/// How far burning leaves and twigs fall onto something, in blocks. A
+/// crown stands over its own trunk's height; eight reaches the floor under
+/// any tree the generator grows but the tallest pines.
+pub const EMBER_FALL: i32 = 8;
+
+/// What a fall of embers gives the thing it lands on, as a share of the
+/// flame's heat, when it is not touching it. Half: what lands is a scatter
+/// of burning bits, not the flame -- enough to light grass under a crown in
+/// a few seconds, not a log in less than minutes.
+pub const EMBER_SHARE: f32 = 0.5;
 
 /// How close to a player anything happens, in blocks, horizontally.
 ///
@@ -181,7 +235,15 @@ pub const NEAR_PLAYER: i32 = 64;
 pub const MAX_CATCHES_PER_STEP: usize = 8;
 
 /// The most cells alight at once, over the whole world.
-pub const MAX_BURNING: usize = 256;
+///
+/// **Five hundred and twelve, and it was half that** while a crown and a
+/// tuft flashed off the books in four seconds and only timber counted. Now
+/// they burn as blocks, and one oak's crown is eighty of them: at 256 a
+/// wood on fire filled the cap with its first few trees and its trunks,
+/// which burn three minutes, held the slots while the fire front stood
+/// still. A step costs a handful of reads a burning cell in a dry sky; the
+/// rain's column walk is only asked when something wet is falling.
+pub const MAX_BURNING: usize = 512;
 
 /// The most cells the server keeps warming at once. Past it, a newly licked
 /// cell gathers nothing until one cools off the list: a bound on memory,
@@ -214,6 +276,14 @@ pub enum Fuel {
     /// mark a burnt-over meadow carries for a season and the dressing a
     /// field wants (`dressed`).
     Grass,
+    /// **The meadow's own blades**: the open cell over a block of turf
+    /// (`ground::is_turf`). Not a block -- the blades a meadow is drawn
+    /// with are the client's (`meadow`), and a field of turf held no fuel
+    /// at all: a bolt into a dry meadow lit the one tuft it hit, and the
+    /// fire died with it, on ground every player would call grass. So the
+    /// cell over turf burns as the undergrowth does, and leaves the turf
+    /// scorched and ash on it. See [`fuel_at`].
+    Turf,
 }
 
 impl Fuel {
@@ -242,16 +312,35 @@ impl Fuel {
             // (`seasoning`), and wet (`damp_factor`) it does not get
             // there at all before whatever was licking it has burnt out.
             Fuel::Grass => 6.0,
+            // **A hundred and forty: green turf is not straw.** One burning
+            // cell gives its neighbour ninety-six over its burn, so a meadow
+            // fire runs where a season or a drought brings this under that
+            // -- high summer (84), any drought (spring in the worst, 84) --
+            // and in an ordinary spring (186) it needs two burning cells
+            // beside a third and creeps out at its corners and dies. The
+            // rejected figure was the tuft's own six: every meadow would
+            // burn to the horizon in March from one bolt.
+            Fuel::Turf => 140.0,
         }
     }
 
     /// How long it burns, or `None` for what flashes away at once.
-    pub fn burn_seconds(self) -> Option<f32> {
+    pub fn burn_seconds(self) -> f32 {
         match self {
-            Fuel::Log => Some(LOG_BURN_SECONDS),
-            Fuel::Boards | Fuel::Punk => Some(BOARDS_BURN_SECONDS),
-            Fuel::Leaves | Fuel::Tinder | Fuel::Grass => None,
+            Fuel::Log => LOG_BURN_SECONDS,
+            Fuel::Boards | Fuel::Punk => BOARDS_BURN_SECONDS,
+            Fuel::Leaves => CROWN_BURN_SECONDS,
+            Fuel::Tinder | Fuel::Grass | Fuel::Turf => UNDERGROWTH_BURN_SECONDS,
         }
+    }
+
+    /// Is this timber somebody built with or a tree stands on -- a trunk, a
+    /// board -- rather than a crown or the floor of the world? Only these
+    /// are told about in chat: a wood on fire is a thousand leaves catching,
+    /// and one line each was a chat nobody could read.
+    #[inline]
+    pub fn is_timber(self) -> bool {
+        matches!(self, Fuel::Log | Fuel::Boards | Fuel::Punk)
     }
 }
 
@@ -268,7 +357,12 @@ pub fn fuel(block: BlockId) -> Option<Fuel> {
     let kind = block_kind(block);
     if matches!(
         kind,
-        BLOCK_BURNING_LOG | BLOCK_BURNING_PLANKS | BLOCK_CHARRED_LOG | BLOCK_CHARRED_PLANKS
+        BLOCK_BURNING_LOG
+            | BLOCK_BURNING_PLANKS
+            | BLOCK_BURNING_LEAVES
+            | BLOCK_BURNING_GRASS
+            | BLOCK_CHARRED_LOG
+            | BLOCK_CHARRED_PLANKS
     ) {
         return None;
     }
@@ -334,17 +428,44 @@ pub fn fuel(block: BlockId) -> Option<Fuel> {
     None
 }
 
-/// Does a cell of this fuel leave ash behind where it stood?
+/// **What the cell at `at` is as fuel**, the cells round it considered:
+/// [`fuel`] of its block, or [`Fuel::Turf`] for open air over turf.
 ///
-/// Only the undergrowth, and the reason is where the ash would land.
-/// Grass stands on the ground, so its ash lies on the ground -- a burnt
-/// meadow is grey for as long as nobody digs it in, which is both the
+/// The turf answers only for **a flame alight**, never a hearth
+/// (`from_a_hearth`): the ring of stones a campfire stands in is its
+/// firebreak, and a campfire set on a meadow -- which is where most of
+/// them are set -- lighting the meadow in every summer would make the
+/// commonest fire in the game a chore. A tuft beside it is still a tuft.
+pub fn fuel_at(
+    look: impl Fn(i32, i32, i32) -> Option<BlockId>,
+    at: (i32, i32, i32),
+    from_a_hearth: bool,
+) -> Option<Fuel> {
+    let block = look(at.0, at.1, at.2)?;
+    fuel(block).or_else(|| {
+        (!from_a_hearth
+            && block_kind(block) == BLOCK_AIR
+            && look(at.0, at.1 - 1, at.2).is_some_and(crate::ground::is_turf))
+        .then_some(Fuel::Turf)
+    })
+}
+
+/// What a burning block leaves when it has burnt through or is put out:
+/// char for timber, nothing for a crown, and ash for the undergrowth when
+/// `on_ground` -- the cell under it is something ash can lie on.
+///
+/// **Ash only from the undergrowth**, and the reason is where it would
+/// land. Grass stands on the ground, so its ash lies on the ground -- a
+/// burnt meadow is grey for as long as nobody digs it in, which is both the
 /// scar a player reads and the dressing a field wants (`dressed`). A
-/// canopy's leaves are six blocks up over more leaves; ash hanging in
-/// the air there would be a grey block floating in a tree.
-#[inline]
-pub fn leaves_ash(fuel: Fuel) -> bool {
-    matches!(fuel, Fuel::Grass)
+/// canopy's leaves are six blocks up over more leaves; ash hanging in the
+/// air there would be a grey block floating in a tree.
+pub fn burnt(block: BlockId, on_ground: bool) -> Option<BlockId> {
+    match block_kind(block) {
+        BLOCK_BURNING_LEAVES => Some(BLOCK_AIR),
+        BLOCK_BURNING_GRASS => Some(if on_ground { crate::types::BLOCK_ASH } else { BLOCK_AIR }),
+        _ => charred(block),
+    }
 }
 
 /// How much longer fuel takes to catch in the season the world is in.
@@ -406,7 +527,8 @@ pub fn alight(block: BlockId) -> Option<BlockId> {
     Some(match fuel(block)? {
         Fuel::Log => oriented(BLOCK_BURNING_LOG, block_axis(block)),
         Fuel::Boards | Fuel::Punk => BLOCK_BURNING_PLANKS,
-        Fuel::Leaves | Fuel::Tinder | Fuel::Grass => BLOCK_AIR,
+        Fuel::Leaves => BLOCK_BURNING_LEAVES,
+        Fuel::Tinder | Fuel::Grass | Fuel::Turf => BLOCK_BURNING_GRASS,
     })
 }
 
@@ -414,7 +536,30 @@ pub fn alight(block: BlockId) -> Option<BlockId> {
 /// heat from? Not a hearth: those are the fire map's.
 #[inline]
 pub fn is_blazing(block: BlockId) -> bool {
-    matches!(block_kind(block), BLOCK_BURNING_LOG | BLOCK_BURNING_PLANKS)
+    matches!(
+        block_kind(block),
+        BLOCK_BURNING_LOG | BLOCK_BURNING_PLANKS | BLOCK_BURNING_LEAVES | BLOCK_BURNING_GRASS
+    )
+}
+
+/// How much heat a block that is alight gives what it licks, a second:
+/// [`FLARE_HEAT`] for a crown or a tuft, [`BLAZE_HEAT`] for timber.
+#[inline]
+pub fn blaze_heat(block: BlockId) -> f32 {
+    if matches!(block_kind(block), BLOCK_BURNING_LEAVES | BLOCK_BURNING_GRASS) {
+        FLARE_HEAT
+    } else {
+        BLAZE_HEAT
+    }
+}
+
+/// Is the flame of this burning block drawn *in* its cell rather than on
+/// top of it? The undergrowth: a tuft alight is a flame where the tuft was,
+/// and one stood on the cell over it would be a fire floating a block over
+/// the grass.
+#[inline]
+pub fn flames_in_its_cell(block: BlockId) -> bool {
+    block_kind(block) == BLOCK_BURNING_GRASS
 }
 
 /// What a burning block leaves when it has burnt through, or is put out:
@@ -436,6 +581,8 @@ pub fn burn_seconds_of(block: BlockId) -> Option<f32> {
     match block_kind(block) {
         BLOCK_BURNING_LOG => Some(LOG_BURN_SECONDS),
         BLOCK_BURNING_PLANKS => Some(BOARDS_BURN_SECONDS),
+        BLOCK_BURNING_LEAVES => Some(CROWN_BURN_SECONDS),
+        BLOCK_BURNING_GRASS => Some(UNDERGROWTH_BURN_SECONDS),
         _ => None,
     }
 }
@@ -471,6 +618,58 @@ pub fn licked(at: (i32, i32, i32), open_above: bool) -> impl Iterator<Item = ((i
     sides.chain(up).chain(higher)
 }
 
+/// **What falls from a block alight, and where it lands**: the first cell
+/// under `at` that is not air, within [`EMBER_FALL`], and the share of the
+/// flame's heat it gets -- all of it when it is the cell right under the
+/// flame, [`EMBER_SHARE`] when the embers fell through air to reach it.
+/// `None` when there is nothing under it within reach.
+///
+/// For a block alight, never a hearth: see "why fire falls" at the top, and
+/// [`licked`] for why a campfire does not burn its floor.
+pub fn fallen_on(
+    look: impl Fn(i32, i32, i32) -> Option<BlockId>,
+    at: (i32, i32, i32),
+) -> Option<((i32, i32, i32), f32)> {
+    let (x, y, z) = at;
+    for drop in 1..=EMBER_FALL {
+        let below = look(x, y - drop, z)?;
+        if block_kind(below) != BLOCK_AIR {
+            return Some(((x, y - drop, z), if drop == 1 { 1.0 } else { EMBER_SHARE }));
+        }
+    }
+    None
+}
+
+/// **...and what its heat rises into**: the first thing over `at` through
+/// open air, within [`HEAT_RISE`], when it is further than the two cells a
+/// flame licks itself ([`licked`]), with [`EMBER_SHARE`] of the heat.
+///
+/// For a block alight, never a hearth. **This is how a grass fire under a
+/// wood becomes a crown fire**: a crown stands four or five blocks over the
+/// floor, out of a flame's reach, and without it a meadow fire ran under
+/// the trees, lit the foot of every trunk and left the canopy green over
+/// it -- the fire a player could watch from a hill was a grey floor under
+/// a wood that never burned. A campfire under a tree does not get it: its
+/// smoke is let out through a crown every evening in every camp, and the
+/// leaves two up from it already burn (`Fuel::Leaves`).
+pub fn risen_to(
+    look: impl Fn(i32, i32, i32) -> Option<BlockId>,
+    at: (i32, i32, i32),
+) -> Option<((i32, i32, i32), f32)> {
+    let (x, y, z) = at;
+    for rise in 1..=HEAT_RISE {
+        let above = look(x, y + rise, z)?;
+        if block_kind(above) != BLOCK_AIR {
+            return (rise > 2).then_some(((x, y + rise, z), EMBER_SHARE));
+        }
+    }
+    None
+}
+
+/// How far a flame's heat rises into something over it, in blocks: the
+/// height under an oak's crown, and a little more.
+pub const HEAT_RISE: i32 = 6;
+
 /// How much of a flame's heat a cell gets for where it is: over it, or
 /// downwind of it, or upwind.
 ///
@@ -502,6 +701,27 @@ pub fn catch_threshold(fuel: Fuel, at: (i32, i32, i32)) -> f32 {
     let unit = (h & 0xFFFF) as f32 / 65535.0;
     fuel.catch_heat() * (0.75 + 0.5 * unit)
 }
+
+// ---- snow beside a fire ----
+
+/// How often the snow round a fire loses a quarter of a block, in seconds.
+///
+/// Three: the deepest a snowfall lays (three quarters) is gone from beside
+/// a campfire in about twelve seconds, which is the time it takes to sit
+/// down at one -- the ring of bare ground is the fire's, and a player sees
+/// it open rather than finds it open.
+pub const MELT_STEP_SECONDS: f32 = 3.0;
+
+/// How far from a flame snow melts, in blocks, sideways. Two: the ring a
+/// campfire clears round itself is the ring a player sits in. The rejected
+/// figure was a reach that grew with the fire, which is a second fire map
+/// for a thing that is decoration and comfort, not a decision.
+pub const MELT_REACH: i32 = 2;
+
+/// ...and how far below it: one, for the cover on the ground a step down
+/// from a fire on a slope. A crown burning six blocks up melts nothing on
+/// the floor; the grass fire under it does.
+pub const MELT_BELOW: i32 = 1;
 
 // ---- the standing torch ----
 

@@ -37,10 +37,10 @@ use primitive_shared::types::{block_kind, BlockId, BLOCK_STANDING_TORCH_LIT, BLO
 use primitive_shared::weather::{Precipitation, Weather};
 use primitive_shared::drought::fire_factor;
 use primitive_shared::wildfire::{
-    self as rules, alight, burn_seconds_of, catch_threshold, ceiling_over, charred, damp_factor, draught, fuel,
-    is_blazing, leaves_ash, licked, licks_as_a_hearth, seasoning, smoke_room, smoke_target, soot, with_soot, Fuel,
-    Room, BLAZE_HEAT,
-    COOLING_PER_SECOND, FLASH_SECONDS, HEARTH_HEAT, MAX_BURNING, MAX_CATCHES_PER_STEP, MAX_WARM_CELLS,
+    self as rules, alight, blaze_heat, burn_seconds_of, burnt, catch_threshold, ceiling_over, damp_factor, draught,
+    fallen_on, fuel, fuel_at, is_blazing, risen_to, licked, licks_as_a_hearth, seasoning, smoke_room, smoke_target, soot, with_soot, Fuel,
+    Room,
+    COOLING_PER_SECOND, HEARTH_HEAT, MAX_BURNING, MAX_CATCHES_PER_STEP, MAX_WARM_CELLS,
     NEAR_PLAYER, SMOKE_CLEAR_PER_SECOND, SMOKE_RISE_PER_SECOND, SMOKE_STEP_SECONDS, SOOT_STAGES,
     SMOULDER_SMOKE, SOOT_STAGE_SECONDS, STEP_SECONDS, TORCH_SECONDS,
 };
@@ -86,9 +86,6 @@ pub struct Stepped {
 pub struct Wildfire {
     /// Burning blocks -> seconds left.
     burning: HashMap<Cell, f32>,
-    /// Cells a leaf or a fleece has just flashed out of -> seconds they stay
-    /// hot.
-    flashes: HashMap<Cell, f32>,
     /// Fuel that flames are licking -> heat gathered so far.
     warm: HashMap<Cell, f32>,
     /// Warm cells already told about, so a wall starting to smoke is said
@@ -110,6 +107,7 @@ pub struct Wildfire {
     /// Seconds towards the next spread step, and the next look at smoke.
     spread_clock: f32,
     smoke_clock: f32,
+    melt_clock: f32,
     dirty: bool,
     /// Hearths burning green or wet fuel. See `set_smouldering`.
     smouldering: HashSet<Cell>,
@@ -316,7 +314,73 @@ impl Wildfire {
             self.smoke_clock = 0.0;
             self.fill_rooms(world, hearths, players, seconds, &mut out);
         }
+        self.melt_clock += dt;
+        if self.melt_clock >= rules::MELT_STEP_SECONDS {
+            self.melt_clock = 0.0;
+            self.melt_snow(world, hearths, players, &mut out);
+        }
         out
+    }
+
+    /// **Snow beside a fire melts**, a quarter of a block a step: a cover or
+    /// a layer within `wildfire::MELT_REACH` of a lit hearth -- any hearth,
+    /// a kiln's walls are hot too -- or of anything alight.
+    ///
+    /// Here and not in `logic::snowfall`, because that pass reads only the
+    /// climate and the season and knows nothing of fires; this file is the
+    /// one that has every flame near a player in hand once a second. The
+    /// snowfall may lay a cover beside a campfire again in a storm, and this
+    /// takes it off within a step: a column is visited by the snowfall every
+    /// couple of minutes, so the ring round a fire stays clear.
+    ///
+    /// Only what a snowfall lays (`dig::is_snow_layer`, the cover). Not a
+    /// whole block of snow: that is a peak's or a player's, and an igloo
+    /// with a fire in it is a thing somebody built on purpose -- the reason
+    /// the thaw leaves whole blocks alone too.
+    fn melt_snow(&mut self, world: &dyn BlockWorld, hearths: &[Cell], players: &[(f32, f32, f32)], out: &mut Stepped) {
+        use primitive_shared::dig::{is_snow_layer, left, lowered, SLICES};
+        use primitive_shared::types::{BLOCK_AIR, BLOCK_SNOW, BLOCK_SNOW_COVER};
+        let flames: Vec<Cell> = hearths
+            .iter()
+            .copied()
+            .filter(|&at| world.block(at.0, at.1, at.2).is_some_and(primitive_shared::types::is_burning))
+            .chain(self.burning.keys().copied())
+            .filter(|&at| near_anyone(at, players))
+            .collect();
+        // One quarter off a cell a step however many fires reach it: two
+        // campfires side by side do not melt the snow between them twice
+        // as fast, they just both see it go.
+        let mut done: HashSet<Cell> = HashSet::new();
+        let reach = rules::MELT_REACH;
+        for at in flames {
+            for dy in -rules::MELT_BELOW..=1 {
+                for dx in -reach..=reach {
+                    for dz in -reach..=reach {
+                        let cell = (at.0 + dx, at.1 + dy, at.2 + dz);
+                        let Some(block) = world.block(cell.0, cell.1, cell.2) else {
+                            continue;
+                        };
+                        let now = if block_kind(block) == BLOCK_SNOW_COVER {
+                            BLOCK_AIR
+                        } else if is_snow_layer(block) {
+                            let quarters = (left(block) * f32::from(SLICES)).round() as u8;
+                            if quarters <= 1 {
+                                BLOCK_SNOW_COVER
+                            } else {
+                                lowered(BLOCK_SNOW, quarters - 1)
+                            }
+                        } else {
+                            continue;
+                        };
+                        if !done.insert(cell) {
+                            continue;
+                        }
+                        world.set(cell.0, cell.1, cell.2, now);
+                        out.changes.push(change(cell, now));
+                    }
+                }
+            }
+        }
     }
 
     /// The `CellMechanic` contract: cells that changed, a budget of them a
@@ -369,37 +433,37 @@ impl Wildfire {
         seconds: f32,
         out: &mut Stepped,
     ) {
-        // The flashes cool first, so one that runs out this step gives no
-        // heat in it.
-        self.flashes.retain(|_, left| {
-            *left -= seconds;
-            *left > 0.0
-        });
-
-        // Every flame near anybody, with how hot it is.
-        let mut flames: Vec<(Cell, f32)> = Vec::new();
+        // Every flame near anybody, with how hot it is, and whether it is a
+        // block alight -- which drops what burns (`wildfire::fallen_on`) --
+        // or a hearth, which does not burn its floor.
+        let mut flames: Vec<(Cell, f32, bool)> = Vec::new();
         for &at in hearths {
             if near_anyone(at, players) && world.block(at.0, at.1, at.2).is_some_and(licks_as_a_hearth) {
-                flames.push((at, HEARTH_HEAT));
+                flames.push((at, HEARTH_HEAT, false));
             }
         }
-        for &at in self.burning.keys().chain(self.flashes.keys()) {
+        for &at in self.burning.keys() {
             if near_anyone(at, players) {
-                flames.push((at, BLAZE_HEAT));
+                let heat = world.block(at.0, at.1, at.2).map_or(0.0, blaze_heat);
+                flames.push((at, heat, true));
             }
         }
 
         // Heat into what they lick.
+        let look = |x, y, z| world.block(x, y, z);
         let mut licked_now: HashSet<Cell> = HashSet::new();
-        for &(at, heat) in &flames {
+        for &(at, heat, drops) in &flames {
             let open_above = world
                 .block(at.0, at.1 + 1, at.2)
                 .is_some_and(|block| !primitive_shared::types::is_collidable(block));
-            for (cell, rising) in licked(at, open_above) {
-                let Some(block) = world.block(cell.0, cell.1, cell.2) else {
-                    continue;
-                };
-                if fuel(block).is_none() || self.burning.contains_key(&cell) {
+            let fallen = drops.then(|| fallen_on(look, at)).flatten();
+            let risen = drops.then(|| risen_to(look, at)).flatten();
+            let reached = licked(at, open_above)
+                .map(|(cell, rising)| (cell, draught((cell.0 - at.0, cell.2 - at.2), rising, self.wind)))
+                .chain(fallen)
+                .chain(risen);
+            for (cell, share) in reached {
+                if fuel_at(look, cell, !drops).is_none() || self.burning.contains_key(&cell) {
                     continue;
                 }
                 // Wet fuel gathers nothing: see the module note on the rain.
@@ -409,8 +473,7 @@ impl Wildfire {
                 if !self.warm.contains_key(&cell) && self.warm.len() >= MAX_WARM_CELLS {
                     continue;
                 }
-                let gain = heat * draught((cell.0 - at.0, cell.2 - at.2), rising, self.wind) * seconds;
-                *self.warm.entry(cell).or_insert(0.0) += gain;
+                *self.warm.entry(cell).or_insert(0.0) += heat * share * seconds;
                 licked_now.insert(cell);
             }
         }
@@ -450,7 +513,7 @@ impl Wildfire {
             .iter()
             .filter_map(|(&cell, &heat)| {
                 let block = world.block(cell.0, cell.1, cell.2)?;
-                let kind = fuel(block)?;
+                let kind = fuel_at(look, cell, false)?;
                 let drought = world.drought(cell.0, cell.1, cell.2);
                 worst_drought = worst_drought.max(drought);
                 let threshold = catch_threshold(kind, cell) * dryness * damp_factor(block) * fire_factor(drought);
@@ -467,8 +530,11 @@ impl Wildfire {
         for (cell, kind, share) in ready {
             if share < 1.0 {
                 // Half way there is smoke off the boards: the warning a
-                // player gets while there is time to move the fire.
-                if share >= 0.5 && self.warned.insert(cell) {
+                // player gets while there is time to move the fire. Timber
+                // only (`Fuel::is_timber`): a crown or a tuft is a few
+                // seconds from catching, and a wood full of them was a chat
+                // full of warnings.
+                if share >= 0.5 && kind.is_timber() && self.warned.insert(cell) {
                     out.news.push((cell, "the wood beside the fire is smoking: it will catch"));
                 }
                 continue;
@@ -479,34 +545,22 @@ impl Wildfire {
             let Some(block) = world.block(cell.0, cell.1, cell.2) else {
                 continue;
             };
-            let Some(mut now) = alight(block) else {
-                continue;
+            // The meadow's blades are the open cell over the turf, which
+            // `alight` cannot be asked about: it is air.
+            let now = match kind {
+                Fuel::Turf => primitive_shared::types::BLOCK_BURNING_GRASS,
+                _ => match alight(block) {
+                    Some(now) => now,
+                    None => continue,
+                },
             };
-            // **A burnt tuft leaves its ash where it stood** (`leaves_ash`)
-            // -- on the ground and nowhere else, because ash is a cover
-            // and one in mid-air would be a grey square hanging in a tree.
-            // The cell stays hot either way (`flashes`), so the fire runs
-            // on across the meadow and what it leaves behind it is the
-            // grey the player follows home.
-            if leaves_ash(kind)
-                && world
-                    .block(cell.0, cell.1 - 1, cell.2)
-                    .is_some_and(primitive_shared::types::is_collidable)
-            {
-                now = primitive_shared::types::BLOCK_ASH;
-            }
             world.set(cell.0, cell.1, cell.2, now);
             out.changes.push(change(cell, now));
             self.warm.remove(&cell);
             self.warned.remove(&cell);
-            match kind.burn_seconds() {
-                Some(burn) => {
-                    self.burning.insert(cell, burn);
-                    out.news.push((cell, "the wood has caught fire"));
-                }
-                None => {
-                    self.flashes.insert(cell, FLASH_SECONDS);
-                }
+            self.burning.insert(cell, kind.burn_seconds());
+            if kind.is_timber() {
+                out.news.push((cell, "the wood has caught fire"));
             }
             self.dirty = true;
             caught += 1;
@@ -537,9 +591,27 @@ impl Wildfire {
             if !is_blazing(block) {
                 continue;
             }
-            if let Some(char) = charred(block) {
-                world.set(cell.0, cell.1, cell.2, char);
-                out.changes.push(change(cell, char));
+            // **A burnt tuft leaves its ash where it stood** (`burnt`) -- on
+            // the ground and nowhere else, because ash is a cover and one in
+            // mid-air would be a grey square hanging in a tree. It is the
+            // grey a player follows home across a burnt meadow.
+            let on_ground = world
+                .block(cell.0, cell.1 - 1, cell.2)
+                .is_some_and(primitive_shared::types::is_collidable);
+            if let Some(left) = burnt(block, on_ground) {
+                world.set(cell.0, cell.1, cell.2, left);
+                out.changes.push(change(cell, left));
+            }
+            // **...and the turf under burnt grass is scorched**, the bolt's
+            // own rule (`lightning::scorched`): a burnt meadow is bare earth
+            // under its ash, and the blades the client draws on turf are
+            // gone with the turf rather than standing green through the ash.
+            if primitive_shared::wildfire::flames_in_its_cell(block) {
+                let under = (cell.0, cell.1 - 1, cell.2);
+                if let Some(bare) = world.block(under.0, under.1, under.2).and_then(primitive_shared::lightning::scorched) {
+                    world.set(under.0, under.1, under.2, bare);
+                    out.changes.push(change(under, bare));
+                }
             }
         }
     }

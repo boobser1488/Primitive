@@ -12607,6 +12607,76 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
+    // **A crown alight, and the floor of a wood alight** (`wildfire`). Both
+    // are what they were in every way a body meets them -- leaves pushed
+    // through at a leaf's drag, a tuft walked over -- and both give light:
+    // thirteen for a crown, a hand over a burning wall, because a canopy
+    // going up is the brightest thing in a wood at night and the glow under
+    // it is how a fire is seen from a hill; ten for a tuft, a low red line
+    // along the ground. Opacity one, a leaf's, so the glow reaches out
+    // through the crown it is in rather than stopping at its own cell.
+    // Nothing drops: what was burning is gone.
+    BlockDef {
+        id: BLOCK_BURNING_LEAVES,
+        name: "burning_leaves",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 1,
+        emission: 13,
+        hardness: Some(0.3),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: None,
+        leaves_behind: None,
+        weight: 0.1,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 0.35,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    BlockDef {
+        id: BLOCK_BURNING_GRASS,
+        name: "burning_grass",
+        shape: Shape::Cross,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 0,
+        emission: 10,
+        hardness: Some(0.1),
+        felled: None,
+        needs: Tier::Hand,
+        // Not `Work::Plant`: a cross of a plant's work is what
+        // `wildfire::fuel` reads as undergrowth, and a tuft already alight
+        // is not fuel again.
+        work: Work::Any,
+        tool: None,
+        drop: None,
+        leaves_behind: None,
+        weight: 0.05,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
     // **Char breaks by hand, into ash.** Not charcoal: a trunk that burnt in
     // the open is burnt *through*, and charcoal is what wood becomes with
     // the air kept off it -- the pit's whole argument (`pit::charcoal_from`).

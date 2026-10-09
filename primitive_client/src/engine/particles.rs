@@ -1477,9 +1477,7 @@ impl Particles {
             // A burning pit kiln or log pile smokes as a hearth does
             // (`pit::smokes`), and without it a kiln alight for an hour
             // was a heap of glowing logs with no plume over it.
-            let still_here = chunks
-                .block_at(x, y, z)
-                .is_some_and(|block| primitive_shared::hearth::is_lit(block) || primitive_shared::pit::smokes(block));
+            let still_here = chunks.block_at(x, y, z).is_some_and(smokes);
             let dx = x as f32 + 0.5 - at.x;
             let dz = z as f32 + 0.5 - at.z;
             // A little further than the search, so a fire found at the
@@ -1501,7 +1499,7 @@ impl Particles {
             };
             for y in eye - FIRE_BELOW..=eye + FIRE_ABOVE {
                 let here = column.block(y);
-                if !primitive_shared::hearth::is_lit(here) && !primitive_shared::pit::smokes(here) {
+                if !smokes(here) {
                     continue;
                 }
                 let cell = (x, y, z);
@@ -2176,6 +2174,23 @@ const FIRE_RANGE: f32 = 64.0;
 const FIRE_BELOW: i32 = 40;
 const FIRE_ABOVE: i32 = 18;
 
+/// Does a fire in this block throw sparks and smoke? A lit hearth, a pit
+/// kiln or a log pile burning (`pit::smokes`) -- and **anything alight**
+/// (`wildfire::is_blazing`): a burning wall, a crown, the grass. Those had
+/// no plume at all, so a wood on fire a hundred blocks off was invisible
+/// by day, and the plume is the thing a fire is seen by across a valley.
+///
+/// The cost is the hearths' own and bounded the same way: `MAX_HEARTHS`
+/// cells kept at once and `SMOKE_MAX` puffs alive. A wood on fire fills
+/// the slots with whatever the sampling finds first, and as a tuft burns
+/// out its slot goes to the next one, so the plume wanders over the fire
+/// the way the fire does -- for no more puffs than the cap allows a camp.
+fn smokes(block: BlockId) -> bool {
+    primitive_shared::hearth::is_lit(block)
+        || primitive_shared::pit::smokes(block)
+        || primitive_shared::wildfire::is_blazing(block)
+}
+
 /// How far a fire found earlier is kept.
 ///
 /// Wider than the search, and the gap is hysteresis: a fire sitting
@@ -2188,7 +2203,13 @@ const FIRE_KEEP: f32 = FIRE_RANGE + 4.0;
 /// A cap on the work, not on the world: eight is more than any camp has
 /// and it bounds both the per-frame upkeep (one block read each) and
 /// the particles, since every remembered fire is emitting.
-const MAX_HEARTHS: usize = 8;
+///
+/// **Sixteen since a wood can burn** (`smokes`): eight slots over a fire
+/// of three hundred cells drew eight thin wisps, and from across a valley
+/// that read as a camp, not a forest fire. The puffs are still capped by
+/// `SMOKE_MAX` whatever this says, so a phone pays sixteen block reads a
+/// frame for it and not one particle more than the cap.
+const MAX_HEARTHS: usize = 16;
 
 /// How often a fire throws a spark, and a puff of smoke.
 ///

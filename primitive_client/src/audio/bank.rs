@@ -262,8 +262,14 @@ impl Material {
         // on: with no name here it was rock, and a walk through a wood
         // sounded like a walk across a tiled floor. Hay, dried seagrass, a
         // tumbleweed and the litter of leaves and needles are the same kind
-        // of thing.
-        if matches!(name, "moss" | "leaf_litter" | "fir_needles" | "hay" | "dried_seagrass" | "tumbleweed") {
+        // of thing. ...and a crown or a tuft alight (`wildfire`), which are
+        // still the leaves and the grass they were: a hand through a burning
+        // bush was the pick on rock.
+        if matches!(
+            name,
+            "moss" | "leaf_litter" | "fir_needles" | "hay" | "dried_seagrass" | "tumbleweed" | "burning_leaves"
+                | "burning_grass"
+        ) {
             return Material::Grass;
         }
         // Earth in its worked and wet forms, and the things made of it:

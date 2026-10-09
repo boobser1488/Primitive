@@ -7117,3 +7117,97 @@ fn a_block_laid_in_a_swamp_pool_beside_a_snag_leaves_the_water_over_it_drawn() {
         no_corrections(&s);
     }
 }
+
+#[test]
+fn a_bolt_in_a_dry_grove_runs_along_the_grass_to_the_next_tree() {
+    // «скинь пару рендеров лесного пожара». A wildfire is the floor
+    // burning as much as the trees: a bolt that lit one trunk and stopped
+    // there would be a lit candle, not a burning wood. Nine trees three
+    // apart with dry grass between them, a bolt into the middle one, and
+    // the property is that the fire reaches a tree the bolt did not touch
+    // -- with `PRIMITIVE_SCENARIO_SHOTS` set, it is also how it looks.
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    let (cx, cz) = (x0 + 12, z0);
+    s.stand_at(feet_on(x0, z0));
+    let mut trees = Vec::new();
+    for dx in [-3, 0, 3] {
+        for dz in [-3, 0, 3] {
+            trees.push(plant_a_tree(&mut s, cx + dx, cz + dz));
+        }
+    }
+    for dx in -5..=5 {
+        for dz in -5..=5 {
+            if (dx % 3 != 0 || dz % 3 != 0) && s.block((cx + dx, GROUND + 1, cz + dz)) == Some(t::BLOCK_AIR) {
+                s.server().place_block(cx + dx, GROUND + 1, cz + dz, t::BLOCK_DRY_GRASS);
+            }
+        }
+    }
+    s.server().console_command("/weather clear");
+    s.server().console_command("/time 0.35");
+    s.seconds(0.5);
+    s.look_at(DVec3::new(cx as f64 + 0.5, (GROUND + 3) as f64, cz as f64 + 0.5));
+    s.server().console_command(&format!("/lightning {} {}", cx, cz));
+    s.seconds(3.0);
+    s.shot("wildfire_1_struck");
+
+    let burning = |s: &Scenario, cell: (i32, i32, i32)| {
+        s.block(cell).map(t::block_kind) == Some(t::BLOCK_BURNING_LOG)
+    };
+    let centre = (cx, GROUND + 4, cz);
+    let others: Vec<_> = trees.iter().copied().filter(|&c| c != centre).collect();
+    let spread = s.until(90.0, |s| others.iter().any(|&c| burning(s, c)));
+    s.shot("wildfire_2_spreading");
+    s.seconds(20.0);
+    s.shot("wildfire_3_the_grove");
+    s.server().console_command("/time 0.85");
+    s.seconds(1.0);
+    s.shot("wildfire_4_at_night");
+    assert!(spread, "the fire never left the tree the bolt hit");
+}
+
+#[test]
+fn the_snow_round_a_campfire_melts_and_the_snow_beyond_its_ring_stays() {
+    // «снег рядом с огнём, костром, очагом должен таять». The snowfall's
+    // thaw reads only the climate and the season, so a campfire lit in a
+    // white field sat in the snow all winter. A field of cover with three
+    // quarters of snow banked round the fire; the fire lit; the ring round
+    // it has to open to the ground and the field past it stay white. The
+    // rain holds the snowfall's own thaw off (it waits for a dry sky), and
+    // a slab over the fire keeps the rain off it.
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    s.stand_at(feet_on(x0, z0));
+    s.server().console_command("/weather rain");
+    let fire = (x0 + 6, GROUND + 1, z0);
+    for dx in -4..=4 {
+        for dz in -4..=4 {
+            let cell = (fire.0 + dx, fire.1, fire.2 + dz);
+            if (dx, dz) == (0, 0) || s.block(cell) != Some(t::BLOCK_AIR) {
+                continue;
+            }
+            let snow = if dx.abs() <= 1 && dz.abs() <= 1 {
+                primitive_shared::dig::lowered(t::BLOCK_SNOW, 3)
+            } else {
+                t::BLOCK_SNOW_COVER
+            };
+            s.server().place_block(cell.0, cell.1, cell.2, snow);
+        }
+    }
+    s.server().place_block(fire.0, fire.1 + 2, fire.2, t::BLOCK_STONE);
+    s.server().place_block(fire.0, fire.1, fire.2, t::BLOCK_CAMPFIRE_LIT);
+    s.look_at(DVec3::new(fire.0 as f64 + 0.5, fire.1 as f64, fire.2 as f64 + 0.5));
+    s.seconds(0.5);
+    s.shot("snow_by_a_fire_1_lit");
+
+    let ring = [(fire.0 + 1, fire.1, fire.2), (fire.0 - 1, fire.1, fire.2 - 1), (fire.0 + 2, fire.1, fire.2 + 2)];
+    let beyond = [(fire.0 + 4, fire.1, fire.2), (fire.0 - 4, fire.1, fire.2 + 3)];
+    let melted = s.until(30.0, |s| ring.iter().all(|&cell| s.block(cell) == Some(t::BLOCK_AIR)));
+    s.shot("snow_by_a_fire_2_melted");
+    let ring_now: Vec<_> = ring.iter().map(|&cell| s.block(cell).map(t::block_name)).collect();
+    assert!(melted, "the snow beside a campfire did not melt in half a minute: {ring_now:?}");
+    for cell in beyond {
+        assert_eq!(s.block(cell), Some(t::BLOCK_SNOW_COVER), "the snow four blocks from the fire melted too");
+    }
+    assert!(s.block(fire).is_some_and(t::is_burning), "the fire went out in the rain under its slab");
+}

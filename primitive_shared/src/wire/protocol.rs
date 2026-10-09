@@ -670,7 +670,12 @@ pub type PlayerId = u64;
 /// **68: the world's meadow** -- `ServerMessage::Welcome::grass` appended
 /// (`meadow::Density`). A 67 client reads a `Welcome` one field short and
 /// takes the next message's bytes for it.
-pub const PROTOCOL_VERSION: u32 = 68;
+///
+/// **69: a crown and the undergrowth alight** -- block rows 980 and 981
+/// (`types::BLOCK_BURNING_LEAVES`, `BLOCK_BURNING_GRASS`). A 68 client sent
+/// a burning wood would draw two rows it has no definition for, as nothing
+/// where a forest fire is.
+pub const PROTOCOL_VERSION: u32 = 69;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
