@@ -1105,37 +1105,43 @@ pub fn append_first_person(
     let placed = first_person_feet(pose, rig, feet, eye, look_yaw, pitch);
     let mut figure = Figure::new(pose, rig, placed);
     let top = first_person_torso_top(&figure, eye);
-    thin_the_chest(&mut figure);
+    thin_the_body(&mut figure);
     let keep = |part: usize, _face: usize| part != PACK && drawn_in_first_person(part, pose.posture);
     let cut = |part: usize| if part == TORSO { top } else { f32::INFINITY };
     // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
     append_figure_parts(&figure, pose, [1.0, 1.0, 1.0], keep, cut, vertices, indices);
 }
 
-/// **How deep the chest the eye sees is**, as a share of the figure's, its
-/// front where the figure's is.
+/// **How deep the body the eye sees is**, as a share of the figure's: the
+/// chest, the hips and the legs alike, about the figure's middle.
 ///
 /// "Глядя вниз, вижу плоскую плиту": the eye is a sixth of a block in front
 /// of the chest's middle and a third of a block over its top, so a look
 /// straight down had the whole top of a chest four units deep across the
-/// bottom half of the frame -- a lid. Moving the eye forward of it is not to
-/// be had: the body is already as far back as keeps the boots and the chest
-/// over the collider (`first_person_feet`). A chest half as deep, front
-/// where it was, is a lid half as deep and set forward, under the eye: a band
-/// of shoulders between the arms, with the front of the chest and the belt
-/// below it. Nobody sees the depth of their own chest from inside it, and the
-/// sun's shadow and everybody else are drawn from the whole figure.
-const FIRST_PERSON_CHEST_DEPTH: f32 = 0.5;
+/// bottom half of the frame -- a lid -- and the chest's front face stood a
+/// fiftieth of a block behind the eye's plumb line, seen edge on. Moving the
+/// eye forward of it is not to be had: the body is already as far back as
+/// keeps the boots and the chest over the collider (`first_person_feet`).
+/// Thinner, the lid is a band of shoulders between the arms and the front of
+/// the chest is a twelfth of a block behind the plumb line, where a look down
+/// sees it.
+///
+/// **The whole body, not the chest alone.** The chest alone, thinned about
+/// its front, left the thighs as deep as they were under a chest half their
+/// depth: from above, the legs stood out of the body at the hips ("ноги
+/// выходят из тела"). Nobody sees the depth of their own body from inside
+/// it, and the sun's shadow and everybody else are drawn from the whole
+/// figure. The arms are not thinned: they reach forward, and their depth is
+/// their length.
+const FIRST_PERSON_DEPTH: f32 = 0.6;
 
-/// The torso of `figure` made `FIRST_PERSON_CHEST_DEPTH` as deep, about its
-/// front face.
-fn thin_the_chest(figure: &mut Figure) {
-    let torso = &PARTS[TORSO];
-    let front = torso.at[2] - torso.size[2] * 0.5;
-    figure.bones[TORSO] = figure.bones[TORSO]
-        * Mat4::from_translation(Vec3::new(0.0, 0.0, front))
-        * Mat4::from_scale(Vec3::new(1.0, 1.0, FIRST_PERSON_CHEST_DEPTH))
-        * Mat4::from_translation(Vec3::new(0.0, 0.0, -front));
+/// The torso and the legs of `figure` made `FIRST_PERSON_DEPTH` as deep, in
+/// the figure's own front-to-back, about its middle.
+fn thin_the_body(figure: &mut Figure) {
+    let thin = Mat4::from_scale(Vec3::new(1.0, 1.0, FIRST_PERSON_DEPTH));
+    for part in [TORSO, LEG_RIGHT, SHIN_RIGHT, LEG_LEFT, SHIN_LEFT] {
+        figure.bones[part] = thin * figure.bones[part];
+    }
 }
 
 /// **The arms of the player's own body, and what is in the right hand**
@@ -1170,8 +1176,14 @@ fn thin_the_chest(figure: &mut Figure) {
 ///
 /// `append_figure_arms` draws the two arms of a figure, sleeves and all, and
 /// nothing else of it.
-pub(crate) fn append_figure_arms(figure: &Figure, pose: &Pose, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
-    let keep = |part: usize, _face: usize| matches!(part, ARM_RIGHT | FOREARM_RIGHT | ARM_LEFT | FOREARM_LEFT);
+/// `sides` says which, right then left: an arm can be where it is -- its
+/// fist holding a string -- and not be drawn.
+pub(crate) fn append_figure_arms(figure: &Figure, pose: &Pose, sides: [bool; 2], vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+    let keep = |part: usize, _face: usize| match part {
+        ARM_RIGHT | FOREARM_RIGHT => sides[0],
+        ARM_LEFT | FOREARM_LEFT => sides[1],
+        _ => false,
+    };
     append_figure_parts(figure, pose, [1.0; 3], keep, |_| f32::INFINITY, vertices, indices);
 }
 
@@ -1513,13 +1525,19 @@ pub(crate) struct HeldFor {
     /// bow upright is its own edge, a stick; leaned, its belly and string
     /// open into the bow they are.
     pub bow_cant: f32,
+    /// How much further forward a haft leans out of the fist, in radians:
+    /// held out level in front of the eye, a haft at the angle a hanging
+    /// arm carries it stood straight up the middle of the frame, a third
+    /// of the view; leaned forward it runs away from the eye and out to the
+    /// right, where a picture of somebody's own hand at work has it.
+    pub haft_lean: f32,
 }
 
 impl HeldFor {
-    pub const OTHERS: HeldFor = HeldFor { face: Vec3::X, bow_size: 1.0, bow_cant: 0.0 };
+    pub const OTHERS: HeldFor = HeldFor { face: Vec3::X, bow_size: 1.0, bow_cant: 0.0, haft_lean: 0.0 };
     /// Face up the arm and to the left -- towards the eye over the
     /// shoulder -- and a bow at a little over half the size.
-    pub const OWN_EYE: HeldFor = HeldFor { face: Vec3::new(-0.6, 1.0, 0.0), bow_size: 0.8, bow_cant: 0.25 };
+    pub const OWN_EYE: HeldFor = HeldFor { face: Vec3::new(-0.6, 1.0, 0.0), bow_size: 0.7, bow_cant: -0.2, haft_lean: 0.3 };
 }
 
 /// `held_sprite_transform` in a figure already posed -- the player's own,
@@ -1543,7 +1561,12 @@ pub(crate) fn held_sprite_transform_on(
             let (frame, rise, reach, grip_at) = match grip {
                 // The haft leaves the fist `HAFT_OFFSET` forward of the
                 // forearm -- the angle `player_pose::haft_angle` measures.
-                Grip::Haft => (fist_frame(figure, Side::Right), crate::logic::player_pose::HAFT_OFFSET - std::f32::consts::FRAC_PI_2, HAFT_LENGTH, HAFT_GRIP),
+                Grip::Haft => (
+                    fist_frame(figure, Side::Right),
+                    crate::logic::player_pose::HAFT_OFFSET - std::f32::consts::FRAC_PI_2 - seen.haft_lean,
+                    HAFT_LENGTH,
+                    HAFT_GRIP,
+                ),
                 Grip::Rod => (fist_frame(figure, Side::Right), ROD_RISE, ROD_LENGTH, ROD_GRIP),
                 _ => {
                     // Levelled as the thrust comes up to its point, and

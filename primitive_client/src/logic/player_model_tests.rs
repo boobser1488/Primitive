@@ -1286,7 +1286,7 @@ fn the_first_person_arms_stay_under_the_eye_at_every_look() {
         let fists = [Some(eye + Vec3::new(0.4, -0.4, 0.2)), Some(eye + Vec3::new(0.4, -0.4, -0.2))];
         let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, fists).expect("arms");
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        append_figure_arms(&figure, &pose, &mut vertices, &mut indices);
+        append_figure_arms(&figure, &pose, [true; 2], &mut vertices, &mut indices);
         assert!(!vertices.is_empty(), "no arms were drawn");
         for v in &vertices {
             let at = Vec3::from_array(v.position) - eye;

@@ -115,7 +115,7 @@ fn looking_down_the_chest_stands_upright_and_behind_the_boots() {
     let chest = torso.iter().map(|v| v.x).fold(f32::MIN, f32::max);
     // Ahead by a little: the legs stand nearly under the hips now, and the
     // chest the eye sees is half as deep (`STANCE`,
-    // `player_model::FIRST_PERSON_CHEST_DEPTH`) -- the toes out past its
+    // `player_model::FIRST_PERSON_DEPTH`) -- the toes out past its
     // front, not two boxes out in front of the body.
     assert!(toes > chest + 0.05, "the chest reaches {chest}, past the toes at {toes}");
     for posture in [Posture::Standing, Posture::Sitting, Posture::Mounted] {

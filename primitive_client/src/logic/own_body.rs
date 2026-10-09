@@ -116,33 +116,34 @@ const BOW: f32 = 0.35;
 ///
 /// **And a third was two boxes standing out in front of the body** ("ноги
 /// тоже неправильные"): the legs of somebody bracing, not standing. With the
-/// chest the eye sees thinned to half its depth
-/// (`player_model::FIRST_PERSON_CHEST_DEPTH`) the boots' toes and the knees
-/// show past its front with the legs nearly under the hips, as the figure
+/// body the eye sees thinned (`player_model::FIRST_PERSON_DEPTH`) the
+/// boots' toes and the knees show past its front with the legs nearly under the hips, as the figure
 /// everybody else sees stands.
 const STANCE: f32 = 0.12;
 
 /// **Where the first-person fists rest**, in blocks from each shoulder: how
 /// far ahead across the ground, looking level and looking straight down; how
 /// far up, the same two; and how far in towards the middle. The arms held
-/// out in front, nearly level and a little inward -- seen from the eye they
-/// run from the bottom corners of the frame towards its middle, the way a
-/// picture of somebody's own hands at work has them -- and lowered in front
-/// of the belt as the look goes down. Fists placed from the eye instead put
-/// the forearms under it, pointing at it: two squares of fist.
-const FIST_AHEAD: (f32, f32) = (0.40, 0.34);
-const FIST_RISE: (f32, f32) = (0.04, -0.12);
-const FIST_IN: f32 = 0.08;
+/// out in front, nearly level and straight ahead of each shoulder -- seen
+/// from the eye they come up from the bottom corners of the frame, the right
+/// hand low on the right with the tool going on from it, the middle of the
+/// frame clear -- and lowered in front of the belt as the look goes down.
+/// Fists placed from the eye instead put the forearms under it, pointing at
+/// it: two squares of fist; drawn in towards the middle, a look down found
+/// the two arms meeting over the boots like a roof.
+const FIST_AHEAD: (f32, f32) = (0.46, 0.42);
+const FIST_RISE: (f32, f32) = (0.10, -0.24);
+const FIST_IN: f32 = 0.0;
 
 /// **A drawn bow, as the body holds it**: the bow fist this far out along
 /// the look, and the drawing fist this far back from it, at rest and at a
 /// full draw -- both under the line of sight by `BOW_LOW`.
-const BOW_AHEAD: f32 = 0.38;
-const BOW_LOW: f32 = 0.26;
+const BOW_AHEAD: f32 = 0.30;
+const BOW_LOW: f32 = 0.20;
 /// ...and this far left of it, in the left hand, so the eye sees the bow at
 /// a slant past the arrow and not along its edge.
-const BOW_LEFT: f32 = 0.06;
-const STRING_BACK: (f32, f32) = (0.06, 0.14);
+const BOW_LEFT: f32 = 0.16;
+const STRING_BACK: (f32, f32) = (0.12, 0.24);
 
 /// What `OwnBody::build_hands_into` builds: the arms, in the figures'
 /// format; what the fist holds in the terrain's (a block, a model, a torch);
@@ -463,7 +464,12 @@ impl OwnBody {
             return;
         };
         let first = out.arms.0.len();
-        crate::logic::player_model::append_figure_arms(&figure, &pose, &mut out.arms.0, &mut out.arms.1);
+        // **The drawing arm is not drawn**: its fist is at the nock, beside
+        // the cheek, and the forearm to it from the elbow under the eye was a
+        // slab over the stave and the arrow -- the things a drawn bow is
+        // looked at for. Its fist is still where the string is drawn to.
+        let sides = [motion.bow.is_none_or(|bow| bow.raised < 0.5), true];
+        crate::logic::player_model::append_figure_arms(&figure, &pose, sides, &mut out.arms.0, &mut out.arms.1);
         let (sky, block) = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
         let word = crate::engine::mesh::pack_light(sky, block, 3, 0);
         for vertex in &mut out.arms.0[first..] {
