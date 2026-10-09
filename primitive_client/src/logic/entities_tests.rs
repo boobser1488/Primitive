@@ -514,36 +514,6 @@ fn a_settled_item_sits_on_the_ground_rather_than_hovering_over_it() {
     );
 }
 
-/// **Every item in the pack, lying where it settled, has its underside on
-/// the floor of its box** -- not in it, not over it -- and standing, its
-/// lowest texel. A plate laid at its middle was on the floor to within a
-/// sixtieth of a texel; a loaf seven texels deep laid there is half under
-/// the grass, and the test that held the plate to the floor (above) knows
-/// nothing about depth. Through `append_tipped`, the call that draws it.
-#[test]
-fn every_item_lying_or_standing_touches_the_floor_it_rests_on() {
-    let floor = -ITEM_SCALE * 0.5;
-    let mut checked = 0;
-    for &(block, name) in primitive_shared::types::ALL_BLOCK_IDS {
-        let Some((model, _)) = crate::engine::texture::model_without_gpu(block) else { continue };
-        let scale = dropped_scale(&model);
-        for (tip, lift) in [(0.0, dropped_lift(&model, scale)), (1.0, lying_lift(&model, scale))] {
-            for yaw in [0.0f32, 0.7, 2.0] {
-                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-                model.append_tipped(&mut vertices, &mut indices, [0.0, lift, 0.0], scale, yaw, tip, 0, 15, 0);
-                let lowest = vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
-                assert!(
-                    (lowest - floor).abs() < 1e-4,
-                    "{name} at tip {tip}: its lowest point is {:+.4} off the floor",
-                    lowest - floor
-                );
-            }
-        }
-        checked += 1;
-    }
-    assert!(checked > 100, "only {checked} item models were found");
-}
-
 #[test]
 fn an_animal_bleeds_once_per_blow_and_not_once_per_snapshot() {
     // **The flash is a level that decays, so it arrives above zero

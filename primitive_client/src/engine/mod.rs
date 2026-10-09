@@ -57,7 +57,6 @@ pub mod haze;
 pub mod frustum;
 pub mod sections;
 pub mod gpu_timing;
-pub mod item_bulk;
 pub mod item_model;
 pub mod lamp_shadow;
 /// The lean-to's model held to its colliders, its aim and its light.

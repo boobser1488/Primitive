@@ -18,12 +18,6 @@
 //! object out of it -- no second asset, no modelling, and a new item
 //! is a new PNG.
 //!
-//! **One texel was where it started, not where it stayed.** Each texel is
-//! now a column as deep as `item_bulk` says the thing is there -- a jug
-//! turned round its upright, a haft as deep as it is wide, a blade still a
-//! plate -- built by `from_depth`. The plate is the depth of one
-//! everywhere, and what sheets, bows and arrows still are.
-//!
 //! ## Not one box per texel
 //!
 //! A 16x16 sprite has 256 texels; a box each is 1,536 quads for one
@@ -390,11 +384,6 @@ impl ItemModel {
     }
 
     /// Reads a texture's alpha as a silhouette and gives it depth.
-    ///
-    /// The plate, which the game no longer loads anything as -- the loader
-    /// asks `from_image_with` for a bulk -- and which the tests that measure
-    /// a grip or a silhouette on the plate's own geometry still build.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_image(image: &RgbaImage) -> Self {
         let width = image.width() as usize;
         let height = image.height() as usize;
@@ -408,72 +397,33 @@ impl ItemModel {
     /// The same, from a bare mask. Split out because the interesting
     /// half has nothing to do with images and everything to do with
     /// rectangles, and that half is what wants testing.
-    ///
-    /// The plate every picture was before `item_bulk`: one texel deep
-    /// everywhere, which is `from_depth` with every solid texel a one.
     pub fn from_mask(solid: &[bool], width: usize, height: usize) -> Self {
-        let depth: Vec<u8> = solid.iter().map(|&s| u8::from(s)).collect();
-        Self::from_depth(&depth, width, height)
-    }
-
-    /// A picture read with a bulk (`item_bulk::Bulk`): the silhouette, each
-    /// texel as deep as the bulk says.
-    pub fn from_image_with(image: &RgbaImage, bulk: crate::engine::item_bulk::Bulk) -> Self {
-        let width = image.width() as usize;
-        let height = image.height() as usize;
-        let solid: Vec<bool> = image.pixels().map(|pixel| pixel.0[3] >= ALPHA_CUTOFF).collect();
-        let depth = crate::engine::item_bulk::depth_map(&solid, width, height, bulk);
-        Self::from_depth(&depth, width, height)
-    }
-
-    /// **A picture with a depth per texel**, in texels, standing evenly
-    /// either side of the picture's plane: a solid of stacked columns, the
-    /// voxel shape `item_bulk` decides and nothing here second-guesses.
-    ///
-    /// Centred on z = 0 on purpose. Every grip, every lay of a spear, every
-    /// drawn bow and every foot on the ground is reckoned in the picture's
-    /// own x and y (`drawn_box`), and a solid that grew to one side only
-    /// would carry its middle off the line all of them were tuned on -- the
-    /// haft would leave the fist by half the head's depth.
-    ///
-    /// The surface is exact, for the reason `relief` gives: a face over each
-    /// rectangle of texels of one depth, a step along each run of edge
-    /// where a column meets a shallower one, and nothing over a transparent
-    /// texel. A step wears the texel it stands on, like the rim always has.
-    /// At a depth of one everywhere this is, quad for quad and in the same
-    /// order, the plate `from_mask` built before there were depths.
-    pub fn from_depth(depth: &[u8], width: usize, height: usize) -> Self {
         let mut quads = Vec::new();
         if width == 0 || height == 0 {
             return Self { quads };
         }
-        let at = |x: usize, y: usize| depth[y * width + x];
-        // A depth of one is the plate's `THICKNESS`, whatever the picture's
-        // resolution, and each further texel adds a texel of *this*
-        // picture, so the step on a column is as tall as the column is wide.
-        let half = |d: u8| THICKNESS * 0.5 + f32::from(d.saturating_sub(1)) * 0.5 / width as f32;
+        let at = |x: usize, y: usize| solid[y * width + x];
 
         // ---- the two flat faces ----
         //
         // Greedy rectangles: take the first cell not yet covered, run
-        // right while the row is still solid, as deep, and uncovered, then
-        // down while whole rows of that width are. The standard voxel
-        // greedy sweep, in two dimensions.
-        let mut covered = vec![false; depth.len()];
+        // right while the row is still solid and uncovered, then down
+        // while whole rows of that width are. The standard voxel greedy
+        // sweep, in two dimensions.
+        let mut covered = vec![false; solid.len()];
         for y0 in 0..height {
             for x0 in 0..width {
-                let d = at(x0, y0);
-                if d == 0 || covered[y0 * width + x0] {
+                if !at(x0, y0) || covered[y0 * width + x0] {
                     continue;
                 }
                 let mut x1 = x0;
-                while x1 + 1 < width && at(x1 + 1, y0) == d && !covered[y0 * width + x1 + 1] {
+                while x1 + 1 < width && at(x1 + 1, y0) && !covered[y0 * width + x1 + 1] {
                     x1 += 1;
                 }
                 let mut y1 = y0;
                 'rows: while y1 + 1 < height {
                     for x in x0..=x1 {
-                        if at(x, y1 + 1) != d || covered[(y1 + 1) * width + x] {
+                        if !at(x, y1 + 1) || covered[(y1 + 1) * width + x] {
                             break 'rows;
                         }
                     }
@@ -485,71 +435,44 @@ impl ItemModel {
                     }
                 }
                 let rect = Rect { x0, y0, x1, y1 };
-                quads.push(flat_face(rect, width, height, half(d)));
-                quads.push(flat_face(rect, width, height, -half(d)));
+                quads.push(flat_face(rect, width, height, true));
+                quads.push(flat_face(rect, width, height, false));
             }
         }
 
-        // ---- the rim and the steps ----
+        // ---- the rim ----
         //
-        // A side is needed exactly where a column meets a shallower one or
-        // nothing, edge of the picture included. Runs along the same line
-        // with the same pair of depths become one quad, which is most of
-        // what keeps a drawn sprite (all long smooth strokes) cheap. Onto
-        // nothing the side runs front to back in one quad; onto a shallower
-        // column it is two, the step on the front and its mirror behind.
+        // A side is needed exactly where a solid texel meets something
+        // that is not one, edge of the picture included. Runs along the
+        // same line become one quad, which is most of what keeps a
+        // drawn sprite (all long smooth strokes) cheap.
         for (side, along_y) in [(Side::Left, true), (Side::Right, true), (Side::Top, false), (Side::Bottom, false)] {
             let (outer, inner) = if along_y { (width, height) } else { (height, width) };
             for a in 0..outer {
-                let mut run: Option<(usize, (u8, u8))> = None;
+                let mut run: Option<usize> = None;
                 for b in 0..=inner {
-                    let step = if b < inner {
+                    let exposed = b < inner && {
                         let (x, y) = if along_y { (a, b) } else { (b, a) };
-                        let (d, beyond) = (at(x, y), neighbour_depth(&at, x, y, width, height, side));
-                        (d > beyond).then_some((d, beyond))
-                    } else {
-                        None
+                        at(x, y) && !neighbour_solid(&at, x, y, width, height, side)
                     };
-                    if let Some((start, key)) = run {
-                        if step == Some(key) {
-                            continue;
+                    match (exposed, run) {
+                        (true, None) => run = Some(b),
+                        (false, Some(start)) => {
+                            let rect = if along_y {
+                                Rect { x0: a, y0: start, x1: a, y1: b - 1 }
+                            } else {
+                                Rect { x0: start, y0: a, x1: b - 1, y1: a }
+                            };
+                            quads.push(rim_face(rect, width, height, side));
+                            run = None;
                         }
-                        let rect = if along_y {
-                            Rect { x0: a, y0: start, x1: a, y1: b - 1 }
-                        } else {
-                            Rect { x0: start, y0: a, x1: b - 1, y1: a }
-                        };
-                        let (d, beyond) = key;
-                        if beyond == 0 {
-                            quads.push(rim_face(rect, width, height, side, -half(d), half(d)));
-                        } else {
-                            quads.push(rim_face(rect, width, height, side, half(beyond), half(d)));
-                            quads.push(rim_face(rect, width, height, side, -half(d), -half(beyond)));
-                        }
-                        run = None;
-                    }
-                    if let Some(key) = step {
-                        run = Some((b, key));
+                        _ => {}
                     }
                 }
             }
         }
 
         Self { quads }
-    }
-
-    /// How far the solid stands off the picture's plane on either side, in
-    /// the sprite's own units: half its deepest column.
-    ///
-    /// What a thing lying flat has under its middle. A plate had a
-    /// thirty-second of a frame there and lay "on" the floor at its middle
-    /// to within a hair; a loaf five texels deep laid the same way is half
-    /// in the ground. See `entities::lying_lift`.
-    pub fn half_depth(&self) -> f32 {
-        self.quads
-            .iter()
-            .flat_map(|quad| quad.corners.iter())
-            .fold(0.0f32, |deepest, corner| deepest.max(corner[2].abs()))
     }
 
     /// Appends the model to a vertex list, moved, spun about the
@@ -722,24 +645,23 @@ enum Side {
     Bottom,
 }
 
-/// How deep the texel on the far side of this edge is; nought for none.
+/// Is the texel on the far side of this edge part of the shape?
 ///
 /// Off the picture counts as empty, which is what puts a rim around a
 /// sprite that runs to the edge of its tile.
-fn neighbour_depth(
-    at: &impl Fn(usize, usize) -> u8,
+fn neighbour_solid(
+    at: &impl Fn(usize, usize) -> bool,
     x: usize,
     y: usize,
     width: usize,
     height: usize,
     side: Side,
-) -> u8 {
+) -> bool {
     match side {
-        Side::Left if x > 0 => at(x - 1, y),
-        Side::Right if x + 1 < width => at(x + 1, y),
-        Side::Top if y > 0 => at(x, y - 1),
-        Side::Bottom if y + 1 < height => at(x, y + 1),
-        _ => 0,
+        Side::Left => x > 0 && at(x - 1, y),
+        Side::Right => x + 1 < width && at(x + 1, y),
+        Side::Top => y > 0 && at(x, y - 1),
+        Side::Bottom => y + 1 < height && at(x, y + 1),
     }
 }
 
@@ -751,10 +673,7 @@ fn to_local(x: f32, y: f32, width: usize, height: usize) -> (f32, f32) {
     (x / width as f32 - 0.5, 0.5 - y / height as f32)
 }
 
-/// A face over `rect` at `z`: the front when `z` is positive, the back
-/// when it is negative.
-fn flat_face(rect: Rect, width: usize, height: usize, z: f32) -> Quad {
-    let front = z > 0.0;
+fn flat_face(rect: Rect, width: usize, height: usize, front: bool) -> Quad {
     let (u0, v0) = (
         rect.x0 as f32 / width as f32,
         rect.y0 as f32 / height as f32,
@@ -765,6 +684,7 @@ fn flat_face(rect: Rect, width: usize, height: usize, z: f32) -> Quad {
     );
     let (x0, y0) = to_local(rect.x0 as f32, rect.y0 as f32, width, height);
     let (x1, y1) = to_local((rect.x1 + 1) as f32, (rect.y1 + 1) as f32, width, height);
+    let z = if front { THICKNESS * 0.5 } else { -THICKNESS * 0.5 };
 
     // Wound so the visible side faces outwards on both plates: the
     // front one anticlockwise seen from +Z, the back one from -Z. The
@@ -784,10 +704,8 @@ fn flat_face(rect: Rect, width: usize, height: usize, z: f32) -> Quad {
     }
 }
 
-/// One strip of the rim, standing between `back` and `front` in z: the
-/// whole edge of a column with nothing beside it, or one step of it where
-/// it stands over a shallower one.
-fn rim_face(rect: Rect, width: usize, height: usize, side: Side, back: f32, front: f32) -> Quad {
+/// One strip of the rim, standing between the front and back plates.
+fn rim_face(rect: Rect, width: usize, height: usize, side: Side) -> Quad {
     let (u0, v0) = (
         rect.x0 as f32 / width as f32,
         rect.y0 as f32 / height as f32,
@@ -798,6 +716,7 @@ fn rim_face(rect: Rect, width: usize, height: usize, side: Side, back: f32, fron
     );
     let (x0, y0) = to_local(rect.x0 as f32, rect.y0 as f32, width, height);
     let (x1, y1) = to_local((rect.x1 + 1) as f32, (rect.y1 + 1) as f32, width, height);
+    let (front, back) = (THICKNESS * 0.5, -THICKNESS * 0.5);
 
     // The texture on a rim strip is the one texel it stands on, stretched
     // across the thickness. There is nothing else it could be: the

@@ -1899,7 +1899,7 @@ impl Entities {
                     // has no height to speak of, so it sits on the floor
                     // of the box and nothing else.
                     let lift = dropped_lift(model, scale) * (1.0 - tip)
-                        + lying_lift(model, scale) * tip;
+                        + (-ITEM_SCALE * 0.5) * tip;
                     let centre = entity.drawn(now) + DVec3::new(0.0, f64::from(lift + bob), 0.0);
                     let (sky, block_light) = sampled_light(centre, light);
                     let at = (centre - origin.as_dvec3()).as_vec3();
@@ -2251,9 +2251,7 @@ pub fn build_set_down_into(
                 // and six tenths of the level was a pot in a cave.
                 let off = ((1.0 - primitive_shared::clay::shade(item)[0]) * 5.0).round() as u8;
                 let (sky, block_light) = (sky.saturating_sub(off), block_light.saturating_sub(off));
-                // On the floor by its underside, not by its middle: see
-                // `lying_lift`.
-                let at = (floor - origin.as_dvec3()).as_vec3() + Vec3::Y * model.half_depth() * dropped_scale(model);
+                let at = (floor - origin.as_dvec3()).as_vec3();
                 model.append_tipped(
                     item_vertices,
                     item_indices,
@@ -2317,17 +2315,6 @@ fn dropped_scale(model: &crate::engine::item_model::ItemModel) -> f32 {
 /// bottom face of the collision box, for every picture.
 fn dropped_lift(model: &crate::engine::item_model::ItemModel, scale: f32) -> f32 {
     -ITEM_SCALE * 0.5 - model.foot() * scale
-}
-
-/// ...and lying flat: the box's floor plus half the thing's own depth.
-///
-/// **Half the depth, because a model is centred on its picture's plane**
-/// (`ItemModel::from_depth`). Laid on its face the plane is level, and a
-/// plate a thirty-second of a frame either side of it was "on the floor"
-/// at the plane to within a hair -- which is what this used to say. A loaf
-/// seven texels deep laid at its plane is half a loaf under the grass.
-fn lying_lift(model: &crate::engine::item_model::ItemModel, scale: f32) -> f32 {
-    -ITEM_SCALE * 0.5 + model.half_depth() * scale
 }
 
 /// Where a ray enters an axis-aligned box, if it does at all.
