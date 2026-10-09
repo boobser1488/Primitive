@@ -298,12 +298,22 @@ impl BowParts {
             let drawn = Vec3::new(high[0] - low[0], high[1] - low[1], 0.0);
             let drawn_length = drawn.length().max(1e-3);
             let towards = BOW_BELLY_AXIS[1].atan2(BOW_BELLY_AXIS[0]) - drawn.y.atan2(drawn.x);
-            // Beside the stave and not through it: the arrow rests on the
-            // bow hand, a plate's thickness off the stave's own plane, on
-            // whichever face the caller's eye is.
-            let beside = Vec3::new(0.0, 0.0, THICKNESS * 1.5 * side.signum());
+            // **On the string at the nock, beside the stave at the grip.** The
+            // nock is in the string, which is in the stave's own plane; past
+            // the stave the shaft rests on the bow hand, a plate's thickness
+            // to whichever face the caller's eye is. So the arrow leaves the
+            // fingers exactly and leans out by that much over the draw.
+            //
+            // It was laid parallel to the stave and a plate and a half off it
+            // all along its length, nock included: from the eye, a third of a
+            // block off, the shaft stood a hand's width beside the string it
+            // was meant to be on -- "стрела рисуется вне лука".
+            let to_grip = (pull + self.belly).max(self.texel);
+            let lean = side.signum() * THICKNESS.atan2(to_grip);
+            let string_axis = Vec3::new(BOW_STRING_AXIS[0], BOW_STRING_AXIS[1], 0.0);
             let transform = frame
-                * Mat4::from_translation(fingers + beside)
+                * Mat4::from_translation(fingers)
+                * Mat4::from_axis_angle(string_axis, lean)
                 * Mat4::from_rotation_z(towards)
                 * Mat4::from_scale(Vec3::splat(length / drawn_length))
                 * Mat4::from_translation(-Vec3::new(low[0], low[1], 0.0));

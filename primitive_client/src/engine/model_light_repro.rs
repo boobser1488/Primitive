@@ -276,6 +276,8 @@ struct Geometry {
     hand: (Vec<crate::logic::hand::HandVertex>, Vec<u32>),
     /// What casts the players' shadows (`renderer::Scene::figure_shadow_mesh`).
     figures: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
+    /// The player's own arms, drawn with the hand (`renderer::Scene::arms_mesh`).
+    arms: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -334,6 +336,7 @@ struct Models {
     actor: DynamicMesh,
     hand: DynamicMesh,
     figures: DynamicMesh,
+    arms: DynamicMesh,
 }
 
 fn models(device: &wgpu::Device, g: &Geometry) -> Models {
@@ -343,6 +346,7 @@ fn models(device: &wgpu::Device, g: &Geometry) -> Models {
         actor: upload(device, &g.actor.0, &g.actor.1),
         hand: upload(device, &g.hand.0, &g.hand.1),
         figures: upload(device, &g.figures.0, &g.figures.1),
+        arms: upload(device, &g.arms.0, &g.arms.1),
     }
 }
 
@@ -842,6 +846,7 @@ impl<'a> Rig<'a> {
             draw_mesh(&mut pass, &models.item, item, globals, &self.texture_bind, shadowed, None);
             draw_mesh(&mut pass, &models.actor, actor, globals, &self.skin_bind, shadowed, None);
             pass.set_viewport(0.0, 0.0, self.width as f32, self.height as f32, 0.0, HAND_DEPTH_SLICE);
+            draw_mesh(&mut pass, &models.arms, actor, globals, &self.skin_bind, shadowed, None);
             draw_mesh(&mut pass, &models.hand, hand, globals, &self.ui_texture_bind, shadowed, None);
         }
         self.queue.submit(std::iter::once(encoder.finish()));

@@ -1248,3 +1248,63 @@ fn dressing_a_player_moves_nothing_the_game_measures_them_by() {
     }
 }
 
+
+/// "Добавь руки и положи в них предмет": the held thing floated in the
+/// corner of the frame with no hand round it. The fist of the body's own
+/// arm is put on the line of sight to where the hand draws the grip, so on
+/// the screen the tool is in the fist, whatever the look.
+#[test]
+fn a_first_person_fist_is_on_the_line_of_sight_to_what_it_holds() {
+    let pose = Pose { posture: Posture::Standing, ..Pose::default() };
+    let rig = rig(&pose);
+    let eye = Vec3::new(0.0, 1.62, 0.0);
+    let mut reached = 0;
+    for pitch in [0.0f32, -0.35, -0.8, -1.2, -1.5] {
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let up = Vec3::new(-pitch.sin(), pitch.cos(), 0.0);
+        for (across, down) in [(0.2f32, 0.15f32), (0.3, 0.3), (0.15, 0.45)] {
+            let grip = eye + look * 0.8 + Vec3::Z * across - up * down;
+            let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, eye, [Some(grip), None])
+                .expect("a standing body has arms to the eye");
+            let fist = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
+            let along = (grip - eye).normalize();
+            let off_line = ((fist - eye) - along * along.dot(fist - eye)).length();
+            let shoulder_off = {
+                let s = figure.place(TORSO, shoulder(Side::Right)) - eye;
+                (s - along * along.dot(s)).length()
+            };
+            if shoulder_off < 0.3 {
+                reached += 1;
+                assert!(off_line < 0.02, "looking {pitch} down, the fist is {off_line} blocks off the line to the grip at {grip}");
+                assert!(along.dot(fist - eye) > 0.0, "looking {pitch} down, the fist is behind the eye");
+            }
+        }
+    }
+    assert!(reached >= 5, "only {reached} grips were in reach: the test is testing little");
+}
+
+/// **No arm rises past the eye.** Straight from the shoulder -- an eighth
+/// of a block under the eye -- to a fist low in the frame, a level look was
+/// two slabs of sleeve rising through the middle of the picture; and a line
+/// of sight that passed out of an arm's reach sent the fist to its nearest
+/// point, above the shoulder.
+#[test]
+fn the_first_person_arms_stay_under_the_eye_at_every_look() {
+    let pose = Pose { posture: Posture::Standing, ..Pose::default() };
+    let rig = rig(&pose);
+    let eye = Vec3::new(0.0, 1.62, 0.0);
+    for pitch in [0.3f32, 0.0, -0.35, -0.8, -1.2, -1.5] {
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let up = Vec3::new(-pitch.sin(), pitch.cos(), 0.0);
+        // The hand's grips: an axe low on the right, off the bottom of the
+        // frame, and an empty left hand.
+        let fists = [Some(eye + look * 0.85 + Vec3::Z * 0.6 - up * 1.2), Some(eye + look * 0.8 - Vec3::Z * 0.6 - up * 0.8)];
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        append_first_person_arms(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, eye, fists, &mut vertices, &mut indices);
+        assert!(!vertices.is_empty(), "no arms were drawn");
+        for v in &vertices {
+            let at = Vec3::from_array(v.position) - eye;
+            assert!(at.y < -0.05, "looking {pitch} down, an arm reaches {} from the eye's height, at {at}", at.y);
+        }
+    }
+}

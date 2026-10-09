@@ -793,7 +793,21 @@ fn append_parts(
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
-    let figure = Figure::new(pose, rig, feet);
+    append_figure_parts(&Figure::new(pose, rig, feet), pose, tint, keep, cut, vertices, indices);
+}
+
+/// `append_parts` through a figure already posed -- one whose arms
+/// `append_first_person_arms` has aimed by hand.
+#[allow(clippy::too_many_arguments)]
+fn append_figure_parts(
+    figure: &Figure,
+    pose: &Pose,
+    tint: [f32; 3],
+    keep: impl Fn(usize, usize) -> bool,
+    cut: impl Fn(usize) -> f32,
+    vertices: &mut Vec<ActorVertex>,
+    indices: &mut Vec<u32>,
+) {
     let skin = skin_layer(pose.skin);
     for (index, part) in PARTS.iter().enumerate() {
         let inset = joint_inset(part);
@@ -891,12 +905,11 @@ fn append_parts(
 ///
 /// Not the head, because the eye is in it -- drawn, its inside faces are
 /// culled and its front is a wall a hair past the near plane the moment the
-/// player looks down. Not the arms either, and that is not to save quads:
-/// `logic::hand` draws the arm that works, in view space and at a size
-/// chosen against the frame, and a second pair hung off the shoulders in
-/// the world would be two right hands, one of them a frame late and
-/// clipped by the wall the other is kept out of. The rucksack rides on the
-/// back, where the eye cannot be.
+/// player looks down. Not the arms here either: they are drawn on their own
+/// (`append_first_person_arms`), reaching for what the hand holds, in the
+/// hand's slice of the depth range -- posed as everybody else sees them they
+/// hung at the sides while the tool floated in the corner of the frame. The
+/// rucksack rides on the back, where the eye cannot be.
 pub fn drawn_in_first_person(part: usize, posture: Posture) -> bool {
     match PARTS[part].bone {
         Bone::Thigh(_) | Bone::Shin(_) => true,
@@ -1095,6 +1108,153 @@ pub fn append_first_person(
     let cut = |part: usize| if part == TORSO { top } else { f32::INFINITY };
     // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
     append_parts(pose, rig, placed, [1.0, 1.0, 1.0], keep, cut, vertices, indices);
+}
+
+/// **The arms of the player's own body, from the shoulders to what the hands
+/// hold** ("добавь руки и положи в них предмет").
+///
+/// The eye saw a chest and two legs, and the thing in the hand floated in the
+/// corner of the screen with nothing holding it; a look down found the top of
+/// a chest with no shoulders to it -- a slab cut off the body. Now the
+/// figure's own arms, sleeves and all, run from its shoulders to the fists
+/// `logic::hand` puts the held thing in, so the tool is in a hand and the
+/// hand is on a body.
+///
+/// `fists` are the points each hand reaches for, in the caller's space (the
+/// render origin's), or `None` for an arm left hanging, and `sight` is where
+/// the camera they are seen from is -- the eye the body is placed under
+/// (`eye`) less the view's own jolt. **Only the line of
+/// sight to a fist is used**, not its distance: the held thing is drawn in
+/// the hand's own projection (`renderer::HAND_FOV_Y`), and a point of it has
+/// a place on the screen and no depth that means anything in the world. So
+/// the fist is put where that line is most of an arm's length from the
+/// shoulder (`ARM_STRETCH`) -- on the screen exactly where the grip is drawn,
+/// at whatever depth a real arm reaches -- and the elbow is bent down and out
+/// between the two (`ELBOW_OUT`).
+///
+/// Rejected, each tried first:
+///
+/// * *The arm in the hand's view space*, beside the tool. It would have to
+///   be drawn in the block atlas's pipeline, where a player's skin is not:
+///   a flat-coloured box, which is what `logic::hand` threw out three times.
+/// * *The whole arm straight from the shoulder to the fist* (photographed,
+///   `first_person_body_repro`). The shoulder is an eighth of a block under
+///   the eye, and an upper arm held out runs past it: looking level, two
+///   slabs of sleeve rose through the middle of the frame.
+#[allow(clippy::too_many_arguments)]
+pub fn append_first_person_arms(
+    pose: &Pose,
+    rig: &Rig,
+    feet: Vec3,
+    eye: Vec3,
+    look_yaw: f32,
+    pitch: f32,
+    sight: Vec3,
+    fists: [Option<Vec3>; 2],
+    vertices: &mut Vec<ActorVertex>,
+    indices: &mut Vec<u32>,
+) {
+    let Some(figure) = first_person_arm_figure(pose, rig, feet, eye, look_yaw, pitch, sight, fists) else {
+        return;
+    };
+    let keep = |part: usize, _face: usize| matches!(part, ARM_RIGHT | FOREARM_RIGHT | ARM_LEFT | FOREARM_LEFT);
+    append_figure_parts(&figure, pose, [1.0; 3], keep, |_| f32::INFINITY, vertices, indices);
+}
+
+/// The figure `append_first_person_arms` draws the arms of, its arms aimed;
+/// `None` in a posture whose chest is not drawn to the eye.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn first_person_arm_figure(
+    pose: &Pose,
+    rig: &Rig,
+    feet: Vec3,
+    eye: Vec3,
+    look_yaw: f32,
+    pitch: f32,
+    sight: Vec3,
+    fists: [Option<Vec3>; 2],
+) -> Option<Figure> {
+    if !drawn_in_first_person(TORSO, pose.posture) {
+        return None;
+    }
+    let placed = first_person_feet(pose, rig, feet, eye, look_yaw, pitch);
+    let mut figure = Figure::new(pose, rig, placed);
+    let torso = figure.bones[TORSO];
+    let to_model = (figure.root * torso).inverse();
+    for side in [Side::Right, Side::Left] {
+        let (upper, fore) = match side {
+            Side::Right => (ARM_RIGHT, FOREARM_RIGHT),
+            Side::Left => (ARM_LEFT, FOREARM_LEFT),
+        };
+        let (pivot, joint, hand) = (shoulder(side), elbow(side), fist_local(side));
+        let Some(fist) = fists[side.index()] else {
+            let bone = torso * about(pivot, Quat::from_rotation_x(ARM_HANG));
+            figure.bones[upper] = bone;
+            figure.bones[fore] = bone;
+            continue;
+        };
+        let (upper_length, fore_length) = ((joint - pivot).length(), (hand - joint).length());
+        let reach = (upper_length + fore_length) * ARM_STRETCH;
+        let at = first_person_reach(figure.place(TORSO, pivot), sight, fist, reach * SCALE);
+        let target = to_model.transform_point3(at);
+        // The elbow: the two bones' lengths and the distance to the fist fix
+        // how far along and how far out it is; which way out is the pole --
+        // down and a little away from the body, where an elbow goes.
+        let span = target - pivot;
+        let d = span.length().clamp((upper_length - fore_length).abs() + 1e-3, upper_length + fore_length - 1e-3);
+        let u = span.try_normalize().unwrap_or(Vec3::NEG_Y);
+        let pole = Vec3::new(side.sign() * ELBOW_OUT, -1.0, 0.0);
+        let v = (pole - u * u.dot(pole)).try_normalize().unwrap_or(Vec3::NEG_Z);
+        let along = (upper_length * upper_length - fore_length * fore_length + d * d) / (2.0 * d);
+        let out = (upper_length * upper_length - along * along).max(0.0).sqrt();
+        let bent = pivot + u * along + v * out;
+        let first = Quat::from_rotation_arc((joint - pivot).normalize(), (bent - pivot).try_normalize().unwrap_or(u));
+        let second = Quat::from_rotation_arc((first * (hand - joint)).normalize(), (target - bent).try_normalize().unwrap_or(u));
+        let shoulder_turn = about(pivot, first);
+        figure.bones[upper] = torso * shoulder_turn;
+        figure.bones[fore] = torso * about(bent, second) * shoulder_turn;
+    }
+    Some(figure)
+}
+
+/// How far forward of hanging a first-person arm with nothing to reach for
+/// is, in radians at the shoulder.
+const ARM_HANG: f32 = 0.3;
+
+/// **How much of its full length a first-person arm reaches with**: the fist
+/// is put that far from the shoulder, so the elbow is always a little bent
+/// and the upper arm hangs below the shoulder rather than running level past
+/// the eye -- the shoulder is an eighth of a block under it, and an arm held
+/// out straight was two slabs of sleeve rising through the middle of a level
+/// look (`first_person_body_repro`).
+const ARM_STRETCH: f32 = 0.8;
+
+/// Which way an elbow bends out, as a share of down: a little away from the
+/// body, so a forearm reaching across does not go through the chest.
+const ELBOW_OUT: f32 = 0.5;
+
+/// **Where a first-person fist goes**: on the line from the eye through
+/// `aimed`, `reach` from the shoulder at `shoulder` -- the far one of the two
+/// such points, ahead of the eye.
+///
+/// **A line that passes out of reach is reached towards**, not touched at its
+/// nearest point. The shoulder is under and behind the eye, and the line of
+/// sight to a hand low in the frame can pass it further off than an arm
+/// reaches; its nearest point is then *above* the shoulder, and the arm went
+/// up past the eye into the middle of a level look. Aimed at a point well
+/// along the line instead, the arm points at what it holds, and the fist is
+/// at the bottom of the frame where the line of sight leaves it.
+pub fn first_person_reach(shoulder: Vec3, eye: Vec3, aimed: Vec3, reach: f32) -> Vec3 {
+    let along = (aimed - eye).try_normalize().unwrap_or(Vec3::NEG_Y);
+    let to_shoulder = shoulder - eye;
+    let middle = along.dot(to_shoulder);
+    let off = to_shoulder.length_squared() - middle * middle;
+    if off > reach * reach {
+        let towards = eye + along * (middle.max(0.0) + reach) - shoulder;
+        return shoulder + towards.try_normalize().unwrap_or(along) * reach;
+    }
+    let t = middle + (reach * reach - off).sqrt();
+    eye + along * t.max(0.0)
 }
 
 /// **Where the first-person torso is cut**, in model units up from the

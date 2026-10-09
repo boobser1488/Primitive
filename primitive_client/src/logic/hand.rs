@@ -773,7 +773,7 @@ const SHIELD_LOWERED: Vec3 = Vec3::new(-0.42, -0.95, -0.55);
 const SHIELD_SCALE: f32 = 0.46;
 
 /// **A drawn bow, held the way an archer sees their own**: upright at
-/// arm's length left of the crosshair, its belly away from the eye and its
+/// arm's length right of the crosshair, its belly away from the eye and its
 /// string towards it, the arrow on the string running from under the eye
 /// out past the grip, and the string drawn back towards the eye as far as
 /// the draw has gone.
@@ -804,10 +804,30 @@ const SHIELD_SCALE: f32 = 0.46;
 /// place and its string and arrow broken. `BOW_CANT` leans the top out to
 /// the right, as a bow is held; `BOW_SCALE` and the grip's depth keep the
 /// fingers on the screen at a full draw (they come to a third of a block
-/// from the eye) and the whole of it left of the crosshair.
-const BOW_GRIP: Vec3 = Vec3::new(-0.24, -0.07, -0.85);
+/// from the eye) and the whole of it right of the crosshair.
+///
+/// **Right of the crosshair, in the right hand** ("лук со стрелой должны
+/// быть справа"). It stood a quarter of a block left, where a right-handed
+/// archer's bow hand is -- and where nothing else the player holds ever is:
+/// every tool, the rod, the spear and the torch are on the right, so the
+/// bow alone jumped across the screen when it came up, and the arm that now
+/// holds what is held (`player_model::append_first_person_arms`) would have
+/// had to cross the chest to reach it. The arrow lies on the face of the
+/// stave towards the eye, which on this side is the picture's front.
+const BOW_GRIP: Vec3 = Vec3::new(0.24, -0.07, -0.85);
 const BOW_CANT: f32 = 0.25;
 const BOW_SCALE: f32 = 0.6;
+/// Where along a held drawing, butt to head, the fist closes: a hand's width
+/// up from the butt, as `player_model::HAFT_GRIP` holds somebody else's.
+const HAFT_FIST: f32 = 0.16;
+/// Where the fist is under a block or a model held out on the palm, from
+/// the held thing's middle.
+const PALM_UNDER: Vec3 = Vec3::new(0.02, -0.16, 0.06);
+/// Where each hand is with nothing in it, in view space: low and forward
+/// either side of the frame, the way a person's hands are when a look down
+/// finds them ("добавь руки"), and clear of the crosshair.
+const EMPTY_FIST_RIGHT: Vec3 = Vec3::new(0.40, -0.52, -0.80);
+const EMPTY_FIST_LEFT: Vec3 = Vec3::new(-0.40, -0.52, -0.80);
 /// How far a full draw takes the string back from rest, in the picture's
 /// own units: about half its length, an archer's draw on a bow of this size.
 pub(crate) const BOW_PULL: f32 = 0.5;
@@ -1383,6 +1403,12 @@ impl Hand {
         // a hand, drawn by the same hand that drew the tools, given
         // thickness by `item_model` like everything else. That is a PNG
         // and a transform, not a bigger box.
+        //
+        // **It came back as the body's own arm**, with the first-person
+        // body on: the figure's sleeves and skin, from its shoulders to the
+        // fists this hand reports (`Hand::fists`,
+        // `player_model::append_first_person_arms`). Not a box in this mesh
+        // -- this mesh has no skin to wear.
 
         // --- what is in it ---
         //
@@ -1643,10 +1669,11 @@ impl Hand {
         let arrow = self.nocked.filter(|_| self.draw > 0.0 && self.loose_for.is_none()).and_then(|arrow| {
             let model = models?.item_model(arrow)?;
             let layer = layers.layer_for_item(arrow).unwrap_or_else(|| layers.layer_for_face(arrow, 0));
-            // On the face of the stave towards the eye: the picture's back
-            // (`bow_upright`). On the other it is behind the stave, and so
-            // is the arrow leaving it.
-            Some((model, layer, arrow_on_string(parts), -1.0))
+            // On the face of the stave towards the eye: right of the eye,
+            // the picture's front (`bow_upright` turns its back to +x). On
+            // the other it is behind the stave, and so is the arrow leaving
+            // it -- "стрела рисуется вне лука".
+            Some((model, layer, arrow_on_string(parts), 1.0))
         });
         let mut scratch: Vec<ItemVertex> = Vec::new();
         let mut scratch_indices: Vec<u32> = Vec::new();
@@ -1690,6 +1717,49 @@ impl Hand {
             let uv = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
             push_quad(vertices, indices, corners, uv, quad[0].packed >> 16, tint, light);
         }
+    }
+
+    /// **Where the hands are**, right then left, in the hand's own view
+    /// space: what the arms of the body reach for
+    /// (`player_model::append_first_person_arms`), so the thing held is in a
+    /// fist and the fist is on an arm. `None` is an arm with nothing to
+    /// reach for, left to hang.
+    ///
+    /// Read off the same transforms the held thing is drawn through, never a
+    /// second copy of them: a tool's grip is the point of its drawing a
+    /// hand's width up from the butt (`HAFT_FIST`), carried through
+    /// `held_transform`; a drawn bow is held at its grip and drawn at the
+    /// nock, through `bow_transform`; a raised shield is held at its middle.
+    pub fn fists(&self, held: Option<BlockId>, models: Option<&TextureManager>) -> [Option<Vec3>; 2] {
+        let shield = (self.shield.is_some() && self.guard > 0.01)
+            .then(|| SHIELD_LOWERED.lerp(SHIELD_RAISED, smooth(self.guard)) + self.bob_offset());
+        let rest = |at: Vec3| Some(at + self.bob_offset());
+        let Some(block) = held else {
+            return [rest(EMPTY_FIST_RIGHT), shield.or(rest(EMPTY_FIST_LEFT))];
+        };
+        let group = self.pose(block);
+        let sprite = models.and_then(|models| models.item_model(block));
+        if crate::engine::mesh::has_carried_model(block) || sprite.is_none() {
+            // A block or a model is held out on the palm: the fist under it.
+            return [Some(group.transform_point3(ITEM_CENTRE + PALM_UNDER)), shield.or(rest(EMPTY_FIST_LEFT))];
+        }
+        let model = sprite.expect("a sprite, or returned above");
+        // **A bow at the eye is held by no arm of the body.** Its grip is
+        // drawn as far off as a whole arm and a half would be in the world
+        // (`BOW_GRIP` through the hand's projection), and the forearm that
+        // reached it was a slab of sleeve from the corner of the frame over
+        // the stave and the arrow -- the two things a drawn bow is looked at
+        // for. The arms hang, as an archer's do out of their own sight; the
+        // string comes back to the arrow's nock, which is where the fingers
+        // are.
+        if primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0 {
+            return [None, None];
+        }
+        let transform = held_transform(group, block, model);
+        let (low, high) = model.drawn_box();
+        let (low, high) = (Vec3::new(low[0], low[1], 0.0), Vec3::new(high[0], high[1], 0.0));
+        let fist = transform.transform_point3(low + (high - low) * HAFT_FIST);
+        [Some(fist), shield.or(rest(EMPTY_FIST_LEFT))]
     }
 
     /// This frame's pose of the arm for *what is in it*.

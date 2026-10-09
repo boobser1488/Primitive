@@ -1741,6 +1741,10 @@ pub struct Scene<'a> {
     /// The player's own arm, in view space. Empty whenever the hand
     /// should not be seen -- see `logic::hand`.
     pub hand_mesh: Option<&'a DynamicMesh>,
+    /// The player's own arms, reaching for what the hand holds: actor
+    /// geometry in the world, drawn in the hand's slice of the depth range
+    /// so a wall cuts neither (`OwnBody::build_arms_into`).
+    pub arms_mesh: Option<&'a DynamicMesh>,
     pub loading: Option<f32>,
     pub hotbar: &'a [HotbarVertex],
     /// Whether `hotbar` was rebuilt since the last upload. The
@@ -2149,7 +2153,7 @@ const HAND_DEPTH_SLICE: f32 = 0.05;
 /// that makes the world feel fast makes anything near the lens look
 /// wrong -- and pinning it here means the hand looks the same to every
 /// player whatever they have the slider on.
-const HAND_FOV_Y: f32 = 70.0 * std::f32::consts::PI / 180.0;
+pub(crate) const HAND_FOV_Y: f32 = 70.0 * std::f32::consts::PI / 180.0;
 
 /// The picture other players wear, as a bind group ready for the actor
 /// pass.
@@ -4143,6 +4147,7 @@ impl GraphicsState {
             particle_mesh,
             particles_behind_water,
             hand_mesh,
+            arms_mesh,
             loading,
             hotbar,
             ui_changed,
@@ -5402,6 +5407,25 @@ impl GraphicsState {
                     pass.draw_indexed(particles_behind_water..particles.index_count, 0, 0..1);
                     draw_calls += 1;
                 }
+            }
+
+            // The player's own arms, in the hand's slice: the world's
+            // projection and the figures' pipeline and skins, but nearer
+            // than anything in the world, as the thing they hold is.
+            if let Some(arms) = arms_mesh.filter(|mesh| !mesh.is_empty() && !params.speck_hunt) {
+                let (width, height) = (self.config.width as f32, self.config.height as f32);
+                pass.set_viewport(0.0, 0.0, width, height, 0.0, HAND_DEPTH_SLICE);
+                pass.set_pipeline(receivers.map_or(&self.actor_pipeline, |r| &r.actor));
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_bind_group(1, &self.player_skin_bind_group, &[]);
+                if let (Some(_), Some(group)) = (receivers, shadow_group) {
+                    pass.set_bind_group(2, group, &[]);
+                }
+                pass.set_vertex_buffer(0, arms.vertex_buffer.slice(..));
+                pass.set_index_buffer(arms.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..arms.index_count, 0, 0..1);
+                draw_calls += 1;
+                pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
             }
 
             if let Some(hand) = hand_mesh.filter(|_| !params.speck_hunt) {

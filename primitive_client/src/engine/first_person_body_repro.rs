@@ -91,10 +91,14 @@ struct Shot {
     /// The time of day: noon, or a low sun for a shadow long enough to see
     /// ("добавь тень от игрока").
     hour: f32,
+    /// What the hand is doing: a blow caught at this phase, or a bow at
+    /// full draw with an arrow on it.
+    swing: Option<f32>,
+    bow: bool,
 }
 
 const fn shot(name: &'static str, posture: Posture, feet: Vec3, pitch: f32) -> Shot {
-    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None, hour: 0.5 }
+    Shot { name, posture, feet, speed: 0.0, yaw: 0.0, pitch, digging: false, horse: false, body: true, bare: false, third: None, hour: 0.5, swing: None, bow: false }
 }
 
 #[test]
@@ -130,6 +134,13 @@ fn what_the_eye_sees_of_its_own_body() {
         shot("standing-90", Posture::Standing, STAND, plumb),
         Shot { body: false, ..shot("standing-90-without", Posture::Standing, STAND, plumb) },
         shot("standing-level", Posture::Standing, STAND, 0.0),
+        shot("standing-20", Posture::Standing, STAND, -20f32.to_radians()),
+        Shot { swing: Some(0.35), ..shot("swing-wind-20", Posture::Standing, STAND, -20f32.to_radians()) },
+        Shot { swing: Some(0.7), ..shot("swing-land-20", Posture::Standing, STAND, -20f32.to_radians()) },
+        Shot { swing: Some(0.7), ..shot("swing-land-60", Posture::Standing, STAND, sixty) },
+        Shot { bow: true, ..shot("bow-drawn-level", Posture::Standing, STAND, 0.0) },
+        Shot { bow: true, ..shot("bow-drawn-20", Posture::Standing, STAND, -20f32.to_radians()) },
+        Shot { bow: true, ..shot("bow-drawn-60", Posture::Standing, STAND, sixty) },
         Shot { bare: true, ..shot("bare-60", Posture::Standing, STAND, sixty) },
         Shot { speed: walking, ..shot("walking-45", Posture::Standing, STAND, half) },
         Shot { speed: walking, ..shot("walking-60", Posture::Standing, STAND, sixty) },
@@ -162,7 +173,13 @@ fn what_the_eye_sees_of_its_own_body() {
     ];
     let mut taken = Vec::new();
     for s in &shots {
-        let held = if s.digging { BLOCK_STONE_PICKAXE } else { BLOCK_STONE_AXE };
+        let held = if s.bow {
+            primitive_shared::arms::BLOCK_BOW
+        } else if s.digging {
+            BLOCK_STONE_PICKAXE
+        } else {
+            BLOCK_STONE_AXE
+        };
         let outfit = if s.bare { Outfit { holding: held, ..Outfit::BARE } } else { dressed(held) };
         // A sleeper's snapshot yaw is the way their head lies; the eye looks
         // the other way, down the bed (`Resting::look_on_lying_down`).
@@ -260,9 +277,21 @@ fn what_the_eye_sees_of_its_own_body() {
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
         }
-        // The hand, as the frame draws it over everything: the body under
-        // it must not be a second pair of arms.
-        crate::logic::hand::Hand::new().build_into(
+        // The hand, as the frame draws it over everything, and the arms of
+        // the body reaching for it (`OwnBody::build_arms_into`) --
+        // `FIRST_PERSON_ARMS=0` leaves them out, the "before" from this one
+        // binary.
+        let mut hand = crate::logic::hand::Hand::new();
+        if let Some(phase) = s.swing {
+            hand.freeze(phase);
+        }
+        if s.bow {
+            hand.nock(Some(primitive_shared::arms::BLOCK_FLINT_ARROW));
+            for _ in 0..30 {
+                hand.set_arms(Some(1.0), None, 1.0 / FPS);
+            }
+        }
+        hand.build_into(
             true,
             Some(outfit.holding),
             &layers,
@@ -272,8 +301,23 @@ fn what_the_eye_sees_of_its_own_body() {
             &mut g.hand.0,
             &mut g.hand.1,
         );
-        let models = models(device, &g);
         let look = Vec3::new(look_yaw.cos() * s.pitch.cos(), s.pitch.sin(), look_yaw.sin() * s.pitch.cos());
+        if s.body && std::env::var("FIRST_PERSON_ARMS").as_deref() != Ok("0") {
+            let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+            body.build_arms_into(
+                ORIGIN,
+                &world.light,
+                to_world,
+                rig.fov.get().to_radians(),
+                hand.fists(Some(outfit.holding), Some(&textures)),
+                &mut g.arms.0,
+                &mut g.arms.1,
+            );
+            let fists = hand.fists(Some(outfit.holding), Some(&textures));
+            let near = g.arms.0.iter().map(|v| (Vec3::from_array(v.position) + ORIGIN - eye).length()).fold(f32::MAX, f32::min);
+            println!("[arms] {}: {} vertices, nearest {near:.2} from the eye, fists {fists:?}", s.name, g.arms.0.len());
+        }
+        let models = models(device, &g);
         if s.name == "shadow-afternoon-60" {
             // **What the figure costs the shadow pass**: the pass alone, a
             // few hundred times, without the figure and with it, on this
