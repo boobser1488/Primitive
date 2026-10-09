@@ -16,9 +16,9 @@
 //!   wearing", and the first garment added to one and not the other is a
 //!   body that disagrees with itself.
 //! * *The whole figure, head and arms and all.* Rejected: the eye is in the
-//!   head. The arms are drawn, but not as the others' hang: they reach for
-//!   the fists `logic::hand` holds things in (`OwnBody::build_arms_into`),
-//!   so there is one pair and it holds the tool. See
+//!   head. The arms are drawn, but not as the others' hang: held out, with
+//!   what is held in the right fist (`OwnBody::build_hands_into`) and moved
+//!   by the hand's clocks, so there is one pair and it holds the tool. See
 //!   `player_model::drawn_in_first_person`.
 //! * **The other players' figure, less the head and the arms, put under the
 //!   eye (chosen).** Dressed and postured from the player's own line as the
@@ -113,7 +113,58 @@ const BOW: f32 = 0.35;
 /// the knees and the boots' toes show past the belt at a third, and every
 /// sole is still over the collider (the toes end 0.23 ahead of its middle,
 /// against its 0.3).
-const STANCE: f32 = 0.35;
+///
+/// **And a third was two boxes standing out in front of the body** ("ноги
+/// тоже неправильные"): the legs of somebody bracing, not standing. With the
+/// chest the eye sees thinned to half its depth
+/// (`player_model::FIRST_PERSON_CHEST_DEPTH`) the boots' toes and the knees
+/// show past its front with the legs nearly under the hips, as the figure
+/// everybody else sees stands.
+const STANCE: f32 = 0.12;
+
+/// **Where the first-person fists rest**, in blocks from each shoulder: how
+/// far ahead across the ground, looking level and looking straight down; how
+/// far up, the same two; and how far in towards the middle. The arms held
+/// out in front, nearly level and a little inward -- seen from the eye they
+/// run from the bottom corners of the frame towards its middle, the way a
+/// picture of somebody's own hands at work has them -- and lowered in front
+/// of the belt as the look goes down. Fists placed from the eye instead put
+/// the forearms under it, pointing at it: two squares of fist.
+const FIST_AHEAD: (f32, f32) = (0.40, 0.34);
+const FIST_RISE: (f32, f32) = (0.04, -0.12);
+const FIST_IN: f32 = 0.08;
+
+/// **A drawn bow, as the body holds it**: the bow fist this far out along
+/// the look, and the drawing fist this far back from it, at rest and at a
+/// full draw -- both under the line of sight by `BOW_LOW`.
+const BOW_AHEAD: f32 = 0.38;
+const BOW_LOW: f32 = 0.26;
+/// ...and this far left of it, in the left hand, so the eye sees the bow at
+/// a slant past the arrow and not along its edge.
+const BOW_LEFT: f32 = 0.06;
+const STRING_BACK: (f32, f32) = (0.06, 0.14);
+
+/// What `OwnBody::build_hands_into` builds: the arms, in the figures'
+/// format; what the fist holds in the terrain's (a block, a model, a torch);
+/// and in the dropped items' (a tool, a bow). All three are drawn in the
+/// hand's slice of the depth range.
+#[derive(Default)]
+pub struct FirstPersonHands {
+    pub arms: (Vec<ActorVertex>, Vec<u32>),
+    pub held: (Vec<crate::engine::mesh::Vertex>, Vec<u32>),
+    pub items: (Vec<crate::engine::item_model::ItemVertex>, Vec<u32>),
+}
+
+impl FirstPersonHands {
+    pub fn clear(&mut self) {
+        self.arms.0.clear();
+        self.arms.1.clear();
+        self.held.0.clear();
+        self.held.1.clear();
+        self.items.0.clear();
+        self.items.1.clear();
+    }
+}
 
 /// How far round a sole the ground is looked for, in blocks: half a foot's
 /// length, so a foot half over the edge of a slab still stands on it.
@@ -339,52 +390,99 @@ impl OwnBody {
         }
     }
 
-    /// **The arms, from the shoulders to the hands holding what is held**
-    /// (`player_model::append_first_person_arms`), into their own mesh: the
-    /// frame draws it in the hand's slice of the depth range, with the held
-    /// thing, so an arm is never cut off by the wall the tool is held over
-    /// (`renderer::HAND_DEPTH_SLICE`).
+    /// **The arms, and what the right hand holds in its fist**
+    /// (`player_model::append_first_person_arms`, `append_held_on`), into
+    /// meshes of their own: the frame draws them in the hand's slice of the
+    /// depth range (`renderer::HAND_DEPTH_SLICE`), so a wall the player
+    /// stands against cuts neither the arm nor the tool in it.
     ///
-    /// `fists` are `Hand::fists`, in the hand's view space; `to_world` is
-    /// the camera's view space to the world less `origin`
-    /// (`Camera::view_to_world_about`), and `fov_y` the world's field of
-    /// view. A point of the hand's space is drawn through the hand's own
-    /// projection, so it is carried into the world's along the same line on
-    /// the screen: its across and up scaled by the ratio of the two fields.
+    /// **Where the fists are** is the body's, not the view model's: a little
+    /// ahead of the chest and low, either side (`FIST_AHEAD`, `FIST_DOWN`,
+    /// `FIST_OUT`), lower and nearer the body the further down the look --
+    /// so a look down finds the hands in front of the belt and not in the
+    /// chest -- and carried from there by what the hand is doing
+    /// (`Hand::body_motion`): the blow's arc and the stride's bob, the
+    /// shield up. A bow is held out along the look in the left fist and drawn
+    /// back by the right to beside the cheek (`BOW_AHEAD`, `STRING_BACK`),
+    /// as somebody else's is (`player_model::drawn_bow_frame`).
+    ///
+    /// `to_world` is the camera's view space to the world less `origin`
+    /// (`Camera::view_to_world_about`); `held` what the selected slot holds.
     #[allow(clippy::too_many_arguments)]
-    pub fn build_arms_into(
+    pub fn build_hands_into(
         &self,
         origin: Vec3,
         light: &LightMap,
         to_world: glam::Mat4,
-        fov_y: f32,
-        fists: [Option<Vec3>; 2],
-        vertices: &mut Vec<ActorVertex>,
-        indices: &mut Vec<u32>,
+        motion: crate::logic::hand::BodyMotion,
+        held: Option<primitive_shared::types::BlockId>,
+        layers: &crate::engine::texture::FaceLayers,
+        models: Option<&crate::engine::texture::TextureManager>,
+        out: &mut FirstPersonHands,
     ) {
         let Some(pose) = self.pose.as_ref() else {
             return;
         };
-        let widen = (fov_y * 0.5).tan() / (crate::engine::renderer::HAND_FOV_Y * 0.5).tan();
-        let into_world = |p: Vec3| to_world.transform_point3(Vec3::new(p.x * widen, p.y * widen, p.z));
-        let first = vertices.len();
-        let origin = origin.as_dvec3();
-        crate::logic::player_model::append_first_person_arms(
-            pose,
-            &self.seen_by_the_eye(),
-            (self.feet - origin).as_vec3(),
-            (self.eye - origin).as_vec3(),
-            self.look_yaw,
-            self.pitch,
-            to_world.transform_point3(Vec3::ZERO),
-            fists.map(|fist| fist.map(into_world)),
-            vertices,
-            indices,
-        );
+        let eye = to_world.transform_point3(Vec3::ZERO);
+        let (right_of_view, up_of_view) = (to_world.transform_vector3(Vec3::X), to_world.transform_vector3(Vec3::Y));
+        let look = -to_world.transform_vector3(Vec3::Z);
+        let ahead = Vec3::new(self.look_yaw.cos(), 0.0, self.look_yaw.sin());
+        let right = ahead.cross(Vec3::Y);
+        let down = (-self.pitch / std::f32::consts::FRAC_PI_2).clamp(0.0, 1.0);
+        let origin_d = origin.as_dvec3();
+        let rig = self.seen_by_the_eye();
+        let (feet, body_eye) = ((self.feet - origin_d).as_vec3(), (self.eye - origin_d).as_vec3());
+        let shoulders = crate::logic::player_model::first_person_shoulders(pose, &rig, feet, body_eye, self.look_yaw, self.pitch);
+        let reach = FIST_AHEAD.0 + (FIST_AHEAD.1 - FIST_AHEAD.0) * down;
+        let rise = FIST_RISE.0 + (FIST_RISE.1 - FIST_RISE.0) * down;
+        let rest = |side: usize, sign: f32| shoulders[side] + ahead * reach - right * (FIST_IN * sign) + Vec3::Y * rise;
+        let mut fists = [Some(rest(0, 1.0) + to_world.transform_vector3(motion.swing)), (!motion.shield).then(|| rest(1, -1.0))];
+        let mut pose = Pose { outfit: primitive_shared::protocol::Outfit { holding: held.unwrap_or(primitive_shared::types::BLOCK_AIR), ..pose.outfit }, ..*pose };
+        if let Some(bow) = motion.bow {
+            // Low under the line of sight and along it: the arrow from the
+            // fingers to the grip is then parallel to the look, and drawn it
+            // points at the crosshair, while the forearms stay in the bottom
+            // of the frame instead of across it.
+            let grip = eye + look * BOW_AHEAD - up_of_view * BOW_LOW - right_of_view * BOW_LEFT;
+            let string = grip - look * (STRING_BACK.0 + (STRING_BACK.1 - STRING_BACK.0) * bow.draw);
+            let lerp = |from: Option<Vec3>, to: Vec3| Some(from.map_or(to, |from| from.lerp(to, bow.raised)));
+            fists = [lerp(fists[0], string), lerp(fists[1], grip)];
+            pose.draw = if bow.raised > 0.5 { bow.draw.max(0.06) } else { 0.0 };
+            pose.nocked = bow.nocked;
+            pose.pitch = self.pitch;
+        } else {
+            pose.draw = 0.0;
+            pose.nocked = false;
+        }
+        if held.is_some_and(|block| !crate::logic::hand::body_can_hold(block)) {
+            fists[0] = None;
+        }
+        let Some(figure) =
+            crate::logic::player_model::first_person_arm_figure(&pose, &rig, feet, body_eye, self.look_yaw, self.pitch, fists)
+        else {
+            return;
+        };
+        let first = out.arms.0.len();
+        crate::logic::player_model::append_figure_arms(&figure, &pose, &mut out.arms.0, &mut out.arms.1);
         let (sky, block) = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
         let word = crate::engine::mesh::pack_light(sky, block, 3, 0);
-        for vertex in &mut vertices[first..] {
+        for vertex in &mut out.arms.0[first..] {
             vertex.light = word | (vertex.light & crate::net::remote_players::SKIN_BITS);
+        }
+        if held.is_some_and(crate::logic::hand::body_can_hold) {
+            crate::logic::player_model::append_held_on(
+                &pose,
+                &figure,
+                crate::logic::player_model::HeldFor::OWN_EYE,
+                origin,
+                layers,
+                light,
+                models,
+                &mut out.held.0,
+                &mut out.held.1,
+                &mut out.items.0,
+                &mut out.items.1,
+            );
         }
     }
 

@@ -142,7 +142,7 @@ impl Camera {
     /// is exact and nothing it is subtracted from loses a bit to it.
     /// The eye's own space -- x right, y up, -z ahead -- to the world less
     /// `origin`: where a point fixed to the view, such as the hand holding
-    /// something (`own_body::OwnBody::build_arms_into`), is in the world.
+    /// something (`own_body::OwnBody::build_hands_into`), is in the world.
     pub fn view_to_world_about(&self, origin: Vec3) -> Mat4 {
         Mat4::look_to_rh(self.eye_from(origin), self.view_forward(), self.view_up()).inverse()
     }

@@ -753,6 +753,11 @@ pub struct Hand {
     /// The arrow that goes on the string when the bow is drawn: the one
     /// the server will loose (`arms::arrow_to_loose`). See [`Hand::nock`].
     nocked: Option<BlockId>,
+    /// The body's own fist holds what is held, and this draws only what it
+    /// does not. See [`Hand::set_body_holds`].
+    /// A cell, because it is the frame's to say and the frame holds the
+    /// hand by reference while it builds.
+    body_holds: std::cell::Cell<bool>,
 }
 
 /// How long a shot's snap forward lasts, in seconds.
@@ -817,17 +822,35 @@ const SHIELD_SCALE: f32 = 0.46;
 const BOW_GRIP: Vec3 = Vec3::new(0.24, -0.07, -0.85);
 const BOW_CANT: f32 = 0.25;
 const BOW_SCALE: f32 = 0.6;
-/// Where along a held drawing, butt to head, the fist closes: a hand's width
-/// up from the butt, as `player_model::HAFT_GRIP` holds somebody else's.
-const HAFT_FIST: f32 = 0.16;
-/// Where the fist is under a block or a model held out on the palm, from
-/// the held thing's middle.
-const PALM_UNDER: Vec3 = Vec3::new(0.02, -0.16, 0.06);
-/// Where each hand is with nothing in it, in view space: low and forward
-/// either side of the frame, the way a person's hands are when a look down
-/// finds them ("добавь руки"), and clear of the crosshair.
-const EMPTY_FIST_RIGHT: Vec3 = Vec3::new(0.40, -0.52, -0.80);
-const EMPTY_FIST_LEFT: Vec3 = Vec3::new(-0.40, -0.52, -0.80);
+/// What the hand is doing, for the body's arms: see [`Hand::body_motion`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BodyMotion {
+    /// How far the right fist is carried from rest by the blow, the
+    /// thrust, the stride and the gesture, in view space.
+    pub swing: Vec3,
+    pub bow: Option<BodyBow>,
+    /// A shield up: the left arm is the view model's, behind it.
+    pub shield: bool,
+}
+
+/// A bow at the eye, for the body's arms.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BodyBow {
+    /// How far up it has come, 0..1, eased.
+    pub raised: f32,
+    /// How far the string is drawn, 0..1.
+    pub draw: f32,
+    /// An arrow on the string.
+    pub nocked: bool,
+}
+
+/// What the body's own fist holds rather than the view model. Not the
+/// fishing rod: its line and float hang from the view model's tip
+/// (`Hand::line_pitch`), and a rod in the body's fist would fish from
+/// somewhere else.
+pub fn body_can_hold(block: BlockId) -> bool {
+    primitive_shared::types::block_kind(block) != primitive_shared::types::BLOCK_FISHING_ROD
+}
 /// How far a full draw takes the string back from rest, in the picture's
 /// own units: about half its length, an archer's draw on a bow of this size.
 pub(crate) const BOW_PULL: f32 = 0.5;
@@ -1356,6 +1379,11 @@ impl Hand {
         // one -- and whatever this one holds, an empty hand included: a
         // shield held up in front of a fist is still a shield held up.
         self.build_shield(layers, models, light, vertices, indices);
+        // **What the body holds is not drawn here as well**: it is in the
+        // fist of the body's own right arm (`player_model::append_held_on`).
+        if self.body_holds.get() && held.is_some_and(body_can_hold) {
+            return;
+        }
         // **An empty hand is not drawn at all.**
         //
         // A bare forearm has nothing on it: no texture, no silhouette
@@ -1405,10 +1433,11 @@ impl Hand {
         // and a transform, not a bigger box.
         //
         // **It came back as the body's own arm**, with the first-person
-        // body on: the figure's sleeves and skin, from its shoulders to the
-        // fists this hand reports (`Hand::fists`,
-        // `player_model::append_first_person_arms`). Not a box in this mesh
-        // -- this mesh has no skin to wear.
+        // body on: the figure's sleeves and skin from its shoulders, and the
+        // tool in its fist (`own_body::OwnBody::build_hands_into`), moved by
+        // this hand's clocks (`Hand::body_motion`). Not a box in this mesh
+        // -- this mesh has no skin to wear -- and then this mesh draws only
+        // the shield and the rod (`Hand::set_body_holds`).
 
         // --- what is in it ---
         //
@@ -1719,47 +1748,32 @@ impl Hand {
         }
     }
 
-    /// **Where the hands are**, right then left, in the hand's own view
-    /// space: what the arms of the body reach for
-    /// (`player_model::append_first_person_arms`), so the thing held is in a
-    /// fist and the fist is on an arm. `None` is an arm with nothing to
-    /// reach for, left to hang.
-    ///
-    /// Read off the same transforms the held thing is drawn through, never a
-    /// second copy of them: a tool's grip is the point of its drawing a
-    /// hand's width up from the butt (`HAFT_FIST`), carried through
-    /// `held_transform`; a drawn bow is held at its grip and drawn at the
-    /// nock, through `bow_transform`; a raised shield is held at its middle.
-    pub fn fists(&self, held: Option<BlockId>, models: Option<&TextureManager>) -> [Option<Vec3>; 2] {
-        let shield = (self.shield.is_some() && self.guard > 0.01)
-            .then(|| SHIELD_LOWERED.lerp(SHIELD_RAISED, smooth(self.guard)) + self.bob_offset());
-        let rest = |at: Vec3| Some(at + self.bob_offset());
-        let Some(block) = held else {
-            return [rest(EMPTY_FIST_RIGHT), shield.or(rest(EMPTY_FIST_LEFT))];
+    /// **What the hand is doing, for the arms of the body to do it**
+    /// (`own_body::OwnBody::build_hands_into`): how far a blow or a stride
+    /// has carried the fist from rest, in view space; a bow raised and how
+    /// far it is drawn; a shield up. The body holds what is held, in its own
+    /// fist, and this is what moves that fist -- the blow, the bob, the bow
+    /// coming up -- so the clocks the view model ran by are still the clocks.
+    pub fn body_motion(&self, held: Option<BlockId>) -> BodyMotion {
+        let swing = match held {
+            Some(block) => self.pose(block).transform_point3(ITEM_CENTRE) - ITEM_CENTRE,
+            None => self.bob_offset(),
         };
-        let group = self.pose(block);
-        let sprite = models.and_then(|models| models.item_model(block));
-        if crate::engine::mesh::has_carried_model(block) || sprite.is_none() {
-            // A block or a model is held out on the palm: the fist under it.
-            return [Some(group.transform_point3(ITEM_CENTRE + PALM_UNDER)), shield.or(rest(EMPTY_FIST_LEFT))];
-        }
-        let model = sprite.expect("a sprite, or returned above");
-        // **A bow at the eye is held by no arm of the body.** Its grip is
-        // drawn as far off as a whole arm and a half would be in the world
-        // (`BOW_GRIP` through the hand's projection), and the forearm that
-        // reached it was a slab of sleeve from the corner of the frame over
-        // the stave and the arrow -- the two things a drawn bow is looked at
-        // for. The arms hang, as an archer's do out of their own sight; the
-        // string comes back to the arrow's nock, which is where the fingers
-        // are.
-        if primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0 {
-            return [None, None];
-        }
-        let transform = held_transform(group, block, model);
-        let (low, high) = model.drawn_box();
-        let (low, high) = (Vec3::new(low[0], low[1], 0.0), Vec3::new(high[0], high[1], 0.0));
-        let fist = transform.transform_point3(low + (high - low) * HAFT_FIST);
-        [Some(fist), shield.or(rest(EMPTY_FIST_LEFT))]
+        let bow = held
+            .filter(|&block| primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0)
+            .map(|_| BodyBow {
+                raised: smooth(self.bow_up()),
+                draw: if self.loose_for.is_some() { 0.0 } else { self.draw },
+                nocked: self.nocked.is_some() && self.draw > 0.0 && self.loose_for.is_none(),
+            });
+        BodyMotion { swing, bow, shield: self.shield.is_some() && self.guard > 0.01 }
+    }
+
+    /// Whether the body holds what is held (`build_hands_into`): the view
+    /// model then draws only what the body does not -- the raised shield and
+    /// the fishing rod, whose line and float hang from the view model's tip.
+    pub fn set_body_holds(&self, holds: bool) {
+        self.body_holds.set(holds);
     }
 
     /// This frame's pose of the arm for *what is in it*.

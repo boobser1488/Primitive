@@ -113,7 +113,11 @@ fn looking_down_the_chest_stands_upright_and_behind_the_boots() {
     // Facing +x: the toes are the legs' furthest corners along it.
     let toes = vertices[24..].iter().map(|v| v.x).fold(f32::MIN, f32::max);
     let chest = torso.iter().map(|v| v.x).fold(f32::MIN, f32::max);
-    assert!(toes > chest + 0.1, "the chest reaches {chest}, past the toes at {toes}");
+    // Ahead by a little: the legs stand nearly under the hips now, and the
+    // chest the eye sees is half as deep (`STANCE`,
+    // `player_model::FIRST_PERSON_CHEST_DEPTH`) -- the toes out past its
+    // front, not two boxes out in front of the body.
+    assert!(toes > chest + 0.05, "the chest reaches {chest}, past the toes at {toes}");
     for posture in [Posture::Standing, Posture::Sitting, Posture::Mounted] {
         for pitch in [-1.5f32, -1.0, 0.0] {
             let (_, vertices, eye) = settled(posture, Outfit::BARE, 0.0, pitch);
@@ -222,12 +226,14 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
     }
     // **The feet stand ahead of the hips**: a look straight down finds the
     // shins' fronts and the boots' toes, not the tops of two thighs standing
-    // over two hidden boots (`own_body::STANCE`).
+    // over two hidden boots (`own_body::STANCE`) -- and only just: further
+    // forward they were two boxes out in front of the body.
     let front = |low: f32, high: f32| {
         vertices.iter().filter(|v| v.y >= FEET.y as f32 + low && v.y <= FEET.y as f32 + high).map(|v| v.x).fold(f32::MIN, f32::max)
     };
     let (toes, hips) = (front(-0.01, 0.12), front(0.7, 0.8));
-    assert!(toes > hips + 0.1, "the boots' toes at {toes} are not ahead of the hips at {hips}");
+    assert!(toes > hips + 0.05, "the boots' toes at {toes} are not ahead of the hips at {hips}");
+    assert!(toes < hips + 0.2, "the boots' toes at {toes} stand out in front of the hips at {hips}");
 }
 
 /// **Each boot on the ground under it**: the collider on the edge of a

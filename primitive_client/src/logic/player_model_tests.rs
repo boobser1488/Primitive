@@ -1250,61 +1250,75 @@ fn dressing_a_player_moves_nothing_the_game_measures_them_by() {
 
 
 /// "Добавь руки и положи в них предмет": the held thing floated in the
-/// corner of the frame with no hand round it. The fist of the body's own
-/// arm is put on the line of sight to where the hand draws the grip, so on
-/// the screen the tool is in the fist, whatever the look.
+/// corner of the frame with no hand round it. The body's own fist is put
+/// where it is asked to be, whatever the look, and what is held is placed in
+/// that fist (`append_held_on`) -- so a fist that went somewhere else would
+/// carry the tool away from where the hand was meant to be.
 #[test]
-fn a_first_person_fist_is_on_the_line_of_sight_to_what_it_holds() {
+fn a_first_person_fist_reaches_where_it_is_put() {
     let pose = Pose { posture: Posture::Standing, ..Pose::default() };
     let rig = rig(&pose);
     let eye = Vec3::new(0.0, 1.62, 0.0);
-    let mut reached = 0;
     for pitch in [0.0f32, -0.35, -0.8, -1.2, -1.5] {
-        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
-        let up = Vec3::new(-pitch.sin(), pitch.cos(), 0.0);
-        for (across, down) in [(0.2f32, 0.15f32), (0.3, 0.3), (0.15, 0.45)] {
-            let grip = eye + look * 0.8 + Vec3::Z * across - up * down;
-            let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, eye, [Some(grip), None])
+        for (ahead, across, down) in [(0.3f32, 0.2f32, 0.4f32), (0.25, 0.2, 0.6), (0.3, 0.1, 0.25)] {
+            let target = eye + Vec3::new(ahead, -down, across);
+            let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, [Some(target), None])
                 .expect("a standing body has arms to the eye");
             let fist = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
-            let along = (grip - eye).normalize();
-            let off_line = ((fist - eye) - along * along.dot(fist - eye)).length();
-            let shoulder_off = {
-                let s = figure.place(TORSO, shoulder(Side::Right)) - eye;
-                (s - along * along.dot(s)).length()
-            };
-            if shoulder_off < 0.3 {
-                reached += 1;
-                assert!(off_line < 0.02, "looking {pitch} down, the fist is {off_line} blocks off the line to the grip at {grip}");
-                assert!(along.dot(fist - eye) > 0.0, "looking {pitch} down, the fist is behind the eye");
-            }
+            assert!(
+                (fist - target).length() < 0.02,
+                "looking {pitch} down, the fist asked to be at {target} is at {fist}"
+            );
         }
     }
-    assert!(reached >= 5, "only {reached} grips were in reach: the test is testing little");
 }
 
-/// **No arm rises past the eye.** Straight from the shoulder -- an eighth
-/// of a block under the eye -- to a fist low in the frame, a level look was
-/// two slabs of sleeve rising through the middle of the picture; and a line
-/// of sight that passed out of an arm's reach sent the fist to its nearest
-/// point, above the shoulder.
+/// **No arm rises past the eye, and the elbow is under the shoulder's
+/// line.** An arm straight from the shoulder -- a third of a block under
+/// the eye -- to a fist low in the frame ran past the eye as a slab of
+/// sleeve through the middle of a level look.
 #[test]
 fn the_first_person_arms_stay_under_the_eye_at_every_look() {
     let pose = Pose { posture: Posture::Standing, ..Pose::default() };
     let rig = rig(&pose);
     let eye = Vec3::new(0.0, 1.62, 0.0);
     for pitch in [0.3f32, 0.0, -0.35, -0.8, -1.2, -1.5] {
-        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
-        let up = Vec3::new(-pitch.sin(), pitch.cos(), 0.0);
-        // The hand's grips: an axe low on the right, off the bottom of the
-        // frame, and an empty left hand.
-        let fists = [Some(eye + look * 0.85 + Vec3::Z * 0.6 - up * 1.2), Some(eye + look * 0.8 - Vec3::Z * 0.6 - up * 0.8)];
+        let fists = [Some(eye + Vec3::new(0.4, -0.4, 0.2)), Some(eye + Vec3::new(0.4, -0.4, -0.2))];
+        let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, fists).expect("arms");
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        append_first_person_arms(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, eye, fists, &mut vertices, &mut indices);
+        append_figure_arms(&figure, &pose, &mut vertices, &mut indices);
         assert!(!vertices.is_empty(), "no arms were drawn");
         for v in &vertices {
             let at = Vec3::from_array(v.position) - eye;
             assert!(at.y < -0.05, "looking {pitch} down, an arm reaches {} from the eye's height, at {at}", at.y);
         }
+    }
+}
+
+/// **What the eye sees held is in the body's own fist, with its face to the
+/// eye.** "Предмет — часть руки тела": it was a picture in the corner of
+/// the frame, drawn in a space of its own; now it is placed in the fist of
+/// the arm reaching for it (`append_held_on`). And laid as another player's
+/// is -- face to the holder's right -- a pick seen from the holder's own eye
+/// was its edge, a stick (`HeldFor::OWN_EYE`).
+#[test]
+fn a_tool_the_eye_holds_is_in_the_fist_and_shows_the_eye_its_face() {
+    let pose = holding(primitive_shared::types::BLOCK_STONE_PICKAXE);
+    let pose = Pose { posture: Posture::Standing, ..pose };
+    let rig = rig(&pose);
+    let eye = Vec3::new(0.0, 1.62, 0.0);
+    let model = sprite("tools/stone_pickaxe.png");
+    for pitch in [0.0f32, -0.5, -1.2] {
+        let fist_at = eye + Vec3::new(0.3, -0.35, 0.2);
+        let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, [Some(fist_at), None]).expect("arms");
+        let fist = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
+        let transform = held_sprite_transform_on(&figure, &pose, Grip::Haft, &model, HeldFor::OWN_EYE);
+        let (low, high) = model.drawn_box();
+        let (low, high) = (Vec3::new(low[0], low[1], 0.0), Vec3::new(high[0], high[1], 0.0));
+        let grip = transform.transform_point3(low + (high - low) * HAFT_GRIP);
+        assert!((grip - fist).length() < 0.08, "looking {pitch} down, the pick is gripped at {grip}, the fist is at {fist}");
+        let face = transform.transform_vector3(Vec3::Z).normalize();
+        let to_eye = (eye - grip).normalize();
+        assert!(face.dot(to_eye).abs() > 0.35, "looking {pitch} down, the eye sees the pick nearly edge on ({})", face.dot(to_eye));
     }
 }

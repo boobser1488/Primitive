@@ -1722,3 +1722,23 @@ fn a_drawn_arrow_is_on_the_string_at_the_fingers() {
         assert!(nearest < 0.03, "at a draw of {draw} the arrow is {nearest} from the fingers on the string");
     }
 }
+
+/// **With the body holding it, the view model does not draw it as well.**
+/// The tool in the body's fist and the old picture in the corner of the
+/// frame were two of it ("старую руку из угла экрана убрать"). The fishing
+/// rod stays the view model's: its line and float hang from that tip.
+#[test]
+fn what_the_body_holds_is_not_drawn_again_in_the_corner_of_the_frame() {
+    use primitive_shared::types::{BLOCK_FISHING_ROD, BLOCK_STONE_AXE};
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let drawn = |hand: &Hand, held| {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        hand.build_into(true, Some(held), &layers, None, (15, 0), None, &mut vertices, &mut indices);
+        vertices.len()
+    };
+    let hand = Hand::new();
+    assert!(drawn(&hand, BLOCK_STONE_AXE) > 0, "the view model drew no axe without a body: the test is testing nothing");
+    hand.set_body_holds(true);
+    assert_eq!(drawn(&hand, BLOCK_STONE_AXE), 0, "the axe the body holds was drawn in the corner too");
+    assert!(drawn(&hand, BLOCK_FISHING_ROD) > 0, "the rod, which the body does not hold, was not drawn");
+}

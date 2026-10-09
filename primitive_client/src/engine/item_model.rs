@@ -205,11 +205,24 @@ impl BowParts {
         };
         let nocks = [nock(high, Some(high + 1)), nock(low, low.checked_sub(1))];
 
+        // **The string is a band as wide as one of the picture's own pixels,
+        // not one texel of the diagonal.** The atlas holds every picture at
+        // its own size (`texture::resize_to`, nearest), so a sixteen-texel
+        // bow arrives at thirty-two with each pixel of its string a square of
+        // four -- three diagonals, of which the cut took the middle one. The
+        // other two stayed on the stave: a dotted line of the painted string
+        // along the drawn bow, beside the string drawn back to the fingers --
+        // "двойная тетива". A pixel of the picture is `n / 16` texels.
+        let pixel = (n / 16).max(1);
         let mut stave = vec![false; n * n];
         let mut belly = 0.0f32;
         for y in 0..n {
             for x in 0..n {
-                let cut = x + y == n - 1 && (low..=high).contains(&x);
+                let off = (x + y) as isize - (n - 1) as isize;
+                let cut = off.unsigned_abs() < pixel
+                    && (low.saturating_sub(pixel)..=high + pixel).contains(&x)
+                    && solid(x, y)
+                    && strung.contains(&colour(x, y));
                 if solid(x, y) && !cut {
                     stave[y * n + x] = true;
                     let c = centre(x, y);

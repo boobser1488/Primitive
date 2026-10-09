@@ -1743,8 +1743,13 @@ pub struct Scene<'a> {
     pub hand_mesh: Option<&'a DynamicMesh>,
     /// The player's own arms, reaching for what the hand holds: actor
     /// geometry in the world, drawn in the hand's slice of the depth range
-    /// so a wall cuts neither (`OwnBody::build_arms_into`).
+    /// so a wall cuts neither (`OwnBody::build_hands_into`).
     pub arms_mesh: Option<&'a DynamicMesh>,
+    /// What the arms' right fist holds (`OwnBody::build_hands_into`): a
+    /// block or a model in the terrain's format, and a tool in the dropped
+    /// items'. In the hand's slice with the arms.
+    pub own_held_mesh: Option<&'a DynamicMesh>,
+    pub own_item_mesh: Option<&'a DynamicMesh>,
     pub loading: Option<f32>,
     pub hotbar: &'a [HotbarVertex],
     /// Whether `hotbar` was rebuilt since the last upload. The
@@ -4148,6 +4153,8 @@ impl GraphicsState {
             particles_behind_water,
             hand_mesh,
             arms_mesh,
+            own_held_mesh,
+            own_item_mesh,
             loading,
             hotbar,
             ui_changed,
@@ -5425,6 +5432,30 @@ impl GraphicsState {
                 pass.set_index_buffer(arms.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..arms.index_count, 0, 0..1);
                 draw_calls += 1;
+                // ...and what the right fist holds, in the same slice.
+                if let Some(held) = own_held_mesh.filter(|mesh| !mesh.is_empty()) {
+                    pass.set_pipeline(cutout_pipeline);
+                    pass.set_bind_group(1, &self.texture_bind_group, &[]);
+                    if let Some(group) = shadow_group {
+                        pass.set_bind_group(2, group, &[]);
+                    }
+                    pass.set_vertex_buffer(0, held.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, self.zero_offset.slice(..));
+                    pass.set_index_buffer(held.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..held.index_count, 0, 0..1);
+                    draw_calls += 1;
+                }
+                if let Some(items) = own_item_mesh.filter(|mesh| !mesh.is_empty()) {
+                    pass.set_pipeline(receivers.map_or(&self.item_pipeline, |r| &r.item));
+                    pass.set_bind_group(1, &self.texture_bind_group, &[]);
+                    if let (Some(_), Some(group)) = (receivers, shadow_group) {
+                        pass.set_bind_group(2, group, &[]);
+                    }
+                    pass.set_vertex_buffer(0, items.vertex_buffer.slice(..));
+                    pass.set_index_buffer(items.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..items.index_count, 0, 0..1);
+                    draw_calls += 1;
+                }
                 pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
             }
 

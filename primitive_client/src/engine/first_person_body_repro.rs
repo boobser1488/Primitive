@@ -278,9 +278,9 @@ fn what_the_eye_sees_of_its_own_body() {
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
         }
         // The hand, as the frame draws it over everything, and the arms of
-        // the body reaching for it (`OwnBody::build_arms_into`) --
-        // `FIRST_PERSON_ARMS=0` leaves them out, the "before" from this one
-        // binary.
+        // the body holding what is held (`OwnBody::build_hands_into`) --
+        // `FIRST_PERSON_ARMS=0` leaves them out and the view model holds
+        // it, as it did: the "before" from this one binary.
         let mut hand = crate::logic::hand::Hand::new();
         if let Some(phase) = s.swing {
             hand.freeze(phase);
@@ -291,6 +291,8 @@ fn what_the_eye_sees_of_its_own_body() {
                 hand.set_arms(Some(1.0), None, 1.0 / FPS);
             }
         }
+        let arms = s.body && std::env::var("FIRST_PERSON_ARMS").as_deref() != Ok("0");
+        hand.set_body_holds(arms);
         hand.build_into(
             true,
             Some(outfit.holding),
@@ -302,20 +304,22 @@ fn what_the_eye_sees_of_its_own_body() {
             &mut g.hand.1,
         );
         let look = Vec3::new(look_yaw.cos() * s.pitch.cos(), s.pitch.sin(), look_yaw.sin() * s.pitch.cos());
-        if s.body && std::env::var("FIRST_PERSON_ARMS").as_deref() != Ok("0") {
+        if arms {
             let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
-            body.build_arms_into(
+            let mut hands = crate::logic::own_body::FirstPersonHands::default();
+            body.build_hands_into(
                 ORIGIN,
                 &world.light,
                 to_world,
-                rig.fov.get().to_radians(),
-                hand.fists(Some(outfit.holding), Some(&textures)),
-                &mut g.arms.0,
-                &mut g.arms.1,
+                hand.body_motion(Some(outfit.holding)),
+                Some(outfit.holding),
+                &layers,
+                Some(&textures),
+                &mut hands,
             );
-            let fists = hand.fists(Some(outfit.holding), Some(&textures));
-            let near = g.arms.0.iter().map(|v| (Vec3::from_array(v.position) + ORIGIN - eye).length()).fold(f32::MAX, f32::min);
-            println!("[arms] {}: {} vertices, nearest {near:.2} from the eye, fists {fists:?}", s.name, g.arms.0.len());
+            g.arms = hands.arms;
+            g.held = hands.held;
+            g.held_items = hands.items;
         }
         let models = models(device, &g);
         if s.name == "shadow-afternoon-60" {

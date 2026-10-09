@@ -4173,6 +4173,8 @@ fn run(
                             particles_behind_water: dynamic.particles_behind_water,
                             hand_mesh: Some(&dynamic.hand_mesh),
                             arms_mesh: Some(&dynamic.arms_mesh),
+                            own_held_mesh: Some(&dynamic.own_held_mesh),
+                            own_item_mesh: Some(&dynamic.own_item_mesh),
                             loading,
                             hotbar: &ui_vertices,
                             ui_changed: ui_rebuilt,
