@@ -325,6 +325,221 @@ fn pack_sheet() -> [f32; 2] {
 /// say to them.
 const PACK_TINT: [f32; 3] = [0.62, 0.45, 0.30];
 
+/// **A piece of a garment that stands off the body**: a helmet's shell, a
+/// pauldron, a belt, a cloak's cape, a boot's toe, a snowshoe's frame, a
+/// rucksack's straps. In model units at rest, riding `part`'s bone, and
+/// reading the top-left of `patch` on the garment sheet a texel a sixteenth.
+///
+/// **Why there are any.** A garment was only ever its band of the body
+/// repainted (`covers`), and the band is one grey picture tinted: an iron
+/// cuirass was a leather tunic in blue-grey, a helmet a cap in a metal's
+/// colour, a fur cloak a tunic in brown, and snowshoes a pair of pale
+/// boots. The band is still what covers the body; these are what make the
+/// material a shape -- plate stands off the shoulder, a hood stands round
+/// the face, a snowshoe is wider than the foot.
+///
+/// **Why in code and not in `player.bbmodel`.** The file's hidden cubes are
+/// bands *per slot* (`<slot> over <part>`), which is what every garment in
+/// a slot shares. These belong to one *item* -- a helmet's shell is not a
+/// cap's -- and the file has no word for an item. Weighed: a cube per item
+/// named `<item> on <part>`, which would put every block name the game has
+/// into a Blockbench file and make renaming an item a model edit.
+///
+/// **The rules every one of them keeps, and the tests that hold them to it**:
+/// * whole sixteenths on the grid the part they ride is on, so a face
+///   wears whole texels (`voxel_grid`);
+/// * no face in a plane another face of the figure looks out of the same
+///   way over the same patch -- a pauldron's top is a sixteenth over the
+///   shoulder, not on it -- or the two fight (`model_overlap`);
+/// * no deeper into the rest of the body, in any posture, than the part it
+///   rides already goes (`a_garment_stands_off_the_body_in_every_posture`);
+/// * where a blow would land on it is where it would have landed on the part
+///   it covers (`a_blow_on_a_garment_lands_on_the_part_it_covers`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Trim {
+    pub part: usize,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    patch: [f32; 2],
+    /// Drawn again mirrored across the body, on the other side's part: a
+    /// pauldron, a knee, a boot, a strap.
+    paired: bool,
+    /// Hung on the back, where the eye inside the body cannot see it --
+    /// left out of the first person the way the rucksack is.
+    behind: bool,
+}
+
+// Where on the garment sheet the pieces read, drawn by `tools/skins.py`
+// (`trim_patches`): hide and cloth with a seam along a face's first row,
+// beaten metal with a bright rim and rivets, and a snowshoe's lacing.
+const SOFT: [f32; 2] = [52.0, 0.0];
+const PLATE: [f32; 2] = [52.0, 11.0];
+const LATTICE: [f32; 2] = [52.0, 22.0];
+
+const fn trim(part: usize, min: [f32; 3], max: [f32; 3], patch: [f32; 2]) -> Trim {
+    Trim { part, min, max, patch, paired: false, behind: false }
+}
+const fn pair(part: usize, min: [f32; 3], max: [f32; 3], patch: [f32; 2]) -> Trim {
+    Trim { part, min, max, patch, paired: true, behind: false }
+}
+
+/// A helmet: a shell a half-sixteenth out round the head and a sixteenth
+/// over it, open at the face -- its front is *inside* the head, a
+/// half-sixteenth behind the face, so from in front only its rim shows round
+/// the face and the band (`covers`) is the brow. And a nasal down the middle
+/// column of the face, which is what makes it a helmet and not a hat --
+/// over the nose and not the mouth: three long, it was a bar across the
+/// whole face.
+/// A sixteenth over the head is a fifth of one over the collider
+/// (`TALL`): no ceiling a player can stand under is that low.
+const HELM: [Trim; 2] = [
+    trim(HEAD, [-4.0, 24.0, -3.0], [4.0, 29.0, 4.0], PLATE),
+    trim(HEAD, [-0.5, 23.0, -4.5], [0.5, 25.0, -3.5], PLATE),
+];
+/// A hood: the helmet's shell in fur, without the nasal. It hung to a
+/// sixteenth over the jaw at first, and a swimmer's forearm went through
+/// its lower corners at every stroke where it passed clear of the head --
+/// half a sixteenth wider than the head, the shell can only come down as
+/// far as nothing passes beside the head.
+const HOOD: [Trim; 1] = [trim(HEAD, [-4.0, 24.0, -3.0], [4.0, 29.0, 4.0], SOFT)];
+/// A knitted cap's rolled brim, round the cap a row over its edge. Not on
+/// the edge: the cap's band ends there, and the brim's underside lay in the
+/// plane of the band's.
+const BRIM: [Trim; 1] = [trim(HEAD, [-4.0, 26.0, -4.0], [4.0, 27.0, 4.0], SOFT)];
+/// A leather cap's peak, over the eyes.
+const PEAK: [Trim; 1] = [trim(HEAD, [-2.5, 25.0, -4.5], [2.5, 26.0, -3.5], SOFT)];
+/// A belt, a half-sixteenth proud of the chest and the back. Narrower than
+/// the torso: at its full width its ends would lie in the torso's sides,
+/// and wider it would be in the forearms hanging beside it. A sixteenth
+/// over the torso's bottom, whose underside it would otherwise share.
+const BELT: Trim = trim(TORSO, [-2.5, 14.0, -2.5], [2.5, 15.0, 2.5], SOFT);
+const GIRDLE: Trim = trim(TORSO, [-2.5, 14.0, -2.5], [2.5, 15.0, 2.5], PLATE);
+/// **A pauldron, on the outer half of the shoulder only.** Over the whole
+/// shoulder it was in the head whenever the head turned: a seven-wide head
+/// turned on its neck sweeps its corners out to 4.95 sixteenths from the
+/// middle, so the inner edge is at five. A sixteenth over the shoulder,
+/// because *on* it its top lies in the arm's top.
+const PAULDRONS: [Trim; 2] = [pair(ARM_RIGHT, [5.0, 18.0, -3.0], [7.0, 22.0, 3.0], PLATE), GIRDLE];
+/// A fur cloak: the pauldrons' shape in fur over the shoulders, and the cape
+/// down the back to the hips -- not past them, where a thigh swung back would
+/// go through it. Its top a sixteenth under the shoulders, which is where a
+/// head looking up comes down to.
+const CLOAK: [Trim; 2] = [
+    pair(ARM_RIGHT, [5.0, 18.0, -3.0], [7.0, 22.0, 3.0], SOFT),
+    Trim { part: TORSO, min: [-3.0, 12.0, 2.0], max: [3.0, 20.0, 3.0], patch: SOFT, paired: false, behind: true },
+];
+/// A greave's knee plate, on the front of the shin under the knee: under it,
+/// because the shin turns about the front of the knee and a plate over it
+/// would fold into the thigh.
+const KNEE: [Trim; 1] = [pair(SHIN_RIGHT, [0.75, 3.0, -3.0], [2.75, 6.0, -2.0], PLATE)];
+/// A boot's toe, a sixteenth out in front of the foot: what makes a foot
+/// read as shod from across a clearing.
+const TOE: [Trim; 1] = [pair(SHIN_RIGHT, [0.25, 0.0, -3.0], [3.25, 1.0, -2.0], SOFT)];
+const SABATON: [Trim; 1] = [pair(SHIN_RIGHT, [0.25, 0.0, -3.0], [3.25, 1.0, -2.0], PLATE)];
+/// A snowshoe: a frame four wide and ten long under the foot, out to the
+/// side and not in -- in, the two frames would lie in one plane between the
+/// feet -- and starting a half-sixteenth in from the foot's inner side,
+/// whose face it would otherwise share.
+const SNOWSHOE: [Trim; 1] = [pair(SHIN_RIGHT, [0.75, 0.0, -6.0], [4.75, 1.0, 4.0], LATTICE)];
+/// A rucksack's straps down the chest, which is how a pack is seen from in
+/// front, clear of the belt. A sixteenth in from the chest's outer one:
+/// out there the hit test calls a body an arm (`hit::ARMS_FROM`), and a
+/// blow on a strap would have been a blow on the arm.
+const STRAPS: [Trim; 1] = [pair(TORSO, [1.0, 15.0, -3.0], [2.0, 20.0, -2.0], SOFT)];
+
+/// What stands off the body for one thing worn.
+fn trims_of(block: BlockId) -> &'static [Trim] {
+    use primitive_shared::types as t;
+    match t::block_kind(block) {
+        t::BLOCK_BRONZE_HELM | t::BLOCK_IRON_HELM => &HELM,
+        t::BLOCK_FUR_HOOD => &HOOD,
+        t::BLOCK_WOOL_CAP => &BRIM,
+        t::BLOCK_LEATHER_CAP => &PEAK,
+        t::BLOCK_BRONZE_CUIRASS | t::BLOCK_IRON_CUIRASS => &PAULDRONS,
+        t::BLOCK_LEATHER_TUNIC | t::BLOCK_WOOL_TUNIC | t::BLOCK_CLOTH_TUNIC | t::BLOCK_TARRED_TUNIC => {
+            std::slice::from_ref(&BELT)
+        }
+        t::BLOCK_FUR_CLOAK => &CLOAK,
+        t::BLOCK_BRONZE_GREAVES | t::BLOCK_IRON_GREAVES => &KNEE,
+        t::BLOCK_LEATHER_BOOTS | t::BLOCK_WOOL_BOOTS => &TOE,
+        t::BLOCK_BRONZE_BOOTS | t::BLOCK_IRON_BOOTS => &SABATON,
+        t::BLOCK_SNOWSHOES => &SNOWSHOE,
+        t::BLOCK_RUCKSACK => &STRAPS,
+        _ => &[],
+    }
+}
+
+/// **Whether a garment is drawn on the band it covers at all.** Everything
+/// but snowshoes: a snowshoe is a frame strapped under whatever the wearer
+/// has on their feet, and drawn as the band it was a pair of pale wooden
+/// boots.
+fn draws_band(block: BlockId) -> bool {
+    primitive_shared::types::block_kind(block) != primitive_shared::types::BLOCK_SNOWSHOES
+}
+
+/// The other side's half of a paired piece.
+fn mirrored(t: Trim) -> Trim {
+    let part = match t.part {
+        ARM_RIGHT => ARM_LEFT,
+        FOREARM_RIGHT => FOREARM_LEFT,
+        LEG_RIGHT => LEG_LEFT,
+        SHIN_RIGHT => SHIN_LEFT,
+        other => other,
+    };
+    Trim { part, min: [-t.max[0], t.min[1], t.min[2]], max: [-t.min[0], t.max[1], t.max[2]], ..t }
+}
+
+/// Every piece standing off a body in this outfit, with what it is part of.
+pub(crate) fn worn_trims(outfit: &Outfit) -> Vec<(Trim, BlockId)> {
+    let mut all = Vec::new();
+    for slot in primitive_shared::equipment::ALL_SLOTS {
+        let block = outfit.worn_in(slot);
+        if block == BLOCK_AIR {
+            continue;
+        }
+        for &t in trims_of(block) {
+            all.push((t, block));
+            if t.paired {
+                all.push((mirrored(t), block));
+            }
+        }
+    }
+    all
+}
+
+/// What colour a piece is drawn: its garment's, or the rucksack's leather.
+fn trim_colour(block: BlockId, tint: [f32; 3]) -> [f32; 3] {
+    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_RUCKSACK {
+        [PACK_TINT[0] * tint[0], PACK_TINT[1] * tint[1], PACK_TINT[2] * tint[2]]
+    } else {
+        garment_colour(block, tint)
+    }
+}
+
+/// Where a piece's face reads the sheet: the top-left of its patch, as big
+/// as the face is in sixteenths.
+fn trim_net(t: &Trim, face_index: usize) -> [f32; 4] {
+    let size = [t.max[0] - t.min[0], t.max[1] - t.min[1], t.max[2] - t.min[2]];
+    let (w, h) = match face_index {
+        0 | 1 => (size[0], size[2]),
+        2 | 3 => (size[2], size[1]),
+        _ => (size[0], size[1]),
+    };
+    [t.patch[0], t.patch[1], w, h]
+}
+
+/// The rucksack's box for an outfit: **over a cape, not in it** -- a cloak's
+/// cape lies where the pack's front would, and the two in one plane fought.
+/// A pack is slung over a cloak, so it is pushed back by the cape's depth.
+fn pack_box(outfit: &Outfit) -> ([f32; 3], [f32; 3]) {
+    let (mut min, mut max) = (pack_min(), pack_max());
+    let behind = worn_trims(outfit).iter().filter(|(t, _)| t.behind).map(|(t, _)| t.max[2]).fold(min[2], f32::max);
+    let push = behind - min[2];
+    min[2] += push;
+    max[2] += push;
+    (min, max)
+}
+
 /// Where one face of a box sits on the sheet, in texels, `[x, y, w, h]`.
 ///
 /// **The classic unfolded box**: four sides in a strip, the top and the
@@ -515,7 +730,7 @@ fn bands(part: usize, outfit: &Outfit) -> Vec<(f32, f32, Option<BlockId>)> {
         .filter(|(index, ..)| *index == part)
         .filter_map(|&(_, slot, a, b)| {
             let block = outfit.worn_in(slot);
-            (block != BLOCK_AIR).then_some((a.max(low), b.min(high), block))
+            (block != BLOCK_AIR && draws_band(block)).then_some((a.max(low), b.min(high), block))
         })
         .collect();
     for &(a, b, _) in &worn {
@@ -607,14 +822,35 @@ fn append_parts(
         }
     }
     if pose.outfit.worn_in(Slot::Back) != BLOCK_AIR {
+        let (min, max) = pack_box(&pose.outfit);
         push_box(
             |unit| figure.place(TORSO, unit),
-            pack_min(),
-            pack_max(),
+            min,
+            max,
             |face| limb_net(pack_sheet(), pack_size(), face),
             |face| keep(PACK, face),
             GARMENT_LAYER,
             [PACK_TINT[0] * tint[0], PACK_TINT[1] * tint[1], PACK_TINT[2] * tint[2]],
+            vertices,
+            indices,
+        );
+    }
+    // **The pieces standing off the body, last**: after the pack, so a bare
+    // figure and a packed one are still the boxes the tests count by.
+    for (t, block) in worn_trims(&pose.outfit) {
+        let host = if t.behind { PACK } else { t.part };
+        let cut = cut(t.part);
+        if t.min[1] >= cut {
+            continue;
+        }
+        push_box(
+            |unit| figure.place(t.part, unit),
+            t.min,
+            [t.max[0], t.max[1].min(cut), t.max[2]],
+            |face| trim_net(&t, face),
+            |face| keep(host, face),
+            GARMENT_LAYER,
+            trim_colour(block, tint),
             vertices,
             indices,
         );
@@ -1637,10 +1873,11 @@ fn dressed(worn: &[BlockId; primitive_shared::equipment::SLOTS], skin: u8) -> Ve
     }
     if worn[Slot::Back.index()] != BLOCK_AIR {
         let size = pack_size();
+        let (min, max) = pack_box(&outfit);
         boxes.push(Dressed {
             limb: limb(
                 "rucksack",
-                [(pack_min()[0] + pack_max()[0]) * 0.5, (pack_min()[1] + pack_max()[1]) * 0.5, (pack_min()[2] + pack_max()[2]) * 0.5],
+                [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5],
                 size,
                 neck().y,
                 LIMP[TORSO],
@@ -1648,6 +1885,18 @@ fn dressed(worn: &[BlockId; primitive_shared::equipment::SLOTS], skin: u8) -> Ve
             sheet: std::array::from_fn(|face| limb_net(pack_sheet(), size, face)),
             layer: GARMENT_LAYER,
             tint: PACK_TINT,
+        });
+    }
+    // The pieces standing off it, swung with the part each rides.
+    for (t, block) in worn_trims(&outfit) {
+        let part = &PARTS[t.part];
+        let centre = [0, 1, 2].map(|a| (t.min[a] + t.max[a]) * 0.5);
+        let size = [0, 1, 2].map(|a| t.max[a] - t.min[a]);
+        boxes.push(Dressed {
+            limb: limb(part.name, centre, size, lying_pivot(part), LIMP[t.part]),
+            sheet: std::array::from_fn(|face| trim_net(&t, face)),
+            layer: GARMENT_LAYER,
+            tint: trim_colour(block, white),
         });
     }
     boxes

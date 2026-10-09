@@ -264,6 +264,21 @@ fn every_face_of_the_model_lands_on_a_painted_part_of_its_picture() {
     let pictures: Vec<image::RgbaImage> = SKIN_FILES.iter().map(|file| read(file)).chain(std::iter::once(read(GARMENT_FILE))).collect();
     let mut dressed = in_full_iron();
     dressed.outfit.worn[Slot::Back.index()] = primitive_shared::types::BLOCK_RUCKSACK;
+    // Every wearable thing, one at a time: what it covers and every piece
+    // of it standing off the body reads painted texels.
+    for block in every_wearable() {
+        let vertices = drawn(&wearing(primitive_shared::equipment::slot_of(block).expect("wearable"), block));
+        for quad in vertices.chunks_exact(4).filter(|quad| layer_of(&quad[0]) == GARMENT_LAYER) {
+            let picture = &pictures[GARMENT_LAYER as usize];
+            let (u0, u1) = quad.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.uv[0]), b.max(v.uv[0])));
+            let (v0, v1) = quad.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.uv[1]), b.max(v.uv[1])));
+            for ty in (v0 * SHEET_HEIGHT).round() as u32..(v1 * SHEET_HEIGHT).round() as u32 {
+                for tx in (u0 * SHEET_WIDTH).round() as u32..(u1 * SHEET_WIDTH).round() as u32 {
+                    assert_eq!(picture.get_pixel(tx, ty).0[3], 255, "garment texel ({tx}, {ty}) is transparent and a face of {block} reads it");
+                }
+            }
+        }
+    }
     for skin in 0..SKINS as u8 {
         for pose in [Pose { skin, ..Pose::default() }, Pose { skin, ..dressed }] {
             let vertices = drawn(&pose);
@@ -296,7 +311,7 @@ fn a_garment_is_drawn_in_the_colour_its_wearer_sees_in_their_own_pack() {
     use primitive_shared::types::BLOCK_IRON_HELM;
     let vertices = drawn(&wearing(Slot::Head, BLOCK_IRON_HELM));
     let worn: Vec<&ActorVertex> = vertices.iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
-    assert_eq!(worn.len(), 24, "a cap should be one box");
+    assert_eq!(worn.len(), 24 * (1 + HELM.len()), "a helmet should be its band, its shell and its nasal");
     let wearer = crate::ui::hotbar::icon_tint(BLOCK_IRON_HELM, [1.0; 4]);
     for v in &worn {
         assert_eq!(v.color, [wearer[0], wearer[1], wearer[2]]);
@@ -325,7 +340,9 @@ fn every_slot_shows_and_a_boot_is_at_the_foot_and_a_cap_on_the_head() {
         let vertices = drawn(&wearing(slot, block));
         let worn: Vec<ActorVertex> = vertices.into_iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
         assert!(!worn.is_empty(), "the {} slot is worn and cannot be seen", slot.name());
-        let (low, high) = span(&worn, 1);
+        // The band, which comes before anything standing off it: a helmet's
+        // nasal goes down the nose on purpose.
+        let (low, high) = span(&worn[..24], 1);
         match slot {
             Slot::Feet => assert!(high < PLAYER_HEIGHT * 0.15, "the boots reach {high}"),
             Slot::Head => assert!(low > PLAYER_HEIGHT * 0.85, "the cap starts at {low}, over the face"),
@@ -334,25 +351,34 @@ fn every_slot_shows_and_a_boot_is_at_the_foot_and_a_cap_on_the_head() {
     }
 }
 
-/// A dressed figure is the bare one's shape, on the ground and no wider:
-/// garments are worn on the body, not over it.
+/// A dressed figure stands on the same ground as the bare one and is no
+/// more than a sixteenth bigger anywhere: garments are worn on the body,
+/// with only their pieces standing off it (`Trim`) -- a pauldron, a helmet's
+/// crown, a nasal, a toe. Snowshoes are let off across and along: being
+/// wider and longer than a foot is what they are.
 #[test]
-fn a_player_in_full_iron_stands_in_exactly_the_same_box() {
+fn a_player_in_full_iron_stands_on_the_same_ground_and_barely_bigger() {
     let (bare, iron) = (drawn(&Pose::default()), drawn(&in_full_iron()));
+    assert_eq!(span(&bare, 1).0, span(&iron, 1).0, "iron lifted the figure off the ground");
     for axis in 0..3 {
-        assert_eq!(span(&bare, axis), span(&iron, axis), "iron changed the figure's size along axis {axis}");
+        let ((bare_lo, bare_hi), (iron_lo, iron_hi)) = (span(&bare, axis), span(&iron, axis));
+        assert!(
+            iron_lo >= bare_lo - SCALE - 1e-4 && iron_hi <= bare_hi + SCALE + 1e-4,
+            "iron grew the figure more than a sixteenth along axis {axis}: {iron_lo}..{iron_hi} against {bare_lo}..{bare_hi}"
+        );
     }
 }
 
-/// **A rucksack is one box behind the torso**, riding the torso and not a
-/// limb, and a body on the ground is still wearing the one it died in.
+/// **A rucksack is one box behind the torso** and two straps down the
+/// chest, riding the torso and not a limb, and a body on the ground is still
+/// wearing the one it died in.
 #[test]
 fn a_rucksack_is_one_box_behind_the_torso_and_stays_on_a_body() {
     use primitive_shared::types::BLOCK_RUCKSACK;
     let bare = drawn(&Pose::default()).len();
     let packed = drawn(&wearing(Slot::Back, BLOCK_RUCKSACK));
-    assert_eq!(packed.len(), bare + 24, "a rucksack is not exactly one box");
-    let pack = &packed[bare..];
+    assert_eq!(packed.len(), bare + 24 * 3, "a rucksack is not a box and two straps");
+    let pack = &packed[bare..bare + 24];
     // Behind: at a yaw of nought the back is -X.
     let torso_back = span(&packed[TORSO * 24..TORSO * 24 + 24], 0).0;
     assert!(span(pack, 0).1 <= torso_back + 1e-4, "the pack is inside the body");
@@ -363,14 +389,14 @@ fn a_rucksack_is_one_box_behind_the_torso_and_stays_on_a_body() {
     // The torso and the pack move as one: however the stride turns and bobs
     // the body, the pack's middle stays as far from the torso's.
     let middle = |v: &[ActorVertex]| v.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / v.len() as f32;
-    let apart = |all: &[ActorVertex]| (middle(&all[bare..]) - middle(&all[TORSO * 24..TORSO * 24 + 24])).length();
+    let apart = |all: &[ActorVertex]| (middle(&all[bare..bare + 24]) - middle(&all[TORSO * 24..TORSO * 24 + 24])).length();
     assert!((apart(&packed) - apart(&moving)).abs() < 1e-4, "the pack swung with a limb");
 
     let mut worn = [BLOCK_AIR; primitive_shared::equipment::SLOTS];
     let body = dressed(&worn, 0).len();
     worn[Slot::Back.index()] = BLOCK_RUCKSACK;
     let with = dressed(&worn, 0);
-    assert_eq!(with.len(), body + 1, "a body on the ground lost its rucksack");
+    assert_eq!(with.len(), body + 3, "a body on the ground lost its rucksack or its straps");
     assert_eq!(with.last().map(|d| d.tint), Some(PACK_TINT));
 }
 
@@ -824,7 +850,8 @@ fn a_body_on_the_ground_wears_its_skin_and_its_clothes_and_faces_out() {
     for (worn, yaw, skin) in [(bare, 0.0f32, 3u8), (helmed, 2.3, 5)] {
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         append_lying(Vec3::new(4.5, 10.0, -2.5), yaw, &worn, skin, &mut vertices, &mut indices);
-        let bands = if worn == bare { 0 } else { 1 };
+        // A helmet is its band of the head, its shell and its nasal.
+        let bands = if worn == bare { 0 } else { 1 + HELM.len() };
         assert_eq!(vertices.len(), (PARTS.len() + bands) * 24);
         for v in &vertices {
             assert!((0.0..=1.0).contains(&v.uv[0]) && (0.0..=1.0).contains(&v.uv[1]), "a corner reads {:?} off the sheet", v.uv);
@@ -841,7 +868,7 @@ fn a_body_on_the_ground_wears_its_skin_and_its_clothes_and_faces_out() {
                 assert!(normal.dot(centre - middle) > 0.0, "a face of the body is wound inside out");
             }
         }
-        if bands == 1 {
+        if bands > 0 {
             let worn: Vec<_> = vertices.iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
             assert_eq!(worn[0].color, garment_colour(BLOCK_IRON_HELM, [1.0; 3]), "the helmet is not its own colour");
         }
@@ -965,3 +992,259 @@ fn the_player_file_written_out_reads_back_as_the_same_figure() {
     let again = PlayerModel::parse(&file.project().pretty()).expect("what was written reads");
     assert_eq!(format!("{again:?}"), format!("{file:?}"));
 }
+
+// ---- what stands off the body ----
+
+/// Every wearable thing, by slot: whatever `equipment::slot_of` answers
+/// for, so a garment added tomorrow is in these tests without a line here.
+fn every_wearable() -> Vec<BlockId> {
+    (0..1024u16).map(|kind| kind as BlockId).filter(|&block| primitive_shared::equipment::slot_of(block).is_some()).collect()
+}
+
+/// Every two wearables that go in two different slots, worn together --
+/// and each alone: every pair of pieces that can ever meet on one body.
+fn every_pair() -> Vec<Outfit> {
+    let all = every_wearable();
+    let slot = |block| primitive_shared::equipment::slot_of(block).expect("wearable");
+    let mut outfits = Vec::new();
+    for (i, &a) in all.iter().enumerate() {
+        let mut one = Outfit::BARE;
+        one.worn[slot(a).index()] = a;
+        outfits.push(one);
+        for &b in &all[i + 1..] {
+            if slot(a) != slot(b) {
+                let mut two = one;
+                two.worn[slot(b).index()] = b;
+                outfits.push(two);
+            }
+        }
+    }
+    outfits
+}
+
+/// What a body does that moves one part against another: walking and
+/// running through a stride, crouched at a blow, every arm's work, the bow
+/// and the shield, on a seat, astride, swimming, asleep, crawling, fallen,
+/// in the air, and the head turned as far round and as far up and down as
+/// a neck goes.
+fn every_posture(outfit: Outfit) -> Vec<Pose> {
+    let base = Pose { outfit, ..Pose::default() };
+    let mut poses = vec![base];
+    for phase in [0.0, 0.25, 0.5, 0.75] {
+        poses.push(Pose { speed: WALKING, phase, ..base });
+        poses.push(Pose { speed: WALKING * 1.5, phase, ..base });
+        poses.push(Pose { posture: Posture::Swimming, phase, ..base });
+        poses.push(Pose { posture: Posture::Crawling, phase, speed: 0.6, ..base });
+    }
+    for arm in [
+        Arm::Swing(0.5),
+        Arm::Thrust(0.5),
+        Arm::Place(0.5),
+        Arm::Eat(0.5),
+        Arm::Drink(0.5),
+        Arm::Chop { phase: 0.3, raised: 1.0 },
+        Arm::Chop { phase: 0.8, raised: 1.0 },
+        Arm::Wind(0.5),
+        Arm::Cast(0.5),
+        Arm::Loose(0.5),
+        Arm::Mow(0.5),
+    ] {
+        poses.push(Pose { arm: Some(arm), ..base });
+        poses.push(Pose { arm: Some(arm), crouch: 1.0, ..base });
+    }
+    poses.push(Pose { draw: 1.0, nocked: true, ..base });
+    poses.push(Pose { guard: 1.0, ..base });
+    poses.push(Pose { air: 1.0, rise: 1.0, ..base });
+    for posture in [Posture::Sitting, Posture::Mounted, Posture::Lying, Posture::Fallen] {
+        poses.push(Pose { posture, ..base });
+    }
+    let neck = crate::logic::player_pose::NECK;
+    for head_yaw in [-neck, 0.0, neck] {
+        for pitch in [-1.5, 0.0, 1.5] {
+            poses.push(Pose { head_yaw, pitch, ..base });
+        }
+    }
+    poses
+}
+
+/// A box of the figure, posed, its eight corners in sixteenths: bit 0 of
+/// the index is x, bit 1 y and bit 2 z, low or high.
+fn posed(figure: &Figure, part: usize, min: [f32; 3], max: [f32; 3]) -> [Vec3; 8] {
+    std::array::from_fn(|corner| {
+        let pick = |axis: usize| if corner & (1 << axis) == 0 { min[axis] } else { max[axis] };
+        figure.place(part, Vec3::new(pick(0), pick(1), pick(2))) / SCALE
+    })
+}
+
+fn part_box(part: usize) -> ([f32; 3], [f32; 3]) {
+    let p = &PARTS[part];
+    ([0, 1, 2].map(|a| p.at[a] - p.size[a] * 0.5), [0, 1, 2].map(|a| p.at[a] + p.size[a] * 0.5))
+}
+
+/// How far a piece stands off the part it rides, at its furthest, in
+/// sixteenths.
+fn proud(t: &Trim) -> f32 {
+    let (min, max) = part_box(t.part);
+    (0..3).map(|a| (min[a] - t.min[a]).max(t.max[a] - max[a])).fold(0.0, f32::max)
+}
+
+/// **How deep two turned boxes are in one another**, in sixteenths: the
+/// least overlap of their shadows on any axis that could part them -- each
+/// box's three edges and the nine crossings of one's with the other's. Nought
+/// for two that do not meet.
+fn depth(a: &[Vec3; 8], b: &[Vec3; 8]) -> f32 {
+    let edges = |c: &[Vec3; 8]| [c[1] - c[0], c[2] - c[0], c[4] - c[0]].map(|e| e.normalize_or_zero());
+    let (ea, eb) = (edges(a), edges(b));
+    let mut axes: Vec<Vec3> = ea.iter().chain(eb.iter()).copied().collect();
+    for x in ea {
+        for y in eb {
+            let cross = x.cross(y);
+            if cross.length() > 1e-3 {
+                axes.push(cross.normalize());
+            }
+        }
+    }
+    let shadow = |c: &[Vec3; 8], axis: Vec3| c.iter().map(|p| p.dot(axis)).fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    axes.iter()
+        .map(|&axis| {
+            let ((a_lo, a_hi), (b_lo, b_hi)) = (shadow(a, axis), shadow(b, axis));
+            a_hi.min(b_hi) - a_lo.max(b_lo)
+        })
+        .fold(f32::MAX, f32::min)
+        .max(0.0)
+}
+
+/// **Everything worn stays out of the body, in every posture.**
+///
+/// A piece that stands off a part -- a pauldron, a hood, a knee plate, a
+/// cape -- turns with that part, and the part next to it turns its own way,
+/// so a piece fine at rest can go into the head the moment the head turns.
+/// The body's own parts already meet at their joints, by design and by
+/// the turn of a joint, so the rule is relative: **no piece goes deeper
+/// into any other part, or any other part's piece, than the part it is worn
+/// on already goes** -- and where the bare body is clear of a part, the
+/// piece is clear of it too. Only where the body already meets itself is a
+/// piece let in further, by no more than it stands off its part: a helmet
+/// half a sixteenth wider than the head meets the shoulders half a
+/// sixteenth more than the head does when the head is thrown right back,
+/// which is what standing off a body is.
+///
+/// What it has caught: a pauldron over the whole shoulder, its inner edge at
+/// the head's side, two thirds of a sixteenth into the head on a thrust
+/// (`PAULDRONS`); a hood down to the jaw, a quarter into a swimmer's
+/// forearm at every stroke (`HOOD`); a belt at the hips inside a seated
+/// player's calves, and a rucksack's straps over the shoulder inside the
+/// chin of somebody asleep.
+#[test]
+fn a_garment_stands_off_the_body_in_every_posture() {
+    const SLACK: f32 = 0.1;
+    // The worst of each piece against each part, so a failure is a short
+    // list of what to move and not a thousand postures of one fault.
+    let mut found: std::collections::BTreeMap<String, (f32, String)> = std::collections::BTreeMap::new();
+    let mut note = |key: String, excess: f32, what: String| {
+        let worst = found.entry(key).or_insert((f32::MIN, String::new()));
+        if excess > worst.0 {
+            *worst = (excess, what);
+        }
+    };
+    for outfit in every_pair() {
+        let trims = worn_trims(&outfit);
+        if trims.is_empty() {
+            continue;
+        }
+        for pose in every_posture(outfit) {
+            let figure = Figure::new(&pose, &rig(&pose), Vec3::ZERO);
+            let bodies: Vec<[Vec3; 8]> = (0..PART_COUNT)
+                .map(|part| {
+                    let (min, max) = part_box(part);
+                    posed(&figure, part, min, max)
+                })
+                .collect();
+            let pieces: Vec<[Vec3; 8]> = trims.iter().map(|(t, _)| posed(&figure, t.part, t.min, t.max)).collect();
+            let posture = format!(
+                "{:?}, arm {:?}, crouch {}, head {}/{}, phase {} at {}",
+                pose.posture, pose.arm, pose.crouch, pose.head_yaw, pose.pitch, pose.phase, pose.speed
+            );
+            let name = |block: BlockId| primitive_shared::types::block_name(block);
+            for (i, (t, block)) in trims.iter().enumerate() {
+                for (part, body) in bodies.iter().enumerate().filter(|&(part, _)| part != t.part) {
+                    let (worn, bare) = (depth(&pieces[i], body), depth(&bodies[t.part], body));
+                    if worn > bare + if bare > SLACK { proud(t) } else { 0.0 } + SLACK {
+                        let key = format!("{} on the {} into the {}", name(*block), PARTS[t.part].name, PARTS[part].name);
+                        note(key, worn - bare, format!("{worn:.2}/16 against {bare:.2}: {posture}"));
+                    }
+                }
+                for (j, (u, other)) in trims.iter().enumerate().filter(|&(_, (u, _))| u.part != t.part) {
+                    let (worn, bare) = (depth(&pieces[i], &pieces[j]), depth(&bodies[t.part], &bodies[u.part]));
+                    if worn > bare + if bare > SLACK { proud(t) + proud(u) } else { 0.0 } + SLACK {
+                        let key = format!("{} on the {} into {} on the {}", name(*block), PARTS[t.part].name, name(*other), PARTS[u.part].name);
+                        note(key, worn - bare, format!("{worn:.2}/16 against {bare:.2}: {posture}"));
+                    }
+                }
+            }
+        }
+    }
+    let shown: Vec<String> = found.iter().map(|(key, (_, what))| format!("{key}: {what}")).collect();
+    assert!(found.is_empty(), "{} pieces go into the body:
+{}", found.len(), shown.join("
+"));
+}
+
+/// **A blow on anything worn is a blow on the part it is worn on.** The hit
+/// test is the collider's (`hit::person_part_at`), and no garment is
+/// anything to it -- so a piece that stood where the collider says another
+/// part is would be struck as that part: a strap counted as an arm, a
+/// helmet's nasal as the chest. Turned, so the sides are the figure's and
+/// not the world's.
+#[test]
+fn a_blow_on_a_garment_lands_on_the_part_it_covers() {
+    let feet = Vec3::new(3.0, 70.0, -8.0);
+    for block in every_wearable() {
+        let mut outfit = Outfit::BARE;
+        outfit.worn[primitive_shared::equipment::slot_of(block).expect("wearable").index()] = block;
+        let pose = Pose { outfit, yaw: 0.7, ..Pose::default() };
+        let figure = Figure::new(&pose, &rig(&pose), feet);
+        let struck = |part: usize, unit: Vec3| {
+            let at = figure.place(part, unit).as_dvec3();
+            primitive_shared::hit::person_part_at((at.x, at.y, at.z), (f64::from(feet.x), f64::from(feet.y), f64::from(feet.z)), pose.yaw)
+        };
+        for (t, _) in worn_trims(&outfit) {
+            let centre = Vec3::from([0, 1, 2].map(|a| (t.min[a] + t.max[a]) * 0.5));
+            let (min, max) = part_box(t.part);
+            let under = centre.clamp(Vec3::from(min), Vec3::from(max));
+            assert_eq!(
+                struck(t.part, centre),
+                struck(t.part, under),
+                "{} on the {} is struck as another part than the body under it",
+                primitive_shared::types::block_name(block),
+                PARTS[t.part].name
+            );
+        }
+    }
+}
+
+/// **Dressing a player moves nothing the game measures them by.** The
+/// collider and the hit test never see an outfit; what the client measures
+/// off the figure -- where its soles are for the ground under them, and
+/// where the first-person body stands -- is the bare body's, so snowshoes a
+/// sixteenth thick do not lift a player off the ground and a cape does not
+/// push them off a wall.
+#[test]
+fn dressing_a_player_moves_nothing_the_game_measures_them_by() {
+    let feet = Vec3::new(3.0, 70.0, -8.0);
+    let eye = feet + Vec3::Y * primitive_shared::geometry::EYE_HEIGHT;
+    for outfit in every_pair() {
+        for posture in [Posture::Standing, Posture::Sitting, Posture::Mounted, Posture::Swimming] {
+            let dressed = Pose { outfit, posture, speed: WALKING, phase: 0.3, ..Pose::default() };
+            let bare = Pose { outfit: Outfit::BARE, ..dressed };
+            let (rig_dressed, rig_bare) = (rig(&dressed), rig(&bare));
+            assert_eq!(soles(&dressed, &rig_dressed, feet), soles(&bare, &rig_bare, feet), "{outfit:?} moved the soles");
+            assert_eq!(
+                first_person_feet(&dressed, &rig_dressed, feet, eye, 0.4, -1.0),
+                first_person_feet(&bare, &rig_bare, feet, eye, 0.4, -1.0),
+                "{outfit:?} moved the first-person body"
+            );
+        }
+    }
+}
+

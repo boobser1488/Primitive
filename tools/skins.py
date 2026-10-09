@@ -413,7 +413,53 @@ def garments():
     for face in ('top', 'bottom'):
         x, y, w, h = PACK[face]
         s.rect(x, y, w, h, lambda i, j: shade(base, 0.55 if i in (0, w - 1) else 0.8))
+    trim_patches(s)
     return s.im
+
+
+# The patches the garments' standing pieces read (`player_model::Trim`):
+# every face of a pauldron, a belt, a hood or a snowshoe reads the top-left
+# w x h of one of these, a texel a sixteenth, so a patch is a material and
+# not a net. Ten square because no face of any piece is longer than ten.
+# Drawn with their own seed, after everything else, so adding them moved no
+# texel of the garments that were already there.
+SOFT = (52, 0)
+PLATE = (52, 11)
+LATTICE = (52, 22)
+
+
+def trim_patches(s):
+    rng = random.Random(91)
+    base = (200, 200, 200)
+    # Hide, wool, fur and cloth: the garments' own grain, with a darker
+    # first row -- the seam or the turned edge a face starts at.
+    soft = grain(rng, base, 0.06)
+    x, y = SOFT
+    s.rect(x, y, 10, 10, lambda i, j: shade(soft(i, j), 0.8 if j == 0 else 1.0))
+    # Beaten metal: lighter than cloth, a bright rim along the first row
+    # (the edge that catches the light), the shadow of the rolled edge under
+    # it, and broad soft patches of hammering below. Not rivets: a row of
+    # dark texels on a helmet's shell read as a second pair of eyes.
+    plate = grain(rng, (214, 214, 214), 0.05)
+    x, y = PLATE
+    def metal(i, j):
+        if j == 0:
+            return shade(base, 1.12)
+        if j == 1:
+            return shade(plate(i, j), 0.86)
+        return plate(i, j)
+    s.rect(x, y, 10, 10, metal)
+    # A snowshoe: a bent frame along the first row and column and rawhide
+    # lacing across the rest, cords on every other row and column, the
+    # gaps between them darker.
+    x, y = LATTICE
+    def lattice(i, j):
+        if i == 0 or j == 0:
+            return shade(base, 1.05)
+        if i % 2 == 0 or j % 2 == 0:
+            return shade(base, 0.82)
+        return shade(base, 0.55)
+    s.rect(x, y, 10, 10, lattice)
 
 
 HIDE = (128, 88, 58)

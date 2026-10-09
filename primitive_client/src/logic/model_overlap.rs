@@ -293,30 +293,60 @@ fn no_two_faces_of_a_block_model_a_raft_or_an_animal_fight_over_one_plane() {
 
 /// Another player, as the figure is built without anything on.
 ///
-/// A separate test because a figure is built in its own vertex. **Bare
-/// only, and the reason is a finding, not a pass**: dressed, the same scan
-/// finds the two legs' garments overlapping each other by 0.63 of a
-/// sixteenth between the knees, and a shirt's hem and a sole a fiftieth of a
-/// sixteenth off the skin they cover -- garments are padded outward
-/// (`player_model::PADDING`) and two padded legs side by side meet in the
-/// middle. That is `player_model`'s arrangement to change, and it is written
-/// down in the changelog rather than fixed from here.
+/// A separate test because a figure is built in its own vertex.
 #[test]
 fn no_two_faces_of_a_bare_player_fight_over_one_plane() {
-    use crate::logic::player_model::{append, Pose};
-    let pose = Pose { outfit: primitive_shared::protocol::Outfit::BARE, ..Pose::default() };
+    let pose = crate::logic::player_model::Pose { outfit: primitive_shared::protocol::Outfit::BARE, ..Default::default() };
+    report(fights("a bare player", &player_faces(&pose)));
+}
+
+/// The faces of a player as they are drawn, each wearing the layer it reads.
+fn player_faces(pose: &crate::logic::player_model::Pose) -> Vec<Face> {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-    append(&pose, Vec3::ZERO, [1.0; 3], &mut vertices, &mut indices);
-    let faces: Vec<Face> = vertices
+    crate::logic::player_model::append(pose, Vec3::ZERO, [1.0; 3], &mut vertices, &mut indices);
+    vertices
         .chunks_exact(4)
         .map(|quad| {
             let corners = [0, 1, 2, 3].map(|k| Vec3::from(quad[k].position));
             Face {
                 normal: (corners[1] - corners[0]).cross(corners[2] - corners[1]).normalize_or_zero(),
                 corners,
-                picture: 0,
+                picture: quad[0].light >> crate::logic::player_model::SKIN_LAYER_SHIFT,
             }
         })
-        .collect();
-    report(fights("a bare player", &faces));
+        .collect()
+}
+
+/// **A dressed player, in every two things that can be worn together.**
+///
+/// Bare only, this test once was, and the reason was a finding: garments
+/// were padded shells and two padded legs met between the knees. They are
+/// bands of the body now, and the pieces that stand off it
+/// (`player_model::Trim`) are laid so no face of one lies in a plane a face
+/// of the body looks out of -- a pauldron a sixteenth over the shoulder, a
+/// belt a sixteenth over the torso's underside, a pack pushed back off a
+/// cloak's cape. Standing: a bent knee's two boxes are let a fiftieth of a
+/// sixteenth into one another on purpose (`player_model::JOINT_INSET`),
+/// bare as dressed, and that is not a garment's to answer for.
+#[test]
+fn no_two_faces_of_a_dressed_player_fight_over_one_plane() {
+    use primitive_shared::equipment::slot_of;
+    use primitive_shared::protocol::Outfit;
+    let all: Vec<BlockId> = (0..1024u16).map(|kind| kind as BlockId).filter(|&block| slot_of(block).is_some()).collect();
+    let mut found = Vec::new();
+    for (i, &a) in all.iter().enumerate() {
+        for &b in &all[i..] {
+            let (sa, sb) = (slot_of(a).expect("worn"), slot_of(b).expect("worn"));
+            if a != b && sa == sb {
+                continue;
+            }
+            let mut outfit = Outfit::BARE;
+            outfit.worn[sa.index()] = a;
+            outfit.worn[sb.index()] = b;
+            let pose = crate::logic::player_model::Pose { outfit, ..Default::default() };
+            let name = format!("a player in {} and {}", t::block_name(a), t::block_name(b));
+            found.extend(fights(&name, &player_faces(&pose)));
+        }
+    }
+    report(found);
 }
