@@ -891,6 +891,13 @@ const WATER_F0: f32 = 0.02;
 // water is exactly what it was measured to be, while the sky's wash came
 // down by nearly half. See where it is used.
 const WATER_GLITTER: f32 = 0.41;
+// **How much of that the player asked for** (`water::Reflections`): 0 none,
+// 1 the horizon's colour by Fresnel, 2 the sky with its glow and the sun's
+// glitter. A constant `engine::opt::specialise` rewrites, as `GROUND_LOOK`
+// is -- so the stock text is the stock picture, and a lower step is a shader
+// the compiler has taken the unused arithmetic out of rather than a branch
+// every water fragment pays to skip.
+const WATER_REFLECT: u32 = 2u;
 
 // **What rain leaves on what it falls on**, as a multiplier over the albedo.
 //
@@ -3186,7 +3193,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32,
     // Before the fog, so the far end of a lake still fades into the horizon
     // rather than shining out of it, and after the shoulder, because a
     // highlight is allowed to be the brightest thing in the frame.
-    if (in.translucent != 0u && (in.mottled & UPWARD_BIT) != 0u && globals.extra.z < 0.5) {
+    if (WATER_REFLECT > 0u && in.translucent != 0u && (in.mottled & UPWARD_BIT) != 0u && globals.extra.z < 0.5) {
         // `shade_cell` sits half a block under the face, as the alpha below
         // has to put back for the same reason.
         let ray = in.shade_cell + vec3<f32>(0.0, 0.5, 0.0) - globals.camera_pos.xyz;
@@ -3195,7 +3202,12 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32,
         let grazing = 1.0 - steep;
         let g2 = grazing * grazing;
         let mirrored = vec3<f32>(ray.x, -ray.y, ray.z);
-        let sky_seen = glow_over(globals.fog_color.rgb, mirrored);
+        // The plain step mirrors the horizon's colour and nothing round
+        // the sun: `glow_over` is the dearer half of the sky term.
+        var sky_seen = globals.fog_color.rgb;
+        if (WATER_REFLECT >= 2u) {
+            sky_seen = glow_over(globals.fog_color.rgb, mirrored);
+        }
         let schlick = WATER_F0 + (1.0 - WATER_F0) * g2 * g2 * grazing;
         color = mix(color, sky_seen, schlick * WATER_SHEEN);
         // ...and the sun itself, where the mirrored ray points at it. Two
@@ -3217,7 +3229,9 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32,
         // as well. That was fine while the two wanted the same number and
         // wrong the moment the sky's wash came down: a highlight is a
         // highlight, and nobody complained about the highlight.
-        color = color + globals.sun_color.rgb * (globals.sun.w * WATER_GLITTER * schlick * f24 * f24);
+        if (WATER_REFLECT >= 2u) {
+            color = color + globals.sun_color.rgb * (globals.sun.w * WATER_GLITTER * schlick * f24 * f24);
+        }
     }
 
     // **The air between here and the eye**, which used to be nothing at all

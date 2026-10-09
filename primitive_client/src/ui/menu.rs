@@ -743,6 +743,10 @@ pub enum Setting {
     /// The heat haze over hot ground and fires (`engine::haze`). Under the
     /// wind, as the other row about what the air does to the picture.
     HeatHaze,
+    /// What a water surface reflects (`engine::water::Reflections`): off,
+    /// the sky's colour, or the sky with the sun on it. Under the haze, as
+    /// the other row about what light does on its way to the eye.
+    WaterReflections,
     /// How much a planet's horizon bends for the eye (`engine::curvature`).
     /// With the distance rows below it, because the curve is a thing seen
     /// at a distance and nowhere else.
@@ -800,7 +804,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 37] = [
+    pub const ALL: [Setting; 38] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -836,6 +840,7 @@ impl Setting {
         Setting::GrassDensity,
         Setting::WindSway,
         Setting::HeatHaze,
+        Setting::WaterReflections,
         Setting::Curvature,
         Setting::LodDistance,
         Setting::LodQuality,
@@ -886,6 +891,7 @@ impl Setting {
             Setting::GrassDensity => Msg::GrassDensity,
             Setting::WindSway => Msg::WindSway,
             Setting::HeatHaze => Msg::HeatHaze,
+            Setting::WaterReflections => Msg::WaterReflections,
             Setting::Curvature => Msg::Curvature,
             Setting::LodDistance => Msg::LodDistance,
             Setting::LodQuality => Msg::LodQuality,
@@ -960,6 +966,16 @@ impl Setting {
                 None => language.text(Msg::Auto).to_string(),
             },
             Setting::HeatHaze => on_off(settings.heat_haze, language),
+            Setting::WaterReflections => {
+                use crate::engine::water::Reflections;
+                language
+                    .text(match settings.water_reflections {
+                        Reflections::Off => Msg::Off,
+                        Reflections::Sky => Msg::WaterReflectSky,
+                        Reflections::Full => Msg::WaterReflectFull,
+                    })
+                    .to_string()
+            }
             Setting::AmbientOcclusion => format!("{:.0}%", settings.ambient_occlusion * 100.0),
             Setting::Anisotropy => {
                 if settings.anisotropy <= 1 {
@@ -1337,6 +1353,8 @@ impl Setting {
             Setting::PlantShadows => settings.plant_shadows = settings.plant_shadows.step(delta),
             // Walked, not wrapped: see `FireShadows::step`.
             Setting::FireShadows => settings.fire_shadows = settings.fire_shadows.step(delta),
+            // Walked, not wrapped: see `Reflections::step`.
+            Setting::WaterReflections => settings.water_reflections = settings.water_reflections.step(delta),
             Setting::DetailDistance => settings.detail_distance += 0.1 * d,
             // Walked, not wrapped, both: see `Setting::Lighting`.
             Setting::GrassDensity => settings.grass_density = settings.grass_density.step(delta),
@@ -1479,9 +1497,9 @@ impl SettingsTab {
             SettingsTab::Game => (0, 10),
             SettingsTab::Graphics => (10, 20),
             SettingsTab::Light => (20, 25),
-            SettingsTab::Detail => (25, 34),
-            SettingsTab::Sound => (34, 36),
-            SettingsTab::Controls => (36, 37),
+            SettingsTab::Detail => (25, 35),
+            SettingsTab::Sound => (35, 37),
+            SettingsTab::Controls => (37, 38),
         };
         &Setting::ALL[from..to]
     }

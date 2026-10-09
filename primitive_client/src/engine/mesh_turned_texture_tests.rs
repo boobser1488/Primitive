@@ -80,6 +80,11 @@ fn a_wall_a_player_squared_off_is_laid_all_one_way() {
         .vertices
         .iter()
         .filter(|v| v.position[1] == 4.0)
+        // The floor's four corners. The rest of its edge carries a vertex
+        // at every block, where it lies on the chunk's seams
+        // (`seam_marks`), and each of those reads the coordinate of its own
+        // place along the edge -- more coordinates, no more orientations.
+        .filter(|v| [v.position[0], v.position[2]].iter().all(|c| *c == 0.0 || *c == 16.0))
         .map(|v| {
             let uv = v.uv();
             [uv[0] as i32, uv[1] as i32]

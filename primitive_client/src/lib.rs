@@ -8277,6 +8277,7 @@ fn apply_settings(
     graphics.set_block_shade(settings.block_shade);
     graphics.set_heat_haze(engine::opt::heat_haze().map_or(settings.heat_haze, |strength| strength > 0.0));
     graphics.set_ground_variation(settings.ground_variation);
+    graphics.set_water_reflections(settings.water_reflections);
     graphics.set_shadow_resolution(settings.shadow_resolution);
     graphics.set_shadows(settings.shadows);
     graphics.set_shadow_distance(settings.shadow_distance);

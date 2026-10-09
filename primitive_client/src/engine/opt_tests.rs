@@ -32,6 +32,7 @@ fn every_ablation_still_compiles() {
             line.replace("bool = false", "bool = true")
                 .replace("f32 = 1.0", "f32 = 32.0")
                 .replace("f32 = 0.0", "f32 = -0.5")
+                .replace("u32 = 2u", "u32 = 1u")
         };
         assert_ne!(flipped, line, "{line:?} has no other value to take");
         let text = source.replacen(line, &flipped, 1);

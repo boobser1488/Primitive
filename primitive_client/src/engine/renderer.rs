@@ -3129,6 +3129,15 @@ impl GraphicsState {
         }
     }
 
+    /// Sets what the water reflects (`water::Reflections`), the same way: a
+    /// constant in the shader, so a step down is arithmetic taken out rather
+    /// than skipped.
+    pub fn set_water_reflections(&mut self, reflections: crate::engine::water::Reflections) {
+        if crate::engine::opt::set_water_reflections(reflections) {
+            self.rebuild_look();
+        }
+    }
+
     /// The shaders and every pipeline made from them, built again.
     ///
     /// Out of line because two settings now ask for it and a second copy
@@ -6212,3 +6221,9 @@ mod raft_repro;
 #[cfg(test)]
 #[path = "aniso_repro.rs"]
 mod aniso_repro;
+
+/// A birch's foot and the soils, from where a player stands. A child for
+/// the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "report_repro.rs"]
+mod report_repro;

@@ -568,6 +568,59 @@ fn t_junctions(
     found
 }
 
+/// The T-junctions on the seams x = `size_x` and z = `size_z`, whatever
+/// plane the two polygons are in: a vertex of `others` lying strictly
+/// inside an edge of `polygons` that runs along a seam.
+fn seam_t_junctions(
+    polygons: &[(usize, f32, Vec<[f32; 3]>)],
+    others: &[(usize, f32, Vec<[f32; 3]>)],
+    size_x: f32,
+    size_z: f32,
+) -> Vec<String> {
+    let on_seam = |v: &[f32; 3]| v[0] == size_x || v[2] == size_z;
+    let points: Vec<[f32; 3]> = others.iter().flat_map(|(_, _, verts)| verts.iter().copied()).filter(on_seam).collect();
+    let mut found = Vec::new();
+    let face_defs = faces();
+    for (face, _, verts) in polygons {
+        // The rectangle's four sides as sorted runs of its vertices, the way
+        // `t_junctions` takes them; consecutive pairs are its edges.
+        let (a, b) = other_axes(face_defs[*face].normal_axis);
+        let lo = |axis: usize| verts.iter().map(|v| v[axis]).fold(f32::MAX, f32::min);
+        let hi = |axis: usize| verts.iter().map(|v| v[axis]).fold(f32::MIN, f32::max);
+        let mut edges: Vec<([f32; 3], [f32; 3])> = Vec::new();
+        for (fixed_axis, fixed, run_axis) in [(b, lo(b), a), (b, hi(b), a), (a, lo(a), b), (a, hi(a), b)] {
+            let mut on: Vec<[f32; 3]> = verts.iter().copied().filter(|v| v[fixed_axis] == fixed).collect();
+            on.sort_by(|p, q| p[run_axis].total_cmp(&q[run_axis]));
+            for pair in on.windows(2) {
+                edges.push((pair[0], pair[1]));
+            }
+        }
+        for (p, q) in edges {
+            for (axis, at) in [(0usize, size_x), (2usize, size_z)] {
+                if p[axis] != at || q[axis] != at {
+                    continue;
+                }
+                for v in &points {
+                    if v[axis] != at {
+                        continue;
+                    }
+                    // Colinear and strictly between, on a lattice line: the
+                    // edge runs along one axis, so the other two must match.
+                    let run = (0..3).find(|&k| p[k] != q[k]);
+                    let Some(run) = run else { continue };
+                    if (0..3).any(|k| k != run && v[k] != p[k]) {
+                        continue;
+                    }
+                    if v[run] > p[run].min(q[run]) && v[run] < p[run].max(q[run]) {
+                        found.push(format!("face {face}: vertex {v:?} inside seam edge {p:?}..{q:?}"));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The mesh of a showcase chunk, built with its real neighbours.
 fn showcase_mesh(cx: i32, cz: i32) -> MeshBuffers {
     use crate::logic::chunk_manager::ChunkManager;
@@ -664,6 +717,60 @@ fn no_polygon_has_a_foreign_vertex_inside_its_edge() {
         }
     }
     assert!(report.is_empty(), "T-junctions left in the mesh:\n{}", report.join("\n"));
+}
+
+/// **No chunk puts a corner inside an edge of its neighbour's, at any pair
+/// of detail levels**: a chunk and the chunks east and north of it, coarse
+/// or not, in one plane or across planes.
+///
+/// "Старые трещины Т-стыков вернулись, в пещерах перед самым туманом":
+/// the specks the T-junction cure closed came back where chunks are coarse.
+/// With the owner's settings (twelve chunks drawn, the bands at twenty-four)
+/// a mountain or a deep cave goes coarse at half the setting
+/// (`lod::band_start`) -- twelve chunks, the edge of the fog. A coarse
+/// chunk's rectangles ended where its *coarse* cells changed, and the chunk
+/// next door closed its side of the seam from a prediction read off the
+/// real cells (`Neighbourhood::seam_marks`): every coarse corner between two
+/// real changes sat inside a rectangle's edge across the seam. Measured
+/// before the fix, over these places: two coarse chunks side by side left
+/// up to 76, a fine chunk beside a coarse one up to 6, and two full chunks
+/// up to 6 -- a rectangle stopping for its corner shade, which no ring
+/// signature says either.
+#[test]
+fn coarsening_a_chunk_puts_no_t_junction_on_its_seams() {
+    let size_x = CHUNK_SIZE_X as f32;
+    let size_z = CHUNK_SIZE_Z as f32;
+    let on_lattice = |mesh: &MeshBuffers, shift: [f32; 3]| -> Vec<(usize, f32, Vec<[f32; 3]>)> {
+        polygon_vertices(mesh, shift)
+            .into_iter()
+            .filter(|(_, _, verts)| verts.iter().all(|v| v.iter().all(|c| c.fract() == 0.0)))
+            .collect()
+    };
+    let mut report = Vec::new();
+    for seed in [1337u32, 7] {
+        for (cx, cz) in [(0, 0), (1, 0), (-1, 2), (3, -2)] {
+            for (own_level, their_level) in [(0u8, 0u8), (0, 1), (1, 0), (1, 1), (1, 2), (0, 2)] {
+                let own = on_lattice(&terrain_mesh_at(seed, ChunkPos::new(cx, cz), own_level), [0.0, 0.0, 0.0]);
+                let mut theirs =
+                    on_lattice(&terrain_mesh_at(seed, ChunkPos::new(cx + 1, cz), their_level), [size_x, 0.0, 0.0]);
+                theirs.extend(on_lattice(&terrain_mesh_at(seed, ChunkPos::new(cx, cz + 1), their_level), [0.0, 0.0, size_z]));
+                // Both ways round, in one plane and across planes: a wall of
+                // one chunk meeting the floor of the other along the seam is a
+                // T-junction `t_junctions` (one face, one plane) cannot see.
+                let mut found = seam_t_junctions(&own, &theirs, size_x, size_z);
+                found.extend(seam_t_junctions(&theirs, &own, size_x, size_z));
+                let total = found.len();
+                found.truncate(4);
+                if !found.is_empty() {
+                    report.push(format!(
+                        "seed {seed} chunk ({cx}, {cz}) at level {own_level} beside level {their_level}, {total} of them:\n  {}",
+                        found.join("\n  ")
+                    ));
+                }
+            }
+        }
+    }
+    assert!(report.is_empty(), "T-junctions across a chunk seam:\n{}", report.join("\n"));
 }
 
 /// **A block that does not fill its cell puts no corner inside the
@@ -844,6 +951,12 @@ fn what_the_face_groups_cost() {
 }
 
 fn terrain_mesh(seed: u32, pos: ChunkPos) -> MeshBuffers {
+    terrain_mesh_at(seed, pos, 0)
+}
+
+/// `terrain_mesh` at a detail level (`lod::coarsen`), as the mesher worker
+/// builds a chunk out in the coarse bands.
+fn terrain_mesh_at(seed: u32, pos: ChunkPos, level: u8) -> MeshBuffers {
     let generator = WorldGen::new(seed);
     let mut chunks = ChunkManager::new(4);
     let mut light = LightMap::new();
@@ -859,6 +972,7 @@ fn terrain_mesh(seed: u32, pos: ChunkPos) -> MeshBuffers {
     }
     let mut cache = Neighbourhood::default();
     cache.fill(pos, &chunks, &light);
+    crate::engine::lod::coarsen(&mut cache, level, crate::engine::lod::Quality::Normal);
     let mut out = MeshBuffers::default();
     build_mesh(
         pos,

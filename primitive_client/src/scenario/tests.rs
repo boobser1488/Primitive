@@ -6962,3 +6962,92 @@ fn a_twelve_block_drop_into_a_deep_pool_is_unhurt_and_onto_a_puddle_is_not() {
     assert!(drop(4) >= 0.999, "a deep pool hurt a twelve-block fall: {}", drop(4));
     assert!(drop(1) < 0.8, "a puddle on the turf broke a twelve-block fall");
 }
+
+// ---------------------------------------------------------------- a swamp pool round a snag
+
+/// The water lids drawn over the column at `(x, z)`: translucent triangles
+/// lying flat (a tenth of a block of rise at most) whose middle is inside the
+/// column, as the height of their middle in world blocks.
+fn water_lids_over(s: &Scenario, x: i32, z: i32) -> Vec<f32> {
+    let pos = ChunkPos::from_world(x, z);
+    let mesh = s.mesh(pos);
+    let origin = [pos.x as f32 * 16.0, pos.z as f32 * 16.0];
+    let mut out = Vec::new();
+    for tri in mesh.indices[mesh.sprite_end as usize..].chunks(3) {
+        let corners: Vec<&crate::engine::mesh::Vertex> = tri.iter().map(|&i| &mesh.vertices[i as usize]).collect();
+        if corners.iter().any(|v| v.packed & crate::engine::mesh::TRANSLUCENT_BIT == 0) {
+            continue;
+        }
+        let ys: Vec<f32> = corners.iter().map(|v| v.position[1]).collect();
+        let (low, high) = (ys.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MIN, f32::max));
+        if high - low > 0.1 {
+            continue;
+        }
+        let mx = corners.iter().map(|v| v.position[0]).sum::<f32>() / 3.0 + origin[0];
+        let mz = corners.iter().map(|v| v.position[2]).sum::<f32>() / 3.0 + origin[1];
+        if mx.floor() as i32 == x && mz.floor() as i32 == z {
+            out.push(ys.iter().sum::<f32>() / 3.0);
+        }
+    }
+    out
+}
+
+/// **A block laid in a swamp pool beside a snag leaves the pool over it
+/// whole.** "Ставлю блок в болоте рядом с мёртвым деревом -- вода над блоком
+/// становится прозрачной."
+///
+/// **Written for the report and not reproduced by it** (2026-10-09): with a
+/// snag of drowned pieces as the generator stands one and with a dead tree
+/// of log cubes, a block laid by the player's own gesture on the bed beside
+/// the foot leaves every lid along the pool drawn, from the bank and from
+/// above. Kept as the guard on the property the report names, so the case
+/// that does break it can be added here as soon as it is known.
+#[test]
+fn a_block_laid_in_a_swamp_pool_beside_a_snag_leaves_the_water_over_it_drawn() {
+    for (name, pieces) in [("pieces", true), ("logs", false)] {
+        let mut s = Scenario::new();
+        let (x0, z) = FIELD;
+        let g = GROUND;
+        s.stand_at(feet_on(x0 - 1, z));
+        // A pool two deep in the field, its surface the top of cell g - 1.
+        s.fill((x0 + 1, g - 2, z - 1), (x0 + 7, g - 1, z + 1), t::BLOCK_WATER);
+        s.fill((x0 + 1, g, z - 1), (x0 + 7, g, z + 1), t::BLOCK_AIR);
+        // A snag as the generator stands one (`place_swamp_growth`): drowned
+        // under the surface, dry over it, thinning to a twig -- or a dead
+        // tree of log cubes (`place_tree` with no canopy).
+        let snag = x0 + 4;
+        let mut cells = Vec::new();
+        for (dy, width) in [(-2, 12), (-1, 10), (0, 10), (1, 8), (2, 4)] {
+            let piece = t::branch(width);
+            let id = if !pieces {
+                t::BLOCK_LOG
+            } else if dy < 0 {
+                t::drowned(piece)
+            } else {
+                piece
+            };
+            cells.push(((snag, g + dy, z), id));
+        }
+        s.build(&cells);
+        let beside = x0 + 5;
+        s.stand_at(feet_on(beside, z + 3));
+        s.give(t::BLOCK_DIRT, 8);
+        s.select(t::BLOCK_DIRT);
+        s.look_at_face((beside, g - 3, z), (0, 1, 0));
+        s.seconds(0.5);
+        let lids_before: Vec<_> = (x0 + 1..=x0 + 7).map(|x| water_lids_over(&s, x, z).len()).collect();
+        s.shot(&format!("swamp_{name}_before"));
+        s.use_aimed();
+        s.seconds(2.0);
+        let column: Vec<_> = (g - 3..=g).map(|y| s.block((beside, y, z)).map(t::block_name)).collect();
+        let lids_after: Vec<_> = (x0 + 1..=x0 + 7).map(|x| water_lids_over(&s, x, z).len()).collect();
+        s.look_at(DVec3::new(beside as f64 + 0.5, (g - 1) as f64, z as f64 + 0.5));
+        s.seconds(0.5);
+        s.shot(&format!("swamp_{name}_after"));
+        assert!(
+            lids_before.iter().zip(&lids_after).all(|(before, after)| after >= before),
+            "{name}: a block laid in the pool took the lid off the water: {lids_before:?} -> {lids_after:?}, the column beside {column:?}"
+        );
+        no_corrections(&s);
+    }
+}

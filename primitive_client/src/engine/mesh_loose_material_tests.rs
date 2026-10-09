@@ -75,13 +75,17 @@ fn a_block_of_sand_is_meshed_exactly_like_a_block_of_stone() {
 fn two_blocks_of_snow_share_no_wall() {
     // Two coplanar depth-writing quads in the same place z-fight,
     // and a snowfield made of them flickers along every seam.
+    //
+    // Away from the chunk's own edges: a rectangle lying along a chunk
+    // seam takes a vertex at every block of it (`seam_marks`), which is
+    // a triangle more and not a face more.
     let apart = faces_of(&mesh_of(&just(&[
-        ((0, 1, 0), BLOCK_SNOW),
-        ((2, 1, 0), BLOCK_SNOW),
+        ((5, 1, 5), BLOCK_SNOW),
+        ((7, 1, 5), BLOCK_SNOW),
     ])));
     let touching = faces_of(&mesh_of(&just(&[
-        ((0, 1, 0), BLOCK_SNOW),
-        ((1, 1, 0), BLOCK_SNOW),
+        ((5, 1, 5), BLOCK_SNOW),
+        ((6, 1, 5), BLOCK_SNOW),
     ])));
     assert_eq!(apart, 12, "two lone blocks should be two closed boxes");
     assert_eq!(touching, 10, "the wall between two touching blocks was drawn");
