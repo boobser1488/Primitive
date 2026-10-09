@@ -1251,19 +1251,17 @@ fn write_grown(path: &str, vertices: &[HotbarVertex], font: FontAtlas, scale: f3
 /// of a different program.
 fn belt_stand_in(font: FontAtlas, selected: usize) -> Vec<HotbarVertex> {
     use crate::ui::hotbar::{BOTTOM, GAP, MAX_SLOTS, PAD, SELECTED_RING, SLOT, TOP};
-    use crate::ui::widgets::{Painter, Piece, Rect, FIELD_TILE};
+    use crate::ui::widgets::{Painter, Rect};
     let mut p = Painter::onto(font, Vec::new());
     let total = (SLOT + GAP) * MAX_SLOTS as f32 - GAP;
     let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    if !p.nine(board, Piece::Panel, crate::ui::hotbar::backdrop(), Some(FIELD_TILE)) {
-        p.quad(board, crate::ui::hotbar::backdrop());
-    }
+    p.slab(board, crate::ui::hotbar::backdrop());
     for slot in 0..MAX_SLOTS {
         let centre = crate::ui::hotbar::slot_centre(slot, MAX_SLOTS);
         let cell = Rect::new(centre - SLOT / 2.0, BOTTOM, centre + SLOT / 2.0, BOTTOM + SLOT);
         p.cell(cell, p.theme().well);
         if slot == selected {
-            let _ = p.cell_mark(cell, Piece::SlotSelected, SELECTED_RING);
+            p.cell_ring(cell, SELECTED_RING);
         }
     }
     p.into_vertices()
@@ -2590,20 +2588,20 @@ fn the_snapshot_paints_what_the_real_pipeline_paints() {
     crate::ui::widgets::use_skin(BASE);
 
     // Every kind of surface the interface is made of, and one of each at
-    // a size big enough that a wrong gamma cannot hide in a lip.
-    // In a textured theme: charcoal draws no pictures, and pictures
-    // are what this compares.
-    let mut p = Painter::onto_themed(FontAtlas::for_test(), Vec::new(), Theme::STONE);
+    // a size big enough that a wrong gamma cannot hide in an edge.
+    let theme = Theme::CHARCOAL;
+    let mut p = Painter::onto_themed(FontAtlas::for_test(), Vec::new(), theme);
     p.panel(Rect::new(-1.1, -0.5, 0.0, 0.7));
-    p.well(Rect::new(-1.0, -0.3, -0.3, 0.2), Theme::STONE.well);
-    p.well(Rect::new(-1.0, 0.25, -0.3, 0.6), Theme::STONE.tray);
-    p.cell(Rect::new(-0.25, 0.0, -0.05, 0.2), Theme::STONE.well);
-    p.quad(Rect::new(0.1, -0.5, 0.6, 0.0), Theme::STONE.accent);
+    p.well(Rect::new(-1.0, -0.3, -0.3, 0.2), theme.well);
+    p.well(Rect::new(-1.0, 0.25, -0.3, 0.6), theme.tray);
+    p.cell(Rect::new(-0.25, 0.0, -0.05, 0.2), theme.well);
+    p.quad(Rect::new(0.1, -0.5, 0.6, 0.0), theme.accent);
     // ...including one that is see-through, because the blend is half
     // the question: the card mixes in linear light and this harness had
     // better do the same.
-    p.quad(Rect::new(0.2, 0.1, 1.1, 0.6), Theme::DARK.panel);
-    let drew = p.nine(Rect::new(0.65, -0.45, 1.05, -0.05), Piece::Button, Theme::DARK.button, None);
+    p.quad(Rect::new(0.2, 0.1, 1.1, 0.6), theme.panel);
+    // ...and one of the marks, which are the pictures left.
+    let drew = p.mark(Rect::new(0.65, -0.45, 1.05, -0.05), Piece::Heart);
     assert!(drew, "the skin was not on, so this checked nothing");
     let vertices = p.into_vertices();
 
@@ -3215,7 +3213,7 @@ fn thermometer_snapshot() {
     // The gauge panel's own dark under all of it, so the glass is seen on
     // what it is seen on.
     let mut ground = Painter::onto(font, Vec::new());
-    ground.quad(Rect::new(-aspect, -1.0, aspect, 1.0), Theme::DARK.well);
+    ground.quad(Rect::new(-aspect, -1.0, aspect, 1.0), Theme::CHARCOAL.well);
     let mut v = ground.into_vertices();
     v.extend(all);
     write(&format!("{out}/thermometer.png"), &v, font);

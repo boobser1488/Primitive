@@ -1828,9 +1828,9 @@ pub fn touch_controls(
 
     if layout.stick.shown {
         let ring = box_of(&layout.stick, to_ui, to_len);
-        // The recess a thumb is meant to land in, out of the same
-        // pictures the pack's wells are cut from. See `CONTROL_FACE`.
-        let _ = painter.nine(ring, crate::ui::widgets::Piece::Well, CONTROL_FACE, None);
+        // The recess a thumb is meant to land in: a faint flat face. See
+        // `CONTROL_FACE`.
+        painter.quad(ring, CONTROL_FACE);
         painter.hairline_frame(
             ring,
             to_len(layout.stick.radius()) * 0.05,
@@ -1848,34 +1848,11 @@ pub fn touch_controls(
         }
         let rect = box_of(&placed, to_ui, to_len);
         let down = held(slot);
-        // The board a thumb presses, out of the interface's own
-        // pictures -- and the *pressed* board while it is held.
-        //
-        // **This was nothing at all**, and a photograph of the game on a
-        // phone is what said so: SHIFT, JUMP, PACK and MAP were four
-        // empty rectangles with a hairline round them, beside a belt and
-        // a pack made of tanned hide and cut cells. The reply to "the
-        // skin has not been applied to the touch layer" is not a second
-        // set of pictures; it is these controls going through the same
-        // ones as everything else.
-        //
-        // **Faint, and that is the argument above kept rather than
-        // abandoned**: every pixel of a control is a pixel of the world
-        // a player cannot see past. The picture is drawn at about a
-        // third, so the button has a face and a grain and still shows
-        // the ground through it -- and the held one is both a different
-        // picture and a stronger one, because the only feedback a finger
+        // The face a thumb presses: flat and faint, because every pixel
+        // of a control is a pixel of the world a player cannot see past
+        // -- and stronger while held, because the only feedback a finger
         // gets is from the part of the button it is not covering.
-        let _ = painter.nine(
-            rect,
-            if down {
-                crate::ui::widgets::Piece::ButtonDown
-            } else {
-                crate::ui::widgets::Piece::Button
-            },
-            if down { CONTROL_FACE_DOWN } else { CONTROL_FACE },
-            None,
-        );
+        painter.quad(rect, if down { CONTROL_FACE_DOWN } else { CONTROL_FACE });
         // The hairline over it: it is what a control is found by at a
         // glance, and it is the whole of one where there is no skin.
         painter.hairline_frame(
@@ -2169,13 +2146,9 @@ pub fn build_into(
     let from = out.len();
     if let (true, Some(at)) = (alpha > 0.0, placed) {
         let mut painter = Painter::onto(font, std::mem::take(out));
-        // The belt's own backdrop, so the two blocks read as one
-        // interface: the same picture, the same tint, the same tiling.
-        // Framed no wider than its pad, as the belt is: the marks and the
-        // meters stand inside the frame, not on it.
-        if !painter.nine_framed(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::backdrop(), Some(widgets::FIELD_TILE), PANEL_PAD) {
-            painter.quad(GAUGE_PANEL, crate::ui::hotbar::backdrop());
-        }
+        // The belt's own face, so the two blocks read as one interface:
+        // a flat fill and a hairline (`Painter::slab`).
+        painter.slab(GAUGE_PANEL, crate::ui::hotbar::backdrop());
         stamina_bar(&mut painter, stamina, exhausted);
         nourishment_bar(&mut painter, nourishment);
         hydration_bar(&mut painter, body.hydration);

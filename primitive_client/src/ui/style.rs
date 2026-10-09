@@ -75,10 +75,11 @@
 //! ## Three variants, and why stone and clay
 //!
 //! The owner asked for the whole interface redone in one style, "not
-//! flat rectangles", and for three to choose between. Each is a skin
-//! (`tools/draw_ui_skin.py`, `UI_SKIN_VARIANT`) plus a material in this
-//! sheet, pictured on the same four screens by
-//! `snapshot::ui_variants_snapshot`. All three cost the same to draw --
+//! flat rectangles", and for three to choose between. Each was a skin
+//! drawn by a tool (`tools/draw_ui_skin.py`) plus a material in this
+//! sheet, pictured on the same four screens by a snapshot tool; the
+//! tool, the pictures and the materials are all gone now (see
+//! "Charcoal" below), and this is their history. All three cost the same to draw --
 //! the same seventeen pictures, the same nine-slices, the same quads; a
 //! variant is different pixels in the same layers, so the atlas does not
 //! grow by one -- which left the choice to the two things that differ.

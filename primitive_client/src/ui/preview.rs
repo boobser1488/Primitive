@@ -788,19 +788,17 @@ fn grown_about(r: Rect, (ax, ay): (f32, f32), by: f32) -> Rect {
 /// every one of them up, as a body in trouble shows them.
 fn hud(font: FontAtlas, aspect: f32, scale: f32) -> Vec<HotbarVertex> {
     use crate::ui::hotbar::{BOTTOM, GAP, MAX_SLOTS, PAD, SELECTED_RING, SLOT, TOP};
-    use crate::ui::widgets::{Painter, Piece, FIELD_TILE};
+    use crate::ui::widgets::Painter;
     let mut p = Painter::onto(font, Vec::new());
     let total = (SLOT + GAP) * MAX_SLOTS as f32 - GAP;
     let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    if !p.nine_framed(board, Piece::Panel, crate::ui::hotbar::backdrop(), Some(FIELD_TILE), PAD) {
-        p.quad(board, crate::ui::hotbar::backdrop());
-    }
+    p.slab(board, crate::ui::hotbar::backdrop());
     for slot in 0..MAX_SLOTS {
         let centre = crate::ui::hotbar::slot_centre(slot, MAX_SLOTS);
         let cell = Rect::new(centre - SLOT / 2.0, BOTTOM, centre + SLOT / 2.0, BOTTOM + SLOT);
         p.cell(cell, p.theme().well);
         if slot == 0 {
-            let _ = p.cell_mark(cell, Piece::SlotSelected, SELECTED_RING);
+            p.cell_ring(cell, SELECTED_RING);
         }
     }
     let mut v = p.into_vertices();

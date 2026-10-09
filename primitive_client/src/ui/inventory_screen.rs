@@ -2144,29 +2144,19 @@ pub(crate) enum SlotEdge {
 /// Shared with the chest screen, which is a grid of exactly these -- and
 /// sharing the *drawing* rather than the numbers is what keeps the two
 /// looking like one game after either of them is next tweaked.
-/// The wash that marks a slot the pointer is over, the one a stack was
-/// picked up from, and one holding an ingredient of the recipe under the
-/// cursor. Drawn inside the well, over the stone but under the icon.
-const HIGHLIGHT_HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.35];
-const HIGHLIGHT_SOURCE: [f32; 4] = [ACCENT_RGB[0], ACCENT_RGB[1], ACCENT_RGB[2], 0.45];
-/// The accent's colour, for the washes that carry an alpha of their own.
-const ACCENT_RGB: [f32; 4] = crate::ui::widgets::ACCENT;
-const HIGHLIGHT_INGREDIENT: [f32; 4] = [0.55, 0.85, 1.0, 0.30];
-/// ...and a square nothing in hand may go into: hatched rather than
-/// dimmed. A dimmed cell in a wall of cells reads as an empty one, which
-/// is the opposite of what it has to say.
+/// A square nothing in hand may go into: washed rather than ringed. A
+/// dimmed cell in a wall of cells reads as an empty one, which is the
+/// opposite of what it has to say.
 const HIGHLIGHT_BARRED: [f32; 4] = [0.30, 0.26, 0.24, 0.55];
 
-/// The same three, as the skin's overlays carry them.
-///
-/// **Full alpha, because the picture has the alpha in it.** An overlay
-/// drawn out of `ui/slot_hover.png` is transparent everywhere it has
-/// nothing to say; multiplying that by a wash's own alpha as well would
-/// make the mark half of the half it already is. The colours are the
-/// washes' own, at their own strength.
-const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// The rings that mark a square (`Painter::cell_ring`): the one the
+/// pointer is over in the cream of the writing, the one a stack was
+/// picked up from in the accent, and one holding an ingredient of the
+/// recipe under the cursor in the grey-beige of a quiet line -- one warm
+/// colour on the screen, and it means "this one".
+const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [0.8469, 0.7913, 0.6724, 1.0];
 const HIGHLIGHT_SOURCE_RING: [f32; 4] = crate::ui::widgets::ACCENT;
-const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.55, 0.85, 1.0, 1.0];
+const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.5520, 0.5029, 0.4233, 1.0];
 
 /// Where the number in the corner of a slot is written from: the pen's
 /// starting point for the *bright* copy, with the dark one offset from
@@ -2496,26 +2486,14 @@ fn draw_slot_full(
     // the stack came from -- and where there is no skin they are the
     // flat washes they have always been. Same rectangle either way.
     match edge {
-        SlotEdge::Source => {
-            if !p.cell_mark(cell, widgets::Piece::SlotSelected, HIGHLIGHT_SOURCE_RING) {
-                p.quad(inset(cell), HIGHLIGHT_SOURCE);
-            }
-        }
-        SlotEdge::Hovered => {
-            if !p.cell_mark(cell, widgets::Piece::SlotHover, HIGHLIGHT_HOVER_GLOW) {
-                p.quad(inset(cell), HIGHLIGHT_HOVER);
-            }
-        }
-        SlotEdge::Ingredient => {
-            if !p.cell_mark(cell, widgets::Piece::SlotSelected, HIGHLIGHT_INGREDIENT_RING) {
-                p.quad(inset(cell), HIGHLIGHT_INGREDIENT);
-            }
-        }
-        SlotEdge::Barred => {
-            if !p.cell_mark(cell, widgets::Piece::SlotBlocked, HIGHLIGHT_BARRED) {
-                p.quad(inset(cell), HIGHLIGHT_BARRED);
-            }
-        }
+        // Rings inside the cell, not washes over it: a ring says "this
+        // one" round the edge and leaves the thing and its count alone
+        // (`Painter::cell_ring`). A barred square is the one that is
+        // washed, because what it says is "not here", over the whole of it.
+        SlotEdge::Source => p.cell_ring(cell, HIGHLIGHT_SOURCE_RING),
+        SlotEdge::Hovered => p.cell_ring(cell, HIGHLIGHT_HOVER_GLOW),
+        SlotEdge::Ingredient => p.cell_ring(cell, HIGHLIGHT_INGREDIENT_RING),
+        SlotEdge::Barred => p.quad(inset(cell), HIGHLIGHT_BARRED),
         SlotEdge::Plain => {}
     }
 

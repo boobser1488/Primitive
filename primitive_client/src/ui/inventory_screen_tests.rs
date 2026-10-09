@@ -3223,10 +3223,9 @@ fn hovering_a_recipe_points_at_the_slots_it_would_spend() {
                 Language::English,
             )
             .iter()
-            // The wash inside the well, which is what marks an
-            // ingredient now that a slot is a bevelled hole rather
-            // than a framed square.
-            .filter(|v| v.tint == HIGHLIGHT_INGREDIENT)
+            // The ring inside the cell, which is what marks an
+            // ingredient (`Painter::cell_ring`).
+            .filter(|v| v.tint == HIGHLIGHT_INGREDIENT_RING)
             .count()
     };
 
@@ -3405,7 +3404,10 @@ fn every_tab_of_the_pack_wears_a_mark_of_its_own_and_draws_it_on_its_tab() {
     for (n, a) in marks.iter().enumerate() {
         assert!(!marks[n + 1..].contains(a), "{a:?} is on two tabs");
     }
-    let base = 100;
+    // Well past the test font's layers: with the surface pictures gone
+    // the marks start at the base, and at 100 the body's mark landed on a
+    // glyph's layer and was counted twice.
+    let base = 900;
     let mut p = widgets::with_skin(base, || Painter::new(crate::engine::texture::FontAtlas::for_test()));
     tab_rail(&mut p, &FaceLayers::empty_for_test(), Tab::Pack, None, false, Language::Russian);
     let vertices = p.into_vertices();

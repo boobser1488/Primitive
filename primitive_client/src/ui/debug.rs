@@ -714,7 +714,7 @@ pub fn panel_into(
     painter.quad(panel, [0.03, 0.04, 0.06, 0.72]);
     // The F3 panel is drawn over the world in the dark skin, like the
     // chat: it is a readout, not a screen.
-    painter.border(panel, 0.003, widgets::Theme::DARK.light);
+    painter.border(panel, 0.003, widgets::Theme::CHARCOAL.light);
 
     let mut y = top;
     for line in lines {

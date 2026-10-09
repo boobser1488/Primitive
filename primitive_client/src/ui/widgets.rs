@@ -305,66 +305,38 @@ pub fn wrap_to(text: &str, scale: f32, room: f32) -> Vec<String> {
     wrap(text, columns)
 }
 
-// --- palette ---
-//
-// One place, so the menus, the pause screen and the debug panel can't
-// drift into looking like three different games.
-
 // ---- the palette ----
 //
-// **Stone, not glass.** This was a dark translucent sheet with hairline
-// edges and a gradient -- the look every application has had since about
-// 2015 -- and against a world made of sixteen-pixel blocks it read as an
-// overlay from a different program. What replaced it is the oldest
-// interface in this kind of game and the reason it has lasted: a slab of
-// light grey stone with a *bevel*, wells cut into it for the slots, and
-// dark text printed on it.
+// **Charcoal: a flat warm near-black, hairlines, one amber.** This file
+// has been a dark translucent sheet with a gradient (read as an
+// application laid over the game), a pale stone slab with a bevel (a
+// wall of grey over a dark world), and stone, hide and clay pictures
+// sliced nine ways (grain under every word). What it is now is what the
+// survival games that are not criticised for their interface converge
+// on -- Valheim first -- and it is written out with the rejected three
+// in `ui::style`, "Charcoal".
 //
-// The bevel is the whole of the effect and it is four quads: a light
-// edge along the top and left, a dark one along the bottom and right.
-// That is what a raised surface looks like, it costs nothing, and it
-// works at any size because it is not a gradient or a blur -- it is two
-// colours and a corner.
-
-// ---- two skins, and why ----
-//
-// The **stone** is what the world's own screens are made of: the pack,
-// a chest, a hearth. They sit over the game, they are full of blocks,
-// and a light slab with wells cut into it is the interface that kind of
-// screen has always had.
-//
-// The **dark** skin is the menu's, and the menu is a different thing: it
-// is what you look at *instead of* the world -- before there is one, or
-// with it paused behind a scrim -- and a big pale slab there is a wall
-// of grey in a dark room. It is also what this game's menu looked like
-// before the stone arrived, and it was not the thing that was wrong.
-//
-// One `Theme` carried by the painter rather than two sets of widgets:
-// every screen calls the same `panel`, `button` and `field`, and what
-// differs is eleven colours.
+// One `Theme` carried by the painter rather than sets of widgets: every
+// screen calls the same `panel`, `button` and `field`, and what differs
+// between the two themes (charcoal, and parchment for a sheet that asks
+// for it) is colours.
 
 /// What a painter is drawing with.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub panel: [f32; 4],
-    /// The two bevel edges: lit (top and left) and shaded.
+    /// A panel's hairline edge (and a rule's), and a shadow's dark.
     pub light: [f32; 4],
     pub dark: [f32; 4],
-    /// A slot, and the two edges of the well it sits in.
+    /// A recess (a slot, a groove), and its edge.
     pub well: [f32; 4],
     pub well_dark: [f32; 4],
     pub well_light: [f32; 4],
     pub button: [f32; 4],
     pub button_hover: [f32; 4],
-    /// The floor of a shallow tray: a group of slots stands in one.
-    ///
-    /// Between the panel and a well, and nearer the panel. It exists
-    /// because the screens that are made of slots had no way of saying
-    /// that one run of slots is a different *place* from the run beside
-    /// it -- the pack, the body and the recipes were thirty-nine
-    /// identical holes told apart by a thousandth of a screen of extra
-    /// gap. Widening the gaps was not available: the pack screen is
-    /// 1.995 wide and has to fit a window 2.0 across. Depth was.
+    /// The floor a group of slots stands on: a band a shade under the
+    /// panel, with no line round it, so the pack's body, belongings and
+    /// recipes read as three places without three more frames.
     pub tray: [f32; 4],
     pub disabled: [f32; 4],
     pub field: [f32; 4],
@@ -379,18 +351,13 @@ pub struct Theme {
     /// The outline of a thing that can be pressed, and the same thing
     /// with the pointer on it.
     ///
-    /// **What tells a button from the panel under it, on a flat theme.**
-    /// The textured themes said it with a raised picture and a material
-    /// of its own (terracotta, on `CLAY`); a flat one says it with a line
-    /// at 3:1 against the panel, which is what WCAG 1.4.11 asks of a
-    /// control's boundary and what a thumb finds in daylight. On the
-    /// textured themes these are the lit edge, which is where their
-    /// pictures put the line anyway.
+    /// **What tells a button from the panel under it.** The textured
+    /// skins said it with a raised picture and a material of its own
+    /// (terracotta, on the stone); this says it with a line at 3:1
+    /// against the panel, which is what WCAG 1.4.11 asks of a control's
+    /// boundary and what a thumb finds in daylight.
     pub edge: [f32; 4],
     pub edge_hover: [f32; 4],
-    /// Drawn as flat fills and hairlines rather than out of the skin's
-    /// pictures. See `ui::style`, "Charcoal".
-    pub flat: bool,
 }
 
 impl Theme {
@@ -430,9 +397,10 @@ impl Theme {
     /// window. The only light material, so the only one written in dark
     /// ink -- see [`Theme::is_light`] and `style::ink_on`.
     ///
-    /// Parchment rather than white: a white page in a dark world is the
-    /// glare `STONE`'s note describes, and a page the colour of tanned
-    /// skin is what a stone-age page was. Each surface is a step darker
+    /// Parchment rather than white: a white page in a dark world is a
+    /// glare, and a page the colour of tanned skin is what a stone-age
+    /// page was. Nothing ships on it (`[material]` is charcoal
+    /// everywhere); a sheet may still ask for it. Each surface is a step darker
     /// than the one it is cut into, so a slot still reads as a recess;
     /// every one is measured against the dark inks in
     /// `every_material_carries_its_writing_at_body_contrast`.
@@ -453,127 +421,11 @@ impl Theme {
         ink: [0.022, 0.014, 0.008, 1.0],
         ink_dim: [0.075, 0.055, 0.035, 1.0],
         accent: [0.160, 0.022, 0.004, 1.0],
-        edge: [0.820, 0.730, 0.540, 1.0],
-        edge_hover: [0.820, 0.730, 0.540, 1.0],
-        flat: false,
+        // A dark outline on a light page, for the same 3:1 a charcoal
+        // button's pale one makes on the dark.
+        edge: [0.330, 0.260, 0.160, 1.0],
+        edge_hover: [0.220, 0.170, 0.100, 1.0],
     };
-
-
-
-    /// The world's own screens: a slab of stone with wells cut in it.
-    ///
-    /// **Lit like the rest of the game, which it was not.** The first
-    /// cut of this was near-white, glared against a dark world, and was
-    /// pulled back to two thirds of the way up from black -- and that
-    /// version still made the panel the brightest thing on the screen
-    /// by a wide margin, which is exactly what the change was supposed
-    /// to stop. A chest opened at night lit the room.
-    ///
-    /// What actually went wrong is measurable, and all of it points the
-    /// same way. On the old grey, `accent` -- the one colour on this
-    /// theme that is not grey, and the colour a heading is written in
-    /// -- came to **2.24:1** against the panel and **1.56:1** against a
-    /// slot. The colour whose whole job is to mark a heading was the
-    /// least readable thing on the screen, so nothing read as a
-    /// heading, and the screens had no hierarchy at all: a title, a
-    /// section caption and a hint line were three shades of the same
-    /// near-black. `well` against `panel` was 1.43:1, so a slot barely
-    /// read as a recess either.
-    ///
-    /// The fix is not to make it darker *and keep going*: it is to
-    /// light it the way everything else in this game is lit -- pale ink
-    /// and the same amber -- on stone rather than on the menu's
-    /// blue-black. The two skins stay two skins, which is the point of
-    /// having them; what they now share is the ink, so a player is
-    /// reading one interface in two lights instead of two interfaces.
-    ///
-    /// Every surface here is a luminance chosen backwards from the
-    /// contrast it has to reach, then given a warm cast at that
-    /// luminance -- warm, because grey with a red bias reads as stone
-    /// and grey with a blue bias reads as the menu. See
-    /// `small_text_is_readable_against_everything_it_is_drawn_on`,
-    /// which now holds `accent` to a floor as well; it did not, and
-    /// that omission is the whole reason a 2.24:1 heading colour
-    /// survived this long.
-    pub const STONE: Theme = Theme {
-        panel: [0.144, 0.125, 0.107, 1.0],
-        light: [0.304, 0.264, 0.225, 1.0],
-        dark: [0.051, 0.044, 0.037, 1.0],
-        well: [0.059, 0.051, 0.043, 1.0],
-        well_dark: [0.029, 0.025, 0.022, 1.0],
-        well_light: [0.327, 0.284, 0.241, 1.0],
-        // A button cannot go lighter than this and still carry `ink` at
-        // 4.5:1, so what makes it read as raised is its bevel rather
-        // than its fill -- the same trade `DARK` makes, for the same
-        // reason.
-        button: [0.180, 0.157, 0.133, 1.0],
-        button_hover: [0.276, 0.240, 0.204, 1.0],
-        // Dark enough to read as a recess against the panel and light
-        // enough that the forty wells cut into it still read as the
-        // deeper thing. Its bevel does most of that work, which is why
-        // the colour can sit this close to the panel's own.
-        tray: [0.101, 0.088, 0.075, 1.0],
-        disabled: [0.118, 0.103, 0.087, 1.0],
-        field: [0.056, 0.049, 0.042, 1.0],
-        row: [0.152, 0.132, 0.112, 1.0],
-        row_selected: [0.175, 0.215, 0.150, 1.0],
-        ink: [0.95, 0.94, 0.91, 1.0],
-        ink_dim: [0.72, 0.71, 0.68, 1.0],
-        // The menu's amber, unchanged. One accent for the whole game:
-        // a full stack means the same thing on a chest as it does in
-        // the inventory, and it should not change colour on the way.
-        accent: [1.00, 0.78, 0.28, 1.0],
-        edge: [0.304, 0.264, 0.225, 1.0],
-        edge_hover: [0.304, 0.264, 0.225, 1.0],
-        flat: false,
-    };
-
-    /// The menu's: dark panels over a darkened world, pale text.
-    ///
-    /// The same shapes -- slabs, wells, bevels -- in the other
-    /// direction, so the two skins are one interface in two lights
-    /// rather than two interfaces.
-    pub const DARK: Theme = Theme {
-        panel: [0.105, 0.115, 0.145, 0.96],
-        light: [0.27, 0.29, 0.35, 1.0],
-        dark: [0.04, 0.045, 0.06, 1.0],
-        well: [0.075, 0.082, 0.105, 1.0],
-        well_dark: [0.03, 0.035, 0.045, 1.0],
-        well_light: [0.22, 0.24, 0.30, 1.0],
-        // A shade darker than it was, because the ink above is
-        // already within a hair of white and there was nowhere left to
-        // go on that side: 0.180 put the pair at 4.34:1, just under
-        // what body text asks for. A button is a surface, and a surface
-        // can give way; the writing on it cannot.
-        button: [0.148, 0.162, 0.202, 1.0],
-        button_hover: [0.255, 0.285, 0.355, 1.0],
-        // The menus have no trays -- they are made of rows, not of
-        // slots -- but a skin with a hole in it is a skin that cannot be
-        // switched to, so it is here and it is measured like the rest.
-        tray: [0.088, 0.096, 0.122, 1.0],
-        disabled: [0.115, 0.125, 0.155, 1.0],
-        field: [0.055, 0.062, 0.080, 1.0],
-        // Two per cent darker than it was, and the test is why:
-        // the amber written on a menu row came to 4.44:1, just
-        // under what small text asks for. Nobody would see the
-        // difference in the surface; the point is the writing on
-        // it. Found by holding `accent` to a floor for the first
-        // time -- the stone theme was what prompted that, and it
-        // turned up a second theme sitting just under the line.
-        row: [0.121, 0.135, 0.169, 1.0],
-        row_selected: [0.200, 0.255, 0.220, 1.0],
-        // Lifted a little for the same measurement: against a button
-        // -- the lightest surface in this theme -- the old ink came to
-        // 4.33:1, just under what body text asks for.
-        ink: [0.93, 0.95, 0.98, 1.0],
-        ink_dim: [0.62, 0.66, 0.73, 1.0],
-        accent: [1.00, 0.78, 0.28, 1.0],
-        edge: [0.27, 0.29, 0.35, 1.0],
-        edge_hover: [0.27, 0.29, 0.35, 1.0],
-        flat: false,
-    };
-
-
 
     /// **Charcoal: what the whole interface wears.** A flat warm
     /// near-black, a little see-through over the world, hairline edges,
@@ -616,7 +468,6 @@ impl Theme {
         accent: [0.8070, 0.3663, 0.0423, 1.0],
         edge: [0.1714, 0.1470, 0.1221, 1.0],
         edge_hover: [0.3231, 0.2831, 0.2423, 1.0],
-        flat: true,
     };
 }
 
@@ -630,89 +481,40 @@ impl Theme {
 /// one line rather than a stripe.
 pub const HAIR: f32 = 0.003;
 
-// ---------------------------------------------------------------- skin
+// ---------------------------------------------------------------- marks
 //
-// **The interface is drawn out of pictures now, and the pictures are
-// multipliers rather than colours.**
+// **The interface's pictures are marks now, and only marks.** For two
+// releases every panel, slot, button, tab and groove was a picture --
+// hide with a stitched channel, stone with a zigzag cut and a boss in
+// each corner, boards of fired clay -- sliced nine ways and tiled. The
+// owner's verdict on the last of them was "randomly stuck-on textures"
+// and "neural-slop buttons", and it was right in the way that matters:
+// every word in the game was written on grain. Seventeen pictures and
+// the tool that drew them (`tools/draw_ui_skin.py`) are gone; every
+// surface is a flat fill with a hairline (`Painter::flat_box`).
 //
-// The player's words were that the screens looked like flat rectangles
-// out of code, and they were: a panel was a fill and four bevel quads,
-// a slot was the same five quads upside down. What they are now is
-// `assets/textures/ui/*.png` -- tanned hide with a stitched channel and
-// four rivets, cells with a lip and a floor, boards with a grain and a
-// pressed face -- sampled off the same texture array the world uses,
-// through the same pipeline the hotbar already used for block icons.
-//
-// ## Why the pictures have no colour of their own
-//
-// The shader does `sampled.rgb * tint.rgb`. The tint is the theme's
-// surface colour and the picture is a multiplier about 1.0, so a texel
-// of 1.0 leaves the surface exactly the colour `Theme` says it is.
-// That is what lets **one** skin serve the stone screens and the menu's
-// dark one -- the promise `Theme` already makes, "one interface in two
-// lights". A picture with its own browns in it would have broken that
-// promise the moment the menu opened, and it would also have made every
-// contrast measurement in this file a lie: those are taken against the
-// theme's numbers, and they stay true only while the skin's mean texel
-// is neutral. See `the_skin_shades_a_surface_without_moving_its_mean`.
-//
-// Rejected: two skins, one drawn in stone and one in the menu's blue.
-// Thirty pictures instead of fifteen, and two of everything that has to
-// keep agreeing -- which in this codebase is the failure that always
-// happens.
-//
-// ## Why nothing moved
-//
-// Every one of these draws **inside the rectangle it is given**, the
-// same rectangle the old fill and bevel covered. No hit test changed,
-// because no rectangle changed; rule 7 at the top of this file is kept
-// by construction rather than by a second piece of arithmetic that has
-// to match. See `the_skin_covers_its_rectangle_and_nothing_outside_it`.
+// What is left are pictures *of things*: the stomach, the drop and the
+// heart beside the vitals, and the four pack tabs' marks. They are drawn
+// whole, in their own colours (`Painter::mark`), never as a surface and
+// never under writing.
 
-/// One picture of the interface's own skin.
+/// One of the interface's own pictures.
 ///
 /// The order is the lookup -- a piece's layer is the skin's base plus
 /// its number -- and it is the order of the `ui/` run at the end of
 /// `texture::EXTRA_TEXTURES`. A piece inserted in the middle of either
-/// list draws a button where a slot belongs, with nothing to say so, so
-/// there is a test holding the two lists together.
+/// list draws a heart where a tab's mark belongs, with nothing to say so,
+/// so there is a test holding the two lists together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Piece {
-    Panel,
-    Tray,
-    Well,
-    Slot,
-    SlotHover,
-    SlotSelected,
-    SlotBlocked,
-    Button,
-    ButtonHover,
-    ButtonDown,
-    TabOn,
-    TabOff,
-    Track,
-    Grip,
-    Rule,
-    /// A tab of the pack's rail that is showing: `TabOn` turned a
-    /// quarter, open on the right where the page is. See
-    /// [`Painter::rail_tab`].
-    RailOn,
-    /// ...and one that is not, shut on the right by a dark line.
-    RailOff,
-    /// Hunger's mark: a stomach, sixteen texels, drawn whole
-    /// (`Painter::mark`). Not a surface like the rest of the run -- a
-    /// picture -- and here because the skin is where the interface's own
-    /// pictures live. See `tools/draw_vital_icons.py`.
+    /// Hunger's mark: a stomach. See `tools/draw_vital_icons.py`.
     Stomach,
     /// Thirst's: a drop of water.
     Drop,
-    /// Health's: a heart, drawn by the same tool in the stomach's palette
-    /// turned to blood. On the body page, beside the state of the body --
-    /// the HUD has no health meter to label any more.
+    /// Health's: a heart, on the body page beside the state of the body.
     Heart,
-    /// The pack's four tabs, drawn whole like the three above: the body,
-    /// the bundle of belongings, the rucksack and the path. See
-    /// `inventory_screen::tab_mark`.
+    /// The pack's four tabs: the body, the bundle of belongings, the
+    /// rucksack and the path. See `inventory_screen::tab_mark`.
     TabBody,
     TabBundle,
     TabRucksack,
@@ -720,32 +522,12 @@ pub enum Piece {
 }
 
 impl Piece {
-    /// Every piece, in the order the array holds them.
-    ///
-    /// **Test-only, and it is not an accident.** Nothing in the game
-    /// walks this list: a widget names the one piece it draws. What
-    /// needs the whole run is the check that holds it against
-    /// `texture::EXTRA_TEXTURES`, and the harness that turns a vertex
-    /// list back into pixels without a card (`ui::preview`).
+    /// Every piece, in the order the array holds them. Test-only: a
+    /// widget names the one piece it draws; what needs the whole run is
+    /// the check against `texture::EXTRA_TEXTURES` and the harness that
+    /// turns a vertex list back into pixels without a card.
     #[cfg(test)]
-    pub const ALL: [Piece; 24] = [
-        Piece::Panel,
-        Piece::Tray,
-        Piece::Well,
-        Piece::Slot,
-        Piece::SlotHover,
-        Piece::SlotSelected,
-        Piece::SlotBlocked,
-        Piece::Button,
-        Piece::ButtonHover,
-        Piece::ButtonDown,
-        Piece::TabOn,
-        Piece::TabOff,
-        Piece::Track,
-        Piece::Grip,
-        Piece::Rule,
-        Piece::RailOn,
-        Piece::RailOff,
+    pub const ALL: [Piece; 7] = [
         Piece::Stomach,
         Piece::Drop,
         Piece::Heart,
@@ -756,126 +538,56 @@ impl Piece {
     ];
 
     /// The file it is drawn in, under `assets/textures/`.
-    ///
-    /// The game reaches its pictures by layer; the name is what a check,
-    /// a snapshot need.
     #[cfg(test)]
     pub fn file(self) -> &'static str {
         crate::engine::texture::EXTRA_TEXTURES[crate::engine::texture::EXTRA_UI_SKIN + self as usize]
     }
-
-    /// How many of the picture's 32 texels the frame takes on each side.
-    ///
-    /// Eight for the panel, because that is what a row of stitches needs
-    /// to be stitches rather than a dotted line; six for everything else,
-    /// which is a lip and a bead and no more.
-    fn border_texels(self) -> f32 {
-        match self {
-            Piece::Panel => 8.0,
-            // A cell and its overlays are drawn whole rather than sliced
-            // -- see `Painter::cell` -- so their border is never asked
-            // for. Answering the lip's own depth keeps the number honest
-            // for anything that does slice one.
-            Piece::Slot | Piece::SlotHover | Piece::SlotSelected | Piece::SlotBlocked => 4.0,
-            _ => 6.0,
-        }
-    }
-
-    /// How thick the frame is drawn on the screen.
-    ///
-    /// Separate from [`Piece::border_texels`], which is how much of the
-    /// *picture* the frame is, because the two answer different
-    /// questions: a panel's frame is eight texels because stitching
-    /// needs eight, and it is [`PANEL_BORDER`] wide because that is what
-    /// the screens around it already clear. Everything else is drawn at
-    /// one texel to one font pixel, which is what a lip should be.
-    fn screen_border(self) -> f32 {
-        match self {
-            Piece::Panel => PANEL_BORDER,
-            other => other.border_texels() * SKIN_TEXEL,
-        }
-    }
-
-    /// The side of one repeat of this piece's middle, drawn at
-    /// [`FIELD_TEXEL`]: whatever the frame leaves of the thirty-two
-    /// texels, at two frame texels each. [`FIELD_TILE`] for the panel.
-    fn field_tile(self) -> f32 {
-        (SKIN_RESOLUTION - 2.0 * self.border_texels()) * FIELD_TEXEL
-    }
 }
 
-/// The room inside a cell: the rectangle its picture leaves once the lip
-/// is taken off.
+/// The room inside a cell that a stack's count may stand in: an eighth
+/// of the cell off each side.
 ///
-/// **What everything drawn *in* a slot has to be held to, and what
-/// nothing was.** A cell is drawn stretched (see [`Painter::cell`]), so
-/// its lip is a share of the rectangle rather than a fixed distance:
-/// four of the picture's thirty-two texels each side, whatever size the
-/// cell is drawn at. The screens were insetting by [`BEVEL`] instead --
-/// the thickness of the flat bevel a cell had *before* it was a picture
-/// -- which is a third less than the lip, and so every stack count in
-/// the game was drawn with its last digit sitting on the raised edge of
-/// its own slot. That is the "text climbing onto the strips" the player
-/// reported, in the place it is hardest to miss: a pack full of numbers.
-///
-/// Derived from the picture rather than typed, so a redrawn `slot.png`
-/// with a deeper lip moves the numbers with it.
+/// **What everything drawn *in* a slot is held to.** The eighth was the
+/// lip of the slot picture (four of its thirty-two texels); the picture
+/// is gone and the number is kept, because it is also the air that keeps
+/// a count off the cell's hairline and off the amber ring of the square
+/// in hand (`Painter::cell_ring`), which stands inside that eighth.
 pub fn cell_inner(rect: Rect) -> Rect {
-    let share = Piece::Slot.border_texels() / SKIN_RESOLUTION;
-    let (x, y) = (rect.width().abs() * share, rect.height().abs() * share);
+    const SHARE: f32 = 0.125;
+    let (x, y) = (rect.width().abs() * SHARE, rect.height().abs() * SHARE);
     Rect::new(rect.x0 + x, rect.y0 + y, rect.x1 - x, rect.y1 - y)
 }
 
-/// How big one texel of the skin is on the screen.
-///
-/// What a font pixel was before the font went to sixteen by sixteen
-/// (`PIXEL`): the stitching and the lip were drawn at the letters' own
-/// size then, and they keep that size -- a panel's frame is a fact about
-/// leather and stone, not about type, and three-fifths stitches would
-/// have turned every frame in the game into a dotted line. A screen made
-/// bigger by INTERFACE SIZE still grows both together (the whole vertex
-/// list is multiplied about the middle -- see `scale_about`).
+/// One step of the interface's old pixel grid on the screen -- what a
+/// font pixel was before the font went to sixteen by sixteen. Kept as
+/// the unit the rule's band and a title's air are counted in, so those
+/// two keep the heights every screen was laid out against.
 pub const SKIN_TEXEL: f32 = 0.0052;
 
-/// How much of a panel's edge its frame takes, on the screen.
+/// How far in from a panel's edge its contents stand.
 ///
-/// **Public because it is what a screen has to clear**: a title written
-/// closer than this to a panel's edge is a title printed on the
-/// stitching. The old bevel was [`BEVEL`], four times thinner, which is
-/// why the two pads that were picked against *that* are derived from
-/// this now instead of being numbers somebody typed.
-///
-/// Thirty thousandths, which is `inventory_screen::PANEL_PAD` exactly:
-/// the pack already inset its contents by that much, so the frame ends
-/// on the line the pack's first slot begins at. The picture spends
-/// eight of its thirty-two texels on the frame -- what a row of
-/// stitches needs to be stitches -- and those eight are drawn a shade
-/// under one screen pixel each at 720p, which is the same squeeze a
-/// letter takes at any interface size that is not exactly 1.0.
+/// **Public because it is what a screen has to clear.** It was the width
+/// of the stitched frame; the frame is a hairline now and this is the
+/// panel's padding -- thirty thousandths, `inventory_screen::PANEL_PAD`
+/// exactly, which is the one pad (`[space] pad`) the interface keeps.
 pub const PANEL_BORDER: f32 = 0.030;
 
 /// The size a panel's title is written at.
 ///
 /// Named because two other numbers are derived from it -- the band it
-/// needs ([`title_band()`]) and the room the rule under it may not take --
-/// and a title drawn at a size only [`Painter::panel_header`] knew was
-/// a title whose band had to be re-measured by hand every time it moved.
+/// needs ([`title_band()`]) and the room the rule under it may not take.
 pub fn title_scale() -> f32 {
     size::title()
 }
 
-/// How thick the rule under a title is.
-///
-/// [`Painter::rule`] draws two skin texels either side of the line it is
-/// given, so a rule occupies four of them and a band that did not count
-/// them is a band whose rule is drawn through its own title. That is
-/// exactly what every screen in the game was doing: see [`title_band()`].
+/// How much height the rule under a title is given. The line itself is
+/// a hairline ([`Painter::rule`]); the band it stands in is kept at four
+/// steps so the title above it has the same air on every screen.
 pub const RULE_THICKNESS: f32 = 4.0 * SKIN_TEXEL;
 
-/// Air between the foot of a title and the rule under it.
-///
-/// Two texels -- a stitch. Nothing: the point of it is that the rule is
-/// visibly a separate thing from the word, rather than an underscore.
+/// Air between the foot of a title and the rule under it: two steps,
+/// so the rule is visibly a separate thing from the word rather than an
+/// underscore.
 fn title_air() -> f32 {
     crate::ui::style::style().rhythm.title_air * SKIN_TEXEL
 }
@@ -883,78 +595,21 @@ fn title_air() -> f32 {
 /// The shallowest header band that can hold a title.
 ///
 /// **This is the number that was missing, and every panel in the game
-/// was under it.** A header band runs from the panel's top edge down,
-/// [`Painter::panel_header`] starts it one [`PANEL_BORDER`] in and
-/// scores a rule along its floor, and the title was centred in *the
-/// whole band, rule included* -- so on a band of 0.088 (the pack) the
-/// rule was drawn through the bottom fifth of `ИНВЕНТАРЬ`, and on one of
-/// 0.082 (a chest) through the bottom of `CHEST`. The player's words for
-/// it were "текст inventory не правильно лежит".
-///
-/// Two halves to the fix and this is the second one: `panel_header`
+/// was under it**: the title was centred in the whole band, rule
+/// included, and the rule was drawn through the bottom fifth of
+/// `ИНВЕНТАРЬ` ("текст inventory не правильно лежит"). `panel_header`
 /// centres the title in the room *above* its rule, and a band shallower
-/// than this has no such room to give. Derived rather than typed,
-/// because three of its four terms are numbers that have each moved
-/// once already.
+/// than this has no such room to give.
 pub fn title_band() -> f32 {
     PANEL_BORDER + cell_height(title_scale()) + title_air() + RULE_THICKNESS
 }
-
-/// What a skin quad's tint is multiplied by.
-///
-/// Two and a half. A texel byte cannot go above 1.0, so a plain
-/// multiplier can only ever *darken* a surface -- and a bevel is half
-/// highlight. Lifting the tint on the way in and drawing mid-grey at 1.0
-/// buys the other half: a texel of 2.5 is two and a half times the
-/// theme's colour, a texel of 0.4 is a third of it, and 1.0 is the
-/// colour itself.
-///
-/// Two and a half rather than two, because the bevel this skin replaces
-/// was already brighter than two: `Theme::STONE.light` is 2.11 times
-/// `Theme::STONE.panel`, and a skin that could not reach the edge it was
-/// replacing would have made every panel flatter than the one before it.
-/// `tools/draw_ui_skin.py` encodes against this number, so the two have
-/// to move together.
-pub const SKIN_GAIN: f32 = 2.5;
-
-/// The side of one tile of a panel's field, on the screen.
-///
-/// **The middle of a panel is tiled, not stretched.** A sixteen-texel
-/// field pulled across a screen two units wide is not a texture, it is
-/// four soft blobs; this is a pixel game and that is the one thing it
-/// must not look like. Tiling costs quads -- about a hundred and forty
-/// for the biggest panel in the game, against five for the old flat
-/// fill -- and buys hide that is the same grain wherever it is drawn.
-/// Measured rather than guessed: see
-/// `a_whole_screen_of_skin_stays_inside_one_upload`.
-///
-/// Twice the field's own sixteen texels, so the grain is chunky enough
-/// to read as a material at arm's length and half as many quads as it
-/// would be at one to one.
-///
-/// **What repeats is the thing to watch, not how often.** The tile is
-/// ninety pixels on a 1080p monitor and two hundred on the phone, and the
-/// first field drawn into it had a darker pore two texels across: laid
-/// down a dozen times along the pack it was a row of identical blotches,
-/// which the player called "пятна повторяющиеся" -- spots, repeating. A
-/// repeat is only seen through a feature it repeats, so the field is
-/// grain now and nothing bigger (`tools/draw_ui_skin.py`, `grain`), and
-/// `a_surfaces_grain_has_no_blotch_to_repeat_and_is_not_a_flat_fill`
-/// holds the pictures to it.
-pub const FIELD_TILE: f32 = 16.0 * FIELD_TEXEL;
-
-/// How big one texel of a surface's *field* is drawn: two of the
-/// frame's. One size for every tiled surface, so the hide of the panel
-/// and the floor of a tray beside it are the same grain rather than two
-/// materials that happen to be the same colour.
-pub const FIELD_TEXEL: f32 = 2.0 * SKIN_TEXEL;
 
 /// Where the interface's pictures are in the texture array.
 ///
 /// `None` until the atlas has been built, which is not a fallback
 /// nobody meets: every test in this crate lays screens out without a
-/// graphics card, and the geometry they check is the same either way --
-/// the skin only ever changes what a rectangle is *filled with*.
+/// graphics card, and a mark with no picture falls back to the shape it
+/// had before there were pictures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Skin {
     base: Option<u32>,
@@ -967,27 +622,11 @@ static SKIN_BASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::n
 /// picture can ever be there.
 const NO_SKIN: u32 = UNTEXTURED;
 
-/// Says where the interface's pictures ended up.
-///
-/// Called once, by the texture loader, because that is the only place
-/// that knows: a layer number is whatever the atlas happened to hand
-/// out. **A global rather than a parameter**, and the argument is worth
-/// writing down because the obvious answer is the other one.
-///
-/// Threading it would mean a `Skin` on all fifty-six `Painter`
-/// constructors and on every `build` beneath them -- including the
-/// menu's, which has no texture table in scope at all and would have
-/// had to grow one. Fifty-six places is fifty-six chances to build a
-/// painter with no skin, and a screen drawn with no skin does not fail:
-/// it comes out in the old flat rectangles, next to screens that did
-/// not, which is exactly the "two programs" that rule 5 of this file
-/// exists to stop. One number, published once, cannot be forgotten on
-/// one screen.
-///
-/// The price is a global, and it is paid down the way `PRETEND_TOUCH`
-/// pays it: in a test binary this number is never read at all, and a
-/// test that wants the skin on turns it on for its own thread. See
-/// `skin`, which is two functions for that reason.
+/// Says where the interface's pictures ended up. Called once, by the
+/// texture loader, because that is the only place that knows; a global
+/// rather than a parameter on every painter, because a painter built
+/// without it would draw its marks as the old flat shapes beside screens
+/// that did not.
 pub fn publish_skin(base: u32) {
     SKIN_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1002,16 +641,9 @@ pub fn skin() -> Skin {
 }
 
 /// **In a test binary the skin is whatever the test asked for, and
-/// nothing else** -- the published number is not read here at all.
-///
-/// It is not tidiness. This crate has tests that build a real atlas on
-/// a real device (`atlas_split_repro`, `model_light_repro`), and the
-/// loader publishes the skin as part of doing that. Read the global
-/// here and one of those tests would turn the skin on for every other
-/// test sharing the process, so whether a menu's golden fingerprint
-/// matched would depend on the order the tests happened to run in --
-/// which is exactly the failure `while_recording_text` refuses a global
-/// for, arriving by the back door.
+/// nothing else** -- tests that build a real atlas publish the skin, and
+/// reading the global here would make one test's pictures depend on the
+/// order the others ran in.
 #[cfg(test)]
 pub fn skin() -> Skin {
     match TEST_SKIN.with(|cell| cell.get()) {
@@ -1025,22 +657,13 @@ thread_local! {
     static TEST_SKIN: std::cell::Cell<u32> = const { std::cell::Cell::new(NO_SKIN) };
 }
 
-/// Draws the rest of *this thread* with the skin's pictures at `base`.
-///
-/// For the snapshot tools, whose whole body is one screen after another
-/// and which would otherwise be one closure four hundred lines long.
-/// It needs no restoring: `cargo test` gives every test its own thread,
-/// so the setting dies with the test that made it.
+/// Draws the rest of *this thread* with the pictures at `base`.
 #[cfg(test)]
 pub fn use_skin(base: u32) {
     TEST_SKIN.with(|cell| cell.set(base));
 }
 
-/// Runs `body` with the skin's pictures at `base`.
-///
-/// A thread-local and not a store into the global, for the reason
-/// `while_recording_text` gives: `cargo test` runs several tests at
-/// once and a global would have one test drawing another test's screen.
+/// Runs `body` with the pictures at `base`.
 #[cfg(test)]
 pub fn with_skin<T>(base: u32, body: impl FnOnce() -> T) -> T {
     struct Restore(u32);
@@ -1056,8 +679,7 @@ pub fn with_skin<T>(base: u32, body: impl FnOnce() -> T) -> T {
 }
 
 impl Skin {
-    /// Nothing drawn out of pictures: the flat fills and bevels this
-    /// interface was made of before there was a skin.
+    /// No pictures: the marks fall back to their flat shapes.
     pub const NONE: Skin = Skin { base: None };
 
     /// The pictures starting at `base`.
@@ -1070,56 +692,13 @@ impl Skin {
         self.base.map(|base| base + piece as u32)
     }
 
-    /// Which piece a layer is, if it is one of ours.
-    ///
-    /// For the harnesses that turn a vertex list back into pixels
-    /// without a graphics card -- `ui::snapshot` and `dump_to_png` --
-    /// which would otherwise draw every panel as the grey plate they
-    /// stand a block icon in -- and for `ui::preview`.
+    /// Which piece a layer is, if it is one of ours -- for the harnesses
+    /// that turn a vertex list back into pixels without a graphics card.
     #[cfg(test)]
     pub fn piece_of(self, layer: u32) -> Option<Piece> {
         let base = self.base?;
         let index = layer.checked_sub(base)? as usize;
         Piece::ALL.get(index).copied()
-    }
-}
-
-/// How many texels square one picture of the skin is.
-///
-/// The pack's own resolution (`blocks.toml`), because these live in the
-/// same array as the blocks and every layer in an array is one size.
-const SKIN_RESOLUTION: f32 = 32.0;
-
-/// A surface colour as a skin quad carries it. See [`SKIN_GAIN`].
-fn skin_tint(colour: [f32; 4]) -> [f32; 4] {
-    [
-        colour[0] * SKIN_GAIN,
-        colour[1] * SKIN_GAIN,
-        colour[2] * SKIN_GAIN,
-        colour[3],
-    ]
-}
-
-/// Cuts a run into tiles, or leaves it whole.
-///
-/// The last tile is short and its picture is cut short with it, so the
-/// run ends exactly where it was asked to -- a tiled edge that rounded
-/// up to a whole tile would hang a texel or two past the rectangle,
-/// which is the one thing nothing in this file is allowed to do.
-fn spans(from: f32, to: f32, u_from: f32, u_to: f32, tile: Option<f32>) -> Vec<(f32, f32, f32, f32)> {
-    let span = to - from;
-    match tile {
-        Some(tile) if tile > 0.0 && span > tile => {
-            let count = (span / tile).ceil() as usize;
-            (0..count)
-                .map(|index| {
-                    let start = from + index as f32 * tile;
-                    let end = (start + tile).min(to);
-                    (start, end, u_from, u_from + (end - start) / tile * (u_to - u_from))
-                })
-                .collect()
-        }
-        _ => vec![(from, to, u_from, u_to)],
     }
 }
 
@@ -1430,22 +1009,13 @@ pub fn dump_to_png(vertices: &[HotbarVertex], width: u32, height: u32, path: &st
             y1 = y1.max(y);
         }
         let colour = quad[0].tint;
-        // A piece of the skin comes out as the surface colour it stands
-        // for, with the gain taken back off. This dump is for reading
-        // layouts in a terminal -- `ui::snapshot` is the harness that
-        // draws the pictures themselves -- and a panel drawn here as a
-        // block icon's grey plate would hide the very thing a layout
-        // dump is taken to check.
+        // A mark (a heart, a tab's picture) comes out as a block of its
+        // tint: this dump is for reading layouts in a terminal, and
+        // `ui::snapshot` is the harness that draws the pictures.
         if skin.piece_of(quad[0].tex_layer).is_some() {
-            let flat = [
-                colour[0] / SKIN_GAIN,
-                colour[1] / SKIN_GAIN,
-                colour[2] / SKIN_GAIN,
-                colour[3],
-            ];
             for y in y0..y1 {
                 for x in x0..x1 {
-                    blend(x, y, flat);
+                    blend(x, y, colour);
                 }
             }
             continue;
@@ -2737,8 +2307,7 @@ impl Painter {
     /// One of the interface's marks (`Piece::Stomach`, `Piece::Drop`),
     /// whole, over `rect`, in its own colours.
     ///
-    /// Untinted, unlike every surface of the skin: a surface is a grey
-    /// picture the theme colours (`skin_tint`), and a mark is a drawing
+    /// Untinted: a mark is a drawing
     /// whose colours are the drawing -- a pink stomach multiplied by the
     /// leather's brown would be a brown stomach. Answers whether it drew,
     /// so a painter with no skin (every test, `Skin::NONE`) can fall back
@@ -2759,141 +2328,15 @@ impl Painter {
         true
     }
 
-    /// A whole picture stretched over a rectangle.
-    ///
-    /// What a cell is drawn with: a slot is always about square and
-    /// always about one size, so slicing it would be five times the
-    /// quads for a difference nobody can see at eighty thousandths of a
-    /// screen.
-    ///
-    /// Answers whether it drew anything, so a caller can fall back to
-    /// the flat fill this interface had before it had pictures.
-    #[must_use]
-    pub fn stretched(&mut self, rect: Rect, piece: Piece, colour: [f32; 4]) -> bool {
-        // A flat theme has no surface pictures: the caller's flat fill
-        // is the drawing, not a fallback. Marks (`mark`) still draw.
-        if self.theme.flat {
-            return false;
-        }
-        let Some(layer) = self.skin.layer(piece) else {
-            return false;
-        };
-        self.picture(rect, layer, (0.0, 0.0, 1.0, 1.0), skin_tint(colour));
-        true
-    }
-
-    /// A picture in nine pieces: four corners at a fixed size, four
-    /// edges run along their sides, and a field in the middle.
-    ///
-    /// **The frame never eats more than a quarter of the rectangle.** A
-    /// settings row is a third the height of the border it would like,
-    /// and a widget whose frame meets in the middle is not a framed
-    /// thing, it is a lip drawn twice with a scar down it. A quarter
-    /// also leaves half the widget as field, which is what makes a
-    /// short row still read as a row rather than as a bead.
-    ///
-    /// `tile` is the side of one repeat of the middle and of the edges.
-    /// `None` stretches them, which is right for a board or a cell-sized
-    /// hollow and wrong for a panel -- see [`FIELD_TILE`].
-    #[must_use]
-    pub fn nine(&mut self, rect: Rect, piece: Piece, colour: [f32; 4], tile: Option<f32>) -> bool {
-        self.nine_framed(rect, piece, colour, tile, piece.screen_border())
-    }
-
-    /// `nine` with the frame drawn `frame` thick on the screen rather than
-    /// the piece's own width.
-    ///
-    /// **For a board whose contents stand closer to its edge than a
-    /// panel's frame is wide** -- the belt and the gauges' panel, which
-    /// keep their slots and meters a pad of 0.014 and 0.016 from the edge
-    /// so the HUD stays low. Drawn at the panel's 0.030 the zigzag and the
-    /// corner bosses ran under the first slot and the meters' marks, and
-    /// the HUD read as things laid over a frame rather than set in one.
-    /// The frame squeezed to the pad is the same picture, smaller.
-    #[must_use]
-    pub fn nine_framed(&mut self, rect: Rect, piece: Piece, colour: [f32; 4], tile: Option<f32>, frame: f32) -> bool {
-        if self.theme.flat {
-            return false;
-        }
-        let Some(layer) = self.skin.layer(piece) else {
-            return false;
-        };
-        let inset = piece.border_texels() / SKIN_RESOLUTION;
-        let border = frame
-            .min(rect.width() * 0.25)
-            .min(rect.height() * 0.25)
-            .max(0.0);
-        let tint = skin_tint(colour);
-        let xs = [rect.x0, rect.x0 + border, rect.x1 - border, rect.x1];
-        let ys = [rect.y0, rect.y0 + border, rect.y1 - border, rect.y1];
-        let us = [0.0, inset, 1.0 - inset, 1.0];
-        // v is measured down the picture while y is measured up the
-        // screen, so the bottom of the rectangle takes the bottom of the
-        // picture, which is v = 1.
-        let vs = [1.0, 1.0 - inset, inset, 0.0];
-        for column in 0..3 {
-            let across = spans(
-                xs[column],
-                xs[column + 1],
-                us[column],
-                us[column + 1],
-                if column == 1 { tile } else { None },
-            );
-            for row in 0..3 {
-                let down = spans(
-                    ys[row],
-                    ys[row + 1],
-                    vs[row],
-                    vs[row + 1],
-                    if row == 1 { tile } else { None },
-                );
-                for &(x0, x1, u0, u1) in &across {
-                    for &(y0, y1, v1, v0) in &down {
-                        if x1 <= x0 || y1 <= y0 {
-                            continue;
-                        }
-                        self.picture(Rect::new(x0, y0, x1, y1), layer, (u0, v0, u1, v1), tint);
-                    }
-                }
-            }
-        }
-        true
-    }
-
-    /// A hairline divider across a panel: a groove with a lit line under
-    /// it, which is what an edge with a thickness looks like.
-    ///
-    /// **Only four rows of the picture are drawn.** Every layer in the
-    /// array is thirty-two texels square, and a divider is four of them
-    /// tall; sampling the whole layer would squeeze thirty-two rows into
-    /// four and leave half a texel of line. The other rows are empty, so
-    /// they are simply not asked for.
-    ///
-    /// Nothing in the picture varies along x, so stretching it sideways
-    /// across a panel cannot smear anything -- which is why this is one
-    /// quad rather than a nine-slice.
-    pub fn rule(&mut self, x0: f32, x1: f32, y: f32, colour: [f32; 4]) {
+    /// A hairline divider across a panel, in the panel's own edge colour
+    /// whatever the caller asked for: a divider is the quietest line on
+    /// the screen. It was a groove four skin texels deep -- the loudest
+    /// line on every stone panel, drawn under every title.
+    pub fn rule(&mut self, x0: f32, x1: f32, y: f32, _colour: [f32; 4]) {
         let half = RULE_THICKNESS / 2.0;
-        let rect = Rect::new(x0, y - half, x1, y + half);
         #[cfg(test)]
-        record_furniture(rect, Furniture::Rule);
-        if self.theme.flat {
-            // One hairline in the panel's own edge colour, whatever the
-            // caller asked for: a divider is the quietest line on the
-            // screen, and the dark groove the stone cut was the loudest.
-            self.quad(Rect::new(x0, y - HAIR / 2.0, x1, y + HAIR / 2.0), self.theme.light);
-            return;
-        }
-        match self.skin.layer(Piece::Rule) {
-            Some(layer) => {
-                let (top, bottom) = (14.0 / SKIN_RESOLUTION, 18.0 / SKIN_RESOLUTION);
-                self.picture(rect, layer, (0.0, top, 1.0, bottom), skin_tint(colour));
-            }
-            None => self.quad(
-                Rect::new(x0, y - SKIN_TEXEL * 0.5, x1, y + SKIN_TEXEL * 0.5),
-                colour,
-            ),
-        }
+        record_furniture(Rect::new(x0, y - half, x1, y + half), Furniture::Rule);
+        self.quad(Rect::new(x0, y - HAIR / 2.0, x1, y + HAIR / 2.0), self.theme.light);
     }
 
     /// A hollow rectangle: four thin quads rather than a filled one
@@ -3108,61 +2551,19 @@ impl Painter {
         }
     }
 
-    /// A raised slab of stone: the fill, then a bevel.
-    ///
-    /// **Four quads and two colours.** Light along the top and the left,
-    /// dark along the bottom and the right -- which is what a surface
-    /// standing proud of its background looks like, at any size, without
-    /// a gradient or a shadow or a blur. The corners are mitred the lazy
-    /// way (the light edges own them), because at three pixels nobody
-    /// has ever noticed and the alternative is eight quads.
-    ///
-    /// **It is a picture now**, and the four quads below are what is
-    /// drawn where there is none: the hide, its stitched channel and its
-    /// four rivets say "a made thing" in a way two colours cannot, and
-    /// they say it at every size because the frame is sliced rather than
-    /// stretched. See the skin block at the top of this file.
+    /// A panel's face: a flat fill with the panel's edge a hairline
+    /// inside it. See `ui::style`, "Charcoal", for the stone, hide and
+    /// clay this replaced.
     pub fn slab(&mut self, rect: Rect, face: [f32; 4]) {
-        if self.theme.flat {
-            self.flat_box(rect, face, self.theme.light);
-            return;
-        }
-        if self.nine(rect, Piece::Panel, face, Some(FIELD_TILE)) {
-            return;
-        }
-        self.bevelled(rect, face, true);
+        self.flat_box(rect, face, self.theme.light);
     }
 
-    /// The fill and the bevel a surface is drawn as where there is no
-    /// skin: light along the top and the left of a raised thing, the
-    /// other way round for a hollow.
-    ///
-    /// Kept whole rather than deleted, and it is not sentiment. Every
-    /// test in this crate lays these screens out without a graphics
-    /// card, so this is what all of them draw -- and it is the picture
-    /// the skin has to agree with, because the geometry is the same
-    /// either way.
+    /// A surface with no picture: a fill and a hairline. A raised thing is
+    /// outlined in the panel's edge, a hollow in the recess's darker one --
+    /// depth by value, not by a lit side and a shaded side.
     fn bevelled(&mut self, rect: Rect, face: [f32; 4], raised: bool) {
-        if self.theme.flat {
-            // No bevel: a fill and a hairline. A raised thing is outlined
-            // in the panel's edge, a hollow in the recess's darker one --
-            // depth by value, not by a lit side and a shaded side.
-            let edge = if raised { self.theme.light } else { self.theme.well_light };
-            self.flat_box(rect, face, edge);
-            return;
-        }
-        let (light, dark) = if raised {
-            (self.theme.light, self.theme.dark)
-        } else {
-            (self.theme.well_light, self.theme.well_dark)
-        };
-        let (top, bottom) = if raised { (light, dark) } else { (dark, light) };
-        let t = BEVEL;
-        self.quad(rect, face);
-        self.quad(Rect::new(rect.x0, rect.y1 - t, rect.x1, rect.y1), top);
-        self.quad(Rect::new(rect.x0, rect.y0, rect.x0 + t, rect.y1), top);
-        self.quad(Rect::new(rect.x0 + t, rect.y0, rect.x1, rect.y0 + t), bottom);
-        self.quad(Rect::new(rect.x1 - t, rect.y0 + t, rect.x1, rect.y1 - t), bottom);
+        let edge = if raised { self.theme.light } else { self.theme.well_light };
+        self.flat_box(rect, face, edge);
     }
 
     /// A flat fill with a hairline drawn *inside* its edge.
@@ -3192,106 +2593,45 @@ impl Painter {
         self.border(rect, HAIR * 2.0, self.theme.accent);
     }
 
-    /// A well cut *into* the stone: the same bevel, upside down.
+    /// A hollow cut into the panel: a slot's floor, a field, a groove.
     ///
-    /// Dark along the top and the left, light along the bottom and the
-    /// right. It is the only difference between a thing standing up and
-    /// a hole going in, and it is what makes a grid of these read as
-    /// somewhere to put things.
-    ///
-    /// **A picture too**, and which one depends on how deep the hollow
-    /// is meant to be: the tray a group of slots stands in is the same
-    /// shape with a gentler lip, and it is one row in this match rather
-    /// than a second widget, because the difference between a tray and a
-    /// well has to stay one difference. Anything else falls back to the
-    /// bevel below.
+    /// A group's floor (`tray`) and a list's row are bands rather than
+    /// holes: a fill and no line, so a screen of forty rows is not forty
+    /// rectangles drawn round forty labels.
     pub fn well(&mut self, rect: Rect, face: [f32; 4]) {
-        if self.theme.flat && (face == self.theme.tray || face == self.theme.row || face == self.theme.row_selected) {
-            // A group's floor and a list's row are bands, not holes: a
-            // fill and no line, so a screen of forty rows is not forty
-            // rectangles drawn round forty labels.
+        if face == self.theme.tray || face == self.theme.row || face == self.theme.row_selected {
             self.quad(rect, face);
-            return;
-        }
-        let piece = if face == self.theme.tray { Piece::Tray } else { Piece::Well };
-        // **Tiled at the panel's grain, not stretched.** It was
-        // stretched, which is right for the scroll groove and a settings
-        // row and was wrong for the trays: the pack's is a unit and a
-        // half across, and its twenty-texel floor pulled over that is a
-        // texel the size of a slot -- soft blobs, beside a panel whose
-        // grain is two font pixels. `spans` leaves a run shorter than a
-        // tile whole, so a small well is drawn exactly as before.
-        if self.nine(rect, piece, face, Some(piece.field_tile())) {
             return;
         }
         self.bevelled(rect, face, false);
     }
 
-    /// One cell of a grid: the picture of a slot, whole.
-    ///
-    /// **This is the thing the player asked for by name** -- "make the
-    /// whole inventory a texture, with slots and the rest" -- and it is
-    /// one quad, not five: `ui/slot.png` carries the seam, the lip, the
-    /// floor and its vignette, so a wall of forty of them costs *less*
-    /// than the forty bevelled wells it replaces.
-    ///
-    /// Drawn stretched rather than sliced because a cell is always about
-    /// square and always about one size. `well` is what a hollow that
-    /// can be any shape goes through.
+    /// One square of a grid: a recess with a hairline edge, all of it
+    /// inside the rectangle the screen hit-tests.
     pub fn cell(&mut self, rect: Rect, face: [f32; 4]) {
-        if !self.cell_picture(rect, face) {
-            self.bevelled(rect, face, false);
-        }
-    }
-
-    /// The picture alone, answering whether it drew one.
-    ///
-    /// For the belt, which has a fallback of its own -- a gradient,
-    /// older than the skin and older than `bevelled` -- and which still
-    /// has to be *counted* as a cell either way, because the test that
-    /// keeps a stack count off the lip of its slot reads the cells a
-    /// painter put down. See `Furniture`.
-    #[must_use]
-    pub fn cell_picture(&mut self, rect: Rect, face: [f32; 4]) -> bool {
         #[cfg(test)]
         record_furniture(rect, Furniture::Cell);
-        self.stretched(rect, Piece::Slot, face)
+        self.bevelled(rect, face, false);
     }
 
-    /// The groove a meter runs in.
-    ///
-    /// The HUD's seven strips each drew their own flat rectangle, so the
-    /// gauges over the belt were the one part of the interface with no
-    /// depth in it at all -- a row of coloured bars on a row of black
-    /// ones, over a belt that now has a frame round it. This is the
-    /// skin's scrollbar groove at whatever height the strip is; `nine`
-    /// squeezes the lip into half the strip when the strip is thinner
-    /// than the lip, which is what a groove a few pixels tall should do.
-    ///
-    /// The rectangle is the caller's, unchanged, and the fill, the
-    /// hairline and the mark are still drawn over it by the caller --
-    /// this replaces the floor and nothing else.
+    /// The groove a meter runs in: a recess, flat. The fill, the hairline
+    /// and the mark are drawn over it by the caller.
     pub fn track(&mut self, rect: Rect, colour: [f32; 4]) {
         #[cfg(test)]
         record_furniture(rect, Furniture::Track);
-        if !self.nine(rect, Piece::Track, colour, None) {
-            self.quad(rect, colour);
-        }
+        self.quad(rect, colour);
     }
 
-    /// What is laid over a cell to say something about it: the pointer
-    /// is on it, it is the one picked up from, nothing may go in it.
+    /// A ring drawn just inside a cell: the square in hand, the one picked
+    /// up from, an ingredient the recipe under the pointer wants.
     ///
-    /// **An overlay with its own alpha, not a second cell.** A second
-    /// opaque picture would have to agree with the first about where
-    /// the lip is, and two pictures that have to agree are two pictures
-    /// that stop agreeing the first time one of them is redrawn.
-    ///
-    /// Answers whether it drew, so a caller keeps its flat wash where
-    /// there is no skin.
-    #[must_use]
-    pub fn cell_mark(&mut self, rect: Rect, piece: Piece, colour: [f32; 4]) -> bool {
-        self.stretched(rect, piece, colour)
+    /// **A ring, not a wash.** A wash over the cell sits over the thing in
+    /// it; a ring two hairlines thick says "this one" round its edge and
+    /// leaves the picture and its count alone -- the way Valheim marks the
+    /// selected square, in its one warm colour.
+    pub fn cell_ring(&mut self, rect: Rect, colour: [f32; 4]) {
+        let t = (HAIR * 2.0).min(rect.width() / 4.0).min(rect.height() / 4.0);
+        self.border(Rect::new(rect.x0 + t, rect.y0 + t, rect.x1 - t, rect.y1 - t), t, colour);
     }
 
     /// A panel with something under it and light on it.
@@ -3396,28 +2736,6 @@ impl Painter {
             self.rule(band.x0, band.x1, rule_y, self.theme.dark);
             return band.y0;
         };
-        // **The title on a plaque cut into the stone**: a shallow tray as
-        // long as the word, from the frame to the rule. A title printed
-        // straight on the panel was the same grey ground as the captions
-        // under it, told apart only by size and amber; the plaque makes it
-        // the panel's name rather than its first line, the way a cut
-        // cartouche names a door. Sunk, not raised, because a raised tile
-        // on this skin is a button (`ui::style`, "stone and clay") and a
-        // title must never look pressable. Kept inside the words' own room,
-        // so nothing beside the title on the band -- the pack's MAP and
-        // RECIPES -- has to move for it.
-        let plaque = Rect::new(
-            band.x0,
-            words.y0.max(at.y0 - cap * 0.6),
-            (at.x0 + ink_width(title, scale) + (at.x0 - band.x0) + 0.006).min(band.x1),
-            words.y1.min(at.y1 + cap * 0.6),
-        );
-        // No plaque on a flat theme: size and the amber already make the
-        // title the panel's name, and a dark box behind one word was the
-        // fourth depth `Theme::CHARCOAL` does without.
-        if !self.theme.flat && plaque.height() > 0.0 && plaque.width() > 0.0 {
-            self.well(plaque, self.theme.tray);
-        }
         self.text(
             title,
             at.x0,
@@ -3584,11 +2902,10 @@ impl Painter {
     /// with a smudge on it. Pale-on-dark keeps the letters as heavy as
     /// every other word on the screen.
     ///
-    /// A textured theme has no such button and draws an ordinary one, and
-    /// so does a disabled primary -- an amber button that cannot be
-    /// pressed is the loudest lie on the screen.
+    /// A disabled primary draws an ordinary disabled button -- an amber
+    /// button that cannot be pressed is the loudest lie on the screen.
     pub fn primary(&mut self, rect: Rect, text: &str, press: Press, enabled: bool) {
-        if !self.theme.flat || !enabled {
+        if !enabled {
             self.pressable(rect, text, press, enabled);
             return;
         }
@@ -3643,51 +2960,23 @@ impl Painter {
         self.label_in(rect, text, scale, colour);
     }
 
-    /// A button's board alone, for a caller that letters it itself: the
-    /// same picture every button in the game stands on, at the same grain.
+    /// A button's face alone, for a caller that letters it itself.
     ///
-    /// **Split out of `pressable` for the chest's three verbs**, which drew
-    /// their boards as `slab` -- the *panel's* picture, eight texels of
-    /// stitched hide and rivets squeezed into a strip a twentieth of the
-    /// screen tall and its field tiled at the panel's grain -- so they
-    /// looked like a crushed scrap of the panel next to the pack's buttons
-    /// («текстура сжата и маленькая»). They letter themselves (see there),
-    /// which is why the board comes without a label.
+    /// Five states a player can tell apart without reading the label: an
+    /// outline at rest, a lighter face and a lighter outline under the
+    /// pointer, a darker face ringed in the accent while held (the finger
+    /// is over the label, so the ring is what shows the tap landed), and a
+    /// dark face with the panel's own faint edge when it cannot be pressed.
     pub fn board(&mut self, rect: Rect, press: Press, enabled: bool) {
         #[cfg(test)]
         record_furniture(rect, Furniture::Button);
-        if self.theme.flat {
-            // Five states a player can tell apart without reading the
-            // label: an outline at rest, a lighter face and a lighter
-            // outline under the pointer, a darker face ringed in the
-            // accent while held (the finger is over the label, so the
-            // ring is what shows the tap landed), and a dark face with
-            // the panel's own faint edge when it cannot be pressed.
-            let (fill, edge) = match (enabled, press) {
-                (false, _) => (self.theme.disabled, self.theme.light),
-                (true, Press::Held) => (self.theme.disabled, self.theme.accent),
-                (true, Press::Hovered) => (self.theme.button_hover, self.theme.edge_hover),
-                (true, Press::Idle) => (self.theme.button, self.theme.edge),
-            };
-            self.flat_box(rect, fill, edge);
-            return;
-        }
-        let face = if !enabled {
-            self.theme.disabled
-        } else if press == Press::Hovered {
-            self.theme.button_hover
-        } else {
-            self.theme.button
+        let (fill, edge) = match (enabled, press) {
+            (false, _) => (self.theme.disabled, self.theme.light),
+            (true, Press::Held) => (self.theme.disabled, self.theme.accent),
+            (true, Press::Hovered) => (self.theme.button_hover, self.theme.edge_hover),
+            (true, Press::Idle) => (self.theme.button, self.theme.edge),
         };
-        let piece = match (enabled, press) {
-            (false, _) => Piece::Button,
-            (true, Press::Held) => Piece::ButtonDown,
-            (true, Press::Hovered) => Piece::ButtonHover,
-            (true, Press::Idle) => Piece::Button,
-        };
-        if !self.nine(rect, piece, face, None) {
-            self.bevelled(rect, face, press != Press::Held);
-        }
+        self.flat_box(rect, fill, edge);
     }
 
     /// The same, for a caller that knows the button is being held down.
@@ -3714,146 +3003,46 @@ impl Painter {
         self.label_in(rect, text, scale, colour);
     }
 
-    /// One tab of a strip: the page showing stands forward and is
-    /// lettered in the accent, the others sit back.
-    ///
-    /// **One function for every strip, and the lettering is the button's.**
-    /// The pack screen and a body's two pages each drew their own showing
-    /// tab, with `fitted_scale(text, 0.80, ...)` and a top worked out from
-    /// the whole cell -- while the tabs beside it were lettered by
-    /// `button_label_scale` and centred on the cap height. So the word on
-    /// the page you were on was a different size from its neighbours
-    /// (smaller on a phone, where the buttons grow with the finger floor;
-    /// larger on a desktop) and sat a pixel or two low: the one tab that is
-    /// supposed to look *chosen* looked like it came from another screen.
-    /// Only the face and the colour may differ between the two states.
+    /// One tab of a strip. The page showing: the amber's brown behind it,
+    /// a bar of the amber along its foot where it meets the page, and its
+    /// word in the amber -- chosen is said three ways, so it reads in grey
+    /// for a player who cannot tell amber from brown. The rest are
+    /// buttons, because they are, lettered exactly as buttons are: the
+    /// word on the page you are on must not be a different size from its
+    /// neighbours.
     pub fn tab(&mut self, rect: Rect, text: &str, showing: bool, hovered: bool, enabled: bool) {
-        if self.theme.flat {
-            // The page showing: the amber's brown behind it, a bar of the
-            // amber along its foot where it meets the page, and its word
-            // in the amber -- chosen is said three ways, so it reads in
-            // grey for a player who cannot tell amber from brown. The
-            // rest are buttons, because they are.
-            let scale = button_label_scale(rect, text, self.content);
-            if showing {
-                #[cfg(test)]
-                record_furniture(rect, Furniture::Button);
-                self.quad(rect, self.theme.row_selected);
-                self.quad(Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + HAIR * 2.0), self.theme.accent);
-                self.label_in(rect, text, scale, self.theme.accent);
-            } else {
-                self.board(rect, if hovered { Press::Hovered } else { Press::Idle }, enabled);
-                let colour = if enabled { self.theme.ink } else { self.theme.ink_dim };
-                self.label_in(rect, text, scale, colour);
-            }
-            return;
-        }
+        let scale = button_label_scale(rect, text, self.content);
         if showing {
-            // **The page you are on is a tab standing forward**, which
-            // is what `ui/tab_on.png` draws: lit all round and open at
-            // the bottom, so it reads as joined to the panel under it
-            // rather than as a hole in the strip. It was a *well* --
-            // the chosen tab was drawn as the one cut into the stone --
-            // which is the opposite of what a tab strip means and was
-            // only ever legible because of the accent on it.
-            //
-            // **The panel's own colour, not the tray's.** A chosen tab
-            // is a piece of the panel pulled forward, so it wears what
-            // the panel wears. The flat fallback keeps the tray it has
-            // always been: it has no picture to say "forward" with, so
-            // its colour is the only thing it can say it with, and
-            // every test in this crate is drawn against that colour.
-            if !self.nine(rect, Piece::TabOn, self.theme.panel, None) {
-                self.bevelled(rect, self.theme.tray, false);
-            }
-            let scale = button_label_scale(rect, text, self.content);
+            #[cfg(test)]
+            record_furniture(rect, Furniture::Button);
+            self.quad(rect, self.theme.row_selected);
+            self.quad(Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + HAIR * 2.0), self.theme.accent);
             self.label_in(rect, text, scale, self.theme.accent);
         } else {
-            // **The same shape whether or not the pointer is on it.**
-            // The hover lightens the face, exactly as a button's does;
-            // a tab that changed *shape* under the pointer would be a
-            // strip whose pieces stop being the same kind of thing the
-            // moment the mouse moves across it.
-            let face = if !enabled {
-                self.theme.disabled
-            } else if hovered {
-                self.theme.button_hover
-            } else {
-                self.theme.button
-            };
-            if !self.nine(rect, Piece::TabOff, face, None) {
-                self.bevelled(rect, face, true);
-            }
+            self.board(rect, if hovered { Press::Hovered } else { Press::Idle }, enabled);
             let colour = if enabled { self.theme.ink } else { self.theme.ink_dim };
-            let scale = button_label_scale(rect, text, self.content);
             self.label_in(rect, text, scale, colour);
         }
     }
 
     /// One tab of a rail down the left of a panel: [`Painter::tab`]'s
-    /// faces and colours, turned a quarter.
-    ///
-    /// **The face only; the caller letters it**, and answers the ink to
-    /// letter it in. A rail tab carries a picture over a word that may
-    /// be two or three lines, laid out by the one screen that has a rail
-    /// (`inventory_screen::rail_label`), and `label_in` is one line
-    /// centred in a box -- there is no shape of it that is both.
-    ///
-    /// The showing tab is lit and open on its right, where the page is
-    /// (`ui/rail_on.png`); the rest sit back behind a dark line. The flat
-    /// fallback is `tab`'s: a tray for the showing one, a raised board
-    /// for the others.
+    /// faces turned a quarter, the amber bar down the edge that meets the
+    /// page. **The face only; the caller letters it** (a picture over a
+    /// word that may be two or three lines -- `inventory_screen::rail_label`),
+    /// and answers the ink to letter it in.
     pub fn rail_tab(&mut self, rect: Rect, showing: bool, hovered: bool, enabled: bool) -> [f32; 4] {
-        if self.theme.flat {
-            // `tab`'s three ways of saying "chosen", turned a quarter:
-            // the bar runs down the edge that meets the page.
-            if showing {
-                self.quad(rect, self.theme.row_selected);
-                self.quad(Rect::new(rect.x1 - HAIR * 2.0, rect.y0, rect.x1, rect.y1), self.theme.accent);
-                return self.theme.accent;
-            }
-            let (fill, edge) = match (enabled, hovered) {
-                (false, _) => (self.theme.disabled, self.theme.light),
-                (true, true) => (self.theme.button_hover, self.theme.edge_hover),
-                (true, false) => (self.theme.button, self.theme.edge),
-            };
-            self.flat_box(rect, fill, edge);
-            return if enabled { self.theme.ink } else { self.theme.ink_dim };
-        }
         if showing {
-            if !self.nine(rect, Piece::RailOn, self.theme.panel, None) {
-                self.bevelled(rect, self.theme.tray, false);
-            }
-            // **A bar of the accent down its inner edge**, because lit
-            // against sitting back was not enough on its own: the first
-            // picture of the rail had `ПОЖИТКИ` chosen and it took a
-            // second look to see which. A mark down the edge of the
-            // chosen item is what a column of places says "here" with in
-            // every program that has one; the word in the same accent
-            // ties the two together. **On the lit lip, not inside it**:
-            // the first cut stood the bar just inside the lip and
-            // `RUCKSACK`, which is the whole width of its tab, was
-            // written through it. The lip is the one strip of a tab no
-            // word is allowed on, so a mark there cannot meet one.
-            let lip = 3.0 * SKIN_TEXEL;
-            self.quad(
-                Rect::new(rect.x0 + SKIN_TEXEL, rect.y0 + lip, rect.x0 + lip, rect.y1 - lip),
-                self.theme.accent,
-            );
-            self.theme.accent
-        } else {
-            let face = if !enabled {
-                self.theme.disabled
-            } else if hovered {
-                self.theme.button_hover
-            } else {
-                self.theme.button
-            };
-            if !self.nine(rect, Piece::RailOff, face, None) {
-                self.bevelled(rect, face, true);
-            }
-            if enabled { self.theme.ink } else { self.theme.ink_dim }
+            self.quad(rect, self.theme.row_selected);
+            self.quad(Rect::new(rect.x1 - HAIR * 2.0, rect.y0, rect.x1, rect.y1), self.theme.accent);
+            return self.theme.accent;
         }
+        let (fill, edge) = match (enabled, hovered) {
+            (false, _) => (self.theme.disabled, self.theme.light),
+            (true, true) => (self.theme.button_hover, self.theme.edge_hover),
+            (true, false) => (self.theme.button, self.theme.edge),
+        };
+        self.flat_box(rect, fill, edge);
+        if enabled { self.theme.ink } else { self.theme.ink_dim }
     }
 
     /// One row of the settings screen: a label on the left, the current
@@ -3934,9 +3123,7 @@ impl Painter {
         if count == 0 || count <= visible {
             return;
         }
-        if !self.nine(track, Piece::Track, self.theme.well, None) {
-            self.bevelled(track, self.theme.well, false);
-        }
+        self.bevelled(track, self.theme.well, false);
         let span = visible as f32 / count as f32;
         let offset = first.min(count - visible) as f32 / count as f32;
         // From the top down, because a list runs down the screen and y
@@ -3944,13 +3131,7 @@ impl Painter {
         let top = track.y1 - track.height() * offset;
         let thumb = self.theme.ink_dim;
         let grip = Rect::new(track.x0, top - track.height() * span, track.x1, top);
-        // A strap with notches across it rather than a bar of ink: a
-        // thumb that looks like something to take hold of is the whole
-        // difference between a scrollbar a player drags and one they
-        // click either side of.
-        if !self.nine(grip, Piece::Grip, thumb, None) {
-            self.quad(grip, thumb);
-        }
+        self.quad(grip, thumb);
     }
 
     /// A single-line text field. `caret` shows the insertion point; it is
@@ -3986,25 +3167,13 @@ impl Painter {
         // well rather than a coloured frame around it -- see `button`
         // for why nothing here grows an outline.
         self.well(rect, self.theme.field);
-        if focused && self.theme.flat {
+        if focused {
             // The field being typed into is ringed in the amber, inside
             // its edge -- the same mark keyboard focus is everywhere.
             // (`border` draws outside what it is given, so it is given
             // the rectangle one hairline in.)
             let accent = self.theme.accent;
             self.border(Rect::new(rect.x0 + HAIR, rect.y0 + HAIR, rect.x1 - HAIR, rect.y1 - HAIR), HAIR, accent);
-        } else if focused {
-            let accent = self.theme.accent;
-            self.quad(
-                Rect::new(rect.x0 + BEVEL, rect.y1 - BEVEL * 2.0, rect.x1 - BEVEL, rect.y1 - BEVEL),
-                accent,
-            );
-            // **And a rim on the other three sides.** One bright line
-            // along the top is easy to miss on a screen of rows that
-            // all have a bevel there anyway, and "which field am I
-            // typing into" is the question a form has to answer without
-            // being asked. Quiet enough not to read as a button.
-            self.border(rect, BEVEL * 0.5, with_alpha(accent, 0.35));
         }
 
         let text = field.text();
