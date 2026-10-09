@@ -5478,12 +5478,13 @@ pub(crate) fn store_profile(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     // short lock rather than as two more columns of the tuple above: that
     // tuple is the body, and this is the memory -- see
     // `Profiles::remember`.
-    let (discovered, bags, trail) = {
+    let (discovered, bags, trail, mind) = {
         let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        (state.discovered.clone(), state.bags.clone(), state.trail.clone())
+        (state.discovered.clone(), state.bags.clone(), state.trail.clone(), state.mind.clone())
     };
     let mut profiles = ctx.profiles.lock().unwrap_or_else(|e| e.into_inner());
     profiles.remember(uuid, &discovered, &bags, &trail);
+    profiles.remember_mind(uuid, &mind);
     profiles.store(
         uuid,
         inventory,
@@ -8644,6 +8645,13 @@ fn finish_pick(
             let spare = state.inventory.add(fruit, count);
             debug_assert_eq!(spare, 0, "an apple the pack had room for did not go in");
             state.inventory_dirty = true;
+            // The plant it came off is now known by hand. Only once the pick
+            // has gone into the pack: a full pack left the apple on the tree,
+            // and nothing was handled.
+            state.mind.bestiary.learn(
+                primitive_shared::bestiary::Subject::block(block),
+                primitive_shared::bestiary::Knowledge::Handled,
+            );
             true
         } else {
             false
@@ -10436,6 +10444,18 @@ pub(crate) fn attack_animal(
     if let (Some(species), false) = (species, matches!(struck, animals::Struck::Missed)) {
         let killed = matches!(struck, animals::Struck::Killed { .. });
         game::rules::animal_hurt(ctx, Some(handle), target, species, damage, killed);
+        // **A kill is the hunt the journal's top rung asks for**, and one
+        // practice of fighting. Only the kill: a blow that lands is half a
+        // hunt, and counting every blow would make a hare struck ten times
+        // ten lessons. Nothing reads either yet -- see `primitive_shared::mind`.
+        if killed {
+            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.mind.bestiary.learn(
+                primitive_shared::bestiary::Subject::Creature(species),
+                primitive_shared::bestiary::Knowledge::Handled,
+            );
+            state.mind.aptitudes.practise(primitive_shared::aptitude::Aptitude::Combat, 1.0);
+        }
     }
     // The flinch, for everybody watching: the animal jerks away from where
     // it was struck.
@@ -16538,6 +16558,10 @@ pub(crate) fn respawn_player(ctx: &Arc<Context>, handle: &Arc<players::PlayerHan
     let was_at_chest = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         state.vitals.respawn();
+        // A death takes its share of the training, and only a share
+        // (`aptitude::after_death`). What is known of the world is kept:
+        // dying costs what you carried, not what you know.
+        state.mind.aptitudes.on_death();
         state.position = primitive_shared::geometry::wide(spawn);
         // Whatever they were rummaging in is a long way away now. Its lid
         // is told below, once this lock is let go of (`tell_chest_lid`
