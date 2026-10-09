@@ -43,7 +43,7 @@ fn every_item_file_reads_and_has_boxes() {
 #[test]
 fn every_item_model_is_a_closed_surface_facing_outward() {
     for (row, parts) in every_item() {
-        let model = shape(&parts);
+        let model = shape(parts);
         let mut area = Vec3::ZERO;
         let mut volume = 0.0f32;
         for quad in &model.quads {
@@ -80,7 +80,7 @@ fn every_haft_and_every_spear_is_gripped_inside_its_handle() {
 #[test]
 fn no_item_model_costs_more_than_three_hundred_triangles() {
     for (row, parts) in every_item() {
-        let triangles = shape(&parts).triangles();
+        let triangles = shape(parts).triangles();
         assert!(triangles <= 300, "{row} is {triangles} triangles");
     }
 }
@@ -131,7 +131,7 @@ fn every_face_wears_opaque_texels_of_a_picture_the_atlas_already_has() {
 fn a_tools_handle_runs_from_the_bottom_left_of_its_picture_to_the_top_right() {
     for (row, parts) in every_item() {
         let Some(grip) = parts.grip else { continue };
-        let model = shape(&parts);
+        let model = shape(parts);
         let (low, high) = model.drawn_box();
         let middle = Vec3::new((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, 0.0);
         let block = block_of(row);
