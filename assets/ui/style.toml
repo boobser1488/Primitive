@@ -42,13 +42,13 @@ button_text = 0.018    # either side of a button's label
 
 # ---- colours, by what they mean ----
 [colour]
-text = "#f9f8f5"            # body text on the game's dark materials
-faded = "#dddbd7"           # the quieter line
-accent = "#ffe590"          # a heading, a chosen row, a full stack
-danger = "#ffdfd1"          # something is wrong
-good = "#c8f1bf"            # something is working
-gold = "#ffea9e"            # the game's name over the wallpaper
-system = "#dde7fa"          # a line from the server or the client
+text = "#ede6d6"            # body text, cream: 14:1 on a panel
+faded = "#c4bcae"           # the quieter line, grey-beige: 9.3:1 on a panel, 4.5:1 over a veiled sunlit scene
+accent = "#e8a33a"          # the one accent: chosen, here, a heading -- 8.1:1
+danger = "#f08a73"          # something is wrong: 7.2:1
+good = "#9bd38c"            # something is working: 10:1
+gold = "#f4c76a"            # the game's name over the wallpaper
+system = "#a9c4e8"          # a line from the server or the client
 
 # ...and the same roles on paper, the one light material: dark inks.
 [colour.on_light]
@@ -59,17 +59,19 @@ danger = "#7c1d16"
 good = "#164516"
 
 # ---- what each kind of screen is drawn on ----
+# charcoal: flat warm near-black, hairlines, one amber -- the interface.
+# The textured ones are kept for a sheet that wants them:
 # stone: the old slab      dark: the old menu    paper: parchment, dark ink
 # leather: tanned hide      metal: iron plate     clay: stone and fired clay
-# wood: carved wood, bone inlay. clay: the whole interface, one material,
-# so a menu, a chest and the pack read as one thing made by one hand;
-# only a page to read is parchment (see ui::style, "Three variants").
+# wood: carved wood, bone inlay. Every screen is charcoal, the reading
+# ones included: a light page in a dark interface is a second interface
+# (see ui::style, "Charcoal").
 [material]
-menu = "clay"
-world = "clay"
-reading = "paper"
-bag = "clay"
-system = "clay"
+menu = "charcoal"
+world = "charcoal"
+reading = "charcoal"
+bag = "charcoal"
+system = "charcoal"
 
 # ---- per-element overrides ----
 # Keyed by the element's id, "<screen>.<element>". The editor shows the

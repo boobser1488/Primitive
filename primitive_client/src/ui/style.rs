@@ -103,6 +103,54 @@
 //!    of. Its pictures: a chipped edge, a zigzag cut in relief with a
 //!    boss in each corner, a chamfered cell, a tile with an incised line
 //!    and a stamped dot in each corner.
+//!
+//! ## Charcoal, and why all three of those lost
+//!
+//! The owner's verdict on the stone and clay, worn for a release: "the
+//! colours are as repulsive as they can be, text and elements run into
+//! each other -- I said redo it, not put new textures on it." A second
+//! attempt that kept the materials and moved things onto a spacing grid
+//! was rejected for the same reason. Both answered the request with
+//! *materials*, and the material was the complaint:
+//!
+//! * **Text on texture.** Every panel, row and button was a picture with
+//!   grain in it, and every word sat on that grain. Readable by the
+//!   contrast arithmetic (which measures the mean texel) and tiring by
+//!   eye -- the complaint players make of Don't Starve's parchment.
+//! * **Two loud colours fighting.** Terracotta buttons on warm grey, with
+//!   amber headings on both: three saturated things on every screen and
+//!   none of them meaning "this one". The 60-30-10 rule every game UI
+//!   guide repeats is one neutral, a supporting value, and an accent that
+//!   is *rare*; the clay made the accent the commonest thing on screen.
+//! * **Heavy frames eating room.** A zigzag frame with corner bosses is
+//!   0.030 of every panel's edge, the bevels another 0.008 of every
+//!   button, and on a phone those are the thousandths a long Russian
+//!   label needed -- so the labels shrank, crowded, and met their
+//!   neighbours.
+//!
+//! What replaced them is what Valheim, Rust, The Forest and Vintage
+//! Story converge on and what WCAG and the Xbox accessibility
+//! guidelines ask for: **a flat, warm near-black panel, a little
+//! see-through over the world, hairline edges, pale text, and one amber
+//! that means "chosen, here, important".** `Theme::CHARCOAL` carries the
+//! numbers and the contrasts; `widgets::Painter` draws it with fills and
+//! hairlines (`Theme::flat`) and no surface pictures at all -- the
+//! skin's *marks* (the vital icons, the pack's tab pictures) are kept,
+//! because they are pictures of things, not surfaces to write on.
+//!
+//! **Rejected on the way:**
+//!
+//! * *Keep the skin, recolour it charcoal.* The grain is the problem,
+//!   not its hue: a darker zigzag is still a zigzag under every word.
+//! * *A cool blue-grey glass* (the menu's old `DARK`). Reads as an
+//!   application laid over the game -- the reason the stone came in.
+//!   Charcoal keeps a warm cast so it reads as the game's own night.
+//! * *Parchment for the reading screens.* A light page in a dark
+//!   interface is a second interface; it stays a material a sheet may
+//!   choose, and nothing ships on it.
+//! * *Accent-filled buttons everywhere.* A button is told from the panel
+//!   by a 3:1 outline; amber is kept for what is chosen and for the
+//!   focus ring, so it still means something when it appears.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -179,33 +227,31 @@ pub enum Surface {
 }
 
 /// A material a surface can be drawn in. Each is a `widgets::Theme`.
+///
+/// **Two, where there were seven.** Stone, the menu's old blue-black,
+/// hide, plate, carved wood and the stone-and-clay were each a choice a
+/// sheet could make, and each was measured against the inks of its day.
+/// The inks are charcoal's now -- cream and amber chosen for a warm
+/// near-black -- and on the stone's 0.14 grey the warning red comes to
+/// 2.4:1: a sheet that chose one of them would get an interface it
+/// cannot read. Their `Theme`s stay, because the skin's own tests draw
+/// on them; a sheet cannot name them any more. Parchment stays a choice
+/// because it carries its own dark inks (`[colour.on_light]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Material {
-    Stone,
-    Dark,
     /// Parchment: the one light material, written on in dark ink.
     Paper,
-    /// Tanned hide: the pack.
-    Leather,
-    /// Iron and bronze plate: the settings.
-    Metal,
-    /// Dark carved wood with bone set into it.
-    Wood,
-    /// Dressed stone, with buttons of fired clay: what the interface wears.
-    Clay,
+    /// Flat warm near-black, hairlines, one amber: what the interface
+    /// wears.
+    Charcoal,
 }
 
 impl Material {
     pub fn theme(self) -> Theme {
         match self {
-            Material::Stone => Theme::STONE,
-            Material::Dark => Theme::DARK,
             Material::Paper => Theme::PAPER,
-            Material::Leather => Theme::LEATHER,
-            Material::Metal => Theme::METAL,
-            Material::Wood => Theme::WOOD,
-            Material::Clay => Theme::CLAY,
+            Material::Charcoal => Theme::CHARCOAL,
         }
     }
 }

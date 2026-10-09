@@ -167,7 +167,7 @@ const COUNT_DARK: [f32; 4] = [0.13, 0.13, 0.13, 1.0];
 const COUNT_TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 /// A stack at the slot limit is worth pointing out: it is the reason
 /// the next pickup will claim another slot.
-const COUNT_FULL: [f32; 4] = [1.0, 0.80, 0.35, 1.0];
+const COUNT_FULL: [f32; 4] = crate::ui::widgets::ACCENT;
 
 /// A recipe the player cannot run: the cell is drawn as any other and
 /// then veiled, rather than being given a colour scheme of its own.
@@ -176,7 +176,7 @@ const COUNT_FULL: [f32; 4] = [1.0, 0.80, 0.35, 1.0];
 /// recipe recedes as one thing. Dimming the icon alone leaves a bright
 /// frame around a grey picture, which reads as a slot with a problem
 /// rather than as a recipe that is not yet possible.
-const RECIPE_VEIL: [f32; 4] = [0.04, 0.045, 0.06, 0.62];
+const RECIPE_VEIL: [f32; 4] = crate::ui::widgets::SCRIM;
 
 /// What an empty body square's ghost garment is drawn in.
 ///
@@ -2148,7 +2148,9 @@ pub(crate) enum SlotEdge {
 /// picked up from, and one holding an ingredient of the recipe under the
 /// cursor. Drawn inside the well, over the stone but under the icon.
 const HIGHLIGHT_HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.35];
-const HIGHLIGHT_SOURCE: [f32; 4] = [1.0, 0.85, 0.35, 0.45];
+const HIGHLIGHT_SOURCE: [f32; 4] = [ACCENT_RGB[0], ACCENT_RGB[1], ACCENT_RGB[2], 0.45];
+/// The accent's colour, for the washes that carry an alpha of their own.
+const ACCENT_RGB: [f32; 4] = crate::ui::widgets::ACCENT;
 const HIGHLIGHT_INGREDIENT: [f32; 4] = [0.55, 0.85, 1.0, 0.30];
 /// ...and a square nothing in hand may go into: hatched rather than
 /// dimmed. A dimmed cell in a wall of cells reads as an empty one, which
@@ -2163,7 +2165,7 @@ const HIGHLIGHT_BARRED: [f32; 4] = [0.30, 0.26, 0.24, 0.55];
 /// make the mark half of the half it already is. The colours are the
 /// washes' own, at their own strength.
 const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-const HIGHLIGHT_SOURCE_RING: [f32; 4] = [1.0, 0.85, 0.35, 1.0];
+const HIGHLIGHT_SOURCE_RING: [f32; 4] = crate::ui::widgets::ACCENT;
 const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.55, 0.85, 1.0, 1.0];
 
 /// Where the number in the corner of a slot is written from: the pen's

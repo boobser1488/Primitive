@@ -280,6 +280,31 @@ pub fn fit(text: &str, scale: f32, max_width: f32) -> String {
     out
 }
 
+/// A line that has to fit `room`: shrunk to seven tenths of `wanted`,
+/// then shortened with `..` -- the size and the words to write it at.
+///
+/// **For text that is not a label and still has an edge to keep to**: a
+/// world's name on the delete question, a server's address on the
+/// failure screen, a help line under a form. Each was written at its
+/// size whatever it said, and the sweep (`ui::overflow_tests`) found
+/// them off both sides of a 4:3 window at a large interface size.
+pub fn fit_line(text: &str, wanted: f32, room: f32) -> (String, f32) {
+    let scale = fitted_scale(text, wanted, room, 0.7);
+    (fit(text, scale, room), scale)
+}
+
+/// `text` broken into lines no wider than `room` at `scale`.
+///
+/// [`wrap`] counts characters, which is right for a fixed column and
+/// wrong for a line whose size the interface setting changes: the
+/// failure screen's reason wrapped at fifty-two characters ran off a
+/// squarer window at a large size.
+pub fn wrap_to(text: &str, scale: f32, room: f32) -> Vec<String> {
+    let advance = PIXEL * scale * (GLYPH_WIDTH + GLYPH_SPACING) as f32;
+    let columns = (room / advance).floor().max(8.0) as usize;
+    wrap(text, columns)
+}
+
 // --- palette ---
 //
 // One place, so the menus, the pause screen and the debug panel can't
@@ -351,6 +376,21 @@ pub struct Theme {
     /// The one colour that is not grey: a heading, a chosen row, a full
     /// stack.
     pub accent: [f32; 4],
+    /// The outline of a thing that can be pressed, and the same thing
+    /// with the pointer on it.
+    ///
+    /// **What tells a button from the panel under it, on a flat theme.**
+    /// The textured themes said it with a raised picture and a material
+    /// of its own (terracotta, on `CLAY`); a flat one says it with a line
+    /// at 3:1 against the panel, which is what WCAG 1.4.11 asks of a
+    /// control's boundary and what a thumb finds in daylight. On the
+    /// textured themes these are the lit edge, which is where their
+    /// pictures put the line anyway.
+    pub edge: [f32; 4],
+    pub edge_hover: [f32; 4],
+    /// Drawn as flat fills and hairlines rather than out of the skin's
+    /// pictures. See `ui::style`, "Charcoal".
+    pub flat: bool,
 }
 
 impl Theme {
@@ -413,53 +453,12 @@ impl Theme {
         ink: [0.022, 0.014, 0.008, 1.0],
         ink_dim: [0.075, 0.055, 0.035, 1.0],
         accent: [0.160, 0.022, 0.004, 1.0],
+        edge: [0.820, 0.730, 0.540, 1.0],
+        edge_hover: [0.820, 0.730, 0.540, 1.0],
+        flat: false,
     };
 
-    /// **Tanned leather, for the pack and what is carried in it.** Warmer
-    /// and deeper than the stone, so the bag reads as a bag and not as
-    /// the slab a chest is made of -- the two screens are open side by
-    /// side often enough that they have to be told apart at a glance.
-    pub const LEATHER: Theme = Theme {
-        panel: [0.110, 0.068, 0.040, 1.0],
-        light: [0.250, 0.160, 0.095, 1.0],
-        dark: [0.035, 0.020, 0.012, 1.0],
-        well: [0.045, 0.028, 0.017, 1.0],
-        well_dark: [0.020, 0.012, 0.008, 1.0],
-        well_light: [0.240, 0.150, 0.090, 1.0],
-        button: [0.135, 0.085, 0.050, 1.0],
-        button_hover: [0.170, 0.110, 0.065, 1.0],
-        tray: [0.080, 0.050, 0.030, 1.0],
-        disabled: [0.090, 0.060, 0.040, 1.0],
-        field: [0.040, 0.026, 0.016, 1.0],
-        row: [0.120, 0.075, 0.045, 1.0],
-        row_selected: [0.100, 0.130, 0.065, 1.0],
-        ink: [0.95, 0.94, 0.91, 1.0],
-        ink_dim: [0.72, 0.71, 0.68, 1.0],
-        accent: [1.00, 0.78, 0.28, 1.0],
-    };
 
-    /// **Hammered iron and bronze, for the settings and the other system
-    /// screens** -- the machinery of the game rather than a thing in its
-    /// world. Cool where the others are warm, so a player never mistakes
-    /// the settings for an inventory.
-    pub const METAL: Theme = Theme {
-        panel: [0.105, 0.110, 0.115, 0.97],
-        light: [0.300, 0.290, 0.250, 1.0],
-        dark: [0.030, 0.032, 0.036, 1.0],
-        well: [0.045, 0.048, 0.052, 1.0],
-        well_dark: [0.020, 0.022, 0.025, 1.0],
-        well_light: [0.240, 0.235, 0.210, 1.0],
-        button: [0.125, 0.130, 0.136, 1.0],
-        button_hover: [0.160, 0.168, 0.176, 1.0],
-        tray: [0.080, 0.084, 0.088, 1.0],
-        disabled: [0.090, 0.094, 0.098, 1.0],
-        field: [0.040, 0.043, 0.047, 1.0],
-        row: [0.110, 0.115, 0.120, 1.0],
-        row_selected: [0.100, 0.140, 0.100, 1.0],
-        ink: [0.95, 0.94, 0.91, 1.0],
-        ink_dim: [0.72, 0.71, 0.68, 1.0],
-        accent: [1.00, 0.78, 0.28, 1.0],
-    };
 
     /// The world's own screens: a slab of stone with wells cut in it.
     ///
@@ -524,6 +523,9 @@ impl Theme {
         // a full stack means the same thing on a chest as it does in
         // the inventory, and it should not change colour on the way.
         accent: [1.00, 0.78, 0.28, 1.0],
+        edge: [0.304, 0.264, 0.225, 1.0],
+        edge_hover: [0.304, 0.264, 0.225, 1.0],
+        flat: false,
     };
 
     /// The menu's: dark panels over a darkened world, pale text.
@@ -566,65 +568,67 @@ impl Theme {
         ink: [0.93, 0.95, 0.98, 1.0],
         ink_dim: [0.62, 0.66, 0.73, 1.0],
         accent: [1.00, 0.78, 0.28, 1.0],
+        edge: [0.27, 0.29, 0.35, 1.0],
+        edge_hover: [0.27, 0.29, 0.35, 1.0],
+        flat: false,
     };
 
-    /// **Dark carved wood with bone set into it** -- the second variant of
-    /// the style comparison (`ui::style`, "Three variants"), kept because
-    /// a sheet may still choose it and measured like every other material.
-    ///
-    /// Walnut rather than oak, because the board has to carry pale ink at
-    /// body contrast with room to spare. Its weakness is the reason it
-    /// lost: a button is the panel's brown a shade lighter, told apart by
-    /// a rim of bone a texel wide, and on a phone at arm's length that is
-    /// a button that has to be looked for.
-    pub const WOOD: Theme = Theme {
-        panel: [0.095, 0.058, 0.034, 1.0],
-        light: [0.240, 0.160, 0.095, 1.0],
-        dark: [0.030, 0.018, 0.010, 1.0],
-        well: [0.040, 0.025, 0.015, 1.0],
-        well_dark: [0.018, 0.011, 0.007, 1.0],
-        well_light: [0.230, 0.150, 0.090, 1.0],
-        button: [0.135, 0.085, 0.048, 1.0],
-        button_hover: [0.175, 0.112, 0.065, 1.0],
-        tray: [0.070, 0.043, 0.025, 1.0],
-        disabled: [0.085, 0.058, 0.040, 1.0],
-        field: [0.035, 0.022, 0.013, 1.0],
-        row: [0.110, 0.068, 0.040, 1.0],
-        row_selected: [0.095, 0.120, 0.060, 1.0],
-        ink: [0.95, 0.94, 0.91, 1.0],
-        ink_dim: [0.72, 0.71, 0.68, 1.0],
-        accent: [1.00, 0.78, 0.28, 1.0],
-    };
 
-    /// **Dressed stone, with fired clay for everything that is pressed:
-    /// the material the whole interface wears.** See `ui::style`'s module
-    /// notes for the comparison it won.
+
+    /// **Charcoal: what the whole interface wears.** A flat warm
+    /// near-black, a little see-through over the world, hairline edges,
+    /// pale writing and one amber. See `ui::style`, "Charcoal", for why
+    /// this replaced the stone and the clay.
     ///
-    /// The one theme whose buttons are not its panel's colour lifted, and
-    /// that is the whole idea: what can be pressed is terracotta and what
-    /// cannot is grey, which a thumb finds at a glance in any light. The
-    /// terracotta is as light as it can be and still carry the ink at
-    /// 4.5:1; the stone is warm grey, so a panel over the world reads as
-    /// the world's own rock and not as the menu's old blue-black.
-    pub const CLAY: Theme = Theme {
-        panel: [0.120, 0.112, 0.100, 1.0],
-        light: [0.290, 0.270, 0.240, 1.0],
-        dark: [0.040, 0.037, 0.033, 1.0],
-        well: [0.050, 0.046, 0.041, 1.0],
-        well_dark: [0.024, 0.022, 0.020, 1.0],
-        well_light: [0.300, 0.280, 0.250, 1.0],
-        button: [0.250, 0.105, 0.055, 1.0],
-        button_hover: [0.310, 0.135, 0.070, 1.0],
-        tray: [0.085, 0.079, 0.071, 1.0],
-        disabled: [0.110, 0.100, 0.090, 1.0],
-        field: [0.045, 0.042, 0.038, 1.0],
-        row: [0.130, 0.118, 0.104, 1.0],
-        row_selected: [0.130, 0.160, 0.105, 1.0],
-        ink: [0.95, 0.94, 0.91, 1.0],
-        ink_dim: [0.72, 0.71, 0.68, 1.0],
-        accent: [1.00, 0.78, 0.28, 1.0],
+    /// Every number is an sRGB hex from that palette, held linear:
+    /// panel `#1b1917` at 88% (Valheim's panels are about 85%: the
+    /// world shows through without a single word losing 4.5:1 over
+    /// snow), its edge `#3d3935`; a recess `#121110`
+    /// with an edge `#2f2b28`; a button `#2a2724` outlined in `#736b62`
+    /// (3.35:1 against the panel, over the 3:1 a control's boundary is
+    /// owed), `#37332f` and `#9a9187` under the pointer; a chosen tab or
+    /// row `#3a2f1e`, the amber's own brown. Writing: cream `#ede6d6`
+    /// (14:1 on the panel), grey-beige `#c4bcae` (9.3:1), the amber
+    /// `#e8a33a` (8.1:1).
+    ///
+    /// **Only three depths**, and that is the rule rather than a
+    /// shortage: the wallpaper, the panel, and a recess cut into it
+    /// (slots, fields, grooves). A fourth -- the tray a group of slots
+    /// stood in, the plaque behind a title -- was how the stone said
+    /// "a different place", and it is what made every screen a quilt.
+    /// Groups are told apart by a caption and a gap now.
+    pub const CHARCOAL: Theme = Theme {
+        panel: [0.0110, 0.0097, 0.0086, 0.88],
+        light: [0.0467, 0.0409, 0.0356, 1.0],
+        dark: [0.0030, 0.0027, 0.0024, 1.0],
+        well: [0.0060, 0.0056, 0.0052, 1.0],
+        well_dark: [0.0030, 0.0027, 0.0024, 1.0],
+        well_light: [0.0284, 0.0242, 0.0212, 1.0],
+        button: [0.0232, 0.0203, 0.0176, 1.0],
+        button_hover: [0.0382, 0.0331, 0.0284, 1.0],
+        tray: [0.0080, 0.0075, 0.0065, 1.0],
+        disabled: [0.0137, 0.0123, 0.0110, 1.0],
+        field: [0.0060, 0.0056, 0.0052, 1.0],
+        row: [0.0152, 0.0137, 0.0116, 1.0],
+        row_selected: [0.0423, 0.0284, 0.0130, 1.0],
+        ink: [0.8469, 0.7913, 0.6724, 1.0],
+        ink_dim: [0.5520, 0.5029, 0.4233, 1.0],
+        accent: [0.8070, 0.3663, 0.0423, 1.0],
+        edge: [0.1714, 0.1470, 0.1221, 1.0],
+        edge_hover: [0.3231, 0.2831, 0.2423, 1.0],
+        flat: true,
     };
 }
+
+/// One screen pixel's worth of line on a flat theme, in interface units:
+/// a 720-line window is 2.0 tall, so a pixel there is 0.0028.
+///
+/// **Not `SKIN_TEXEL`.** That is the grain the textured themes drew their
+/// frames at, and a frame five thousandths wide around a settings row
+/// is the "heavy border on everything" the owner's sheets showed. On a
+/// phone 1220 lines tall this is under two pixels, which still reads as
+/// one line rather than a stripe.
+pub const HAIR: f32 = 0.003;
 
 // ---------------------------------------------------------------- skin
 //
@@ -1140,7 +1144,7 @@ pub const SHADOW_OFFSET: f32 = 0.010;
 /// so a sheet that moved the world to another material left the belt's
 /// cells and the gauges' wells behind in the old one -- the "two
 /// programs" the sheet exists to stop.
-pub const WORLD: Theme = Theme::CLAY;
+pub const WORLD: Theme = Theme::CHARCOAL;
 
 /// A slot: a well *cut into* the stone, so its bevel runs the other way.
 pub const WELL: [f32; 4] = WORLD.well;
@@ -1216,7 +1220,13 @@ pub mod ink {
     }
 }
 
-pub const SCRIM: [f32; 4] = [0.03, 0.03, 0.04, 0.62];
+/// The veil over the world behind a screen: the wallpaper's charcoal
+/// (`#0f0e0d`) at 70%, warm like the panels on it.
+pub const SCRIM: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.70];
+
+/// The one accent, as a constant for the few colours wanted where no
+/// painter is (the belt's ring, a full stack). `Theme::CHARCOAL.accent`.
+pub const ACCENT: [f32; 4] = Theme::CHARCOAL.accent;
 
 // ---- the note beside the pointer ----
 //
@@ -2760,6 +2770,11 @@ impl Painter {
     /// the flat fill this interface had before it had pictures.
     #[must_use]
     pub fn stretched(&mut self, rect: Rect, piece: Piece, colour: [f32; 4]) -> bool {
+        // A flat theme has no surface pictures: the caller's flat fill
+        // is the drawing, not a fallback. Marks (`mark`) still draw.
+        if self.theme.flat {
+            return false;
+        }
         let Some(layer) = self.skin.layer(piece) else {
             return false;
         };
@@ -2797,6 +2812,9 @@ impl Painter {
     /// The frame squeezed to the pad is the same picture, smaller.
     #[must_use]
     pub fn nine_framed(&mut self, rect: Rect, piece: Piece, colour: [f32; 4], tile: Option<f32>, frame: f32) -> bool {
+        if self.theme.flat {
+            return false;
+        }
         let Some(layer) = self.skin.layer(piece) else {
             return false;
         };
@@ -2859,6 +2877,13 @@ impl Painter {
         let rect = Rect::new(x0, y - half, x1, y + half);
         #[cfg(test)]
         record_furniture(rect, Furniture::Rule);
+        if self.theme.flat {
+            // One hairline in the panel's own edge colour, whatever the
+            // caller asked for: a divider is the quietest line on the
+            // screen, and the dark groove the stone cut was the loudest.
+            self.quad(Rect::new(x0, y - HAIR / 2.0, x1, y + HAIR / 2.0), self.theme.light);
+            return;
+        }
         match self.skin.layer(Piece::Rule) {
             Some(layer) => {
                 let (top, bottom) = (14.0 / SKIN_RESOLUTION, 18.0 / SKIN_RESOLUTION);
@@ -3098,6 +3123,10 @@ impl Painter {
     /// they say it at every size because the frame is sliced rather than
     /// stretched. See the skin block at the top of this file.
     pub fn slab(&mut self, rect: Rect, face: [f32; 4]) {
+        if self.theme.flat {
+            self.flat_box(rect, face, self.theme.light);
+            return;
+        }
         if self.nine(rect, Piece::Panel, face, Some(FIELD_TILE)) {
             return;
         }
@@ -3114,6 +3143,14 @@ impl Painter {
     /// the skin has to agree with, because the geometry is the same
     /// either way.
     fn bevelled(&mut self, rect: Rect, face: [f32; 4], raised: bool) {
+        if self.theme.flat {
+            // No bevel: a fill and a hairline. A raised thing is outlined
+            // in the panel's edge, a hollow in the recess's darker one --
+            // depth by value, not by a lit side and a shaded side.
+            let edge = if raised { self.theme.light } else { self.theme.well_light };
+            self.flat_box(rect, face, edge);
+            return;
+        }
         let (light, dark) = if raised {
             (self.theme.light, self.theme.dark)
         } else {
@@ -3126,6 +3163,33 @@ impl Painter {
         self.quad(Rect::new(rect.x0, rect.y0, rect.x0 + t, rect.y1), top);
         self.quad(Rect::new(rect.x0 + t, rect.y0, rect.x1, rect.y0 + t), bottom);
         self.quad(Rect::new(rect.x1 - t, rect.y0 + t, rect.x1, rect.y1 - t), bottom);
+    }
+
+    /// A flat fill with a hairline drawn *inside* its edge.
+    ///
+    /// Inside, so the box a player sees is the box that was hit-tested
+    /// and two boxes laid edge to edge do not overlap by a line -- the
+    /// overflow sweep reads the rectangle, not the ink.
+    pub fn flat_box(&mut self, rect: Rect, fill: [f32; 4], edge: [f32; 4]) {
+        self.quad(rect, fill);
+        let t = HAIR.min(rect.width() / 4.0).min(rect.height() / 4.0).max(0.0);
+        self.quad(Rect::new(rect.x0, rect.y1 - t, rect.x1, rect.y1), edge);
+        self.quad(Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + t), edge);
+        self.quad(Rect::new(rect.x0, rect.y0 + t, rect.x0 + t, rect.y1 - t), edge);
+        self.quad(Rect::new(rect.x1 - t, rect.y0 + t, rect.x1, rect.y1 - t), edge);
+    }
+
+    /// Where the keyboard or a gamepad is: two hairlines of the accent
+    /// *outside* the control.
+    ///
+    /// **Its own mark, not the hover's.** The menus showed arrow-key
+    /// focus by lighting the button exactly as the pointer does, and a
+    /// player who had touched both could not tell which one Enter would
+    /// press (Xbox accessibility guideline 113: focus is always visible,
+    /// and not by a change of colour alone). Outside the rectangle, so it
+    /// never covers the label.
+    pub fn focus_ring(&mut self, rect: Rect) {
+        self.border(rect, HAIR * 2.0, self.theme.accent);
     }
 
     /// A well cut *into* the stone: the same bevel, upside down.
@@ -3142,6 +3206,13 @@ impl Painter {
     /// well has to stay one difference. Anything else falls back to the
     /// bevel below.
     pub fn well(&mut self, rect: Rect, face: [f32; 4]) {
+        if self.theme.flat && (face == self.theme.tray || face == self.theme.row || face == self.theme.row_selected) {
+            // A group's floor and a list's row are bands, not holes: a
+            // fill and no line, so a screen of forty rows is not forty
+            // rectangles drawn round forty labels.
+            self.quad(rect, face);
+            return;
+        }
         let piece = if face == self.theme.tray { Piece::Tray } else { Piece::Well };
         // **Tiled at the panel's grain, not stretched.** It was
         // stretched, which is right for the scroll groove and a settings
@@ -3341,7 +3412,10 @@ impl Painter {
             (at.x0 + ink_width(title, scale) + (at.x0 - band.x0) + 0.006).min(band.x1),
             words.y1.min(at.y1 + cap * 0.6),
         );
-        if plaque.height() > 0.0 && plaque.width() > 0.0 {
+        // No plaque on a flat theme: size and the amber already make the
+        // title the panel's name, and a dark box behind one word was the
+        // fourth depth `Theme::CHARCOAL` does without.
+        if !self.theme.flat && plaque.height() > 0.0 && plaque.width() > 0.0 {
             self.well(plaque, self.theme.tray);
         }
         self.text(
@@ -3495,6 +3569,80 @@ impl Painter {
         self.pressable(rect, text, if hovered { Press::Hovered } else { Press::Idle }, enabled);
     }
 
+    /// The one button on a screen that does what the screen is for --
+    /// PLAY, CREATE, CONNECT, SAVE: the amber's brown behind it, an
+    /// amber outline, its word in amber.
+    ///
+    /// **One a screen, or the amber stops meaning anything.** Every other
+    /// button is an outline in grey; this is the one the eye lands on
+    /// first, the way a survival game's crafting card puts its CRAFT
+    /// button in its one warm colour.
+    ///
+    /// **Not a slab of amber with dark letters**, which was tried first:
+    /// this font's strokes are a single texel, and dark one-texel strokes
+    /// on a bright fill thin to nothing -- CREATE read as an orange bar
+    /// with a smudge on it. Pale-on-dark keeps the letters as heavy as
+    /// every other word on the screen.
+    ///
+    /// A textured theme has no such button and draws an ordinary one, and
+    /// so does a disabled primary -- an amber button that cannot be
+    /// pressed is the loudest lie on the screen.
+    pub fn primary(&mut self, rect: Rect, text: &str, press: Press, enabled: bool) {
+        if !self.theme.flat || !enabled {
+            self.pressable(rect, text, press, enabled);
+            return;
+        }
+        #[cfg(test)]
+        record_furniture(rect, Furniture::Button);
+        let fill = match press {
+            Press::Idle => self.theme.row_selected,
+            Press::Hovered => {
+                let [r, g, b, _] = self.theme.row_selected;
+                [r * 1.6, g * 1.6, b * 1.6, 1.0]
+            }
+            Press::Held => self.theme.disabled,
+        };
+        self.flat_box(rect, fill, self.theme.accent);
+        let scale = button_label_scale(rect, text, self.content);
+        self.label_in(rect, text, scale, self.theme.accent);
+    }
+
+    /// One entry of a menu that is a list of places to go -- the main
+    /// menu, the pause menu: **a word, not a plate**.
+    ///
+    /// Valheim's menus, and most survival games' after it: the entries
+    /// are words over the scene, and the one under the pointer or the
+    /// arrow keys is lit -- an amber bar down its left edge, the amber's
+    /// brown behind it, the word in amber. Five outlined boxes stacked
+    /// up are a form, and the main menu is not a form; the outline is
+    /// kept for buttons that sit among other things (OK, CANCEL, the
+    /// settings' switches), where it is what tells them from the text.
+    ///
+    /// The rectangle is the whole row, finger-high on a phone, and it is
+    /// the rectangle hit-tested: only the drawing is lighter.
+    pub fn menu_item(&mut self, rect: Rect, text: &str, press: Press, enabled: bool, label_scale: f32) {
+        #[cfg(test)]
+        record_furniture(rect, Furniture::Button);
+        let lit = enabled && press != Press::Idle;
+        if lit {
+            let fill = if press == Press::Held { self.theme.disabled } else { self.theme.row_selected };
+            self.quad(rect, fill);
+            self.quad(Rect::new(rect.x0, rect.y0, rect.x0 + HAIR * 2.0, rect.y1), self.theme.accent);
+        }
+        // Nothing at rest -- not even a rule between entries: a hairline
+        // under each word was tried and read as a ruled form, and at half
+        // a pixel it came and went from one entry to the next.
+        let colour = if !enabled {
+            self.theme.ink_dim
+        } else if lit {
+            self.theme.accent
+        } else {
+            self.theme.ink
+        };
+        let scale = button_label_scale(rect, text, self.content) * label_scale;
+        self.label_in(rect, text, scale, colour);
+    }
+
     /// A button's board alone, for a caller that letters it itself: the
     /// same picture every button in the game stands on, at the same grain.
     ///
@@ -3508,6 +3656,22 @@ impl Painter {
     pub fn board(&mut self, rect: Rect, press: Press, enabled: bool) {
         #[cfg(test)]
         record_furniture(rect, Furniture::Button);
+        if self.theme.flat {
+            // Five states a player can tell apart without reading the
+            // label: an outline at rest, a lighter face and a lighter
+            // outline under the pointer, a darker face ringed in the
+            // accent while held (the finger is over the label, so the
+            // ring is what shows the tap landed), and a dark face with
+            // the panel's own faint edge when it cannot be pressed.
+            let (fill, edge) = match (enabled, press) {
+                (false, _) => (self.theme.disabled, self.theme.light),
+                (true, Press::Held) => (self.theme.disabled, self.theme.accent),
+                (true, Press::Hovered) => (self.theme.button_hover, self.theme.edge_hover),
+                (true, Press::Idle) => (self.theme.button, self.theme.edge),
+            };
+            self.flat_box(rect, fill, edge);
+            return;
+        }
         let face = if !enabled {
             self.theme.disabled
         } else if press == Press::Hovered {
@@ -3564,6 +3728,26 @@ impl Painter {
     /// supposed to look *chosen* looked like it came from another screen.
     /// Only the face and the colour may differ between the two states.
     pub fn tab(&mut self, rect: Rect, text: &str, showing: bool, hovered: bool, enabled: bool) {
+        if self.theme.flat {
+            // The page showing: the amber's brown behind it, a bar of the
+            // amber along its foot where it meets the page, and its word
+            // in the amber -- chosen is said three ways, so it reads in
+            // grey for a player who cannot tell amber from brown. The
+            // rest are buttons, because they are.
+            let scale = button_label_scale(rect, text, self.content);
+            if showing {
+                #[cfg(test)]
+                record_furniture(rect, Furniture::Button);
+                self.quad(rect, self.theme.row_selected);
+                self.quad(Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + HAIR * 2.0), self.theme.accent);
+                self.label_in(rect, text, scale, self.theme.accent);
+            } else {
+                self.board(rect, if hovered { Press::Hovered } else { Press::Idle }, enabled);
+                let colour = if enabled { self.theme.ink } else { self.theme.ink_dim };
+                self.label_in(rect, text, scale, colour);
+            }
+            return;
+        }
         if showing {
             // **The page you are on is a tab standing forward**, which
             // is what `ui/tab_on.png` draws: lit all round and open at
@@ -3620,6 +3804,22 @@ impl Painter {
     /// fallback is `tab`'s: a tray for the showing one, a raised board
     /// for the others.
     pub fn rail_tab(&mut self, rect: Rect, showing: bool, hovered: bool, enabled: bool) -> [f32; 4] {
+        if self.theme.flat {
+            // `tab`'s three ways of saying "chosen", turned a quarter:
+            // the bar runs down the edge that meets the page.
+            if showing {
+                self.quad(rect, self.theme.row_selected);
+                self.quad(Rect::new(rect.x1 - HAIR * 2.0, rect.y0, rect.x1, rect.y1), self.theme.accent);
+                return self.theme.accent;
+            }
+            let (fill, edge) = match (enabled, hovered) {
+                (false, _) => (self.theme.disabled, self.theme.light),
+                (true, true) => (self.theme.button_hover, self.theme.edge_hover),
+                (true, false) => (self.theme.button, self.theme.edge),
+            };
+            self.flat_box(rect, fill, edge);
+            return if enabled { self.theme.ink } else { self.theme.ink_dim };
+        }
         if showing {
             if !self.nine(rect, Piece::RailOn, self.theme.panel, None) {
                 self.bevelled(rect, self.theme.tray, false);
@@ -3672,9 +3872,22 @@ impl Painter {
         // The label first, and fitted: a long setting name in a language
         // that spells things out -- `ДАЛЬНОСТЬ В ОДИНОЧНОЙ ИГРЕ` -- would
         // otherwise run under the reading beside it.
-        let label_room = (rect.width() - style.controls - 0.05).max(0.0);
+        //
+        // **And it ends where the reading begins**, not where the
+        // buttons do: the room was the row less the buttons, so a long
+        // label and a long reading -- `ДАЛЬНОСТЬ ОБЪЁМНЫХ КАМНЕЙ` and
+        // `4 чанка` at a large interface size -- were both "inside the
+        // row" and written over each other. The reading is a number the
+        // player came to read; the label gives way to it, shrinking and
+        // then shortening with `..`.
+        let reading_gap = 0.014 * style.text;
+        let reading_room = (style.controls - 0.05 * style.text).max(0.0);
+        let value_size = fitted_scale(value, style.text * style.value, reading_room, 0.7);
+        let value_width = measure(value, value_size);
+        let label_room = (rect.width() - style.controls - reading_gap * 2.0 - value_width - 0.025).max(0.0);
         let label_size = fitted_scale(label, style.text, label_room, 0.7);
-        self.label_left(rect, label, 0.025, label_size, label_colour);
+        let label = fit(label, label_size, label_room);
+        self.label_left(rect, &label, 0.025, label_size, label_colour);
 
         // ...then the reading, right-aligned into the gap between the
         // label and the buttons the caller draws after. Fitted to that
@@ -3688,13 +3901,9 @@ impl Painter {
         // Scaled with the writing rather than fixed: at a desktop's
         // size a hundredth of a screen reads as a gap, and beside a
         // button drawn for a finger it reads as a number stuck to it.
-        let reading_gap = 0.014 * style.text;
-        let reading_room = (style.controls - 0.05 * style.text).max(0.0);
-        let value_size = fitted_scale(value, style.text * style.value, reading_room, 0.7);
-        let width = measure(value, value_size);
         self.label_left(
             Rect::new(
-                rect.x1 - width - style.controls - reading_gap,
+                rect.x1 - value_width - style.controls - reading_gap,
                 rect.y0,
                 rect.x1,
                 rect.y1,
@@ -3777,7 +3986,14 @@ impl Painter {
         // well rather than a coloured frame around it -- see `button`
         // for why nothing here grows an outline.
         self.well(rect, self.theme.field);
-        if focused {
+        if focused && self.theme.flat {
+            // The field being typed into is ringed in the amber, inside
+            // its edge -- the same mark keyboard focus is everywhere.
+            // (`border` draws outside what it is given, so it is given
+            // the rectangle one hairline in.)
+            let accent = self.theme.accent;
+            self.border(Rect::new(rect.x0 + HAIR, rect.y0 + HAIR, rect.x1 - HAIR, rect.y1 - HAIR), HAIR, accent);
+        } else if focused {
             let accent = self.theme.accent;
             self.quad(
                 Rect::new(rect.x0 + BEVEL, rect.y1 - BEVEL * 2.0, rect.x1 - BEVEL, rect.y1 - BEVEL),

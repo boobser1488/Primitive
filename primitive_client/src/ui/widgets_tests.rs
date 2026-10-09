@@ -38,7 +38,7 @@ fn small_text_is_readable_against_everything_it_is_drawn_on() {
     const INK_SURFACES: [&str; 5] = ["panel", "well", "button", "row", "tray"];
     const ACCENT_SURFACES: [&str; 4] = ["panel", "well", "row", "tray"];
 
-    for (name, theme) in [("stone", Theme::STONE), ("dark", Theme::DARK)] {
+    for (name, theme) in [("charcoal", Theme::CHARCOAL.styled())] {
         for (ink_name, ink, floor, surfaces) in [
             ("ink", theme.ink, BODY, &INK_SURFACES[..]),
             ("ink_dim", theme.ink_dim, QUIET, &INK_SURFACES[..]),
@@ -86,7 +86,7 @@ fn small_text_is_readable_against_everything_it_is_drawn_on() {
 /// important line on its screen, not a footnote.
 #[test]
 fn a_warning_and_an_all_clear_read_on_every_surface_they_are_printed_on() {
-    for (name, theme) in [("stone", Theme::STONE), ("dark", Theme::DARK)] {
+    for (name, theme) in [("charcoal", Theme::CHARCOAL.styled())] {
         for (what, ink) in [("ink::danger()", ink::danger()), ("ink::good()", ink::good())] {
             for (on_name, on) in [
                 ("panel", theme.panel),
@@ -921,7 +921,8 @@ fn the_skin_covers_its_rectangle_and_nothing_outside_it() {
         Rect::new(-0.04, -0.011, 0.04, 0.011),
     ] {
         for piece in Piece::ALL {
-            let mut p = with_skin(A_SKIN, Painter::default);
+            // A textured theme: a flat one draws no pictures at all.
+            let mut p = with_skin(A_SKIN, || Painter::onto_themed(crate::engine::texture::FontAtlas::for_test(), Vec::new(), Theme::STONE));
             assert!(p.nine(rect, piece, Theme::STONE.panel, Some(FIELD_TILE)));
             let vertices = p.into_vertices();
             assert!(!vertices.is_empty(), "{piece:?} drew nothing");
@@ -970,14 +971,30 @@ fn a_button_is_drawn_on_the_same_rectangle_with_the_skin_and_without_it() {
 }
 
 #[test]
-fn a_cell_is_one_quad_and_it_is_the_cell() {
+fn a_flat_cell_is_a_fill_and_four_hairlines_inside_its_own_rectangle() {
+    // Charcoal draws no pictures (`Theme::flat`): a slot is its recess
+    // and an edge a hairline wide, all of it inside the rectangle the
+    // pack hit-tests -- five quads, the price the picture once saved,
+    // paid back for a slot that reads at a glance.
+    let cell = Rect::new(-0.05, -0.05, 0.05, 0.05);
+    let mut p = with_skin(A_SKIN, || Painter::onto_themed(crate::engine::texture::FontAtlas::for_test(), Vec::new(), Theme::CHARCOAL));
+    p.cell(cell, WELL);
+    let vertices = p.into_vertices();
+    assert_eq!(vertices.len(), 30, "a flat cell is a fill and four hairlines");
+    let (x0, y0, x1, y1) = drawn_bounds(&vertices);
+    assert!((x0 - cell.x0).abs() < 1e-5 && (y0 - cell.y0).abs() < 1e-5);
+    assert!((x1 - cell.x1).abs() < 1e-5 && (y1 - cell.y1).abs() < 1e-5);
+}
+
+#[test]
+fn a_textured_cell_is_one_quad_and_it_is_the_cell() {
     // The pack draws forty of these a frame and the belt ten more,
     // so "one quad" is a cost as well as a look: it was five before
     // (a fill and four bevel edges) and the picture carries all
     // five. If this ever goes back up, the pack's vertex count goes
     // up with it.
     let cell = Rect::new(-0.05, -0.05, 0.05, 0.05);
-    let mut p = with_skin(A_SKIN, Painter::default);
+    let mut p = with_skin(A_SKIN, || Painter::onto_themed(crate::engine::texture::FontAtlas::for_test(), Vec::new(), Theme::STONE));
     p.cell(cell, WELL);
     let vertices = p.into_vertices();
     assert_eq!(vertices.len(), 6, "a cell is one quad");

@@ -232,9 +232,11 @@ const INPUT_DROP: f32 = 0.010;
 /// tall enough for the open log's twelve lines plus the box under them.
 pub const EXTENT: (f32, f32) = (1.62, 0.90);
 
-const PLATE_OPEN: [f32; 4] = [0.02, 0.03, 0.05, 0.86];
-const INPUT_PLATE: [f32; 4] = [0.04, 0.05, 0.08, 0.92];
-const INPUT_EDGE: [f32; 4] = [0.45, 0.50, 0.60, 1.0];
+// The panel's charcoal and the control's 3:1 edge (`Theme::CHARCOAL`):
+// the chat was the menu's old blue-black, a cold box on a warm screen.
+const PLATE_OPEN: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.86];
+const INPUT_PLATE: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.92];
+const INPUT_EDGE: [f32; 4] = [0.1714, 0.1470, 0.1221, 1.0];
 /// Anything the server says in its own name.
 fn system() -> [f32; 4] {
     crate::ui::style::ink(crate::ui::style::Ink::System)
@@ -271,7 +273,7 @@ const MINE: [f32; 4] = [0.96, 0.86, 0.58, 1.0];
 /// Quieter than any of the kinds of line: it is punctuation, and a
 /// timestamp that competes with the sentence beside it is a timestamp
 /// that has to be read past twelve times a screen.
-const QUIET: [f32; 4] = [0.48, 0.53, 0.60, 1.0];
+const QUIET: [f32; 4] = [0.5520, 0.5029, 0.4233, 1.0];
 
 /// What kind of line this is.
 ///
@@ -320,7 +322,7 @@ impl Kind {
 /// Dim, and behind the letters rather than over them: the box is a dark
 /// plate over the world already, and anything brighter here would be the
 /// loudest thing on the screen while somebody is typing into it.
-const SELECTION: [f32; 4] = [0.30, 0.40, 0.55, 0.85];
+const SELECTION: [f32; 4] = [0.8070, 0.3663, 0.0423, 0.35];
 
 /// One edit of the line being typed.
 ///
@@ -1496,7 +1498,7 @@ pub enum Tap {
 /// The pair is deliberately not the same colour: they sit side by side,
 /// they are one glyph each, and a player about to send a message should
 /// not have to read a `>` against an `X` to find out which is which.
-const SEND_EDGE: [f32; 4] = [0.55, 0.85, 0.60, 1.0];
+const SEND_EDGE: [f32; 4] = crate::ui::widgets::ACCENT;
 
 /// Where the line being typed goes, and where the two buttons go.
 ///
@@ -1540,7 +1542,7 @@ pub fn input_row(aspect: f32, touch: bool) -> (Rect, Option<(Rect, Rect)>) {
 
 /// The groove the open log's scroll bar runs in, and the bar itself.
 const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
-const THUMB: [f32; 4] = [0.62, 0.67, 0.76, 0.85];
+const THUMB: [f32; 4] = [0.5520, 0.5029, 0.4233, 0.85];
 
 /// Where the open log is drawn, and the controls that move it.
 pub struct LogFrame {

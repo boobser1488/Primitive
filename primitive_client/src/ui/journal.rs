@@ -1004,10 +1004,16 @@ impl Journal {
         match tab {
             Tab::Map => {
                 map_screen::paint(&mut p, &self.map, &self.explored, player, &self.landmarks, body, self.cursor, language);
-                map_screen::legend(&mut p, body.x0, footer_middle, language);
-                let help = language.text(by_input(Msg::MapHelp, Msg::MapHelpTouch));
-                let width = widgets::measure(help, help_scale);
-                p.text(help, body.x1 - width, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
+                let legend_end = map_screen::legend(&mut p, body.x0, footer_middle, language);
+                // Right-aligned in what the legend leaves, shrunk and then
+                // shortened to it: on a 4:3 window the help line was
+                // written over the legend's last name ("cut on a tree").
+                let room = (body.x1 - legend_end - 0.03).max(0.0);
+                let (help, help_scale) =
+                    widgets::fit_line(language.text(by_input(Msg::MapHelp, Msg::MapHelpTouch)), help_scale, room);
+                let cap = widgets::PIXEL * help_scale * crate::engine::font::CAP_HEIGHT as f32;
+                let width = widgets::measure(&help, help_scale);
+                p.text(&help, body.x1 - width, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
             }
             Tab::Recipes => {
                 self.book.paint(&mut p, layers, inventory, &self.discovered, body, self.cursor, language);
@@ -1069,7 +1075,7 @@ pub fn back_from_the_journal(journal: &mut Journal, pack: &mut crate::ui::invent
     true
 }
 
-const SCRIM: [f32; 4] = [0.02, 0.02, 0.03, 0.55];
+const SCRIM: [f32; 4] = crate::ui::widgets::SCRIM;
 fn accent() -> [f32; 4] {
     crate::ui::widgets::ink::accent()
 }

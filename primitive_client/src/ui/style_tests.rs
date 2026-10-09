@@ -135,7 +135,7 @@ fn every_surface_writes_in_the_sheets_inks() {
 #[test]
 fn every_material_carries_its_writing_at_body_contrast() {
     use crate::ui::widgets::contrast;
-    for material in [Material::Stone, Material::Dark, Material::Paper, Material::Leather, Material::Metal, Material::Wood, Material::Clay] {
+    for material in [Material::Paper, Material::Charcoal] {
         let theme = material.theme();
         let light = theme.is_light();
         for (role, floor) in [(Ink::Text, 4.5), (Ink::Faded, 3.0), (Ink::Accent, 4.5), (Ink::Danger, 4.5), (Ink::Good, 4.5)] {

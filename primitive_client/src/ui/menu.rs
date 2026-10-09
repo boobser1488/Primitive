@@ -39,7 +39,10 @@ use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
 ///
 /// Nearly opaque: a menu is what you look at *instead of* the world, and
 /// a legible list matters more than a glimpse of the sky behind it.
-const MENU_SCRIM: [f32; 4] = [0.03, 0.035, 0.05, 0.86];
+// Charcoal, not the old blue-black: the menu's ground is the
+// panel's own warm near-black (`Theme::CHARCOAL`), so a panel on it
+// reads as the same material a step up rather than as a second program.
+const MENU_SCRIM: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.88];
 
 /// How bright the menu's own world actually gets, as a luminance, and
 /// how hard the interface has to push it back.
@@ -87,7 +90,7 @@ const SCENE_HIGHLIGHT_UNDERGROUND: f32 = 0.04;
 /// `SCENE_HIGHLIGHT_OUTDOORS` at the 4.5:1 body-text floor. Both halves
 /// of that -- that it is enough, and that it is not more than enough --
 /// are checked by `every_word_over_the_menu_scene_is_readable_at_its_worst`.
-const VEIL_OUTDOORS: [f32; 4] = [0.03, 0.035, 0.05, 0.85];
+const VEIL_OUTDOORS: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.88];
 
 /// ...and a cave.
 ///
@@ -99,7 +102,7 @@ const VEIL_OUTDOORS: [f32; 4] = [0.03, 0.035, 0.05, 0.85];
 /// having it on. What this alpha is for is the interface: enough
 /// separation that the dark panels read as panels standing in front of
 /// rock rather than as holes in it.
-const VEIL_UNDERGROUND: [f32; 4] = [0.03, 0.035, 0.05, 0.35];
+const VEIL_UNDERGROUND: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.35];
 
 /// Which of the two a place gets.
 const fn veil_for(place: Place) -> [f32; 4] {
@@ -4768,7 +4771,8 @@ impl Menu {
 
         let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
         let notice_y = panel.y0 - content.at(0.06);
-        p.text_centred(say(ctx, Msg::NameScreenNote), 0.0, notice_y, content.at(0.8), widgets::ink::faded());
+        let (note, note_scale) = widgets::fit_line(say(ctx, Msg::NameScreenNote), content.at(0.8), layout.edge() * 2.0);
+        p.text_centred(&note, 0.0, notice_y, note_scale, widgets::ink::faded());
 
         // One button, in the middle third of the panel's width: the
         // middle so the screen is symmetrical about the box above it, a
@@ -5731,13 +5735,28 @@ impl Menu {
         self.title(p, say(ctx, Msg::ArrangeControls), EDGE - 0.10);
         // One line, at the top where the controls are not. The bottom
         // corners belong to the thumbs and to the things being moved.
-        p.text_centred(
-            say(ctx, Msg::DragToArrange),
-            0.0,
-            EDGE - 0.24,
-            layout.content() * 0.9,
-            widgets::ink::faded(),
-        );
+        //
+        // **Fitted between the controls that share its band.** On a
+        // squarer window at a large size the top corners' buttons reach
+        // in far enough that the line ran under them and their labels
+        // were written across it. The room is the gap the nearest one
+        // leaves either side of the middle.
+        let (top, wanted) = (EDGE - 0.24, layout.content() * 0.9);
+        let band = (top - widgets::cell_height(wanted), top);
+        let mut half_room = layout.edge();
+        // The controls are placed in pixels (`hud::touch_controls` says
+        // why); brought into the interface's units the way it draws them.
+        let size = (touch.size.width, touch.size.height);
+        let to_len = |pixels: f32| pixels * 2.0 / size.1.max(1) as f32;
+        for placed in touch.others_than_the_stick() {
+            let (cx, cy) = widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), size, 1.0);
+            let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
+            if cy + hy > band.0 && cy - hy < band.1 {
+                half_room = half_room.min((cx.abs() - hx - 0.02).max(0.0));
+            }
+        }
+        let (line, scale) = widgets::fit_line(say(ctx, Msg::DragToArrange), wanted, half_room * 2.0);
+        p.text_centred(&line, 0.0, top, scale, widgets::ink::faded());
 
         let footer_height = layout.at(0.10).max(layout.finger());
         let footer_y0 = -EDGE + 0.06;
@@ -6255,7 +6274,10 @@ impl Menu {
         // because the settings panel could not grow.
         let content = layout.within(0.24 + 0.60, 0.60);
         if !detail.is_empty() {
-            p.text_centred(detail, 0.0, 0.18, content.at(1.2), widgets::ink::text());
+            // Fitted to the glass: it is a world's name, and a name can
+            // be longer than the window is wide (`widgets::fit_line`).
+            let (detail, scale) = widgets::fit_line(detail, content.at(1.2), layout.edge() * 2.0);
+            p.text_centred(&detail, 0.0, 0.18, scale, widgets::ink::text());
         }
         p.text_centred(
             say(ctx, Msg::CannotBeUndone),
@@ -6370,7 +6392,22 @@ impl Menu {
     ) {
         let id = element_of(&action);
         let (scale_by, colour) = crate::ui::style::text_of(&id, 1.0, [0.0; 4]);
-        if scale_by == 1.0 && colour == [0.0; 4] {
+        // The action a screen exists for is its one amber button
+        // (`Painter::primary`): play, create, connect, save, retry,
+        // and the two names a player commits.
+        let primary = matches!(
+            action,
+            Action::PlayWorld(_)
+                | Action::Connect(_)
+                | Action::CreateWorld
+                | Action::CommitName
+                | Action::CommitRename(_)
+                | Action::Save
+                | Action::Retry
+        );
+        if primary && scale_by == 1.0 && colour == [0.0; 4] {
+            p.primary(rect, label, press, enabled);
+        } else if scale_by == 1.0 && colour == [0.0; 4] {
             p.pressable(rect, label, press, enabled);
         } else {
             // An override on the label: the face drawn bare, the words
@@ -6400,7 +6437,17 @@ impl Menu {
         let highlighted =
             self.is_hovered(rect, cursor) || self.button_focus == Some(index);
         let press = if highlighted { widgets::Press::Hovered } else { widgets::Press::Idle };
-        self.push_button(p, rect, label, action, press, true);
+        // A word rather than a plate (`Painter::menu_item`); the sheet's
+        // label size still applies, as on any button.
+        let (scale_by, _) = crate::ui::style::text_of(&element_of(&action), 1.0, [0.0; 4]);
+        p.menu_item(rect, label, press, true, scale_by);
+        self.hot.push((rect, action));
+        // The arrow keys' place gets its own ring on top of the hover's
+        // lighter face, so a player who has used both can see which one
+        // Enter presses. See `Painter::focus_ring`.
+        if self.button_focus == Some(index) {
+            p.focus_ring(rect);
+        }
     }
 
     /// A choice from a short list, stepped rather than typed: `<` on the
@@ -7054,11 +7101,18 @@ impl Menu {
         // stacks is not a constant. Measured before anything is drawn,
         // or a long error grows the text and then finds the buttons
         // already off the bottom.
-        let lines = widgets::wrap(reason, 52);
+        //
+        // Wrapped to the glass at the size it is drawn, not at a count
+        // of characters (`widgets::wrap_to`); the count is the first
+        // guess, to size the stack, and the second pass is the truth.
+        let room = layout.edge() * 2.0;
+        let lines = widgets::wrap_to(reason, 0.9, room);
         let stack = 0.18 + widgets::line_height(0.9) * lines.len() as f32 + 0.10;
         let content = layout.within(0.40 + 0.70, stack);
+        let lines = widgets::wrap_to(reason, content.at(0.9), room);
 
-        p.text_centred(label, 0.0, 0.38, content.at(1.2), widgets::ink::text());
+        let (label, label_scale) = widgets::fit_line(label, content.at(1.2), room);
+        p.text_centred(&label, 0.0, 0.38, label_scale, widgets::ink::text());
 
         // The reason is shown in full, wrapped. A truncated network
         // error tells the player nothing about what to fix.
@@ -7097,7 +7151,7 @@ impl Menu {
         // seeing where you left off is half of what makes it read as a
         // pause rather than a disconnect.
         let layout = ctx.layout;
-        p.scrim([0.02, 0.03, 0.05, 0.62]);
+        p.scrim(widgets::SCRIM);
         self.title(p, say(ctx, Msg::Paused), Self::PAUSE_TITLE_TOP);
         self.gauge_legend(p, ctx);
 
@@ -7111,6 +7165,12 @@ impl Menu {
         let width = layout.panel_half_width(0.45) * 2.0;
         let height = content.at(0.105).max(content.finger());
         let pitch = height + content.at(0.03);
+        // The entries on one panel: words over a dimmed world read as a
+        // list once they stand on the same ground (`Painter::menu_item`),
+        // and the panel is what keeps them readable over a bright one.
+        let pad = layout.at(0.03);
+        let stack = height * 5.0 + content.at(0.03) * 4.0;
+        p.panel(Rect::new(-width / 2.0 - pad, TOP - stack - pad, width / 2.0 + pad, TOP + pad));
         let mut y = TOP - height / 2.0;
         for (index, (label, action)) in [
             (say(ctx, Msg::Resume), Action::Resume),
@@ -7371,6 +7431,11 @@ impl MenuColumn {
         let Some(slab) = crate::ui::style::place("band", authored) else {
             return;
         };
+        // The panel's charcoal, opaque. Every other panel lets the world
+        // through at 88%; this one is read over a sunlit scene with the
+        // game's name and its subtitle on it, and at 88% the subtitle
+        // fell to 2.6:1 over a bright shore
+        // (`every_word_over_the_menu_scene_is_readable_at_its_worst`).
         let [r, g, b, _] = p.theme().panel;
         p.slab(slab, [r, g, b, 1.0]);
     }

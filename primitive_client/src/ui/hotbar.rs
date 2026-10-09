@@ -128,21 +128,23 @@ pub(crate) fn backdrop() -> [f32; 4] {
 /// a bright sky the frames vanished, and against a dark cave the icons
 /// did. A cell of its own under each one costs a quad and makes the bar
 /// legible over anything.
-const CELL_TOP: [f32; 4] = [0.03, 0.035, 0.05, 0.82];
-const CELL_BOTTOM: [f32; 4] = [0.09, 0.10, 0.13, 0.82];
+// Charcoal recesses (`Theme::CHARCOAL.well`), flat: the blue-grey
+// gradient they were is the one cold thing left over a warm interface.
+const CELL_TOP: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.85];
+const CELL_BOTTOM: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.85];
 /// ...and a little brighter under the slot in hand, so the selection
 /// reads even where the frame is against something pale.
-const CELL_SELECTED_TOP: [f32; 4] = [0.14, 0.13, 0.07, 0.88];
-const CELL_SELECTED_BOTTOM: [f32; 4] = [0.24, 0.22, 0.11, 0.88];
-const FRAME: [f32; 4] = [0.75, 0.78, 0.83, 0.9];
-const FRAME_SELECTED: [f32; 4] = [1.0, 0.95, 0.55, 1.0];
+const CELL_SELECTED_TOP: [f32; 4] = [0.0423, 0.0284, 0.0130, 0.90];
+const CELL_SELECTED_BOTTOM: [f32; 4] = [0.0423, 0.0284, 0.0130, 0.90];
+const FRAME: [f32; 4] = [0.1714, 0.1470, 0.1221, 0.9];
+const FRAME_SELECTED: [f32; 4] = crate::ui::widgets::ACCENT;
 
 /// The ring the skin draws round the square in hand.
 ///
 /// The pack's own `HIGHLIGHT_SOURCE_RING`, at full alpha because the
 /// picture carries its own: one mark for one thing, and "this is the one
 /// I am holding" is the same thing on the belt as it is in the pack.
-pub(crate) const SELECTED_RING: [f32; 4] = [1.0, 0.85, 0.35, 1.0];
+pub(crate) const SELECTED_RING: [f32; 4] = crate::ui::widgets::ACCENT;
 const ICON_TINT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const ICON_TINT_DIM: [f32; 4] = [0.72, 0.72, 0.72, 1.0];
 

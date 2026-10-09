@@ -253,7 +253,7 @@ fn a_body_wears_the_packs_material_and_a_chest_keeps_the_stone() {
     // sheet that still keeps them different: what is being held is that a
     // body *asks for* the pack's surface, whichever material that is.
     let mut sheet = crate::ui::style::Style::parse(crate::ui::style::DEFAULT_SHEET).expect("the sheet");
-    sheet.material.bag = crate::ui::style::Material::Leather;
+    sheet.material.bag = crate::ui::style::Material::Paper;
     crate::ui::style::with_style(sheet, a_body_wears_the_packs_material_under_this_sheet);
 }
 
