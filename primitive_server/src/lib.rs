@@ -6293,12 +6293,22 @@ pub fn run_command(
             };
             // Named the way the game names it, so `/give cobblestone`
             // works and `/give 11` is not a thing anyone has to know.
-            let Some(&(id, name)) = primitive_shared::types::ALL_BLOCK_IDS
+            let Some(&(id, _)) = primitive_shared::types::ALL_BLOCK_IDS
                 .iter()
                 .find(|&&(_, name)| name == block)
             else {
                 return vec![format!("no block called '{block}'")];
             };
+            // **`/give campfire_lit` gives a campfire.** A passing state is a
+            // picture of a fire in a pack (`types::is_passing_state`), so the
+            // command hands over the thing it is a state of, and says so by
+            // printing that thing's name; a state that is no thing at all (a
+            // burning wall) is refused the way an unknown name is, because
+            // to the pack it is one.
+            let Some(id) = primitive_shared::types::carried_form(id) else {
+                return vec![format!("no block called '{block}'")];
+            };
+            let name = primitive_shared::types::block_name(id);
             // Bounded: this is the one command that makes something out
             // of nothing, and a typo with an extra zero should not be a
             // pack that takes a minute to sort out.

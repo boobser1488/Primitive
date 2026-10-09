@@ -141,6 +141,17 @@ fn a_jug_of_grain_weighs_the_grain_as_well_as_the_jug() {
 }
 
 #[test]
+fn an_old_save_holding_a_lit_campfire_loads_a_campfire_and_a_burning_wall_loads_nothing() {
+    use crate::types::{BLOCK_BURNING_LOG, BLOCK_CAMPFIRE, BLOCK_CAMPFIRE_LIT};
+    let mut inventory = Inventory::new();
+    inventory.put_in_slot(0, Stack::new(BLOCK_CAMPFIRE_LIT, 2));
+    inventory.put_in_slot(1, Stack::new(BLOCK_BURNING_LOG, 5));
+    inventory.sanitize();
+    assert_eq!(inventory.slots()[0], Some(Stack::new(BLOCK_CAMPFIRE, 2)));
+    assert_eq!(inventory.slots()[1], None);
+}
+
+#[test]
 fn a_sanitised_jug_still_holds_what_it_held() {
     use crate::types::{BLOCK_ASH, BLOCK_JUG};
     // Every snapshot off the wire and every save off disk goes

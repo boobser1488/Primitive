@@ -830,6 +830,15 @@ impl Inventory {
             self.slots.truncate(LARGEST_CONTAINER);
         }
         for slot in &mut self.slots {
+            // **A lit kiln out of an old save comes back a kiln.** Passing
+            // states used to reach packs through `/give` and the give
+            // list (`types::is_passing_state`); a save that holds one is
+            // repaired into the thing it is a state of, or emptied where
+            // that is nothing (a burning wall). A fresh stack, because the
+            // word under a state's id meant nothing about the thing.
+            if let Some(stack) = slot.filter(|s| crate::types::is_passing_state(s.block)) {
+                *slot = crate::types::carried_form(stack.block).map(|thing| Stack::new(thing, stack.count));
+            }
             match slot {
                 Some(stack) if stack.count == 0 => *slot = None,
                 Some(stack) => {

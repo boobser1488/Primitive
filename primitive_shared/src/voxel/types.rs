@@ -10595,6 +10595,79 @@ pub fn block_drop(id: BlockId) -> Option<BlockId> {
     drop
 }
 
+/// Is this id a *passing state* of something in the world rather than a
+/// thing a hand can hold -- a fire that is burning, a snare with a hare in
+/// it, a crop that is ripe, the top half of a door?
+///
+/// **"Горящий костёр" in a pack was a picture of a fire that did nothing.**
+/// Every one of these is an id because the world has to tell the two states
+/// apart (the light engine reads a lit hearth off its row, see
+/// `is_burning`), and every id is a row `/give` and the give list offered,
+/// so an operator's palette carried a lit kiln that could not be put down,
+/// lit, or fed. A list rather than "not an item and not placeable": that
+/// test also catches stone, carcasses and every rooted plant -- things a
+/// player carries for reasons of their own -- and a rule that has to be
+/// argued with for each of them is not a rule. What is here is only what
+/// the world turns *into* and out of by itself.
+///
+/// Not the lit torch: a torch alight is carried on purpose, it is the
+/// light a player walks a cave with.
+#[inline]
+pub fn is_passing_state(id: BlockId) -> bool {
+    matches!(
+        block_kind(id),
+        BLOCK_CAMPFIRE_LIT
+            | BLOCK_KILN_LIT
+            | BLOCK_BLOOMERY_LIT
+            | BLOCK_FIREPIT_LIT
+            | BLOCK_PIT_KILN_FIBRE
+            | BLOCK_PIT_KILN_LOGS
+            | BLOCK_PIT_KILN_LIT
+            | BLOCK_LOG_PILE_LIT
+            | BLOCK_CHARCOAL_PILE
+            | BLOCK_BURNING_LOG
+            | BLOCK_BURNING_PLANKS
+            | BLOCK_CHARRED_LOG
+            | BLOCK_CHARRED_PLANKS
+            | BLOCK_BLAZE
+            | BLOCK_STANDING_TORCH_LIT
+            | BLOCK_STANDING_TORCH_OUT
+            | BLOCK_WALL_TORCH_OUT
+            | BLOCK_DOOR_TOP
+            | BLOCK_SNARE_CAUGHT
+            | BLOCK_SNARE_SPRUNG
+            | BLOCK_SALT_PAN_BRINE
+            | BLOCK_SALT_PAN_SALT
+            | BLOCK_CRACKED_TURF
+            | BLOCK_CRACKED_EARTH
+            | BLOCK_SNOW_COVER
+            | BLOCK_NEST_EGGS
+            | BLOCK_APPLE_LEAVES_FRUIT
+            | BLOCK_KELP_TOP
+            | BLOCK_WHEAT_RIPE
+            | BLOCK_COTTON_RIPE
+            | BLOCK_MILLET_RIPE
+    )
+}
+
+/// What this id is once it is in a pack: itself, unless it is a passing
+/// state (`is_passing_state`), and then **what breaking it gives** -- a lit
+/// campfire is a campfire, a sprung snare a snare, and a burning wall
+/// nothing at all.
+///
+/// The drop rather than a second table of "the cold version of each",
+/// because the drop is already the answer to "what is this as a thing":
+/// a second table would be a list that has to agree with the block rows
+/// and would not, the first time a row's drop was changed. Asked by the
+/// save repair (`Inventory::sanitize`) and by `/give`.
+pub fn carried_form(id: BlockId) -> Option<BlockId> {
+    if is_passing_state(id) {
+        block_drop(id)
+    } else {
+        Some(id)
+    }
+}
+
 /// What stands in the cell after this block is broken.
 ///
 /// Air for everything, which is what breaking means -- and a picked

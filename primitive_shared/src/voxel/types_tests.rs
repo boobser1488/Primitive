@@ -365,3 +365,43 @@ fn a_chunk_at_the_end_of_the_number_line_is_far_away_rather_than_a_panic() {
     // still a number, not a wrap.
     assert!(ChunkPos::new(i32::MIN, i32::MIN).chebyshev_distance(ChunkPos::new(i32::MAX, i32::MAX)) > 0);
 }
+
+/// **"Горящий костёр" is not a thing to carry.** Every way a pack is
+/// filled -- breaking a block, a recipe, the give list -- has to hand over
+/// the thing, never one of its passing states, and a state's own carried
+/// form must itself be a thing (or nothing), or the save repair would
+/// swap one piece of junk for another.
+#[test]
+fn no_block_and_no_recipe_puts_a_passing_state_in_a_pack() {
+    for &(id, name) in ALL_BLOCK_IDS {
+        if let Some(drop) = block_drop(id) {
+            assert!(!is_passing_state(drop), "breaking {name} gives the state {}", block_name(drop));
+        }
+        if let Some((also, _)) = also_drops(id) {
+            assert!(!is_passing_state(also), "breaking {name} also gives the state {}", block_name(also));
+        }
+        if is_passing_state(id) {
+            if let Some(thing) = carried_form(id) {
+                assert!(!is_passing_state(thing), "{name} is carried as the state {}", block_name(thing));
+            }
+        } else {
+            assert_eq!(carried_form(id), Some(id), "{name} is a thing and is carried as itself");
+        }
+    }
+    for recipe in crate::crafting::RECIPES {
+        assert!(
+            !is_passing_state(recipe.output.0),
+            "the recipe {} makes the state {}",
+            recipe.name,
+            block_name(recipe.output.0)
+        );
+    }
+}
+
+#[test]
+fn a_lit_campfire_is_carried_as_a_campfire_and_a_flame_as_nothing() {
+    assert_eq!(carried_form(BLOCK_CAMPFIRE_LIT), Some(BLOCK_CAMPFIRE));
+    assert_eq!(carried_form(BLOCK_BURNING_LOG), None);
+    // A lit torch in the hand is a thing a player holds on purpose.
+    assert!(!is_passing_state(BLOCK_TORCH_LIT));
+}

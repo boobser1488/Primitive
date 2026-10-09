@@ -3586,21 +3586,76 @@ pub fn build_mesh(
                         let side = primitive_shared::types::hive_side(id);
                         let quarters = turned_from_north(side);
                         let (dx, dz) = side.step();
-                        let bark = primitive_shared::types::branch_width(cache.block_near(cell, y, dx, 0, dz))
+                        let trunk = cache.block_near(cell, y, dx, 0, dz);
+                        let bark = primitive_shared::types::branch_width(trunk)
                             .map_or(0.0, |width| f32::from(16 - width.min(16)) * 0.5);
-                        push_box_faces(
-                            [x as f32, y as f32, z as f32],
-                            [2.0, 0.0, -bark],
-                            [14.0, 16.0, 9.0],
-                            quarters,
-                            std::array::from_fn(|face| textures.layer_for_face(id, face)),
-                            true,
-                            light & 0x0F,
-                            (light >> 4) & 0x0F,
-                            0,
-                            vertices,
-                            indices,
-                        );
+                        let comb: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(id, face));
+                        // The lip of a hollow and the stub a comb hangs from
+                        // wear the tree's own bark, so they read as the tree
+                        // and not as more comb. A felled trunk leaves air
+                        // there, and air has no picture: the oak's bark then.
+                        let wood = if primitive_shared::types::is_air(trunk) {
+                            primitive_shared::types::BLOCK_LOG
+                        } else {
+                            trunk
+                        };
+                        let bark_layers: [u32; 6] = [textures.layer_for_face(wood, 2); 6];
+                        let mut part = |from: [f32; 3], to: [f32; 3], layers: [u32; 6]| {
+                            push_box_faces(
+                                [x as f32, y as f32, z as f32],
+                                from,
+                                to,
+                                quarters,
+                                layers,
+                                true,
+                                light & 0x0F,
+                                (light >> 4) & 0x0F,
+                                0,
+                                vertices,
+                                indices,
+                            );
+                        };
+                        // Every shape is written against the north wall
+                        // (z = -bark is the bark) and inside x 2..14,
+                        // z ..9, which is the collider's half cell -- and
+                        // every shape has a part on the bark's plane, or
+                        // it would hang in the air beside its tree. See
+                        // `bees::HiveShape` for why there are four.
+                        use primitive_shared::bees::HiveShape;
+                        match primitive_shared::bees::hive_shape(gx, y, gz) {
+                            HiveShape::Comb => {
+                                // Wide in the middle, narrower where it
+                                // was begun and where it is still growing.
+                                part([3.0, 11.0, -bark], [13.0, 16.0, 8.0], comb);
+                                part([2.0, 4.0, -bark], [14.0, 11.0, 9.0], comb);
+                                part([4.0, 0.0, -bark], [12.0, 4.0, 7.0], comb);
+                            }
+                            HiveShape::Hanging => {
+                                // A stub of bough out of the bark, and the
+                                // comb under it clear of the trunk: a gap
+                                // of daylight behind is the point of it.
+                                part([7.0, 14.0, -bark], [9.0, 16.0, 7.0], bark_layers);
+                                part([4.0, 9.0, 2.0], [12.0, 14.0, 8.0], comb);
+                                part([5.0, 4.0, 2.5], [11.0, 9.0, 7.5], comb);
+                                part([6.5, 1.0, 3.5], [9.5, 4.0, 6.5], comb);
+                            }
+                            HiveShape::Hollow => {
+                                // A lip of bark round a mouth, and the comb
+                                // set back in it: four boxes of bark and a
+                                // shallow one of comb, rather than a hole,
+                                // because the trunk's own cell is drawn by
+                                // the trunk and cannot be cut into.
+                                part([3.0, 3.0, -bark], [6.0, 13.0, 3.0], bark_layers);
+                                part([10.0, 3.0, -bark], [13.0, 13.0, 3.0], bark_layers);
+                                part([6.0, 10.0, -bark], [10.0, 13.0, 3.0], bark_layers);
+                                part([6.0, 3.0, -bark], [10.0, 6.0, 3.0], bark_layers);
+                                part([6.0, 6.0, -bark], [10.0, 10.0, 1.5], comb);
+                            }
+                            HiveShape::Young => {
+                                part([5.0, 7.0, -bark], [11.0, 13.0, 6.0], comb);
+                                part([6.0, 4.0, -bark], [10.0, 7.0, 4.5], comb);
+                            }
+                        }
                         continue;
                     }
 

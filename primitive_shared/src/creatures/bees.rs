@@ -166,11 +166,72 @@ pub fn raid_cost(count: u8) -> f32 {
     f32::from(count) * (STING_HEALTH + VENOM_SECONDS * crate::body::SICKNESS_PER_SECOND)
 }
 
+/// How a wild hive is built, which is a fact about where it is.
+///
+/// **Four shapes, because one comb on every tree was a stamp.** A forest
+/// of identical slabs on identical trunks reads as a texture tiling, not
+/// as bees that chose a place. Wild colonies take what a tree offers: the
+/// hollow of a rotted knot, a bough to hang a comb from, the bark itself.
+///
+/// **Chosen from the cell, not stored in the block.** The variant field
+/// already carries the honey (`honey_in`) and the spare bits carry the
+/// wall (`types::hive_side`); a third fact there would cost a protocol
+/// bump and a save migration for something nobody acts on. A hash of the
+/// position is free, every client draws the same hive, and a raided hive
+/// keeps its shape because it keeps its cell. Only the drawing reads
+/// this: the collider is the half cell for every shape
+/// (`geometry::block_box`), and every shape is drawn inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HiveShape {
+    /// The open comb against the bark, wide in the middle, narrowing to
+    /// its lip: the classic one.
+    Comb,
+    /// A comb hung off a stub of bough, clear of the trunk below it.
+    Hanging,
+    /// A hollow in the trunk with the comb in its mouth: a lip of bark
+    /// round a hole.
+    Hollow,
+    /// A young colony: a small comb low against the bark.
+    Young,
+}
+
+/// Which shape the hive in this cell is. See `HiveShape`.
+pub fn hive_shape(x: i32, y: i32, z: i32) -> HiveShape {
+    // A plain integer mix rather than `x + z` mod four: neighbouring
+    // trees sit a few cells apart along both axes, and a sum would put
+    // the same shape along every diagonal of the wood.
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
+        ^ (y as u32).wrapping_mul(0x85EB_CA77)
+        ^ (z as u32).wrapping_mul(0xC2B2_AE3D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    match h % 4 {
+        0 => HiveShape::Comb,
+        1 => HiveShape::Hanging,
+        2 => HiveShape::Hollow,
+        _ => HiveShape::Young,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SUMMER: f32 = 22.0;
+
+    #[test]
+    fn a_wood_grows_every_shape_of_hive_and_the_same_cell_always_the_same_one() {
+        let mut seen = std::collections::HashSet::new();
+        for x in -20..20 {
+            for z in -20..20 {
+                let shape = hive_shape(x * 7, 64, z * 5);
+                assert_eq!(shape, hive_shape(x * 7, 64, z * 5));
+                seen.insert(format!("{shape:?}"));
+            }
+        }
+        assert_eq!(seen.len(), 4, "only {seen:?} grew");
+    }
 
     #[test]
     fn a_player_with_smoke_is_stung_less_than_one_without() {
