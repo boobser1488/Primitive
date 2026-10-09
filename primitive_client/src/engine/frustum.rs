@@ -110,6 +110,21 @@ impl Frustum {
         let max = min + Vec3::new(CHUNK_SIZE_X as f32, CHUNK_SIZE_Y as f32, CHUNK_SIZE_Z as f32);
         self.intersects_aabb(min, max)
     }
+
+    /// `contains_chunk` for only the slab `low..high` of the column, in
+    /// world blocks: what is left of it once the sections sight cannot
+    /// reach are taken away (`engine::sections`). A column whose drawn
+    /// part is all under the eye's feet is then dropped when the camera
+    /// looks up, where the whole column -- 384 blocks tall -- never was.
+    pub fn contains_column_slab(&self, pos: ChunkPos, origin: Vec3, low: f32, high: f32) -> bool {
+        let min = Vec3::new(
+            (pos.x * CHUNK_SIZE_X as i32) as f32,
+            low,
+            (pos.z * CHUNK_SIZE_Z as i32) as f32,
+        ) - origin;
+        let max = min + Vec3::new(CHUNK_SIZE_X as f32, (high - low).max(0.0), CHUNK_SIZE_Z as f32);
+        self.intersects_aabb(min, max)
+    }
 }
 
 #[cfg(test)]

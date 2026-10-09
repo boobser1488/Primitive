@@ -24,6 +24,7 @@
 //! | `mesher`   | doing that on worker threads                            |
 //! | `camera`   | view and projection                                     |
 //! | `frustum`  | which chunks the camera can actually see                |
+//! | `sections` | which sixteen-block sections of them sight can reach     |
 //! | `sky`      | the time of day, and the colours that follow from it    |
 //! | `shadow`   | the sun's shadow map, when the player has asked for one |
 //! | `lighting` | how much colour the light carries, step by step          |
@@ -54,6 +55,7 @@ pub mod fog;
 pub mod grade;
 pub mod haze;
 pub mod frustum;
+pub mod sections;
 pub mod gpu_timing;
 pub mod item_bulk;
 pub mod item_model;

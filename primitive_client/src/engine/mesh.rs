@@ -1764,6 +1764,15 @@ pub struct MeshBuffers {
     /// exists to keep. See `MERGE_COPLANAR_FACES`.
     mergeable: Vec<Mergeable>,
     covered: Vec<u64>,
+    /// Where the six direction groups' triangles sit by section, and
+    /// which faces of each section sight crosses between: what the
+    /// renderer needs to draw this column from one height to another and
+    /// to walk past it (`engine::sections`). Filled by `build_mesh`; an
+    /// untouched mesh files nothing and stops no sight.
+    pub sections: crate::engine::sections::SectionIndex,
+    /// Scratch for sorting a group by section, kept for the reason the
+    /// merge's is: a chunk costs no allocation.
+    sort_scratch: Vec<u32>,
 }
 
 impl Default for MeshBuffers {
@@ -1785,6 +1794,8 @@ impl Default for MeshBuffers {
             by_face: Default::default(),
             mergeable: Vec::new(),
             covered: Vec::new(),
+            sections: Default::default(),
+            sort_scratch: Vec::new(),
         };
         // One statement of what empty means, rather than two that can
         // drift apart.
@@ -1816,6 +1827,7 @@ impl MeshBuffers {
         }
         self.mergeable.clear();
         self.covered.clear();
+        self.sections = Default::default();
     }
 }
 
@@ -2278,6 +2290,18 @@ pub(crate) fn what_a_quarter_turn_does(block: BlockId) -> QuarterTurn {
 #[inline]
 fn hides_its_cell_from_sight(id: BlockId) -> bool {
     primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_ICE
+}
+
+/// Which faces of each of the chunk's sections sight crosses between,
+/// from the cells of this snapshot (`sections::connectivity`). A cell
+/// stops sight exactly when it hides its whole cell from the face loop --
+/// `FULL_COVER` -- so the walk agrees with what the mesh actually closes.
+fn section_joins(cache: &Neighbourhood) -> [crate::engine::sections::Joins; primitive_shared::packed::SECTIONS] {
+    let table = cover_table();
+    crate::engine::sections::connectivity(
+        |x, y, z| table[cache.blocks[padded_index(x + PAD as usize, y, z + PAD as usize)] as usize] == FULL_COVER,
+        cache.ceiling,
+    )
 }
 
 #[inline]
@@ -3044,6 +3068,10 @@ pub fn build_mesh(
     // Before the empty-chunk return below: an empty chunk's flag is read
     // like any other's.
     out.leaves_solid = cache.is_coarse() || cache.leaves_solid;
+    // From the cells this mesh is made of -- after `lod::coarsen`, so a
+    // far chunk stops sight where its drawn blocks do. See
+    // `engine::sections`.
+    out.sections.joins = section_joins(cache);
     // **The corners of every face that does not go through the merge.**
     // A face lit unevenly at its corners -- a crease, a step, the foot
     // of a wall -- is drawn as itself, one quad, and never enters the
@@ -3078,6 +3106,8 @@ pub fn build_mesh(
         by_face,
         mergeable,
         covered,
+        sections,
+        sort_scratch,
     } = out;
     let textures = layers;
 
@@ -5271,7 +5301,7 @@ pub fn build_mesh(
     // straight into `indices` -- racks, models -- and then the six
     // directions. See `MeshBuffers::solid_groups`.
     solid_groups[0] = indices.len() as u32;
-    for (face, bucket) in by_face.iter().enumerate() {
+    for (face, bucket) in by_face.iter_mut().enumerate() {
         // How high the two vertical groups reach, measured here because
         // this is where their vertices are all in one place. Walked as
         // indices rather than as quads: a quad is four of six indices
@@ -5280,22 +5310,33 @@ pub fn build_mesh(
         // See `MeshBuffers::up_faces_from`.
         match face {
             0 => {
-                for &index in bucket {
+                for &index in bucket.iter() {
                     *up_faces_from = up_faces_from.min(vertices[index as usize].position[1]);
                     mark_ground(&mut vertices[index as usize], textures, GROUND_UV_BIT);
                 }
             }
             1 => {
-                for &index in bucket {
+                for &index in bucket.iter() {
                     *down_faces_to = down_faces_to.max(vertices[index as usize].position[1]);
                 }
             }
             _ => {
-                for &index in bucket {
+                for &index in bucket.iter() {
                     mark_ground(&mut vertices[index as usize], textures, CUT_UV_BIT);
                 }
             }
         }
+        // By section inside the group, lowest first, so a column shown
+        // from one height to another is one run of each group and not a
+        // draw a section. See `engine::sections`.
+        crate::engine::sections::sort_group(
+            bucket,
+            sort_scratch,
+            |index| vertices[index as usize].position[1],
+            indices.len() as u32,
+            &mut sections.starts[face],
+            &mut sections.reach[face],
+        );
         indices.extend_from_slice(bucket);
         solid_groups[face + 1] = indices.len() as u32;
     }
@@ -9870,6 +9911,9 @@ pub(crate) fn add_geometry(buffers: &mut MeshBuffers, vertices: &[Vertex], indic
     for end in &mut buffers.solid_groups {
         *end += added;
     }
+    for start in buffers.sections.starts.iter_mut().flatten() {
+        *start += added;
+    }
     buffers.solid_index_count += added;
     buffers.leaf_end += added;
     buffers.sprite_end += added;
@@ -9896,6 +9940,9 @@ pub(crate) fn add_specks(buffers: &mut MeshBuffers, specks: &[([f32; 3], f32, u3
     buffers.indices.splice(into..into, extra);
     for end in &mut buffers.solid_groups {
         *end += added;
+    }
+    for start in buffers.sections.starts.iter_mut().flatten() {
+        *start += added;
     }
     buffers.solid_index_count += added;
     buffers.leaf_end += added;
@@ -10744,6 +10791,96 @@ mod perf_probe {
     }
 }
 
+/// Where a column's triangles sit in height, against the ground over it.
+///
+/// The instrument that decided whether this column is worth cutting into
+/// sixteen-block sections for drawing (`renderer`'s section cull): it
+/// meshes real terrain the way the game does and tallies, per sixteen-block
+/// band, how many solid triangles lie wholly below the lowest surface of
+/// the chunk and its eight neighbours -- cave walls a player standing on
+/// the ground cannot see except down a cave mouth. Run in release:
+/// `cargo test --release -p primitive_client --lib section_probe -- --ignored --nocapture`.
+#[cfg(test)]
+mod section_probe {
+    use super::*;
+    use crate::logic::chunk_manager::ChunkManager;
+    use primitive_shared::types::{ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Z};
+    use primitive_shared::worldgen::{Preset, Scale, WorldGen, Zone};
+
+    #[test]
+    #[ignore]
+    fn how_much_of_a_column_lies_under_its_ground() {
+        let worlds = [
+            ("night", WorldGen::with_scale(4242, Preset::Normal, Zone::Temperate, Scale::Regional)),
+            ("1337", WorldGen::new(1337)),
+        ];
+        let r = 4;
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let mut cache = Neighbourhood::default();
+        let mut out = MeshBuffers::default();
+        for (name, gen) in worlds {
+            let (sx, sz) = gen.spawn_column();
+            let (ox, oz) = (sx.div_euclid(16), sz.div_euclid(16));
+            let mut chunks = ChunkManager::new(8);
+            for cx in -r..=r {
+                for cz in -r..=r {
+                    chunks.insert(gen.generate_chunk(ChunkPos::new(ox + cx, oz + cz)));
+                }
+            }
+            let mut light = LightMap::new();
+            for cx in -r..=r {
+                for cz in -r..=r {
+                    light.load_chunk(&chunks, ChunkPos::new(ox + cx, oz + cz));
+                }
+            }
+            let (mut total, mut buried, mut mesh_ms, mut n) = (0usize, 0usize, 0.0f32, 0usize);
+            let mut bands = [0usize; 24];
+            for cx in -(r - 1)..=(r - 1) {
+                for cz in -(r - 1)..=(r - 1) {
+                    let pos = ChunkPos::new(ox + cx, oz + cz);
+                    // The lowest ground over this chunk and its eight
+                    // neighbours: below it, nothing is open to the sky.
+                    let mut floor = i32::MAX;
+                    for dx in -1..=1 {
+                        for dz in -1..=1 {
+                            let c = chunks.get(ChunkPos::new(pos.x + dx, pos.z + dz)).unwrap();
+                            for x in 0..CHUNK_SIZE_X {
+                                for z in 0..CHUNK_SIZE_Z {
+                                    floor = floor.min(c.height_at(x, z));
+                                }
+                            }
+                        }
+                    }
+                    let t = std::time::Instant::now();
+                    cache.fill(pos, &chunks, &light);
+                    build_mesh(pos, &cache, &layers, &gen, &mut out);
+                    mesh_ms += t.elapsed().as_secs_f32() * 1000.0;
+                    n += 1;
+                    let solid = out.solid_index_count as usize;
+                    for tri in out.indices[..solid].chunks_exact(3) {
+                        let top = tri
+                            .iter()
+                            .map(|&i| out.vertices[i as usize].position[1])
+                            .fold(f32::MIN, f32::max);
+                        total += 1;
+                        bands[((top - 0.01).max(0.0) as usize / 16).min(23)] += 1;
+                        if top < floor as f32 - 1.0 {
+                            buried += 1;
+                        }
+                    }
+                }
+            }
+            println!(
+                "{name}: {n} chunks, mesh {:.2} ms/chunk, {} solid tris/chunk, {:.1}% wholly under the lowest ground near them",
+                mesh_ms / n as f32,
+                total / n,
+                buried as f32 * 100.0 / total.max(1) as f32
+            );
+            println!("  by band (tris/chunk): {:?}", bands.map(|b| b / n));
+        }
+    }
+}
+
 /// Loose material, now that it fills its cell like everything else.
 ///
 /// What is left of the old layer suite is the half that was never about
@@ -10795,6 +10932,12 @@ mod greedy_potential;
 #[cfg(test)]
 #[path = "mesh_filling_tests.rs"]
 mod filling_tests;
+
+/// The section cull checked by line of sight over real terrain. See
+/// `engine::sections`.
+#[cfg(test)]
+#[path = "mesh_sections_tests.rs"]
+mod sections_tests;
 
 /// What merging coplanar faces is allowed to change, and what it is not.
 #[cfg(test)]
