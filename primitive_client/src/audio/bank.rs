@@ -16,9 +16,9 @@
 //! crossfaded beds of drops and embers -- and the recordings were laid over
 //! them one sound at a time. The player's order was "all sounds downloaded,
 //! with no strings attached, and delete everything generated", so the
-//! recipes and the synthesiser under them are gone. A sound with no
-//! recording is silent, and `recorded::SILENT` says which and why; nothing
-//! is quietly made up in its place.
+//! recipes and the synthesiser under them are gone. Every sound has a
+//! recording (`every_sound_but_the_music_is_a_recording`); nothing is
+//! quietly made up in its place.
 //!
 //! The materials are *acoustic* categories, not the game's own. Coal ore
 //! is rock and coal is a handful of loose lumps; a flint knife is stone
@@ -618,6 +618,21 @@ pub enum Sfx {
     /// end over end for as long as the horse keeps that pace. See
     /// `soundscape::Hoofbeats`.
     Hoofs(Gait, Footing),
+
+    /// An axe biting into timber. Played *instead of* the wood's knock when
+    /// the thing swung is an axe (`soundscape::blow_sounds`): the head is in
+    /// the recording, where the knock had a stone laid under it and sounded
+    /// like neither.
+    Chop,
+    /// Running water nearby -- a stream, a river's edge, a fall. A bed laid
+    /// from the nearest water the soundscape found (`soundscape::water_bed`).
+    Stream,
+    /// A broad water's edge: waves on shingle, the lap of a lake. A bed,
+    /// like the stream.
+    Surf,
+    /// The world with the player's head under the surface: everything above
+    /// a low murmur taken away. A bed in the ears, not placed.
+    Underwater,
 }
 
 /// What a hoof lands on, as far as the ear can tell.
@@ -1206,9 +1221,18 @@ fn hoof_base() -> usize {
     float_base() + FLOAT.len()
 }
 
+/// The axe and the water, appended after the hooves for the reason every
+/// list here was appended after the one before it.
+const CHOP_AND_WATER: [Sfx; 4] = [Sfx::Chop, Sfx::Stream, Sfx::Surf, Sfx::Underwater];
+
+/// Where they begin.
+fn water_base() -> usize {
+    hoof_base() + NIGHT_AND_HOOVES.len()
+}
+
 /// How many slots the bank has.
 fn slot_count() -> usize {
-    hoof_base() + NIGHT_AND_HOOVES.len()
+    water_base() + CHOP_AND_WATER.len()
 }
 
 /// Every sound, exactly once. The bank is a `Vec` indexed by
@@ -1230,6 +1254,7 @@ pub fn all() -> Vec<Sfx> {
     out.extend(VOICES.iter().map(|&(species, cry)| Sfx::Animal(species, cry)));
     out.extend_from_slice(&FLOAT);
     out.extend_from_slice(&NIGHT_AND_HOOVES);
+    out.extend_from_slice(&CHOP_AND_WATER);
     out
 }
 
@@ -1260,6 +1285,9 @@ impl Sfx {
             }
             Sfx::Crickets | Sfx::Hoofs(..) => {
                 hoof_base() + NIGHT_AND_HOOVES.iter().position(|s| *s == self).unwrap_or(0)
+            }
+            Sfx::Chop | Sfx::Stream | Sfx::Surf | Sfx::Underwater => {
+                water_base() + CHOP_AND_WATER.iter().position(|s| *s == self).unwrap_or(0)
             }
             other => {
                 let loose = LOOSE
@@ -1339,6 +1367,10 @@ impl Sfx {
             Sfx::FloatPlop => "fishing.plop".into(),
             Sfx::FloatBite => "fishing.bite".into(),
             Sfx::Crickets => "world.crickets".into(),
+            Sfx::Chop => "dig.chop".into(),
+            Sfx::Stream => "world.stream".into(),
+            Sfx::Surf => "world.surf".into(),
+            Sfx::Underwater => "world.underwater".into(),
             Sfx::Hoofs(gait, footing) => format!(
                 "step.hoof_{}{}",
                 match gait {

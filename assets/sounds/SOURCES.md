@@ -62,6 +62,15 @@ same way: each page read for "Creative Commons 0" before the download, the
 high-quality preview cut, summed to mono, high-passed, and encoded at 16 kHz
 (the horse) or 24 kHz (the crickets, whose song is above 3 kHz).
 
+**The blows that sounded made, and the water that made no sound**, are the
+last sections, from "Freesound 707536" on: a spade into garden soil, an axe
+and a hatchet into a log, a pick on rock, ice cracking, a shovel into snow,
+a hand in wet sand, four more thunders, flint struck on steel, a stream, a
+shore and a pond heard from under its surface -- fetched the same way, each
+page read for CC0 before the download. Kenney's `impactMining` (the pick)
+and his light and heavy glass (which was the ice) are retired below and
+marked so; their names were reused for the new cuts.
+
 To keep the whole set inside its budget
 (`the_recordings_stay_a_modest_download`) the fourth variant of seven
 rarely heard cries was dropped when they came in: a boar's wound and its
@@ -102,11 +111,11 @@ Licence: https://creativecommons.org/publicdomain/zero/1.0/
 | `step/cloth_1.ogg` | `Audio/footstep_carpet_000.ogg` |
 | `step/cloth_2.ogg` | `Audio/footstep_carpet_001.ogg` |
 | `step/cloth_3.ogg` | `Audio/footstep_carpet_003.ogg` |
-| `dig/stone_1.ogg` | `Audio/impactMining_000.ogg` |
-| `dig/stone_2.ogg` | `Audio/impactMining_001.ogg` |
-| `dig/stone_3.ogg` | `Audio/impactMining_002.ogg` |
-| `dig/stone_4.ogg` | `Audio/impactMining_003.ogg` |
-| `dig/stone_5.ogg` | `Audio/impactMining_004.ogg` |
+| dig/stone_1.ogg (retired) | `Audio/impactMining_000.ogg` |
+| dig/stone_2.ogg (retired) | `Audio/impactMining_001.ogg` |
+| dig/stone_3.ogg (retired) | `Audio/impactMining_002.ogg` |
+| dig/stone_4.ogg (retired) | `Audio/impactMining_003.ogg` |
+| dig/stone_5.ogg (retired) | `Audio/impactMining_004.ogg` |
 | `dig/wood_1.ogg` | `Audio/impactWood_medium_000.ogg` |
 | `dig/wood_2.ogg` | `Audio/impactWood_medium_001.ogg` |
 | `dig/wood_3.ogg` | `Audio/impactWood_medium_002.ogg` |
@@ -117,11 +126,11 @@ Licence: https://creativecommons.org/publicdomain/zero/1.0/
 | `dig/metal_3.ogg` | `Audio/impactMetal_light_002.ogg` |
 | `dig/metal_4.ogg` | `Audio/impactMetal_light_003.ogg` |
 | `dig/metal_5.ogg` | `Audio/impactMetal_light_004.ogg` |
-| `dig/glass_1.ogg` | `Audio/impactGlass_light_000.ogg` |
-| `dig/glass_2.ogg` | `Audio/impactGlass_light_001.ogg` |
-| `dig/glass_3.ogg` | `Audio/impactGlass_light_002.ogg` |
-| `dig/glass_4.ogg` | `Audio/impactGlass_light_003.ogg` |
-| `dig/glass_5.ogg` | `Audio/impactGlass_light_004.ogg` |
+| dig/glass_1.ogg (retired) | `Audio/impactGlass_light_000.ogg` |
+| dig/glass_2.ogg (retired) | `Audio/impactGlass_light_001.ogg` |
+| dig/glass_3.ogg (retired) | `Audio/impactGlass_light_002.ogg` |
+| dig/glass_4.ogg (retired) | `Audio/impactGlass_light_003.ogg` |
+| dig/glass_5.ogg (retired) | `Audio/impactGlass_light_004.ogg` |
 | `dig/ceramic_1.ogg` | `Audio/impactPlate_light_000.ogg` |
 | `dig/ceramic_2.ogg` | `Audio/impactPlate_light_001.ogg` |
 | `dig/ceramic_3.ogg` | `Audio/impactPlate_light_002.ogg` |
@@ -137,11 +146,11 @@ Licence: https://creativecommons.org/publicdomain/zero/1.0/
 | `break/metal_3.ogg` | `Audio/impactMetal_heavy_002.ogg` |
 | `break/metal_4.ogg` | `Audio/impactMetal_heavy_003.ogg` |
 | `break/metal_5.ogg` | `Audio/impactMetal_heavy_004.ogg` |
-| `break/glass_1.ogg` | `Audio/impactGlass_heavy_000.ogg` |
-| `break/glass_2.ogg` | `Audio/impactGlass_heavy_001.ogg` |
-| `break/glass_3.ogg` | `Audio/impactGlass_heavy_002.ogg` |
-| `break/glass_4.ogg` | `Audio/impactGlass_heavy_003.ogg` |
-| `break/glass_5.ogg` | `Audio/impactGlass_heavy_004.ogg` |
+| break/glass_1.ogg (retired) | `Audio/impactGlass_heavy_000.ogg` |
+| break/glass_2.ogg (retired) | `Audio/impactGlass_heavy_001.ogg` |
+| break/glass_3.ogg (retired) | `Audio/impactGlass_heavy_002.ogg` |
+| break/glass_4.ogg (retired) | `Audio/impactGlass_heavy_003.ogg` |
+| break/glass_5.ogg (retired) | `Audio/impactGlass_heavy_004.ogg` |
 | `break/ceramic_1.ogg` | `Audio/impactPlate_heavy_000.ogg` |
 | `break/ceramic_2.ogg` | `Audio/impactPlate_heavy_001.ogg` |
 | `break/ceramic_3.ogg` | `Audio/impactPlate_heavy_002.ogg` |
@@ -2119,3 +2128,293 @@ a horror film's stab and which the player called bad.
 |---|---|
 | `world/crickets_3.ogg` | 3.00-6.20 s |
 | `world/crickets_4.ogg` | 60.00-63.20 s |
+
+## Freesound 707536: Shovel in dirt (calm).wav
+
+- Author: LiezelDippenaar (freesound.org)
+- Page: https://freesound.org/people/LiezelDippenaar/sounds/707536/
+- Download: https://cdn.freesound.org/previews/707/707536_14747739-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a shovel moving garden soil; high-passed at 150 Hz, single blows cut, levelled by their loudest 0.1 s
+
+| file | cut from |
+|---|---|
+| `dig/dirt_1.ogg` | 5.49 s, one blow |
+| `dig/dirt_2.ogg` | 10.38 s, one blow |
+| `dig/dirt_3.ogg` | 11.38 s, one blow |
+| `dig/dirt_4.ogg` | 21.58 s, one blow |
+
+## Freesound 574859: Digging dirt shovel 05.flac
+
+- Author: TRP (freesound.org)
+- Page: https://freesound.org/people/TRP/sounds/574859/
+- Download: https://cdn.freesound.org/previews/574/574859_97550-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: digging dirt with a shovel (2005); high-passed at 150 Hz, single blows cut, levelled by their loudest 0.1 s
+
+| file | cut from |
+|---|---|
+| `dig/dirt_5.ogg` | 180.21 s, one blow |
+| `dig/dirt_6.ogg` | 226.75 s, one blow |
+| `dig/dirt_7.ogg` | 260.85 s, one blow |
+
+## Freesound 767326: WOODImpt_Large Axe Chopping Small Log_HvD_OwSFX
+
+- Author: Hano_van_Dalen (freesound.org)
+- Page: https://freesound.org/people/Hano_van_Dalen/sounds/767326/
+- Download: https://cdn.freesound.org/previews/767/767326_15758192-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a large axe chopping a small log; high-passed at 70 Hz, single chops cut, levelled by peak
+
+| file | cut from |
+|---|---|
+| `dig/chop_1.ogg` | 1.64 s, one chop |
+| `dig/chop_2.ogg` | 3.17 s, one chop |
+| `dig/chop_3.ogg` | 6.77 s, one chop |
+
+## Freesound 767325: WOODImpt_Hatchet Chopping Small Log_HvD_OwSFX
+
+- Author: Hano_van_Dalen (freesound.org)
+- Page: https://freesound.org/people/Hano_van_Dalen/sounds/767325/
+- Download: https://cdn.freesound.org/previews/767/767325_15758192-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a hatchet chopping a small log; high-passed at 70 Hz, single chops cut, levelled by peak
+
+| file | cut from |
+|---|---|
+| `dig/chop_4.ogg` | 4.40 s, one chop |
+| `dig/chop_5.ogg` | 11.33 s, one chop |
+| `dig/chop_6.ogg` | 13.59 s, one chop |
+
+## Freesound 855629: Garden pickaxe hitting rock
+
+- Author: Sadiquecat (freesound.org)
+- Page: https://freesound.org/people/Sadiquecat/sounds/855629/
+- Download: https://cdn.freesound.org/previews/855/855629_5287430-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a small garden pickaxe struck on rock; high-passed at 90 Hz, single blows cut, levelled by their loudest 0.1 s
+
+| file | cut from |
+|---|---|
+| `dig/stone_1.ogg` | 4.24 s, one blow |
+| `dig/stone_2.ogg` | 10.29 s, one blow |
+| `dig/stone_3.ogg` | 15.27 s, one blow |
+| `dig/stone_4.ogg` | 20.09 s, one blow |
+| `dig/stone_5.ogg` | 62.44 s, one blow |
+
+## Freesound 233630: Pickaxe #2.wav
+
+- Author: abstraktgeneriert (freesound.org)
+- Page: https://freesound.org/people/abstraktgeneriert/sounds/233630/
+- Download: https://cdn.freesound.org/previews/233/233630_3610778-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: one pickaxe blow; high-passed at 90 Hz
+
+| file | cut from |
+|---|---|
+| `dig/stone_6.ogg` | 0.29 s, the blow |
+
+## Freesound 342546: Ice cracking
+
+- Author: timbreknight (freesound.org)
+- Page: https://freesound.org/people/timbreknight/sounds/342546/
+- Download: https://cdn.freesound.org/previews/342/342546_3562222-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: ice cracking; high-passed at 120-150 Hz, single cracks cut
+
+| file | cut from |
+|---|---|
+| `dig/glass_1.ogg` | 1.29 s |
+| `dig/glass_2.ogg` | 1.90 s |
+| `dig/glass_3.ogg` | 2.54 s |
+| `dig/glass_4.ogg` | 4.52 s |
+| `dig/glass_5.ogg` | 4.81 s |
+| `break/glass_4.ogg` | 3.96 s |
+| `break/glass_5.ogg` | 6.00 s |
+
+## Freesound 262635: Ice Crack 1
+
+- Author: j_p_higgins (freesound.org)
+- Page: https://freesound.org/people/j_p_higgins/sounds/262635/
+- Download: https://cdn.freesound.org/previews/262/262635_3175560-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: two cracks of ice; high-passed at 120 Hz
+
+| file | cut from |
+|---|---|
+| `break/glass_1.ogg` | 0.11 s, the first crack |
+| `break/glass_2.ogg` | 0.53 s, the second |
+
+## Freesound 177224: Ice Hit 7.wav
+
+- Author: ecfike (freesound.org)
+- Page: https://freesound.org/people/ecfike/sounds/177224/
+- Download: https://cdn.freesound.org/previews/177/177224_2337290-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a hit on a block of ice; high-passed at 120 Hz
+
+| file | cut from |
+|---|---|
+| `break/glass_3.ogg` | 0.25 s, the hit |
+
+## Freesound 475927: Snow and shovel.m4a
+
+- Author: Tompalompa (freesound.org)
+- Page: https://freesound.org/people/Tompalompa/sounds/475927/
+- Download: https://cdn.freesound.org/previews/475/475927_1693743-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a shovel into snow; high-passed at 120 Hz, single strokes cut
+
+| file | cut from |
+|---|---|
+| `dig/snow_1.ogg` | 2.07 s |
+| `dig/snow_2.ogg` | 6.91 s |
+| `dig/snow_3.ogg` | 8.07 s |
+| `dig/snow_4.ogg` | 8.97 s |
+| `dig/snow_5.ogg` | 31.11 s |
+
+## Freesound 615841: Snow Shoveling.wav
+
+- Author: crowcountingman (freesound.org)
+- Page: https://freesound.org/people/crowcountingman/sounds/615841/
+- Download: https://cdn.freesound.org/previews/615/615841_10727842-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: shovelling snow; high-passed at 120 Hz, single scoops cut
+
+| file | cut from |
+|---|---|
+| `break/snow_1.ogg` | 3.01 s |
+| `break/snow_2.ogg` | 17.39 s |
+| `break/snow_3.ogg` | 21.67 s |
+| `break/snow_4.ogg` | 84.06 s |
+
+## Freesound 651292: Digging in wet course sand (1)
+
+- Author: f3bbbo (freesound.org)
+- Page: https://freesound.org/people/f3bbbo/sounds/651292/
+- Download: https://cdn.freesound.org/previews/651/651292_13486200-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a hand digging in wet coarse sand; high-passed at 120 Hz
+
+| file | cut from |
+|---|---|
+| `dig/sand_1.ogg` | 0.00 s, the whole of it |
+
+## Freesound 651293: Digging in wet course sand (2)
+
+- Author: f3bbbo (freesound.org)
+- Page: https://freesound.org/people/f3bbbo/sounds/651293/
+- Download: https://cdn.freesound.org/previews/651/651293_13486200-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a hand digging in wet coarse sand; high-passed at 120 Hz
+
+| file | cut from |
+|---|---|
+| `dig/sand_2.ogg` | 0.32 s, the second scoop |
+| `dig/sand_3.ogg` | 0.00 s, the first |
+
+## Freesound 151447: Long Rumbling Thunder
+
+- Author: billgrip (freesound.org)
+- Page: https://freesound.org/people/billgrip/sounds/151447/
+- Download: https://cdn.freesound.org/previews/151/151447_2147090-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a thunderclap and its roll; high-passed at 40 Hz, 24 kHz, faded out over the last second
+
+| file | cut from |
+|---|---|
+| `world/thunder_2.ogg` | 32.50-37.10 s |
+
+## Freesound 867420: Distance rumbling thunder
+
+- Author: wrinkledsack (freesound.org)
+- Page: https://freesound.org/people/wrinkledsack/sounds/867420/
+- Download: https://cdn.freesound.org/previews/867/867420_2040107-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: distant thunder; high-passed at 40 Hz, 24 kHz, faded out over the last second
+
+| file | cut from |
+|---|---|
+| `world/thunder_3.ogg` | 44.30-48.90 s |
+| `world/thunder_4.ogg` | 88.20-92.80 s |
+
+## Freesound 234736: thunder rumble 1.wav
+
+- Author: FenrirFangs (freesound.org)
+- Page: https://freesound.org/people/FenrirFangs/sounds/234736/
+- Download: https://cdn.freesound.org/previews/234/234736_3635427-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a thunder rumble; the loudest 4.6 s, high-passed at 40 Hz, 24 kHz, faded out over the last second
+
+| file | cut from |
+|---|---|
+| `world/thunder_5.ogg` | the loudest 4.6 s |
+
+## Freesound 538024: Flint and Steel.mp3
+
+- Author: Tairblenn (freesound.org)
+- Page: https://freesound.org/people/Tairblenn/sounds/538024/
+- Download: https://cdn.freesound.org/previews/538/538024_11663790-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: flint struck on steel; one strike each, with `fire/ignite_1.ogg` laid 0.12 s behind it at 0.8
+
+| file | cut from |
+|---|---|
+| `fire/ignite_2.ogg` | 1.23 s, one strike |
+| `fire/ignite_3.ogg` | 2.23 s, one strike |
+
+## Freesound 764961: Flint and steel fire starter
+
+- Author: Christian.Combrinck (freesound.org)
+- Page: https://freesound.org/people/Christian.Combrinck/sounds/764961/
+- Download: https://cdn.freesound.org/previews/764/764961_15688695-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: flint and steel; one strike, with `fire/ignite_1.ogg` laid 0.12 s behind it at 0.8
+
+| file | cut from |
+|---|---|
+| `fire/ignite_4.ogg` | 1.21 s, one strike |
+
+## Freesound 637960: water river stream creek close soft good detail.flac
+
+- Author: kyles (freesound.org)
+- Page: https://freesound.org/people/kyles/sounds/637960/
+- Download: https://cdn.freesound.org/previews/637/637960_612689-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a stream close up; high-passed at 120 Hz, 24 kHz, cut as a bed (3.2 s, equal-power fades of 0.8 s), levelled by energy
+
+| file | cut from |
+|---|---|
+| `world/stream_1.ogg` | 4.00-7.20 s |
+| `world/stream_2.ogg` | 18.00-21.20 s |
+| `world/stream_3.ogg` | 31.00-34.20 s |
+| `world/stream_4.ogg` | 47.00-50.20 s |
+
+## Freesound 577326: Waves, Atlantic ocean, on pebbly shore, PEI, 2011.wav
+
+- Author: TRP (freesound.org)
+- Page: https://freesound.org/people/TRP/sounds/577326/
+- Download: https://cdn.freesound.org/previews/577/577326_97550-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: Atlantic waves on a pebbly shore; high-passed at 50 Hz, 24 kHz, cut as a bed (3.2 s, equal-power fades of 0.8 s), levelled by energy
+
+| file | cut from |
+|---|---|
+| `world/surf_1.ogg` | 8.50-11.70 s |
+| `world/surf_2.ogg` | 14.00-17.20 s |
+| `world/surf_3.ogg` | 49.00-52.20 s |
+| `world/surf_4.ogg` | 120.00-123.20 s |
+
+## Freesound 734743: Underwater Noise
+
+- Author: GirlWithSoundRecorder (freesound.org)
+- Page: https://freesound.org/people/GirlWithSoundRecorder/sounds/734743/
+- Download: https://cdn.freesound.org/previews/734/734743_7834424-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- What it is: a pond, recorded about a metre under the surface; band-passed 30 Hz-1.5 kHz, 24 kHz, cut as a bed (3.2 s, equal-power fades of 0.8 s), levelled by energy
+
+| file | cut from |
+|---|---|
+| `world/underwater_1.ogg` | 20.00-23.20 s |
+| `world/underwater_2.ogg` | 150.00-153.20 s |
+| `world/underwater_3.ogg` | 300.00-303.20 s |

@@ -394,6 +394,16 @@ pub struct Soundscape {
     green_share: f32,
     fire_near: bool,
     survey_left: f32,
+    /// The water the last look around found at the surface: the nearest
+    /// point of it, how much of the ring it was, and whether any of it was
+    /// running. What [`water_bed`] decides from.
+    water_near: Option<glam::DVec3>,
+    surface_share: f32,
+    running_water: bool,
+    /// The country under the player, as the critters last read it -- a
+    /// swamp's pools are still water, not a brook. See [`water_bed`].
+    biome: Option<Biome>,
+    water_left: f32,
 
     /// What the music is being asked for, and how long the *candidate*
     /// mood has held. A mood is not sent until it has been true for a
@@ -485,6 +495,11 @@ impl Soundscape {
             green_share: 0.0,
             fire_near: false,
             survey_left: 0.0,
+            water_near: None,
+            surface_share: 0.0,
+            running_water: false,
+            biome: None,
+            water_left: 0.0,
             mood: Mood::Menu,
             candidate: Mood::Menu,
             candidate_held: 0.0,
@@ -534,6 +549,7 @@ impl Soundscape {
         self.body(audio, frame);
         self.digging(audio, frame);
         self.ambience(audio, frame);
+        self.water(audio, frame);
         self.push_mood(audio, mood_for(self.surroundings(frame)), frame.dt);
     }
 
@@ -1117,6 +1133,8 @@ impl Soundscape {
             }
         }
 
+        self.biome = air.map(|(biome, _)| biome);
+
         // ---- crickets ----
         //
         // **A bed, from somewhere in the grass.** Pieces laid end over end
@@ -1380,12 +1398,39 @@ impl Soundscape {
         let mut leaves = 0;
         let mut green = 0;
         let mut probes = 0;
+        let mut surface = 0;
+        let mut running = false;
+        let mut nearest: Option<(f32, glam::DVec3)> = None;
         for step in 0..8 {
             let angle = step as f32 * std::f32::consts::TAU / 8.0;
             for distance in [3.0f32, 7.0, 12.0, 18.0] {
                 let x = (at.x + f64::from(angle.cos() * distance)).floor() as i32;
                 let z = (at.z + f64::from(angle.sin() * distance)).floor() as i32;
                 probes += 1;
+                // The water's surface, from a little above the feet to a
+                // few blocks below them: a stream down a bank or the sea
+                // under a low cliff is still heard, a lake at the foot of a
+                // mountain is not. The top liquid with no liquid over it.
+                let feet = at.y.floor() as i32;
+                for y in ((feet - 5).max(0)..=(feet + 1)).rev() {
+                    let Some(block) = frame.chunks.block_at(x, y, z) else {
+                        break;
+                    };
+                    if !types::is_liquid(block) {
+                        // Ground: whatever water is under it is a cave's,
+                        // and not heard from up here.
+                        if types::is_collidable(block) {
+                            break;
+                        }
+                        continue;
+                    }
+                    surface += 1;
+                    running |= primitive_shared::fluid::is_flowing(block);
+                    if nearest.is_none_or(|(d, _)| distance < d) {
+                        nearest = Some((distance, glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.9, f64::from(z) + 0.5)));
+                    }
+                    break;
+                }
                 // Water at the player's own level, because that is what
                 // "out on the water" means -- a lake seen from a cliff
                 // is scenery, not a crossing.
@@ -1417,12 +1462,46 @@ impl Soundscape {
         self.water_share = water as f32 / probes as f32;
         self.leaf_share = leaves as f32 / probes as f32;
         self.green_share = green as f32 / probes as f32;
+        self.surface_share = surface as f32 / probes as f32;
+        self.running_water = running;
+        self.water_near = nearest.map(|(_, at)| at);
         self.fire_near = nearest_fire(frame.chunks, at.as_vec3()).is_some_and(|(x, y, z)| {
             let dx = x as f32 + 0.5 - at.x as f32;
             let dy = y as f32 + 0.5 - at.y as f32;
             let dz = z as f32 + 0.5 - at.z as f32;
             dx * dx + dy * dy + dz * dz <= HEARTH_RANGE * HEARTH_RANGE
         });
+    }
+
+    /// Water that is not the player's own: a stream or a shore from where
+    /// the last look around found it, or the murmur under the surface.
+    ///
+    /// **Laid like the crickets**, a piece every `BED_SECONDS - BED_FADE`,
+    /// and **placed at the water**, so the mixer's own fall-off with
+    /// distance is the whole of how loud it is: a brook three blocks off is
+    /// near, the sea eighteen off is a wash behind the meadow, and walking
+    /// away from either lets it go without a number here deciding when.
+    /// Before these the water made no sound at all unless the player was in
+    /// it -- a river was a picture.
+    fn water(&mut self, audio: &Audio, frame: &Frame<'_>) {
+        self.water_left -= frame.dt;
+        if self.water_left > 0.0 {
+            return;
+        }
+        self.water_left = (self.water_left + bank::BED_SECONDS - bank::BED_FADE).max(0.2);
+        if frame.player.submerged {
+            // In the ears and nowhere else: under water the surface beds
+            // are what is above, and the mixer already muffles them.
+            audio.play_flat(Sfx::Underwater, 0.8, self.jitter(0.03));
+            return;
+        }
+        let Some(at) = self.water_near else {
+            return;
+        };
+        if let Some(bed) = water_bed(self.surface_share, self.running_water, self.biome) {
+            let gain = if bed == Sfx::Surf { 1.0 } else { 0.9 };
+            audio.play_at(bed, at, gain, self.jitter(0.03));
+        }
     }
 
     /// Sends a mood only once it has been true for a moment.
@@ -3437,6 +3516,44 @@ fn tool_voice(held: Option<BlockId>, struck: Material) -> Option<(Material, f32,
     Some((Material::of(id), 0.12 + 0.18 * heft, 1.08 - 0.2 * heft))
 }
 
+/// How much of the look-around ring has to come back water for the water
+/// to be broad -- a sea, a lake -- rather than a channel: about ten of the
+/// thirty-two probes, which a river two or three blocks wide crossing the
+/// ring never reaches and a shore always does.
+pub(crate) const OPEN_WATER: f32 = 0.3;
+
+/// Which bed the water around the player is, if any.
+///
+/// **Running water is a stream wherever it is**; broad water is a shore,
+/// waves on shingle or the lap of a lake; a narrow channel of still water
+/// is a river, because that is what narrow water in this world is --
+/// except in a swamp or a bog, whose pools are still and silent and have
+/// frogs to be heard by instead. Rejected: asking the generator which
+/// columns are river. The client has the blocks and not the generator, and
+/// the answer the ear needs is the shape of the water, which the blocks
+/// already give.
+pub(crate) fn water_bed(surface_share: f32, running: bool, biome: Option<Biome>) -> Option<Sfx> {
+    if surface_share <= 0.0 {
+        return None;
+    }
+    if running {
+        return Some(Sfx::Stream);
+    }
+    if surface_share >= OPEN_WATER {
+        return Some(Sfx::Surf);
+    }
+    if matches!(biome, Some(Biome::Swamp | Biome::Bog)) {
+        return None;
+    }
+    Some(Sfx::Stream)
+}
+
+/// Whether `held` is an axe: a tool whose work is timber.
+fn is_axe(held: BlockId) -> bool {
+    let def = primitive_shared::blocks::definition(types::block_kind(held));
+    def.tool.is_some() && def.work == primitive_shared::blocks::Work::Wood
+}
+
 /// Everything one blow of a dig is heard as, at gains and pitches before
 /// the blow's own jitter: the block, the soil under it if it is turf
 /// (`bank::sod_of`), and the tool if it rings (`tool_voice`).
@@ -3447,8 +3564,16 @@ fn tool_voice(held: Option<BlockId>, struck: Material) -> Option<(Material, f32,
 /// own material is played under the block's, quiet and a little lower.
 /// The sod is louder than the tool and under the rustle: a spade into a
 /// meadow is mostly earth.
+///
+/// **An axe into timber is one recording, not a knock and a stone.** The
+/// pair was what the owner called the axe's strange sound: Kenney's knock
+/// on a board with a pick's clink under it. A chop is the blade biting --
+/// the head is in it -- so it plays alone.
 pub(crate) fn blow_sounds(block: BlockId, held: Option<BlockId>) -> [Option<(Sfx, f32, f32)>; 3] {
     let struck = Material::of(block);
+    if struck == Material::Wood && held.is_some_and(is_axe) {
+        return [Some((Sfx::Chop, 0.8, 1.0)), None, None];
+    }
     [
         Some((Sfx::Material(Impact::Dig, struck), 0.8, 1.0)),
         bank::sod_of(block).map(|soil| (Sfx::Material(Impact::Dig, soil), 0.6, 0.95)),
