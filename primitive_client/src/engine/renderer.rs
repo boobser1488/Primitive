@@ -1724,6 +1724,10 @@ pub struct Scene<'a> {
     /// own included, and nothing else of `actor_mesh`. Drawn only into the
     /// shadow map, so with the shadows off it is never read.
     pub figure_shadow_mesh: Option<&'a DynamicMesh>,
+    /// Whether `figure_shadow_mesh` is not what it was a build ago: a
+    /// figure that moves is a moving caster as an animal is, and the
+    /// shadow picture is retaken for it. See `frame::scene::FigureWatch`.
+    pub figures_moved: bool,
     pub entity_mesh: Option<&'a DynamicMesh>,
     pub item_mesh: Option<&'a DynamicMesh>,
     pub break_mesh: Option<&'a DynamicMesh>,
@@ -4132,6 +4136,7 @@ impl GraphicsState {
         let Scene {
             actor_mesh,
             figure_shadow_mesh,
+            figures_moved,
             entity_mesh,
             item_mesh,
             break_mesh,
@@ -4232,7 +4237,13 @@ impl GraphicsState {
                 self.shadow_radius,
                 resolution,
                 strength,
-                entity_mesh.is_some_and(|mesh| !mesh.is_empty()),
+                // **The players' figures move as surely as the animals do.**
+                // Only the animals were asked, so a player walking where none
+                // were -- just after respawning, typically -- had their own
+                // shadow retaken only when the sun stepped, two or three
+                // times a second: a shadow that walked in jerks.
+                entity_mesh.is_some_and(|mesh| !mesh.is_empty())
+                    || (figures_moved && figure_shadow_mesh.is_some_and(|mesh| !mesh.is_empty())),
                 f64::from(params.elapsed_seconds),
             )),
             _ => None,

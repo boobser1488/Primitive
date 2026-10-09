@@ -24,13 +24,32 @@ struct Patch {
     chunks: ChunkManager,
     meshes: Vec<(ChunkPos, MeshBuffers)>,
     centre: ChunkPos,
+    light: LightMap,
 }
 
+/// A column of stone to the roof of the world, with its neighbours, far
+/// from any patch: what a mountain leaves behind in a pooled snapshot.
+fn mountain(centre: ChunkPos) -> ChunkPos {
+    ChunkPos::new(centre.x + 40, centre.z + 40)
+}
+
+/// Meshes the patch the way the workers do: **through one pooled
+/// snapshot, with a mountain meshed in it before every chunk**, so that
+/// whatever a fill leaves untouched is stone rather than the last
+/// meadow's air. See `section_joins`.
 fn patch(gen: &WorldGen, centre: ChunkPos) -> Patch {
     let mut chunks = ChunkManager::new(8);
     for dx in -LOADED..=LOADED {
         for dz in -LOADED..=LOADED {
             chunks.insert(gen.generate_chunk(ChunkPos::new(centre.x + dx, centre.z + dz)));
+        }
+    }
+    let far = mountain(centre);
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            let pos = ChunkPos::new(far.x + dx, far.z + dz);
+            let blocks = vec![primitive_shared::types::BLOCK_STONE; primitive_shared::types::CHUNK_VOLUME];
+            chunks.insert(primitive_shared::types::Chunk { pos, blocks });
         }
     }
     let mut light = LightMap::new();
@@ -39,6 +58,7 @@ fn patch(gen: &WorldGen, centre: ChunkPos) -> Patch {
             light.load_chunk(&chunks, ChunkPos::new(centre.x + dx, centre.z + dz));
         }
     }
+    light.load_chunk(&chunks, far);
     let layers = crate::engine::texture::FaceLayers::empty_for_test();
     let mut cache = Neighbourhood::default();
     let mut meshes = Vec::new();
@@ -46,12 +66,13 @@ fn patch(gen: &WorldGen, centre: ChunkPos) -> Patch {
         for dz in -MESHED..=MESHED {
             let pos = ChunkPos::new(centre.x + dx, centre.z + dz);
             let mut out = MeshBuffers::default();
+            cache.fill(far, &chunks, &light);
             cache.fill(pos, &chunks, &light);
             build_mesh(pos, &cache, &layers, gen, &mut out);
             meshes.push((pos, out));
         }
     }
-    Patch { chunks, meshes, centre }
+    Patch { chunks, meshes, centre, light }
 }
 
 fn stops_sight(chunks: &ChunkManager, cell: [i32; 3]) -> bool {
@@ -223,4 +244,68 @@ fn nothing_the_section_cull_leaves_out_can_be_seen_from_a_cave() {
         return;
     }
     panic!("no cave within six patches of spawn: move the search");
+}
+
+/// **A pooled snapshot's planes above the ceiling are the last chunk's.**
+/// `Neighbourhood::fill` copies only up to one plane over the chunk's own
+/// skyline -- the face loop never reads higher -- but the joins flooded the
+/// whole of the section the skyline is in, and so read whatever the chunk
+/// meshed before on that worker left there. A stone face from a mountain
+/// meshed a moment earlier walled a forest's canopy section shut from
+/// above, and since a line of sight straight down never leaves its own
+/// column, the ground under a flying player went undrawn -- a hole of sky
+/// with the grass tufts standing in it, which flying higher (into another
+/// column) took away.
+#[test]
+fn the_joins_of_a_column_do_not_depend_on_what_the_snapshot_held_before() {
+    let gen = night();
+    let (sx, sz) = gen.spawn_column();
+    let centre = ChunkPos::new(sx.div_euclid(16), sz.div_euclid(16));
+    let patch = patch(&gen, centre);
+    for dx in -MESHED..=MESHED {
+        for dz in -MESHED..=MESHED {
+            let pos = ChunkPos::new(centre.x + dx, centre.z + dz);
+            let mut fresh = Neighbourhood::default();
+            fresh.fill(pos, &patch.chunks, &patch.light);
+            let mut pooled = Neighbourhood::default();
+            pooled.fill(mountain(centre), &patch.chunks, &patch.light);
+            pooled.fill(pos, &patch.chunks, &patch.light);
+            assert_eq!(
+                section_joins(&pooled),
+                section_joins(&fresh),
+                "the joins of {pos:?} came out different after a stone column was meshed in the same snapshot"
+            );
+        }
+    }
+}
+
+/// **The eye in the air, looking down** -- a player flying over a wood, or
+/// standing on a tree. The line of sight straight down never leaves the
+/// eye's own column, so a column whose section is wrongly shut from above
+/// is a hole under the player's feet that no other way round fills in.
+#[test]
+fn nothing_the_section_cull_leaves_out_can_be_seen_from_the_air() {
+    let gen = night();
+    let (sx, sz) = gen.spawn_column();
+    let centre = ChunkPos::new(sx.div_euclid(16), sz.div_euclid(16));
+    for step in 0..2 {
+        let centre = ChunkPos::new(centre.x + step * 6, centre.z - step * 4);
+        let patch = patch(&gen, centre);
+        for (x, z) in [(8, 8), (1, 14)] {
+            let ground = patch.chunks.get(centre).unwrap().height_at(x, z);
+            // Over the treetops, a flight's height, and high enough that
+            // the eye is sections above anything drawn.
+            for lift in [12.0, 30.0, 70.0] {
+                let eye = [(centre.x * 16 + x as i32) as f32 + 0.5, ground as f32 + lift, (centre.z * 16 + z as i32) as f32 + 0.5];
+                let (left_out, seen) = seen_but_left_out(&patch, eye);
+                assert!(left_out > 0, "the walk from {eye:?} left nothing out: the test is testing nothing");
+                assert!(
+                    seen.is_empty(),
+                    "{} of {left_out} triangles left out are in sight of {eye:?}, the first {:?}",
+                    seen.len(),
+                    seen.first()
+                );
+            }
+        }
+    }
 }

@@ -325,6 +325,39 @@ impl FireShadows {
 #[cfg(test)]
 pub const MAX_STEPS: usize = 32;
 
+/// **Whether a block is a wildfire's flame** -- a burning crown, a burning
+/// tuft or turf, a burning trunk or wall -- rather than a fire somebody lit
+/// and keeps: a hearth, a kiln, a torch.
+///
+/// A wildfire's flames still light the world through the flood fill; they
+/// are only left out of the fires that throw a shadow. "fps 90 → 60 → 45 →
+/// 20 and back": a wood alight is hundreds of burning cells inside the
+/// volume (a crown alone is eighty), so every frame of it filled all
+/// [`MAX_LAMPS`] slots, and the shader marched sixteen rays -- four each at
+/// the Soft step -- through every lit fragment on the screen, the cost
+/// [`FireShadows`] tabulates for a worst-case camp, for as long as the wood
+/// burned. Measured on the `night` world, a GTX 1050 Ti, 1600x900, standing
+/// over four lightning strikes in a dry wood: the GPU's frame went from 5.8
+/// to 10.3 ms as the fire spread, the solid and cut-out passes carrying all
+/// of it (78-89 fps); with the flames left out the same fire holds it at
+/// 6.0-6.5 ms (125-137 fps). And nothing was bought by it: a blaze lights from every side at
+/// once, and the pillar-shadows of one flame are washed out by the next.
+///
+/// Rejected: **casting only the nearest few once the volume is crowded.**
+/// Which fires are nearest changes with every cell that catches or goes out,
+/// so the shadows would jump from one flame to another across the floor
+/// several times a second -- a flicker paid for at full price. And a hearth
+/// in a burning village would lose its shadow to a burning roof beside it.
+pub fn is_wildfire_flame(block: BlockId) -> bool {
+    use primitive_shared::types::{
+        block_kind, BLOCK_BURNING_GRASS, BLOCK_BURNING_LEAVES, BLOCK_BURNING_LOG, BLOCK_BURNING_PLANKS,
+    };
+    matches!(
+        block_kind(block),
+        BLOCK_BURNING_LEAVES | BLOCK_BURNING_GRASS | BLOCK_BURNING_LOG | BLOCK_BURNING_PLANKS
+    )
+}
+
 /// One fire: the cell it is in and the level it gives out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lamp {
@@ -417,6 +450,8 @@ impl Volume {
     }
 
     /// [`gather`](Self::gather), with the plants cast the way `plants` says.
+    ///
+    /// **A wildfire's flames light but do not cast** (`is_wildfire_flame`).
     pub fn gather_for(min: [i32; 3], plants: PlantShadows, mut column: impl FnMut(i32, i32, i32, &mut [BlockId])) -> Self {
         let mut cells = vec![0u8; SIDE * SIDE * SIDE];
         let mut lamps = Vec::new();
@@ -439,7 +474,7 @@ impl Volume {
                         }
                     }
                     let level = light_emission(block);
-                    if level > 0 {
+                    if level > 0 && !is_wildfire_flame(block) {
                         lamps.push(Lamp { cell: [gx, min[1] + y as i32, gz], level });
                     }
                 }
