@@ -89,6 +89,11 @@ pub struct GpuMesh {
     pub top: f32,
 }
 
+/// A chunk in the frame's draw list: its squared distance from the eye,
+/// its offset from the frame's origin, its mesh, and the run of each
+/// direction group its visible sections leave (`None`: all of it).
+type DrawEntry<'a> = (f32, [f32; 4], &'a GpuMesh, Option<[(u32, u32); 6]>);
+
 /// One column's sections as the renderer keeps them: the mesh's index of
 /// them, what the last walk made of it, and -- worked out once a walk
 /// rather than once a frame -- the run of each direction group that
@@ -4648,7 +4653,7 @@ impl GraphicsState {
 
             let section_cull = crate::engine::opt::section_cull();
 
-            let mut draw_order: Vec<(f32, [f32; 4], &GpuMesh, Option<[(u32, u32); 6]>)> =
+            let mut draw_order: Vec<DrawEntry> =
                 Vec::with_capacity(self.chunk_meshes.len());
             for (pos, gpu_mesh) in self.chunk_meshes.iter() {
                 if gpu_mesh.num_indices == 0 {

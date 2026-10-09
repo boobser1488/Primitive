@@ -106,7 +106,10 @@ fn clear_line(chunks: &ChunkManager, from: [f32; 3], to: [f32; 3]) -> bool {
 
 /// Walks the patch from `eye` and returns every left-out triangle some
 /// line from the eye reaches, as (chunk, its corners).
-fn seen_but_left_out(patch: &Patch, eye: [f32; 3]) -> (usize, Vec<(ChunkPos, [[f32; 3]; 3])>) {
+/// A triangle in sight that was left out: its chunk and its corners.
+type Seen = (ChunkPos, [[f32; 3]; 3]);
+
+fn seen_but_left_out(patch: &Patch, eye: [f32; 3]) -> (usize, Vec<Seen>) {
     let mut walk = Walk::default();
     let columns = patch
         .meshes
