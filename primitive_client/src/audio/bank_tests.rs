@@ -33,7 +33,8 @@ fn only_rock_and_what_is_cut_from_rock_sounds_like_rock() {
             // tool's (`Sfx::Strike`), not this.
             || name.starts_with("stone_")
             || name.starts_with("flint")
-            || name.ends_with("pickaxe");
+            || name.ends_with("pickaxe")
+            || name.ends_with("_axe");
         if Material::of(id) == Material::Stone && !rocky {
             wrong.push(name);
         }
@@ -225,6 +226,44 @@ fn materials_are_classified_by_what_they_are() {
     assert_eq!(Material::of(BLOCK_VESSEL_RAW), Material::Dirt);
     assert_eq!(Material::of(BLOCK_VESSEL), Material::Ceramic);
     assert_eq!(Material::of(BLOCK_BRICKS), Material::Ceramic);
+}
+
+/// **An axe sounds like its head, not like what it fells.** A stone axe
+/// was `Wood` by the work it is for, and its voice under every blow was a
+/// knock on a board -- into earth, into rock, into a carcass. No tool in
+/// the game has a wooden head, so no tool may sound like timber.
+#[test]
+fn an_axe_sounds_like_its_head_not_like_what_it_fells() {
+    assert_eq!(Material::of(BLOCK_STONE_AXE), Material::Stone);
+    assert_eq!(Material::of(BLOCK_WEDGED_AXE), Material::Stone);
+    assert_eq!(Material::of(BLOCK_COPPER_SHOVEL), Material::Metal);
+    for kind in 0..1024u16 {
+        let id = kind as BlockId;
+        let def = primitive_shared::blocks::definition(id);
+        if def.tool.is_some() {
+            assert_ne!(Material::of(id), Material::Wood, "{} is a tool and knocks like a board", def.name);
+        }
+    }
+}
+
+/// Snow lying on the ground is snow: `snow_cover` fell through to soil by
+/// being loose, so a snowfield was walked and dug as earth.
+#[test]
+fn snow_lying_on_the_ground_is_snow() {
+    assert_eq!(Material::of(BLOCK_SNOW_COVER), Material::Snow);
+}
+
+/// **Turf is grass to walk on and earth to dig.** A spade into a meadow was
+/// the dry-leaf rustle alone; the soil under it is what `sod_of` adds, and
+/// only for turf -- a tuft of grass or a leaf block has no earth in it.
+#[test]
+fn turf_has_earth_under_it_and_a_tuft_does_not() {
+    assert_eq!(Material::of(BLOCK_GRASS), Material::Grass, "a lawn underfoot stopped being grass");
+    assert_eq!(sod_of(BLOCK_GRASS), Some(Material::Dirt));
+    assert_eq!(sod_of(BLOCK_DRY_TURF), Some(Material::Dirt));
+    for plant in [BLOCK_TALL_GRASS, BLOCK_LEAVES, BLOCK_DIRT, BLOCK_STONE] {
+        assert_eq!(sod_of(plant), None, "{} is not turf", block_name(plant));
+    }
 }
 
 /// Every block in the game gets *some* material, and no lookup

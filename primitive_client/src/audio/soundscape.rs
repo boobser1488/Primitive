@@ -753,21 +753,9 @@ impl Soundscape {
         // The owner's hook hears the blow here, on the knock it is heard by:
         // one clock for the arm, the sound and the rule (`game::blow_landed`).
         crate::game::blow_landed(cell, block);
-        audio.play_at_block(
-            Sfx::Material(Impact::Dig, Material::of(block)),
-            cell,
-            0.8,
-            self.jitter(0.14),
-        );
-        // **...and what struck it.** A blow is two things meeting, and
-        // only one of them was ever heard: a flint axe, a copper one and
-        // a fist all made the same noise against the same log, which is
-        // the whole of what a tool is, gone. The tool's own material is
-        // played under the block's, quiet and a little lower -- see
-        // `tool_voice` for why it is a second sound rather than a
-        // different one.
-        if let Some((tool, gain, pitch)) = tool_voice(frame.held) {
-            audio.play_at_block(Sfx::Material(Impact::Dig, tool), cell, gain, pitch);
+        let jitter = self.jitter(0.14);
+        for (sfx, gain, pitch) in blow_sounds(block, frame.held).into_iter().flatten() {
+            audio.play_at_block(sfx, cell, gain, pitch * jitter);
         }
     }
 
@@ -1527,7 +1515,10 @@ impl Soundscape {
     pub fn on_block_broken(&mut self, audio: &Audio, cell: (i32, i32, i32), was: BlockId) {
         let material = Material::of(was);
         audio.play_at_block(Sfx::Material(Impact::Break, material), cell, 1.0, self.jitter(0.1));
-        if let Some(crumble) = crumble_of(material) {
+        // Turf has no crumble of its own and sheds the soil under it
+        // (`bank::sod_of`): a sod lifted out of a meadow was a handful of
+        // dry leaves and no earth at all.
+        if let Some(crumble) = crumble_of(material).or_else(|| bank::sod_of(was).and_then(crumble_of)) {
             audio.play_at_block(crumble, cell, 0.45, self.jitter(0.12) + 0.1);
         }
     }
@@ -3425,7 +3416,18 @@ fn stride_sound(in_water: bool, ground: Material) -> Sfx {
 /// **Lower for a heavy head**, by up to a fifth -- which is the one
 /// thing an ear reads mass by without being told. The same reasoning as
 /// `hand::heft`, which is where the weight comes from.
-fn tool_voice(held: Option<BlockId>) -> Option<(Material, f32, f32)> {
+///
+/// **Only against something hard enough to ring it** ([`Footing::Hard`]:
+/// rock, timber, metal, glass, pottery). Soil, sand, snow, turf, gravel and
+/// cloth take the edge in and swallow it; nothing of the head is heard but
+/// the stuff it moves. It used to sound under every blow whatever was
+/// struck, so a copper shovel in a garden clinked like metal on metal, and
+/// a stone axe (`Wood` then, by the work it does) knocked like a board into
+/// the earth -- "копание земли звучит как дерево".
+fn tool_voice(held: Option<BlockId>, struck: Material) -> Option<(Material, f32, f32)> {
+    if Footing::of(struck) != Footing::Hard {
+        return None;
+    }
     let id = held?;
     // A held block is not a striking head: setting a slab of stone
     // against a rock face is not a blow with it. `heft` gives a block a
@@ -3433,6 +3435,25 @@ fn tool_voice(held: Option<BlockId>) -> Option<(Material, f32, f32)> {
     primitive_shared::blocks::definition(types::block_kind(id)).tool?;
     let heft = crate::logic::hand::heft(held);
     Some((Material::of(id), 0.12 + 0.18 * heft, 1.08 - 0.2 * heft))
+}
+
+/// Everything one blow of a dig is heard as, at gains and pitches before
+/// the blow's own jitter: the block, the soil under it if it is turf
+/// (`bank::sod_of`), and the tool if it rings (`tool_voice`).
+///
+/// **A blow is two things meeting, and only one of them was ever heard**:
+/// a flint axe, a copper one and a fist all made the same noise against
+/// the same log, which is the whole of what a tool is, gone. So the tool's
+/// own material is played under the block's, quiet and a little lower.
+/// The sod is louder than the tool and under the rustle: a spade into a
+/// meadow is mostly earth.
+pub(crate) fn blow_sounds(block: BlockId, held: Option<BlockId>) -> [Option<(Sfx, f32, f32)>; 3] {
+    let struck = Material::of(block);
+    [
+        Some((Sfx::Material(Impact::Dig, struck), 0.8, 1.0)),
+        bank::sod_of(block).map(|soil| (Sfx::Material(Impact::Dig, soil), 0.6, 0.95)),
+        tool_voice(held, struck).map(|(tool, gain, pitch)| (Sfx::Material(Impact::Dig, tool), gain, pitch)),
+    ]
 }
 
 #[cfg(test)]
