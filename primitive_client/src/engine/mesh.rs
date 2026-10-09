@@ -2296,11 +2296,25 @@ fn hides_its_cell_from_sight(id: BlockId) -> bool {
 /// from the cells of this snapshot (`sections::connectivity`). A cell
 /// stops sight exactly when it hides its whole cell from the face loop --
 /// `FULL_COVER` -- so the walk agrees with what the mesh actually closes.
+///
+/// **Nothing at or over the ceiling is read: it is air.** `fill` copies
+/// one plane over the skyline and no more, and the planes above keep what
+/// the last chunk meshed in this pooled snapshot left there -- while the
+/// flood covers the whole of the section the skyline is in. A mountain
+/// meshed a moment before on the same worker left a stone plane over a
+/// forest's canopy, the canopy's section joined nothing to its top, and
+/// the ground straight under a flying player -- whose line of sight down
+/// never leaves its own column -- was not drawn: sky, with the grass
+/// tufts standing in it (`the_joins_of_a_column_do_not_depend_on_what_the_snapshot_held_before`).
 fn section_joins(cache: &Neighbourhood) -> [crate::engine::sections::Joins; primitive_shared::packed::SECTIONS] {
     let table = cover_table();
+    let ceiling = cache.ceiling;
     crate::engine::sections::connectivity(
-        |x, y, z| table[cache.blocks[padded_index(x + PAD as usize, y, z + PAD as usize)] as usize] == FULL_COVER,
-        cache.ceiling,
+        |x, y, z| {
+            (y as i32) < ceiling
+                && table[cache.blocks[padded_index(x + PAD as usize, y, z + PAD as usize)] as usize] == FULL_COVER
+        },
+        ceiling,
     )
 }
 

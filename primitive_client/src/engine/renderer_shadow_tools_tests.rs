@@ -332,6 +332,9 @@ struct Rig<'a> {
     target_view: wgpu::TextureView,
     sample_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
+    /// Which plants the shadow pass draws: the game's default unless a tool
+    /// asks for the row a report came from.
+    plants: std::cell::Cell<crate::engine::shadow::PlantShadows>,
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -541,6 +544,7 @@ impl<'a> Rig<'a> {
             target_view,
             sample_view,
             depth_view,
+            plants: Default::default(),
         }
     }
 
@@ -870,7 +874,7 @@ impl<'a> Rig<'a> {
                 chunks: &world.chunks,
                 mode: crate::engine::shadow::Mode::Soft,
                 cast_leaves: true,
-                plants: Default::default(),
+                plants: self.plants.get(),
             }
             .draw(&mut encoder, light, eye_world, origin, None, None, None)
         });
@@ -1473,4 +1477,78 @@ fn what_the_shadows_cost() {
             println!("{view} {when}: {} | shadow pass {draws:?} draws", line.join(" | "));
         }
     }
+}
+
+/// **Leaf litter in the sun, with every plant casting** -- the report's
+/// `plant_shadows = "all"`.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir cargo test -p primitive_client --lib \
+///     what_litter_casts_in_the_sun -- --ignored --nocapture
+/// ```
+///
+/// Written for "опавшая листва иногда мерцает", to test the suspicion that
+/// litter -- flush on the turf and drawn by the sprites' range -- went into
+/// the sun's picture at the very depth of the face it lies on with every
+/// plant casting, a caster coplanar with its receiver. The frame is taken
+/// twice a sun's step apart (the picture is retaken at each step in the
+/// game, `shadow::SUN_STEP`), and the pixels that change between the two
+/// are the flicker; the same pair with the default row (the crowns only)
+/// is the floor, what a step moves anyway.
+///
+/// **What it answered: no.** A field carpeted in litter, 1280x720, from a
+/// standing eye and from twenty-four blocks up: All and Trees change the
+/// same number of pixels in a step at every hour (1388 and 1388 at noon),
+/// and All differs from Trees by 0 pixels at noon and by a few hundred in
+/// the morning -- every one of them beside a bush or a flower, the plants'
+/// own shadows, and none on the open litter. The leaf push keeps the litter
+/// off itself; the suspicion is written down so nobody spends the
+/// afternoon on it again.
+#[test]
+#[ignore = "a tool: needs a GPU; counts what leaf litter does to the shadows it lies in"]
+fn what_litter_casts_in_the_sun() {
+    use crate::engine::shadow::PlantShadows;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let litter = primitive_shared::types::in_wood(primitive_shared::types::BLOCK_LEAF_LITTER, 1);
+    let world = build_scene(device, queue, Some(&|_, _, _, ground, set| set(ground + 1, litter)), 16);
+    let rig = Rig::new(device, queue, &world, 1280, 720, 4, 192.0, crate::engine::lighting::Quality::High);
+    let middle = world.size / 2;
+    let foot = Vec3::new(middle as f32 + 0.5, world.ground(middle, middle) as f32 + 1.0, middle as f32 + 0.5);
+    let views = [
+        ("standing", foot + Vec3::new(0.0, 1.62, 0.0), foot + Vec3::new(6.0, 0.0, 9.0)),
+        ("from_above", foot + Vec3::new(-10.0, 24.0, -10.0), foot + Vec3::new(4.0, 0.0, 4.0)),
+    ];
+    // One step of the shadows' sun, as a share of the day.
+    let step = 0.1 / 360.0;
+    let differs = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        a.pixels().zip(b.pixels()).filter(|(p, q)| (0..3).any(|c| (i32::from(p[c]) - i32::from(q[c])).abs() > 6)).count()
+    };
+    for (view, eye, at) in views {
+        for (when, t) in [("morning", 0.30), ("noon", 0.5), ("evening", 0.69)] {
+            let mut line = format!("{view:>10} {when:>8}:");
+            for plants in [PlantShadows::Trees, PlantShadows::All] {
+                rig.plants.set(plants);
+                rig.frame(Mode::On, eye, at, t);
+                let a = rig.read();
+                rig.frame(Mode::On, eye, at, t + step);
+                let b = rig.read();
+                line += &format!(" {plants:?}: {:>6} pixels change in a step;", differs(&a, &b));
+                a.save(format!("{out}/litter_{view}_{when}_{plants:?}.png")).expect("write png");
+            }
+            rig.plants.set(PlantShadows::Trees);
+            rig.frame(Mode::On, eye, at, t);
+            let trees = rig.read();
+            rig.plants.set(PlantShadows::All);
+            rig.frame(Mode::On, eye, at, t);
+            let all = rig.read();
+            line += &format!(" All against Trees: {:>6}", differs(&trees, &all));
+            println!("{line}");
+        }
+    }
+    println!("pictures in {out}");
 }

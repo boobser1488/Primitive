@@ -50,6 +50,10 @@ pub struct Dynamic {
     /// The players' whole figures, for the shadow map only
     /// (`renderer::Scene::figure_shadow_mesh`).
     pub figure_shadow_mesh: DynamicMesh,
+    /// Whether the figures in `figure_shadow_mesh` moved at their last
+    /// build (`renderer::Scene::figures_moved`).
+    pub figures_moved: bool,
+    figure_watch: FigureWatch,
     pub break_mesh: DynamicMesh,
     pub hand_mesh: DynamicMesh,
     /// How many of `particle_mesh`'s indices go before the water. Kept
@@ -90,6 +94,8 @@ impl Dynamic {
             item_mesh: graphics.new_dynamic_mesh(),
             actor_mesh: graphics.new_dynamic_mesh(),
             figure_shadow_mesh: graphics.new_dynamic_mesh(),
+            figures_moved: false,
+            figure_watch: FigureWatch::default(),
             break_mesh: graphics.new_dynamic_mesh(),
             hand_mesh: graphics.new_dynamic_mesh(),
             particles_behind_water: 0,
@@ -108,6 +114,32 @@ impl Dynamic {
             hand_vertices: Vec::new(),
             hand_indices: Vec::new(),
         }
+    }
+}
+
+/// **Whether the players' figures moved since they were last built**, so the
+/// sun's shadow picture -- which is kept, not taken every frame
+/// (`shadow::ShadowCache`) -- is retaken for a figure as it is for an animal.
+///
+/// Compared, not inferred. "The player is walking" misses a head turned, a
+/// swing of the arm, another player stepping; a byte comparison with the
+/// last build catches all of them, and a figure that stands still costs no
+/// picture at all. A few thousand vertices a frame: a copy and a compare of
+/// some tens of kilobytes, against a shadow pass saved.
+#[derive(Default)]
+pub struct FigureWatch {
+    before: Vec<u8>,
+}
+
+impl FigureWatch {
+    pub fn moved(&mut self, vertices: &[remote_players::ActorVertex]) -> bool {
+        let now: &[u8] = bytemuck::cast_slice(vertices);
+        if now == self.before.as_slice() {
+            return false;
+        }
+        self.before.clear();
+        self.before.extend_from_slice(now);
+        true
     }
 }
 
@@ -406,6 +438,7 @@ pub fn build(
             own_body.build_shadow_into(render_origin, &mut dynamic.figure_shadow_vertices, &mut dynamic.figure_shadow_indices);
         }
     }
+    dynamic.figures_moved = dynamic.figure_watch.moved(&dynamic.figure_shadow_vertices);
     graphics.write_dynamic_mesh(&mut dynamic.figure_shadow_mesh, &dynamic.figure_shadow_vertices, &dynamic.figure_shadow_indices);
     mining.build_overlay_into(render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
     // ...and the player's own torso and legs, in the same pass as
@@ -460,3 +493,22 @@ pub fn build(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "После смерти тени обновляются будто в 3 кадра в секунду." The
+    /// shadow picture was retaken for moving animals and never for a
+    /// moving player, so with no animal about the player's own shadow
+    /// moved only when the sun stepped.
+    #[test]
+    fn a_figure_that_moves_is_told_from_one_that_stands() {
+        let figure = |x: f32| remote_players::ActorVertex { position: [x, 64.0, 0.0], ..bytemuck::Zeroable::zeroed() };
+        let mut watch = FigureWatch::default();
+        assert!(watch.moved(&[figure(1.0)]), "the first figure is news");
+        assert!(!watch.moved(&[figure(1.0)]), "a figure standing still must not retake the picture");
+        assert!(watch.moved(&[figure(1.1)]), "a figure that stepped must retake it");
+        assert!(watch.moved(&[]), "a figure gone must take its shadow with it");
+        assert!(!watch.moved(&[]));
+    }
+}

@@ -6,7 +6,7 @@ use primitive_shared::types::{BLOCK_LEAVES, BLOCK_STONE, BLOCK_WATER};
 fn a_fire() -> BlockId {
     (0..=u16::MAX as u32)
         .map(|id| id as BlockId)
-        .find(|&id| primitive_shared::blocks::is_defined(id) && light_emission(id) > 0)
+        .find(|&id| primitive_shared::blocks::is_defined(id) && light_emission(id) > 0 && !is_wildfire_flame(id))
         .expect("some block gives out light")
 }
 
@@ -441,4 +441,25 @@ fn what_a_volume_costs_to_fill() {
         std::hint::black_box(volume);
     }
     println!("one volume: {:.2} ms", started.elapsed().as_secs_f64() * 1000.0 / f64::from(rounds));
+}
+
+/// "fps 90 → 60 → 45 → 20 and back": a wood alight filled every one of the
+/// shader's sixteen fire slots with burning leaves for as long as it burned,
+/// and every lit fragment marched sixteen rays. The wildfire still lights
+/// the floor through the flood fill; only a fire somebody keeps casts.
+#[test]
+fn a_burning_wood_lights_but_only_a_kept_fire_throws_a_shadow() {
+    use primitive_shared::types::{BLOCK_BURNING_GRASS, BLOCK_BURNING_LEAVES, BLOCK_BURNING_LOG};
+    let hearth = a_fire();
+    for flame in [BLOCK_BURNING_LEAVES, BLOCK_BURNING_GRASS, BLOCK_BURNING_LOG] {
+        assert!(light_emission(flame) > 0, "{} gives no light: the test is testing nothing", primitive_shared::types::block_name(flame));
+        let volume = volume_of(move |x, y, z| match (x, y, z) {
+            _ if y <= 10 => BLOCK_STONE,
+            (20, 11, 20) => hearth,
+            (30..=40, 11..=14, 30..=40) => flame,
+            _ => BLOCK_AIR,
+        });
+        let cells: Vec<[i32; 3]> = volume.lamps.iter().map(|lamp| lamp.cell).collect();
+        assert_eq!(cells, vec![[20, 11, 20]], "{} cast as a fire", primitive_shared::types::block_name(flame));
+    }
 }
