@@ -1821,7 +1821,12 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and one row fewer: health left the HUD for the body page, so
     // the key to the HUD's meters no longer names it -- a mark and a
     // line of text, 108 vertices, and every row under it one up.
-    ("paused", 936, 241155920635906025, 12656758018274221075),
+    // **The main menu's column over the world** (`build_paused`): the
+    // band down the left, the name at `TITLE_TOP` over it, the entries
+    // under it and the key at its foot as a column of its own -- a mark
+    // and a word a line instead of one line across the glass. Twelve
+    // vertices fewer is the framed box the entries stood on.
+    ("paused", 924, 1921451969055150141, 18446535440691693683),
     // Shape only: the three buttons and BACK stand on columns cut from
     // the panel (see `columns`) instead of widths of their own.
     // 744 since the list grew up: RENAME and COPY fill the two
@@ -2439,7 +2444,11 @@ fn every_framed_screen_writes_its_name_in_the_same_place() {
                     title.text,
                     title.rect.y1,
                 );
-                assert!(title.rect.centre_x().abs() < 1e-3, "{name} at {aspect:.2}: its name is off the middle");
+                // ...in the middle of the glass, or -- for the pause
+                // screen, which is the main menu's column over the world
+                // -- in the middle of that column.
+                let middle = if name == "paused" { MenuColumn::of(ctx.layout).centre } else { 0.0 };
+                assert!((title.rect.centre_x() - middle).abs() < 1e-3, "{name} at {aspect:.2}: its name is off the middle");
             }
         }
     }

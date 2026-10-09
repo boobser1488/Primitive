@@ -6002,19 +6002,6 @@ impl Menu {
         self.hot.push((middle, forward));
     }
 
-    /// Where the pause screen's title is written.
-    ///
-    /// Named because two things measure from it: the title, and the key
-    /// to the gauges written in the band under it. They used to share a
-    /// bare `0.52` written twice, forty lines apart. It is also higher
-    /// than it was, where the main menu's title stood then: at 0.52 that band came
-    /// to a hundredth of a screen more than the legend's own letters, so
-    /// the key read as a line squeezed between the title and RESUME
-    /// rather than as a caption with room of its own.
-    /// How tall the band the key to the gauges stands in is, under the
-    /// pause screen's title.
-    const LEGEND_BAND: f32 = 0.12;
-
     /// A menu screen's own name, in the sheet's `display` role.
     ///
     /// **Placed, so the sheet can move it**: the title is the element the
@@ -6520,34 +6507,50 @@ impl Menu {
     }
 
     fn build_paused(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
-        // Dimmed, not covered: the pause screen sits over the world, and
-        // seeing where you left off is half of what makes it read as a
-        // pause rather than a disconnect.
+        // **The main menu's composition, over the world.** A band down
+        // the left of the glass with the name at the top, the entries
+        // under it and the key to the gauges at its foot; the world on
+        // the right dimmed, not covered -- seeing where you left off is
+        // half of what makes it read as a pause rather than a disconnect.
+        //
+        // It was a title, a line of key and a framed box of five words
+        // in the middle of the glass: the same entries the main menu has
+        // drawn in a column since it learnt to stand beside its scene,
+        // in another shape, so the two screens a player sees most read
+        // as two different games. Rejected for the same reason: a box in
+        // the middle hides the middle of the world, which is the part a
+        // paused player is looking at.
         let layout = ctx.layout;
         p.scrim(widgets::SCRIM);
-        self.title(p, layout, say(ctx, Msg::Paused));
-        // The key to the gauges in a band of its own under the title, and
-        // the entries on one panel under that, in the frame's steps.
+        let column = MenuColumn::of(layout);
+        column.band(p);
+        // Kept on the glass rather than in the column (`title_at` clamps
+        // to a room centred on the glass): the word is short in every
+        // language, and a room the column's width would have pulled it
+        // to the middle of the screen.
+        self.title_at(p, say(ctx, Msg::Paused), column.centre, TITLE_TOP, layout.edge() * 2.0);
         let title_foot = TITLE_TOP - widgets::cell_height(crate::ui::style::size(crate::ui::style::Text::Display));
-        let legend = (title_foot - STEP - Self::LEGEND_BAND, title_foot - STEP);
-        self.gauge_legend(p, ctx, legend);
 
-        // The entries are the menu's one button height, squeezed only if
-        // five of them would not stand between the key and the floor --
-        // and never under a finger.
-        let pad = layout.at(STEP * 1.5);
+        // The key first, from the floor up, because its height is what
+        // the entries have to give way to -- and not the other way round:
+        // the entries are a finger tall whatever is asked of them.
+        let entries = 5;
         let gap = layout.at(STEP);
-        let top = legend.0 - STEP * 2.0;
-        let room = top - BAR_FLOOR - pad * 2.0;
-        let height = button_height(layout).min((room - gap * 4.0) / 5.0).max(layout.finger());
-        let pitch = height + gap;
-        let width = (layout.panel_half_width(0.45) * 2.0).min((layout.edge() - pad) * 2.0);
-        // The entries on one panel: words over a dimmed world read as a
-        // list once they stand on the same ground (`Painter::menu_item`),
-        // and the panel is what keeps them readable over a bright one.
-        let stack = height * 5.0 + gap * 4.0;
-        p.panel(Rect::new(-width / 2.0 - pad, top - stack - pad * 2.0, width / 2.0 + pad, top));
-        let mut y = top - pad - height / 2.0;
+        let top = title_foot - layout.at(STEP * 3.0);
+        let height = button_height(layout);
+        let stack = height * entries as f32 + gap * (entries as f32 - 1.0);
+        // Never less than a third of the glass, though: at the largest
+        // sizes five buttons would reach the floor, and a key with no room
+        // was a key printed upside down under it. The entries give way
+        // instead, down to a finger.
+        let legend_top = (top - stack - layout.at(STEP * 3.0)).min(-0.30).max(BAR_FLOOR + 0.34);
+        let legend_floor = self.gauge_legend(p, ctx, &column, (BAR_FLOOR, legend_top));
+
+        // The entries, squeezed only if five of them would not stand
+        // between the title and the key -- and never under a finger.
+        let room = top - legend_floor - layout.at(STEP * 3.0);
+        let height = height.min((room - gap * (entries as f32 - 1.0)) / entries as f32).max(layout.finger());
+        let mut y = top - height / 2.0;
         for (index, (label, action)) in [
             (say(ctx, Msg::Resume), Action::Resume),
             (say(ctx, Msg::Settings), Action::OpenSettings),
@@ -6561,9 +6564,9 @@ impl Menu {
         .into_iter()
         .enumerate()
         {
-            let rect = Rect::centred(0.0, y, width, height);
+            let rect = Rect::centred(column.centre, y, column.width, height);
             self.add_menu_button(p, cursor, rect, label, action, index);
-            y -= pitch;
+            y -= height + gap;
         }
     }
 
@@ -6585,81 +6588,59 @@ impl Menu {
     /// -- and printing four words beside four strips for the whole of a
     /// session is the thing that design exists to avoid.
     ///
-    /// ## Why in the band between the title and the buttons
+    /// ## Why at the foot of the column
     ///
-    /// It is the one part of this screen whose height does not move.
-    /// The button column's top edge is `TOP` at every interface size
-    /// (the buttons grow downward from it) and the title's baseline is
-    /// fixed, so the gap between them is the same band whatever the
-    /// player has asked for. Under the buttons would have been nearer
-    /// the bars it explains and is not available: at a large interface
-    /// size the column already reaches down into the gauges.
-    fn gauge_legend(&self, p: &mut Painter, ctx: &MenuContext, (band_bottom, band_top): (f32, f32)) {
+    /// The pause screen is the main menu's column now -- the same band
+    /// down the left of the glass, the world dimmed on the right -- and
+    /// the foot of that column is where the main menu writes its version
+    /// line: the one place on it that is read and never pressed. Seven
+    /// short lines, a mark and a word each, are a key the eye runs down;
+    /// the one long line it was, under the title, ran across the whole
+    /// glass and at a large interface size was shrunk to fit it.
+    /// Draws the key in the column, its last line standing on `floor`,
+    /// no higher than `ceiling`; answers the top of what it drew.
+    fn gauge_legend(&self, p: &mut Painter, ctx: &MenuContext, column: &MenuColumn, (floor, ceiling): (f32, f32)) -> f32 {
         use crate::ui::hud;
         let layout = ctx.layout;
         let items = hud::GAUGE_LEGEND;
         let title = say(ctx, Msg::GaugesTitle);
 
-        // Every part of one entry, in units of the scale it is drawn
-        // at, so the width is linear in the scale and the fit below is
-        // a division rather than a search.
+        // A line is a mark, air and a word, in units of the scale it is
+        // drawn at, so the fit below is a division rather than a search.
         const ICON: f32 = 0.040;
         const AFTER_ICON: f32 = 0.014;
-        const BETWEEN: f32 = 0.038;
-        let unit_width = {
-            let names: f32 = items
-                .iter()
-                .map(|gauge| widgets::measure(say(ctx, gauge.name), 1.0))
-                .sum();
-            widgets::measure(title, 1.0)
-                + BETWEEN
-                + names
-                + (ICON + AFTER_ICON) * items.len() as f32
-                + BETWEEN * items.len() as f32
-        };
-
-        // As big as the interface size asks for, and no wider than the
-        // glass. The row is one line of small print: it has no second
-        // line to wrap onto, so the only thing that can give is the
-        // size -- and it gives all the way down rather than clipping,
-        // because a key with the last two entries cut off is a key that
-        // has stopped answering the question it exists for.
-        let centre_y = (band_bottom + band_top) / 2.0;
-        let band = band_top - band_bottom;
-
-        let wanted = layout.content() * 1.25;
-        let room = layout.edge() * 2.0 * 0.94;
-        // Three caps, and the smallest wins: what the player asked for,
-        // what the glass is wide enough for, and what the band is tall
-        // enough for. The third exists because a wide window lets the
-        // second one off entirely -- on a 22:9 phone there is width to
-        // spare and no height at all, and a row lettered to fill the
-        // width would be printed through the title above it.
-        let scale = wanted
-            .min(room / unit_width.max(1e-4))
-            .min(band * 0.62 / widgets::cell_height(1.0).max(ICON));
-
-        let cap = widgets::cell_height(scale);
-        let mut x = -unit_width * scale / 2.0;
-        p.text(title, x, centre_y + cap / 2.0, scale, widgets::ink::faded());
-        x += (widgets::measure(title, 1.0) + BETWEEN) * scale;
-
-        for gauge in items {
+        let widest = items
+            .iter()
+            .map(|gauge| ICON + AFTER_ICON + widgets::measure(say(ctx, gauge.name), 1.0))
+            .fold(widgets::measure(title, 1.0), f32::max);
+        let lines = items.len() as f32 + 1.0;
+        let pitch_at_one = widgets::line_height(1.0).max(ICON) * 1.15;
+        // Three caps, the smallest winning: the note size grown as the
+        // player asked, the column's width, and the band between the floor and the
+        // entries. A key with its last lines cut off has stopped
+        // answering the question it exists for, so it gives size instead.
+        // Small print: the entries are what is pressed, the key is read.
+        let scale = layout
+            .at(widgets::size::note())
+            .min(column.width / widest.max(1e-4))
+            .min((ceiling - floor) / (lines * pitch_at_one));
+        let pitch = pitch_at_one * scale;
+        let left = column.centre - widest * scale / 2.0;
+        let cap = widgets::cap_height(scale);
+        // From the floor up: the last gauge on the floor, the caption on
+        // top, so the key stands on the same line the bars of a form do.
+        let mut centre_y = floor + pitch / 2.0;
+        for gauge in items.iter().rev() {
             let side = ICON * scale;
             // **Each mark in its own meter's colour**, which turns a
-            // list of names into a key. The marks used to be drawn in
-            // one pale ink, so a player who had worked out that the
-            // violet strip was the one they wanted still had to count
-            // strips to find it; now the violet moon in this row *is*
-            // the violet strip over the hotbar. It costs nothing -- the
-            // shadow underneath is what makes a mark legible over a
-            // world, and it is unchanged.
-            hud::draw_mark(p, gauge.icon, gauge.picture, (x + side / 2.0, centre_y), side, gauge.ink);
-            x += (ICON + AFTER_ICON) * scale;
-            let name = say(ctx, gauge.name);
-            p.text(name, x, centre_y + cap / 2.0, scale, widgets::ink::text());
-            x += (widgets::measure(name, 1.0) + BETWEEN) * scale;
+            // list of names into a key: the violet moon here *is* the
+            // violet strip over the hotbar.
+            hud::draw_mark(p, gauge.icon, gauge.picture, (left + side / 2.0, centre_y), side, gauge.ink);
+            p.text(say(ctx, gauge.name), left + (ICON + AFTER_ICON) * scale, centre_y + cap / 2.0, scale, widgets::ink::text());
+            centre_y += pitch;
         }
+        p.text(title, left, centre_y + cap / 2.0, scale, widgets::ink::faded());
+        centre_y + pitch / 2.0
     }
 }
 
