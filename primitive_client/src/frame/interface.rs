@@ -303,16 +303,20 @@ pub fn build(
         // about their own corner -- on a phone that is the top left, and
         // grown about the bottom they would leave the screen. See
         // `hud::gauge_panel`.
+        //
+        // The belt by as much as fits beside the gauges (`hud::belt_growth`),
+        // which is the same number the finger on the belt is asked by.
+        let belt_growth = hud::belt_growth(ui_aspect, ui_scale, touch_controls);
         widgets::scale_about(
             &mut ui_vertices[bar_from..gauges.range.start],
             widgets::anchor::BOTTOM(ui_aspect),
-            ui_scale,
+            belt_growth,
         );
         widgets::scale_about(&mut ui_vertices[gauges.range.clone()], gauges.anchor, gauges.growth(ui_scale));
         widgets::scale_about(
             &mut ui_vertices[gauges.range.end..],
             widgets::anchor::BOTTOM(ui_aspect),
-            ui_scale,
+            belt_growth,
         );
 
         // **The line**: the rod being wound back, or the
@@ -431,7 +435,12 @@ pub fn build(
         // on a desktop -- see `is_touch_primary`. (The
         // compass to a bag that stood here is gone; the way
         // back is the map's -- see `ui::journal`.)
+        //
+        // ...and not while a line is being typed: the keyboard is up, the
+        // fingers are on it, and the chat box steps over to where SHIFT
+        // and the stick were (`chat::placement`).
         if touch_controls
+            && !chat.is_typing()
             && !paused
             && !inventory_screen.open
             && !chest_screen.is_open()
@@ -457,6 +466,23 @@ pub fn build(
         if hud_hidden && !touch_controls {
             ui_vertices.truncate(hud_from);
         }
+        // **...and while a screen is open over the world**: the pack, a
+        // chest, a station, the book or the death screen. They used to be
+        // drawn over the belt and the gauges, grown about the middle while
+        // the HUD grew about the bottom and its corners, and at a large
+        // interface size the two met -- the belt's squares showing through
+        // the pack's floor, the gauges across a chest's corner. The pack
+        // and a chest carry the belt as a row of their own and the pack
+        // the body's readings; a station and the book are worked, not
+        // walked in. The thumb controls above already step aside.
+        let a_screen_is_open = inventory_screen.open
+            || chest_screen.is_open()
+            || station_screen.is_open()
+            || journal.is_open()
+            || death.is_open();
+        if a_screen_is_open {
+            ui_vertices.truncate(hud_from);
+        }
 
         // Chat sits over the HUD and under the
         // inventory: it is readable while playing, and
@@ -470,7 +496,12 @@ pub fn build(
         // shop page came back with them across the grass.
         // Tab must not do this -- a player who hid their
         // bars is still being talked to.
-        if chat.has_anything_to_draw(now) && !crate::engine::capture::hud_hidden_by_env() {
+        // The log is put away under an open screen too, for the same
+        // reason; a line being typed is the one thing that stays.
+        if chat.has_anything_to_draw(now)
+            && (!a_screen_is_open || chat.is_typing())
+            && !crate::engine::capture::hud_hidden_by_env()
+        {
             let from = ui_vertices.len();
             chat.build_into(
                 graphics.textures.font,
@@ -486,23 +517,18 @@ pub fn build(
             );
             // Pinned to the bottom-left: the box is
             // typed there and the log fills upward
-            // from it.
-            let grown = layout.fit_from_corner(chat::EXTENT);
+            // from it -- grown and then lifted clear of
+            // the belt's column, the gauges and a phone's
+            // keyboard (`chat::placement`). The hit-tests
+            // in `frame::events` undo the same two numbers
+            // from the same call.
+            let (grown, shift) = chat::placement(ui_aspect, ui_scale, touch_controls, chat.is_typing());
             widgets::scale_about(
                 &mut ui_vertices[from..],
                 widgets::anchor::BOTTOM_LEFT(ui_aspect),
                 grown,
             );
-            // ...and then up, clear of the on-screen
-            // keyboard, which the corner it is pinned to
-            // knows nothing about. See
-            // `chat::keyboard_lift`: the hit-test below
-            // subtracts the same number, and it is the
-            // same call so the two cannot drift.
-            widgets::lift(
-                &mut ui_vertices[from..],
-                chat::keyboard_lift(touch_controls, chat.is_typing(), grown),
-            );
+            widgets::shift(&mut ui_vertices[from..], shift);
         }
 
         // The inventory sits over the HUD, and the pause

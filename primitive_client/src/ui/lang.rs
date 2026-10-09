@@ -498,6 +498,11 @@ pub enum Msg {
     // ---- in play ----
     Inventory,
     Crafting,
+    /// The making column when the pack holds the makings of nothing.
+    NothingToMake,
+    /// The card's two buttons: make one, and make as many as the pack allows.
+    Make,
+    MakeAll,
     /// Heading over the four equipment squares on the pack screen.
     ///
     /// **Four letters or fewer in every language**, because the column
@@ -1688,6 +1693,9 @@ pub const STRINGS: &[Line] = &[
     // same word, and the tab looked like the page it was already on.
     Line { msg: Msg::Inventory,    en: "INVENTORY",    simple: "WHAT YOU CARRY", ru: "ИНВЕНТАРЬ", pl: "EKWIPUNEK" },
     Line { msg: Msg::Crafting,     en: "CRAFTING",     simple: "MAKING THINGS", ru: "СОЗДАНИЕ", pl: "WYTWARZANIE" },
+    Line { msg: Msg::NothingToMake, en: "nothing can be made from what you carry", simple: "you cannot make anything yet", ru: "из того, что при себе, ничего не сделать", pl: "z tego, co masz, nic nie zrobisz" },
+    Line { msg: Msg::Make,         en: "MAKE",         simple: "MAKE",       ru: "СДЕЛАТЬ",   pl: "ZRÓB" },
+    Line { msg: Msg::MakeAll,      en: "MAKE ALL",     simple: "MAKE ALL",   ru: "ВСЁ",       pl: "WSZYSTKO" },
     // Short in every language: the column is one slot wide. **Not `ТЕЛО`**,
     // which it was: `ТЕЛО` is what the game calls a dead player's body
     // (`Msg::Corpse`) and what the body tab is called (`Msg::TabHealth`),

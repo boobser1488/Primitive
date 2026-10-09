@@ -121,28 +121,18 @@ pub(crate) fn backdrop() -> [f32; 4] {
     let p = crate::ui::style::theme(crate::ui::style::Surface::World).panel;
     [p[0] * 0.75, p[1] * 0.75, p[2] * 0.75, 0.80]
 }
-/// The recess each slot sits in.
-///
-/// The bar used to be frames drawn straight over the world, so an empty
-/// slot was a rectangle of whatever happened to be behind it -- against
-/// a bright sky the frames vanished, and against a dark cave the icons
-/// did. A cell of its own under each one costs a quad and makes the bar
-/// legible over anything.
-const CELL_TOP: [f32; 4] = [0.03, 0.035, 0.05, 0.82];
-const CELL_BOTTOM: [f32; 4] = [0.09, 0.10, 0.13, 0.82];
-/// ...and a little brighter under the slot in hand, so the selection
-/// reads even where the frame is against something pale.
-const CELL_SELECTED_TOP: [f32; 4] = [0.14, 0.13, 0.07, 0.88];
-const CELL_SELECTED_BOTTOM: [f32; 4] = [0.24, 0.22, 0.11, 0.88];
-const FRAME: [f32; 4] = [0.75, 0.78, 0.83, 0.9];
-const FRAME_SELECTED: [f32; 4] = [1.0, 0.95, 0.55, 1.0];
+/// The recess each slot sits in: the charcoal theme's (`Theme::CHARCOAL`),
+/// a little see-through so the belt does not wall off the bottom of the
+/// view. The bar used to be frames drawn straight over the world, and an
+/// empty slot was a rectangle of whatever was behind it.
+const CELL_TOP: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.85];
+/// ...and the amber's brown under the slot in hand, so the selection
+/// reads even where its ring is against something pale.
+const CELL_SELECTED_TOP: [f32; 4] = [0.0423, 0.0284, 0.0130, 0.90];
 
-/// The ring the skin draws round the square in hand.
-///
-/// The pack's own `HIGHLIGHT_SOURCE_RING`, at full alpha because the
-/// picture carries its own: one mark for one thing, and "this is the one
-/// I am holding" is the same thing on the belt as it is in the pack.
-pub(crate) const SELECTED_RING: [f32; 4] = [1.0, 0.85, 0.35, 1.0];
+/// The ring round the square in hand: the accent, the pack's own mark
+/// for "this one".
+pub(crate) const SELECTED_RING: [f32; 4] = crate::ui::widgets::ACCENT;
 const ICON_TINT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const ICON_TINT_DIM: [f32; 4] = [0.72, 0.72, 0.72, 1.0];
 
@@ -177,35 +167,6 @@ fn push_quad(
 }
 
 /// Horizontal centre of slot `index` of `count`.
-/// The same quad, shaded from one colour at the top to another at the
-/// bottom. The vertex carries its own tint and the hardware
-/// interpolates it, so this costs exactly what a flat quad costs.
-fn push_gradient(
-    out: &mut Vec<HotbarVertex>,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    top: [f32; 4],
-    bottom: [f32; 4],
-) {
-    for (position, tint) in [
-        ([x0, y0], bottom),
-        ([x1, y0], bottom),
-        ([x1, y1], top),
-        ([x0, y0], bottom),
-        ([x1, y1], top),
-        ([x0, y1], top),
-    ] {
-        out.push(HotbarVertex {
-            position,
-            uv: [0.0, 0.0],
-            tex_layer: UNTEXTURED,
-            tint,
-        });
-    }
-}
-
 pub fn slot_centre(index: usize, count: usize) -> f32 {
     let pitch = SLOT + GAP;
     let total = pitch * count as f32 - GAP;
@@ -269,33 +230,22 @@ pub fn build_into(
     selected: usize,
     out: &mut Vec<HotbarVertex>,
 ) {
-    use crate::ui::widgets::{Painter, Piece, Rect};
+    use crate::ui::widgets::{Painter, Rect};
 
     let count = MAX_SLOTS;
 
     let pitch = SLOT + GAP;
     let total = pitch * count as f32 - GAP;
-    // One painter for the whole bar, so the belt is drawn out of the
-    // same pictures the pack is. **The bar and the pack are the same
+    // One painter for the whole bar, so the belt is drawn the way the
+    // pack is. **The bar and the pack are the same
     // ten squares**, and while the bar drew its own gradient recess and
     // the pack drew a bevelled well they were visibly two different
     // interfaces stacked on one screen -- which is what the player was
     // looking at when he asked for this.
     let mut p = Painter::onto(textures.font, std::mem::take(out));
     let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    // The frame no wider than the pad, so it runs round the slots rather
-    // than under them (`Painter::nine_framed`).
-    if !p.nine_framed(board, Piece::Panel, backdrop(), Some(crate::ui::widgets::FIELD_TILE), PAD) {
-        push_quad(
-            &mut p.vertices,
-            board.x0,
-            board.y0,
-            board.x1,
-            board.y1,
-            UNTEXTURED,
-            backdrop(),
-        );
-    }
+    // The panel's own face: a flat fill and a hairline (`Painter::slab`).
+    p.slab(board, backdrop());
 
     for index in 0..count {
         let centre = slot_centre(index, count);
@@ -307,59 +257,18 @@ pub fn build_into(
 
         let cell = Rect::new(x0, y0, x1, y1);
         // The recess, under everything else in the slot: the pack's own
-        // cell picture, or the gradient it was before there was one.
-        //
-        // **The pack's own colour too, which it was not.** The belt kept
-        // a near-black blue of its own (`CELL_TOP`/`CELL_BOTTOM`, the
-        // gradient's two ends) and multiplied the skin's picture by it,
-        // so the lip and the floor came out within a few bytes of each
-        // other: on a phone the belt was ten flat dark squares with a
-        // thin white outline round each, beside a pack made of cells
-        // with depth in them. Photographed and reported as "the skin has
-        // not been applied on the touch layer at all". `widgets::WELL`
-        // is what the pack's forty squares are tinted with, and the
-        // belt's ten are the same ten squares.
-        //
-        // **Through `Painter::cell_picture`, not through `stretched`**,
-        // and that is not tidiness either: that call is what says "this
-        // rectangle is a square of a grid", and the test that keeps text
-        // off the lip of a slot reads exactly those. Drawn as a bare
-        // picture, the belt's ten slots were invisible to it -- which is
-        // how the counts on the belt came to be sitting on their own
-        // edges while the same test watched the pack.
-        let skinned = p.cell_picture(cell, p.theme().well);
-        if !skinned {
-            let (top, bottom) = if is_selected {
-                (CELL_SELECTED_TOP, CELL_SELECTED_BOTTOM)
-            } else {
-                (CELL_TOP, CELL_BOTTOM)
-            };
-            push_gradient(&mut p.vertices, x0, y0, x1, y1, top, bottom);
-        }
+        // cell (`Painter::cell`), so the belt's ten squares are the pack's
+        // ten squares -- and so the test that keeps a count off a slot's
+        // edge, which reads the cells a painter put down, sees these too.
+        // The one in hand stands on the amber's brown.
+        p.cell(cell, if is_selected { CELL_SELECTED_TOP } else { CELL_TOP });
 
-        // Which one is in hand: the pack's own mark for a chosen square,
-        // a ring of amber thread drawn *inside* the cell.
-        //
-        // **Not four quads around it any more.** The outline was drawn
-        // round every slot, selected or not, in a pale blue-grey a
-        // shade off white -- ten bright rectangles over the world, which
-        // is the one thing on the HUD that had no equivalent anywhere
-        // else in the interface. A ring inside the cell is what the pack
-        // marks a square with, so the belt now says "this one" the same
-        // way the pack does. The quads stay as the fallback where there
-        // is no skin, because there the cell has no lip of its own and
-        // an unframed one would not read as a square at all.
-        if skinned {
-            if is_selected {
-                let _ = p.cell_mark(cell, Piece::SlotSelected, SELECTED_RING);
-            }
-        } else {
-            let frame_colour = if is_selected { FRAME_SELECTED } else { FRAME };
-            let t = if is_selected { 0.008 } else { 0.004 };
-            push_quad(&mut p.vertices, x0 - t, y0 - t, x1 + t, y0, UNTEXTURED, frame_colour);
-            push_quad(&mut p.vertices, x0 - t, y1, x1 + t, y1 + t, UNTEXTURED, frame_colour);
-            push_quad(&mut p.vertices, x0 - t, y0, x0, y1, UNTEXTURED, frame_colour);
-            push_quad(&mut p.vertices, x1, y0, x1 + t, y1, UNTEXTURED, frame_colour);
+        // Which one is in hand: an amber ring *inside* the cell, the mark
+        // the pack gives a chosen square (`Painter::cell_ring`). Never a
+        // frame round every slot: ten bright outlines over the world was
+        // the one thing on the HUD with no equivalent anywhere else.
+        if is_selected {
+            p.cell_ring(cell, SELECTED_RING);
         }
 
         // An empty slot draws its frame and nothing else. Drawing a

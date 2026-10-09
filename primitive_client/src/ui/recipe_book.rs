@@ -431,12 +431,15 @@ fn station_msg(station: Station) -> Msg {
 fn accent() -> [f32; 4] {
     crate::ui::widgets::ink::accent()
 }
-const WELL: [f32; 4] = [0.08, 0.075, 0.07, 0.96];
-const CHOSEN: [f32; 4] = [0.22, 0.18, 0.11, 1.0];
-const HOVER: [f32; 4] = [0.16, 0.15, 0.14, 1.0];
+// Charcoal (`Theme::CHARCOAL`): these were linear 0.08 -- a mid grey
+// once the surface turns it back into sRGB -- so the book's panes were
+// two pale grey slabs with pale writing on them.
+const WELL: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.96];
+const CHOSEN: [f32; 4] = [0.0423, 0.0284, 0.0130, 1.0];
+const HOVER: [f32; 4] = [0.0382, 0.0331, 0.0284, 1.0];
 const GOOD: [f32; 4] = [0.55, 0.85, 0.45, 1.0];
 const BAD: [f32; 4] = [0.95, 0.45, 0.38, 1.0];
-const HEADING: [f32; 4] = [0.95, 0.72, 0.30, 1.0];
+const HEADING: [f32; 4] = crate::ui::widgets::ACCENT;
 
 /// The tint an icon is drawn in: the garment's material where it has one
 /// (see `hotbar::icon_tint`), and greyed for a lead, whose picture is a

@@ -1828,9 +1828,9 @@ pub fn touch_controls(
 
     if layout.stick.shown {
         let ring = box_of(&layout.stick, to_ui, to_len);
-        // The recess a thumb is meant to land in, out of the same
-        // pictures the pack's wells are cut from. See `CONTROL_FACE`.
-        let _ = painter.nine(ring, crate::ui::widgets::Piece::Well, CONTROL_FACE, None);
+        // The recess a thumb is meant to land in: a faint flat face. See
+        // `CONTROL_FACE`.
+        painter.quad(ring, CONTROL_FACE);
         painter.hairline_frame(
             ring,
             to_len(layout.stick.radius()) * 0.05,
@@ -1848,34 +1848,11 @@ pub fn touch_controls(
         }
         let rect = box_of(&placed, to_ui, to_len);
         let down = held(slot);
-        // The board a thumb presses, out of the interface's own
-        // pictures -- and the *pressed* board while it is held.
-        //
-        // **This was nothing at all**, and a photograph of the game on a
-        // phone is what said so: SHIFT, JUMP, PACK and MAP were four
-        // empty rectangles with a hairline round them, beside a belt and
-        // a pack made of tanned hide and cut cells. The reply to "the
-        // skin has not been applied to the touch layer" is not a second
-        // set of pictures; it is these controls going through the same
-        // ones as everything else.
-        //
-        // **Faint, and that is the argument above kept rather than
-        // abandoned**: every pixel of a control is a pixel of the world
-        // a player cannot see past. The picture is drawn at about a
-        // third, so the button has a face and a grain and still shows
-        // the ground through it -- and the held one is both a different
-        // picture and a stronger one, because the only feedback a finger
+        // The face a thumb presses: flat and faint, because every pixel
+        // of a control is a pixel of the world a player cannot see past
+        // -- and stronger while held, because the only feedback a finger
         // gets is from the part of the button it is not covering.
-        let _ = painter.nine(
-            rect,
-            if down {
-                crate::ui::widgets::Piece::ButtonDown
-            } else {
-                crate::ui::widgets::Piece::Button
-            },
-            if down { CONTROL_FACE_DOWN } else { CONTROL_FACE },
-            None,
-        );
+        painter.quad(rect, if down { CONTROL_FACE_DOWN } else { CONTROL_FACE });
         // The hairline over it: it is what a control is found by at a
         // glance, and it is the whole of one where there is no skin.
         painter.hairline_frame(
@@ -2169,13 +2146,9 @@ pub fn build_into(
     let from = out.len();
     if let (true, Some(at)) = (alpha > 0.0, placed) {
         let mut painter = Painter::onto(font, std::mem::take(out));
-        // The belt's own backdrop, so the two blocks read as one
-        // interface: the same picture, the same tint, the same tiling.
-        // Framed no wider than its pad, as the belt is: the marks and the
-        // meters stand inside the frame, not on it.
-        if !painter.nine_framed(GAUGE_PANEL, widgets::Piece::Panel, crate::ui::hotbar::backdrop(), Some(widgets::FIELD_TILE), PANEL_PAD) {
-            painter.quad(GAUGE_PANEL, crate::ui::hotbar::backdrop());
-        }
+        // The belt's own face, so the two blocks read as one interface:
+        // a flat fill and a hairline (`Painter::slab`).
+        painter.slab(GAUGE_PANEL, crate::ui::hotbar::backdrop());
         stamina_bar(&mut painter, stamina, exhausted);
         nourishment_bar(&mut painter, nourishment);
         hydration_bar(&mut painter, body.hydration);
@@ -2223,16 +2196,155 @@ impl GaugesDrawn {
     /// ran off the glass. Held to the room that is left, the panel stays a
     /// whole panel on the glass and clear of the belt at every size, a
     /// little smaller than the rest only where there is no room.
+    ///
+    /// **...and the belt gives way too**, which it did not: the panel was
+    /// floored at half size, so past the floor -- a 4:3 window from size
+    /// two -- the belt grew into it anyway. Now the two shrink together
+    /// to what fits across the bottom of the glass ([`belt_growth`]), and
+    /// the panel takes the room the belt leaves, which is never less than
+    /// the belt's own growth.
     pub fn growth(&self, scale: f32) -> f32 {
         match self.left {
             Some(x0) => {
                 let room = self.anchor.0 - x0;
-                let most = (self.anchor.0 - crate::ui::hotbar::RIGHT * scale - PANEL_GAP) / room;
-                scale.min(most).max(0.5)
+                let belt = scale.min(desktop_bottom_fits(self.anchor.0, room));
+                let most = (self.anchor.0 - crate::ui::hotbar::RIGHT * belt - PANEL_GAP) / room;
+                scale.min(most)
             }
-            None => scale,
+            None => phone_gauges_growth(-self.anchor.0, scale),
         }
     }
+}
+
+/// How much the gauges' panel grows on a phone: as asked, unless that
+/// would hang it down over a thumb control.
+///
+/// **It hangs from the top-left corner and grows down and right**, and
+/// the thumbs' SHIFT stands under it on the left edge: at size three the
+/// panel covered half the glass and SHIFT with it. Narrowed until it is
+/// clear of every control, which on the phones this was cut for is about
+/// size two.
+fn phone_gauges_growth(aspect: f32, scale: f32) -> f32 {
+    let (Some(at), anchor) = gauge_panel(aspect, true) else {
+        return scale;
+    };
+    let thumbs = thumbs_on_glass(aspect, scale);
+    let mut grown = scale;
+    for _ in 0..30 {
+        let g = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * grown, anchor.1 + (y - anchor.1) * grown);
+        let ((x0, y1), (x1, y0)) = (g(at.x0, at.y1), g(at.x1, at.y0));
+        let clear = thumbs
+            .iter()
+            .all(|t| !(t.x0 < x1 + PANEL_GAP && t.x1 > x0 - PANEL_GAP && t.y0 < y1 + PANEL_GAP && t.y1 > y0 - PANEL_GAP));
+        if clear {
+            break;
+        }
+        grown *= 0.94;
+    }
+    grown
+}
+
+/// The largest growth at which the belt and the gauges' panel, grown
+/// alike, both fit across the bottom of a desktop's glass: the belt's
+/// right half, the gap, and the panel, up to the corner it stands in.
+fn desktop_bottom_fits(corner: f32, panel_width: f32) -> f32 {
+    (corner - PANEL_GAP) / (crate::ui::hotbar::RIGHT + panel_width)
+}
+
+/// How much the belt -- and everything drawn with it, the stack counts,
+/// the notice and the first minute's line -- is grown at interface size
+/// `scale` on a window this shape.
+///
+/// **As asked, unless it would not fit.** It was always `scale`, and the
+/// belt is ten slots wide: on a 4:3 window at size two it was wider than
+/// the gap the gauges leave, and at three it was wider than the glass.
+/// On a desktop it shrinks with the gauges' panel to what fits beside it
+/// ([`GaugesDrawn::growth`]); on a phone, where the panel is in the top
+/// corner, to the glass less a finger at each side for the thumbs.
+///
+/// The one function the drawing (`frame::interface`) and the finger on
+/// the belt (`frame::events`) both ask, so the belt answers where it is
+/// drawn.
+pub fn belt_growth(aspect: f32, scale: f32, touch: bool) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    if touch {
+        // Between the thumbs: the stick on the left and the buttons on the
+        // right stand at the bottom corners, and at a large size a belt
+        // grown about the middle walked under both. The belt is narrowed
+        // until it is clear of every control whose height it shares.
+        use crate::ui::hotbar::{RIGHT, TOP};
+        let thumbs = thumbs_on_glass(aspect, scale);
+        let mut belt = scale.min((aspect - DESKTOP_CORNER) / RIGHT);
+        for _ in 0..8 {
+            let top = -1.0 + (TOP + 1.0) * belt;
+            let room = thumbs
+                .iter()
+                .filter(|t| t.y0 < top && t.x1 > -RIGHT * belt && t.x0 < RIGHT * belt)
+                .map(|t| if t.centre_x() < 0.0 { -t.x1 } else { t.x0 } - PANEL_GAP)
+                .filter(|room| *room > 0.0)
+                .fold(f32::MAX, f32::min);
+            if RIGHT * belt <= room {
+                break;
+            }
+            belt = room / RIGHT;
+        }
+        return belt;
+    }
+    match gauge_panel(aspect, false) {
+        (Some(at), anchor) => scale.min(desktop_bottom_fits(anchor.0, anchor.0 - at.x0)),
+        (None, _) => scale.min((aspect - DESKTOP_CORNER) / crate::ui::hotbar::RIGHT),
+    }
+}
+
+/// The top of everything that stands over the middle of the belt -- the
+/// notice and the first minute's line -- before growing: what the chat,
+/// which stands at the bottom-left, has to clear when it reaches across
+/// the middle of a narrow window (`chat::placement`).
+pub const CENTRE_TOP: f32 = FIRST_MINUTE_TOP + 0.012;
+
+/// The thumb controls a phone draws, on the glass, as the default
+/// arrangement places them at interface size `scale`: what the belt and
+/// the chat keep clear of.
+///
+/// **The default arrangement, not the player's.** A player who drags a
+/// button onto the belt has put it there; what this keeps from happening
+/// is the game putting the belt under a button the player never moved.
+/// And it is one answer for the drawing and the hit-test, because both
+/// ask it rather than each reading the settings.
+pub fn thumbs_on_glass(aspect: f32, scale: f32) -> Vec<Rect> {
+    let height = 1000u32;
+    let width = (aspect * height as f32).round().max(1.0) as u32;
+    let size = crate::platform::Size { width, height };
+    let layout = crate::platform::touch::Layout::for_arranging(size, crate::settings::TouchLayout::default(), scale);
+    let to_len = |pixels: f32| pixels * 2.0 / height as f32;
+    layout
+        .others_than_the_stick()
+        .into_iter()
+        .chain(std::iter::once(layout.stick))
+        .filter(|placed| placed.shown)
+        .map(|placed| {
+            let (cx, cy) = widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), (width, height), 1.0);
+            let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
+            Rect::new(cx - hx, cy - hy, cx + hx, cy + hy)
+        })
+        .collect()
+}
+
+/// Where the gauges' panel ends up on the glass at interface size
+/// `scale`, grown the way the frame grows it -- for the chat, which has
+/// to keep clear of it (`chat::placement`). `None` when the sheet hides it.
+pub fn gauges_on_glass(aspect: f32, scale: f32, touch: bool) -> Option<Rect> {
+    let (at, anchor) = gauge_panel(aspect, touch);
+    let at = at?;
+    let drawn = GaugesDrawn { range: 0..0, anchor, left: (!touch).then_some(at.x0) };
+    let g = drawn.growth(scale);
+    let grow = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * g, anchor.1 + (y - anchor.1) * g);
+    let (x0, y0) = grow(at.x0, at.y0);
+    let (x1, y1) = grow(at.x1, at.y1);
+    Some(Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
+}
+
+impl GaugesDrawn {
 }
 
 // ---- alarms ----

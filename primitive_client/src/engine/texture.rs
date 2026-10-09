@@ -600,36 +600,14 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // **The interface's own pictures**, in `ui::widgets::Piece` order,
     // and that order is the whole of the lookup: the skin is one base
     // layer plus a piece number, so a picture inserted in the middle of
-    // this run would silently draw a button where a slot belongs. There
-    // is a test on the order for exactly that reason.
+    // this run would silently draw a heart where a tab's mark belongs.
+    // There is a test on the order for exactly that reason.
     //
-    // Here rather than in `blocks.toml` for the reason the rest of this
-    // list is here: a row in `blocks.toml` is a *block*, and a panel is
-    // not a block anybody can place. Here rather than in a second array
-    // of its own because the interface samples the same texture array
-    // the world does -- see `hotbar.wgsl`, which is the one pipeline the
-    // menus, the pack and the hotbar all go through.
-    "ui/panel.png",
-    "ui/tray.png",
-    "ui/well.png",
-    "ui/slot.png",
-    "ui/slot_hover.png",
-    "ui/slot_selected.png",
-    "ui/slot_blocked.png",
-    "ui/button.png",
-    "ui/button_hover.png",
-    "ui/button_down.png",
-    "ui/tab_on.png",
-    "ui/tab_off.png",
-    "ui/track.png",
-    "ui/grip.png",
-    "ui/rule.png",
-    "ui/rail_on.png",
-    "ui/rail_off.png",
+    // Marks only: the seventeen surface pictures that stood here (stone,
+    // hide and clay panels, slots, buttons, tabs, grooves) went with the
+    // textured interface -- see `ui::style`, "Charcoal".
     // The marks for hunger and thirst, drawn whole beside their meters
-    // (`widgets::Piece::Stomach`). Pictures of the interface like the
-    // rest of this run, so they sit at the end of it and the skin's
-    // arithmetic -- base plus piece -- finds them.
+    // (`widgets::Piece::Stomach`).
     "ui/stomach.png",
     "ui/drop.png",
     // ...and health's, a heart, for the body page (`Piece::Heart`).
@@ -759,7 +737,7 @@ pub const EXTRA_UI_SKIN: usize = EXTRA_TEXTURES.len() - UI_SKIN_PIECES;
 /// not depend on the interface to know how long its own list is; the test
 /// `widgets::every_piece_of_the_skin_is_the_picture_the_atlas_loads_for_it`
 /// is what keeps the two agreeing.
-pub const UI_SKIN_PIECES: usize = 24;
+pub const UI_SKIN_PIECES: usize = 7;
 
 /// The first of `FLAME_FRAMES` pictures of the fire on a torch. The
 /// rest follow it, and they are a run in the array the same way the

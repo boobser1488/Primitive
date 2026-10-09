@@ -103,60 +103,13 @@ pub(crate) const HOTBAR_SPLIT: f32 = 0.030;
 pub(crate) const PANEL_PAD: f32 = 0.030;
 /// Room above the first row of slots for the word "PACK".
 const GRID_LABEL: f32 = 0.046;
-/// Room at the top of the panel for the title. Named, because "why is
-/// there a gap" is exactly the question a bare number in a `Rect::new`
-/// never answers.
-///
-/// **A number again, and the smallest one that holds a line of text.**
-/// It was sized by the way out -- an `X` at the band's left end, floored
-/// to a finger -- and then by the tidy button that replaced the `X`, so
-/// on a phone the band was 0.198: a finger-tall plate in the top corner,
-/// the title floating in the middle of the emptiness under it, and the
-/// rule under *that*. Both of those controls are gone (see
-/// `Intent::Close` and the note under `tab_band` for the tidy button),
-/// and what a header band holds now is a title, which is
-/// `widgets::title_band()` and nothing else.
-///
-/// The same on a phone as on a desktop, which is the point: nothing in
-/// it is pressed, so nothing in it has to be a finger tall, and a band
-/// that grew for a phone was a band that took a row of slots off the
-/// screen the phone had least room on.
-///
-/// A function now, because the title's size is the style sheet's and the
-/// sheet is read at run time; the band is *derived* from the title rather
-/// than checked against it, so it cannot be shallower than it.
-///
-/// **On glass it is a finger deep again, and this time it is free.** The
-/// band holds RECIPES and MAP now ([`journal_button_rect`]), which are
-/// pressed, and a pressed thing is a finger tall on a phone: 0.217 deep
-/// against the title's 0.110. The panel grows about its middle, so its
-/// half-height is the larger of its top (content and band, 0.479 now) and
-/// its bottom (content and footer, 0.412) -- and on a phone neither is
-/// what decides how big the pack is drawn. Every centred screen grows by
-/// one number measured against the pack's width and *a chest's* height
-/// (`widgets::screen_extent`), and the chest is 0.75 tall: the pack is
-/// drawn at that shared growth, 1.25, before and after, on both phones
-/// at every interface size. `the_journal_buttons_cost_a_phone_none_of_the_pack`
-/// holds that. On a desktop the buttons are the title's own height and
-/// the band is exactly what it was.
+/// Room at the top of the panel for the title: the title's own band and
+/// nothing else. The book's two buttons that stood in it are tabs in the
+/// row under it now (`journal_button_rect`).
 fn header_height() -> f32 {
-    widgets::title_band().max(
-        widgets::PANEL_BORDER + JOURNAL_BUTTON_AIR * 2.0 + journal_button_height() + widgets::RULE_THICKNESS,
-    )
+    widgets::title_band()
 }
-/// Room under the grid for the one line of readout, and nothing else.
-///
-/// It used to be three times this: four lines of control hints -- every
-/// gesture the screen understands, spelled out permanently -- and then
-/// two lines of numbers under them. They cost a third of the panel's
-/// height to say what a player reads once, and the panel is a window
-/// over the world.
-///
-/// A test measures the line that is left against this, because the
-/// first guess at it was too small and put the readout through the
-/// bottom edge of the panel.
-const FOOTER_HEIGHT: f32 = 0.150;
-/// How far the readout's baseline sits above the panel's floor.
+/// How far the health page's last line stands above the panel's floor.
 const FOOTER_MARGIN: f32 = 0.028;
 
 /// The plate a stack count sits on, so a white number over a pale block
@@ -167,16 +120,8 @@ const COUNT_DARK: [f32; 4] = [0.13, 0.13, 0.13, 1.0];
 const COUNT_TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 /// A stack at the slot limit is worth pointing out: it is the reason
 /// the next pickup will claim another slot.
-const COUNT_FULL: [f32; 4] = [1.0, 0.80, 0.35, 1.0];
+const COUNT_FULL: [f32; 4] = crate::ui::widgets::ACCENT;
 
-/// A recipe the player cannot run: the cell is drawn as any other and
-/// then veiled, rather than being given a colour scheme of its own.
-///
-/// The veil is over the *whole* cell, icon included, so an unavailable
-/// recipe recedes as one thing. Dimming the icon alone leaves a bright
-/// frame around a grey picture, which reads as a slot with a problem
-/// rather than as a recipe that is not yet possible.
-const RECIPE_VEIL: [f32; 4] = [0.04, 0.045, 0.06, 0.62];
 
 /// What an empty body square's ghost garment is drawn in.
 ///
@@ -589,23 +534,6 @@ impl InventoryScreen {
         Some(Bar::lay_out(slot_rect(place), page_bounds(), &extra))
     }
 
-    /// The bar a recipe a finger has read comes with: make one, or as
-    /// many as the pack allows -- the right click, which a finger has no
-    /// other way to make.
-    fn recipe_bar(&self, recipe: usize, inventory: &Inventory) -> Option<crate::ui::split_bar::Bar> {
-        use crate::ui::split_bar::{Bar, Choice};
-        if !self.touch || self.held.is_some() {
-            return None;
-        }
-        let offered = offered(inventory);
-        let scroll = visible_scroll(self.recipe_scroll, offered.len());
-        let place = offered.iter().position(|&index| index == recipe)?;
-        if place < scroll || place >= scroll + visible_recipes() {
-            return None;
-        }
-        Some(Bar::lay_out_row(recipe_rect(place, scroll), page_bounds(), &[Choice::One, Choice::All]))
-    }
-
     /// Where a button of the finger's bar is drawn, for the tools that
     /// press it the way a thumb would (`ui::snapshot`).
     #[cfg(test)]
@@ -779,7 +707,7 @@ impl InventoryScreen {
         // Taken here so that a press on anything else forgets it: a player
         // who read a recipe, went to move a stack and came back has to
         // read it again rather than find a stale choice making something.
-        let chosen = self.chosen.take();
+        let chosen = self.chosen;
 
         // Before everything: the way out. A tap anywhere off the panel is
         // what a thumb can hit, and it is the gesture this kind of screen
@@ -809,17 +737,19 @@ impl InventoryScreen {
                 return self.on_split_bar(inventory, bar.at(cursor));
             }
         }
-        if let Some(recipe) = chosen {
-            if let Some(bar) = self.recipe_bar(recipe, inventory) {
-                if bar.covers(cursor) {
-                    use crate::ui::split_bar::Choice;
-                    // Still read: a second batch is one more tap.
-                    self.chosen = Some(recipe);
-                    return match bar.at(cursor) {
-                        Some(Choice::One) => Some(Intent::Craft { index: recipe, times: 1 }),
-                        Some(Choice::All) => Some(Intent::Craft { index: recipe, times: CRAFT_MANY }),
-                        _ => None,
-                    };
+        // **The card's two buttons**, on the pack page: MAKE and MAKE ALL
+        // for the recipe the card shows. Dead -- a click on nothing -- when
+        // it cannot be made here and now, as they are drawn.
+        if self.tab == Tab::Pack || self.tab == Tab::Backpack {
+            use crate::ui::split_bar::Choice;
+            for (choice, times) in [(Choice::One, 1), (Choice::All, CRAFT_MANY)] {
+                if card_button_rect(choice).contains(cursor.0, cursor.1) {
+                    let shown = recipe_at(cursor, self.recipe_scroll, inventory).or(card_recipe(chosen, inventory));
+                    let ready = shown
+                        .and_then(|index| primitive_shared::crafting::RECIPES.get(index))
+                        .is_some_and(|r| primitive_shared::crafting::feasibility(inventory, r, self.heat).is_ready());
+                    self.release();
+                    return shown.filter(|_| ready).map(|index| Intent::Craft { index, times });
                 }
             }
         }
@@ -869,22 +799,15 @@ impl InventoryScreen {
         // Recipes next. They live outside the slot grid, so testing
         // slots first sends every click on the crafting column down the
         // "outside the grid, cancel" path and the menu never responds.
+        // **A row chooses; the card makes.** A click on a row of the list
+        // shows that recipe on the card -- what it needs, what the pack has
+        // -- and the card's MAKE makes it, on a desktop and on glass alike.
+        // Kept by recipe, not by row, so a list that shifts after a craft
+        // cannot turn "the same place" into a different recipe.
         if let Some(recipe) = recipe_at(cursor, self.recipe_scroll, inventory) {
             self.release();
-            // A finger reads first; see `set_touch`. Kept by recipe, not
-            // by cell, so a list that shifts under the thumb after a craft
-            // cannot turn "the same place" into a different recipe.
             self.chosen = Some(recipe);
-            if self.touch && chosen != Some(recipe) {
-                return None;
-            }
-            return Some(Intent::Craft {
-                index: recipe,
-                times: match button {
-                    Button::Left => 1,
-                    Button::Right => CRAFT_MANY,
-                },
-            });
+            return None;
         }
 
         // **The figure, before the squares beside it.** A dressing put
@@ -1194,13 +1117,7 @@ impl InventoryScreen {
         // title rather than under it. See `page_rect`.
         p.panel_header(page_rect(), language.text(self.title()), header_height(), 0.0);
         let carries_map = primitive_shared::trail::carries_map(inventory);
-        for page in JOURNAL_PAGES {
-            if let Some(rect) = journal_button_rect(page, carries_map) {
-                let hovered = self.cursor.is_some_and(|(x, y)| rect.contains(x, y));
-                p.button(rect, language.text(journal_button_label(page)), hovered, true);
-            }
-        }
-        tab_rail(&mut p, layers, self.tab, self.cursor, inventory.backpack_open(), language);
+        tab_row_draw(&mut p, layers, self.tab, self.cursor, inventory.backpack_open(), carries_map, language);
 
         // ---- the health page, which shares nothing below this ----
         //
@@ -1226,62 +1143,41 @@ impl InventoryScreen {
             return;
         }
 
-        // The trays, before anything that stands in them. See the note
-        // over `pack_tray` for what this screen looked like without them
-        // and why the answer could not be "more space between the
-        // columns".
-        for tray in [pack_tray(), recipe_tray()] {
+        // The three columns' floors, before anything that stands on them.
+        // The list's floor only when there is a list: under "nothing can
+        // be made" it was an empty well the height of five rows -- the
+        // empty MAKING panel this column was redrawn to be rid of.
+        let listed = !offered(inventory).is_empty();
+        for tray in [Some(body_tray()), Some(pack_tray()), listed.then(recipe_tray)].into_iter().flatten() {
             p.well(tray, p.theme().tray);
         }
-
+        let hovered_recipe = self.cursor.and_then(|c| recipe_at(c, self.recipe_scroll, inventory));
         crafting_panel(
             &mut p,
             layers,
             inventory,
-            self.cursor.and_then(|c| recipe_at(c, self.recipe_scroll, inventory)),
+            hovered_recipe,
+            card_recipe(self.chosen, inventory),
+            self.cursor,
             self.recipe_scroll,
             language,
             self.heat,
         );
-        // A strip behind the hotbar row, so the ten slots that are on
-        // screen during play are visibly the same ten.
-        //
-        // **The strip is the whole label now.** There used to be three
-        // words on this screen -- the title said PACK, a second PACK sat
-        // over the first row of the pile, and BELT sat under the strip
-        // -- and the first two were the same word twice. The third was
-        // labelling something the player looks at during every minute of
-        // play: the bar at the bottom of the screen, drawn here in the
-        // same place, at the same size, with a box round it. A caption
-        // under it says nothing the box has not already said.
-        p.slab(belt_strip(), p.theme().button);
-        // **After the strip, not before it.** The gap this line is drawn
-        // in is exactly the margin the belt strip keeps on its left, so a
-        // line drawn first is a line the strip paints over for the
-        // bottom quarter of its length -- and a rule that stops three
-        // quarters of the way down reads as a mistake rather than as a
-        // boundary. Over the strip, the belt visibly begins at the line,
-        // which is the truth: everything right of it is the pack.
-        p.quad(body_divider(), p.theme().dark);
+        // The band behind the belt, so the ten squares that are on screen
+        // during play are visibly the same ten -- and their keys over them.
+        p.well(belt_strip(), p.theme().row);
 
         // ---- what the player has on ----
         //
         // Drawn before the pack, so a garment being dragged out of a
         // square passes over the pack rather than under it.
         let over_body = self.cursor.and_then(equipment_at);
-        // A heading, level with the one over the recipes and for the
-        // same reason: three columns with a word over two of them reads
-        // as a mistake, and the fourth square is not obviously a body
-        // part without one.
+        // One caption over the column, level with the ones over the pack
+        // and the list: what is on the body.
         {
-            let top = equipment_rect(0);
             let text = language.text(Msg::Worn);
-            // Room to run on over the pack's first two columns, which carry
-            // no caption of their own: the squares under it are one slot
-            // wide, and no language names them that briefly.
-            let room = slot_rect(HOTBAR_SLOTS + 1).x1 - top.x0;
-            let scale = widgets::fitted_scale(text, widgets::size::caption(), room, 0.7);
-            p.text(text, top.x0, widgets::caption_top_over(top.y1, scale), scale, widgets::ink::faded());
+            let (text, scale) = widgets::fit_line(text, widgets::size::caption(), body_column_width());
+            p.text(&text, content_left(), widgets::caption_top_over(grid_top(), scale), scale, widgets::ink::faded());
         }
         // **What is in hand decides what the four squares can say.** A
         // boot square with a hat in hand looked exactly like a boot
@@ -1350,11 +1246,6 @@ impl InventoryScreen {
         // level with each other.
         {
             let figure = mannequin_rect();
-            let text = language.text(Msg::Wounds);
-            // No further than the squares' own caption beside it.
-            let room = equipment_rect(0).x0 - figure.x0 - 0.012;
-            let scale = widgets::fitted_scale(text, widgets::size::caption(), room, 0.7);
-            p.text(text, figure.x0, widgets::caption_top_over(figure.y1, scale), scale, widgets::ink::faded());
             crate::ui::mannequin::draw(
                 &mut p,
                 figure,
@@ -1368,10 +1259,7 @@ impl InventoryScreen {
         // Pointing at a recipe lights up the slots it would spend. The
         // two columns are otherwise unconnected: the row says "4
         // cobblestone" and the player still has to find the cobblestone.
-        let wanted = self
-            .cursor
-            .and_then(|c| recipe_at(c, self.recipe_scroll, inventory))
-            .and_then(primitive_shared::crafting::recipe);
+        let wanted = hovered_recipe.or(self.chosen).and_then(primitive_shared::crafting::recipe);
 
         // **Over grid places, not over slot numbers.** Which slot stands
         // in a place is the page's business (`slot_in_place`), and the
@@ -1401,6 +1289,15 @@ impl InventoryScreen {
                 inventory.slots().get(slot).copied().flatten(),
                 edge,
             );
+        }
+
+        // The belt's keys in each square's top-left corner, inside the room a
+        // count leaves (`widgets::cell_inner`): the number that picks it in
+        // play, 1 to 9 and 0.
+        for place in 0..HOTBAR_SLOTS {
+            let inner = widgets::cell_inner(slot_rect(place));
+            let key = format!("{}", (place + 1) % 10);
+            p.text(&key, inner.x0, inner.y1, widgets::size::count() * 0.8, widgets::ink::faded());
         }
 
         // A word over the storage row on the rucksack page, and none on
@@ -1460,21 +1357,16 @@ impl InventoryScreen {
         } else {
             widgets::ink::faded()
         };
-        // Under the belt, in the space the grid used to be centred in.
-        // It is a readout *about the pack*, so it belongs in the pack's
-        // column rather than in a footer under both of them.
-        //
-        // No rule above it any more: a line drawn the whole width of the
-        // panel to separate one row of text from the grid over it was
-        // furniture around furniture.
-        // **Measured from the panel's own floor, not from the belt.**
-        // Placed by eye under the belt it was a fixed offset that had to
-        // be right for a footer whose height had since changed twice --
-        // and the tails of "y" and "%" were being cut off by the bottom
-        // bevel. A line's own height plus a margin above the floor
-        // cannot be cut by it.
-        let baseline = panel.y0 + widgets::cell_height(widgets::size::body()) + FOOTER_MARGIN;
-        p.text(&summary, grid_left(), baseline, widgets::size::body(), colour);
+        // **A bar under the belt, and the words over it**: how full the
+        // pack is, at a glance, and what that is costing, in words.
+        let bar = weight_bar();
+        p.track(bar, p.theme().well);
+        let filled = load.clamp(0.0, 1.0);
+        if filled > 0.0 {
+            p.quad(Rect::new(bar.x0, bar.y0, bar.x0 + bar.width() * filled, bar.y1), colour);
+        }
+        let (summary, scale) = widgets::fit_line(&summary, widgets::size::note(), bar.width());
+        p.text(&summary, bar.x0, bar.y1 + 0.010 + widgets::cell_height(scale), scale, colour);
 
         // A finger's bar, over the page it is about. See `ui::split_bar`.
         if let (Some(bar), Some(from)) = (self.split_bar(inventory), self.held) {
@@ -1484,14 +1376,6 @@ impl InventoryScreen {
                 .map(|block| crate::ui::names::stack_line(block, count, language))
                 .unwrap_or_default();
             bar.draw(&mut p, &caption, Some((self.portion, count)), self.cursor, language);
-        } else if let Some(recipe) = self.chosen {
-            if let Some(bar) = self.recipe_bar(recipe, inventory) {
-                let name = primitive_shared::crafting::RECIPES
-                    .get(recipe)
-                    .map(|r| crate::ui::names::recipe(r.name, language).into_owned())
-                    .unwrap_or_default();
-                bar.draw(&mut p, &name, None, self.cursor, language);
-            }
         }
 
         // Last, so they sit over everything they describe. The stack in
@@ -1704,7 +1588,7 @@ const VITAL_LABEL_MAX: f32 = 0.78;
 /// coloured number already says is furniture.
 fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: Language) {
     let panel = panel_rect();
-    let left = grid_left() - body_column_width();
+    let left = content_left();
     let top = content_top() - GRID_LABEL;
 
     // Falling is *good* for four of these and bad for three, so each row
@@ -2063,53 +1947,48 @@ pub(crate) fn shelter_lines(body: &crate::ui::hud::BodyGauges, language: Languag
     lines
 }
 
-/// Draws the rail and the four tabs in it.
-///
-/// **Which page is showing is said three ways at once**, because it is
-/// the one thing on this screen a glance has to get right: the showing
-/// tab is lit where the others sit back, it is open on the right so it
-/// runs on into the page it opened (`ui/rail_on.png`), and its word is
-/// in the accent -- the one colour on the panel that is not grey. Shape
-/// and light survive a phone in daylight; the colour is for everyone
-/// else.
-fn tab_rail(
+/// The row of tabs: the pack's four pages, each a mark and its word, the
+/// one showing in the amber; and at the right end the book's two pages.
+fn tab_row_draw(
     p: &mut Painter,
     layers: &FaceLayers,
     showing: Tab,
     cursor: Option<(f32, f32)>,
     backpack_on: bool,
+    carries_map: bool,
     language: Language,
 ) {
-    // The recess first: the dark strip of the sketch, a well the tabs
-    // stand in, the whole height of the panel.
-    p.well(rail_rect(), p.theme().well);
-    // No words on a bare rail: the page's name is in the title instead,
-    // and a tab's name comes up under the pointer. See `rail_note`.
-    let (scale, words) = match rail() {
-        Rail::Worded => rail_label(language),
-        Rail::Bare => (widgets::size::note(), Default::default()),
-    };
+    let hovered = |rect: Rect| cursor.is_some_and(|(x, y)| rect.contains(x, y));
     for (index, tab) in ALL_TABS.iter().copied().enumerate() {
         let rect = tab_rect(index);
-        // The rucksack page exists only while a rucksack is worn. Drawn
-        // greyed rather than hidden, because a rail that lost a tab
-        // would move the rest of them -- and a control that moves when
-        // the player takes their pack off is a control they have to find
-        // again.
         let enabled = tab != Tab::Backpack || backpack_on;
-        let hovered = cursor.is_some_and(|(x, y)| rect.contains(x, y));
-        let ink = p.rail_tab(rect, tab == showing, hovered, enabled);
-        let (icon, pens) = tab_contents(index, scale, &words[index]);
-        // A greyed tab's picture is the empty body square's ghost: the
-        // same faint grey that says "a rucksack goes here" on the figure.
+        p.tab(rect, "", tab == showing, hovered(rect), enabled);
+        let (icon, words_x) = tab_contents(rect);
         let tint = if enabled { [1.0; 4] } else { GHOST };
-        // The tab's own mark where there is a skin; the block icon it wore
-        // before, where there is none (a test painter, `Skin::NONE`).
         if !p.mark_tinted(icon, tab_mark(tab), tint) {
             textured(p, icon, icon_layer(layers, tab_icon(tab)), tint);
         }
-        for (line, (x, top)) in words[index].iter().zip(pens) {
-            p.text(line, x, top, scale, ink);
+        if rail() == Rail::Worded {
+            let ink = if tab == showing {
+                widgets::ink::accent()
+            } else if enabled {
+                widgets::ink::text()
+            } else {
+                widgets::ink::faded()
+            };
+            let (word, scale) = widgets::fit_line(language.text(tab.label()), widgets::size::note(), rect.x1 - words_x - TAB_PAD * 0.5);
+            p.label_left(Rect::new(words_x, rect.y0, rect.x1, rect.y1), &word, 0.0, scale, ink);
+        }
+    }
+    for page in JOURNAL_PAGES {
+        if let Some(rect) = journal_button_rect(page, carries_map) {
+            // Drawn as tabs of the same row, in the same small print:
+            // as buttons they wrote their words at the button size, and on
+            // a phone MAP and RECIPES stood in letters twice the height of
+            // the four tabs beside them.
+            p.tab(rect, "", false, hovered(rect), true);
+            let (word, scale) = widgets::fit_line(language.text(journal_button_label(page)), widgets::size::note(), rect.width() - TAB_PAD * 2.0);
+            p.label_in(rect, &word, scale, widgets::ink::text());
         }
     }
 }
@@ -2144,27 +2023,19 @@ pub(crate) enum SlotEdge {
 /// Shared with the chest screen, which is a grid of exactly these -- and
 /// sharing the *drawing* rather than the numbers is what keeps the two
 /// looking like one game after either of them is next tweaked.
-/// The wash that marks a slot the pointer is over, the one a stack was
-/// picked up from, and one holding an ingredient of the recipe under the
-/// cursor. Drawn inside the well, over the stone but under the icon.
-const HIGHLIGHT_HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.35];
-const HIGHLIGHT_SOURCE: [f32; 4] = [1.0, 0.85, 0.35, 0.45];
-const HIGHLIGHT_INGREDIENT: [f32; 4] = [0.55, 0.85, 1.0, 0.30];
-/// ...and a square nothing in hand may go into: hatched rather than
-/// dimmed. A dimmed cell in a wall of cells reads as an empty one, which
-/// is the opposite of what it has to say.
+/// A square nothing in hand may go into: washed rather than ringed. A
+/// dimmed cell in a wall of cells reads as an empty one, which is the
+/// opposite of what it has to say.
 const HIGHLIGHT_BARRED: [f32; 4] = [0.30, 0.26, 0.24, 0.55];
 
-/// The same three, as the skin's overlays carry them.
-///
-/// **Full alpha, because the picture has the alpha in it.** An overlay
-/// drawn out of `ui/slot_hover.png` is transparent everywhere it has
-/// nothing to say; multiplying that by a wash's own alpha as well would
-/// make the mark half of the half it already is. The colours are the
-/// washes' own, at their own strength.
-const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-const HIGHLIGHT_SOURCE_RING: [f32; 4] = [1.0, 0.85, 0.35, 1.0];
-const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.55, 0.85, 1.0, 1.0];
+/// The rings that mark a square (`Painter::cell_ring`): the one the
+/// pointer is over in the cream of the writing, the one a stack was
+/// picked up from in the accent, and one holding an ingredient of the
+/// recipe under the cursor in the grey-beige of a quiet line -- one warm
+/// colour on the screen, and it means "this one".
+const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [0.8469, 0.7913, 0.6724, 1.0];
+const HIGHLIGHT_SOURCE_RING: [f32; 4] = crate::ui::widgets::ACCENT;
+const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.5520, 0.5029, 0.4233, 1.0];
 
 /// Where the number in the corner of a slot is written from: the pen's
 /// starting point for the *bright* copy, with the dark one offset from
@@ -2404,17 +2275,6 @@ pub(crate) fn slot_marks(
     }
 }
 
-pub(crate) fn draw_slot(
-    p: &mut Painter,
-    cell: Rect,
-    layers: &FaceLayers,
-    block: Option<primitive_shared::types::BlockId>,
-    count: u32,
-    edge: SlotEdge,
-) {
-    draw_slot_full(p, cell, layers, block, count, edge, None, None, None)
-}
-
 /// The same, for a slot that might hold a worn tool.
 ///
 /// `wear` is how much of it is left, 0..1 -- `None` for a caller that
@@ -2494,26 +2354,14 @@ fn draw_slot_full(
     // the stack came from -- and where there is no skin they are the
     // flat washes they have always been. Same rectangle either way.
     match edge {
-        SlotEdge::Source => {
-            if !p.cell_mark(cell, widgets::Piece::SlotSelected, HIGHLIGHT_SOURCE_RING) {
-                p.quad(inset(cell), HIGHLIGHT_SOURCE);
-            }
-        }
-        SlotEdge::Hovered => {
-            if !p.cell_mark(cell, widgets::Piece::SlotHover, HIGHLIGHT_HOVER_GLOW) {
-                p.quad(inset(cell), HIGHLIGHT_HOVER);
-            }
-        }
-        SlotEdge::Ingredient => {
-            if !p.cell_mark(cell, widgets::Piece::SlotSelected, HIGHLIGHT_INGREDIENT_RING) {
-                p.quad(inset(cell), HIGHLIGHT_INGREDIENT);
-            }
-        }
-        SlotEdge::Barred => {
-            if !p.cell_mark(cell, widgets::Piece::SlotBlocked, HIGHLIGHT_BARRED) {
-                p.quad(inset(cell), HIGHLIGHT_BARRED);
-            }
-        }
+        // Rings inside the cell, not washes over it: a ring says "this
+        // one" round the edge and leaves the thing and its count alone
+        // (`Painter::cell_ring`). A barred square is the one that is
+        // washed, because what it says is "not here", over the whole of it.
+        SlotEdge::Source => p.cell_ring(cell, HIGHLIGHT_SOURCE_RING),
+        SlotEdge::Hovered => p.cell_ring(cell, HIGHLIGHT_HOVER_GLOW),
+        SlotEdge::Ingredient => p.cell_ring(cell, HIGHLIGHT_INGREDIENT_RING),
+        SlotEdge::Barred => p.quad(inset(cell), HIGHLIGHT_BARRED),
         SlotEdge::Plain => {}
     }
 
@@ -3078,399 +2926,276 @@ pub(crate) fn icon_beside(p: &mut Painter, at: (f32, f32), size: f32, layer: u32
 // the name, the cost and whether it is possible, while the pack lights
 // up the slots it would spend.
 
-/// How many recipes stand side by side.
-///
-/// **Crafting is a grid of the same cells the pack is.** It used to be
-/// a column of wide rows, each one a sentence in pictures -- name,
-/// count, `stone + stone -> wall` -- and beside a grid of forty square
-/// slots it read as a second screen borrowed from somewhere else. The
-/// eye had to learn two ways of looking at the same window.
-///
-/// A recipe is a thing you can have, drawn the way everything else you
-/// can have is drawn: one cell, the picture of what it makes, and how
-/// many of them. What it *costs* is a question about one recipe at a
-/// time, so it is answered one recipe at a time -- by the tooltip, and
-/// by the pack lighting up the slots it would spend. Both of those were
-/// already there; the row was spending width to say permanently what
-/// they say on demand.
-///
-/// **Four.** It was seven, and five before that. Seven was chosen when
-/// the grid showed every recipe in the game and "all of it at once, with
-/// no scrolling" was worth two columns of width. That stopped being the
-/// question when the grid began showing only what the pack can make
-/// (`offered`): a list of what is possible right now is short, and when it
-/// is not, it scrolls with a bar that says so.
-///
-/// What the three columns bought is the body. This screen fits a square
-/// window with four thousandths of width to spare
-/// (`the_whole_screen_fits_a_square_window`), so a figure a third of a
-/// unit wide could come from nowhere else -- and a figure whose arm is
-/// narrower than two thirds of a slot is a drop target a thumb misses.
-/// Four by four is sixteen things makeable at once before the bar appears.
-const RECIPE_COLUMNS: usize = 4;
+// ---- the shape of the pack ----
+//
+// **Three columns under one row of tabs**, the way Valheim lays its
+// inventory out: what is on the body at the left, the pack's squares in
+// the middle with the belt as a row of its own under them, and making
+// things at the right -- a list of what the pack can make and, under it,
+// a card for the one chosen. Over all three, the title and one row of
+// tabs: the body, the belongings, the rucksack, the path, and the book's
+// two pages.
+//
+// What it replaced, and why each part went:
+//
+// * **A rail of tabs down the left and two buttons at the right of the
+//   title.** Two kinds of "go somewhere else" in two corners, and the
+//   rail cost a column of width the squares needed. One row of tabs is
+//   one place to look.
+// * **A column of five squares beside a figure**, the squares in a stack
+//   that had nothing to do with where on the body each one goes. They
+//   stand round the figure now, at the part they dress: the head at the
+//   head, the boots at the feet, the rucksack on the back.
+// * **A grid of recipe pictures** (four across, the cost in a tooltip).
+//   It was chosen over a list of sentences because a list "read as a
+//   second screen"; what it cost was that nothing on the screen said what
+//   a recipe needs until the pointer rested on it, and a phone has no
+//   pointer to rest. A short list -- a picture and a name a row -- with
+//   one card that answers "what does it need, what do I have, make it"
+//   is what the owner asked for by pointing at Valheim, and the card is
+//   the answer the tooltip was.
+// * **The squares at 0.096**, the chest's size. The pack's are 1.3 times
+//   that ([`PACK_CELL`]): it is the screen a player spends the most time
+//   in, and on a phone its squares were the smallest targets in the game.
 
+/// The side of one of the pack's squares: 1.3 times a chest's ([`CELL`]).
+pub(crate) const PACK_CELL: f32 = CELL * 1.3;
 
-/// Width of the recipe block: the same cells and the same gaps as the
-/// pack, so the two grids line up rather than merely sit next to each
-/// other.
-fn recipe_grid_width() -> f32 {
-    RECIPE_COLUMNS as f32 * CELL + (RECIPE_COLUMNS as f32 - 1.0) * GAP
+/// Air between two of the pack's squares.
+pub(crate) const PACK_GAP: f32 = 0.012;
+
+/// Air between the pack's last row and the belt under it, which is the
+/// whole of what says "these ten are the bar at the bottom of the screen".
+const PACK_SPLIT: f32 = 0.046;
+
+/// How wide the figure is, and the air either side of it.
+const FIGURE_WIDTH: f32 = 0.310;
+const FIGURE_GAP: f32 = 0.014;
+
+/// How wide the making column is.
+const RECIPE_COLUMN: f32 = 0.56;
+
+/// How many rows of the list are on screen at once; the rest scroll.
+const RECIPE_ROWS: usize = 4;
+
+/// Air between two rows of the list.
+const ROW_GAP: f32 = 0.008;
+
+/// How tall a row of the list is: a picture and a name, a finger on glass.
+fn row_height() -> f32 {
+    widgets::tappable(0.066)
 }
 
-/// Where a recipe cell sits.
-///
-/// Filled left to right and then down, from the top of the content band.
-///
-/// **`place` is a position on screen, not a recipe id.** The two used to
-/// be the same number, and stopped being when the grid started showing
-/// only what the player can actually make: what sits in the third cell
-/// depends on what is in the pack. The recipe's identity on the wire is
-/// still its index in `RECIPES`, and `offered` is the one place the two
-/// are translated -- see there for why the ordering underneath never
-/// reshuffles.
-pub fn recipe_rect(place: usize, scroll: usize) -> Rect {
-    let place = place.saturating_sub(scroll);
-    let column = place % RECIPE_COLUMNS;
-    let row = place / RECIPE_COLUMNS;
-    let x0 = recipe_left() + column as f32 * (CELL + GAP);
-    // Level with the first row of the pack: two grids of the same cell
-    // whose rows do not line up look like a mistake, and this is the
-    // one line that keeps them honest.
-    let y1 = grid_top() - row as f32 * (CELL + GAP);
-    Rect::new(x0, y1 - CELL, x0 + CELL, y1)
+/// The room under the belt for how heavy the pack is: a line and a bar.
+const WEIGHT_BAND: f32 = 0.090;
+
+/// The bar that says how heavy the pack is, and its air.
+const WEIGHT_BAR: f32 = 0.016;
+
+/// Air above and below the row of tabs.
+const TAB_AIR: f32 = 0.014;
+
+/// How tall the row of tabs is.
+fn tab_height() -> f32 {
+    widgets::tappable(0.072)
 }
 
-/// Rows of recipes on screen at once.
-///
-/// **A number, and it used to be "however many rows the pack has".**
-/// That read as elegant -- one height for both columns, nothing to keep
-/// in step -- and it was a coupling with nothing behind it: the pack was
-/// then halved (`inventory::STORAGE_ROWS`), and halving how much a
-/// player can carry silently halved how many recipes they can see. Nine
-/// offered rows into eight cells, found by a test rather than by
-/// anybody's judgement.
-///
-/// Five, which is what the body column needs
-/// (`equipment_column_height`) -- so the two tall columns are exactly
-/// the same height and the band they share is the height of both.
-const RECIPE_ROWS: usize = 5;
+/// Air between the list and the card under it.
+const CARD_AIR: f32 = 0.020;
 
-/// How many recipes are on screen at once.
-pub fn visible_recipes() -> usize {
-    RECIPE_ROWS * RECIPE_COLUMNS
+/// How tall the card's two buttons are.
+fn card_button_height() -> f32 {
+    widgets::tappable(0.072)
 }
 
-/// The recipes worth showing, in table order, as indices into `RECIPES`.
+/// How tall the card is at least: a picture and a name, three lines of
+/// what it needs, and its two buttons.
 ///
-/// **Only what the player can actually make.** The grid used to show
-/// every recipe in the game with the impossible ones veiled over, which
-/// is a list that grows with the game and is mostly grey: a player
-/// hunting for what to do next reads twenty-five cells to find the three
-/// that mean anything. Now the twenty-two that need something they have
-/// not got are simply not there, and the crafting block is a list of
-/// what is possible right now -- which is the question being asked when
-/// someone opens it.
+/// **Sized so the list and the card end where the belt's weight bar
+/// does.** At four lines and five rows the making column stood a fifth
+/// of the screen below the pack, and the panel grew to hold it: the
+/// whole lower third of the pack's side was an empty floor. A recipe
+/// with more makings than three draws its lines closer instead
+/// (`crafting_panel`), so nothing is cut off to buy the height back.
+fn card_height() -> f32 {
+    0.265 + card_button_height()
+}
+
+/// The recipe the card shows when the pointer is on no row: the one
+/// chosen, while the pack can still make it, and otherwise the first the
+/// pack can make.
 ///
-/// Judged on ingredients, not on room in the pack. A recipe you have the
-/// materials for but nowhere to put the result is a recipe you can make
-/// in a moment, by dropping one thing; one whose ingredients you have
-/// never seen is a different kind of absent. So `NoRoom` stays on screen
-/// and says so, and only `MissingIngredients` is hidden.
+/// **Never an empty card.** With nothing chosen the card used to say
+/// "choose something to make" over an empty well a third of the panel
+/// tall -- a panel that is all frame and no answer, on the screen a new
+/// player opens first. The first recipe on the list is as good a first
+/// answer as any, and a click on a row changes it.
+pub fn card_recipe(chosen: Option<usize>, inventory: &Inventory) -> Option<usize> {
+    let offered = offered(inventory);
+    chosen.filter(|index| offered.contains(index)).or_else(|| offered.first().copied())
+}
+
+/// Which recipes the pack can make, by index into `RECIPES`.
 ///
-/// Table order is kept. What is on offer changes as the pack does --
-/// there is no way round that, it is the point -- but two recipes never
-/// swap places with each other, so a thing that was left of another is
-/// still left of it the next time both are available.
+/// What the list shows: only what the pack has the makings of, so a
+/// list of what is possible right now is short -- and scrolls, with a
+/// bar that says so, when it is not.
 pub fn offered(inventory: &Inventory) -> Vec<usize> {
     use primitive_shared::crafting::{has_ingredients, RECIPES};
-    // **The ingredients, not the verdict.** `feasibility` reports the
-    // station before it counts anything, so filtering on it made this
-    // list depend on whether the player happened to be standing at a
-    // fire: empty-handed in a field offered every metal recipe in the
-    // game, and lighting a fire made them all disappear. What belongs on
-    // the list is what the player has the makings of; whether they are
-    // somewhere they can do it is what the row itself says.
     RECIPES
         .iter()
         .enumerate()
-        // **Hands only.** What a fire makes is made *in* the fire now:
-        // you open a hearth, load it and let it work (see
-        // `primitive_shared::hearth`). Leaving those rows here would
-        // offer a player a smelt this screen can no longer run, and the
-        // server would refuse it with nothing on screen to explain why.
-        //
-        // A workshop row is not a fire's and stays: it is made from the pack
-        // like a hand row, and the row itself says "needs a workbench" when
-        // there is none within reach -- the same reason the list does not
-        // hide a row for the lack of a fire, above.
         .filter(|(_, recipe)| !recipe.station.is_hearth() && has_ingredients(inventory, recipe))
         .map(|(index, _)| index)
         .collect()
 }
 
-/// Where the window onto the offered list actually starts.
-///
-/// The stored scroll position is bounded by the whole recipe table, not
-/// by the shorter list of what can be made right now -- otherwise using
-/// up an ingredient would drag the view back up the page under the
-/// player's hand. Clamping here instead means the position survives the
-/// list getting shorter and comes back when it grows again.
+/// How many recipes are on screen at once.
+pub fn visible_recipes() -> usize {
+    RECIPE_ROWS
+}
+
 fn visible_scroll(scroll: usize, offered: usize) -> usize {
     scroll.min(offered.saturating_sub(visible_recipes()))
 }
 
-/// Whether the offered list is longer than the window on it.
 fn recipes_overflow(offered: usize) -> bool {
     offered > visible_recipes()
 }
 
-/// Left edge of the slot grid.
-fn grid_left() -> f32 {
-    let (grid_width, _) = grid_size();
-    // The whole screen is three columns now -- the body, the pack, the
-    // recipes -- and the middle of it is what gets centred. The body
-    // column shifts the other two right by exactly its own width, which
-    // is what keeps the panel symmetrical about the screen rather than
-    // symmetrical about the pack with a strip hanging off the side. The
-    // rail left of the body is the same argument once more.
-    -(grid_width + COLUMN_GAP + recipe_grid_width()) / 2.0
-        + body_column_width() / 2.0
-        + rail_share() / 2.0
+/// Where the `place`th recipe of the list is drawn, with the list scrolled
+/// by `scroll`: a row across the making column.
+pub fn recipe_rect(place: usize, scroll: usize) -> Rect {
+    let row = place.saturating_sub(scroll);
+    let y1 = grid_top() - row as f32 * (row_height() + ROW_GAP);
+    // A lane at the right for the scroll bar.
+    Rect::new(recipe_left(), y1 - row_height(), recipe_left() + RECIPE_COLUMN - 0.020, y1)
 }
 
-/// How much the body takes up: the figure, the four squares beside it,
-/// and the gaps after each.
-///
-/// Named, because it appears in two places -- the grid's own offset and
-/// the panel's left edge -- and two copies of a four-term sum are two
-/// places to forget the term that was added last, which is how a figure
-/// ends up hanging off the panel.
+/// The card under the list: what the chosen recipe needs, and its buttons.
+pub fn card_rect() -> Rect {
+    let list_bottom = grid_top() - list_height();
+    let floor = panel_rect().y0 + PANEL_PAD;
+    Rect::new(recipe_left(), floor, recipe_left() + RECIPE_COLUMN, list_bottom - CARD_AIR)
+}
+
+/// The card's two buttons: MAKE (one) and MAKE ALL, side by side at its foot.
+pub fn card_button_rect(choice: crate::ui::split_bar::Choice) -> Rect {
+    let card = card_rect();
+    let pad = 0.014;
+    let (y0, y1) = (card.y0 + pad, card.y0 + pad + card_button_height());
+    let half = (card.width() - pad * 3.0) / 2.0;
+    match choice {
+        crate::ui::split_bar::Choice::All => Rect::new(card.x1 - pad - half, y0, card.x1 - pad, y1),
+        _ => Rect::new(card.x0 + pad, y0, card.x0 + pad + half, y1),
+    }
+}
+
+fn list_height() -> f32 {
+    RECIPE_ROWS as f32 * row_height() + (RECIPE_ROWS as f32 - 1.0) * ROW_GAP
+}
+
+/// Where the body column starts: the panel's left, inside its padding.
+fn content_left() -> f32 {
+    -panel_width() / 2.0 + PANEL_PAD
+}
+
+/// How wide the body column is: a square either side of the figure.
 fn body_column_width() -> f32 {
-    MANNEQUIN_WIDTH + MANNEQUIN_GAP + CELL + EQUIPMENT_GAP
+    PACK_CELL * 2.0 + FIGURE_GAP * 2.0 + FIGURE_WIDTH
 }
 
-/// Left edge of the recipe block.
+/// The left edge of the pack's squares.
+fn grid_left() -> f32 {
+    content_left() + body_column_width() + COLUMN_GAP
+}
+
+/// The left edge of the making column.
 fn recipe_left() -> f32 {
-    let (grid_width, _) = grid_size();
-    grid_left() + grid_width + COLUMN_GAP
+    grid_left() + grid_size().0 + COLUMN_GAP
 }
 
-/// Top of both grids: the pack's first row and the first row of
-/// recipes start here.
+/// The top of the first row of squares, of the figure and of the list:
+/// the line the three columns hang from.
 fn grid_top() -> f32 {
     content_top() - GRID_LABEL
 }
 
-// ---- two trays and a score line ----
-//
-// **The screen is three things and looked like one.** The body squares,
-// the pack and the recipes are three different kinds of place -- one you
-// drop a garment on, one you rummage in, one you read -- and they were
-// drawn as thirty-nine identical wells on one flat slab, told apart by
-// the width of the gap between them. That gap is 0.011 inside a grid and
-// 0.012 between the pack and the body column: a thousandth of a screen,
-// under a pixel at the size this is drawn. So the body column read as a
-// fifth column of the pack, and the only thing saying otherwise was a
-// four-letter caption in the quiet ink.
-//
-// The obvious fix -- widen the gaps -- is not available. The panel is
-// 1.995 wide and the window it has to fit is 2.0 across at its worst
-// (see `the_whole_screen_fits_a_square_window`), so there are four
-// thousandths of width in the whole screen and no more.
-//
-// What costs no width is depth: a group stands in a shallow tray cut
-// into the stone, and the tray runs up far enough to carry the group's
-// own caption, so a word belongs visibly to the thing under it.
-//
-// **Two trays, not three, and that is the width talking.** A tray needs
-// `TRAY_PAD` on each side of what it holds, so two of them side by side
-// need 0.024 between the columns; there is 0.012 between the body and
-// the pack and there is nowhere to get the other twelve thousandths
-// from. Tried and rejected: pads of 0.006, which is under one bevel, so
-// the tray's own edge would be drawn through the squares it was framing.
-//
-// So the seam that has 0.030 to spend gets the tray edge -- the pack
-// against the recipes, which is also the bigger of the two distinctions:
-// things you have against things you could make. The seam that has 0.012
-// gets a line scored into the tray floor between the body squares and
-// the pack ([`body_divider`]), which needs no room at all because it is
-// drawn *in* the gap that is already there.
+/// The width of the whole panel.
+fn panel_width() -> f32 {
+    PANEL_PAD * 2.0 + body_column_width() + COLUMN_GAP * 2.0 + grid_size().0 + RECIPE_COLUMN
+}
 
-/// How far a tray stands out past the cells in it.
-///
-/// The same as the gap between two slots plus a bevel, so the border
-/// round a group is visibly wider than the gap inside it. That
-/// difference is the whole message.
+/// How tall the three columns are, under their captions.
+fn content_height() -> f32 {
+    let (_, grid) = grid_size();
+    (grid + WEIGHT_BAND).max(list_height() + CARD_AIR + card_height())
+}
+
+fn panel_height() -> f32 {
+    header_height() + TAB_AIR * 2.0 + tab_height() + GRID_LABEL + content_height() + PANEL_PAD
+}
+
+/// Air inside a tray, round what stands in it.
 pub(crate) const TRAY_PAD: f32 = 0.012;
 
-/// The tray under the body squares and the pack, captions included.
-///
-/// Its floor is the belt strip's, not the bottom row's: the strip is a
-/// raised slab sitting *in* this tray, and a tray that stopped at the
-/// slots would have the belt hanging over its edge.
+/// The floor the body and its squares stand on.
+fn body_tray() -> Rect {
+    Rect::new(
+        content_left() - TRAY_PAD,
+        grid_top() - grid_size().1 - TRAY_PAD,
+        content_left() + body_column_width() + TRAY_PAD,
+        grid_top() + TRAY_PAD,
+    )
+}
+
+/// The floor the pack's squares and the belt stand on.
 fn pack_tray() -> Rect {
-    Rect::new(
-        // From the figure, which is the body column's left edge: the
-        // figure, the squares and the pack are all things *on* the player.
-        mannequin_rect().x0 - TRAY_PAD,
-        // **The lower of the belt and the last worn square**, which used
-        // to be simply the belt. With four squares beside a four-row
-        // pack the two ended level and the distinction did not exist;
-        // there are five squares now and two rows, so the body column
-        // reaches a third of a screen below the belt and a tray cut to
-        // the belt would have the feet and the back hanging over its
-        // edge.
-        belt_strip().y0.min(equipment_rect(primitive_shared::equipment::SLOTS - 1).y0) - TRAY_PAD,
-        slot_rect(SLOTS - 1).x1 + TRAY_PAD,
-        content_top(),
-    )
+    let (width, height) = grid_size();
+    Rect::new(grid_left() - TRAY_PAD, grid_top() - height - TRAY_PAD, grid_left() + width + TRAY_PAD, grid_top() + TRAY_PAD)
 }
 
-/// The line scored between the body squares and the pack.
-///
-/// Exactly the gap that is already between them, floor to ceiling of the
-/// tray they share. It costs no width -- which is the whole reason it is
-/// a line and not a second tray -- and what it has to say is small:
-/// dropping a tunic on a square to the left of this line puts it on, and
-/// dropping it to the right of it puts it away.
-fn body_divider() -> Rect {
-    let tray = pack_tray();
-    Rect::new(
-        equipment_rect(0).x1,
-        tray.y0 + widgets::BEVEL,
-        slot_rect(HOTBAR_SLOTS).x0,
-        tray.y1 - widgets::BEVEL,
-    )
-}
-
-/// The tray under the recipe block.
-///
-/// Wider on the right than on the left, because the scroll track is
-/// drawn out there (see `crafting_panel`) and a groove hanging half off
-/// the edge of the tray it belongs to is the sort of detail that reads
-/// as a mistake without anybody being able to say what.
+/// The floor the list stands on.
 fn recipe_tray() -> Rect {
-    Rect::new(
-        recipe_left() - TRAY_PAD,
-        // **Down to the pack tray's floor**, not to the last row of
-        // recipes. The pack has a gap before its belt and the recipes have
-        // none, so a tray cut to its own cells stopped three hundredths
-        // short of the one beside it -- two trays side by side with two
-        // floors, which is the one thing a row of trays must not look
-        // like. The lower of the two, in case the recipe block is ever the
-        // taller.
-        (grid_top() - recipes_height() - TRAY_PAD).min(pack_tray().y0),
-        recipe_left() + recipe_grid_width() + 0.022,
-        content_top(),
-    )
+    Rect::new(recipe_left() - TRAY_PAD, grid_top() - list_height() - TRAY_PAD, recipe_left() + RECIPE_COLUMN + TRAY_PAD, grid_top() + TRAY_PAD)
 }
 
-/// The raised strip the ten in-hand slots are cut into.
+/// The band behind the belt, so the ten squares that are on screen during
+/// play are visibly the same ten.
 fn belt_strip() -> Rect {
     let first = slot_rect(0);
     let last = slot_rect(HOTBAR_SLOTS - 1);
-    Rect::new(
-        first.x0 - 0.012,
-        first.y0 - 0.012,
-        last.x1 + 0.012,
-        last.y1 + 0.012,
-    )
+    Rect::new(first.x0 - TRAY_PAD * 0.5, first.y0 - TRAY_PAD * 0.5, last.x1 + TRAY_PAD * 0.5, last.y1 + TRAY_PAD * 0.5)
 }
 
-/// The whole screen's extent, panel padding included: the rail on the
-/// left, then the page.
+/// How heavy the pack is: a bar under the belt, as wide as the squares.
+fn weight_bar() -> Rect {
+    let belt = slot_rect(0);
+    let width = grid_size().0;
+    let y1 = belt.y0 - TRAY_PAD - WEIGHT_BAND + WEIGHT_BAR + 0.010;
+    Rect::new(grid_left(), y1 - WEIGHT_BAR, grid_left() + width, y1)
+}
+
+/// The panel: centred, as wide and as tall as its three columns.
 fn panel_rect() -> Rect {
-    Rect::new(
-        // Past the rail, which is past the body column: the figure and
-        // the squares are inside the panel, and the rail is beside them
-        // inside it too. See `rail_share`.
-        grid_left() - body_column_width() - rail_share() - PANEL_PAD,
-        -content_top() - FOOTER_HEIGHT,
-        recipe_left() + recipe_grid_width() + PANEL_PAD,
-        // **A title and nothing else over the page.** There was a band of
-        // tabs here, between the title and the trays, a finger tall on a
-        // phone; the tabs are down the side now, and the panel is that
-        // much shorter -- which is where the rail's width was paid back,
-        // see `rail_share`.
-        content_top() + header_height(),
-    )
+    Rect::centred(0.0, 0.0, panel_width(), panel_height())
 }
 
-/// The page's own part of the panel: everything right of the rail.
-///
-/// What the title band is drawn across. The band and its rule start at
-/// the page rather than at the panel's edge, so the rail runs the whole
-/// height of the panel beside them -- the owner's sketch, a dark strip
-/// from the panel's top to its floor -- instead of the title and its
-/// rule running over the top of the rail.
+/// The page under the title: the whole panel now that nothing stands
+/// beside it.
 fn page_rect() -> Rect {
-    let panel = panel_rect();
-    Rect::new(content_left() - widgets::PANEL_BORDER, panel.y0, panel.x1, panel.y1)
+    panel_rect()
 }
 
-// ---- the way to the book and the map ----
-//
-// **RECIPES and MAP are two buttons at the right of the title band**, and
-// they are the whole of how a phone reaches the recipe book: the journal's
-// thumb button was MAP, it was on the glass only while a map was in the
-// pack, and so a player with no map -- every player, for the first hours
-// -- had no way to the book at all. The owner's words were "make the
-// recipes and the map simply options in the inventory menu", and the pack
-// is the one screen every phone player opens on every visit.
-//
-// Three places were weighed:
-//
-// * **The rail's foot, as two more tabs.** Six tabs share the rail's
-//   height, and a tab is 0.171 tall at four; at six it is 0.11, under a
-//   finger (0.15) -- the rail would have to grow the panel by two fingers
-//   to keep them. And they would be tabs that are not pages of this
-//   screen: a tab that, pressed, takes the whole screen away is a tab
-//   that lies about what it is.
-// * **Pages of the pack itself**, the book and the map moved off the
-//   journal. The path page went that way (`ui::ladder_screen`) and it was
-//   right for it, because the path is a page to read. The map is not: it
-//   is dragged in two directions and pinched, and the journal reads the
-//   raw finger for it (`journal::Journal::touch`) where the pack is fed
-//   taps by `touch::Pointer`. Moving it means a second owner of the pinch
-//   or a pack that takes raw fingers -- a large change to the screen a
-//   player touches most, for what a button gives -- and it would cost the
-//   same six-tab rail as above.
-// * **The title band, right of the title.** Empty since the `X` went
-//   (`Intent::Close`), seen first because it is the top of the screen,
-//   and where a phone puts a screen's actions. On a desktop the buttons
-//   are the title's own height and cost nothing; on glass the band has
-//   to be a finger deep, which the footer already nearly pays for (see
-//   [`header_height`]). This is the one taken.
-//
-// **Buttons, not tabs**: they leave this screen, and the journal shows on
-// top of the world with its own page tabs. Backing out of the journal
-// comes back here (`journal::back_from_the_journal`).
-//
-// GIVE is not offered here: it is an operator's tool, not a player's
-// knowledge, and its key opens it as it always did.
-
-/// The journal's pages the pack offers, right to left.
-///
-/// **RECIPES at the right edge, always.** It is offered to every player and
-/// MAP only to one carrying a map, so the one that is always there takes
-/// the place that never moves; MAP appears to its left the moment a map is
-/// in the pack, and RECIPES does not shift under a thumb that learned it.
+/// The book's two pages, at the right end of the row of tabs: RECIPES at
+/// the very end, always, and MAP before it while there is a map in the
+/// pack -- so RECIPES does not move under a thumb that learned it.
 pub const JOURNAL_PAGES: [crate::ui::journal::Tab; 2] =
     [crate::ui::journal::Tab::Recipes, crate::ui::journal::Tab::Map];
 
-/// Air between a journal button and what is around it: the frame above,
-/// the rule below, its neighbour and the frame's right edge.
-const JOURNAL_BUTTON_AIR: f32 = 0.008;
+/// Air between two tabs of the row.
+const TAB_GAP: f32 = 0.010;
 
-/// How tall RECIPES and MAP are: the room a title has over its rule, on a
-/// desktop, and a finger on glass.
-fn journal_button_height() -> f32 {
-    let room = widgets::title_band() - widgets::PANEL_BORDER - widgets::RULE_THICKNESS - JOURNAL_BUTTON_AIR * 2.0;
-    widgets::tappable(room)
-}
-
-/// The word on a page's button. The journal's own tab words, so the button
-/// pressed and the tab it lights are called the same thing.
 pub fn journal_button_label(page: crate::ui::journal::Tab) -> Msg {
     match page {
         crate::ui::journal::Tab::Map => Msg::MapTab,
@@ -3489,47 +3214,50 @@ fn journal_button_id(page: crate::ui::journal::Tab) -> &'static str {
     }
 }
 
-/// How wide a page's button is: as wide as its word is in the widest
-/// language, and never under a finger on glass.
-///
-/// **Every language at once**, for the rail's reason: a control whose
-/// place depends on its word is in a different place in Polish, and MAP
-/// stands where RECIPES ends.
-fn journal_button_width(page: crate::ui::journal::Tab) -> f32 {
-    let height = journal_button_height();
-    let word = Language::ALL
+/// How wide every tab of the row is -- one width, the widest word in any
+/// language with its mark beside it, so a row of tabs is a row of equal
+/// things and does not shift when the language does.
+fn tab_width() -> f32 {
+    if rail() == Rail::Bare {
+        return widgets::tappable(TAB_MARK + 0.04);
+    }
+    let words = ALL_TABS
         .iter()
-        .map(|language| widgets::button_width_for(language.text(journal_button_label(page)), height))
-        .fold(0.0, f32::max);
-    // Air past the label's own padding before the finger's floor: at a
-    // finger's height the word is lettered a size larger, and `КАРТА` on a
-    // button exactly a finger wide ran bevel to bevel.
-    widgets::tappable(word + JOURNAL_BUTTON_AIR * 4.0)
+        .map(|tab| tab.label())
+        .chain(JOURNAL_PAGES.iter().map(|&page| journal_button_label(page)));
+    let widest = words
+        .flat_map(|msg| Language::ALL.iter().map(move |language| widgets::measure(language.text(msg), widgets::size::note())))
+        .fold(0.0f32, f32::max);
+    // ...and never so wide that six of them leave the row: a long word
+    // in one language is then shortened in its tab (`tab_row_draw`).
+    let share = (tab_row().width() - TAB_GAP * 5.0) / 6.0;
+    widgets::tappable(widest + TAB_MARK + TAB_PAD * 3.0).min(share)
 }
 
-/// Where a page's button is drawn and pressed, or `None` when the pack
-/// does not offer it: MAP with no map in the pack, GIVE ever, or a button
-/// the style sheet hides.
-///
-/// **The one function both halves call**, drawing and hit-testing, and it
-/// goes through the style sheet (`style::place_in`) so the interface
-/// editor can select and move `inventory.recipes` and `inventory.map` and
-/// the press follows the picture.
+/// How big a tab's mark is, and the air round its word.
+const TAB_MARK: f32 = 0.040;
+const TAB_PAD: f32 = 0.014;
+
+/// The row of tabs, as one rectangle.
+fn tab_row() -> Rect {
+    let panel = panel_rect();
+    let y1 = panel.y1 - header_height() - TAB_AIR;
+    Rect::new(content_left(), y1 - tab_height(), panel.x1 - PANEL_PAD, y1)
+}
+
 pub fn journal_button_rect(page: crate::ui::journal::Tab, carries_map: bool) -> Option<Rect> {
-    let page_band = page_rect();
-    let top = page_band.y1 - widgets::PANEL_BORDER - JOURNAL_BUTTON_AIR;
-    let height = journal_button_height();
-    let mut right = page_band.x1 - widgets::PANEL_BORDER - JOURNAL_BUTTON_AIR;
+    let row = tab_row();
+    let width = tab_width();
+    let mut right = row.x1;
     for offered in JOURNAL_PAGES {
         if offered == crate::ui::journal::Tab::Map && !carries_map {
             continue;
         }
-        let width = journal_button_width(offered);
-        let base = Rect::new(right - width, top - height, right, top);
+        let base = Rect::new(right - width, row.y0, right, row.y1);
         if offered == page {
             return crate::ui::style::place_in("inventory", journal_button_id(page), base);
         }
-        right = base.x0 - JOURNAL_BUTTON_AIR;
+        right = base.x0 - TAB_GAP;
     }
     None
 }
@@ -3541,78 +3269,12 @@ pub fn journal_button_at(cursor: (f32, f32), carries_map: bool) -> Option<crate:
         .find(|&page| journal_button_rect(page, carries_map).is_some_and(|r| r.contains(cursor.0, cursor.1)))
 }
 
-/// Where the page's contents start: the body column's left edge, one
-/// [`RAIL_GAP`] right of the rail.
-fn content_left() -> f32 {
-    grid_left() - body_column_width()
-}
-
-// ---- the rail ----
-//
-// **The four pages are a column of tabs down the left of the panel, the
-// whole height of it.** They were a strip of four across the top, under
-// the title. The owner asked for the rail with a sketch -- a dark strip
-// beside a grey page, as tall as the page -- and the reasons it is the
-// better shape are these:
-//
-// * **The pages are about different things, and a rail says so.** A
-//   strip across the top of a page reads as views of *that* page; the
-//   body, the pack, the rucksack and the path are four places, and a
-//   column of them beside the page is the shape every program with
-//   places in it uses.
-// * **Room for a picture.** A tab a quarter of the panel's height and a
-//   rail's width is square enough to carry an icon over its word, and
-//   the icon is what an eye finds before it reads.
-// * **It costs width, and the panel had height to give.** The strip was
-//   a finger tall on a phone -- 0.178 of a panel 0.87 tall -- and it is
-//   gone; the rail takes `rail_share` across instead. See `Rail` for
-//   what the pack does on a window too narrow to pay it.
-//
-// Every tab the same size, whatever its label, for the strip's old
-// reason: a control whose place depends on its word is in a different
-// place in Polish.
-
-/// The two shapes the rail comes in.
+/// Whether the tabs carry their words or only their marks.
 ///
-/// **Worded** is the rail as it was drawn first: a picture and the page's
-/// name under it, a tab wide enough for `RUCKSACK`. **Bare** is the same
-/// four tabs with the pictures alone, a finger wide and no wider -- what
-/// the pack falls back to on a window that cannot hold the words.
-///
-/// ## Why there are two
-///
-/// The worded rail costs the panel 0.204 of width, and the pack is the
-/// widest screen in the game: it fitted a square window with four
-/// thousandths to spare before it had a rail. With one rail at one width
-/// that price was paid everywhere the pack is the thing that stops the
-/// interface growing -- a 4:3 or 5:4 monitor; on a phone it is the chest's
-/// height that stops it, and the phone always has the words -- and since
-/// every centred screen grows by one shared number
-/// measured against the pack (`widgets::screen_growth`), *every* screen
-/// came out eight percent smaller there, the chest included, for a rail
-/// the chest does not have.
-///
-/// So the shared number is measured without the rail now
-/// ([`content_extent`]), and the rail gives way instead:
-///
-/// 1. the worded rail, if the whole pack fits the window at the shared
-///    growth with it;
-/// 2. otherwise the bare rail -- 0.03 narrower -- and the pack at the
-///    shared growth if that fits;
-/// 3. otherwise the bare rail and the pack alone drawn a little smaller,
-///    as small as the window needs and never smaller than that. See
-///    [`grow_by`].
-///
-/// **The bare rail buys less than it looks.** A tab has to be a finger
-/// across on glass ([`widgets::FINGER_SIDE`], 0.15) and the words only
-/// needed 0.18, so the narrowing is 0.03 of the rail's 0.204: it rescues a
-/// sliver of window shapes by itself, and everywhere else it is the third
-/// step that does the work. Measured, not guessed, at an interface size
-/// of 1.0: a 16:9 monitor has the words and the shared 1.30; a square
-/// window the pictures and 0.924 (the pack filled a square window's glass
-/// before it had a rail at all); 5:4 the pictures and 1.10 against 1.196;
-/// 4:3 the pictures and 1.177 against 1.28. The properties are held by
-/// `the_rail_is_worded_or_bare_on_every_window_and_nothing_leaves_it`.
+/// **Worded, wherever the row has room**, which with the row across the
+/// whole panel is everywhere the panel is drawn; `Bare` is kept for a
+/// window the words do not fit, where a tab is its mark and the title
+/// names the page showing (`InventoryScreen::title`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rail {
     Worded,
@@ -3620,31 +3282,14 @@ pub enum Rail {
 }
 
 thread_local! {
-    /// Which rail the pack is laid out with *on this thread*: the frame
-    /// loop's, or a test's.
-    ///
-    /// **Ambient rather than a parameter, and the argument is the one
-    /// `widgets::touch_layout` already makes.** Every rectangle on this
-    /// screen hangs off `grid_left`, and the rail moves `grid_left` (the
-    /// pack is centred with its rail); threading a `Rail` through the
-    /// fifty functions that draw *and* hit-test the pack is fifty chances
-    /// for the drawing half and the hit-testing half to be handed
-    /// different answers -- which is the one failure this screen is not
-    /// allowed. One value, set from the window before either half runs
-    /// ([`lay_out_for`]), cannot disagree with itself. A thread-local and
-    /// not a global so `cargo test`'s threads cannot lay out each other's
-    /// packs.
     static RAIL: std::cell::Cell<Rail> = const { std::cell::Cell::new(Rail::Worded) };
 }
 
-/// The rail the pack is being laid out with.
 fn rail() -> Rail {
     RAIL.with(std::cell::Cell::get)
 }
 
-/// Runs `body` with the pack laid out on `rail`, and puts back whatever
-/// was there -- even if `body` panics, so a failing assertion cannot leave
-/// the rest of a test thread measuring the wrong rail.
+/// Lays the rest of `body` out with the tabs `rail`.
 pub fn under<T>(rail: Rail, body: impl FnOnce() -> T) -> T {
     struct Restore(Rail);
     impl Drop for Restore {
@@ -3656,137 +3301,37 @@ pub fn under<T>(rail: Rail, body: impl FnOnce() -> T) -> T {
     body()
 }
 
-/// Lays the pack out for this window: what the frame loop calls before it
-/// draws the pack and before it hands the pack a cursor, so the two halves
-/// of every inverse pair are read off the same rail.
-///
-/// **A pure function of the window**, which is what keeps the rail from
-/// flickering on a window dragged across the boundary: the same width and
-/// the same interface size give the same rail every time, with no memory
-/// of the frame before, and the worded rail is chosen on exactly the
-/// windows wide enough for it -- a set that only grows as the window does
-/// (`a_window_that_widens_changes_its_rail_at_most_once`).
+/// Sets the tabs for a window, before a rectangle of the pack is asked
+/// for -- the drawing and the hit-test both ask after this.
 pub fn lay_out_for(layout: crate::ui::widgets::Layout) {
     RAIL.with(|cell| cell.set(rail_for(layout)));
 }
 
-/// Which rail this window gets: the worded one wherever the whole pack
-/// fits at the growth every other screen is drawn at, the bare one
-/// everywhere else. See [`Rail`].
-pub fn rail_for(layout: crate::ui::widgets::Layout) -> Rail {
-    let shared = crate::ui::widgets::screen_growth(layout);
-    if layout.holds(under(Rail::Worded, extent), shared) {
+/// Worded when a sixth of the row holds a mark and a short word, bare
+/// when it does not.
+pub fn rail_for(_layout: crate::ui::widgets::Layout) -> Rail {
+    let fits = under(Rail::Worded, || tab_width() >= TAB_MARK + TAB_PAD * 3.0 + 0.10);
+    if fits {
         Rail::Worded
     } else {
         Rail::Bare
     }
 }
 
-/// How wide one tab is, and so the rail.
-///
-/// **Worded: 0.18, on both pointers.** A tab in a rail is pressed across
-/// its width as much as down its height, so on glass it has to be a
-/// finger wide ([`widgets::FINGER_SIDE`], 0.15) as well as a finger tall
-/// -- and a rail that was narrower on a desktop would be a page that
-/// moved sideways between the two. The rest over the finger is the room
-/// `RUCKSACK` needs on one line at [`RAIL_TEXT_FLOOR`] and a hair more;
-/// `every_word_on_the_rail_fits_its_tab_in_every_language` measures it.
-///
-/// **Bare: a finger, on both pointers**, which is as narrow as a tab may
-/// be and what the bare rail is for.
-fn rail_tab_width() -> f32 {
-    match rail() {
-        Rail::Worded => 0.180,
-        Rail::Bare => widgets::FINGER_SIDE,
-    }
-}
-
-/// Air between the rail's own lip and the tabs in it, on the left and at
-/// both ends. The right has none: see [`tab_rect`].
-const RAIL_INSET: f32 = 0.008;
-
-/// The rail, lip included.
-fn rail_width() -> f32 {
-    rail_tab_width() + RAIL_INSET
-}
-
-/// Air between the rail and the page's first column.
-///
-/// The same as the air between the figure and the body squares
-/// (`MANNEQUIN_GAP`): the rail is a separate thing from the figure
-/// beside it, and a hair of hide between them is what says so.
-const RAIL_GAP: f32 = 0.016;
-
-/// How much wider the panel is for having a rail: 0.204 worded, 0.174
-/// bare.
-///
-/// Paid for, rather than found inside the pack, because the two places it
-/// could have been found were both worse:
-///
-/// * **Three columns of recipes instead of four** buys 0.107 -- half of
-///   it -- and costs every player five of the twenty recipes on screen.
-/// * **A narrower figure** is a narrower arm, and an arm narrower than
-///   two thirds of a slot is a bandage aimed with a thumb landing on the
-///   tray beside it (see `MANNEQUIN_WIDTH`).
-///
-/// Who pays is the pack alone and only where the window is too narrow for
-/// it: see [`Rail`] for the order it gives way in.
-fn rail_share() -> f32 {
-    rail_width() + RAIL_GAP
-}
-
-/// The gap between two tabs: narrow, because they are four faces of one
-/// thing rather than four buttons that happen to be in a column.
-const TAB_GAP: f32 = 0.008;
-
-/// The recess the tabs stand in, the full height of the panel inside its
-/// frame.
-fn rail_rect() -> Rect {
-    let panel = panel_rect();
-    let left = panel.x0 + PANEL_PAD;
-    Rect::new(left, panel.y0 + PANEL_PAD, left + rail_width(), panel.y1 - PANEL_PAD)
-}
-
-/// Where one tab is drawn.
-///
-/// **The exact inverse of [`tab_at`]**, which is not a style note here:
-/// the interface is laid out in its own space and scaled, so a hit test
-/// written independently of the drawing is a rail that looks right and
-/// answers in the wrong place. There is a test that says so.
-///
-/// The four share the rail's height between them, so a tab is as tall as
-/// the panel allows (0.171) -- over a finger on a phone without asking
-/// `tappable` for it, and a test says that too. Flush with the rail's
-/// right edge rather than inset from it: the showing tab is open on that
-/// side (`ui/rail_on.png`), and a lit tab that stopped short of the page
-/// would be a tab with a groove between it and what it opened.
+/// The `index`th of the pack's own tabs, from the left of the row.
 pub fn tab_rect(index: usize) -> Rect {
-    let rail = rail_rect();
-    let count = ALL_TABS.len() as f32;
-    let inner = rail.height() - RAIL_INSET * 2.0;
-    let height = (inner - TAB_GAP * (count - 1.0)) / count;
-    let top = rail.y1 - RAIL_INSET - index as f32 * (height + TAB_GAP);
-    Rect::new(rail.x0 + RAIL_INSET, top - height, rail.x1, top)
+    let row = tab_row();
+    let width = tab_width();
+    let x0 = row.x0 + index as f32 * (width + TAB_GAP);
+    Rect::new(x0, row.y0, x0 + width, row.y1)
 }
 
-/// Which tab a point is over, as an index into [`ALL_TABS`].
 pub fn tab_at(cursor: (f32, f32)) -> Option<usize> {
     (0..ALL_TABS.len()).find(|&index| tab_rect(index).contains(cursor.0, cursor.1))
 }
 
-/// The picture on a tab.
-///
-/// Pictures the game already has, because a tab's icon has to be the
-/// thing a player already knows by sight:
-///
-/// * the body is a **bandage** -- what the page is for, the one place a
-///   dressing is put on;
-/// * the pack is a **stone axe**, the first thing every player makes and
-///   carries. Not a bag: the bag's picture is the rucksack's (see
-///   `blocks.toml`), and two tabs with one picture are one tab too many;
-/// * the rucksack is **the rucksack**;
-/// * the path is **an iron ingot**, the last rung's mark -- where the path
-///   goes, which is what the page is about.
+/// A tab's picture where the skin has none (a test, or a build whose
+/// marks did not load): the block that stands for the page.
 fn tab_icon(tab: Tab) -> primitive_shared::types::BlockId {
     use primitive_shared::types::{BLOCK_BANDAGE, BLOCK_IRON_INGOT, BLOCK_RUCKSACK, BLOCK_STONE_AXE};
     match tab {
@@ -3797,10 +3342,7 @@ fn tab_icon(tab: Tab) -> primitive_shared::types::BlockId {
     }
 }
 
-/// The mark a tab is drawn with: the interface's own picture of what the
-/// page holds -- a body, a bundle, a rucksack, three steps up -- rather
-/// than a block icon standing in for it. See `tools/draw_vital_icons.py`
-/// for why the rail stopped borrowing an iron ingot to say "path".
+/// A tab's mark: the body, the bundle, the rucksack, the path.
 fn tab_mark(tab: Tab) -> widgets::Piece {
     match tab {
         Tab::Health => widgets::Piece::TabBody,
@@ -3810,217 +3352,30 @@ fn tab_mark(tab: Tab) -> widgets::Piece {
     }
 }
 
-/// How big the picture on a tab is: a slot's icon, a little smaller,
-/// because the word under it needs the height -- and, on a bare tab, a
-/// slot's icon and a little larger, because the picture is all the tab
-/// has to say itself with.
-fn rail_icon() -> f32 {
-    match rail() {
-        Rail::Worded => 0.056,
-        Rail::Bare => 0.080,
-    }
-}
-/// Air between the picture and the word under it.
-const RAIL_ICON_AIR: f32 = 0.008;
-/// Air at the top and bottom of a tab, inside its lip.
-const RAIL_PAD_Y: f32 = 0.012;
-/// How far a word keeps from a tab's sides: the picture's lip, three
-/// texels -- where the showing tab's accent bar is drawn, see
-/// `Painter::rail_tab` -- and a texel of air.
-const RAIL_TEXT_PAD: f32 = 4.0 * widgets::SKIN_TEXEL;
-/// Between two lines of one word.
-const RAIL_LINE_AIR: f32 = 0.002;
-
-/// The smallest the rail will letter a word.
-///
-/// Half the size of body text, which at the pack's own growth is a font
-/// pixel of two screen pixels on a 1080p monitor and three and a half on
-/// the phone -- small, and every stroke still there. It is the floor the
-/// longest words in the four languages come to rest above (`RUCKSACK`,
-/// and Simple English's three-line `BAG ON YOUR BACK`), not a size
-/// anything is drawn at on purpose; a test holds every language off it.
-const RAIL_TEXT_FLOOR: f32 = 0.50;
-
-/// The word on each tab, laid out: the size the whole rail is lettered
-/// at, and each tab's lines.
-///
-/// **Two decisions, and the ones they beat.**
-///
-/// * **A word under the picture, on both pointers, and not a bare icon
-///   on the phone.** A finger-wide rail has room for `ПОЖИТКИ` at a
-///   readable size, and a picture alone would be the one place in the
-///   game a player has to learn a symbol to find a page: nothing else
-///   here is an unlabelled button.
-/// * **One size for the whole rail, wrapped rather than shrunk word by
-///   word.** Each word fitted on its own came out at four sizes in one
-///   column -- `ТЕЛО` large and `ПОЖИТКИ` small -- which is the complaint
-///   `Painter::tab` was rewritten to answer. So the rail is lettered at
-///   the largest size at which *every* word fits its tab, breaking at
-///   spaces where it has them (Simple English's `BAG ON YOUR BACK` is
-///   three short lines), and only the length of the longest single word
-///   in a language decides how small that is.
-fn rail_label(language: Language) -> (f32, [Vec<String>; 4]) {
-    let room_across = rail_tab_width() - RAIL_TEXT_PAD * 2.0;
-    let room_down = tab_rect(0).height() - RAIL_PAD_Y * 2.0 - rail_icon() - RAIL_ICON_AIR;
-    let lay_out = |scale: f32| -> Option<[Vec<String>; 4]> {
-        let mut out: [Vec<String>; 4] = Default::default();
-        for (slot, tab) in out.iter_mut().zip(ALL_TABS) {
-            let lines = wrap_to(language.text(tab.label()), scale, room_across)?;
-            let tall = lines.len() as f32 * widgets::cell_height(scale)
-                + (lines.len() as f32 - 1.0) * RAIL_LINE_AIR;
-            if tall > room_down {
-                return None;
-            }
-            *slot = lines;
-        }
-        Some(out)
-    };
-    let mut scale = widgets::size::note();
-    while scale > RAIL_TEXT_FLOOR {
-        if let Some(lines) = lay_out(scale) {
-            return (scale, lines);
-        }
-        scale -= 0.01;
-    }
-    // At the floor whatever happens: a word drawn slightly past its tab
-    // is a word that can still be read, and the test that holds every
-    // language above this line is what stops it being reached.
-    let lines = ALL_TABS.map(|tab| {
-        wrap_to(language.text(tab.label()), RAIL_TEXT_FLOOR, room_across)
-            .unwrap_or_else(|| vec![language.text(tab.label()).to_string()])
-    });
-    (RAIL_TEXT_FLOOR, lines)
+/// Where a tab's mark and its word go: the mark at the left, the word
+/// after it, both centred on the tab's height.
+fn tab_contents(tab: Rect) -> (Rect, f32) {
+    let side = TAB_MARK.min(tab.height() * 0.7);
+    let x0 = if rail() == Rail::Bare { tab.centre_x() - side / 2.0 } else { tab.x0 + TAB_PAD };
+    let icon = Rect::new(x0, tab.centre_y() - side / 2.0, x0 + side, tab.centre_y() + side / 2.0);
+    (icon, icon.x1 + TAB_PAD * 0.6)
 }
 
-/// Breaks a label at its spaces into lines no wider than `room` at
-/// `scale`, or `None` if one of its words is wider than that alone.
-fn wrap_to(text: &str, scale: f32, room: f32) -> Option<Vec<String>> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        if widgets::ink_width(word, scale) > room {
-            return None;
-        }
-        match lines.last_mut() {
-            Some(line) if widgets::ink_width(&format!("{line} {word}"), scale) <= room => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_string()),
-        }
-    }
-    Some(lines)
-}
-
-/// Where a tab's picture and each line of its word go, top down.
-///
-/// **One function for the drawing and the test** that says no word
-/// leaves its tab, so the two cannot measure different words.
-fn tab_contents(index: usize, scale: f32, lines: &[String]) -> (Rect, Vec<(f32, f32)>) {
-    let tab = tab_rect(index);
-    let side = rail_icon();
-    let words = if lines.is_empty() {
-        0.0
-    } else {
-        RAIL_ICON_AIR
-            + lines.len() as f32 * widgets::cell_height(scale)
-            + (lines.len() as f32 - 1.0) * RAIL_LINE_AIR
-    };
-    let group = side + words;
-    // The picture and the word centred together, so a one-line tab and a
-    // three-line one have their middles level with their tab's -- and a
-    // bare tab's picture sits in the middle of it.
-    let top = tab.centre_y() + group / 2.0;
-    let icon = Rect::new(tab.centre_x() - side / 2.0, top - side, tab.centre_x() + side / 2.0, top);
-    let first = icon.y0 - RAIL_ICON_AIR;
-    let pens = lines
-        .iter()
-        .enumerate()
-        .map(|(n, line)| {
-            let width = widgets::ink_width(line, scale);
-            (
-                tab.centre_x() - width / 2.0,
-                first - n as f32 * (widgets::cell_height(scale) + RAIL_LINE_AIR),
-            )
-        })
-        .collect();
-    (icon, pens)
-}
-
-/// How much of the screen the pack takes, about the middle it is
-/// centred on.
-///
-/// What the frame loop asks before growing it, and what a click is
-/// divided by on the way back in -- see `widgets::Layout::fit` and
-/// `place_cursor`. Measured off `panel_rect` rather than written down,
-/// because the panel is itself derived from the cell size and a second
-/// copy of the answer would go stale the first time a cell changed.
-/// How much bigger than its authored size the pack is drawn.
-///
-/// **One definition, used to draw it and to hit-test it** -- the frame
-/// loop multiplies the geometry by this and `place_cursor` divides a
-/// click by it, so a second copy of the arithmetic anywhere is a pack
-/// whose slots answer to the wrong square.
-///
-/// **Not floored at a finger**, which it was for a day: a slot at the
-/// size a phone starts at comes out three pixels under one, and forcing
-/// the pack up to meet that made every setting below 1.5 draw the same
-/// pack. See `Layout::finger`, which is a floor under a widget and not
-/// under a screen.
-///
-/// **The shared number, unless the pack cannot be drawn at it.** Not the
-/// pack's own answer: the pack is wide and low and had room to grow half
-/// again past the chest, which is what made it look like a different
-/// game's screen (see `widgets::screen_growth`). But the shared number is
-/// measured without the rail ([`content_extent`]), so on a window too
-/// narrow for pack and rail together the pack alone comes down to what
-/// the window holds -- the third of [`Rail`]'s three steps, and the only
-/// place a screen in this game is drawn under its shared size.
-///
-/// **It may come out under 1.0, and only here.** A square desktop window
-/// cannot hold the pack and a finger-wide rail at the size they were
-/// authored (`the_whole_screen_fits_a_square_window`), and what the
-/// floor under every other screen protects is a finger: a widget authored
-/// a finger tall stays one. No touch device is that shape -- a phone is
-/// twice as wide as it is tall and a tablet held sideways is 4:3, where
-/// the pack is still drawn at more than its authored size -- and
-/// `a_touch_screen_never_draws_the_pack_under_its_authored_size` holds
-/// that.
+/// How much the frame loop grows the pack. See `widgets::screen_growth`.
 pub fn grow_by(layout: crate::ui::widgets::Layout) -> f32 {
     let shared = crate::ui::widgets::screen_growth(layout);
     layout.shrink_to_fit(shared, under(rail_for(layout), extent))
 }
 
-/// The pack's half-extents with the rail it is laid out with.
+/// Half the pack's width and half its height, about the middle it grows
+/// from.
 pub fn extent() -> (f32, f32) {
     let panel = panel_rect();
-    (
-        panel.width() / 2.0,
-        panel.y1.abs().max(panel.y0.abs()),
-    )
+    (panel.width() / 2.0, panel.y1.abs().max(panel.y0.abs()))
 }
 
-/// The pack's half-extents without its rail: what the growth every
-/// centred screen shares is measured against (`widgets::screen_extent`).
-///
-/// **Without the rail, and that is the fix for the eight percent.** With
-/// it, a rail only the pack has made every screen smaller wherever the
-/// pack was the widest thing -- see [`Rail`]. The same number whichever
-/// rail is laid out, because the rail is taken off whole.
-pub fn content_extent() -> (f32, f32) {
-    let (half_width, half_height) = extent();
-    (half_width - rail_share() / 2.0, half_height)
-}
-
-/// Which recipe a point is over, as an index into `RECIPES`.
-///
-/// Takes the pack because the grid holds only what can be made from it:
-/// the cell under the cursor is a *position*, and `offered` is what says
-/// which recipe is standing in it.
-pub fn recipe_at(
-    cursor: (f32, f32),
-    scroll: usize,
-    inventory: &Inventory,
-) -> Option<usize> {
+/// Which recipe the pointer is over, by index into `RECIPES`.
+pub fn recipe_at(cursor: (f32, f32), scroll: usize, inventory: &Inventory) -> Option<usize> {
     let offered = offered(inventory);
     let scroll = visible_scroll(scroll, offered.len());
     let last = (scroll + visible_recipes()).min(offered.len());
@@ -4029,330 +3384,236 @@ pub fn recipe_at(
         .map(|place| offered[place])
 }
 
-/// Draws the recipe column.
+/// The making column: its caption, the list, its scroll bar and the card.
+#[allow(clippy::too_many_arguments)] // a column of the screen and everything it reads
 fn crafting_panel(
     p: &mut Painter,
     layers: &FaceLayers,
     inventory: &Inventory,
     hovered: Option<usize>,
+    chosen: Option<usize>,
+    cursor: Option<(f32, f32)>,
     scroll: usize,
     language: Language,
     heat: primitive_shared::crafting::Heat,
 ) {
     use primitive_shared::crafting::{feasibility, RECIPES};
-
-    // What can be made from what is in the pack, and nothing else. See
-    // `offered`.
     let offered = offered(inventory);
     let scroll = visible_scroll(scroll, offered.len());
-
-    // Level with the word over the pack, because it is the same kind of
-    // word over the same kind of grid.
-    let first = recipe_rect(scroll, scroll);
-    // The count is a second line about the heading beside it, so it is
-    // written at the size every second line is (`size::note()`). It was
-    // 0.62 -- a size nothing else on the screen used -- which is why
-    // `СОЗДАНИЕ` and `1-20 из 23` read as two labels from two different
-    // screens sharing one row.
-    let label_scale = widgets::size::note();
-    let counted = recipes_overflow(offered.len()).then(|| {
-        format!("{}-{} {} {}",
-            scroll + 1,
-            (scroll + visible_recipes()).min(offered.len()),
-            language.text(Msg::Of),
-            offered.len())
-    });
-    // The caption at the size every stone screen writes one -- `MAKING
-    // THINGS` and `1-16 of 23` share one line.
+    // The caption, and how far down a long list is.
     let heading = language.text(Msg::Crafting);
-    // **A whole space between them, not two hundredths.** The gap was
-    // 0.02 -- about three device pixels at 1280 -- so the heading and
-    // the count touched in Russian and read as one run-on word. A gap
-    // measured in the text's own `m` cannot be too small for the text.
-    let counted_gap = widgets::measure("mm", label_scale);
-    // **The row squeezes, not one half of it.** The caption used to be
-    // fitted into whatever the count left over, with a floor of seven
-    // tenths under it -- and a floor on a fitted label means the label
-    // *overflows* rather than shrinking once it is reached. In Simple
-    // English with a full pack that is exactly what happened: `MAKING
-    // THINGS` and `1-20 OF 24` are twenty-three characters on a column
-    // four slots wide, the caption hit its floor at 0.56 and was drawn
-    // straight through the count. Both were legible and they were on
-    // top of each other, which is the worst of the three outcomes.
-    //
-    // So the two are treated as one row: whatever they need together,
-    // measured, and if that is more than the column has, both are
-    // multiplied by the same shortfall. They stay in proportion to each
-    // other -- a caption and the note under its wing -- and they cannot
-    // collide for any word in any language, which a floor could not
-    // promise. If the pair ever comes out too small to read, the answer
-    // is a shorter word in `lang.rs`, not a bigger number here.
-    let wanted = counted.as_ref().map_or(0.0, |c| widgets::measure(c, label_scale) + counted_gap)
-        + widgets::measure(heading, widgets::size::caption());
-    let squeeze = if wanted > recipe_grid_width() {
-        recipe_grid_width() / wanted
-    } else {
-        1.0
-    };
-    let label_scale = label_scale * squeeze;
-    let heading_scale = widgets::size::caption() * squeeze;
-    // Its own height above the row: `top` is the top of the text and the
-    // glyphs hang down from it, so anything less writes the word across the
-    // slots it names.
-    let caption_top = widgets::caption_top_over(first.y1, heading_scale);
-    p.text(heading, first.x0, caption_top, heading_scale, widgets::ink::faded());
-    // How far down a longer table this is, when there is one.
-    //
-    // **On the heading's baseline, not on one of its own.** It was
-    // placed at `first.y1 + 0.030` while the heading sits a whole cell
-    // and a hair above the same edge, so the two words on this row were
-    // drawn a hundredth apart vertically as well as at two sizes -- the
-    // picture reads as a caption with something leaning on it. Both
-    // hang from the same `top` now, so their cap lines agree.
+    let caption = widgets::size::caption();
+    let column = Rect::new(recipe_left(), grid_top(), recipe_left() + RECIPE_COLUMN, content_top());
+    let counted = recipes_overflow(offered.len()).then(|| {
+        format!("{}-{} {} {}", scroll + 1, (scroll + visible_recipes()).min(offered.len()), language.text(Msg::Of), offered.len())
+    });
+    let counted_width = counted.as_ref().map_or(0.0, |c| widgets::ink_width(c, widgets::size::note()) + 0.02);
+    let (heading, heading_scale) = widgets::fit_line(heading, caption, column.width() - counted_width);
+    p.text(&heading, column.x0, widgets::caption_top_over(grid_top(), heading_scale), heading_scale, widgets::ink::faded());
     if let Some(counted) = counted {
-        let width = widgets::ink_width(&counted, label_scale);
-        let drop = widgets::cap_height(heading_scale) - widgets::cap_height(label_scale);
-        p.text(
-            &counted,
-            recipe_left() + recipe_grid_width() - width,
-            caption_top - drop,
-            label_scale,
-            widgets::ink::faded(),
-        );
+        let width = widgets::ink_width(&counted, widgets::size::note());
+        let drop = widgets::cap_height(heading_scale) - widgets::cap_height(widgets::size::note());
+        p.text(&counted, column.x1 - width, widgets::caption_top_over(grid_top(), heading_scale) - drop, widgets::size::note(), widgets::ink::faded());
     }
 
     let last = (scroll + visible_recipes()).min(offered.len());
-
-    // A bar down the side, and only when there is something to scroll.
-    // Without it the list is a list of eight recipes that mysteriously
-    // changes when the wheel is touched; with it, it is obviously a
-    // window onto a longer one.
+    if offered.is_empty() {
+        // Nothing the pack can make: one quiet line where the list would be,
+        // not an empty column under a caption.
+        // Wrapped, not cut: «из того, что при себе, ничего не сделать» is
+        // wider than the column, and cut short it said "nothing n..".
+        let room = column.width() - 0.03;
+        let mut y = grid_top() - 0.03;
+        for line in widgets::wrap_to(language.text(Msg::NothingToMake), widgets::size::note(), room) {
+            p.text(&line, column.x0 + 0.015, y, widgets::size::note(), widgets::ink::faded());
+            y -= widgets::line_height(widgets::size::note());
+        }
+        // ...and no card: a card for nothing is the empty panel this
+        // column was redrawn to be rid of.
+        return;
+    }
     if recipes_overflow(offered.len()) && last > scroll {
         let top = recipe_rect(scroll, scroll).y1;
         let bottom = recipe_rect(last - 1, scroll).y0;
-        let track = Rect::new(
-            recipe_left() + recipe_grid_width() + 0.008,
-            bottom,
-            recipe_left() + recipe_grid_width() + 0.016,
-            top,
-        );
-        // A groove with a stone thumb in it, like everything else on
-        // this panel.
-        p.well(track, p.theme().well);
+        let track = Rect::new(column.x1 - 0.012, bottom, column.x1 - 0.004, top);
+        p.track(track, p.theme().well);
         let span = top - bottom;
         let fraction = visible_recipes() as f32 / offered.len() as f32;
         let travel = span * (1.0 - fraction);
-        let offset = travel * scroll as f32
-            / offered.len().saturating_sub(visible_recipes()).max(1) as f32;
-        let thumb = Rect::new(track.x0, top - offset - span * fraction, track.x1, top - offset);
-        p.slab(thumb, p.theme().button);
+        let offset = travel * scroll as f32 / offered.len().saturating_sub(visible_recipes()).max(1) as f32;
+        p.quad(Rect::new(track.x0, top - offset - span * fraction, track.x1, top - offset), p.theme().ink_dim);
     }
-
     for (place, &index) in offered.iter().enumerate().take(last).skip(scroll) {
         let r = &RECIPES[index];
         let rect = recipe_rect(place, scroll);
         let ready = feasibility(inventory, r, heat).is_ready();
-
-        // The same cell the pack is made of, holding the picture of what
-        // the recipe makes and how many it makes at once -- which is
-        // exactly what a slot holding that stack would look like. That
-        // is the point: what you would get, drawn where you would get
-        // it.
-        draw_slot(
-            p,
-            rect,
-            layers,
-            Some(r.output.0),
-            r.output.1,
-            if hovered == Some(index) { SlotEdge::Hovered } else { SlotEdge::Plain },
-        );
-        // ...and a recipe you cannot run yet recedes rather than
-        // shouting. The veil goes over the icon too: see `RECIPE_VEIL`.
-        if !ready {
-            p.quad(rect, RECIPE_VEIL);
+        // A row: the band, the amber's brown and an amber edge on the chosen
+        // one, a lighter edge under the pointer; the picture, the name, how
+        // many it makes.
+        let picked = chosen == Some(index);
+        p.well(rect, if picked { p.theme().row_selected } else { p.theme().row });
+        if picked {
+            p.flat_box(rect, [0.0; 4], widgets::ink::accent());
+        } else if hovered == Some(index) {
+            p.flat_box(rect, [0.0; 4], p.theme().edge_hover);
         }
+        let side = rect.height() - 0.014;
+        let picture = Rect::new(rect.x0 + 0.007, rect.y0 + 0.007, rect.x0 + 0.007 + side, rect.y1 - 0.007);
+        item_picture(p, picture, layers, r.output.0, if ready { [1.0; 4] } else { GHOST });
+        let count = format!("x{}", r.output.1);
+        let count_width = widgets::ink_width(&count, widgets::size::note());
+        let room = rect.x1 - picture.x1 - 0.03 - count_width;
+        // No taller than the row holds, descenders and all: the word is
+        // centred on its capitals, so what hangs below the middle is the
+        // cell less half the capitals.
+        let below = widgets::cell_height(1.0) - widgets::cap_height(1.0) / 2.0;
+        let size = widgets::size::body().min((rect.height() / 2.0 - 0.006) / below);
+        let (name, scale) = widgets::fit_line(&crate::ui::names::recipe(r.name, language), size, room);
+        let ink = if ready { widgets::ink::text() } else { widgets::ink::faded() };
+        p.label_left(Rect::new(picture.x1, rect.y0, rect.x1, rect.y1), &name, 0.012, scale, ink);
+        p.label_left(Rect::new(rect.x1 - count_width - 0.012, rect.y0, rect.x1, rect.y1), &count, 0.0, widgets::size::note(), widgets::ink::faded());
+    }
 
+    // ---- the card ----
+    let shown = hovered.or(chosen);
+    let card = card_rect();
+    p.well(card, p.theme().tray);
+    // Something is always shown once anything can be made: `chosen` is
+    // `card_recipe` already, which falls back to the first on the list.
+    let Some(index) = shown else { return };
+    let Some(r) = RECIPES.get(index) else { return };
+    let pad = 0.015;
+    let big = 0.090;
+    let picture = Rect::new(card.x0 + pad, card.y1 - pad - big, card.x0 + pad + big, card.y1 - pad);
+    item_picture(p, picture, layers, r.output.0, [1.0; 4]);
+    let room = card.x1 - picture.x1 - pad * 2.0;
+    let (name, scale) = widgets::fit_line(&crate::ui::names::recipe(r.name, language), crate::ui::style::size(crate::ui::style::Text::Heading), room);
+    p.text(&name, picture.x1 + pad, picture.y1 - 0.004, scale, widgets::ink::accent());
+    let made = format!("x{}", r.output.1);
+    p.text(&made, picture.x1 + pad, picture.y1 - 0.012 - widgets::cell_height(scale), widgets::size::note(), widgets::ink::faded());
+    // What it needs, a line an ingredient: the picture, the name, and
+    // have / need in the colour of whether there is enough.
+    let mut y = picture.y0 - 0.014;
+    let buttons_top = card_button_rect(crate::ui::split_bar::Choice::One).y1 + 0.012;
+    // Closer together, never fewer: a recipe of five makings on a card
+    // sized for three draws its lines at three fifths of the pitch rather
+    // than leaving the last two off -- a card that hides what it needs is
+    // a card that lies about why MAKE is dead.
+    let line = (widgets::line_height(widgets::size::note()).max(0.040)).min((y - buttons_top) / r.inputs.len().max(1) as f32);
+    // ...and the letters with them, so two lines never print into each
+    // other.
+    let note = widgets::size::note().min(line / widgets::line_height(1.0));
+    for &(block, amount) in r.inputs.iter() {
+        let have = inventory.count(block);
+        let icon = Rect::new(card.x0 + pad, y - line + 0.004, card.x0 + pad + line - 0.008, y - 0.004);
+        item_picture(p, icon, layers, block, [1.0; 4]);
+        let tally = format!("{have}/{amount}");
+        let tally_width = widgets::ink_width(&tally, note);
+        let enough = have >= amount;
+        let row = Rect::new(icon.x1, y - line, card.x1 - pad, y);
+        let (ingredient, s) =
+            widgets::fit_line(&crate::ui::names::block(block, language), note, row.width() - tally_width - 0.03);
+        p.label_left(row, &ingredient, 0.010, s, widgets::ink::text());
+        p.label_left(
+            Rect::new(row.x1 - tally_width, row.y0, row.x1, row.y1),
+            &tally,
+            0.0,
+            note,
+            if enough { widgets::ink::good() } else { widgets::ink::danger() },
+        );
+        y -= line;
+    }
+    // MAKE in the accent and MAKE ALL beside it, live only when it can be
+    // made here and now.
+    let ready = feasibility(inventory, r, heat).is_ready();
+    for choice in [crate::ui::split_bar::Choice::One, crate::ui::split_bar::Choice::All] {
+        let rect = card_button_rect(choice);
+        let hovered = cursor.is_some_and(|(x, y)| rect.contains(x, y));
+        let press = if hovered { widgets::Press::Hovered } else { widgets::Press::Idle };
+        let label = language.text(if choice == crate::ui::split_bar::Choice::All { Msg::MakeAll } else { Msg::Make });
+        if choice == crate::ui::split_bar::Choice::One {
+            p.primary(rect, label, press, ready);
+        } else {
+            p.pressable(rect, label, press, ready);
+        }
     }
 }
 
-/// Total size of the slot grid.
+/// The pack's squares and the belt, as one block: its width and height.
 fn grid_size() -> (f32, f32) {
-    let width = HOTBAR_SLOTS as f32 * CELL + (HOTBAR_SLOTS as f32 - 1.0) * GAP;
+    let width = HOTBAR_SLOTS as f32 * PACK_CELL + (HOTBAR_SLOTS as f32 - 1.0) * PACK_GAP;
     let rows = STORAGE_ROWS + 1;
-    let height = rows as f32 * CELL + (rows as f32 - 1.0) * GAP + HOTBAR_SPLIT;
+    let height = rows as f32 * PACK_CELL + (rows as f32 - 2.0) * PACK_GAP + PACK_SPLIT;
     (width, height)
 }
 
-/// Height of the recipe block.
-fn recipes_height() -> f32 {
-    let shown = visible_recipes().min(primitive_shared::crafting::RECIPES.len().max(1));
-    let rows = shown.div_ceil(RECIPE_COLUMNS).max(1) as f32;
-    rows * CELL + (rows - 1.0) * GAP
-}
-
-/// How tall the column of worn squares is.
-///
-/// **It is the tallest thing on the screen now, and it did not used to
-/// be.** There are five squares since the rucksack arrived
-/// (`equipment::Slot::Back`) and the pack behind them is two rows, where
-/// it was four -- so the body, not the pack, is what the band has to be
-/// able to hold. Before either change the three columns happened to
-/// agree and nothing had to say so.
-fn equipment_column_height() -> f32 {
-    let squares = primitive_shared::equipment::SLOTS as f32;
-    squares * CELL + (squares - 1.0) * GAP
-}
-
-/// Top of the band the three columns live in.
-///
-/// Whichever column is tallest sets it, so none of them can run out of
-/// the panel: the recipe list grows with `RECIPE_ROWS`, the grid with
-/// the slot count, and the body column with the number of things a
-/// person can wear.
+/// The top of the captions' band: under the tabs.
 fn content_top() -> f32 {
-    let (_, grid_height) = grid_size();
-    grid_height
-        .max(recipes_height())
-        .max(equipment_column_height())
-        / 2.0
+    tab_row().y0 - TAB_AIR
 }
 
-/// The band a page that is not a grid gets to draw in.
-///
-/// Everything between the title and the panel's floor, right of the
-/// rail, padded. Named, because the path page is laid out inside it and
-/// a second copy of "panel, less the header, less the rail, less the
-/// footer margin" is a page that drifts off the panel -- or under the
-/// rail -- the next time either of them grows.
+/// The room a page that is not the pack's squares has: the three
+/// columns' band, under the captions to the panel's floor.
 pub fn content_band() -> Rect {
     let panel = panel_rect();
-    Rect::new(
-        content_left(),
-        panel.y0 + FOOTER_MARGIN,
-        panel.x1 - PANEL_PAD,
-        content_top(),
-    )
+    Rect::new(content_left(), panel.y0 + PANEL_PAD, panel.x1 - PANEL_PAD, content_top())
 }
 
-/// Where a slot sits on screen.
-///
-/// Slots 0..HOTBAR_SLOTS are the hotbar and are drawn as the *bottom*
-/// row, matching where the real hotbar is. Storage runs above it, in
-/// reading order. The grid is centred in the content band rather than
-/// hung from its top, so it sits opposite the middle of the recipe list
-/// instead of leaving a hole under itself.
-/// Where the four equipment squares sit.
-///
-/// **Down the left of the pack rather than beside the crafting column**,
-/// and the reason is which gesture they take part in. What a player does
-/// with these is drag a garment out of the pack and drop it on one -- so
-/// they belong next to the pack, in the direction the hand is already
-/// travelling. The crafting column on the right is a *list you read*,
-/// and putting a drop target in it would mean two different kinds of
-/// thing in one column.
-///
-/// Head at the top and feet at the bottom, which is the one ordering
-/// nobody has to learn.
+/// Where each worn square is: round the figure, at the part it dresses.
+/// The head, the chest, the legs and the feet down its left side, level
+/// with the parts; the rucksack on its right, on the back.
 pub fn equipment_rect(slot: usize) -> Rect {
-    // Aligned with the first slot row and stepping down from it, so the
-    // four squares line up with the pack rather than floating beside it.
-    let top = content_top() - GRID_LABEL - slot as f32 * (CELL + GAP);
-    let left = grid_left() - CELL - EQUIPMENT_GAP;
-    Rect::new(left, top - CELL, left + CELL, top)
+    use primitive_shared::equipment::Slot;
+    let figure = mannequin_rect();
+    let at = |x0: f32, centre_y: f32| {
+        let y = centre_y.clamp(figure.y0 + PACK_CELL / 2.0, figure.y1 - PACK_CELL / 2.0);
+        Rect::new(x0, y - PACK_CELL / 2.0, x0 + PACK_CELL, y + PACK_CELL / 2.0)
+    };
+    let left = content_left();
+    let right = content_left() + body_column_width() - PACK_CELL;
+    let height = figure.height();
+    match Slot::from_index(slot) {
+        Some(Slot::Head) => at(left, figure.y1 - PACK_CELL / 2.0),
+        Some(Slot::Chest) => at(left, figure.y1 - height * 0.36),
+        Some(Slot::Legs) => at(left, figure.y1 - height * 0.62),
+        Some(Slot::Feet) => at(left, figure.y0 + PACK_CELL / 2.0),
+        Some(Slot::Back) => at(right, figure.y1 - height * 0.36),
+        None => at(right, figure.y0 + PACK_CELL / 2.0),
+    }
 }
 
-/// How far the equipment column sits from the pack.
-///
-/// Wider than the gap between two slots, so the four squares read as a
-/// separate thing rather than as a fifth column of the pack -- which
-/// matters, because dropping a tunic in the pack and dropping it on the
-/// body are different gestures with different outcomes.
-const EQUIPMENT_GAP: f32 = 0.012;
-
-/// How wide the figure is.
-///
-/// **A third of a unit, which is what an arm needs to be dropped on.** At
-/// this width an arm is two thirds of a slot across and a leg about the
-/// same; narrower, and a bandage aimed with a thumb lands on the tray
-/// beside the arm. The height is the pack's, so the head sits level with
-/// the first row and the feet with the belt, and the four squares beside
-/// it line up with the parts they dress.
-const MANNEQUIN_WIDTH: f32 = 0.300;
-/// Air between the figure and the squares beside it: wider than a gap in
-/// the grid, so the arm and the head square do not read as one thing.
-const MANNEQUIN_GAP: f32 = 0.016;
-
-/// Where the figure is drawn: left of the equipment squares, as tall as
-/// the pack.
+/// The figure: between the squares, as tall as the pack's squares and
+/// the belt.
 pub fn mannequin_rect() -> Rect {
-    let left = equipment_rect(0).x0 - MANNEQUIN_GAP - MANNEQUIN_WIDTH;
-    // **Down to the last worn square, not down to the belt.** The two
-    // were the same line while there were four squares beside a four-row
-    // pack; now the pack is two rows and there are five squares, and a
-    // figure cut off at the belt would be a head and a chest standing
-    // beside a column of squares twice its height. The squares are the
-    // right thing to match: they are the same body.
-    Rect::new(
-        left,
-        equipment_rect(primitive_shared::equipment::SLOTS - 1).y0,
-        left + MANNEQUIN_WIDTH,
-        grid_top(),
-    )
+    let left = content_left() + PACK_CELL + FIGURE_GAP;
+    Rect::new(left, grid_top() - grid_size().1, left + FIGURE_WIDTH, grid_top())
 }
 
-/// Which part of the figure a point is over. The same rectangles the
-/// figure is drawn from -- see `mannequin::part_at`.
 pub fn body_part_at(cursor: (f32, f32)) -> Option<Part> {
     crate::ui::mannequin::part_at(mannequin_rect(), cursor)
 }
 
-/// Which body part the cursor is over, if any.
 pub fn equipment_at(cursor: (f32, f32)) -> Option<usize> {
-    (0..primitive_shared::equipment::SLOTS)
-        .find(|&slot| equipment_rect(slot).contains(cursor.0, cursor.1))
+    (0..primitive_shared::equipment::SLOTS).find(|&slot| equipment_rect(slot).contains(cursor.0, cursor.1))
 }
 
+/// Where a place of the pack's grid is: the storage rows from the top,
+/// and the belt -- places `0..HOTBAR_SLOTS` -- as a row of its own under
+/// them, a split's air apart.
 pub fn slot_rect(slot: usize) -> Rect {
     let left = grid_left();
-    // **Hung from the floor of the band, not from its ceiling.**
-    //
-    // It was top-aligned, and the note here said the empty space would
-    // then be all in one place, under the belt, "which is where the
-    // readout goes". That was true while the pack was four rows deep and
-    // the space under it was a finger's width. The pack is two rows now
-    // (`inventory::STORAGE_ROWS`) in a band five squares tall -- the
-    // body column sets that, see `equipment_column_height` -- and
-    // top-aligned it left a third of the tray empty *below* the belt,
-    // against the tray's own floor, with nothing under it. A gap against
-    // a floor reads as something missing.
-    //
-    // Bottom-aligned, the belt's underside is level with the last worn
-    // square and with the last row of recipes: all three columns stand
-    // on one line, the tray is full at the bottom, and what air there is
-    // sits between the pile and the captions at the top, bounded on both
-    // sides by columns that run the whole height. That is the same
-    // argument the old note made, applied to a screen whose proportions
-    // have changed.
-    let top = equipment_rect(primitive_shared::equipment::SLOTS - 1).y0 + grid_size().1;
-
+    let top = grid_top();
     let (column, row_from_top, extra) = if slot < HOTBAR_SLOTS {
-        (slot, STORAGE_ROWS, HOTBAR_SPLIT)
+        (slot, STORAGE_ROWS, PACK_SPLIT - PACK_GAP)
     } else {
         let storage = slot - HOTBAR_SLOTS;
         (storage % HOTBAR_SLOTS, storage / HOTBAR_SLOTS, 0.0)
     };
-
-    let x0 = left + column as f32 * (CELL + GAP);
-    let y1 = top - row_from_top as f32 * (CELL + GAP) - extra;
-    Rect::new(x0, y1 - CELL, x0 + CELL, y1)
+    let x0 = left + column as f32 * (PACK_CELL + PACK_GAP);
+    let y1 = top - row_from_top as f32 * (PACK_CELL + PACK_GAP) - extra;
+    Rect::new(x0, y1 - PACK_CELL, x0 + PACK_CELL, y1)
 }
 
-/// Which *place in the grid* a point is over, if any.
-///
-/// A place, not a slot: which slot of the inventory is drawn in a place
-/// depends on the page (see [`slot_in_place`]), and a free function has
-/// no page. `InventoryScreen::slot_at` is the one that answers with a
-/// slot.
 pub fn slot_place_at(cursor: (f32, f32)) -> Option<usize> {
     (0..SLOTS).find(|&slot| slot_rect(slot).contains(cursor.0, cursor.1))
 }

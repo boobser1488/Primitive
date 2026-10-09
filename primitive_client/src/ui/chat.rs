@@ -196,6 +196,85 @@ pub fn keyboard_lift(touch: bool, typing: bool, scale: f32) -> f32 {
     ((widgets::KEYBOARD_TOP + CLEARANCE) - grown_bottom).max(0.0)
 }
 
+/// How much the chat is grown, and how far it is then moved -- across
+/// and up -- at interface size `scale` on a window this shape.
+///
+/// **The chat used to know about one neighbour: the keyboard.** It was
+/// grown about the bottom-left corner by as much as fitted there, and on
+/// a 4:3 window the open log reaches past the middle of the glass -- over
+/// the notice and the first minute's line that stand over the belt, and
+/// at a large size over the belt itself -- while on a narrow desktop it
+/// reached the gauges in the other corner, and on a phone it lay over the
+/// stick and SHIFT. The owner saw it as "everything runs into
+/// everything". So the chat steps right past the thumb controls in its
+/// corner, its bottom clears whatever it would otherwise reach across --
+/// the middle column (`hud::CENTRE_TOP` over the belt), the gauges' panel,
+/// the thumbs on the right, the keyboard -- and if, moved that far, it
+/// would leave the glass or meet the phone's gauges in the top-left, it
+/// is grown less until it fits. While a line is being typed the thumbs
+/// are not drawn (`frame::interface`), so they are not in its way.
+///
+/// **One function for the drawing and both hit-tests**, for
+/// [`keyboard_lift`]'s reason: what draws and what is pressed must be
+/// inverses, and the way to keep two of those in step is to have one
+/// number -- here, one pair.
+pub fn placement(aspect: f32, scale: f32, touch: bool, typing: bool) -> (f32, (f32, f32)) {
+    const GAP: f32 = 0.02;
+    let belt = crate::ui::hud::belt_growth(aspect, scale, touch);
+    let centre_half = crate::ui::hotbar::RIGHT * belt;
+    let centre_top = -1.0 + (crate::ui::hud::CENTRE_TOP + 1.0) * belt;
+    let gauges = crate::ui::hud::gauges_on_glass(aspect, scale, touch);
+    let thumbs = if touch && !typing { crate::ui::hud::thumbs_on_glass(aspect, scale) } else { Vec::new() };
+    let meet = |a: widgets::Rect, b: &widgets::Rect| a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    let at = |grown: f32, (dx, dy): (f32, f32)| {
+        widgets::Rect::new(
+            -aspect + dx,
+            -1.0 + (authored_bottom(touch) + 1.0) * grown + dy,
+            -aspect + dx + EXTENT.0 * grown,
+            -1.0 + EXTENT.1 * grown + dy,
+        )
+    };
+    let settle = |grown: f32| {
+        let mut shift = (0.0f32, keyboard_lift(touch, typing, grown));
+        for _ in 0..4 {
+            for thumb in thumbs.iter().filter(|t| t.centre_x() < 0.0) {
+                if meet(at(grown, shift), thumb) {
+                    shift.0 = shift.0.max(thumb.x1 + GAP + aspect);
+                }
+            }
+            let r = at(grown, shift);
+            let mut floor = f32::MIN;
+            if r.x1 > -centre_half - GAP {
+                floor = floor.max(centre_top + GAP);
+            }
+            // A desktop's gauges stand in the bottom-right corner; a phone's
+            // hang from the top-left and are a ceiling, below.
+            if let Some(g) = gauges.filter(|g| !touch && r.x1 > g.x0 - GAP) {
+                floor = floor.max(g.y1 + GAP);
+            }
+            for thumb in thumbs.iter().filter(|t| t.centre_x() >= 0.0 && r.x1 > t.x0 - GAP) {
+                floor = floor.max(thumb.y1 + GAP);
+            }
+            shift.1 += (floor - r.y0).max(0.0);
+        }
+        shift
+    };
+    let mut grown = widgets::Layout::for_screen(aspect, scale).with_touch(touch).fit_from_corner(EXTENT);
+    for _ in 0..30 {
+        let shift = settle(grown);
+        let r = at(grown, shift);
+        let mut ceiling = 1.0 - GAP;
+        if let Some(g) = gauges.filter(|g| touch && g.x0 < r.x1) {
+            ceiling = ceiling.min(g.y0 - GAP);
+        }
+        if r.y1 <= ceiling && r.x1 <= aspect - GAP {
+            return (grown, shift);
+        }
+        grown *= 0.94;
+    }
+    (grown, settle(grown))
+}
+
 /// The lowest point the widget draws, before it is grown.
 ///
 /// **Not the box: the buttons.** They are floored to a finger and
@@ -232,9 +311,11 @@ const INPUT_DROP: f32 = 0.010;
 /// tall enough for the open log's twelve lines plus the box under them.
 pub const EXTENT: (f32, f32) = (1.62, 0.90);
 
-const PLATE_OPEN: [f32; 4] = [0.02, 0.03, 0.05, 0.86];
-const INPUT_PLATE: [f32; 4] = [0.04, 0.05, 0.08, 0.92];
-const INPUT_EDGE: [f32; 4] = [0.45, 0.50, 0.60, 1.0];
+// The panel's charcoal and the control's 3:1 edge (`Theme::CHARCOAL`):
+// the chat was the menu's old blue-black, a cold box on a warm screen.
+const PLATE_OPEN: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.86];
+const INPUT_PLATE: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.92];
+const INPUT_EDGE: [f32; 4] = [0.1714, 0.1470, 0.1221, 1.0];
 /// Anything the server says in its own name.
 fn system() -> [f32; 4] {
     crate::ui::style::ink(crate::ui::style::Ink::System)
@@ -271,7 +352,7 @@ const MINE: [f32; 4] = [0.96, 0.86, 0.58, 1.0];
 /// Quieter than any of the kinds of line: it is punctuation, and a
 /// timestamp that competes with the sentence beside it is a timestamp
 /// that has to be read past twelve times a screen.
-const QUIET: [f32; 4] = [0.48, 0.53, 0.60, 1.0];
+const QUIET: [f32; 4] = [0.5520, 0.5029, 0.4233, 1.0];
 
 /// What kind of line this is.
 ///
@@ -320,7 +401,7 @@ impl Kind {
 /// Dim, and behind the letters rather than over them: the box is a dark
 /// plate over the world already, and anything brighter here would be the
 /// loudest thing on the screen while somebody is typing into it.
-const SELECTION: [f32; 4] = [0.30, 0.40, 0.55, 0.85];
+const SELECTION: [f32; 4] = [0.8070, 0.3663, 0.0423, 0.35];
 
 /// One edit of the line being typed.
 ///
@@ -1496,7 +1577,7 @@ pub enum Tap {
 /// The pair is deliberately not the same colour: they sit side by side,
 /// they are one glyph each, and a player about to send a message should
 /// not have to read a `>` against an `X` to find out which is which.
-const SEND_EDGE: [f32; 4] = [0.55, 0.85, 0.60, 1.0];
+const SEND_EDGE: [f32; 4] = crate::ui::widgets::ACCENT;
 
 /// Where the line being typed goes, and where the two buttons go.
 ///
@@ -1540,7 +1621,7 @@ pub fn input_row(aspect: f32, touch: bool) -> (Rect, Option<(Rect, Rect)>) {
 
 /// The groove the open log's scroll bar runs in, and the bar itself.
 const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
-const THUMB: [f32; 4] = [0.62, 0.67, 0.76, 0.85];
+const THUMB: [f32; 4] = [0.5520, 0.5029, 0.4233, 0.85];
 
 /// Where the open log is drawn, and the controls that move it.
 pub struct LogFrame {

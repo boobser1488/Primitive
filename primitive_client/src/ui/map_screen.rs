@@ -101,8 +101,8 @@ const ZOOM_STEP: f32 = 1.5;
 /// and it is the one with the weakest processor.
 const MAX_CELLS: f32 = 40_000.0;
 
-const UNSEEN: [f32; 4] = [0.07, 0.065, 0.06, 1.0];
-const FRAME: [f32; 4] = [0.30, 0.27, 0.22, 1.0];
+const UNSEEN: [f32; 4] = [0.0080, 0.0075, 0.0065, 1.0];
+const FRAME: [f32; 4] = [0.1714, 0.1470, 0.1221, 1.0];
 const PLAYER: [f32; 4] = [1.0, 0.86, 0.30, 1.0];
 const BAG: [f32; 4] = [0.90, 0.22, 0.16, 1.0];
 const SPAWN: [f32; 4] = [0.96, 0.96, 0.96, 1.0];
@@ -637,8 +637,9 @@ pub fn paint(
 }
 
 /// The legend along the bottom of the journal: five marks and their
-/// names, left to right from `left`.
-pub fn legend(p: &mut Painter, left: f32, middle: f32, language: Language) {
+/// names, left to right from `left`. Answers where the last name ends,
+/// so the help line beside it can keep clear of it.
+pub fn legend(p: &mut Painter, left: f32, middle: f32, language: Language) -> f32 {
     let scale = widgets::size::note();
     let mut x = left;
     let mut entry = |p: &mut Painter, draw: &dyn Fn(&mut Painter, (f32, f32)), text: &str| {
@@ -652,6 +653,8 @@ pub fn legend(p: &mut Painter, left: f32, middle: f32, language: Language) {
     entry(p, &|p, at| marker(p, at, 0.016, SPAWN), language.text(Msg::MapSpawn));
     entry(p, &|p, at| cairn(p, at, 0.024), language.text(Msg::MapCairn));
     entry(p, &|p, at| blaze(p, at, 0.017), language.text(Msg::MapBlaze));
+    // `x` has run one entry's gap past the last name.
+    x - 0.07 + 0.045
 }
 
 #[cfg(test)]

@@ -250,21 +250,14 @@ pub fn touch_to_event(
         // is, because a finger lands in the grown picture
         // and the rectangles are authored in the small one.
         if chat.is_typing() && matches!(gesture, platform::touch::Gesture::Tapped(_)) {
-            let grown = widgets::Layout::for_screen(
-                graphics.aspect(),
-                graphics.ui_scale(),
-            )
-            .fit_from_corner(chat::EXTENT);
-            // The lift comes off first, because it went on
-            // last: the widget was grown and then pushed up
-            // the glass, so a finger has to come down the
-            // glass and then be shrunk. Doing it the other
-            // way round misses by the lift times the scale,
-            // which on a phone is most of a button.
-            let lifted = (
-                at.0,
-                at.1 - chat::keyboard_lift(touch_controls, true, grown),
-            );
+            let (grown, shift) = chat::placement(graphics.aspect(), graphics.ui_scale(), touch_controls, true);
+            // The shift comes off first, because it went on
+            // last: the widget was grown and then moved on
+            // the glass, so a finger has to be moved back and
+            // then be shrunk. Doing it the other way round
+            // misses by the shift times the scale, which on a
+            // phone is most of a button.
+            let lifted = (at.0 - shift.0, at.1 - shift.1);
             let authored = widgets::unscale_about(
                 lifted,
                 widgets::anchor::BOTTOM_LEFT(graphics.aspect()),
@@ -417,7 +410,7 @@ pub fn touch_to_event(
             let authored = widgets::unscale_about(
                 point,
                 widgets::anchor::BOTTOM(graphics.aspect()),
-                graphics.ui_scale(),
+                crate::ui::hud::belt_growth(graphics.aspect(), graphics.ui_scale(), true),
             );
             // The same count the bar is drawn with, from
             // the same constant, so the hit-test cannot be
@@ -1477,19 +1470,8 @@ pub fn on_mouse_button(
     if chat.is_typing() {
         if button == MouseButton::Left && pressed {
             if let Some(at) = last_cursor {
-                let grown = widgets::Layout::for_screen(
-                    graphics.aspect(),
-                    graphics.ui_scale(),
-                )
-                .fit_from_corner(chat::EXTENT);
-                let lifted = (
-                    at.0,
-                    at.1 - chat::keyboard_lift(
-                        touch_controls,
-                        true,
-                        grown,
-                    ),
-                );
+                let (grown, shift) = chat::placement(graphics.aspect(), graphics.ui_scale(), touch_controls, true);
+                let lifted = (at.0 - shift.0, at.1 - shift.1);
                 let authored = widgets::unscale_about(
                     lifted,
                     widgets::anchor::BOTTOM_LEFT(graphics.aspect()),

@@ -596,6 +596,15 @@ pub struct Panel {
     columns: usize,
 }
 
+/// How tall CANCEL is: seven tenths of a job row where a mouse presses
+/// it, and never under a finger where a thumb does. It was the row's
+/// seven tenths on a phone too, which grown came to 0.105 against the
+/// 0.15 a finger needs -- the one button in the game the sweep found
+/// under a fingertip (`ui::overflow_tests`).
+fn close_height() -> f32 {
+    widgets::tappable(ROW_HEIGHT * 0.7)
+}
+
 impl Panel {
     pub fn for_game(game: Game) -> Panel {
         // ---- how tall this panel is ----
@@ -627,7 +636,7 @@ impl Panel {
         // line beneath.
         let run = BAR_HEIGHT + PIP_DROP + PIP_HEIGHT;
         let heading = PAD + widgets::cell_height(title_scale()) + ROWS_UNDER_TITLE;
-        let footing = PAD + ROW_HEIGHT * 0.7 + 0.03 + widgets::cell_height(note_scale()) + BAND_BREATH;
+        let footing = PAD + close_height() + 0.03 + widgets::cell_height(note_scale()) + BAND_BREATH;
         let height = (heading + list.max(run) + footing).min(PANEL_HALF_HEIGHT * 2.0);
 
         let frame = Rect::centred(0.0, 0.0, PANEL_HALF_WIDTH * 2.0, height);
@@ -644,7 +653,7 @@ impl Panel {
             frame.x1 - PAD - CLOSE_WIDTH,
             frame.y0 + PAD,
             frame.x1 - PAD,
-            frame.y0 + PAD + ROW_HEIGHT * 0.7,
+            frame.y0 + PAD + close_height(),
         );
         // **Above the button and not beside it.** The line is centred on the
         // panel and the button sits in the right-hand corner, so a line long

@@ -38,7 +38,7 @@ fn small_text_is_readable_against_everything_it_is_drawn_on() {
     const INK_SURFACES: [&str; 5] = ["panel", "well", "button", "row", "tray"];
     const ACCENT_SURFACES: [&str; 4] = ["panel", "well", "row", "tray"];
 
-    for (name, theme) in [("stone", Theme::STONE), ("dark", Theme::DARK)] {
+    for (name, theme) in [("charcoal", Theme::CHARCOAL.styled())] {
         for (ink_name, ink, floor, surfaces) in [
             ("ink", theme.ink, BODY, &INK_SURFACES[..]),
             ("ink_dim", theme.ink_dim, QUIET, &INK_SURFACES[..]),
@@ -86,7 +86,7 @@ fn small_text_is_readable_against_everything_it_is_drawn_on() {
 /// important line on its screen, not a footnote.
 #[test]
 fn a_warning_and_an_all_clear_read_on_every_surface_they_are_printed_on() {
-    for (name, theme) in [("stone", Theme::STONE), ("dark", Theme::DARK)] {
+    for (name, theme) in [("charcoal", Theme::CHARCOAL.styled())] {
         for (what, ink) in [("ink::danger()", ink::danger()), ("ink::good()", ink::good())] {
             for (on_name, on) in [
                 ("panel", theme.panel),
@@ -118,7 +118,7 @@ fn a_scrollbar_appears_only_for_a_list_longer_than_its_window_and_stays_on_its_t
     let mut fits = Painter::onto_themed(
         crate::engine::texture::FontAtlas::for_test(),
         Vec::new(),
-        Theme::DARK,
+        Theme::CHARCOAL,
     );
     fits.scrollbar(track, 0, 11, 11);
     assert!(fits.vertices.is_empty(), "a list that fits grew a scrollbar");
@@ -127,7 +127,7 @@ fn a_scrollbar_appears_only_for_a_list_longer_than_its_window_and_stays_on_its_t
         let mut p = Painter::onto_themed(
             crate::engine::texture::FontAtlas::for_test(),
             Vec::new(),
-            Theme::DARK,
+            Theme::CHARCOAL,
         );
         p.scrollbar(track, first, 11, 22);
         let low = p.vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
@@ -907,36 +907,38 @@ fn drawn_bounds(vertices: &[HotbarVertex]) -> (f32, f32, f32, f32) {
     )
 }
 
+/// One surface of the painter, named, for the test under it.
+type Surface<'a> = (&'a str, &'a dyn Fn(&mut Painter));
+
 #[test]
-fn the_skin_covers_its_rectangle_and_nothing_outside_it() {
-    // Rule 7 of this file, for the pictures: a widget that drew a
-    // texel past its own rectangle would be a widget whose hit test
-    // is a rectangle smaller than the thing a player can see, and
-    // the panel beside it would be overlapped by a frame nobody
-    // asked for. Every shape, at a size that makes the frame small
-    // against the field and at one that makes it larger than half
-    // the widget -- which is where the corners have to be squeezed.
-    for rect in [
-        Rect::new(-0.62, -0.38, 0.71, 0.44),
-        Rect::new(-0.04, -0.011, 0.04, 0.011),
-    ] {
-        for piece in Piece::ALL {
-            let mut p = with_skin(A_SKIN, Painter::default);
-            assert!(p.nine(rect, piece, Theme::STONE.panel, Some(FIELD_TILE)));
+fn every_surface_is_drawn_inside_its_own_rectangle() {
+    // Rule 7 of this file: a widget that drew a hairline past its own
+    // rectangle would be a widget whose hit test is smaller than the thing
+    // a player can see, and the neighbour beside it would be overlapped by
+    // an edge nobody asked for. Every surface, at a size that makes the
+    // hairline small against the face and at one where it is a quarter of
+    // it -- which is where it has to be squeezed.
+    for rect in [Rect::new(-0.62, -0.38, 0.71, 0.44), Rect::new(-0.04, -0.011, 0.04, 0.011)] {
+        let draws: [Surface; 8] = [
+            ("slab", &|p| p.slab(rect, WELL)),
+            ("well", &|p| p.well(rect, WELL)),
+            ("cell", &|p| p.cell(rect, WELL)),
+            ("track", &|p| p.track(rect, WELL)),
+            ("board", &|p| p.board(rect, Press::Idle, true)),
+            ("held board", &|p| p.board(rect, Press::Held, true)),
+            ("dead board", &|p| p.board(rect, Press::Idle, false)),
+            ("ring", &|p| p.cell_ring(rect, WELL)),
+        ];
+        for (name, draw) in draws {
+            let mut p = Painter::default();
+            draw(&mut p);
             let vertices = p.into_vertices();
-            assert!(!vertices.is_empty(), "{piece:?} drew nothing");
+            assert!(!vertices.is_empty(), "{name} drew nothing");
             let (x0, y0, x1, y1) = drawn_bounds(&vertices);
-            for (drawn, asked, side) in [
-                (x0, rect.x0, "left"),
-                (y0, rect.y0, "bottom"),
-                (x1, rect.x1, "right"),
-                (y1, rect.y1, "top"),
-            ] {
-                assert!(
-                    (drawn - asked).abs() < 1e-5,
-                    "{piece:?} drew its {side} edge at {drawn}, not at {asked}",
-                );
-            }
+            assert!(
+                x0 >= rect.x0 - 1e-5 && y0 >= rect.y0 - 1e-5 && x1 <= rect.x1 + 1e-5 && y1 <= rect.y1 + 1e-5,
+                "{name} drew outside its rectangle: ({x0}, {y0})..({x1}, {y1}) against {rect:?}",
+            );
         }
     }
 }
@@ -970,47 +972,26 @@ fn a_button_is_drawn_on_the_same_rectangle_with_the_skin_and_without_it() {
 }
 
 #[test]
-fn a_cell_is_one_quad_and_it_is_the_cell() {
-    // The pack draws forty of these a frame and the belt ten more,
-    // so "one quad" is a cost as well as a look: it was five before
-    // (a fill and four bevel edges) and the picture carries all
-    // five. If this ever goes back up, the pack's vertex count goes
-    // up with it.
+fn a_flat_cell_is_a_fill_and_four_hairlines_inside_its_own_rectangle() {
+    // No pictures: a slot is its recess and an edge a hairline wide, all
+    // of it inside the rectangle the pack hit-tests -- five quads, the
+    // price the picture once saved, paid back for a slot that reads at a
+    // glance.
     let cell = Rect::new(-0.05, -0.05, 0.05, 0.05);
-    let mut p = with_skin(A_SKIN, Painter::default);
+    let mut p = with_skin(A_SKIN, || Painter::onto_themed(crate::engine::texture::FontAtlas::for_test(), Vec::new(), Theme::CHARCOAL));
     p.cell(cell, WELL);
     let vertices = p.into_vertices();
-    assert_eq!(vertices.len(), 6, "a cell is one quad");
+    assert_eq!(vertices.len(), 30, "a flat cell is a fill and four hairlines");
     let (x0, y0, x1, y1) = drawn_bounds(&vertices);
     assert!((x0 - cell.x0).abs() < 1e-5 && (y0 - cell.y0).abs() < 1e-5);
     assert!((x1 - cell.x1).abs() < 1e-5 && (y1 - cell.y1).abs() < 1e-5);
 }
 
 #[test]
-fn a_tiled_field_ends_exactly_where_it_was_asked_to() {
-    // A tile that rounded up to a whole one would hang a texel or
-    // two past the panel -- see `spans`. Run over a span that is
-    // not a whole number of tiles, which is every real panel.
-    let runs = spans(-0.5, 0.42, 0.25, 0.75, Some(0.1));
-    assert!(runs.len() > 1, "a span nine tiles long came back whole");
-    assert!((runs[0].0 + 0.5).abs() < 1e-6, "the first tile does not start at the edge");
-    let last = *runs.last().expect("a tile");
-    assert!((last.1 - 0.42).abs() < 1e-6, "the last tile runs past the edge");
-    let share = (last.1 - last.0) / 0.1;
-    assert!(
-        (last.3 - (0.25 + share * 0.5)).abs() < 1e-6,
-        "the last tile is short and its picture is not",
-    );
-    for pair in runs.windows(2) {
-        assert!((pair[0].1 - pair[1].0).abs() < 1e-6, "a seam between two tiles");
-    }
-}
-
-#[test]
 fn every_piece_of_the_skin_is_the_picture_the_atlas_loads_for_it() {
     // The lookup is arithmetic -- base plus piece number -- so the
     // two lists are one list written twice. A picture moved in
-    // either draws a button where a slot belongs, at run time, on a
+    // either draws a heart where a tab's mark belongs, at run time, on a
     // graphics card, with nothing anywhere to say so.
     use crate::engine::texture::{EXTRA_TEXTURES, EXTRA_STRETCHED_LEATHER, EXTRA_UI_SKIN, UI_SKIN_PIECES};
     assert_eq!(UI_SKIN_PIECES, Piece::ALL.len(), "the run is not as long as the skin");
@@ -1025,117 +1006,21 @@ fn every_piece_of_the_skin_is_the_picture_the_atlas_loads_for_it() {
         assert_eq!(Skin::NONE.layer(piece), None);
     }
     // ...and the run really is at the end of the list, which is what
-    // `EXTRA_STRETCHED_LEATHER` is now derived from.
+    // `EXTRA_STRETCHED_LEATHER` is derived from.
     assert_eq!(EXTRA_TEXTURES[EXTRA_STRETCHED_LEATHER], "hide/stretched_leather.png");
     assert_eq!(EXTRA_UI_SKIN + UI_SKIN_PIECES, EXTRA_TEXTURES.len());
 }
 
 #[test]
-fn the_skin_shades_a_surface_without_moving_the_colour_under_it() {
-    // Every contrast in this file is measured against `Theme`'s own
-    // numbers -- `small_text_is_readable_against_everything_it_is_drawn_on`
-    // and its neighbours. Those measurements are truthful only while
-    // the middle of a surface's picture leaves the theme's colour
-    // where it is: a field drawn a third dark would make a panel a
-    // third darker than every number in this file says it is, and
-    // every one of those tests would be passing about a screen that
-    // no longer exists.
-    //
-    // The states are deliberately not in this list. A hovered board
-    // is *meant* to be lighter than its theme colour and a pressed
-    // one darker -- that difference is the whole of what they say.
-    let linear = |byte: u8| {
-        let c = byte as f32 / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    for piece in [Piece::Panel, Piece::Tray, Piece::Well, Piece::Track, Piece::Slot, Piece::Button] {
-        let bytes = crate::embedded::texture(piece.file()).expect("a skin picture");
-        let picture = image::load_from_memory(bytes).expect("a png").to_rgba8();
-        let middle = picture.get_pixel(picture.width() / 2, picture.height() / 2).0;
-        let multiplier = linear(middle[0]) * SKIN_GAIN;
-        assert!(
-            (multiplier - 1.0).abs() < 0.15,
-            "the middle of {} multiplies its surface by {multiplier:.2}",
-            piece.file(),
-        );
-        assert_eq!(middle[3], 255, "{} is a surface and has to be opaque", piece.file());
-    }
-}
-
-/// **A tiled surface has no blotch in it for the eye to see repeat,
-/// and it is still a surface rather than a flat fill.**
-///
-/// The player's words were "пятна повторяющиеся": the panel's field
-/// had a darker pore in it, and a field tiled a dozen times across the
-/// pack drew the pore a dozen times in a grid. A repeat is seen through
-/// a *feature*, so what is measured is the biggest feature -- the mean
-/// of the worst four-by-four patch against the mean of the whole field.
-/// The pore made that 12% on the panel; grain makes it about 1%. The
-/// other half keeps the fix from being "draw nothing": the grain has to
-/// be there, texel to texel, or the hide is a sheet of plastic.
-#[test]
-fn a_surfaces_grain_has_no_blotch_to_repeat_and_is_not_a_flat_fill() {
-    let linear = |byte: u8| {
-        let c = byte as f32 / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    for piece in [Piece::Panel, Piece::Tray, Piece::Well, Piece::Track] {
-        let bytes = crate::embedded::texture(piece.file()).expect("a skin picture");
-        let picture = image::load_from_memory(bytes).expect("a png").to_rgba8();
-        let border = piece.border_texels() as u32;
-        let side = picture.width() - 2 * border;
-        let at = |x: u32, y: u32| linear(picture.get_pixel(border + x, border + y).0[0]) * SKIN_GAIN;
-        let count = (side * side) as f32;
-        let mean = (0..side).flat_map(|y| (0..side).map(move |x| (x, y))).map(|(x, y)| at(x, y)).sum::<f32>() / count;
-        let spread = ((0..side)
-            .flat_map(|y| (0..side).map(move |x| (x, y)))
-            .map(|(x, y)| (at(x, y) - mean).powi(2))
-            .sum::<f32>()
-            / count)
-            .sqrt()
-            / mean;
-        let mut blotch = 0.0f32;
-        for y in 0..side - 3 {
-            for x in 0..side - 3 {
-                let patch = (0..4).flat_map(|j| (0..4).map(move |i| (x + i, y + j))).map(|(x, y)| at(x, y)).sum::<f32>() / 16.0;
-                blotch = blotch.max((patch - mean).abs() / mean);
-            }
-        }
-        assert!(
-            blotch < 0.02,
-            "{} has a patch {:.1}% off its own field: a blotch every tile",
-            piece.file(),
-            blotch * 100.0,
-        );
-        assert!(
-            spread > 0.01,
-            "{} varies by {:.2}% texel to texel: a flat fill, not a surface",
-            piece.file(),
-            spread * 100.0,
-        );
-    }
-}
-
-#[test]
-fn a_whole_screen_of_skin_stays_inside_one_upload() {
-    // Tiling a panel's field costs quads, and a number written down
-    // in a doc comment is a number that stops being true. The pack
-    // is the biggest panel the game draws; this is what it comes to
-    // with a full grid of cells on it, and it is here so that a
-    // change which makes it ten times that is a red test rather
-    // than a stutter somebody notices six months later.
-    let mut p = with_skin(A_SKIN, Painter::default);
+fn a_whole_pack_of_flat_surfaces_stays_cheap() {
+    // A cell is five quads now (a fill and four hairlines) where the
+    // picture was one, and a number written down in a doc comment is a
+    // number that stops being true. The pack is the biggest panel the
+    // game draws; this is what it comes to with a full grid of cells on
+    // it, so a change that makes it ten times that is a red test rather
+    // than a stutter on a phone somebody notices six months later.
+    let mut p = Painter::default();
     p.deep_panel(Rect::new(-1.0, -0.72, 1.0, 0.72));
-    // ...and a tray as big as the pack's, which is tiled too now
-    // (see `Painter::well`) and was one stretched picture before.
     p.well(Rect::new(-0.95, -0.65, 0.55, 0.05), TRAY);
     for row in 0..4 {
         for column in 0..10 {
@@ -1146,7 +1031,7 @@ fn a_whole_screen_of_skin_stays_inside_one_upload() {
     let quads = p.into_vertices().len() / 6;
     assert!(
         quads < 400,
-        "a panel and forty cells came to {quads} quads; the field is tiling too finely",
+        "a panel and forty cells came to {quads} quads",
     );
 }
 

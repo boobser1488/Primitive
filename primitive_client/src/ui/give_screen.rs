@@ -617,8 +617,11 @@ fn read_reply(text: &str) -> Status {
 fn accent() -> [f32; 4] {
     crate::ui::widgets::ink::accent()
 }
-const WELL: [f32; 4] = [0.08, 0.075, 0.07, 0.96];
-const HOVER: [f32; 4] = [0.16, 0.15, 0.14, 1.0];
+// Charcoal (`Theme::CHARCOAL`): these were linear 0.08 -- a mid grey
+// once the surface turns it back into sRGB -- so the book's panes were
+// two pale grey slabs with pale writing on them.
+const WELL: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.96];
+const HOVER: [f32; 4] = [0.0382, 0.0331, 0.0284, 1.0];
 
 #[cfg(test)]
 #[path = "give_screen_tests.rs"]

@@ -155,7 +155,7 @@ fn a_recipe_a_player_cannot_make_is_still_read_out_in_full() {
         let mut p = Painter::onto_themed(
             crate::engine::texture::FontAtlas::for_test(),
             Vec::new(),
-            widgets::Theme::DARK,
+            widgets::Theme::CHARCOAL,
         );
         book.paint(
             &mut p,

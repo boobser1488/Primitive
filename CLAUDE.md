@@ -173,6 +173,10 @@ PRIMITIVE_GRAIN=<blocks>                how tall the landforms' fine relief
                                         stands; 0 draws the ground as it was
                                         before it had any, which is the
                                         "before" of a before-and-after
+PRIMITIVE_MENU=<screen>                 open the menu on worlds, new_world,
+                                        servers, settings or credits
+PRIMITIVE_PACK=<page>                   open the pack on body, pack, rucksack
+                                        or learn two seconds into the world
 PRIMITIVE_IME_TYPE=<text>               type <text> into a new world's name,
                                         the way an input method commits it,
                                         and create the world

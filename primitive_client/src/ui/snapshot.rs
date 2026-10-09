@@ -1251,19 +1251,17 @@ fn write_grown(path: &str, vertices: &[HotbarVertex], font: FontAtlas, scale: f3
 /// of a different program.
 fn belt_stand_in(font: FontAtlas, selected: usize) -> Vec<HotbarVertex> {
     use crate::ui::hotbar::{BOTTOM, GAP, MAX_SLOTS, PAD, SELECTED_RING, SLOT, TOP};
-    use crate::ui::widgets::{Painter, Piece, Rect, FIELD_TILE};
+    use crate::ui::widgets::{Painter, Rect};
     let mut p = Painter::onto(font, Vec::new());
     let total = (SLOT + GAP) * MAX_SLOTS as f32 - GAP;
     let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    if !p.nine(board, Piece::Panel, crate::ui::hotbar::backdrop(), Some(FIELD_TILE)) {
-        p.quad(board, crate::ui::hotbar::backdrop());
-    }
+    p.slab(board, crate::ui::hotbar::backdrop());
     for slot in 0..MAX_SLOTS {
         let centre = crate::ui::hotbar::slot_centre(slot, MAX_SLOTS);
         let cell = Rect::new(centre - SLOT / 2.0, BOTTOM, centre + SLOT / 2.0, BOTTOM + SLOT);
         p.cell(cell, p.theme().well);
         if slot == selected {
-            let _ = p.cell_mark(cell, Piece::SlotSelected, SELECTED_RING);
+            p.cell_ring(cell, SELECTED_RING);
         }
     }
     p.into_vertices()
@@ -2590,18 +2588,20 @@ fn the_snapshot_paints_what_the_real_pipeline_paints() {
     crate::ui::widgets::use_skin(BASE);
 
     // Every kind of surface the interface is made of, and one of each at
-    // a size big enough that a wrong gamma cannot hide in a lip.
-    let mut p = Painter::onto(FontAtlas::for_test(), Vec::new());
+    // a size big enough that a wrong gamma cannot hide in an edge.
+    let theme = Theme::CHARCOAL;
+    let mut p = Painter::onto_themed(FontAtlas::for_test(), Vec::new(), theme);
     p.panel(Rect::new(-1.1, -0.5, 0.0, 0.7));
-    p.well(Rect::new(-1.0, -0.3, -0.3, 0.2), Theme::STONE.well);
-    p.well(Rect::new(-1.0, 0.25, -0.3, 0.6), Theme::STONE.tray);
-    p.cell(Rect::new(-0.25, 0.0, -0.05, 0.2), Theme::STONE.well);
-    p.quad(Rect::new(0.1, -0.5, 0.6, 0.0), Theme::STONE.accent);
+    p.well(Rect::new(-1.0, -0.3, -0.3, 0.2), theme.well);
+    p.well(Rect::new(-1.0, 0.25, -0.3, 0.6), theme.tray);
+    p.cell(Rect::new(-0.25, 0.0, -0.05, 0.2), theme.well);
+    p.quad(Rect::new(0.1, -0.5, 0.6, 0.0), theme.accent);
     // ...including one that is see-through, because the blend is half
     // the question: the card mixes in linear light and this harness had
     // better do the same.
-    p.quad(Rect::new(0.2, 0.1, 1.1, 0.6), Theme::DARK.panel);
-    let drew = p.nine(Rect::new(0.65, -0.45, 1.05, -0.05), Piece::Button, Theme::DARK.button, None);
+    p.quad(Rect::new(0.2, 0.1, 1.1, 0.6), theme.panel);
+    // ...and one of the marks, which are the pictures left.
+    let drew = p.mark(Rect::new(0.65, -0.45, 1.05, -0.05), Piece::Heart);
     assert!(drew, "the skin was not on, so this checked nothing");
     let vertices = p.into_vertices();
 
@@ -3213,7 +3213,7 @@ fn thermometer_snapshot() {
     // The gauge panel's own dark under all of it, so the glass is seen on
     // what it is seen on.
     let mut ground = Painter::onto(font, Vec::new());
-    ground.quad(Rect::new(-aspect, -1.0, aspect, 1.0), Theme::DARK.well);
+    ground.quad(Rect::new(-aspect, -1.0, aspect, 1.0), Theme::CHARCOAL.well);
     let mut v = ground.into_vertices();
     v.extend(all);
     write(&format!("{out}/thermometer.png"), &v, font);
@@ -3648,84 +3648,16 @@ fn every_language_snapshot() {
     println!("wrote the screens to {out}");
 }
 
-/// The three candidate styles side by side: each one's main menu, new
-/// world form, pack and belt, in Russian, on one sheet a variant.
-///
-/// The skins are drawn first, into folders of their own, by the same
-/// tool that draws the game's (`UI_SKIN_VARIANT`, `UI_SKIN_OUT` --
-/// `tools/draw_ui_skin.py`); this pictures each one through the real
-/// screens with its material in the sheet, so a sheet differs from the
-/// next in exactly the skin and the material. See `ui::style`, "Three
-/// variants", for what was chosen and why.
-///
-/// ```text
-/// UI_VARIANT_SKINS=<dir holding skin_hide, skin_wood, skin_stone> \
-///   UI_SNAPSHOT_DIR=<out> cargo test -p primitive_client --lib \
-///   ui_variants_snapshot -- --ignored --nocapture
-/// ```
-#[test]
-#[ignore = "a tool: writes the style comparison sheets for a person to look at"]
-fn ui_variants_snapshot() {
-    use crate::ui::preview::{self, Shot};
-    use crate::ui::style::{with_style, Material, Materials, Style, DEFAULT_SHEET};
-    let skins = std::path::PathBuf::from(std::env::var("UI_VARIANT_SKINS").expect("UI_VARIANT_SKINS"));
-    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| "ui_variants".to_string());
-    std::fs::create_dir_all(&out).expect("the output folder");
-    let variants = [
-        (
-            "hide",
-            "Вариант 1 - выделанная кожа и пергамент со швами",
-            Materials { menu: Material::Paper, world: Material::Leather, reading: Material::Paper, bag: Material::Leather, system: Material::Paper },
-        ),
-        (
-            "wood",
-            "Вариант 2 - тёмное резное дерево с костяными вставками",
-            Materials { menu: Material::Wood, world: Material::Wood, reading: Material::Paper, bag: Material::Wood, system: Material::Wood },
-        ),
-        (
-            "stone",
-            "Вариант 3 - тёсаный камень в рельефе, кнопки из обожжённой глины",
-            Materials { menu: Material::Clay, world: Material::Clay, reading: Material::Paper, bag: Material::Clay, system: Material::Clay },
-        ),
-    ];
-    let (w, h) = (1280u32, 720u32);
-    let band = 64u32;
-    crate::ui::widgets::use_skin(snapshot_skin());
-    for (index, (key, caption, materials)) in variants.into_iter().enumerate() {
-        let mut sheet = Style::parse(DEFAULT_SHEET).expect("the sheet");
-        sheet.material = materials;
-        let mut picture = image::RgbaImage::from_pixel(w * 2, h * 2 + band, image::Rgba([24, 20, 17, 255]));
-        let mut put = |canvas: &preview::Canvas, x: u32, y: u32| {
-            for (at, pixel) in canvas.pixels.iter().enumerate() {
-                let (px, py) = (at as u32 % canvas.width, at as u32 / canvas.width);
-                picture.put_pixel(x + px, y + py, image::Rgba([to_srgb(pixel[0]), to_srgb(pixel[1]), to_srgb(pixel[2]), 255]));
-            }
-        };
-        preview::with_skin_dir(skins.join(format!("skin_{key}")), || {
-            with_style(sheet, || {
-                for (at, shot) in [Shot::Main, Shot::NewWorld, Shot::Inventory, Shot::Hud].into_iter().enumerate() {
-                    let built = preview::build(shot, crate::ui::lang::Language::Russian, w, h, 1.0, false);
-                    let canvas = preview::paint(&built, w, h);
-                    put(&canvas, (at as u32 % 2) * w, band + (at as u32 / 2) * h);
-                }
-                // The caption, in the game's own letters.
-                let mut strip = preview::Canvas::flat(w * 2, band, [24, 20, 17]);
-                let aspect = (w * 2) as f32 / band as f32;
-                let mut p = crate::ui::widgets::Painter::onto(preview::font(), Vec::new());
-                p.text(caption, -aspect + 0.4, 0.55, 20.0, crate::ui::widgets::ink::accent());
-                strip.paint(&p.into_vertices(), preview::font());
-                put(&strip, 0, 0);
-            });
-        });
-        let path = format!("{out}/вариант_{}.png", index + 1);
-        picture.save(&path).expect("write the sheet");
-        println!("wrote {path}");
-    }
-}
+// The three-variant comparison tool (`ui_variants_snapshot`) that drew
+// hide, carved wood and stone-and-clay side by side is gone with the
+// materials it compared: a sheet can no longer name them (`ui::style`,
+// "Charcoal"), and `layout_sheet_snapshot` below is the before-and-after
+// of what replaced them.
 
-/// The five screens the layout pass was about -- the main menu, the new
-/// world form, the pack, the settings and the HUD -- on a desktop and on a
-/// phone held sideways, in Russian, as one picture a screen.
+/// Every screen in `preview::Shot::ALL` -- the menus, the pack and its
+/// pages, the book, the HUD, and the states play leaves them in -- on a
+/// desktop and on a phone held sideways, in Russian, as one picture a
+/// screen (`UI_SHOTS` narrows it to a few).
 ///
 /// **Before and after in one sheet, from two runs of this tool.** Run once
 /// on the build before a change with `UI_LAYOUT_PREFIX` naming the raw
@@ -3761,7 +3693,15 @@ fn layout_sheet_snapshot() {
             onto.put_pixel(px, y + py, image::Rgba([to_srgb(pixel[0]), to_srgb(pixel[1]), to_srgb(pixel[2]), 255]));
         }
     };
-    for shot in [Shot::Main, Shot::NewWorld, Shot::Inventory, Shot::Settings, Shot::Hud] {
+    // Every screen the editor knows, not the five the first layout pass
+    // was about: the redesign (`ui::style`, "Charcoal") is judged on all
+    // of them, and a screen left out of the sheet is a screen nobody
+    // looked at. `UI_SHOTS` narrows it while working on one.
+    let wanted = std::env::var("UI_SHOTS").ok();
+    for &shot in Shot::ALL {
+        if wanted.as_deref().is_some_and(|list| !list.split(',').any(|key| key.trim() == shot.key())) {
+            continue;
+        }
         // The main menu twice a window: beside a scene (the backdrop on,
         // the default) and with none (`MenuColumn::centred`).
         let scenes: &[bool] = if shot == Shot::Main { &[true, false] } else { &[true] };
@@ -3782,7 +3722,12 @@ fn layout_sheet_snapshot() {
         let Some((dir, old_prefix)) = &before else {
             continue;
         };
-        let old = image::open(dir.join(format!("{old_prefix}_{}.png", shot.key()))).expect("the before picture").to_rgba8();
+        // A screen new to the editor has no "before": its picture stands
+        // alone under its raw name.
+        let Ok(old) = image::open(dir.join(format!("{old_prefix}_{}.png", shot.key()))) else {
+            continue;
+        };
+        let old = old.to_rgba8();
         let tall = tall.max(old.height());
         // Before on the left, after on the right, a caption over each.
         let (band, wide) = (48u32, 1280 * 2 + 16);
@@ -3796,7 +3741,7 @@ fn layout_sheet_snapshot() {
         p.text("ПОСЛЕ", 0.5, 0.5, 16.0, crate::ui::widgets::ink::accent());
         strip.paint(&p.into_vertices(), preview::font());
         put(&mut sheet, &strip, 0);
-        let path = format!("{out}/после_раскладки_{}.png", shot.key());
+        let path = format!("{out}/до_после_{}.png", shot.key());
         sheet.save(&path).expect("write the sheet");
         println!("wrote {path}");
     }
