@@ -30,12 +30,13 @@
 //!    because the rule since the first texture pack is that what the
 //!    player put in the folder wins.
 //!
-//! A sound with neither is silent. [`SILENT`] lists the sounds that have
-//! no recording, each with the reason, so "no row" is a decision somebody
-//! wrote down rather than a row somebody forgot --
-//! `every_sound_is_either_recorded_or_says_why_not` holds the two lists to
-//! exactly `bank::all()`. There used to be a list of sounds that stayed
-//! recipes beside it; it is gone with the recipes.
+//! **Every sound but the music has a row**, and
+//! `every_sound_but_the_music_is_a_recording` holds the table to exactly
+//! `bank::all()`. There used to be two lists beside it -- the sounds that
+//! stayed recipes, then the sounds left silent with the reason -- and both
+//! are gone: the recipes with the synthesiser, the last silence (the
+//! hover, which only a mod can ask for) with a row of its own. The music
+//! is composed, not sampled, and is not a `Sfx` (see `music`).
 //!
 //! ## Why Vorbis, and why `lewton`
 //!
@@ -49,7 +50,7 @@
 //!   for one format.
 //! * **Ogg Vorbis through `lewton`** -- chosen. Pure Rust (nothing for the
 //!   NDK to compile), one small crate plus `ogg`, and the whole set is
-//!   3.95 MB at quality 0.3 mono (0.1 to 0.2 at 24 kHz for the beds, winds
+//!   4.6 MB at quality 0.3 mono (0.1 to 0.2 at 24 kHz for the beds, winds
 //!   and animals, 16 kHz for the horse), which on foley, rain and cries is not something anybody
 //!   can hear.
 //!
@@ -133,9 +134,17 @@ const DIG_GRASS: &[&str] = &["dig/grass_1.ogg", "dig/grass_2.ogg", "dig/grass_3.
 const DIG_GRAVEL: &[&str] = &["dig/gravel_1.ogg", "dig/gravel_2.ogg", "dig/gravel_3.ogg", "dig/gravel_4.ogg"];
 const DIG_LIQUID: &[&str] = &["dig/liquid_1.ogg", "dig/liquid_2.ogg", "dig/liquid_3.ogg"];
 const DIG_METAL: &[&str] = &["dig/metal_1.ogg", "dig/metal_2.ogg", "dig/metal_3.ogg", "dig/metal_4.ogg", "dig/metal_5.ogg"];
-const DIG_STONE: &[&str] = &["dig/stone_1.ogg", "dig/stone_2.ogg", "dig/stone_3.ogg", "dig/stone_4.ogg", "dig/stone_5.ogg"];
+const DIG_STONE: &[&str] = &["dig/stone_1.ogg", "dig/stone_2.ogg", "dig/stone_3.ogg", "dig/stone_4.ogg", "dig/stone_5.ogg", "dig/stone_6.ogg"];
+const DIG_DIRT: &[&str] = &["dig/dirt_1.ogg", "dig/dirt_2.ogg", "dig/dirt_3.ogg", "dig/dirt_4.ogg", "dig/dirt_5.ogg", "dig/dirt_6.ogg", "dig/dirt_7.ogg"];
+const DIG_CHOP: &[&str] = &["dig/chop_1.ogg", "dig/chop_2.ogg", "dig/chop_3.ogg", "dig/chop_4.ogg", "dig/chop_5.ogg", "dig/chop_6.ogg"];
+const DIG_SNOW: &[&str] = &["dig/snow_1.ogg", "dig/snow_2.ogg", "dig/snow_3.ogg", "dig/snow_4.ogg", "dig/snow_5.ogg"];
+const BREAK_SNOW: &[&str] = &["break/snow_1.ogg", "break/snow_2.ogg", "break/snow_3.ogg", "break/snow_4.ogg"];
+const DIG_SAND: &[&str] = &["dig/sand_1.ogg", "dig/sand_2.ogg", "dig/sand_3.ogg"];
+const WORLD_STREAM: &[&str] = &["world/stream_1.ogg", "world/stream_2.ogg", "world/stream_3.ogg", "world/stream_4.ogg"];
+const WORLD_SURF: &[&str] = &["world/surf_1.ogg", "world/surf_2.ogg", "world/surf_3.ogg", "world/surf_4.ogg"];
+const WORLD_UNDERWATER: &[&str] = &["world/underwater_1.ogg", "world/underwater_2.ogg", "world/underwater_3.ogg"];
 const DIG_WOOD: &[&str] = &["dig/wood_1.ogg", "dig/wood_2.ogg", "dig/wood_3.ogg", "dig/wood_4.ogg", "dig/wood_5.ogg"];
-const FIRE_IGNITE: &[&str] = &["fire/ignite_1.ogg"];
+const FIRE_IGNITE: &[&str] = &["fire/ignite_1.ogg", "fire/ignite_2.ogg", "fire/ignite_3.ogg", "fire/ignite_4.ogg"];
 const HAND_HIT: &[&str] = &["hand/hit_1.ogg", "hand/hit_2.ogg", "hand/hit_3.ogg", "hand/hit_4.ogg", "hand/hit_5.ogg"];
 const HAND_SWING: &[&str] = &["hand/swing_1.ogg", "hand/swing_2.ogg", "hand/swing_3.ogg", "hand/swing_4.ogg", "hand/swing_5.ogg"];
 const ITEM_CRAFT: &[&str] = &["item/craft_1.ogg", "item/craft_2.ogg", "item/craft_3.ogg", "item/craft_4.ogg"];
@@ -181,7 +190,8 @@ const UI_CLICK: &[&str] = &["ui/click_1.ogg", "ui/click_2.ogg", "ui/click_3.ogg"
 const UI_MESSAGE: &[&str] = &["ui/message_1.ogg", "ui/message_2.ogg", "ui/message_3.ogg"];
 const WILD_FROG: &[&str] = &["wild/frog_1.ogg", "wild/frog_2.ogg", "wild/frog_3.ogg", "wild/frog_4.ogg"];
 const WILD_GULL: &[&str] = &["wild/gull_1.ogg", "wild/gull_2.ogg", "wild/gull_3.ogg", "wild/gull_4.ogg"];
-const WORLD_THUNDER: &[&str] = &["world/thunder_1.ogg"];
+const WORLD_THUNDER: &[&str] =
+    &["world/thunder_1.ogg", "world/thunder_2.ogg", "world/thunder_3.ogg", "world/thunder_4.ogg", "world/thunder_5.ogg"];
 const FIRE_CRACKLE: &[&str] = &["fire/crackle_1.ogg", "fire/crackle_2.ogg", "fire/crackle_3.ogg"];
 const WILD_BEES: &[&str] = &["wild/bees_1.ogg", "wild/bees_2.ogg", "wild/bees_3.ogg", "wild/bees_4.ogg"];
 const WILD_WINGS: &[&str] = &["wild/wings_1.ogg", "wild/wings_2.ogg", "wild/wings_3.ogg", "wild/wings_4.ogg", "wild/wings_5.ogg"];
@@ -293,7 +303,7 @@ use Material as M;
 /// that makes one noise would be variety for its own sake; the call
 /// sites already play them at different gains and pitches.
 ///
-/// **What is not here is in [`SILENT`], with why.**
+/// **Nothing is missing from it**: every sound but the music has a row.
 pub const RECORDINGS: &[Recording] = &[
     // ---- walking on it ----
     // Kenney's concrete for rock: a short, dry heel with no ring.
@@ -311,32 +321,46 @@ pub const RECORDINGS: &[Recording] = &[
     // Nobody walks on an ingot; the light tap is the honest sound of a
     // foot on a metal thing, and the bell-like heavy one was not.
     mat(Step, M::Metal, 0.22, DIG_METAL),
-    mat(Step, M::Glass, 0.25, DIG_GLASS),
+    // **A heel on ice, not ice cracking.** The only `Glass` in the game is
+    // ice, and its blow is now ice splitting under a pick; played at every
+    // stride that would be a pond giving way under each foot, which is a
+    // warning the game does not mean. Ice underfoot is a hard, dry heel --
+    // the rock's.
+    mat(Step, M::Glass, 0.3, STEP_STONE),
     mat(Step, M::Ceramic, 0.25, DIG_CERAMIC),
     mat(Step, M::Cloth, 0.3, STEP_CLOTH),
     mat(Step, M::Liquid, 0.4, PLAYER_WADE),
     // ---- one blow of a swing ----
-    // A pick on rock does ring, briefly. The clips are cut at 0.4 s so
-    // four blows a second do not pile their tails into a drone.
-    mat(Dig, M::Stone, 0.42, DIG_STONE),
+    // **A pick into a rock face**, a garden pick on stone recorded for the
+    // purpose. It was Kenney's `impactMining`, a mining game's clink --
+    // tidy, bright, and heard by the owner as made rather than recorded.
+    // Cut at 0.4 s so four blows a second do not pile their tails into a
+    // drone, and levelled by their loudest tenth of a second so no one of
+    // the six jumps out of a run of blows.
+    mat(Dig, M::Stone, 0.45, DIG_STONE),
     // **Earth moving, not a heel coming down.** This was four of Kenney's
     // RPG footsteps (`footstep02`...): a dull knock with under a tenth of
     // its energy above 2 kHz, where every recording of soil being moved
-    // the bank has puts nearly half or more there -- grains are hiss. With
-    // a stone axe's knock on a board under it (`soundscape::tool_voice`),
-    // a blow into the ground was a knock on timber. The soil the bank has --
-    // a spade into earth, a step in mud, two steps in loose soil -- is
-    // shared with the break, which a crumble then follows
-    // (`a_blow_into_earth_is_earth_moving_not_a_knock`). Quieter than the
-    // break, because the break is the same earth coming away whole.
-    mat(Dig, M::Dirt, 0.5, BREAK_DIRT),
+    // puts nearly half or more there -- grains are hiss. Now seven blows of
+    // a spade into earth, from two gardens
+    // (`a_blow_into_earth_is_earth_moving_not_a_knock`).
+    mat(Dig, M::Dirt, 0.55, DIG_DIRT),
     mat(Dig, M::Grass, 0.5, DIG_GRASS),
+    // A blow on timber with anything that is not an axe: a knock. An axe
+    // into a log is its own sound (`Sfx::Chop`), and the knock stays for a
+    // fist on a plank, a pick on a beam, a club on a chest.
     mat(Dig, M::Wood, 0.47, DIG_WOOD),
-    mat(Dig, M::Sand, 0.47, STEP_SAND),
+    // A hand into wet sand, three scoops; the walk across it is the step.
+    mat(Dig, M::Sand, 0.5, DIG_SAND),
     mat(Dig, M::Gravel, 0.45, DIG_GRAVEL),
-    mat(Dig, M::Snow, 0.45, STEP_SNOW),
+    // A shovel into snow. The footsteps it borrowed were a boot pressing
+    // it, which is what walking is and not what digging is.
+    mat(Dig, M::Snow, 0.5, DIG_SNOW),
     mat(Dig, M::Metal, 0.42, DIG_METAL),
-    mat(Dig, M::Glass, 0.42, DIG_GLASS),
+    // **Ice, split.** The only `Glass` in the game is ice, and its blow was
+    // Kenney's light glass -- a wine glass tapped, a pitch. Now ice
+    // cracking under a hit: the same shatter-family sound without the bell.
+    mat(Dig, M::Glass, 0.45, DIG_GLASS),
     mat(Dig, M::Ceramic, 0.47, DIG_CERAMIC),
     mat(Dig, M::Cloth, 0.5, DIG_CLOTH),
     mat(Dig, M::Liquid, 0.4, DIG_LIQUID),
@@ -347,8 +371,11 @@ pub const RECORDINGS: &[Recording] = &[
     mat(Break, M::Wood, 0.75, BREAK_WOOD),
     mat(Break, M::Sand, 0.8, STEP_SAND),
     mat(Break, M::Gravel, 0.8, BREAK_GRAVEL),
-    mat(Break, M::Snow, 0.7, STEP_SNOW),
+    // A shovelful of snow lifted and thrown -- the scoop, not a footfall.
+    mat(Break, M::Snow, 0.7, BREAK_SNOW),
     mat(Break, M::Metal, 0.7, BREAK_METAL),
+    // Ice giving way: two cracks, a hit on a block of it, and the snaps of
+    // a sheet breaking up.
     mat(Break, M::Glass, 0.75, BREAK_GLASS),
     mat(Break, M::Ceramic, 0.75, BREAK_CERAMIC),
     mat(Break, M::Cloth, 0.6, ITEM_DROP),
@@ -424,7 +451,20 @@ pub const RECORDINGS: &[Recording] = &[
     // a pitch, sliding, and the player's ear files it with the jingles.
     one(Sfx::ChestOpen, 0.47, CHEST_OPEN),
     one(Sfx::ChestClose, 0.45, CHEST_CLOSE),
+    // **A spark, then the tinder.** One flame alone was the same whoosh at
+    // every fire anybody lit; three more are a strike of flint on steel
+    // with that flame catching an eighth of a second behind it, which is
+    // how a stone-age fire is started and why it is two sounds.
     one(Sfx::Ignite, 0.3, FIRE_IGNITE),
+    // **An axe into a log, recorded as one.** A felling blow was the wood
+    // knock with the axe's head laid under it as a second voice, and the
+    // owner heard the pair as strange: a board tapped with a stone. Six
+    // chops of a large axe and a hatchet into a small log; the head is in
+    // the recording, so nothing is laid under it (`soundscape::blow_sounds`).
+    // Levelled by peak, not energy: a chop is a crack 22-28 dB over its own
+    // average, and two chops that peak alike sound alike. Louder than the
+    // knock for the same reason -- its energy is all in the first 30 ms.
+    one(Sfx::Chop, 0.85, DIG_CHOP),
     // ---- the workshops ----
     // **Half a stroke, not a montage.** Each of these is one gesture --
     // a saw crossing a board once, one blow of a mallet on a chisel, one
@@ -473,6 +513,12 @@ pub const RECORDINGS: &[Recording] = &[
     // A light knock on wood and a book: things a stone-age hand could
     // make, and not a single one of them a beep.
     one(Sfx::Click, 0.33, UI_CLICK),
+    // The game's own interface never plays it; a mod can, by the name
+    // "hover" (`game::sound::NAMES`). The click's knock at a third of its
+    // weight -- a finger resting on the wood rather than tapping it -- so
+    // that every sound the game can name is a recording and none is a
+    // silence somebody has to know about.
+    one(Sfx::Hover, 0.12, UI_CLICK),
     one(Sfx::Back, 0.3, UI_BACK),
     one(Sfx::Message, 0.3, UI_MESSAGE),
     // ---- the world ----
@@ -483,6 +529,9 @@ pub const RECORDINGS: &[Recording] = &[
     // and levelled by energy so the soundscape can lay them end over end
     // (`a_fire_is_a_dense_bed_not_a_string_of_snaps`).
     one(Sfx::FireCrackle, 1.0, FIRE_CRACKLE),
+    // Five, where there was one: the same roll after every flash was a
+    // sample, not weather. A near clap and four rolls of different
+    // distances, each under five seconds and faded out over its last.
     one(Sfx::Thunder, 0.9, WORLD_THUNDER),
     // A steady heavy shower rather than rain on something: a recording of
     // drops on one surface close to the microphone is ticks, which is what
@@ -610,6 +659,18 @@ pub const RECORDINGS: &[Recording] = &[
     // one from wherever in the grass the chorus is, so a repeat is also a
     // move, and never the same piece twice running.
     one(Sfx::Crickets, 0.5, WORLD_CRICKETS),
+    // ---- water that is not the player's own ----
+    // **Beds, like the rain.** A stream close up, a sea breaking on shingle,
+    // and a pond heard from a metre under it, each cut into pieces exactly
+    // `bank::BED_SECONDS` long with equal-power fades and levelled by
+    // energy, so the soundscape can lay them end over end from wherever
+    // the water is (`soundscape::water_bed`). The stream and the shore were
+    // high-passed to take the wind and traffic out from under them; under
+    // water everything above 1.5 kHz was taken away as well, which is what
+    // water does to sound and what makes it read as *under* at once.
+    one(Sfx::Stream, 0.55, WORLD_STREAM),
+    one(Sfx::Surf, 0.6, WORLD_SURF),
+    one(Sfx::Underwater, 0.5, WORLD_UNDERWATER),
     // **A piece of each pace, not a clop at a time.** A walk is four beats
     // in an uneven rhythm and a gallop three in a rush and a gap; timing
     // single hoof strikes from a speed would be a metronome of whichever
@@ -626,18 +687,6 @@ pub const RECORDINGS: &[Recording] = &[
     // the ear takes; the clop of each is lost in it.
     one(Sfx::Hoofs(Gait::Gallop, Footing::Hard), 0.6, HOOF_GALLOP),
 ];
-
-/// The sounds with no recording, and why. Each is silent: nothing is
-/// generated in a recording's place any more.
-///
-/// **Only one, and it is one nothing plays.** Everything the game asks for
-/// is in [`RECORDINGS`] -- `every_sound_the_game_asks_for_is_recorded_and_audible`
-/// in `bank` plays each one.
-pub const SILENT: &[(Sfx, &str)] = &[(
-    Sfx::Hover,
-    "played nowhere: the interface has no hover sound, and a recording for a \
-     sound nothing asks for is download size for nothing",
-)];
 
 /// The bytes of one recording: the file under `assets_dir/sounds` if
 /// there is one, the copy compiled into the game if not.

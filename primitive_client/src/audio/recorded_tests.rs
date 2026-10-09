@@ -12,22 +12,37 @@ fn every_file() -> HashSet<&'static str> {
 }
 
 #[test]
-fn every_sound_is_either_recorded_or_says_why_not() {
+fn every_sound_but_the_music_is_a_recording() {
+    // Nothing is synthesised and nothing is left silent: every `Sfx` the
+    // game, a mod or the soundscape can ask for is a row here with files
+    // in it, once. The music is not a `Sfx` and is composed.
     let mut seen = HashSet::new();
     for r in RECORDINGS {
         assert!(!r.files.is_empty(), "{} has a row and no files", r.sfx.file_name());
         assert!(seen.insert(r.sfx.index()), "{} is recorded twice", r.sfx.file_name());
     }
-    for (sfx, why) in SILENT {
-        assert!(!why.is_empty());
-        assert!(seen.insert(sfx.index()), "{} is both recorded and listed as silent", sfx.file_name());
-    }
     for sfx in bank::all() {
-        assert!(
-            seen.contains(&sfx.index()),
-            "{} has neither a recording nor a written reason to be silent",
-            sfx.file_name()
-        );
+        assert!(seen.contains(&sfx.index()), "{} has no recording", sfx.file_name());
+    }
+}
+
+#[test]
+fn every_sound_played_again_and_again_has_room_not_to_repeat() {
+    // The blows, the strides and the beds play many times a minute;
+    // `next_variant` never plays one twice running, but with two it is
+    // a tick-tock. Three is the floor for anything the player can make
+    // happen four times a second or hear for minutes on end.
+    use crate::audio::bank::{Impact, Material};
+    let mut busy: Vec<Sfx> = Vec::new();
+    for impact in [Impact::Dig, Impact::Step] {
+        for material in Material::ALL {
+            busy.push(Sfx::Material(impact, material));
+        }
+    }
+    busy.extend([Sfx::Chop, Sfx::Swing, Sfx::Hit, Sfx::Thunder, Sfx::Ignite, Sfx::Stream, Sfx::Surf, Sfx::Underwater]);
+    for sfx in busy {
+        let row = RECORDINGS.iter().find(|r| r.sfx == sfx).unwrap();
+        assert!(row.files.len() >= 3, "{} has {} variants", sfx.file_name(), row.files.len());
     }
 }
 
@@ -223,15 +238,16 @@ fn wading_swimming_and_the_stakes_each_have_room_not_to_repeat() {
 #[test]
 fn the_recordings_stay_a_modest_download() {
     // They are compiled into the executable and packed into the APK;
-    // 3.95 MB today -- half of it the fire, rain, winds and animals that
-    // were recipes until the player asked for recordings of everything,
-    // 0.4 MB of it the workshops and the crumbles, and 0.27 MB the horse
-    // and the crickets, which came in with seven rarely heard fourth
-    // variants dropped to make room (SOURCES.md says which).
+    // 4.1 MB before the water came -- half of it the fire, rain, winds and
+    // animals that were recipes until the player asked for recordings of
+    // everything, 0.4 MB the workshops and the crumbles, 0.27 MB the horse
+    // and the crickets. The owner raised the budget from 4 MiB to 5 for
+    // the stream, the shore and the under-water beds (0.2 MB) and for
+    // the blows that were Kenney's and are now field recordings.
     // A budget rather than a number, so the next recording has room and
     // the fifty after it do not.
     let total: usize = crate::embedded::SOUNDS.iter().map(|(_, b)| b.len()).sum();
-    assert!(total < 4 * 1024 * 1024, "the recordings have grown to {total} bytes");
+    assert!(total < 5 * 1024 * 1024, "the recordings have grown to {total} bytes");
 }
 
 #[test]
@@ -271,9 +287,6 @@ fn a_decoded_recording_is_what_plays_and_nothing_plays_before_it() {
     assert_eq!(bank.variants(Sfx::Click), UI_CLICK.len());
     let click = bank.pick(Sfx::Click, &mut crate::audio::clip::Rng::new(1)).unwrap();
     assert_eq!(click.sample_rate, 22_050, "a recording was not resampled to the device");
-    for (sfx, _) in SILENT {
-        assert_eq!(bank.variants(*sfx), 0, "{} is written down as silent and has something to play", sfx.file_name());
-    }
 }
 
 #[test]

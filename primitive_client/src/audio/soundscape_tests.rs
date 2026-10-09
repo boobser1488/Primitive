@@ -1238,7 +1238,41 @@ fn a_tool_rings_only_against_what_is_hard_enough_to_ring_it() {
     }
     // ...and against rock and timber the head is still there.
     assert!(heard(BLOCK_STONE, BLOCK_COPPER_PICKAXE).contains(&Sfx::Material(Impact::Dig, Material::Metal)));
-    assert!(heard(BLOCK_LOG, BLOCK_STONE_AXE).contains(&Sfx::Material(Impact::Dig, Material::Stone)));
+    assert!(heard(BLOCK_LOG, primitive_shared::types::BLOCK_STONE_PICKAXE).contains(&Sfx::Material(Impact::Dig, Material::Stone)));
+}
+
+/// **An axe into a log is a chop, and only a chop.** It was the knock on a
+/// board with the axe's stone head laid under it as a second voice, which
+/// the owner heard as "strange": neither a blade biting nor a knock. The
+/// chop recording has the head in it. Anything else on timber still
+/// knocks, and an axe into earth is still the earth.
+#[test]
+fn an_axe_into_a_log_is_one_chop() {
+    use primitive_shared::types::{BLOCK_COPPER_AXE, BLOCK_DIRT, BLOCK_LOG, BLOCK_PLANKS, BLOCK_STONE_AXE};
+    let heard = |block, held: Option<BlockId>| -> Vec<Sfx> {
+        blow_sounds(block, held).into_iter().flatten().map(|(sfx, _, _)| sfx).collect()
+    };
+    for axe in [BLOCK_STONE_AXE, BLOCK_COPPER_AXE] {
+        assert_eq!(heard(BLOCK_LOG, Some(axe)), vec![Sfx::Chop], "{} into a log", types::block_name(axe));
+        assert_eq!(heard(BLOCK_PLANKS, Some(axe)), vec![Sfx::Chop]);
+        assert!(!heard(BLOCK_DIRT, Some(axe)).contains(&Sfx::Chop), "an axe into earth chopped");
+    }
+    assert_eq!(heard(BLOCK_LOG, None), vec![Sfx::Material(Impact::Dig, Material::Wood)], "a fist on a log chopped");
+}
+
+/// **Running water is a stream, broad water is a shore, a swamp's pools are
+/// silent.** Rivers were pictures: no water made any sound unless the
+/// player was in it. See `water_bed` for why the shape of the water
+/// decides and not the generator.
+#[test]
+fn water_is_heard_as_a_stream_a_shore_or_not_at_all() {
+    use primitive_shared::worldgen::Biome;
+    assert_eq!(water_bed(0.0, false, None), None, "dry land had water in it");
+    assert_eq!(water_bed(0.1, false, Some(Biome::Plains)), Some(Sfx::Stream), "a river channel was silent");
+    assert_eq!(water_bed(0.6, false, Some(Biome::Beach)), Some(Sfx::Surf), "the sea was a brook");
+    assert_eq!(water_bed(0.6, true, Some(Biome::Plains)), Some(Sfx::Stream), "running water was a shore");
+    assert_eq!(water_bed(0.1, false, Some(Biome::Swamp)), None, "a swamp pool babbled");
+    assert_eq!(water_bed(OPEN_WATER - 0.01, false, None), Some(Sfx::Stream));
 }
 
 /// **A spade into a meadow is earth under the grass.** Every blow into turf

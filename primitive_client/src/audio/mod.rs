@@ -23,9 +23,9 @@
 //! to say "nothing is recorded"; then the recordings arrived one by one
 //! over recipes that stayed as the floor; then the player ordered every
 //! sound to be a CC0 recording and every recipe deleted, and it was. What
-//! plays is 3.4 MB of Vorbis compiled into the game (see `recorded`),
-//! decoded once at startup. A sound with no recording is silent rather
-//! than synthesised -- `recorded::SILENT` names the one there is and why.
+//! plays is about 4.6 MB of Vorbis compiled into the game (see `recorded`),
+//! decoded once at startup. Every effect has a recording, and a test says
+//! so; there is no silent list and no fallback recipe.
 //!
 //! The music is still generated one bar at a time while it plays (see
 //! `music`). The order was about the sounds, and a composer that writes
@@ -199,15 +199,11 @@ impl Audio {
                 .spawn(move || {
                     let started = std::time::Instant::now();
                     bank.load_recordings(&assets_dir);
-                    // The sounds with nothing to play are named, so a player
-                    // who misses one knows it is meant to be missing.
-                    let silent: Vec<String> = recorded::SILENT.iter().map(|(sfx, _)| sfx.file_name()).collect();
                     println!(
-                        "sound: {} of {} sounds recorded, decoded in {} ms; silent: {}",
+                        "sound: {} of {} sounds recorded, decoded in {} ms",
                         bank.recorded(),
                         bank::all().len(),
                         started.elapsed().as_millis(),
-                        silent.join(", ")
                     );
                 });
             if let Err(e) = spawned {

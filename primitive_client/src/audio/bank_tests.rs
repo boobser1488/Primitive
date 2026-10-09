@@ -423,6 +423,14 @@ fn nothing_in_the_bank_is_a_note() {
             Sfx::Bubble | Sfx::FloatBite | Sfx::RainTick | Sfx::GullCall | Sfx::FrogCroak | Sfx::Animal(..) => continue,
             // A wing drawn over a scraper rings: see `Sfx::Crickets`.
             Sfx::Crickets => continue,
+            // Distant thunder and the world under water are noise with
+            // nothing left above a few hundred hertz, and noise that narrow
+            // is correlated at this measure's shortest lag (0.7 ms) by
+            // construction: the four new rolls score 0.67-0.81 and the pond
+            // 0.85-0.89 while having no pitch at all, where the first
+            // thunder, all crack, scored 0.56. The measure reads low-pass
+            // as a note here, so these two are not asked.
+            Sfx::Thunder | Sfx::Underwater => continue,
             Sfx::Material(_, Material::Metal | Material::Glass | Material::Ceramic) => continue,
             // An anvil is a tuned lump of steel and a hammer on it
             // rings for a second and a half; that ring is the sound,
@@ -441,7 +449,9 @@ fn nothing_in_the_bank_is_a_note() {
             // hand in the pool it was cut from always was.
             | Sfx::FloatPlop
             // A hoof on the ground is a blow, four to a stride.
-            | Sfx::Hoofs(..) => 0.80,
+            | Sfx::Hoofs(..)
+            // ...and an axe into a log is the blow the line was drawn for.
+            | Sfx::Chop => 0.80,
             _ => 0.62,
         };
         for (variant, clip) in clips(sfx).iter().enumerate() {
@@ -516,6 +526,8 @@ fn clickiness(samples: &[f32], rate: u32, skip: f32) -> f32 {
 /// taken below 5 kHz. This holds both to it.
 #[test]
 fn rain_is_a_band_of_noise_not_a_string_of_clicks() {
+    // Not the water beds: a wave breaking and a brook over stones are
+    // *meant* to swell and spit, and this measure would call both drops.
     for sfx in [Sfx::Rain, Sfx::RainSheltered] {
         assert!(!clips(sfx).is_empty(), "{} has no recording", sfx.file_name());
         for (variant, clip) in clips(sfx).iter().enumerate() {
@@ -559,6 +571,9 @@ fn every_bed_is_as_long_as_the_soundscape_lays_it() {
         (Sfx::Rain, BED_SECONDS),
         (Sfx::RainSheltered, BED_SECONDS),
         (Sfx::Crickets, BED_SECONDS),
+        (Sfx::Stream, BED_SECONDS),
+        (Sfx::Surf, BED_SECONDS),
+        (Sfx::Underwater, BED_SECONDS),
         (Sfx::FireCrackle, FIRE_SECONDS),
     ] {
         for clip in clips(sfx) {
@@ -864,18 +879,13 @@ fn a_big_animal_sounds_bigger_than_a_small_one() {
 }
 
 /// **Every sound the game can ask for is a recording**, short enough to
-/// place and loud enough to hear -- and the ones written down as silent
-/// really are, rather than being quietly synthesised by something.
+/// place and loud enough to hear. There is no list of silent ones any
+/// more: the last, the hover, has a row of its own.
 #[test]
 fn every_sound_the_game_asks_for_is_recorded_and_audible() {
     let bank = recorded_bank();
-    let silent: Vec<Sfx> = super::super::recorded::SILENT.iter().map(|(sfx, _)| *sfx).collect();
     for sfx in all() {
         let clip = bank.pick(sfx, &mut Rng::new(1));
-        if silent.contains(&sfx) {
-            assert!(clip.is_none(), "{} is written down as silent and plays something", sfx.file_name());
-            continue;
-        }
         let clip = clip.unwrap_or_else(|| panic!("{} has nothing to play", sfx.file_name()));
         assert!(clip.seconds() < 5.0, "{} lasts {} seconds", sfx.file_name(), clip.seconds());
         assert!(clip.samples.iter().any(|s| s.unsigned_abs() > 512), "{} is inaudible", sfx.file_name());
