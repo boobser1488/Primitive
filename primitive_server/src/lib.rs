@@ -2755,8 +2755,27 @@ async fn tick_loop(ctx: Arc<Context>) {
             // emptiness check keeps this to a lock and a length for a
             // server that has none.
             {
+                // **Where the players are, once a second**, so a flow with
+                // more to do than its budget spends it where somebody is
+                // looking (`water::Water::nearest_first`). A second, because
+                // a walk crosses a few blocks in it and the order only has
+                // to be roughly right. Collected before the mechanics are
+                // locked, so no player's lock is ever taken under theirs.
+                let around: Option<Vec<(i32, i32, i32)>> = tick.is_multiple_of((ctx.settings.tick_rate_hz as u64).max(1)).then(|| {
+                    ctx.registry
+                        .handles()
+                        .iter()
+                        .map(|handle| {
+                            let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+                            (x.floor() as i32, y.floor() as i32, z.floor() as i32)
+                        })
+                        .collect()
+                });
                 let mut mechanics = ctx.mechanics.lock().unwrap_or_else(|e| e.into_inner());
                 if !mechanics.is_empty() {
+                    if let Some(around) = around {
+                        mechanics.near(&around);
+                    }
                     changes.extend(mechanics.step(&*ctx.world, tick_duration.as_secs_f32()));
                 }
                 // **A heap running water took goes downstream as the handfuls
@@ -2943,16 +2962,27 @@ async fn tick_loop(ctx: Arc<Context>) {
                     )
                 })
                 .collect();
-            for cell in rainfall.fall(&*ctx.world, &around) {
-                // Nothing is broadcast: a cell going from three eighths
-                // to four draws identically, so there is nothing for a
-                // client to redraw until the water moves -- and when it
-                // does, the flow simulation sends it like any other
-                // change. What *is* necessary is telling that
-                // simulation, or the water the sky just added sits there
-                // until something else nearby is disturbed.
-                notify_mechanics(&ctx, cell.0, cell.1, cell.2);
-            }
+            // **Told to the clients, every drop.** This used to say nothing
+            // was broadcast because three eighths and four drew alike --
+            // true once, and not since every eighth has been drawn at its
+            // own height (`fluid::surface_height`). Most drops land in a
+            // cell with nowhere to send the eighth (that is what the sky
+            // asks of a cell, `Rainfall::standing`), so the flow never
+            // writes it again either, and the client went on drawing the
+            // pond an eighth lower than the server held it -- a player's
+            // eyes on one surface and their collider and drowning on
+            // another, in exactly the place it rains.
+            let changes: Vec<BlockChange> = rainfall
+                .fall(&*ctx.world, &around)
+                .into_iter()
+                .map(|((x, y, z), block_id)| {
+                    // ...and the flow, or the water the sky just added
+                    // sits there until something else nearby is disturbed.
+                    notify_mechanics(&ctx, x, y, z);
+                    BlockChange { global_x: x, global_y: y, global_z: z, block_id }
+                })
+                .collect();
+            broadcast_changes(&ctx, changes);
         }
 
         // --- the year, into the water it can see ---
@@ -5914,13 +5944,8 @@ pub fn run_command(
                         // A queue that is growing rather than draining is
                         // the one failure mode a cell mechanic has, and
                         // it is invisible unless something says so.
-                        let mechanics = ctx.mechanics.lock().unwrap_or_else(|e| e.into_inner());
-                        let queues: Vec<String> = mechanics
-                            .pending()
-                            .into_iter()
-                            .map(|(name, pending)| format!("{name}: {pending} cells queued"))
-                            .collect();
-                        queues.join(" | ")
+                        let mut mechanics = ctx.mechanics.lock().unwrap_or_else(|e| e.into_inner());
+                        mechanics.reports().join(" | ")
                     },
                 ]
             }

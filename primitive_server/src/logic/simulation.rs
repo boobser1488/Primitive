@@ -80,6 +80,18 @@ pub trait CellMechanic: Send {
     fn take_carried(&mut self) -> Vec<crate::logic::water::Carried> {
         Vec::new()
     }
+
+    /// Where the players are, so a mechanic whose queue is longer than its
+    /// budget can spend the budget where somebody is looking (water's
+    /// `nearest_first`). Told now and then rather than every tick: a
+    /// player does not move far in a second. Ignored by default.
+    fn near(&mut self, _players: &[(i32, i32, i32)]) {}
+
+    /// One line for `/stats`. The queue length by default; a mechanic with
+    /// more to say -- water's active cells and its slowest step -- says it.
+    fn report(&mut self) -> String {
+        format!("{}: {} cells queued", self.name(), self.pending())
+    }
 }
 
 /// Every mechanic the server is running, stepped together.
@@ -107,12 +119,24 @@ impl Mechanics {
         self.mechanics.is_empty()
     }
 
-    /// Names and queue lengths, for `/stats`.
     /// Everything every mechanic has carried off since the last call.
     pub fn take_carried(&mut self) -> Vec<crate::logic::water::Carried> {
         self.mechanics.iter_mut().flat_map(|m| m.take_carried()).collect()
     }
 
+    /// Tells every mechanic where the players are. See `CellMechanic::near`.
+    pub fn near(&mut self, players: &[(i32, i32, i32)]) {
+        for mechanic in &mut self.mechanics {
+            mechanic.near(players);
+        }
+    }
+
+    /// Every mechanic's line for `/stats`.
+    pub fn reports(&mut self) -> Vec<String> {
+        self.mechanics.iter_mut().map(|m| m.report()).collect()
+    }
+
+    /// Names and queue lengths.
     pub fn pending(&self) -> Vec<(&'static str, usize)> {
         self.mechanics
             .iter()

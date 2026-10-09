@@ -115,16 +115,31 @@
 //!   case for full cells, which is better -- there is no case to
 //!   remember to keep.
 //! * **Water *is* conserved, and a full cell is not eternal.** Cut a
-//!   channel from a pond and the pond goes down it and is gone. A sea
-//!   goes down too; it is simply spread over so many cells that the
-//!   difference is under the one eighth the rule can move. See the note
-//!   in `fluid` for the whole argument.
-//! * **One exception, and only on the server** (`Water::soaking`): a
-//!   film of one eighth the flow has left on open ground soaks away
-//!   (`soaks_away`), so a pond let out over a meadow does not leave the
-//!   meadow ankle-deep for ever. The rain is what puts water back.
-//!   `Water::new` conserves to the eighth and every test of conservation
-//!   uses it.
+//!   channel from a pond and the pond goes down it and is gone. See the
+//!   note in `fluid` for the whole argument.
+//! * **Two exceptions, and only on the server** (`Water::soaking`). A
+//!   film of an eighth or two the flow has left on open ground soaks
+//!   away (`soaks_away`), so a pond let out over a meadow does not leave
+//!   the meadow ankle-deep for ever; the rain is what puts water back.
+//!   And **the sea is held at its level** (`is_the_sea`): this used to say
+//!   the sea goes down like a pond, only spread too thin to see, and the
+//!   spreading is exactly what a sheet walk of 256 cells cannot do -- a
+//!   pit cut from the beach left a dimple a quarter of a block deep in
+//!   the sea beside it for ever. `Water::new` conserves to the eighth and
+//!   every test of conservation uses it.
+//!
+//! ## What a step may spend, and on what
+//!
+//! Nothing here walks a chunk. Water nobody has disturbed is on no list
+//! and is never looked at; a step examines the flow's queue up to its
+//! budget (`DEFAULT_TICK_BUDGET` cells), levels two sheets, and soaks the
+//! films whose time is up. When the queue is longer than the budget the
+//! cells nearest a player go first (`nearest_first`), with an eighth kept
+//! for the oldest so far water slows rather than stops. What that costs in
+//! the four places a player meets water -- the sea, a river, a breached
+//! pond, the rain -- is measured in
+//! `what_water_costs_in_the_four_places_a_player_meets_it`, and the live
+//! figures are in the server's status line (`CellMechanic::report`).
 
 use std::collections::{HashSet, VecDeque};
 
@@ -254,11 +269,30 @@ const SHEET_LOOKS: usize = 32;
 /// gone one moment.
 const SOAK_SECONDS: f32 = 20.0;
 
-/// The deepest water that counts as a film: one eighth. See `soaks_away`.
-const SOAKS_AT_OR_BELOW: u8 = 1;
+/// The deepest water that counts as a film: two eighths, soaked an eighth at
+/// a time. See `soaks_away`.
+const SOAKS_AT_OR_BELOW: u8 = 2;
 
 /// The four cells beside one, in a fixed order.
 const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+/// The square round a search (`deeper_within_reach`), and how many words
+/// of bits mark which of its cells the search has been to.
+///
+/// **A bitmap, where a list was scanned.** The search used to ask "seen
+/// already?" by walking the list of cells it had seen, which is every cell
+/// of an 85-cell diamond compared against up to 85 entries -- seven
+/// thousand comparisons for one search, and a spill is nearly all cells
+/// that search. Three words answer it in one shift. A `HashSet` would too,
+/// at a hash a look and an allocation kept round; the square is small and
+/// fixed, which is what a bitmap is for.
+const SEARCH_SIDE: i32 = 2 * SEARCH_RANGE + 1;
+const SEARCH_WORDS: usize = ((SEARCH_SIDE * SEARCH_SIDE) as usize).div_ceil(64);
+
+/// The part of a step's budget kept for the oldest waiting cells when the
+/// queue is longer than the budget and the nearest go first
+/// (`nearest_first`): an eighth. See that function for why any is kept.
+const OLDEST_SHARE: usize = 8;
 
 type Cell = (i32, i32, i32);
 
@@ -365,6 +399,22 @@ pub struct Water {
     /// Handfuls running water has taken off a heap since the server last
     /// asked ([`CellMechanic::take_carried`]), to go downstream as items.
     carried: Vec<Carried>,
+    /// The height of the sea's surface, where open water joined to the sea
+    /// is held full (`level_one`, "the water table"). `None` in `new`,
+    /// which every test of conservation builds on; the generator's
+    /// `SEA_LEVEL` in `soaking`, which is what the server runs.
+    sea_level: Option<i32>,
+    /// Where the players are, as the tick loop last said
+    /// ([`CellMechanic::near`]). Only read when the queue is longer than
+    /// the step's budget: see `nearest_first`.
+    near: Vec<Cell>,
+    /// Scratch for `nearest_first`, for the reason `search` is kept.
+    order: Vec<(u32, u32)>,
+    order_cells: Vec<Cell>,
+    /// What the flow has done since the server last asked
+    /// ([`CellMechanic::report`]): flow steps, cells examined, and the
+    /// slowest step in microseconds. The status command reads it.
+    since_report: (u32, u64, u128),
 }
 
 /// **A heap running water has taken**: where it was, what it was, and which
@@ -389,7 +439,7 @@ impl Water {
     /// eighth the flow has left on open ground soaks away after
     /// `SOAK_SECONDS`. See `soaks_away`.
     pub fn soaking() -> Self {
-        Self { soaks: true, ..Self::new() }
+        Self { soaks: true, sea_level: Some(primitive_shared::worldgen::SEA_LEVEL), ..Self::new() }
     }
 
     /// Work still to do: cells to flow, and sheets to level. Not the films
@@ -647,7 +697,13 @@ impl Water {
         let mut before = std::mem::take(&mut self.sheet_before);
         before.clear();
         before.extend_from_slice(&depths);
-        if fluid::level_sheet(&mut depths) {
+        // **The sea is held at its level** -- see `is_the_sea`.
+        let moved = if self.is_the_sea(start.1, sheet.len()) {
+            fluid::water_table(&mut depths)
+        } else {
+            fluid::level_sheet(&mut depths)
+        };
+        if moved {
             for (i, &cell) in sheet.iter().enumerate() {
                 if depths[i] != before[i] {
                     // `set` puts it back on the list: the next pass looks
@@ -666,6 +722,49 @@ impl Water {
         self.sheet = sheet;
         self.sheet_depths = depths;
         self.sheet_before = before;
+    }
+
+    /// Is a sheet at height `y`, of `cells` cells as `level_one` found it,
+    /// the sea -- open water that is held full rather than levelled?
+    ///
+    /// **At the sea's own height, and bigger than a sheet walk can finish**
+    /// (`SHEET_MAX`). Measured before this existed
+    /// (`what_water_costs_in_the_four_places_a_player_meets_it`): a pit
+    /// five by five and four deep cut through to the sea left 778 cells of
+    /// the sea's surface below full, the shallowest a quarter of a block
+    /// down -- a dimple in the sea beside the beach that never filled,
+    /// because conservation spread the pit's 896 eighths over the few
+    /// hundred cells a sheet walk reaches and nothing past them ever heard
+    /// of it. A river cut into a ditch kept 184 cells an eighth low, the
+    /// same way. The ocean is not a pond: what a pit takes from it is
+    /// nothing, and its level beside the cut should be its level everywhere.
+    ///
+    /// So the sea is a water table. A sheet at the generator's `SEA_LEVEL`
+    /// that reaches `SHEET_MAX` cells is the open sea, or a river joined to
+    /// it (the generator cuts every river down to that level), and its
+    /// shallow cells are refilled an eighth or two a pass
+    /// (`fluid::water_table`) instead of levelled. The flow does the rest:
+    /// a pit cut from the sea fills to the sea's level and the sea is the
+    /// same afterwards. A lake is above sea level by construction
+    /// (`LAKE_MIN_WATER`), so every lake, pond and barrel is as finite and
+    /// as drainable as it was.
+    ///
+    /// What this gives away, said plainly: a player's own reservoir dug
+    /// down to exactly the sea's height and two hundred and fifty-six
+    /// cells across is a spring. Dug below the water table, it fills from
+    /// it, which is what a pit by the sea does.
+    ///
+    /// Rejected: **asking the generator whether a column is ocean.** True
+    /// for the sea and false for the rivers, which are the half of this a
+    /// player meets inland; and the flow has no generator, only a
+    /// `BlockWorld`. Rejected: **any big sheet at or below sea level.** A
+    /// flooded cavern forty blocks down would become a spring the first
+    /// time a player drained it. Rejected: **walking further**, so the
+    /// whole sea shares the loss. It is the honest model and the one that
+    /// cannot be paid for: the sea is every loaded column of it, and the
+    /// loss per cell rounds to nothing anyway -- the dimple is the rounding.
+    fn is_the_sea(&self, y: i32, cells: usize) -> bool {
+        self.sea_level == Some(y) && cells >= SHEET_MAX
     }
 
     /// Should this film of water soak away now?
@@ -703,28 +802,50 @@ impl Water {
     /// film on a meadow it is the body's, and the body is what is drawn.
     /// Anything deeper than a film is a real rise, and stays to level out
     /// over the body as it always did.
-    fn soaks_away(world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
-        let Some(block) = world.block(x, y, z) else {
-            return false;
-        };
+    ///
+    /// **An eighth at a time, and two deep counts.** Returns what the cell
+    /// holds once an eighth has gone. This used to take only a single eighth,
+    /// whole: a film of one went, a two waited for a one to open beside it
+    /// and level into the hole, and the ones it left waited their own twenty
+    /// seconds -- so a sheet dried a ring at a time from its rim inward.
+    /// Measured on the breached pond in
+    /// `what_water_costs_in_the_four_places_a_player_meets_it`, 1,936 eighths
+    /// let out over a field: nine tenths of them still on the field after
+    /// nine minutes, and the last gone after fourteen, the middle of the
+    /// field a shining sheet of twos the whole time. Soaking a two to a one
+    /// lets the middle dry with the rim -- the field is seen to dry rather
+    /// than to shrink -- and the one then waits its own time like any other.
+    /// A sheet three deep or more is still a pond, and on its own floor
+    /// (walls round it) still stands for ever.
+    ///
+    /// Rejected: **a whole two at once**, which is the same speed with a
+    /// step of a quarter block in it; and **a shorter wait**, which dries a
+    /// fresh spill before the player has seen where it ran.
+    fn soaks_away(world: &dyn BlockWorld, (x, y, z): Cell) -> Option<u8> {
+        let block = world.block(x, y, z)?;
         let here = fluid::depth(block);
         if here == 0 || here > SOAKS_AT_OR_BELOW || fluid::with_depth(here) != block {
-            return false;
+            return None;
         }
-        let Some(under) = world.block(x, y - 1, z) else {
-            return false;
-        };
+        let under = world.block(x, y - 1, z)?;
         // Plain water only, as a sheet's floor is (`sheet_depth`): a drowned
-        // snag is liquid and full, and is not a body to join.
-        let on_a_body = fluid::is_source(under) && primitive_shared::types::block_kind(under) == primitive_shared::types::BLOCK_WATER;
+        // snag is liquid and full, and is not a body to join. And only a
+        // single eighth joins it: a quarter of a block over a lake is a rise
+        // the lake levels, not a film on it.
+        let on_a_body = here == 1
+            && fluid::is_source(under)
+            && primitive_shared::types::block_kind(under) == primitive_shared::types::BLOCK_WATER;
         if (Self::holds_water(under) && !on_a_body) || world.block(x, y + 1, z).is_none_or(is_liquid) {
-            return false;
+            return None;
         }
-        SIDES.iter().all(|(dx, dz)| {
-            world
-                .block(x + dx, y, z + dz)
-                .is_some_and(|beside| fluid::depth(beside) <= SOAKS_AT_OR_BELOW + 1)
-        })
+        SIDES
+            .iter()
+            .all(|(dx, dz)| {
+                world
+                    .block(x + dx, y, z + dz)
+                    .is_some_and(|beside| fluid::depth(beside) <= SOAKS_AT_OR_BELOW + 1)
+            })
+            .then_some(here - 1)
     }
 
     /// Water that has reached a block somebody has been quarrying takes
@@ -1084,9 +1205,22 @@ impl Water {
         let mut seen = std::mem::take(&mut self.search);
         seen.clear();
         seen.push(((x, y, z), 0));
+        // Marked as soon as a cell is *looked at*, whatever it turned out
+        // to be: a dry or solid cell answers the same way the second time
+        // within one search, so a second read of it is a read for nothing.
+        let mut marks = [0u64; SEARCH_WORDS];
+        let mut mark = |(cx, _, cz): Cell| -> bool {
+            let bit = ((cx - x + SEARCH_RANGE) * SEARCH_SIDE + (cz - z + SEARCH_RANGE)) as usize;
+            let (word, bit) = (bit / 64, 1u64 << (bit % 64));
+            let fresh = marks[word] & bit == 0;
+            marks[word] |= bit;
+            fresh
+        };
+        mark((x, y, z));
         let mut found = None;
         for (i, (dx, dz)) in SIDES.into_iter().enumerate() {
             let Some(there) = sides[i] else { continue };
+            mark((x + dx, y, z + dz));
             if there == 0 {
                 // A dry side is not on the path and cannot be drawn on.
                 continue;
@@ -1106,7 +1240,7 @@ impl Water {
             }
             for (dx, dz) in SIDES {
                 let next = (at.0 + dx, y, at.2 + dz);
-                if seen.iter().any(|(cell, _)| *cell == next) {
+                if !mark(next) {
                     continue;
                 }
                 let Some(block) = world.block(next.0, next.1, next.2) else {
@@ -1135,6 +1269,77 @@ impl Water {
         }
         self.search = seen;
         found
+    }
+
+    /// Reorders the queue so that the `take` cells this step examines are
+    /// the ones nearest a player -- with an eighth of them kept for the
+    /// oldest waiting, wherever they are. Only called when the queue is
+    /// longer than the budget; under it, every cell is examined anyway and
+    /// the order is the one it always was.
+    ///
+    /// **Why the budget needs an order at all.** A step examines at most
+    /// `budget` cells, and past that the queue used to be first come first
+    /// served: a flood a player started on the far side of the loaded world
+    /// and walked away from took the same share of every step as the water
+    /// running round the feet of the player standing in it, so the water
+    /// somebody was *watching* slowed down for water nobody was. Nearest
+    /// first spends the budget where it is seen.
+    ///
+    /// **Why an eighth is kept for the oldest.** Nearest first alone
+    /// starves: a player standing beside a cut that runs for minutes keeps
+    /// the near cells busy every step, and a far flood would not move one
+    /// cell until they stopped. With a share kept for the front of the
+    /// queue the far water goes on at an eighth of the pace rather than
+    /// stopping, and is finished when the near water is
+    /// (`a_flood_by_a_player_is_not_kept_waiting_by_one_across_the_map`).
+    ///
+    /// Distance is horizontal, the larger of the two axes, plus the height
+    /// apart: cheap, and the shape the loaded world is. Linear in the
+    /// queue (`select_nth_unstable`), with every cell's distance worked out
+    /// once; nothing is sorted. Rejected: **a heap keyed by distance**,
+    /// kept as cells are pushed. The players move, so every key goes stale
+    /// a second after it was taken, and re-keying a heap is the same pass
+    /// as this with a heap's upkeep on top. Rejected: **two queues, near
+    /// and far**, split at a fixed radius -- cheaper, and wrong at the one
+    /// time it matters: two players and a flood between them.
+    fn nearest_first(&mut self, take: usize) {
+        if self.near.is_empty() || take == 0 {
+            return;
+        }
+        let near = &self.near;
+        let distance = |(x, y, z): Cell| -> u32 {
+            near.iter()
+                .map(|&(px, py, pz)| {
+                    (x - px).unsigned_abs().max((z - pz).unsigned_abs()) + (y - py).unsigned_abs()
+                })
+                .min()
+                .unwrap_or(0)
+        };
+        let oldest = take / OLDEST_SHARE;
+        let mut order = std::mem::take(&mut self.order);
+        let mut cells = std::mem::take(&mut self.order_cells);
+        order.clear();
+        cells.clear();
+        cells.extend(self.queue.drain(..));
+        // The oldest share first, as they were; then the rest by distance.
+        order.extend(cells.iter().enumerate().skip(oldest).map(|(i, &c)| (distance(c), i as u32)));
+        let nearest = take - oldest;
+        if nearest > 0 && nearest < order.len() {
+            order.select_nth_unstable(nearest - 1);
+        }
+        // Chosen cells in queue order, then everything else in queue order:
+        // within either, first come is still first served.
+        let mut chosen = vec![false; cells.len()];
+        for flag in chosen.iter_mut().take(oldest) {
+            *flag = true;
+        }
+        for &(_, i) in &order[..nearest.min(order.len())] {
+            chosen[i as usize] = true;
+        }
+        self.queue.extend(cells.iter().zip(&chosen).filter(|(_, &c)| c).map(|(&cell, _)| cell));
+        self.queue.extend(cells.iter().zip(&chosen).filter(|(_, &c)| !c).map(|(&cell, _)| cell));
+        self.order = order;
+        self.order_cells = cells;
     }
 
     /// Puts a cell on the slow queue, if it is not already on it.
@@ -1240,10 +1445,12 @@ impl Water {
 /// arrives and is never examined sits there until something else nearby
 /// is disturbed.
 ///
-/// Nothing is broadcast. A cell going from three eighths to four draws
-/// identically (`fluid::surface_height`), so there is nothing for a
-/// client to redraw until the water it feeds actually moves somewhere,
-/// and that goes out through the flow simulation like any other change.
+/// **Every drop is broadcast.** This said the opposite while every depth
+/// was drawn alike; each eighth is drawn at its own height now, and a drop
+/// the clients were not told about was a pond drawn an eighth lower than
+/// the server held it, for as long as nothing else moved it -- which, for
+/// water the sky only touches when it is standing, is for ever. `fall`
+/// hands back the new block with each cell so the caller cannot forget.
 pub struct Rainfall {
     since: f32,
     rng: Rng,
@@ -1328,8 +1535,9 @@ impl Rainfall {
         true
     }
 
-    /// One shower. Returns the cells it deepened.
-    pub fn fall(&mut self, world: &dyn BlockWorld, around: &[(i32, i32, i32)]) -> Vec<Cell> {
+    /// One shower. Returns the cells it deepened and what each is now, for
+    /// the caller to tell the flow and the clients.
+    pub fn fall(&mut self, world: &dyn BlockWorld, around: &[(i32, i32, i32)]) -> Vec<(Cell, BlockId)> {
         let mut wetted = Vec::new();
         let span = (RAIN_RADIUS * 2 + 1) as u32;
         for &(px, py, pz) in around {
@@ -1342,7 +1550,7 @@ impl Rainfall {
                 // Two cells in one shower can be the same cell, and one
                 // of them would then be deciding from a depth that is
                 // already stale. Cheap to rule out at four drops.
-                if wetted.contains(&cell) {
+                if wetted.iter().any(|(wet, _)| *wet == cell) {
                     continue;
                 }
                 let Some(block) = world.block(cell.0, cell.1, cell.2) else {
@@ -1353,8 +1561,9 @@ impl Rainfall {
                 if added == 0 || !Self::standing(world, cell, here) {
                     continue;
                 }
-                world.set(cell.0, cell.1, cell.2, fluid::with_depth(here + added));
-                wetted.push(cell);
+                let block = fluid::with_depth(here + added);
+                world.set(cell.0, cell.1, cell.2, block);
+                wetted.push((cell, block));
             }
         }
         wetted
@@ -1782,8 +1991,13 @@ impl CellMechanic for Water {
         // would visibly lurch.
         self.since_step = (self.since_step - FLOW_INTERVAL).min(FLOW_INTERVAL);
 
+        let started = std::time::Instant::now();
         let mut changes = Vec::new();
-        for _ in 0..budget.min(self.queue.len()) {
+        let take = budget.min(self.queue.len());
+        if take < self.queue.len() {
+            self.nearest_first(take);
+        }
+        for _ in 0..take {
             let Some(cell) = self.queue.pop_front() else {
                 break;
             };
@@ -1853,16 +2067,42 @@ impl CellMechanic for Water {
                     // any time at all yet. Its time starts again.
                     self.thin_set.insert(cell);
                     self.thin.push_back((cell, self.clock + SOAK_SECONDS));
-                } else if Self::soaks_away(world, cell) {
-                    self.set(world, cell, 0, &mut changes);
+                } else if let Some(left) = Self::soaks_away(world, cell) {
+                    // `set` puts what is left back on the clock, if any is.
+                    self.set(world, cell, left, &mut changes);
                 }
             }
         }
+        self.since_report.0 += 1;
+        self.since_report.1 += take as u64;
+        self.since_report.2 = self.since_report.2.max(started.elapsed().as_micros());
         changes
     }
 
     fn pending(&self) -> usize {
         Water::pending(self)
+    }
+
+    fn near(&mut self, players: &[(i32, i32, i32)]) {
+        self.near.clear();
+        self.near.extend_from_slice(players);
+    }
+
+    /// What is waiting, and what the flow has done since the last report:
+    /// the one place a server's water can be seen working rather than
+    /// guessed at. "active" is the flow's queue and the sheets not yet
+    /// found level -- the cells the simulation is spending anything on;
+    /// every other cell of water in the world is asleep and costs nothing.
+    fn report(&mut self) -> String {
+        let (steps, examined, worst) = std::mem::take(&mut self.since_report);
+        format!(
+            "water: {} active ({} flowing, {} sheets), {} at a border, {} films | since last: {steps} steps, {examined} cells, worst step {worst} us",
+            self.pending(),
+            self.queue.len(),
+            self.unlevelled_set.len(),
+            self.stalled.len(),
+            self.thin.len(),
+        )
     }
 }
 
