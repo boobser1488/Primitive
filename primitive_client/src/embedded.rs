@@ -597,6 +597,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("fire/charred_planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/charred_planks.png"))),
     ("fire/burning_log_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/burning_log_side.png"))),
     ("fire/burning_planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/burning_planks.png"))),
+    ("fire/burning_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/burning_leaves.png"))),
+    ("fire/burning_grass.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/burning_grass.png"))),
     ("plants/resin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/resin.png"))),
     ("tools/standing_torch.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/standing_torch.png"))),
     // What a death leaves: the body, and the bones two days later. See

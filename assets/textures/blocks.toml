@@ -1160,6 +1160,11 @@ firepit_lit = { top = "fire/campfire_lit_top.png", side = "fire/campfire_side.pn
 # stands on its top (`mesh::flame_block`).
 burning_log = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/burning_log_side.png" }
 burning_planks = "fire/burning_planks.png"
+# A crown and a tuft alight: the leaves and the dry grass, recoloured the
+# same way, so the crown burning is the crown it was gone black with its
+# veins glowing. The flame is drawn over them (`mesh::flame_block`).
+burning_leaves = "fire/burning_leaves.png"
+burning_grass = "fire/burning_grass.png"
 charred_log = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/charred_log_side.png" }
 charred_planks = "fire/charred_planks.png"
 # The standing torch is a model (`mesh::standing_torch_block`): its pole

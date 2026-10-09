@@ -895,6 +895,8 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "firepit_lit", en: "Lit firepit", simple: "Burning fire ring", ru: "Горящее кострище", pl: "Płonące palenisko" },
     Name { id: "burning_log", en: "Burning log", simple: "Burning log", ru: "Горящее бревно", pl: "Płonący pień" },
     Name { id: "burning_planks", en: "Burning planks", simple: "Burning boards", ru: "Горящие доски", pl: "Płonące deski" },
+    Name { id: "burning_leaves", en: "Burning leaves", simple: "Burning leaves", ru: "Горящая листва", pl: "Płonące liście" },
+    Name { id: "burning_grass", en: "Burning grass", simple: "Burning grass", ru: "Горящая трава", pl: "Płonąca trawa" },
     Name { id: "charred_log", en: "Charred log", simple: "Burnt log", ru: "Обугленное бревно", pl: "Zwęglony pień" },
     Name { id: "charred_planks", en: "Charred planks", simple: "Burnt boards", ru: "Обугленные доски", pl: "Zwęglone deski" },
     Name { id: "standing_torch", en: "Standing torch", simple: "Torch on a pole", ru: "Факел на шесте", pl: "Pochodnia na tyczce" },

@@ -3507,17 +3507,33 @@ pub fn build_mesh(
                 // into a solid block is a flame nobody could see anyway.
                 // Emitted before the cube, which is drawn as ever with the
                 // char picture its row names (`wildfire::is_blazing`).
-                if primitive_shared::wildfire::is_blazing(id)
-                    && cover_table[cache.block_near(cell, y, 0, 1, 0) as usize] != FULL_COVER
-                {
-                    flame_block(
-                        [gx, y, gz],
-                        [x as f32, y as f32 + 1.0 - FLAME_FOOT, z as f32],
-                        textures,
-                        cache.light_near(cell, y, 0, 1, 0),
-                        vertices,
-                        sprites,
-                    );
+                //
+                // **A tuft alight burns in its own cell**
+                // (`wildfire::flames_in_its_cell`): the flame stands where
+                // the grass was, foot on the ground, and the burnt tuft's
+                // cross is drawn through it. Stood on the cell over it like
+                // a log's, a grass fire was a sheet of flame floating a
+                // block over the meadow.
+                if primitive_shared::wildfire::is_blazing(id) {
+                    if primitive_shared::wildfire::flames_in_its_cell(id) {
+                        flame_block(
+                            [gx, y, gz],
+                            [x as f32, y as f32 - FLAME_FOOT, z as f32],
+                            textures,
+                            cache.light_near(cell, y, 0, 0, 0),
+                            vertices,
+                            sprites,
+                        );
+                    } else if cover_table[cache.block_near(cell, y, 0, 1, 0) as usize] != FULL_COVER {
+                        flame_block(
+                            [gx, y, gz],
+                            [x as f32, y as f32 + 1.0 - FLAME_FOOT, z as f32],
+                            textures,
+                            cache.light_near(cell, y, 0, 1, 0),
+                            vertices,
+                            sprites,
+                        );
+                    }
                 }
 
                 if !plain {

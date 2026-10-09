@@ -72,12 +72,12 @@ fn a_fire_in_dry_grass_runs_downwind_and_leaves_ash_behind_it() {
 
     // Seconds, not minutes: a tuft beside a fire in August is the
     // fastest thing in the fuel table, and what it leaves is ash.
-    assert_eq!(world.get(1, 10, 0), BLOCK_ASH, "the tuft beside the fire did not burn");
+    assert!(caught(world.get(1, 10, 0)), "the tuft beside the fire did not burn");
     let burnt = |ahead: bool| {
         (1..=4)
             .filter(|&d| {
                 let x = if ahead { d } else { -d };
-                world.get(x, 10, 0) == BLOCK_ASH
+                caught(world.get(x, 10, 0))
             })
             .count()
     };
@@ -102,7 +102,7 @@ fn a_fire_in_dry_grass_runs_downwind_and_leaves_ash_behind_it() {
 
 #[test]
 fn a_drought_lights_the_meadow_sooner_and_the_fire_runs_further() {
-    use primitive_shared::types::{BLOCK_ASH, BLOCK_DRY_GRASS};
+    use primitive_shared::types::BLOCK_DRY_GRASS;
     // The same meadow round the same campfire in the same spring -- the
     // season it is least a hazard in -- with and without a drought on
     // it. What a drought adds is the brief's two clauses: it catches
@@ -123,7 +123,7 @@ fn a_drought_lights_the_meadow_sooner_and_the_fire_runs_further() {
         run(&mut wildfire, &world, &[FIRE], &PLAYER, seconds);
         (-4..=4)
             .flat_map(|x| (-4..=4).map(move |z| (x, z)))
-            .filter(|&(x, z)| world.get(x, 10, z) == BLOCK_ASH)
+            .filter(|&(x, z)| caught(world.get(x, 10, z)))
             .count()
     };
     let ordinary = burn(0.0, 10.0);
@@ -225,14 +225,74 @@ fn rain_puts_out_a_burning_roof_and_leaves_one_under_cover_burning() {
     assert_eq!(world.get(covered.0, covered.1, covered.2), BLOCK_BURNING_PLANKS, "the rain reached under a roof");
 }
 
+/// Has this tuft caught -- alight now, or ash already? A tuft burns for
+/// `UNDERGROWTH_BURN_SECONDS` before it is ash, so "how far has the fire
+/// run" is both.
+fn caught(block: primitive_shared::types::BlockId) -> bool {
+    block == primitive_shared::types::BLOCK_ASH || block_kind(block) == primitive_shared::types::BLOCK_BURNING_GRASS
+}
+
 #[test]
-fn a_canopy_over_a_campfire_goes_up_fast_and_leaves_air() {
+fn a_canopy_over_a_campfire_goes_up_fast_burns_a_while_and_leaves_air() {
     let world = camp();
     let leaf = (0, 11, 0);
     world.put(leaf.0, leaf.1, leaf.2, BLOCK_LEAVES);
     let mut wildfire = Wildfire::new();
     run(&mut wildfire, &world, &[FIRE], &PLAYER, 12.0);
-    assert_eq!(world.get(leaf.0, leaf.1, leaf.2), BLOCK_AIR, "a leaf over a campfire survived twelve seconds");
+    assert_eq!(
+        block_kind(world.get(leaf.0, leaf.1, leaf.2)),
+        primitive_shared::types::BLOCK_BURNING_LEAVES,
+        "a leaf over a campfire had not caught in twelve seconds"
+    );
+    run(&mut wildfire, &world, &[FIRE], &PLAYER, rules::CROWN_BURN_SECONDS + 2.0);
+    assert_eq!(world.get(leaf.0, leaf.1, leaf.2), BLOCK_AIR, "a burning leaf never burnt away");
+}
+
+#[test]
+fn a_crown_alight_lights_the_trunk_under_it_and_the_grass_beneath() {
+    use primitive_shared::types::{BLOCK_BURNING_LOG, BLOCK_DRY_GRASS};
+    // A tree with nothing licking it from the side: a trunk, a crown on it,
+    // a crown leaf out over the grass. Fire used to reach only sideways and
+    // up, so a crown alight could light neither -- the bolt that lit the
+    // leaves left a standing tree and a green floor.
+    let world = TestWorld::default();
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.put(x, 9, z, BLOCK_STONE);
+        }
+    }
+    for y in 10..=13 {
+        world.put(0, y, 0, BLOCK_LOG);
+    }
+    world.put(0, 14, 0, primitive_shared::wildfire::alight(BLOCK_LEAVES).unwrap());
+    world.put(1, 14, 0, primitive_shared::wildfire::alight(BLOCK_LEAVES).unwrap());
+    world.put(1, 10, 0, BLOCK_DRY_GRASS);
+    let mut wildfire = Wildfire::new();
+    wildfire.set_calendar(primitive_shared::season::MIDSUMMER_WORLD_TIME);
+    for at in [(0, 14, 0), (1, 14, 0)] {
+        wildfire.on_block_changed(at.0, at.1, at.2);
+    }
+    run(&mut wildfire, &world, &[], &PLAYER, 10.0);
+    assert!(caught(world.get(1, 10, 0)), "the embers off a burning crown never lit the grass under it");
+    run(&mut wildfire, &world, &[], &PLAYER, rules::CROWN_BURN_SECONDS);
+    assert_eq!(block_kind(world.get(0, 13, 0)), BLOCK_BURNING_LOG, "a crown burnt out over its trunk and left it standing");
+}
+
+#[test]
+fn snow_round_a_campfire_melts_and_snow_beyond_its_reach_stays() {
+    use primitive_shared::types::{BLOCK_SNOW, BLOCK_SNOW_COVER};
+    let world = camp();
+    let near = (1, 10, 1);
+    let deep = (-2, 10, 0);
+    let far = (5, 10, 0);
+    world.put(near.0, near.1, near.2, BLOCK_SNOW_COVER);
+    world.put(deep.0, deep.1, deep.2, primitive_shared::dig::lowered(BLOCK_SNOW, 3));
+    world.put(far.0, far.1, far.2, BLOCK_SNOW_COVER);
+    let mut wildfire = Wildfire::new();
+    run(&mut wildfire, &world, &[FIRE], &PLAYER, rules::MELT_STEP_SECONDS * 5.0);
+    assert_eq!(world.get(near.0, near.1, near.2), BLOCK_AIR, "the cover beside the fire did not melt");
+    assert_eq!(world.get(deep.0, deep.1, deep.2), BLOCK_AIR, "three quarters of snow two from the fire did not melt");
+    assert_eq!(world.get(far.0, far.1, far.2), BLOCK_SNOW_COVER, "the snow melted five blocks from a campfire");
 }
 
 #[test]

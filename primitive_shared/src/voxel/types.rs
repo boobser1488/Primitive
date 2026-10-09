@@ -2083,6 +2083,22 @@ pub const BLOCK_CHARRED_LOG: BlockId = 507;
 /// with the board, and a charred roof is a roof the next gust brings down
 /// (`falling::Looseness`), which is what a burnt roof does.
 pub const BLOCK_CHARRED_PLANKS: BlockId = 508;
+/// **A crown alight**: leaves of any tree, burning in place for
+/// `wildfire::CROWN_BURN_SECONDS` and then gone.
+///
+/// Its own row for the reason a burning log has one -- what is alight has to
+/// give light, and the light engine reads that off the row. It used to be no
+/// row at all: a leaf that caught went straight to air and the cell stayed
+/// "hot" for four seconds on the server's books, so a crown fire was a tree
+/// losing its leaves in silence -- no flame, no glow, no smoke -- and four
+/// seconds of heat was too little to light the leaf beside it, let alone the
+/// trunk. Numbered past the last row rather than in a gap, because a gap may
+/// be an id an old save still holds.
+pub const BLOCK_BURNING_LEAVES: BlockId = 980;
+/// ...and **the undergrowth alight**: a tuft, a fern, a crop, a fleece or a
+/// thatch, burning where it stood for `wildfire::UNDERGROWTH_BURN_SECONDS`
+/// and leaving ash on the ground. See `BLOCK_BURNING_LEAVES` for why a row.
+pub const BLOCK_BURNING_GRASS: BlockId = 981;
 /// **A standing torch**: a pole as tall as a person with a wad of resin
 /// bound to the top, driven into flat ground. This is the lower cell and
 /// the item; the upper cell is `BLOCK_STANDING_TORCH_LIT` or `_OUT`
@@ -5495,6 +5511,8 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_BURNING_PLANKS, "burning_planks"),
     (BLOCK_CHARRED_LOG, "charred_log"),
     (BLOCK_CHARRED_PLANKS, "charred_planks"),
+    (BLOCK_BURNING_LEAVES, "burning_leaves"),
+    (BLOCK_BURNING_GRASS, "burning_grass"),
     (BLOCK_STANDING_TORCH, "standing_torch"),
     (BLOCK_STANDING_TORCH_LIT, "standing_torch_lit"),
     (BLOCK_STANDING_TORCH_OUT, "standing_torch_out"),
@@ -8523,7 +8541,13 @@ pub fn lights_a_torch(id: BlockId) -> bool {
     is_burning(id)
         || matches!(
             block_kind(id),
-            BLOCK_PIT_KILN_LIT | BLOCK_LOG_PILE_LIT | BLOCK_BURNING_LOG | BLOCK_BURNING_PLANKS | BLOCK_STANDING_TORCH_LIT
+            BLOCK_PIT_KILN_LIT
+                | BLOCK_LOG_PILE_LIT
+                | BLOCK_BURNING_LOG
+                | BLOCK_BURNING_PLANKS
+                | BLOCK_BURNING_LEAVES
+                | BLOCK_BURNING_GRASS
+                | BLOCK_STANDING_TORCH_LIT
         )
 }
 
@@ -9749,6 +9773,11 @@ pub fn is_collidable(id: BlockId) -> bool {
     // standing trunk by every rule about bumping into one.
     !is_air(id)
         && !is_leafy(id)
+        // **A crown alight is still a crown**: pushed through like the leaves
+        // it was. As a wall it would hold up a player who fell into a
+        // burning tree, and stop one who walked into a burning thicket, for
+        // the half minute it burns.
+        && block_kind(id) != BLOCK_BURNING_LEAVES
         && !is_twig(id)
         // **A spike of dripstone is a twig in this respect**: a body meets
         // its box (`dripstone::body`, through `geometry::block_box`), and
@@ -10639,6 +10668,8 @@ pub fn is_passing_state(id: BlockId) -> bool {
             | BLOCK_CHARCOAL_PILE
             | BLOCK_BURNING_LOG
             | BLOCK_BURNING_PLANKS
+            | BLOCK_BURNING_LEAVES
+            | BLOCK_BURNING_GRASS
             | BLOCK_CHARRED_LOG
             | BLOCK_CHARRED_PLANKS
             | BLOCK_BLAZE

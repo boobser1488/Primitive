@@ -2134,6 +2134,8 @@ const FIRE_RECOLOURS: &[(&str, &str, FireLook)] = &[
     ("fire/charred_planks.png", "terrain/planks.png", FireLook::Charred),
     ("fire/burning_log_side.png", "terrain/log_side.png", FireLook::Burning),
     ("fire/burning_planks.png", "terrain/planks.png", FireLook::Burning),
+    ("fire/burning_leaves.png", "plants/leaves.png", FireLook::Burning),
+    ("fire/burning_grass.png", "plants/dry_grass.png", FireLook::Burning),
     ("plants/resin.png", "metal/coal.png", FireLook::Amber),
     ("tools/standing_torch.png", "tools/torch.png", FireLook::AmberWad),
 ];

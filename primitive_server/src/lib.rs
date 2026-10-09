@@ -13987,13 +13987,17 @@ pub(crate) fn step_lightning(ctx: &Arc<Context>, players: &[(PlayerId, (f32, f32
 /// the one thing with no block behind it.
 fn strike(ctx: &Arc<Context>, at: (i32, i32, i32)) {
     use primitive_shared::lightning as rules;
-    // **It lights what it hits, or the first thing under it that will
-    // hold a flame.** A crown of leaves flashes to nothing in four
-    // seconds (`wildfire::Fuel::Leaves`), so a bolt that only lit the
-    // crown would be a tree struck by lightning that did not burn --
-    // which is the one thing everybody knows lightning does. So the
-    // trunk under it is what takes the flame, and the wildfire spreads
-    // it back up into the leaves from there.
+    // **It lights what it hits, and the trunk under it.** The first fuel
+    // from the top -- a crown, a tuft, a roof -- takes the flame where the
+    // bolt landed, and a trunk or a board within `CROWN_DEPTH` under that
+    // takes one too, because a bolt runs down a tree and splits it.
+    //
+    // It used to light the trunk *only*, skipping everything that flashed
+    // to air, and that was most of a wood: a bolt into the edge of a crown,
+    // into a crown deeper than five, or into a meadow found no trunk and lit
+    // nothing at all -- twelve bolts into a dry forest and not a flame.
+    // Leaves and grass burn as blocks now (`wildfire::CROWN_BURN_SECONDS`),
+    // so the crown it hits is a fire in its own right.
     let mut lit = false;
     for y in ((at.1 - CROWN_DEPTH).max(0)..=at.1).rev() {
         let Some(block) = ctx.world.cached_block(at.0, y, at.2) else {
@@ -14002,10 +14006,8 @@ fn strike(ctx: &Arc<Context>, at: (i32, i32, i32)) {
         let Some(alight) = primitive_shared::wildfire::alight(block) else {
             continue;
         };
-        if !primitive_shared::wildfire::is_blazing(alight) {
-            continue;
-        }
-        if ctx.world.set_block(at.0, y, at.2, alight) {
+        let timber = primitive_shared::wildfire::fuel(block).is_some_and(primitive_shared::wildfire::Fuel::is_timber);
+        if (!lit || timber) && ctx.world.set_block(at.0, y, at.2, alight) {
             ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
             // Through the same door every edit goes through, which is
             // what hands the new fire to the wildfire's own clock: it
@@ -14015,7 +14017,9 @@ fn strike(ctx: &Arc<Context>, at: (i32, i32, i32)) {
             broadcast_block(ctx, (at.0, y, at.2), alight);
             lit = true;
         }
-        break;
+        if timber {
+            break;
+        }
     }
     // Nothing burned: the ground is scorched instead, and a burnt patch
     // in a meadow is how a player finds out where the bolt went.
@@ -14030,15 +14034,25 @@ fn strike(ctx: &Arc<Context>, at: (i32, i32, i32)) {
             }
             if !rules::is_left_alone(block) {
                 let above = (at.0, at.1 + 1, at.2);
+                // **On turf it lights the meadow's blades** rather than
+                // laying ash (`wildfire::Fuel::Turf`): the grass a player
+                // sees in a meadow is the turf's, and a bolt into a dry one
+                // has to be able to start the fire everybody expects of it.
+                // In a wet season the one cell burns out to the same ash.
+                let left = if primitive_shared::ground::is_turf(block) {
+                    primitive_shared::types::BLOCK_BURNING_GRASS
+                } else {
+                    rules::ASH
+                };
                 if ctx
                     .world
                     .cached_block(above.0, above.1, above.2)
                     .is_some_and(rules::may_leave_ash)
-                    && ctx.world.set_block(above.0, above.1, above.2, rules::ASH)
+                    && ctx.world.set_block(above.0, above.1, above.2, left)
                 {
                     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
                     notify_mechanics(ctx, above.0, above.1, above.2);
-                    broadcast_block(ctx, above, rules::ASH);
+                    broadcast_block(ctx, above, left);
                 }
             }
         }

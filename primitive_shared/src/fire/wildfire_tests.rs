@@ -99,7 +99,74 @@ fn a_log_burns_and_chars_along_the_axis_it_lay_on() {
     let char = charred(burning).unwrap();
     assert_eq!(block_kind(char), BLOCK_CHARRED_LOG);
     assert_eq!(block_axis(char), Axis::X, "the char stood up");
-    assert_eq!(alight(BLOCK_LEAVES), Some(BLOCK_AIR), "a leaf does not flash away");
+}
+
+#[test]
+fn a_crown_burns_in_place_and_gives_light_before_it_is_gone() {
+    // It used to go straight to air: a crown fire was leaves vanishing in
+    // silence, with nothing to draw and four seconds of heat.
+    let burning = alight(BLOCK_LEAVES).unwrap();
+    assert_eq!(block_kind(burning), crate::types::BLOCK_BURNING_LEAVES);
+    assert!(is_blazing(burning));
+    assert!(crate::blocks::definition(burning).emission > 0, "a burning crown is dark at night");
+    assert!(!crate::types::is_collidable(burning), "a burning crown became a wall");
+    assert_eq!(fuel(burning), None, "a burning crown caught again");
+    assert_eq!(Fuel::Leaves.burn_seconds(), CROWN_BURN_SECONDS);
+    assert_eq!(burn_seconds_of(burning), Some(CROWN_BURN_SECONDS));
+    assert_eq!(burnt(burning, true), Some(BLOCK_AIR), "ash was hung in a canopy");
+    assert_eq!(charred(burning), None, "a crown burning out was heard as timber giving way");
+}
+
+#[test]
+fn a_crown_alight_over_its_trunk_gathers_what_the_trunk_needs_in_summer() {
+    // The trunk under a burning crown is licked by what falls (`fallen_on`)
+    // for the crown's whole burn. In high summer that is enough for the
+    // hungriest place's threshold; without it a crown fire could never
+    // become burning trees.
+    let given = FLARE_HEAT * CROWN_BURN_SECONDS;
+    let hungriest = Fuel::Log.catch_heat() * 1.25 * DRY_SEASON;
+    assert!(given >= hungriest, "{given} against {hungriest}");
+    // ...and a tuft beside a log wall scorches it in an ordinary year.
+    let tuft = FLARE_HEAT * UNDERGROWTH_BURN_SECONDS;
+    assert!(tuft < Fuel::Log.catch_heat() * 0.75, "one burning tuft lights a log wall in any season");
+}
+
+#[test]
+fn the_air_over_turf_burns_from_a_flame_alight_but_not_from_a_campfire() {
+    // The meadow's blades are the client's, so a field of turf was no fuel
+    // at all and a bolt into it lit one tuft and stopped.
+    let look = |_x: i32, y: i32, _z: i32| Some(if y == 9 { crate::types::BLOCK_GRASS } else { BLOCK_AIR });
+    assert_eq!(fuel_at(look, (0, 10, 0), false), Some(Fuel::Turf));
+    assert_eq!(fuel_at(look, (0, 10, 0), true), None, "a campfire on a meadow lights the meadow");
+    assert_eq!(fuel_at(look, (0, 11, 0), false), None, "the air a block over the turf burned");
+    // Green turf is no tuft of straw: an ordinary spring will not carry it
+    // from one burning cell, a summer will.
+    let one_cell = FLARE_HEAT * UNDERGROWTH_BURN_SECONDS;
+    assert!(Fuel::Turf.catch_heat() * WET_SEASON * 0.75 > one_cell);
+    assert!(Fuel::Turf.catch_heat() * DRY_SEASON < one_cell);
+}
+
+#[test]
+fn the_heat_of_a_ground_fire_rises_into_the_crown_over_it() {
+    let look = |_x: i32, y: i32, _z: i32| Some(if y == 15 { BLOCK_LEAVES } else { BLOCK_AIR });
+    assert_eq!(risen_to(look, (0, 10, 0)), Some(((0, 15, 0), EMBER_SHARE)), "a grass fire left the crown over it green");
+    assert_eq!(risen_to(look, (0, 13, 0)), None, "the crown two up was heated twice");
+    assert_eq!(risen_to(look, (0, 15 - HEAT_RISE - 1, 0)), None, "heat rose further than it reaches");
+}
+
+#[test]
+fn what_burns_falls_on_the_first_thing_under_it_and_not_through_it() {
+    let look = |_x: i32, y: i32, _z: i32| {
+        Some(match y {
+            10 => BLOCK_LOG,
+            5 => crate::types::BLOCK_DRY_GRASS,
+            _ => BLOCK_AIR,
+        })
+    };
+    assert_eq!(fallen_on(look, (0, 11, 0)), Some(((0, 10, 0), 1.0)), "the trunk under a crown is not licked");
+    assert_eq!(fallen_on(look, (0, 9, 0)), Some(((0, 5, 0), EMBER_SHARE)), "the grass under a crown is not reached");
+    let bare = |_x: i32, y: i32, _z: i32| Some(if y == 5 { crate::types::BLOCK_DRY_GRASS } else { BLOCK_AIR });
+    assert_eq!(fallen_on(bare, (0, 5 + EMBER_FALL + 1, 0)), None, "embers fell further than they reach");
 }
 
 #[test]
@@ -284,11 +351,15 @@ fn the_undergrowth_burns_and_the_lake_does_not() {
     // The one thing a fire must never be.
     assert_eq!(fuel(BLOCK_KELP), None, "the sea was kindling");
     assert_eq!(fuel(BLOCK_WATER), None);
-    // Gone in a breath, and it leaves the ash a burnt meadow carries.
-    assert_eq!(Fuel::Grass.burn_seconds(), None);
-    assert_eq!(alight(BLOCK_TALL_GRASS), Some(crate::types::BLOCK_AIR));
-    assert!(leaves_ash(Fuel::Grass));
-    assert!(!leaves_ash(Fuel::Leaves), "ash was hung in a canopy");
+    // Burns where it stood, its flame in its own cell, and leaves the ash a
+    // burnt meadow carries -- on the ground, and only there.
+    assert_eq!(Fuel::Grass.burn_seconds(), UNDERGROWTH_BURN_SECONDS);
+    let burning = alight(BLOCK_TALL_GRASS).unwrap();
+    assert_eq!(block_kind(burning), crate::types::BLOCK_BURNING_GRASS);
+    assert!(is_blazing(burning) && flames_in_its_cell(burning));
+    assert_eq!(fuel(burning), None, "a burning tuft caught again");
+    assert_eq!(burnt(burning, true), Some(crate::types::BLOCK_ASH));
+    assert_eq!(burnt(burning, false), Some(crate::types::BLOCK_AIR), "ash was left hanging in the air");
 }
 
 #[test]
