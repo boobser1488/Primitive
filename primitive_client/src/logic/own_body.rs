@@ -185,73 +185,81 @@ const SETBACK_FLOOR: f64 = 0.1;
 //   same sleeves -- and what is held is in its right fist.
 
 /// **Where the right fist holds what it holds**, in the view model's space:
-/// low on the right, the tool going on up and forward from it -- where a
-/// picture of one's own hand at work has it.
-const HELD_AT: Vec3 = Vec3::new(0.30, -0.32, -1.00);
+/// in the bottom right quarter of the frame, three quarters of a block out
+/// -- where the owner's picture of a first-person arm has its fist, the
+/// arm's straight box a fifth of the frame wide.
+const HELD_AT: Vec3 = Vec3::new(0.33, -0.17, -0.75);
 
-/// Where the left fist rests with nothing to do: the right one's mirror, so
-/// both arms are in the frame alike, as a picture of one's own hands has
-/// them.
-const REST_LEFT: Vec3 = Vec3::new(-0.30, -0.32, -1.00);
+/// Where the left fist rests with nothing to do: the right one's mirror,
+/// a little lower, as the picture has it.
+const REST_LEFT: Vec3 = Vec3::new(-0.38, -0.27, -0.75);
 
 /// **Which way each arm comes into the frame from**, in the view model's
-/// space: the arm is stood all but straight (`STRAIGHT`) off where its fist
-/// rests, this way -- the right one with the tool, the left one at rest,
-/// the left one holding a bow out, the right one drawing it. From under the
-/// frame's bottom corners, so the two forearms run in nearly parallel from
-/// the corners to the fists, the elbow's small bend under the frame's edge,
-/// and the shoulder -- the arm's one free end -- well off it
+/// space: the arm's one straight box is stood off where its fist rests,
+/// this way, by the whole of its reach -- the right one with the tool, the
+/// left one at rest, the left one holding a bow out, the right one drawing
+/// it (from `DRAWING_ARM_NOCKING` at the start of a draw to
+/// `DRAWING_ARM_FROM` at its end). Mostly from the side and a little from
+/// below and behind, so each arm runs in from its bottom corner up towards
+/// the middle and its free end, the top of the box past the shoulder, is
+/// off the frame's edge
 /// (`the_arms_come_into_the_frame_whole_from_off_its_edges`).
 ///
 /// What this replaced, each photographed: the fists put in front of the
 /// body's own shoulders, which under a look down were under the eye and
 /// spread the upper arms across the frame's sides like wings ("крылья");
 /// the forearms alone stood off their fists, which ended in the frame in a
-/// flat cut at the elbow ("обрубки") and, thinned to fit, read as wedges;
-/// whole arms from shoulders set wide under the frame, whose bent elbows
-/// drew both arms in to the middle of a look down in a heap ("руки
-/// смяты").
-const RIGHT_ARM_FROM: Vec3 = Vec3::new(0.35, -0.60, 0.72);
-const LEFT_ARM_FROM: Vec3 = Vec3::new(-0.35, -0.60, 0.72);
-const BOW_ARM_FROM: Vec3 = Vec3::new(-0.35, -0.80, 0.50);
-const DRAWING_ARM_FROM: Vec3 = Vec3::new(0.40, -0.80, 0.45);
+/// flat cut at the elbow ("обрубки"); whole jointed arms, grown half again
+/// and stood off their fists from under the frame towards the eye, which
+/// were a heap of four boxes as wide as the frame ("руки огромные,
+/// смятые"). Coming in from the side and not from behind the eye, a
+/// straight arm is seen along its length, as the picture has it, and not
+/// end on.
+const RIGHT_ARM_FROM: Vec3 = Vec3::new(0.80, -0.35, 0.50);
+const LEFT_ARM_FROM: Vec3 = Vec3::new(-0.80, -0.35, 0.50);
+const BOW_ARM_FROM: Vec3 = Vec3::new(-0.30, -0.75, 0.60);
+const DRAWING_ARM_FROM: Vec3 = Vec3::new(0.50, -0.60, 0.60);
+/// The drawing arm at the start of a draw, its fist out at the bow: steeper
+/// from below, because from the grip, three quarters of a block out, an arm
+/// coming in from the side as it does at full draw ends inside the frame.
+const DRAWING_ARM_NOCKING: Vec3 = Vec3::new(0.17, -0.85, 0.50);
 
-/// How much of a straight arm's reach the shoulder stands off the fist: a
-/// hair short of straight, so the elbow is a joint with a little bend in it
-/// and not a hinge locked past its end.
-const STRAIGHT: f32 = 0.97;
-
-/// **How much bigger than the figure's the view model's arms are**, about
-/// their shoulders, every way alike. With the shoulder off the frame, an arm
-/// of the figure's length reached a fist a third of a block from the lens:
-/// half the frame of sleeve. Grown as a whole and not stretched, an arm is
-/// the figure's arm -- its thickness to its length, its sleeve and its
-/// joints -- seen a little further off; what it holds is grown with it.
-pub(crate) const ARM_SIZE: f32 = 1.5;
+/// **How far a swung blow tips the tool in the fist**, in radians at the
+/// blow's full reach, and about which axis of the view model's space: the
+/// head goes over from upright towards the middle of the frame and away
+/// from the eye -- the axis is up crossed with that way -- and comes back
+/// as the blow does. The arm's own arc is the fist carried
+/// (`BodyMotion::swing`) with the straight arm turning after it from the
+/// shoulder; this is the wrist. Without it a blow slid an upright tool
+/// about the frame.
+const BLOW_TIP: f32 = 0.8;
+const BLOW_TIP_AXIS: Vec3 = Vec3::new(-1.0, 0.0, 0.5);
 
 /// **A drawn bow, laid out on the frame** ("лук натянутый"): where the
-/// left fist holds the grip, left of the crosshair and under it, the arm
-/// straight to it from the bottom left; where the right fist has the string
-/// at a full draw, by the frame's bottom right corner. The bow's belly runs
-/// from that nock through the grip, so the string -- between them -- is to
-/// the right of the stave on the frame and nearer the eye than it, the
-/// arrow lies from the right fist over the left one's knuckles to the
-/// stave, and neither fist stands in front of the bow. How tall the stave
-/// is, upright on the view; where the arrow rests, over the middle of
-/// a fist grown with its arm (`ARM_SIZE`) and to its right -- level with
-/// the fist's middle, the shaft ran inside the fist.
+/// left fist holds the grip, left of the crosshair and a little under it,
+/// the arm straight to it from the bottom left; where the right fist has
+/// the string at a full draw, low on the right and near the eye. The arrow
+/// runs from that fist forward along the look to the stave; the stave
+/// stands nearly upright (its belly runs from the nock through the grip,
+/// mostly away from the eye, so the upright left square to it is nearly
+/// the view's own); the string from its tips to the right fist is to the
+/// right of the stave and nearer the eye; and the arms come in from below
+/// it, so neither fist stands in front of the bow. How tall the stave is;
+/// where the arrow rests, over the middle of the bow fist and to its right
+/// -- level with the fist's middle, the shaft ran inside the fist.
 ///
 /// **The belly away from the eye, the string towards it** ("лук повёрнут
-/// не той стороной"): the belly always ran along the shot
-/// (`append_bow_at_the_eye`), but a bow straight ahead of the eye is seen
-/// edge on, and the string -- nearer the eye -- came out further from the
-/// middle than the stave, left of it: a bow that read as strung on its far
-/// side. Laid from the nock at the bottom right, the eye sees the stave's
-/// curve away from it and the string on its right.
-const BOW_GRIP: Vec3 = Vec3::new(-0.24, -0.18, -0.95);
-const BOW_NOCK: Vec3 = Vec3::new(0.44, -0.34, -0.70);
-const BOW_HEIGHT: f32 = 1.0;
-const ARROW_REST: f32 = 0.20;
+/// не той стороной"): a bow straight ahead of the eye is seen edge on, and
+/// the string -- nearer the eye -- came out further from the middle than
+/// the stave, left of it: a bow that read as strung on its far side. With
+/// the nock right of the grip and near the eye, the eye sees the stave's
+/// curve away from it and the string on its right. It used to be laid
+/// across the frame from a nock by its bottom right corner, the arrow
+/// running sideways and the stave leaning: "стрела вдоль взгляда".
+const BOW_GRIP: Vec3 = Vec3::new(-0.20, -0.12, -0.78);
+const BOW_NOCK: Vec3 = Vec3::new(0.12, -0.22, -0.42);
+const BOW_HEIGHT: f32 = 0.6;
+const ARROW_REST: f32 = 0.13;
 const ARROW_SIDE: f32 = 0.03;
 
 /// What `OwnBody::build_hands_into` builds: the arms, in the figures'
@@ -333,10 +341,9 @@ fn eye_bow_axes(level: Mat3, grip: Vec3, nock: Vec3) -> (Vec3, Vec3, f32) {
 }
 
 /// **Where a view-model arm's shoulder is**, in the view model's space: off
-/// where its fist `rest`s, `from` that way, by all but its whole reach
-/// grown (`STRAIGHT`, `ARM_SIZE`).
+/// where its fist `rest`s, `from` that way, by a straight arm's whole reach.
 pub(crate) fn view_shoulder(side: crate::logic::player_pose::Side, rest: Vec3, from: Vec3) -> Vec3 {
-    rest + from.normalize() * crate::logic::player_model::arm_reach(side) * ARM_SIZE * STRAIGHT
+    rest + from.normalize() * crate::logic::player_model::arm_reach(side)
 }
 
 /// The setting, or what `PRIMITIVE_FIRST_PERSON_BODY` (`0` or `1`) says
@@ -695,11 +702,10 @@ impl OwnBody {
         pose.nocked = false;
         let rig = Rig::default();
         // **One figure an arm, stood off where its fist rests the way that
-        // arm comes in** (`RIGHT_ARM_FROM` and the rest), all but straight,
-        // and grown about its shoulder (`ARM_SIZE`): posed at the figure's
-        // size reaching for the fist shrunk back by the growth, then grown,
-        // so the grown fist is where it is wanted. A blow carries the fist
-        // off its rest and bends the elbow, as a blow does.
+        // arm comes in** (`RIGHT_ARM_FROM` and the rest), its arm one
+        // straight box from the shoulder to the fist
+        // (`player_model::first_person_arm_figure`). A blow carries the fist
+        // off its rest and the arm turns after it from the shoulder.
         let feet = eye - Vec3::Y * primitive_shared::geometry::EYE_HEIGHT;
         let shoulders = model::first_person_shoulders(&pose, &rig, feet, eye, self.look_yaw);
         let sides = [crate::logic::player_pose::Side::Right, crate::logic::player_pose::Side::Left];
@@ -707,10 +713,9 @@ impl OwnBody {
         let figure = |side: usize, shoulder: Vec3, fist: Vec3| {
             let shift = shoulder - shoulders[side];
             let mut fists = [None, None];
-            fists[side] = Some(shoulder + (fist - shoulder) / ARM_SIZE);
+            fists[side] = Some(fist);
             model::first_person_arm_figure(&pose, &rig, feet + shift, eye + shift, self.look_yaw, 0.0, fists)
         };
-        let grow = |shoulder: Vec3, v: Vec3| shoulder + (v - shoulder) * ARM_SIZE;
         let swing = level * motion.swing;
         let bow_raised = motion.bow.map_or(0.0, |bow| bow.raised);
         let carries_bow = held.is_some_and(primitive_shared::arms::is_bow);
@@ -733,13 +738,13 @@ impl OwnBody {
         let left_figure = left.and_then(|(shoulder, fist)| Some((shoulder, figure(1, shoulder, fist)?)));
         let (first_arm, first_held, first_item) = (out.arms.0.len(), out.held.0.len(), out.items.0.len());
         match (drawn, held, models, left_figure.as_ref()) {
-            (Some(bow), Some(block), Some(textures), Some((shoulder, left_figure))) => {
+            (Some(bow), Some(block), Some(textures), Some((_, left_figure))) => {
                 // The stave in the left fist where the arm got to, its belly
                 // from the full draw's nock through the grip; the arrow on the
                 // knuckles; and the right fist put where the string's nock is
                 // drawn back to, so the arrow's tail is in its fingers
                 // whatever the draw.
-                let grip = grow(*shoulder, model::fist_of(left_figure, sides[1]));
+                let grip = model::fist_of(left_figure, sides[1]);
                 let (belly, up, full_draw) = eye_bow_axes(level, grip, at(BOW_NOCK));
                 let rest = grip + level * Vec3::new(ARROW_SIDE, ARROW_REST, 0.0);
                 let nock = model::append_bow_at_the_eye(
@@ -759,12 +764,12 @@ impl OwnBody {
                     &mut out.items.0,
                     &mut out.items.1,
                 );
-                right = nock.map(|nock| (at(view_shoulder(sides[0], level.transpose() * (nock - eye), DRAWING_ARM_FROM)), nock));
+                right = nock.map(|nock| (at(view_shoulder(sides[0], level.transpose() * (nock - eye), DRAWING_ARM_NOCKING.lerp(DRAWING_ARM_FROM, bow.draw))), nock));
             }
             _ if held.is_some_and(crate::logic::hand::body_can_hold) => {
                 let right_figure = if carries_bow { None } else { right.and_then(|(shoulder, fist)| Some((shoulder, figure(0, shoulder, fist)?))) };
                 let holder = if carries_bow { left_figure.as_ref() } else { right_figure.as_ref() };
-                if let Some((shoulder, holder)) = holder {
+                if let Some((_, holder)) = holder {
                     let (held_from, items_from) = (out.held.0.len(), out.items.0.len());
                     model::append_held_on(
                         &pose,
@@ -779,31 +784,27 @@ impl OwnBody {
                         &mut out.items.0,
                         &mut out.items.1,
                     );
-                    // Grown with the arm holding it, about the same shoulder,
-                    // so it stays in the fist.
-                    for vertex in &mut out.held.0[held_from..] {
-                        vertex.position = grow(*shoulder, Vec3::from(vertex.position)).to_array();
-                    }
-                    for vertex in &mut out.items.0[items_from..] {
-                        vertex.position = grow(*shoulder, Vec3::from(vertex.position)).to_array();
-                    }
+                    // **Tipped about the fist by the blow** (`BLOW_TIP`), the
+                    // head over towards the middle of the frame and away, as
+                    // a chop goes -- a held block's faces turned with it.
+                    let side = if carries_bow { sides[1] } else { sides[0] };
+                    let fist = model::fist_of(holder, side);
+                    let tip = Mat4::from_translation(fist)
+                        * Mat4::from_axis_angle(level * BLOW_TIP_AXIS.normalize(), BLOW_TIP * motion.blow)
+                        * Mat4::from_translation(-fist);
+                    into_view_model(tip, &mut [], &mut out.held.0[held_from..], &mut out.items.0[items_from..]);
                 }
             }
             _ => {}
         }
-        // **Each arm whole**: upper arm, elbow, forearm and fist, the joint
-        // caps closing the shoulder and the elbow, in the figure's own
-        // proportions -- it runs in from off the frame's edge and nothing of
-        // it ends in the frame.
+        // **Each arm one straight box**, shoulder to fist, in the figure's
+        // own section and skin -- it runs in from off the frame's edge and
+        // nothing of it ends in the frame.
         let arms = [right.and_then(|(shoulder, fist)| Some((shoulder, figure(0, shoulder, fist)?))), left_figure];
         for (side, arm) in arms.iter().enumerate() {
-            let Some((shoulder, arm)) = arm else { continue };
-            let from = out.arms.0.len();
-            let shown = if side == 0 { [true, true, false, false] } else { [false, false, true, true] };
-            model::append_figure_arms(arm, &pose, shown, &mut out.arms.0, &mut out.arms.1);
-            for vertex in &mut out.arms.0[from..] {
-                vertex.position = grow(*shoulder, Vec3::from(vertex.position)).to_array();
-            }
+            let Some((_, arm)) = arm else { continue };
+            let shown = if side == 0 { [true, false] } else { [false, true] };
+            model::append_straight_arms(arm, &pose, shown, &mut out.arms.0, &mut out.arms.1);
         }
         let (sky, block) = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
         let word = crate::engine::mesh::pack_light(sky, block, 3, 0);

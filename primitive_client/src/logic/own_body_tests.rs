@@ -608,33 +608,43 @@ fn arm_triangles(pitch: f32, fov: f32) -> (Vec<Vec3>, Vec<u32>) {
     (hands.arms.0.iter().map(|v| in_view(Vec3::from(v.position), eye, pitch)).collect(), hands.arms.1)
 }
 
-/// **No arm ends in the frame** ("руки выглядят обрубленными"): the
-/// forearms alone were drawn, and each ended in a flat cut at its elbow in
-/// the middle of the frame. Each arm is whole now, and its one free end --
-/// the shoulder, with its rounding cap -- is off the frame at any field the
-/// settings allow; and wherever the near plane opens an arm, the cut is off
-/// the frame too.
+/// **No arm ends in the frame** ("руки выглядят обрубленными", "руки не
+/// обрываются в кадре"): the forearms alone were drawn once, and each ended
+/// in a flat cut in the middle of the frame. Each arm is one box from the
+/// shoulder to the fist now, and its one free end -- the top of the box, a
+/// little past the shoulder -- is wholly outside the frame at the hand's
+/// field, which is the field every setting draws the arms through: under
+/// its bottom plane, or out past its side even in a square window, the
+/// narrowest the game is played in. And wherever the near plane opens an
+/// arm, the cut is off the frame too.
 #[test]
 fn the_arms_come_into_the_frame_whole_from_off_its_edges() {
-    // The shoulder's caps are three cubes about one point, each turned its
-    // own way: all of them inside the sphere through a cube's corners. That
-    // sphere is wholly under the frame's bottom plane, at the hand's field,
-    // which is the field every setting draws the arms through.
-    use crate::logic::player_model::{SCALE, SHOULDER_CAP, SHOULDER_CAP_DROP};
-    let half = crate::engine::renderer::HAND_FOV_Y * 0.5;
-    let radius = SHOULDER_CAP * SCALE * ARM_SIZE * 3f32.sqrt();
+    use crate::logic::player_model::{arm_overhang, ARM_RIGHT};
     use crate::logic::player_pose::Side;
+    let half = crate::engine::renderer::HAND_FOV_Y * 0.5;
+    // Every corner of the box's top is within the half-diagonal of its
+    // section of the top's middle.
+    let section = &PARTS[ARM_RIGHT].size;
+    let radius = Vec2::new(section[0], section[2]).length() * 0.5 * crate::logic::player_model::SCALE;
     let mut stood = vec![
-        view_shoulder(Side::Right, HELD_AT, RIGHT_ARM_FROM),
-        view_shoulder(Side::Left, REST_LEFT, LEFT_ARM_FROM),
-        view_shoulder(Side::Left, BOW_GRIP, BOW_ARM_FROM),
+        (Side::Right, HELD_AT, RIGHT_ARM_FROM),
+        (Side::Left, REST_LEFT, LEFT_ARM_FROM),
+        (Side::Left, BOW_GRIP, BOW_ARM_FROM),
     ];
     // The drawing arm's, everywhere the nock goes as the string comes back.
-    stood.extend((0..=8).map(|step| view_shoulder(Side::Right, BOW_GRIP.lerp(BOW_NOCK, step as f32 / 8.0), DRAWING_ARM_FROM)));
-    for shoulder in stood {
-        let cap = shoulder - Vec3::Y * SHOULDER_CAP_DROP * SCALE * ARM_SIZE;
-        let over_the_bottom = cap.y * half.cos() - cap.z * half.sin();
-        assert!(over_the_bottom < -radius, "the shoulder at {shoulder} is {over_the_bottom} from the frame's bottom, its caps {radius} round");
+    stood.extend((0..=8).map(|step| {
+        let draw = step as f32 / 8.0;
+        (Side::Right, BOW_GRIP.lerp(BOW_NOCK, draw), DRAWING_ARM_NOCKING.lerp(DRAWING_ARM_FROM, draw))
+    }));
+    for (side, fist, from) in stood {
+        let shoulder = view_shoulder(side, fist, from);
+        let top = shoulder + from.normalize() * arm_overhang(side);
+        let over_the_bottom = top.y * half.cos() - top.z * half.sin();
+        let past_the_side = top.x.abs() * half.cos() + top.z * half.sin();
+        assert!(
+            over_the_bottom < -radius || past_the_side > radius,
+            "the top of the arm at {top} is {over_the_bottom} over the frame's bottom and {past_the_side} past its side, its corners {radius} round"
+        );
     }
     let near = 0.05;
     for degrees in [70.0f32, 100.0, 120.0] {
@@ -676,4 +686,88 @@ fn the_eye_s_own_drawn_bow_bulges_away_with_its_string_between_it_and_the_eye() 
     let middle = stave.iter().sum::<Vec3>() / stave.len() as f32;
     assert!(string.length() < middle.length() - 0.02, "the string at {string} is not nearer the eye than the stave at {middle}");
     assert!(string.x / -string.z > middle.x / -middle.z, "on the screen the string at {string} is left of the stave at {middle}");
+}
+
+/// **Each arm the eye sees is one straight box** ("руки огромные, смятые":
+/// an upper arm, a forearm and two rounding caps, four boxes at four
+/// angles, with bright wedges where they stood out of each other). Read off
+/// the geometry the frame draws, through the hand's own field, where the
+/// view model is not widened: every face of an arm looks along one of three
+/// square directions, and every corner is on the two faces of the arm's
+/// section across the other two -- nothing in it bends, and nothing stands
+/// out of it.
+#[test]
+fn every_arm_the_eye_sees_is_one_straight_box() {
+    use crate::logic::player_model::{ARM_RIGHT, SCALE};
+    let section = PARTS[ARM_RIGHT].size;
+    let (across, deep) = (section[0] * SCALE, section[2] * SCALE);
+    for pitch in [0.0f32, -1.0, -1.5] {
+        let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..helmeted() }, ..me(Posture::Standing, helmeted()) };
+        let eye = eye_over(Posture::Standing, FEET, 0.0);
+        let mut body = OwnBody::new();
+        body.step(
+            FRAME,
+            &Moment { feet: FEET, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None },
+        );
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let mut hands = FirstPersonHands::default();
+        body.build_hands_into(
+            Vec3::ZERO,
+            &LightMap::new(),
+            Mat4::look_to_rh(eye.as_vec3(), look, Vec3::Y).inverse(),
+            crate::engine::renderer::HAND_FOV_Y,
+            crate::logic::hand::BodyMotion::default(),
+            Some(primitive_shared::types::BLOCK_STONE_AXE),
+            &crate::engine::texture::FaceLayers::empty_for_test(),
+            None,
+            &mut hands,
+        );
+        let corners: Vec<Vec3> = hands.arms.0.iter().map(|v| Vec3::from(v.position)).collect();
+        // The right arm's corners are right of the look, which is +z here.
+        for right in [true, false] {
+            let quads: Vec<&[Vec3]> = corners.chunks_exact(4).filter(|q| (q[0].z > eye.z as f32) == right).collect();
+            assert!(quads.len() >= 6, "looking {pitch} down, an arm is {} faces", quads.len());
+            // The square directions, out of the faces themselves.
+            let mut axes: Vec<Vec3> = Vec::new();
+            for q in &quads {
+                let n = (q[1] - q[0]).cross(q[2] - q[0]).normalize();
+                if !axes.iter().any(|a| a.dot(n).abs() > 0.999) {
+                    axes.push(n);
+                }
+            }
+            assert_eq!(axes.len(), 3, "looking {pitch} down, an arm's faces look {} ways: it is not one box", axes.len());
+            for (i, a) in axes.iter().enumerate() {
+                for b in &axes[i + 1..] {
+                    assert!(a.dot(*b).abs() < 1e-3, "looking {pitch} down, two faces of an arm meet off square");
+                }
+            }
+            // The axis along the arm is the one its corners spread furthest
+            // on; across the other two every corner is on one of the
+            // section's two faces.
+            let all: Vec<Vec3> = quads.iter().flat_map(|q| q.iter().copied()).collect();
+            let spread = |a: Vec3| {
+                let d = all.iter().map(|p| p.dot(a));
+                (d.clone().fold(f32::MAX, f32::min), d.fold(f32::MIN, f32::max))
+            };
+            let length = |a: Vec3| spread(a).1 - spread(a).0;
+            let along = (0..3).max_by(|&i, &j| length(axes[i]).total_cmp(&length(axes[j]))).expect("three axes");
+            let mut widths = Vec::new();
+            for a in axes.iter().enumerate().filter(|&(i, _)| i != along).map(|(_, a)| *a) {
+                let (low, high) = spread(a);
+                widths.push(high - low);
+                for p in &all {
+                    let d = p.dot(a);
+                    assert!(
+                        (d - low).abs() < 1e-4 || (d - high).abs() < 1e-4,
+                        "looking {pitch} down, a corner of an arm is inside its section: something stands out of the box"
+                    );
+                }
+            }
+            widths.sort_by(f32::total_cmp);
+            assert!(
+                (widths[0] - across).abs() < 1e-3 && (widths[1] - deep).abs() < 1e-3,
+                "an arm's section is {widths:?}, the figure's arm's is {across} by {deep}"
+            );
+        }
+    }
 }
