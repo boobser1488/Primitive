@@ -153,7 +153,12 @@ const PLAYER_DEATH: &[&str] = &["player/death_1.ogg", "player/death_2.ogg"];
 const PLAYER_DRINK: &[&str] = &["player/drink_1.ogg", "player/drink_2.ogg", "player/drink_3.ogg"];
 const PLAYER_EAT: &[&str] = &["player/eat_1.ogg", "player/eat_2.ogg", "player/eat_3.ogg", "player/eat_4.ogg", "player/eat_5.ogg", "player/eat_6.ogg", "player/eat_7.ogg"];
 const PLAYER_HURT: &[&str] = &["player/hurt_1.ogg", "player/hurt_2.ogg", "player/hurt_3.ogg", "player/hurt_4.ogg", "player/hurt_5.ogg"];
-const PLAYER_SPLASH: &[&str] = &["player/splash_1.ogg", "player/splash_2.ogg", "player/splash_3.ogg", "player/splash_4.ogg"];
+// Three, not four. The fourth was cut from another pack and was a thin
+// pour rather than a body going in -- half as long, a third as loud, its
+// weight up at 9 kHz where these sit at 4 -- and one fall in four into a
+// lake sounded, in the player's words, like somebody peeing into a toilet.
+// `every_splash_is_a_body_going_in` keeps another one like it out.
+const PLAYER_SPLASH: &[&str] = &["player/splash_1.ogg", "player/splash_2.ogg", "player/splash_3.ogg"];
 const PLAYER_STAKED: &[&str] = &["player/stake_1.ogg", "player/stake_2.ogg", "player/stake_3.ogg", "player/stake_4.ogg", "player/stake_5.ogg"];
 const PLAYER_SWIM: &[&str] = &["player/swim_1.ogg", "player/swim_2.ogg", "player/swim_3.ogg", "player/swim_4.ogg", "player/swim_5.ogg", "player/swim_6.ogg"];
 const PLAYER_WADE: &[&str] = &["player/wade_1.ogg", "player/wade_2.ogg", "player/wade_3.ogg", "player/wade_4.ogg", "player/wade_5.ogg", "player/wade_6.ogg"];

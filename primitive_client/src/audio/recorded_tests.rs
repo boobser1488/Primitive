@@ -134,6 +134,25 @@ fn a_swimming_stroke_has_finished_before_the_next_one_starts() {
 }
 
 #[test]
+fn every_splash_is_a_body_going_in() {
+    // A body hitting water is weight under 4 kHz; a trickle is hiss above
+    // it. Zero crossings a second are a crude pitch for noise, and crude
+    // is enough: the splashes kept cross 2600-2900 times a second, the
+    // pour that was thrown out 5200.
+    for file in PLAYER_SPLASH {
+        let on_disk = std::fs::read(assets().join(DIR).join(file)).unwrap();
+        let clip = decode(&on_disk, 1.0, 44_100).unwrap();
+        let crossings = clip
+            .samples
+            .windows(2)
+            .filter(|pair| (pair[0] < 0) != (pair[1] < 0))
+            .count() as f32;
+        let rate = crossings / clip.seconds() / 2.0;
+        assert!(rate < 4000.0, "{file} is hiss, not a splash: {rate:.0} Hz");
+    }
+}
+
+#[test]
 fn the_crickets_the_hooves_and_the_horse_each_have_room_not_to_repeat() {
     // The crickets and the hooves are laid end over end for minutes at
     // a time; a horse's snort is its calm call and its answer to being

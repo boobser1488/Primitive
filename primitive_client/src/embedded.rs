@@ -1157,7 +1157,6 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("player/splash_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/splash_1.ogg"))),
     ("player/splash_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/splash_2.ogg"))),
     ("player/splash_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/splash_3.ogg"))),
-    ("player/splash_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/splash_4.ogg"))),
     ("player/stake_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/stake_1.ogg"))),
     ("player/stake_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/stake_2.ogg"))),
     ("player/stake_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/stake_3.ogg"))),

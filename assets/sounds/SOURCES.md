@@ -299,7 +299,6 @@ Licence: https://creativecommons.org/publicdomain/zero/1.0/
 | file | cut from |
 |---|---|
 | `dig/liquid_3.ogg` | `x/ezwa-water_splash/water_splash-05.flac` |
-| `player/splash_4.ogg` | `x/ezwa-water_splash/water_splash-01.flac` |
 
 ## Bubble sound effects
 
