@@ -74,9 +74,19 @@ use serde::{Deserialize, Serialize};
 use primitive_shared::discovery::Discovered;
 use primitive_shared::injury::Injuries;
 use primitive_shared::inventory::{Equipment, Inventory};
+use primitive_shared::mind::Mind;
 use primitive_shared::types::BlockId;
 
-const SAVE_FORMAT_VERSION: u32 = 13;
+const SAVE_FORMAT_VERSION: u32 = 14;
+/// The last version written before a player had a mind: traits, a
+/// bestiary and a recipe being thought over (`primitive_shared::mind`).
+///
+/// Read through `ProfileV13`, and everybody in one comes back unrolled and
+/// knowing nothing of the living world -- which is true, since nothing was
+/// recording it -- and is rolled on their next join like a new player
+/// (`Aptitudes::ensure`). The roll is not a reset: there was nothing to
+/// reset.
+const VERSION_WITHOUT_A_MIND: u32 = 13;
 /// The last version written before a body on the ground stayed on it
 /// across a reconnect.
 ///
@@ -364,6 +374,18 @@ pub struct Profile {
     /// saved as the nought it is, and `restore` reads this, not the health,
     /// to tell them from somebody who died.
     pub downed: Option<(primitive_shared::downed::Down, String)>,
+    /// What they have become by living: traits, the bestiary, the recipe
+    /// they are thinking over. See `primitive_shared::mind`.
+    ///
+    /// **Memory, not body**, so it comes in through `remember_mind` and
+    /// not `store`, and survives a death -- partly: `restore` takes a
+    /// death's share of the traits off a player saved dead
+    /// (`Aptitudes::on_death`), on the terms the respawn does.
+    ///
+    /// One field for three mechanics, and every collection inside it a
+    /// list of pairs, so the next trait or kind of knowledge is an enum
+    /// variant rather than another version here.
+    pub mind: Mind,
 }
 
 impl Profile {
@@ -385,6 +407,7 @@ impl Profile {
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
             position: primitive_shared::geometry::wide(spawn),
             yaw: 0.0,
             pitch: 0.0,
@@ -469,6 +492,72 @@ struct SaveFile {
     profiles: Vec<Profile>,
 }
 
+// ---- what a player looked like before they had a mind ----
+//
+// Positional, like every shape below it. See `VERSION_WITHOUT_A_MIND`.
+
+#[derive(Serialize, Deserialize)]
+struct ProfileV13 {
+    uuid: Uuid,
+    username: String,
+    inventory: Inventory,
+    position: (f64, f64, f64),
+    yaw: f32,
+    pitch: f32,
+    health: f32,
+    selected_slot: u8,
+    joins: u64,
+    operator: bool,
+    nourishment: f32,
+    equipment: Equipment,
+    hydration: f32,
+    body_c: f32,
+    wetness: f32,
+    sick_for: f32,
+    injuries: Injuries,
+    fatigue: f32,
+    discovered: Vec<BlockId>,
+    bags: Vec<(i32, i32, i32)>,
+    trail: primitive_shared::trail::Trail,
+    downed: Option<(primitive_shared::downed::Down, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SaveFileV13 {
+    version: u32,
+    profiles: Vec<ProfileV13>,
+}
+
+impl From<ProfileV13> for Profile {
+    fn from(old: ProfileV13) -> Self {
+        Self {
+            uuid: old.uuid,
+            username: old.username,
+            inventory: old.inventory,
+            position: old.position,
+            yaw: old.yaw,
+            pitch: old.pitch,
+            health: old.health,
+            selected_slot: old.selected_slot,
+            joins: old.joins,
+            operator: old.operator,
+            nourishment: old.nourishment,
+            equipment: old.equipment,
+            hydration: old.hydration,
+            body_c: old.body_c,
+            wetness: old.wetness,
+            sick_for: old.sick_for,
+            injuries: old.injuries,
+            fatigue: old.fatigue,
+            discovered: old.discovered,
+            bags: old.bags,
+            trail: old.trail,
+            downed: old.downed,
+            mind: Mind::default(),
+        }
+    }
+}
+
 // ---- what a player looked like while leaving on the ground was a death ----
 //
 // Positional, like every shape below it. See `VERSION_WITHOUT_A_DOWNED_BODY`.
@@ -529,6 +618,7 @@ impl From<ProfileV12> for Profile {
             bags: old.bags,
             trail: old.trail,
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -594,6 +684,7 @@ impl From<ProfileV11> for Profile {
             bags: old.bags,
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -658,6 +749,7 @@ impl From<ProfileV10> for Profile {
             bags: old.bags,
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -723,6 +815,7 @@ impl From<ProfileV9> for Profile {
             bags: old.bags,
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -817,6 +910,7 @@ impl From<ProfileV4> for Profile {
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -878,6 +972,7 @@ impl From<ProfileV7> for Profile {
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -940,6 +1035,7 @@ impl From<ProfileV8> for Profile {
             bags: old.bags,
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -1012,6 +1108,7 @@ impl From<ProfileV6> for Profile {
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -1074,6 +1171,7 @@ impl From<ProfileV5> for Profile {
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -1126,6 +1224,7 @@ impl From<ProfileV3> for Profile {
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -1191,6 +1290,7 @@ impl From<ProfileV2> for Profile {
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -1241,6 +1341,7 @@ impl From<ProfileV1> for Profile {
             bags: Vec::new(),
             trail: primitive_shared::trail::Trail::default(),
             downed: None,
+            mind: Mind::default(),
         }
     }
 }
@@ -1391,6 +1492,21 @@ impl Profiles {
         }
     }
 
+    /// Records what a player has become. See `Profile::mind`.
+    ///
+    /// Its own call for the reason `remember` is one: it is memory, it
+    /// changes a few times an evening, and it is compared before it is
+    /// copied so an unchanged mind does not rewrite the file.
+    pub fn remember_mind(&mut self, uuid: Uuid, mind: &Mind) {
+        let Some(profile) = self.by_uuid.get_mut(&uuid) else {
+            return;
+        };
+        if &profile.mind != mind {
+            profile.mind = mind.clone();
+            self.dirty = true;
+        }
+    }
+
     pub fn get(&self, uuid: Uuid) -> Option<&Profile> {
         self.by_uuid.get(&uuid)
     }
@@ -1512,6 +1628,13 @@ impl Profiles {
                 let payload: SaveFile = bincode::deserialize(&bytes)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
                 payload.profiles
+            }
+            VERSION_WITHOUT_A_MIND => {
+                // A world from before traits and the bestiary. See
+                // `VERSION_WITHOUT_A_MIND`.
+                let payload: SaveFileV13 = bincode::deserialize(&bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                payload.profiles.into_iter().map(Profile::from).collect()
             }
             VERSION_WITHOUT_A_DOWNED_BODY => {
                 // A world from before a body stayed down across a
@@ -1652,6 +1775,11 @@ pub struct Restored {
     pub bags: Vec<(i32, i32, i32)>,
     /// Where they have walked with a map on them. See `Profile::trail`.
     pub trail: primitive_shared::trail::Trail,
+    /// What they have become. Repaired on the way in, and a death's share
+    /// already taken off if they were saved dead. **Not rolled here** --
+    /// the roll wants the world's seed, which a profile store has never
+    /// seen; the connection rolls it (`Aptitudes::ensure`).
+    pub mind: Mind,
     pub returning: bool,
     /// **Where a player saved dead lies**, if they were saved dead: the
     /// joining connection leaves their body there (`leave_corpse_at`).
@@ -1823,6 +1951,19 @@ impl Profiles {
             // wipe the paper. What dying *does* take is the map itself,
             // which was in the pack.
             trail: profile.trail.clone(),
+            // ...and the mind, which a death touches only partly: a player
+            // saved dead never pressed the respawn that would have taken
+            // its share (`respawn_player`), so it is taken here instead --
+            // otherwise quitting on the death screen would be the way to
+            // die for free.
+            mind: {
+                let mut mind = profile.mind.clone();
+                mind.sanitize();
+                if !alive {
+                    mind.aptitudes.on_death();
+                }
+                mind
+            },
             returning,
             died_at: if alive { None } else { profile.place_of_exit() },
         }

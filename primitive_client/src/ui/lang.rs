@@ -36,6 +36,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use primitive_shared::aptitude::{Aptitude, Word};
 use primitive_shared::notice::Notice;
 
 /// A language the interface can be read in.
@@ -1119,6 +1120,16 @@ pub enum Msg {
     QualityPlain,
     QualityGood,
     QualityFine,
+    // ---- what a player is good at (`aptitude`) ----
+    //
+    // Words with no screen yet: the traits are stored and grown on the
+    // server, and these are the words the screen that shows them will say,
+    // settled now so every language has them on the day it lands.
+    /// A trait's name.
+    Aptitude(Aptitude),
+    /// How good, in words: `craft` picks the ladder (a person is "good" at
+    /// running, an "apprentice" at pottery). See [`aptitude_word`].
+    AptitudeWord { craft: bool, word: Word },
     /// The word for the thing in your storeroom. Nothing in the
     /// interface names a live animal -- `animals::Species::name` is an
     /// identifier and says so -- but the rat is the first one a player
@@ -1393,6 +1404,17 @@ const MISSING: Line = Line {
     pl: "???",
 };
 
+/// The words for how good a player is at `kind`, from its value (0..=1).
+///
+/// The one place a trait becomes words, so the screen that shows traits
+/// and anything else that mentions one -- a tooltip, a notice -- cannot
+/// disagree about where "good" begins. Numbers are never shown: see
+/// `primitive_shared::aptitude`.
+#[cfg_attr(not(test), allow(dead_code))] // the traits screen is not built yet
+pub fn aptitude_word(kind: Aptitude, value: f32) -> Msg {
+    Msg::AptitudeWord { craft: kind.is_craft(), word: primitive_shared::aptitude::word(value) }
+}
+
 /// Every line of interface text.
 #[rustfmt::skip]
 pub const STRINGS: &[Line] = &[
@@ -1404,6 +1426,31 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::QualityPlain, en: "plain work", simple: "ordinary",    ru: "обычная работа", pl: "zwykła robota" },
     Line { msg: Msg::QualityGood,  en: "good work",  simple: "well made",   ru: "хорошая работа", pl: "dobra robota" },
     Line { msg: Msg::QualityFine,  en: "fine work",  simple: "beautifully made", ru: "отличная работа", pl: "wyborna robota" },
+    // What a player is good at, and how good (`aptitude`). Two ladders of
+    // words: a person is weak or strong at running, a craft is learned
+    // from novice to master -- and "master" said of someone's speed
+    // would be the wrong word.
+    Line { msg: Msg::Aptitude(Aptitude::Speed), en: "speed", simple: "speed", ru: "скорость", pl: "szybkość" },
+    Line { msg: Msg::Aptitude(Aptitude::Stamina), en: "stamina", simple: "staying power", ru: "выносливость", pl: "wytrzymałość" },
+    Line { msg: Msg::Aptitude(Aptitude::Intellect), en: "intellect", simple: "wits", ru: "интеллект", pl: "intelekt" },
+    Line { msg: Msg::Aptitude(Aptitude::Combat), en: "combat", simple: "fighting", ru: "боевое умение", pl: "walka" },
+    Line { msg: Msg::Aptitude(Aptitude::Accuracy), en: "accuracy", simple: "aim", ru: "меткость", pl: "celność" },
+    Line { msg: Msg::Aptitude(Aptitude::Stone), en: "stonework", simple: "working stone", ru: "работа с камнем", pl: "kamieniarstwo" },
+    Line { msg: Msg::Aptitude(Aptitude::Wood), en: "woodwork", simple: "working wood", ru: "работа с деревом", pl: "stolarstwo" },
+    Line { msg: Msg::Aptitude(Aptitude::Clay), en: "pottery", simple: "working clay", ru: "гончарное дело", pl: "garncarstwo" },
+    Line { msg: Msg::Aptitude(Aptitude::Metal), en: "metalwork", simple: "working metal", ru: "работа с металлом", pl: "obróbka metalu" },
+    Line { msg: Msg::Aptitude(Aptitude::Leather), en: "leather and cloth", simple: "leather and cloth", ru: "кожа и ткань", pl: "skóra i tkanina" },
+    Line { msg: Msg::Aptitude(Aptitude::Food), en: "cooking", simple: "cooking", ru: "кулинария", pl: "gotowanie" },
+    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Poor }, en: "poor", simple: "weak", ru: "слабо", pl: "słabo" },
+    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Fair }, en: "fair", simple: "so-so", ru: "средне", pl: "przeciętnie" },
+    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Good }, en: "good", simple: "good", ru: "хорошо", pl: "dobrze" },
+    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Excellent }, en: "excellent", simple: "very good", ru: "отлично", pl: "bardzo dobrze" },
+    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Superb }, en: "superb", simple: "outstanding", ru: "превосходно", pl: "znakomicie" },
+    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Poor }, en: "novice", simple: "beginner", ru: "новичок", pl: "nowicjusz" },
+    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Fair }, en: "apprentice", simple: "learning", ru: "ученик", pl: "uczeń" },
+    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Good }, en: "journeyman", simple: "able", ru: "подмастерье", pl: "czeladnik" },
+    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Excellent }, en: "skilled", simple: "skilled", ru: "умелец", pl: "biegły" },
+    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Superb }, en: "master", simple: "master", ru: "мастер", pl: "mistrz" },
     Line { msg: Msg::AnimalRat,    en: "rat",        simple: "rat",         ru: "крыса", pl: "szczur" },
 
     Line { msg: Msg::Singleplayer, en: "SINGLEPLAYER", simple: "PLAY ALONE", ru: "ОДИНОЧНАЯ ИГРА", pl: "GRA JEDNOOSOBOWA" },

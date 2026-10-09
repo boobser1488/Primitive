@@ -766,3 +766,89 @@ fn a_player_who_left_while_down_comes_back_down_where_they_lay() {
     assert_eq!(back.inventory.count(BLOCK_STONE), 5, "the pack was taken off a body that is not dead");
     assert_eq!(back.died_at, None, "a body that is down was finished as a death");
 }
+
+#[test]
+fn what_a_player_has_become_survives_a_restart() {
+    use primitive_shared::aptitude::{Aptitude, Aptitudes};
+    use primitive_shared::bestiary::{Knowledge, Subject};
+    let dir = scratch("mind");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut profiles = Profiles::new();
+    let joined = profiles.restore("thinker", SPAWN, 20.0);
+    assert_eq!(joined.mind, Mind::default(), "a first visit arrived knowing something");
+    let mut mind = Mind { aptitudes: Aptitudes::rolled(9), ..Mind::default() };
+    mind.aptitudes.practise(Aptitude::Clay, 5.0);
+    mind.bestiary.learn(Subject::Creature(primitive_shared::animals::Species::Hare), Knowledge::Handled);
+    mind.pondering = Some(primitive_shared::pondering::Pondering { recipe: BLOCK_STONE, progress: 0.4 });
+    profiles.remember_mind(joined.uuid, &mind);
+    profiles.save(&dir).expect("save");
+    profiles.remember_mind(joined.uuid, &mind);
+    assert_eq!(profiles.save(&dir).expect("save"), None, "an unchanged mind was written again");
+
+    let mut after = Profiles::new();
+    assert_eq!(after.load(&dir).expect("load"), 1);
+    let restored = after.restore("thinker", SPAWN, 20.0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(restored.mind, mind, "the mind came back changed");
+}
+
+#[test]
+fn a_player_saved_dead_comes_back_with_a_deaths_share_of_their_training_gone() {
+    use primitive_shared::aptitude::{Aptitude, Aptitudes};
+    let mut profiles = Profiles::new();
+    let joined = profiles.restore("fallen", SPAWN, 20.0);
+    let mut mind = Mind { aptitudes: Aptitudes::rolled(2), ..Mind::default() };
+    mind.aptitudes.practise(Aptitude::Combat, 10.0);
+    profiles.remember_mind(joined.uuid, &mind);
+    profiles.store(joined.uuid, Inventory::new(), (0.0, 30.0, 0.0), 0.0, 0.0, 0.0, 10.0, 0, StoredBody::default());
+    let back = profiles.restore("fallen", SPAWN, 20.0);
+    let mut expected = mind.aptitudes.clone();
+    expected.on_death();
+    assert_eq!(back.mind.aptitudes, expected, "quitting on the death screen was a death for free");
+    assert!(back.mind.aptitudes.value(Aptitude::Combat) < mind.aptitudes.value(Aptitude::Combat));
+}
+
+#[test]
+fn a_version_thirteen_file_comes_back_with_everything_and_an_unrolled_mind() {
+    let dir = scratch("v13");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut inventory = Inventory::new();
+    inventory.add(BLOCK_STONE, 4);
+    let old = ProfileV13 {
+        uuid: Uuid::of_name("elder"),
+        username: "elder".to_string(),
+        inventory,
+        position: (10.5, 40.0, -3.5),
+        yaw: 0.5,
+        pitch: -0.25,
+        health: 12.0,
+        selected_slot: 2,
+        joins: 7,
+        operator: true,
+        nourishment: 9.0,
+        equipment: Equipment::new(),
+        hydration: 8.0,
+        body_c: primitive_shared::body::NEUTRAL_C,
+        wetness: 0.0,
+        sick_for: 0.0,
+        injuries: Injuries::default(),
+        fatigue: 0.3,
+        discovered: vec![BLOCK_STONE],
+        bags: vec![(1, 2, 3)],
+        trail: Trail::default(),
+        downed: None,
+    };
+    let bytes = bincode::serialize(&SaveFileV13 { version: VERSION_WITHOUT_A_MIND, profiles: vec![old] }).expect("serialize");
+    std::fs::write(Profiles::path(&dir), bytes).expect("write");
+
+    let mut profiles = Profiles::new();
+    assert_eq!(profiles.load(&dir).expect("a version 13 file did not load"), 1);
+    let back = profiles.restore("elder", SPAWN, 20.0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(back.position, (10.5, 40.0, -3.5));
+    assert_eq!(back.inventory.count(BLOCK_STONE), 4);
+    assert_eq!(back.bags, vec![(1, 2, 3)]);
+    assert!(profiles.is_operator(Uuid::of_name("elder")));
+    assert!(!back.mind.aptitudes.is_rolled(), "an old player was handed a roll nobody made");
+    assert!(back.mind.bestiary.is_empty());
+}
