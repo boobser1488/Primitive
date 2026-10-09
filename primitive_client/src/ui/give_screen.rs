@@ -24,9 +24,13 @@
 //! name up in it (`Response::Give`) -- so a hand-picked list would be a
 //! second table that drifts from the first, and the drift would show up
 //! as a row that looks like a thing you can have and answers "no block
-//! called ...". A few rows in it are states rather than things a player
-//! would ask for (a lit campfire, ripe cotton); they are given anyway,
-//! because the alternative is a list of exceptions nobody maintains.
+//! called ...". **The one subtraction is the passing states** (a lit
+//! campfire, ripe cotton, a sprung snare): they were given once, "because
+//! the alternative is a list of exceptions nobody maintains", and what
+//! that bought was a pack of fires that could not be put down. The list
+//! is one shared function (`types::is_passing_state`) that the server's
+//! `/give` and the save repair ask as well, so it is maintained in the
+//! one place all three read.
 //!
 //! Rows are drawn with `ui::names`, the same names the pack's tooltip and
 //! the recipe book print, in the player's language. **What is sent is
@@ -166,7 +170,12 @@ pub fn entries(section: Section, query: &str) -> Vec<(BlockId, &'static str)> {
             // the rows read "Медный слиток" to a Russian player now, and a
             // search for what is on the screen has to find it -- while
             // `copper_ingot`, which is what `/give` takes, still does.
-            section.admits(block) && crate::ui::names::block_found(name, &query)
+            // No passing states (`types::is_passing_state`): the server
+            // gives a lit campfire as a campfire now, so a row for it is
+            // a second row for the same thing under a misleading picture.
+            !types::is_passing_state(block)
+                && section.admits(block)
+                && crate::ui::names::block_found(name, &query)
         })
         .collect()
 }

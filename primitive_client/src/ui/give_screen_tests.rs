@@ -28,7 +28,20 @@ fn every_block_in_the_game_is_in_exactly_one_section() {
         .map(|s| entries(s, "").len())
         .sum();
     assert_eq!(counted, entries(Section::All, "").len());
-    assert_eq!(counted, ALL_BLOCK_IDS.len());
+    // Every row `/give` accepts, less the passing states it would only
+    // turn into something else (`types::is_passing_state`).
+    let things = ALL_BLOCK_IDS
+        .iter()
+        .filter(|&&(block, _)| !primitive_shared::types::is_passing_state(block))
+        .count();
+    assert_eq!(counted, things);
+}
+
+#[test]
+fn the_give_list_offers_no_lit_campfire() {
+    let rows = entries(Section::All, "campfire");
+    assert!(rows.iter().any(|&(_, name)| name == "campfire"));
+    assert!(rows.iter().all(|&(_, name)| name != "campfire_lit"), "{rows:?}");
 }
 
 #[test]
@@ -147,7 +160,7 @@ fn scrolling_stops_at_both_ends_of_the_list() {
     screen.scroll_by(-5, body);
     assert_eq!(screen.scroll, 0, "the list scrolled off the top");
     screen.scroll_by(10_000, body);
-    let last = ALL_BLOCK_IDS.len().div_ceil(columns(body)) - visible_rows(body);
+    let last = entries(Section::All, "").len().div_ceil(columns(body)) - visible_rows(body);
     assert_eq!(screen.scroll, last);
     // ...and the last row is still a row with things on it.
     let rows = entries(Section::All, "");
