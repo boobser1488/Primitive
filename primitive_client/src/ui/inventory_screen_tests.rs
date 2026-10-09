@@ -1205,26 +1205,30 @@ fn map_is_offered_only_with_a_map_and_recipes_always_in_the_same_place() {
     });
 }
 
-/// RECIPES and MAP stand at the right end of the row of tabs, in it and
-/// clear of every tab of the pack's own, at every window and size.
+/// RECIPES and MAP stand under the making column, at its foot: RECIPES at
+/// its right end, MAP before it, both under the card and its buttons and
+/// inside the panel, at every window and size -- «кнопку рецепты перенеси
+/// под раздел с крафтами».
 #[test]
-fn the_book_and_the_map_stand_at_the_right_end_of_the_row_of_tabs() {
+fn the_book_and_the_map_stand_under_the_making_column() {
     for (aspect, size, _) in every_window() {
         let layout = widgets::Layout::for_screen(aspect, size);
         lay_out_for(layout);
-        let row = tab_row();
+        let card = card_rect();
+        let panel = panel_rect();
         let recipes = journal_button_rect(crate::ui::journal::Tab::Recipes, true).expect("RECIPES");
         let map = journal_button_rect(crate::ui::journal::Tab::Map, true).expect("MAP");
-        assert!((recipes.x1 - row.x1).abs() < 1e-5, "RECIPES is not at the end of the row");
+        assert!((recipes.x1 - card.x1).abs() < 1e-5, "RECIPES is not at the right end of the column");
         assert!(map.x1 <= recipes.x0, "MAP is not before RECIPES");
         for r in [recipes, map] {
-            assert!(r.y0 >= row.y0 - 1e-5 && r.y1 <= row.y1 + 1e-5, "{r:?} is out of the row");
-            for index in 0..ALL_TABS.len() {
-                assert!(r.x0 >= tab_rect(index).x1, "{r:?} stands on a tab of the pack");
-            }
+            assert!(r.x0 >= card.x0 - 1e-5, "{r:?} leaves the making column");
+            assert!(r.y1 <= card.y0 + 1e-5, "{r:?} is not under the card");
+            assert!(r.y0 >= panel.y0 - 1e-5, "{r:?} hangs out of the panel");
+            assert!(r.y1 <= content_band().y0 + 1e-5, "{r:?} stands in the pages' band");
         }
     }
 }
+
 /// **A press on RECIPES with a stack in hand puts the stack back**:
 /// the pack shuts for the book, and a gesture whose source is on a
 /// screen that is not up is a gesture that finishes somewhere unseen.

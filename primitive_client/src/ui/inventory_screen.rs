@@ -1177,7 +1177,7 @@ impl InventoryScreen {
         {
             let text = language.text(Msg::Worn);
             let (text, scale) = widgets::fit_line(text, widgets::size::caption(), body_column_width());
-            p.text(&text, content_left(), widgets::caption_top_over(grid_top(), scale), scale, widgets::ink::faded());
+            p.text(&text, content_left(), caption_top(scale), scale, widgets::ink::faded());
         }
         // **What is in hand decides what the four squares can say.** A
         // boot square with a hat in hand looked exactly like a boot
@@ -3075,7 +3075,7 @@ pub fn recipe_rect(place: usize, scroll: usize) -> Rect {
 /// The card under the list: what the chosen recipe needs, and its buttons.
 pub fn card_rect() -> Rect {
     let list_bottom = grid_top() - list_height();
-    let floor = panel_rect().y0 + PANEL_PAD;
+    let floor = panel_rect().y0 + PANEL_PAD + journal_strip();
     Rect::new(recipe_left(), floor, recipe_left() + RECIPE_COLUMN, list_bottom - CARD_AIR)
 }
 
@@ -3129,7 +3129,7 @@ fn panel_width() -> f32 {
 /// How tall the three columns are, under their captions.
 fn content_height() -> f32 {
     let (_, grid) = grid_size();
-    (grid + WEIGHT_BAND).max(list_height() + CARD_AIR + card_height())
+    (grid + WEIGHT_BAND).max(list_height() + CARD_AIR + card_height() + journal_strip())
 }
 
 fn panel_height() -> f32 {
@@ -3187,9 +3187,9 @@ fn page_rect() -> Rect {
     panel_rect()
 }
 
-/// The book's two pages, at the right end of the row of tabs: RECIPES at
-/// the very end, always, and MAP before it while there is a map in the
-/// pack -- so RECIPES does not move under a thumb that learned it.
+/// The book's two pages, under the making column (`journal_button_rect`):
+/// RECIPES at the right end, always, and MAP before it while there is a map
+/// in the pack -- so RECIPES does not move under a thumb that learned it.
 pub const JOURNAL_PAGES: [crate::ui::journal::Tab; 2] =
     [crate::ui::journal::Tab::Recipes, crate::ui::journal::Tab::Map];
 
@@ -3245,9 +3245,23 @@ fn tab_row() -> Rect {
     Rect::new(content_left(), y1 - tab_height(), panel.x1 - PANEL_PAD, y1)
 }
 
+/// The strip at the foot of the making column the book's buttons stand in,
+/// with the air over it.
+fn journal_strip() -> f32 {
+    tab_height() + CARD_AIR
+}
+
+/// **Under the making column, not at the end of the row of tabs.** RECIPES
+/// opens the book of what can be made, so it belongs with the making; at
+/// the right end of the tabs it read as a fifth page of the pack, and the
+/// owner asked for it under the crafting: «кнопку рецепты перенеси под
+/// раздел с крафтами». MAP keeps it company, left of it, while there is a
+/// map to open. The strip is taken off every page's band
+/// (`content_band`), so no page draws under the two buttons.
 pub fn journal_button_rect(page: crate::ui::journal::Tab, carries_map: bool) -> Option<Rect> {
-    let row = tab_row();
-    let width = tab_width();
+    let y0 = panel_rect().y0 + PANEL_PAD;
+    let row = Rect::new(recipe_left(), y0, recipe_left() + RECIPE_COLUMN, y0 + tab_height());
+    let width = tab_width().min((RECIPE_COLUMN - TAB_GAP) / 2.0);
     let mut right = row.x1;
     for offered in JOURNAL_PAGES {
         if offered == crate::ui::journal::Tab::Map && !carries_map {
@@ -3409,11 +3423,11 @@ fn crafting_panel(
     });
     let counted_width = counted.as_ref().map_or(0.0, |c| widgets::ink_width(c, widgets::size::note()) + 0.02);
     let (heading, heading_scale) = widgets::fit_line(heading, caption, column.width() - counted_width);
-    p.text(&heading, column.x0, widgets::caption_top_over(grid_top(), heading_scale), heading_scale, widgets::ink::faded());
+    p.text(&heading, column.x0, caption_top(heading_scale), heading_scale, widgets::ink::faded());
     if let Some(counted) = counted {
         let width = widgets::ink_width(&counted, widgets::size::note());
         let drop = widgets::cap_height(heading_scale) - widgets::cap_height(widgets::size::note());
-        p.text(&counted, column.x1 - width, widgets::caption_top_over(grid_top(), heading_scale) - drop, widgets::size::note(), widgets::ink::faded());
+        p.text(&counted, column.x1 - width, caption_top(heading_scale) - drop, widgets::size::note(), widgets::ink::faded());
     }
 
     let last = (scroll + visible_recipes()).min(offered.len());
@@ -3547,6 +3561,17 @@ fn grid_size() -> (f32, f32) {
     (width, height)
 }
 
+/// Where the columns' captions -- WORN, CRAFTING -- stand: a hair above
+/// the squares rather than on them. Sat at `caption_top_over(grid_top())`
+/// their feet nearly touched the squares' frames, and the owner asked for
+/// them "на пару пикселей вверх" -- a couple of pixels, not the top of the
+/// band (that was tried, and was too far from what they name).
+const CAPTION_LIFT: f32 = 0.008;
+
+fn caption_top(scale: f32) -> f32 {
+    widgets::caption_top_over(grid_top(), scale) + CAPTION_LIFT
+}
+
 /// The top of the captions' band: under the tabs.
 fn content_top() -> f32 {
     tab_row().y0 - TAB_AIR
@@ -3556,7 +3581,7 @@ fn content_top() -> f32 {
 /// columns' band, under the captions to the panel's floor.
 pub fn content_band() -> Rect {
     let panel = panel_rect();
-    Rect::new(content_left(), panel.y0 + PANEL_PAD, panel.x1 - PANEL_PAD, content_top())
+    Rect::new(content_left(), panel.y0 + PANEL_PAD + journal_strip(), panel.x1 - PANEL_PAD, content_top())
 }
 
 /// Where each worn square is: round the figure, at the part it dresses.
