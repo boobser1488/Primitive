@@ -1876,18 +1876,18 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // stepper of the meadow the other half. 2154: one stepper and one
     // label more.
     // ...and what the row being worked on does on a card of its own
-    // under the form, down to the bar (`Menu::explain_under`), wrapped
+    // under the form, as tall as its words (`Menu::explain_under`), wrapped
     // at the body size where it was one line of small print.
-    ("world_form", 2202, 16548052405098638287, 2276351259028040123),
+    ("world_form", 2202, 12382951391939478312, 2276351259028040123),
     // The rename form: the new-world form with four rows taken out,
     // laid out by the same `FormRows` so its box dodges a phone's
     // keyboard the same way. New, so there is nothing for it to
     // have moved from.
     // A second row, the world's commands switch, under its name.
     // ...and what the row being worked on does on a card of its own
-    // under the form, down to the bar (`Menu::explain_under`), wrapped
+    // under the form, as tall as its words (`Menu::explain_under`), wrapped
     // at the body size where it was one line of small print.
-    ("rename_world", 990, 17465361199596954174, 37731160201629027),
+    ("rename_world", 990, 11452279956486814041, 37731160201629027),
     // Shape only, as the world list.
     ("servers", 738, 5453785828851715765, 9974297361123288511),
     // Shape only: SAVE and CANCEL on the panel's two halves.
@@ -1896,9 +1896,9 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // pitch and the title went up to make room; nothing else on the
     // screen changed shape.
     // ...and what the row being worked on does on a card of its own
-    // under the form, down to the bar (`Menu::explain_under`), wrapped
+    // under the form, as tall as its words (`Menu::explain_under`), wrapped
     // at the body size where it was one line of small print.
-    ("server_form", 1278, 10493057509217956729, 6611379856736749571),
+    ("server_form", 1278, 3998343388732687730, 6611379856736749571),
     // Twenty rows since the detail-distance row was added (see
     // `Setting::LodDistance`), and once again the only thing that
     // moved is the scrollbar thumb: the same vertex count, because

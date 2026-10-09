@@ -3410,9 +3410,14 @@ fn crafting_panel(
     if offered.is_empty() {
         // Nothing the pack can make: one quiet line where the list would be,
         // not an empty column under a caption.
+        // Wrapped, not cut: «из того, что при себе, ничего не сделать» is
+        // wider than the column, and cut short it said "nothing n..".
         let room = column.width() - 0.03;
-        let (line, scale) = widgets::fit_line(language.text(Msg::NothingToMake), widgets::size::note(), room);
-        p.text(&line, column.x0 + 0.015, grid_top() - 0.03, scale, widgets::ink::faded());
+        let mut y = grid_top() - 0.03;
+        for line in widgets::wrap_to(language.text(Msg::NothingToMake), widgets::size::note(), room) {
+            p.text(&line, column.x0 + 0.015, y, widgets::size::note(), widgets::ink::faded());
+            y -= widgets::line_height(widgets::size::note());
+        }
         // ...and no card: a card for nothing is the empty panel this
         // column was redrawn to be rid of.
         return;

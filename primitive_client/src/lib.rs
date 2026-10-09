@@ -2240,14 +2240,30 @@ fn run(
                     // pause menu's own action, not a copy of it. See
                     // `leave_after` for the bug it was written to catch.
                     // `PRIMITIVE_PACK`: the pack, opened on its page the
-                    // way the Inventory key opens it, once.
+                    // way the Inventory key opens it -- and **held open
+                    // for the next half minute**, then let go. A stray
+                    // Escape from the terminal the run was launched from
+                    // lands whenever the window takes focus, and it either
+                    // shut the pack or paused the world over it: the first
+                    // two runs photographed a pause menu and a pack with
+                    // the pause menu on it (`forced_look` in
+                    // `frame::events` is the same trouble, solved there by
+                    // ignoring Escape for the whole run).
                     if let (Some(tab), Some(since)) = (open_pack, world_ready_since) {
-                        if net.is_some() && since.elapsed().as_secs_f32() >= 2.0 {
-                            open_pack = None;
-                            chat.close();
-                            inventory_screen.open_at(Some((0.0, 0.0)));
-                            inventory_screen.set_tab(tab);
-                            println!("[pack] open on {tab:?}");
+                        let held = since.elapsed().as_secs_f32();
+                        if net.is_some() && held >= 2.0 {
+                            if paused {
+                                handle_action!(Action::Resume);
+                            }
+                            if !inventory_screen.open {
+                                chat.close();
+                                inventory_screen.open_at(Some((0.0, 0.0)));
+                                inventory_screen.set_tab(tab);
+                                println!("[pack] open on {tab:?}");
+                            }
+                            if held >= 32.0 {
+                                open_pack = None;
+                            }
                         }
                     }
 

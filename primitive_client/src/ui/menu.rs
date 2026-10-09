@@ -6045,7 +6045,7 @@ impl Menu {
     }
 
     /// What the row being worked on does, on a card of its own under the
-    /// form's panel that runs down to the frame's `floor` -- or, where
+    /// form's panel, no lower than the frame's `floor` -- or, where
     /// there is no room for a card, one line under the panel in the room
     /// `FormRows::in_frame` keeps for it.
     ///
@@ -6056,7 +6056,7 @@ impl Menu {
     /// a third of the glass empty between it and the buttons: the form
     /// looked unfinished and the explanation looked like a stray. Valheim
     /// puts the description of what is chosen on a panel of its own under
-    /// the choice; so does this, and the empty third is that panel.
+    /// the choice; so does this.
     /// Rejected: the panel itself grown to the floor with the line at its
     /// foot -- one box with a hole in the middle, the rows and the words
     /// further apart than either is from the edge.
@@ -6080,6 +6080,12 @@ impl Menu {
             p.text(&line, panel.x0, panel.y0 - gap, scale, widgets::ink::faded());
             return;
         }
+        // **As tall as its words, not down to the floor.** Run to the
+        // bar, a one-line note -- "others on a server see it; change it in
+        // SETTINGS" -- was a panel two thirds of the glass tall with one
+        // line at its top, which the real game showed the first time it
+        // was looked at rather than a test sheet.
+        let card = Rect::new(card.x0, card.y1 - widgets::line_height(scale) * lines.len() as f32 - pad * 2.0, card.x1, card.y1);
         p.panel(card);
         let mut y = card.y1 - pad;
         for line in lines {
