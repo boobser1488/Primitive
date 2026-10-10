@@ -51,7 +51,7 @@
 //! clocks stepped every frame (`Animator`). This file is the geometry those
 //! angles turn.
 
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 
 use primitive_shared::equipment::Slot;
 use primitive_shared::protocol::{Outfit, Posture};
@@ -1085,12 +1085,13 @@ fn feet_in_collider() -> f32 {
 /// Where each sole's middle is, right then left, for the eye's own figure
 /// posed by `rig` with its feet at `feet`: where the ground under a foot is
 /// looked for (`own_body`).
-pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 2] {
+pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3, pitch: f32) -> [Vec3; 2] {
     // As the eye's body draws them, widened to the collider
-    // (`first_person_width`): a sole looked for where the figure's narrower
-    // one would be found the slab beside a boot that stood over the grass.
+    // (`first_person_width`) and leaned (`first_person_reach`): a sole
+    // looked for where the figure's narrower one would be found the slab
+    // beside a boot that stood over the grass.
     let mut figure = Figure::new(pose, rig, feet);
-    thin_the_body(&mut figure);
+    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
     [SHIN_RIGHT, SHIN_LEFT].map(|part| figure.place(part, Vec3::new(PARTS[part].at[0], 0.0, PARTS[part].at[2])))
 }
 
@@ -1135,7 +1136,7 @@ pub fn append_first_person(
     let placed = first_person_feet(pose, rig, feet, eye, look_yaw, pitch);
     let mut figure = Figure::new(pose, rig, placed);
     let top = first_person_torso_top(&figure, eye);
-    thin_the_body(&mut figure);
+    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
     let keep = |part: usize, _face: usize| part != PACK && drawn_in_first_person(part, pose.posture);
     let cut = |part: usize| if part == TORSO { top } else { f32::INFINITY };
     // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
@@ -1152,12 +1153,37 @@ pub fn append_first_person(
 /// collider was touching.
 pub fn first_person_bounds(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> (Vec3, Vec3) {
     let mut figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
-    thin_the_body(&mut figure);
+    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
     let mut bounds = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (index, part) in PARTS.iter().enumerate().filter(|&(index, _)| drawn_in_first_person(index, pose.posture)) {
         for corner in 0..8 {
             let pick = |axis: usize| part.at[axis] + if corner & (1 << axis) == 0 { -0.5 } else { 0.5 } * part.size[axis];
             let at = figure.place(index, Vec3::new(pick(0), pick(1), pick(2)));
+            bounds = (bounds.0.min(at), bounds.1.max(at));
+        }
+    }
+    bounds
+}
+
+/// **The square the first-person body's soles stand on**: the bottom
+/// corners of its shins, posed and placed as `first_person_bounds` places
+/// them -- what has to have a floor under it when the body is stood off
+/// the collider (`own_body::OwnBody::setback_room`).
+///
+/// The whole body's box was asked for a floor, chest and all, and up a lip
+/// the chest's back over the step below it found none: the body could not
+/// stand back, and the top of the chest stayed in the bottom of the frame
+/// at every field. A chest over a drop is a chest in the air, which is
+/// where a chest is; boots over a drop are not.
+pub fn first_person_footprint(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> (Vec3, Vec3) {
+    let mut figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
+    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
+    let mut bounds = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for index in [SHIN_RIGHT, SHIN_LEFT] {
+        let part = &PARTS[index];
+        for corner in 0..4 {
+            let pick = |axis: usize, bit: usize| part.at[axis] + if corner & bit == 0 { -0.5 } else { 0.5 } * part.size[axis];
+            let at = figure.place(index, Vec3::new(pick(0, 1), part.at[1] - part.size[1] * 0.5, pick(2, 2)));
             bounds = (bounds.0.min(at), bounds.1.max(at));
         }
     }
@@ -1175,7 +1201,7 @@ pub fn first_person_chest_top(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, loo
     }
     let mut figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
     let top = first_person_torso_top(&figure, eye);
-    thin_the_body(&mut figure);
+    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
     let torso = &PARTS[TORSO];
     let (x, z) = (torso.size[0] * 0.5, torso.size[2] * 0.5);
     [(-x, -z), (x, -z), (-x, z), (x, z)].iter().map(|&(dx, dz)| figure.place(TORSO, Vec3::new(torso.at[0] + dx, top, torso.at[2] + dz))).collect()
@@ -1226,15 +1252,88 @@ pub(crate) fn first_person_width() -> f32 {
 }
 
 /// The torso and the legs of `figure` made `FIRST_PERSON_DEPTH` as deep and
-/// `first_person_width` as wide, in the figure's own frame, about its middle.
-fn thin_the_body(figure: &mut Figure) {
+/// `first_person_width` as wide, in the figure's own frame, about its middle,
+/// and the legs leaned forward from the hip line by `reach`
+/// (`first_person_reach`).
+fn thin_the_body(figure: &mut Figure, reach: f32) {
     let thin = Mat4::from_scale(Vec3::new(first_person_width(), 1.0, FIRST_PERSON_DEPTH));
     for part in [TORSO, LEG_RIGHT, SHIN_RIGHT, LEG_LEFT, SHIN_LEFT] {
         figure.bones[part] = thin * figure.bones[part];
     }
+    // Forward is -z in the figure's frame: nothing on the hip line moves,
+    // and a point `d` units under it goes `reach * d` forward.
+    let line = hips().y;
+    let lean = Mat4::from_translation(Vec3::new(0.0, 0.0, -reach * line)) * Mat4::from_cols(Vec4::X, Vec4::new(0.0, 1.0, reach, 0.0), Vec4::Z, Vec4::W);
+    for part in [LEG_RIGHT, SHIN_RIGHT, LEG_LEFT, SHIN_LEFT] {
+        figure.bones[part] = lean * figure.bones[part];
+    }
     let chest = figure.bones[TORSO];
     pin_the_hips(figure, chest);
 }
+
+/// **How far the eye's own legs lean forward from the hips**, for a body in
+/// `posture` under a look `pitch`: how many units forward a point of a leg
+/// goes for each unit it is under the hip line -- a shear, not a turn.
+///
+/// "На FOV 110 видно, что ноги обрезаны": the body the eye sees stands a
+/// little behind the eye (`EYE_OVER_CHEST`, the setback), its legs plumb
+/// under the hips. Looked down on from over them, a straight leg is seen
+/// end on: its front face from the hip to the toe is four and a half
+/// degrees of the view, about twenty pixels at a hundred and twenty, under
+/// a chest whose front is seventeen -- two stubs of boot coming out from
+/// under a body, and at seventy, past the bottom of the frame altogether.
+/// Leaned so the boots stand ahead of the eye's plumb line, the same leg is
+/// sixteen degrees from the chest's edge to the toe: a leg, thigh and knee
+/// and shin, going down and forward to the boot, as a person looking at
+/// their feet sees them past the belly.
+///
+/// Three ways were weighed:
+///
+/// * *The hips turned further forward* (`own_body::STANCE`, a turn): the
+///   body is thinned after it is posed (`FIRST_PERSON_DEPTH`), so a turn's
+///   reach forward comes out at six tenths -- a third of a radian moved the
+///   boots a tenth of a block -- and a straight leg turned lifts its sole
+///   off the floor by what it gains.
+/// * *The eye moved forward of the body*: the eye is the collider's, and
+///   anything it sees from somewhere else is a different world.
+/// * **The legs sheared forward under the hip line** (chosen): the thighs'
+///   tops stay on the chest where `pin_the_hips` holds them, the soles stay
+///   on the floor at their height, every face stays flat, and the boots go
+///   exactly as far forward as asked.
+///
+/// By the look (`FIRST_PERSON_REACH`): nought to a third of a right angle
+/// down, where nothing of the legs is in the frame; all of it from
+/// sixty-five to seventy-five, the look at the ground a few steps ahead
+/// that the owner's pictures are of; and back to a little looking straight
+/// down, where the legs are under the eye in the middle of the frame and a
+/// lean only stands the boots out in front of the body -- the legs of
+/// somebody bracing, which the owner refused once already
+/// (`own_body::STANCE`).
+pub fn first_person_reach(posture: Posture, pitch: f32) -> f32 {
+    if posture != Posture::Standing {
+        return 0.0;
+    }
+    let down = (-pitch).to_degrees();
+    let mut last = FIRST_PERSON_REACH[0];
+    if down <= last.0 {
+        return last.1;
+    }
+    for row in FIRST_PERSON_REACH.iter().skip(1) {
+        if down <= row.0 {
+            let t = ((down - last.0) / (row.0 - last.0)).clamp(0.0, 1.0);
+            return last.1 + (row.1 - last.1) * t * t * (3.0 - 2.0 * t);
+        }
+        last = *row;
+    }
+    last.1
+}
+
+/// How far `first_person_reach` leans the legs, by how far the look is under
+/// the level, in degrees. At its most the boots' toes are a fifth of a block
+/// ahead of the eye's plumb line, still over the collider's floor
+/// (`feet_in_collider`); looking straight down, a little more than the
+/// hips' own lean (`own_body::STANCE`).
+const FIRST_PERSON_REACH: [(f32, f32); 4] = [(30.0, 0.0), (65.0, 0.45), (75.0, 0.45), (90.0, 0.1)];
 
 /// **The tops of the eye's own thighs stay on the hips, under the chest**,
 /// whatever the stride does to the rest of them: `hips` is the chest's own
@@ -1485,7 +1584,7 @@ pub(crate) fn append_bow_at_the_eye(
     // the body's full draw put the nock wherever that share of the
     // picture's size happened to land -- past the cheek, or a hand's width
     // off the stave.
-    let full_pull = (full_draw * span / height - parts.belly).max(0.0);
+    let full_pull = eye_bow_full_pull(parts, span, height, full_draw);
     let pull = draw * full_pull;
     parts.append_drawn_cord(frame, pull, layer, None, lit.0, lit.1, EYE_CORD, item_vertices, item_indices);
     // Where the string's middle is drawn back to: the drawing fist's place,
@@ -1514,6 +1613,13 @@ pub(crate) fn append_bow_at_the_eye(
         model.append_transformed(item_vertices, item_indices, transform, arrow_layer, lit.0, lit.1);
     }
     Some(nock)
+}
+
+/// How far along the picture a full draw pulls the string's middle, for a
+/// picture `span` from nock to nock drawn `height` tall, so that it ends
+/// `full_draw` blocks behind the grip.
+pub(crate) fn eye_bow_full_pull(parts: &crate::engine::item_model::BowParts, span: f32, height: f32, full_draw: f32) -> f32 {
+    (full_draw * span / height - parts.belly).max(0.0)
 }
 
 /// How far past the bow hand the eye's own arrow's point stands at a full

@@ -677,25 +677,79 @@ fn the_arms_come_into_the_frame_whole_from_off_its_edges() {
     }
 }
 
-/// "Лук повёрнут не той стороной": the eye's own drawn bow is its belly
-/// away from the eye and its string between them -- the string nearer the
-/// eye than the middle of the stave -- and on the screen the string is to
-/// the right of the stave, where an archer sees it: drawn edge on, the
-/// string nearer the eye came out further left than the stave, a bow that
-/// read as strung on its far side.
+/// The most field of view the settings let a player have
+/// (`ClientSettings::sanitize`).
+fn widest_field() -> f32 {
+    let mut settings = crate::settings::ClientSettings { fov_degrees: 1000.0, ..Default::default() };
+    settings.sanitize();
+    settings.fov_degrees
+}
+
+/// The eye's own drawn bow, laid out as `build_hands_into` lays it, in the
+/// view model's space: the stave's middle, its string's line, the nock the
+/// string's middle is drawn back to, where the arrow rests on the bow fist,
+/// and the string's middle undrawn.
+fn drawn_bow(name: &str) -> (Vec3, Vec3, Vec3, Vec3, Vec3) {
+    let parts = shipped_bow(name);
+    let grip = BOW_GRIP + Vec3::Y * STAVE_LIFT;
+    let (belly, up, full_draw) = eye_bow_axes(Mat3::IDENTITY, grip, BOW_NOCK, 1.0);
+    let (frame, span) = crate::logic::player_model::bow_at_the_eye_frame(&parts, grip, belly, up, BOW_HEIGHT);
+    let pull = crate::logic::player_model::eye_bow_full_pull(&parts, span, BOW_HEIGHT, full_draw);
+    let nock = frame.transform_point3(parts.nock_point(pull));
+    let rest = BOW_GRIP + Vec3::new(ARROW_SIDE, ARROW_REST, 0.0);
+    (grip, up, nock, rest, frame.transform_point3(parts.string_middle()))
+}
+
+/// **A drawn arrow points where the eye looks** ("лук в сторону смотрит").
+/// The nock was right of the grip and nearer the eye, so the shaft from the
+/// drawing fist to the bow crossed the frame forty degrees off the look --
+/// and the view model is widened at a wide field, which doubles a sideways
+/// run: sixty degrees at a hundred and ten. Read off the string the picture
+/// draws and the rest the arrow lies on, through the hand's own field and
+/// widened to a hundred and ten and to the settings' most: the arrow is
+/// within ten degrees of the look, its head past the stave and its nock
+/// nearer the eye; the stave stands square across the look within fifteen;
+/// and the string's middle is nearer the eye than the stave, the belly away
+/// ("лук повёрнут не той стороной").
 #[test]
-fn the_eye_s_own_drawn_bow_bulges_away_with_its_string_between_it_and_the_eye() {
-    let bytes = crate::embedded::texture("arms/bow.png").expect("a picture this build ships");
-    let image = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
-    let parts = crate::engine::item_model::BowParts::from_image(&image).expect("a bow with a string");
-    // The view model's own space: the eye at the origin, looking along -z.
-    let (belly, up, _) = eye_bow_axes(Mat3::IDENTITY, BOW_GRIP, BOW_NOCK, 1.0);
-    let (frame, _) = crate::logic::player_model::bow_at_the_eye_frame(&parts, BOW_GRIP, belly, up, BOW_HEIGHT);
-    let string = frame.transform_point3(parts.string_middle());
-    let stave: Vec<Vec3> = parts.stave.quads.iter().flat_map(|q| q.corners.map(|c| frame.transform_point3(Vec3::from(c)))).collect();
-    let middle = stave.iter().sum::<Vec3>() / stave.len() as f32;
-    assert!(string.length() < middle.length() - 0.02, "the string at {string} is not nearer the eye than the stave at {middle}");
-    assert!(string.x / -string.z > middle.x / -middle.z, "on the screen the string at {string} is left of the stave at {middle}");
+fn the_eye_s_drawn_arrow_points_along_the_look_across_a_stave_square_to_it() {
+    for name in ["bow", "composite_bow"] {
+        let (grip, up, nock, rest, string) = drawn_bow(name);
+        let tip = rest + (rest - nock).normalize() * crate::logic::player_model::EYE_ARROW_PAST;
+        assert!(string.length() < grip.length() - 0.02, "{name}: the string at {string} is not nearer the eye than the stave at {grip}");
+        for degrees in [70.0f32, 110.0, widest_field()] {
+            let widen = (degrees.to_radians() * 0.5).tan() / (crate::engine::renderer::HAND_FOV_Y * 0.5).tan();
+            let w = |v: Vec3| Vec3::new(v.x * widen, v.y * widen, v.z);
+            let arrow = (w(tip) - w(nock)).normalize();
+            let off = arrow.dot(Vec3::NEG_Z).clamp(-1.0, 1.0).acos().to_degrees();
+            assert!(off < 10.0, "{name} at {degrees}: the arrow points {off} degrees off the look");
+            assert!(w(tip).z < w(grip).z && w(nock).z > w(grip).z, "{name} at {degrees}: the arrow's head is not past the stave or its nock not nearer the eye");
+            let stave = (w(grip + up * 0.3) - w(grip - up * 0.3)).normalize();
+            let square = stave.dot(Vec3::NEG_Z).clamp(-1.0, 1.0).acos().to_degrees();
+            assert!((square - 90.0).abs() < 15.0, "{name} at {degrees}: the stave stands {square} degrees from the look");
+        }
+    }
+}
+
+/// **A bow carried points forward and down, not across the frame** ("лук в
+/// руке смотрит в сторону"): its belly is within twenty degrees of the
+/// look's own heading and points down; and from the eye the string is not
+/// out beside the stave, which is the bow's whole flat side turned to it --
+/// the string's middle and the grip are within a fortieth of the frame's
+/// width of each other.
+#[test]
+fn the_eye_s_carried_bow_points_forward_and_down_not_across_the_frame() {
+    let parts = shipped_bow("bow");
+    let (belly, up, _) = eye_bow_axes(Mat3::IDENTITY, BOW_CARRIED, BOW_NOCK, 0.0);
+    let heading = (-belly.x).atan2(-belly.z).to_degrees();
+    let down = (-belly.y).atan2(Vec2::new(belly.x, belly.z).length()).to_degrees();
+    assert!(heading.abs() < 20.0, "the carried bow points {heading} degrees off the look's heading");
+    assert!((10.0..50.0).contains(&down), "the carried bow points {down} degrees down");
+    let (frame, _) = crate::logic::player_model::bow_at_the_eye_frame(&parts, BOW_CARRIED, belly, up, BOW_HEIGHT);
+    let fov = crate::engine::renderer::HAND_FOV_Y;
+    let (string, grip) = (on_screen(frame.transform_point3(parts.string_middle()), fov), on_screen(BOW_CARRIED, fov));
+    let apart = (string.x - grip.x).abs() * 0.5;
+    assert!(apart < 0.025, "the carried bow's string is {apart} of the frame off its grip: its flat side is to the eye");
 }
 
 /// **Each arm the eye sees is one straight box** ("руки огромные, смятые":
@@ -1354,4 +1408,157 @@ fn a_chop_winds_up_over_the_shoulder_comes_down_across_and_rebounds_off_wood() {
     // fist crosses half a block, not the tenth the wrist flick had.
     let travel = (wind - hit).length();
     assert!(travel > 0.4, "the fist travels {travel} from the wind-up to the arrival");
+}
+
+/// Every corner the body the eye sees draws, in world blocks, four to a
+/// face in the order they are drawn.
+fn drawn(body: &OwnBody) -> Vec<Vec3> {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+    vertices.iter().map(|v| Vec3::from(v.position)).collect()
+}
+
+/// A walk up onto a slab half a block high, a block ahead, looking `pitch`
+/// down through a field `fov` high, with the world to ask: what the body
+/// draws and where the eye is, three and nine frames after the collider
+/// rose onto it -- where the owner saw "ноги обрезаны"
+/// (`first_person_body_repro`'s lip rows).
+fn up_a_lip(pitch: f32, fov: f32) -> Vec<(Vec<Vec3>, Vec3)> {
+    use crate::logic::physics::StepEase;
+    let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    let edge = FEET.x + 1.0;
+    let slab = FEET.y + 0.5;
+    let half = f64::from(primitive_shared::geometry::PLAYER_HALF_WIDTH);
+    let speed = f64::from(crate::logic::player_pose::WALKING);
+    let ground = move |low: DVec3, high: DVec3| {
+        if high.x > edge && slab >= low.y && slab <= high.y {
+            Some(slab)
+        } else {
+            (FEET.y >= low.y && FEET.y <= high.y).then_some(FEET.y)
+        }
+    };
+    let clear = move |low: DVec3, high: DVec3| low.y >= FEET.y - 1e-6 && !(high.x > edge && low.y < slab);
+    let mut body = OwnBody::new();
+    let mut trail = StepEase::default();
+    let (mut stood, mut rose) = (FEET.y, None);
+    let mut seen = Vec::new();
+    for frame in 0..120 {
+        let x = FEET.x - 1.2 + speed * f64::from(FRAME) * frame as f64;
+        let under = if x + half > edge { slab } else { FEET.y };
+        if under > stood && rose.is_none() {
+            rose = Some(frame);
+        }
+        trail.feet_moved((under - stood) as f32);
+        stood = under;
+        trail.settle(FRAME);
+        let feet = DVec3::new(x, under - f64::from(trail.lag()), FEET.z);
+        let eye = eye_over(Posture::Standing, feet, 0.0);
+        body.step(
+            FRAME,
+            &Moment { feet, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: Some(&ground), clear: Some(&clear), free_look: None, fov_y: fov },
+        );
+        if rose.is_some_and(|rose| frame == rose + 3 || frame == rose + 9) {
+            seen.push((drawn(&body), eye.as_vec3()));
+        }
+    }
+    assert_eq!(seen.len(), 2, "the walk never rose onto the slab");
+    seen
+}
+
+/// Whether a face drawn with `corners`, seen from an eye at the origin
+/// looking along -z through a field `fov` high, is cut by the near plane
+/// inside the frame: an edge from in front of the plane to behind it
+/// crosses the plane somewhere on the screen.
+fn cut_by_the_near_plane(corners: &[Vec3], fov: f32) -> bool {
+    let near = 0.05;
+    let half = (fov * 0.5).tan();
+    (0..corners.len()).any(|i| {
+        let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+        if (-a.z > near) == (-b.z > near) {
+            return false;
+        }
+        let t = (-near - a.z) / (b.z - a.z);
+        let p = a + (b - a) * t;
+        p.x.abs() <= near * half * 16.0 / 9.0 && p.y.abs() <= near * half
+    })
+}
+
+/// **Looked down on at any field, the legs are legs: from under the chest to
+/// the boots ahead of the eye** ("на FOV 110 видно, что ноги обрезаны").
+/// The body the eye sees stands a little behind the eye, and its legs stood
+/// plumb under the hips: seen from over them, end on, a leg's front from
+/// the chest's edge to the toe was four and a half degrees of the view --
+/// two stubs of boot under a chest seventeen degrees deep, and at seventy
+/// nothing of the legs in the frame but the toes. Leaned forward from the
+/// hips (`player_model::first_person_reach`), at seventy, ninety, a hundred
+/// and ten and the settings' most, looking from fifty-five degrees down to
+/// straight down, standing, walking, running and stepping up a lip:
+///
+/// * no face of the body is cut by the near plane inside the frame;
+/// * the top of each thigh is on the bottom of the chest and inside it --
+///   never an open end of a leg (`pin_the_hips`);
+/// * looking at the ground ahead, sixty to seventy-five degrees down, the
+///   toes are in the frame, and the legs' fronts run at least twelve
+///   degrees of the look from the chest's front edge to them.
+#[test]
+fn looked_down_on_at_any_field_the_legs_run_from_under_the_chest_to_boots_in_the_frame() {
+    let mut toes_seen = 0;
+    for degrees in [70.0f32, 90.0, 110.0, widest_field()] {
+        let fov = degrees.to_radians();
+        for down in [55.0f32, 62.0, 75.0, 89.0] {
+            let pitch = -down.to_radians();
+            let mut scenes: Vec<(String, Vec<Vec3>, Vec3, f32)> = Vec::new();
+            for going in [Going::Still, Going::Walking, Going::Running] {
+                let (body, eye, look_yaw) = moving(going, pitch, fov, 60);
+                scenes.push((format!("{going:?}"), drawn(&body), eye, look_yaw));
+            }
+            for (n, (vertices, eye)) in up_a_lip(pitch, fov).into_iter().enumerate() {
+                scenes.push((format!("up a lip, shot {n}"), vertices, eye, 0.0));
+            }
+            for (what, vertices, eye, look_yaw) in scenes {
+                let at = format!("{what} at {degrees} degrees looking {down} down");
+                for face in vertices.chunks(4) {
+                    let seen: Vec<Vec3> = face.iter().map(|v| into_view(*v, eye, look_yaw, pitch)).collect();
+                    assert!(!cut_by_the_near_plane(&seen, fov), "{at}: a face is cut by the near plane on the screen");
+                }
+                // The top of the chest, its first face, is where the body
+                // the eye sees ends: never in the frame, up a lip as well
+                // as in the open (`lid_out_of_the_frame`).
+                for corner in &vertices[..4] {
+                    assert!(!in_frame(into_view(*corner, eye, look_yaw, pitch), fov), "{at}: a corner of the top of the chest is on the screen");
+                }
+                // The chest is drawn first, then each leg's thigh and shin
+                // (bare, one box each); its bottom face is its second.
+                let bottom = &vertices[4..8];
+                let normal = (bottom[1] - bottom[0]).cross(bottom[2] - bottom[0]).normalize();
+                let (u, v) = ((bottom[1] - bottom[0]).normalize(), (bottom[3] - bottom[0]).normalize());
+                let span = |a: Vec3| {
+                    let d = bottom.iter().map(|b| (*b - bottom[0]).dot(a));
+                    (d.clone().fold(f32::MAX, f32::min), d.fold(f32::MIN, f32::max))
+                };
+                for thigh in [24usize, 72] {
+                    for p in &vertices[thigh..thigh + 4] {
+                        let d = *p - bottom[0];
+                        assert!(d.dot(normal).abs() < 1e-4, "{at}: a thigh's top is {} off the bottom of the chest", d.dot(normal));
+                        for axis in [u, v] {
+                            let (low, high) = span(axis);
+                            assert!(d.dot(axis) > low - 1e-4 && d.dot(axis) < high + 1e-4, "{at}: a thigh's top stands out of the bottom of the chest");
+                        }
+                    }
+                }
+                if !(60.0..=75.0).contains(&down) {
+                    continue;
+                }
+                let ahead = Vec3::new(look_yaw.cos(), 0.0, look_yaw.sin());
+                let behind = |p: &Vec3| (-(*p - eye).dot(ahead)).atan2(eye.y - p.y).to_degrees();
+                let toe = vertices[24..].iter().max_by(|a, b| (**a - eye).dot(ahead).total_cmp(&(**b - eye).dot(ahead))).copied().unwrap();
+                let chest_front = bottom.iter().map(behind).fold(f32::MAX, f32::min);
+                assert!(in_frame(into_view(toe, eye, look_yaw, pitch), fov), "{at}: the toes are out of the frame");
+                let run = chest_front - behind(&toe);
+                assert!(run > 12.0, "{at}: the legs run {run} degrees of the look from the chest's edge to the toes, end on");
+                toes_seen += 1;
+            }
+        }
+    }
+    assert!(toes_seen > 0);
 }

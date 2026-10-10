@@ -1259,7 +1259,7 @@ fn dressing_a_player_moves_nothing_the_game_measures_them_by() {
             let dressed = Pose { outfit, posture, speed: WALKING, phase: 0.3, ..Pose::default() };
             let bare = Pose { outfit: Outfit::BARE, ..dressed };
             let (rig_dressed, rig_bare) = (rig(&dressed), rig(&bare));
-            assert_eq!(soles(&dressed, &rig_dressed, feet), soles(&bare, &rig_bare, feet), "{outfit:?} moved the soles");
+            assert_eq!(soles(&dressed, &rig_dressed, feet, -1.0), soles(&bare, &rig_bare, feet, -1.0), "{outfit:?} moved the soles");
             assert_eq!(
                 first_person_feet(&dressed, &rig_dressed, feet, eye, 0.4, -1.0),
                 first_person_feet(&bare, &rig_bare, feet, eye, 0.4, -1.0),
