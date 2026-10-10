@@ -215,9 +215,14 @@ const REST_LEFT: Vec3 = Vec3::new(-0.38, -0.27, -0.75);
 /// смятые"). Coming in from the side and not from behind the eye, a
 /// straight arm is seen along its length, as the picture has it, and not
 /// end on.
-const RIGHT_ARM_FROM: Vec3 = Vec3::new(0.80, -0.35, 0.50);
-const LEFT_ARM_FROM: Vec3 = Vec3::new(-0.80, -0.35, 0.50);
-const BOW_ARM_FROM: Vec3 = Vec3::new(-0.30, -0.75, 0.60);
+///
+/// **More from below than from the side.** At (0.80, -0.35, 0.50) the arms
+/// lay across the bottom of the frame and read as hands on the hips, bent
+/// at the waist: "руки будто стоят на поясе, они подогнуты". From below and
+/// behind, as in the owner's picture, they reach forward to the fists.
+const RIGHT_ARM_FROM: Vec3 = Vec3::new(0.45, -0.60, 0.65);
+const LEFT_ARM_FROM: Vec3 = Vec3::new(-0.45, -0.60, 0.65);
+const BOW_ARM_FROM: Vec3 = Vec3::new(-0.65, -0.55, 0.50);
 const DRAWING_ARM_FROM: Vec3 = Vec3::new(0.50, -0.60, 0.60);
 /// The drawing arm at the start of a draw, its fist out at the bow: steeper
 /// from below, because from the grip, three quarters of a block out, an arm
@@ -256,9 +261,13 @@ const BLOW_TIP_AXIS: Vec3 = Vec3::new(-1.0, 0.0, 0.5);
 /// curve away from it and the string on its right. It used to be laid
 /// across the frame from a nock by its bottom right corner, the arrow
 /// running sideways and the stave leaning: "стрела вдоль взгляда".
-const BOW_GRIP: Vec3 = Vec3::new(-0.20, -0.12, -0.78);
+const BOW_GRIP: Vec3 = Vec3::new(-0.22, -0.19, -0.78);
 const BOW_NOCK: Vec3 = Vec3::new(0.12, -0.22, -0.42);
 const BOW_HEIGHT: f32 = 0.6;
+/// How far up the stave stands from the left fist: the fist holds it below
+/// its middle, where a bow's grip is, and not at the very centre of the
+/// stave -- "лук чуть выше в левой руке".
+const STAVE_LIFT: f32 = 0.06;
 const ARROW_REST: f32 = 0.13;
 const ARROW_SIDE: f32 = 0.03;
 
@@ -744,9 +753,10 @@ impl OwnBody {
                 // knuckles; and the right fist put where the string's nock is
                 // drawn back to, so the arrow's tail is in its fingers
                 // whatever the draw.
-                let grip = model::fist_of(left_figure, sides[1]);
+                let fist = model::fist_of(left_figure, sides[1]);
+                let grip = fist + level * Vec3::new(0.0, STAVE_LIFT, 0.0);
                 let (belly, up, full_draw) = eye_bow_axes(level, grip, at(BOW_NOCK));
-                let rest = grip + level * Vec3::new(ARROW_SIDE, ARROW_REST, 0.0);
+                let rest = fist + level * Vec3::new(ARROW_SIDE, ARROW_REST, 0.0);
                 let nock = model::append_bow_at_the_eye(
                     block,
                     bow.arrow,
