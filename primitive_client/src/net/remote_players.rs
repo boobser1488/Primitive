@@ -554,6 +554,7 @@ impl RemotePlayer {
             // Nobody measures the ground under another player's feet: they
             // stand where their collider does.
             ground: [0.0; 2],
+            hip_ground: None,
             free_look: self.free_look,
             steer: None,
         };
