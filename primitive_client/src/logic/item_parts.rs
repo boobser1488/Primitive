@@ -36,6 +36,10 @@
 //!   the piece of it its `uv` says, as Blockbench draws it. Nothing new is
 //!   drawn and no layer is spent: a picture not in the atlas is refused
 //!   (`texture::TextureManager::load` names the file and the texture).
+//!   The one exception is the knives' blades (`tools/knife_blades.png`, in
+//!   `EXTRA_TEXTURES`): no block has a face with an honed edge on one side
+//!   and a spine on the other, and an ingot's face worn as a blade read as
+//!   a flat bar of metal.
 //! * **A face's `uv` must lie on opaque texels** of its picture: the item
 //!   pass cannot discard what it was not told to, and a corner of a face
 //!   on a transparent margin is a hole. The tests hold every face of every

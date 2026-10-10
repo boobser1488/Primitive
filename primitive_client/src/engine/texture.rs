@@ -535,6 +535,18 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "furniture/willow/door_item.png",
     "plants/willow/leaf_litter.png",
     "plants/willow/leaf_handful.png",
+    // **The knives' blades as their models wear them** (`logic::item_parts`):
+    // four columns a material -- flint, copper, bronze, iron -- the cutting
+    // edge's thin face, the bevel, the flat and the spine. The one picture an
+    // item model has that is not some block's: a blade cut out of an ingot's
+    // face was a slab of one colour from both sides, with no edge to catch
+    // the light and no spine to fall into shadow, and it is the edge that
+    // says "knife" when the thing is held. One layer for the four, not four.
+    // Drawn with the icons by `tools/draw_knives.py`.
+    // After the woods' runs, whose indices are arithmetic from the
+    // furniture's, and before the lodes, whose indices are counted back
+    // from the interface's run, so nothing counted from either end moves.
+    "tools/knife_blades.png",
     // **Every lode drawn in its own rock** (`lode::Host`), in
     // `LODES_IN_ROCK` order, and the gossan's green-stained face after them
     // (`lode_picture`). Before the sealed jugs, whose index is counted back
