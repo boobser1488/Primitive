@@ -173,6 +173,7 @@ fn every_garment_on_every_posture() {
                     ground: None,
                     clear: None,
                     free_look: None,
+                    fov_y: crate::engine::renderer::HAND_FOV_Y,
                 },
             );
         }

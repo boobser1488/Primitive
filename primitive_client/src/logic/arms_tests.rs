@@ -83,7 +83,7 @@ fn the_shield_comes_up_with_the_key_and_not_while_knocked_aside_or_dazed() {
 fn a_loosed_arrow_is_drawn_leaving_the_bow_and_is_on_its_flight_within_a_few_frames() {
     let mut arms = Arms::default();
     let eye = glam::DVec3::new(0.5, 40.5, 0.5);
-    arms.loosed(eye, Vec3::X, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW);
+    arms.loosed(eye, Vec3::X, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW, crate::logic::hand::loosed_from());
     let open = |_: i32, _: i32, _: i32| Some(primitive_shared::types::BLOCK_AIR);
     arms.fly(1.0 / 60.0, (0.0, 0.0), open);
     let arrow = arms.flights[0];
@@ -103,7 +103,7 @@ fn a_loosed_arrow_is_drawn_leaving_the_bow_and_is_on_its_flight_within_a_few_fra
 #[test]
 fn own_arrows_fly_the_servers_flight_and_stop_in_a_wall() {
     let mut arms = Arms::default();
-    arms.loosed(glam::DVec3::new(0.5, 40.5, 0.5), Vec3::X, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW);
+    arms.loosed(glam::DVec3::new(0.5, 40.5, 0.5), Vec3::X, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW, crate::logic::hand::loosed_from());
     let wall = |x: i32, _: i32, _: i32| Some(if x == 10 { primitive_shared::types::BLOCK_LOG } else { primitive_shared::types::BLOCK_AIR });
     for _ in 0..60 {
         arms.fly(1.0 / 60.0, (0.0, 0.0), wall);

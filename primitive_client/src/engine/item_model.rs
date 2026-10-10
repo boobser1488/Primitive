@@ -243,6 +243,27 @@ impl BowParts {
         })
     }
 
+    /// **The stave of a bow built of parts** (`logic::item_parts`), with the
+    /// string tied where that model ties it (`PartsModel::string_ends`) and
+    /// the belly measured off its boxes -- not off the picture the rest was
+    /// cut from. The picture's nocks are the last string texels on its
+    /// diagonal, and the model's limbs end past them and off the diagonal:
+    /// a string drawn from the picture's nocks to the model's stave hung in
+    /// the air a texel or two short of each tip ("тетива не касается лука").
+    pub fn fit_model(&mut self, stave: ItemModel, nocks: Option<[[f32; 2]; 2]>) {
+        if let Some(nocks) = nocks {
+            self.nocks = nocks;
+        }
+        let along_belly = |c: &[f32; 3]| c[0] * BOW_BELLY_AXIS[0] + c[1] * BOW_BELLY_AXIS[1];
+        let middle = self.string_middle();
+        let from_string = along_belly(&[middle.x, middle.y, 0.0]);
+        let belly = stave.quads.iter().flat_map(|q| q.corners.iter()).map(|c| along_belly(c) - from_string).fold(0.0f32, f32::max);
+        if belly > 0.0 {
+            self.belly = belly;
+        }
+        self.stave = stave;
+    }
+
     /// The middle of the string at rest, in the sprite's own space.
     pub fn string_middle(&self) -> Vec3 {
         let [a, b] = self.nocks;
