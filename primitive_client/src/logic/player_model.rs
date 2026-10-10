@@ -1742,13 +1742,14 @@ pub(crate) struct HeldFor {
 
 impl HeldFor {
     pub const OTHERS: HeldFor = HeldFor { face: Vec3::X, bow_size: 1.0, bow_cant: 0.0, haft_lean: 0.0, bow_left: false };
-    /// Face down the arm and back towards the eye's left, so a tool's head
-    /// points forward, away from the eye, and the eye sees its poll: the way
-    /// an axe is carried ("топор должен смотреть вперёд"). Faced up the arm
-    /// its head pointed in across the frame at the crosshair; faced away
-    /// from the eye it pointed out to the right. A bow at a little over half
-    /// the size.
-    pub const OWN_EYE: HeldFor = HeldFor { face: Vec3::new(-0.5, -1.2, 0.0), bow_size: 0.7, bow_cant: -0.2, haft_lean: -0.05, bow_left: true };
+    /// Faced so a tool's head points forward and a little to the left, away
+    /// from the eye, the eye seeing its poll and a sliver of its cheek, and
+    /// leaned forward out of the fist: an axe carried ready, "под наклоном,
+    /// остриём чуть влево". Faced up the arm its head pointed in across the
+    /// frame at the crosshair; faced away from the eye it pointed out to the
+    /// right; straight ahead and upright it read as a post. A bow at a
+    /// little over half the size.
+    pub const OWN_EYE: HeldFor = HeldFor { face: Vec3::new(-0.77, -0.64, 0.0), bow_size: 0.7, bow_cant: -0.2, haft_lean: 0.35, bow_left: true };
 }
 
 /// `held_sprite_transform` in a figure already posed -- the player's own,
