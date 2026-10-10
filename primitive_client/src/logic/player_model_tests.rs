@@ -1321,32 +1321,3 @@ fn the_first_person_arms_stay_under_the_eye_at_every_look() {
     }
 }
 
-/// **What the eye sees held is in the body's own fist, with its face to the
-/// eye.** "Предмет — часть руки тела": it was a picture in the corner of
-/// the frame, drawn in a space of its own; now it is placed in the fist of
-/// the arm reaching for it (`append_held_on`). And laid as another player's
-/// is -- face to the holder's right -- a pick seen from the holder's own eye
-/// was its edge, a stick (`HeldFor::OWN_EYE`).
-#[test]
-fn a_tool_the_eye_holds_is_in_the_fist_with_its_head_away_from_the_eye() {
-    let pose = holding(primitive_shared::types::BLOCK_STONE_PICKAXE);
-    let pose = Pose { posture: Posture::Standing, ..pose };
-    let rig = rig(&pose);
-    let eye = Vec3::new(0.0, 1.62, 0.0);
-    let model = sprite("tools/stone_pickaxe.png");
-    for pitch in [0.0f32, -0.5, -1.2] {
-        let fist_at = eye + Vec3::new(0.3, -0.35, 0.2);
-        let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, [Some(fist_at), None]).expect("arms");
-        let fist = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
-        let transform = held_sprite_transform_on(&figure, &pose, Grip::Haft, &model, HeldFor::OWN_EYE);
-        let (low, high) = model.drawn_box();
-        let (low, high) = (Vec3::new(low[0], low[1], 0.0), Vec3::new(high[0], high[1], 0.0));
-        let grip = transform.transform_point3(low + (high - low) * HAFT_GRIP);
-        assert!((grip - fist).length() < 0.08, "looking {pitch} down, the pick is gripped at {grip}, the fist is at {fist}");
-        // The head points forward, away from the eye ("топор должен
-        // смотреть вперёд"): the picture's top corner, its head, is
-        // further from the eye than the grip is.
-        let head = transform.transform_point3(Vec3::new((low.x + high.x) * 0.5, high.y, 0.0));
-        assert!((head - eye).length() > (grip - eye).length(), "looking {pitch} down, the pick's head is nearer the eye than its grip");
-    }
-}

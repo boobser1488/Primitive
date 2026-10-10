@@ -272,6 +272,35 @@ impl PartsModel {
         Ok(ItemModel { quads, grip: self.grip.map(|g| g.to_array()), stands: self.upright })
     }
 
+    /// **Where a bow's string is tied**, upper then lower, in the sprite's
+    /// own space: the two ends of its `string` boxes furthest apart along
+    /// the picture's string diagonal (`item_model::BOW_STRING_AXIS`), each
+    /// the middle of the box's end. `None` for a file with no string.
+    ///
+    /// What a drawn bow's string runs from (`item_model::BowParts`). It was
+    /// taken from the bow's *picture* -- the last string texel on the
+    /// diagonal -- while the stave drawn was this model's, whose limbs curve
+    /// off the diagonal towards the belly and end a texel or two past it:
+    /// the drawn string started in the air beside the limb, short of its tip
+    /// ("тетива не касается лука").
+    pub(crate) fn string_ends(&self) -> Option<[[f32; 2]; 2]> {
+        let axis = Vec3::new(crate::engine::item_model::BOW_STRING_AXIS[0], crate::engine::item_model::BOW_STRING_AXIS[1], 0.0);
+        let mut ends: Vec<Vec3> = Vec::new();
+        for b in self.boxes.iter().filter(|b| b.string) {
+            let size = Vec3::from(b.to) - Vec3::from(b.from);
+            let long = (0..3).max_by(|&i, &j| size[i].abs().total_cmp(&size[j].abs())).unwrap_or(1);
+            let middle = (Vec3::from(b.from) + Vec3::from(b.to)) * 0.5;
+            for end in [b.from[long], b.to[long]] {
+                let mut at = middle;
+                at[long] = end;
+                ends.push(b.transform.transform_point3(at));
+            }
+        }
+        let upper = ends.iter().copied().max_by(|a, b| a.dot(axis).total_cmp(&b.dot(axis)))?;
+        let lower = ends.iter().copied().min_by(|a, b| a.dot(axis).total_cmp(&b.dot(axis)))?;
+        Some([[upper.x, upper.y], [lower.x, lower.y]])
+    }
+
     /// Whether the grip is inside something the hand can close on.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn grip_in_handle(&self) -> bool {

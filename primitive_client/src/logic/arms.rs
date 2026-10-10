@@ -340,14 +340,18 @@ impl Arms {
     }
 
     /// Puts an arrow this player just loosed in the air, ahead of the server.
-    pub fn loosed(&mut self, eye: glam::DVec3, look: Vec3, bow: BlockId, power: f32, arrow: BlockId) {
+    /// `drawn_from` is where the arrow on the drawn bow was, in view space,
+    /// less where the flight starts (`hand::loosed_from` for the corner view
+    /// model, `own_body::eye_arrow_tip` for the body's own bow): the picture
+    /// leaves the bow the eye saw, whichever that was.
+    pub fn loosed(&mut self, eye: glam::DVec3, look: Vec3, bow: BlockId, power: f32, arrow: BlockId, drawn_from: Vec3) {
         let Some(bow) = arms::bow(bow) else { return };
         if let Some(flight) = Flight::loose((eye.x, eye.y, eye.z), (look.x, look.y, look.z), arms::loose_speed(bow, power)) {
             // The view's own axes: -z is the look, as the hand is drawn.
             let forward = look.normalize_or_zero();
             let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
             let up = right.cross(forward);
-            let v = crate::logic::hand::loosed_from();
+            let v = drawn_from;
             let from = (right * v.x + up * v.y - forward * v.z).as_dvec3();
             self.flights.push(Predicted { flight, block: arrow, landed: None, from });
         }

@@ -611,6 +611,10 @@ pub struct Figure {
     /// Each part, rest to posed, in model units.
     bones: [Mat4; PART_COUNT],
     pub rig: Rig,
+    /// **Where the tops of the thighs are held**, for the body the eye sees:
+    /// every point of a thigh on the hip line is placed through this rather
+    /// than the thigh's own bone (`pin_the_hips`). `None` for everybody else.
+    hips: Option<Mat4>,
 }
 
 impl Figure {
@@ -652,11 +656,19 @@ impl Figure {
             Bone::Thigh(side) => thigh(side),
             Bone::Shin(side) => shin(side),
         });
-        Figure { root, turn: facing * incline, bones, rig: *rig }
+        Figure { root, turn: facing * incline, bones, rig: *rig, hips: None }
     }
 
     /// Where a point of a part, at rest in model units, is drawn.
     pub fn place(&self, part: usize, unit: Vec3) -> Vec3 {
+        if let (Some(hips), Bone::Thigh(_)) = (self.hips, PARTS[part].bone) {
+            let p = &PARTS[part];
+            if unit.y >= p.at[1] + p.size[1] * 0.5 - 1e-3 {
+                let half = PARTS[TORSO].size[0] * 0.5;
+                let held = Vec3::new(unit.x.clamp(-half, half), unit.y, unit.z);
+                return self.root.transform_point3(hips.transform_point3(held));
+            }
+        }
         self.root.transform_point3(self.bones[part].transform_point3(unit))
     }
 
@@ -1143,6 +1155,23 @@ pub fn first_person_bounds(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_y
     bounds
 }
 
+/// **The corners of the top of the chest the eye's body draws**: the torso
+/// cut where `append_first_person` cuts it, posed and placed as drawn, for a
+/// body stood from `feet` under `eye`. What `own_body::OwnBody` keeps under
+/// the bottom of the frame (`own_body::lid_out_of_the_frame`) -- the top
+/// only: the rest of the chest is its front, which a look down should find.
+pub fn first_person_chest_top(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> Vec<Vec3> {
+    if !drawn_in_first_person(TORSO, pose.posture) {
+        return Vec::new();
+    }
+    let mut figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
+    let top = first_person_torso_top(&figure, eye);
+    thin_the_body(&mut figure);
+    let torso = &PARTS[TORSO];
+    let (x, z) = (torso.size[0] * 0.5, torso.size[2] * 0.5);
+    [(-x, -z), (x, -z), (-x, z), (x, z)].iter().map(|&(dx, dz)| figure.place(TORSO, Vec3::new(torso.at[0] + dx, top, torso.at[2] + dz))).collect()
+}
+
 /// **How deep the body the eye sees is**, as a share of the figure's: the
 /// chest, the hips and the legs alike, about the figure's middle.
 ///
@@ -1173,6 +1202,29 @@ fn thin_the_body(figure: &mut Figure) {
     for part in [TORSO, LEG_RIGHT, SHIN_RIGHT, LEG_LEFT, SHIN_LEFT] {
         figure.bones[part] = thin * figure.bones[part];
     }
+    let chest = figure.bones[TORSO];
+    pin_the_hips(figure, chest);
+}
+
+/// **The tops of the eye's own thighs stay on the hips, under the chest**,
+/// whatever the stride does to the rest of them: `hips` is the chest's own
+/// bone, whose bottom the hip line is, so a chest twisted on the hips takes
+/// the thighs' tops round with it.
+///
+/// "Увидеть срез своих ног можно, бегая и прыгая": a thigh turns about the
+/// middle of its top, so a leg swung back by a stride dropped the front of
+/// its top under the chest's bottom by half its depth times the sine of the
+/// swing -- and the eye, in front of the belly and over it, looked down
+/// under the belly into the leg's top face, a flat cut across a leg. Out
+/// past the chest's sides by a quarter unit it was a sliver of the same cut
+/// from above at every step. Held on the hip line and inside the chest's
+/// width, the top of a thigh is always the chest's bottom, and the swing is
+/// a lean of the leg from it: every face is still flat (the hip line and the
+/// knee are both straight across the leg), the knee and everything under it
+/// are the bone's as before, and nobody outside sees the difference, because
+/// nobody outside is drawn this way.
+fn pin_the_hips(figure: &mut Figure, hips: Mat4) {
+    figure.hips = Some(hips);
 }
 
 /// **The arms of the player's own body, and what is in the right hand**
@@ -1427,7 +1479,7 @@ pub(crate) fn append_bow_at_the_eye(
 /// How far past the bow hand the eye's own arrow's point stands at a full
 /// draw, in blocks: the head just past the stave, as a real one is at full
 /// draw.
-const EYE_ARROW_PAST: f32 = 0.08;
+pub(crate) const EYE_ARROW_PAST: f32 = 0.08;
 
 /// The frame `append_bow_at_the_eye` draws the picture through, and the
 /// picture's span from nock to nock: the string's line along `up`, the belly
@@ -1707,8 +1759,11 @@ pub fn held_sprite_transform(
     held_sprite_transform_on(&Figure::new(pose, rig, feet - origin), pose, grip, model, HeldFor::OTHERS)
 }
 
-/// **Who a held thing is drawn for**: anybody watching the holder, or the
-/// holder's own eye (`own_body::OwnBody::build_hands_into`).
+/// **Who a held thing is drawn for**: anybody watching the holder. The
+/// holder's own eye had a second set of these and has its own hold now
+/// (`eye_held_transform`), laid in the eye's terms and not the arm's; what
+/// is left is the one way everybody else sees it, kept a type so a second
+/// viewer is one constant and not a fork of the arithmetic.
 ///
 /// Two things differ, and both because the eye is a third of a block from
 /// the fist rather than a few blocks off. A tool is laid with its face to
@@ -1742,14 +1797,6 @@ pub(crate) struct HeldFor {
 
 impl HeldFor {
     pub const OTHERS: HeldFor = HeldFor { face: Vec3::X, bow_size: 1.0, bow_cant: 0.0, haft_lean: 0.0, bow_left: false };
-    /// Faced so a tool's head points forward and a little to the left, away
-    /// from the eye, the eye seeing its poll and a sliver of its cheek, and
-    /// leaned forward out of the fist: an axe carried ready, "под наклоном,
-    /// остриём чуть влево". Faced up the arm its head pointed in across the
-    /// frame at the crosshair; faced away from the eye it pointed out to the
-    /// right; straight ahead and upright it read as a post. A bow at a
-    /// little over half the size.
-    pub const OWN_EYE: HeldFor = HeldFor { face: Vec3::new(-0.77, -0.64, 0.0), bow_size: 0.7, bow_cant: -0.2, haft_lean: 0.35, bow_left: true };
 }
 
 /// `held_sprite_transform` in a figure already posed -- the player's own,
@@ -1825,6 +1872,124 @@ pub(crate) fn held_sprite_transform_on(
                 * laid_along(Vec3::X, Vec3::Y.cross(normal).normalize(), normal)
                 * Mat4::from_scale(Vec3::splat(PALM_ACROSS / width.max(height).max(1.0 / 16.0)))
                 * Mat4::from_translation(-middle)
+        }
+    }
+}
+
+/// **How big a thing in the eye's own fist is drawn**: blocks to a whole
+/// picture's width, the same for everything, so a knife is a knife's size
+/// beside an axe and a spear is longer than both -- each model's own texels
+/// are its size, as they are on the ground.
+///
+/// What it replaced stretched every haft to one length (`HAFT_LENGTH`) along
+/// the arm, in a fist whose frame was the arm's: an axe and a chisel the
+/// same, both leaning away from the eye down the arm's line and half of
+/// each inside the arm -- "предметы тонут и выглядят маленькими". At this
+/// size a tool's head stands above the fist a third of the frame high, as
+/// the sword does in the owner's picture of a first-person arm.
+pub(crate) const EYE_ITEM_SCALE: f32 = 0.74;
+
+/// Where a hafted thing without a `grip` locator is held, as a share of its
+/// drawing's diagonal from the butt.
+const EYE_HAFT_SHARE: f32 = 0.2;
+
+/// A block in the eye's fist, in blocks across, and how far over the
+/// knuckles its middle sits; a small thing in the palm, how far over them.
+const EYE_BLOCK: f32 = 0.32;
+const EYE_BLOCK_LIFT: f32 = 0.17;
+const EYE_PALM_LIFT: f32 = 0.08;
+/// ...and a thing in the palm drawn smaller than a tool, blocks to a whole
+/// picture: a loaf, a fish, a mouthful is a hand's size, and at the scale
+/// of a haft a cut of meat brought to the mouth filled half the frame.
+const EYE_PALM_SCALE: f32 = 0.34;
+
+/// **The transform of a thing in the eye's own fist**, from its picture's
+/// space to the caller's: gripped at `fist`, its drawing's long axis (butt to
+/// head) along `along` and the way its head stands off the haft (the
+/// picture's upper left) along `across`; a thing in the palm upright along
+/// `along`, its picture's width along `across` and its face to whoever
+/// `across` is the right of. Sized by `EYE_ITEM_SCALE`.
+///
+/// Its own frame, not the arm's (`fist_frame`): the eye's arm reaches in from
+/// a corner of the frame at whatever angle its rest and its motion give it,
+/// and a tool laid in the arm's frame leaned wherever the arm did -- down the
+/// arm, away from the eye, edge on. The caller says where the head points, in
+/// the eye's own terms (`own_body::HAFT_UP`).
+pub(crate) fn eye_held_transform(model: &crate::engine::item_model::ItemModel, grip: Grip, fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
+    let along = along.normalize_or_zero();
+    let across = (across - along * along.dot(across)).normalize_or_zero();
+    let (low, high) = model.drawn_box();
+    let (low, high) = (Vec3::new(low[0], low[1], 0.0), Vec3::new(high[0], high[1], 0.0));
+    let drawn = high - low;
+    match grip {
+        Grip::Palm | Grip::Block => {
+            // The picture's x across, its y up: its face to the eye.
+            let turn = Mat3::from_cols(across, along, across.cross(along));
+            Mat4::from_translation(fist + along * EYE_PALM_LIFT)
+                * Mat4::from_mat3(turn)
+                * Mat4::from_scale(Vec3::splat(EYE_PALM_SCALE))
+                * Mat4::from_translation(-(low + high) * 0.5)
+        }
+        _ => {
+            let held = match (grip, model.grip) {
+                (Grip::Haft | Grip::Spear, Some(at)) => Vec3::from(at),
+                _ => low + drawn * EYE_HAFT_SHARE,
+            };
+            let d = drawn.normalize_or_zero();
+            let picture = Mat3::from_cols(d, Vec3::new(-d.y, d.x, 0.0), Vec3::Z);
+            let turn = Mat3::from_cols(along, across, along.cross(across)) * picture.transpose();
+            Mat4::from_translation(fist) * Mat4::from_mat3(turn) * Mat4::from_scale(Vec3::splat(EYE_ITEM_SCALE)) * Mat4::from_translation(-held)
+        }
+    }
+}
+
+/// **What the eye's own fist holds**, at `fist` laid by `along` and `across`
+/// (`eye_held_transform`): a tool or a spear by its grip, a small thing on
+/// the palm, a torch as its model with its fire, a block or a carried model
+/// over the knuckles. Into the same three meshes as everybody's held things.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_held_at_the_eye(
+    block: BlockId,
+    fist: Vec3,
+    along: Vec3,
+    across: Vec3,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    models: Option<&crate::engine::texture::TextureManager>,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    if block == BLOCK_AIR {
+        return;
+    }
+    let lit = crate::logic::entities::sampled_light(origin.as_dvec3() + fist.as_dvec3(), light);
+    let sprite = models.and_then(|m| m.item_model(block));
+    match sprite.map(|model| (Grip::of(block, true), model)) {
+        Some((grip, model)) if grip != Grip::Block => {
+            let transform = eye_held_transform(model, grip, fist, along, across);
+            if append_held_torch(transform, block, layers, lit, vertices, indices) {
+                return;
+            }
+            let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+            model.append_transformed(item_vertices, item_indices, transform, layer, lit.0, lit.1);
+        }
+        _ => {
+            let mut model = (Vec::new(), Vec::new());
+            if !crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1) {
+                model = cube_model(block, layers);
+            }
+            let (low, high) = crate::engine::mesh::extent(&model.0);
+            let scale = EYE_BLOCK / (high - low).max_element().max(1.0 / 16.0);
+            let up = along.normalize_or_zero();
+            let side = (across - up * up.dot(across)).normalize_or_zero();
+            let transform = Mat4::from_translation(fist + up * EYE_BLOCK_LIFT)
+                * Mat4::from_mat3(Mat3::from_cols(side, up, side.cross(up)))
+                * Mat4::from_scale(Vec3::splat(scale))
+                * Mat4::from_translation(-(low + high) * 0.5);
+            crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);
         }
     }
 }

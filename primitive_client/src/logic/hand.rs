@@ -823,17 +823,27 @@ const BOW_GRIP: Vec3 = Vec3::new(0.24, -0.07, -0.85);
 const BOW_CANT: f32 = 0.25;
 const BOW_SCALE: f32 = 0.6;
 /// What the hand is doing, for the body's arms: see [`Hand::body_motion`].
+///
+/// **The clocks, not a pose.** This used to hand over how far the old view
+/// model's item had moved -- its blow, its bob and its gestures as an offset
+/// in a space of its own -- and the body's fist was carried by that. It was
+/// the corner view model's motion worn by an arm it was never made for: the
+/// same nudge for a knife and a pick, a mouthful that slid the fist sideways
+/// and never reached the mouth, a bob ten times smaller than the arm. The
+/// body's arms take the clocks and decide the movement by what is in the
+/// fist (`own_body::OwnBody::build_hands_into`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BodyMotion {
-    /// How far the right fist is carried from rest by the blow, the
-    /// thrust, the stride and the gesture, in view space.
-    pub swing: Vec3,
     /// How far through its arc a swung blow is, 0 at rest and 1 at the
-    /// blow's full reach: what tips the tool in the body's fist forward
-    /// with the arm (`OwnBody::build_hands_into`). A carried fist alone
-    /// slid the tool about the frame upright, a blow nobody could see land.
-    /// Nought for a thrust, which is driven along its shaft and not tipped.
+    /// head's arrival (a little past for a heavy head, which is swung
+    /// further -- `HEFT_ARC`). Nought for a thrust.
     pub blow: f32,
+    /// How far a thrust has driven the point: negative while it is drawn
+    /// back, 1 at full reach, nought at rest and for anything swung.
+    pub thrust: f32,
+    /// A block set down, a mouthful, a drink: which, and how far through it,
+    /// 0..1.
+    pub act: Option<(Action, f32)>,
     pub bow: Option<BodyBow>,
     /// A shield up: the left arm is the view model's, behind it.
     pub shield: bool,
@@ -1755,16 +1765,13 @@ impl Hand {
     }
 
     /// **What the hand is doing, for the arms of the body to do it**
-    /// (`own_body::OwnBody::build_hands_into`): how far a blow or a stride
-    /// has carried the fist from rest, in view space; a bow raised and how
-    /// far it is drawn; a shield up. The body holds what is held, in its own
-    /// fist, and this is what moves that fist -- the blow, the bob, the bow
-    /// coming up -- so the clocks the view model ran by are still the clocks.
+    /// (`own_body::OwnBody::build_hands_into`): how far through a blow or a
+    /// thrust, which one-off and how far into it, a bow raised and how far
+    /// it is drawn, a shield up. The clocks the view model ran by are still
+    /// the clocks; the body decides the movement by what its fist holds, and
+    /// the stride, the run and the jump by its own clocks (`own_body::Sway`).
     pub fn body_motion(&self, held: Option<BlockId>) -> BodyMotion {
-        let swing = match held {
-            Some(block) => self.pose(block).transform_point3(ITEM_CENTRE) - ITEM_CENTRE,
-            None => self.bob_offset(),
-        };
+        let weapon = held.is_some_and(primitive_shared::types::is_weapon);
         let bow = held
             .filter(|&block| primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0)
             .map(|_| BodyBow {
@@ -1772,11 +1779,13 @@ impl Hand {
                 draw: if self.loose_for.is_some() { 0.0 } else { self.draw },
                 arrow: self.nocked.filter(|_| self.draw > 0.0 && self.loose_for.is_none()),
             });
-        let blow = match held {
-            Some(block) if !primitive_shared::types::is_weapon(block) => self.swing() * self.arc(),
-            _ => 0.0,
-        };
-        BodyMotion { swing, blow, bow, shield: self.shield.is_some() && self.guard > 0.01 }
+        BodyMotion {
+            blow: if weapon { 0.0 } else { self.swing() * self.arc() },
+            thrust: if weapon { self.lunge() } else { 0.0 },
+            act: self.act.map(|(action, elapsed)| (action, (elapsed / act_seconds(action).max(1e-3)).clamp(0.0, 1.0))),
+            bow,
+            shield: self.shield.is_some() && self.guard > 0.01,
+        }
     }
 
     /// Whether the body holds what is held (`build_hands_into`): the view
@@ -1784,6 +1793,12 @@ impl Hand {
     /// the fishing rod, whose line and float hang from the view model's tip.
     pub fn set_body_holds(&self, holds: bool) {
         self.body_holds.set(holds);
+    }
+
+    /// Whether the body held what is held last frame: which bow a loosed
+    /// arrow is seen to leave (`frame::arms`).
+    pub fn body_holds(&self) -> bool {
+        self.body_holds.get()
     }
 
     /// This frame's pose of the arm for *what is in it*.

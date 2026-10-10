@@ -249,6 +249,7 @@ fn what_the_eye_sees_of_its_own_body() {
                         crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
                     }),
                     free_look: None,
+                    fov_y: rig.fov.get().to_radians(),
                 },
             );
         }
@@ -536,6 +537,7 @@ fn how_big_a_body_is_and_where_its_feet_stand() {
                         crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
                     }),
                     free_look: None,
+                    fov_y: rig.fov.get().to_radians(),
                 },
             );
         }
@@ -550,4 +552,217 @@ fn how_big_a_body_is_and_where_its_feet_stand() {
     let path = format!("{out}/{tag}-sheet.png");
     sheet(&all).save(&path).expect("write sheet");
     println!("{path}");
+}
+
+/// One moment of the hands at work, for `the_eye_s_hands_at_work`.
+struct Work {
+    name: &'static str,
+    held: BlockId,
+    /// Blocks a second along +X for the second and a half before the shot.
+    speed: f32,
+    /// Frames past the settle: another phase of the same stride.
+    extra: usize,
+    /// In the air, this many seconds after leaving the ground.
+    jump: Option<f32>,
+    /// The look swept round this fast up to the shot, radians a second.
+    turn: f32,
+    /// A blow caught at this phase.
+    blow: Option<f32>,
+    /// A one-off this many seconds in.
+    act: Option<(primitive_shared::protocol::Action, f32)>,
+    /// The string drawn this far.
+    draw: Option<f32>,
+    /// Let go this many frames before the shot, from a full draw.
+    loosed: Option<usize>,
+    /// How far down the eye looks, in degrees.
+    down: f32,
+}
+
+const fn work(name: &'static str, held: BlockId) -> Work {
+    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0 }
+}
+
+/// **The eye's arms and what they hold, at work**, at the default field and
+/// at the owner's wide one -- the sheet "руки статичные", "предметы тонут",
+/// "лук странный" and "анимации сломаны" were answered against:
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/after \
+///     cargo test -p primitive_client --lib the_eye_s_hands_at_work -- --ignored --nocapture
+/// ```
+///
+/// Every frame is the game's path: an `OwnBody` and a `Hand` stepped frame by
+/// frame from a moving pair of feet and a look, the arms built by
+/// `build_hands_into` from `Hand::body_motion`, and a loosed arrow flown by
+/// `Arms` and drawn by `Entities` -- at rest, two phases of a walk, a run,
+/// the top of a jump, a look swept round, an axe and a spear at the blow, a
+/// block set down, a mouthful, and a bow carried, drawn and let go.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the eye's hands at work to GPU_REPRO_DIR"]
+fn the_eye_s_hands_at_work() {
+    use primitive_shared::protocol::Action;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let layers = textures.face_layers();
+    let bow = primitive_shared::arms::BLOCK_BOW;
+    let arrow = primitive_shared::arms::BLOCK_FLINT_ARROW;
+    let walking = crate::logic::physics::DEFAULT_MOVE_SPEED;
+    let running = walking * crate::logic::physics::SPRINT_MULTIPLIER;
+    let works = [
+        work("rest", BLOCK_STONE_AXE),
+        Work { speed: walking, ..work("walk-a", BLOCK_STONE_AXE) },
+        Work { speed: walking, extra: 26, ..work("walk-b", BLOCK_STONE_AXE) },
+        Work { speed: running, ..work("run", BLOCK_STONE_AXE) },
+        Work { jump: Some(0.3), ..work("jump", BLOCK_STONE_AXE) },
+        Work { turn: 4.0, ..work("turn", BLOCK_STONE_AXE) },
+        Work { blow: Some(0.3), ..work("axe-blow", BLOCK_STONE_AXE) },
+        Work { blow: Some(crate::logic::hand::LUNGE_HIT), ..work("spear-blow", primitive_shared::types::BLOCK_FLINT_SPEAR) },
+        Work { act: Some((Action::Place, 0.12)), ..work("place", BLOCK_COBBLESTONE) },
+        Work { act: Some((Action::Eat, 0.6)), ..work("eat", primitive_shared::types::BLOCK_COOKED_MEAT) },
+        work("bow", bow),
+        Work { draw: Some(1.0), ..work("bow-drawn", bow) },
+        Work { loosed: Some(2), ..work("bow-loosed", bow) },
+        // The legs under a look down, where "срез ног" was seen: a run, the
+        // top of a jump and a look swept round.
+        Work { speed: running, down: 55.0, ..work("legs-run", BLOCK_STONE_AXE) },
+        Work { speed: running, extra: 9, down: 55.0, ..work("legs-run-b", BLOCK_STONE_AXE) },
+        Work { jump: Some(0.3), down: 55.0, ..work("legs-jump", BLOCK_STONE_AXE) },
+        Work { turn: 4.0, speed: walking, down: 55.0, ..work("legs-turn", BLOCK_STONE_AXE) },
+    ];
+    let settle = (1.5 * FPS) as usize;
+    let dt = 1.0 / FPS;
+    for fov in [70.0f32, 110.0, 120.0] {
+        rig.fov.set(fov);
+        let mut taken = Vec::new();
+        for w in &works {
+            let pitch = -w.down.to_radians();
+            let own = me(Posture::Standing, dressed(w.held), STAND, 0.0, false);
+            let mut body = OwnBody::new();
+            let mut hand = crate::logic::hand::Hand::new();
+            let mut arms = crate::logic::arms::Arms::default();
+            hand.nock(Some(arrow));
+            let frames = settle + w.extra;
+            let (mut eye, mut look_yaw) = (Vec3::ZERO, 0.0);
+            for frame in 0..=frames {
+                let before = (frames - frame) as f32 / FPS;
+                let mut feet = STAND - Vec3::X * (before * w.speed);
+                // A jump from level ground: up at the jump's speed, down
+                // under the physics' gravity.
+                let mut grounded = true;
+                if let Some(up_for) = w.jump {
+                    let t = up_for - before;
+                    if t >= 0.0 {
+                        feet.y += 8.0 * t - 11.0 * t * t;
+                        grounded = false;
+                    }
+                }
+                look_yaw = -w.turn * before;
+                eye = crate::logic::posture::Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+                body.step(
+                    dt,
+                    &Moment {
+                        feet: feet.as_dvec3(),
+                        eye: eye.as_dvec3(),
+                        look_yaw,
+                        pitch,
+                        on_ground: grounded,
+                        own: Some(&own),
+                        horse_yaw: None,
+                        ground: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                            crate::logic::physics::ground_under(&world.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
+                        }),
+                        clear: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                            crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
+                        }),
+                        free_look: None,
+                        fov_y: fov.to_radians(),
+                    },
+                );
+                hand.update(dt, false, w.speed, grounded, Some(w.held));
+                if let Some((action, into)) = w.act {
+                    if frame == frames - (into * FPS) as usize {
+                        hand.gesture(action);
+                    }
+                }
+                let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+                match (w.draw, w.loosed) {
+                    (Some(draw), _) => hand.set_arms(Some(draw), None, dt),
+                    (None, Some(after)) if frame + after < frames => hand.set_arms(Some(1.0), None, dt),
+                    (None, Some(after)) => {
+                        if frame + after == frames {
+                            hand.loose();
+                            loose(&mut arms, eye, look, fov, bow, arrow);
+                        }
+                        hand.set_arms(None, None, dt);
+                        arms.fly(dt, (0.0, 0.0), |_, _, _| Some(primitive_shared::types::BLOCK_AIR));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(phase) = w.blow {
+                hand.strike(Some(w.held));
+                hand.freeze(phase);
+            }
+            let mut g = Geometry::default();
+            body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+            if w.loosed.is_some() {
+                let mut entities = Entities::default();
+                entities.set_own_arrows(&arms, 1);
+                entities.build_meshes_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+            }
+            hand.set_body_holds(true);
+            hand.build_into(
+                true,
+                Some(w.held),
+                &layers,
+                Some(&textures),
+                crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light),
+                None,
+                &mut g.hand.0,
+                &mut g.hand.1,
+            );
+            let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+            let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+            let mut hands = crate::logic::own_body::FirstPersonHands::default();
+            body.build_hands_into(
+                ORIGIN,
+                &world.light,
+                to_world,
+                fov.to_radians(),
+                hand.body_motion(Some(w.held)),
+                Some(w.held),
+                &layers,
+                Some(&textures),
+                &mut hands,
+            );
+            g.arms = hands.arms;
+            g.held = hands.held;
+            g.held_items = hands.items;
+            let models = models(device, &g);
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+            let picture = rig.read();
+            let path = format!("{out}/{fov}-{}.png", w.name);
+            picture.save(&path).expect("write png");
+            println!("{path}");
+            taken.push(picture);
+        }
+        let all: Vec<&image::RgbaImage> = taken.iter().collect();
+        let path = format!("{out}/{fov}-sheet.png");
+        sheet(&all).save(&path).expect("write sheet");
+        println!("{path}");
+    }
+}
+
+/// An arrow let go from the eye along `look`, as `frame::arms` lets it go.
+fn loose(arms: &mut crate::logic::arms::Arms, eye: Vec3, look: Vec3, fov: f32, bow: BlockId, arrow: BlockId) {
+    let from = crate::logic::own_body::eye_arrow_tip(fov.to_radians()) + Vec3::Z * primitive_shared::archery::NOCK_AHEAD;
+    arms.loosed(eye.as_dvec3(), look, bow, 1.0, arrow, from);
 }

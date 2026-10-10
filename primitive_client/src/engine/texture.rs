@@ -2285,7 +2285,7 @@ impl TextureManager {
                     // stave is the model without its `string` boxes.
                     if let Some(bow) = bow_parts.get_mut(&block_id) {
                         if let Ok(stave) = parts.build(layer_of, |b| !b.string) {
-                            bow.stave = stave;
+                            bow.fit_model(stave, parts.string_ends());
                         }
                     }
                     item_models.insert(block_id, model);

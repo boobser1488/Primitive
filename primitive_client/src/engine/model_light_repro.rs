@@ -2036,7 +2036,7 @@ fn what_a_drawn_bow_and_a_loosed_arrow_look_like() {
         }
         hand.loose();
         let mut arms = crate::logic::arms::Arms::default();
-        arms.loosed(eye.as_dvec3(), look, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW);
+        arms.loosed(eye.as_dvec3(), look, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW, crate::logic::hand::loosed_from());
         for _ in 0..frames {
             hand.set_arms(None, None, 1.0 / 60.0);
             arms.fly(1.0 / 60.0, (0.0, 0.0), |_, _, _| Some(primitive_shared::types::BLOCK_AIR));

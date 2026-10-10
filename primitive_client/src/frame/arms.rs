@@ -95,7 +95,15 @@ pub fn step(
     for order in orders {
         if order == Order::Loose {
             if let (Some(bow), Some(arrow)) = (wants.bow, wants.arrow) {
-                arms.loosed(camera.position, look, bow, power.unwrap_or(1.0), arrow);
+                // **From the bow the eye sees**: the body's, in its left
+                // fist, when the body holds what is held; the corner view
+                // model's otherwise.
+                let drawn_from = if hand.body_holds() {
+                    crate::logic::own_body::eye_arrow_tip(camera.fov_y_radians) + glam::Vec3::Z * primitive_shared::archery::NOCK_AHEAD
+                } else {
+                    hand::loosed_from()
+                };
+                arms.loosed(camera.position, look, bow, power.unwrap_or(1.0), arrow, drawn_from);
                 heard(audio, Heard::String, None);
                 hand.loose();
             }
