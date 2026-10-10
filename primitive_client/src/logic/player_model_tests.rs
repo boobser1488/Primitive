@@ -1328,7 +1328,7 @@ fn the_first_person_arms_stay_under_the_eye_at_every_look() {
 /// is -- face to the holder's right -- a pick seen from the holder's own eye
 /// was its edge, a stick (`HeldFor::OWN_EYE`).
 #[test]
-fn a_tool_the_eye_holds_is_in_the_fist_and_shows_the_eye_its_face() {
+fn a_tool_the_eye_holds_is_in_the_fist_with_its_head_away_from_the_eye() {
     let pose = holding(primitive_shared::types::BLOCK_STONE_PICKAXE);
     let pose = Pose { posture: Posture::Standing, ..pose };
     let rig = rig(&pose);
@@ -1343,8 +1343,10 @@ fn a_tool_the_eye_holds_is_in_the_fist_and_shows_the_eye_its_face() {
         let (low, high) = (Vec3::new(low[0], low[1], 0.0), Vec3::new(high[0], high[1], 0.0));
         let grip = transform.transform_point3(low + (high - low) * HAFT_GRIP);
         assert!((grip - fist).length() < 0.08, "looking {pitch} down, the pick is gripped at {grip}, the fist is at {fist}");
-        let face = transform.transform_vector3(Vec3::Z).normalize();
-        let to_eye = (eye - grip).normalize();
-        assert!(face.dot(to_eye).abs() > 0.35, "looking {pitch} down, the eye sees the pick nearly edge on ({})", face.dot(to_eye));
+        // The head points forward, away from the eye ("топор должен
+        // смотреть вперёд"): the picture's top corner, its head, is
+        // further from the eye than the grip is.
+        let head = transform.transform_point3(Vec3::new((low.x + high.x) * 0.5, high.y, 0.0));
+        assert!((head - eye).length() > (grip - eye).length(), "looking {pitch} down, the pick's head is nearer the eye than its grip");
     }
 }
