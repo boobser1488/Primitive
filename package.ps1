@@ -202,8 +202,36 @@ if (-not $SkipBuild) {
     }
 }
 
-if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+# **What the player made in this folder outlives a rebuild.** The game keeps
+# its worlds and its settings beside the exe, so a package run over a folder
+# somebody has been playing from used to delete their worlds with the old
+# build. Everything the game writes there is carried aside first and put
+# back after; nothing the package ships has these names.
+$playerData = @("saves", "client_settings.toml", "settings.toml", "servers.toml", "server_settings.toml", "screenshots", "crash.log")
+$keep = Join-Path ([System.IO.Path]::GetTempPath()) ("primitive-keep-" + [guid]::NewGuid())
+if (Test-Path $target) {
+    New-Item -ItemType Directory -Force -Path $keep | Out-Null
+    foreach ($name in $playerData) {
+        $path = Join-Path $target $name
+        if (Test-Path $path) { Copy-Item -Recurse -Force $path (Join-Path $keep $name) }
+    }
+    # A running game holds its files: the removal can fail half way, and the
+    # player's things go back in before the error is let through.
+    try { Remove-Item -Recurse -Force $target -ErrorAction Stop } catch { $removeFailed = $_ }
+}
 New-Item -ItemType Directory -Force -Path $target | Out-Null
+if (Test-Path $keep) {
+    foreach ($name in $playerData) {
+        $path = Join-Path $keep $name
+        $back = Join-Path $target $name
+        if (-not (Test-Path $path)) { continue }
+        # Into what a failed removal left, merged, or whole where nothing was.
+        if ((Test-Path $back) -and (Test-Path $path -PathType Container)) { Copy-Item -Recurse -Force (Join-Path $path "*") $back }
+        else { Copy-Item -Recurse -Force $path $back }
+    }
+    Remove-Item -Recurse -Force $keep
+}
+if ($removeFailed) { throw "the old package could not be removed -- is the game running from it? $removeFailed" }
 
 $release = Join-Path $targetDir "release"
 # Built name -> shipped name. The unbranded build renames the files as well:
