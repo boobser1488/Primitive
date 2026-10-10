@@ -5786,6 +5786,77 @@ fn a_meadow_mown_with_a_knife_gives_cut_grass_and_grows_back_and_a_bare_hand_onl
     no_corrections(&s);
 }
 
+#[test]
+fn a_meadow_the_water_stood_on_comes_out_of_it_bare_earth_and_has_not_grown_back_an_hour_later() {
+    // "После затопления трава снова появляется": the water over a meadow
+    // only hid its blades, and the frame it went they were all there again.
+    // Now the turf it stood on drowns (`garden::drowned`): bare earth, no
+    // blades, greening over from its rim as stubble first and growing its
+    // blades on the mown clock after that -- so an hour on it is not a
+    // meadow yet.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let centre = (x0 + 4, GROUND, z);
+    open_meadow(&s, centre, t::BLOCK_GRASS);
+    // A kerb of stone round the middle three by three, so the water stays
+    // where it is poured instead of running off over the field.
+    for dx in -2..=2i32 {
+        for dz in -2..=2i32 {
+            if dx.abs() == 2 || dz.abs() == 2 {
+                s.server().place_block(centre.0 + dx, GROUND + 1, centre.2 + dz, t::BLOCK_STONE);
+            }
+        }
+    }
+    let pond: Vec<(i32, i32, i32)> =
+        (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (centre.0 + dx, GROUND, centre.2 + dz))).collect();
+    s.stand_at(feet_on(x0, z));
+    assert!(
+        s.until(5.0, |s| pond.iter().all(|&c| s.block(c) == Some(t::BLOCK_GRASS))
+            && s.block((centre.0 + 2, GROUND + 1, centre.2)) == Some(t::BLOCK_STONE)),
+        "the meadow never arrived"
+    );
+    assert!(s.blades_over(centre) > 0, "no blades stood on the meadow before the flood");
+
+    // The flood: the middle and its four sides full, the corners filled from them.
+    for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+        s.server().place_block(centre.0 + dx, GROUND + 1, centre.2 + dz, t::BLOCK_WATER);
+    }
+    assert!(
+        s.until(10.0, |s| pond.iter().all(|&c| s.block(c) == Some(t::BLOCK_DIRT))),
+        "the turf under the flood never drowned: {:?}",
+        pond.iter().map(|&c| s.block(c).map(t::block_name)).collect::<Vec<_>>()
+    );
+    // ...and the water let out.
+    for &(x, y, z) in &pond {
+        s.server().place_block(x, y + 1, z, t::BLOCK_AIR);
+    }
+    assert!(
+        s.until(5.0, |s| pond.iter().all(|&(x, y, z)| s.block((x, y + 1, z)) == Some(t::BLOCK_AIR))),
+        "the water never went"
+    );
+    s.frames(10);
+    for &cell in &pond {
+        assert_eq!(s.blades_over(cell), 0, "the meadow stood at {cell:?} the moment the water went");
+    }
+    s.shot("grass-bugs/meadow_after_the_flood");
+
+    // An hour on -- the time a mown meadow takes, short of its jitter --
+    // the earth may have greened at its rim, but only as stubble.
+    s.server().advance_growth(primitive_shared::garden::MOWN_REGROW_SECONDS * 0.7);
+    s.frames(30);
+    for &cell in &pond {
+        let ground = s.block(cell).unwrap_or(t::BLOCK_AIR);
+        assert!(
+            ground == t::BLOCK_DIRT || primitive_shared::garden::is_mown(ground),
+            "the drowned turf at {cell:?} is {} an hour after the flood",
+            t::block_name(ground)
+        );
+        assert_eq!(s.blades_over(cell), 0, "the meadow grew back at {cell:?} within the hour");
+    }
+    no_corrections(&s);
+}
+
 /// A patch of open meadow round `centre`: turf with air over it, so the
 /// blades grow there as they do in a field (`engine::meadow`).
 fn open_meadow(s: &Scenario, centre: (i32, i32, i32), ground: t::BlockId) {

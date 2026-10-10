@@ -341,9 +341,14 @@ pub const RECORDINGS: &[Recording] = &[
     // **Earth moving, not a heel coming down.** This was four of Kenney's
     // RPG footsteps (`footstep02`...): a dull knock with under a tenth of
     // its energy above 2 kHz, where every recording of soil being moved
-    // puts nearly half or more there -- grains are hiss. Now seven blows of
-    // a spade into earth, from two gardens
-    // (`a_blow_into_earth_is_earth_moving_not_a_knock`).
+    // puts nearly half or more there -- grains are hiss. Then seven blows
+    // of a spade into a garden, which overshot: up to four fifths of their
+    // energy was above 4 kHz, the steel edge scraping grit, and the
+    // owner heard "скрежет металла, будто копаю лопатой" from a fist. Now
+    // a dirt footstep for the thump with the soil slide's grains over it,
+    // the top above ~3.5 kHz cut when they were made, and the break the
+    // same with a longer fall of soil
+    // (`a_blow_into_earth_is_soil_moving_not_a_knock_and_not_a_spade`).
     mat(Dig, M::Dirt, 0.55, DIG_DIRT),
     mat(Dig, M::Grass, 0.5, DIG_GRASS),
     // A blow on timber with anything that is not an axe: a knock. An axe

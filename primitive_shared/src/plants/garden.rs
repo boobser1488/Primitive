@@ -137,6 +137,48 @@ pub fn regrown(id: BlockId) -> BlockId {
     }
 }
 
+/// **What a turf is once water has stood on it**, or `None` for anything
+/// that is not turf (`ground::is_turf`).
+///
+/// The blades are the mesher's and grow on any turf with air over it
+/// (`engine::meadow`), and water over a cell only hid them: the turf under a
+/// flood was never told anything, so the moment the water soaked away or
+/// drained off, the whole meadow stood there again in one frame -- "после
+/// затопления трава снова появляется". A meadow under water drowns: what
+/// comes out of a flood is bare wet earth, greening over again from the
+/// turf round it on the wild's clock (`growth::green_up`, which lays
+/// stubble first and leaves the blades to the mown turf's own clock).
+///
+/// **A lip keeps its sod, mown.** The roots in a lip are what hold a slope
+/// against running water (`dig::is_turf_lip`); bare earth lowered in its
+/// cell is a cut bite, and `logic::water` washes those out. A flood that
+/// turned every lip it ran over into earth would then carry the hillside
+/// away under it, which is a landslide nobody asked for. So the lip loses
+/// its grass and keeps its roots: stubble, on the turf's own clock.
+///
+/// Rejected: *a drowned bit, or mud.* A bit would be one more state every
+/// rule that reads a turf has to learn, for what bare earth already says;
+/// mud is the swamp's own ground, with its own plants and its own
+/// footsteps, and nothing turns it back into a meadow.
+pub fn drowned(id: BlockId) -> Option<BlockId> {
+    use crate::types::BLOCK_DIRT;
+    if !crate::ground::is_turf(id) {
+        return None;
+    }
+    if crate::dig::is_turf_lip(id) {
+        // `None` for a lip already mown: the water writes the cell over it
+        // at every eighth it gains or loses, and a change that changes
+        // nothing is a packet and a remesh each time.
+        return mown(id);
+    }
+    // A dry turf with a bite out of it is a cut face, not a sod, and the
+    // water's own rule for cut faces already decides what becomes of it.
+    if crate::dig::bite(id).is_some() {
+        return None;
+    }
+    Some(BLOCK_DIRT)
+}
+
 /// **Does `over`, lying on a turf, keep the grass under it pressed flat?**
 ///
 /// The server asks it of whatever a player has just broken, and mows the

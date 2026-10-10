@@ -438,7 +438,8 @@ pub const GREEN_UP_C: f32 = 5.0;
 /// half a sowing a second is tried -- most refused by the crowd, the ground or
 /// the roll landing on a plant. A cut patch a few strides across has only its
 /// rim to be sown from, a few dozen of those plants, and fills in over an
-/// hour or so of play beside it. Four would fill it while a player stood and
+/// hour or so of play beside it -- once its stubble has grown back, since
+/// nothing is sown into mown turf (`spread`). Four would fill it while a player stood and
 /// watched, which reads as the grass undoing the scythe; four hundred would
 /// leave it bare for a session, which reads as grass that does not grow.
 const SPREAD_ONE_IN: f32 = 40.0;
@@ -1359,7 +1360,13 @@ impl Growth {
                 return self.seed_tree(world, soil, at);
             }
         } else if here == BLOCK_DIRT && roll * TURF_ONE_IN < 1.0 {
-            return green_up(world, soil, at).into_iter().collect();
+            let greened = green_up(world, soil, at);
+            // Its stubble on the mown clock at once, rather than whenever
+            // the sample next happens on it (`green_up`).
+            if greened.is_some() {
+                self.pending.push(at);
+            }
+            return greened.into_iter().collect();
         }
         Vec::new()
     }
@@ -1388,6 +1395,16 @@ impl Growth {
         }
         let under = world.block(at.0, at.1 - 1, at.2)?;
         if !can_grow_on(child, under) {
+            return None;
+        }
+        // **Nothing seeds itself into stubble** (`garden::MOWN`). A tuft may
+        // grow on mown turf -- a player may plant one there, and a mown pen
+        // still grazes -- but the wild sowing into it put the tufts back on
+        // a cut strip within minutes, long before the turf's own clock had
+        // grown the blades: the grass that "appears by itself" on ground the
+        // player had just cleared. The meadow comes back first, on
+        // `MOWN_REGROW_SECONDS`, and its plants after it.
+        if primitive_shared::garden::is_mown(under) {
             return None;
         }
         // A cattail keeps to the water's edge, as the generator plants it:
@@ -1878,12 +1895,20 @@ fn green_up(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Option<BlockCh
     if !beside_turf || built_near(world, at) || sky_over(world, at) != Sky::Open || !warm_enough(soil, at) {
         return None;
     }
-    world.set(at.0, at.1, at.2, BLOCK_GRASS);
+    // **Stubble first, not a meadow.** This laid whole turf, and the mesher
+    // grows its full knee-high blades on whole turf the frame it arrives: a
+    // patch dug bare, or a flood plain the water had just left, stood as
+    // earth for a while and then was a finished meadow in one frame -- "трава
+    // появляется сама". Earth greening over is a short green first; the turf
+    // goes on the mown clock (`consider`, `MOWN_REGROW_SECONDS`) from here,
+    // and the blades come when that is up.
+    let green = primitive_shared::garden::mown(BLOCK_GRASS).unwrap_or(BLOCK_GRASS);
+    world.set(at.0, at.1, at.2, green);
     Some(BlockChange {
         global_x: at.0,
         global_y: at.1,
         global_z: at.2,
-        block_id: BLOCK_GRASS,
+        block_id: green,
     })
 }
 

@@ -1136,6 +1136,32 @@ fn a_cut_meadow_fills_in_over_an_evening_and_stops_short_of_a_lawn() {
 }
 
 #[test]
+fn a_tuft_sows_nothing_into_a_strip_mown_round_it_until_the_stubble_has_grown_back() {
+    // The tufts came back on a strip a player had just cleared within
+    // minutes, sown from the ones left standing, while the turf under them
+    // was still stubble: grass that "appears by itself". The meadow grows
+    // back first, on its own clock; the plants follow.
+    use primitive_shared::garden::mown;
+    let world = TestWorld::default();
+    for dz in -4..=4 {
+        for dx in -4..=4 {
+            world.put(AT.0 + dx, AT.1 - 1, AT.2 + dz, mown(BLOCK_GRASS).unwrap());
+        }
+    }
+    world.put(AT.0, AT.1, AT.2, BLOCK_TALL_GRASS);
+    let mut growth = Growth::seeded(33);
+    let sown = sow(&mut growth, &world, &EvenSoil, AT, 400);
+    assert!(sown.is_empty(), "a tuft sowed {} tufts into stubble", sown.len());
+    // ...and the same strip grown back takes them again.
+    for dz in -4..=4 {
+        for dx in -4..=4 {
+            world.put(AT.0 + dx, AT.1 - 1, AT.2 + dz, BLOCK_GRASS);
+        }
+    }
+    assert!(!sow(&mut growth, &world, &EvenSoil, AT, 400).is_empty(), "a grown-back meadow was never sown");
+}
+
+#[test]
 fn nothing_is_sown_under_a_roof_beside_a_players_floor_or_into_a_frost() {
     let tuft = || {
         let world = a_lawn(4);
@@ -1312,7 +1338,12 @@ fn bare_earth_beside_turf_greens_in_the_open_and_not_indoors() {
     let world = a_lawn(2);
     world.put(dug.0, dug.1, dug.2, BLOCK_DIRT);
     assert!(green_up(&world, &EvenSoil, dug).is_some(), "a dug patch in a meadow never greened");
-    assert_eq!(world.get(dug.0, dug.1, dug.2), BLOCK_GRASS);
+    // Stubble, not a finished meadow in one frame: the blades wait for the
+    // mown turf's own clock.
+    assert!(
+        primitive_shared::garden::is_mown(world.get(dug.0, dug.1, dug.2)),
+        "bare earth greened straight into a knee-high meadow"
+    );
 
     let indoors = a_lawn(2);
     indoors.put(dug.0, dug.1, dug.2, BLOCK_DIRT);
@@ -1436,6 +1467,28 @@ fn mown_turf_grows_back_in_warm_air_and_waits_out_the_cold() {
         growth.step(&early, &EvenSoil, MOWN_REGROW_SECONDS * 0.05, 64);
     }
     assert!(is_mown(early.get(turf.0, turf.1, turf.2)), "a mown meadow grew back in half its wait");
+}
+
+#[test]
+fn nothing_greens_under_water_neither_the_stubble_nor_the_bare_earth() {
+    use primitive_shared::garden::{is_mown, mown, MOWN_REGROW_SECONDS};
+    let water = primitive_shared::fluid::with_depth(primitive_shared::fluid::SOURCE_DEPTH);
+    let world = a_lawn(2);
+    let stubble = (AT.0, AT.1 - 1, AT.2);
+    let earth = (AT.0 + 1, AT.1 - 1, AT.2);
+    world.put(stubble.0, stubble.1, stubble.2, mown(BLOCK_GRASS).unwrap());
+    world.put(earth.0, earth.1, earth.2, BLOCK_DIRT);
+    for (x, y, z) in [stubble, earth] {
+        world.put(x, y + 1, z, water);
+    }
+    assert!(green_up(&world, &EvenSoil, earth).is_none(), "earth under water greened over");
+    let mut growth = Growth::seeded(813);
+    growth.on_block_changed(stubble.0, stubble.1, stubble.2);
+    growth.step(&world, &EvenSoil, 0.0, 64);
+    for _ in 0..60 {
+        growth.step(&world, &EvenSoil, MOWN_REGROW_SECONDS * 0.05, 64);
+    }
+    assert!(is_mown(world.get(stubble.0, stubble.1, stubble.2)), "mown turf grew its blades back under water");
 }
 
 // ---- the prickly pear ----

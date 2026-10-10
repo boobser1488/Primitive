@@ -444,9 +444,13 @@ fn water_runs_over_a_turf_lip_and_leaves_it_where_it_was() {
     sim.on_block_changed(0, 1, 0);
     settle(&mut sim, &world, 4_000);
 
+    // The lip the water stood on loses its grass (`garden::drowned`) and
+    // keeps its roots and its height: the same lip, mown.
     for cell in [(1, 1, 0), (0, 1, 1), (0, 0, 0)] {
-        assert_eq!(world.get(cell.0, cell.1, cell.2), lip, "the water washed out the lip at {cell:?}");
+        let after = world.get(cell.0, cell.1, cell.2);
+        assert_eq!(primitive_shared::garden::regrown(after), lip, "the water washed out the lip at {cell:?}");
     }
+    assert!(primitive_shared::garden::is_mown(world.get(0, 0, 0)), "the lip under the pool still grows its blades");
 }
 
 #[test]
@@ -1749,6 +1753,38 @@ fn a_pond_drained_through_its_bed_leaves_a_film_that_soaks_away() {
     let left = water_in_the_lake(&world);
     println!("SOAKED: {left_at:?} -> {left}");
     assert_eq!(left, 0, "the drained lake kept {left} eighths standing in its bed");
+}
+
+#[test]
+fn a_flood_let_out_over_a_meadow_leaves_bare_earth_where_it_stood_and_turf_where_it_did_not() {
+    // "После затопления трава снова появляется": water over turf only hid
+    // the blades, and they were all back the frame it soaked away. A turf
+    // the flood stood on is earth now (`garden::drowned`); one it never
+    // reached is the meadow it was.
+    use primitive_shared::types::{BLOCK_DIRT, BLOCK_GRASS};
+    let world = TestWorld::default();
+    for x in -REACH..=REACH {
+        for z in -REACH..=REACH {
+            world.put(x, 0, z, BLOCK_GRASS);
+        }
+    }
+    let mut sim = Water::soaking();
+    pour(&mut sim, &world, [-1, 1], 1, [-1, 1]);
+    for _ in 0..(600.0 / TICK) as usize {
+        sim.step(&world, TICK, 4096);
+    }
+    assert_eq!(total_water(&world), 0, "the flood never soaked away");
+    let mut drowned = 0;
+    for x in -REACH..=REACH {
+        for z in -REACH..=REACH {
+            let ground = world.get(x, 0, z);
+            assert!(ground == BLOCK_GRASS || ground == BLOCK_DIRT, "the flood left {ground:#x} at ({x}, {z})");
+            drowned += usize::from(ground == BLOCK_DIRT);
+        }
+    }
+    assert!(world.get(0, 0, 0) == BLOCK_DIRT, "the turf the water was poured on came out of it a meadow");
+    assert!(drowned > 9, "only {drowned} cells drowned: the flood never spread past where it was poured");
+    assert_eq!(world.get(REACH, 0, REACH), BLOCK_GRASS, "turf the water never reached drowned");
 }
 
 #[test]
