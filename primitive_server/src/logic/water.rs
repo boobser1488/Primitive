@@ -574,6 +574,23 @@ impl Water {
                 block_id: block,
             });
         }
+        // **The meadow under the water drowns** (`garden::drowned`). The
+        // blades are drawn on any turf with air over it, so a flood that
+        // only hid them gave the whole meadow back the moment it soaked
+        // away -- "после затопления трава снова появляется". Here, where
+        // water is written, rather than in the growth sample: the sample
+        // would find the turf under a flood minutes later or never, and
+        // the water that drained off before it looked would have changed
+        // nothing. One read of the cell below a write; still water is
+        // never written, so a sea or a lake the generator laid costs
+        // nothing and is never asked.
+        if depth > 0 {
+            let below = (cell.0, cell.1 - 1, cell.2);
+            if let Some(bare) = world.block(below.0, below.1, below.2).and_then(primitive_shared::garden::drowned) {
+                world.set(below.0, below.1, below.2, bare);
+                changes.push(BlockChange { global_x: below.0, global_y: below.1, global_z: below.2, block_id: bare });
+            }
+        }
         // Not `cell` itself, and it does not need to be: whatever
         // brought water here took its own turn to do it, and a cell that
         // has just *given* water away has already spent this turn. What

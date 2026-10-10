@@ -167,30 +167,55 @@ fn every_splash_is_a_body_going_in() {
     }
 }
 
+/// The share of `samples`' energy that a four-pole high-pass at `corner`
+/// lets through: two RBJ Butterworth stages, 24 dB an octave. Steep
+/// enough that a band edge means what it says -- the one-pole split this
+/// replaced leaked so far under its corner that a thump with grit on it
+/// and a spade's scrape both passed for "earth".
+fn share_above(samples: &[i16], rate: f32, corner: f32) -> f64 {
+    let w = 2.0 * std::f32::consts::PI * corner / rate;
+    let (c, alpha) = (w.cos(), w.sin() / std::f32::consts::SQRT_2);
+    let a0 = 1.0 + alpha;
+    let b = [(1.0 + c) / 2.0 / a0, -(1.0 + c) / a0, (1.0 + c) / 2.0 / a0];
+    let (a1, a2) = (-2.0 * c / a0, (1.0 - alpha) / a0);
+    // Each stage keeps [x1, x2, y1, y2].
+    let mut stages = [[0.0f32; 4]; 2];
+    let (mut high, mut total) = (0.0f64, 0.0f64);
+    for &s in samples {
+        let mut x = s as f32 / 32768.0;
+        total += (x * x) as f64;
+        for st in &mut stages {
+            let y = b[0] * x + b[1] * st[0] + b[2] * st[1] - a1 * st[2] - a2 * st[3];
+            *st = [x, st[0], y, st[2]];
+            x = y;
+        }
+        high += (x * x) as f64;
+    }
+    high / total.max(1e-12)
+}
+
 #[test]
-fn a_blow_into_earth_is_earth_moving_not_a_knock() {
-    // Soil being dug, broken or thrown down is grains moving, and grains
-    // are hiss: every soil recording the bank has puts 46-84% of its
-    // energy above 2 kHz (a one-pole split, crude and enough). The heel
-    // on a floor the dig used to be put 3-7% there -- a knock, which is
-    // what the owner heard as wood. 40% sits between the two with room
-    // on both sides.
+fn a_blow_into_earth_is_soil_moving_not_a_knock_and_not_a_spade() {
+    // Earth struck by a fist or a stone is a dull thump with soil running
+    // off it, and each half has been missing in turn. The dirt footsteps
+    // the dig once was put 1-16% of their energy above 1 kHz: a knock,
+    // "копание земли звучит как дерево". The spade recordings that
+    // replaced them put 29-82% above 4 kHz: a steel edge on grit,
+    // "скрежет металла, будто копаю лопатой". The blows rebuilt from the
+    // soil slide (SOURCES.md, "Soil Slide") put 51-76% above 1 kHz and
+    // under 1% above 4. So: the grains above 1 kHz, and next to nothing
+    // above 4 -- with room on both sides of each line.
     use crate::audio::bank::{Impact, Material};
     for impact in [Impact::Dig, Impact::Break, Impact::Place] {
         let row = RECORDINGS.iter().find(|r| r.sfx == Sfx::Material(impact, Material::Dirt)).unwrap();
         for file in row.files {
             let on_disk = std::fs::read(assets().join(DIR).join(file)).unwrap();
             let clip = decode(&on_disk, 1.0, 44_100).unwrap();
-            let a = 1.0 - (-2.0 * std::f32::consts::PI * 2000.0 / 44_100.0f32).exp();
-            let (mut low, mut total, mut y) = (0.0f64, 0.0f64, 0.0f32);
-            for &s in &clip.samples {
-                let x = s as f32 / 32768.0;
-                y += a * (x - y);
-                low += (y * y) as f64;
-                total += (x * x) as f64;
-            }
-            let hiss = 1.0 - low / total.max(1e-12);
-            assert!(hiss > 0.4, "{file} is a knock, not earth: {:.0}% above 2 kHz", hiss * 100.0);
+            let rate = clip.sample_rate as f32;
+            let grains = share_above(&clip.samples, rate, 1000.0);
+            let edge = share_above(&clip.samples, rate, 4000.0);
+            assert!(grains > 0.35, "{file} is a knock, not earth: {:.0}% above 1 kHz", grains * 100.0);
+            assert!(edge < 0.08, "{file} scrapes like a spade: {:.0}% above 4 kHz", edge * 100.0);
         }
     }
 }

@@ -35,6 +35,30 @@ fn mowing_turf_takes_the_blades_and_keeps_the_turf() {
 }
 
 #[test]
+fn a_drowned_meadow_is_bare_earth_and_a_drowned_lip_keeps_its_roots_mown() {
+    use crate::types::BLOCK_DRY_TURF;
+    // Whole turf, mown or not, green or dry: bare earth, which grows no
+    // blades and has to green over again.
+    for turf in [BLOCK_GRASS, mown(BLOCK_GRASS).unwrap(), BLOCK_DRY_TURF] {
+        assert_eq!(drowned(turf), Some(BLOCK_DIRT), "{turf:#x} came out of the water as turf");
+    }
+    // A lip: the same lip, its height kept, the grass gone off it.
+    for quarters in 1..crate::dig::SLICES {
+        let lip = crate::dig::lowered(BLOCK_GRASS, quarters);
+        let after = drowned(lip).expect("a drowned lip came out as nothing");
+        assert!(crate::dig::is_turf_lip(after), "a drowned lip stopped being a lip, and water washes earth lips out");
+        assert!(is_mown(after), "a drowned lip still grows its blades");
+        assert_eq!(crate::dig::left(after), crate::dig::left(lip), "drowning a lip changed its height");
+        assert!(crate::types::is_known_block(after));
+        assert_eq!(drowned(after), None, "a lip already drowned is changed again by every eighth of water over it");
+    }
+    // Nothing else is touched.
+    for other in [BLOCK_DIRT, BLOCK_STONE, crate::types::BLOCK_SAND] {
+        assert_eq!(drowned(other), None);
+    }
+}
+
+#[test]
 fn a_blade_gathers_what_it_mows_and_a_hand_does_not() {
     assert_eq!(mowing_yield(None), None, "a bare hand gathered cut grass");
     assert_eq!(mowing_yield(Some(BLOCK_STONE)), None, "a stone gathered cut grass");

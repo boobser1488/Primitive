@@ -260,8 +260,8 @@ Licence: https://creativecommons.org/publicdomain/zero/1.0/
 
 | file | cut from |
 |---|---|
-| `break/dirt_3.ogg` | `sfx100v2_footstep_01.ogg` |
-| `break/dirt_4.ogg` | `sfx100v2_footstep_02.ogg` |
+| break/dirt_3.ogg (retired) | `sfx100v2_footstep_01.ogg` |
+| break/dirt_4.ogg (retired) | `sfx100v2_footstep_02.ogg` |
 | `break/gravel_1.ogg` | `sfx100v2_stones_01.ogg` |
 | `break/gravel_2.ogg` | `sfx100v2_stones_02.ogg` |
 | `break/gravel_3.ogg` | `sfx100v2_stones_03.ogg` |
@@ -521,7 +521,7 @@ they came from is not lost.
 
 | file | cut from |
 |---|---|
-| `break/dirt_2.ogg` | `mud02.ogg` |
+| break/dirt_2.ogg (retired) | `mud02.ogg` |
 
 ## Shovel sound
 
@@ -532,7 +532,7 @@ they came from is not lost.
 
 | file | cut from |
 |---|---|
-| `break/dirt_1.ogg` | `shovel_0.ogg` |
+| break/dirt_1.ogg (retired) | `shovel_0.ogg` |
 
 ## Freesound 637523: fire small campfire crackling short +air tone.flac
 
@@ -1730,6 +1730,30 @@ they came from is not lost.
 | `crumble/dirt_1.ogg` | 1.18-2.58 s |
 | `crumble/dirt_2.ogg` | 8.55-10.05 s |
 
+**The blows into earth and the soil breaking are rebuilt from these two
+cuts**, with nothing new downloaded. The owner heard the spade recordings
+they replaced ("Shovel in dirt", "Digging dirt shovel 05" and the
+OpenGameArt shovel, retired and marked so) as "скрежет металла, будто копаю
+лопатой": from a third to four fifths of their energy was above 4 kHz, which
+is a steel edge on grit, not a fist or a stone in soil. Each new file is
+a dirt footstep (`step/dirt_*`, Kenney's RPG Audio, CC0) for the dull
+thump of the blow, with a slice of the soil running off it laid over,
+low-passed at 3.4-3.5 kHz (four poles) and high-passed under the grains at
+500 Hz, peak-normalised and encoded at 24 kHz. The offsets are into the
+`crumble/` cut named, not into the original download.
+
+| file | cut from |
+|---|---|
+| `dig/dirt_1.ogg` | `crumble/dirt_1.ogg` 0.00 s + `step/dirt_1.ogg` |
+| `dig/dirt_2.ogg` | `crumble/dirt_1.ogg` 0.13 s + `step/dirt_3.ogg` |
+| `dig/dirt_3.ogg` | `crumble/dirt_1.ogg` 0.24 s + `step/dirt_6.ogg` |
+| `dig/dirt_4.ogg` | `crumble/dirt_2.ogg` 1.10 s + `step/dirt_2.ogg` |
+| `dig/dirt_5.ogg` | `crumble/dirt_2.ogg` 1.28 s + `step/dirt_4.ogg` |
+| `dig/dirt_7.ogg` | `crumble/dirt_1.ogg` 0.06 s + `step/dirt_8.ogg` |
+| `break/dirt_1.ogg` | `crumble/dirt_1.ogg` 0.00 s, longer tail + `step/dirt_7.ogg` |
+| `break/dirt_2.ogg` | `crumble/dirt_2.ogg` 0.95 s, longer tail + `step/dirt_9.ogg` |
+| `break/dirt_3.ogg` | `crumble/dirt_1.ogg` 0.10 s, longer tail + `step/dirt_10.ogg` |
+
 
 ## Freesound 348955: Crumble #8.wav
 
@@ -1741,6 +1765,8 @@ they came from is not lost.
 | file | cut from |
 |---|---|
 | `crumble/dirt_3.ogg` | 0.10-1.20 s |
+| `dig/dirt_6.ogg` | `crumble/dirt_3.ogg` 0.05 s + `step/dirt_5.ogg`, rebuilt as under Soil Slide |
+| `break/dirt_4.ogg` | `crumble/dirt_3.ogg` 0.04 s, longer tail + `step/dirt_3.ogg`, rebuilt as under Soil Slide |
 
 
 ## Freesound 326304: sandfall5.wav
@@ -2139,10 +2165,10 @@ a horror film's stab and which the player called bad.
 
 | file | cut from |
 |---|---|
-| `dig/dirt_1.ogg` | 5.49 s, one blow |
-| `dig/dirt_2.ogg` | 10.38 s, one blow |
-| `dig/dirt_3.ogg` | 11.38 s, one blow |
-| `dig/dirt_4.ogg` | 21.58 s, one blow |
+| dig/dirt_1.ogg (retired) | 5.49 s, one blow |
+| dig/dirt_2.ogg (retired) | 10.38 s, one blow |
+| dig/dirt_3.ogg (retired) | 11.38 s, one blow |
+| dig/dirt_4.ogg (retired) | 21.58 s, one blow |
 
 ## Freesound 574859: Digging dirt shovel 05.flac
 
@@ -2154,9 +2180,9 @@ a horror film's stab and which the player called bad.
 
 | file | cut from |
 |---|---|
-| `dig/dirt_5.ogg` | 180.21 s, one blow |
-| `dig/dirt_6.ogg` | 226.75 s, one blow |
-| `dig/dirt_7.ogg` | 260.85 s, one blow |
+| dig/dirt_5.ogg (retired) | 180.21 s, one blow |
+| dig/dirt_6.ogg (retired) | 226.75 s, one blow |
+| dig/dirt_7.ogg (retired) | 260.85 s, one blow |
 
 ## Freesound 767326: WOODImpt_Large Axe Chopping Small Log_HvD_OwSFX
 
