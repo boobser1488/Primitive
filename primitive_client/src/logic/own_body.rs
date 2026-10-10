@@ -128,6 +128,10 @@ const BOW: f32 = 0.35;
 /// body the eye sees thinned (`player_model::FIRST_PERSON_DEPTH`) the
 /// boots' toes and the knees show past its front with the legs nearly under the hips, as the figure
 /// everybody else sees stands.
+///
+/// What brings the legs into a look down now is a shear of the thinned body
+/// (`player_model::first_person_reach`), not more of this: a turn is cut to
+/// six tenths by the thinning that comes after it, and lifts the sole.
 const STANCE: f32 = 0.12;
 
 /// **How far the body the eye sees stands back from where the collider
@@ -233,13 +237,15 @@ const PUMP_AT_WORK: f32 = 0.3;
 /// Where the left fist carries a bow it is not drawing: let down at the
 /// side, the stave standing up out of it in the bottom left of the frame,
 /// as a bow is carried -- not presented in front of the chest with its
-/// lower limb in the forearm ("лук в руке лежит неправильно").
-const BOW_CARRIED: Vec3 = Vec3::new(-0.36, -0.47, -0.56);
-/// How far the carried stave's top leans left, and forward away from the
-/// eye, in radians: a bow hanging from a let-down hand stands nearly
-/// upright, its top a little ahead.
+/// lower limb in the forearm ("лук в руке лежит неправильно"). In from the
+/// frame's side a little from where it was (-0.36 across, 0.56 out), so the
+/// line the eye sees it along, which the bow is pointed by
+/// (`BOW_CARRIED_AIM`), is nearer the look.
+const BOW_CARRIED: Vec3 = Vec3::new(-0.28, -0.45, -0.62);
+/// How far the carried stave's top leans left, in radians: a bow hanging
+/// from a let-down hand stands nearly upright. Its top goes forward away
+/// from the eye by itself, square to a belly pointing forward and down.
 const BOW_CARRIED_LEAN: f32 = 0.08;
-const BOW_CARRIED_TIP: f32 = 0.22;
 
 /// **Which way each arm comes into the frame from**, in the view model's
 /// space: the arm's one straight box is stood off where its fist rests,
@@ -382,38 +388,58 @@ const CHEW: f32 = 0.015;
 /// **A drawn bow, laid out on the frame** ("лук натянутый"): where the
 /// left fist holds the grip, left of the crosshair and a little under it,
 /// the arm straight to it from the bottom left; where the right fist has
-/// the string at a full draw, low on the right and near the eye. The arrow
-/// runs from that fist forward along the look to the stave; the stave
-/// stands nearly upright, its top a little to the left (`BOW_LEAN`); the
-/// string from its tips to the right fist is to the right of the stave and
-/// nearer the eye; and the arms come in from below it, so neither fist
-/// stands in front of the bow. How tall the stave is, nock to nock, raised
-/// or not, drawn or not -- one size; where the arrow rests, over the middle
-/// of the bow fist and to its right.
+/// the string at a full draw, straight behind it, low and near the eye.
+/// The arrow runs from that fist forward along the look to the stave; the
+/// stave stands nearly upright, square across the look, its top a little to
+/// the left (`BOW_LEAN`); the string from its tips to the right fist is
+/// nearer the eye; and the arms come in from the sides and below, so
+/// neither fist stands in front of the bow. How tall the stave is, nock to
+/// nock, raised or not, drawn or not -- one size; where the arrow rests,
+/// over the bow fist and to its right.
 ///
 /// **The belly away from the eye, the string towards it** ("лук повёрнут
-/// не той стороной"): with the nock right of the grip and near the eye, the
-/// eye sees the stave's curve away from it and the string on its right.
+/// не той стороной"): with the nock behind the grip and near the eye, the
+/// eye sees the stave's curve away from it and the string nearer.
 ///
 /// **One bow, one size** ("лук в руке тонет, а при стрельбе
 /// увеличивается"): carried, it was a haft -- stretched to a tool's length
 /// along the forearm and laid inside it -- and drawn, this picture at this
 /// height. Now it is this picture whether drawn or not, carried low in the
 /// left fist (`BOW_CARRIED`) and raised to `BOW_GRIP`.
-const BOW_GRIP: Vec3 = Vec3::new(-0.22, -0.19, -0.78);
-const BOW_NOCK: Vec3 = Vec3::new(0.10, -0.26, -0.40);
+///
+/// **The arrow runs along the look** ("лук в сторону смотрит"): the nock
+/// was put right of the grip and nearer the eye, so the arrow from the one
+/// to the other crossed the frame forty degrees off the look -- and the
+/// view model's widening at a wide field (`build_hands_into`) doubles every
+/// sideways run, so at a hundred and ten it pointed sixty degrees to the
+/// left. A line along the look is the one direction the widening leaves
+/// alone, so the nock is straight behind the arrow's rest over the bow
+/// fist (`BOW_NOCK`): at every field the shaft runs from the drawing fist
+/// into the frame towards the crosshair, the stave square across it, the
+/// string between it and the eye.
+const BOW_GRIP: Vec3 = Vec3::new(-0.23, -0.38, -0.80);
+/// How far behind the bow fist a full draw takes the string, in blocks.
+const BOW_DRAW: f32 = 0.65;
+/// Where the drawing fist holds the string at a full draw: behind the
+/// arrow's rest by `BOW_DRAW`, so the arrow from it to the rest is along
+/// the look (`BOW_GRIP`).
+const BOW_NOCK: Vec3 = Vec3::new(BOW_GRIP.x + ARROW_SIDE, BOW_GRIP.y + ARROW_REST, BOW_GRIP.z + BOW_DRAW);
 const BOW_HEIGHT: f32 = 0.66;
 /// How far the stave's top leans to the left of upright, in radians: "лук
 /// наклонён непонятно куда" -- it is a bow stood nearly upright in a left
 /// fist, as it is held. It was 0.32, and with the arm from below that read
 /// as a bow lying across the frame ("лук почти вертикально").
 const BOW_LEAN: f32 = 0.14;
-/// How far up the stave stands from the left fist: none -- the fist is on
-/// the grip, the middle of the stave, with as much limb above it as under
-/// it ("кибить в левом кулаке за рукоять"). It was a sixteenth of a block,
-/// and with the arm coming in from below that put the lower limb inside
-/// the forearm.
-const STAVE_LIFT: f32 = 0.0;
+/// **How far up the stave's middle stands from the left fist, raised**: as
+/// far as the arrow rests over it (`ARROW_REST`). The string is drawn from
+/// its middle, so with the stave's middle in the fist and the arrow resting
+/// over the knuckles, the shaft ran from the string up to the rest -- a
+/// tilt of seventeen degrees off the look that no placing of the nock could
+/// take out without tilting the stave as much. A real bow is held so: the
+/// hand under the arrow, the riser's middle at the arrow. Carried, none --
+/// with the arm let down, a lifted stave stood its lower limb inside the
+/// forearm.
+const STAVE_LIFT: f32 = ARROW_REST;
 const ARROW_REST: f32 = 0.13;
 const ARROW_SIDE: f32 = 0.03;
 
@@ -789,19 +815,32 @@ fn wanted_setback(pitch: f32) -> f32 {
 
 /// **The eye's own bow's belly and string**, for the view model's levelled
 /// space `level`, raised `raised` of the way: the belly from a full draw's
-/// `nock` through the `grip` when raised, straight ahead when carried; the
-/// string's line the view's upright leaned `BOW_LEAN` to the left, square to
-/// the belly; and how far behind the grip a full draw takes the nock.
+/// `nock` through the `grip` when raised, and carried, forward and down
+/// (`BOW_CARRIED_AIM`); the string's line the view's upright leaned to the
+/// left, square to the belly; and how far behind the grip a full draw takes
+/// the nock.
 fn eye_bow_axes(level: Mat3, grip: Vec3, nock: Vec3, raised: f32) -> (Vec3, Vec3, f32) {
     let drawn = (grip - nock).normalize();
-    // Carried, the stave's top a little ahead (`BOW_CARRIED_TIP`) and the
-    // belly square to it, forward and a little down.
-    let (tip, lean) = (BOW_CARRIED_TIP * (1.0 - raised), BOW_CARRIED_LEAN + (BOW_LEAN - BOW_CARRIED_LEAN) * raised);
-    let carried = level * Vec3::new(0.0, -tip.sin(), -tip.cos());
+    let carried = level * BOW_CARRIED_AIM.normalize();
+    let lean = BOW_CARRIED_LEAN + (BOW_LEAN - BOW_CARRIED_LEAN) * raised;
     let belly = carried.lerp(drawn, raised).normalize();
-    let upright = level * Vec3::new(-lean.sin(), lean.cos() * tip.cos(), -lean.cos() * tip.sin());
+    let upright = level * Vec3::new(-lean.sin(), lean.cos(), 0.0);
     (belly, (upright - belly * belly.dot(upright)).normalize(), (grip - nock).length())
 }
+
+/// **Which way a carried bow points**, in the view model's space: forward
+/// and down, and a little to the left: the eye's own line down to the fist
+/// (`BOW_CARRIED`), with half of its turn to the left taken out.
+///
+/// "Лук в руке смотрит в сторону": it pointed straight ahead and a little
+/// down, which is forward to the body -- and from an eye up and to the right
+/// of a fist at the bottom left of the frame, that is the bow's whole flat
+/// side, the string on the left and the curve bulging right: a bow aimed
+/// across the frame. Along the eye's line to the fist it is seen from
+/// behind, the string over the stave, and reads as a stick. Half of the
+/// way there, the limbs go away into the frame and a sliver of the curve
+/// shows past the string.
+const BOW_CARRIED_AIM: Vec3 = Vec3::new(BOW_CARRIED.x * 0.5, BOW_CARRIED.y, BOW_CARRIED.z);
 
 /// **Where the tip of the arrow on the eye's own bow is at a full draw**, in
 /// the eye's view space (x right, y up, z back) for a frame `fov_y` high:
@@ -1094,21 +1133,19 @@ impl OwnBody {
         };
         let table = if own.posture == Posture::Standing && !drive.crouch { wanted_setback(moment.pitch) } else { 0.0 };
         let wanted = table.max(lid);
-        let bounds = self.pose.as_ref().map_or((Vec3::ZERO, Vec3::ZERO), |pose| {
-            crate::logic::player_model::first_person_bounds(
-                pose,
-                &rig,
-                Vec3::ZERO,
-                (moment.eye - moment.feet).as_vec3(),
-                moment.look_yaw,
-                moment.pitch,
+        let none = ((Vec3::ZERO, Vec3::ZERO), (Vec3::ZERO, Vec3::ZERO));
+        let bounds = self.pose.as_ref().map_or(none, |pose| {
+            let eye = (moment.eye - moment.feet).as_vec3();
+            (
+                crate::logic::player_model::first_person_bounds(pose, &rig, Vec3::ZERO, eye, moment.look_yaw, moment.pitch),
+                crate::logic::player_model::first_person_footprint(pose, &rig, Vec3::ZERO, eye, moment.look_yaw, moment.pitch),
             )
         });
-        let target = Self::setback_room(moment, wanted, bounds);
+        let target = Self::setback_room(moment, wanted, bounds.0, bounds.1);
         let eased = (self.setback + (target - self.setback) * (1.0 - (-dt * SETBACK_RATE).exp())).max(lid.min(target));
         // Off the feet the body is placed by the seat, the saddle or the
         // water, and a setback left easing out would carry a rider off it.
-        self.setback = if own.posture == Posture::Standing { Self::setback_room(moment, eased, bounds) } else { 0.0 };
+        self.setback = if own.posture == Posture::Standing { Self::setback_room(moment, eased, bounds.0, bounds.1) } else { 0.0 };
         let feet = self.drawn_feet();
         self.soles = self.pose.as_ref().map(|pose| {
             let eye = moment.eye.as_vec3();
@@ -1120,7 +1157,7 @@ impl OwnBody {
                 moment.look_yaw,
                 moment.pitch,
             );
-            crate::logic::player_model::soles(pose, &self.rig, at).map(|sole| feet + sole.as_dvec3())
+            crate::logic::player_model::soles(pose, &self.rig, at, moment.pitch).map(|sole| feet + sole.as_dvec3())
         });
     }
 
@@ -1142,13 +1179,17 @@ impl OwnBody {
     /// Asked of the box every drawn corner of the body is in
     /// (`player_model::first_person_bounds`, `bounds`, from the physics'
     /// feet), moved by the setback, from just over the floor to the top of
-    /// the chest; whatever of it is off the collider must also have a floor
-    /// under it -- a body stood out over a ledge would be boots in the air.
+    /// the chest; whatever of the soles' square (`footprint`,
+    /// `player_model::first_person_footprint`) is off the collider must also
+    /// have a floor under it -- a body stood out over a ledge would be boots
+    /// in the air. The soles' and not the whole body's: up a lip the chest's
+    /// back stood over the step below, the body could not stand back at all,
+    /// and the top of the chest was in the frame at every field.
     /// Where even the body where it stands is in a block -- a thigh turned
     /// across a corner the collider is touching -- the least step away from
     /// it that clears is taken. Nobody to ask is no setback at all, which is
     /// the body where it always stood.
-    fn setback_room(moment: &Moment, wanted: f32, bounds: (Vec3, Vec3)) -> f32 {
+    fn setback_room(moment: &Moment, wanted: f32, bounds: (Vec3, Vec3), footprint: (Vec3, Vec3)) -> f32 {
         let Some(clear) = moment.clear else {
             return 0.0;
         };
@@ -1156,10 +1197,31 @@ impl OwnBody {
         let ahead = DVec3::new(f64::from(moment.look_yaw.cos()), 0.0, f64::from(moment.look_yaw.sin()));
         let top = moment.eye.y - f64::from(crate::logic::player_model::TORSO_CLEAR);
         let (low_at, high_at) = (moment.feet + bounds.0.as_dvec3(), moment.feet + bounds.1.as_dvec3());
+        let (sole_low, sole_high) = (moment.feet + footprint.0.as_dvec3(), moment.feet + footprint.1.as_dvec3());
+        // **The floor the collider stands on, not the feet handed in**: those
+        // trail the collider up a step (`lib.rs`), so for the tenth of a
+        // second after it rose onto a slab they were inside the slab, every
+        // box from them was in a block, and the body could not stand back
+        // at all -- the top of the chest in the bottom of the frame at the
+        // top of every lip (`first_person_body_repro`'s lip rows). Looked
+        // for a sliver inside the collider's square, as `ground_under_soles`
+        // looks, so a wall it touches is not taken for its floor.
+        let feet = moment.feet;
+        let inside = half - 0.01;
+        let floor = moment
+            .ground
+            .filter(|_| moment.on_ground)
+            .and_then(|ground| ground(DVec3::new(feet.x - inside, feet.y - SETBACK_FLOOR, feet.z - inside), DVec3::new(feet.x + inside, feet.y + TRAIL_REACH, feet.z + inside)))
+            .map_or(feet.y, |floor| floor.max(feet.y));
+        // A sole stood back off the collider stands on what a sole finds
+        // (`ground_under_soles`): the floor, or a step down as far as a
+        // foot reaches for one -- the step a walk up a lip has just left.
+        // Further down is a drop, and the body is not stood out over it.
+        let step_down = (f64::from(crate::logic::player_pose::GROUND_REACH) / 16.0).max(SETBACK_FLOOR);
         let fits = |setback: f32| {
             let off = -ahead * f64::from(setback);
-            let low = DVec3::new(low_at.x + off.x, moment.feet.y + 0.02, low_at.z + off.z);
-            let high = DVec3::new(high_at.x + off.x, top.min(high_at.y).max(moment.feet.y + 0.04), high_at.z + off.z);
+            let low = DVec3::new(low_at.x + off.x, floor + 0.02, low_at.z + off.z);
+            let high = DVec3::new(high_at.x + off.x, top.min(high_at.y).max(floor + 0.04), high_at.z + off.z);
             if !clear(low, high) {
                 return false;
             }
@@ -1169,14 +1231,15 @@ impl OwnBody {
             let Some(ground) = moment.ground.filter(|_| moment.on_ground) else {
                 return true;
             };
+            let (low, high) = (sole_low + off, sole_high + off);
             [(low.x, low.z, 1.0, 1.0), (high.x, low.z, -1.0, 1.0), (low.x, high.z, 1.0, -1.0), (high.x, high.z, -1.0, -1.0)].iter().all(
                 |&(x, z, in_x, in_z)| {
                     let off_collider = (x - moment.feet.x).abs() > half + 1e-3 || (z - moment.feet.z).abs() > half + 1e-3;
                     // A sliver in from the corner, so the floor found is
                     // the one under the body and not the block beside it.
                     let (x, z) = (x + in_x * 0.02, z + in_z * 0.02);
-                    let low = DVec3::new(x - 0.01, moment.feet.y - SETBACK_FLOOR, z - 0.01);
-                    let high = DVec3::new(x + 0.01, moment.feet.y + 0.02, z + 0.01);
+                    let low = DVec3::new(x - 0.01, floor - step_down, z - 0.01);
+                    let high = DVec3::new(x + 0.01, floor + 0.02, z + 0.01);
                     !off_collider || ground(low, high).is_some()
                 },
             )
@@ -1476,7 +1539,7 @@ impl OwnBody {
             let left = if motion.shield { None } else { arm(1, grip_at, BOW_CARRIED_FROM.lerp(BOW_ARM_FROM, raised), grip_at) };
             if let Some(left) = left {
                 let fist = model::fist_of(&left, sides[1]);
-                let grip = fist + level * Vec3::new(0.0, STAVE_LIFT, 0.0);
+                let grip = fist + level * Vec3::new(0.0, STAVE_LIFT * raised, 0.0);
                 let (belly, up, full_draw) = eye_bow_axes(level, grip, at(BOW_NOCK), raised);
                 let rest = fist + level * Vec3::new(ARROW_SIDE, ARROW_REST, 0.0);
                 let nock = model::append_bow_at_the_eye(

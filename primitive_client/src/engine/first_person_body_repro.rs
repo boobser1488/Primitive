@@ -634,7 +634,8 @@ const LIP_START: Vec3 = Vec3::new(6.5, GROUND, 11.5);
 /// `build_hands_into` from `Hand::body_motion`, and a loosed arrow flown by
 /// `Arms` and drawn by `Entities` -- at rest, two phases of a walk, a run,
 /// the top of a jump, a look swept round, an axe and a spear at the blow, a
-/// block set down, a mouthful, and a bow carried, drawn and let go; two
+/// block set down, a mouthful, and a bow carried, half drawn, drawn and
+/// let go; two
 /// phases of a sprint (the arms swung against each other); the walk up a
 /// run of half-block lips by the real collider and the view's own trail
 /// (`lips`), with the numbers printed under it -- how far under the view
@@ -642,7 +643,7 @@ const LIP_START: Vec3 = Vec3::new(6.5, GROUND, 11.5);
 /// rise; a chop at a trunk from the wind-up to the rebound, and one into
 /// air; a pick's wind-up; and an axe and a stick a few frames after the
 /// look stopped turning, swinging on the wrist by their weight.
-/// `FOVS=70,110` takes only those fields.
+/// `FOVS=70,110` takes only those fields, `WORKS=lip-a,bow` only those rows.
 #[test]
 #[ignore = "a tool: needs a GPU; photographs the eye's hands at work to GPU_REPRO_DIR"]
 fn the_eye_s_hands_at_work() {
@@ -673,6 +674,7 @@ fn the_eye_s_hands_at_work() {
         Work { act: Some((Action::Place, 0.12)), ..work("place", BLOCK_COBBLESTONE) },
         Work { act: Some((Action::Eat, 0.6)), ..work("eat", primitive_shared::types::BLOCK_COOKED_MEAT) },
         work("bow", bow),
+        Work { draw: Some(0.5), ..work("bow-half", bow) },
         Work { draw: Some(1.0), ..work("bow-drawn", bow) },
         Work { loosed: Some(2), ..work("bow-loosed", bow) },
         // The legs under a look down, where "срез ног" was seen: a run, the
@@ -723,7 +725,9 @@ fn the_eye_s_hands_at_work() {
     for fov in fovs {
         rig.fov.set(fov);
         let mut taken = Vec::new();
-        for w in &works {
+        // `WORKS=lip-a,bow-drawn` takes only those rows.
+        let only = std::env::var("WORKS").ok();
+        for w in works.iter().filter(|w| only.as_ref().is_none_or(|only| only.split(',').any(|name| name == w.name))) {
             let pitch = -w.down.to_radians();
             let own = me(Posture::Standing, dressed(w.held), STAND, 0.0, false);
             let mut body = OwnBody::new();
