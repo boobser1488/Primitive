@@ -1692,3 +1692,43 @@ fn every_item_built_of_parts_touches_the_floor_standing_and_lying() {
         }
     }
 }
+
+/// "стрелы в любой тени чернеют очень сильно": a stuck arrow's point is
+/// `archery::BITES_IN` inside the block it hit, and the arrow was lit by that
+/// cell -- in a wall, a cell with no sky and no fire in it, and the cell above
+/// it the same wall -- so every arrow in the side of anything was drawn as
+/// black as the inside of the stone. The light every vertex of the arrow
+/// carries has to be the light of the air in front of the wall.
+#[test]
+fn an_arrow_stuck_in_a_wall_is_lit_by_the_air_it_flew_through_not_the_stone_it_bit() {
+    use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_COBBLESTONE, BLOCK_STONE, CHUNK_SIZE_X, CHUNK_SIZE_Z, CHUNK_VOLUME};
+    let mut chunks = crate::logic::chunk_manager::ChunkManager::new(4);
+    let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+    for z in 0..CHUNK_SIZE_Z {
+        for x in 0..CHUNK_SIZE_X {
+            blocks[Chunk::index(x, 0, z)] = BLOCK_STONE;
+        }
+    }
+    // A wall five high along x = 4, its east face open to the sky.
+    for z in 0..CHUNK_SIZE_Z {
+        for y in 1..=5 {
+            blocks[Chunk::index(4, y, z)] = BLOCK_COBBLESTONE;
+        }
+    }
+    chunks.insert(Chunk { pos: ChunkPos::new(0, 0), blocks });
+    let mut light = LightMap::new();
+    light.load_chunk(&chunks, ChunkPos::new(0, 0));
+    let air = light.sky(5, 3, 8);
+    assert!(air > 0, "the air beside the wall is in the dark, which would prove nothing");
+    assert_eq!(light.sky(4, 3, 8).max(light.sky(4, 4, 8)), 0, "the wall lets the sky in, which would prove nothing");
+
+    let model = sprite(&["...#", "..#.", ".#..", "#..."]);
+    // Shot west into the wall's face at x = 5; the point bit in to 4.88.
+    let at = DVec3::new(4.88, 3.4, 8.5);
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    append_arrow(&model, at, Vec3::new(-1.0, -0.1, 0.0), Vec3::ZERO, &FaceLayers::empty_for_test(), &light, 0, &mut vertices, &mut indices);
+    assert!(!vertices.is_empty());
+    for v in &vertices {
+        assert_eq!(v.packed & 15, u32::from(air), "an arrow in a wall is lit by the stone's sky, not the air's");
+    }
+}

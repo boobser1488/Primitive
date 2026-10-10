@@ -330,6 +330,20 @@ fn what_every_tree_looks_like() {
         // Up into the crown from a player's eyes beside the trunk, where
         // a leaf off its limb shows against the sky.
         views.push((format!("{name}_under"), foot + Vec3::new(2.3, 1.62, 1.7), crown + Vec3::Y));
+        // `TREE_CLOSE=1`: the trunk from a pace off at a player's eye and at
+        // a branch's height, from four sides, and from a step above its foot
+        // looking down -- where a step in the trunk's width is seen into.
+        if std::env::var("TREE_CLOSE").is_ok() {
+            for i in 0..4 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_2 + 0.3;
+                let side = Vec3::new(a.cos(), 0.0, a.sin());
+                for (tag, rise, look) in [("low", 1.62f32, 0.9f32), ("high", 3.6, 3.0)] {
+                    let at = foot + Vec3::Y * look;
+                    views.push((format!("{name}_close_{tag}_{}", ["e", "s", "w", "n"][i]), at + side * 1.8 + Vec3::Y * (rise - look), at));
+                }
+            }
+            views.push((format!("{name}_close_down"), foot + Vec3::new(1.2, 4.5, 0.9), foot + Vec3::Y * 1.0));
+        }
         for (file, eye, at) in views {
             let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
             let dir = (at - eye).normalize();
@@ -501,4 +515,250 @@ fn what_a_fir_wood_looks_like() {
         picture.save(&path).expect("write picture");
         println!("{file} -> {path}");
     }
+}
+
+/// **Where a tree standing in a generated world can be seen through**, asked
+/// of the mesh the game draws rather than of the boxes it means to: the
+/// chunks of a stretch of three worlds meshed as the game meshes them, on
+/// their own ground -- slopes, lips, flares and all -- and every point inside
+/// the wood of every piece shot at from a few blocks off along twelve
+/// directions. A ray that reaches the point without crossing a solid-pass
+/// triangle turned towards it is the sky seen through bark.
+///
+/// ```text
+/// cargo test -p primitive_client --lib where_a_tree_in_the_world_can_be_seen_through -- --ignored --nocapture
+/// ```
+///
+/// `TREE_SCAN_CHUNKS=<n>` meshes n by n chunks a world (five unless it says).
+#[test]
+#[ignore = "a tool: meshes generated worlds and reports where their trees can be seen through"]
+fn where_a_tree_in_the_world_can_be_seen_through() {
+    use primitive_shared::types::{is_branch, is_opaque, ChunkPos};
+    use primitive_shared::worldgen::{Preset, Zone};
+    let n: i32 = std::env::var("TREE_SCAN_CHUNKS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let worlds = [
+        ("temperate", WorldGen::new(1337)),
+        ("tropics", WorldGen::with_zone(1337, Preset::Normal, Zone::Tropics)),
+        ("dry belt", WorldGen::with_zone(1337, Preset::Normal, Zone::DryBelt)),
+        (
+            "medium planet",
+            WorldGen::laid_new(
+                1337,
+                Preset::Normal,
+                Zone::default(),
+                primitive_shared::worldgen::Scale::Planet,
+                primitive_shared::worldgen::PlanetSize::Medium,
+                None,
+            ),
+        ),
+    ];
+    // `TREE_SCAN_AT=<cx>,<cz>`: the corner chunk of the stretch.
+    let (ox, oz) = std::env::var("TREE_SCAN_AT")
+        .ok()
+        .and_then(|v| v.split_once(',').and_then(|(x, z)| Some((x.trim().parse().ok()?, z.trim().parse().ok()?))))
+        .unwrap_or((0i32, 0i32));
+    let mut dirs = Vec::new();
+    for &(dx, dy, dz) in &[
+        (1.0f32, 0.031, 0.017),
+        (-1.0, 0.023, -0.013),
+        (0.019, 0.027, 1.0),
+        (-0.021, -0.011, -1.0),
+        (0.013, 1.0, 0.029),
+        (-0.017, -1.0, 0.011),
+        (0.71, 0.37, 0.59),
+        (-0.63, 0.41, 0.66),
+        (0.58, -0.43, -0.69),
+        (-0.61, -0.39, -0.69),
+        (0.83, 0.07, -0.55),
+        (-0.47, 0.11, 0.87),
+    ] {
+        dirs.push(Vec3::new(dx, dy, dz).normalize());
+    }
+    for (name, generator) in &worlds {
+        let mut chunks = ChunkManager::new(4);
+        for cz in -1..=n {
+            for cx in -1..=n {
+                chunks.insert(generator.generate_chunk(ChunkPos::new(ox + cx, oz + cz)));
+            }
+        }
+        let mut light = LightMap::new();
+        for cz in -1..=n {
+            for cx in -1..=n {
+                light.load_chunk(&chunks, ChunkPos::new(ox + cx, oz + cz));
+            }
+        }
+        // Every solid-pass triangle, by the cell its centroid is in.
+        let mut triangles: HashMap<(i32, i32, i32), Vec<[Vec3; 3]>> = HashMap::new();
+        let mut cache = Neighbourhood::default();
+        for cz in 0..n {
+            for cx in 0..n {
+                let pos = ChunkPos::new(ox + cx, oz + cz);
+                let mut buffers = MeshBuffers::default();
+                cache.fill(pos, &chunks, &light);
+                build_mesh(pos, &cache, &layers, generator, &mut buffers);
+                let corner = Vec3::new(((ox + cx) * CHUNK_SIZE_X as i32) as f32, 0.0, ((oz + cz) * CHUNK_SIZE_Z as i32) as f32);
+                for t in buffers.indices[..buffers.solid_index_count as usize].chunks(3) {
+                    let tri = [0, 1, 2].map(|k| Vec3::from_array(buffers.vertices[t[k] as usize].position) + corner);
+                    let c = (tri[0] + tri[1] + tri[2]) / 3.0;
+                    triangles.entry((c.x.floor() as i32, c.y.floor() as i32, c.z.floor() as i32)).or_default().push(tri);
+                }
+            }
+        }
+        let at = |(x, y, z): (i32, i32, i32)| chunks.block_at(x, y, z).unwrap_or(BLOCK_AIR);
+        let (mut pieces, mut holed) = (0, 0);
+        let mut examples: Vec<String> = Vec::new();
+        for cz in 0..n {
+            for cx in 0..n {
+                for lx in 0..CHUNK_SIZE_X as i32 {
+                    for lz in 0..CHUNK_SIZE_Z as i32 {
+                        for y in 0..CHUNK_SIZE_Y as i32 {
+                            let (x, z) = ((ox + cx) * CHUNK_SIZE_X as i32 + lx, (oz + cz) * CHUNK_SIZE_Z as i32 + lz);
+                            let block = at((x, y, z));
+                            if !is_branch(block) || block_kind(block) == BLOCK_PALM_TRUNK {
+                                continue;
+                            }
+                            // The chunks round the stretch are not meshed, so a
+                            // piece within a limb of its edge is left out.
+                            let edge = |v: i32, c: i32| (v - c * 16 < 4) || ((c + n) * 16 - v <= 4);
+                            if edge(x, ox) || edge(z, oz) {
+                                continue;
+                            }
+                            pieces += 1;
+                            let near = |dx: i32, dy: i32, dz: i32| at((x + dx, y + dy, z + dz));
+                            let mut hole = None;
+                            'boxes: for wood in primitive_shared::branch::wood_boxes(block, primitive_shared::branch::joins(near)) {
+                                let (from, to) = wood.bounds();
+                                let (lo, hi) = (Vec3::from_array(from), Vec3::from_array(to));
+                                for f in [Vec3::new(0.3, 0.3, 0.3), Vec3::new(0.5, 0.5, 0.5), Vec3::new(0.7, 0.7, 0.7), Vec3::new(0.3, 0.7, 0.5), Vec3::new(0.7, 0.3, 0.5)] {
+                                    let p = Vec3::new(x as f32, y as f32, z as f32) + lo + (hi - lo) * f;
+                                    for &d in &dirs {
+                                        const FAR: f32 = 2.5;
+                                        let o = p - d * FAR;
+                                        let oc = (o.x.floor() as i32, o.y.floor() as i32, o.z.floor() as i32);
+                                        if is_opaque(at(oc)) || is_branch(at(oc)) {
+                                            continue;
+                                        }
+                                        let mut seen = false;
+                                        'cells: for ix in -3..=3 {
+                                            for iy in -3..=3 {
+                                                for iz in -3..=3 {
+                                                    let cell = (x + ix, y + iy, z + iz);
+                                                    for tri in triangles.get(&cell).into_iter().flatten() {
+                                                        let (e1, e2) = (tri[1] - tri[0], tri[2] - tri[0]);
+                                                        // Counter-clockwise from outside is the front.
+                                                        if e1.cross(e2).dot(d) >= 0.0 {
+                                                            continue;
+                                                        }
+                                                        let h = d.cross(e2);
+                                                        let det = e1.dot(h);
+                                                        if det.abs() < 1e-9 {
+                                                            continue;
+                                                        }
+                                                        let s = o - tri[0];
+                                                        let u = s.dot(h) / det;
+                                                        let q = s.cross(e1);
+                                                        let v = d.dot(q) / det;
+                                                        let t = e2.dot(q) / det;
+                                                        if u >= -1e-4 && v >= -1e-4 && u + v <= 1.0 + 1e-4 && t > 0.0 && t < FAR {
+                                                            seen = true;
+                                                            break 'cells;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !seen {
+                                            hole = Some(format!("{block:#x} at {:?}: {p:?} seen along {d:?}", (x, y, z)));
+                                            break 'boxes;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(hole) = hole {
+                                holed += 1;
+                                if examples.len() < 12 {
+                                    examples.push(hole);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("{name}: {holed} of {pieces} pieces can be seen into");
+        for e in examples {
+            println!("    {e}");
+        }
+    }
+}
+
+/// **A trunk of two columns that step in a level apart**, through the real
+/// shader, from above the step and beside it: where an arm sixteen wide under
+/// one twelve wide left the sky showing down into the wood
+/// (`branch::wood_boxes`, `no_trunk_of_pieces_can_be_seen_through_where_its_width_changes`).
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir TRUNK_STEP_TAG=after \
+///     cargo test -p primitive_client --lib what_a_trunk_stepping_in_looks_like -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a trunk of two columns stepping in"]
+fn what_a_trunk_stepping_in_looks_like() {
+    use primitive_shared::types::branch;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let tag = std::env::var("TRUNK_STEP_TAG").unwrap_or_else(|_| "now".to_string());
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let settings = {
+        let mut settings = ClientSettings { anisotropy: 16, fov_degrees: 95.0, ..ClientSettings::default() };
+        settings.sanitize();
+        settings
+    };
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let foot = (8, 70, 8);
+    let mut cells = Vec::new();
+    for (dx, widths) in [(0, &[16u8, 14, 12, 10, 8][..]), (1, &[14u8, 12, 10, 8][..])] {
+        for (level, &w) in widths.iter().enumerate() {
+            cells.push(((foot.0 + dx, foot.1 + level as i32, foot.2), branch(w)));
+        }
+    }
+    let tree = Tree { cells, foot };
+    let generator = WorldGen::new(1337);
+    let meshes = mesh_tree(&generator, &tree, &textures.face_layers());
+    let sky = Sky::new(0.32, 900.0);
+    let seam = Vec3::new(foot.0 as f32 + 1.0, foot.1 as f32 + 1.0, foot.2 as f32 + 0.1);
+    let views = [
+        ("above", seam + Vec3::new(0.25, 1.6, -0.9), seam),
+        ("above_far", seam + Vec3::new(1.2, 3.5, -2.2), seam + Vec3::new(0.0, 0.0, 0.4)),
+        ("side", seam + Vec3::new(2.2, 0.9, -2.0), seam + Vec3::new(0.0, 0.3, 0.4)),
+    ];
+    for (name, eye, at) in views {
+        let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+        let dir = (at - eye).normalize();
+        camera.yaw = dir.z.atan2(dir.x);
+        camera.pitch = dir.y.asin();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        let picture = super::offscreen_repro::draw_scene(
+            device,
+            queue,
+            &textures,
+            &settings,
+            &camera,
+            &sky,
+            &meshes,
+            SIZE,
+            include_str!("shader.wgsl"),
+            None,
+            None,
+            false,
+            4,
+        );
+        picture.save(format!("{out}/trunk_step_{name}_{tag}.png")).expect("write picture");
+    }
+    println!("pictures in {out}");
 }

@@ -1597,6 +1597,10 @@ impl Zone {
 /// have to be handed all of them. Every ordinary world grows them; see
 /// `Preset::grows_branches`.
 mod branches;
+// A baobab's cells, for the test that shoots rays through every trunk of
+// pieces there is (`branch::tests`).
+#[cfg(test)]
+pub(crate) use branches::baobab_branch_cells;
 // What the server needs to grow a young tree in a world of experimental
 // trees: the shapes it passes through, and which one stands at a column.
 // ...and how far one reaches from its root, which felling needs: a tree of

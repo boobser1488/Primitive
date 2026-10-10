@@ -2623,3 +2623,145 @@ fn what_torches_look_like() {
     sheet(&refs).save(format!("{out}/sheet_{tag}.png")).expect("write png");
     println!("pictures in {out}");
 }
+
+/// **Arrows in the shade, beside things that are not arrows.**
+///
+/// ```text
+/// GPU_REPRO_DIR=<absolute dir> cargo test -p primitive_client --lib \
+///     what_an_arrow_looks_like_in_the_shade -- --ignored --nocapture
+/// ```
+///
+/// Written for "стрелы в любой тени чернеют очень сильно". Each arrow stands
+/// beside a dropped stick in the same light: in the grass in the sun, in the
+/// grass under a crown, in the trunk, in the side of the wall, in the air
+/// under the crown, and at night by a torch. Every arrow and stick is drawn
+/// alone over the empty scene, and the line printed for it is the mean
+/// brightness of the pixels it changed -- an arrow is a few pixels wide, and
+/// a probe square would mostly measure the grass behind it.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs arrows stuck in the sun, in the shade and by a fire to GPU_REPRO_DIR"]
+fn what_an_arrow_looks_like_in_the_shade() {
+    use primitive_shared::arms::BLOCK_FLINT_ARROW;
+    use primitive_shared::types::{BLOCK_LEAVES, BLOCK_LOG, BLOCK_STANDING_TORCH_LIT, BLOCK_STICK};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    // A crown of leaves on a trunk, east of the wall, and a torch at the
+    // wall's foot for the night.
+    let mut extra = Vec::new();
+    for x in 5..=10 {
+        for z in 8..=13 {
+            for y in 7..=8 {
+                extra.push((x, y, z, BLOCK_LEAVES));
+            }
+        }
+    }
+    for y in 4..=6 {
+        extra.push((8, y, 11, BLOCK_LOG));
+    }
+    extra.push((3, 4, 13, BLOCK_STANDING_TORCH_LIT));
+    let world = world_with(device, queue, &textures, &extra);
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    let layers = textures.face_layers();
+
+    let arrow = |at: Vec3, velocity: [f32; 3], stuck: bool| EntityState {
+        id: 60,
+        x: f64::from(at.x),
+        y: f64::from(at.y),
+        z: f64::from(at.z),
+        kind: EntityKind::Arrow { block: BLOCK_FLINT_ARROW, velocity, stuck, shooter: 1 },
+    };
+    let stick = |at: Vec3| EntityState {
+        id: 61,
+        x: f64::from(at.x),
+        y: f64::from(GROUND + 0.15),
+        z: f64::from(at.z),
+        kind: EntityKind::Item { block: BLOCK_STICK, count: 1 },
+    };
+    // (where, the arrow, the stick beside it)
+    let cases: Vec<(&str, EntityState, EntityState)> = vec![
+        ("grass in the sun", arrow(Vec3::new(11.0, GROUND - 0.1, 12.6), [0.6, -0.8, 0.0], true), stick(Vec3::new(11.1, 0.0, 13.5))),
+        ("grass under the crown", arrow(Vec3::new(6.5, GROUND - 0.1, 10.5), [0.6, -0.8, 0.0], true), stick(Vec3::new(6.6, 0.0, 11.4))),
+        // The server leaves a stuck arrow's point `archery::BITES_IN` into
+        // the cell it hit, so these two points are inside the log and the
+        // wall, as a real one's is.
+        ("the trunk", arrow(Vec3::new(8.6, 5.2, 11.9), [0.0, -0.1, -1.0], true), stick(Vec3::new(8.6, 0.0, 12.6))),
+        ("the wall", arrow(Vec3::new(1.95, 5.0, 12.5), [-1.0, -0.1, 0.0], true), stick(Vec3::new(2.6, 0.0, 12.5))),
+        ("the air under the crown", arrow(Vec3::new(7.0, 5.0, 9.5), [30.0, -2.0, 0.0], false), stick(Vec3::new(6.6, 0.0, 9.5))),
+    ];
+    let shoot = |states: &[EntityState], time: f32, camera: (Vec3, Vec3)| {
+        let mut entities = Entities::default();
+        entities.set_tick_rate(20.0);
+        entities.apply_snapshot(1, states);
+        entities.apply_snapshot(2, states);
+        let mut g = Geometry::default();
+        entities.build_meshes_as(ORIGIN, &layers, &world.light, Some(&textures), true, &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, time > 0.2 && time < 0.8, &world, &models, camera, time);
+        rig.read()
+    };
+    // The mean brightness of what `with` changed over `without`.
+    let changed = |with: &image::RgbaImage, without: &image::RgbaImage| {
+        let (mut sum, mut n) = (0.0f64, 0.0f64);
+        for (a, b) in with.pixels().zip(without.pixels()) {
+            if a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 6) {
+                sum += a.0[..3].iter().map(|&c| f64::from(c)).sum::<f64>() / 3.0;
+                n += 1.0;
+            }
+        }
+        sum / n.max(1.0)
+    };
+    let tag = std::env::var("ARROW_SHADE_TAG").unwrap_or_else(|_| "now".to_string());
+    let mut shots = Vec::new();
+    // Close enough that an arrow is more than a line of pixels.
+    let camera = (Vec3::new(9.8, 5.5, 15.2), Vec3::new(5.8, 4.6, 11.0));
+    for (when, time) in [("noon", 0.45f32), ("golden", 0.70)] {
+        let empty = shoot(&[], time, camera);
+        for (name, a, s) in &cases {
+            let lone_arrow = shoot(std::slice::from_ref(a), time, camera);
+            let lone_stick = shoot(std::slice::from_ref(s), time, camera);
+            println!("{when} {name}: arrow {:.0}, stick {:.0}", changed(&lone_arrow, &empty), changed(&lone_stick, &empty));
+        }
+        let all: Vec<EntityState> = cases
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (_, a, s))| {
+                let (mut a, mut s) = (*a, *s);
+                a.id = 100 + i as u64 * 2;
+                s.id = 101 + i as u64 * 2;
+                [a, s]
+            })
+            .collect();
+        let shot = shoot(&all, time, camera);
+        shot.save(format!("{out}/arrows_{when}_{tag}.png")).expect("write png");
+        shots.push(shot);
+    }
+    // Night, by the torch: an arrow in the wall beside it, one in the grass,
+    // and a stick.
+    let camera = (Vec3::new(6.2, 5.4, 15.0), Vec3::new(2.4, 4.5, 12.4));
+    let mut by_the_fire = [
+        arrow(Vec3::new(1.95, 5.0, 12.2), [-1.0, -0.1, 0.0], true),
+        arrow(Vec3::new(3.6, GROUND - 0.1, 11.8), [0.6, -0.8, 0.0], true),
+        stick(Vec3::new(3.9, 0.0, 12.9)),
+    ];
+    let night = 0.02f32;
+    let empty = shoot(&[], night, camera);
+    println!(
+        "night by the torch: arrow in the wall {:.0}, in the grass {:.0}, stick {:.0}",
+        changed(&shoot(&by_the_fire[..1], night, camera), &empty),
+        changed(&shoot(&by_the_fire[1..2], night, camera), &empty),
+        changed(&shoot(&by_the_fire[2..], night, camera), &empty)
+    );
+    by_the_fire[1].id = 62;
+    by_the_fire[2].id = 63;
+    let shot = shoot(&by_the_fire, night, camera);
+    shot.save(format!("{out}/arrows_night_{tag}.png")).expect("write png");
+    shots.push(shot);
+    let refs: Vec<&image::RgbaImage> = shots.iter().collect();
+    sheet(&refs).save(format!("{out}/arrows_sheet_{tag}.png")).expect("write png");
+    println!("pictures in {out}");
+}

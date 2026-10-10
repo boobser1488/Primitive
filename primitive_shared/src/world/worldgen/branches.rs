@@ -1009,7 +1009,7 @@ fn baobab_height(variant: u32) -> i32 {
 ///
 /// Inside `super::OLD_TREE_REACH`: a limb's tip is three columns out at
 /// most and its tuft one more.
-pub(super) fn baobab_branch_cells(variant: u32, rise: impl Fn(i32, i32) -> i32) -> Vec<Cell> {
+pub(crate) fn baobab_branch_cells(variant: u32, rise: impl Fn(i32, i32) -> i32) -> Vec<Cell> {
     let height = baobab_height(variant);
     let mut crown: Vec<Cell> = Vec::new();
     let mut wood: Vec<Cell> = Vec::new();
