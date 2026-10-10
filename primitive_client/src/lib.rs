@@ -3806,6 +3806,16 @@ fn run(
                         &mut meal_sent,
                         &mut debug_stats,
                     );
+                    // An axe that bit into a trunk nudges the view
+                    // (`Shake::on_chop`), and the arms' weight follows the
+                    // hand's clocks this frame (`OwnBody::step_hands`).
+                    if let Some(chop) = hand.take_chop() {
+                        shake.on_chop(chop);
+                    }
+                    {
+                        let held = shown_in_hand(inventory.block_in(input.hotbar_slot));
+                        own_body.step_hands(dt, hand.body_motion(held), held, Some(&graphics.textures));
+                    }
                     // The swing the tool in the hand cannot finish, said.
                     if let Some(why) = worked.refused {
                         notice = Some((settings.language.text(why).to_string(), now));

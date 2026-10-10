@@ -487,3 +487,18 @@ fn a_weaker_rumble_does_not_cut_short_the_quake() {
     still.tremor(1.0, -1.0);
     assert_eq!(still.tremor_now(), 0.0);
 }
+
+/// **An axe biting into a trunk nudges the view, and only as far as the
+/// bob setting lets it**: "лёгкий толчок камеры" asked for one push the old
+/// recoil was taken out for, and whoever turned the bob off turned that
+/// off too -- the view does not move for them at all.
+#[test]
+fn a_chop_into_wood_tips_the_view_a_little_and_not_with_the_bob_off() {
+    let mut on = Shake::new(1.0);
+    on.on_chop(1.0);
+    let tilt = on.angles().x.abs();
+    assert!(tilt > 0.001 && tilt < 0.02, "a chop tips the view {tilt} rad");
+    let mut off = Shake::new(0.0);
+    off.on_chop(1.0);
+    assert_eq!(off.angles(), Vec3::ZERO, "with the bob off a chop still moved the view");
+}

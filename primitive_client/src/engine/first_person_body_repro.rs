@@ -576,11 +576,49 @@ struct Work {
     loosed: Option<usize>,
     /// How far down the eye looks, in degrees.
     down: f32,
+    /// Walked by the real collider up the run of steps (`LIPS`), the shot
+    /// taken this many frames after it first rose onto one.
+    lip: Option<usize>,
+    /// A blow struck in time, caught this far through it, at what (`Hand::aim`).
+    stroke: Option<(f32, Option<primitive_shared::blocks::Work>)>,
+    /// The look flicked round at `turn` for a fifth of a second, stopped
+    /// this many frames before the shot: the weight of what is held.
+    flick: Option<usize>,
+    /// Facing -x instead, at the trunk behind the stand (`lips`).
+    back: bool,
 }
 
 const fn work(name: &'static str, held: BlockId) -> Work {
-    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0 }
+    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0, lip: None, stroke: None, flick: None, back: false }
 }
+
+/// **A run of half-block lips** along +x in the lane z = 10..12: a slab,
+/// a whole block, a slab on a block -- each rise half a block, the step the
+/// collider takes in one frame and the view eases over ("при ходьбе на
+/// плавных переходах сильно подбрасывает модель ног").
+fn lips() -> Vec<(usize, usize, usize, BlockId)> {
+    use primitive_shared::types::BLOCK_TILE_SLAB;
+    let mut out = Vec::new();
+    for z in 10..=12 {
+        for x in 10..=11 {
+            out.push((x, 4, z, BLOCK_TILE_SLAB));
+        }
+        for x in 12..=15 {
+            out.push((x, 4, z, BLOCK_COBBLESTONE));
+        }
+        for x in 14..=15 {
+            out.push((x, 5, z, BLOCK_TILE_SLAB));
+        }
+    }
+    // A trunk behind the stand, at arm's length, for the chop.
+    for y in 4..=8 {
+        out.push((6, y, 9, primitive_shared::types::BLOCK_LOG));
+    }
+    out
+}
+
+/// Where the lip walk starts: in the lane, a few blocks short of the first.
+const LIP_START: Vec3 = Vec3::new(6.5, GROUND, 11.5);
 
 /// **The eye's arms and what they hold, at work**, at the default field and
 /// at the owner's wide one -- the sheet "руки статичные", "предметы тонут",
@@ -596,10 +634,19 @@ const fn work(name: &'static str, held: BlockId) -> Work {
 /// `build_hands_into` from `Hand::body_motion`, and a loosed arrow flown by
 /// `Arms` and drawn by `Entities` -- at rest, two phases of a walk, a run,
 /// the top of a jump, a look swept round, an axe and a spear at the blow, a
-/// block set down, a mouthful, and a bow carried, drawn and let go.
+/// block set down, a mouthful, and a bow carried, drawn and let go; two
+/// phases of a sprint (the arms swung against each other); the walk up a
+/// run of half-block lips by the real collider and the view's own trail
+/// (`lips`), with the numbers printed under it -- how far under the view
+/// the lowest sole and the top of the chest are, frame by frame round the
+/// rise; a chop at a trunk from the wind-up to the rebound, and one into
+/// air; a pick's wind-up; and an axe and a stick a few frames after the
+/// look stopped turning, swinging on the wrist by their weight.
+/// `FOVS=70,110` takes only those fields.
 #[test]
 #[ignore = "a tool: needs a GPU; photographs the eye's hands at work to GPU_REPRO_DIR"]
 fn the_eye_s_hands_at_work() {
+    use primitive_shared::blocks::Work::Wood;
     use primitive_shared::protocol::Action;
     let Some((device, queue)) = crate::engine::test_gpu() else {
         println!("no GPU adapter on this machine; skipping");
@@ -608,7 +655,6 @@ fn the_eye_s_hands_at_work() {
     let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
     std::fs::create_dir_all(&out).expect("output directory");
     let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
-    let world = world(device, queue, &textures);
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
     let layers = textures.face_layers();
     let bow = primitive_shared::arms::BLOCK_BOW;
@@ -635,10 +681,46 @@ fn the_eye_s_hands_at_work() {
         Work { speed: running, extra: 9, down: 55.0, ..work("legs-run-b", BLOCK_STONE_AXE) },
         Work { jump: Some(0.3), down: 55.0, ..work("legs-jump", BLOCK_STONE_AXE) },
         Work { turn: 4.0, speed: walking, down: 55.0, ..work("legs-turn", BLOCK_STONE_AXE) },
+        // A second phase of the run, and the walk up the lips: two frames
+        // after the collider rose onto the first, looking down at the legs.
+        Work { speed: running, extra: 17, ..work("run-b", BLOCK_STONE_AXE) },
+        Work { speed: walking, lip: Some(3), down: 62.0, ..work("lip-a", BLOCK_STONE_AXE) },
+        Work { speed: walking, lip: Some(9), down: 62.0, ..work("lip-b", BLOCK_STONE_AXE) },
+        // A chop at a trunk, from the wind-up to the rebound, and one into
+        // air; a pick's wind-up; and the weight of a heavy and a light thing
+        // in a fist that stopped turning.
+        Work { stroke: Some((0.5, Some(Wood))), back: true, down: 8.0, ..work("chop-wind", BLOCK_STONE_AXE) },
+        Work { stroke: Some((1.0, Some(Wood))), back: true, down: 8.0, ..work("chop-hit", BLOCK_STONE_AXE) },
+        Work { stroke: Some((1.15, Some(Wood))), back: true, down: 8.0, ..work("chop-rebound", BLOCK_STONE_AXE) },
+        Work { stroke: Some((1.3, None)), back: true, down: 8.0, ..work("chop-miss", BLOCK_STONE_AXE) },
+        Work { stroke: Some((0.5, Some(primitive_shared::blocks::Work::Stone))), back: true, down: 8.0, ..work("pick-wind", BLOCK_STONE_PICKAXE) },
+        Work { turn: 3.0, flick: Some(4), ..work("nudge-axe", BLOCK_STONE_AXE) },
+        Work { turn: 3.0, flick: Some(4), ..work("nudge-stick", primitive_shared::types::BLOCK_STICK) },
     ];
+    let world = world_with(device, queue, &textures, &lips());
+    // **The lip walk, by the real collider**: where the feet are, where the
+    // view is (both less the step's trail, as `lib.rs` hands them to the
+    // body) and whether they are on the ground, a frame at a time, and the
+    // frame the collider first rose.
+    let lip_walk = {
+        let mut player = crate::logic::physics::Player::new(LIP_START.as_dvec3(), walking);
+        let mut path = Vec::new();
+        let mut rose = None;
+        for frame in 0..(4.0 * FPS) as usize {
+            let before = player.position.y;
+            player.update(&world.chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / FPS);
+            if rose.is_none() && player.position.y > before + 0.1 {
+                rose = Some(frame);
+            }
+            let trail = glam::DVec3::Y * f64::from(player.view_step_lag());
+            path.push((player.position - trail, player.eye_position() - trail, player.grounded));
+        }
+        (path, rose.expect("the collider walks up onto the first lip"))
+    };
     let settle = (1.5 * FPS) as usize;
     let dt = 1.0 / FPS;
-    for fov in [70.0f32, 110.0, 120.0] {
+    let fovs: Vec<f32> = std::env::var("FOVS").map_or(vec![70.0, 110.0, 120.0], |v| v.split(',').filter_map(|f| f.parse().ok()).collect());
+    for fov in fovs {
         rig.fov.set(fov);
         let mut taken = Vec::new();
         for w in &works {
@@ -648,7 +730,7 @@ fn the_eye_s_hands_at_work() {
             let mut hand = crate::logic::hand::Hand::new();
             let mut arms = crate::logic::arms::Arms::default();
             hand.nock(Some(arrow));
-            let frames = settle + w.extra;
+            let frames = w.lip.map_or(settle + w.extra, |after| lip_walk.1 + after);
             let (mut eye, mut look_yaw) = (Vec3::ZERO, 0.0);
             for frame in 0..=frames {
                 let before = (frames - frame) as f32 / FPS;
@@ -664,7 +746,17 @@ fn the_eye_s_hands_at_work() {
                     }
                 }
                 look_yaw = -w.turn * before;
+                if let Some(after) = w.flick {
+                    look_yaw = -w.turn * (before - after as f32 / FPS).clamp(0.0, 0.2);
+                }
+                if w.back {
+                    look_yaw = std::f32::consts::PI;
+                }
                 eye = crate::logic::posture::Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+                if w.lip.is_some() {
+                    let (at, view, on) = lip_walk.0[frame];
+                    (feet, eye, grounded) = (at.as_vec3(), view.as_vec3(), on);
+                }
                 body.step(
                     dt,
                     &Moment {
@@ -685,6 +777,39 @@ fn the_eye_s_hands_at_work() {
                         fov_y: fov.to_radians(),
                     },
                 );
+                // The numbers under the lip pictures: how far under the view
+                // the lowest corner of the body and the top of the chest are,
+                // a frame at a time round the rise.
+                if w.lip.is_some() && fov == 70.0 && frame + 6 >= lip_walk.1 && frame <= lip_walk.1 + 24 {
+                    let (mut v, mut i) = (Vec::new(), Vec::new());
+                    body.build_into(ORIGIN, &world.light, &mut v, &mut i);
+                    let ys = v.iter().map(|v| v.position[1] + ORIGIN.y);
+                    let (low, high) = ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+                    println!(
+                        "lip frame {:+3}: feet {:.3} view {:.3} lowest {:.3} (under view {:.3}) top {:.3} (under view {:.3}) drop {:.2} ground {:?} hips {:?} on {grounded}",
+                        frame as i64 - lip_walk.1 as i64,
+                        feet.y,
+                        eye.y,
+                        low,
+                        eye.y - low,
+                        high,
+                        eye.y - high,
+                        body.pose().map_or(0.0, |p| crate::logic::player_pose::rig(p).drop),
+                        body.pose().map(|p| p.ground),
+                        body.pose().and_then(|p| p.hip_ground)
+                    );
+                }
+                // A blow struck in time to be `stroke` of the way through it at
+                // the shot, in units of the run-up to the head's arrival.
+                if let Some((into, target)) = w.stroke {
+                    hand.aim(target);
+                    let length = crate::logic::hand::blow_seconds(Some(w.held));
+                    let impact = crate::logic::hand::impact_at(Some(w.held));
+                    let phase = if into <= 1.0 { into * impact } else { impact + (into - 1.0) * (1.0 - impact) };
+                    if frame + (phase * length * FPS).round() as usize == frames {
+                        hand.strike(Some(w.held));
+                    }
+                }
                 hand.update(dt, false, w.speed, grounded, Some(w.held));
                 if let Some((action, into)) = w.act {
                     if frame == frames - (into * FPS) as usize {
@@ -705,6 +830,7 @@ fn the_eye_s_hands_at_work() {
                     }
                     _ => {}
                 }
+                body.step_hands(dt, hand.body_motion(Some(w.held)), Some(w.held), Some(&textures));
             }
             if let Some(phase) = w.blow {
                 hand.strike(Some(w.held));

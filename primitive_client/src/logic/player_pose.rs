@@ -333,6 +333,19 @@ pub struct Pose {
     /// Nought for a figure nobody measured the ground under -- everybody
     /// else's, which stands where its collider does. See `standing`.
     pub ground: [f32; 2],
+    /// **Where the hips are carried from**, when that is not the ground the
+    /// soles stand on: the same terms as `ground`, for each foot. Nothing is
+    /// `ground` itself -- everybody but the eye's own body.
+    ///
+    /// The eye's own body is drawn under a view that eases over a step the
+    /// collider took in one frame (`physics::StepEase`). Hips raised by the
+    /// ground the soles found were the body leaping up under that view and
+    /// settling back -- a quarter of a block in four frames at every lip of a
+    /// slope, with the top of the chest coming at the eye
+    /// ("сильно подбрасывает модель ног", "видно срез тела"). Carried from
+    /// the ground as the view has it, the hips go up with the eye and the
+    /// leg on the higher ground bends to reach it, as a leg stepping up does.
+    pub hip_ground: Option<[f32; 2]>,
     /// **Stepping round on the spot**, eased 0..1: the feet shuffling while
     /// the body turns to catch up with the head (`Animator::step`).
     pub shuffle: f32,
@@ -366,6 +379,7 @@ impl Default for Pose {
             backward: false,
             skin: 0,
             ground: [0.0; 2],
+            hip_ground: None,
             shuffle: 0.0,
         }
     }
@@ -1084,18 +1098,21 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     // bends -- a person standing across a step. A foot over higher ground
     // than the collider's (a body drawn a little off it) bends its knee.
     let floor = |side: usize| pose.ground[side].clamp(-GROUND_REACH, GROUND_REACH);
+    // The hips by the ground they are carried from (`Pose::hip_ground`), the
+    // legs by the ground they stand on.
+    let carried = |side: usize| pose.hip_ground.map_or(floor(side), |hips| hips[side].clamp(-GROUND_REACH, GROUND_REACH));
     // As high as the planted leg holds it; between two strides with no foot
     // down, as high as a leg at full reach does, and a little more.
-    let mut hip_height = LEG + floor(0).max(floor(1));
+    let mut hip_height = LEG + carried(0).max(carried(1));
     let mut down = false;
     for (side, &(x, _, give, planted)) in feet.iter().enumerate() {
         if planted {
-            hip_height = hip_height.min(floor(side) + ((LEG - give).powi(2) - x * x).max(0.0).sqrt());
+            hip_height = hip_height.min(carried(side) + ((LEG - give).powi(2) - x * x).max(0.0).sqrt());
             down = true;
         }
     }
     if !down {
-        hip_height = (LEG * LEG - half * half).max(0.0).sqrt() + 0.6 * run + floor(0).min(floor(1));
+        hip_height = (LEG * LEG - half * half).max(0.0).sqrt() + 0.6 * run + carried(0).min(carried(1));
     }
     for (side, &(x, up, _, _)) in feet.iter().enumerate() {
         let (hip, knee) = leg_reaching(x, (hip_height - up - floor(side)).max(0.5));
@@ -1419,6 +1436,10 @@ pub struct Drive {
     /// The ground under each foot, as `Pose::ground` has it. Nought for
     /// anybody whose ground nobody measured.
     pub ground: [f32; 2],
+    /// Where the hips are carried from, as `Pose::hip_ground` has it; given,
+    /// the ground under the soles is taken as it is and not eased again --
+    /// whoever measured both has eased them already (`own_body`).
+    pub hip_ground: Option<[f32; 2]>,
     /// **Looking about without turning** (`logic::free_look`): the head goes
     /// where the look does, as far as `FREE_LOOK`, and the body turns to
     /// `steer` -- the way the keys walk -- or, with no `steer`, stays where
@@ -1448,6 +1469,7 @@ impl Default for Drive {
             crouch: false,
             skin: 0,
             ground: [0.0; 2],
+            hip_ground: None,
             free_look: false,
             steer: None,
         }
@@ -1537,6 +1559,7 @@ pub struct Animator {
     turning: bool,
     shuffle: f32,
     ground: [f32; 2],
+    hip_ground: Option<[f32; 2]>,
     phase: f32,
     speed: f32,
     backward: bool,
@@ -1666,10 +1689,11 @@ impl Animator {
         if ground <= STANDING && drive.on_ground {
             self.phase = (self.phase + turned.abs() * SHUFFLE_STRIDES_PER_RADIAN).rem_euclid(1.0);
         }
-        let k = ease(GROUND_EASE);
+        let k = if drive.hip_ground.is_some() { 1.0 } else { ease(GROUND_EASE) };
         for side in 0..2 {
             self.ground[side] += (drive.ground[side] - self.ground[side]) * k;
         }
+        self.hip_ground = drive.hip_ground;
 
         // The gait, from the ground covered at the rate feet stay planted --
         // and backwards when the body is going the way its back faces.
@@ -1801,6 +1825,7 @@ impl Animator {
             backward: self.backward,
             skin: drive.skin,
             ground: self.ground,
+            hip_ground: self.hip_ground,
             shuffle: self.shuffle,
         }
     }

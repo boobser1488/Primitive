@@ -246,8 +246,10 @@ fn across_a_slab_s_edge_each_boot_stands_on_the_ground_under_it() {
     let eye = eye_over(Posture::Standing, FEET, 0.0);
     // A slab under everything on the -z side of the collider's middle,
     // its top where the collider stands; grass half a block lower beyond.
+    // The highest top in the box, as `physics::ground_under` answers: a
+    // box reaching over the slab's edge finds the slab.
     let ground = |low: DVec3, high: DVec3| {
-        let top = if (low.z + high.z) * 0.5 < FEET.z { FEET.y } else { FEET.y - 0.5 };
+        let top = if low.z < FEET.z { FEET.y } else { FEET.y - 0.5 };
         (top >= low.y && top <= high.y).then_some(top)
     };
     let mut body = OwnBody::new();
@@ -708,7 +710,9 @@ fn the_eye_s_own_drawn_bow_bulges_away_with_its_string_between_it_and_the_eye() 
 fn every_arm_the_eye_sees_is_one_straight_box() {
     use crate::logic::player_model::{ARM_RIGHT, SCALE};
     let section = PARTS[ARM_RIGHT].size;
-    let (across, deep) = (section[0] * SCALE, section[2] * SCALE);
+    // Thinned as the eye's arms are (`player_model::EYE_ARM_THIN`).
+    let thin = crate::logic::player_model::EYE_ARM_THIN;
+    let (across, deep) = (section[0] * SCALE * thin, section[2] * SCALE * thin);
     for pitch in [0.0f32, -1.0, -1.5] {
         let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..helmeted() }, ..me(Posture::Standing, helmeted()) };
         let eye = eye_over(Posture::Standing, FEET, 0.0);
@@ -1091,7 +1095,10 @@ fn the_eye_s_bow_is_one_size_carried_and_drawn() {
         let (_, up, _) = eye_bow_axes(Mat3::IDENTITY, grip, BOW_NOCK, raised);
         let (top, bottom) = (on_screen(grip + up * 0.3, 70f32.to_radians()), on_screen(grip - up * 0.3, 70f32.to_radians()));
         let lean = (bottom.x - top.x).atan2(top.y - bottom.y).to_degrees();
-        assert!((3.0..25.0).contains(&lean), "raised {raised}, the stave's top leans {lean} degrees to the left on the screen");
+        // Nearly upright ("лук почти вертикально"): drawn, its top a little
+        // to the left; carried at the side, as a let-down hand carries it.
+        let leans = if raised > 0.5 { 1.0..15.0 } else { -8.0..15.0 };
+        assert!(leans.contains(&lean), "raised {raised}, the stave's top leans {lean} degrees to the left on the screen");
     }
 }
 
@@ -1156,4 +1163,195 @@ fn a_tool_in_the_eye_s_fist_is_held_by_its_grip_and_stands_out_of_the_arm() {
         let head = points.iter().copied().max_by(|a, b| a.distance(grip).total_cmp(&b.distance(grip))).expect("corners");
         assert!(!inside(head) && head.y > grip.y + 0.25, "{name}: its head at {head} is not up out of the fist at {grip}");
     }
+}
+
+/// **The boots the eye sees stand where the collider does** ("ноги меньше
+/// коллизии игрока"): the figure's legs were 0.41 of a block across the
+/// outsides on a collider 0.6 wide, so a boot that seemed to be over a drop
+/// was on the edge. Looking down, the soles are on the floor and the two
+/// boots together are as wide as the collider, and no wider.
+#[test]
+fn the_boots_the_eye_sees_stand_on_the_floor_as_wide_as_the_collider() {
+    let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
+    for pitch in [-1.0f32, -1.5] {
+        let (_, vertices, _) = settled(Posture::Standing, Outfit::BARE, 0.0, pitch);
+        // Facing +x: across the body is z. The boots, the bottom sixteenth.
+        let lowest = vertices.iter().map(|v| v.y).fold(f32::MAX, f32::min);
+        assert!((lowest - FEET.y as f32).abs() < 0.02, "looking {pitch}, the soles are at {lowest}, the floor at {}", FEET.y);
+        let boots: Vec<&Vec3> = vertices.iter().filter(|v| v.y < FEET.y as f32 + 1.0 / 16.0).collect();
+        let (low, high) = boots.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.z), b.max(v.z)));
+        let width = high - low;
+        assert!(width > 2.0 * half - 0.05 && width <= 2.0 * half + 1e-3, "looking {pitch}, the boots are {width} across, the collider {}", 2.0 * half);
+        let middle = (low + high) * 0.5 - FEET.z as f32;
+        assert!(middle.abs() < 0.01, "the boots stand {middle} off the collider's middle");
+    }
+}
+
+/// **Walking up onto a slab, the legs go up with the view and not ahead of
+/// it** ("при ходьбе на плавных переходах сильно подбрасывает модель ног
+/// и видно срез тела"). The collider rises half a block in one frame, the
+/// view eases after it (`physics::StepEase`), and the body is drawn under
+/// the view; the soles found the slab at once, and the hips were raised by
+/// what they found -- the legs thrown up under the eye a quarter of a block
+/// in four frames, the chest coming at it. Measured against the same walk
+/// on the flat, frame by frame: the top of the chest is where it is on the
+/// flat, and the lowest sole -- the foot left on the grass behind, which
+/// the view rises away from at up to 0.09 a frame -- moves against the view
+/// by no more than 0.035 between two frames. Thrown up by the soles it was
+/// 0.05 to 0.06 a frame, the wrong way, four frames running
+/// (`first_person_body_repro`'s lip trace).
+#[test]
+fn walking_up_onto_a_slab_the_body_moves_with_the_view_and_does_not_jolt() {
+    use crate::logic::physics::StepEase;
+    let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    let edge = FEET.x + 1.0;
+    let half = f64::from(primitive_shared::geometry::PLAYER_HALF_WIDTH);
+    let speed = f64::from(crate::logic::player_pose::WALKING);
+    // The highest top in the box, as `physics::ground_under` answers: the
+    // slab's half a block up past `edge`, the floor everywhere.
+    let lip = move |low: DVec3, high: DVec3| {
+        let slab = FEET.y + 0.5;
+        if high.x > edge && slab >= low.y && slab <= high.y {
+            Some(slab)
+        } else {
+            (FEET.y >= low.y && FEET.y <= high.y).then_some(FEET.y)
+        }
+    };
+    let walk = |up: bool| {
+        let mut body = OwnBody::new();
+        let mut trail = StepEase::default();
+        let mut stood = FEET.y;
+        let mut seen = Vec::new();
+        for frame in 0..90 {
+            let x = FEET.x - 1.2 + speed * f64::from(FRAME) * frame as f64;
+            let under = if up && x + half > edge { FEET.y + 0.5 } else { FEET.y };
+            trail.feet_moved((under - stood) as f32);
+            stood = under;
+            trail.settle(FRAME);
+            let feet = DVec3::new(x, under - f64::from(trail.lag()), FEET.z);
+            let eye = eye_over(Posture::Standing, feet, 0.0);
+            let ground: &dyn Fn(DVec3, DVec3) -> Option<f64> = if up { &lip } else { &floor };
+            body.step(
+                FRAME,
+                &Moment { feet, eye, look_yaw: 0.0, pitch: -1.1, on_ground: true, own: Some(&own), horse_yaw: None, ground: Some(ground), clear: None, free_look: None, fov_y: 110f32.to_radians() },
+            );
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+            let ys = vertices.iter().map(|v| v.position[1]);
+            let (low, high) = ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+            seen.push((eye.y as f32 - low, eye.y as f32 - high));
+        }
+        seen
+    };
+    let (flat, lip_walk) = (walk(false), walk(true));
+    let mut last: Option<(f32, f32)> = None;
+    for (frame, (f, l)) in flat.iter().zip(&lip_walk).enumerate().skip(10) {
+        let off = (l.0 - f.0, l.1 - f.1);
+        // The chest rides with the view; a sole may stand lower than on the
+        // flat -- the foot behind is still on the grass -- but never jumps.
+        assert!(off.1.abs() < 0.04, "frame {frame}: the chest's top is {} further under the eye than on the flat", off.1);
+        if let Some(was) = last {
+            let jolt = ((off.0 - was.0).abs()).max((off.1 - was.1).abs());
+            assert!(jolt < 0.035, "frame {frame}: the body jumped {jolt} against the view in one frame");
+        }
+        last = Some(off);
+    }
+}
+
+/// **At rest the fists are let down** ("руки в покое должны быть
+/// опущены"): with nothing to do, each fist is in the bottom of the frame,
+/// lower than the middle of its bottom third -- or under the frame -- and
+/// at work the right one comes up above that, where a blow starts from.
+#[test]
+fn at_rest_the_fists_are_low_in_the_frame_and_come_up_for_work() {
+    let (body, _, _) = moving(Going::Still, -0.3, crate::engine::renderer::HAND_FOV_Y, 60);
+    let fov = crate::engine::renderer::HAND_FOV_Y;
+    for (side, fist) in [("right", body.right_rest(0.0)), ("left", body.left_rest(0.0))] {
+        let y = on_screen(fist, fov).y;
+        assert!(y < -2.0 / 3.0, "at rest the {side} fist is {y} up the frame");
+    }
+    let working = on_screen(body.right_rest(1.0), fov).y;
+    assert!(working > -2.0 / 3.0 && working > on_screen(body.right_rest(0.0), fov).y + 0.2, "at work the right fist is only at {working}");
+}
+
+/// **A run swings the arms against each other** ("при беге -- анимация бега
+/// с руками"): through a sprint the right fist goes forward as the left
+/// goes back and the other way, by a good part of a forearm, and not both
+/// at once.
+#[test]
+fn running_the_two_fists_swing_forward_and_back_against_each_other() {
+    let mut reach = 0.0f32;
+    for frames in (40..80).step_by(3) {
+        let (body, _, _) = moving(Going::Running, -0.3, 70f32.to_radians(), frames);
+        let (right, left) = (body.pump(0, 0.0), body.pump(1, 0.0));
+        assert!(right.z * left.z <= 1e-6, "at frame {frames} both fists swing the same way: {} and {}", right.z, left.z);
+        reach = reach.max(right.z.abs()).max(left.z.abs());
+    }
+    assert!(reach > 0.1, "a sprint swings a fist no more than {reach} forward or back");
+    let (still, _, _) = moving(Going::Still, -0.3, 70f32.to_radians(), 60);
+    assert!(still.pump(0, 0.0).length() < 1e-3, "standing still the arms swing");
+}
+
+/// **What is held has weight** ("вес предмета не чувствуется, инерции
+/// нет"): a fist set moving and stopped leaves a heavy thing further
+/// behind than a light one, and the heavy one is still swinging when the
+/// light one has settled; a still fist holds a still tool; and a head that
+/// bit into wood is stopped there, not swung on through the trunk.
+#[test]
+fn a_heavy_thing_trails_the_fist_further_and_settles_later_than_a_light_one() {
+    let swing = |mass: f32| {
+        let mut weight = HeldWeight::default();
+        let mut peak = 0.0f32;
+        let mut late = 0.0f32;
+        for frame in 0..90 {
+            // A quarter of a block to the right in a tenth of a second, then still.
+            let t = (frame as f32 * FRAME / 0.1).min(1.0);
+            let fist = Vec3::new(0.25 * t * t * (3.0 - 2.0 * t), 0.0, -0.6);
+            weight.step(FRAME, fist, mass, 0.6, false);
+            peak = peak.max(weight.lag.length());
+            if frame == 30 {
+                late = weight.lag.length();
+            }
+        }
+        (peak, late, weight.lag.length())
+    };
+    let (light, heavy) = (swing(0.15), swing(1.1));
+    assert!(heavy.0 > light.0 * 2.0, "a heavy head trails {} and a light one {}", heavy.0, light.0);
+    assert!(heavy.1 > light.1 * 3.0, "a third of a second after the fist stopped, a heavy head is at {} and a light one {}", heavy.1, light.1);
+    assert!(heavy.2 < 0.01 && light.2 < 0.01, "a second and a half later the tool is still off by {} / {}", heavy.2, light.2);
+    let mut still = HeldWeight::default();
+    for _ in 0..30 {
+        still.step(FRAME, Vec3::new(0.3, -0.4, -0.6), 1.0, 0.6, false);
+    }
+    assert!(still.lag.length() < 1e-6, "a still fist swings its tool by {}", still.lag.length());
+    let mut bit = HeldWeight { lag: Vec2::new(0.3, 0.0), spin: Vec2::new(-4.0, 0.0), ..HeldWeight::default() };
+    bit.step(FRAME, Vec3::ZERO, 1.0, 0.6, true);
+    assert!(bit.spin == Vec2::ZERO && bit.lag.length() < 0.1, "a head that bit into wood carries on at {:?}", bit.spin);
+}
+
+/// **A chop is an axe swung at a trunk** ("рубка как в The Forest"): the
+/// wind-up takes the fist up and back to the right with the head back over
+/// the shoulder; the arrival is down and across to the left with the head
+/// forward; off wood it jolts back up, into air it carries on down. And the
+/// fist does the travelling -- a tenth of a block of it no longer throws the
+/// tool through a right angle.
+#[test]
+fn a_chop_winds_up_over_the_shoulder_comes_down_across_and_rebounds_off_wood() {
+    use crate::logic::hand::Stroke;
+    use primitive_shared::blocks::Work;
+    let impact = 0.4;
+    let at = |phase: f32, target: Option<Work>| stroke_at(CHOP, 1.0, &Stroke { phase, impact, heft: 0.5, target });
+    let (wind, wind_tilt) = at(WIND_SHARE * impact, Some(Work::Wood));
+    assert!(wind.x > 0.1 && wind.y > 0.2 && wind_tilt.x > 0.8, "the wind-up is at {wind}, tilted {wind_tilt}");
+    let (hit, hit_tilt) = at(impact, Some(Work::Wood));
+    assert!(hit.x < -0.1 && hit.y < 0.0 && hit_tilt.x < -0.5, "the arrival is at {hit}, tilted {hit_tilt}");
+    let after = impact + REBOUND_SHARE * (1.0 - impact);
+    let (rebound, _) = at(after, Some(Work::Wood));
+    let (through, _) = at(after, None);
+    assert!(rebound.y > hit.y + 0.02, "off the wood the fist is at {rebound}, from {hit}");
+    assert!(through.y < hit.y - 0.02, "into air the fist is at {through}, from {hit}");
+    // The arm does the travelling: from the wind-up to the arrival the
+    // fist crosses half a block, not the tenth the wrist flick had.
+    let travel = (wind - hit).length();
+    assert!(travel > 0.4, "the fist travels {travel} from the wind-up to the arrival");
 }

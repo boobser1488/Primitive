@@ -1742,3 +1742,53 @@ fn what_the_body_holds_is_not_drawn_again_in_the_corner_of_the_frame() {
     assert_eq!(drawn(&hand, BLOCK_STONE_AXE), 0, "the axe the body holds was drawn in the corner too");
     assert!(drawn(&hand, BLOCK_FISHING_ROD) > 0, "the rod, which the body does not hold, was not drawn");
 }
+
+/// **The arms come up for work and go down after it** ("руки в покое
+/// должны быть опущены"): nothing to do, they are let down; a blow lifts
+/// them within a few frames; a few seconds after the last blow ends they
+/// are down again.
+#[test]
+fn the_arms_come_up_for_a_blow_and_go_down_after_it() {
+    let axe = Some(primitive_shared::types::BLOCK_STONE_AXE);
+    let mut hand = Hand::new();
+    let frame = 1.0 / 60.0;
+    for _ in 0..60 {
+        hand.update(frame, false, 0.0, true, axe);
+    }
+    assert!(hand.body_motion(axe).ready < 0.01, "standing idle the arms are up at {}", hand.body_motion(axe).ready);
+    hand.strike(axe);
+    for _ in 0..12 {
+        hand.update(frame, false, 0.0, true, axe);
+    }
+    assert!(hand.body_motion(axe).ready > 0.8, "a fifth of a second into a blow the arms are only {} up", hand.body_motion(axe).ready);
+    for _ in 0..150 {
+        hand.update(frame, false, 0.0, true, axe);
+    }
+    assert!(hand.body_motion(axe).ready < 0.05, "three seconds after a blow the arms are still {} up", hand.body_motion(axe).ready);
+}
+
+/// **A blow knows what it met**: aimed at a trunk when the head arrives, it
+/// is a chop that bit (and the view is told, once); swung at air, nothing
+/// is told and the arm carries through.
+#[test]
+fn a_chop_that_meets_a_trunk_is_told_once_and_one_into_air_is_not() {
+    use primitive_shared::blocks::Work;
+    let axe = Some(primitive_shared::types::BLOCK_STONE_AXE);
+    let frame = 1.0 / 60.0;
+    for (aim, bites) in [(Some(Work::Wood), true), (None, false)] {
+        let mut hand = Hand::new();
+        hand.aim(aim);
+        hand.strike(axe);
+        let mut told = 0;
+        let mut met = None;
+        for _ in 0..40 {
+            hand.update(frame, false, 0.0, true, axe);
+            told += usize::from(hand.take_chop().is_some());
+            if let Some(stroke) = hand.body_motion(axe).stroke.filter(|s| s.phase > s.impact) {
+                met = Some(stroke.target);
+            }
+        }
+        assert_eq!(told, usize::from(bites), "aimed at {aim:?}, the view was told of {told} chops");
+        assert_eq!(met, Some(aim), "aimed at {aim:?}, the blow met {met:?}");
+    }
+}

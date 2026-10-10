@@ -689,6 +689,12 @@ struct Blow {
     /// same reason `length` is. See [`impact_at`] and [`heft`].
     impact: f32,
     heft: f32,
+    /// What the blow is going to meet, as far as the crosshair said up to
+    /// the head's arrival: what was under it then, by the work it takes
+    /// (`Hand::aim`), or nothing for a blow into the air. Past the
+    /// arrival it is what the blow met, and decides whether it rebounds or
+    /// carries through (`own_body`).
+    target: Option<primitive_shared::blocks::Work>,
 }
 
 impl Blow {
@@ -699,6 +705,7 @@ impl Blow {
             length: blow_seconds(held),
             impact: impact_at(held),
             heft: heft(held),
+            target: None,
         }
     }
 
@@ -758,7 +765,27 @@ pub struct Hand {
     /// A cell, because it is the frame's to say and the frame holds the
     /// hand by reference while it builds.
     body_holds: std::cell::Cell<bool>,
+    /// What the crosshair is on, for a blow (`Hand::aim`).
+    aim: Option<primitive_shared::blocks::Work>,
+    /// A chop into wood that landed this frame, waiting to be taken
+    /// (`Hand::take_chop`).
+    chopped: Option<f32>,
+    /// **How far up the arms are held**, 0 let down at the sides to 1 up at
+    /// work, eased; and how long the hands have had nothing to do
+    /// (`Hand::update`).
+    ready: f32,
+    idle_for: Option<f32>,
 }
+
+/// **How long the arms stay up after the work stops**, in seconds, and how
+/// fast they come up and go down, a share of the way a second: up in a
+/// tenth of a second, down over most of one. "Руки в покое должны быть
+/// опущены" -- they were held up at the height of work whatever the player
+/// did; a pause between two blows at a trunk is not a rest, half a second
+/// of nothing is.
+const READY_LINGER: f32 = 0.6;
+const READY_RISE: f32 = 14.0;
+const READY_FALL: f32 = 3.5;
 
 /// How long a shot's snap forward lasts, in seconds.
 const LOOSE_SECONDS: f32 = 0.25;
@@ -847,6 +874,23 @@ pub struct BodyMotion {
     pub bow: Option<BodyBow>,
     /// A shield up: the left arm is the view model's, behind it.
     pub shield: bool,
+    /// How far up the arms are held, 0 let down to 1 at work, eased
+    /// (`Hand::update`).
+    pub ready: f32,
+    /// The blow under way, its own clock, for a haft swung by the arm
+    /// (`own_body`).
+    pub stroke: Option<Stroke>,
+}
+
+/// **A blow, as its own clock**: how far through it, 0..1; where in it the
+/// head arrives; how heavy the head is, 0..1; and what it is meeting, or
+/// met (`Hand::aim`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stroke {
+    pub phase: f32,
+    pub impact: f32,
+    pub heft: f32,
+    pub target: Option<primitive_shared::blocks::Work>,
 }
 
 /// A bow at the eye, for the body's arms.
@@ -1198,8 +1242,26 @@ impl Hand {
         // photograph of a thrust is a phase of the spear's second; at
         // rest, the quick blow's. The pose reads only the fraction, so
         // either is the same picture.
-        let held = self.swing.unwrap_or(Blow { elapsed: 0.0, length: SWING_SECONDS, impact: IMPACT, heft: 0.0 });
+        let held = self.swing.unwrap_or(Blow { elapsed: 0.0, length: SWING_SECONDS, impact: IMPACT, heft: 0.0, target: self.aim });
         self.swing = Some(Blow { elapsed: phase.clamp(0.0, 1.0) * held.length, ..held });
+        // A photograph of a blow is of an arm already up for it.
+        self.ready = 1.0;
+    }
+
+    /// **What is under the crosshair for a blow**, once a frame, by the
+    /// work it takes -- `Work::Wood` for a trunk, `Work::Stone` for a rock
+    /// face, `Work::Any` for a creature or anything soft -- or nothing:
+    /// the blow under way meets it if it is still there when the head
+    /// arrives (`Blow::target`), and the body's arm swings it accordingly.
+    pub fn aim(&mut self, target: Option<primitive_shared::blocks::Work>) {
+        self.aim = target;
+    }
+
+    /// **A chop that bit into wood**, taken once a blow: how hard, by the
+    /// heft of the head -- the one blow the view is moved by
+    /// (`Shake::on_chop`), for the reason given there.
+    pub fn take_chop(&mut self) -> Option<f32> {
+        self.chopped.take()
     }
 
     /// Advances the animation by one frame.
@@ -1230,9 +1292,19 @@ impl Hand {
                     && elapsed >= blow.impact * blow.length
                 {
                     self.landed = Some(blow.heft);
+                    let axe = held.is_some_and(|block| {
+                        primitive_shared::blocks::definition(primitive_shared::types::block_kind(block)).work
+                            == primitive_shared::blocks::Work::Wood
+                    });
+                    if axe && self.aim == Some(primitive_shared::blocks::Work::Wood) {
+                        self.chopped = Some(0.5 + 0.5 * blow.heft);
+                    }
                 }
+                // Until the head arrives, the blow is aimed at whatever the
+                // crosshair is on; after, it met what it met.
+                let target = if elapsed < blow.impact * blow.length { self.aim } else { blow.target };
                 self.swing = if elapsed < blow.length {
-                    Some(Blow { elapsed, ..blow })
+                    Some(Blow { elapsed, target, ..blow })
                 } else if digging {
                     // Carry the overshoot into the next blow rather than
                     // starting it from zero, or the rhythm slows to
@@ -1254,6 +1326,15 @@ impl Hand {
             None if digging => self.swing = Some(Blow::digging(held)),
             None => {}
         }
+        // **The arms come up for work and go down after it** (`ready`):
+        // up quickly at a blow, a mouthful, a bow or a shield, and let down
+        // slowly once the hands have had nothing to do for a moment.
+        let busy = self.swing.is_some() || self.act.is_some() || self.bow_up() > 0.0 || self.guard > 0.01;
+        // Never having worked is a long rest, not a moment ago.
+        self.idle_for = if busy { Some(0.0) } else { self.idle_for.map(|idle| idle + dt) };
+        let up = busy || self.idle_for.is_some_and(|idle| idle < READY_LINGER);
+        let rate = if up { READY_RISE } else { READY_FALL };
+        self.ready += (f32::from(u8::from(up)) - self.ready) * (1.0 - (-rate * dt).exp());
 
         self.act = self.act.and_then(|(action, elapsed)| {
             let elapsed = elapsed + dt;
@@ -1785,6 +1866,8 @@ impl Hand {
             act: self.act.map(|(action, elapsed)| (action, (elapsed / act_seconds(action).max(1e-3)).clamp(0.0, 1.0))),
             bow,
             shield: self.shield.is_some() && self.guard > 0.01,
+            ready: self.ready,
+            stroke: self.swing.filter(|_| !weapon).map(|blow| Stroke { phase: blow.phase().clamp(0.0, 1.0), impact: blow.impact, heft: blow.heft, target: blow.target }),
         }
     }
 

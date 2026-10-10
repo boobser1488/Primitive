@@ -1053,8 +1053,13 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
         let torso = &PARTS[TORSO];
         let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
         for corner in 0..8 {
-            // The chest as the eye's body has it (`FIRST_PERSON_DEPTH`).
-            let deep = |axis: usize| if axis == 2 { FIRST_PERSON_DEPTH } else { 1.0 };
+            // The chest as the eye's body has it (`FIRST_PERSON_DEPTH`,
+            // `first_person_width`).
+            let deep = |axis: usize| match axis {
+                0 => first_person_width(),
+                2 => FIRST_PERSON_DEPTH,
+                _ => 1.0,
+            };
             let pick = |axis: usize, bit: usize| {
                 torso.at[axis] + if corner & bit == 0 { -0.5 } else { 0.5 } * torso.size[axis] * deep(axis)
             };
@@ -1077,11 +1082,15 @@ fn feet_in_collider() -> f32 {
 
 
 
-/// Where each sole's middle is, right then left, for a figure posed by `rig`
-/// with its feet at `feet`: where the ground under a foot is looked for
-/// (`own_body`).
+/// Where each sole's middle is, right then left, for the eye's own figure
+/// posed by `rig` with its feet at `feet`: where the ground under a foot is
+/// looked for (`own_body`).
 pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 2] {
-    let figure = Figure::new(pose, rig, feet);
+    // As the eye's body draws them, widened to the collider
+    // (`first_person_width`): a sole looked for where the figure's narrower
+    // one would be found the slab beside a boot that stood over the grass.
+    let mut figure = Figure::new(pose, rig, feet);
+    thin_the_body(&mut figure);
     [SHIN_RIGHT, SHIN_LEFT].map(|part| figure.place(part, Vec3::new(PARTS[part].at[0], 0.0, PARTS[part].at[2])))
 }
 
@@ -1195,10 +1204,31 @@ pub fn first_person_chest_top(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, loo
 /// their length.
 const FIRST_PERSON_DEPTH: f32 = 0.6;
 
-/// The torso and the legs of `figure` made `FIRST_PERSON_DEPTH` as deep, in
-/// the figure's own front-to-back, about its middle.
+/// **How wide the body the eye sees is**, as a share of the figure's: the
+/// outsides of the two boots as far apart as the collider is wide, less a
+/// hundredth of a block a side.
+///
+/// "Ноги меньше коллизии игрока": the figure's legs are six and a half
+/// units across the outsides, 0.41 of a block, and the collider the player
+/// stands with is 0.6. Looking down at a ledge, the boots stood a tenth of
+/// a block in from where the player was in fact held up -- a foot that
+/// seemed to be over the drop was on the edge, and a gap the boots seemed
+/// to fit was one the collider did not. Widened, the boots are where the
+/// collider's sides are. The chest goes with them: the tops of the thighs
+/// are held inside its width (`pin_the_hips`), so legs widened alone were
+/// pinched together at the hips. Not taller: the soles are on the floor
+/// and the hips where they were, so nothing about where the body stands
+/// changes but its breadth.
+pub(crate) fn first_person_width() -> f32 {
+    let shin = &PARTS[SHIN_RIGHT];
+    let outside = (shin.at[0].abs() + shin.size[0] * 0.5) * SCALE;
+    (primitive_shared::geometry::PLAYER_HALF_WIDTH - 0.01) / outside
+}
+
+/// The torso and the legs of `figure` made `FIRST_PERSON_DEPTH` as deep and
+/// `first_person_width` as wide, in the figure's own frame, about its middle.
 fn thin_the_body(figure: &mut Figure) {
-    let thin = Mat4::from_scale(Vec3::new(1.0, 1.0, FIRST_PERSON_DEPTH));
+    let thin = Mat4::from_scale(Vec3::new(first_person_width(), 1.0, FIRST_PERSON_DEPTH));
     for part in [TORSO, LEG_RIGHT, SHIN_RIGHT, LEG_LEFT, SHIN_LEFT] {
         figure.bones[part] = thin * figure.bones[part];
     }
@@ -1321,6 +1351,15 @@ pub(crate) fn first_person_arm_figure(
     Some(figure)
 }
 
+/// **How thick the arms the eye sees are**, as a share of the figure's
+/// arm's section: "немного уменьши руки". Seen from inside, an arm a
+/// tenth of a block from the eye fills the corner of the frame however its
+/// figure is drawn from outside; thinned about its own middle, the fist and
+/// what it holds stay where they are and the arm is a fifth less of the
+/// picture. Its length is not touched: the shoulder end has to stay off
+/// the frame (`the_arms_come_into_the_frame_whole_from_off_its_edges`).
+pub(crate) const EYE_ARM_THIN: f32 = 0.82;
+
 /// **The first-person arms as one box each** (see `first_person_arm_figure`),
 /// `shown` right then left. The box is the upper arm's section from the
 /// shoulder's top to the fist's end, cut lengthways into the bands the
@@ -1335,8 +1374,9 @@ pub(crate) fn append_straight_arms(figure: &Figure, pose: &Pose, shown: [bool; 2
             continue;
         }
         let section = &PARTS[upper];
-        let (x0, x1) = (section.at[0] - section.size[0] * 0.5, section.at[0] + section.size[0] * 0.5);
-        let (z0, z1) = (section.at[2] - section.size[2] * 0.5, section.at[2] + section.size[2] * 0.5);
+        let half = |axis: usize| section.size[axis] * 0.5 * EYE_ARM_THIN;
+        let (x0, x1) = (section.at[0] - half(0), section.at[0] + half(0));
+        let (z0, z1) = (section.at[2] - half(2), section.at[2] + half(2));
         let mut cut: Vec<(usize, f32, f32, Option<BlockId>)> = Vec::new();
         for part in [upper, fore] {
             cut.extend(bands(part, &pose.outfit).into_iter().map(|(low, high, cover)| (part, low, high, cover)));

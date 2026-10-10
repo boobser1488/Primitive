@@ -204,6 +204,14 @@ pub fn step(
     // answer both gestures.
     let aimed = if can_mine && !struck { aimed_block_to_mine(chunks, camera) } else { None };
     let aim = aimed.filter(|(_, block)| primitive_shared::types::is_breakable_with(*block, held_tool));
+    // What a blow struck now will meet, for the arm that swings it: a
+    // trunk is chopped, a rock face picked, a creature hit, the air carried
+    // through (`Hand::aim`, `own_body::stroke_at`).
+    hand.aim(if struck {
+        Some(primitive_shared::blocks::Work::Any)
+    } else {
+        aimed.map(|(_, block)| primitive_shared::blocks::definition(primitive_shared::types::block_kind(block)).work)
+    });
     // ...and **said why**, when it is the tool's fault and the button is down:
     // a swing that never lands, with nothing said, reads as the game not
     // working (`mining::why_it_will_not_break`).

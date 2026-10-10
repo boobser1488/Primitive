@@ -149,6 +149,21 @@ const TREMOR_EASE: f32 = 0.8;
 /// whatever the fall was. Shorter and a ten-block drop feels like
 /// stubbing a toe.
 const LANDING_ANGLE: f32 = 0.052;
+
+/// **The one blow that does move the view: an axe biting into a trunk**
+/// ("короткая отдача при попадании ... лёгкий толчок камеры"), how far it
+/// tips the view back, how far it lifts the eye, and how long it takes.
+///
+/// Against the decision above, and kept inside what it asked of a recoil
+/// that came back: a third of the old one's dip, a seventh of a second, a
+/// chop into wood only -- not a pick at a rock face, not a spade, not a
+/// knife at grass, so the quarry is as still as it was -- and scaled by the
+/// player's own bob setting (`strength`), so whoever turned the bob off has
+/// turned this off with it. A felling is a dozen blows, not a shift's
+/// rhythm, and the bite is what tells an axe in a trunk from an axe in air.
+const CHOP_ANGLE: f32 = 0.009;
+const CHOP_RISE: f32 = 0.008;
+const CHOP_SECONDS: f32 = 0.14;
 const LANDING_DROP: f32 = 0.080;
 const LANDING_SECONDS: f32 = 0.34;
 
@@ -317,6 +332,16 @@ impl Shake {
     /// on digging would swallow the landing; and a second blow must not
     /// be swallowed by the tail of the first, or a rhythm of blows would
     /// be one dip and then nothing.
+    /// The axe bit into a trunk, `hardness` 0..1 by the head's heft. See
+    /// `CHOP_ANGLE`.
+    pub fn on_chop(&mut self, hardness: f32) {
+        let hardness = if hardness.is_finite() { hardness.clamp(0.0, 1.0) } else { 0.0 } * self.strength;
+        if hardness <= 0.0 {
+            return;
+        }
+        self.push(Kick { left: 1.0, span: CHOP_SECONDS, pitch: CHOP_ANGLE * hardness, roll: 0.0, rise: CHOP_RISE * hardness });
+    }
+
     fn push(&mut self, kick: Kick) {
         if kick.tilt() >= self.kick.tilt() {
             self.kick = kick;
