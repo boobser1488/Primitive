@@ -2560,6 +2560,25 @@ fn append_cube(
 /// How long an arrow is drawn, point to fletching, in blocks.
 pub(crate) const ARROW_LENGTH: f32 = 0.85;
 
+/// Where an arrow pointing along `forward` with its point at `at` takes its
+/// light: the middle of its shaft, not its point.
+///
+/// **The point of a stuck arrow is inside what it hit.** The server lodges
+/// it `archery::BITES_IN` into the cell along its flight, and the light was
+/// read there -- in a wall or a trunk a cell whose sky and block light are
+/// both nought, and the cell above it (`sampled_light` takes the brighter of
+/// the two) as often as not the same wall. So an arrow in the side of
+/// anything was lit like the inside of a stone: black by a fire, black in a
+/// tree's shade, black at noon, and the report was "стрелы в любой тени
+/// чернеют очень сильно". An arrow in the ground escaped only because the
+/// cell above the turf is air. The middle of the shaft is what a player
+/// sees of it and is in the cell the arrow flew in through: half its length
+/// back is far more than the bite, so it is out of the block whatever the
+/// angle it struck at.
+pub(crate) fn arrow_light_point(at: DVec3, forward: Vec3) -> DVec3 {
+    at - (forward * (ARROW_LENGTH * 0.5)).as_dvec3()
+}
+
 /// An arrow's picture laid along `velocity` with its point at `at`.
 ///
 /// The picture is drawn on the diagonal, fletching bottom left and point top
@@ -2588,7 +2607,7 @@ fn append_arrow(
     // texel in from the top-right corner.
     let tip = 0.44 * std::f32::consts::SQRT_2;
     let scale = ARROW_LENGTH / (2.0 * tip);
-    let (sky, block_light) = sampled_light(at, light);
+    let (sky, block_light) = sampled_light(arrow_light_point(at, forward), light);
     let transform = glam::Mat4::from_translation((at - origin.as_dvec3()).as_vec3())
         * frame
         * glam::Mat4::from_scale(Vec3::splat(scale))

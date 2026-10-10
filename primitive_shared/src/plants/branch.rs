@@ -30,20 +30,21 @@
 //! So the gatherers of boxes need not look past the cells a body spans for a
 //! branch, and the palm's ring (`geometry::BOX_OVERHANG`) is not widened.
 
-use crate::types::{branch_width, has_full_top, is_branch, is_leafy, BlockId};
+use crate::types::{branch_width, has_full_top, is_leafy, BlockId};
 
 /// How wide the wood across each face of a piece is, in sixteenths, in the
 /// mesher's face order (+Y, -Y, +X, -X, +Z, -Z) -- `None` where there is none.
 pub type Joins = [Option<u8>; 6];
 
-/// For each face, whether the wood across it goes on past both ends of this
-/// piece's post, `[plus, minus]` along the post. See [`wood_boxes`] for the
-/// hole in a thick trunk this closes.
-pub type Beside = [[bool; 2]; 6];
+/// For each face, how wide the wood across it is past each end of this
+/// piece's post, `[plus, minus]` along the post -- `None` where it does not go
+/// on. See [`wood_boxes`] for the hole in a thick trunk this closes, and for
+/// why a width and not a yes or no.
+pub type Beside = [[Option<u8>; 2]; 6];
 
 /// Nothing beside a piece goes on anywhere: a piece drawn outside the world,
 /// in a hand or a test.
-pub const ALONE: Beside = [[false; 2]; 6];
+pub const ALONE: Beside = [[None; 2]; 6];
 
 /// The step to the cell across each face, in face order.
 const STEPS: [(i32, i32, i32); 6] = [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)];
@@ -106,7 +107,10 @@ pub fn joins(near: impl Fn(i32, i32, i32) -> BlockId) -> (Joins, Beside) {
         for (face, (dx, dy, dz)) in STEPS.into_iter().enumerate().skip(2) {
             if joins[face].is_some() {
                 let below = near(dx, dy - 1, dz);
-                beside[face] = [is_branch(near(dx, dy + 1, dz)), is_branch(below) || has_full_top(below)];
+                // The ground under the neighbour's post is as good as wood
+                // as wide as the cell: an arm stood on it is buried in it.
+                let under = if has_full_top(below) { Some(16) } else { branch_width(below) };
+                beside[face] = [branch_width(near(dx, dy + 1, dz)), under];
             }
         }
     }
@@ -233,14 +237,27 @@ pub fn wood_boxes(block: BlockId, (joins, beside): (Joins, Beside)) -> impl Iter
         // Both ends are buried: one in the post, one in the neighbour's half
         // of the same bar. `face ^ 1` is the opposite face.
         let mut open = (1u8 << face) | (1u8 << (face ^ 1));
+        // **Buried only where the arm over (or under) it is at least as
+        // wide.** That arm is the thinner of the two pieces over these two,
+        // and a trunk narrows as it goes up: an arm sixteen wide under one
+        // twelve wide had the two sixteenths each side of the narrower one
+        // open to the sky -- a slit straight down into the wood at every level
+        // where two columns of a trunk stepped in, "деревья то ли полые,
+        // просвечивают на переходах ствола". The arm still runs on to meet
+        // the other (that is the seam it closes); only its end stays drawn.
+        let across = |on: Option<u8>, along: Option<u8>| on.zip(along).map(|(a, b)| a.min(b));
         let [on_up, on_down] = beside[face];
-        if on_up && joined(plus) {
+        if on_up.is_some() && joined(plus) {
             to[axis] = 16.0;
-            open |= 1 << plus;
+            if across(on_up, joins[plus]).is_some_and(|theirs| theirs as f32 >= arm) {
+                open |= 1 << plus;
+            }
         }
-        if on_down && joined(minus) {
+        if on_down.is_some() && joined(minus) {
             from[axis] = 0.0;
-            open |= 1 << minus;
+            if across(on_down, joins[minus]).is_some_and(|theirs| theirs as f32 >= arm) {
+                open |= 1 << minus;
+            }
         }
         out[next] = Some(WoodBox { from, to, open });
         next += 1;
