@@ -250,26 +250,22 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
     assert!((toes - hips).abs() < 1e-3, "the boots' toes at {toes} are not under the hips at {hips}");
 }
 
-/// **Across a slab's edge each boot stands on the ground under it, and the
-/// hips stay on the slab the collider stands on**: one boot on the slab and
-/// the other on the grass half a block below, the whole figure above the
-/// hips at the height it has on flat ground.
+/// **Across a slab's edge the body stands on the slab the collider stands
+/// on**: one boot over the slab and the other over the grass half a block
+/// below, and the whole figure at the height it has on flat ground -- the
+/// boot over the grass hanging level with the slab, not the hips let down
+/// until it reached the grass.
 ///
-/// This test has said each half of that alone. First "each boot stands on
-/// the ground under it", and the hips came down half a block for the boot
-/// over the grass -- but the eye does not come down, and a body sunk half a
-/// block under it is a chest whose top is 0.81 under the eye instead of
-/// 0.31: from above, a small flat trapezoid with the legs in the step
-/// below, the owner's "тело читается как плита". Then "the body stands on
-/// the slab", the boot over the grass hanging level with it on the word
-/// that "the gap under it is seen only from the side". It is seen from
-/// above: a look down past the end of a leg finds the ground half a block
-/// further on, and the owner's forest, where the body behind the eye is
-/// over the generator's lips at every other step, was two legs cut off
-/// square in mid-air ("всё ещё видно срез ног"). The leg reaches instead
-/// (`player_pose::Rig::reach`).
+/// This test said the opposite once ("each boot stands on the ground under
+/// it"), and the hips came down half a block for the boot over the grass.
+/// But the eye does not come down, and a body sunk half a block under it
+/// is a chest whose top is 0.81 under the eye instead of 0.31: from above,
+/// a small flat trapezoid with the legs in the step below -- the owner's
+/// "тело читается как плита", in a forest of half-block lips
+/// (`OwnBody::ground_under_soles`). The gap under the hanging boot is seen
+/// only from the side, and the eye is never at the side.
 #[test]
-fn across_a_slab_s_edge_each_boot_stands_on_its_ground_and_the_hips_stay_on_the_slab() {
+fn across_a_slab_s_edge_the_body_stands_on_the_slab_the_collider_does() {
     let own = me(Posture::Standing, Outfit::BARE);
     let eye = eye_over(Posture::Standing, FEET, 0.0);
     // A slab under everything on the -z side of the collider's middle,
@@ -311,7 +307,7 @@ fn across_a_slab_s_edge_each_boot_stands_on_its_ground_and_the_hips_stay_on_the_
     };
     let (slab, grass) = (lowest(true), lowest(false));
     assert!((slab - FEET.y as f32).abs() < 0.02, "the boot over the slab is at {slab}, the slab at {}", FEET.y);
-    assert!((grass - (FEET.y as f32 - 0.5)).abs() < 0.02, "the boot over the grass is at {grass}, the grass at {}", FEET.y - 0.5);
+    assert!((grass - FEET.y as f32).abs() < 0.02, "the boot over the grass is at {grass}, the slab at {}", FEET.y);
     // The chest's top where it is on flat ground, 1.3125 over the feet --
     // less a sixteenth at most, for the breath and the knees.
     let top = points[..24].iter().map(|p| p.y).fold(f32::MIN, f32::max) - FEET.y as f32;
@@ -2036,24 +2032,20 @@ fn looking_down_the_boots_are_in_the_frame_under_the_chest_at_every_field() {
 }
 
 /// **A body standing still on the edge of a block, with the half-block lip
-/// behind it, has its hips on the floor the collider stands on and its
-/// boots on the lip**, at every look down: neither the whole figure let down
-/// half a block, nor two boots hanging over the lip.
+/// behind it, stands on the floor the collider stands on**, at every look
+/// down -- not half a block under it on the lip.
 ///
-/// The owner's forest, measured in the game (world-2, 36.1 94.0 259.9): the
-/// collider on the edge of a block, its middle 0.135 past the edge over
-/// the generator's half-block lip, held up by the strip of it still over
-/// the block, and the soles -- the body stands behind the eye -- over the
-/// lip: both of them facing away from the block, one facing along its
-/// edge. First the hips came down for a foot over lower ground, and the
-/// whole figure went half a block under an eye that did not: the top of
-/// the chest 0.81 under the eye instead of 0.31, a small flat trapezoid.
-/// Then the hips were held up and the boots with them, level with the
-/// floor and half a block over the ferns of the lip, and a look down saw
-/// two legs end in mid-air, square ("всё ещё видно срез ног"). Now each
-/// leg reaches its ground (`player_pose::Rig::reach`).
+/// The owner's forest, measured in the game: the collider on the edge of a
+/// block, its middle already a seventh of a block past the edge over the
+/// generator's half-block lip, held up by the strip of it still over the
+/// block, and both soles -- the body stands behind the eye, and back off
+/// the collider -- over the lip. The hips came down for a foot over lower
+/// ground, and the whole figure went half a block under an eye that did
+/// not: a look down found the top of the chest 0.81 under the eye instead
+/// of 0.31 and the legs in the ferns of the step, a small flat trapezoid
+/// with nothing under it (`ground_under_soles`).
 #[test]
-fn a_still_body_on_the_edge_of_a_step_keeps_its_hips_on_the_floor_and_its_boots_on_the_lip() {
+fn a_still_body_on_the_edge_of_a_step_stands_on_the_floor_the_collider_does() {
     let own = me(Posture::Standing, Outfit::BARE);
     // Facing +x; the block it stands on runs out a seventh of a block
     // ahead of the collider's middle, and behind that is the lip.
@@ -2083,20 +2075,13 @@ fn a_still_body_on_the_edge_of_a_step_keeps_its_hips_on_the_floor_and_its_boots_
             );
         }
         let vertices = drawn(&body);
-        let lip = FEET.y as f32 - 0.5;
-        // Each leg's lowest corner: facing +x, the figure's left is -z.
-        for (side, name) in [(-1.0f32, "left"), (1.0, "right")] {
-            let sole = without_the_feet(&vertices)[24..]
-                .iter()
-                .filter(|v| (v.z - FEET.z as f32) * side > 0.0)
-                .map(|v| v.y)
-                .fold(f32::MAX, f32::min);
-            assert!((sole - lip).abs() < 0.02, "looking {degrees} down: the {name} boot is {} over the lip it is over", sole - lip);
-        }
-        // The hips where they are on flat ground: the top of the chest
-        // 1.3125 over the floor, less a sixteenth at most for the breath.
-        let top = vertices[..24].iter().map(|v| v.y).fold(f32::MIN, f32::max) - FEET.y as f32;
-        assert!(top > 1.25, "looking {degrees} down: the top of the chest is {top} over the floor the collider stands on");
+        let soles = vertices[24..].iter().map(|v| v.y).fold(f32::MAX, f32::min);
+        let floor = FEET.y as f32;
+        assert!(
+            (soles - floor).abs() < 0.02,
+            "looking {degrees} down: the soles are {} off the floor the collider stands on",
+            soles - floor
+        );
     }
 }
 

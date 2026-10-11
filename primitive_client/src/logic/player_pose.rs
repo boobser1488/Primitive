@@ -456,6 +456,11 @@ pub struct Rig {
     ///   picture stretches evenly. Seen from the eye -- the only place this
     ///   body is seen from -- a leg is end on, and a longer one is a boot
     ///   further down, standing on what is under it; nobody else sees it.
+    ///   Chosen and then taken back: over a half-block step one leg was half
+    ///   again as long as the other at a 75-degree look, and the owner
+    ///   wanted the boot hanging over the step instead («верни чтобы висели
+    ///   в воздухе»). The field stays, always 0, so the stretch is one line
+    ///   to bring back.
     pub reach: [f32; 2],
 }
 
@@ -1152,12 +1157,11 @@ fn standing(pose: &Pose, rig: &mut Rig) {
         let (hip, knee) = leg_reaching(x, down);
         rig.hip[side] = [hip, 0.0, 0.0];
         rig.knee[side] = knee;
-        // A leg straight and still short of its ground is drawn as long as
-        // the ground asks (`Rig::reach`) -- the eye's own body only, whose
-        // hips do not come down to it.
-        if pose.hip_ground.is_some() {
-            rig.reach[side] = ((x * x + down * down).sqrt() - LEG).max(0.0);
-        }
+        // A leg straight and still short of its ground is left short
+        // (`Rig::reach` stays 0): drawn long enough to reach it, a leg over
+        // a half-block step was half again as long as the other one, and
+        // the owner asked for the boot hanging over the step back
+        // («верни чтобы висели в воздухе»).
     }
     rig.drop = LEG - hip_height;
     // How far forward the right foot is, -1 behind to 1 in front: what the
