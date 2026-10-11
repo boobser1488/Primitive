@@ -63,6 +63,23 @@ impl FreeLook {
         camera_yaw - self.offset.0
     }
 
+    /// **The body's own look, while the head looks about and while the view
+    /// comes back to the body after**, out of the camera's yaw and pitch:
+    /// what the figure faces and the arms are held along
+    /// (`own_body::LookingAbout`). Nothing once the view is the body's.
+    ///
+    /// Through the way back too, because the arms wait for the view where
+    /// they are: handed nothing at the moment the key was let go, they would
+    /// have jumped from the body's side to the middle of a view still
+    /// turning back to them.
+    pub fn looking_about(&self, yaw: f32, pitch: f32) -> Option<crate::logic::own_body::LookingAbout> {
+        (self.held || self.returning.is_some()).then_some(crate::logic::own_body::LookingAbout {
+            yaw: yaw - self.offset.0,
+            pitch: pitch - self.offset.1,
+            held: self.held,
+        })
+    }
+
     /// One frame, after the mouse has turned the camera: `held` is the key.
     /// Holds the view inside the body's reach while held, and brings it
     /// back after.

@@ -890,6 +890,13 @@ struct Work {
     /// The look taken round to `yaw` over the last half second with the
     /// free look held (left Alt): the body is to stay facing +x.
     free: bool,
+    /// With `free`: how far down the look was when Alt went down, degrees,
+    /// eased to `down` with the turn -- a look up or down with the body
+    /// left where it was. Nothing: `down` all along.
+    pressed: Option<f32>,
+    /// Photographed from the side, a block and a quarter off the body's left,
+    /// the arms left out: where the body stands, not what the eye sees of it.
+    side: bool,
     /// Standing still in the lane of lips (`lips`) at this x, where the
     /// real collider settles: over a lip's edge, turning on the spot.
     at: Option<f32>,
@@ -901,7 +908,7 @@ struct Work {
 }
 
 const fn work(name: &'static str, held: BlockId) -> Work {
-    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0, lip: None, stroke: None, flick: None, back: false, yaw: 0.0, free: false, at: None, copy: false }
+    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0, lip: None, stroke: None, flick: None, back: false, yaw: 0.0, free: false, pressed: None, side: false, at: None, copy: false }
 }
 
 /// **A run of half-block lips** along +x in the lane z = 10..12: a slab,
@@ -1030,6 +1037,30 @@ fn the_eye_s_hands_at_work() {
         Work { turn: 4.0, yaw: 0.5, at: Some(9.65), down: 60.0, ..work("turn-lip-c", BLOCK_STONE_AXE) },
         Work { free: true, yaw: 1.0, down: 50.0, ..work("alt-a", BLOCK_STONE_AXE) },
         Work { free: true, yaw: 1.7, down: 50.0, ..work("alt-b", BLOCK_STONE_AXE) },
+        // "если зажать alt тело ломается, ещё руки двигаются с камерой, а
+        // не остаются на месте": the head round 30, 60, 90 and as far as it
+        // goes (`FREE_LOOK`, a hundred degrees; 150 stops there), up and
+        // down from where Alt went down, walking, empty-handed and with a
+        // bow carried and drawn. The body faces +x in every one of them.
+        Work { free: true, yaw: 30f32.to_radians(), ..work("alt-30", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: 60f32.to_radians(), ..work("alt-60", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: 90f32.to_radians(), ..work("alt-90", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: 150f32.to_radians(), ..work("alt-150", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: -60f32.to_radians(), ..work("alt-60-left", BLOCK_STONE_AXE) },
+        Work { free: true, down: -35.0, pressed: Some(25.0), ..work("alt-up", BLOCK_STONE_AXE) },
+        Work { free: true, down: 75.0, pressed: Some(25.0), ..work("alt-down", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: 60f32.to_radians(), down: 70.0, pressed: Some(25.0), ..work("alt-60-down", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: 60f32.to_radians(), speed: walking, ..work("alt-60-walk", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: 60f32.to_radians(), ..work("alt-60-empty", primitive_shared::types::BLOCK_AIR) },
+        Work { free: true, yaw: 60f32.to_radians(), ..work("alt-60-bow", bow) },
+        Work { free: true, yaw: 30f32.to_radians(), draw: Some(1.0), ..work("alt-30-drawn", bow) },
+        // "почему-то ноги и тело двигаются назад, когда смотрю вниз": the
+        // body from the side at four looks down, and from the eye at three.
+        Work { down: 0.0, side: true, ..work("side-0", BLOCK_STONE_AXE) },
+        Work { down: 45.0, side: true, ..work("side-45", BLOCK_STONE_AXE) },
+        Work { down: 75.0, side: true, ..work("side-75", BLOCK_STONE_AXE) },
+        Work { down: 89.0, side: true, ..work("side-89", BLOCK_STONE_AXE) },
+        Work { down: 45.0, ..work("down-45", BLOCK_STONE_AXE) },
         Work { down: 55.0, ..work("down-55", BLOCK_STONE_AXE) },
         Work { down: 75.0, ..work("down-75", BLOCK_STONE_AXE) },
         Work { down: 89.0, ..work("down-89", BLOCK_STONE_AXE) },
@@ -1094,8 +1125,14 @@ fn the_eye_s_hands_at_work() {
                     }
                 }
                 look_yaw = w.yaw - w.turn * before;
+                let mut pitch = pitch;
                 if w.free {
-                    look_yaw = w.yaw * (1.0 - before / 0.5).clamp(0.0, 1.0);
+                    // Held inside the body's reach, as `FreeLook::step` holds it.
+                    let turned = w.yaw.clamp(-crate::logic::player_pose::FREE_LOOK, crate::logic::player_pose::FREE_LOOK);
+                    let k = (1.0 - before / 0.5).clamp(0.0, 1.0);
+                    look_yaw = turned * k;
+                    let pressed = -w.pressed.unwrap_or(w.down).to_radians();
+                    pitch = pressed + (pitch - pressed) * k;
                 }
                 if let Some(after) = w.flick {
                     look_yaw = -w.turn * (before - after as f32 / FPS).clamp(0.0, 0.2);
@@ -1127,7 +1164,13 @@ fn the_eye_s_hands_at_work() {
                         clear: Some(&|low: glam::DVec3, high: glam::DVec3| {
                             crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
                         }),
-                        free_look: w.free.then_some(0.0),
+                        // The body faces +x, and the look was `pressed`
+                        // when Alt went down.
+                        free_look: w.free.then_some(crate::logic::own_body::LookingAbout {
+                            yaw: 0.0,
+                            pitch: -w.pressed.unwrap_or(w.down).to_radians(),
+                            held: true,
+                        }),
                     },
                 );
                 // How far the body stands along the walk from the collider,
@@ -1260,6 +1303,13 @@ fn the_eye_s_hands_at_work() {
             // view-space hand would float in a picture from out here, so it
             // is left out of this one.
             let mut camera = (eye, eye + look);
+            if w.side {
+                camera = (eye + Vec3::new(0.0, -0.75, -1.25), eye + Vec3::new(0.0, -0.95, 0.0));
+                g.hand = Default::default();
+                g.arms = Default::default();
+                g.held = Default::default();
+                g.held_items = Default::default();
+            }
             if let Some(shot) = arms.flights.first().filter(|_| w.copy) {
                 let down = Vec3::new(shot.flight.at.0 as f32, shot.flight.at.1 as f32, shot.flight.at.2 as f32);
                 let middle = eye.lerp(down, 0.7);

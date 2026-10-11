@@ -83,9 +83,24 @@ pub struct Moment<'a> {
     /// say: what lets the body the eye sees stand off the collider, and
     /// only into air (`SETBACK`).
     pub clear: Option<&'a dyn Fn(DVec3, DVec3) -> bool>,
-    /// Looking about without turning (`logic::free_look`), and the way the
-    /// keys steer meanwhile: the body turns to that, not to the look.
-    pub free_look: Option<f32>,
+    /// Looking about without turning (`logic::free_look`): the body's own
+    /// look meanwhile, which it turns to and holds its arms along, not the
+    /// eye's.
+    pub free_look: Option<LookingAbout>,
+}
+
+/// **The body's own look while the head looks about on its own**
+/// (`logic::free_look`): the way the keys steer, which the body turns to,
+/// and the look up or down there was when the key went down -- the two the
+/// arms are held along (`OwnBody::build_hands_into`). `held` is the key:
+/// let go, the view comes back to the body over a fifth of a second
+/// (`free_look::RETURN_SECONDS`), and the arms wait for it where they are
+/// rather than jumping to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LookingAbout {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub held: bool,
 }
 
 /// How far the chest the sun sees bows from the hips looking straight
@@ -114,54 +129,61 @@ const BOW: f32 = 0.35;
 // belly where a look down found them -- and the owner saw the body bend:
 // "ноги и тело изгибаются как \\ или ))". A standing body is one straight
 // line from the shoulders to the soles; the legs come into a look down by
-// where the body stands under the eye (`SETBACK`), not by their shape.
+// the head bowed over them (`bowed_head`), not by their shape.
 
 /// **How far the body the eye sees stands back from where the collider
-/// holds it**, in blocks along the way the body faces, by how far the look
-/// is under the level, in degrees. Negative is forward. Only ever into air
-/// (`OwnBody::setback_room`), and eased (`SETBACK_RATE`) -- all but what keeps
-/// the eye in front of the chest (`CHEST_FRONT_CLEAR`), which is had room
-/// or none.
+/// holds it**, in blocks along the way the body faces, at every look:
+/// nothing. Only what keeps the eye in front of the chest
+/// (`CHEST_FRONT_CLEAR`) still stands it back, room or none, and that is a
+/// matter of the body and the eye, not of the look.
 ///
-/// **By the look alone, never by the field.** It used to be pushed further
-/// back by whatever kept the top of the chest under the bottom of the
-/// frame, which at a hundred and twenty degrees was a fifth of a block
-/// more than at seventy and changed with every change of the ground under
-/// the feet: the body shook up a lip, more the wider the field ("на большом
-/// fov плавные переходы дают тряску тела ног"). The chest is cut along a
-/// plane through the eye now (`player_model::chest_cut`), so there is no
-/// lid to keep out of the picture and nothing here asks how wide the
-/// picture is.
+/// **Never by the look.** It was a table of the look under the level --
+/// nothing to sixty degrees, 0.14 at seventy-five, 0.16 straight down --
+/// eased after it, and the owner watched the body walk backwards under a
+/// head bowing to look at it: "почему-то ноги и тело двигаются назад, когда
+/// смотрю вниз". A person looking down at their feet does not step back
+/// from them. What brings the legs into a look down now is the head bowing
+/// over them (`bowed_head`) -- the camera moving, never the body.
 ///
-/// **Never forward, back under a steep look.** It used to come a tenth of a
-/// block forward at forty-five to sixty degrees down, to put the belly at
-/// the bottom edge of a seventy-degree frame; but the eye has to stay well
-/// in front of the chest's front for the cut across its top to be out of
-/// sight (`CHEST_FRONT_CLEAR`), and at the owner's field the belly is in the
-/// frame from where the body stands.
+/// Three ways were weighed:
 ///
-/// Looking down at the feet, the legs are plumb under a chest whose front is
-/// theirs too, and a leg is seen from over it, end on: from where the body
-/// stood, the front of a leg from the hip to the sole was four degrees of
-/// the look ("ноги обрезаны"). Stood back a little over a tenth of a block,
-/// it is eight -- thigh, knee, shin and the boot under the chest at the
-/// bottom of the frame, as a person standing straight sees their own legs
-/// past the belly.
+/// * *The table, as it was*: the legs a little bigger straight down, and a
+///   body sliding back a sixth of a block under every look down.
+/// * *Stood back by the table's most, 0.16, at every look*: still, but a
+///   sixth of a block further from the eye at sixty degrees down, where the
+///   front of the chest then went out under the frame's bottom edge -- the
+///   "грудь при взгляде вниз на 45-60 уходит за нижний край кадра" that
+///   `looking_sixty_degrees_down_in_the_open_the_front_of_the_chest_is_in_the_frame`
+///   was written for -- and a body always off the collider, its shadow and
+///   its soles with it, turning round a point in front of its own hips.
+/// * **None** (chosen): the body is where the collider is at every look,
+///   the chest in a look at sixty degrees, and straight down the head bowed
+///   over the boots puts them in the frame wall or none
+///   (`looking_down_the_boots_are_in_the_frame_under_the_chest_at_every_field`),
+///   which against a wall it always had to do without the table anyway.
 ///
-/// Three ways were weighed to bring the legs in:
+/// **Nor by the field.** It used to be pushed further back by whatever
+/// kept the top of the chest under the bottom of the frame, which at a
+/// hundred and twenty degrees was a fifth of a block more than at seventy
+/// and changed with every change of the ground under the feet: the body
+/// shook up a lip, more the wider the field ("на большом fov плавные
+/// переходы дают тряску тела ног"). The chest is cut along a plane through
+/// the eye now (`player_model::chest_cut`), so there is no lid to keep out
+/// of the picture and nothing here asks how wide the picture is.
 ///
-/// * *The legs turned forward at the hips* (`STANCE`): a turn of a body
-///   thinned after it is posed comes out at six tenths, and lifts the sole.
-/// * *The legs sheared forward under the hip line*: the boots exactly where
-///   asked, and a body bent at the hips -- what the owner refused.
-/// * **The whole straight body stood back under the eye** (chosen): no
-///   joint bends, and the only price is a boot a little off the collider
-///   over open ground, which `setback_room` refuses where there is no
-///   ground or there is a wall.
+/// **Never forward.** It used to come a tenth of a block forward at
+/// forty-five to sixty degrees down, to put the belly at the bottom edge of
+/// a seventy-degree frame; but the eye has to stay well in front of the
+/// chest's front for the cut across its top to be out of sight
+/// (`CHEST_FRONT_CLEAR`).
 ///
-/// Level to thirty degrees down it stands where it always did: nothing of
-/// it is in the frame there (`looking_ahead_the_body_stays_out_of_the_view`).
-const SETBACK: [(f32, f32); 4] = [(30.0, 0.0), (60.0, 0.0), (75.0, 0.14), (90.0, 0.16)];
+/// Kept as a constant, and the room it would need still asked
+/// (`OwnBody::setback_room`), because the legs have been brought into a
+/// look down three ways and this is the one that bends no joint: turned
+/// forward at the hips (`STANCE`) a body thinned after it is posed lifts
+/// its soles; sheared forward under the hip line it is a body bent at the
+/// hips, which the owner refused; stood back whole, it is straight.
+const SETBACK: f32 = 0.0;
 
 /// **How far in front of the top edge of the chest's front the eye is
 /// kept**, at the least, in blocks across the ground: the setback is never
@@ -184,9 +206,10 @@ const SETBACK: [(f32, f32); 4] = [(30.0, 0.0), (60.0, 0.0), (75.0, 0.14), (90.0,
 /// kept under the frame's edge did.
 const CHEST_FRONT_CLEAR: f32 = 0.13;
 
-/// How quickly the setback follows the look, a second: a few frames, so a
-/// look swept down slides the body rather than snapping it. A wall that
-/// takes the room away is obeyed at once, not eased into.
+/// How quickly the setback comes back out as room opens behind the body, a
+/// second: a few frames, so a step away from a wall slides the body rather
+/// than snapping it. A wall that takes the room away is obeyed at once, not
+/// eased into.
 const SETBACK_RATE: f32 = 12.0;
 
 /// How far under the floor the ground under a body set off the collider is
@@ -378,6 +401,14 @@ const BOW_CARRIED_LEAN: f32 = 0.08;
 /// ("руки будто стоят на поясе").
 const RIGHT_ARM_FROM: Vec3 = Vec3::new(0.45, -0.60, 0.65);
 const LEFT_ARM_FROM: Vec3 = Vec3::new(-0.45, -0.60, 0.65);
+/// **Over how much of a free look's turn the arms' shoulders go over to the
+/// body's**, radians between where the arms are held and where the eye
+/// looks: none of it to the first, all of it from the second
+/// (`OwnBody::build_hands_into`). From under a tenth of a right angle, so
+/// the key going down moves nothing; done by forty degrees, past which the
+/// view model's own shoulder, off the frame's corner, came into the frame
+/// in mid-air.
+const ARMS_ONTO_THE_BODY: (f32, f32) = (0.15, 0.7);
 /// The bow arm held out comes in **from the side**, nearly level, the way
 /// an archer's arm is straight out to the bow: from below, as it did, the
 /// forearm stood in front of the stave's lower limb and the bow looked
@@ -837,6 +868,9 @@ pub struct OwnBody {
     soles_ground: [Eased; 2],
     /// What the right fist holds, swinging on the wrist (`HeldWeight`).
     weight: HeldWeight,
+    /// **The look the arms are held along**, yaw and pitch, where it is not
+    /// the eye's: the body's own during a free look (`LookingAbout`).
+    arms_look: Option<(f32, f32)>,
 }
 
 /// **A height that eases over a change the way the view does over a
@@ -861,24 +895,6 @@ impl Eased {
         self.trail.settle(dt);
         wanted - f64::from(self.trail.lag())
     }
-}
-
-/// What `SETBACK` asks for at this look, between its rows.
-fn wanted_setback(pitch: f32) -> f32 {
-    let down = (-pitch).to_degrees();
-    let mut last = SETBACK[0];
-    if down <= last.0 {
-        return last.1;
-    }
-    for row in SETBACK.iter().skip(1) {
-        if down <= row.0 {
-            let t = ((down - last.0) / (row.0 - last.0)).clamp(0.0, 1.0);
-            let t = t * t * (3.0 - 2.0 * t);
-            return last.1 + (row.1 - last.1) * t;
-        }
-        last = *row;
-    }
-    last.1
 }
 
 /// **The eye's own bow's belly and string**, for the view model's levelled
@@ -1062,6 +1078,13 @@ fn right_hand(
     (offset, turn, drive)
 }
 
+/// **How much wider the view model is drawn than it is**, across and up,
+/// for a field `fov_y` high: what draws it as if through the hand's own
+/// field (`renderer::HAND_FOV_Y`).
+fn widen(fov_y: f32) -> f32 {
+    (fov_y * 0.5).tan() / (crate::engine::renderer::HAND_FOV_Y * 0.5).tan()
+}
+
 /// **Where a view-model arm's shoulder is**, in the view model's space: off
 /// where its fist `rest`s, `from` that way, by a straight arm's whole reach.
 pub(crate) fn view_shoulder(side: crate::logic::player_pose::Side, rest: Vec3, from: Vec3) -> Vec3 {
@@ -1154,11 +1177,20 @@ impl OwnBody {
             // under the soles (`ground_under_soles`): nothing, and not
             // `None`, which would carry them by the soles.
             hip_ground: Some([0.0; 2]),
-            free_look: moment.free_look.is_some() && facing.is_none(),
-            steer: moment.free_look,
+            free_look: moment.free_look.is_some_and(|about| about.held) && facing.is_none(),
+            steer: moment.free_look.filter(|about| about.held).map(|about| about.yaw),
         };
         self.animator.step(dt, &drive);
-        self.sway.step(dt, Vec2::new(moment.look_yaw, moment.pitch), velocity, moment.on_ground);
+        // **The arms are the body's, and a free look is the head's alone**
+        // ("руки двигаются с камерой, а не остаются на месте"): held along
+        // the body's own look, they stay where they were while the head
+        // turns -- and the sway is stepped by that look too, or the arms
+        // would trail a turn of the head as if the body had made it. Where
+        // the body faces the horse's way or the bed's it is no free look's
+        // to say, as for the body (`fixed_facing`).
+        self.arms_look = moment.free_look.filter(|_| facing.is_none()).map(|about| (about.yaw, about.pitch));
+        let (arms_yaw, arms_pitch) = self.arms_look.unwrap_or((moment.look_yaw, moment.pitch));
+        self.sway.step(dt, Vec2::new(arms_yaw, arms_pitch), velocity, moment.on_ground);
         self.rig = self.animator.shown(dt);
         let down = ((-moment.pitch - 0.5) / 0.9).clamp(0.0, 1.0);
         self.down = down * down * (3.0 - 2.0 * down);
@@ -1186,7 +1218,7 @@ impl OwnBody {
         // the room there is for it**: a wall that comes up behind is obeyed
         // in the frame it does, a look swept down slides the body.
         let rig = self.seen_by_the_eye();
-        let table = if own.posture == Posture::Standing && !drive.crouch { wanted_setback(moment.pitch) } else { 0.0 };
+        let table = if own.posture == Posture::Standing && !drive.crouch { SETBACK } else { 0.0 };
         // **...and never less than keeps the eye in front of the chest's
         // front** (`CHEST_FRONT_CLEAR`), obeyed at once rather than eased:
         // over it, no cut through the eye hides the top of the chest.
@@ -1578,10 +1610,12 @@ impl OwnBody {
         if !model::drawn_in_first_person(model::TORSO, pose.posture) {
             return;
         }
+        let body_pose = *pose;
         let eye = to_world.transform_point3(Vec3::ZERO);
         // The view model's space, levelled: the look's yaw and none of its
         // pitch, so the fists are placed the same whatever the look.
-        let ahead = Vec3::new(self.look_yaw.cos(), 0.0, self.look_yaw.sin());
+        let (yaw, _) = self.arms_look.unwrap_or((self.look_yaw, self.pitch));
+        let ahead = Vec3::new(yaw.cos(), 0.0, yaw.sin());
         let level = Mat3::from_cols(ahead.cross(Vec3::Y), Vec3::Y, -ahead);
         let at = |v: Vec3| eye + level * v;
         // The figure the arms are drawn from: on its feet facing the look,
@@ -1589,7 +1623,7 @@ impl OwnBody {
         // sits -- the view model is the same on a stool and on a horse.
         let mut pose = Pose {
             posture: Posture::Standing,
-            yaw: self.look_yaw,
+            yaw,
             outfit: primitive_shared::protocol::Outfit { holding: held.unwrap_or(primitive_shared::types::BLOCK_AIR), ..pose.outfit },
             ..*pose
         };
@@ -1602,14 +1636,60 @@ impl OwnBody {
         // (`player_model::first_person_arm_figure`). A fist carried off its
         // rest turns the arm after it from the shoulder.
         let feet = eye - Vec3::Y * primitive_shared::geometry::EYE_HEIGHT;
-        let shoulders = model::first_person_shoulders(&pose, &rig, feet, eye, self.look_yaw);
+        let shoulders = model::first_person_shoulders(&pose, &rig, feet, eye, yaw);
         let sides = [Side::Right, Side::Left];
+        let into_eye = self.view_model_to_world(to_world, fov_y, level, eye);
+        // **A head turned off the arms finds them on the body's shoulders.**
+        // The view model's shoulder is stood off the frame's bottom corner
+        // (`view_shoulder`), a block below the eye and most of one out to
+        // the side -- which is nowhere on the body, and seen from a head
+        // turned past thirty degrees the arm ended there in mid-air, its
+        // end square across the frame. So as the look leaves the arms'
+        // (`arms_look`), each arm's shoulder goes over to the shoulder of
+        // the body the eye sees (`player_model::first_person_body_shoulders`)
+        // and the arm reaches from it to the fist, drawn out to it
+        // (`player_model::reach_arm_to`): the fist and what it holds stay
+        // where they were, and the arm comes out of the chest beside the
+        // eye, as an arm does. Eased over the first `ARMS_ONTO_THE_BODY` of
+        // the turn, so pressing the key moves nothing.
+        let onto_body = self.arms_look.and_then(|_| {
+            let arms_ahead = into_eye.transform_vector3(ahead).normalize_or_zero();
+            let camera_ahead = to_world.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
+            let turned = arms_ahead.dot(camera_ahead).clamp(-1.0, 1.0).acos();
+            let t = ((turned - ARMS_ONTO_THE_BODY.0) / (ARMS_ONTO_THE_BODY.1 - ARMS_ONTO_THE_BODY.0)).clamp(0.0, 1.0);
+            let t = t * t * (3.0 - 2.0 * t);
+            (t > 0.0).then(|| {
+                let origin = origin.as_dvec3();
+                let worn = model::first_person_body_shoulders(
+                    &body_pose,
+                    &self.seen_by_the_eye(),
+                    (self.drawn_feet() - origin).as_vec3(),
+                    (self.eye - self.setback_offset() - origin).as_vec3(),
+                    self.look_yaw,
+                    self.pitch,
+                );
+                let from_world = into_eye.inverse();
+                (t, worn.map(|at| from_world.transform_point3(at)))
+            })
+        });
         let arm = |side: usize, rest: Vec3, from: Vec3, wanted: Vec3| {
-            let shoulder = at(view_shoulder(sides[side], rest, from));
+            let mut shoulder = at(view_shoulder(sides[side], rest, from));
+            if let Some((t, worn)) = onto_body {
+                shoulder = shoulder.lerp(worn[side], t);
+            }
             let shift = shoulder - shoulders[side];
             let mut fists = [None, None];
             fists[side] = Some(at(wanted));
-            model::first_person_arm_figure(&pose, &rig, feet + shift, eye + shift, self.look_yaw, 0.0, fists)
+            let mut figure = model::first_person_arm_figure(&pose, &rig, feet + shift, eye + shift, yaw, 0.0, fists);
+            if let (Some(figure), Some(_)) = (figure.as_mut(), onto_body) {
+                // ...no thicker than the body's own arm: the widening
+                // (`view_model_to_world`) is for a view model seen from
+                // behind it, and an arm a block from its fist widened
+                // across was a log.
+                let section = widen(fov_y).powf(-onto_body.map_or(0.0, |(t, _)| t));
+                model::reach_arm_to(figure, sides[side], at(wanted), section);
+            }
+            figure
         };
         let (first_arm, first_held, first_item) = (out.arms.0.len(), out.held.0.len(), out.items.0.len());
         let mut arms: [Option<model::Figure>; 2] = [None, None];
@@ -1714,23 +1794,42 @@ impl OwnBody {
         for vertex in &mut out.arms.0[first_arm..] {
             vertex.light = word | (vertex.light & crate::net::remote_players::SKIN_BITS);
         }
-        // **Into the eye's frame**: out of the levelled space, carried by the
-        // body's movement, widened to the hand's own field, and through the
-        // look as it is -- its pitch, and the shake with it. A look down
-        // takes the arms down with it, in the bottom of the frame, over the
-        // body and the boots.
-        let widen = (fov_y * 0.5).tan() / (crate::engine::renderer::HAND_FOV_Y * 0.5).tan();
-        let into_eye = to_world
-            * Mat4::from_scale(Vec3::new(widen, widen, 1.0))
-            * self.sway.carried()
-            * Mat4::from_mat3(level.transpose())
-            * Mat4::from_translation(-eye);
+        // Into the eye's frame (`view_model_to_world`), worked out before
+        // the arms were stood.
         into_view_model(
             into_eye,
             &mut out.arms.0[first_arm..],
             &mut out.held.0[first_held..],
             &mut out.items.0[first_item..],
         );
+    }
+
+    /// **The view model's levelled space (`level`, about `eye`) into the
+    /// eye's frame**: carried by the
+    /// body's movement, widened to the hand's own field, and through the
+    /// look as it is -- its pitch, and the shake with it. A look down
+    /// takes the arms down with it, in the bottom of the frame, over the
+    /// body and the boots.
+    ///
+    /// **...or, in a free look, through the body's look**: out of the
+    /// levelled space into the view the body has (`arms_look`), and from
+    /// that into the camera's -- the camera's own turn taken off as
+    /// `to_world` puts it on, so the arms stand in the world where the
+    /// body holds them and a head turned past them sees them from the
+    /// side, then not at all. The widening is the body's view's, before
+    /// the turn: an arm widened in the camera's frame would be a picture
+    /// through a seventy-degree lens slid across the frame faster than
+    /// the world behind it, and the arms would have come off the body
+    /// under the head's turn.
+    fn view_model_to_world(&self, to_world: Mat4, fov_y: f32, level: Mat3, eye: Vec3) -> Mat4 {
+        let widen = widen(fov_y);
+        let turn = self.arms_look.map_or(Mat4::IDENTITY, |(yaw, pitch)| {
+            let camera = Mat3::from_mat4(to_world);
+            let look = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
+            let body = Mat3::from_mat4(Mat4::look_to_rh(Vec3::ZERO, look, Vec3::Y).inverse());
+            Mat4::from_mat3(camera.transpose() * body)
+        });
+        to_world * turn * Mat4::from_scale(Vec3::new(widen, widen, 1.0)) * self.sway.carried() * Mat4::from_mat3(level.transpose()) * Mat4::from_translation(-eye)
     }
 
     /// **The body the sun sees**: the whole figure, head and arms and pack,
