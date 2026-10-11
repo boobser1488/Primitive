@@ -372,3 +372,51 @@ fn progress_outside_zero_to_one_does_not_overflow_the_bar() {
     let full = overlay_vertices(Some(1.0), 1.78, 0.0);
     assert_eq!(clamped.len(), full.len());
 }
+
+/// The Adreno 710 case, where the bug was: a pass drawing at one
+/// multisampled count must never resolve into an image made under
+/// another. Walks the row the way a player steps it -- through every
+/// pair of counts, both directions -- doing what `set_msaa` and
+/// `acquire` do with the answers, and checks the frame after each step.
+#[test]
+fn an_image_resolved_into_at_one_sample_count_is_made_again_before_another_count_resolves_into_it() {
+    for has_scene_target in [true, false] {
+        let mut made = ResolvedUnder { scene: 1, swapchain: 1 };
+        for count in [2, 4, 2, 8, 4, 1, 4, 4, 8, 2] {
+            // `set_msaa`.
+            if made.scene_is_stale(count) {
+                made.scene = count;
+            }
+            // The next `acquire`.
+            if made.swapchain_is_stale(count, has_scene_target) {
+                made.swapchain = count;
+            }
+            if has_scene_target {
+                assert_eq!(made.scene, count, "the scene target took {count}x resolves while made under another count");
+            } else {
+                assert_eq!(made.swapchain, count, "the swapchain took {count}x resolves while made under another count");
+            }
+        }
+    }
+    // The two steps the phone tore on, named, so a change that keeps the
+    // walk green by some other route still has to answer for them.
+    let at = |count| ResolvedUnder { scene: count, swapchain: count };
+    assert!(at(2).scene_is_stale(4) && at(4).scene_is_stale(2));
+    assert!(at(2).swapchain_is_stale(4, false) && at(4).swapchain_is_stale(2, false));
+}
+
+/// What the rule does not cost: a row applied without a change rebuilds
+/// nothing, and with a scene target the window's swapchain -- which then
+/// only ever takes the blit -- is left alone, since configuring it again
+/// blinks the window.
+#[test]
+fn a_sample_count_that_did_not_change_rebuilds_nothing_and_a_blit_only_swapchain_is_never_rebuilt() {
+    for count in [1, 2, 4, 8] {
+        let made = ResolvedUnder { scene: count, swapchain: count };
+        assert!(!made.scene_is_stale(count));
+        assert!(!made.swapchain_is_stale(count, false));
+        for other in [1, 2, 4, 8] {
+            assert!(!made.swapchain_is_stale(other, true));
+        }
+    }
+}
