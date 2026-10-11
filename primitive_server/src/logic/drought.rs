@@ -187,15 +187,20 @@ fn top(world: &dyn BlockWorld, x: i32, near_y: i32, z: i32) -> Option<(i32, Bloc
     None
 }
 
-/// The same turf, of the other colour: the lip and its bite kept, the
-/// mown bit dropped (a yellowed meadow is yellow stubble or yellow grass
-/// alike, and dry turf has no stubble).
+/// The same turf, of the other colour: the lip and its bite kept, and the
+/// mown bit with them.
+///
+/// It used to drop the bit, on the ground that dry turf had no stubble. It
+/// has now (`garden::carries_blades`), and dropping it was the steppe's bug
+/// by another road: a strip mown in the green, yellowed by a dry week, stood
+/// in straw blades again the moment it turned -- grass back without its own
+/// clock having grown it. Stubble yellows as stubble, and greens the same.
 fn recoloured(turf: BlockId, to: BlockId) -> BlockId {
-    let turf = if primitive_shared::garden::is_mown(turf) { primitive_shared::garden::regrown(turf) } else { turf };
+    let stubble = if primitive_shared::garden::is_mown(turf) { primitive_shared::garden::MOWN } else { 0 };
     if primitive_shared::dig::is_dug(turf) {
         (turf & !KIND_MASK) | to
     } else {
-        to
+        to | stubble
     }
 }
 

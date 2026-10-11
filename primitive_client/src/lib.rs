@@ -7227,7 +7227,7 @@ fn burst_for(
     // draws no blades, a picture a shade off the one it replaced.
     if let Some(was) = chunks.block_at(change.global_x, change.global_y, change.global_z) {
         if primitive_shared::garden::mown(was) == Some(change.block_id) {
-            particles.grass_cut((change.global_x, change.global_y, change.global_z), primitive_shared::dig::left(was));
+            particles.grass_cut((change.global_x, change.global_y, change.global_z), primitive_shared::dig::left(was), was);
             return;
         }
     }

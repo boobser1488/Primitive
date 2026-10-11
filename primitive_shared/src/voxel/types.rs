@@ -10242,7 +10242,11 @@ pub fn is_known_block(id: BlockId) -> bool {
     // turf may carry the mown bit and nothing else (a lip was asked above,
     // with the bite); a pot any of its eight fertilities; a transplantable
     // plant its seven stages out of the ground or none.
-    if kind == BLOCK_GRASS {
+    //
+    // The dry turf the same (`garden::carries_blades`): it is mown like the
+    // green, and is solid, so nothing else would wave its bit through. The
+    // sandy soils are loose and carry a variant already.
+    if kind == BLOCK_GRASS || kind == BLOCK_DRY_TURF {
         return id & VARIANT_MASK & !crate::garden::MOWN == 0;
     }
     if kind == BLOCK_PLANTER {

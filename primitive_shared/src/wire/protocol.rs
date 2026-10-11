@@ -675,7 +675,13 @@ pub type PlayerId = u64;
 /// (`types::BLOCK_BURNING_LEAVES`, `BLOCK_BURNING_GRASS`). A 68 client sent
 /// a burning wood would draw two rows it has no definition for, as nothing
 /// where a forest fire is.
-pub const PROTOCOL_VERSION: u32 = 69;
+///
+/// **70: the dry grounds mown** -- dry turf and the sandy soils carry
+/// `garden::MOWN` (`garden::carries_blades`), and a sandy soil bitten from
+/// the top reads code 6 as that top mown. A 69 client sent a mown dry turf
+/// refuses it as an invented id, and one sent a mown top of sandy soil reads
+/// a bite from no side -- and both draw the straw blades back over it.
+pub const PROTOCOL_VERSION: u32 = 70;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

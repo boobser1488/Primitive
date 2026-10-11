@@ -34,6 +34,50 @@ fn mowing_turf_takes_the_blades_and_keeps_the_turf() {
     }
 }
 
+/// «трава не имеет коллизии, сломал что то или поставил трава появилась
+/// вновь» -- the savanna and the desert. Their straw blades are drawn on dry
+/// turf and on the sandy soils, and only the green turf could be mown, so a
+/// break on them mowed nothing and the next remesh grew the blades back.
+#[test]
+fn the_dry_grounds_are_mown_as_the_meadow_is_and_stay_mown_as_they_are_dug() {
+    use crate::dig::{bite, next_bite, Side, SLICES};
+    use crate::types::{is_known_block, BLOCK_DRY_TURF, BLOCK_LATERITE, BLOCK_SAND, BLOCK_SANDY_SOIL, BLOCK_SOLONCHAK};
+    for ground in [BLOCK_DRY_TURF, BLOCK_SANDY_SOIL, BLOCK_LATERITE, BLOCK_SOLONCHAK] {
+        let cut = mown(ground).unwrap_or_else(|| panic!("{ground}: could not be mown"));
+        assert!(is_mown(cut) && !is_mown(ground), "{ground}: the mown bit is not read back");
+        assert_eq!(block_kind(cut), ground, "{ground}: mowing changed what the ground is");
+        assert_eq!(regrown(cut), ground);
+        assert!(is_known_block(cut), "{ground}: mown, it is an id the anti-cheat refuses");
+        // A swing from above is the mow, as on the meadow...
+        assert_eq!(next_bite(ground, Side::PosY), Some(cut), "{ground}: the first swing from above did not mow");
+        // ...and from a side the dig it always was, with no blades to spare.
+        for from in [Side::PosX, Side::NegX, Side::NegY, Side::PosZ, Side::NegZ] {
+            let bitten = next_bite(ground, from).expect("a side swing took nothing");
+            assert_eq!(bite(bitten), Some((from, 1)), "{ground}: bitten from {from:?}, the face was misread");
+            assert!(!is_mown(bitten), "{ground}: bitten from {from:?}, it reads as mown");
+            assert!(mown(bitten).is_none(), "{ground}: bitten from {from:?}, it reads as mowable");
+        }
+        // Dug down from above after the mow: stubble all the way, never the
+        // blades back, and the bite still the top's.
+        let mut at = next_bite(cut, Side::PosY).expect("a mown ground took no quarter");
+        for gone in 1..SLICES {
+            assert!(is_mown(at), "{ground}: {gone} quarters down, the blades grew back");
+            assert_eq!(bite(at), Some((Side::PosY, gone)), "{ground}: the mown top's bite was misread");
+            assert!(is_known_block(at), "{ground}: a mown top {gone} down is refused");
+            assert_eq!(bite(regrown(at)), Some((Side::PosY, gone)), "{ground}: growing back changed the dig");
+            match next_bite(at, Side::PosY) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        // A top bitten before any mow is mown too, and keeps its height.
+        let lowered = regrown(next_bite(cut, Side::PosY).unwrap());
+        let lower_cut = mown(lowered).expect("a ground bitten from the top could not be mown");
+        assert_eq!(crate::dig::left(lower_cut), crate::dig::left(lowered));
+    }
+    assert_eq!(mown(BLOCK_SAND), None, "bare sand grows no blades and has nothing to mow");
+}
+
 #[test]
 fn a_drowned_meadow_is_bare_earth_and_a_drowned_lip_keeps_its_roots_mown() {
     use crate::types::BLOCK_DRY_TURF;
