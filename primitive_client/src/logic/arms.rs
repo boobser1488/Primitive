@@ -15,7 +15,8 @@
 //!   leaves the string when it is let go, **flown here** by the same
 //!   `archery::Flight` the server flies: the one this player loosed is in
 //!   the air on the frame the fingers open, not a round trip later
-//!   (`flights`), and the server's copy is not drawn while ours is;
+//!   (`flights`), and the server's copy of that one shot is not drawn
+//!   while ours is (`entities::Entities::set_own_arrows`);
 //! * **a blow taken** (`ServerMessage::Struck`) dazes the head, knocks the
 //!   shield arm down, shoves the body and jolts the view at once -- the
 //!   limp's argument: a correction twenty times a second is a player being
@@ -59,6 +60,9 @@ pub struct Predicted {
     /// drawn bow in the hand was (`hand::loosed_from`), turned into the
     /// world. See [`Predicted::drawn_at`].
     pub from: glam::DVec3,
+    /// Which shot this is, counted from one this session: what the server's
+    /// copy of it is paired with (`entities::Entities::set_own_arrows`).
+    pub shot: u32,
 }
 
 /// How long a loosed arrow takes to leave the bow's place on the screen
@@ -142,6 +146,8 @@ pub struct Arms {
     was_down: bool,
     /// Own arrows in the air, ahead of the server.
     pub flights: Vec<Predicted>,
+    /// Shots loosed so far, for `Predicted::shot`.
+    shots: u32,
     /// The last blow on this body, for the view: where, whether the shield
     /// took it, and seconds since.
     pub jolt: Option<(Part, bool, f32)>,
@@ -353,7 +359,8 @@ impl Arms {
             let up = right.cross(forward);
             let v = drawn_from;
             let from = (right * v.x + up * v.y - forward * v.z).as_dvec3();
-            self.flights.push(Predicted { flight, block: arrow, landed: None, from });
+            self.shots += 1;
+            self.flights.push(Predicted { flight, block: arrow, landed: None, from, shot: self.shots });
         }
     }
 
@@ -378,12 +385,6 @@ impl Arms {
             }
         }
         self.flights.retain(|p| p.landed.is_none_or(|age| age < LANDED_SHOWN));
-    }
-
-    /// Whether any arrow of ours is still in the air, predicted -- while one
-    /// is, the server's copies of this player's flying arrows are not drawn.
-    pub fn has_flights(&self) -> bool {
-        self.flights.iter().any(|p| p.landed.is_none())
     }
 
     /// Everything back to rest: a respawn, a new world.

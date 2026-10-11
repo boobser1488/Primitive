@@ -1094,6 +1094,9 @@ impl Scenario {
                 self.step_line();
             }
         }
+        // This player's arrows handed to the entity list, as `run` hands
+        // them after the arms: what `arrows_seen` counts is what is drawn.
+        self.sim.set_own_arrows(&self.arms, self.welcome.your_id);
         // The body under the eye, once the eye is where this frame put it.
         self.own_body.step(
             FRAME,

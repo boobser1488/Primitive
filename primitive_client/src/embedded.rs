@@ -217,6 +217,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("tools/bronze_pickaxe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/bronze_pickaxe.png"))),
     ("tools/iron_knife.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/iron_knife.png"))),
     ("tools/knife_blades.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/knife_blades.png"))),
+    ("arms/bow_stave.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bow_stave.png"))),
     ("tools/iron_axe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/iron_axe.png"))),
     ("tools/iron_pickaxe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/iron_pickaxe.png"))),
     ("tools/copper_axe_head.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/copper_axe_head.png"))),

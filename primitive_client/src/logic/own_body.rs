@@ -445,6 +445,11 @@ const BOW_DRAW: f32 = 0.65;
 /// the look (`BOW_GRIP`).
 const BOW_NOCK: Vec3 = Vec3::new(BOW_GRIP.x + ARROW_SIDE, BOW_GRIP.y + ARROW_REST, BOW_GRIP.z + BOW_DRAW);
 const BOW_HEIGHT: f32 = 0.66;
+/// How far a shot throws the bow fist forward, in blocks, and how far over
+/// it rolls the stave's top (a share of the belly added to its upright):
+/// the spring arriving in the hand (`hand::Hand::bow_kick`).
+const BOW_JUMP: f32 = 0.06;
+const BOW_ROLL: f32 = 0.35;
 /// How far the stave's top leans to the left of upright, in radians: "лук
 /// наклонён непонятно куда" -- it is a bow stood nearly upright in a left
 /// fist, as it is held. It was 0.32, and with the arm from below that read
@@ -1530,12 +1535,18 @@ impl OwnBody {
             // as the bow does.
             let bow = motion.bow.unwrap_or_default();
             let raised = bow.raised;
-            let grip_at = BOW_CARRIED.lerp(BOW_GRIP, raised);
+            // ...shaking under a full draw held too long, and jumping
+            // forward out of a shot (`Hand::bow_shiver`, `Hand::bow_kick`):
+            // the bow's weight, which a fist nailed to its place had none of.
+            let grip_at = BOW_CARRIED.lerp(BOW_GRIP, raised) + bow.shiver + Vec3::new(0.0, -0.3, -1.0) * (BOW_JUMP * bow.kick);
             let left = if motion.shield { None } else { arm(1, grip_at, BOW_CARRIED_FROM.lerp(BOW_ARM_FROM, raised), grip_at) };
             if let Some(left) = left {
                 let fist = model::fist_of(&left, sides[1]);
                 let grip = fist + level * Vec3::new(0.0, STAVE_LIFT * raised, 0.0);
                 let (belly, up, full_draw) = eye_bow_axes(level, grip, at(BOW_NOCK), raised);
+                // The top limb thrown forward past the fist as it jumps, the
+                // way a stave let go rolls over the bow hand.
+                let up = (up + belly * (BOW_ROLL * bow.kick)).normalize_or(up);
                 let rest = fist + level * Vec3::new(ARROW_SIDE, ARROW_REST, 0.0);
                 let nock = model::append_bow_at_the_eye(
                     block,

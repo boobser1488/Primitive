@@ -393,3 +393,64 @@ fn a_poisoned_arrow_makes_a_player_ill_and_what_falls_out_has_a_dose_fewer() {
     );
     no_corrections(&archer);
 }
+
+/// The arrows a client draws this frame: in the air, and all of them.
+fn arrows_drawn(s: &Scenario) -> (usize, usize) {
+    let seen = s.sim.arrows_seen();
+    (seen.iter().filter(|a| !a.stuck).count(), seen.len())
+}
+
+/// **"Из лука летит 2 стрелы"**: one shot is one arrow -- in the archer's
+/// pack, in the server's world, on the archer's screen from the string to
+/// the ground, and on a second player's screen watching it. The archer's
+/// own is flown ahead of the server (`logic::arms`) and the server's copy
+/// is the same arrow; drawing both, for any frame of the flight or of the
+/// landing, is the second arrow the owner saw.
+#[test]
+fn one_shot_is_one_arrow_in_the_pack_on_the_server_and_on_both_screens() {
+    let mut archer = Scenario::new();
+    let mut watcher = archer.join("watcher");
+    an_archer(&mut archer, arms::BLOCK_FLINT_ARROW, 5);
+    let (x0, z) = FIELD;
+    watcher.stand_at(feet_on(x0, z + 4));
+    watcher.face(0.0);
+    archer.face(0.0);
+    archer.camera.pitch = 0.12;
+    archer.until_both(&mut watcher, 0.3, |_, _| false);
+    let before = archer.inventory.count(arms::BLOCK_FLINT_ARROW);
+
+    archer.press_use(true);
+    archer.until_both(&mut watcher, 1.1, |_, _| false);
+    archer.press_use(false);
+    // Frame by frame from the fingers opening until well after it is in the
+    // ground: the most arrows each screen drew at once, and whether the bow
+    // carried one while its own was still in the air.
+    let (mut most_flying, mut most_drawn, mut watcher_most, mut flew) = (0, 0, 0, 0);
+    let mut on_the_string_in_flight = false;
+    for frame in 0..(4.0 / FRAME) as usize {
+        archer.until_both(&mut watcher, FRAME, |_, _| false);
+        let (flying, drawn) = arrows_drawn(&archer);
+        let (_, watched) = arrows_drawn(&watcher);
+        if flying > 0 {
+            flew += 1;
+            let bow = archer.hand.body_motion(Some(arms::BLOCK_BOW)).bow;
+            on_the_string_in_flight |= bow.is_some_and(|b| b.arrow.is_some());
+        }
+        if flying > 1 || drawn > 1 || watched > 1 {
+            println!("frame {frame}: archer drew {flying} flying of {drawn}, watcher {watched}; server {:?}", archer.server().arrows());
+        }
+        most_flying = most_flying.max(flying);
+        most_drawn = most_drawn.max(drawn);
+        watcher_most = watcher_most.max(watched);
+    }
+    let taken = before - archer.inventory.count(arms::BLOCK_FLINT_ARROW);
+    assert!(flew > 10, "the archer saw the arrow in the air for {flew} frames");
+    assert_eq!(archer.server().arrows().len(), 1, "one shot put {} arrows in the server's world", archer.server().arrows().len());
+    assert_eq!(taken, 1, "one shot took {taken} arrows from the pack");
+    assert_eq!(most_flying, 1, "the archer saw {most_flying} arrows in the air from one shot");
+    assert_eq!(most_drawn, 1, "the archer saw {most_drawn} arrows at once from one shot, flying or stuck");
+    assert_eq!(watcher_most, 1, "the watcher saw {watcher_most} arrows at once from one shot");
+    assert!(!on_the_string_in_flight, "the bow showed an arrow on its string while the one it loosed was still flying");
+    no_corrections(&archer);
+    no_corrections(&watcher);
+}

@@ -748,13 +748,14 @@ pub struct Entities {
     ridden: Option<(EntityId, DVec3, f32)>,
     /// Animals just struck, for their flinch: where, and when. See `flinch`.
     flinches: HashMap<EntityId, (primitive_shared::injury::Part, Instant)>,
-    /// This player's own arrows in the air, flown here ahead of the server
-    /// (`logic::arms`): drawn instead of the server's copies of them while
-    /// they fly. See `set_own_arrows`.
-    own_arrows: Vec<(DVec3, Vec3, BlockId)>,
-    /// Whose flying arrows the server's snapshots are not to be drawn for,
-    /// while that player's own are in the air: this client's.
-    own_shooter: Option<primitive_shared::protocol::PlayerId>,
+    /// This player's own arrows, flown here ahead of the server
+    /// (`logic::arms`), as they are drawn this frame: which shot, where,
+    /// which way, what, and whether it has come down. See `set_own_arrows`.
+    own_arrows: Vec<(u32, DVec3, Vec3, BlockId, bool)>,
+    /// **Which of the server's arrows is which of this player's shots**:
+    /// shot (`arms::Predicted::shot`) to the entity that is its copy. The
+    /// copy is not drawn while its shot is. See `set_own_arrows`.
+    copies: HashMap<u32, EntityId>,
     /// Arrows already heard going past, so each whistles once.
     whistled: std::collections::HashSet<EntityId>,
     /// The horse this client rides, ahead of the server (`horseback`).
@@ -770,6 +771,19 @@ pub struct Entities {
     pub falls: crate::logic::tree_fall::TreeFalls,
 }
 
+/// An arrow as this client draws it (`Entities::arrows_seen`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeenArrow {
+    pub at: DVec3,
+    pub velocity: Vec3,
+    pub block: BlockId,
+    /// Come down: in something, by the server's word, or this player's own
+    /// landed where this side's world stopped it.
+    pub stuck: bool,
+    /// This player's own, flown here ahead of the server.
+    pub own: bool,
+}
+
 impl Entities {
     /// An animal was struck (`ServerMessage::Flinch`): it jerks from where.
     pub fn flinch(&mut self, id: EntityId, part: primitive_shared::injury::Part) {
@@ -777,15 +791,93 @@ impl Entities {
     }
 
     /// This player's own arrows, flown ahead of the server, for this frame's
-    /// drawing -- and who they belong to, so the server's copies of them are
-    /// not drawn beside them while they fly.
+    /// drawing -- each paired with the server's copy of it, so that one shot
+    /// is one arrow on the screen from the string to the ground.
+    ///
+    /// **Paired shot by shot, not hidden by who shot them.** The server's
+    /// copies of this player's arrows were hidden while any arrow of ours
+    /// was still *flying*. Ours comes down first -- it left a round trip
+    /// earlier, and the server's is drawn a snapshot behind on top of that
+    /// -- so for the last few tenths of a second of every shot the copy
+    /// came into view still in the air, flew in behind the one already in
+    /// the ground and stuck beside it: "из лука летит 2 стрелы". Hiding
+    /// every arrow of ours while one of ours was anywhere would have hidden
+    /// the arrows from the last shot still standing in a tree.
+    ///
+    /// So each new flying arrow of ours the server sends is taken, oldest
+    /// first, as the copy of the oldest shot that has none; the copy is not
+    /// drawn while its shot is; and the moment the server says the copy is
+    /// *in something*, the shot gives way to it -- the server's is where
+    /// the arrow really is, in the deer the shot flew through or the wall
+    /// it reached a frame sooner. Exactly one of the two is drawn at every
+    /// frame. A copy whose shot is gone (landed and shown its second) is
+    /// drawn as any arrow is.
     pub fn set_own_arrows(&mut self, arms: &crate::logic::arms::Arms, me: primitive_shared::protocol::PlayerId) {
+        self.copies.retain(|shot, _| arms.flights.iter().any(|p| p.shot == *shot));
+        let mut free: Vec<EntityId> = self
+            .entities
+            .iter()
+            .filter(|(id, e)| {
+                matches!(e.kind, EntityKind::Arrow { stuck: false, shooter, .. } if shooter == me)
+                    && !self.copies.values().any(|claimed| claimed == *id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        free.sort_unstable();
+        let mut free = free.into_iter();
+        for predicted in &arms.flights {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.copies.entry(predicted.shot) {
+                match free.next() {
+                    Some(id) => {
+                        slot.insert(id);
+                    }
+                    None => break,
+                }
+            }
+        }
         self.own_arrows.clear();
         for predicted in &arms.flights {
             let v = predicted.flight.velocity;
-            self.own_arrows.push((predicted.drawn_at(), Vec3::new(v.0, v.1, v.2), predicted.block));
+            self.own_arrows.push((predicted.shot, predicted.drawn_at(), Vec3::new(v.0, v.1, v.2), predicted.block, predicted.landed.is_some()));
         }
-        self.own_shooter = arms.has_flights().then_some(me);
+    }
+
+    /// Whether the server's copy of `shot` is in something: the shot gives
+    /// way to it (`set_own_arrows`). Asked when drawing, not when pairing, so
+    /// a snapshot that lands between the two cannot show both for a frame.
+    fn copy_landed(&self, shot: u32) -> bool {
+        self.copies
+            .get(&shot)
+            .and_then(|id| self.entities.get(id))
+            .is_some_and(|copy| matches!(copy.kind, EntityKind::Arrow { stuck: true, .. }))
+    }
+
+    /// **Every arrow this client draws**, its own and the server's: where,
+    /// which way it points, and what it is. An arrow is drawn pointing the
+    /// way it flies -- or flew, stuck in something -- the picture given
+    /// thickness, laid along its velocity with the point at its position.
+    ///
+    /// One list, read by `build_meshes_as` and by the scenarios that count
+    /// what a player sees: a count taken anywhere else is a count of an
+    /// arrow nobody draws.
+    pub fn arrows_seen(&self) -> Vec<SeenArrow> {
+        let now = self.now.unwrap_or_else(Instant::now);
+        let mut seen: Vec<SeenArrow> = self
+            .own_arrows
+            .iter()
+            .filter(|own| !self.copy_landed(own.0))
+            .map(|&(_, at, velocity, block, stuck)| SeenArrow { at, velocity, block, stuck, own: true })
+            .collect();
+        for (id, entity) in &self.entities {
+            if let EntityKind::Arrow { block, velocity, stuck, .. } = entity.kind {
+                // A copy of a shot still drawn from its own flight.
+                if !stuck && self.copies.values().any(|copy| copy == id) {
+                    continue;
+                }
+                seen.push(SeenArrow { at: entity.drawn(now), velocity: Vec3::from_array(velocity), block, stuck, own: false });
+            }
+        }
+        seen
     }
 
     /// The arrows in the air near `ear` that have not whistled yet: one sound
@@ -1769,10 +1861,10 @@ impl Entities {
         // dropped barrels does not allocate per barrel per frame.
         let mut model: (Vec<Vertex>, Vec<u32>) = (Vec::new(), Vec::new());
 
-        // This player's own arrows, from their own flight (`set_own_arrows`).
-        for &(at, velocity, block) in &self.own_arrows {
-            if let Some(arrow) = models.and_then(|m| m.item_model(block)) {
-                append_arrow(arrow, at, velocity, origin, layers, light, block, item_vertices, item_indices);
+        // Every arrow, from the one list a test can count (`arrows_seen`).
+        for seen in self.arrows_seen() {
+            if let Some(arrow) = models.and_then(|m| m.item_model(seen.block)) {
+                append_arrow(arrow, seen.at, seen.velocity, origin, layers, light, seen.block, item_vertices, item_indices);
             }
         }
 
@@ -2047,21 +2139,8 @@ impl Entities {
                         indices,
                     );
                 }
-                // **An arrow, pointing the way it flies** -- or flew, stuck
-                // in something: the picture given thickness, laid along its
-                // velocity with the point at the entity's position. This
-                // player's own flying arrows are drawn from their own flight
-                // below instead, while it lasts.
-                EntityKind::Arrow { block, velocity, stuck, shooter } => {
-                    if !stuck && Some(shooter) == self.own_shooter {
-                        continue;
-                    }
-                    if let Some(model) = models.and_then(|m| m.item_model(block)) {
-                        let at = entity.drawn(now);
-                        let v = Vec3::from_array(velocity);
-                        append_arrow(model, at, v, origin, layers, light, block, item_vertices, item_indices);
-                    }
-                }
+                // An arrow: drawn above, from `arrows_seen`.
+                EntityKind::Arrow { .. } => {}
                 EntityKind::Item { block, .. } => {
                     // The server's position is the item's *centre*, so
                     // the cube is built back from it. Plus a slow bob
