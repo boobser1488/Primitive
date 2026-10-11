@@ -798,12 +798,34 @@ impl Scenario {
 
     // ---- looking ----
 
-    /// Turns the head to look at a point.
+    /// The head's bow over the body it looks down at, as the game's frame
+    /// bows it (`own_body::bowed_head`): on the feet, out of the water, with
+    /// the body drawn -- and never astride or downed.
+    fn bow(&self) -> DVec3 {
+        let standing = self.horseback.is_none() && self.body.downed.is_none() && !self.player.swimming;
+        if standing && crate::logic::own_body::wanted(self.settings.first_person_body) {
+            crate::logic::own_body::bowed_head(self.camera.yaw, self.camera.pitch)
+        } else {
+            DVec3::ZERO
+        }
+    }
+
+    /// Where the camera is for the look it has: the eye, bowed. What the
+    /// ray is cast from, as in the game.
+    fn placed_eye(&self) -> DVec3 {
+        self.player.eye_position() + self.bow()
+    }
+
+    /// Turns the head to look at a point -- from where the bowed head
+    /// (`placed_eye`) has the eye, which depends on the look: a few rounds
+    /// of aiming and bowing settle it, as a person's eye settles on a thing.
     pub fn look_at(&mut self, point: DVec3) {
-        let dir = (point - self.player.eye_position()).as_vec3().normalize();
-        self.camera.yaw = dir.z.atan2(dir.x);
-        self.camera.pitch = dir.y.asin();
-        self.camera.position = self.player.eye_position();
+        for _ in 0..4 {
+            let dir = (point - self.placed_eye()).as_vec3().normalize();
+            self.camera.yaw = dir.z.atan2(dir.x);
+            self.camera.pitch = dir.y.asin();
+        }
+        self.camera.position = self.placed_eye();
     }
 
     /// Turns to look at the middle of a face of a cell: `face` is the
@@ -1106,7 +1128,7 @@ impl Scenario {
             FRAME,
             &crate::logic::own_body::Moment {
                 feet: self.player.position,
-                eye: self.camera.position,
+                eye: self.camera.position - self.bow(),
                 look_yaw: self.camera.yaw,
                 pitch: self.camera.pitch,
                 on_ground: self.player.grounded,
@@ -1248,7 +1270,7 @@ impl Scenario {
             && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump));
         let jump_held = !frozen && self.input.action_down(&self.settings.keybinds, Action::Jump);
         self.player.update(&self.chunks, &[], wish, self.camera.forward(), jump_pressed, jump_held, sprinting, FRAME);
-        self.camera.position = self.player.eye_position();
+        self.camera.position = self.placed_eye();
         if let Some(down) = self.body.downed.as_mut() {
             self.camera.position = self.player.position
                 + DVec3::new(0.0, f64::from(primitive_shared::downed::CRAWL_EYE), 0.0);

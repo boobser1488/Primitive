@@ -234,12 +234,22 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
     assert!((toes - hips).abs() < 1e-3, "the boots' toes at {toes} are not under the hips at {hips}");
 }
 
-/// **Each boot on the ground under it**: the collider on the edge of a
-/// slab, one boot over the slab and the other over the grass half a
-/// block below -- and each sole is drawn on its own floor, not both on
-/// the slab's top with one standing on air.
+/// **Across a slab's edge the body stands on the slab the collider stands
+/// on**: one boot over the slab and the other over the grass half a block
+/// below, and the whole figure at the height it has on flat ground -- the
+/// boot over the grass hanging level with the slab, not the hips let down
+/// until it reached the grass.
+///
+/// This test said the opposite once ("each boot stands on the ground under
+/// it"), and the hips came down half a block for the boot over the grass.
+/// But the eye does not come down, and a body sunk half a block under it
+/// is a chest whose top is 0.81 under the eye instead of 0.31: from above,
+/// a small flat trapezoid with the legs in the step below -- the owner's
+/// "тело читается как плита", in a forest of half-block lips
+/// (`OwnBody::ground_under_soles`). The gap under the hanging boot is seen
+/// only from the side, and the eye is never at the side.
 #[test]
-fn across_a_slab_s_edge_each_boot_stands_on_the_ground_under_it() {
+fn across_a_slab_s_edge_the_body_stands_on_the_slab_the_collider_does() {
     let own = me(Posture::Standing, Outfit::BARE);
     let eye = eye_over(Posture::Standing, FEET, 0.0);
     // A slab under everything on the -z side of the collider's middle,
@@ -280,8 +290,12 @@ fn across_a_slab_s_edge_each_boot_stands_on_the_ground_under_it() {
             .fold(f32::MAX, f32::min)
     };
     let (slab, grass) = (lowest(true), lowest(false));
-    assert!((slab - FEET.y as f32).abs() < 0.1, "the boot over the slab is at {slab}, the slab at {}", FEET.y);
-    assert!((grass - (FEET.y as f32 - 0.5)).abs() < 0.1, "the boot over the grass is at {grass}, the grass at {}", FEET.y - 0.5);
+    assert!((slab - FEET.y as f32).abs() < 0.02, "the boot over the slab is at {slab}, the slab at {}", FEET.y);
+    assert!((grass - FEET.y as f32).abs() < 0.02, "the boot over the grass is at {grass}, the slab at {}", FEET.y);
+    // The chest's top where it is on flat ground, 1.3125 over the feet --
+    // less a sixteenth at most, for the breath and the knees.
+    let top = points[..24].iter().map(|p| p.y).fold(f32::MIN, f32::max) - FEET.y as f32;
+    assert!(top > 1.25, "the top of the chest is {top} over the slab");
 }
 
 /// **Two legs under the eye, not one box**: half a sixteenth of daylight
@@ -1871,4 +1885,172 @@ fn looking_down_with_no_room_behind_no_top_of_the_chest_is_seen() {
         }
     }
     assert!(fronts > 0, "looking down, the chest's front is never in the frame");
+}
+
+/// Every corner the body draws as the game's camera sees it: from the eye
+/// bowed over the body (`bowed_head`), the cut through that eye -- and the
+/// eye it is seen from.
+fn seen_from_the_bowed_head(body: &OwnBody, eye: Vec3, look_yaw: f32, pitch: f32) -> (Vec<Vec3>, Vec3) {
+    let view = eye + bowed_head(look_yaw, pitch).as_vec3();
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    body.build_seen_from(Vec3::ZERO, view, &LightMap::new(), &mut vertices, &mut indices);
+    (vertices.iter().map(|v| Vec3::from(v.position)).collect(), view)
+}
+
+/// **"Туловище + ноги как в Minecraft"**: looking down, the boots are in
+/// the frame under the chest at every field the settings offer, and the
+/// legs from the hips to the toes are a body's legs and not a strip --
+/// standing, walking, running, at the top of a jump, turning, crouched at a
+/// dig and looking round with the free look, at facings on and off the
+/// axes, in the open and with a wall, a rise, a drop, a step or a pit round
+/// them. And still, from the eye the picture is drawn from, no top of the
+/// chest.
+///
+/// The body stands plumb under the eye, so the fronts of the chest and the
+/// legs are one upright plane, and how much of the look the legs are is
+/// that plane's distance behind the eye's plumb line over the depths of the
+/// hips and the soles (`BOWED_HEAD` has the arithmetic). Kept to the
+/// collider by something behind, the plane stood an eighth of a block back
+/// and the legs, from the hips to the leading toe, were four degrees of the
+/// look standing and as little as two and a half moving, under a chest four times
+/// their height: a trapezoid of shirt with nothing under it, what the
+/// owner saw in his forest. With the head bowed over them they are nine
+/// and a half standing anywhere and six crouched at a dig, the least of
+/// them; five and a half is asked.
+///
+/// Where the boots are asked for: seventy-five and eighty-nine degrees down
+/// at every field, sixty at ninety and over -- both of them, but of a
+/// sprint only the leading one. Fifty-five at seventy has the bottom of the
+/// frame on the plumb line, and the boots are behind it however the body
+/// stands: nothing of a body under the eye can be in that frame, and
+/// nothing is asked of it.
+#[test]
+fn looking_down_the_boots_are_in_the_frame_under_the_chest_at_every_field() {
+    let looks: [(f32, &[f32]); 3] = [(60.0, &[90.0, 120.0]), (75.0, &[70.0, 90.0, 120.0]), (89.0, &[70.0, 90.0, 120.0])];
+    let (mut least, mut standing) = (f32::MAX, f32::MAX);
+    let mut failures = Vec::new();
+    for round in ROUNDS {
+        for yaw_deg in [0.0f32, 20.0, 45.0, 135.0, 250.0] {
+            let yaw = yaw_deg.to_radians();
+            for &(degrees, fields) in &looks {
+                let pitch = -degrees.to_radians();
+                let ways = GOINGS.iter().map(|&going| (going, false, false)).chain([(Going::Still, true, false), (Going::Still, false, true)]);
+                for (going, digging, free) in ways {
+                    let (body, eye, look_yaw) = stepped_in(round, going, yaw, pitch, digging, free);
+                    let (vertices, view) = seen_from_the_bowed_head(&body, eye, look_yaw, pitch);
+                    let what = format!(
+                        "{round:?}, facing {yaw_deg}, {going:?}{}{}, looking {degrees} down",
+                        if digging { " at a dig" } else { "" },
+                        if free { " looking round" } else { "" },
+                    );
+                    // The soles: of each leg the lowest corners -- a
+                    // stride lifts one -- and of those the one furthest
+                    // along the way the body faces, the toe.
+                    let legs = &vertices[24..];
+                    let ahead = Vec3::new(body.facing.cos(), 0.0, body.facing.sin());
+                    let across = Vec3::new(-ahead.z, 0.0, ahead.x);
+                    let middle = legs.iter().copied().sum::<Vec3>() / legs.len() as f32;
+                    let toes = [1.0f32, -1.0].map(|side| {
+                        let leg: Vec<Vec3> = legs.iter().copied().filter(|v| (*v - middle).dot(across) * side > 0.0).collect();
+                        let floor = leg.iter().map(|v| v.y).fold(f32::MAX, f32::min);
+                        leg.iter()
+                            .copied()
+                            .filter(|v| v.y < floor + 0.02)
+                            .max_by(|a, b| a.dot(ahead).total_cmp(&b.dot(ahead)))
+                            .expect("a boot on each side")
+                    });
+                    // A sprint throws the trailing foot a quarter of a
+                    // block behind the hips, and from under a look down
+                    // it goes out under the bottom of the frame as a
+                    // runner's does: of a run, the leading boot.
+                    let leading = if toes[0].dot(ahead) > toes[1].dot(ahead) { toes[0] } else { toes[1] };
+                    let asked: &[Vec3] = if matches!(going, Going::Running) { &[leading] } else { &toes };
+                    for &fov in fields {
+                        for &toe in asked {
+                            if !in_frame(into_view(toe, view, look_yaw, pitch), fov.to_radians()) {
+                                let p = into_view(toe, view, look_yaw, pitch);
+                                failures.push(format!("{what} at {fov} degrees: a boot is out of the frame at {:?}", on_screen(p, fov.to_radians())));
+                            }
+                        }
+                        assert!(
+                            !lid_seen(&vertices, view, look_yaw, pitch, fov.to_radians()),
+                            "{what} at {fov} degrees: the top of the chest is seen from the bowed head"
+                        );
+                    }
+                    if degrees > 85.0 {
+                        // The hips: the bottom edge of the chest's front.
+                        let mut front = vertices[20..24].to_vec();
+                        front.sort_by(|a, b| a.y.total_cmp(&b.y));
+                        let hips = (front[0] + front[1]) * 0.5;
+                        let legs_seen = toes.iter().map(|toe| (hips - view).angle_between(*toe - view).to_degrees()).fold(0.0, f32::max);
+                        least = least.min(legs_seen);
+                        if matches!(going, Going::Still) && !digging && !free {
+                            standing = standing.min(legs_seen);
+                        }
+                        if legs_seen < 5.5 {
+                            failures.push(format!("{what}: the legs are {legs_seen} degrees of the look"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("looking straight down, the legs are at least {least} degrees of the look, standing {standing}");
+    assert!(failures.is_empty(), "{} looks down without the legs:
+{}", failures.len(), failures.join("
+"));
+}
+
+/// **A body standing still on the edge of a block, with the half-block lip
+/// behind it, stands on the floor the collider stands on**, at every look
+/// down -- not half a block under it on the lip.
+///
+/// The owner's forest, measured in the game: the collider on the edge of a
+/// block, its middle already a seventh of a block past the edge over the
+/// generator's half-block lip, held up by the strip of it still over the
+/// block, and both soles -- the body stands behind the eye, and back off
+/// the collider -- over the lip. The hips came down for a foot over lower
+/// ground, and the whole figure went half a block under an eye that did
+/// not: a look down found the top of the chest 0.81 under the eye instead
+/// of 0.31 and the legs in the ferns of the step, a small flat trapezoid
+/// with nothing under it (`ground_under_soles`).
+#[test]
+fn a_still_body_on_the_edge_of_a_step_stands_on_the_floor_the_collider_does() {
+    let own = me(Posture::Standing, Outfit::BARE);
+    // Facing +x; the block it stands on runs out a seventh of a block
+    // ahead of the collider's middle, and behind that is the lip.
+    let edge = FEET.x + 0.15;
+    let ground = move |low: DVec3, high: DVec3| {
+        let at = if high.x > edge { FEET.y } else { FEET.y - 0.5 };
+        (low.y <= at && high.y >= at).then_some(at)
+    };
+    let clear = |_: DVec3, _: DVec3| true;
+    for degrees in [60.0f32, 75.0, 89.0] {
+        let mut body = OwnBody::new();
+        for _ in 0..60 {
+            body.step(
+                FRAME,
+                &Moment {
+                    feet: FEET,
+                    eye: eye_over(Posture::Standing, FEET, 0.0),
+                    look_yaw: 0.0,
+                    pitch: -degrees.to_radians(),
+                    on_ground: true,
+                    own: Some(&own),
+                    horse_yaw: None,
+                    ground: Some(&ground),
+                    clear: Some(&clear),
+                    free_look: None,
+                },
+            );
+        }
+        let vertices = drawn(&body);
+        let soles = vertices[24..].iter().map(|v| v.y).fold(f32::MAX, f32::min);
+        let floor = FEET.y as f32;
+        assert!(
+            (soles - floor).abs() < 0.02,
+            "looking {degrees} down: the soles are {} off the floor the collider stands on",
+            soles - floor
+        );
+    }
 }

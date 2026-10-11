@@ -441,7 +441,6 @@ fn the_owner_s_look_down_with_no_room_behind() {
     let world = world_with(device, queue, &textures, &extra);
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
     rig.fov.set(std::env::var("FIRST_PERSON_FOV").ok().and_then(|v| v.parse().ok()).unwrap_or(90.0));
-    let layers = textures.face_layers();
     let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
     let places = [
         ("open", Vec3::new(8.5, GROUND, 9.5)),
@@ -462,78 +461,8 @@ fn the_owner_s_look_down_with_no_room_behind() {
     shots.push(("pit", places[1].1, 45.0, 89.0, 0.0, true));
     let mut taken = Vec::new();
     for &(name, stand, facing, down, speed, jump) in &shots {
-        let outfit = Outfit::BARE;
-        let yaw = facing.to_radians();
-        let pitch = -down.to_radians();
-        let own = me(Posture::Standing, outfit, stand, yaw, false);
-        let ahead = Vec3::new(yaw.cos(), 0.0, yaw.sin());
-        let mut body = OwnBody::new();
-        let frames = (1.5 * FPS) as usize;
-        let mut eye = Vec3::ZERO;
-        for frame in 0..=frames {
-            let left = (frames - frame) as f32 / FPS;
-            let mut feet = stand - ahead * left * speed;
-            // The top of a jump: a third of a second up, caught at the top.
-            let rising = jump && left < 0.35;
-            if rising {
-                let air = 0.35 - left;
-                feet.y += 8.0 * air - 11.4 * air * air;
-            }
-            eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
-            body.step(
-                1.0 / FPS,
-                &Moment {
-                    feet: feet.as_dvec3(),
-                    eye: eye.as_dvec3(),
-                    look_yaw: yaw,
-                    pitch,
-                    on_ground: !rising,
-                    own: Some(&own),
-                    horse_yaw: None,
-                    ground: Some(&|low: glam::DVec3, high: glam::DVec3| {
-                        crate::logic::physics::ground_under(&world.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
-                    }),
-                    clear: Some(&|low: glam::DVec3, high: glam::DVec3| {
-                        crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
-                    }),
-                    free_look: None,
-                },
-            );
-        }
-        let mut g = Geometry::default();
-        body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
-        body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
-        let look = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
-        let hand = crate::logic::hand::Hand::new();
-        hand.set_body_holds(true);
-        hand.build_into(
-            true,
-            Some(outfit.holding),
-            &layers,
-            Some(&textures),
-            crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light),
-            None,
-            &mut g.hand.0,
-            &mut g.hand.1,
-        );
-        let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
-        let mut hands = crate::logic::own_body::FirstPersonHands::default();
-        body.build_hands_into(
-            ORIGIN,
-            &world.light,
-            to_world,
-            rig.fov.get().to_radians(),
-            hand.body_motion(Some(outfit.holding)),
-            Some(outfit.holding),
-            &layers,
-            Some(&textures),
-            &mut hands,
-        );
-        g.arms = hands.arms;
-        g.held = hands.held;
-        g.held_items = hands.items;
-        let models = models(device, &g);
-        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+        let shot = Down { stand, facing, down, speed, jump, outfit: Outfit::BARE, bowed: true };
+        look_down(device, &rig, &world, &textures, &shot);
         let picture = rig.read();
         let going = if jump { "-jump" } else if speed > 0.0 { "-run" } else { "" };
         let path = format!("{out}/{name}-{facing}-{down}{going}.png");
@@ -545,6 +474,156 @@ fn the_owner_s_look_down_with_no_room_behind() {
     let path = format!("{out}/sheet.png");
     sheet(&all).save(&path).expect("write sheet");
     println!("{path}");
+}
+
+/// **"Туловище + ноги как в Minecraft"**: the look down before the head
+/// bowed over the body and after (`own_body::bowed_head`), side by side,
+/// from one binary -- the bow is the one thing the pairs differ in.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/bowed ///     cargo test -p primitive_client --lib the_body_under_a_bowed_head -- --ignored --nocapture
+/// ```
+///
+/// In the open and with the back to a wall three blocks high, standing and
+/// walking into it, fifty-five, seventy-five and eighty-nine degrees down,
+/// at fields of seventy, ninety and a hundred and twenty, sixteen by nine.
+/// Dressed in leather from the shoulders to the boots, as the owner was:
+/// a tunic and leggings of one brown are the hardest case for telling the
+/// legs from the chest. Writes `<place>-<going>-<down>-<fov>-<before|after>.png`.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the eye's own body before and after the head bows over it"]
+fn the_body_under_a_bowed_head() {
+    use primitive_shared::types::BLOCK_LEATHER_LEGGINGS;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world_with(device, queue, &textures, &[]);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
+    let mut outfit = Outfit::BARE;
+    outfit.worn[Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
+    outfit.worn[Slot::Legs.index()] = BLOCK_LEATHER_LEGGINGS;
+    outfit.worn[Slot::Feet.index()] = BLOCK_LEATHER_BOOTS;
+    let places = [("open", Vec3::new(8.5, GROUND, 9.5)), ("wall", Vec3::new(2.0 + half + 0.01, GROUND, 9.5))];
+    for &(place, stand) in &places {
+        for (going, speed) in [("still", 0.0), ("walk", crate::logic::player_model::WALKING)] {
+            for down in [55.0f32, 75.0, 89.0] {
+                for fov in [70.0f32, 90.0, 120.0] {
+                    rig.fov.set(fov);
+                    for (when, bowed) in [("before", false), ("after", true)] {
+                        let shot = Down { stand, facing: 0.0, down, speed, jump: false, outfit, bowed };
+                        look_down(device, &rig, &world, &textures, &shot);
+                        let path = format!("{out}/{place}-{going}-{down}-{fov}-{when}.png");
+                        rig.read().save(&path).expect("write png");
+                        println!("{path}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One look down for `look_down`: where the player stands and faces, how
+/// far down, walking or jumping into it, dressed how, and whether the head
+/// is bowed (`own_body::bowed_head`) -- off is the picture before it.
+#[derive(Clone, Copy)]
+struct Down {
+    stand: Vec3,
+    facing: f32,
+    down: f32,
+    speed: f32,
+    jump: bool,
+    outfit: Outfit,
+    bowed: bool,
+}
+
+/// A look down through the real pipeline: an `OwnBody` stepped a second
+/// and a half into `shot` against the world's own ground and solids, the
+/// hands, and the frame drawn into `rig`, to be read.
+fn look_down(device: &wgpu::Device, rig: &Rig, world: &World, textures: &TextureManager, shot: &Down) {
+    let layers = textures.face_layers();
+    let Down { stand, facing, down, speed, jump, outfit, bowed } = *shot;
+    let yaw = facing.to_radians();
+    let pitch = -down.to_radians();
+    let own = me(Posture::Standing, outfit, stand, yaw, false);
+    let ahead = Vec3::new(yaw.cos(), 0.0, yaw.sin());
+    let mut body = OwnBody::new();
+    let frames = (1.5 * FPS) as usize;
+    let mut eye = Vec3::ZERO;
+    for frame in 0..=frames {
+        let left = (frames - frame) as f32 / FPS;
+        let mut feet = stand - ahead * left * speed;
+        // The top of a jump: a third of a second up, caught at the top.
+        let rising = jump && left < 0.35;
+        if rising {
+            let air = 0.35 - left;
+            feet.y += 8.0 * air - 11.4 * air * air;
+        }
+        eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+        body.step(
+            1.0 / FPS,
+            &Moment {
+                feet: feet.as_dvec3(),
+                eye: eye.as_dvec3(),
+                look_yaw: yaw,
+                pitch,
+                on_ground: !rising,
+                own: Some(&own),
+                horse_yaw: None,
+                ground: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                    crate::logic::physics::ground_under(&world.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
+                }),
+                clear: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                    crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
+                }),
+                free_look: None,
+            },
+        );
+    }
+    // The head bowed over the body, as the game's frame bows it
+    // (`own_body::bowed_head`): the body stood under the eye the collider
+    // holds, the picture taken from the bowed one.
+    if bowed {
+        eye += crate::logic::own_body::bowed_head(yaw, pitch).as_vec3();
+    }
+    let mut g = Geometry::default();
+    body.build_seen_from(ORIGIN, eye - ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+    body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+    let look = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
+    let hand = crate::logic::hand::Hand::new();
+    hand.set_body_holds(true);
+    hand.build_into(
+        true,
+        Some(outfit.holding),
+        &layers,
+        Some(textures),
+        crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light),
+        None,
+        &mut g.hand.0,
+        &mut g.hand.1,
+    );
+    let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+    let mut hands = crate::logic::own_body::FirstPersonHands::default();
+    body.build_hands_into(
+        ORIGIN,
+        &world.light,
+        to_world,
+        rig.fov.get().to_radians(),
+        hand.body_motion(Some(outfit.holding)),
+        Some(outfit.holding),
+        &layers,
+        Some(textures),
+        &mut hands,
+    );
+    g.arms = hands.arms;
+    g.held = hands.held;
+    g.held_items = hands.items;
+    let models = models(device, &g);
+    rig.frame(Look::After, Quality::Balanced, true, world, &models, (eye, eye + look), 0.5);
 }
 
 /// Where the size, the turn and the feet pictures stand: a pillar two

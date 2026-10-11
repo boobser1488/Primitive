@@ -61,7 +61,8 @@ const CHEST: f64 = 0.9;
 /// What one frame tells the body.
 #[derive(Clone, Copy)]
 pub struct Moment<'a> {
-    /// Where the physics has the feet, and where the eye is drawn from.
+    /// Where the physics has the feet, and where the eye is -- without the
+    /// head's bow (`bowed_head`), which the body is stood under.
     pub feet: DVec3,
     pub eye: DVec3,
     /// Where the eye looks.
@@ -191,6 +192,92 @@ const SETBACK_RATE: f32 = 12.0;
 /// How far under the floor the ground under a body set off the collider is
 /// looked for, in blocks: a body is never stood out over a drop.
 const SETBACK_FLOOR: f64 = 0.1;
+
+/// **How far the eye leans out over its own body looking straight down**,
+/// in blocks across the ground along the look: the head bowed
+/// (`bowed_head`).
+///
+/// "Туловище + ноги как в Minecraft" -- looking down, a trapezoid of shirt
+/// and nothing under it, the body read as a plate. The mechanism is the
+/// projection, not the model. The body stands plumb under the eye, so the
+/// fronts of the chest and the legs are one upright plane `b` behind the
+/// eye's plumb line, and looked at straight down a point of it `d` under
+/// the eye is drawn `b / d` from the middle of the frame: the chest's front,
+/// 0.31 to 0.87 under the eye, comes out four times the height of the legs,
+/// 0.87 to 1.62, and all of it in proportion to `b`. In the open the setback
+/// made `b` 0.29, and the legs were a dark lip on the far edge of the
+/// shirt; with a log, a bank or a wall behind, `b` was the 0.13 that keeps
+/// the eye in front of the chest (`CHEST_FRONT_CLEAR`), and the legs were
+/// four degrees of the look. With the head bowed they are nine and a half
+/// standing, wall or none
+/// (`looking_down_the_boots_are_in_the_frame_under_the_chest_at_every_field`).
+/// The owner's forest had a second cause on top of this one, the body let
+/// down half a block over a lip (`OwnBody::ground_under_soles`).
+///
+/// Four ways were weighed to make `b` bigger, or the legs more of it:
+///
+/// * *The body stood further back*: only into air (`setback_room`), and a
+///   wall, a bank or a log behind leaves none; through what is behind is
+///   the "проходит сквозь блоки" the setback was written to end.
+/// * *The chest cut low, keeping the belly*: tried and photographed. It
+///   fixes the proportion, not the size -- at 0.13 the whole body was a
+///   small band in the middle of the frame, floating with ground round it.
+/// * *The view alone moved, as the bob moves it*: the crosshair is the
+///   middle of the view and the ray is cast from `camera.position`, so a
+///   look at one's own boots would have outlined a block a fifth of a block
+///   from the one under the crosshair.
+/// * **The eye itself moved, as a head bows** (chosen): a head turns about a
+///   neck behind and under the eyes, and a person looking at their feet
+///   has their eyes over their toes. The camera moves, ray and all, so what
+///   is picked is still what the crosshair is over; reach is the server's
+///   to measure from where the player stands, with a block and a half of
+///   slack (`combat::BLOCK_REACH_SLACK`), so a fifth is nothing to it.
+///
+/// **A fifth of a block, because the near plane stays inside the
+/// collider.** The collider is 0.3 from its middle to its sides, and
+/// looking straight down at a hundred and twenty degrees -- the widest the
+/// settings go -- the near plane reaches `z_near · tan 60°` = 0.087 further
+/// along the look's heading: 0.287 from the middle, so nothing the collider
+/// stands against is ever cut open by the near plane. The bob moves the
+/// view across the look and up, never along it.
+const BOWED_HEAD: f32 = 0.2;
+
+/// **Between which looks under the level the head bows**, in degrees: not
+/// at all to the first, the whole of `BOWED_HEAD` at the second, eased
+/// between. The boots are behind the eye's plumb line however the body
+/// stands, and a frame whose bottom edge looks only a few degrees past
+/// plumb -- sixty down at ninety degrees of field, seventy-five at seventy
+/// -- has them in it only while the body is close under the eye. Bowed
+/// from fifty-five, the head leaned the eye out over a walk's trailing boot
+/// at seventy-five and seventy, and the boot went out under the frame; from
+/// sixty-five, only a sprint's does, as a runner's own does. Straight down,
+/// where all of the body is in any frame, the whole bow.
+const BOWED_FROM: f32 = 65.0;
+const BOWED_BY: f32 = 90.0;
+
+/// **Where the eye goes when the head bows to look down**, from where the
+/// body holds it, in blocks: `BOWED_HEAD` along the look's own heading --
+/// the head's, so a free look (`logic::free_look`) bows the head the way it
+/// is turned and the body stays where it stands -- eased in by
+/// `BOWED_FROM` and `BOWED_BY`.
+///
+/// By the look alone, never by the field nor by the ground: the bow cannot
+/// shake on a lip the way a setback that asked how wide the picture was
+/// did. Only for a body on its feet with its body drawn
+/// (`ClientSettings::first_person_body`): a seated eye is over its chest
+/// already, a lying or swimming body lies along the look, and with no body
+/// to look at there is nothing to lean out over.
+///
+/// `Moment::eye` is the eye *without* the bow: the body is stood under the
+/// eye the collider holds, and the bow is the head leaning out over it --
+/// handed the bowed eye, the body would have stood forward with it and the
+/// legs would have been as small as before.
+pub fn bowed_head(look_yaw: f32, pitch: f32) -> DVec3 {
+    let down = (-pitch).to_degrees();
+    let t = ((down - BOWED_FROM) / (BOWED_BY - BOWED_FROM)).clamp(0.0, 1.0);
+    let lean = BOWED_HEAD * t * t * (3.0 - 2.0 * t);
+    DVec3::new(f64::from(look_yaw.cos()), 0.0, f64::from(look_yaw.sin())) * f64::from(lean)
+}
 
 // **The arms and what they hold are a view model** ("руки странные"): built
 // in a space of the eye's own, levelled -- x to the right, y up, z back, in
@@ -719,11 +806,6 @@ const SOLE: f64 = 2.0 / 16.0;
 /// steps (`physics::STEP_LAG_MAX`), and a little more.
 const TRAIL_REACH: f64 = 1.05;
 
-/// At what speed across the ground a foot left on lower ground no longer
-/// lets the hips down, in blocks a second: a slow step about on the spot
-/// still stands across a slab's edge, a walk does not.
-const HIPS_FOLLOW_SPEED: f32 = 1.5;
-
 /// The body's clocks, and the moment they were last stepped to.
 #[derive(Debug, Default)]
 pub struct OwnBody {
@@ -750,11 +832,9 @@ pub struct OwnBody {
     facing: f32,
     /// What the body's movement does to the arms (`Sway`).
     sway: Sway,
-    /// The ground under each sole, and the ground the hips are carried
-    /// from, each eased over a change as the view is over a step
-    /// (`ground_under_soles`).
+    /// The ground under each sole, eased over a change as the view is over
+    /// a step (`ground_under_soles`).
     soles_ground: [Eased; 2],
-    hips_ground: [Eased; 2],
     /// What the right fist holds, swinging on the wrist (`HeldWeight`).
     weight: HeldWeight,
 }
@@ -1043,7 +1123,7 @@ impl OwnBody {
         self.last_feet = Some(moment.feet);
         let facing = fixed_facing(own, moment.horse_yaw);
         let arms = primitive_shared::protocol::Arms::from_wire(own.arms);
-        let (soles, hips) = self.ground_under_soles(dt, moment, own.posture, velocity);
+        let soles = self.ground_under_soles(dt, moment, own.posture);
         let look_yaw = match own.posture {
             // A seat faces its own way (`players::snapshot`'s
             // `seat_facing`), and the body sits facing it whatever the eye
@@ -1070,7 +1150,10 @@ impl OwnBody {
             crouch: own.gesture.digging && moment.pitch < -0.95,
             skin: own.skin,
             ground: soles,
-            hip_ground: Some(hips),
+            // The hips on the floor the collider stands on, whatever is
+            // under the soles (`ground_under_soles`): nothing, and not
+            // `None`, which would carry them by the soles.
+            hip_ground: Some([0.0; 2]),
             free_look: moment.free_look.is_some() && facing.is_none(),
             steer: moment.free_look,
         };
@@ -1258,69 +1341,56 @@ impl OwnBody {
         inside
     }
 
-    /// **The ground under each foot, and the ground the hips are carried
-    /// from**, in model units over the feet the body is drawn from, for
-    /// `Pose::ground` and `Pose::hip_ground`.
+    /// **The ground under each foot**, in model units over the feet the
+    /// body is drawn from, for `Pose::ground`.
     ///
-    /// Under each sole: looked for round where it was drawn last frame, from
-    /// a half block over the drawn floor to a half block under it. Nothing
-    /// there -- the foot is over a ledge, or nobody handed over a world -- is
-    /// nought, the drawn floor: a body on the edge of a drop stands on the
-    /// edge.
+    /// Looked for round where each sole was drawn last frame, from a half
+    /// block over the drawn floor to a half block under it. Nothing there --
+    /// the foot is over a ledge, or nobody handed over a world -- is nought,
+    /// the drawn floor: a body on the edge of a drop stands on the edge.
     ///
-    /// **The hips are carried by the view, not by the soles.** The feet
-    /// handed in are the collider's less the step's trail (`lib.rs`), so
-    /// for the tenth of a second after the collider rose onto a slab the
-    /// drawn floor is under the slab and the sole on it measures half a
-    /// block up. Hips raised by that were the body thrown up under the eye
-    /// and settling back at every lip of a slope -- a quarter of a block in
-    /// four frames, the chest coming at the eye ("сильно подбрасывает
-    /// модель ног", `what_the_eye_sees_of_its_own_body`'s lip trace). So the
-    /// ground is measured twice: under the soles, from the drawn floor --
-    /// where a boot is put, on the slab -- and from the floor the collider
-    /// really stands on, which only ever lowers the hips (a body still
-    /// across a slab's edge) and never raises them: a foot on higher ground
-    /// bends its knee, and the body rises with the view.
+    /// **The hips are carried by the view, never by the soles**
+    /// (`Pose::hip_ground` is nought: see `step`). Raised by a sole on a
+    /// slab the collider had just stepped onto, the body was thrown up under
+    /// the eye and settled back at every lip of a slope ("сильно
+    /// подбрасывает модель ног", `what_the_eye_sees_of_its_own_body`'s lip
+    /// trace); a foot on higher ground bends its knee instead. And lowered
+    /// for a sole over lower ground -- a body still across a slab's edge, its
+    /// hips let down until that leg reached the grass -- the whole figure
+    /// went down half a block under an eye that does not go down. That is
+    /// the owner's forest, where the generator's half-block lips are
+    /// everywhere: a collider on the edge of one, the body behind the eye
+    /// over the step, and a look down found the top of the chest 0.81 under
+    /// the eye instead of 0.31 and the legs in the ferns of the step below --
+    /// a small flat trapezoid, "тело читается как плита". The collider is
+    /// held up by the floor it stands on, and so is the body drawn under
+    /// its eye: a boot over the step hangs level with that floor, as a heel
+    /// does over the edge of a stair. Nobody sees the gap under it but from
+    /// the side, and the eye is never at the side.
     ///
-    /// **Both eased as the view is over a step** (`Eased`), because a
-    /// swinging foot crossing a lip and the collider's floor changing are
-    /// both one-frame steps of half a block. The soles' in the world, where
-    /// their ground is: eased under the drawn floor, which itself rises
-    /// with the view, they trailed it and stood a sixth of a block inside
-    /// the slab they had just stepped onto. The hips' under the view, which
-    /// is what carries them.
-    ///
-    /// On the move the hips are not let down for a foot left on lower
-    /// ground behind: that foot is pushing off, and a walking body dropped
-    /// half a block for it every time the collider rose.
-    fn ground_under_soles(&mut self, dt: f32, moment: &Moment, posture: Posture, velocity: Vec3) -> ([f32; 2], [f32; 2]) {
+    /// **Eased as the view is over a step** (`Eased`), because a swinging
+    /// foot crossing a lip is a one-frame step of half a block -- in the
+    /// world, where the ground is: eased under the drawn floor, which itself
+    /// rises with the view, the soles trailed it and stood a sixth of a
+    /// block inside the slab they had just stepped onto.
+    fn ground_under_soles(&mut self, dt: f32, moment: &Moment, posture: Posture) -> [f32; 2] {
         let measured = (|| {
             let (ground, soles) = (moment.ground?, self.soles?);
             if !moment.on_ground || posture != Posture::Standing {
                 return None;
             }
             let reach = f64::from(crate::logic::player_pose::GROUND_REACH) / 16.0;
-            let soles = soles.map(|sole| {
+            Some(soles.map(|sole| {
                 let low = DVec3::new(sole.x - SOLE, moment.feet.y - reach, sole.z - SOLE);
                 let high = DVec3::new(sole.x + SOLE, moment.feet.y + reach, sole.z + SOLE);
                 ground(low, high).map_or(0.0, |top| top - moment.feet.y)
-            });
-            // The floor the collider stands on, under its own square: the
-            // drawn floor is off it by the step's trail, at most two steps.
-            let half = f64::from(primitive_shared::geometry::PLAYER_HALF_WIDTH) - 0.01;
-            let low = DVec3::new(moment.feet.x - half, moment.feet.y - TRAIL_REACH, moment.feet.z - half);
-            let high = DVec3::new(moment.feet.x + half, moment.feet.y + TRAIL_REACH, moment.feet.z + half);
-            let support = ground(low, high).map_or(0.0, |top| top - moment.feet.y);
-            Some((soles, support))
+            }))
         })();
-        let (soles, support) = measured.unwrap_or(([0.0; 2], 0.0));
-        let still = 1.0 - (Vec2::new(velocity.x, velocity.z).length() / HIPS_FOLLOW_SPEED).clamp(0.0, 1.0);
-        let mut out = ([0.0; 2], [0.0; 2]);
+        let soles = measured.unwrap_or([0.0; 2]);
+        let mut out = [0.0; 2];
         for (side, &under) in soles.iter().enumerate() {
             let sole = self.soles_ground[side].follow(moment.feet.y + under, dt) - moment.feet.y;
-            let hips = self.hips_ground[side].follow((under - support).min(0.0) * f64::from(still), dt);
-            out.0[side] = (sole * 16.0) as f32;
-            out.1[side] = (hips * 16.0) as f32;
+            out[side] = (sole * 16.0) as f32;
         }
         out
     }
