@@ -1108,7 +1108,6 @@ impl Scenario {
                     crate::logic::physics::clear_of_solids(&self.chunks, low.as_vec3(), high.as_vec3())
                 }),
                 free_look: None,
-                fov_y: self.camera.fov_y_radians,
             },
         );
 

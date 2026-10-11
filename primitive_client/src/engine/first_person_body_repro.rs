@@ -249,7 +249,6 @@ fn what_the_eye_sees_of_its_own_body() {
                         crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
                     }),
                     free_look: None,
-                    fov_y: rig.fov.get().to_radians(),
                 },
             );
         }
@@ -537,7 +536,6 @@ fn how_big_a_body_is_and_where_its_feet_stand() {
                         crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
                     }),
                     free_look: None,
-                    fov_y: rig.fov.get().to_radians(),
                 },
             );
         }
@@ -586,10 +584,19 @@ struct Work {
     flick: Option<usize>,
     /// Facing -x instead, at the trunk behind the stand (`lips`).
     back: bool,
+    /// Turned this far further round at the shot, radians: a turn caught
+    /// part of the way round rather than where it started.
+    yaw: f32,
+    /// The look taken round to `yaw` over the last half second with the
+    /// free look held (left Alt): the body is to stay facing +x.
+    free: bool,
+    /// Standing still in the lane of lips (`lips`) at this x, where the
+    /// real collider settles: over a lip's edge, turning on the spot.
+    at: Option<f32>,
 }
 
 const fn work(name: &'static str, held: BlockId) -> Work {
-    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0, lip: None, stroke: None, flick: None, back: false }
+    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0, lip: None, stroke: None, flick: None, back: false, yaw: 0.0, free: false, at: None }
 }
 
 /// **A run of half-block lips** along +x in the lane z = 10..12: a slab,
@@ -698,6 +705,29 @@ fn the_eye_s_hands_at_work() {
         Work { stroke: Some((0.5, Some(primitive_shared::blocks::Work::Stone))), back: true, down: 8.0, ..work("pick-wind", BLOCK_STONE_PICKAXE) },
         Work { turn: 3.0, flick: Some(4), ..work("nudge-axe", BLOCK_STONE_AXE) },
         Work { turn: 3.0, flick: Some(4), ..work("nudge-stick", primitive_shared::types::BLOCK_STICK) },
+        // Sheet five: a turn on the spot over a lip's edge ("если крутиться
+        // возле переходов плавных видно срез"), a look round with Alt held
+        // ("тело крутится даже когда зажимаю alt"), the legs under a look
+        // down standing and walking ("ноги и тело изгибаются"), and six
+        // frames running up a lip ("на большом fov плавные переходы дают
+        // тряску").
+        Work { turn: 4.0, yaw: 1.4, at: Some(10.05), down: 60.0, ..work("turn-lip-a", BLOCK_STONE_AXE) },
+        Work { turn: 4.0, yaw: 3.0, at: Some(10.05), down: 60.0, ..work("turn-lip-b", BLOCK_STONE_AXE) },
+        Work { turn: 4.0, yaw: 0.5, at: Some(9.65), down: 60.0, ..work("turn-lip-c", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: 1.0, down: 50.0, ..work("alt-a", BLOCK_STONE_AXE) },
+        Work { free: true, yaw: 1.7, down: 50.0, ..work("alt-b", BLOCK_STONE_AXE) },
+        Work { down: 55.0, ..work("down-55", BLOCK_STONE_AXE) },
+        Work { down: 75.0, ..work("down-75", BLOCK_STONE_AXE) },
+        Work { down: 89.0, ..work("down-89", BLOCK_STONE_AXE) },
+        Work { speed: walking, down: 55.0, ..work("walk-55", BLOCK_STONE_AXE) },
+        Work { speed: walking, down: 75.0, ..work("walk-75", BLOCK_STONE_AXE) },
+        Work { speed: walking, down: 89.0, ..work("walk-89", BLOCK_STONE_AXE) },
+        Work { speed: walking, lip: Some(0), down: 62.0, ..work("lip-0", BLOCK_STONE_AXE) },
+        Work { speed: walking, lip: Some(1), down: 62.0, ..work("lip-1", BLOCK_STONE_AXE) },
+        Work { speed: walking, lip: Some(2), down: 62.0, ..work("lip-2", BLOCK_STONE_AXE) },
+        Work { speed: walking, lip: Some(3), down: 62.0, ..work("lip-3", BLOCK_STONE_AXE) },
+        Work { speed: walking, lip: Some(4), down: 62.0, ..work("lip-4", BLOCK_STONE_AXE) },
+        Work { speed: walking, lip: Some(5), down: 62.0, ..work("lip-5", BLOCK_STONE_AXE) },
     ];
     let world = world_with(device, queue, &textures, &lips());
     // **The lip walk, by the real collider**: where the feet are, where the
@@ -749,7 +779,10 @@ fn the_eye_s_hands_at_work() {
                         grounded = false;
                     }
                 }
-                look_yaw = -w.turn * before;
+                look_yaw = w.yaw - w.turn * before;
+                if w.free {
+                    look_yaw = w.yaw * (1.0 - before / 0.5).clamp(0.0, 1.0);
+                }
                 if let Some(after) = w.flick {
                     look_yaw = -w.turn * (before - after as f32 / FPS).clamp(0.0, 0.2);
                 }
@@ -760,6 +793,9 @@ fn the_eye_s_hands_at_work() {
                 if w.lip.is_some() {
                     let (at, view, on) = lip_walk.0[frame];
                     (feet, eye, grounded) = (at.as_vec3(), view.as_vec3(), on);
+                }
+                if let Some(x) = w.at {
+                    (feet, eye) = standing_in_the_lane(&world.chunks, x);
                 }
                 body.step(
                     dt,
@@ -777,10 +813,18 @@ fn the_eye_s_hands_at_work() {
                         clear: Some(&|low: glam::DVec3, high: glam::DVec3| {
                             crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
                         }),
-                        free_look: None,
-                        fov_y: fov.to_radians(),
+                        free_look: w.free.then_some(0.0),
                     },
                 );
+                // How far the body stands along the walk from the collider,
+                // a frame at a time up the lip, at every field: a body that
+                // jumps further at a wider field is the shake the owner saw.
+                if w.name == "lip-5" && frame + 4 >= lip_walk.1 && frame <= lip_walk.1 + 8 {
+                    let (mut v, mut i) = (Vec::new(), Vec::new());
+                    body.build_into(ORIGIN, &world.light, &mut v, &mut i);
+                    let x = v.iter().map(|v| v.position[0] + ORIGIN.x).sum::<f32>() / v.len().max(1) as f32;
+                    println!("fov {fov} lip frame {:+3}: body's middle {:.3} ahead of the feet", frame as i64 - lip_walk.1 as i64, x - feet.x);
+                }
                 // The numbers under the lip pictures: how far under the view
                 // the lowest corner of the body and the top of the chest are,
                 // a frame at a time round the rise.
@@ -889,6 +933,17 @@ fn the_eye_s_hands_at_work() {
         sheet(&all).save(&path).expect("write sheet");
         println!("{path}");
     }
+}
+
+/// Where the real collider comes to rest stood at `x` in the lane of lips,
+/// and the eye over it: the feet and the view, each less the step's trail.
+fn standing_in_the_lane(chunks: &crate::logic::chunk_manager::ChunkManager, x: f32) -> (Vec3, Vec3) {
+    let mut player = crate::logic::physics::Player::new(Vec3::new(x, GROUND + 1.0, LIP_START.z).as_dvec3(), crate::logic::physics::DEFAULT_MOVE_SPEED);
+    for _ in 0..60 {
+        player.update(chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / FPS);
+    }
+    let trail = glam::DVec3::Y * f64::from(player.view_step_lag());
+    ((player.position - trail).as_vec3(), (player.eye_position() - trail).as_vec3())
 }
 
 /// An arrow let go from the eye along `look`, as `frame::arms` lets it go.
