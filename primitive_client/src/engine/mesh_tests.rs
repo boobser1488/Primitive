@@ -850,6 +850,101 @@ fn litter_draws_no_texel_coplanar_with_the_ground_it_lies_on_without_a_depth_bia
 }
 
 #[test]
+fn the_ground_s_depth_rounds_with_the_distance_from_the_eye_not_from_the_render_origin() {
+    // **"опавшая листва мерцает".** The litter beats the turf it lies on by
+    // `DECAL_DEPTH` of the depth range, and the turf came through it anyway,
+    // in patches that changed as the player moved. The render origin is up
+    // to sixty-four blocks from the eye (`ORIGIN_STEP`), and the terrain's
+    // vertex multiplied the whole point by the matrix: four products each
+    // as large as sixty blocks, rounded to 4e-6, for a clip depth only as
+    // large as the corner's distance -- so every corner's depth wandered by
+    // millionths on its own, and the litter's corners and the turf's are
+    // different corners. The shader now multiplies about the eye
+    // (`about_the_eye`); this does its arithmetic in `f32` as a GPU does and
+    // holds it to a fraction of the nudge against the same matrix in `f64`,
+    // sixty blocks off, over the floor within reach of a standing player.
+    let source = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let terrain = &source[source.find("fn terrain_vertex(").expect("shader.wgsl has a terrain vertex")..];
+    let terrain = &terrain[..terrain.find("\n}\n").expect("the terrain vertex ends")];
+    assert!(
+        terrain.contains("out.clip_position = about_the_eye(curved(world));"),
+        "the terrain projects its corners some other way than about the eye"
+    );
+    assert!(
+        source.contains(
+            "return globals.view_proj * vec4<f32>(point - eye, 0.0) + globals.view_proj * vec4<f32>(eye, 1.0);"
+        ),
+        "`about_the_eye` is not the arithmetic this test does"
+    );
+    let decal_depth: f64 = {
+        let needle = "const DECAL_DEPTH: f32 = ";
+        let at = source.find(needle).expect("shader.wgsl declares DECAL_DEPTH") + needle.len();
+        source[at..].chars().take_while(|c| *c != ';').collect::<String>().trim().parse().expect("a number")
+    };
+
+    use glam::{DVec2, DVec4, Vec3};
+    let origin = Vec3::new(1000.0, 41.0, -2000.0);
+    let floor = 41.0f32;
+    // Sixty blocks from the origin, the most the game lets the eye walk
+    // before the origin follows, a player's height over the floor.
+    let at = glam::DVec3::new(1043.3, f64::from(floor) + 1.62, -1958.8);
+    let mut camera = crate::engine::camera::Camera::new(at, 16.0 / 9.0);
+    camera.yaw = 35f32.to_radians();
+    camera.pitch = (-38f32).to_radians();
+    camera.fov_y_radians = 95f32.to_radians();
+    let m = camera.view_proj_about(origin);
+    let eye = (at - origin.as_dvec3()).as_vec3();
+    let y = floor - origin.y;
+    let whole = |p: Vec3| (m * p.extend(1.0)).as_dvec4();
+    let about_the_eye = |p: Vec3| (m * (p - eye).extend(0.0) + m * eye.extend(1.0)).as_dvec4();
+    // The depth a triangle gives the screen point `q`: depth over the
+    // screen is affine across a triangle, as the rasteriser has it.
+    let depth_at = |tri: [DVec4; 3], q: DVec2| -> Option<f64> {
+        let s = tri.map(|c| DVec2::new(c.x / c.w, c.y / c.w));
+        let area = (s[1] - s[0]).perp_dot(s[2] - s[0]);
+        let b1 = (q - s[0]).perp_dot(s[2] - s[0]) / area;
+        let b2 = (s[1] - s[0]).perp_dot(q - s[0]) / area;
+        let b0 = 1.0 - b1 - b2;
+        (b0.min(b1).min(b2) >= -1e-9).then(|| b0 * tri[0].z / tri[0].w + b1 * tri[1].z / tri[1].w + b2 * tri[2].z / tri[2].w)
+    };
+    // A rectangle of the floor as the mesher emits it, as two triangles.
+    let quad = |project: &dyn Fn(Vec3) -> DVec4, (x0, z0): (f32, f32), size: f32| -> Option<[[DVec4; 3]; 2]> {
+        let c = [(x0, z0), (x0 + size, z0), (x0 + size, z0 + size), (x0, z0 + size)].map(|(x, z)| project(Vec3::new(x, y, z)));
+        c.iter().all(|c| c.w > 0.3).then_some([[c[0], c[1], c[2]], [c[0], c[2], c[3]]])
+    };
+    // The worst disagreement, at points inside each cell of litter within
+    // reach, between the litter's own triangles and those of the merged
+    // rectangle of turf eight blocks wide under it.
+    let worst = |project: &dyn Fn(Vec3) -> DVec4| {
+        let mut worst = 0.0f64;
+        let (ex, ez) = (eye.x.floor(), eye.z.floor());
+        for dz in -6..=6 {
+            for dx in -6..=6 {
+                let cell = (ex + dx as f32, ez + dz as f32);
+                let rect = ((cell.0 / 8.0).floor() * 8.0, (cell.1 / 8.0).floor() * 8.0);
+                let (Some(litter), Some(turf)) = (quad(project, cell, 1.0), quad(project, rect, 8.0)) else { continue };
+                for (u, v) in [(0.2, 0.3), (0.7, 0.2), (0.5, 0.5), (0.3, 0.8), (0.85, 0.75)] {
+                    let p = DVec4::new(f64::from(cell.0) + u, f64::from(y), f64::from(cell.1) + v, 1.0);
+                    let c = m.as_dmat4() * p;
+                    let q = DVec2::new(c.x / c.w, c.y / c.w);
+                    let on = |tris: [[DVec4; 3]; 2]| tris.into_iter().find_map(|t| depth_at(t, q));
+                    if let (Some(a), Some(b)) = (on(litter), on(turf)) {
+                        worst = worst.max((a - b).abs());
+                    }
+                }
+            }
+        }
+        worst
+    };
+    let (before, now) = (worst(&whole), worst(&about_the_eye));
+    println!("litter and the turf under it disagree by {before:.2e} multiplied whole, {now:.2e} about the eye");
+    assert!(
+        now < decal_depth / 4.0,
+        "litter and the turf it lies on disagree in depth by {now:.2e} sixty blocks from the origin,          where the litter's nudge is {decal_depth:.2e}: the turf comes through the leaves"
+    );
+}
+
+#[test]
 fn the_shader_unpacks_the_vertex_with_the_numbers_that_packed_it() {
     let source = include_str!("shader.wgsl");
     let declared = |name: &str| -> u32 {
