@@ -1499,7 +1499,8 @@ pub(crate) fn first_person_width() -> f32 {
 /// the hips, the bend growing and going as the look went down. The body the
 /// eye sees stands as a standing body stands, chest and legs on one plumb
 /// line; what brings the legs into a look down is where the body stands
-/// under the eye (`own_body::SETBACK`), never their shape.
+/// under the eye and the head bowed over it (`own_body::bowed_head`), never
+/// their shape.
 fn thin_the_body(figure: &mut Figure) {
     let thin = Mat4::from_scale(Vec3::new(first_person_width(), 1.0, FIRST_PERSON_DEPTH));
     for part in [TORSO, LEG_RIGHT, SHIN_RIGHT, LEG_LEFT, SHIN_LEFT] {
@@ -1678,16 +1679,7 @@ pub(crate) fn first_person_arm_figure(
             // across the frame at forty-five degrees.
             Some(fist) => {
                 let along = (fist_local(side) - pivot).normalize();
-                let aim = (to_model.transform_point3(fist) - pivot).try_normalize().unwrap_or(along);
-                let reach = Quat::from_rotation_arc(along, aim);
-                let knuckles = reach * Vec3::NEG_Z;
-                match (Vec3::Y - aim * aim.y).try_normalize() {
-                    Some(up) => {
-                        let roll = knuckles.cross(up).dot(aim).atan2(knuckles.dot(up));
-                        Quat::from_axis_angle(aim, roll) * reach
-                    }
-                    None => reach,
-                }
+                arm_turn(along, (to_model.transform_point3(fist) - pivot).try_normalize().unwrap_or(along))
             }
             None => Quat::from_rotation_x(ARM_HANG),
         };
@@ -1699,6 +1691,79 @@ pub(crate) fn first_person_arm_figure(
     }
     Some(figure)
 }
+
+/// **The turn that lays an arm's line `along` (in the chest's frame, from
+/// the shoulder) on `aim`**, rolled about it until the knuckles face up
+/// (`first_person_arm_figure`).
+fn arm_turn(along: Vec3, aim: Vec3) -> Quat {
+    let reach = Quat::from_rotation_arc(along, aim);
+    let knuckles = reach * Vec3::NEG_Z;
+    match (Vec3::Y - aim * aim.y).try_normalize() {
+        Some(up) => {
+            let roll = knuckles.cross(up).dot(aim).atan2(knuckles.dot(up));
+            Quat::from_axis_angle(aim, roll) * reach
+        }
+        None => reach,
+    }
+}
+
+/// **An arm of `figure` drawn out or drawn in along itself until its fist
+/// is at `fist`**, in the caller's space, and turned to it from its
+/// shoulder as `first_person_arm_figure` turns it.
+///
+/// For the eye's arm reaching from where the body's own shoulder is
+/// (`first_person_body_shoulders`) rather than from where the view model
+/// stands it (`own_body::view_shoulder`): the view model's fist is put
+/// where the work is seen, not a straight arm's reach from that shoulder,
+/// and an arm left at its own length either stopped short of the tool or
+/// ran through it. Lengthened along the box's own long axis, so its
+/// section stays square, and the section scaled by `section`.
+pub(crate) fn reach_arm_to(figure: &mut Figure, side: Side, fist: Vec3, section: f32) {
+    let (upper, fore) = match side {
+        Side::Right => (ARM_RIGHT, FOREARM_RIGHT),
+        Side::Left => (ARM_LEFT, FOREARM_LEFT),
+    };
+    let torso = figure.bones[TORSO];
+    let to_model = (figure.root * torso).inverse();
+    let pivot = shoulder(side);
+    let local = fist_local(side) - pivot;
+    let wanted = to_model.transform_point3(fist) - pivot;
+    let across = local.x * local.x + local.z * local.z;
+    // Never folded to nothing nor drawn out past three times: a fist that
+    // far off its shoulder is a frame in which something else is wrong.
+    let k = ((wanted.length_squared() - across).max(0.0).sqrt() / local.y.abs().max(1e-4)).clamp(0.3, 3.0);
+    let stretched = Vec3::new(local.x, local.y * k, local.z);
+    let along = stretched.normalize();
+    let turn = arm_turn(along, wanted.try_normalize().unwrap_or(along));
+    let bone = torso * about(pivot, turn) * Mat4::from_translation(pivot) * Mat4::from_scale(Vec3::new(section, k, section)) * Mat4::from_translation(-pivot);
+    figure.bones[upper] = bone;
+    figure.bones[fore] = bone;
+}
+
+/// **Where the shoulders of the body the eye sees are**, right then left,
+/// in the caller's space: the figure `append_first_person` draws, thinned
+/// as it draws it, so an arm reaching from here comes out of the side of
+/// the chest the eye sees beside it. Not run up under the eye
+/// (`raise_the_chest`): that is the chest's front kept in a look down, and
+/// a shoulder taken up with it put the arm a tenth of a block from the eye,
+/// filling the frame. And `BODY_SHOULDER_DROP` under the joint.
+pub(crate) fn first_person_body_shoulders(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> [Vec3; 2] {
+    let placed = first_person_feet(pose, rig, feet, eye, look_yaw, pitch);
+    let mut figure = Figure::new(pose, rig, placed);
+    thin_the_body(&mut figure);
+    [Side::Right, Side::Left].map(|side| figure.place(TORSO, shoulder(side) - Vec3::Y * BODY_SHOULDER_DROP))
+}
+
+/// **How far under the shoulder joint the eye's arm is hung from, under a
+/// free look**, in model units. The arms are drawn over everything
+/// (`renderer::HAND_DEPTH_SLICE`), so nothing of the chest hides where an
+/// arm ends; and the top of the chest the eye sees is cut away along a
+/// plane through the eye (`chest_cut`), which from a head turned to the
+/// side passes under the joint. Hung from the joint itself, the arm's end
+/// stood square in the air over the cut ("рвётся"); three units down it
+/// ends on the chest's side, under that plane, where it reads as the arm
+/// coming out of the body.
+const BODY_SHOULDER_DROP: f32 = 3.0;
 
 /// **How thick the arms the eye sees are**, as a share of the figure's
 /// arm's section: "немного уменьши руки". Seen from inside, an arm a

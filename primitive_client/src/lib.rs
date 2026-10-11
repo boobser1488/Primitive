@@ -3684,7 +3684,7 @@ fn run(
                             clear: Some(&|low, high| {
                                 logic::physics::clear_of_solids(&chunks, low.as_vec3(), high.as_vec3())
                             }),
-                            free_look: free_look.is_held().then(|| free_look.steering(camera.yaw)),
+                            free_look: free_look.looking_about(camera.yaw, camera.pitch),
                         },
                     );
 

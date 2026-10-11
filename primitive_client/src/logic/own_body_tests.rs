@@ -471,9 +471,10 @@ fn settled_against(feet: DVec3, look_yaw: f32, pitch: f32, clear: &dyn Fn(DVec3,
 /// "Корпус проходит сквозь блоки", and the answer to "грудь уходит за край
 /// кадра" must not bring it back: the body the eye sees stands off the
 /// collider only into air. Back to a wall, at every look and turned across
-/// it, no corner of a face of the body the eye sees is inside the wall --
-/// while in the open the same look does stand it off the collider, so the
-/// wall is what stopped it.
+/// it, no corner of a face of the body the eye sees is inside the wall.
+/// (It used to check, too, that in the open the same look stood the body
+/// back -- the wall being what stopped it. Nothing stands it back by the
+/// look any more (`SETBACK`), so the open and the wall agree.)
 ///
 /// **Of the faces the eye sees**, and not of every corner: turned across the
 /// wall, the back corners of a chest as wide as the collider and held in it
@@ -521,9 +522,6 @@ fn back_to_a_wall_no_corner_of_the_body_the_eye_sees_is_inside_it() {
     // The winding read the right way round: the chest's front, the last of
     // its six faces, is seen looking down.
     assert!(fronts > 0, "the front of the chest is never a face the eye sees");
-    let (open, _) = settled_against(feet, 0.0, -89f32.to_radians(), &open_clear);
-    let back = open.iter().map(|v| v.x).fold(f32::MAX, f32::min);
-    assert!(back < 10.0 - 0.02, "in the open, looking straight down, the body stands no further back than {back}");
 }
 
 /// The view-space point of `v` for an eye at `eye` looking `pitch` along
@@ -1673,9 +1671,10 @@ fn standing_the_legs_the_eye_sees_hang_plumb_from_the_hips_at_every_look() {
 #[test]
 fn a_look_round_on_a_still_body_moves_none_of_it() {
     let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
-    for (free_look, turned) in [(Some(0.0f32), crate::logic::player_pose::FREE_LOOK - 0.05), (None, 0.6)] {
+    for (free, turned) in [(true, crate::logic::player_pose::FREE_LOOK - 0.05), (false, 0.6)] {
         for down in [30.0f32, 55.0, 75.0] {
             let pitch = -down.to_radians();
+            let free_look = free.then_some(LookingAbout { yaw: 0.0, pitch, held: true });
             let mut body = OwnBody::new();
             let mut before = Vec::new();
             for frame in 0..=90 {
@@ -1698,6 +1697,140 @@ fn a_look_round_on_a_still_body_moves_none_of_it() {
                     a.distance(*b)
                 );
             }
+        }
+    }
+}
+
+/// **A look down on a still body moves none of it either** ("почему-то ноги
+/// и тело двигаются назад, когда смотрю вниз"): every corner of the legs
+/// and of the chest's bottom stands where it stood looking level, at
+/// forty-five, seventy-five and eighty-nine degrees down. The body used to
+/// be stood back off the collider by a table of the look (`SETBACK`), and
+/// a head bowing to look at the boots watched them walk away from it by a
+/// sixth of a block; what brings them into a look down now is the head
+/// bowing over them (`bowed_head`), which moves the camera and not the
+/// body.
+#[test]
+fn a_look_down_on_a_still_body_moves_none_of_it() {
+    let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    for down in [45.0f32, 75.0, 89.0] {
+        let mut body = OwnBody::new();
+        let mut before = Vec::new();
+        for frame in 0..=150 {
+            // Level for a second, then the look taken down over a third of
+            // a second and held there.
+            let pitch = -down.to_radians() * ((frame as f32 - 60.0) / 20.0).clamp(0.0, 1.0);
+            let eye = eye_over(Posture::Standing, FEET, 0.0);
+            body.step(FRAME, &Moment { feet: FEET, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: Some(&floor), clear: Some(&open_clear), free_look: None });
+            if frame == 59 {
+                before = drawn(&body);
+            }
+        }
+        let after = drawn(&body);
+        assert_eq!(before.len(), after.len());
+        for (k, (a, b)) in before.iter().zip(&after).enumerate().filter(|&(k, _)| k >= 24 || (4..8).contains(&k)) {
+            assert!(a.distance(*b) < 1e-3, "looking {down} down, corner {k} of the body moved {} from {a} to {b}", a.distance(*b));
+        }
+    }
+}
+
+/// The arms, and what the right fist holds, in the world, for a body that
+/// faced +x looking `from` degrees down and then looked round to `yaw` and
+/// `to` degrees down -- with the free look held, or (`free` false) turning
+/// with it -- and the chest the eye sees.
+fn hands_after_a_look(free: bool, from: f32, yaw: f32, to: f32) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec3>) {
+    let held = primitive_shared::types::BLOCK_STONE_AXE;
+    let own = PlayerState { outfit: Outfit { holding: held, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    let eye = eye_over(Posture::Standing, FEET, 0.0);
+    let (from, to) = (-from.to_radians(), -to.to_radians());
+    let mut body = OwnBody::new();
+    let (mut look_yaw, mut pitch) = (0.0, from);
+    for frame in 0..=90 {
+        let k = ((frame as f32 - 30.0) / 20.0).clamp(0.0, 1.0);
+        (look_yaw, pitch) = (yaw * k, from + (to - from) * k);
+        let free_look = free.then_some(LookingAbout { yaw: 0.0, pitch: from, held: true });
+        body.step(FRAME, &Moment { feet: FEET, eye, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look });
+        body.step_hands(FRAME, crate::logic::hand::BodyMotion::default(), Some(held), None);
+    }
+    let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+    let to_world = Mat4::look_to_rh(eye.as_vec3(), look, Vec3::Y).inverse();
+    let mut hands = FirstPersonHands::default();
+    body.build_hands_into(
+        Vec3::ZERO,
+        &LightMap::new(),
+        to_world,
+        95f32.to_radians(),
+        crate::logic::hand::BodyMotion::default(),
+        Some(held),
+        &crate::engine::texture::FaceLayers::empty_for_test(),
+        None,
+        &mut hands,
+    );
+    let corners = |v: &[[f32; 3]]| v.iter().map(|&p| Vec3::from(p)).collect::<Vec<_>>();
+    let arms = corners(&hands.arms.0.iter().map(|v| v.position).collect::<Vec<_>>());
+    let tool = corners(&hands.held.0.iter().map(|v| v.position).collect::<Vec<_>>());
+    (arms, tool, drawn(&body)[..24].to_vec())
+}
+
+/// **With Alt held the fists and what they hold stay where the body holds
+/// them** ("руки двигаются с камерой, а не остаются на месте"): looked
+/// round thirty, sixty, ninety degrees and as far as the free look goes, up
+/// and down from where the key went down, every corner of the axe in the
+/// right fist stands in the world where it stood before the head turned.
+/// The arms were a view model turned with the camera whatever the body did,
+/// so a head turned over the shoulder found them still held out in front
+/// of it.
+#[test]
+fn with_alt_held_the_tool_in_the_fist_stays_where_the_body_holds_it() {
+    let (_, before, _) = hands_after_a_look(false, 25.0, 0.0, 25.0);
+    assert!(before.len() >= 24, "no axe was drawn");
+    let reach = crate::logic::player_pose::FREE_LOOK;
+    for (yaw, to) in [(30f32.to_radians(), 25.0), (60f32.to_radians(), 25.0), (90f32.to_radians(), 25.0), (-reach, 25.0), (0.0, -35.0), (0.0, 75.0), (1.0, 70.0)] {
+        let (_, after, _) = hands_after_a_look(true, 25.0, yaw, to);
+        assert_eq!(before.len(), after.len());
+        let worst = before.iter().zip(&after).map(|(a, b)| a.distance(*b)).fold(0.0f32, f32::max);
+        assert!(worst < 1e-3, "looked round {} degrees and {to} down with Alt held, a corner of the axe moved {worst}", yaw.to_degrees());
+    }
+}
+
+/// **...and a head turned off them finds each arm coming out of the body**:
+/// the end of an arm away from its fist is on the chest the eye sees, not
+/// in the air. Held where the body holds them, the view model's arms ran
+/// from their fists to shoulders stood off the frame's corner
+/// (`view_shoulder`) -- a block under the eye and most of one out to the
+/// side, nowhere on the body -- and from sixty degrees round that end was
+/// in the frame, square across it ("тело ломается"). Each arm is told by
+/// which side of the body it is on, and its ends are the two extremes of
+/// its corners along its own length.
+#[test]
+fn with_alt_held_and_the_head_turned_each_arm_comes_out_of_the_body() {
+    let reach = crate::logic::player_pose::FREE_LOOK;
+    for (yaw, to) in [(60f32.to_radians(), 25.0), (90f32.to_radians(), 25.0), (-60f32.to_radians(), 25.0), (-reach, 25.0), (0.0, 75.0), (1.0, 70.0)] {
+        let (arms, _, chest) = hands_after_a_look(true, 25.0, yaw, to);
+        let (low, high) = chest.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+        // Facing +x, the body's right is +z.
+        for (name, side) in [("right", 1.0f32), ("left", -1.0)] {
+            let arm: Vec<Vec3> = arms.iter().copied().filter(|v| (v.z - FEET.z as f32) * side > 0.0).collect();
+            assert!(arm.len() >= 8, "no {name} arm");
+            let (a, b) = arm
+                .iter()
+                .flat_map(|a| arm.iter().map(move |b| (*a, *b)))
+                .max_by(|p, q| p.0.distance(p.1).total_cmp(&q.0.distance(q.1)))
+                .expect("corners");
+            let along = (b - a).normalize();
+            let ends = [a, b].map(|end| {
+                let near: Vec<Vec3> = arm.iter().copied().filter(|v| (*v - end).dot(along).abs() < 0.04).collect();
+                near.iter().sum::<Vec3>() / near.len() as f32
+            });
+            // The end nearer the middle of the body is the shoulder's.
+            let middle = Vec2::new(FEET.x as f32, FEET.z as f32);
+            let shoulder = ends.into_iter().min_by(|p, q| (Vec2::new(p.x, p.z) - middle).length().total_cmp(&(Vec2::new(q.x, q.z) - middle).length())).expect("two ends");
+            let margin = Vec3::splat(0.12);
+            assert!(
+                shoulder.cmpge(low - margin).all() && shoulder.cmple(high + margin).all(),
+                "with Alt held, looked round {} degrees and {to} down, the {name} arm ends at {shoulder}, off the chest from {low} to {high}",
+                yaw.to_degrees()
+            );
         }
     }
 }
@@ -1825,7 +1958,7 @@ fn stepped_in(round: Round, going: Going, yaw: f32, pitch: f32, digging: bool, f
                 horse_yaw: None,
                 ground: Some(&ground),
                 clear: Some(&clear),
-                free_look: free.then_some(yaw),
+                free_look: free.then_some(LookingAbout { yaw, pitch, held: true }),
             },
         );
     }
