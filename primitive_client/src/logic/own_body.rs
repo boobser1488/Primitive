@@ -1363,10 +1363,13 @@ impl OwnBody {
     /// over the step, and a look down found the top of the chest 0.81 under
     /// the eye instead of 0.31 and the legs in the ferns of the step below --
     /// a small flat trapezoid, "тело читается как плита". The collider is
-    /// held up by the floor it stands on, and so is the body drawn under
-    /// its eye: a boot over the step hangs level with that floor, as a heel
-    /// does over the edge of a stair. Nobody sees the gap under it but from
-    /// the side, and the eye is never at the side.
+    /// held up by the floor it stands on, and so are the hips drawn under
+    /// its eye; the leg over the step reaches down to it
+    /// (`player_pose::Rig::reach`). It used to hang level with the floor, on
+    /// the word that nobody sees the gap under a boot but from the side --
+    /// but a look down past the end of a leg sees the ground half a block
+    /// further on, and the owner saw his legs cut off square in mid-air
+    /// ("всё ещё видно срез ног").
     ///
     /// **Eased as the view is over a step** (`Eased`), because a swinging
     /// foot crossing a lip is a one-frame step of half a block -- in the

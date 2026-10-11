@@ -527,6 +527,69 @@ fn the_body_under_a_bowed_head() {
     }
 }
 
+/// **"Всё ещё видно срез ног и тела"**: the boots looked down at, on level
+/// grass and on the edge of the generator's half-block lip, where the
+/// owner's forest stood him -- the collider's middle a little past the edge
+/// and held up by the strip of it still over the block, so the body behind
+/// the eye is over the lip.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/feet FEET_TAG=after \
+///     cargo test -p primitive_client --lib the_feet_looked_down_at -- --ignored --nocapture
+/// ```
+///
+/// Facing away from the lip (`180`: both boots over it) and along its edge
+/// (`90`, `270`: one boot over it), seventy-five and eighty-nine degrees
+/// down, at fields of seventy, ninety and a hundred and twenty, sixteen by
+/// nine, bare as the owner was. `FEET_TAG` names the run, so a before and
+/// an after built from two trees sit side by side. Writes
+/// `<place>-<facing>-<down>-<fov>-<tag>.png`.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the eye's own boots on level grass and on the edge of a lip"]
+fn the_feet_looked_down_at() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("FEET_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let flat = world(device, queue, &textures);
+    // A block of turf from x = 2 to 8, and from 9 on the same block let
+    // down to half its height (`dig::lowered`, the generator's lip).
+    let mut extra = Vec::new();
+    for z in 4..=14 {
+        for x in 2..=8 {
+            extra.push((x, 4, z, BLOCK_GRASS));
+        }
+        for x in 9..=14 {
+            extra.push((x, 4, z, primitive_shared::dig::lowered(BLOCK_GRASS, 2)));
+        }
+    }
+    let stepped = world_with(device, queue, &textures, &extra);
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    let places: [(&str, &World, Vec3, &[f32]); 2] = [
+        ("flat", &flat, Vec3::new(8.5, GROUND, 9.5), &[180.0]),
+        // The collider's middle 0.135 past the edge, as the owner's was.
+        ("step", &stepped, Vec3::new(9.135, GROUND + 1.0, 9.5), &[90.0, 180.0, 270.0]),
+    ];
+    for &(place, world, stand, facings) in &places {
+        for &facing in facings {
+            for down in [75.0f32, 89.0] {
+                for fov in [70.0f32, 90.0, 120.0] {
+                    rig.fov.set(fov);
+                    let shot = Down { stand, facing, down, speed: 0.0, jump: false, outfit: Outfit::BARE, bowed: true };
+                    look_down(device, &rig, world, &textures, &shot);
+                    let path = format!("{out}/{place}-{facing}-{down}-{fov}-{tag}.png");
+                    rig.read().save(&path).expect("write png");
+                    println!("{path}");
+                }
+            }
+        }
+    }
+}
+
 /// One look down for `look_down`: where the player stands and faces, how
 /// far down, walking or jumping into it, dressed how, and whether the head
 /// is bowed (`own_body::bowed_head`) -- off is the picture before it.
