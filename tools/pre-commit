@@ -20,7 +20,12 @@
 
 set -euo pipefail
 
-allowed_email="primitive@users.noreply.github.com"
+# Not `primitive@users.noreply.github.com` any more: GitHub reads
+# `<login>@users.noreply.github.com` as the noreply address of the account
+# whose login that is, and `primitive` is a stranger's account -- so every
+# commit made under it was credited to them. `.invalid` is reserved
+# (RFC 2606) and can never belong to anyone, so the commits stay anonymous.
+allowed_email="primitive@primitive.invalid"
 allowed_name="Primitive"
 
 # What git is *about to* record, which is not necessarily what
