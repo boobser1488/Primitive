@@ -1130,6 +1130,7 @@ impl Scenario {
                 own: self.remote.own_state(),
                 horse_yaw: self.horseback.as_ref().map(|horseback| horseback.body.yaw),
                 free_look: None,
+                fov_y: self.camera.fov_y_radians,
             },
         );
 

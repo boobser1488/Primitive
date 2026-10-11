@@ -7,8 +7,9 @@
 //!
 //! Written for "сделай так, чтобы было видно тело от первого лица", and
 //! taken again for "у тебя сломана вся логика первого лица" -- the figure
-//! everybody else sees, less its head, a quarter block behind the eye
-//! (`own_body`, `the_body_as_the_mod_draws_it`). Every
+//! everybody else sees, less its head, stood behind the eye until its
+//! shoulders are under the frame (`own_body`,
+//! `the_body_as_the_mod_draws_it`). Every
 //! picture is the game's own path: an `OwnBody` stepped frame by frame by
 //! `step` from a snapshot line and a moving pair of feet, built into the
 //! actor mesh by `build_into`, and drawn by the actor pipeline beside the
@@ -241,6 +242,7 @@ fn what_the_eye_sees_of_its_own_body() {
                     own: Some(&own),
                     horse_yaw: s.horse.then_some(0.0),
                     free_look: None,
+                    fov_y: rig.fov.get().to_radians(),
                 },
             );
         }
@@ -521,6 +523,7 @@ fn how_big_a_body_is_and_where_its_feet_stand() {
                     own: Some(&own),
                     horse_yaw: None,
                     free_look: None,
+                    fov_y: rig.fov.get().to_radians(),
                 },
             );
         }
@@ -849,6 +852,7 @@ fn the_eye_s_hands_at_work() {
                             pitch: -w.pressed.unwrap_or(w.down).to_radians(),
                             held: true,
                         }),
+                        fov_y: rig.fov.get().to_radians(),
                     },
                 );
                 // How far the body stands along the walk from the collider,
@@ -1141,6 +1145,16 @@ fn the_body_as_the_mod_draws_it() {
         Mod { side: true, posture: Posture::Mounted, ..modded("side-ride", 75.0) },
         Mod { side: true, posture: Posture::Sitting, ..modded("side-sit", 60.0) },
         Mod { posture: Posture::Mounted, ..modded("ride89", 89.0) },
+        // The states `looking_down_the_shoulders_are_under_the_frame_and_no_box_fills_it`
+        // checks hardest: the narrow field, straight down and looking about.
+        Mod { posture: Posture::Sitting, fov: 70.0, ..modded("sit89-fov70", 89.0) },
+        Mod { speed: running, fov: 70.0, ..modded("run89-fov70", 89.0) },
+        Mod { speed: walking, fov: 70.0, ..modded("walk89-fov70", 89.0) },
+        Mod { digging: true, held: BLOCK_STONE_PICKAXE, fov: 70.0, ..modded("crouch89-fov70", 89.0) },
+        Mod { alt: Some(90.0), fov: 70.0, ..modded("alt90-75-fov70", 75.0) },
+        Mod { alt: Some(60.0), fov: 70.0, ..modded("alt60-89-fov70", 89.0) },
+        Mod { fov: 120.0, ..modded("fov120-75", 75.0) },
+        Mod { fov: 90.0, held: air, ..modded("empty89", 89.0) },
         Mod { posture: Posture::Mounted, ..modded("ride-level", 5.0) },
         // The hands, at work and at rest, from the eye a little under level.
         modded("h-rest", 10.0),
@@ -1199,7 +1213,7 @@ fn the_body_as_the_mod_draws_it() {
                 look_yaw = alt.to_radians() * k;
                 free = Some(crate::logic::own_body::LookingAbout { yaw: 0.0, pitch, held: true });
             }
-            eye = step_for_the_mod(&mut body, feet, resting.eye(feet.as_dvec3()).as_vec3(), look_yaw, pitch, &own, rider, free);
+            eye = step_for_the_mod(&mut body, feet, resting.eye(feet.as_dvec3()).as_vec3(), look_yaw, pitch, &own, rider, free, s.fov);
             if let Some(into) = s.chop {
                 hand.aim(Some(primitive_shared::blocks::Work::Wood));
                 let length = crate::logic::hand::blow_seconds(Some(s.held));
@@ -1309,6 +1323,7 @@ fn step_for_the_mod(
     own: &PlayerState,
     rider: bool,
     free_look: Option<crate::logic::own_body::LookingAbout>,
+    fov: f32,
 ) -> Vec3 {
     body.step(
         1.0 / FPS,
@@ -1320,6 +1335,7 @@ fn step_for_the_mod(
             own: Some(own),
             horse_yaw: rider.then_some(0.0),
             free_look,
+            fov_y: fov.to_radians(),
         },
     );
     eye
