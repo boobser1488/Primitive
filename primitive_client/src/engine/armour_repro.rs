@@ -164,14 +164,11 @@ fn every_garment_on_every_posture() {
                 1.0 / 60.0,
                 &Moment {
                     feet,
-                    eye: eye.as_dvec3(),
                     look_yaw: 0.0,
                     pitch,
                     on_ground: true,
                     own: Some(&own),
                     horse_yaw: None,
-                    ground: None,
-                    clear: None,
                     free_look: None,
                 },
             );

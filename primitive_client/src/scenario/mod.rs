@@ -803,18 +803,6 @@ impl Scenario {
 
     // ---- looking ----
 
-    /// The head's bow over the body it looks down at, as the game's frame
-    /// bows it (`own_body::bowed_head`): on the feet, out of the water, with
-    /// the body drawn -- and never astride or downed.
-    fn bow(&self) -> DVec3 {
-        let standing = self.horseback.is_none() && self.body.downed.is_none() && !self.player.swimming;
-        if standing && crate::logic::own_body::wanted(self.settings.first_person_body) {
-            crate::logic::own_body::bowed_head(self.camera.yaw, self.camera.pitch)
-        } else {
-            DVec3::ZERO
-        }
-    }
-
     /// How far below the feet what is drawn trails them: a horse's climb
     /// being eased in (`Horseback::view_lag`), which `run` takes off the
     /// body under the eye as it takes off the view.
@@ -822,21 +810,17 @@ impl Scenario {
         DVec3::Y * f64::from(self.horseback.as_ref().map_or(0.0, |horseback| horseback.view_lag()))
     }
 
-    /// Where the camera is for the look it has: the eye, bowed. What the
-    /// ray is cast from, as in the game.
+    /// Where the camera is for the look it has: the eye. What the ray is
+    /// cast from, as in the game.
     fn placed_eye(&self) -> DVec3 {
-        self.player.eye_position() + self.bow()
+        self.player.eye_position()
     }
 
-    /// Turns the head to look at a point -- from where the bowed head
-    /// (`placed_eye`) has the eye, which depends on the look: a few rounds
-    /// of aiming and bowing settle it, as a person's eye settles on a thing.
+    /// Turns the head to look at a point from the eye (`placed_eye`).
     pub fn look_at(&mut self, point: DVec3) {
-        for _ in 0..4 {
-            let dir = (point - self.placed_eye()).as_vec3().normalize();
-            self.camera.yaw = dir.z.atan2(dir.x);
-            self.camera.pitch = dir.y.asin();
-        }
+        let dir = (point - self.placed_eye()).as_vec3().normalize();
+        self.camera.yaw = dir.z.atan2(dir.x);
+        self.camera.pitch = dir.y.asin();
         self.camera.position = self.placed_eye();
     }
 
@@ -1140,18 +1124,11 @@ impl Scenario {
             FRAME,
             &crate::logic::own_body::Moment {
                 feet: self.player.position - self.trail(),
-                eye: self.camera.position - self.trail() - self.bow(),
                 look_yaw: self.camera.yaw,
                 pitch: self.camera.pitch,
                 on_ground: self.player.grounded,
                 own: self.remote.own_state(),
                 horse_yaw: self.horseback.as_ref().map(|horseback| horseback.body.yaw),
-                ground: Some(&|low, high| {
-                    crate::logic::physics::ground_under(&self.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
-                }),
-                clear: Some(&|low, high| {
-                    crate::logic::physics::clear_of_solids(&self.chunks, low.as_vec3(), high.as_vec3())
-                }),
                 free_look: None,
             },
         );

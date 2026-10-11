@@ -247,6 +247,21 @@ pub fn build(
         &mut dynamic.item_vertices,
         &mut dynamic.item_indices,
     );
+    // ...and the player's own figure's, while its arms are the ones drawn
+    // (`OwnBody::screen_hands`): the same thing in the same fist as
+    // everybody else sees it.
+    if let Some(own_body) = own_body {
+        own_body.build_held_into(
+            render_origin,
+            face_layers,
+            light,
+            Some(&graphics.textures),
+            &mut dynamic.entity_vertices,
+            &mut dynamic.entity_indices,
+            &mut dynamic.item_vertices,
+            &mut dynamic.item_indices,
+        );
+    }
     // ...and the lid of every chest somebody has open, which
     // is here for the set-down items' reason and one more:
     // it *moves*. A lid swings for a third of a second
@@ -375,10 +390,16 @@ pub fn build(
         && !station_screen.is_open()
         && !journal.is_open();
     // The body's own fist holds what is held while there is a body to hold
-    // it, and the view model draws only the shield and the rod.
+    // it, and the view model draws only the shield and the rod -- and none
+    // of it once the look is down past the screen's arms, when the figure's
+    // own arms hold all of it (`OwnBody::screen_hands`): one pair of arms.
+    let screen_hands = own_body.is_none_or(|own_body| own_body.screen_hands());
+    // The raised shield and the rod go as the figure's arms come in, which
+    // hold their own (`OwnBody::figure_arms`): a shield in each.
+    let view_model = own_body.is_none_or(|own_body| !own_body.figure_arms());
     hand.set_body_holds(own_body.is_some() && hand_shown);
     hand.build_into(
-        hand_shown,
+        hand_shown && view_model,
         shown_in_hand,
         face_layers,
         Some(&graphics.textures),
@@ -464,8 +485,8 @@ pub fn build(
     // (`OwnBody::build_hands_into`).
     dynamic.own_hands.clear();
     if let Some(own_body) = own_body {
-        own_body.build_seen_from(render_origin, camera.eye_from(render_origin), light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
-        if hand_shown {
+        own_body.build_into(render_origin, light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+        if hand_shown && screen_hands {
             own_body.build_hands_into(
                 render_origin,
                 light,

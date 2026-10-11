@@ -551,10 +551,6 @@ impl RemotePlayer {
             // so this is the one crouch a watcher can be shown.
             crouch: self.gesture.digging && self.pitch < -0.95,
             skin: self.skin,
-            // Nobody measures the ground under another player's feet: they
-            // stand where their collider does.
-            ground: [0.0; 2],
-            hip_ground: None,
             free_look: self.free_look,
             steer: None,
         };

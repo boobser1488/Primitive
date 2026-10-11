@@ -2655,13 +2655,13 @@ fn player_box(feet: Vec3) -> (Vec3, Vec3) {
     )
 }
 
-/// **The top of the highest thing a sole could rest on** in the region
-/// `min`..`max`, or nothing: the ground under one foot of the player's own
-/// body (`own_body`), from the same boxes the collider stands on.
+/// **The top of the highest thing something could rest on** in the region
+/// `min`..`max`, or nothing, from the same boxes the collider stands on: a
+/// test's measure of where the ground is.
 ///
-/// A box whose top is above the region is a wall beside the foot, not a
-/// floor under it, and is passed over -- a foot is never stood on top of the
-/// wall it is touching.
+/// A box whose top is above the region is a wall beside the point, not a
+/// floor under it, and is passed over.
+#[cfg(test)]
 pub fn ground_under(chunks: &impl Solids, min: Vec3, max: Vec3) -> Option<f32> {
     let mut top: Option<f32> = None;
     for_each_solid(chunks, min, max, |_, bmax| {
@@ -2670,20 +2670,6 @@ pub fn ground_under(chunks: &impl Solids, min: Vec3, max: Vec3) -> Option<f32> {
         }
     });
     top
-}
-
-/// **Whether nothing solid is inside the region** `min`..`max`: where the
-/// body the eye sees may stand off the collider (`own_body::OwnBody`). A box
-/// that only touches the region -- the floor under it, a wall flush with its
-/// side -- is not inside it.
-pub fn clear_of_solids(chunks: &impl Solids, min: Vec3, max: Vec3) -> bool {
-    const TOUCH: f32 = 1e-4;
-    let mut clear = true;
-    for_each_solid(chunks, min, max, |bmin, bmax| {
-        let inside = (0..3).all(|axis| bmin[axis] < max[axis] - TOUCH && bmax[axis] > min[axis] + TOUCH);
-        clear &= !inside;
-    });
-    clear
 }
 
 /// Hands every solid block box overlapping the world-space region to
