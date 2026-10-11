@@ -46,6 +46,9 @@ pub const GIVE_UP_SECONDS: f32 = 2.0;
 
 type Cell = (i32, i32, i32);
 
+/// One piece's geometry, in its own cell's space.
+type Model = (Vec<Vertex>, Vec<u32>);
+
 /// One tree in the air.
 struct Falling {
     fall: TreeFall,
@@ -53,6 +56,12 @@ struct Falling {
     /// Each piece's tint, worked out once when the fall began: the laid logs
     /// first, in `fall.laid`'s order, then `fall.falling`.
     tints: Vec<u32>,
+    /// **The tree as it stood**, every cell of it that comes down: what a
+    /// piece of branch is joined to in the air. Read off the world when the
+    /// fall begins -- the server tells of a fall before it clears the cells
+    /// (`lib::fell_tree`) -- for the laid logs, whose message names only the
+    /// log each will be, and off the message for the rest.
+    stood: HashMap<Cell, BlockId>,
     /// Logs the server wrote before the picture had them down.
     held: Vec<BlockChange>,
     /// Each laid cell that is in the world now, and the version of its chunk
@@ -63,7 +72,12 @@ struct Falling {
     /// the first frame that draws it. A frame only moves them: the tree is
     /// one thing turning, and building a crown of two hundred leaves again on
     /// every frame would be the cost of two hundred blocks a frame.
-    models: std::cell::RefCell<Vec<(Vec<Vertex>, Vec<u32>)>>,
+    models: std::cell::RefCell<Vec<Model>>,
+    /// ...and each laid log's piece of branch as it stood, joined as it was,
+    /// for the laid logs that stood as one: what it is drawn as until it
+    /// hits (`fall::landing`). In `fall.laid`'s order; `None` for a log that
+    /// was a log.
+    pieces: std::cell::RefCell<Vec<Option<Model>>>,
 }
 
 impl Falling {
@@ -91,10 +105,40 @@ impl TreeFalls {
     }
 
     /// A tree has begun to fall (`ServerMessage::TreeFall`). `tint` is what
-    /// the world would tint a block at a cell (`mesh::tint_in_the_world`).
-    pub fn start(&mut self, fall: TreeFall, now: Instant, tint: impl Fn(BlockId, Cell) -> u32) {
+    /// the world would tint a block at a cell (`mesh::tint_in_the_world`);
+    /// `standing` is what this client's world holds at a cell, if it has
+    /// the chunk -- still the standing tree, on the frame the fall is heard.
+    pub fn start(
+        &mut self,
+        fall: TreeFall,
+        now: Instant,
+        tint: impl Fn(BlockId, Cell) -> u32,
+        standing: impl Fn(Cell) -> Option<BlockId>,
+    ) {
         let tints = fall.laid.iter().chain(fall.falling.iter()).map(|&(cell, block)| tint(block, cell)).collect();
-        self.falls.push(Falling { fall, started: now, tints, held: Vec::new(), landed: HashMap::new(), models: Default::default() });
+        let mut stood: HashMap<Cell, BlockId> = fall.falling.iter().copied().collect();
+        for &(cell, _) in &fall.laid {
+            let from = fall.stood_at(cell);
+            if let Some(block) = standing(from).filter(|&b| primitive_shared::types::is_branch(b) || primitive_shared::wood::is_log(b)) {
+                stood.insert(from, block);
+            }
+        }
+        // **The cut, as the trunk it was**: whatever the axe left there, the
+        // piece over it is drawn standing on a whole top -- its post down to
+        // the floor of its cell, the end of a cut trunk -- and not stopping
+        // short in its middle over nothing (`branch::joins`: a foot stands on
+        // its ground).
+        stood.insert(fall.stump, primitive_shared::types::BLOCK_LOG);
+        self.falls.push(Falling {
+            fall,
+            started: now,
+            tints,
+            stood,
+            held: Vec::new(),
+            landed: HashMap::new(),
+            models: Default::default(),
+            pieces: Default::default(),
+        });
     }
 
     /// **Is this change a log of a tree still in the air?** Then it is kept
@@ -191,24 +235,71 @@ impl TreeFalls {
     ) {
         for falling in &self.falls {
             let seconds = falling.seconds(now);
+            let fall = &falling.fall;
             let mut models = falling.models.borrow_mut();
+            let mut pieces = falling.pieces.borrow_mut();
+            // The tree that stood round `cell`, and nothing else: a piece is
+            // joined to its own tree's wood and leaves, never to a neighbour
+            // left standing, which does not come down with it.
+            let near = |cell: Cell| {
+                move |dx: i32, dy: i32, dz: i32| {
+                    falling.stood.get(&(cell.0 + dx, cell.1 + dy, cell.2 + dz)).copied().unwrap_or(primitive_shared::types::BLOCK_AIR)
+                }
+            };
             if models.is_empty() {
-                let pieces = falling.fall.laid.iter().chain(falling.fall.falling.iter());
-                for (&(cell, block), &tint) in pieces.zip(falling.tints.iter()) {
-                    let mut model: (Vec<Vertex>, Vec<u32>) = (Vec::new(), Vec::new());
-                    if !(crate::engine::mesh::has_carried_model(block)
-                        && crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1))
+                let all = fall.laid.iter().chain(fall.falling.iter());
+                for (k, (&(cell, block), &tint)) in all.zip(falling.tints.iter()).enumerate() {
+                    let mut model: Model = (Vec::new(), Vec::new());
+                    // What falls and does not lie, at the cell it stood in:
+                    // a piece of branch joined as it was, not the lone
+                    // upright post a piece in a hand is.
+                    let joined = k >= fall.laid.len()
+                        && crate::engine::mesh::piece_model(block, near(cell), layers, &mut model.0, &mut model.1);
+                    if !joined
+                        && !(crate::engine::mesh::has_carried_model(block)
+                            && crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1))
                     {
                         crate::engine::mesh::block_cube_model(block, cell, layers, tint, &mut model.0, &mut model.1);
                     }
                     models.push(model);
                 }
+                for &(cell, _) in &fall.laid {
+                    let from = fall.stood_at(cell);
+                    let mut model: Model = (Vec::new(), Vec::new());
+                    let piece = falling.stood.get(&from).copied().filter(|&b| primitive_shared::types::is_branch(b));
+                    let drawn = piece.is_some_and(|b| crate::engine::mesh::piece_model(b, near(from), layers, &mut model.0, &mut model.1));
+                    pieces.push(drawn.then_some(model));
+                }
             }
-            let laid = falling.fall.laid.iter().map(|&(cell, block)| (cell, block, falling.fall.laid_pose(cell, seconds)));
-            let rest = falling.fall.falling.iter().map(|&(cell, block)| (cell, block, falling.fall.falling_pose(cell, seconds)));
             let over = fall::is_over(seconds);
-            let logs = falling.fall.laid.len();
-            for (k, ((_, _, pose), model)) in laid.chain(rest).zip(models.iter()).enumerate() {
+            let landing = fall::landing(seconds);
+            let logs = fall.laid.len();
+            // **A laid log that stood as a piece of branch is that piece until
+            // it hits**, turned with the tree as it stood, and then fills out
+            // across its length from the piece's width to the whole log's over
+            // the bounce. Drawn as its log from the first frame, a birch's
+            // tapering trunk and an acacia's crooked stem swelled into a
+            // column of whole cubes before they had tipped a degree.
+            let laid = fall.laid.iter().enumerate().map(|(k, &(cell, block))| {
+                let from = fall.stood_at(cell);
+                match pieces.get(k).and_then(Option::as_ref) {
+                    Some(model) if landing <= 0.0 => (fall.stood_pose(from, seconds), model, Mat4::IDENTITY),
+                    piece => {
+                        let width = piece
+                            .and_then(|_| falling.stood.get(&from).copied())
+                            .and_then(primitive_shared::types::branch_width)
+                            .map_or(1.0, |w| f32::from(w) / 16.0);
+                        let across = width + (1.0 - width) * landing as f32;
+                        (fall.laid_pose(cell, seconds), &models[k], thinned(block, across))
+                    }
+                }
+            });
+            let rest = fall
+                .falling
+                .iter()
+                .zip(models.iter().skip(logs))
+                .map(|(&(cell, _), model)| (fall.falling_pose(cell, seconds), model, Mat4::IDENTITY));
+            for (k, (pose, model, shape)) in laid.chain(rest).enumerate() {
                 if pose.scale <= 0.0 {
                     continue;
                 }
@@ -217,7 +308,7 @@ impl TreeFalls {
                 crate::engine::mesh::place_carried(
                     &model.0,
                     &model.1,
-                    transform(&pose, origin),
+                    transform(&pose, origin) * shape,
                     crate::logic::entities::sampled_light(centre, light),
                     vertices,
                     indices,
@@ -235,6 +326,23 @@ impl TreeFalls {
             }
         }
     }
+}
+
+/// A log's cell space narrowed to `across` of its width about the log's
+/// own length, which is left alone: a slim piece filling out into the log it
+/// lies as (`TreeFalls::build_into`). The identity at `across` one, which
+/// is every frame of a log that stood as a log and the last of every fall.
+fn thinned(log: BlockId, across: f32) -> Mat4 {
+    if across >= 1.0 {
+        return Mat4::IDENTITY;
+    }
+    let mut scale = Vec3::splat(across);
+    match primitive_shared::types::block_axis(log) {
+        primitive_shared::types::Axis::X => scale.x = 1.0,
+        primitive_shared::types::Axis::Y => scale.y = 1.0,
+        primitive_shared::types::Axis::Z => scale.z = 1.0,
+    }
+    Mat4::from_translation(Vec3::splat(0.5)) * Mat4::from_scale(scale) * Mat4::from_translation(Vec3::splat(-0.5))
 }
 
 /// The pose as a matrix from a block's own cell space (0 to 1) to the frame

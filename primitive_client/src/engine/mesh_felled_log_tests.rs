@@ -76,7 +76,7 @@ fn the_last_frame_of_a_felled_log_is_the_face_for_face_mesh_the_world_draws_of_i
         };
         let mut falls = crate::logic::tree_fall::TreeFalls::default();
         let started = std::time::Instant::now();
-        falls.start(fall, started, |_, _| 0);
+        falls.start(fall, started, |_, _| 0, |_| None);
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         falls.build_into(
             started + std::time::Duration::from_secs_f32(FALL_SECONDS),
