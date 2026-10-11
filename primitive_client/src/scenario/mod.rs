@@ -205,6 +205,11 @@ mod felling_tests;
 // across the wire. See `mowing_tests`.
 #[cfg(test)]
 mod mowing_tests;
+// Riding as the rider sees it: no correction and no jump of the eye over
+// lips and round bends, a horse that holds still in the frame, and the body
+// astride under the eye. See `horse_tests`.
+#[cfg(test)]
+mod horse_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -810,6 +815,13 @@ impl Scenario {
         }
     }
 
+    /// How far below the feet what is drawn trails them: a horse's climb
+    /// being eased in (`Horseback::view_lag`), which `run` takes off the
+    /// body under the eye as it takes off the view.
+    fn trail(&self) -> DVec3 {
+        DVec3::Y * f64::from(self.horseback.as_ref().map_or(0.0, |horseback| horseback.view_lag()))
+    }
+
     /// Where the camera is for the look it has: the eye, bowed. What the
     /// ray is cast from, as in the game.
     fn placed_eye(&self) -> DVec3 {
@@ -1127,8 +1139,8 @@ impl Scenario {
         self.own_body.step(
             FRAME,
             &crate::logic::own_body::Moment {
-                feet: self.player.position,
-                eye: self.camera.position - self.bow(),
+                feet: self.player.position - self.trail(),
+                eye: self.camera.position - self.trail() - self.bow(),
                 look_yaw: self.camera.yaw,
                 pitch: self.camera.pitch,
                 on_ground: self.player.grounded,
@@ -1237,7 +1249,16 @@ impl Scenario {
             self.player.position = horseback.rider_feet();
             self.player.velocity = Vec3::ZERO;
             self.player.grounded = horseback.body.on_ground;
-            self.camera.position = self.player.eye_position();
+            // **The eye over the seat, as `run` puts it** (`Resting::Astride`),
+            // and not the standing eye over the saddle's feet: a scenario
+            // that rode with its eye half a block over the rider's was
+            // asserting about a view no player has.
+            self.camera.position = crate::logic::posture::Resting::Astride.eye(self.player.position);
+            // ...the climb eased in on the view, as `run` takes it off
+            // (`Horseback::view_lag`), and the horse drawn where it is
+            // ridden (`Entities::set_ridden`).
+            self.camera.shake = -Vec3::Y * horseback.view_lag();
+            self.sim.set_ridden(Some((horseback.horse, horseback.drawn_feet(), horseback.body.yaw)));
             self.horseback = Some(horseback);
             return;
         }
@@ -1567,7 +1588,11 @@ impl Scenario {
                             ));
                         }
                     },
-                    None => self.horseback = None,
+                    None => {
+                        self.horseback = None;
+                        self.sim.set_ridden(None);
+                        self.camera.shake = Vec3::ZERO;
+                    }
                 },
                 ServerMessage::Posture { at: Some((x, y, z)), .. } => {
                     self.player.teleport(DVec3::new(*x, *y, *z));
@@ -1609,7 +1634,7 @@ impl Scenario {
                 }
                 ServerMessage::Entities { tick, states } => {
                     if let Some(riding) = self.horseback.as_mut() {
-                        riding.server_saw(states);
+                        riding.server_saw(*tick, 1.0 / self.tick_hz, states);
                     }
                     // **...and into the frame's own table**, on the frame's
                     // clock, as `drain_network` puts them: what the crosshair

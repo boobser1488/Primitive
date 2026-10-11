@@ -36,13 +36,13 @@ fn a_galloping_prediction_is_not_pulled_back_toward_a_server_a_round_trip_behind
     }
     // The server, a round trip (a fifth of a second) behind along the line.
     let behind = ride.feet() - DVec3::new(f64::from(horse::GALLOP) * 0.2, 0.0, 0.0);
-    ride.server_saw(&[state(7, behind, 0.0)]);
+    ride.server_saw(1, 0.05, &[state(7, behind, 0.0)]);
     let before = ride.feet().x;
     ride.predict(gallop, &flat, 1.0 / 60.0);
     assert!(ride.feet().x > before, "the gallop was pulled back toward the server");
     // ...and across the line, the same error is eased out.
     let aside = ride.feet() + DVec3::new(0.0, 0.0, 0.5);
-    ride.server_saw(&[state(7, aside, 0.0)]);
+    ride.server_saw(2, 0.05, &[state(7, aside, 0.0)]);
     let z = ride.feet().z;
     ride.predict(gallop, &flat, 1.0 / 60.0);
     assert!(ride.feet().z > z + 0.02, "a sideways error was not eased");
@@ -51,13 +51,13 @@ fn a_galloping_prediction_is_not_pulled_back_toward_a_server_a_round_trip_behind
 #[test]
 fn a_stopped_horse_comes_to_where_the_server_has_it() {
     let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
-    ride.server_saw(&[state(7, DVec3::new(1.5, 20.0, 0.5), 0.3)]);
+    ride.server_saw(1, 0.05, &[state(7, DVec3::new(1.5, 20.0, 0.5), 0.3)]);
     for _ in 0..120 {
         ride.predict(Reins::SLACK, &flat, 1.0 / 60.0);
     }
     assert!((ride.feet().x - 1.5).abs() < 0.05, "a standing horse stayed at {}", ride.feet().x);
     // A horse the server has somewhere else entirely is put there.
-    ride.server_saw(&[state(7, DVec3::new(30.5, 20.0, 0.5), 0.0)]);
+    ride.server_saw(2, 0.05, &[state(7, DVec3::new(30.5, 20.0, 0.5), 0.0)]);
     ride.predict(Reins::SLACK, &flat, 1.0 / 60.0);
     assert!((ride.feet().x - 30.5).abs() < 0.01);
 }
@@ -133,4 +133,157 @@ fn forward_is_a_trot_with_sprint_a_gallop_and_with_the_walk_key_a_walk() {
     assert_eq!(Horseback::reins_from_keys(1.0, 0.0, false, false, false).gait, Gait::Trot);
     assert_eq!(Horseback::reins_from_keys(1.0, 0.0, true, false, false).gait, Gait::Gallop);
     assert_eq!(Horseback::reins_from_keys(1.0, 0.0, true, true, false).gait, Gait::Walk);
+}
+
+/// What a rider felt over a ride: how many frames the horse under them
+/// jumped (moved further than its own speed carries it by a fifth of a
+/// block), the biggest such jump, and how far the prediction got from the
+/// server's horse.
+#[derive(Debug, Default)]
+struct Felt {
+    jumps: usize,
+    worst_jump: f64,
+    worst_apart: f64,
+}
+
+/// A ride against a server: `pace` server seconds go by a wall second
+/// (under 1 a server whose ticks overran), each way of the wire is
+/// `latency` seconds, and every `hitch_every` frames the client's frame
+/// took `hitch` seconds of wall -- of which the frame clock passes on a
+/// tenth at the most, as `run` clamps it. Galloping, and round a bend
+/// for the middle third of it.
+fn ride_against(pace: f64, latency: f64, hitch_every: usize, hitch: f64, seconds: f64) -> Felt {
+    const TICK: f64 = 0.05;
+    let start = DVec3::new(0.5, 20.0, 0.5);
+    let mut ride = Horseback::new(7, start, 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+    let mut server = horse::Mount::standing(start.x, start.y, start.z, 0.0, horse::GALLOP_SECONDS);
+    let open = |_: i32, y: i32, _: i32| if y <= 19 { Some(BLOCK_GRASS) } else { Some(BLOCK_AIR) };
+    // What is on the wire: (wall time sent, reins), and (wall time it
+    // arrives, tick, feet, yaw).
+    let mut reins_wire: std::collections::VecDeque<(f64, Reins)> = Default::default();
+    let mut snaps_wire: std::collections::VecDeque<(f64, u64, DVec3, f32)> = Default::default();
+    let mut server_reins = Reins::SLACK;
+    let mut ticks = 0u64;
+    let mut wall = 0.0f64;
+    let mut felt = Felt::default();
+    let mut frame = 0usize;
+    let t0 = Instant::now();
+    while wall < seconds {
+        frame += 1;
+        let took = if hitch_every > 0 && frame.is_multiple_of(hitch_every) { hitch } else { 1.0 / 60.0 };
+        wall += took;
+        let dt = took.min(0.1) as f32;
+        // The server: as many ticks as its pace has run by now.
+        while (ticks as f64 + 1.0) * TICK <= wall * pace {
+            ticks += 1;
+            while reins_wire.front().is_some_and(|(at, _)| *at + latency <= wall) {
+                server_reins = reins_wire.pop_front().expect("just looked").1;
+            }
+            horse::step(&mut server, server_reins, Fettle::FRESH, &open, TICK as f32);
+            snaps_wire.push_back((wall + latency, ticks, DVec3::new(server.x, server.y, server.z), server.yaw));
+        }
+        while snaps_wire.front().is_some_and(|(at, ..)| *at <= wall) {
+            let (_, tick, feet, yaw) = snaps_wire.pop_front().expect("just looked");
+            ride.server_saw(tick, TICK as f32, &[state(7, feet, yaw)]);
+        }
+        let bend = wall > seconds / 3.0 && wall < seconds * 2.0 / 3.0;
+        let reins = Horseback::reins_from_keys(1.0, if bend { 0.6 } else { 0.0 }, true, false, false);
+        let before = ride.feet();
+        let speed = f64::from(ride.body.speed());
+        ride.predict(reins, &open, dt);
+        let moved = (ride.feet() - before).length();
+        let carried = speed.max(f64::from(ride.body.speed())) * f64::from(dt) * 2.5;
+        if moved > carried + 0.2 {
+            felt.jumps += 1;
+            felt.worst_jump = felt.worst_jump.max(moved - carried);
+        }
+        if let Some(ClientMessage::Rein { forward, turn, gait, jump, .. }) = ride.rein_message(t0 + Duration::from_secs_f64(wall)) {
+            reins_wire.push_back((wall, Reins { forward, turn, gait: Gait::from_wire(gait), jump }));
+        }
+        felt.worst_apart = felt.worst_apart.max((ride.feet() - DVec3::new(server.x, server.y, server.z)).length());
+    }
+    felt
+}
+
+/// "Когда на лошади еду меня телепортирует." Twenty seconds of gallop, a
+/// third of it round a bend, against each of the three things that made the
+/// server's horse go a different distance from the rider's: a server whose
+/// ticks overran, a client whose frames hitched, and a slow wire. Before,
+/// 26, 26 and 14 frames of them threw the rider four to seven blocks (see
+/// the module note); never once now, and never further from the server's
+/// horse than the lag explains.
+#[test]
+fn a_ride_against_a_slow_server_a_hitching_client_or_a_slow_wire_never_jumps() {
+    // As far ahead as a gallop is let lead the server's horse, and a stride.
+    let lead = f64::from(horse::GALLOP * LEAD_SECONDS + LEAD_SLACK) + 0.6;
+    for (name, pace, latency, every, hitch, apart) in [
+        ("even", 1.0, 0.02, 0, 0.0, 1.0),
+        ("server at 0.8", 0.8, 0.02, 0, 0.0, lead),
+        ("server at 0.6", 0.6, 0.02, 0, 0.0, lead),
+        ("client hitches 0.4 s every 2 s", 1.0, 0.02, 120, 0.4, lead),
+        ("a 150 ms wire", 1.0, 0.15, 0, 0.0, lead),
+    ] {
+        let felt = ride_against(pace, latency, every, hitch, 20.0);
+        eprintln!("[ride against] {name}: {felt:?}");
+        assert_eq!(felt.jumps, 0, "{name}: the rider was thrown {} times, up to {:.2} blocks", felt.jumps, felt.worst_jump);
+        assert!(felt.worst_apart < apart, "{name}: the prediction got {:.2} from the server's horse", felt.worst_apart);
+    }
+}
+
+#[test]
+fn the_prediction_runs_at_the_pace_the_server_s_ticks_are_heard_at() {
+    // Four ticks of a twentieth heard four times a second of the client's
+    // own clock: a server at four fifths of the wall.
+    let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+    let mut tick = 0;
+    for frame in 0..600 {
+        ride.predict(Reins::SLACK, &flat, 1.0 / 60.0);
+        if frame % 15 == 0 {
+            tick += 4;
+            ride.server_saw(tick, 0.05, &[]);
+        }
+    }
+    assert!((ride.pace() - 0.8).abs() < 0.03, "a server at 0.8 was ridden at {}", ride.pace());
+    // ...and a client whose clock lost time to a clamp is caught up by it.
+    let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+    for tick in 1..=200 {
+        // Three frames a tick, but only two of them reach the clock.
+        ride.predict(Reins::SLACK, &flat, 1.0 / 60.0);
+        ride.predict(Reins::SLACK, &flat, 1.0 / 60.0);
+        ride.server_saw(tick, 0.05, &[]);
+    }
+    assert!(ride.pace() > 1.3, "a clock a third short was ridden at {}", ride.pace());
+}
+
+/// A quarter-block lip across the way at x = 3, on the ground at y = 20.
+fn lip(x: i32, y: i32, _z: i32) -> Option<BlockId> {
+    let top = if x >= 3 { primitive_shared::dig::lowered(BLOCK_GRASS, 1) } else { BLOCK_AIR };
+    Some(if y <= 19 {
+        BLOCK_GRASS
+    } else if y == 20 {
+        top
+    } else {
+        BLOCK_AIR
+    })
+}
+
+#[test]
+fn a_horse_up_a_lip_is_drawn_easing_up_while_its_feet_are_on_it() {
+    let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+    let trot = Horseback::reins_from_keys(1.0, 0.0, false, false, false);
+    let mut climbed = None;
+    let mut drawn_last = ride.drawn_feet().y;
+    for frame in 0..120 {
+        let before = ride.feet().y;
+        ride.predict(trot, &lip, 1.0 / 60.0);
+        let drawn = ride.drawn_feet().y;
+        if climbed.is_none() && ride.feet().y > before + 0.2 {
+            climbed = Some(frame);
+            assert!(ride.view_lag() > 0.15, "the climb was shown whole in one frame");
+        }
+        assert!(drawn - drawn_last < 0.06, "frame {frame}: what is drawn rose {:.3} in a frame", drawn - drawn_last);
+        drawn_last = drawn;
+    }
+    assert!(climbed.is_some(), "the horse never went up the lip");
+    assert!(ride.view_lag().abs() < 1e-3, "the climb is still {} behind a second on", ride.view_lag());
 }

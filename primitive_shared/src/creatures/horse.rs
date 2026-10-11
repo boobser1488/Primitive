@@ -187,6 +187,14 @@ pub const STEP_UP: f32 = 1.05;
 /// so a gallop up a hill is a trot by the third step and a walk by the fifth,
 /// and a horse that is asked to gallop up it spends wind it does not turn
 /// into ground. A jump does not pay this: that is what a jump is for.
+///
+/// **A block of rise, not a step of any height.** It was taken whole at
+/// every step, and the generator lays its slopes a quarter of a block at a
+/// time: a hill of lips cost a horse its third four times a block, so a
+/// gallop up the gentlest rise lurched -- a third off, two seconds to get
+/// it back, a third off -- and the pace and the legs shuddered with it.
+/// Charged by the rise (`CLIMB_KEEPS` to the power of it), four quarters
+/// cost what one block does.
 pub const CLIMB_KEEPS: f32 = 0.65;
 
 /// Water past this, in blocks above its hooves, and it will not go in.
@@ -763,9 +771,10 @@ where
         if let Some(top) = climbed {
             body.x = nx;
             body.z = nz;
+            let keeps = CLIMB_KEEPS.powf((top - body.y) as f32);
             body.y = top;
-            body.vx *= CLIMB_KEEPS;
-            body.vz *= CLIMB_KEEPS;
+            body.vx *= keeps;
+            body.vz *= keeps;
             continue;
         }
         if axis == 0 { body.vx = 0.0 } else { body.vz = 0.0 }

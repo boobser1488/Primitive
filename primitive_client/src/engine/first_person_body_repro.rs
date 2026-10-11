@@ -49,7 +49,7 @@ const WALLED: [(usize, usize, usize, BlockId); 18] = {
 };
 const AGAINST: Vec3 = Vec3::new(8.0 + primitive_shared::geometry::PLAYER_HALF_WIDTH + 0.01, GROUND, 9.5);
 
-fn dressed(holding: BlockId) -> Outfit {
+pub(super) fn dressed(holding: BlockId) -> Outfit {
     let mut outfit = Outfit::BARE;
     outfit.worn[Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
     outfit.worn[Slot::Legs.index()] = BLOCK_WOOL_LEGGINGS;
@@ -60,7 +60,7 @@ fn dressed(holding: BlockId) -> Outfit {
 }
 
 /// The player, as their own line of a snapshot says them.
-fn me(posture: Posture, outfit: Outfit, feet: Vec3, yaw: f32, digging: bool) -> PlayerState {
+pub(super) fn me(posture: Posture, outfit: Outfit, feet: Vec3, yaw: f32, digging: bool) -> PlayerState {
     let mut state = PlayerState {
         id: 1,
         x: f64::from(feet.x),

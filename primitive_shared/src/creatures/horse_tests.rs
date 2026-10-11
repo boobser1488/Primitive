@@ -304,3 +304,34 @@ fn nonsense_reins_are_a_standing_horse_and_nonsense_bodies_do_not_move() {
     assert_eq!(Gait::from_wire(Gait::Gallop.to_wire()), Gait::Gallop);
     assert_eq!(Gait::from_wire(200), Gait::Walk);
 }
+
+/// The generator's slopes are laid a quarter of a block at a time, and a
+/// quarter's lip charged a whole step's third had a gallop up the gentlest
+/// rise lurch four times a block. A climb costs by the rise (`CLIMB_KEEPS`).
+#[test]
+fn a_rise_laid_in_quarters_costs_its_pace_by_the_quarter_and_not_by_the_step() {
+    let mut ground = Ground::flat();
+    for z in -3..=3 {
+        for (x, quarters) in [(5, 1u8), (6, 2), (7, 3)] {
+            ground.0.insert((x, 20, z), crate::dig::lowered(BLOCK_GRASS, quarters));
+        }
+        for x in 8..30 {
+            ground.0.insert((x, 20, z), BLOCK_GRASS);
+        }
+    }
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    body.vx = GALLOP;
+    let block = |x, y, z| ground.at(x, y, z);
+    let mut kept = Vec::new();
+    for _ in 0..60 {
+        let (y, speed) = (body.y, body.speed());
+        step(&mut body, on(Gait::Gallop), Fettle::FRESH, &block, 1.0 / 60.0);
+        if body.y > y + 0.1 {
+            kept.push(body.speed() / speed);
+        }
+    }
+    assert!(body.y >= 21.0 - 1e-3, "it never got up the slope: {}", body.y);
+    assert_eq!(kept.len(), 4, "four lips are not four climbs: {kept:?}");
+    let quarter = CLIMB_KEEPS.powf(0.25);
+    assert!(kept.iter().all(|&k| k > quarter - 0.02), "a quarter's lip cost more than a quarter of a step: {kept:?}");
+}

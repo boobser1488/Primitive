@@ -3610,8 +3610,16 @@ fn run(
                     // of snow rises smoothly while the interaction ray
                     // -- and therefore what the server is told was
                     // clicked -- stays exactly where the player is.
+                    //
+                    // **...and a horse's climb with it**: in the saddle the
+                    // body is not stepped and the lip the horse went up is
+                    // the horse's (`Horseback::view_lag`), eased the same
+                    // way and taken off the same things -- the view, the
+                    // body under it, the horse drawn under that.
+                    let view_lag = player.view_step_lag()
+                        + entities.horseback.as_ref().map_or(0.0, |horseback| horseback.view_lag());
                     camera.shake = shake.offset(camera.right_horizontal(), Vec3::Y)
-                        - Vec3::Y * player.view_step_lag();
+                        - Vec3::Y * view_lag;
                     camera.shake_angles = shake.angles();
 
                     // **The placed camera, last, because it is the only
@@ -3661,7 +3669,7 @@ fn run(
                     // put on the tread in the frame the collider was, under
                     // a view still easing up to it, was the figure leaping
                     // half a block under the player's own eyes.
-                    let trail = glam::DVec3::Y * f64::from(player.view_step_lag());
+                    let trail = glam::DVec3::Y * f64::from(view_lag);
                     // The deck under the feet came about: so does the body
                     // (`Animator::carried_round`), before it follows the look.
                     own_body.carried_round(riding.turned_this_frame());
@@ -6419,8 +6427,9 @@ fn drain_network(
             ServerMessage::Entities { tick, states } => {
                 // The horse under this client, as the server has it: what the
                 // prediction is eased toward (`Horseback::server_saw`).
+                let tick_seconds = entities.tick_duration().as_secs_f32();
                 if let Some(riding) = entities.horseback.as_mut() {
-                    riding.server_saw(&states);
+                    riding.server_saw(tick, tick_seconds, &states);
                 }
                 // The tick, not the clock: see `Entities::apply_snapshot`
                 // for why measuring the gap between arrivals made

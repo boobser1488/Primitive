@@ -2647,3 +2647,52 @@ fn a_field_of_a_hundred_and_twenty_animals_costs_this_much_to_build() {
         best * ANIMALS as f64,
     );
 }
+
+/// "Лошадь дрожит": the eye on a horse is on the predicted saddle, which
+/// does not bob, so the horse under it may not either -- or it bobs and
+/// rocks in the frame. Galloping, leaning into a bend, through a whole
+/// stride: the body -- the biggest box, the one the saddle is on -- stays
+/// where it is under its own rider (`Motion::steady`), and moves under
+/// anybody else's.
+#[test]
+fn a_galloping_horse_under_its_own_rider_holds_its_back_still_through_the_stride() {
+    let drawn = |steady: bool, walked: f32| {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        let motion = Motion {
+            speed: primitive_shared::horse::GALLOP,
+            walked,
+            gait: Some(2.0),
+            turning: 1.0,
+            lean: Some(0.15),
+            steady,
+            ..Default::default()
+        };
+        build(Species::Horse, TEST_CENTRE, 0.0, motion, &FaceLayers::empty_for_test(), (15, 0), &mut vertices, &mut indices);
+        vertices.iter().map(|v| Vec3::from_array(v.position)).collect::<Vec<_>>()
+    };
+    // The body: of the boxes, twenty-four corners each, the one with the
+    // most room in it.
+    let room = |corners: &[Vec3]| {
+        let (low, high) = corners.iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), &c| (l.min(c), h.max(c)));
+        let size = high - low;
+        size.x * size.y * size.z
+    };
+    let at_rest = drawn(true, 0.0);
+    let body = (0..at_rest.len() / 24)
+        .max_by(|&a, &b| room(&at_rest[a * 24..a * 24 + 24]).total_cmp(&room(&at_rest[b * 24..b * 24 + 24])))
+        .expect("no boxes");
+    let furthest = |steady: bool| {
+        let rest = drawn(steady, 0.0);
+        (1..24)
+            .map(|i| {
+                let now = drawn(steady, i as f32 * 0.1);
+                assert_eq!(now.len(), rest.len(), "the horse grew boxes through a stride");
+                (0..24).map(|k| (now[body * 24 + k] - rest[body * 24 + k]).length()).fold(0.0f32, f32::max)
+            })
+            .fold(0.0f32, f32::max)
+    };
+    let ridden = furthest(true);
+    let led = furthest(false);
+    assert!(ridden < 1e-4, "the body under its own rider moved {ridden} through a stride");
+    assert!(led > 0.02, "the gallop no longer moves anybody else's horse ({led}): the test measures nothing");
+}
