@@ -9690,6 +9690,31 @@ pub(crate) fn carried_model(
     true
 }
 
+/// **A piece of branch as it stood in its tree**, in its own cell's space,
+/// joined to whatever `near` says is round it -- the post and arms the
+/// mesher drew it with, rather than the lone upright post a piece in a hand
+/// is ([`carried_model`]). For a felled tree's pieces as they fall
+/// (`logic::tree_fall`), with `near` the tree that stood and nothing else.
+/// Emits nothing and answers false for a block that is not a piece.
+pub(crate) fn piece_model(
+    block: BlockId,
+    near: impl Fn(i32, i32, i32) -> BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) -> bool {
+    use primitive_shared::types as t;
+    const OPEN_SKY: u8 = 0x0F;
+    if t::block_kind(block) == t::BLOCK_PALM_TRUNK {
+        palm_trunk_block([0.0; 3], block, near, textures, OPEN_SKY, vertices, indices);
+    } else if t::is_branch(block) {
+        branch_block([0.0; 3], block, primitive_shared::branch::joins(near), textures, OPEN_SKY, vertices, indices);
+    } else {
+        return false;
+    }
+    true
+}
+
 /// The clod a plant dug up whole carries (`garden::is_rooted`), in
 /// sixteenths: a lump of earth six across and four tall, lifted off the floor
 /// by the roots under it. Its sides wear the clod's own picture where the

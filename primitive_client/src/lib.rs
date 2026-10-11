@@ -6302,9 +6302,15 @@ fn drain_network(
             }
 
             ServerMessage::TreeFall(fall) => {
-                entities.falls.start(*fall, Instant::now(), |block, cell| {
-                    engine::mesh::tint_in_the_world(worldgen, block, cell)
-                });
+                // Heard before the cells it clears (`fell_tree`), so the
+                // world still holds the tree that stood: its pieces fall
+                // joined as they were (`tree_fall`).
+                entities.falls.start(
+                    *fall,
+                    Instant::now(),
+                    |block, cell| engine::mesh::tint_in_the_world(worldgen, block, cell),
+                    |(x, y, z)| chunks.block_at(x, y, z),
+                );
             }
 
             // A felled tree's log, come before the picture of the fall has it

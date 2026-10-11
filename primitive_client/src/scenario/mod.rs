@@ -197,6 +197,10 @@ mod keeping_tests;
 // struck and killed, snakes on a step. See `snake_tests`.
 #[cfg(test)]
 mod snake_tests;
+// Real trees out of a generated world, felled and photographed a frame of
+// the fall at a time. See `felling_tests`.
+#[cfg(test)]
+mod felling_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -1381,9 +1385,14 @@ impl Scenario {
             match &message {
                 ServerMessage::TreeFall(fall) => {
                     let world = primitive_shared::worldgen::WorldGen::new(self.welcome.world_seed);
-                    self.falls.start((**fall).clone(), self.now(), |block, cell| {
-                        crate::engine::mesh::tint_in_the_world(&world, block, cell)
-                    });
+                    let now = self.now();
+                    let chunks = &self.chunks;
+                    self.falls.start(
+                        (**fall).clone(),
+                        now,
+                        |block, cell| crate::engine::mesh::tint_in_the_world(&world, block, cell),
+                        |(x, y, z)| chunks.block_at(x, y, z),
+                    );
                 }
                 ServerMessage::BlockUpdate(change) => {
                     if !self.falls.hold(change, self.now()) {

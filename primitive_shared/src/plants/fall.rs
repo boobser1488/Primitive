@@ -54,9 +54,28 @@
 //! never heard of the fall would draw it lying from the first tick.
 //!
 //! **What is not a log breaks off as it lands** -- the leaves, the twigs, the
-//! fruit, a hive, a log with nowhere to lie -- shrinking away over the last
-//! part of the tip ([`TreeFall::falling_pose`]) and coming down as sticks,
-//! fruit, honey and timber at the stump (`lib::fell_tree`). Rejected: *lying
+//! fruit, a hive, a log with nowhere to lie -- whole while the tree is in the
+//! air, crushed flat into the ground it hits over the bounce
+//! ([`TreeFall::falling_pose`]), and coming down as sticks, fruit, honey and
+//! timber at the stump (`lib::fell_tree`).
+//!
+//! It used to shrink away, each leaf about its own middle, from seven tenths
+//! of the tip -- with the trunk still forty-four degrees off the ground. A
+//! crown of two hundred cubes each shrinking on its own spot is a lattice of
+//! slivers with daylight between them, hanging in the air: the crown burst
+//! into confetti before it had touched anything, and "анимация и падение
+//! акации и других деревьев сломаны" was that picture as much as anything.
+//! A leaf that dips under the turf before the bounce is drawn under the turf,
+//! which the ground hides; that is what the shrinking was for, and the
+//! ground does it for nothing.
+//!
+//! **A piece of branch falls as the piece it was** (`logic::tree_fall`), slim
+//! and joined to its neighbours as the mesher drew it, and becomes the log it
+//! lies as only when it hits ([`landing`]). Rejected: *a laid bough drawn as
+//! its log for the whole fall*, which is what the rule above gives on its
+//! own -- every tree of branches swelled into a column of whole log cubes on
+//! the first frame of its fall, a birch's taper and an acacia's crook gone
+//! before it had tipped a degree. Rejected: *lying
 //! leaf blocks*: a crown turned on its side is a wall of leaves four high
 //! hanging over a slope, a hedge to chop through after every felling, and
 //! leaves in the world are a living crown's, which grows and drops fruit.
@@ -84,10 +103,6 @@ pub const FALL_SECONDS: f32 = TIP_SECONDS + BOUNCE_SECONDS;
 /// which over a ten-log trunk lifts the crown end a third of a block.
 const BOUNCE: f64 = 0.06;
 
-/// The share of the tip after which what is not a log starts to go: the
-/// crown is in the ground by the end of it, and shrinking it away over the
-/// last part of the fall is what keeps it out of the turf.
-const CROWN_GOES: f64 = 0.7;
 
 /// How many server ticks the fall takes at `tick_rate_hz`, rounded up: the
 /// server lands the logs no earlier than the client's picture has them down.
@@ -116,6 +131,10 @@ pub struct TreeFall {
 /// Where one piece is drawn at one moment. A point `q` of the drawn block,
 /// measured from the middle of the cell it is drawn for, is at
 /// `centre + scale * rotation * q` in the world ([`Pose::place`]).
+///
+/// `rotation` is a turn, except over the bounce for what does not lie,
+/// where its height row is flattened toward the ground
+/// ([`TreeFall::falling_pose`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
     pub centre: [f64; 3],
@@ -169,6 +188,19 @@ pub fn tipped(seconds: f32) -> f64 {
 fn settled(seconds: f32) -> f64 {
     let u = (f64::from(seconds) / f64::from(TIP_SECONDS)).clamp(0.0, 1.0);
     u * u * (3.0 - 2.0 * u)
+}
+
+/// **How far through its landing the tree is**, `seconds` after the cut:
+/// nought until it hits the ground at the end of the tip, one when the fall
+/// is over, a smooth step over the bounce between. What crushes the crown
+/// ([`TreeFall::falling_pose`]) and fills a slim piece of branch out into
+/// the log it lies as (`logic::tree_fall`).
+pub fn landing(seconds: f32) -> f64 {
+    if is_over(seconds) {
+        return 1.0;
+    }
+    let v = ((f64::from(seconds) - f64::from(TIP_SECONDS)) / f64::from(BOUNCE_SECONDS)).clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
 }
 
 /// Is the fall over at `seconds` -- every log where it is laid?
@@ -292,17 +324,43 @@ impl TreeFall {
         Pose { centre, rotation: turn(self.axis(), tipped(seconds) - quarter), scale: 1.0 }
     }
 
+    /// **Where a piece is drawn as it stood** -- the block that was in `from`,
+    /// in its own shape, carried by the tree's one transform and nothing
+    /// else. What a piece of branch is drawn by until it hits ([`landing`]),
+    /// and what [`TreeFall::falling_pose`] crushes.
+    pub fn stood_pose(&self, from: Cell, seconds: f32) -> Pose {
+        Pose { centre: self.pose_of(middle(from), seconds), rotation: turn(self.axis(), tipped(seconds)), scale: 1.0 }
+    }
+
+    /// The height of the ground the trunk comes to rest on: the floor of the
+    /// cells its logs are laid in.
+    fn ground(&self) -> f64 {
+        f64::from(self.stump.1 + 1 + i32::from(self.drop))
+    }
+
     /// Where something that falls with the tree and does not lie -- a leaf,
     /// a twig, fruit, a hive, a log with nowhere to go -- is drawn, as the
-    /// block it was in the cell it stood in: the tree's one transform, and
-    /// gone by the time the tree is down. The last part of the tip shrinks it
-    /// to nothing about its own middle -- it breaks off as it hits -- so a
-    /// crown does not sink through the turf it lands on.
+    /// block it was in the cell it stood in: the tree's one transform, whole
+    /// until the tree hits, then **crushed flat against the ground the trunk
+    /// lands on** over the bounce, and gone when the fall is over (scale
+    /// nought). Flattened toward the ground rather than shrunk about each
+    /// piece's own middle: the crown is one mass going into the grass, not
+    /// two hundred cubes parting from each other (see the module note).
     pub fn falling_pose(&self, from: Cell, seconds: f32) -> Pose {
-        let seconds = seconds.min(TIP_SECONDS);
-        let u = f64::from(seconds / TIP_SECONDS).clamp(0.0, 1.0);
-        let scale = ((1.0 - u) / (1.0 - CROWN_GOES)).clamp(0.0, 1.0);
-        Pose { centre: self.pose_of(middle(from), seconds), rotation: turn(self.axis(), tipped(seconds)), scale }
+        let mut pose = self.stood_pose(from, seconds);
+        let left = 1.0 - landing(seconds);
+        if left <= 0.0 {
+            pose.scale = 0.0;
+            return pose;
+        }
+        // A squash in the world's height about the ground, after the turn:
+        // `y -> ground + left * (y - ground)` for every point of the piece.
+        let ground = self.ground();
+        pose.centre[1] = ground + left * (pose.centre[1] - ground);
+        for v in pose.rotation[1].iter_mut() {
+            *v *= left;
+        }
+        pose
     }
 
     /// Every cell named, moved by `f` -- for the wrap of a planet's x.

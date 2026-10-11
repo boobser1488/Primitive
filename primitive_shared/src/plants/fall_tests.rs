@@ -88,9 +88,54 @@ fn the_crown_is_gone_by_the_time_the_trunk_is_down_and_is_whole_while_it_falls()
     let (leaf, _) = fall.falling[0];
     assert_eq!(fall.falling_pose(leaf, 0.0).scale, 1.0);
     assert!(close(fall.falling_pose(leaf, 0.0).centre, middle(leaf)));
-    assert_eq!(fall.falling_pose(leaf, TIP_SECONDS * 0.5).scale, 1.0);
-    assert_eq!(fall.falling_pose(leaf, TIP_SECONDS).scale, 0.0);
     assert_eq!(fall.falling_pose(leaf, FALL_SECONDS).scale, 0.0);
+}
+
+/// **The crown is whole for the whole of the tip** -- the same turn as the
+/// trunk, nothing shrunk -- and only from the moment it hits is it crushed,
+/// toward the ground the trunk lands on. It used to shrink away, every leaf
+/// about its own middle, from seven tenths of the tip: with the trunk still
+/// halfway up, the crown came apart into a lattice of slivers in the air.
+#[test]
+fn a_falling_crown_is_whole_in_the_air_and_is_crushed_onto_the_ground_only_once_it_lands() {
+    let fall = down_a_slope();
+    let ground = f64::from(fall.stump.1 + 1 + i32::from(fall.drop));
+    for &(leaf, _) in &fall.falling {
+        for i in 0..=24 {
+            let seconds = TIP_SECONDS * i as f32 / 24.0;
+            let pose = fall.falling_pose(leaf, seconds);
+            assert_eq!(pose.scale, 1.0, "the leaf at {leaf:?} shrinks in the air at {seconds}s");
+            assert_eq!(pose, fall.stood_pose(leaf, seconds), "the leaf at {leaf:?} leaves the tree's turn at {seconds}s");
+        }
+        // Over the bounce: no corner further off the ground than the whole
+        // leaf's, and all of it on the ground by the end.
+        let mut last = f64::INFINITY;
+        for i in 1..12 {
+            let seconds = TIP_SECONDS + BOUNCE_SECONDS * i as f32 / 12.0;
+            let (crushed, whole) = (fall.falling_pose(leaf, seconds), fall.stood_pose(leaf, seconds));
+            let top = |p: &Pose| {
+                [[-0.5, 0.5, -0.5], [0.5, 0.5, 0.5], [-0.5, -0.5, 0.5], [0.5, -0.5, -0.5]]
+                    .into_iter()
+                    .map(|q| p.place(q)[1] - ground)
+                    .fold(f64::MIN, f64::max)
+            };
+            assert!(
+                top(&crushed).abs() <= top(&whole).abs() + 1e-9,
+                "a crushed leaf stands further off the ground than a whole one at {seconds}s"
+            );
+            last = top(&crushed).abs();
+        }
+        assert!(last < 0.2, "the leaf at {leaf:?} is not down on the ground by the end: {last}");
+    }
+}
+
+#[test]
+fn a_tree_lands_over_the_bounce_from_nothing_to_all() {
+    assert_eq!(landing(0.0), 0.0);
+    assert_eq!(landing(TIP_SECONDS), 0.0);
+    assert!(landing(TIP_SECONDS + BOUNCE_SECONDS * 0.5) > 0.3);
+    assert_eq!(landing(FALL_SECONDS), 1.0);
+    assert_eq!(landing(FALL_SECONDS + 3.0), 1.0);
 }
 
 #[test]
