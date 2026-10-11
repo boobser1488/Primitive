@@ -464,7 +464,7 @@ pub fn build(
     // (`OwnBody::build_hands_into`).
     dynamic.own_hands.clear();
     if let Some(own_body) = own_body {
-        own_body.build_into(render_origin, light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+        own_body.build_seen_from(render_origin, camera.eye_from(render_origin), light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
         if hand_shown {
             own_body.build_hands_into(
                 render_origin,

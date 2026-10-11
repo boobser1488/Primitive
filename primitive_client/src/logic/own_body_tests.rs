@@ -50,7 +50,7 @@ fn settled(posture: Posture, outfit: Outfit, look_yaw: f32, pitch: f32) -> (OwnB
     for _ in 0..30 {
         body.step(
             FRAME,
-            &Moment { feet: FEET, eye, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: Some(0.4), ground: None, clear: None, free_look: None, fov_y: crate::engine::renderer::HAND_FOV_Y },
+            &Moment { feet: FEET, eye, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: Some(0.4), ground: None, clear: None, free_look: None },
         );
     }
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -106,27 +106,26 @@ fn looking_down_the_chest_stands_upright_and_behind_the_boots() {
     // The torso is drawn first, its faces in the mesher's order: -Z, the
     // figure's front, last.
     let torso = &vertices[..24];
-    let middle = torso.iter().sum::<Vec3>() / 24.0;
-    let front = torso[20..24].iter().sum::<Vec3>() / 4.0;
-    let out = (front - middle).normalize();
+    // The front's own normal: its top is cut on a slant (`player_model::
+    // over_the_cut_at`), so its corners' middle says nothing about a lean.
+    let front = &torso[20..24];
+    let out = (front[1] - front[0]).cross(front[2] - front[0]).normalize();
     assert!(out.y.abs() < 0.05, "the chest's front is tipped {:.0} degrees off upright", out.y.asin().to_degrees());
-    // Facing +x: the toes are the legs' furthest corners along it.
+    // Facing +x: the toes are the legs' furthest corners along it -- under
+    // the chest's front, which is theirs too: never behind it, so it never
+    // hides the feet.
     let toes = vertices[24..].iter().map(|v| v.x).fold(f32::MIN, f32::max);
     let chest = torso.iter().map(|v| v.x).fold(f32::MIN, f32::max);
-    // Ahead by a little: the legs stand nearly under the hips now, and the
-    // chest the eye sees is half as deep (`STANCE`,
-    // `player_model::FIRST_PERSON_DEPTH`) -- the toes out past its
-    // front, not two boxes out in front of the body.
-    assert!(toes > chest + 0.05, "the chest reaches {chest}, past the toes at {toes}");
+    assert!(toes > chest - 1e-3, "the chest reaches {chest}, past the toes at {toes}");
     for posture in [Posture::Standing, Posture::Sitting, Posture::Mounted] {
         for pitch in [-1.5f32, -1.0, 0.0] {
             let (_, vertices, eye) = settled(posture, Outfit::BARE, 0.0, pitch);
             let top = vertices[..24].iter().map(|v| v.y).fold(f32::MIN, f32::max);
-            assert!(
-                top <= eye.y as f32 - TORSO_CLEAR + 1e-4,
-                "{posture:?} at {pitch}: the chest is {} under the eye",
-                eye.y as f32 - top
-            );
+            // On a seat it is cut level under the eye; on the feet, along a
+            // plane through the eye, and never nearer than the clear the
+            // near plane wants.
+            let clear = if posture == Posture::Standing { FIRST_PERSON_CLEAR } else { TORSO_CLEAR };
+            assert!(top <= eye.y as f32 - clear + 1e-4, "{posture:?} at {pitch}: the chest is {} under the eye", eye.y as f32 - top);
         }
     }
 }
@@ -208,12 +207,9 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
     let eye = eye.as_vec3();
     // Degrees behind the plumb line, toward the bottom of the view.
     let behind = |v: &Vec3| ((eye.x - v.x).atan2(eye.y - v.y)).to_degrees();
-    // The boots' undersides, a little off the level: the legs stand a third
-    // of a radian forward of the hips (`own_body::STANCE`), which lifts each
-    // toe a twelfth of a block over its heel.
+    // The boots, to a little over their soles.
     let soles: Vec<Vec3> = vertices.iter().copied().filter(|v| v.y < FEET.y as f32 + 0.12).collect();
-    // Ahead of the eye's plumb line (`own_body::STANCE`), and near the
-    // middle of the view.
+    // Near the middle of the view.
     let nearest = soles.iter().map(|v| behind(v).abs()).fold(f32::MAX, f32::min);
     assert!(nearest < 15.0, "the boots are {nearest} degrees from the middle of a look straight down");
     // **...and every sole over what the collider stands on**: the body
@@ -224,16 +220,14 @@ fn looking_straight_down_the_boots_are_in_the_middle_and_inside_the_collider() {
         let off = *sole - FEET.as_vec3();
         assert!(off.x.abs() <= half && off.z.abs() <= half, "a boot stands at {off} from the collider's middle");
     }
-    // **The feet stand ahead of the hips**: a look straight down finds the
-    // shins' fronts and the boots' toes, not the tops of two thighs standing
-    // over two hidden boots (`own_body::STANCE`) -- and only just: further
-    // forward they were two boxes out in front of the body.
+    // **The feet stand under the hips**, as a standing body's do: turned
+    // forward at the hip (`STANCE`) and then sheared forward under it, they
+    // were a body bent at the hips ("ноги и тело изгибаются").
     let front = |low: f32, high: f32| {
         vertices.iter().filter(|v| v.y >= FEET.y as f32 + low && v.y <= FEET.y as f32 + high).map(|v| v.x).fold(f32::MIN, f32::max)
     };
     let (toes, hips) = (front(-0.01, 0.12), front(0.7, 0.8));
-    assert!(toes > hips + 0.05, "the boots' toes at {toes} are not ahead of the hips at {hips}");
-    assert!(toes < hips + 0.2, "the boots' toes at {toes} stand out in front of the hips at {hips}");
+    assert!((toes - hips).abs() < 1e-3, "the boots' toes at {toes} are not under the hips at {hips}");
 }
 
 /// **Each boot on the ground under it**: the collider on the edge of a
@@ -267,7 +261,6 @@ fn across_a_slab_s_edge_each_boot_stands_on_the_ground_under_it() {
                 ground: Some(&ground),
                 clear: None,
                 free_look: None,
-                fov_y: crate::engine::renderer::HAND_FOV_Y,
             },
         );
     }
@@ -329,7 +322,7 @@ fn the_body_comes_round_after_the_look_and_a_walk_moves_its_legs() {
     let mut feet = FEET;
     let step = |body: &mut OwnBody, feet: DVec3, look_yaw: f32| {
         let eye = eye_over(Posture::Standing, feet, 0.0);
-        body.step(FRAME, &Moment { feet, eye, look_yaw, pitch: 0.0, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None, fov_y: crate::engine::renderer::HAND_FOV_Y });
+        body.step(FRAME, &Moment { feet, eye, look_yaw, pitch: 0.0, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None });
     };
     step(&mut body, feet, 0.0);
     // A look turned a right angle: the body lags it, and then follows.
@@ -361,7 +354,7 @@ fn a_rider_faces_the_horse_however_the_eye_looks_and_a_sleeper_lies_along_the_be
     let mut body = OwnBody::new();
     body.step(
         FRAME,
-        &Moment { feet: FEET, eye: FEET, look_yaw: -2.0, pitch: 0.0, on_ground: true, own: Some(&sleeper), horse_yaw: None, ground: None, clear: None, free_look: None, fov_y: crate::engine::renderer::HAND_FOV_Y },
+        &Moment { feet: FEET, eye: FEET, look_yaw: -2.0, pitch: 0.0, on_ground: true, own: Some(&sleeper), horse_yaw: None, ground: None, clear: None, free_look: None },
     );
     assert!((body.pose().expect("a sleeper").yaw - (1.0 + PI)).abs() < 1e-5, "the sleeper turned with the eye");
 }
@@ -373,7 +366,7 @@ fn a_dig_at_the_feet_crouches_the_body_and_keeps_its_feet_on_the_ground() {
     let eye = eye_over(Posture::Standing, FEET, 0.0);
     let mut body = OwnBody::new();
     for _ in 0..60 {
-        body.step(FRAME, &Moment { feet: FEET, eye, look_yaw: 0.0, pitch: -1.3, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None, fov_y: crate::engine::renderer::HAND_FOV_Y });
+        body.step(FRAME, &Moment { feet: FEET, eye, look_yaw: 0.0, pitch: -1.3, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None });
     }
     assert!(body.pose().expect("a body").crouch > 0.6, "digging at the feet did not crouch");
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -389,7 +382,7 @@ fn a_dig_at_the_feet_crouches_the_body_and_keeps_its_feet_on_the_ground() {
 #[test]
 fn there_is_no_body_before_the_server_says_whose_it_is_nor_while_it_lies_dead() {
     let mut body = OwnBody::new();
-    let moment = |own| Moment { feet: FEET, eye: FEET, look_yaw: 0.0, pitch: 0.0, on_ground: true, own, horse_yaw: None, ground: None, clear: None, free_look: None, fov_y: crate::engine::renderer::HAND_FOV_Y };
+    let moment = |own| Moment { feet: FEET, eye: FEET, look_yaw: 0.0, pitch: 0.0, on_ground: true, own, horse_yaw: None, ground: None, clear: None, free_look: None };
     body.step(FRAME, &moment(None));
     assert!(body.pose().is_none());
     let dead = me(Posture::Fallen, Outfit::BARE);
@@ -433,7 +426,6 @@ fn settled_against(feet: DVec3, look_yaw: f32, pitch: f32, clear: &dyn Fn(DVec3,
                 ground: Some(&floor),
                 clear: Some(clear),
                 free_look: None,
-                fov_y: crate::engine::renderer::HAND_FOV_Y,
             },
         );
     }
@@ -492,7 +484,9 @@ fn looking_sixty_degrees_down_in_the_open_the_front_of_the_chest_is_in_the_frame
     // last.
     let front = &vertices[20..24];
     let middle = front.iter().sum::<Vec3>() / 4.0;
-    let outward = (middle - vertices[..24].iter().sum::<Vec3>() / 24.0).normalize();
+    // The face's own normal: the top of the chest is cut on a slant
+    // (`player_model::chest_cut`), so the corners' middles say nothing.
+    let outward = (front[1] - front[0]).cross(front[2] - front[0]).normalize();
     assert!(outward.x > 0.9, "the torso's last face points {outward}, not forward");
     assert!((eye - middle).dot(outward) > 0.0, "the chest's front faces away from the eye");
     let half = 50f32.to_radians().tan();
@@ -515,7 +509,7 @@ fn arms_in_view(pitch: f32, fov: f32) -> Vec<Vec3> {
     for _ in 0..30 {
         body.step(
             FRAME,
-            &Moment { feet: FEET, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None, fov_y: crate::engine::renderer::HAND_FOV_Y },
+            &Moment { feet: FEET, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None },
         );
     }
     let eye = eye.as_vec3();
@@ -593,7 +587,7 @@ fn arm_triangles(pitch: f32, fov: f32) -> (Vec<Vec3>, Vec<u32>) {
     let mut body = OwnBody::new();
     body.step(
         FRAME,
-        &Moment { feet: FEET, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None, fov_y: crate::engine::renderer::HAND_FOV_Y },
+        &Moment { feet: FEET, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None },
     );
     let eye = eye.as_vec3();
     let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
@@ -773,7 +767,7 @@ fn every_arm_the_eye_sees_is_one_straight_box() {
         let mut body = OwnBody::new();
         body.step(
             FRAME,
-            &Moment { feet: FEET, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None, fov_y: crate::engine::renderer::HAND_FOV_Y },
+            &Moment { feet: FEET, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: None, clear: None, free_look: None },
         );
         let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
         let mut hands = FirstPersonHands::default();
@@ -854,7 +848,7 @@ const GOINGS: [Going; 5] = [Going::Still, Going::Walking, Going::Running, Going:
 /// A body stepped for `frames` frames of `going`, looking `pitch` down
 /// through a field `fov` high, in the open: the body, and the eye and the
 /// look it ended on.
-fn moving(going: Going, pitch: f32, fov: f32, frames: usize) -> (OwnBody, Vec3, f32) {
+fn moving(going: Going, pitch: f32, frames: usize) -> (OwnBody, Vec3, f32) {
     let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
     let mut body = OwnBody::new();
     let (mut eye, mut look_yaw) = (DVec3::ZERO, 0.0);
@@ -879,7 +873,7 @@ fn moving(going: Going, pitch: f32, fov: f32, frames: usize) -> (OwnBody, Vec3, 
         eye = eye_over(Posture::Standing, feet, 0.0);
         body.step(
             FRAME,
-            &Moment { feet, eye, look_yaw, pitch, on_ground, own: Some(&own), horse_yaw: None, ground: Some(&floor), clear: Some(&open_clear), free_look: None, fov_y: fov },
+            &Moment { feet, eye, look_yaw, pitch, on_ground, own: Some(&own), horse_yaw: None, ground: Some(&floor), clear: Some(&open_clear), free_look: None },
         );
     }
     (body, eye.as_vec3(), look_yaw)
@@ -900,35 +894,40 @@ fn in_frame(p: Vec3, fov: f32) -> bool {
     }
 }
 
+/// Whether the face with `corners`, seen from `eye` looking `look_yaw` and
+/// `pitch` through a field `fov` high, can be seen at all: not if it lies
+/// in a plane through the eye (edge on), nor if no corner of it is in the
+/// frame.
+fn seen(corners: &[Vec3], eye: Vec3, look_yaw: f32, pitch: f32, fov: f32) -> bool {
+    let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalize_or_zero();
+    let edge_on = corners.iter().all(|c| normal.dot(*c - eye).abs() < 2e-3);    !edge_on && corners.iter().any(|c| in_frame(into_view(*c, eye, look_yaw, pitch), fov))
+}
+
 /// "Увидеть срез своих ног всё ещё можно, увеличив FOV или просто бегая,
 /// прыгая и крутя камерой": the chest the eye sees is a box with nothing on
-/// it, and its top is where the body is cut off -- a frame whose bottom edge
-/// looks back past the plumb line saw the whole lid and the grass past its
-/// back edge. At every field the settings allow, every look and every way
-/// of moving, no corner of the top of the chest is in the frame
-/// (`lid_out_of_the_frame`) -- and looking down, the chest's front still is.
+/// it, and its top is where the body is cut off. At every field the
+/// settings allow, every look and every way of moving, the top of the
+/// chest is either out of the frame or edge on to the eye -- in a plane
+/// through it (`player_model::over_the_cut_at`) -- and looking down, the
+/// chest's front is in the frame.
 #[test]
-fn the_top_of_the_chest_never_comes_into_the_frame_at_any_field_of_view() {
+fn the_top_of_the_chest_is_never_seen_at_any_field_of_view() {
     let mut fronts = 0;
     for degrees in [70.0f32, 90.0, 110.0, 120.0] {
         let fov = degrees.to_radians();
         for pitch_deg in [0.0f32, -30.0, -45.0, -60.0, -75.0, -89.0] {
             let pitch = pitch_deg.to_radians();
             for going in GOINGS {
-                let (body, eye, look_yaw) = moving(going, pitch, fov, 60);
-                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-                body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+                let (body, eye, look_yaw) = moving(going, pitch, 60);
+                let vertices = drawn(&body);
                 // The torso is drawn first: its top face, then its bottom,
                 // and its front last.
-                let top: Vec<Vec3> = vertices[..4].iter().map(|v| into_view(Vec3::from(v.position), eye, look_yaw, pitch)).collect();
-                for p in &top {
-                    assert!(
-                        !in_frame(*p, fov),
-                        "{going:?} at {degrees} degrees looking {pitch_deg}: a corner of the top of the chest is on the screen at {}",
-                        on_screen(*p, fov)
-                    );
-                }
-                let mut front = vertices[20..24].iter().map(|v| into_view(Vec3::from(v.position), eye, look_yaw, pitch));
+                assert!(
+                    !seen(&vertices[..4], eye, look_yaw, pitch, fov),
+                    "{going:?} at {degrees} degrees looking {pitch_deg}: the top of the chest is seen, at {:?}",
+                    vertices[..4].iter().map(|v| on_screen(into_view(*v, eye, look_yaw, pitch), fov)).collect::<Vec<_>>(),
+                );
+                let mut front = vertices[20..24].iter().map(|v| into_view(*v, eye, look_yaw, pitch));
                 fronts += usize::from(front.any(|p| in_frame(p, fov)) && pitch_deg <= -60.0);
             }
         }
@@ -944,7 +943,7 @@ fn the_top_of_the_chest_never_comes_into_the_frame_at_any_field_of_view() {
 #[test]
 fn the_top_of_each_thigh_stays_on_the_bottom_of_the_chest_through_a_run() {
     for frames in (20..80).step_by(7) {
-        let (body, _, _) = moving(Going::Running, -1.0, 110f32.to_radians(), frames);
+        let (body, _, _) = moving(Going::Running, -1.0, frames);
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
         let corner = |i: usize| Vec3::from(vertices[i].position);
@@ -972,7 +971,7 @@ fn the_top_of_each_thigh_stays_on_the_bottom_of_the_chest_through_a_run() {
 /// The arms' quads in view space, built as the frame builds them for an eye
 /// moving `going` and a hand doing `motion`.
 fn arms_moving(going: Going, pitch: f32, fov: f32, motion: crate::logic::hand::BodyMotion, held: Option<primitive_shared::types::BlockId>) -> Vec<[Vec3; 4]> {
-    let (body, eye, look_yaw) = moving(going, pitch, fov, 40);
+    let (body, eye, look_yaw) = moving(going, pitch, 40);
     let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
     let mut hands = FirstPersonHands::default();
     body.build_hands_into(
@@ -1055,7 +1054,7 @@ fn the_arms_sway_with_a_stride_sink_in_a_run_and_trail_a_turn() {
     let fov = 70f32.to_radians();
     let pitch = -0.3f32;
     let middle = |going: Going, frames: usize| {
-        let (body, eye, look_yaw) = moving(going, pitch, fov, frames);
+        let (body, eye, look_yaw) = moving(going, pitch, frames);
         let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
         let mut hands = FirstPersonHands::default();
         body.build_hands_into(
@@ -1287,7 +1286,7 @@ fn walking_up_onto_a_slab_the_body_moves_with_the_view_and_does_not_jolt() {
             let ground: &dyn Fn(DVec3, DVec3) -> Option<f64> = if up { &lip } else { &floor };
             body.step(
                 FRAME,
-                &Moment { feet, eye, look_yaw: 0.0, pitch: -1.1, on_ground: true, own: Some(&own), horse_yaw: None, ground: Some(ground), clear: None, free_look: None, fov_y: 110f32.to_radians() },
+                &Moment { feet, eye, look_yaw: 0.0, pitch: -1.1, on_ground: true, own: Some(&own), horse_yaw: None, ground: Some(ground), clear: None, free_look: None },
             );
             let (mut vertices, mut indices) = (Vec::new(), Vec::new());
             body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
@@ -1318,7 +1317,7 @@ fn walking_up_onto_a_slab_the_body_moves_with_the_view_and_does_not_jolt() {
 /// at work the right one comes up above that, where a blow starts from.
 #[test]
 fn at_rest_the_fists_are_low_in_the_frame_and_come_up_for_work() {
-    let (body, _, _) = moving(Going::Still, -0.3, crate::engine::renderer::HAND_FOV_Y, 60);
+    let (body, _, _) = moving(Going::Still, -0.3, 60);
     let fov = crate::engine::renderer::HAND_FOV_Y;
     for (side, fist) in [("right", body.right_rest(0.0)), ("left", body.left_rest(0.0))] {
         let y = on_screen(fist, fov).y;
@@ -1336,13 +1335,13 @@ fn at_rest_the_fists_are_low_in_the_frame_and_come_up_for_work() {
 fn running_the_two_fists_swing_forward_and_back_against_each_other() {
     let mut reach = 0.0f32;
     for frames in (40..80).step_by(3) {
-        let (body, _, _) = moving(Going::Running, -0.3, 70f32.to_radians(), frames);
+        let (body, _, _) = moving(Going::Running, -0.3, frames);
         let (right, left) = (body.pump(0, 0.0), body.pump(1, 0.0));
         assert!(right.z * left.z <= 1e-6, "at frame {frames} both fists swing the same way: {} and {}", right.z, left.z);
         reach = reach.max(right.z.abs()).max(left.z.abs());
     }
     assert!(reach > 0.1, "a sprint swings a fist no more than {reach} forward or back");
-    let (still, _, _) = moving(Going::Still, -0.3, 70f32.to_radians(), 60);
+    let (still, _, _) = moving(Going::Still, -0.3, 60);
     assert!(still.pump(0, 0.0).length() < 1e-3, "standing still the arms swing");
 }
 
@@ -1419,11 +1418,10 @@ fn drawn(body: &OwnBody) -> Vec<Vec3> {
 }
 
 /// A walk up onto a slab half a block high, a block ahead, looking `pitch`
-/// down through a field `fov` high, with the world to ask: what the body
-/// draws and where the eye is, three and nine frames after the collider
-/// rose onto it -- where the owner saw "ноги обрезаны"
-/// (`first_person_body_repro`'s lip rows).
-fn up_a_lip(pitch: f32, fov: f32) -> Vec<(Vec<Vec3>, Vec3)> {
+/// down, with the world to ask and the view's own trail over the step:
+/// `each` is handed every frame -- how many after the collider rose onto
+/// the slab, the body, the feet and the eye.
+fn walk_up_a_lip(pitch: f32, mut each: impl FnMut(i64, &OwnBody, DVec3, DVec3)) {
     use crate::logic::physics::StepEase;
     let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
     let edge = FEET.x + 1.0;
@@ -1441,8 +1439,7 @@ fn up_a_lip(pitch: f32, fov: f32) -> Vec<(Vec<Vec3>, Vec3)> {
     let mut body = OwnBody::new();
     let mut trail = StepEase::default();
     let (mut stood, mut rose) = (FEET.y, None);
-    let mut seen = Vec::new();
-    for frame in 0..120 {
+    for frame in 0..120i64 {
         let x = FEET.x - 1.2 + speed * f64::from(FRAME) * frame as f64;
         let under = if x + half > edge { slab } else { FEET.y };
         if under > stood && rose.is_none() {
@@ -1453,14 +1450,21 @@ fn up_a_lip(pitch: f32, fov: f32) -> Vec<(Vec<Vec3>, Vec3)> {
         trail.settle(FRAME);
         let feet = DVec3::new(x, under - f64::from(trail.lag()), FEET.z);
         let eye = eye_over(Posture::Standing, feet, 0.0);
-        body.step(
-            FRAME,
-            &Moment { feet, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: Some(&ground), clear: Some(&clear), free_look: None, fov_y: fov },
-        );
-        if rose.is_some_and(|rose| frame == rose + 3 || frame == rose + 9) {
-            seen.push((drawn(&body), eye.as_vec3()));
-        }
+        body.step(FRAME, &Moment { feet, eye, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: Some(&ground), clear: Some(&clear), free_look: None });
+        each(rose.map_or(i64::MIN, |rose| frame - rose), &body, feet, eye);
     }
+}
+
+/// What the body draws and where the eye is three and nine frames after the
+/// collider rose onto a slab (`walk_up_a_lip`) -- where the owner saw "ноги
+/// обрезаны" (`first_person_body_repro`'s lip rows).
+fn up_a_lip(pitch: f32) -> Vec<(Vec<Vec3>, Vec3)> {
+    let mut seen = Vec::new();
+    walk_up_a_lip(pitch, |after, body, _, eye| {
+        if after == 3 || after == 9 {
+            seen.push((drawn(body), eye.as_vec3()));
+        }
+    });
     assert_eq!(seen.len(), 2, "the walk never rose onto the slab");
     seen
 }
@@ -1483,25 +1487,23 @@ fn cut_by_the_near_plane(corners: &[Vec3], fov: f32) -> bool {
     })
 }
 
-/// **Looked down on at any field, the legs are legs: from under the chest to
-/// the boots ahead of the eye** ("на FOV 110 видно, что ноги обрезаны").
-/// The body the eye sees stands a little behind the eye, and its legs stood
-/// plumb under the hips: seen from over them, end on, a leg's front from
-/// the chest's edge to the toe was four and a half degrees of the view --
-/// two stubs of boot under a chest seventeen degrees deep, and at seventy
-/// nothing of the legs in the frame but the toes. Leaned forward from the
-/// hips (`player_model::first_person_reach`), at seventy, ninety, a hundred
-/// and ten and the settings' most, looking from fifty-five degrees down to
-/// straight down, standing, walking, running and stepping up a lip:
+/// **Looked down on at any field, the legs are legs: straight, from under
+/// the chest to the boots** ("на FOV 110 видно, что ноги обрезаны", and
+/// then "ноги и тело изгибаются как \\ или ))"). At seventy, ninety, a
+/// hundred and ten and the settings' most, looking from fifty-five degrees
+/// down to straight down, standing, walking, running and stepping up a
+/// lip:
 ///
-/// * no face of the body is cut by the near plane inside the frame;
+/// * no face of the body is cut by the near plane inside the frame, and the
+///   top of the chest is never seen (`seen`);
 /// * the top of each thigh is on the bottom of the chest and inside it --
 ///   never an open end of a leg (`pin_the_hips`);
-/// * looking at the ground ahead, sixty to seventy-five degrees down, the
-///   toes are in the frame, and the legs' fronts run at least twelve
-///   degrees of the look from the chest's front edge to them.
+/// * looking at the feet, seventy-five degrees down and more, the toes are
+///   in the frame and the legs' fronts run at least eight degrees of the
+///   look from the chest's front edge to them -- the body stood back
+///   (`SETBACK`), where plumb under the eye they were four, end on.
 #[test]
-fn looked_down_on_at_any_field_the_legs_run_from_under_the_chest_to_boots_in_the_frame() {
+fn looked_down_on_at_any_field_the_legs_run_straight_from_under_the_chest_to_boots_in_the_frame() {
     let mut toes_seen = 0;
     for degrees in [70.0f32, 90.0, 110.0, widest_field()] {
         let fov = degrees.to_radians();
@@ -1509,24 +1511,19 @@ fn looked_down_on_at_any_field_the_legs_run_from_under_the_chest_to_boots_in_the
             let pitch = -down.to_radians();
             let mut scenes: Vec<(String, Vec<Vec3>, Vec3, f32)> = Vec::new();
             for going in [Going::Still, Going::Walking, Going::Running] {
-                let (body, eye, look_yaw) = moving(going, pitch, fov, 60);
+                let (body, eye, look_yaw) = moving(going, pitch, 60);
                 scenes.push((format!("{going:?}"), drawn(&body), eye, look_yaw));
             }
-            for (n, (vertices, eye)) in up_a_lip(pitch, fov).into_iter().enumerate() {
+            for (n, (vertices, eye)) in up_a_lip(pitch).into_iter().enumerate() {
                 scenes.push((format!("up a lip, shot {n}"), vertices, eye, 0.0));
             }
             for (what, vertices, eye, look_yaw) in scenes {
                 let at = format!("{what} at {degrees} degrees looking {down} down");
                 for face in vertices.chunks(4) {
-                    let seen: Vec<Vec3> = face.iter().map(|v| into_view(*v, eye, look_yaw, pitch)).collect();
-                    assert!(!cut_by_the_near_plane(&seen, fov), "{at}: a face is cut by the near plane on the screen");
+                    let seen_face: Vec<Vec3> = face.iter().map(|v| into_view(*v, eye, look_yaw, pitch)).collect();
+                    assert!(!cut_by_the_near_plane(&seen_face, fov), "{at}: a face is cut by the near plane on the screen");
                 }
-                // The top of the chest, its first face, is where the body
-                // the eye sees ends: never in the frame, up a lip as well
-                // as in the open (`lid_out_of_the_frame`).
-                for corner in &vertices[..4] {
-                    assert!(!in_frame(into_view(*corner, eye, look_yaw, pitch), fov), "{at}: a corner of the top of the chest is on the screen");
-                }
+                assert!(!seen(&vertices[..4], eye, look_yaw, pitch, fov), "{at}: the top of the chest is seen");
                 // The chest is drawn first, then each leg's thigh and shin
                 // (bare, one box each); its bottom face is its second.
                 let bottom = &vertices[4..8];
@@ -1546,7 +1543,7 @@ fn looked_down_on_at_any_field_the_legs_run_from_under_the_chest_to_boots_in_the
                         }
                     }
                 }
-                if !(60.0..=75.0).contains(&down) {
+                if down < 75.0 {
                     continue;
                 }
                 let ahead = Vec3::new(look_yaw.cos(), 0.0, look_yaw.sin());
@@ -1555,10 +1552,107 @@ fn looked_down_on_at_any_field_the_legs_run_from_under_the_chest_to_boots_in_the
                 let chest_front = bottom.iter().map(behind).fold(f32::MAX, f32::min);
                 assert!(in_frame(into_view(toe, eye, look_yaw, pitch), fov), "{at}: the toes are out of the frame");
                 let run = chest_front - behind(&toe);
-                assert!(run > 12.0, "{at}: the legs run {run} degrees of the look from the chest's edge to the toes, end on");
+                assert!(run > 8.0, "{at}: the legs run {run} degrees of the look from the chest's edge to the toes, end on");
                 toes_seen += 1;
             }
         }
     }
     assert!(toes_seen > 0);
+}
+
+/// **The legs the eye sees hang plumb from the hips at every look**: the
+/// front of each thigh and shin straight over the boot, as a standing
+/// body's are -- not turned forward at the hip (`STANCE`) nor sheared
+/// forward under it (`first_person_reach`), which the owner saw as a body
+/// bent at the hips ("ноги и тело изгибаются как \\ или ))").
+#[test]
+fn standing_the_legs_the_eye_sees_hang_plumb_from_the_hips_at_every_look() {
+    for down in [0.0f32, 30.0, 55.0, 62.0, 75.0, 89.0] {
+        let (body, _, _) = moving(Going::Still, -down.to_radians(), 60);
+        let vertices = drawn(&body);
+        // Bare: the chest, then each leg's thigh and shin, one box each.
+        // The front of a box is its last face; facing +x, a front's corners
+        // all stand at one x if the box is upright.
+        for (part, start) in [("right thigh", 24usize), ("right shin", 48), ("left thigh", 72), ("left shin", 96)] {
+            let front = &vertices[start + 20..start + 24];
+            let (low, high) = front.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.x), b.max(v.x)));
+            assert!(high - low < 1e-3, "looking {down} down the {part}'s front leans {} across its height", high - low);
+        }
+        let chest = vertices[..24].iter().map(|v| v.x).fold(f32::MIN, f32::max);
+        let toes = vertices[24..].iter().map(|v| v.x).fold(f32::MIN, f32::max);
+        assert!((toes - chest).abs() < 1e-3, "looking {down} down the toes at {toes} are not under the chest's front at {chest}");
+    }
+}
+
+/// **A look round with Alt held turns the head and nothing else** ("тело
+/// крутится даже когда зажимаю alt (должна только голова)"), and so does
+/// a look round on the spot inside the neck's reach: every corner of the
+/// legs and of the chest's bottom stays where it stood, because the body
+/// is stood behind the eye along its own facing and not the look's
+/// (`player_model::first_person_feet`), and its shoulders do not turn
+/// under the eye (`OwnBody::seen_by_the_eye`).
+#[test]
+fn a_look_round_on_a_still_body_moves_none_of_it() {
+    let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    for (free_look, turned) in [(Some(0.0f32), crate::logic::player_pose::FREE_LOOK - 0.05), (None, 0.6)] {
+        for down in [30.0f32, 55.0, 75.0] {
+            let pitch = -down.to_radians();
+            let mut body = OwnBody::new();
+            let mut before = Vec::new();
+            for frame in 0..=90 {
+                // Still for half a second, then the look swept round over a
+                // third of a second and held there.
+                let look_yaw = turned * ((frame as f32 - 30.0) / 20.0).clamp(0.0, 1.0);
+                let eye = eye_over(Posture::Standing, FEET, 0.0);
+                body.step(FRAME, &Moment { feet: FEET, eye, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, ground: Some(&floor), clear: Some(&open_clear), free_look });
+                if frame == 29 {
+                    before = drawn(&body);
+                }
+            }
+            let after = drawn(&body);
+            assert_eq!(before.len(), after.len());
+            // The legs, and the bottom of the chest the thighs hang from.
+            for (k, (a, b)) in before.iter().zip(&after).enumerate().filter(|&(k, _)| k >= 24 || (4..8).contains(&k)) {
+                assert!(
+                    a.distance(*b) < 1e-3,
+                    "with the free look {free_look:?} turned {turned} looking {down} down, corner {k} of the body moved {} from {a} to {b}",
+                    a.distance(*b)
+                );
+            }
+        }
+    }
+}
+
+/// **Up a lip the body the eye sees stays under it, frame by frame**, and
+/// the field of view has no say in where it stands ("на большом fov плавные
+/// переходы дают тряску тела ног"). The body used to be stood back far
+/// enough to keep the top of the chest under the frame's bottom edge -- a
+/// fifth of a block more at a hundred and twenty degrees than at seventy --
+/// and every change of the ground under the feet changed that at once:
+/// up a lip the body slid a tenth of a block under the eye in nine frames
+/// at the widest field (`first_person_body_repro`'s `lip-*` rows print
+/// it). The chest is cut through the eye now, `Moment` carries no field,
+/// and for twenty frames from the rise the hips'
+/// place along the walk, against the feet, moves less than three
+/// thousandths of a block a frame -- where it moved a hundredth.
+#[test]
+fn up_a_lip_the_body_the_eye_sees_keeps_its_place_under_the_eye_frame_by_frame() {
+    for down in [55.0f32, 62.0, 75.0, 89.0] {
+        let mut last: Option<f32> = None;
+        let mut most = 0.0f32;
+        walk_up_a_lip(-down.to_radians(), |after, body, feet, _| {
+            if !(0..=20).contains(&after) {
+                return;
+            }
+            // Where the bottom of the chest stands along the walk, against
+            // the feet: the hips, which the stride does not swing.
+            let legs = drawn(body)[4..8].iter().map(|v| v.x).sum::<f32>() / 4.0 - feet.x as f32;
+            if let Some(last) = last {
+                most = most.max((legs - last).abs());
+            }
+            last = Some(legs);
+        });
+        assert!(last.is_some(), "the walk never rose onto the slab");
+        assert!(most < 0.003, "looking {down} down the hips jumped {most} along the walk in one frame up a lip");
+    }
 }

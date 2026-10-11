@@ -51,7 +51,7 @@
 //! clocks stepped every frame (`Animator`). This file is the geometry those
 //! angles turn.
 
-use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 use primitive_shared::equipment::Slot;
 use primitive_shared::protocol::{Outfit, Posture};
@@ -702,11 +702,37 @@ fn push_box(
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
+    push_box_topped(placed, min, max, |_, _| 1.0, sheet, keep, layer, tint, vertices, indices);
+}
+
+/// `push_box` with the top of each of its four upright edges at its own
+/// height: `top(x, z)`, for the edge at the box's corner `x`, `z` (each 0 or
+/// 1), is how far up the box that edge stands, 1 being all of it. The top
+/// face is then the plane through the four, and each side's picture is cut
+/// where its edges are, not squeezed -- a corner at half the height wears
+/// the middle of the picture (`face_uv` reads the side faces' `v` off `y`).
+///
+/// For a box cut by a slanting plane (`append_first_person`); every other
+/// box is `push_box`, all four edges whole, the same vertices as ever.
+#[allow(clippy::too_many_arguments)]
+fn push_box_topped(
+    placed: impl Fn(Vec3) -> Vec3,
+    min: [f32; 3],
+    max: [f32; 3],
+    top: impl Fn(f32, f32) -> f32,
+    sheet: impl Fn(usize) -> [f32; 4],
+    keep: impl Fn(usize) -> bool,
+    layer: u32,
+    tint: [f32; 3],
+    vertices: &mut Vec<ActorVertex>,
+    indices: &mut Vec<u32>,
+) {
+    let up = |c: [f32; 3]| if c[1] > 0.5 { [c[0], top(c[0], c[2]), c[2]] } else { c };
     for (face_index, face) in faces().iter().enumerate().filter(|&(face_index, _)| keep(face_index)) {
         let [rx, ry, rw, rh] = sheet(face_index);
         let base = vertices.len() as u32;
         let corners: [[f32; 3]; 4] = std::array::from_fn(|slot| {
-            let c = face.corners[slot];
+            let c = up(face.corners[slot]);
             placed(Vec3::new(
                 min[0] + c[0] * (max[0] - min[0]),
                 min[1] + c[1] * (max[1] - min[1]),
@@ -716,7 +742,7 @@ fn push_box(
         });
         let normal = face_normal(&corners);
         for (slot, corner) in face.corners.iter().enumerate() {
-            let [u, v] = face_uv(face_index, *corner);
+            let [u, v] = face_uv(face_index, up(*corner));
             vertices.push(ActorVertex {
                 position: corners[slot],
                 color: tint,
@@ -805,18 +831,21 @@ fn append_parts(
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
-    append_figure_parts(&Figure::new(pose, rig, feet), pose, tint, keep, cut, vertices, indices);
+    append_figure_parts(&Figure::new(pose, rig, feet), pose, tint, keep, |part, _, _| cut(part), vertices, indices);
 }
 
 /// `append_parts` through a figure already posed -- one whose arms
-/// `append_first_person_arms` has aimed by hand.
+/// `append_first_person_arms` has aimed by hand -- and cut column by
+/// column: `cut(part, x, z)` is how high the part's upright edge at `x`, `z`
+/// (in units, at rest) is kept, so a part can be cut by a slanting plane
+/// (`append_first_person`).
 #[allow(clippy::too_many_arguments)]
 fn append_figure_parts(
     figure: &Figure,
     pose: &Pose,
     tint: [f32; 3],
     keep: impl Fn(usize, usize) -> bool,
-    cut: impl Fn(usize) -> f32,
+    cut: impl Fn(usize, f32, f32) -> f32,
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
@@ -826,18 +855,23 @@ fn append_figure_parts(
         let (x0, x1) = (part.at[0] - part.size[0] * 0.5 + inset, part.at[0] + part.size[0] * 0.5 - inset);
         let (z0, z1) = (part.at[2] - part.size[2] * 0.5, part.at[2] + part.size[2] * 0.5);
         let limb_top = limb_top(part);
-        let cut = cut(index);
-        for (low, high, cover) in bands(index, &pose.outfit).into_iter().filter(|&(low, ..)| low < cut) {
-            let high = high.min(cut);
+        let cuts = [[cut(index, x0, z0), cut(index, x0, z1)], [cut(index, x1, z0), cut(index, x1, z1)]];
+        let highest = cuts.iter().flatten().fold(f32::MIN, |a, &b| a.max(b));
+        for (low, high, cover) in bands(index, &pose.outfit).into_iter().filter(|&(low, ..)| low < highest) {
+            let high = high.min(highest);
             let band = ((limb_top - high) / part.limb[1], (limb_top - low) / part.limb[1]);
             let (layer, colour) = match cover {
                 Some(block) => (GARMENT_LAYER, garment_colour(block, tint)),
                 None => (skin, tint),
             };
-            push_box(
+            // Each edge up to its own cut, inside the band: a band wholly
+            // over an edge's cut stands nought high there.
+            let edge = |x: f32, z: f32| (cuts[usize::from(x > 0.5)][usize::from(z > 0.5)].clamp(low, high) - low) / (high - low);
+            push_box_topped(
                 |unit| figure.place(index, unit),
                 [x0, low, z0],
                 [x1, high, z1],
+                edge,
                 |face| band_net(part.sheet, part.limb, face, band),
                 |face| keep(index, face),
                 layer,
@@ -865,14 +899,18 @@ fn append_figure_parts(
     // figure and a packed one are still the boxes the tests count by.
     for (t, block) in worn_trims(&pose.outfit) {
         let host = if t.behind { PACK } else { t.part };
-        let cut = cut(t.part);
-        if t.min[1] >= cut {
+        let cuts = [[cut(t.part, t.min[0], t.min[2]), cut(t.part, t.min[0], t.max[2])], [cut(t.part, t.max[0], t.min[2]), cut(t.part, t.max[0], t.max[2])]];
+        let highest = cuts.iter().flatten().fold(f32::MIN, |a, &b| a.max(b));
+        if t.min[1] >= highest {
             continue;
         }
-        push_box(
+        let high = t.max[1].min(highest);
+        let edge = |x: f32, z: f32| (cuts[usize::from(x > 0.5)][usize::from(z > 0.5)].clamp(t.min[1], high) - t.min[1]) / (high - t.min[1]);
+        push_box_topped(
             |unit| figure.place(t.part, unit),
             t.min,
-            [t.max[0], t.max[1].min(cut), t.max[2]],
+            [t.max[0], high, t.max[2]],
+            edge,
             |face| trim_net(&t, face),
             |face| keep(host, face),
             GARMENT_LAYER,
@@ -1006,8 +1044,8 @@ pub const FIRST_PERSON_CLEAR: f32 = 0.1;
 /// the feet, where the eye is, and which way it looks.
 ///
 /// **Under the eye by the neck, on the ground by the feet.** The neck is
-/// set `first_person_back` behind the eye along the look, across the
-/// ground only: a lean or a crouch then moves the hips and the legs, and
+/// set `first_person_back` behind the eye -- along the way the body faces
+/// on its feet, along the look lying down -- across the ground only: a lean or a crouch then moves the hips and the legs, and
 /// the shoulders stay where the eye expects them. Up and down the feet are
 /// where the physics says -- anchoring the figure at the eye instead would
 /// lift a crouching body off the ground, because the eye does not crouch -- and
@@ -1020,7 +1058,18 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
         let top = drawn_corners(&figure).map(|corner| corner.y).fold(f32::MIN, f32::max);
         return feet - Vec3::Y * (top - (eye.y - FIRST_PERSON_CLEAR)).max(0.0);
     }
-    let back = Vec3::new(look_yaw.cos(), 0.0, look_yaw.sin()) * first_person_back(pose.posture, pitch);
+    // **Behind the eye along the way the body faces, on its feet** -- along
+    // the look only for a body lying along it. "Тело крутится даже когда
+    // зажимаю alt": the neck was put behind the eye along the *look*, so a
+    // head turned on a body that stood still -- a free look, or any look
+    // round inside the neck's dead zone -- swung the whole body round the
+    // eye, the boots sliding a third of a block across the ground for a
+    // right angle of look. A head turns on a neck that stays put. Behind
+    // along the body's own facing, the body stands where it stands until
+    // the body itself turns (`Animator`), and the head is the only thing a
+    // look moves.
+    let along = if pose.posture == Posture::Standing { pose.yaw } else { look_yaw };
+    let back = Vec3::new(along.cos(), 0.0, along.sin()) * first_person_back(pose.posture, pitch);
     let want = eye - back;
     let top = drawn_corners(&figure).map(|corner| corner.y).fold(f32::MIN, f32::max);
     let lower = (top - (eye.y - FIRST_PERSON_CLEAR)).max(0.0);
@@ -1085,13 +1134,12 @@ fn feet_in_collider() -> f32 {
 /// Where each sole's middle is, right then left, for the eye's own figure
 /// posed by `rig` with its feet at `feet`: where the ground under a foot is
 /// looked for (`own_body`).
-pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3, pitch: f32) -> [Vec3; 2] {
+pub fn soles(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 2] {
     // As the eye's body draws them, widened to the collider
-    // (`first_person_width`) and leaned (`first_person_reach`): a sole
-    // looked for where the figure's narrower one would be found the slab
-    // beside a boot that stood over the grass.
+    // (`first_person_width`): a sole looked for where the figure's narrower
+    // one would be found the slab beside a boot that stood over the grass.
     let mut figure = Figure::new(pose, rig, feet);
-    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
+    thin_the_body(&mut figure);
     [SHIN_RIGHT, SHIN_LEFT].map(|part| figure.place(part, Vec3::new(PARTS[part].at[0], 0.0, PARTS[part].at[2])))
 }
 
@@ -1130,17 +1178,49 @@ pub fn append_first_person(
     eye: Vec3,
     look_yaw: f32,
     pitch: f32,
+    view: Vec3,
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
     let placed = first_person_feet(pose, rig, feet, eye, look_yaw, pitch);
     let mut figure = Figure::new(pose, rig, placed);
     let top = first_person_torso_top(&figure, eye);
-    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
+    thin_the_body(&mut figure);
     let keep = |part: usize, _face: usize| part != PACK && drawn_in_first_person(part, pose.posture);
-    let cut = |part: usize| if part == TORSO { top } else { f32::INFINITY };
+    // On its feet, the chest's top along a plane through the eye and the
+    // top of its front (`over_the_cut_at`); on a seat, where the eye is over
+    // the middle of the chest, level under it as ever.
+    let kept = (pose.posture == Posture::Standing).then(|| chest_cut(&figure, view)).flatten();
+    let cut = |part: usize, x: f32, z: f32| match (part, kept) {
+        (TORSO, Some(kept)) => over_the_cut_at(&figure, part, x, z, view, kept).unwrap_or(f32::INFINITY),
+        (TORSO, None) if pose.posture == Posture::Standing => f32::INFINITY,
+        (TORSO, None) => top,
+        _ => f32::INFINITY,
+    };
     // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
     append_figure_parts(&figure, pose, [1.0, 1.0, 1.0], keep, cut, vertices, indices);
+}
+
+/// **How far in front of the top edge of the chest's front the eye is**,
+/// across the ground along the way the body faces, in blocks, for a body
+/// stood from `feet` under `eye` as `append_first_person` draws it: what
+/// `own_body::CHEST_FRONT_CLEAR` keeps up, so the cut across the top of the
+/// chest stays out of sight (`chest_cut`). Nothing for a body with no chest
+/// drawn.
+pub fn first_person_chest_front(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> f32 {
+    if !drawn_in_first_person(TORSO, pose.posture) {
+        return f32::INFINITY;
+    }
+    let mut figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
+    thin_the_body(&mut figure);
+    let torso = &PARTS[TORSO];
+    let ahead = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
+    let high = torso.at[1] + torso.size[1] * 0.5;
+    [-0.5f32, 0.5]
+        .iter()
+        .map(|side| figure.place(TORSO, Vec3::new(torso.at[0] + side * torso.size[0], high, torso.at[2] - torso.size[2] * 0.5)))
+        .map(|corner| (eye - corner).dot(ahead))
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// **The box the first-person body stands in**, every corner of every part
@@ -1153,7 +1233,7 @@ pub fn append_first_person(
 /// collider was touching.
 pub fn first_person_bounds(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> (Vec3, Vec3) {
     let mut figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
-    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
+    thin_the_body(&mut figure);
     let mut bounds = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (index, part) in PARTS.iter().enumerate().filter(|&(index, _)| drawn_in_first_person(index, pose.posture)) {
         for corner in 0..8 {
@@ -1177,7 +1257,7 @@ pub fn first_person_bounds(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_y
 /// where a chest is; boots over a drop are not.
 pub fn first_person_footprint(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> (Vec3, Vec3) {
     let mut figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
-    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
+    thin_the_body(&mut figure);
     let mut bounds = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for index in [SHIN_RIGHT, SHIN_LEFT] {
         let part = &PARTS[index];
@@ -1188,23 +1268,6 @@ pub fn first_person_footprint(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, loo
         }
     }
     bounds
-}
-
-/// **The corners of the top of the chest the eye's body draws**: the torso
-/// cut where `append_first_person` cuts it, posed and placed as drawn, for a
-/// body stood from `feet` under `eye`. What `own_body::OwnBody` keeps under
-/// the bottom of the frame (`own_body::lid_out_of_the_frame`) -- the top
-/// only: the rest of the chest is its front, which a look down should find.
-pub fn first_person_chest_top(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw: f32, pitch: f32) -> Vec<Vec3> {
-    if !drawn_in_first_person(TORSO, pose.posture) {
-        return Vec::new();
-    }
-    let mut figure = Figure::new(pose, rig, first_person_feet(pose, rig, feet, eye, look_yaw, pitch));
-    let top = first_person_torso_top(&figure, eye);
-    thin_the_body(&mut figure, first_person_reach(pose.posture, pitch));
-    let torso = &PARTS[TORSO];
-    let (x, z) = (torso.size[0] * 0.5, torso.size[2] * 0.5);
-    [(-x, -z), (x, -z), (-x, z), (x, z)].iter().map(|&(dx, dz)| figure.place(TORSO, Vec3::new(torso.at[0] + dx, top, torso.at[2] + dz))).collect()
 }
 
 /// **How deep the body the eye sees is**, as a share of the figure's: the
@@ -1252,88 +1315,100 @@ pub(crate) fn first_person_width() -> f32 {
 }
 
 /// The torso and the legs of `figure` made `FIRST_PERSON_DEPTH` as deep and
-/// `first_person_width` as wide, in the figure's own frame, about its middle,
-/// and the legs leaned forward from the hip line by `reach`
-/// (`first_person_reach`).
-fn thin_the_body(figure: &mut Figure, reach: f32) {
+/// `first_person_width` as wide, in the figure's own frame, about its middle.
+///
+/// **Thinned, never leaned.** "Когда смотрю вниз ноги и тело изгибаются":
+/// the legs were sheared forward from the hip line under a look down, so
+/// the boots stood out ahead of the eye where the look could find them --
+/// and a chest upright over legs slanting forward from it is a body bent at
+/// the hips, the bend growing and going as the look went down. The body the
+/// eye sees stands as a standing body stands, chest and legs on one plumb
+/// line; what brings the legs into a look down is where the body stands
+/// under the eye (`own_body::SETBACK`), never their shape.
+fn thin_the_body(figure: &mut Figure) {
     let thin = Mat4::from_scale(Vec3::new(first_person_width(), 1.0, FIRST_PERSON_DEPTH));
     for part in [TORSO, LEG_RIGHT, SHIN_RIGHT, LEG_LEFT, SHIN_LEFT] {
         figure.bones[part] = thin * figure.bones[part];
-    }
-    // Forward is -z in the figure's frame: nothing on the hip line moves,
-    // and a point `d` units under it goes `reach * d` forward.
-    let line = hips().y;
-    let lean = Mat4::from_translation(Vec3::new(0.0, 0.0, -reach * line)) * Mat4::from_cols(Vec4::X, Vec4::new(0.0, 1.0, reach, 0.0), Vec4::Z, Vec4::W);
-    for part in [LEG_RIGHT, SHIN_RIGHT, LEG_LEFT, SHIN_LEFT] {
-        figure.bones[part] = lean * figure.bones[part];
     }
     let chest = figure.bones[TORSO];
     pin_the_hips(figure, chest);
 }
 
-/// **How far the eye's own legs lean forward from the hips**, for a body in
-/// `posture` under a look `pitch`: how many units forward a point of a leg
-/// goes for each unit it is under the hip line -- a shear, not a turn.
-///
-/// "На FOV 110 видно, что ноги обрезаны": the body the eye sees stands a
-/// little behind the eye (`EYE_OVER_CHEST`, the setback), its legs plumb
-/// under the hips. Looked down on from over them, a straight leg is seen
-/// end on: its front face from the hip to the toe is four and a half
-/// degrees of the view, about twenty pixels at a hundred and twenty, under
-/// a chest whose front is seventeen -- two stubs of boot coming out from
-/// under a body, and at seventy, past the bottom of the frame altogether.
-/// Leaned so the boots stand ahead of the eye's plumb line, the same leg is
-/// sixteen degrees from the chest's edge to the toe: a leg, thigh and knee
-/// and shin, going down and forward to the boot, as a person looking at
-/// their feet sees them past the belly.
-///
-/// Three ways were weighed:
-///
-/// * *The hips turned further forward* (`own_body::STANCE`, a turn): the
-///   body is thinned after it is posed (`FIRST_PERSON_DEPTH`), so a turn's
-///   reach forward comes out at six tenths -- a third of a radian moved the
-///   boots a tenth of a block -- and a straight leg turned lifts its sole
-///   off the floor by what it gains.
-/// * *The eye moved forward of the body*: the eye is the collider's, and
-///   anything it sees from somewhere else is a different world.
-/// * **The legs sheared forward under the hip line** (chosen): the thighs'
-///   tops stay on the chest where `pin_the_hips` holds them, the soles stay
-///   on the floor at their height, every face stays flat, and the boots go
-///   exactly as far forward as asked.
-///
-/// By the look (`FIRST_PERSON_REACH`): nought to a third of a right angle
-/// down, where nothing of the legs is in the frame; all of it from
-/// sixty-five to seventy-five, the look at the ground a few steps ahead
-/// that the owner's pictures are of; and back to a little looking straight
-/// down, where the legs are under the eye in the middle of the frame and a
-/// lean only stands the boots out in front of the body -- the legs of
-/// somebody bracing, which the owner refused once already
-/// (`own_body::STANCE`).
-pub fn first_person_reach(posture: Posture, pitch: f32) -> f32 {
-    if posture != Posture::Standing {
-        return 0.0;
-    }
-    let down = (-pitch).to_degrees();
-    let mut last = FIRST_PERSON_REACH[0];
-    if down <= last.0 {
-        return last.1;
-    }
-    for row in FIRST_PERSON_REACH.iter().skip(1) {
-        if down <= row.0 {
-            let t = ((down - last.0) / (row.0 - last.0)).clamp(0.0, 1.0);
-            return last.1 + (row.1 - last.1) * t * t * (3.0 - 2.0 * t);
-        }
-        last = *row;
-    }
-    last.1
+/// **The plane the top of the chest the eye sees is cut along**: through
+/// `view` and the top edge of the chest's front, as the normal pointing to
+/// the side kept -- or nothing for an eye not in front of that edge, where
+/// no plane through the eye keeps the whole front.
+fn chest_cut(figure: &Figure, view: Vec3) -> Option<Vec3> {
+    let torso = &PARTS[TORSO];
+    let (half_x, half_z) = (torso.size[0] * 0.5, torso.size[2] * 0.5);
+    let high = torso.at[1] + torso.size[1] * 0.5;
+    // The figure faces -z: the front is the low z.
+    let corner = |x: f32, y: f32, z: f32| figure.place(TORSO, Vec3::new(torso.at[0] + x, y, torso.at[2] + z));
+    let (left, right) = (corner(-half_x, high, -half_z), corner(half_x, high, -half_z));
+    let (under, behind) = (corner(0.0, torso.at[1] - torso.size[1] * 0.5, -half_z), corner(0.0, high, half_z));
+    let normal = (left - view).cross(right - view);
+    // Kept: the bottom of the chest's front, under the edge the plane goes
+    // through.
+    let kept = if normal.dot(under - view) < 0.0 { -normal } else { normal };
+    // An eye over or behind the front sees down onto the top whatever is
+    // cut: no plane through it keeps the front and hides the top.
+    let ahead = (left + right) * 0.5 - behind;
+    let in_front = (view - (left + right) * 0.5).dot(Vec3::new(ahead.x, 0.0, ahead.z)) > 0.0;
+    (in_front && kept.y < 0.0 && kept.length_squared() > 1e-12).then_some(kept)
 }
 
-/// How far `first_person_reach` leans the legs, by how far the look is under
-/// the level, in degrees. At its most the boots' toes are a fifth of a block
-/// ahead of the eye's plumb line, still over the collider's floor
-/// (`feet_in_collider`); looking straight down, a little more than the
-/// hips' own lean (`own_body::STANCE`).
-const FIRST_PERSON_REACH: [(f32, f32); 4] = [(30.0, 0.0), (65.0, 0.45), (75.0, 0.45), (90.0, 0.1)];
+/// **Where the upright edge at `x`, `z` of `part` goes over the plane
+/// through `view` whose normal `kept` points to the side kept**, in units
+/// up the part at rest -- or nothing if it is the edge's bottom and not its
+/// top that is over it.
+///
+/// **The top of the chest the eye sees is cut along a plane through the
+/// eye and the top of the chest's front** (`chest_cut`), and so is never
+/// seen, whatever the look and whatever the field.
+/// "На большом fov плавные переходы дают тряску тела ног": the chest's top
+/// was a lid cut level under the eye, and a frame whose bottom edge looks
+/// back past the plumb line saw it -- so the whole body was stood back off
+/// the collider until the lid was under the frame, by an amount that grew
+/// with the field: none at seventy, a fifth of a block at a hundred and
+/// twenty, and every change of height under the feet changed it again, at
+/// once. Up a lip the body slid a tenth of a block under the eye in nine
+/// frames at the widest field and half that at seventy; turned on the spot
+/// beside one, the room for that setback came and went with the look, and
+/// the lid with it ("если крутиться возле переходов плавных видно срез").
+/// A face in a plane through the eye is seen edge on from the eye, which
+/// is the one place it is ever seen from: there is nothing to keep out of
+/// the frame, and where the body stands no longer asks how wide the frame
+/// is.
+///
+/// Weighed:
+///
+/// * *The lid kept out of the frame by standing the body back* (what this
+///   replaced): the body moved with the field, the look and the ground, and
+///   where a wall or a lip left no room for it the lid came back.
+/// * *The chest cut along the bottom edge of the frame*: as unseen, for a
+///   look straight ahead of the body -- but a look turned on a body that
+///   stands still (`first_person_feet`) sees the chest past the side of
+///   the frame's bottom, where a level cut is a lid again.
+/// * *A plane through the eye at a fixed slope*: where the slope passed
+///   over the top of the chest's front, the chest's own top was kept there,
+///   a lid again.
+/// * **The plane through the eye and the top edge of the chest's front**
+///   (chosen): the chest keeps all of its front, the top falls away from
+///   that edge behind it, unseen from the eye at every look; and it is
+///   fixed to the body, so turning the head does not move it either.
+///
+/// Through the eye the picture is drawn from (`view`), bob and all: through
+/// the eye the body was placed by, a bob of a few hundredths lifted the
+/// view over the plane and the cut showed as a sliver along the chest.
+fn over_the_cut_at(figure: &Figure, part: usize, x: f32, z: f32, view: Vec3, kept: Vec3) -> Option<f32> {
+    let p = &PARTS[part];
+    let (low, high) = (p.at[1] - p.size[1] * 0.5, p.at[1] + p.size[1] * 0.5);
+    let side = |y: f32| kept.dot(figure.place(part, Vec3::new(x, y, z)) - view);
+    let (bottom, top) = (side(low), side(high));
+    // A placed edge is a straight line, so how far it is to the kept side of
+    // the plane goes along it linearly.
+    (top < bottom).then(|| low + (high - low) * bottom / (bottom - top))
+}
 
 /// **The tops of the eye's own thighs stay on the hips, under the chest**,
 /// whatever the stride does to the rest of them: `hips` is the chest's own

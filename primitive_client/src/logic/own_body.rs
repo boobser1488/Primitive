@@ -85,10 +85,6 @@ pub struct Moment<'a> {
     /// Looking about without turning (`logic::free_look`), and the way the
     /// keys steer meanwhile: the body turns to that, not to the look.
     pub free_look: Option<f32>,
-    /// **How high the frame is**, in radians: the player's own field, whose
-    /// bottom edge the top of the chest is kept under
-    /// (`lid_out_of_the_frame`).
-    pub fov_y: f32,
 }
 
 /// How far the chest the sun sees bows from the hips looking straight
@@ -110,54 +106,78 @@ const BOW: f32 = 0.35;
 // finds looking down is the top of a chest and the boots ahead of it, the
 // way a look down at one's own front finds it.
 
-/// **How far forward of the hips the legs stand under a look down**, in
-/// radians at the hip, for the first-person body on its feet.
-///
-/// Straight legs straight under the eye are two squares looking down -- the
-/// tops of the thighs, the boots hidden under them -- and set ahead of the
-/// eye, two slabs of their own backs. A person sees the fronts of their
-/// shins and the toes of their boots, because their feet are a little ahead
-/// of their hips. A fifth of a radian was enough while the hips stood under
-/// the eye; set back behind it for the chest (`player_model::EYE_OVER_CHEST`),
-/// the knees and the boots' toes show past the belt at a third, and every
-/// sole is still over the collider (the toes end 0.23 ahead of its middle,
-/// against its 0.3).
-///
-/// **And a third was two boxes standing out in front of the body** ("ноги
-/// тоже неправильные"): the legs of somebody bracing, not standing. With the
-/// body the eye sees thinned (`player_model::FIRST_PERSON_DEPTH`) the
-/// boots' toes and the knees show past its front with the legs nearly under the hips, as the figure
-/// everybody else sees stands.
-///
-/// What brings the legs into a look down now is a shear of the thinned body
-/// (`player_model::first_person_reach`), not more of this: a turn is cut to
-/// six tenths by the thinning that comes after it, and lifts the sole.
-const STANCE: f32 = 0.12;
+// **The legs the eye sees hang plumb from the hips**, as the chest stands
+// over them. They were turned forward at the hip under a look down
+// (`STANCE`, a ninth of a radian) and then sheared further forward
+// (`player_model::first_person_reach`), so the boots stood ahead of the
+// belly where a look down found them -- and the owner saw the body bend:
+// "ноги и тело изгибаются как \\ или ))". A standing body is one straight
+// line from the shoulders to the soles; the legs come into a look down by
+// where the body stands under the eye (`SETBACK`), not by their shape.
 
 /// **How far the body the eye sees stands back from where the collider
-/// holds it**, in blocks along the look across the ground, by how far the
-/// look is under the level, in degrees. Negative is forward. Only ever into
-/// air (`OwnBody::setback_room`), and eased (`SETBACK_RATE`).
+/// holds it**, in blocks along the way the body faces, by how far the look
+/// is under the level, in degrees. Negative is forward. Only ever into air
+/// (`OwnBody::setback_room`), and eased (`SETBACK_RATE`).
 ///
-/// "Грудь при взгляде вниз уходит за нижний край кадра": the first answer
-/// asked for was to let the body further *back* off the collider, and the
-/// arithmetic says that is the wrong way for a look at 45 to 60 degrees. The
-/// bottom edge of the frame is a ray `pitch + fov / 2 - 90` degrees past the
-/// plumb line -- at the owner's hundred degrees, five past it looking down
-/// 45 and twenty past it looking down 60 -- and a point a depth `d` under
-/// the eye and `b` behind its plumb line is in the frame only while
-/// `atan(b / d)` is under that. The chest's front stood an eighth of a block
-/// behind the plumb line, a third of a block under the eye: 21 degrees, out
-/// of the frame at 60 and nowhere near it at 45. Set back further it is
-/// further out. So the body comes *forward* through the middle looks, until
-/// the belly and the chest's front are in the bottom of the frame -- and
-/// goes back only under a look nearly straight down, where every ray is in
-/// the frame and further back is more of the chest's front and less of its
-/// top: the lid the owner called a box.
+/// **By the look alone, never by the field.** It used to be pushed further
+/// back by whatever kept the top of the chest under the bottom of the
+/// frame, which at a hundred and twenty degrees was a fifth of a block
+/// more than at seventy and changed with every change of the ground under
+/// the feet: the body shook up a lip, more the wider the field ("на большом
+/// fov плавные переходы дают тряску тела ног"). The chest is cut along a
+/// plane through the eye now (`player_model::chest_cut`), so there is no
+/// lid to keep out of the picture and nothing here asks how wide the
+/// picture is.
+///
+/// **Never forward, back under a steep look.** It used to come a tenth of a
+/// block forward at forty-five to sixty degrees down, to put the belly at
+/// the bottom edge of a seventy-degree frame; but the eye has to stay well
+/// in front of the chest's front for the cut across its top to be out of
+/// sight (`CHEST_FRONT_CLEAR`), and at the owner's field the belly is in the
+/// frame from where the body stands.
+///
+/// Looking down at the feet, the legs are plumb under a chest whose front is
+/// theirs too, and a leg is seen from over it, end on: from where the body
+/// stood, the front of a leg from the hip to the sole was four degrees of
+/// the look ("ноги обрезаны"). Stood back a little over a tenth of a block,
+/// it is eight -- thigh, knee, shin and the boot under the chest at the
+/// bottom of the frame, as a person standing straight sees their own legs
+/// past the belly.
+///
+/// Three ways were weighed to bring the legs in:
+///
+/// * *The legs turned forward at the hips* (`STANCE`): a turn of a body
+///   thinned after it is posed comes out at six tenths, and lifts the sole.
+/// * *The legs sheared forward under the hip line*: the boots exactly where
+///   asked, and a body bent at the hips -- what the owner refused.
+/// * **The whole straight body stood back under the eye** (chosen): no
+///   joint bends, and the only price is a boot a little off the collider
+///   over open ground, which `setback_room` refuses where there is no
+///   ground or there is a wall.
 ///
 /// Level to thirty degrees down it stands where it always did: nothing of
 /// it is in the frame there (`looking_ahead_the_body_stays_out_of_the_view`).
-const SETBACK: [(f32, f32); 5] = [(30.0, 0.0), (45.0, -0.11), (60.0, -0.09), (75.0, 0.02), (90.0, 0.08)];
+const SETBACK: [(f32, f32); 4] = [(30.0, 0.0), (60.0, 0.0), (75.0, 0.14), (90.0, 0.16)];
+
+/// **How far in front of the top edge of the chest's front the eye is
+/// kept**, at the least, in blocks across the ground: the setback is never
+/// less than keeps it there.
+///
+/// The top of the chest is cut along a plane through the eye and that edge
+/// (`player_model::chest_cut`), which hides the cut from the eye only while
+/// the eye is in front of the edge: from over it the eye looks down onto
+/// the top, however it is cut. And not only just in front: the plane falls
+/// away behind that edge as steeply as the edge is near the eye, and once
+/// it falls under the bottom of the chest's back the top is no longer in
+/// it -- a sliver along the bottom of the frame, running, where a run
+/// lowers the chest. An eighth of a block, which is about where the body
+/// stands anyway; a stride or a crouch that brings the chest further
+/// forward under the eye stands the body back for it at once. It is a
+/// matter of the body and the eye alone -- not of the field, nor of the
+/// ground under the feet -- so it does not shake on a lip the way the lid
+/// kept under the frame's edge did.
+const CHEST_FRONT_CLEAR: f32 = 0.13;
 
 /// How quickly the setback follows the look, a second: a few frames, so a
 /// look swept down slides the body rather than snapping it. A wall that
@@ -681,49 +701,6 @@ fn wrap(angle: f32) -> f32 {
     (angle + PI).rem_euclid(std::f32::consts::TAU) - PI
 }
 
-/// **How far past the bottom of the frame the top of the chest is kept**,
-/// in radians: the camera's own bob, its landing drop and its shake move the
-/// view a few degrees off the look the body was placed for.
-const LID_MARGIN: f32 = 0.07;
-
-/// **The least setback that keeps the top of the chest out of the frame**,
-/// in blocks along the look, for `corners` of it (`player_model::
-/// first_person_chest_top`) stood from the physics' feet, an eye `eye`
-/// over them looking `look_yaw` and `pitch` through a field `fov_y` high.
-///
-/// "Увидеть срез своих ног можно, увеличив FOV": the chest the eye sees is
-/// a box with nothing on it -- no neck, no shoulders, the arms drawn apart
-/// -- and its top is a lid that ends. A frame whose bottom edge looks back
-/// past the plumb line (a hundred and ten degrees high, looking down more
-/// than thirty-five) saw the whole lid and the grass past its back edge: a
-/// slab of body cut off in the air. Under the frame's bottom plane the lid
-/// is never in the picture; the chest's front face, further down and
-/// further forward, still is, so a look down finds the belly and the legs
-/// and never the cut. The bottom plane holds the eye's level right, so the
-/// test is in the look's own upright plane: a corner `u` under the eye and
-/// `f` ahead of it is out while `atan2(u, f)` is past the plane's angle
-/// under the level.
-pub(crate) fn lid_out_of_the_frame(corners: &[Vec3], eye: Vec3, look_yaw: f32, pitch: f32, fov_y: f32) -> f32 {
-    let bottom = -pitch + fov_y * 0.5 + LID_MARGIN;
-    if bottom <= 0.0 {
-        return f32::MIN;
-    }
-    let ahead = Vec3::new(look_yaw.cos(), 0.0, look_yaw.sin());
-    let slope = bottom.cos() / bottom.sin().max(1e-3);
-    corners
-        .iter()
-        .map(|corner| {
-            let d = *corner - eye;
-            let under = -d.y;
-            if under <= 0.0 {
-                f32::MIN
-            } else {
-                d.dot(ahead) - under * slope
-            }
-        })
-        .fold(f32::MIN, f32::max)
-}
-
 /// How far round a sole the ground is looked for, in blocks: half a foot's
 /// length, so a foot half over the edge of a slab still stands on it.
 const SOLE: f64 = 2.0 / 16.0;
@@ -754,12 +731,14 @@ pub struct OwnBody {
     /// Where the soles were drawn last frame, right then left, in the world:
     /// where the ground under each foot is looked for this one.
     soles: Option<[DVec3; 2]>,
-    /// How far down the look is, eased, 0..1: what bows the shadow's chest
-    /// and sets the legs forward.
+    /// How far down the look is, eased, 0..1: what bows the shadow's chest.
     down: f32,
     /// How far the body the eye sees stands back off the collider along
-    /// the look, in blocks, eased (`SETBACK`).
+    /// the way it faces, in blocks, eased (`SETBACK`).
     setback: f32,
+    /// The way the body faces (`Pose::yaw`), which the setback is taken
+    /// along.
+    facing: f32,
     /// What the body's movement does to the arms (`Sway`).
     sway: Sway,
     /// The ground under each sole, and the ground the hips are carried
@@ -1091,14 +1070,6 @@ impl OwnBody {
         self.rig = self.animator.shown(dt);
         let down = ((-moment.pitch - 0.5) / 0.9).clamp(0.0, 1.0);
         self.down = down * down * (3.0 - 2.0 * down);
-        if own.posture == Posture::Standing {
-            // **The legs a little forward from the hips** under a look down
-            // (`STANCE`); the chest bows for the sun when it is drawn
-            // (`build_shadow_into`) and stands upright for the eye.
-            for hip in &mut self.rig.hip {
-                hip[0] += STANCE * self.down;
-            }
-        }
         let mut pose = Pose {
             outfit: own.outfit,
             posture: own.posture,
@@ -1115,24 +1086,26 @@ impl OwnBody {
         self.eye = moment.eye;
         self.look_yaw = moment.look_yaw;
         self.pitch = moment.pitch;
+        // The way the body faces, which the setback is taken along: not the
+        // look, or a head turned on a still body would carry the body round
+        // the eye (`player_model::first_person_feet`).
+        self.facing = pose.yaw;
         // **The setback, eased towards what the look wants and never past
         // the room there is for it**: a wall that comes up behind is obeyed
         // in the frame it does, a look swept down slides the body.
         let rig = self.seen_by_the_eye();
-        // **...and never less than keeps the top of the chest under the
-        // frame** (`lid_out_of_the_frame`), obeyed at once rather than eased:
-        // a look swept down that showed the lid for the few frames the ease
-        // takes was the cut the owner saw "крутя камерой".
-        let lid = match self.pose.as_ref() {
+        let table = if own.posture == Posture::Standing && !drive.crouch { wanted_setback(moment.pitch) } else { 0.0 };
+        // **...and never less than keeps the eye in front of the chest's
+        // front** (`CHEST_FRONT_CLEAR`), obeyed at once rather than eased:
+        // over it, no cut through the eye hides the top of the chest.
+        let front = match self.pose.as_ref() {
             Some(pose) if own.posture == Posture::Standing => {
                 let eye = (moment.eye - moment.feet).as_vec3();
-                let corners = crate::logic::player_model::first_person_chest_top(pose, &rig, Vec3::ZERO, eye, moment.look_yaw, moment.pitch);
-                lid_out_of_the_frame(&corners, eye, moment.look_yaw, moment.pitch, moment.fov_y)
+                CHEST_FRONT_CLEAR - crate::logic::player_model::first_person_chest_front(pose, &rig, Vec3::ZERO, eye, moment.look_yaw, moment.pitch)
             }
             _ => f32::MIN,
         };
-        let table = if own.posture == Posture::Standing && !drive.crouch { wanted_setback(moment.pitch) } else { 0.0 };
-        let wanted = table.max(lid);
+        let wanted = table.max(front);
         let none = ((Vec3::ZERO, Vec3::ZERO), (Vec3::ZERO, Vec3::ZERO));
         let bounds = self.pose.as_ref().map_or(none, |pose| {
             let eye = (moment.eye - moment.feet).as_vec3();
@@ -1141,11 +1114,11 @@ impl OwnBody {
                 crate::logic::player_model::first_person_footprint(pose, &rig, Vec3::ZERO, eye, moment.look_yaw, moment.pitch),
             )
         });
-        let target = Self::setback_room(moment, wanted, bounds.0, bounds.1);
-        let eased = (self.setback + (target - self.setback) * (1.0 - (-dt * SETBACK_RATE).exp())).max(lid.min(target));
+        let target = Self::setback_room(moment, self.facing, wanted, bounds.0, bounds.1);
+        let eased = (self.setback + (target - self.setback) * (1.0 - (-dt * SETBACK_RATE).exp())).max(front.min(target));
         // Off the feet the body is placed by the seat, the saddle or the
         // water, and a setback left easing out would carry a rider off it.
-        self.setback = if own.posture == Posture::Standing { Self::setback_room(moment, eased, bounds.0, bounds.1) } else { 0.0 };
+        self.setback = if own.posture == Posture::Standing { Self::setback_room(moment, self.facing, eased, bounds.0, bounds.1) } else { 0.0 };
         let feet = self.drawn_feet();
         self.soles = self.pose.as_ref().map(|pose| {
             let eye = moment.eye.as_vec3();
@@ -1157,19 +1130,19 @@ impl OwnBody {
                 moment.look_yaw,
                 moment.pitch,
             );
-            crate::logic::player_model::soles(pose, &self.rig, at, moment.pitch).map(|sole| feet + sole.as_dvec3())
+            crate::logic::player_model::soles(pose, &self.rig, at).map(|sole| feet + sole.as_dvec3())
         });
     }
 
     /// Where the body the eye sees is stood from: the physics' feet, set
-    /// back along the look by `setback`.
+    /// back along the way the body faces by `setback`.
     fn drawn_feet(&self) -> DVec3 {
         self.feet - self.setback_offset()
     }
 
-    /// The setback as a step across the ground, towards the look.
+    /// The setback as a step across the ground, the way the body faces.
     fn setback_offset(&self) -> DVec3 {
-        DVec3::new(f64::from(self.look_yaw.cos()), 0.0, f64::from(self.look_yaw.sin())) * f64::from(self.setback)
+        DVec3::new(f64::from(self.facing.cos()), 0.0, f64::from(self.facing.sin())) * f64::from(self.setback)
     }
 
     /// **The furthest setback towards `wanted` there is room for**, from
@@ -1189,12 +1162,12 @@ impl OwnBody {
     /// across a corner the collider is touching -- the least step away from
     /// it that clears is taken. Nobody to ask is no setback at all, which is
     /// the body where it always stood.
-    fn setback_room(moment: &Moment, wanted: f32, bounds: (Vec3, Vec3), footprint: (Vec3, Vec3)) -> f32 {
+    fn setback_room(moment: &Moment, facing: f32, wanted: f32, bounds: (Vec3, Vec3), footprint: (Vec3, Vec3)) -> f32 {
         let Some(clear) = moment.clear else {
             return 0.0;
         };
         let half = f64::from(primitive_shared::geometry::PLAYER_HALF_WIDTH);
-        let ahead = DVec3::new(f64::from(moment.look_yaw.cos()), 0.0, f64::from(moment.look_yaw.sin()));
+        let ahead = DVec3::new(f64::from(facing.cos()), 0.0, f64::from(facing.sin()));
         let top = moment.eye.y - f64::from(crate::logic::player_model::TORSO_CLEAR);
         let (low_at, high_at) = (moment.feet + bounds.0.as_dvec3(), moment.feet + bounds.1.as_dvec3());
         let (sole_low, sole_high) = (moment.feet + footprint.0.as_dvec3(), moment.feet + footprint.1.as_dvec3());
@@ -1348,7 +1321,7 @@ impl OwnBody {
     }
 
     /// The rig the eye's figure is drawn in: the chest upright on the hips,
-    /// neither bowed nor leaned back (see above `STANCE`).
+    /// neither bowed nor leaned back, nor twisted on them.
     ///
     /// **Not even the lean the animator gives it.** A bow forward carried
     /// the chest out ahead of the boots in a crouch at a dig, a trough of
@@ -1356,8 +1329,16 @@ impl OwnBody {
     /// follow-through -- swung its top behind the collider and into the
     /// block there. The eye's view jolts with a blow on its own
     /// (`logic::arms`), so nothing the eye needs is lost with it.
+    ///
+    /// **Nor the shoulders' turn under a look over the shoulder**
+    /// (`player_pose::SHOULDERS`): everybody else sees a head turned past
+    /// the neck's reach carry the shoulders round, but from inside it the
+    /// chest under the eye turning with the look was the body turning with
+    /// a free look ("тело крутится даже когда зажимаю alt (должна только
+    /// голова)"). The arms the eye sees are its own view model, so the
+    /// shoulders' turn has nothing of its own to carry.
     fn seen_by_the_eye(&self) -> Rig {
-        Rig { lean: 0.0, ..self.rig }
+        Rig { lean: 0.0, twist: 0.0, ..self.rig }
     }
 
     /// **A run's swing of one arm** (`PUMP_FIST`), right (0) or left (1),
@@ -1424,7 +1405,20 @@ impl OwnBody {
 
     /// The body, appended to the actor mesh, measured from `origin` and lit
     /// where it stands -- `build_actor_mesh_into`'s terms for everybody else.
+    ///
+    /// Seen from the eye the body was placed by: the tests' and the repros'
+    /// picture, which has no bob. The game draws through `build_seen_from`.
+    #[cfg(test)]
     pub fn build_into(&self, origin: Vec3, light: &LightMap, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+        let view = (self.eye - origin.as_dvec3()).as_vec3();
+        self.build_seen_from(origin, view, light, vertices, indices);
+    }
+
+    /// `build_into` for a picture drawn from `view`, measured from `origin`:
+    /// the camera's own eye, bob and shake and all, which the top of the
+    /// chest is cut through (`player_model::append_first_person`) so the
+    /// cut is edge on from where the picture really is taken.
+    pub fn build_seen_from(&self, origin: Vec3, view: Vec3, light: &LightMap, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
         let Some(pose) = self.pose.as_ref() else {
             return;
         };
@@ -1438,6 +1432,7 @@ impl OwnBody {
             (self.eye - self.setback_offset() - origin).as_vec3(),
             self.look_yaw,
             self.pitch,
+            view,
             vertices,
             indices,
         );
