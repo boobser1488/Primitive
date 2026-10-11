@@ -2109,7 +2109,7 @@ fn a_course_of_dry_stone_is_laid_with_one_stone_in_the_hand_and_the_rest_in_the_
 
 /// A broken horse with a saddle on, standing on the field two blocks along
 /// from where the player stands, facing along the strip.
-fn saddled_horse(s: &mut Scenario, x: i32, z: i32, bags: bool) -> primitive_shared::protocol::EntityId {
+pub(super) fn saddled_horse(s: &mut Scenario, x: i32, z: i32, bags: bool) -> primitive_shared::protocol::EntityId {
     use primitive_shared::husbandry::Keeping;
     let at = ((x + 2) as f32 + 0.5, (GROUND + 1) as f32, z as f32 + 0.5);
     let horse = s.server().spawn_animal(primitive_shared::animals::Species::Horse, at).expect("no room for a horse");
@@ -2128,7 +2128,7 @@ fn saddled_horse(s: &mut Scenario, x: i32, z: i32, bags: bool) -> primitive_shar
 
 /// Where the ridden horse is and what the server said about it, for a
 /// failure message.
-fn horse_story(s: &Scenario) -> String {
+pub(super) fn horse_story(s: &Scenario) -> String {
     format!(
         "horse at {:?} doing {:?} with {:?} wind, player at {:?}, corrections {:?}, said {:?}",
         s.horseback.as_ref().map(|h| h.feet()),
@@ -2145,7 +2145,7 @@ fn horse_story(s: &Scenario) -> String {
 
 /// Gets on `horse` the way the click does, and waits until the client is
 /// riding it.
-fn mount(s: &mut Scenario, horse: primitive_shared::protocol::EntityId) {
+pub(super) fn mount(s: &mut Scenario, horse: primitive_shared::protocol::EntityId) {
     s.send(ClientMessage::Mount { horse });
     let on = s.until(3.0, |s| s.horseback.as_ref().is_some_and(|h| h.horse == horse));
     assert!(on, "never got on the horse: {:?}", s.heard.iter().rev().take(4).collect::<Vec<_>>());
@@ -2190,7 +2190,7 @@ fn a_rider_gallops_a_saddled_horse_past_any_sprint_and_the_anticheat_never_corre
 }
 
 /// The first-person body as this frame would draw it, in world blocks.
-fn own_body_corners(s: &Scenario) -> Vec<glam::Vec3> {
+pub(super) fn own_body_corners(s: &Scenario) -> Vec<glam::Vec3> {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     s.own_body.build_into(glam::Vec3::ZERO, &primitive_shared::lighting::LightMap::new(), &mut vertices, &mut indices);
     vertices.iter().map(|v| glam::Vec3::from(v.position)).collect()

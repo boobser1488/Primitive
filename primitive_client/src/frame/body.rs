@@ -245,7 +245,9 @@ pub fn step(
             player.position = horseback.rider_feet();
             player.velocity = Vec3::ZERO;
             player.grounded = horseback.body.on_ground;
-            entities.set_ridden(Some((horseback.horse, horseback.feet(), horseback.body.yaw)));
+            // Drawn where the eye is, a climb eased in for both
+            // (`Horseback::view_lag`).
+            entities.set_ridden(Some((horseback.horse, horseback.drawn_feet(), horseback.body.yaw)));
             entities.horseback = Some(horseback);
         }
         // **Getting up.** The screen said "asleep -- press

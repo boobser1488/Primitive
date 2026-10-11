@@ -683,6 +683,33 @@ pub struct Motion {
     /// out from the speed and the turn now", for a test or a tool that poses
     /// one frame.
     pub lean: Option<f32>,
+    /// **The back held still: the horse this client is riding**, drawn under
+    /// the rider's own eye (`Entities::set_ridden`). No bob, no rock, no
+    /// lean into a turn -- the legs, the neck and the head still go.
+    ///
+    /// "Лошадь дрожит." The eye is on the predicted saddle and the saddle
+    /// does not bob, so a horse that bobbed and rocked under it bobbed and
+    /// rocked *in the frame*: the body going up and down twice a stride by
+    /// 0.08 of a block (`GALLOP_BOB`), pitching seven hundredths of a radian
+    /// about its middle (`GALLOP_ROCK`) and rolling into every bend, under an
+    /// eye that did none of it. Measured on the neck and head in
+    /// `scenario::horse_tests`, on a screen 1080 high: a shake of 6 to 8
+    /// pixels a frame at a trot and a gallop, against 2 to 3 held still --
+    /// what is left is the nod of the head, which is the gait. Three ways
+    /// were weighed:
+    ///
+    /// * *The eye carried with the saddle's bob and rock*: the horse still in
+    ///   the frame and the world bobbing instead, at a gallop two and a half
+    ///   times a second -- and the crosshair with it, or a view that is not
+    ///   where the ray is.
+    /// * *The rider's body and eye carried, the crosshair not*: the hand and
+    ///   the arms then swing against the aim, which is the shake moved, not
+    ///   gone.
+    /// * **The back held still under its own rider** (chosen): the one thing
+    ///   in the frame that moved against the eye stops, and the gait is still
+    ///   read off the legs and the nod of the head. Everybody else sees the
+    ///   horse as it was; nobody else is sitting on it.
+    pub steady: bool,
 }
 
 impl Default for Motion {
@@ -718,6 +745,7 @@ impl Default for Motion {
             wings: None,
             pose: 0.0,
             lean: None,
+            steady: false,
         }
     }
 }
@@ -1278,6 +1306,7 @@ pub(crate) fn build_parts(
         wings,
         pose: posing,
         lean: motion_lean,
+        steady,
     } = motion;
     let posing = posing.clamp(0.0, 1.0);
     let posed = posing > 0.5;
@@ -1393,7 +1422,7 @@ pub(crate) fn build_parts(
     let lean = if aloft {
         (turning * AIR_LEAN_PER_TURN).clamp(-AIR_LEAN_MOST, AIR_LEAN_MOST)
     } else {
-        let lean = motion_lean.unwrap_or_else(|| ground_lean(species, speed, turning));
+        let lean = if steady { 0.0 } else { motion_lean.unwrap_or_else(|| ground_lean(species, speed, turning)) };
         lean.clamp(-LEAN_MOST, LEAN_MOST) * (1.0 - falling)
     };
     // **...about the feet, not the middle.** A roll about the animal's centre
@@ -1430,7 +1459,7 @@ pub(crate) fn build_parts(
     let gallop = (gait - 1.0).clamp(0.0, 1.0);
     let trot = 1.0 - (gait - 1.0).abs().min(1.0);
     let moving = swing / SWING;
-    let (bob, rock) = if four && !aloft {
+    let (bob, rock) = if four && !aloft && !steady {
         let dry = (1.0 - swim) * moving;
         (
             phase.sin().abs() * (TROT_BOB * trot + GALLOP_BOB * gallop) * species.height() * dry,

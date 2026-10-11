@@ -622,6 +622,7 @@ impl Entity {
             wings: Some(self.spread),
             pose: self.pose,
             lean: Some(self.leaning),
+            steady: false,
         }
     }
 }
@@ -746,6 +747,18 @@ pub struct Entities {
     /// drawn a round trip behind it would be a horse sliding out from under
     /// the camera at every gallop.
     ridden: Option<(EntityId, DVec3, f32)>,
+    /// The ridden horse's feet when the gait was last counted, and how fast
+    /// they were going then, blocks a second.
+    ///
+    /// **The legs of the horse under the eye run on the prediction too**,
+    /// not on its snapshots. A gait off snapshots runs its clock through
+    /// each interval and waits at the end of it for the next one, so a
+    /// snapshot that came late -- a busy server, a frame that drained two
+    /// at once -- held the stride and then let it go: the neck and head in
+    /// front of the eye stopped and lurched by up to twenty pixels a frame
+    /// on a loaded machine, a shake no smoothing of the body could reach.
+    /// The prediction moves every frame by what the frame was.
+    ridden_gait: Option<(EntityId, DVec3, f32)>,
     /// Animals just struck, for their flinch: where, and when. See `flinch`.
     flinches: HashMap<EntityId, (primitive_shared::injury::Part, Instant)>,
     /// This player's own arrows, flown here ahead of the server
@@ -1304,7 +1317,9 @@ impl Entities {
         }
     }
 
-    fn tick_duration(&self) -> Duration {
+    /// How long one server tick is: what the rider's prediction measures
+    /// the server's pace in (`Horseback::server_saw`).
+    pub(crate) fn tick_duration(&self) -> Duration {
         self.tick_duration.unwrap_or(NOMINAL_INTERVAL)
     }
 
@@ -1689,7 +1704,18 @@ impl Entities {
         // lean taken straight off it snapped on and off in single frames.
         // See `Entity::banked` and `BANK_RATE`.
         let over = BANK_RATE * dt;
-        for entity in self.entities.values_mut() {
+        // How far the ridden horse went this frame, by its prediction.
+        let ridden_step = match (self.ridden, self.ridden_gait) {
+            (Some((id, feet, _)), Some((was_id, was, _))) if id == was_id && dt > 0.0 => {
+                let moved = (feet.x - was.x).hypot(feet.z - was.z) as f32;
+                // A snap onto the server's horse is not a stride.
+                let moved = if moved > crate::logic::horseback::SNAP_BEYOND { 0.0 } else { moved };
+                Some((id, moved, moved / dt))
+            }
+            _ => None,
+        };
+        self.ridden_gait = self.ridden.map(|(id, feet, _)| (id, feet, ridden_step.map_or(0.0, |(_, _, speed)| speed)));
+        for (id, entity) in self.entities.iter_mut() {
             let wanted = entity.head_wanted();
             entity.head += (wanted - entity.head).clamp(-step, step);
             let turning = entity.turning();
@@ -1741,6 +1767,11 @@ impl Entities {
                 let (walked, speed) = entity.gait(now);
                 let moved = (walked - entity.walked_before).max(0.0);
                 entity.walked_before = walked;
+                // The horse under the eye by its prediction (`ridden_gait`).
+                let (moved, speed) = match ridden_step {
+                    Some((ridden, moved, speed)) if ridden == *id => (moved, speed),
+                    _ => (moved, speed),
+                };
                 entity.strode = (entity.strode + moved * crate::logic::animal_model::stride_factor(entity.gait))
                     .rem_euclid(STRIDE_WRAP);
                 let gait = crate::logic::animal_model::gait_of(species, speed);
@@ -2041,7 +2072,15 @@ impl Entities {
                         None => entity.drawn(now),
                     };
                     let (sky, block_light) = sampled_light(centre, light);
-                    let motion = entity.motion(now);
+                    // ...and its back held still under the eye that rides
+                    // it (`animal_model::Motion::steady`).
+                    let motion = match (predicted, self.ridden_gait) {
+                        (Some(_), Some((_, _, speed))) => {
+                            crate::logic::animal_model::Motion { steady: true, speed, ..entity.motion(now) }
+                        }
+                        (Some(_), None) => crate::logic::animal_model::Motion { steady: true, ..entity.motion(now) },
+                        _ => entity.motion(now),
+                    };
                     // **A body going down turns toward the carcass it is about
                     // to be.** The carcass is drawn in the middle of its cell at
                     // a yaw hashed from the cell (`animal_model::carcass_yaw`),

@@ -21,7 +21,48 @@
 //! prediction is *meant* to be ahead of a server a round trip behind, and
 //! pulling it back would be the rubber band. A horse that has stopped is where
 //! the server says, to the hair, within a second.
+//!
+//! ## Why "along it only when slow" was not enough
+//!
+//! "Когда на лошади еду меня телепортирует." Along the line nothing was eased
+//! at speed at all, so anything that made the server's horse go a different
+//! distance than this one -- and three things do -- piled up, unbounded,
+//! until the prediction was `SNAP_BEYOND` (four blocks) from the server's
+//! horse and was thrown onto it: a rider put four blocks back, at a gallop,
+//! again and again. Measured against a server in
+//! `a_ride_against_a_slow_server_a_hitching_client_or_a_slow_wire_never_jumps`,
+//! twenty seconds of riding:
+//!
+//! * **a server whose ticks overrun** steps its world by the tick it meant to
+//!   take (`MissedTickBehavior::Delay`), so at four fifths of the wall's pace
+//!   its horse gallops at 8.8 while this one galloped at 11: 26 jumps of up
+//!   to 4.2 blocks;
+//! * **a client frame that hitches** is clamped to a tenth of a second, so a
+//!   frame of 0.4 s lost 0.3 s of gallop the server did not lose: 26 jumps of
+//!   up to 6.7;
+//! * **a 150 ms wire** puts the server's horse 0.3 s of gallop behind as a
+//!   matter of course -- 3.3 blocks -- and the turns of a bend took it over
+//!   the four: 14 jumps of 4.3.
+//!
+//! Two things answer them, and the measured numbers after are zero jumps in
+//! every one. **The prediction runs at the server's pace** (`pace`): the
+//! server's ticks heard against this client's own clock, over the last two
+//! seconds, say how many server seconds go by a client second, and the horse
+//! is stepped by that many. A slow server's horse is ridden slow, which is
+//! the truth of it, and a frame the clamp shortened is made good over the
+//! next two seconds instead of being a gap. **And the along-track error is
+//! eased at any speed past a lead the wire can explain** (`LEAD_SECONDS`):
+//! the prediction may be ahead of the server by what a round trip covers,
+//! and never needs to be behind it; what is beyond either is eased, not
+//! snapped. The snap is measured on what is left over too, so a slow wire
+//! is no longer a teleport by its lag alone.
+//!
+//! Rejected: **velocity on the animal's snapshot**, the raft's answer, for
+//! the wire's sake (above); and **easing the whole along-track error at
+//! speed**, which is the rubber band the module note is about -- a gallop
+//! held a round trip back.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use glam::DVec3;
@@ -40,6 +81,32 @@ pub const SLOW: f32 = 1.5;
 /// Past this far from the server's horse the prediction is thrown away and
 /// the horse put where the server has it: a blocked gate, a death, a teleport.
 pub const SNAP_BEYOND: f32 = 4.0;
+/// **How far behind the prediction the server's horse may be along its
+/// line before that is eased at speed**, in seconds of the horse's pace: a
+/// round trip on a slow wire, a tick, and a frame. Past it the difference is
+/// not lag but disagreement (`predict`).
+pub const LEAD_SECONDS: f32 = 0.45;
+/// ...and the hair either way that is never eased, in blocks: where two
+/// clocks happen to sample one stride. The server's horse ahead of this one
+/// by more than this is always wrong -- the prediction is the one that heard
+/// the reins first -- and is eased at once.
+pub const LEAD_SLACK: f32 = 0.3;
+/// The span of this client's clock the server's pace is measured over
+/// (`Horseback::pace`), and the shortest that is believed.
+pub const PACE_WINDOW: f64 = 2.0;
+pub const PACE_LEAST_SPAN: f64 = 0.5;
+/// How far the pace may go either side of one: a server at a quarter of the
+/// wall is a server in trouble, and half again is as fast as a hitch's lost
+/// frames are made up -- a gallop at one and a half is still inside what
+/// the anticheat lets a rider have for a moment (`MOUNTED_SPEED`'s burst).
+pub const PACE_RANGE: (f32, f32) = (0.25, 1.5);
+/// A gap between two ticks heard longer than this, in server seconds, is not
+/// a pace but a stop -- a client asleep, a server stalled -- and the window
+/// starts again from it rather than make up a second of gallop at once.
+pub const PACE_GAP: f32 = 0.5;
+/// How fast the pace is eased onto what was measured, per second: slow
+/// enough that a gallop does not surge on one late packet.
+pub const PACE_EASE: f32 = 1.5;
 /// How often "get down" is said again while the rider is still up, once the
 /// horse has stopped: see `Horseback::down_message`.
 pub const DOWN_RESEND: Duration = Duration::from_millis(1000);
@@ -74,6 +141,29 @@ pub struct Horseback {
     down: Option<(Instant, Option<Instant>)>,
     /// Whether the rider has been told how to get down on this ride.
     pub told_how_down: bool,
+    /// Seconds of this client's own clock the prediction has been stepped
+    /// by, as the frame handed them in: what the server's ticks are measured
+    /// against.
+    clock: f64,
+    /// The server's ticks heard, newest last, with the clock each was heard
+    /// at: the last `PACE_WINDOW` of them.
+    heard: VecDeque<(u64, f64)>,
+    /// **Server seconds to a second of this client's clock**, eased: what
+    /// the horse is stepped by. See the module note.
+    pace: f32,
+    /// ...and what the ticks heard last said it is, which `pace` is eased to.
+    target_pace: f32,
+    /// **How far the drawn horse and the eye on it trail the horse's feet
+    /// up a lip**, the walker's own step easing (`physics::StepEase`).
+    ///
+    /// `horse::step` climbs a lip in one frame -- a quarter of a block, a
+    /// half, a whole one -- and the eye went up with it in that frame: over
+    /// the generator's slopes, laid a quarter at a time, a trot was a
+    /// staircase of jolts four to a block, and the horse in front of the
+    /// eye jumped up the same quarter with it. Only what is drawn trails:
+    /// the saddle the server is told about and the aim are where the horse
+    /// is, as they are for a walker.
+    climb: crate::logic::physics::StepEase,
 }
 
 impl Horseback {
@@ -88,7 +178,30 @@ impl Horseback {
             asked: Reins::SLACK,
             down: None,
             told_how_down: false,
+            clock: 0.0,
+            heard: VecDeque::new(),
+            pace: 1.0,
+            target_pace: 1.0,
+            climb: crate::logic::physics::StepEase::default(),
         }
+    }
+
+    /// Server seconds to a second of this client's clock, as the horse is
+    /// being stepped now: what the tests ask.
+    #[cfg(test)]
+    pub fn pace(&self) -> f32 {
+        self.pace
+    }
+
+    /// What the ticks heard say the pace is, if they span enough to say.
+    fn measured_pace(&self, tick_seconds: f32) -> Option<f32> {
+        let (&(first, at), &(last, now)) = (self.heard.front()?, self.heard.back()?);
+        let span = now - at;
+        if span < PACE_LEAST_SPAN || last <= first {
+            return None;
+        }
+        let pace = (last - first) as f64 * f64::from(tick_seconds) / span;
+        Some((pace as f32).clamp(PACE_RANGE.0, PACE_RANGE.1))
     }
 
     /// The rider asks to get down: see `down`.
@@ -146,6 +259,17 @@ impl Horseback {
         DVec3::new(self.body.x, self.body.y, self.body.z)
     }
 
+    /// How far below its feet the horse is drawn, and the eye on it, while
+    /// a climb is eased in (`climb`).
+    pub fn view_lag(&self) -> f32 {
+        self.climb.lag()
+    }
+
+    /// Where the horse is drawn: its feet, less the climb not yet shown.
+    pub fn drawn_feet(&self) -> DVec3 {
+        self.feet() - DVec3::Y * f64::from(self.climb.lag())
+    }
+
     /// Seconds of gallop left, over the most there can be: the gauge.
     pub fn wind_fraction(&self) -> f32 {
         (self.body.wind / horse::GALLOP_SECONDS).clamp(0.0, 1.0)
@@ -165,8 +289,22 @@ impl Horseback {
         }
     }
 
-    /// The server's horse in a snapshot, if it is there.
-    pub fn server_saw(&mut self, states: &[EntityState]) {
+    /// The server's horse in a snapshot, if it is there; `tick` the server
+    /// tick the snapshot was built on, and `tick_seconds` how long one is,
+    /// for the pace (`pace`).
+    pub fn server_saw(&mut self, tick: u64, tick_seconds: f32, states: &[EntityState]) {
+        if self.heard.back().is_none_or(|&(last, _)| tick > last) {
+            if self.heard.back().is_some_and(|&(last, _)| (tick - last) as f32 * tick_seconds > PACE_GAP) {
+                self.heard.clear();
+            }
+            self.heard.push_back((tick, self.clock));
+            while self.heard.len() > 2 && self.heard.front().is_some_and(|&(_, at)| self.clock - at > PACE_WINDOW) {
+                self.heard.pop_front();
+            }
+        }
+        if let Some(pace) = self.measured_pace(tick_seconds) {
+            self.target_pace = pace;
+        }
         for state in states {
             if state.id != self.horse {
                 continue;
@@ -230,13 +368,59 @@ impl Horseback {
         // a stand, and the server's with it, since these are what it is sent.
         let reins = if self.down.is_some() { Reins::SLACK } else { reins };
         self.asked = reins;
-        horse::step(&mut self.body, reins, self.fettle, block, dt);
+        // **At the server's pace** (the module note): the client's clock is
+        // what the ticks are measured against, the horse is stepped by what
+        // that many server seconds would do.
+        if dt.is_finite() && dt > 0.0 {
+            self.clock += f64::from(dt);
+            self.pace += (self.target_pace - self.pace) * (PACE_EASE * dt).min(1.0);
+        }
+        let (was, grounded) = (self.body.y, self.body.on_ground);
+        horse::step(&mut self.body, reins, self.fettle, block, dt * self.pace);
+        // A lip climbed this frame: up in one go, from the ground to the
+        // ground. A jump leaves the ground and a fall is gravity's own ease.
+        let rose = (self.body.y - was) as f32;
+        if grounded && self.body.on_ground && rose > 0.01 {
+            self.climb.feet_moved(rose);
+        }
+        if dt.is_finite() && dt > 0.0 {
+            self.climb.settle(dt);
+        }
         let Some((server, server_yaw)) = self.server else {
             return;
         };
         let here = self.feet();
         let error = server - here;
-        if error.length() > f64::from(SNAP_BEYOND) || !error.is_finite() {
+        let (fx, fz) = self.body.forward();
+        let along = error.x * f64::from(fx) + error.z * f64::from(fz);
+        // Up only with its feet on the ground: in the air the prediction has
+        // jumped a round trip before the server's horse did, and easing the
+        // two heights together would flatten every jump into a stumble.
+        let up = if self.body.on_ground { error.y } else { 0.0 };
+        let across = DVec3::new(error.x - along * f64::from(fx), up, error.z - along * f64::from(fz));
+        // **Along the line, what a round trip does not explain** (the module
+        // note): the server's horse may be behind by `LEAD_SECONDS` of the
+        // pace and a hair, and never ahead by more than the hair. Slowed, the
+        // whole of it, as before -- a standing horse is where the server has
+        // it.
+        let slow = self.body.speed() < SLOW;
+        let lead = f64::from(self.body.speed() * LEAD_SECONDS + LEAD_SLACK);
+        let beyond = if slow {
+            along
+        } else if along < -lead {
+            along + lead
+        } else if along > f64::from(LEAD_SLACK) {
+            along - f64::from(LEAD_SLACK)
+        } else {
+            0.0
+        };
+        let ahead = DVec3::new(f64::from(fx), 0.0, f64::from(fz));
+        // **The snap is for what is left over**, not for the lag: measured on
+        // the whole error, a gallop on a wire with a 150 ms round trip was
+        // four blocks from the server's horse by its lag alone, and was thrown
+        // onto it at every bend.
+        let wrong = across + ahead * beyond;
+        if wrong.length() > f64::from(SNAP_BEYOND) || !error.is_finite() {
             self.body.x = server.x;
             self.body.y = server.y;
             self.body.z = server.z;
@@ -247,19 +431,9 @@ impl Horseback {
             self.body.turning = 0.0;
             return;
         }
-        let (fx, fz) = self.body.forward();
-        let along = error.x * f64::from(fx) + error.z * f64::from(fz);
-        // Up only with its feet on the ground: in the air the prediction has
-        // jumped a round trip before the server's horse did, and easing the
-        // two heights together would flatten every jump into a stumble.
-        let up = if self.body.on_ground { error.y } else { 0.0 };
-        let across = DVec3::new(error.x - along * f64::from(fx), up, error.z - along * f64::from(fz));
         let k_across = f64::from((EASE_ACROSS * dt).min(1.0));
-        let mut step = across * k_across;
-        if self.body.speed() < SLOW {
-            let k_along = f64::from((EASE_ALONG * dt).min(1.0));
-            step += DVec3::new(f64::from(fx), 0.0, f64::from(fz)) * along * k_along;
-        }
+        let k_along = f64::from((EASE_ALONG * dt).min(1.0));
+        let step = across * k_across + ahead * beyond * k_along;
         // Only where the horse fits: an easing that walked it into a bank
         // would hand the next step a horse inside the ground.
         let (x, y, z) = (self.body.x + step.x, self.body.y + step.y, self.body.z + step.z);
@@ -270,7 +444,7 @@ impl Horseback {
         }
         // The yaw is eased the same way, a little at a time, so a horse the
         // server turned is turned under the rider rather than swapped.
-        if self.body.speed() < SLOW {
+        if slow {
             let turn = (server_yaw - self.body.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             self.body.yaw = (self.body.yaw + turn * (EASE_ALONG * dt).min(1.0)).rem_euclid(std::f32::consts::TAU);

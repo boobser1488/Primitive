@@ -2301,6 +2301,11 @@ mod combat_repro;
 #[path = "first_person_body_repro.rs"]
 mod first_person_body_repro;
 
+/// Riding, from the saddle: the horse under the eye frame after frame. A
+/// child of this file for its rig and its world.
+#[path = "riding_repro.rs"]
+mod riding_repro;
+
 /// Every garment in every posture. A child of this file for its rig, its
 /// world and its grass.
 #[path = "armour_repro.rs"]
