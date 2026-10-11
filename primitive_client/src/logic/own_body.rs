@@ -118,7 +118,9 @@ const BOW: f32 = 0.35;
 /// **How far the body the eye sees stands back from where the collider
 /// holds it**, in blocks along the way the body faces, by how far the look
 /// is under the level, in degrees. Negative is forward. Only ever into air
-/// (`OwnBody::setback_room`), and eased (`SETBACK_RATE`).
+/// (`OwnBody::setback_room`), and eased (`SETBACK_RATE`) -- all but what keeps
+/// the eye in front of the chest (`CHEST_FRONT_CLEAR`), which is had room
+/// or none.
 ///
 /// **By the look alone, never by the field.** It used to be pushed further
 /// back by whatever kept the top of the chest under the bottom of the
@@ -162,7 +164,7 @@ const SETBACK: [(f32, f32); 4] = [(30.0, 0.0), (60.0, 0.0), (75.0, 0.14), (90.0,
 
 /// **How far in front of the top edge of the chest's front the eye is
 /// kept**, at the least, in blocks across the ground: the setback is never
-/// less than keeps it there.
+/// less than keeps it there, room behind or none.
 ///
 /// The top of the chest is cut along a plane through the eye and that edge
 /// (`player_model::chest_cut`), which hides the cut from the eye only while
@@ -171,8 +173,10 @@ const SETBACK: [(f32, f32); 4] = [(30.0, 0.0), (60.0, 0.0), (75.0, 0.14), (90.0,
 /// away behind that edge as steeply as the edge is near the eye, and once
 /// it falls under the bottom of the chest's back the top is no longer in
 /// it -- a sliver along the bottom of the frame, running, where a run
-/// lowers the chest. An eighth of a block, which is about where the body
-/// stands anyway; a stride or a crouch that brings the chest further
+/// lowers the chest. An eighth of a block, which is where the body stands
+/// anyway at every facing -- the chest is held in the collider as the body
+/// faces (`player_model::first_person_feet`), not in the world's square,
+/// which off the axes held its middle under the eye; a stride or a crouch that brings the chest further
 /// forward under the eye stands the body back for it at once. It is a
 /// matter of the body and the eye alone -- not of the field, nor of the
 /// ground under the feet -- so it does not shake on a lip the way the lid
@@ -1123,7 +1127,16 @@ impl OwnBody {
         let eased = (self.setback + (target - self.setback) * (1.0 - (-dt * SETBACK_RATE).exp())).max(front.min(target));
         // Off the feet the body is placed by the seat, the saddle or the
         // water, and a setback left easing out would carry a rider off it.
-        self.setback = if own.posture == Posture::Standing { Self::setback_room(moment, self.facing, eased, bounds.0, bounds.1) } else { 0.0 };
+        //
+        // **On them, never less than `front`, room or none.** Where a wall
+        // or a rise of the ground took the room for a corner of the body
+        // turned across a diagonal, `setback_room` stepped the body *forward*
+        // by up to a twelfth of a block to clear it -- under the eye, until
+        // the plane through the eye and the front of the chest fell under
+        // the chest's back and its top came back into the frame, a slope of
+        // shirt across a look down. Behind the eye, what that step would
+        // have cleared is the back of the chest, which the eye never sees.
+        self.setback = if own.posture == Posture::Standing { Self::setback_room(moment, self.facing, eased, bounds.0, bounds.1).max(front) } else { 0.0 };
         let feet = self.drawn_feet();
         self.soles = self.pose.as_ref().map(|pose| {
             let eye = moment.eye.as_vec3();
