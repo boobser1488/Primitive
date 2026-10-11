@@ -201,6 +201,10 @@ mod snake_tests;
 // the fall at a time. See `felling_tests`.
 #[cfg(test)]
 mod felling_tests;
+// The savanna and the desert mown, and the cut kept through a remesh and
+// across the wire. See `mowing_tests`.
+#[cfg(test)]
+mod mowing_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

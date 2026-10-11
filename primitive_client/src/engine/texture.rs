@@ -728,6 +728,12 @@ pub const EXTRA_STRETCHED_LEATHER: usize = EXTRA_UI_SKIN - 5;
 /// The turf's low blades, green and dry. See `engine::meadow`.
 pub const EXTRA_TURF_BLADES: usize = EXTRA_UI_SKIN - 4;
 pub const EXTRA_TURF_BLADES_DRY: usize = EXTRA_UI_SKIN - 3;
+/// Does this block's top wear the green stubble (`EXTRA_MOWN_TURF`)?
+fn is_green_stubble(block_id: BlockId) -> bool {
+    primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_GRASS
+        && primitive_shared::garden::is_mown(block_id)
+}
+
 /// Mown turf's top: stubble (`garden::MOWN`), worn by a turf's top face in
 /// place of the grass while the mown bit is set.
 pub const EXTRA_MOWN_TURF: usize = EXTRA_UI_SKIN - 2;
@@ -1176,7 +1182,10 @@ impl FaceLayers {
         // **Mown turf wears stubble on top** (`garden::MOWN`): the one face of
         // the one block whose picture is decided by a bit of its variant, and
         // decided here so the mesher, the cracks and the held block all agree.
-        if face == 0 && primitive_shared::garden::is_mown(block_id) {
+        // **The green turf's only**: the stubble is a green picture, and the
+        // dry grounds mown (`garden::carries_blades`) keep their own straw or
+        // sandy top -- what goes from them is the blades over it.
+        if face == 0 && is_green_stubble(block_id) {
             if let Some(&layer) = self.extra.get(EXTRA_MOWN_TURF) {
                 return layer;
             }
@@ -2688,7 +2697,7 @@ impl TextureManager {
             return self.extra_layers.get(index).copied().unwrap_or(0);
         }
         // Mown turf's stubble, as `FaceLayers::layer_for_face` has it.
-        if face == 0 && primitive_shared::garden::is_mown(block_id) {
+        if face == 0 && is_green_stubble(block_id) {
             if let Some(&layer) = self.extra_layers.get(EXTRA_MOWN_TURF) {
                 return layer;
             }

@@ -100,8 +100,8 @@
 
 use crate::types::{
     block_kind, is_flower, BlockId, BLOCK_AIR, BLOCK_ASH, BLOCK_BARE_BUSH, BLOCK_BERRY_BUSH, BLOCK_BILBERRY,
-    BLOCK_BILBERRY_BARE, BLOCK_DRY_GRASS, BLOCK_DUNG, BLOCK_FERN, BLOCK_FIBER, BLOCK_GRASS, BLOCK_HEATHER,
-    BLOCK_LEAF_HANDFUL, BLOCK_PLANTAIN, BLOCK_PLANTER, BLOCK_POTTED_PLANT, BLOCK_STRAWBERRY, BLOCK_STRAWBERRY_BARE,
+    BLOCK_BILBERRY_BARE, BLOCK_DRY_GRASS, BLOCK_DRY_TURF, BLOCK_DUNG, BLOCK_FERN, BLOCK_FIBER, BLOCK_GRASS, BLOCK_HEATHER,
+    BLOCK_LEAF_HANDFUL, BLOCK_PLANTAIN, BLOCK_PLANTER, BLOCK_POTTED_PLANT, BLOCK_SANDY_SOIL, BLOCK_STRAWBERRY, BLOCK_STRAWBERRY_BARE,
     BLOCK_SUNDEW, BLOCK_TALL_GRASS, BLOCK_THISTLE, BLOCK_WITHERED_CROP, BLOCK_YARROW, VARIANT_MASK, VARIANT_SHIFT,
 };
 
@@ -115,16 +115,74 @@ use crate::types::{
 /// before it reads the side.
 pub const MOWN: BlockId = 0b100 << VARIANT_SHIFT;
 
+/// **Does this ground grow the mesher's blades, and so carry the mown bit?**
+///
+/// The green turf, and since the steppe's complaint the dry country's three
+/// as well: the savanna's dry turf, and the sandy soil (with the laterite and
+/// the solonchak that stand in for it, `ground::as_common`) that grows a few
+/// straw blades of its own (`engine::meadow`). It used to be the green turf
+/// alone, and the dry country then had the green meadow's bug word for word:
+/// «трава не имеет коллизии, сломал что то или поставил трава появилась
+/// вновь». A dry tuft pulled, a stone lifted, a block set and taken back --
+/// the mow under it (`presses_the_turf`) found a ground that could not be
+/// mown, left it as it was, and the next remesh grew straw blades in the
+/// cell; and a swing at those blades went into the earth under them, because
+/// there was nothing to mow. **The same bit, not a second mechanism**: the
+/// mow, its clock (`growth::regrow_turf`), the seeding that keeps off stubble
+/// and the client's mow under its own break all ask [`is_mown`] and
+/// [`mown`], so teaching those two the dry grounds taught every one of them.
+#[inline]
+pub fn carries_blades(id: BlockId) -> bool {
+    matches!(block_kind(id), BLOCK_GRASS | BLOCK_DRY_TURF) || crate::ground::as_common(id) == BLOCK_SANDY_SOIL
+}
+
+/// The variant code a ground bitten from the top carries once mown: the top's
+/// side code (`dig::Side::PosY`, 2) with [`MOWN`] over it.
+///
+/// **Why a bitten dry ground is mown only from the top.** The green turf is
+/// only ever bitten from the top (its lip), so the third bit was free on it.
+/// The dry grounds are soils and come away a quarter at a time from any of
+/// the six sides (`dig::digs_in_slices`), whose codes 4 and 5 already use
+/// that bit -- a mown ground bitten from the east would read as one bitten
+/// from the north. But a ground bitten from a side grows no blades at all
+/// (its top no longer covers the cell, `engine::meadow`), so it has nothing
+/// to mow: only the top bite needs the bit, and 6 is a code no side uses.
+/// A green lip mown was already exactly this code, so the two agree.
+const MOWN_TOP_CODE: BlockId = TOP_CODE | (MOWN >> VARIANT_SHIFT);
+
+/// `dig::Side::PosY`'s code: a bite from the top.
+const TOP_CODE: BlockId = 0b010;
+
+/// The variant field's code.
+#[inline]
+fn variant_code(id: BlockId) -> BlockId {
+    (id & crate::types::VARIANT_MASK) >> VARIANT_SHIFT
+}
+
 /// Is this turf mown?
 #[inline]
 pub fn is_mown(id: BlockId) -> bool {
-    block_kind(id) == BLOCK_GRASS && id & MOWN != 0
+    if !carries_blades(id) {
+        return false;
+    }
+    if id & crate::dig::DUG != 0 {
+        return variant_code(id) == MOWN_TOP_CODE;
+    }
+    id & MOWN != 0
 }
 
-/// This turf mown, or `None` for anything that is not unmown turf.
+/// This turf mown, or `None` for anything that is not unmown turf -- nor a
+/// dry ground bitten from a side, which grows no blades to mow
+/// ([`MOWN_TOP_CODE`]).
 #[inline]
 pub fn mown(id: BlockId) -> Option<BlockId> {
-    (block_kind(id) == BLOCK_GRASS && id & MOWN == 0).then_some(id | MOWN)
+    if !carries_blades(id) || is_mown(id) {
+        return None;
+    }
+    if id & crate::dig::DUG != 0 && variant_code(id) != TOP_CODE {
+        return None;
+    }
+    Some(id | MOWN)
 }
 
 /// This turf grown back: the bit gone, the lip (if it is one) kept.

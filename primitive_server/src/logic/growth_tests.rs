@@ -1469,6 +1469,32 @@ fn mown_turf_grows_back_in_warm_air_and_waits_out_the_cold() {
     assert!(is_mown(early.get(turf.0, turf.1, turf.2)), "a mown meadow grew back in half its wait");
 }
 
+/// The dry country's grounds are mown by the green turf's bit
+/// (`garden::carries_blades`), so they must be on its clock too: a savanna
+/// strip cut today is a lawn of stubble for its wait and then straw again,
+/// not straw at the next remesh and not stubble for ever.
+#[test]
+fn mown_dry_turf_and_sandy_soil_grow_back_on_the_meadows_own_clock() {
+    use primitive_shared::garden::{is_mown, mown, MOWN_REGROW_SECONDS};
+    use primitive_shared::types::{BLOCK_DRY_TURF, BLOCK_LATERITE, BLOCK_SANDY_SOIL};
+    for ground in [BLOCK_DRY_TURF, BLOCK_SANDY_SOIL, BLOCK_LATERITE] {
+        let world = TestWorld::default();
+        let turf = (AT.0, AT.1 - 1, AT.2);
+        world.put(turf.0, turf.1, turf.2, mown(ground).unwrap());
+        let mut growth = Growth::seeded(814);
+        growth.on_block_changed(turf.0, turf.1, turf.2);
+        growth.step(&world, &EvenSoil, 0.0, 64);
+        for _ in 0..10 {
+            growth.step(&world, &EvenSoil, MOWN_REGROW_SECONDS * 0.05, 64);
+        }
+        assert!(is_mown(world.get(turf.0, turf.1, turf.2)), "{ground}: mown dry ground grew back in half its wait");
+        for _ in 0..40 {
+            growth.step(&world, &EvenSoil, MOWN_REGROW_SECONDS * 0.05, 64);
+        }
+        assert_eq!(world.get(turf.0, turf.1, turf.2), ground, "{ground}: mown dry ground never grew back");
+    }
+}
+
 #[test]
 fn nothing_greens_under_water_neither_the_stubble_nor_the_bare_earth() {
     use primitive_shared::garden::{is_mown, mown, MOWN_REGROW_SECONDS};

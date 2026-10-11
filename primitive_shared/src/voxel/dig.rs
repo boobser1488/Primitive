@@ -280,7 +280,18 @@ pub fn bite(id: BlockId) -> Option<(Side, u8)> {
     // a player mowed would have read as a face nobody names, and
     // `is_known_block` would have called the meadow on every slope invented.
     let code = (id & VARIANT_MASK) >> VARIANT_SHIFT;
-    let code = if block_kind(id) == BLOCK_GRASS { code & !(crate::garden::MOWN >> VARIANT_SHIFT) } else { code };
+    //
+    // ...and a mown dry ground the same, but only its one mowable code: the
+    // dry grounds are bitten from every side, and codes 4 and 5 are sides
+    // there, not a mown top (`garden::carries_blades`). Code 6 is no side on
+    // any kind, so reading it as a mown top is never a misreading.
+    let code = if block_kind(id) == BLOCK_GRASS {
+        code & !(crate::garden::MOWN >> VARIANT_SHIFT)
+    } else if code == (Side::PosY.code() | crate::garden::MOWN >> VARIANT_SHIFT) && crate::garden::carries_blades(id) {
+        Side::PosY.code()
+    } else {
+        code
+    };
     let side = Side::from_code(code)?;
     // **The turf's one bite is its lip** ([`is_turf_lip`]): lowered from the
     // top and from nowhere else. A spade never cuts one (`next_bite` lifts
@@ -424,7 +435,15 @@ pub fn next_bite(block: BlockId, side: Side) -> Option<BlockId> {
     if block_kind(block) == BLOCK_GRASS && side != Side::PosY && bite(block).is_none() {
         return Some(BLOCK_DIRT | DUG | (side.code() << VARIANT_SHIFT));
     }
-    if let Some(cut) = crate::garden::mown(block) {
+    //
+    // **The dry grounds mow the same way, and from above only**
+    // (`garden::carries_blades`): their straw blades are the green turf's
+    // blades in another colour, and a swing at them went a quarter into the
+    // earth under them. From a side the swing is the dig it always was --
+    // the face struck is the earth, and a face bitten from a side grows no
+    // blades for a mow to have spared.
+    let mows = block_kind(block) == BLOCK_GRASS || side == Side::PosY || bite(block).is_some();
+    if let Some(cut) = crate::garden::mown(block).filter(|_| mows) {
         return Some(cut);
     }
     if block_kind(block) == BLOCK_GRASS {
@@ -447,11 +466,18 @@ pub fn next_bite(block: BlockId, side: Side) -> Option<BlockId> {
     if gone >= SLICES {
         return None;
     }
+    // **Stubble stays stubble as the top comes down** (`garden::MOWN`): a
+    // mown dry ground dug a quarter deeper from above is a lower floor of
+    // the same cut ground, and dropping the bit with the old quarter grew
+    // the straw blades back on it at the next remesh -- the bug the mow was
+    // for, one swing later.
+    let stubble = if side == Side::PosY && crate::garden::is_mown(block) { crate::garden::MOWN } else { 0 };
     Some(
         block_kind(block)
             | DUG
             | (BlockId::from(gone - 1) << GONE_SHIFT)
-            | (side.code() << VARIANT_SHIFT),
+            | (side.code() << VARIANT_SHIFT)
+            | stubble,
     )
 }
 

@@ -782,7 +782,16 @@ impl Particles {
     /// most chips would be holes): the green the eye had been looking at. Out
     /// of the top of the cell, low and short, slowed by the air -- a blade of
     /// grass flutters and a chip of stone does not.
-    pub fn grass_cut(&mut self, at: (i32, i32, i32), top: f32) {
+    ///
+    /// **Straw off the dry grounds** (`garden::carries_blades`): what flies
+    /// off a mown savanna is the colour of its blades, the dry turf's top, and
+    /// not the meadow's green -- the sandy soils' few blades are the same straw.
+    pub fn grass_cut(&mut self, at: (i32, i32, i32), top: f32, turf: primitive_shared::types::BlockId) {
+        let chip = if primitive_shared::types::block_kind(turf) == primitive_shared::types::BLOCK_GRASS {
+            primitive_shared::types::BLOCK_GRASS
+        } else {
+            primitive_shared::types::BLOCK_DRY_TURF
+        };
         let middle = Vec3::new(at.0 as f32 + 0.5, at.1 as f32 + top + 0.15, at.2 as f32 + 0.5);
         for _ in 0..GRASS_CUT {
             let spread = Vec3::new(self.between(-0.45, 0.45), self.between(0.0, 0.3), self.between(-0.45, 0.45));
@@ -799,7 +808,7 @@ impl Particles {
                 life,
                 total: life,
                 size,
-                look: Look::Chip(primitive_shared::types::BLOCK_GRASS),
+                look: Look::Chip(chip),
                 texel,
                 gravity: 7.0,
                 drag: 0.3,
