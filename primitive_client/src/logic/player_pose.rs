@@ -87,7 +87,7 @@ pub const STANDING: f32 = 0.35;
 const LEG_BLOCKS: f32 = 0.75;
 
 /// ...and in model units (sixteenths), thigh and shin each half of it.
-const LEG: f32 = 12.0;
+pub(crate) const LEG: f32 = 12.0;
 
 /// How far a foot reaches forward of the hip and back behind it while it is
 /// on the ground, in radians of a straight leg: longer with speed, as far as
@@ -427,13 +427,43 @@ pub struct Rig {
     /// stirrup; with the knee alone the shin carried the thigh's spread on
     /// out, and the feet stood off the horse's sides in a V.
     pub shin_in: [f32; 2],
+    /// **How much longer each leg is drawn than it is**, right then left, in
+    /// model units: what a straight leg still lacks to put its sole on the
+    /// ground under it (`Pose::ground`). Only the eye's own body, whose
+    /// hips are held on the floor the collider stands on
+    /// (`Pose::hip_ground`); everybody else's hips come down to the lower
+    /// foot, and their legs always reach.
+    ///
+    /// "Всё ещё видно срез ног": in the owner's forest the collider stood
+    /// on the edge of a block with the generator's half-block lip behind
+    /// it, and the body the eye looks down at stands behind the eye -- over
+    /// the lip, both boots half a block up in the ferns at one facing and
+    /// one of them at the two along the edge, measured in the game. The
+    /// hips are on the collider's floor on purpose (`Pose::hip_ground`), a
+    /// leg of twelve could not reach twenty, and a look down saw two legs
+    /// ending in mid-air, cut off square. Three ways were weighed:
+    ///
+    /// * *The hips let down to the lower foot*, as everybody else's are:
+    ///   what the eye's body did before, and the whole figure went half a
+    ///   block under an eye that does not go down -- the top of the chest
+    ///   0.81 under the eye and the legs a small flat trapezoid in the ferns
+    ///   (`own_body::OwnBody::ground_under_soles`).
+    /// * *The body stood forward onto the block the collider is held by*:
+    ///   the eye would be behind the front of the chest, and from there no
+    ///   cut hides its top (`own_body::CHEST_FRONT_CLEAR`).
+    /// * **The leg drawn long enough to reach** (chosen): the thigh and the
+    ///   shin alike, from the hip, so the knee stays halfway and a skin's
+    ///   picture stretches evenly. Seen from the eye -- the only place this
+    ///   body is seen from -- a leg is end on, and a longer one is a boot
+    ///   further down, standing on what is under it; nobody else sees it.
+    pub reach: [f32; 2],
 }
 
 impl Rig {
     /// Every number in the rig, in a fixed order, for the arithmetic that
     /// treats them all alike: blending two rigs, and limiting how far one
     /// moves in a frame.
-    pub fn values(&self) -> [f32; 27] {
+    pub fn values(&self) -> [f32; 29] {
         let s = &self.shoulder;
         [
             self.drop,
@@ -463,10 +493,12 @@ impl Rig {
             self.knee[1],
             self.shin_in[0],
             self.shin_in[1],
+            self.reach[0],
+            self.reach[1],
         ]
     }
 
-    pub fn from_values(v: [f32; 27]) -> Rig {
+    pub fn from_values(v: [f32; 29]) -> Rig {
         Rig {
             drop: v[0],
             incline: v[1],
@@ -480,6 +512,7 @@ impl Rig {
             hip: [[v[17], v[18], v[19]], [v[20], v[21], v[22]]],
             knee: [v[23], v[24]],
             shin_in: [v[25], v[26]],
+            reach: [v[27], v[28]],
         }
     }
 
@@ -489,10 +522,10 @@ impl Rig {
         Rig::from_values(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
     }
 
-    /// Whether a number of the rig is a distance (the first: `drop`) rather
-    /// than an angle -- the frame limit is in radians.
+    /// Whether a number of the rig is a distance (`drop` and the legs'
+    /// `reach`) rather than an angle -- the frame limit is in radians.
     fn is_distance(index: usize) -> bool {
-        index == 0
+        matches!(index, 0 | 27 | 28)
     }
 
     /// `self` moved toward `target` by no more than a frame's worth: see
@@ -1115,9 +1148,16 @@ fn standing(pose: &Pose, rig: &mut Rig) {
         hip_height = (LEG * LEG - half * half).max(0.0).sqrt() + 0.6 * run + carried(0).min(carried(1));
     }
     for (side, &(x, up, _, _)) in feet.iter().enumerate() {
-        let (hip, knee) = leg_reaching(x, (hip_height - up - floor(side)).max(0.5));
+        let down = (hip_height - up - floor(side)).max(0.5);
+        let (hip, knee) = leg_reaching(x, down);
         rig.hip[side] = [hip, 0.0, 0.0];
         rig.knee[side] = knee;
+        // A leg straight and still short of its ground is drawn as long as
+        // the ground asks (`Rig::reach`) -- the eye's own body only, whose
+        // hips do not come down to it.
+        if pose.hip_ground.is_some() {
+            rig.reach[side] = ((x * x + down * down).sqrt() - LEG).max(0.0);
+        }
     }
     rig.drop = LEG - hip_height;
     // How far forward the right foot is, -1 behind to 1 in front: what the
@@ -1146,7 +1186,8 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     // that kept pedalling through a jump is a cartoon.
     if air > 0.0 {
         let rising = smoothstep(pose.rise / 3.0);
-        let mut jump = Rig { drop: 0.0, lean: 0.06, ..*rig };
+        // In the air no foot is reaching for the ground.
+        let mut jump = Rig { drop: 0.0, lean: 0.06, reach: [0.0; 2], ..*rig };
         jump.hip[0] = [lerp(0.25, 0.65, rising), 0.08, 0.0];
         jump.hip[1] = [lerp(-0.1, 0.15, rising), 0.08, 0.0];
         jump.knee = [lerp(0.35, 1.2, rising), lerp(0.2, 0.7, rising)];

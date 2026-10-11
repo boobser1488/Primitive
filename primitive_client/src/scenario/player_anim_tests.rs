@@ -105,7 +105,7 @@ fn a_friend_sees_the_other_player_dig_run_and_shoot_in_smooth_poses_in_the_skin_
 /// than `MAX_TURN_PER_FRAME`, no haft past `HAFT_REACH` -- and says whether
 /// `seen` was true of it on any frame.
 fn watch(player: &mut Scenario, friend: &mut Scenario, seconds: f32, what: &str, seen: impl Fn(&crate::net::remote_players::RemotePlayer) -> bool) -> bool {
-    let mut last: Option<[f32; 27]> = None;
+    let mut last: Option<[f32; 29]> = None;
     let mut saw = false;
     for _ in 0..(seconds / FRAME) as u32 {
         player.frame();
