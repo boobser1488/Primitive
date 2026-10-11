@@ -547,6 +547,16 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // furniture's, and before the lodes, whose indices are counted back
     // from the interface's run, so nothing counted from either end moves.
     "tools/knife_blades.png",
+    // **The self bow's wood and its grip, as its model wears them**
+    // (`items/bow.bbmodel`): a yew stave down the left half -- pale sapwood
+    // on the back, heartwood in the belly, the post's own grain recoloured
+    // -- and a leather strap wound on the slant with cord whipping at both
+    // ends down the right. The stave wore texel-wide slivers of the post
+    // before, one flat brown a box, and from the eye a bow is the biggest
+    // thing on the screen: six smooth brown boxes and a smooth brown grip
+    // were "лук ощущается как пластик". Drawn by
+    // `tools/draw_bow_stave.py`. Here for the knives' reason above.
+    "arms/bow_stave.png",
     // **Every lode drawn in its own rock** (`lode::Host`), in
     // `LODES_IN_ROCK` order, and the gossan's green-stained face after them
     // (`lode_picture`). Before the sealed jugs, whose index is counted back

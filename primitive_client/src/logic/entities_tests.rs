@@ -1732,3 +1732,74 @@ fn an_arrow_stuck_in_a_wall_is_lit_by_the_air_it_flew_through_not_the_stone_it_b
         assert_eq!(v.packed & 15, u32::from(air), "an arrow in a wall is lit by the stone's sky, not the air's");
     }
 }
+
+/// One of this player's arrows as the server sends it.
+fn our_arrow(id: EntityId, at: (f64, f64, f64), stuck: bool) -> EntityState {
+    EntityState {
+        id,
+        x: at.0,
+        y: at.1,
+        z: at.2,
+        kind: EntityKind::Arrow { block: primitive_shared::arms::BLOCK_FLINT_ARROW, velocity: [30.0, 0.0, 0.0], stuck, shooter: 7 },
+    }
+}
+
+/// A shot loosed along +x from a hundred blocks up.
+fn a_shot() -> crate::logic::arms::Arms {
+    let mut arms = crate::logic::arms::Arms::default();
+    let bow = primitive_shared::arms::BLOCK_BOW;
+    arms.loosed(DVec3::new(0.0, 100.0, 0.0), Vec3::X, bow, 1.0, primitive_shared::arms::BLOCK_FLINT_ARROW, Vec3::ZERO);
+    arms
+}
+
+/// **"Из лука летит 2 стрелы"**: the shot this side flies and the server's
+/// copy of it are one arrow -- the shot while the copy is in the air, even
+/// after the shot has come down here (which it does first, a round trip
+/// and a snapshot sooner); the copy the moment the server says it is in
+/// something.
+#[test]
+fn a_shot_and_its_copy_on_the_server_are_one_arrow_on_the_screen_from_the_string_to_the_ground() {
+    let mut arms = a_shot();
+    let mut entities = Entities::default();
+    entities.set_own_arrows(&arms, 7);
+    assert_eq!(entities.arrows_seen().len(), 1, "a shot not yet on the server");
+
+    entities.apply_snapshot(1, &[our_arrow(40, (2.0, 100.0, 0.0), false)]);
+    entities.set_own_arrows(&arms, 7);
+    let seen = entities.arrows_seen();
+    assert_eq!(seen.len(), 1, "the shot and its copy in the air: {seen:?}");
+    assert!(seen[0].own, "the copy was drawn in place of the shot this side is flying");
+
+    // The shot comes down here first; the copy is still flying behind it.
+    arms.flights[0].landed = Some(0.0);
+    entities.set_own_arrows(&arms, 7);
+    let seen = entities.arrows_seen();
+    assert_eq!(seen.len(), 1, "the copy flew in beside the shot already down: {seen:?}");
+    assert!(seen[0].own && seen[0].stuck);
+
+    // The server's copy goes in: it is the arrow now, where the server has it.
+    entities.apply_snapshot(2, &[our_arrow(40, (20.0, 100.0, 0.0), true)]);
+    entities.set_own_arrows(&arms, 7);
+    let seen = entities.arrows_seen();
+    assert_eq!(seen.len(), 1, "the shot and its copy both down: {seen:?}");
+    assert!(!seen[0].own, "the shot did not give way to the server's arrow in the ground");
+}
+
+/// Pairing shot by shot, not hiding by whose: an arrow of the last shot
+/// standing in a tree is still drawn while the next one flies, and a
+/// second arrow of ours in the air with no shot of its own is drawn too.
+#[test]
+fn the_last_shot_still_stands_in_the_tree_while_the_next_one_flies() {
+    let arms = a_shot();
+    let mut entities = Entities::default();
+    entities.apply_snapshot(1, &[our_arrow(30, (5.0, 101.0, 3.0), true), our_arrow(41, (2.0, 100.0, 0.0), false)]);
+    entities.set_own_arrows(&arms, 7);
+    let seen = entities.arrows_seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().any(|a| !a.own && a.stuck), "the arrow in the tree went out while the next shot flew");
+
+    let three = [our_arrow(30, (5.0, 101.0, 3.0), true), our_arrow(41, (3.0, 100.0, 0.0), false), our_arrow(42, (1.0, 100.0, 0.0), false)];
+    entities.apply_snapshot(2, &three);
+    entities.set_own_arrows(&arms, 7);
+    assert_eq!(entities.arrows_seen().len(), 3, "an arrow of ours with no shot to stand for it was hidden");
+}

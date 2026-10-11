@@ -111,5 +111,5 @@ fn own_arrows_fly_the_servers_flight_and_stop_in_a_wall() {
     let arrow = arms.flights.first().expect("the arrow vanished");
     assert!(arrow.landed.is_some(), "the arrow went through the wall");
     assert!((arrow.flight.at.0 - 10.1).abs() < 0.2);
-    assert!(!arms.has_flights());
+    assert!(arms.flights.iter().all(|p| p.landed.is_some()), "an arrow in a wall is still in the air");
 }

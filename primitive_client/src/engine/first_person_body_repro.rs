@@ -593,10 +593,15 @@ struct Work {
     /// Standing still in the lane of lips (`lips`) at this x, where the
     /// real collider settles: over a lip's edge, turning on the spot.
     at: Option<f32>,
+    /// The shot flown into the real ground, and the server's copy of it a
+    /// moment behind on its flight, still in the air, in the entity list as
+    /// a snapshot brings it: the end of every shot, where the copy used to
+    /// fly in beside the arrow already down ("из лука летит 2 стрелы").
+    copy: bool,
 }
 
 const fn work(name: &'static str, held: BlockId) -> Work {
-    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0, lip: None, stroke: None, flick: None, back: false, yaw: 0.0, free: false, at: None }
+    Work { name, held, speed: 0.0, extra: 0, jump: None, turn: 0.0, blow: None, act: None, draw: None, loosed: None, down: 25.0, lip: None, stroke: None, flick: None, back: false, yaw: 0.0, free: false, at: None, copy: false }
 }
 
 /// **A run of half-block lips** along +x in the lane z = 10..12: a slab,
@@ -684,6 +689,15 @@ fn the_eye_s_hands_at_work() {
         Work { draw: Some(0.5), ..work("bow-half", bow) },
         Work { draw: Some(1.0), ..work("bow-drawn", bow) },
         Work { loosed: Some(2), ..work("bow-loosed", bow) },
+        // A full draw held five seconds and a little, two frames apart: the
+        // bow arm's tremble is the difference between the two pictures
+        // (`Hand::bow_shiver`); a shot six frames gone, the stave's jump
+        // out of it (`Hand::bow_kick`); and a shot come down with the
+        // server's copy of it still in the air, seen from the side.
+        Work { draw: Some(1.0), extra: (4.5 * FPS) as usize, ..work("bow-held-a", bow) },
+        Work { draw: Some(1.0), extra: (4.5 * FPS) as usize + 2, ..work("bow-held-b", bow) },
+        Work { loosed: Some(6), ..work("bow-loosed-6", bow) },
+        Work { loosed: Some(10), copy: true, down: 30.0, ..work("bow-landed", bow) },
         // The legs under a look down, where "срез ног" was seen: a run, the
         // top of a jump and a look swept round.
         Work { speed: running, down: 55.0, ..work("legs-run", BLOCK_STONE_AXE) },
@@ -874,7 +888,11 @@ fn the_eye_s_hands_at_work() {
                             loose(&mut arms, eye, look, fov, bow, arrow);
                         }
                         hand.set_arms(None, None, dt);
-                        arms.fly(dt, (0.0, 0.0), |_, _, _| Some(primitive_shared::types::BLOCK_AIR));
+                        if w.copy {
+                            arms.fly(dt, (0.0, 0.0), |x, y, z| world.chunks.block_at(x, y, z));
+                        } else {
+                            arms.fly(dt, (0.0, 0.0), |_, _, _| Some(primitive_shared::types::BLOCK_AIR));
+                        }
                     }
                     _ => {}
                 }
@@ -889,7 +907,24 @@ fn the_eye_s_hands_at_work() {
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
             if w.loosed.is_some() {
                 let mut entities = Entities::default();
+                if let Some(shot) = arms.flights.first().filter(|_| w.copy) {
+                    // Two fifths of the way down from the eye: where a copy a
+                    // round trip and a snapshot behind still is.
+                    let (at, v) = (shot.flight.at, shot.flight.velocity);
+                    let copy_at = eye.as_dvec3().lerp(glam::DVec3::new(at.0, at.1, at.2), 0.4);
+                    let copy = primitive_shared::protocol::EntityState {
+                        id: 90,
+                        x: copy_at.x,
+                        y: copy_at.y,
+                        z: copy_at.z,
+                        kind: primitive_shared::protocol::EntityKind::Arrow { block: arrow, velocity: [v.0, v.1, v.2], stuck: false, shooter: 1 },
+                    };
+                    entities.apply_snapshot(1, &[copy]);
+                    entities.tick(0.0);
+                    println!("bow-landed: the shot is down: {}", shot.landed.is_some());
+                }
                 entities.set_own_arrows(&arms, 1);
+                println!("{}: {} arrows drawn", w.name, entities.arrows_seen().len());
                 entities.build_meshes_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
             }
             hand.set_body_holds(true);
@@ -920,8 +955,22 @@ fn the_eye_s_hands_at_work() {
             g.arms = hands.arms;
             g.held = hands.held;
             g.held_items = hands.items;
+            // **The landed shot from the side**: from the eye both arrows lie
+            // along the look, one behind the other, and two read as one. The
+            // view-space hand would float in a picture from out here, so it
+            // is left out of this one.
+            let mut camera = (eye, eye + look);
+            if let Some(shot) = arms.flights.first().filter(|_| w.copy) {
+                let down = Vec3::new(shot.flight.at.0 as f32, shot.flight.at.1 as f32, shot.flight.at.2 as f32);
+                let middle = eye.lerp(down, 0.7);
+                camera = (middle + Vec3::new(0.3, 0.6, -2.6), middle);
+                g.hand = Default::default();
+                g.arms = Default::default();
+                g.held = Default::default();
+                g.held_items = Default::default();
+            }
             let models = models(device, &g);
-            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, camera, 0.5);
             let picture = rig.read();
             let path = format!("{out}/{fov}-{}.png", w.name);
             picture.save(&path).expect("write png");

@@ -1792,3 +1792,57 @@ fn a_chop_that_meets_a_trunk_is_told_once_and_one_into_air_is_not() {
         assert_eq!(met, Some(aim), "aimed at {aim:?}, the blow met {met:?}");
     }
 }
+
+/// **A bow held at full draw shakes, and only once it has been held a
+/// while**: a second at full draw is steady, the longest hold shakes the
+/// fist by about `BOW_SHIVER`, and the shake moves from frame to frame
+/// rather than sitting the bow somewhere else.
+#[test]
+fn a_full_draw_held_long_shakes_the_bow_and_a_short_one_does_not() {
+    let mut hand = Hand::new();
+    let dt = 1.0 / 60.0;
+    for _ in 0..50 {
+        hand.set_arms(Some(1.0), None, dt);
+    }
+    assert_eq!(hand.bow_shiver(), Vec3::ZERO, "most of a second at full draw already shook");
+    let mut seen = Vec::new();
+    for _ in 0..(5.0 / dt) as usize {
+        hand.set_arms(Some(1.0), None, dt);
+        seen.push(hand.bow_shiver());
+    }
+    let late = &seen[seen.len() - 30..];
+    let widest = late.iter().map(|s| s.length()).fold(0.0f32, f32::max);
+    assert!(widest > BOW_SHIVER * 0.5 && widest <= BOW_SHIVER * 1.3, "the longest hold shook the fist {widest}");
+    let moved = late.windows(2).map(|w| (w[1] - w[0]).length()).fold(0.0f32, f32::max);
+    assert!(moved > BOW_SHIVER * 0.2, "the fist sat still off its place: a tilt, not a tremble");
+    // A half draw is not a held draw.
+    let mut half = Hand::new();
+    for _ in 0..600 {
+        half.set_arms(Some(0.5), None, dt);
+    }
+    assert_eq!(half.bow_shiver(), Vec3::ZERO, "a bow held half drawn shook");
+}
+
+/// **A loosed bow jumps forward and comes back**: the kick is whole the
+/// frame the string goes, falls every frame after, and is gone by the time
+/// the bow is let down -- the body's bow is handed it (`BodyBow::kick`).
+#[test]
+fn a_loosed_bow_jumps_forward_and_settles() {
+    let mut hand = Hand::new();
+    let dt = 1.0 / 60.0;
+    for _ in 0..60 {
+        hand.set_arms(Some(1.0), None, dt);
+    }
+    assert_eq!(hand.bow_kick(), 0.0, "a bow kicked before it was loosed");
+    hand.loose();
+    let bow = primitive_shared::arms::BLOCK_BOW;
+    assert_eq!(hand.body_motion(Some(bow)).bow.map(|b| b.kick), Some(1.0), "the body's bow was not told of the shot");
+    let mut last = 1.0;
+    for _ in 0..20 {
+        hand.set_arms(None, None, dt);
+        let kick = hand.bow_kick();
+        assert!(kick < last || kick == 0.0, "the kick grew back: {last} then {kick}");
+        last = kick;
+    }
+    assert_eq!(hand.bow_kick(), 0.0, "a third of a second on, the bow was still jumping");
+}

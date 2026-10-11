@@ -749,6 +749,9 @@ pub struct Hand {
     /// under way. See [`Hand::set_arms`].
     draw: f32,
     loose_for: Option<f32>,
+    /// How long the string has been held at a full draw, seconds: what the
+    /// bow arm's tremble grows with. See [`Hand::bow_shiver`].
+    full_for: f32,
     /// How far the bow is up at the eye, 0..1, eased: up while the string
     /// is drawn, however little. See [`Hand::bow_up`].
     raised: f32,
@@ -902,6 +905,11 @@ pub struct BodyBow {
     pub draw: f32,
     /// The arrow on the string, if one is.
     pub arrow: Option<BlockId>,
+    /// The bow fist's tremble at a long full draw, in view space
+    /// ([`Hand::bow_shiver`]).
+    pub shiver: Vec3,
+    /// The stave's jump out of a shot, 1 at the loose to 0 ([`Hand::bow_kick`]).
+    pub kick: f32,
 }
 
 /// What the body's own fist holds rather than the view model. Not the
@@ -916,6 +924,10 @@ pub fn body_can_hold(block: BlockId) -> bool {
 pub(crate) const BOW_PULL: f32 = 0.5;
 /// How far a shot kicks the bow forward, in view units.
 const BOW_KICK: f32 = 0.06;
+/// How far the bow fist shakes at the longest hold, in view units (blocks):
+/// about a degree of the frame at the distance the bow is held. See
+/// [`Hand::bow_shiver`].
+pub(crate) const BOW_SHIVER: f32 = 0.007;
 
 /// **A rod drawn back while the cast is wound up, and whipped forward when
 /// it is let go.** The throw used to be a bar under the crosshair and nothing
@@ -1062,6 +1074,7 @@ impl Hand {
         // on its own ease: the stave coming up is the ease, the pull is the
         // number.
         self.draw += (wanted_draw - self.draw) * if draw.is_some() { 1.0 } else { k };
+        self.full_for = if draw.is_some_and(|d| d >= 0.999) { self.full_for + dt } else { 0.0 };
         let wanted_up = if draw.is_some() { 1.0 } else { 0.0 };
         self.raised += (wanted_up - self.raised) * k;
         // An ease never quite arrives: a bow let down is carried again, not
@@ -1098,6 +1111,47 @@ impl Hand {
     pub fn loose(&mut self) {
         self.loose_for = Some(0.0);
         self.draw = 0.0;
+        self.full_for = 0.0;
+    }
+
+    /// **How hard the bow is jumping forward out of a shot**, 1 the moment
+    /// the string goes to 0 a quarter of a second later, falling off
+    /// quickly: the stave springs forward in the fist and comes back.
+    ///
+    /// The bow did not move when it was loosed: the string snapped straight
+    /// and the arrow left, and the stave stood where it stood as if the
+    /// string had been pulled on a picture of a bow. A bow is a spring, and
+    /// what a hand feels when it lets go is the spring arriving -- "лук
+    /// ощущается как пластик" was, in part, a spring that never arrived.
+    pub fn bow_kick(&self) -> f32 {
+        self.loose_for.map_or(0.0, |t| (1.0 - t / LOOSE_SECONDS).clamp(0.0, 1.0).powi(2))
+    }
+
+    /// **The bow arm trembling under a full draw held too long**, as an
+    /// offset of the fist in view space (blocks): nothing for the first
+    /// second at full draw, then a fine shake that grows to `BOW_SHIVER` at
+    /// `arms::LONGEST_HOLD`.
+    ///
+    /// Not the aim's sway (`logic::arms::Arms::sway`), which turns the view
+    /// slowly and only from `arms::STEADY_FOR`: that is where the arrow
+    /// goes, and it is a decision to wait for it to come round. This is the
+    /// muscle -- quick, small, and starting a second *before* the aim
+    /// wanders, so a player feels the arm tiring and can choose to let go
+    /// while the point is still still. A draw that held as steady at six
+    /// seconds as at one was a bow with no weight in it.
+    ///
+    /// Two rates near the eight to twelve a second a tired arm shakes at,
+    /// that do not line up, so it is a tremble and not a buzz; driven by
+    /// the time held, so a picture of it is the same picture every run.
+    pub fn bow_shiver(&self) -> Vec3 {
+        let from = primitive_shared::arms::STEADY_FOR * 0.5;
+        let k = ((self.full_for - from) / (primitive_shared::arms::LONGEST_HOLD - from)).clamp(0.0, 1.0);
+        if k <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let t = self.full_for * std::f32::consts::TAU;
+        let a = BOW_SHIVER * k.sqrt();
+        Vec3::new(a * (t * 9.1).sin(), a * 0.8 * (t * 11.7).sin(), 0.0)
     }
 
     /// A blow taken on the shield: it shakes.
@@ -1764,7 +1818,7 @@ impl Hand {
         let carried = held_transform(group, block, model);
         let grip = parts.map_or(Vec3::new(-0.22, 0.22, 0.0), bow_grip);
         let kick = self.loose_for.map_or(0.0, |t| (1.0 - t / LOOSE_SECONDS) * BOW_KICK);
-        let drawn = Mat4::from_translation(BOW_GRIP + Vec3::new(0.0, -0.3 * kick, -kick))
+        let drawn = Mat4::from_translation(BOW_GRIP + Vec3::new(0.0, -0.3 * kick, -kick) + self.bow_shiver())
             * Mat4::from_rotation_z(-BOW_CANT)
             * Mat4::from_mat3(bow_upright())
             * Mat4::from_scale(Vec3::splat(BOW_SCALE))
@@ -1859,6 +1913,8 @@ impl Hand {
                 raised: smooth(self.bow_up()),
                 draw: if self.loose_for.is_some() { 0.0 } else { self.draw },
                 arrow: self.nocked.filter(|_| self.draw > 0.0 && self.loose_for.is_none()),
+                shiver: self.bow_shiver(),
+                kick: self.bow_kick(),
             });
         BodyMotion {
             blow: if weapon { 0.0 } else { self.swing() * self.arc() },
