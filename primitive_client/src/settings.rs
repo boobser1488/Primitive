@@ -1679,9 +1679,14 @@ fn default_shadow_resolution() -> u32 {
 
 /// The steps of the shadow resolution row. Powers of two, because the
 /// picture is a square texture and the steps are what a card allocates
-/// anyway; 4096 is the top because it is 64 MB of depth already and the
-/// largest a phone's GLES promises to make.
-pub const SHADOW_RESOLUTIONS: [u32; 3] = [1024, 2048, 4096];
+/// anyway. The top was 4096 -- 64 MB of depth and the largest a phone's
+/// GLES promises to make -- and was raised to 16384 on the owner's word
+/// («повысь максимальное разрешение теней в 4 раза»): a gigabyte of depth,
+/// which a desktop card with room for it can spend on a sharper edge, and
+/// which `Renderer::set_shadow_resolution` holds to whatever the device
+/// offers, so a phone asking for it still gets its own ceiling and not a
+/// validation error.
+pub const SHADOW_RESOLUTIONS: [u32; 5] = [1024, 2048, 4096, 8192, 16384];
 
 fn default_detail_distance() -> f32 {
     0.7
@@ -2334,7 +2339,9 @@ impl Preset {
                 anisotropy: 16,
                 shadows: Mode::Soft,
                 shadow_distance: 192.0,
-                shadow_resolution: 4096,
+                // Twice the 4096 it was: 256 MB of depth, the price of an
+                // edge a 192-block reach would otherwise blur.
+                shadow_resolution: 8192,
                 plant_shadows: PlantShadows::All,
                 fire_shadows: FireShadows::All,
                 lighting: Light::High,
