@@ -150,6 +150,48 @@ fn curved(world: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(world.x, world.y - globals.weather.y * dot(away, away), world.z);
 }
 
+/// **A point of the world to clip space, multiplied about the eye rather
+/// than about the frame's origin.** The same matrix and the same answer to
+/// within a rounding, but not the same rounding, and the difference is what
+/// a decal lives or dies by.
+///
+/// `view_proj * vec4(p, 1)` sums four products each as large as `p`, and `p`
+/// is the point's place from the render origin -- which the game moves only
+/// once the eye is `ORIGIN_STEP` (64) blocks from it, so on almost every
+/// frame it is tens of blocks off. A float of sixty holds it to 4e-6, and
+/// that is what each corner's clip depth wanders by, independently, for a
+/// result that is only as large as the corner's distance from the eye. Two
+/// coplanar faces with different corners -- litter and the turf it lies on
+/// (`DECAL_DEPTH`) -- then disagree by several millionths of the depth range
+/// within arm's reach, where the litter's nudge is one: the turf came up
+/// through the leaves in patches that changed as the eye moved ("опавшая
+/// листва мерцает"). `litter_repro` had measured the nudge from under the
+/// eye, the one frame in sixty-four blocks the game draws that way.
+///
+/// Splitting the point into the eye plus what is left keeps the large
+/// number out of the sum the corners differ by: `p - eye` is exact to its
+/// own size, the matrix times it rounds in proportion to the distance from
+/// the eye, and the eye's own image (`view_proj * vec4(eye, 1)`) is computed
+/// the same way by every vertex of the frame, so whatever rounding it
+/// carries moves every face alike and two coplanar faces stay coplanar.
+///
+/// Measured (`litter_repro::litter_while_the_eye_walks_off_the_origin`):
+/// sixty blocks off, between 520 and 17 500 pixels of litter a frame were
+/// turf, a different set every frame of a slow walk, at one sample and at
+/// four; from under the eye, none; multiplied about the eye, none from
+/// either.
+///
+/// Rejected: *a larger nudge*, chasing an error that grows with how far the
+/// origin happens to be, paid for by every decal standing further off its
+/// face at every distance -- the sliver at the foot of a trunk the nudge
+/// was kept small to avoid; and *the origin under the eye on every frame*,
+/// which is every chunk's instance offset and all the moving geometry
+/// rebuilt each time the eye crosses a block.
+fn about_the_eye(point: vec3<f32>) -> vec4<f32> {
+    let eye = globals.camera_pos.xyz;
+    return globals.view_proj * vec4<f32>(point - eye, 0.0) + globals.view_proj * vec4<f32>(eye, 1.0);
+}
+
 @group(1) @binding(0)
 var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1)
@@ -265,6 +307,10 @@ const WATER_SILT_STEPS: u32 = 512u;
 // are a hundredth of a block at ten blocks away and a fifth of one at a
 // hundred -- a sliver of litter a pixel high showing through the foot of a
 // trunk, where a lift was a sheet hovering over the whole floor.
+// All of that was measured with the render origin under the eye, and holds
+// anywhere else only because the terrain is projected about the eye
+// (`about_the_eye`): multiplied whole, sixty blocks off, the turf came
+// through this nudge in patches.
 const DECAL_DEPTH: f32 = 9.5e-7;
 const DECAL_SLOPE: f32 = 6.0e-7;
 // The light word is still the bottom fourteen bits of `packed`. Above it
@@ -1727,7 +1773,7 @@ fn terrain_vertex(in: VertexInput) -> VertexOutput {
             f32((in.uv_cells >> WATER_V_SHIFT) & WATER_V_MASK) / WATER_V_UNITS,
         );
     }
-    out.clip_position = globals.view_proj * vec4<f32>(curved(world), 1.0);
+    out.clip_position = about_the_eye(curved(world));
     out.uv = uv;
     out.tex_layer = ((in.packed >> LAYER_SHIFT) & LAYER_MASK)
         | (((in.packed >> LAYER_HIGH_SHIFT) & 1u) << 8u)

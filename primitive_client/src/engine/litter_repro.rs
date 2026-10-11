@@ -239,3 +239,151 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         }
     }
 }
+
+/// The terrain's projection as it was before `about_the_eye`: the whole
+/// point times the matrix, sixty blocks of origin and all.
+const BEFORE: &str = "out.clip_position = globals.view_proj * vec4<f32>(curved(world), 1.0);";
+
+/// A floor of lips with litter on two cells in three: whole turf, then lips
+/// of three, two and one quarters -- the ramp every generated slope is
+/// (`worldgen::lips`) -- and whole turf again.
+fn mesh_lips(generator: &WorldGen, layers: &crate::engine::texture::FaceLayers) -> Vec<(ChunkPos, MeshBuffers)> {
+    let ring: Vec<ChunkPos> = (-2..=2).flat_map(|dz| (-2..=2).map(move |dx| ChunkPos::new(dx, dz))).collect();
+    let mut chunks = ChunkManager::new(4);
+    for &pos in &ring {
+        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                let quarters = [4u8, 4, 3, 2, 1, 4, 4, 4][x % 8];
+                for y in 0..G {
+                    blocks[Chunk::index(x, y, z)] = BLOCK_DIRT;
+                }
+                blocks[Chunk::index(x, G, z)] = primitive_shared::dig::lowered(BLOCK_GRASS, quarters);
+                if (x * 7 + z * 13) % 5 < 3 {
+                    blocks[Chunk::index(x, G + 1, z)] = in_wood(BLOCK_LEAF_LITTER, (x + z) % 6);
+                }
+            }
+        }
+        chunks.insert(Chunk { pos, blocks });
+    }
+    let mut light = LightMap::new();
+    for &pos in &ring {
+        light.load_chunk(&chunks, pos);
+    }
+    let mut cache = Neighbourhood::default();
+    ring.iter()
+        .filter(|pos| pos.x.abs() <= 1 && pos.z.abs() <= 1)
+        .map(|&pos| {
+            let mut buffers = MeshBuffers::default();
+            cache.fill(pos, &chunks, &light);
+            build_mesh(pos, &cache, layers, generator, &mut buffers);
+            (pos, buffers)
+        })
+        .collect()
+}
+
+/// **Litter on whole turf and on lips, frame after frame while the eye
+/// edges along, with the render origin where the game has it.**
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir \
+///     cargo test -p primitive_client --lib litter_while_the_eye_walks_off_the_origin -- --ignored --nocapture
+/// ```
+///
+/// Written for "опавшая листва мерцает", with a frame of a forest floor in
+/// which the turf showed through the litter, on whole turf and on the lips
+/// of a step down, while `how_litter_lies_on_the_ground` counted no fight
+/// at all from a standing eye. That tool draws with the render origin under
+/// the eye -- which the game does on one frame in the sixty-four blocks a
+/// player walks before the origin follows (`ORIGIN_STEP`). So the same walk
+/// is drawn here twice, from under the eye and from sixty blocks off, at
+/// one sample and at four, and the turf come through the litter is counted
+/// frame by frame against a reference drawn with the litter pulled a hundred
+/// times further. Every frame and a strip of them is written for each, and
+/// `LITTER_BEFORE=1` draws them through the shader as it was before the fix,
+/// from the line `BEFORE` puts back.
+#[test]
+#[ignore = "a tool: needs a GPU; litter on lips, frame after frame, with the render origin under the eye and far from it"]
+fn litter_while_the_eye_walks_off_the_origin() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    // The player's: fov 95, anisotropy 4.
+    let settings = {
+        let mut settings = ClientSettings { anisotropy: 4, fov_degrees: 95.0, ..ClientSettings::default() };
+        settings.sanitize();
+        settings
+    };
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let generator = WorldGen::new(1337);
+    let sky = Sky::new(0.48, 900.0);
+    let layers = textures.face_layers();
+    let turf = mesh_lips(&generator, &layers);
+    const VIEW: (u32, u32) = (960, 540);
+    const FRAMES: usize = 8;
+    let before = std::env::var("LITTER_BEFORE").is_ok_and(|v| v == "1");
+    let tag = if before { "before" } else { "after" };
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let shader = if before {
+        let now = "out.clip_position = about_the_eye(curved(world));";
+        assert!(shader.contains(now), "the terrain's projection is not the line this tool puts back");
+        shader.replace(now, BEFORE)
+    } else {
+        shader
+    };
+    // The reference: the same frame with the litter pulled a hundred times
+    // further than the shader pulls it, which no rounding reaches. A pixel
+    // of the frame that differs from it inside the litter is the turf come
+    // through. A lip's mat stands a sixteenth proud of the cut, and this is
+    // a twentieth of that at the eye's distance, so the mat still covers
+    // what it covers.
+    let reference = shader.replace("const DECAL_DEPTH: f32 = 9.5e-7;", "const DECAL_DEPTH: f32 = 9.5e-5;");
+    let floor = (G + 1) as f32;
+    // A player standing and edging along, looking down at the floor a few
+    // blocks ahead, as in the player's frame.
+    let camera_at = |frame: usize| {
+        let t = frame as f32;
+        let eye = Vec3::new(1.3 + 0.031 * t, floor + 1.62, 2.2 + 0.017 * t);
+        let mut camera = Camera::new(eye.as_dvec3(), VIEW.0 as f32 / VIEW.1 as f32);
+        camera.yaw = (35.0f32 + 0.11 * t).to_radians();
+        camera.pitch = (-38.0f32 - 0.07 * t).to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        camera
+    };
+    // Under the eye (the frame after the origin moved), and sixty blocks
+    // behind it (a frame before it moves): both are frames the game draws.
+    let origins: [(&str, Option<Vec3>); 2] =
+        [("under_the_eye", None), ("60_blocks_off", Some(Vec3::new(-43.0, floor - 2.0, -41.0)))];
+    for samples in [1u32, 4] {
+        for (name, origin) in origins {
+            super::offscreen_repro::OFFSCREEN_ORIGIN.with(|o| o.set(origin));
+            let mut line = format!("msaa {samples}x, origin {name:>13}:");
+            let mut strip = image::RgbaImage::new(VIEW.0 / 2 * FRAMES as u32, VIEW.1 / 2);
+            for frame in 0..FRAMES {
+                let camera = camera_at(frame);
+                let draw = |source: &str| {
+                    super::offscreen_repro::draw_scene(
+                        device, queue, &textures, &settings, &camera, &sky, &turf, VIEW, source, None, None, false, samples,
+                    )
+                };
+                let (a, b) = (draw(&shader), draw(&reference));
+                let fights = a
+                    .pixels()
+                    .zip(b.pixels())
+                    .filter(|(pa, pb)| (0..3).any(|c| (i32::from(pa[c]) - i32::from(pb[c])).abs() > 6))
+                    .count();
+                line += &format!(" {fights:>5}");
+                let small = image::imageops::resize(&a, VIEW.0 / 2, VIEW.1 / 2, image::imageops::FilterType::Nearest);
+                image::imageops::replace(&mut strip, &small, i64::from(VIEW.0 / 2 * frame as u32), 0);
+                a.save(format!("{out}/litter_{tag}_msaa{samples}_{name}_{frame}.png")).expect("write picture");
+            }
+            super::offscreen_repro::OFFSCREEN_ORIGIN.with(|o| o.set(None));
+            strip.save(format!("{out}/litter_{tag}_strip_msaa{samples}_{name}.png")).expect("write picture");
+            println!("{line}");
+        }
+    }
+}

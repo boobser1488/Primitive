@@ -10675,6 +10675,17 @@ thread_local! {
     pub(crate) static OFFSCREEN_OVERHEAD: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
 
+thread_local! {
+    /// Where the frame's render origin stands, for a tool asking what the
+    /// picture does while the eye is away from it. `None`, the block under
+    /// the eye, unless set -- which is the one place the game's origin is
+    /// only on the frame after it moves: the game lets the eye walk
+    /// `ORIGIN_STEP` (64) blocks from it first, and a tool that always drew
+    /// from under the eye measured the best frame there is and no other
+    /// (`litter_repro::litter_while_the_eye_walks_off_the_origin`).
+    pub(crate) static OFFSCREEN_ORIGIN: std::cell::Cell<Option<Vec3>> = const { std::cell::Cell::new(None) };
+}
+
 /// The same frame, with the four things a *tool* has to be able to
 /// change: how big it is, what hour it is, how far the fog is held
 /// back, and -- the one that matters -- **which terrain shader is
@@ -10791,11 +10802,11 @@ pub(crate) fn draw_scene_in_water(
         fog.clamp_to(radius);
     }
 
-    let origin = Vec3::new(
+    let origin = OFFSCREEN_ORIGIN.with(std::cell::Cell::get).unwrap_or(Vec3::new(
         (camera.position.x.floor()) as f32,
         (camera.position.y.floor()) as f32,
         (camera.position.z.floor()) as f32,
-    );
+    ));
     let view_proj = camera.view_proj_about(origin);
     let camera_rel = (camera.position - origin.as_dvec3()).as_vec3();
     let sun = sky.sun_direction();
