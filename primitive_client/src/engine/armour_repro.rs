@@ -170,6 +170,7 @@ fn every_garment_on_every_posture() {
                     own: Some(&own),
                     horse_yaw: None,
                     free_look: None,
+                    fov_y: rig.fov.get().to_radians(),
                 },
             );
         }

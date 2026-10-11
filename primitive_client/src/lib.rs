@@ -3668,6 +3668,7 @@ fn run(
                             own: remote_players.own_state(),
                             horse_yaw: entities.horseback.as_ref().map(|horseback| horseback.body.yaw),
                             free_look: free_look.looking_about(camera.yaw, camera.pitch),
+                            fov_y: camera.fov_y_radians,
                         },
                     );
 

@@ -878,6 +878,16 @@ pub fn append_first_person(pose: &Pose, rig: &Rig, feet: Vec3, arms: bool, verti
     append_figure_parts(&figure, pose, [1.0, 1.0, 1.0], keep, vertices, indices);
 }
 
+/// **The middle of the chest's top front edge, posed**, for a figure stood
+/// at `feet`: the edge a look straight down meets first, which the eye's
+/// own body is stood back by (`own_body::OwnBody::drawn_feet`). Posed,
+/// because a run leans it forward and a crouch lowers it.
+pub(crate) fn neck_front(pose: &Pose, rig: &Rig, feet: Vec3) -> Vec3 {
+    let torso = &PARTS[TORSO];
+    let edge = Vec3::new(torso.at[0], torso.at[1] + torso.size[1] * 0.5, torso.at[2] - torso.size[2] * 0.5);
+    Figure::new(pose, rig, feet).place(TORSO, edge)
+}
+
 /// **The arms of the player's own body, and what is in the right hand**
 /// ("добавь руки и положи в них предмет").
 ///

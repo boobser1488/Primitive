@@ -14,8 +14,11 @@
 //!   stride, crouch, blow and draw -- moved by the client's own prediction,
 //!   which is where the eye is. Only the head is left out, with what is worn
 //!   on it (`player_model::append_first_person`).
-//! * **Stood back by a constant, along the body's facing** (`BACK` and the
-//!   three beside it): never by the look, the field of view or the ground.
+//! * **Stood back along the body's facing until the top of its chest is
+//!   just inside the bottom edge of a look straight down**
+//!   (`SHOULDERS_INSIDE_THE_FRAME`): the mod's picture on this figure, where
+//!   the mod's own quarter of a block was a slab of shoulders. By the
+//!   figure's pose and the field of view, never by the look or the ground.
 //!   The camera is where the collider holds the eye, and nothing here moves
 //!   it.
 //! * **The body turns as everybody else's does**: behind the head, catching
@@ -55,11 +58,11 @@
 //! * *No body at all*: rejected -- "сделай так, чтобы было видно тело от
 //!   первого лица" is where this started.
 //! * **The mod's scheme** (chosen), with what it costs taken as the mod
-//!   takes it: looking straight down at a wide field the tops of the
-//!   shoulders are at the bottom of the frame -- the top of a closed box,
-//!   never an opening, because the torso is a whole box and only the head
-//!   is left out; and with the back to a wall the heels of a body a quarter
-//!   of a block behind the collider are in the wall, hidden by its faces.
+//!   takes it: looking straight down, a sliver of the tops of the shoulders
+//!   along the bottom of the frame -- the top of a closed box, never an
+//!   opening, because the torso is a whole box and only the head is left
+//!   out; and with the back to a wall the heels of a body stood behind the
+//!   collider are in the wall, hidden by its faces.
 //!
 //! ## What it is not drawn for
 //!
@@ -113,6 +116,11 @@ pub struct Moment<'a> {
     /// Looking about without turning (`logic::free_look`): the body's own
     /// look meanwhile, which it turns to, not the eye's.
     pub free_look: Option<LookingAbout>,
+    /// How high the frame the eye looks through is, in radians -- the
+    /// player's slider (`Camera::fov_y_radians`): how far back the body is
+    /// stood depends on it (`OwnBody::drawn_feet`), and on nothing the look
+    /// does.
+    pub fov_y: f32,
 }
 
 /// **The body's own look while the head looks about on its own**
@@ -129,33 +137,82 @@ pub struct LookingAbout {
     pub held: bool,
 }
 
-/// **How far behind the eye the body on its feet is stood**, in blocks
-/// along the way the body faces: the mod's own quarter of a block
-/// (`bodyOffset = 0.25f`).
+/// **How far behind the eye the body is stood: by the top of its chest,
+/// put on the bottom edge of a look straight down** (`OwnBody::drawn_feet`).
+/// On the feet, crouched, on a seat and in the saddle; lying along the look
+/// it is `PRONE_BACK`.
 ///
-/// It fits this figure as it fits Minecraft's. The neck is over the middle
-/// of the feet, 0.31 under the eye, and the chest is a quarter of a block
-/// deep: a quarter back, the front of the chest is an eighth of a block
-/// behind the eye's plumb line, so a look down finds the belt and the boots
-/// in front of it and the eye is never over the top of the chest; looking
-/// straight down at a field of ninety, the tops of the shoulders are just
-/// at the bottom edge. Less, and a look down is a plate of shoulders; more,
-/// and the legs leave the frame at seventy. A run leans the chest a tenth
-/// of a block forward, still behind the eye.
-const BACK: f32 = 0.25;
-
-/// **...crouched at a dig** (`Pose::crouch`), eased between the two as the
-/// crouch is: the mod's sneak has its own (`SNEAK_BODY_OFFSET`), because a
-/// crouch bows the chest forward over the knees. This crouch bows the neck
-/// a tenth of a block ahead of the hips, and a tenth further back keeps the
-/// chest's front where it is standing.
-const CROUCHED_BACK: f32 = 0.35;
-
-/// **...on a seat or in the saddle** -- the mod's in-vehicle offset
-/// (`IN_VEHICLE_BODY_OFFSET`). The eye is over the chest there, a hand
-/// above the neck, and a lap runs forward under it, so a little less
-/// than on the feet: the knees stay in a look down.
-const SEATED_BACK: f32 = 0.2;
+/// The mod stands its figure back by a constant -- a quarter of a block on
+/// the feet (`bodyOffset = 0.25f`), three tenths sneaking, a fifth in a
+/// vehicle -- and those were carried over as they were. They are numbers
+/// for Minecraft's figure at Minecraft's seventy degrees: its shoulders are
+/// 0.21 under the eye and its chest 0.23 deep, so a quarter back puts the
+/// chest's top front edge 0.13 behind the eye's plumb line, 32 degrees off
+/// it -- where the bottom edge of a seventy-degree frame looking straight
+/// down is (35). The mod's whole picture is that coincidence: the shoulders
+/// just under the frame, the belt and the boots in it.
+///
+/// This figure is not that one. Measured off `player.bbmodel`: the chest's
+/// top is 21 sixteenths up, 0.31 under the eye at 1.62 (a third further
+/// down); the chest is a quarter deep, six sixteenths wide, and an arm three
+/// more each side, its top level with the chest's; the head the eye is in
+/// is seven sixteenths tall over that, so the eye is near its brow. A
+/// quarter back put the same edge 0.125 behind a plumb line 0.31 long, 22
+/// degrees off it -- a slab of shoulders over the bottom third of every
+/// look down, at every field ("на фото всё сломано буквально"); and a run
+/// leans the chest a tenth forward, which put the edge under the eye.
+///
+/// So what is carried over is the mod's *picture*, not its number: the
+/// edge is put just inside the bottom of a straight-down frame -- as far
+/// behind the plumb line as it is under the eye times
+/// `tan(fov / 2 - SHOULDERS_INSIDE_THE_FRAME)` -- from the figure as posed
+/// this frame, so a run's lean and a crouch's drop are taken in. Not from
+/// the look: a look down moves none of it. On the feet the body stands 0.41
+/// back up to ninety degrees (`NARROWEST_FIELD`), 0.43 at the owner's
+/// ninety-five, 0.61 at a hundred and twenty. Weighed:
+///
+/// * *One constant for every field*: rejected. The shoulders out of a
+///   hundred-and-twenty-degree frame want 0.5 or more; the boots in a
+///   ninety-degree one at 55 degrees down want 0.41 or less.
+/// * *The figure raised until its shoulders are where Minecraft's are*:
+///   rejected -- its boots would stand a tenth of a block off the ground
+///   the look finds them on.
+/// * *The figure's own proportions changed for the eye*: rejected -- the
+///   figure the eye sees is everybody else's (the mod's idea), and a
+///   shorter neck only moves the same edge a few degrees.
+/// * **The edge pinned to the frame by the field** (chosen): one rule in
+///   every upright posture, and the same rule is what the mod's constant is
+///   at its own field.
+///
+/// What it costs: the further back the wider the field, so with the back to
+/// a wall at a hundred and twenty the whole figure is behind the wall's
+/// face and a look down finds none of it, where at ninety the boots stand
+/// out of it. And on a seat the eye is lower in this figure than standing
+/// (`posture::SEATED_EYE` is the seat's number: the chest's top is 0.13
+/// under it, the eye at the figure's mouth), so a look straight down from a
+/// seat has the front of the shirt in its bottom fifth.
+///
+/// `SHOULDERS_INSIDE_THE_FRAME` is how far inside that edge the chest's top
+/// front edge is put, in radians of the look -- near the mod's own,
+/// measured. Minecraft draws its figure at fifteen sixteenths, so the top
+/// of its chest is 0.214 under the eye and its front 0.133 behind it a
+/// quarter back: 31.9 degrees off the plumb line, three inside the 35 of
+/// its seventy-degree frame. So the mod's look straight down has a sliver
+/// of shoulder along the bottom, and so does this one -- that sliver is
+/// what lets the boots into a look 55 degrees down at ninety (the toes'
+/// front 9.9 degrees behind the plumb line, the frame's edge at 10), where
+/// on the edge itself they were not. Two and a half, not three: three left
+/// the chest's corner, turned forward by a walk's twist, over a twentieth
+/// of the frame at a look straight down.
+///
+/// `NARROWEST_FIELD`: under ninety degrees the body stands as far back as at
+/// ninety. A narrower frame magnifies what is near it, and with Alt held
+/// and the head turned over a shoulder what is near is the chest's side: at
+/// seventy, 0.32 back, it was 27% of a look 75 degrees down; 0.41 back, 23%.
+/// Nothing is lost by it at seventy -- the bottom edge of a look 55 degrees
+/// down is the plumb line itself there, so no foot was ever in it.
+const SHOULDERS_INSIDE_THE_FRAME: f32 = 2.5 * PI / 180.0;
+const NARROWEST_FIELD: f32 = 90.0 * PI / 180.0;
 
 /// **...swimming or crawling**, lying along the look: this figure's neck is
 /// 0.56 ahead of its feet face down, and this puts it 0.14 behind the eye,
@@ -737,6 +794,8 @@ pub struct OwnBody {
     feet: DVec3,
     look_yaw: f32,
     pitch: f32,
+    /// The frame's height, radians (`Moment::fov_y`).
+    fov_y: f32,
     /// The eye looking about on its own (`logic::free_look`), held or still
     /// coming back.
     looking_about: bool,
@@ -958,6 +1017,18 @@ pub fn wanted(setting: bool) -> bool {
         .unwrap_or(setting)
 }
 
+/// How high over the feet the game holds the eye in a posture
+/// (`Resting::eye`): what the top of the chest is measured under.
+fn eye_over_feet(posture: Posture) -> f32 {
+    use crate::logic::posture::Resting;
+    let resting = match posture {
+        Posture::Sitting => Resting::Sitting { facing: None },
+        Posture::Mounted => Resting::Astride,
+        _ => Resting::Standing,
+    };
+    resting.eye(DVec3::ZERO).y as f32
+}
+
 /// **Which way the body faces when that is not the look's to say**, as the
 /// others are shown it: astride, the horse's way, at once -- a body easing
 /// round behind a turning horse is legs through its flanks; in bed, along
@@ -1061,21 +1132,27 @@ impl OwnBody {
         self.feet = moment.feet;
         self.look_yaw = moment.look_yaw;
         self.pitch = moment.pitch;
+        self.fov_y = moment.fov_y;
         self.looking_about = moment.free_look.is_some();
     }
 
     /// **Where the figure is drawn from**: the physics' feet, stood back
-    /// along the way the body faces by the posture's constant (`BACK`).
+    /// along the way the body faces until the top of its chest is on the
+    /// bottom edge of a look straight down (`SHOULDERS_INSIDE_THE_FRAME`).
     /// Never by the look -- a person looking at their feet does not step
     /// back from them.
     fn drawn_feet(&self) -> Option<DVec3> {
         let pose = self.pose.as_ref()?;
+        let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
         let back = match pose.posture {
-            Posture::Standing => BACK + (CROUCHED_BACK - BACK) * pose.crouch.clamp(0.0, 1.0),
-            Posture::Sitting | Posture::Mounted => SEATED_BACK,
+            Posture::Standing | Posture::Sitting | Posture::Mounted => {
+                let neck = crate::logic::player_model::neck_front(pose, &self.rig, Vec3::ZERO);
+                let under = (eye_over_feet(pose.posture) - neck.y).max(0.0);
+                neck.dot(facing) + under * (self.fov_y.max(NARROWEST_FIELD) * 0.5 - SHOULDERS_INSIDE_THE_FRAME).tan()
+            }
             _ => PRONE_BACK,
         };
-        Some(self.feet - DVec3::new(f64::from(pose.yaw.cos()), 0.0, f64::from(pose.yaw.sin())) * f64::from(back))
+        Some(self.feet - facing.as_dvec3() * f64::from(back))
     }
 
     /// **Whether the eye's own arms are on the screen this frame**

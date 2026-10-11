@@ -110,6 +110,7 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
                 own: Some(&own),
                 horse_yaw: Some(horseback.body.yaw),
                 free_look: None,
+                fov_y: rig.fov.get().to_radians(),
             },
         );
         if frame + keep < frames {
