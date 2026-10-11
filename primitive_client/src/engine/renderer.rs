@@ -1551,6 +1551,9 @@ pub struct GraphicsState {
     /// validation error, which is why it cannot change without
     /// rebuilding them all. See `set_msaa`, which does exactly that.
     sample_count: u32,
+    /// The sample count each image the main pass resolves into was
+    /// made under. See `ResolvedUnder` for why that has to be tracked.
+    resolved_under: ResolvedUnder,
     /// The counts this machine will take at all, so the row can be
     /// stepped without the adapter. See `SampleSupport`.
     sample_support: SampleSupport,
@@ -2883,6 +2886,7 @@ impl GraphicsState {
             depth_view,
             msaa_view,
             sample_count,
+            resolved_under: ResolvedUnder { scene: sample_count, swapchain: sample_count },
             sample_support,
             globals_buffer,
             globals_bind_group,
@@ -3005,6 +3009,21 @@ impl GraphicsState {
         // exists to avoid rather than to produce.
         self.depth_view = create_depth_view(&self.device, &self.config, count);
         self.msaa_view = create_msaa_view(&self.device, &self.config, count);
+        // And the image the pass resolves into, made again rather than
+        // handed from the old count to the new -- see `ResolvedUnder`.
+        // The scene target here and now; the swapchain at the top of the
+        // next frame, because this can be called with a swapchain image
+        // in hand and a surface cannot be configured under one.
+        if self.resolved_under.scene_is_stale(count) {
+            self.scene = create_scene_target(
+                &self.device,
+                &self.config,
+                self.size,
+                &self.sky_blit_layout,
+                &self.sky_blit_sampler,
+            );
+            self.resolved_under.scene = count;
+        }
         // The terrain, the sky, the models -- and the shadow map with
         // them, which `rebuild_look` takes care of.
         self.rebuild_look();
@@ -3656,6 +3675,7 @@ impl GraphicsState {
         // resolution row is turned down -- see `surface_config`.
         self.surface
             .configure(&self.device, &surface_config(&self.config, self.size));
+        self.resolved_under.swapchain = self.sample_count;
     }
 
     /// How much bigger the interface is drawn than it is authored.
@@ -3734,6 +3754,9 @@ impl GraphicsState {
         // comes back the other way round.
         self.depth_view = create_depth_view(&self.device, &self.config, self.sample_count);
         self.msaa_view = create_msaa_view(&self.device, &self.config, self.sample_count);
+        // A new swapchain and a new scene target: both fresh, so both
+        // are made under the count in force.
+        self.resolved_under = ResolvedUnder { scene: self.sample_count, swapchain: self.sample_count };
         self.sky_target = create_sky_target(
             &self.device,
             &self.config,
@@ -3766,6 +3789,9 @@ impl GraphicsState {
         );
         self.depth_view = create_depth_view(&self.device, &self.config, self.sample_count);
         self.msaa_view = create_msaa_view(&self.device, &self.config, self.sample_count);
+        // A new swapchain and a new scene target: both fresh, so both
+        // are made under the count in force.
+        self.resolved_under = ResolvedUnder { scene: self.sample_count, swapchain: self.sample_count };
         self.sky_target = create_sky_target(
             &self.device,
             &self.config,
@@ -4124,6 +4150,14 @@ impl GraphicsState {
         let waited = std::time::Instant::now();
         if let Some(index) = self.last_submission.take() {
             self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(index));
+        }
+        // The swapchain's half of `set_msaa`: at full size its images are
+        // what the pass resolves into, and an image that has taken one
+        // count's resolves must not take another's. See `ResolvedUnder`.
+        if self.surface_ready && self.resolved_under.swapchain_is_stale(self.sample_count, self.scene.is_some()) {
+            self.surface
+                .configure(&self.device, &surface_config(&self.config, self.size));
+            self.resolved_under.swapchain = self.sample_count;
         }
         let output = self.surface.get_current_texture()?;
         self.acquire_time_last_frame = waited.elapsed();
@@ -6025,6 +6059,64 @@ fn choose_sample_count(
                 && depth.sample_count_supported(count)
         })
         .unwrap_or(1)
+}
+
+/// The sample count each image the main pass *resolves into* was made
+/// under: the scene target, and -- when there is no scene target and the
+/// pass resolves straight into the window -- the swapchain's images.
+///
+/// **An image that has taken one multisampled count's resolves is not
+/// handed to another's.** On an Adreno 710 (Vulkan, the owner's phone)
+/// that is the whole of the anti-aliasing bug: stepping the row 2x to 4x,
+/// or 4x to 2x, tore every frame after it into striped tiles -- the
+/// interface with it, since it is drawn in the same pass -- and 4x to 2x
+/// put the wrong colours in them as well. Starting at either count was
+/// clean, 1x to either was clean, and so was everything the frame's own
+/// state could be suspected of: waiting for the GPU to go idle before the
+/// old targets were let go, never letting go of them at all (so no
+/// memory could be reused), storing the sample buffer instead of
+/// discarding it. Each of those was put on the device behind a switch and
+/// each tore the same. Making the *resolve target* again was the one
+/// thing that cleared it, at 70% (the scene target) and at 100% (the
+/// swapchain), so the driver keeps something about an image from the
+/// first count that resolved into it and the image cannot be trusted
+/// with a second. Nothing in the API says that, which is why it is
+/// written down here.
+///
+/// Rejected: always resolving into a texture of our own and blitting it
+/// to the window, which would have made the scene target the only
+/// resolve target there is and needed no second half -- but it is a
+/// whole-screen copy on every frame of every machine at full size, to
+/// spare a swapchain rebuild on the frame somebody presses a row.
+/// Rejected too: refusing to step between two multisampled counts on
+/// this GPU, which is the bug declared a setting.
+///
+/// The heat haze's texture is the third image the pass can resolve into
+/// and needs no entry: it is already rebuilt whenever its count differs
+/// (`HeatHaze::samples`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResolvedUnder {
+    scene: u32,
+    swapchain: u32,
+}
+
+impl ResolvedUnder {
+    /// Whether the scene target has to be made again before the pass
+    /// draws at `count`. Any change, 1x included: the scene target is
+    /// the pass's colour attachment at one sample and its resolve target
+    /// at more, and one fresh texture on a row press costs nothing worth
+    /// telling the two apart for.
+    fn scene_is_stale(self, count: u32) -> bool {
+        self.scene != count
+    }
+
+    /// Whether the swapchain has to be configured again before the pass
+    /// draws at `count`. Only where it is a resolve target at all --
+    /// with a scene target the swapchain only ever takes the blit, and a
+    /// reconfigure is a blink of the window for nothing.
+    fn swapchain_is_stale(self, count: u32, has_scene_target: bool) -> bool {
+        !has_scene_target && self.swapchain != count
+    }
 }
 
 /// The multisampled colour target, or `None` at one sample, where the

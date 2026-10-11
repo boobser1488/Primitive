@@ -343,6 +343,27 @@ fn window_title_with_version() -> String {
 /// to be wrong.
 const MSAA_SWEEP_STOPS: [u32; 4] = [1, 2, 4, 8];
 
+/// The counts a sweep walks: `PRIMITIVE_MSAA_SWEEP_STOPS=2,4` if it is
+/// set and every entry is a count, `MSAA_SWEEP_STOPS` otherwise.
+///
+/// **Because the order is the bug.** On an Adreno 710 the sweep's own
+/// order showed a frame torn into striped tiles at 4x -- and 4x from
+/// startup, and 2x after 1x, were both clean. Which step breaks it could
+/// only be answered by walking chosen steps, and a step a player takes
+/// in the settings row has to be a step the environment can take too.
+fn msaa_sweep_stops(raw: Option<&str>) -> Vec<u32> {
+    let parsed: Option<Vec<u32>> = raw.map(|raw| {
+        raw.split(',')
+            .map(|stop| stop.trim().parse::<u32>().ok().filter(|count| [1, 2, 4, 8].contains(count)))
+            .collect::<Option<Vec<u32>>>()
+            .unwrap_or_default()
+    });
+    match parsed {
+        Some(stops) if !stops.is_empty() => stops,
+        _ => MSAA_SWEEP_STOPS.to_vec(),
+    }
+}
+
 /// A connection plus, for singleplayer, the server it is connected to.
 struct Session {
     connection: network::Connection,
@@ -1278,6 +1299,7 @@ fn run(
         .ok()
         .and_then(|value| value.parse().ok())
         .filter(|seconds: &f32| *seconds > 0.0);
+    let sweep_stops: Vec<u32> = msaa_sweep_stops(std::env::var("PRIMITIVE_MSAA_SWEEP_STOPS").ok().as_deref());
 
     // **`PRIMITIVE_DEBUG_PANEL=0` keeps the numbers off the screen.**
     // `PRIMITIVE_AUTOSTART` turns the per-second stats on, because a
@@ -4060,16 +4082,17 @@ fn run(
                             // exists: what cannot be asked for without a
                             // person is not checked.
                             //
-                            // It walks 1, 2, 4, 8 and round again, one
+                            // It walks 1, 2, 4, 8 and round again (or
+                            // `PRIMITIVE_MSAA_SWEEP_STOPS`), one
                             // step every `<seconds>`, printing the
                             // `msaa:` line each time. A run that ends
                             // with `bench: done` rather than a panic is
                             // the live rebuild working on this machine.
                             if let Some(step) = msaa_sweep {
-                                let want = MSAA_SWEEP_STOPS[(started.elapsed().as_secs_f32()
+                                let want = sweep_stops[(started.elapsed().as_secs_f32()
                                     / step)
                                     as usize
-                                    % MSAA_SWEEP_STOPS.len()];
+                                    % sweep_stops.len()];
                                 graphics.set_msaa(want);
                             }
                             if started.elapsed().as_secs_f32() >= seconds {
@@ -9625,3 +9648,19 @@ mod form_key_tests;
 #[cfg(test)]
 #[path = "lib_use_gesture_tests.rs"]
 mod use_gesture_tests;
+
+#[cfg(test)]
+mod msaa_sweep_tests {
+    use super::*;
+
+    #[test]
+    fn a_sweep_walks_the_steps_it_is_given_and_the_whole_row_when_it_is_given_nonsense() {
+        assert_eq!(msaa_sweep_stops(Some("2,4")), vec![2, 4]);
+        assert_eq!(msaa_sweep_stops(Some(" 4, 2 ,4")), vec![4, 2, 4]);
+        // A count the row does not offer is a typo, not a request: the
+        // sweep would hand it to the adapter and quietly walk another.
+        assert_eq!(msaa_sweep_stops(Some("2,3")), MSAA_SWEEP_STOPS.to_vec());
+        assert_eq!(msaa_sweep_stops(Some("")), MSAA_SWEEP_STOPS.to_vec());
+        assert_eq!(msaa_sweep_stops(None), MSAA_SWEEP_STOPS.to_vec());
+    }
+}
