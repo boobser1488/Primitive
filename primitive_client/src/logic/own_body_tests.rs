@@ -183,17 +183,21 @@ fn looking_ahead_the_body_stays_out_of_the_view() {
 /// chest leaned back a third of a right angle as the look went down, and
 /// its top stood four tenths of a block behind the hips -- through the
 /// wall at the player's back. Every look, up to straight down and straight
-/// up, keeps every corner of the chest over what the collider covers.
+/// up, keeps every corner of the chest over what the collider covers -- the
+/// collider's breadth and depth as the body faces: held in the world's
+/// square, a chest as wide as the collider turned off the axes stood under
+/// the eye (`player_model::first_person_feet`).
 #[test]
 fn the_first_person_chest_never_leaves_the_collider() {
     let half = primitive_shared::geometry::PLAYER_HALF_WIDTH + 1e-3;
     for look_yaw in [0.0f32, 0.8, 2.4, -1.9] {
         for pitch in [-std::f32::consts::FRAC_PI_2, -1.2, -0.6, 0.0, 0.7, 1.5] {
-            let (_, vertices, _) = settled(Posture::Standing, Outfit::BARE, look_yaw, pitch);
+            let (body, vertices, _) = settled(Posture::Standing, Outfit::BARE, look_yaw, pitch);
+            let (along, across) = (Vec3::new(body.facing.cos(), 0.0, body.facing.sin()), Vec3::new(-body.facing.sin(), 0.0, body.facing.cos()));
             for corner in &vertices[..24] {
                 let off = *corner - FEET.as_vec3();
                 assert!(
-                    off.x.abs() <= half && off.z.abs() <= half,
+                    off.dot(along).abs() <= half && off.dot(across).abs() <= half,
                     "looking {look_yaw} at {pitch}, a corner of the chest stands at {off} from the collider's middle"
                 );
             }
@@ -437,25 +441,56 @@ fn settled_against(feet: DVec3, look_yaw: f32, pitch: f32, clear: &dyn Fn(DVec3,
 /// "Корпус проходит сквозь блоки", and the answer to "грудь уходит за край
 /// кадра" must not bring it back: the body the eye sees stands off the
 /// collider only into air. Back to a wall, at every look and turned across
-/// it, no corner of the body is inside the wall -- while in the open the
-/// same look does stand it off the collider, so the wall is what stopped it.
+/// it, no corner of a face of the body the eye sees is inside the wall --
+/// while in the open the same look does stand it off the collider, so the
+/// wall is what stopped it.
+///
+/// **Of the faces the eye sees**, and not of every corner: turned across the
+/// wall, the back corners of a chest as wide as the collider and held in it
+/// as the body faces stand a tenth of a block into the wall
+/// (`player_model::first_person_feet`), and every face they belong to is
+/// one the eye does not see -- the back and the outer sides face away from
+/// an eye inside the body's width, the top is cut edge on through the eye.
+/// Inside the wall they are under the wall's own face. Kept out of it by
+/// the world's square instead, the chest stood under the eye and its top was
+/// a plate across the frame. The front's outer edge reaches the wall's face
+/// turned half a right angle, as a shoulder does: a hundredth of a block.
 #[test]
 fn back_to_a_wall_no_corner_of_the_body_the_eye_sees_is_inside_it() {
     // The collider's back a thousandth off the wall's face, where the
     // physics stops it.
     let feet = DVec3::new(10.0 + f64::from(primitive_shared::geometry::PLAYER_HALF_WIDTH) + 0.001, 64.0, -3.5);
-    for look_yaw in [0.0f32, 0.5, -0.7] {
+    let mut fronts = 0;
+    for look_yaw in [0.0f32, 0.5, -0.7, std::f32::consts::FRAC_PI_4, 2.4] {
         for degrees in [0.0f32, 30.0, 45.0, 60.0, 75.0, 89.0] {
             let pitch = -degrees.to_radians();
-            let (vertices, _) = settled_against(feet, look_yaw, pitch, &walled_clear);
-            for v in &vertices {
-                assert!(
-                    v.x >= 10.0 - 1e-4 || v.y >= 67.0 || v.y < 64.0,
-                    "looking {look_yaw} at {degrees} degrees down, a corner of the body is at {v}, inside the wall"
-                );
+            let (vertices, eye) = settled_against(feet, look_yaw, pitch, &walled_clear);
+            let eye = eye.as_vec3();
+            for (index, face) in vertices.chunks(4).enumerate() {
+                // Turned to the eye the way the actor pipeline culls: wound
+                // counter-clockwise from outside.
+                let normal = (face[1] - face[0]).cross(face[2] - face[0]).normalize_or_zero();
+                let toward = normal.dot(eye - face[0]);
+                // Past the chest's own six, a face turned up is a joint --
+                // the top of a thigh on the chest's bottom
+                // (`player_model::pin_the_hips`), of a shin under its thigh --
+                // turned to the eye and never seen past the part over it.
+                if toward <= 2e-3 || (index >= 6 && normal.y > 0.9) {
+                    continue;
+                }
+                fronts += usize::from(index == 5);
+                for v in face {
+                    assert!(
+                        v.x >= 10.0 - 0.01 || v.y >= 67.0 || v.y < 64.0,
+                        "looking {look_yaw} at {degrees} degrees down, a corner of a face the eye sees is at {v}, inside the wall"
+                    );
+                }
             }
         }
     }
+    // The winding read the right way round: the chest's front, the last of
+    // its six faces, is seen looking down.
+    assert!(fronts > 0, "the front of the chest is never a face the eye sees");
     let (open, _) = settled_against(feet, 0.0, -89f32.to_radians(), &open_clear);
     let back = open.iter().map(|v| v.x).fold(f32::MAX, f32::min);
     assert!(back < 10.0 - 0.02, "in the open, looking straight down, the body stands no further back than {back}");
@@ -1655,4 +1690,185 @@ fn up_a_lip_the_body_the_eye_sees_keeps_its_place_under_the_eye_frame_by_frame()
         assert!(last.is_some(), "the walk never rose onto the slab");
         assert!(most < 0.003, "looking {down} down the hips jumped {most} along the walk in one frame up a lip");
     }
+}
+
+/// What is behind and round a player who looks down: the open, a wall three
+/// blocks high at the back, the ground a smooth layer higher behind, a drop
+/// of a block behind, and a pit a block deep -- a wall a block high on all
+/// four sides. The places the owner stood in: a savanna of smooth layers and
+/// the hole dug in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Round {
+    Open,
+    Wall,
+    Rise,
+    Drop,
+    Step,
+    Pit,
+}
+
+const ROUNDS: [Round; 6] = [Round::Open, Round::Wall, Round::Rise, Round::Drop, Round::Step, Round::Pit];
+
+/// `Moment::clear` and `Moment::ground` for a collider at `feet` in `round`,
+/// its back to -x; the walls a thousandth off the collider's sides.
+fn round_about(round: Round, feet: DVec3) -> (impl Fn(DVec3, DVec3) -> bool, impl Fn(DVec3, DVec3) -> Option<f64>) {
+    let half = f64::from(primitive_shared::geometry::PLAYER_HALF_WIDTH) + 0.001;
+    let behind = move |x: f64| x < feet.x - half;
+    let outside = move |p: DVec3| (p.x - feet.x).abs() > half || (p.z - feet.z).abs() > half;
+    let clear = move |low: DVec3, high: DVec3| match round {
+        Round::Wall => !(behind(low.x) && low.y < feet.y + 3.0),
+        Round::Rise => !(behind(low.x) && low.y < feet.y + 0.125),
+        Round::Pit => !((outside(low) || outside(high)) && low.y < feet.y + 1.0),
+        Round::Open | Round::Drop | Round::Step => true,
+    };
+    let ground = move |low: DVec3, high: DVec3| {
+        let at = match round {
+            Round::Drop if high.x < feet.x - half => feet.y - 1.0,
+            Round::Step if high.x < feet.x - half => feet.y - 0.5,
+            Round::Rise if high.x < feet.x - half => feet.y + 0.125,
+            _ => feet.y,
+        };
+        (low.y <= at && high.y >= at).then_some(at)
+    };
+    (clear, ground)
+}
+
+/// A body stepped for a second in `round`, facing `yaw` and looking `pitch`
+/// down, doing `going` -- crouched at a dig with `digging`, and with `free`
+/// looking round with the free look held: the body, the eye and the look it
+/// ended on.
+fn stepped_in(round: Round, going: Going, yaw: f32, pitch: f32, digging: bool, free: bool) -> (OwnBody, Vec3, f32) {
+    let mut own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    own.gesture.digging = digging;
+    let mut body = OwnBody::new();
+    let (mut eye, mut look_yaw) = (DVec3::ZERO, yaw);
+    let frames = 60;
+    let ahead = DVec3::new(f64::from(yaw.cos()), 0.0, f64::from(yaw.sin()));
+    for frame in 0..=frames {
+        let t = frame as f64 * f64::from(FRAME);
+        let mut feet = FEET;
+        let mut on_ground = true;
+        match going {
+            Going::Walking => feet += ahead * (t - 1.0) * f64::from(crate::logic::player_pose::WALKING),
+            Going::Running => feet += ahead * (t - 1.0) * f64::from(crate::logic::player_pose::WALKING) * 1.5,
+            Going::Jumping => {
+                let up = (frames - frame) as f64 * f64::from(FRAME);
+                if up < 0.3 {
+                    let air = 0.3 - up;
+                    feet.y += 8.0 * air - 11.0 * air * air;
+                    on_ground = false;
+                }
+            }
+            Going::Turning => look_yaw = yaw + ((t - 1.0) * 4.0) as f32,
+            Going::Still => {}
+        }
+        if free {
+            look_yaw = yaw + 1.7 * t as f32;
+        }
+        // The world stands round the collider where it now is: wherever a
+        // walk has taken it, there is no more room behind it.
+        let (clear, ground) = round_about(round, DVec3::new(feet.x, FEET.y, feet.z));
+        eye = eye_over(Posture::Standing, feet, 0.0);
+        body.step(
+            FRAME,
+            &Moment {
+                feet,
+                eye,
+                look_yaw,
+                pitch,
+                on_ground,
+                own: Some(&own),
+                horse_yaw: None,
+                ground: Some(&ground),
+                clear: Some(&clear),
+                free_look: free.then_some(yaw),
+            },
+        );
+    }
+    (body, eye.as_vec3(), look_yaw)
+}
+
+/// **The mechanism under "с телом проблема ... на плавных переходах да и не
+/// только"**: looking down, the eye stands in front of the top edge of the
+/// chest's front by `CHEST_FRONT_CLEAR` -- the one place a cut through the
+/// eye hides the top of the chest from (`player_model::chest_cut`) -- at
+/// every facing, with room behind or none. Measured off the drawn front
+/// face, along the way the body faces.
+///
+/// The chest was held in the world's square, and a box as wide as the
+/// collider fits that square turned off the four axes only with its middle
+/// on the square's: the eye stood over the middle of the chest, and only
+/// standing the body back off the collider put it in front again. With a
+/// wall, a pit, a rise or a drop behind there was no room for that, and the
+/// whole top of the chest was drawn -- or, where the room stepped the body
+/// forward to clear a corner, a slope of it.
+#[test]
+fn the_eye_stands_in_front_of_the_chest_at_every_facing_room_behind_or_none() {
+    for round in ROUNDS {
+        for step in 0..72 {
+            let yaw = (step as f32 * 5.0).to_radians();
+            for degrees in [45.0f32, 75.0, 89.0] {
+                let (body, eye, _) = stepped_in(round, Going::Still, yaw, -degrees.to_radians(), false, false);
+                let vertices = drawn(&body);
+                let ahead = Vec3::new(body.facing.cos(), 0.0, body.facing.sin());
+                // The front face's top edge: its two highest corners.
+                let top = vertices[20..24].iter().map(|v| v.y).fold(f32::MIN, f32::max);
+                let front = vertices[20..24].iter().filter(|v| v.y > top - 1e-3).map(|v| (eye - *v).dot(ahead)).fold(f32::MAX, f32::min);
+                assert!(
+                    front >= CHEST_FRONT_CLEAR - 2e-3,
+                    "{round:?}, facing {} degrees, looking {degrees} down: the eye is {front} in front of the chest's front",
+                    step * 5
+                );
+            }
+        }
+    }
+}
+
+/// Whether any face of the chest (`vertices[..24]`, six faces of four) that
+/// looks up is seen from `eye`: turned to it, not edge on, in a frame `fov`
+/// high at sixteen by nine. A lid, whatever cut it.
+fn lid_seen(vertices: &[Vec3], eye: Vec3, look_yaw: f32, pitch: f32, fov: f32) -> bool {
+    let middle_of = |face: &[Vec3]| face.iter().copied().sum::<Vec3>() * 0.25;
+    let chest = vertices[..24].iter().copied().sum::<Vec3>() / 24.0;
+    vertices[..24].chunks(4).any(|face| {
+        let normal = (face[1] - face[0]).cross(face[2] - face[0]).normalize_or_zero();
+        let middle = middle_of(face);
+        // Outward, whichever way the face is wound.
+        let normal = if normal.dot(middle - chest) < 0.0 { -normal } else { normal };
+        normal.y > 0.2 && normal.dot(eye - middle) > 0.0 && seen(face, eye, look_yaw, pitch, fov)
+    })
+}
+
+/// "По центру плоская синяя плита": the owner's look down, at sixteen by
+/// nine, at the fields the settings offer -- standing, walking, running, at
+/// the top of a jump, turning, crouched at a dig and looking round with the
+/// free look, at facings on and off the axes, in the open and with a wall, a
+/// rise, a drop or a pit round them. No face of the chest that looks up is
+/// seen, and the chest's front still is.
+#[test]
+fn looking_down_with_no_room_behind_no_top_of_the_chest_is_seen() {
+    let mut fronts = 0;
+    for round in ROUNDS {
+        for yaw_deg in [0.0f32, 20.0, 30.0, 45.0, 70.0, 135.0, 250.0] {
+            let yaw = yaw_deg.to_radians();
+            for degrees in [60.0f32, 75.0, 89.0] {
+                let pitch = -degrees.to_radians();
+                let ways = GOINGS.iter().map(|&going| (going, false, false)).chain([(Going::Still, true, false), (Going::Still, false, true)]);
+                for (going, digging, free) in ways {
+                    let (body, eye, look_yaw) = stepped_in(round, going, yaw, pitch, digging, free);
+                    let vertices = drawn(&body);
+                    for fov in [70.0f32, 90.0, 120.0] {
+                        assert!(
+                            !lid_seen(&vertices, eye, look_yaw, pitch, fov.to_radians()),
+                            "{round:?}, facing {yaw_deg}, {going:?}{}{}, looking {degrees} down at {fov} degrees: the top of the chest is seen",
+                            if digging { " at a dig" } else { "" },
+                            if free { " looking round" } else { "" },
+                        );
+                        fronts += usize::from(vertices[20..24].iter().any(|v| in_frame(into_view(*v, eye, look_yaw, pitch), fov.to_radians())));
+                    }
+                }
+            }
+        }
+    }
+    assert!(fronts > 0, "looking down, the chest's front is never in the frame");
 }

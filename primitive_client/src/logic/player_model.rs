@@ -1090,17 +1090,41 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
     let anchor = if pose.posture == Posture::Standing { figure.place(TORSO, hips()) } else { neck };
     let shift = Vec3::new(want.x - anchor.x, 0.0, want.z - anchor.z);
     let mut shift = if pose.posture == Posture::Standing { shift.clamp_length_max(feet_in_collider()) } else { shift };
-    // **...and the chest over the collider too**, on its feet. The boots are
-    // held to a circle, and the chest is wider than a boot: turned across a
-    // diagonal its corners stood a few hundredths past the collider's
-    // square, into the block behind it. Whatever of it sticks out is taken
-    // back off the shift, axis by axis.
+    // **...and the chest over the collider too**, on its feet -- the
+    // collider's breadth and depth as the body faces, not the world's square.
+    // The boots are held to a circle, and the chest is wider than a boot:
+    // whatever of it stands further than half the collider's width from its
+    // middle, along the way the body faces or across it, is taken back off
+    // the shift.
+    //
+    // **Turned with the body, because the world's square held the chest
+    // under the eye.** The chest is as wide as the collider
+    // (`first_person_width`), and a box that wide fits the square turned
+    // fifteen degrees only with its middle on the square's: the shift that
+    // puts the neck behind the eye was taken back to nothing at any facing
+    // off the four axes, and the eye stood over the middle of the chest's
+    // top. From over the top no cut through the eye hides it (`chest_cut`);
+    // only the body stood back off the collider did, and that is had only
+    // where there is air behind (`own_body::OwnBody::setback_room`). With a
+    // wall, a pit, or ground rising behind -- "на плавных переходах да и не
+    // только" -- the whole top of the chest was drawn, a flat plate with the
+    // neck in it across the middle of a look down. Held in the collider as
+    // the body faces, the chest's front is an eighth of a block behind the
+    // eye at every facing, wherever the body stands.
+    //
+    // What a diagonal takes past the world's square is the back corners of
+    // the chest and the heels, by a tenth of a block at most, and the eye
+    // sees no face of them: the back and the outer sides face away from an
+    // eye inside the body's width and the top is cut edge on, so into a
+    // block they are under that block's own faces, and out over a ledge
+    // they hide nothing the boots' fronts do not.
     if pose.posture == Posture::Standing {
         // Where each corner stands from the feet the figure is placed by,
         // so a correction made for one corner is seen by the next.
         let figure = Figure::new(pose, rig, Vec3::ZERO);
         let torso = &PARTS[TORSO];
         let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
+        let (along, across) = (Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin()), Vec3::new(-pose.yaw.sin(), 0.0, pose.yaw.cos()));
         for corner in 0..8 {
             // The chest as the eye's body has it (`FIRST_PERSON_DEPTH`,
             // `first_person_width`).
@@ -1113,9 +1137,9 @@ pub fn first_person_feet(pose: &Pose, rig: &Rig, feet: Vec3, eye: Vec3, look_yaw
                 torso.at[axis] + if corner & bit == 0 { -0.5 } else { 0.5 } * torso.size[axis] * deep(axis)
             };
             let at = figure.place(TORSO, Vec3::new(pick(0, 1), pick(1, 2), pick(2, 4)));
-            for axis in [0, 2] {
-                let out = at[axis] + shift[axis];
-                shift[axis] -= (out - half).max(0.0) + (out + half).min(0.0);
+            for way in [along, across] {
+                let out = (at + shift).dot(way);
+                shift -= way * ((out - half).max(0.0) + (out + half).min(0.0));
             }
         }
     }

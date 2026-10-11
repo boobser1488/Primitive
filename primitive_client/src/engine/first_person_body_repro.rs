@@ -389,6 +389,164 @@ fn what_the_eye_sees_of_its_own_body() {
     println!("{path}");
 }
 
+/// **"С телом проблема ... на плавных переходах да и не только"**: the
+/// owner's look straight down at a field of ninety, sixteen by nine, where
+/// the middle of the frame was a flat plate of shirt with the neck in it.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/no-room \
+///     cargo test -p primitive_client --lib the_owner_s_look_down_with_no_room_behind -- --ignored --nocapture
+/// ```
+///
+/// The places a body cannot stand back off the collider into
+/// (`own_body::OwnBody::setback_room`): a pit a block deep, a wall at the
+/// back, the ground a smooth quarter higher behind, the edge of a drop --
+/// and the open, which always had the room. Each faced along +x, a third of
+/// a right angle round and half of one: off the axes the chest held in the
+/// world's square stood under the eye (`player_model::first_person_feet`).
+/// Then a run across the open and a jump in the pit. `FIRST_PERSON_FOV`
+/// as in `what_the_eye_sees_of_its_own_body`; ninety if unset, the owner's.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the eye's own body looked down on where it cannot stand back"]
+fn the_owner_s_look_down_with_no_room_behind() {
+    use primitive_shared::types::BLOCK_GRASS;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    // A pit: a ring of turf a block high round (5, 2). The rise: a quarter
+    // of turf (`dig::lowered`, the generator's smooth lip) behind (8, 2). The
+    // drop: a platform a block high from x = 11 on, stood on at its west
+    // edge. The wall: `features`' own, three high at x = 1.
+    let mut extra = Vec::new();
+    for x in 4..=6 {
+        for z in 1..=3 {
+            if (x, z) != (5, 2) {
+                extra.push((x, 4, z, BLOCK_GRASS));
+            }
+        }
+    }
+    for z in 1..=3 {
+        extra.push((7, 4, z, primitive_shared::dig::lowered(BLOCK_GRASS, 3)));
+    }
+    for x in 11..=15 {
+        for z in 8..=11 {
+            extra.push((x, 3, z, BLOCK_DIRT));
+            extra.push((x, 4, z, BLOCK_GRASS));
+        }
+    }
+    let world = world_with(device, queue, &textures, &extra);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    rig.fov.set(std::env::var("FIRST_PERSON_FOV").ok().and_then(|v| v.parse().ok()).unwrap_or(90.0));
+    let layers = textures.face_layers();
+    let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
+    let places = [
+        ("open", Vec3::new(8.5, GROUND, 9.5)),
+        ("pit", Vec3::new(5.5, GROUND, 2.5)),
+        ("wall", Vec3::new(2.0 + half + 0.01, GROUND, 9.5)),
+        ("rise", Vec3::new(8.0 + half + 0.01, GROUND, 2.5)),
+        ("drop", Vec3::new(11.0 + half + 0.01, GROUND + 1.0, 9.5)),
+    ];
+    // (place, facing in degrees, down in degrees, running up to it, a jump's top)
+    let mut shots: Vec<(&str, Vec3, f32, f32, f32, bool)> = Vec::new();
+    for &(name, feet) in &places {
+        for facing in [0.0f32, 30.0, 45.0] {
+            shots.push((name, feet, facing, 89.0, 0.0, false));
+        }
+    }
+    shots.push(("pit", places[1].1, 30.0, 75.0, 0.0, false));
+    shots.push(("open", places[0].1, 30.0, 89.0, crate::logic::player_model::WALKING * 1.5, false));
+    shots.push(("pit", places[1].1, 45.0, 89.0, 0.0, true));
+    let mut taken = Vec::new();
+    for &(name, stand, facing, down, speed, jump) in &shots {
+        let outfit = Outfit::BARE;
+        let yaw = facing.to_radians();
+        let pitch = -down.to_radians();
+        let own = me(Posture::Standing, outfit, stand, yaw, false);
+        let ahead = Vec3::new(yaw.cos(), 0.0, yaw.sin());
+        let mut body = OwnBody::new();
+        let frames = (1.5 * FPS) as usize;
+        let mut eye = Vec3::ZERO;
+        for frame in 0..=frames {
+            let left = (frames - frame) as f32 / FPS;
+            let mut feet = stand - ahead * left * speed;
+            // The top of a jump: a third of a second up, caught at the top.
+            let rising = jump && left < 0.35;
+            if rising {
+                let air = 0.35 - left;
+                feet.y += 8.0 * air - 11.4 * air * air;
+            }
+            eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+            body.step(
+                1.0 / FPS,
+                &Moment {
+                    feet: feet.as_dvec3(),
+                    eye: eye.as_dvec3(),
+                    look_yaw: yaw,
+                    pitch,
+                    on_ground: !rising,
+                    own: Some(&own),
+                    horse_yaw: None,
+                    ground: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                        crate::logic::physics::ground_under(&world.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
+                    }),
+                    clear: Some(&|low: glam::DVec3, high: glam::DVec3| {
+                        crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
+                    }),
+                    free_look: None,
+                },
+            );
+        }
+        let mut g = Geometry::default();
+        body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+        let look = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
+        let hand = crate::logic::hand::Hand::new();
+        hand.set_body_holds(true);
+        hand.build_into(
+            true,
+            Some(outfit.holding),
+            &layers,
+            Some(&textures),
+            crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light),
+            None,
+            &mut g.hand.0,
+            &mut g.hand.1,
+        );
+        let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+        let mut hands = crate::logic::own_body::FirstPersonHands::default();
+        body.build_hands_into(
+            ORIGIN,
+            &world.light,
+            to_world,
+            rig.fov.get().to_radians(),
+            hand.body_motion(Some(outfit.holding)),
+            Some(outfit.holding),
+            &layers,
+            Some(&textures),
+            &mut hands,
+        );
+        g.arms = hands.arms;
+        g.held = hands.held;
+        g.held_items = hands.items;
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+        let picture = rig.read();
+        let going = if jump { "-jump" } else if speed > 0.0 { "-run" } else { "" };
+        let path = format!("{out}/{name}-{facing}-{down}{going}.png");
+        picture.save(&path).expect("write png");
+        println!("{path}");
+        taken.push(picture);
+    }
+    let all: Vec<&image::RgbaImage> = taken.iter().collect();
+    let path = format!("{out}/sheet.png");
+    sheet(&all).save(&path).expect("write sheet");
+    println!("{path}");
+}
+
 /// Where the size, the turn and the feet pictures stand: a pillar two
 /// blocks high to measure a figure against, a step of a whole block beside
 /// a slab, and a slab on the grass.
