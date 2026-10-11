@@ -327,25 +327,6 @@ pub struct Pose {
     pub backward: bool,
     /// Which of the skins they wear (`player_model::SKINS`).
     pub skin: u8,
-    /// **The ground under each foot**, right then left, in model units above
-    /// (positive) or below the point the figure stands on: where a sole
-    /// rests when the collider is on the edge of a slab or across a step.
-    /// Nought for a figure nobody measured the ground under -- everybody
-    /// else's, which stands where its collider does. See `standing`.
-    pub ground: [f32; 2],
-    /// **Where the hips are carried from**, when that is not the ground the
-    /// soles stand on: the same terms as `ground`, for each foot. Nothing is
-    /// `ground` itself -- everybody but the eye's own body.
-    ///
-    /// The eye's own body is drawn under a view that eases over a step the
-    /// collider took in one frame (`physics::StepEase`). Hips raised by the
-    /// ground the soles found were the body leaping up under that view and
-    /// settling back -- a quarter of a block in four frames at every lip of a
-    /// slope, with the top of the chest coming at the eye
-    /// ("сильно подбрасывает модель ног", "видно срез тела"). Carried from
-    /// the ground as the view has it, the hips go up with the eye and the
-    /// leg on the higher ground bends to reach it, as a leg stepping up does.
-    pub hip_ground: Option<[f32; 2]>,
     /// **Stepping round on the spot**, eased 0..1: the feet shuffling while
     /// the body turns to catch up with the head (`Animator::step`).
     pub shuffle: f32,
@@ -378,8 +359,6 @@ impl Default for Pose {
             flinch: None,
             backward: false,
             skin: 0,
-            ground: [0.0; 2],
-            hip_ground: None,
             shuffle: 0.0,
         }
     }
@@ -427,48 +406,13 @@ pub struct Rig {
     /// stirrup; with the knee alone the shin carried the thigh's spread on
     /// out, and the feet stood off the horse's sides in a V.
     pub shin_in: [f32; 2],
-    /// **How much longer each leg is drawn than it is**, right then left, in
-    /// model units: what a straight leg still lacks to put its sole on the
-    /// ground under it (`Pose::ground`). Only the eye's own body, whose
-    /// hips are held on the floor the collider stands on
-    /// (`Pose::hip_ground`); everybody else's hips come down to the lower
-    /// foot, and their legs always reach.
-    ///
-    /// "Всё ещё видно срез ног": in the owner's forest the collider stood
-    /// on the edge of a block with the generator's half-block lip behind
-    /// it, and the body the eye looks down at stands behind the eye -- over
-    /// the lip, both boots half a block up in the ferns at one facing and
-    /// one of them at the two along the edge, measured in the game. The
-    /// hips are on the collider's floor on purpose (`Pose::hip_ground`), a
-    /// leg of twelve could not reach twenty, and a look down saw two legs
-    /// ending in mid-air, cut off square. Three ways were weighed:
-    ///
-    /// * *The hips let down to the lower foot*, as everybody else's are:
-    ///   what the eye's body did before, and the whole figure went half a
-    ///   block under an eye that does not go down -- the top of the chest
-    ///   0.81 under the eye and the legs a small flat trapezoid in the ferns
-    ///   (`own_body::OwnBody::ground_under_soles`).
-    /// * *The body stood forward onto the block the collider is held by*:
-    ///   the eye would be behind the front of the chest, and from there no
-    ///   cut hides its top (`own_body::CHEST_FRONT_CLEAR`).
-    /// * **The leg drawn long enough to reach** (chosen): the thigh and the
-    ///   shin alike, from the hip, so the knee stays halfway and a skin's
-    ///   picture stretches evenly. Seen from the eye -- the only place this
-    ///   body is seen from -- a leg is end on, and a longer one is a boot
-    ///   further down, standing on what is under it; nobody else sees it.
-    ///   Chosen and then taken back: over a half-block step one leg was half
-    ///   again as long as the other at a 75-degree look, and the owner
-    ///   wanted the boot hanging over the step instead («верни чтобы висели
-    ///   в воздухе»). The field stays, always 0, so the stretch is one line
-    ///   to bring back.
-    pub reach: [f32; 2],
 }
 
 impl Rig {
     /// Every number in the rig, in a fixed order, for the arithmetic that
     /// treats them all alike: blending two rigs, and limiting how far one
     /// moves in a frame.
-    pub fn values(&self) -> [f32; 29] {
+    pub fn values(&self) -> [f32; 27] {
         let s = &self.shoulder;
         [
             self.drop,
@@ -498,12 +442,10 @@ impl Rig {
             self.knee[1],
             self.shin_in[0],
             self.shin_in[1],
-            self.reach[0],
-            self.reach[1],
         ]
     }
 
-    pub fn from_values(v: [f32; 29]) -> Rig {
+    pub fn from_values(v: [f32; 27]) -> Rig {
         Rig {
             drop: v[0],
             incline: v[1],
@@ -517,7 +459,6 @@ impl Rig {
             hip: [[v[17], v[18], v[19]], [v[20], v[21], v[22]]],
             knee: [v[23], v[24]],
             shin_in: [v[25], v[26]],
-            reach: [v[27], v[28]],
         }
     }
 
@@ -527,10 +468,10 @@ impl Rig {
         Rig::from_values(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
     }
 
-    /// Whether a number of the rig is a distance (`drop` and the legs'
-    /// `reach`) rather than an angle -- the frame limit is in radians.
+    /// Whether a number of the rig is a distance (`drop`) rather than an
+    /// angle -- the frame limit is in radians.
     fn is_distance(index: usize) -> bool {
-        matches!(index, 0 | 27 | 28)
+        index == 0
     }
 
     /// `self` moved toward `target` by no more than a frame's worth: see
@@ -1069,12 +1010,6 @@ pub const SWIM_LIFT: f32 = 22.0;
 const SHUFFLE_REACH: f32 = 1.6;
 const SHUFFLE_LIFT: f32 = 1.8;
 
-/// **How far under or over the collider's floor a sole is let reach**, in
-/// model units: a half block -- a slab, a stair's rise -- and a sixteenth.
-/// Further down is a ledge, and a body standing on its edge stands on the
-/// edge; the measure (`own_body`) hands such a foot nought.
-pub const GROUND_REACH: f32 = 8.5;
-
 /// The arms at rest, with the breath in them and `swing` of a stride.
 fn rest_arms(pose: &Pose, rig: &mut Rig, still: f32) {
     let breath = (pose.age * BREATHS_PER_SECOND * TAU).sin() * BREATH * still;
@@ -1129,39 +1064,21 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     };
     let phase = a / TAU;
     let feet = [foot(phase, right_short), foot(phase + 0.5, left_short)];
-    // **Each sole on the ground under it** (`Pose::ground`), not on the
-    // plane the collider stands on. Across the edge of a slab the collider
-    // is on the slab and one foot is over the grass half a block lower: the
-    // hips come down until that leg reaches it, and the leg on the slab
-    // bends -- a person standing across a step. A foot over higher ground
-    // than the collider's (a body drawn a little off it) bends its knee.
-    let floor = |side: usize| pose.ground[side].clamp(-GROUND_REACH, GROUND_REACH);
-    // The hips by the ground they are carried from (`Pose::hip_ground`), the
-    // legs by the ground they stand on.
-    let carried = |side: usize| pose.hip_ground.map_or(floor(side), |hips| hips[side].clamp(-GROUND_REACH, GROUND_REACH));
-    // As high as the planted leg holds it; between two strides with no foot
-    // down, as high as a leg at full reach does, and a little more.
-    let mut hip_height = LEG + carried(0).max(carried(1));
+    let mut hip_height = LEG;
     let mut down = false;
-    for (side, &(x, _, give, planted)) in feet.iter().enumerate() {
+    for &(x, _, give, planted) in &feet {
         if planted {
-            hip_height = hip_height.min(carried(side) + ((LEG - give).powi(2) - x * x).max(0.0).sqrt());
+            hip_height = hip_height.min(((LEG - give).powi(2) - x * x).max(0.0).sqrt());
             down = true;
         }
     }
     if !down {
-        hip_height = (LEG * LEG - half * half).max(0.0).sqrt() + 0.6 * run + carried(0).min(carried(1));
+        hip_height = (LEG * LEG - half * half).max(0.0).sqrt() + 0.6 * run;
     }
     for (side, &(x, up, _, _)) in feet.iter().enumerate() {
-        let down = (hip_height - up - floor(side)).max(0.5);
-        let (hip, knee) = leg_reaching(x, down);
+        let (hip, knee) = leg_reaching(x, (hip_height - up).max(0.5));
         rig.hip[side] = [hip, 0.0, 0.0];
         rig.knee[side] = knee;
-        // A leg straight and still short of its ground is left short
-        // (`Rig::reach` stays 0): drawn long enough to reach it, a leg over
-        // a half-block step was half again as long as the other one, and
-        // the owner asked for the boot hanging over the step back
-        // («верни чтобы висели в воздухе»).
     }
     rig.drop = LEG - hip_height;
     // How far forward the right foot is, -1 behind to 1 in front: what the
@@ -1191,7 +1108,7 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     if air > 0.0 {
         let rising = smoothstep(pose.rise / 3.0);
         // In the air no foot is reaching for the ground.
-        let mut jump = Rig { drop: 0.0, lean: 0.06, reach: [0.0; 2], ..*rig };
+        let mut jump = Rig { drop: 0.0, lean: 0.06, ..*rig };
         jump.hip[0] = [lerp(0.25, 0.65, rising), 0.08, 0.0];
         jump.hip[1] = [lerp(-0.1, 0.15, rising), 0.08, 0.0];
         jump.knee = [lerp(0.35, 1.2, rising), lerp(0.2, 0.7, rising)];
@@ -1478,13 +1395,6 @@ pub struct Drive {
     pub limp_left: bool,
     pub crouch: bool,
     pub skin: u8,
-    /// The ground under each foot, as `Pose::ground` has it. Nought for
-    /// anybody whose ground nobody measured.
-    pub ground: [f32; 2],
-    /// Where the hips are carried from, as `Pose::hip_ground` has it; given,
-    /// the ground under the soles is taken as it is and not eased again --
-    /// whoever measured both has eased them already (`own_body`).
-    pub hip_ground: Option<[f32; 2]>,
     /// **Looking about without turning** (`logic::free_look`): the head goes
     /// where the look does, as far as `FREE_LOOK`, and the body turns to
     /// `steer` -- the way the keys walk -- or, with no `steer`, stays where
@@ -1513,8 +1423,6 @@ impl Default for Drive {
             limp_left: false,
             crouch: false,
             skin: 0,
-            ground: [0.0; 2],
-            hip_ground: None,
             free_look: false,
             steer: None,
         }
@@ -1573,11 +1481,6 @@ const SHUFFLE_STRIDES_PER_RADIAN: f32 = 0.6;
 /// How fast the shuffle comes and goes, a share of the way a second.
 const SHUFFLE_EASE: f32 = 10.0;
 
-/// How fast the measured ground under the feet is followed, a share of the
-/// way a second: quick, but not a step in a frame when the collider rides
-/// up a stair.
-const GROUND_EASE: f32 = 18.0;
-
 /// The short way round from one facing to another, in radians.
 pub fn shortest_turn(from: f32, to: f32) -> f32 {
     let delta = (to - from).rem_euclid(TAU);
@@ -1603,8 +1506,6 @@ pub struct Animator {
     /// A turn on the spot under way: the body coming round to the head.
     turning: bool,
     shuffle: f32,
-    ground: [f32; 2],
-    hip_ground: Option<[f32; 2]>,
     phase: f32,
     speed: f32,
     backward: bool,
@@ -1734,11 +1635,6 @@ impl Animator {
         if ground <= STANDING && drive.on_ground {
             self.phase = (self.phase + turned.abs() * SHUFFLE_STRIDES_PER_RADIAN).rem_euclid(1.0);
         }
-        let k = if drive.hip_ground.is_some() { 1.0 } else { ease(GROUND_EASE) };
-        for side in 0..2 {
-            self.ground[side] += (drive.ground[side] - self.ground[side]) * k;
-        }
-        self.hip_ground = drive.hip_ground;
 
         // The gait, from the ground covered at the rate feet stay planted --
         // and backwards when the body is going the way its back faces.
@@ -1869,8 +1765,6 @@ impl Animator {
             flinch: self.flinch.map(|(part, t)| (part, t / crate::logic::arms::FLINCH_SECONDS)),
             backward: self.backward,
             skin: drive.skin,
-            ground: self.ground,
-            hip_ground: self.hip_ground,
             shuffle: self.shuffle,
         }
     }

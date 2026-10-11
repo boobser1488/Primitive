@@ -3519,21 +3519,6 @@ fn run(
                     // moves -- the aim still comes from `eye_position`,
                     // the point the server measures reach from.
                     camera.position = resting.eye(player.position);
-                    // **The head bowed over the body it looks down at**
-                    // (`own_body::bowed_head`): the eye, ray and all, so
-                    // the crosshair still picks what it is over. Taken off
-                    // again for the body's own `Moment`, which is stood
-                    // under the eye the collider holds.
-                    let bowed = if matches!(resting, logic::posture::Resting::Standing)
-                        && !player.swimming
-                        && body.downed.is_none()
-                        && logic::own_body::wanted(settings.first_person_body)
-                    {
-                        logic::own_body::bowed_head(camera.yaw, camera.pitch)
-                    } else {
-                        glam::DVec3::ZERO
-                    };
-                    camera.position += bowed;
                     // **Once a ride, how to get off it**, when the banner is
                     // free -- after "the horse is yours" rather than over it.
                     if let Some(horseback) = entities.horseback.as_mut() {
@@ -3673,25 +3658,15 @@ fn run(
                     // The deck under the feet came about: so does the body
                     // (`Animator::carried_round`), before it follows the look.
                     own_body.carried_round(riding.turned_this_frame());
-                    // Without the head's bow, which the placed camera has
-                    // none of.
-                    let bowed = if forced_eye.is_some() { glam::DVec3::ZERO } else { bowed };
                     own_body.step(
                         dt,
                         &logic::own_body::Moment {
                             feet: player.position - trail,
-                            eye: camera.position - trail - bowed,
                             look_yaw: camera.yaw,
                             pitch: camera.pitch,
                             on_ground: player.grounded,
                             own: remote_players.own_state(),
                             horse_yaw: entities.horseback.as_ref().map(|horseback| horseback.body.yaw),
-                            ground: Some(&|low, high| {
-                                logic::physics::ground_under(&chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
-                            }),
-                            clear: Some(&|low, high| {
-                                logic::physics::clear_of_solids(&chunks, low.as_vec3(), high.as_vec3())
-                            }),
                             free_look: free_look.looking_about(camera.yaw, camera.pitch),
                         },
                     );
@@ -4175,7 +4150,13 @@ fn run(
                         // thirty a second tips in steps, and a picture let go
                         // on a frame that was not rebuilt stays a frame too
                         // long over the logs that replaced it.
-                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos));
+                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos))
+                        // ...and every frame the player's own figure holds
+                        // something where the eye can see it
+                        // (`OwnBody::figure_holds`): the figure is drawn on
+                        // every frame, and a tool drawn on this clock would
+                        // trail the fist holding it.
+                        | own_body.figure_holds();
                     // How long the moving geometry has stood as it is. What a
                     // chest's lid swings by on the frame it is rebuilt: it is
                     // drawn on this clock, so it moves on this clock, and the

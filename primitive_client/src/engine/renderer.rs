@@ -3564,11 +3564,11 @@ impl ShadowPass<'_> {
             draws += 1;
         }
 
-        // The players, whole -- the player's own figure with its head and
-        // arms, which the eye never sees (`player_model::drawn_in_first_person`)
-        // and the sun always does. Not the actor mesh the main pass draws:
-        // that carries the block outline and the cracks, and the player's
-        // own legs set ahead of the eye.
+        // The players, whole -- the player's own figure with its head,
+        // which the eye never sees (`player_model::append_first_person`) and
+        // the sun always does. Not the actor mesh the main pass draws: that
+        // carries the block outline and the cracks, and the player's own
+        // figure without its head.
         if let Some(mesh) = figures.filter(|mesh| !mesh.is_empty()) {
             pass.set_pipeline(&map.actor_caster);
             pass.set_bind_group(0, self.globals, &[]);

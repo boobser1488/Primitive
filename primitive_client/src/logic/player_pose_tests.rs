@@ -352,17 +352,3 @@ fn a_free_look_turns_the_head_a_hundred_degrees_and_never_the_body() {
     }
     assert!((animator.pose().yaw + 0.5).abs() < 0.05, "the body faces {} and the keys walk -0.5", animator.pose().yaw);
 }
-
-/// **Each foot on its own ground**: across the edge of a slab, the sole
-/// over the grass half a block down reaches it and the one on the slab
-/// stays on the slab.
-#[test]
-fn across_a_slab_s_edge_each_sole_stands_on_the_ground_under_it() {
-    use crate::logic::player_model::soles;
-    let pose = Pose { yaw: -FRAC_PI_2, ground: [-8.0, 0.0], ..Pose::default() };
-    let [right, left] = soles(&pose, &rig(&pose), glam::Vec3::ZERO);
-    assert!((right.y * 16.0 + 8.0).abs() < 0.6, "the right sole is at {} sixteenths, the grass at -8", right.y * 16.0);
-    assert!((left.y * 16.0).abs() < 0.6, "the left sole is at {} sixteenths, the slab at 0", left.y * 16.0);
-    let level = rig(&Pose { yaw: -FRAC_PI_2, ..Pose::default() });
-    assert!(rig(&pose).knee[1] > level.knee[1] + 0.5, "the leg on the slab did not bend to let the other reach down");
-}

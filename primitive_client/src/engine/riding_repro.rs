@@ -104,18 +104,11 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
             dt,
             &Moment {
                 feet: rider,
-                eye,
                 look_yaw,
                 pitch: r.pitch,
                 on_ground: horseback.body.on_ground,
                 own: Some(&own),
                 horse_yaw: Some(horseback.body.yaw),
-                ground: Some(&|low: DVec3, high: DVec3| {
-                    crate::logic::physics::ground_under(&world.chunks, low.as_vec3(), high.as_vec3()).map(f64::from)
-                }),
-                clear: Some(&|low: DVec3, high: DVec3| {
-                    crate::logic::physics::clear_of_solids(&world.chunks, low.as_vec3(), high.as_vec3())
-                }),
                 free_look: None,
             },
         );
@@ -146,10 +139,13 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
         });
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
         body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+        body.build_held_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        // One pair of arms, as `frame::scene` draws it (`OwnBody::screen_hands`).
+        let screen = body.screen_hands();
         let hand = crate::logic::hand::Hand::new();
         hand.set_body_holds(true);
         hand.build_into(
-            true,
+            !body.figure_arms(),
             Some(outfit.holding),
             &layers,
             Some(textures),
@@ -160,17 +156,19 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
         );
         let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
         let mut hands = crate::logic::own_body::FirstPersonHands::default();
-        body.build_hands_into(
-            ORIGIN,
-            &world.light,
-            to_world,
-            rig.fov.get().to_radians(),
-            hand.body_motion(Some(outfit.holding)),
-            Some(outfit.holding),
-            &layers,
-            Some(textures),
-            &mut hands,
-        );
+        if screen {
+            body.build_hands_into(
+                ORIGIN,
+                &world.light,
+                to_world,
+                rig.fov.get().to_radians(),
+                hand.body_motion(Some(outfit.holding)),
+                Some(outfit.holding),
+                &layers,
+                Some(textures),
+                &mut hands,
+            );
+        }
         g.arms = hands.arms;
         g.held = hands.held;
         g.held_items = hands.items;

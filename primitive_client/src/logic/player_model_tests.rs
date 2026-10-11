@@ -1244,32 +1244,6 @@ fn a_blow_on_a_garment_lands_on_the_part_it_covers() {
     }
 }
 
-/// **Dressing a player moves nothing the game measures them by.** The
-/// collider and the hit test never see an outfit; what the client measures
-/// off the figure -- where its soles are for the ground under them, and
-/// where the first-person body stands -- is the bare body's, so snowshoes a
-/// sixteenth thick do not lift a player off the ground and a cape does not
-/// push them off a wall.
-#[test]
-fn dressing_a_player_moves_nothing_the_game_measures_them_by() {
-    let feet = Vec3::new(3.0, 70.0, -8.0);
-    let eye = feet + Vec3::Y * primitive_shared::geometry::EYE_HEIGHT;
-    for outfit in every_pair() {
-        for posture in [Posture::Standing, Posture::Sitting, Posture::Mounted, Posture::Swimming] {
-            let dressed = Pose { outfit, posture, speed: WALKING, phase: 0.3, ..Pose::default() };
-            let bare = Pose { outfit: Outfit::BARE, ..dressed };
-            let (rig_dressed, rig_bare) = (rig(&dressed), rig(&bare));
-            assert_eq!(soles(&dressed, &rig_dressed, feet), soles(&bare, &rig_bare, feet), "{outfit:?} moved the soles");
-            assert_eq!(
-                first_person_feet(&dressed, &rig_dressed, feet, eye, 0.4, -1.0),
-                first_person_feet(&bare, &rig_bare, feet, eye, 0.4, -1.0),
-                "{outfit:?} moved the first-person body"
-            );
-        }
-    }
-}
-
-
 /// "Добавь руки и положи в них предмет", then "руки смятые": the eye's arm
 /// is one straight box turned about its shoulder to point at where its fist
 /// is put -- whatever the look, its fist on that line a straight arm's
@@ -1283,8 +1257,7 @@ fn a_first_person_arm_points_straight_at_where_its_fist_is_put() {
     for pitch in [0.0f32, -0.35, -0.8, -1.2, -1.5] {
         for (ahead, across, down) in [(0.2f32, 0.2f32, 0.4f32), (0.15, 0.2, 0.6), (0.2, 0.1, 0.3)] {
             let target = eye + Vec3::new(ahead, -down, across);
-            let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, [Some(target), None])
-                .expect("a standing body has arms to the eye");
+            let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, [Some(target), None]);
             let shoulder = figure.place(ARM_RIGHT, shoulder(Side::Right));
             let fist = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
             let (to_fist, to_target) = ((fist - shoulder).normalize(), (target - shoulder).normalize());
@@ -1310,7 +1283,7 @@ fn the_first_person_arms_stay_under_the_eye_at_every_look() {
     let eye = Vec3::new(0.0, 1.62, 0.0);
     for pitch in [0.3f32, 0.0, -0.35, -0.8, -1.2, -1.5] {
         let fists = [Some(eye + Vec3::new(0.4, -0.4, 0.2)), Some(eye + Vec3::new(0.4, -0.4, -0.2))];
-        let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, eye, 0.0, pitch, fists).expect("arms");
+        let figure = first_person_arm_figure(&pose, &rig, Vec3::ZERO, fists);
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         append_straight_arms(&figure, &pose, [true; 2], &mut vertices, &mut indices);
         assert!(!vertices.is_empty(), "no arms were drawn");
@@ -1320,4 +1293,3 @@ fn the_first_person_arms_stay_under_the_eye_at_every_look() {
         }
     }
 }
-
