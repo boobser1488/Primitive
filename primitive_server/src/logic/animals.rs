@@ -1106,6 +1106,37 @@ const SAFE_STEP_DOWN: f32 = 3.0;
 const BUOYANCY: f32 = 26.0;
 const SWIM_RISE: f32 = 2.2;
 
+/// How hard a floating body is drawn back to its float line -- its middle on
+/// the water's drawn surface (`float_line`) -- in blocks a second of rise for
+/// every block it is off it.
+///
+/// **The water used to be a switch**, and a floating body was a bang-bang
+/// oscillator: `BUOYANCY` while its middle was in a liquid cell, gravity (or
+/// a bird's landing sink) the tick it was not. So nothing ever floated -- a
+/// duck on a still pond bounced four tenths of a block at nearly two beats a
+/// second, and every bounce took it out of `afloat` for a few ticks, so what
+/// it sent the client flickered between `Swimming` and whatever it had been
+/// thinking. That is the "утки дёргаются" the owner saw, and it was there
+/// before anybody walked up to the pond.
+///
+/// Now it is a rise *toward a line*: the further under, the faster up, and
+/// the same pull through the line and down onto it from above, so it comes
+/// to rest rather than through. The gain is held under `BUOYANCY / SWIM_RISE`
+/// (about twelve): above that the pull cannot slow a body arriving at the
+/// line at `SWIM_RISE` in time, and it overshoots out of the water again.
+///
+/// **On the drawn surface and not on the cell's top**, which is what keeps
+/// the middle "in the water" at rest: that is asked of the cell the middle is
+/// in, and an open surface is drawn a twelfth under the top of its cell
+/// (`fluid::SURFACE_DROP`). Under ice it is not, and `walk` holds the middle
+/// inside the cell there by hand. A tenth of a block under it was tried
+/// first and sat a duck in the water to its back, a bird drawn wading.
+const FLOAT_GAIN: f32 = 6.0;
+/// How far over the surface a floating body's top is held at the least, in
+/// blocks: past the hair `suffocate` takes off the top before it asks
+/// whether the head is under, so floating is never drowning.
+const FLOAT_HEAD: f32 = 0.08;
+
 /// What fraction of its speed an animal keeps while it is in water.
 ///
 /// A third. An animal that wandered in anyway -- or was driven in --
@@ -7662,15 +7693,16 @@ fn sea_or_ground_under(world: &dyn BlockWorld, x: f32, from_y: f32, z: f32) -> O
 /// whenever the look-ahead is not taken at all, so a landing bird gets no
 /// free lift from a hill it is not flying at.
 fn flight_floor(world: &dyn BlockWorld, animal: &Animal) -> Option<(f32, f32)> {
-    // Over the sea a gull's floor is the sea (`sea_or_ground_under`); a
-    // grouse's is still whatever it could stand on.
-    let column = |x: f32, z: f32| {
-        if animal.species.soars() {
-            sea_or_ground_under(world, x, animal.at().1 + 2.0, z)
-        } else {
-            perch_over(world, x, animal.at().1 + 2.0, z)
-        }
-    };
+    // **Over water every bird's floor is the water** (`sea_or_ground_under`),
+    // not only the gull's. This used to give a grouse and a duck what they
+    // could *stand* on (`perch_over`), which over a pond is its bed -- so a
+    // duck put up off a pond three deep held `FLIGHT_HEIGHT` over the mud,
+    // which is half a block under the surface, and one put up off a pond six
+    // deep flew three blocks down to the bed with its wings open and swam
+    // up again when the fright passed. That was the duck that "dived for no
+    // reason" as it fled. A flight is held over whatever is under the bird,
+    // and a bird cannot fly through the top of a lake.
+    let column = |x: f32, z: f32| sea_or_ground_under(world, x, animal.at().1 + 2.0, z);
     let (x, y, z) = animal.at();
     let under = column(x, z).map(|cell| cell as f32);
     // Landing, or standing about: what is under it is the whole answer.
@@ -10539,7 +10571,20 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         // up (`woods::plunge`), and comes up when the dive is over.
         animal.velocity.1 = (animal.velocity.1 - BUOYANCY * dt).max(-SWIM_RISE);
     } else if wading {
-        animal.velocity.1 = (animal.velocity.1 + BUOYANCY * dt).min(SWIM_RISE);
+        // **Toward the float line, not up until out**: see `FLOAT_GAIN` for
+        // the bounce this was. A column whose top is out of the scan's reach
+        // is a body deep under, and deep under is the full rise.
+        let half = animal.species.height() * 0.5;
+        let middle = animal.at().1 + half;
+        // ...never so low that its head is under -- a body shorter than twice
+        // `FLOAT_HEAD`, a snake, rides higher -- and inside the cell the line
+        // is in whatever else: a middle over the top of it is not wading
+        // (`in_liquid`), falls back in, and that is the bounce again.
+        let rest = |line: f32| (line + (FLOAT_HEAD - half).max(0.0)).min(line.ceil() - 0.02);
+        let rise = float_line(world, animal.position, animal.species)
+            .map_or(SWIM_RISE, |line| ((rest(line) - middle) * FLOAT_GAIN).clamp(-SWIM_RISE, SWIM_RISE));
+        let pull = BUOYANCY * dt;
+        animal.velocity.1 += (rise - animal.velocity.1).clamp(-pull, pull);
     } else if let Some(up) = climbing(animal, world) {
         // **A monkey holding on to a tree.** See `climbing` for the whole
         // of it; what happens here is only that the timber replaces gravity
@@ -10995,6 +11040,26 @@ fn in_liquid(world: &dyn BlockWorld, feet: (f64, f64, f64), species: Species) ->
             feet.2.floor() as i32,
         )
         .is_some_and(primitive_shared::types::is_liquid)
+}
+
+/// The height of the water's surface over a body whose middle is in it: the
+/// top of the column its middle is in, where the mesher draws it
+/// (`fluid::surface_height_with_above`), so a duck rests on the surface a
+/// player sees and not on the top of the cell a twelfth above it. `None`
+/// when the middle is not in water, or the top is more than a lake's depth
+/// above it.
+fn float_line(world: &dyn BlockWorld, feet: (f64, f64, f64), species: Species) -> Option<f32> {
+    let (bx, bz) = (feet.0.floor() as i32, feet.2.floor() as i32);
+    let mut y = (feet.1 + f64::from(species.height() * 0.5)).floor() as i32;
+    let mut here = world.block(bx, y, bz).filter(|&b| is_liquid(b))?;
+    for _ in 0..48 {
+        let above = world.block(bx, y + 1, bz)?;
+        if !is_liquid(above) {
+            return Some(y as f32 + primitive_shared::fluid::surface_height_with_above(here, above));
+        }
+        (y, here) = (y + 1, above);
+    }
+    None
 }
 
 /// The nearest open water an animal could walk to and drink from, as a
@@ -11673,9 +11738,23 @@ fn suffocate(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         animal.at().1 + animal.species.height() - 0.05,
         animal.at().2,
     );
-    let head_under = world
-        .block(head.0.floor() as i32, head.1.floor() as i32, head.2.floor() as i32)
-        .is_some_and(is_liquid);
+    // **Under the drawn surface, not merely in a cell of water**: the top
+    // twelfth of an open cell is air a player breathes (`fluid::covers_with_above`,
+    // which the player's own drowning reads). Asked by the cell, a duck
+    // floating still -- its head a tenth over the surface everybody can see
+    // -- drowned in forty seconds; it was the bounce `FLOAT_GAIN` took away
+    // that used to lift it into the next cell for a breath. **But a twelfth
+    // pressed against a roof is not air**: water under a block with a box is
+    // drawn short of it the way an open surface is, and a chamber flooded to
+    // its ceiling would otherwise be breathed in for ever.
+    let (hx, hy, hz) = (head.0.floor() as i32, head.1.floor() as i32, head.2.floor() as i32);
+    let head_under = match (world.block(hx, hy, hz), world.block(hx, hy + 1, hz)) {
+        (Some(cell), Some(above)) => {
+            primitive_shared::fluid::covers_with_above(cell, above, head.1 - hy as f32) || (is_liquid(cell) && stand_height(above) > 0.0)
+        }
+        (Some(cell), None) => is_liquid(cell),
+        _ => false,
+    };
     if !head_under {
         animal.breath = crate::logic::survival::BREATH_SECONDS;
         return 0.0;

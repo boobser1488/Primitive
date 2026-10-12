@@ -268,20 +268,18 @@ fn a_beaver_frightened_at_the_top_of_its_bob_still_goes_under() {
     // some ticks nothing asked at its middle says it is in the water.
     // The fright that lands on one of those used to send it paddling
     // across its own pond "to the water".
+    //
+    // A floating body no longer bobs (`FLOAT_GAIN`), so the moment is put
+    // together by hand: a beaver come up from a dive a little proud of the
+    // water, its middle over the surface and its feet still in it.
     let world = meadow_with_a_pond(24, 6);
     let mut animals = Animals::seeded(15);
     let id = animals.spawn(Species::Beaver, (9.5, 20.5, 0.5)).expect("beaver");
-    let mut up = false;
-    for _ in 0..200 {
-        animals.step(&world, &far_off(), 0.05, NOON);
-        let beaver = animals.find(id).expect("beaver");
-        if !beaver.afloat && !in_liquid(&world, beaver.position, Species::Beaver) {
-            up = true;
-            break;
-        }
-    }
-    assert!(up, "the beaver never bobbed out of the water, so this says nothing");
+    animals.step(&world, &far_off(), 0.05, NOON);
     let beaver = animals.find_mut_for_test(id).expect("beaver");
+    beaver.position.1 = 22.05 - f64::from(Species::Beaver.height() * 0.5);
+    beaver.afloat = false;
+    assert!(!in_liquid(&world, beaver.position, Species::Beaver), "the beaver's middle is still in the water, so this says nothing");
     assert!(plunge(beaver, &world, 0.0));
     assert!(beaver.under_for > 0.0, "a beaver at the top of its bob swam for the water it was in");
 }
@@ -468,5 +466,94 @@ fn only_the_water_three_come_from_the_bank_and_none_of_them_in_winter() {
     for species in Species::ALL.iter().copied().filter(|&s| from_the_bank(s)) {
         assert!(!in_season(species, Season::Winter), "a {} in winter", species.name());
         assert!(in_season(species, Season::Spring));
+    }
+}
+
+/// The meadow with a pond `depth` deep from `x = 4` eastward, its surface
+/// cell at y = 21 (drawn a twelfth under y = 22) and stone under its bed.
+fn meadow_with_a_deep_pond(depth: i32) -> TestWorld {
+    let world = meadow(24);
+    for z in -24..=24 {
+        for x in 4..=24 {
+            world.put(x, 21 - depth, z, BLOCK_STONE);
+            for y in (22 - depth)..=21 {
+                world.put(x, y, z, BLOCK_WATER);
+            }
+        }
+    }
+    world
+}
+
+/// Where the drawn surface of `meadow_with_a_deep_pond` is.
+fn deep_pond_surface() -> f32 {
+    21.0 + primitive_shared::fluid::surface_height(BLOCK_WATER)
+}
+
+#[test]
+fn a_duck_left_alone_on_its_pond_floats_still_rather_than_bouncing() {
+    // The water was a switch: `BUOYANCY` while the middle was in a liquid
+    // cell, a bird's landing sink the tick it was not. A duck on a still
+    // pond bounced four tenths of a block at nearly two beats a second and
+    // fell out of `afloat` -- and so out of `Swimming` on the client -- for
+    // most of every bounce.
+    let world = meadow_with_a_deep_pond(4);
+    let mut animals = Animals::seeded(16);
+    let id = animals.spawn(Species::Duck, (10.5, 21.6, 0.5)).expect("duck");
+    the(&mut animals, id).home = Some((10.5, 0.5));
+    for _ in 0..60 {
+        animals.step(&world, &far_off(), 0.05, NOON);
+    }
+    let (mut low, mut high, mut dry_ticks) = (f32::MAX, f32::MIN, 0);
+    for _ in 0..200 {
+        animals.step(&world, &far_off(), 0.05, NOON);
+        let duck = animals.find(id).expect("duck");
+        low = low.min(duck.at().1);
+        high = high.max(duck.at().1);
+        dry_ticks += usize::from(!duck.afloat);
+    }
+    assert!(high - low < 0.05, "a duck on a still pond went up and down {:.2} of a block", high - low);
+    assert_eq!(dry_ticks, 0, "a duck sitting on its pond was not afloat for {dry_ticks} ticks of 200");
+    let middle = animals.find(id).expect("duck").at().1 + Species::Duck.height() * 0.5;
+    assert!((middle - deep_pond_surface()).abs() < 0.2, "the duck rests with its middle at {middle:.2}, not at the surface");
+}
+
+#[test]
+fn a_duck_put_up_off_a_deep_pond_climbs_away_and_never_goes_under() {
+    // A grouse's and a duck's flight was held over what they could *stand*
+    // on, which over a pond is the bed: a duck flushed off a pond six deep
+    // flew three blocks down to the mud with its wings open, and off one
+    // three deep it skimmed half a block under the surface before it rose.
+    //
+    // **Which way it was facing decided it**, which is why the owner saw it
+    // as random: a duck facing the bank it was put up from read the grass
+    // five blocks down its nose (`flight_floor`'s look-ahead) and climbed
+    // over it; one facing open water read only the bed.
+    for (depth, facing) in [2, 3, 6].into_iter().flat_map(|d| [0.0, std::f32::consts::FRAC_PI_2, std::f32::consts::PI].map(|f| (d, f))) {
+        let world = meadow_with_a_deep_pond(depth);
+        let mut animals = Animals::seeded(16);
+        let id = animals.spawn(Species::Duck, (10.5, 21.6, 0.5)).expect("duck");
+        the(&mut animals, id).home = Some((10.5, 0.5));
+        for _ in 0..100 {
+            animals.step(&world, &far_off(), 0.05, NOON);
+        }
+        let duck = the(&mut animals, id);
+        (duck.yaw, duck.wants_yaw) = (facing, facing);
+        let surface = deep_pond_surface();
+        let (mut frightened, mut lowest, mut highest) = (false, f32::MAX, f32::MIN);
+        for t in 0..200 {
+            // A player walking down to the water's edge.
+            let walker = ((-6.0 + t as f32 * 0.25).min(4.0), 21.0, 0.5);
+            animals.step(&world, &[(1, walker)], 0.05, NOON);
+            let duck = animals.find(id).expect("duck");
+            frightened |= duck.mind == Mind::Flee;
+            if frightened {
+                let middle = duck.at().1 + Species::Duck.height() * 0.5;
+                lowest = lowest.min(middle - surface);
+                highest = highest.max(duck.at().1 - surface);
+            }
+        }
+        assert!(frightened, "the duck on a pond {depth} deep never saw the player");
+        assert!(lowest > -0.3, "a duck put up off a pond {depth} deep went {:.2} under its surface", -lowest);
+        assert!(highest > 2.5, "a duck put up off a pond {depth} deep only got {highest:.2} over the water");
     }
 }

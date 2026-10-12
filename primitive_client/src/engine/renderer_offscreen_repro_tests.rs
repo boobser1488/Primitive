@@ -7288,6 +7288,67 @@ fn water_through_the_real_passes() {
     }
 }
 
+/// **What a swimmer sees: the pond from inside it, everywhere in it.**
+///
+/// ```text
+/// WATER_REPRO_DIR=C:/abs/shots cargo test -p primitive_client --lib \
+///     what_a_swimmer_sees -- --ignored --nocapture
+/// ```
+///
+/// Written for "под водой есть какие-то светлые полосы": `water_world`'s
+/// shelving pond photographed with the eye in the water -- on the bed, by
+/// the lid, at the shore, looking along the steps of the shelf and up at
+/// the surface -- at noon and at midnight, with one sample a pixel and with
+/// four (the reporting player asks for eight, and the game draws eight;
+/// this tool's offscreen format is refused it on a GTX 1050 Ti). The fan of pale rays on the lid that
+/// this found is `water_glint` in the shader.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the pond from inside it"]
+fn what_a_swimmer_sees() {
+    let Some((device, queue)) = gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("WATER_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let tag = std::env::var("WATER_TAG").unwrap_or_else(|_| "run".to_string());
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    // The reporting player's: fov 90, anisotropy 16.
+    let settings = crate::settings::ClientSettings { anisotropy: 16, fov_degrees: 90.0, msaa: 8, ..Default::default() };
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let meshes = water_world(textures.face_layers());
+    let size = (1280u32, 720u32);
+    // (name, eye, yaw degrees, pitch degrees). The lid is drawn at 8.92,
+    // the bed steps down a block every six from x = 16 to six deep at 46.
+    let seats: [(&str, Vec3, f32, f32); 7] = [
+        ("bed_across", Vec3::new(52.5, 3.6, 38.5), 180.0, 0.0),
+        ("bed_down", Vec3::new(52.5, 4.6, 38.5), 180.0, -35.0),
+        ("mid_up", Vec3::new(50.5, 5.5, 38.5), 90.0, 40.0),
+        ("under_lid", Vec3::new(40.5, 8.5, 38.5), 0.0, -8.0),
+        ("shore", Vec3::new(22.5, 8.4, 38.5), 180.0, -15.0),
+        ("along_shelf", Vec3::new(44.5, 6.0, 26.5), 90.0, -10.0),
+        ("shelf_steps", Vec3::new(48.5, 5.0, 38.5), 180.0, -12.0),
+    ];
+    for (hour, when) in [(0.5f32, "noon"), (0.0, "midnight")] {
+        let sky = crate::engine::sky::Sky::new(hour, 900.0);
+        for (name, eye, yaw, pitch) in seats {
+            for samples in [1u32, 4] {
+                let mut camera = Camera::new(eye.as_dvec3(), size.0 as f32 / size.1 as f32);
+                camera.yaw = yaw.to_radians();
+                camera.pitch = pitch.to_radians();
+                camera.fov_y_radians = settings.fov_degrees.to_radians();
+                let png = draw_scene(
+                    device, queue, &textures, &settings, &camera, &sky, &meshes, size,
+                    include_str!("shader.wgsl"), None, None, true, samples,
+                );
+                let path = format!("{out}/swim_{tag}_{when}_{name}_x{samples}.png");
+                png.save(&path).expect("write png");
+                println!("  {when} {name:>12} x{samples} -> {path}");
+            }
+        }
+    }
+}
+
 /// **The sea floor, photographed from inside the sea.**
 ///
 /// ```text
@@ -13405,4 +13466,49 @@ fn draw_with_particles(
     let data = slice.get_mapped_range().to_vec();
     readback.unmap();
     image::RgbaImage::from_raw(SIZE, SIZE, data).expect("buffer is the right size")
+}
+
+/// **No light stripes over a swimmer's head.** The water's picture is a
+/// blue field crossed by light dashes -- the sky caught on the wavelets --
+/// and it was drawn on the underside of the surface as on its top, at
+/// three quarters of the colour. With the lid a block or less over the
+/// eye, every dash ran out to the vanishing point: a fan of pale rays
+/// across the upper part of every underwater frame, the "светлые полосы
+/// под водой" (see `water_glint` in the shader). Counted here as the steps
+/// of three levels or more between neighbouring pixels across the top
+/// quarter of the frame, where only the lid is: over a thousand with the
+/// dashes painted on, none without. Skips without a GPU.
+#[test]
+fn the_underside_of_the_water_is_not_striped_with_its_glints() {
+    let Some((device, queue)) = gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let settings = crate::settings::ClientSettings { anisotropy: 16, fov_degrees: 90.0, ..Default::default() };
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let meshes = water_world(textures.face_layers());
+    let sky = crate::engine::sky::Sky::new(0.5, 900.0);
+    let size = (640u32, 360u32);
+    let seats = [("under the lid", Vec3::new(40.5, 8.5, 38.5), 0.0f32, -8.0f32), ("at the shore", Vec3::new(22.5, 8.4, 38.5), 180.0, -15.0)];
+    for (name, eye, yaw, pitch) in seats {
+        let mut camera = Camera::new(eye.as_dvec3(), size.0 as f32 / size.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        let png = draw_scene(
+            device, queue, &textures, &settings, &camera, &sky, &meshes, size,
+            include_str!("shader.wgsl"), None, None, true, 1,
+        );
+        let luma = |x: u32, y: u32| {
+            let p = png.get_pixel(x, y);
+            (u32::from(p[0]) * 3 + u32::from(p[1]) * 6 + u32::from(p[2])) / 10
+        };
+        let steps = (0..size.1 / 4)
+            .flat_map(|y| (1..size.0).map(move |x| (x, y)))
+            .filter(|&(x, y)| luma(x, y).abs_diff(luma(x - 1, y)) >= 3)
+            .count();
+        println!("{name}: {steps} steps");
+        assert!(steps < 60, "the surface seen from {name} is striped: {steps} steps of three levels across its top quarter");
+    }
 }
