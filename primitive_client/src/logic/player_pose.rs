@@ -528,6 +528,27 @@ impl Rig {
 /// offset, that lays a pick back over the shoulder (`Rig::wrist`).
 pub const HAFT_OFFSET: f32 = 0.87;
 
+/// How far forward a carried thing brings the shoulder and the elbow, in
+/// radians.
+const CARRY_SHOULDER: f32 = 0.12;
+const CARRY_ELBOW: f32 = 0.5;
+
+/// **A haft is carried up, as the eye's own fist carries it**
+/// (`player_model::HAFT_UP`): the wrist cocked back -- a quarter of a right
+/// angle -- until, on a still standing figure, the haft stands forward and
+/// up at `player_model::haft_carried`, the head leading. It hung at the
+/// forearm's fifty degrees before, level ahead of the hip: an axe pointed
+/// at whoever was in front, a quarter turn from the screen's ("топор в ней
+/// держится не так, как в обычной").
+///
+/// Not the elbow: bent until the haft stood, the forearm came up level and
+/// put the fist at the chest, and with the figure stood behind the eye
+/// (`own_body`) the head of an upright axe was in the eye itself -- a black
+/// wall across half the frame looking down.
+fn haft_carry_wrist() -> f32 {
+    crate::logic::player_model::haft_carried() - (REST_LEAN + CARRY_SHOULDER + CARRY_ELBOW) - HAFT_OFFSET
+}
+
 /// The haft's angle from straight down, swung forward, for a rig: the
 /// forearm, the grip and the wrist. What `HAFT_REACH` bounds.
 pub fn haft_angle(rig: &Rig) -> f32 {
@@ -1141,8 +1162,14 @@ fn upper_body(pose: &Pose, rig: &mut Rig) {
     // Carrying something: the forearm brought forward to hold it clear of
     // the thigh, which is what somebody carrying a tool does.
     if pose.outfit.holding != BLOCK_AIR {
-        rig.shoulder[0][0] += 0.12;
-        rig.elbow[0] += 0.5;
+        let haft = crate::logic::player_model::Grip::of(pose.outfit.holding, true) == crate::logic::player_model::Grip::Haft;
+        // A bow in the hand that will hold it out (`held_sprite_transform_on`).
+        let side = if primitive_shared::arms::is_bow(pose.outfit.holding) { 1 } else { 0 };
+        rig.shoulder[side][0] += CARRY_SHOULDER;
+        rig.elbow[side] += CARRY_ELBOW;
+        if haft {
+            rig.wrist[side] += haft_carry_wrist();
+        }
     }
     let aim = aim(pose);
     // The work, and a one-off over it: a blow struck while digging is the

@@ -919,7 +919,7 @@ fn the_eye_s_hands_at_work() {
                     }
                     _ => {}
                 }
-                body.step_hands(dt, hand.body_motion(Some(w.held)), Some(w.held), Some(&textures));
+                body.step_hands(dt, Some(w.held), Some(&textures));
             }
             if let Some(phase) = w.blow {
                 hand.strike(Some(w.held));
@@ -1055,6 +1055,16 @@ struct Mod {
     act: Option<(primitive_shared::protocol::Action, f32)>,
     /// The bow let go this many frames before the picture.
     loosed: Option<usize>,
+    /// The picture taken at this frame of the run rather than its end: one
+    /// of a series of consecutive frames.
+    stop: Option<usize>,
+    /// The look swept round from one moment to another (seconds) at a rate
+    /// (radians a second), as a mouse does, and let go.
+    turn: Option<(f32, f32, f32)>,
+    /// A blow at a trunk struck at this frame.
+    strike_at: Option<usize>,
+    /// From close beside the right fist, with the screen's arm kept.
+    close: bool,
 }
 
 const fn modded(name: &'static str, down: f32) -> Mod {
@@ -1073,6 +1083,10 @@ const fn modded(name: &'static str, down: f32) -> Mod {
         chop: None,
         act: None,
         loosed: None,
+        stop: None,
+        turn: None,
+        strike_at: None,
+        close: false,
     }
 }
 
@@ -1102,7 +1116,6 @@ fn the_body_as_the_mod_draws_it() {
     let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
     std::fs::create_dir_all(&out).expect("output directory");
     let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
-    let layers = textures.face_layers();
     let world = world(device, queue, &textures);
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
     let walking = crate::logic::physics::DEFAULT_MOVE_SPEED;
@@ -1175,140 +1188,346 @@ fn the_body_as_the_mod_draws_it() {
     ];
     let only = std::env::var("SHOTS").ok();
     for s in shots.iter().filter(|s| only.as_ref().is_none_or(|only| only.split(',').any(|name| name == s.name))) {
-        rig.fov.set(s.fov);
-        let pitch = -s.down.to_radians();
-        let mut outfit = dressed(s.held);
-        outfit.worn[Slot::Back.index()] = air;
-        let rider = s.posture == Posture::Mounted;
-        let stand = if rider { STAND + Vec3::Y * primitive_shared::horse::RIDER_LIFT } else { STAND };
-        // In bed the snapshot's yaw is the way the head lies, and the eye
-        // looks the other way, down the bed.
-        let head_yaw = std::f32::consts::PI;
-        let mut own = me(s.posture, outfit, stand, if s.posture == Posture::Lying { head_yaw } else { 0.0 }, s.digging);
-        if s.draw {
-            own.arms = primitive_shared::protocol::Arms { guard: false, shield_index: 0, draw: 1.0 }.to_wire();
-        }
-        let resting = match s.posture {
-            Posture::Mounted => Resting::Astride,
-            Posture::Sitting => Resting::Sitting { facing: Some(0.0) },
-            Posture::Lying => Resting::Lying { head_yaw },
-            _ => Resting::Standing,
-        };
-        let mut body = OwnBody::new();
-        let mut hand = crate::logic::hand::Hand::new();
-        if s.held == bow {
-            hand.nock(Some(primitive_shared::arms::BLOCK_FLINT_ARROW));
-        }
-        let frames = (1.5 * FPS) as usize;
-        let dt = 1.0 / FPS;
-        let (mut eye, mut look_yaw) = (Vec3::ZERO, 0.0);
-        for frame in 0..=frames {
-            let before = (frames - frame) as f32 / FPS;
-            let feet = stand - Vec3::X * (before * s.speed);
-            look_yaw = if s.posture == Posture::Lying { head_yaw + std::f32::consts::PI } else { 0.0 };
-            let mut free = None;
-            if let Some(alt) = s.alt {
-                // Turned over the last half second, as a mouse turns it.
-                let k = (1.0 - before / 0.5).clamp(0.0, 1.0);
-                look_yaw = alt.to_radians() * k;
-                free = Some(crate::logic::own_body::LookingAbout { yaw: 0.0, pitch, held: true });
-            }
-            eye = step_for_the_mod(&mut body, feet, resting.eye(feet.as_dvec3()).as_vec3(), look_yaw, pitch, &own, rider, free, s.fov);
-            if let Some(into) = s.chop {
-                hand.aim(Some(primitive_shared::blocks::Work::Wood));
-                let length = crate::logic::hand::blow_seconds(Some(s.held));
-                let impact = crate::logic::hand::impact_at(Some(s.held));
-                if frame + (into * impact * length * FPS).round() as usize == frames {
-                    hand.strike(Some(s.held));
-                }
-            }
-            hand.update(dt, s.digging, s.speed, true, Some(s.held));
-            if let Some((action, into)) = s.act {
-                if frame == frames - (into * FPS) as usize {
-                    hand.gesture(action);
-                }
-            }
-            match s.loosed {
-                Some(after) if frame + after < frames => hand.set_arms(Some(1.0), None, dt),
-                Some(after) => {
-                    if frame + after == frames {
-                        hand.loose();
-                    }
-                    hand.set_arms(None, None, dt);
-                }
-                None if s.draw => hand.set_arms(Some(1.0), None, dt),
-                None => {}
-            }
-            body.step_hands(dt, hand.body_motion(Some(s.held)), Some(s.held), Some(&textures));
-        }
-        if let Some(phase) = s.blow {
-            hand.strike(Some(s.held));
-            hand.freeze(phase);
-        }
-        let mut g = Geometry::default();
-        if rider {
-            let mut entities = Entities::default();
-            entities.set_tick_rate(20.0);
-            let state = EntityState {
-                id: 40,
-                x: f64::from(STAND.x),
-                y: f64::from(GROUND + Species::Horse.height() * 0.5),
-                z: f64::from(STAND.z),
-                kind: EntityKind::Animal {
-                    species: Species::Horse,
-                    yaw: 0.0,
-                    hurt: 0.0,
-                    attitude: primitive_shared::protocol::Attitude::Easy,
-                    growth: u8::MAX,
-                    tack: primitive_shared::horse::TACK_SADDLE | primitive_shared::horse::TACK_RIDDEN,
-                    glance: 0,
-                },
-            };
-            entities.apply_snapshot(1, std::slice::from_ref(&state));
-            entities.apply_snapshot(2, std::slice::from_ref(&state));
-            entities.build_meshes_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
-        }
-        let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
-        let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
-        draw_for_the_mod(&body, &hand, &world, &textures, eye, to_world, s.fov, s.held, &mut g);
-        let mut camera = (eye, eye + look);
-        if s.side {
-            // From the right of the body, level with the chest: the view
-            // model has no place out here, so it is left out.
-            camera = (eye + Vec3::new(0.15, -0.45, 1.7), eye + Vec3::new(0.0, -0.6, 0.0));
-            g.hand = Default::default();
-            g.arms = Default::default();
-            g.held = Default::default();
-            g.held_items = Default::default();
-        }
-        let models = models(device, &g);
-        rig.frame(Look::After, Quality::Balanced, true, &world, &models, camera, 0.5);
-        let mut picture = rig.read();
-        if s.side {
-            // The eye, a red square, and where it looks, a red line.
-            let project = |p: Vec3| {
-                let clip = rig.view_proj(camera) * (p - rig.origin.get()).extend(1.0);
-                ((clip.x / clip.w * 0.5 + 0.5) * rig.width as f32, (0.5 - clip.y / clip.w * 0.5) * rig.height as f32)
-            };
-            let mut dot = |(x, y): (f32, f32), r: i32| {
-                for dy in -r..=r {
-                    for dx in -r..=r {
-                        let (px, py) = (x as i32 + dx, y as i32 + dy);
-                        if px >= 0 && py >= 0 && (px as u32) < picture.width() && (py as u32) < picture.height() {
-                            picture.put_pixel(px as u32, py as u32, image::Rgba([255, 0, 0, 255]));
-                        }
-                    }
-                }
-            };
-            for i in 0..=40 {
-                dot(project(eye + look * (i as f32 * 0.02)), 1);
-            }
-            dot(project(eye), 4);
-        }
+        let picture = shoot_for_the_mod(s, device, &rig, &world, &textures);
         let path = format!("{out}/{tag}-{}.png", s.name);
         picture.save(&path).expect("write png");
         println!("{path}");
     }
+}
+
+/// **"Старая рука хороша и правильная, а новая неправильна. Топор в ней
+/// держится не так, как в обычной"**: each thing held, in the screen's fist
+/// and in the figure's -- the one the eye sees past thirty degrees down, and
+/// everybody else sees always.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/hold MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_hold_in_both_hands -- --ignored --nocapture
+/// ```
+///
+/// A row a thing -- axe, pick, knife, spear, torch, bow -- and four pictures
+/// in it: the screen's fist from the eye ten degrees down, the figure's from
+/// the eye fifty-five down (both at the owner's field of ninety-five), then
+/// the same two from close beside the right fist, a look level and a look
+/// seventy-five down, through a seventy-degree field so the view model is
+/// not widened. Written as `{tag}-hold-{thing}-{view}.png`; once a `before`
+/// and an `after` set are both in the directory, `хват.png` beside them is
+/// the two side by side, before on the left.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs what each fist holds to GPU_REPRO_DIR"]
+fn the_hold_in_both_hands() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    for (thing, held) in HELD_THINGS {
+        let views = [
+            Mod { held, fov: 95.0, ..modded("eye", 10.0) },
+            Mod { held, fov: 95.0, ..modded("figure", 55.0) },
+            Mod { held, fov: 70.0, close: true, ..modded("eye-side", 0.0) },
+            Mod { held, fov: 70.0, close: true, ..modded("figure-side", 75.0) },
+        ];
+        for s in &views {
+            let picture = shoot_for_the_mod(s, device, &rig, &world, &textures);
+            let path = format!("{out}/{tag}-hold-{thing}-{}.png", s.name);
+            picture.save(&path).expect("write png");
+            println!("{path}");
+        }
+    }
+    let names: Vec<Vec<String>> =
+        HELD_THINGS.iter().map(|(thing, _)| ["eye", "figure", "eye-side", "figure-side"].iter().map(|view| format!("hold-{thing}-{view}")).collect()).collect();
+    compose_before_after(&out, &names, None, &format!("{out}/хват.png"));
+}
+
+/// What `the_hold_in_both_hands` and `the_held_thing_in_motion` put in a fist.
+const HELD_THINGS: [(&str, BlockId); 6] = [
+    ("axe", BLOCK_STONE_AXE),
+    ("pick", BLOCK_STONE_PICKAXE),
+    ("knife", primitive_shared::types::BLOCK_FLINT_KNIFE),
+    ("spear", primitive_shared::types::BLOCK_FLINT_SPEAR),
+    ("torch", primitive_shared::types::BLOCK_TORCH),
+    ("bow", primitive_shared::arms::BLOCK_BOW),
+];
+
+/// **"Топор в обычной, как и другое, ведёт себя как сосиска"**: the
+/// screen's fist and what it holds, frame after frame, through a mouse
+/// swept round and let go, a run, and a chop.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/hold MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_held_thing_in_motion -- --ignored --nocapture
+/// ```
+///
+/// Every third frame at sixty a second, from the eye ten degrees down at
+/// the owner's field of ninety-five, the bottom right of the frame where the
+/// fist is: a turn at four radians a second from half a second to nine
+/// tenths, a sprint, and a chop at a trunk struck at the first frame. A row a
+/// movement and a thing (`{tag}-motion-{movement}-{thing}-{frame}.png`), and
+/// `сосиска.png` beside them once `before` and `after` are both there: each
+/// before row over its after row.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a held thing frame by frame to GPU_REPRO_DIR"]
+fn the_held_thing_in_motion() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let running = crate::logic::physics::DEFAULT_MOVE_SPEED * crate::logic::physics::SPRINT_MULTIPLIER;
+    let frames: Vec<usize> = (30..=63).step_by(3).collect();
+    let mut rows = Vec::new();
+    for (thing, held) in [HELD_THINGS[0], HELD_THINGS[2]] {
+        let movements = [
+            ("turn", Mod { held, fov: 95.0, turn: Some((0.5, 0.9, 4.0)), ..modded("turn", 10.0) }),
+            ("run", Mod { held, fov: 95.0, speed: running, ..modded("run", 10.0) }),
+            ("chop", Mod { held, fov: 95.0, strike_at: Some(30), ..modded("chop", 10.0) }),
+        ];
+        for (movement, s) in movements {
+            let mut row = Vec::new();
+            for &frame in &frames {
+                let picture = shoot_for_the_mod(&Mod { stop: Some(frame), ..s }, device, &rig, &world, &textures);
+                let name = format!("motion-{movement}-{thing}-{frame:02}");
+                let path = format!("{out}/{tag}-{name}.png");
+                picture.save(&path).expect("write png");
+                println!("{path}");
+                row.push(name);
+            }
+            rows.push(row);
+        }
+    }
+    compose_before_after(&out, &rows, Some((400, 40, 560, 500)), &format!("{out}/сосиска.png"));
+}
+
+/// **A before-and-after sheet** of pictures `{before,after}-{name}.png` in
+/// `dir`: with `rows` side by side when they are short, each before row over
+/// its after row when they are long; each picture cut to `crop` (x, y, width,
+/// height) if given and halved. Nothing is written unless both sets are
+/// there. The before half is edged in red, the after in green.
+fn compose_before_after(dir: &str, rows: &[Vec<String>], crop: Option<(u32, u32, u32, u32)>, path: &str) {
+    let load = |tag: &str, name: &str| -> Option<image::RgbaImage> {
+        let picture = image::open(format!("{dir}/{tag}-{name}.png")).ok()?.to_rgba8();
+        let picture = match crop {
+            Some((x, y, w, h)) => image::imageops::crop_imm(&picture, x, y, w, h).to_image(),
+            None => picture,
+        };
+        let (w, h) = (picture.width() / 2, picture.height() / 2);
+        Some(image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle))
+    };
+    let mut tiles: Vec<Vec<(image::RgbaImage, image::RgbaImage)>> = Vec::new();
+    for row in rows {
+        let mut pairs = Vec::new();
+        for name in row {
+            match (load("before", name), load("after", name)) {
+                (Some(before), Some(after)) => pairs.push((before, after)),
+                _ => return,
+            }
+        }
+        tiles.push(pairs);
+    }
+    let Some((w, h)) = tiles.first().and_then(|row| row.first()).map(|(tile, _)| (tile.width(), tile.height())) else {
+        return;
+    };
+    const GAP: u32 = 6;
+    let across = rows.iter().map(Vec::len).max().unwrap_or(0) as u32;
+    let stacked = across > 4;
+    let (width, height) = if stacked {
+        (across * (w + GAP), rows.len() as u32 * 2 * (h + GAP))
+    } else {
+        (2 * across * (w + GAP) + 4 * GAP, rows.len() as u32 * (h + GAP))
+    };
+    let mut sheet = image::RgbaImage::from_pixel(width, height, image::Rgba([40, 40, 40, 255]));
+    let red = image::Rgba([200, 40, 40, 255]);
+    let green = image::Rgba([40, 170, 60, 255]);
+    let mut put = |tile: &image::RgbaImage, x: u32, y: u32, edge: image::Rgba<u8>| {
+        for dy in 0..h + GAP / 2 {
+            for dx in 0..w + GAP / 2 {
+                if x + dx < width && y + dy < height {
+                    sheet.put_pixel(x + dx, y + dy, edge);
+                }
+            }
+        }
+        image::imageops::overlay(&mut sheet, tile, i64::from(x), i64::from(y));
+    };
+    for (r, row) in tiles.iter().enumerate() {
+        for (c, (before, after)) in row.iter().enumerate() {
+            let (r, c) = (r as u32, c as u32);
+            if stacked {
+                put(before, c * (w + GAP), 2 * r * (h + GAP), red);
+                put(after, c * (w + GAP), (2 * r + 1) * (h + GAP), green);
+            } else {
+                put(before, c * (w + GAP), r * (h + GAP), red);
+                put(after, (across + c) * (w + GAP) + 4 * GAP, r * (h + GAP), green);
+            }
+        }
+    }
+    sheet.save(path).expect("write the sheet");
+    println!("{path}");
+}
+
+/// One picture of `the_body_as_the_mod_draws_it`: the body stepped through
+/// `s` as the frame steps it, and drawn through the real pipeline.
+fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, textures: &TextureManager) -> image::RgbaImage {
+    let bow = primitive_shared::arms::BLOCK_BOW;
+    let air = primitive_shared::types::BLOCK_AIR;
+    let layers = textures.face_layers();
+    rig.fov.set(s.fov);
+    let pitch = -s.down.to_radians();
+    let mut outfit = dressed(s.held);
+    outfit.worn[Slot::Back.index()] = air;
+    let rider = s.posture == Posture::Mounted;
+    let stand = if rider { STAND + Vec3::Y * primitive_shared::horse::RIDER_LIFT } else { STAND };
+    // In bed the snapshot's yaw is the way the head lies, and the eye
+    // looks the other way, down the bed.
+    let head_yaw = std::f32::consts::PI;
+    let mut own = me(s.posture, outfit, stand, if s.posture == Posture::Lying { head_yaw } else { 0.0 }, s.digging);
+    if s.draw {
+        own.arms = primitive_shared::protocol::Arms { guard: false, shield_index: 0, draw: 1.0 }.to_wire();
+    }
+    let resting = match s.posture {
+        Posture::Mounted => Resting::Astride,
+        Posture::Sitting => Resting::Sitting { facing: Some(0.0) },
+        Posture::Lying => Resting::Lying { head_yaw },
+        _ => Resting::Standing,
+    };
+    let mut body = OwnBody::new();
+    let mut hand = crate::logic::hand::Hand::new();
+    if s.held == bow {
+        hand.nock(Some(primitive_shared::arms::BLOCK_FLINT_ARROW));
+    }
+    let frames = (1.5 * FPS) as usize;
+    let dt = 1.0 / FPS;
+    let (mut eye, mut look_yaw) = (Vec3::ZERO, 0.0);
+    for frame in 0..=s.stop.unwrap_or(frames) {
+        let before = (frames - frame) as f32 / FPS;
+        let feet = stand - Vec3::X * (before * s.speed);
+        look_yaw = if s.posture == Posture::Lying { head_yaw + std::f32::consts::PI } else { 0.0 };
+        if let Some((from, to, rate)) = s.turn {
+            // A mouse swept round at `rate` between two moments and let go.
+            let t = frame as f32 / FPS;
+            look_yaw = rate * (t.clamp(from, to) - from);
+        }
+        let mut free = None;
+        if let Some(alt) = s.alt {
+            // Turned over the last half second, as a mouse turns it.
+            let k = (1.0 - before / 0.5).clamp(0.0, 1.0);
+            look_yaw = alt.to_radians() * k;
+            free = Some(crate::logic::own_body::LookingAbout { yaw: 0.0, pitch, held: true });
+        }
+        eye = step_for_the_mod(&mut body, feet, resting.eye(feet.as_dvec3()).as_vec3(), look_yaw, pitch, &own, rider, free, s.fov);
+        if let Some(into) = s.chop {
+            hand.aim(Some(primitive_shared::blocks::Work::Wood));
+            let length = crate::logic::hand::blow_seconds(Some(s.held));
+            let impact = crate::logic::hand::impact_at(Some(s.held));
+            if frame + (into * impact * length * FPS).round() as usize == frames {
+                hand.strike(Some(s.held));
+            }
+        }
+        if s.strike_at == Some(frame) {
+            hand.aim(Some(primitive_shared::blocks::Work::Wood));
+            hand.strike(Some(s.held));
+        }
+        hand.update(dt, s.digging, s.speed, true, Some(s.held));
+        if let Some((action, into)) = s.act {
+            if frame == frames - (into * FPS) as usize {
+                hand.gesture(action);
+            }
+        }
+        match s.loosed {
+            Some(after) if frame + after < frames => hand.set_arms(Some(1.0), None, dt),
+            Some(after) => {
+                if frame + after == frames {
+                    hand.loose();
+                }
+                hand.set_arms(None, None, dt);
+            }
+            None if s.draw => hand.set_arms(Some(1.0), None, dt),
+            None => {}
+        }
+        body.step_hands(dt, Some(s.held), Some(textures));
+    }
+    if let Some(phase) = s.blow {
+        hand.strike(Some(s.held));
+        hand.freeze(phase);
+    }
+    let mut g = Geometry::default();
+    if rider {
+        let mut entities = Entities::default();
+        entities.set_tick_rate(20.0);
+        let state = EntityState {
+            id: 40,
+            x: f64::from(STAND.x),
+            y: f64::from(GROUND + Species::Horse.height() * 0.5),
+            z: f64::from(STAND.z),
+            kind: EntityKind::Animal {
+                species: Species::Horse,
+                yaw: 0.0,
+                hurt: 0.0,
+                attitude: primitive_shared::protocol::Attitude::Easy,
+                growth: u8::MAX,
+                tack: primitive_shared::horse::TACK_SADDLE | primitive_shared::horse::TACK_RIDDEN,
+                glance: 0,
+            },
+        };
+        entities.apply_snapshot(1, std::slice::from_ref(&state));
+        entities.apply_snapshot(2, std::slice::from_ref(&state));
+        entities.build_meshes_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+    }
+    let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+    let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+    draw_for_the_mod(&body, &hand, world, textures, eye, to_world, s.fov, s.held, &mut g);
+    let mut camera = (eye, eye + look);
+    if s.close {
+        // Close beside the right fist, from the right and a little ahead:
+        // what is held, against the arm holding it. The view model is kept
+        // -- it is in the world beside the eye like everything else -- so
+        // a look level shows how the screen's fist holds a thing, and a look
+        // down how the figure's does, from the same place.
+        camera = (eye + Vec3::new(0.45, -0.25, 2.1), eye + Vec3::new(0.35, -0.40, 0.2));
+    } else if s.side {
+        // From the right of the body, level with the chest: the view
+        // model has no place out here, so it is left out.
+        camera = (eye + Vec3::new(0.15, -0.45, 1.7), eye + Vec3::new(0.0, -0.6, 0.0));
+        g.hand = Default::default();
+        g.arms = Default::default();
+        g.held = Default::default();
+        g.held_items = Default::default();
+    }
+    let models = models(device, &g);
+    rig.frame(Look::After, Quality::Balanced, true, world, &models, camera, 0.5);
+    let mut picture = rig.read();
+    if s.side || s.close {
+        // The eye, a red square, and where it looks, a red line.
+        let project = |p: Vec3| {
+            let clip = rig.view_proj(camera) * (p - rig.origin.get()).extend(1.0);
+            ((clip.x / clip.w * 0.5 + 0.5) * rig.width as f32, (0.5 - clip.y / clip.w * 0.5) * rig.height as f32)
+        };
+        let mut dot = |(x, y): (f32, f32), r: i32| {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let (px, py) = (x as i32 + dx, y as i32 + dy);
+                    if px >= 0 && py >= 0 && (px as u32) < picture.width() && (py as u32) < picture.height() {
+                        picture.put_pixel(px as u32, py as u32, image::Rgba([255, 0, 0, 255]));
+                    }
+                }
+            }
+        };
+        for i in 0..=40 {
+            dot(project(eye + look * (i as f32 * 0.02)), 1);
+        }
+        dot(project(eye), 4);
+    }
+    picture
 }
 
 /// One frame of the body for `the_body_as_the_mod_draws_it`, as the
