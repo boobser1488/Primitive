@@ -697,6 +697,73 @@ fn a_player_who_dies_crawling_lies_still_as_themselves_and_their_body_stays_so()
     }
 }
 
+/// A world of air with a body on a stone floor at (8, 30, 8).
+fn a_body_on_stone() -> crate::logic::chunk_manager::ChunkManager {
+    use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_CORPSE, BLOCK_STONE, CHUNK_VOLUME};
+    let mut chunks = crate::logic::chunk_manager::ChunkManager::new(4);
+    chunks.insert(Chunk { pos: ChunkPos::new(0, 0), blocks: vec![BLOCK_AIR; CHUNK_VOLUME] });
+    chunks.apply_block_update(8, 29, 8, BLOCK_STONE);
+    chunks.apply_block_update(8, 30, 8, BLOCK_CORPSE);
+    chunks
+}
+
+fn drawn(players: &RemotePlayers, chunks: &crate::logic::chunk_manager::ChunkManager) -> Vec<Vec3> {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    build_actor_mesh_into(players, Some(chunks), Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+    vertices.iter().map(|v| Vec3::from(v.position)).collect()
+}
+
+/// **A player who died floating over their body is drawn lying on it**, not
+/// in the water a block over the box that opens it: the body goes down the
+/// column to a floor (`corpse_cell`), and the figure has to go with it.
+#[test]
+fn a_dead_player_floating_over_their_body_is_drawn_lying_on_it() {
+    let chunks = a_body_on_stone();
+    let mut players = RemotePlayers::default();
+    let floating = PlayerState { x: 8.5, y: 31.6, z: 8.5, posture: Posture::Fallen, ..state(7, 0.0) };
+    for tick in 1..=30 {
+        players.apply_snapshot(tick, &[floating], None);
+        players.tick(1.0 / 60.0);
+    }
+    let lowest = drawn(&players, &chunks).iter().map(|p| p.y).fold(f32::MAX, f32::min);
+    assert!((lowest - 30.0).abs() < 0.15, "the dead figure is drawn from {lowest}, the body lies at 30");
+}
+
+/// **The box a body is aimed at by holds every corner of the figure drawn
+/// on it**, whoever is drawn there -- a body nobody here saw fall, and
+/// somebody lying dead over it -- and reaches out of the cell, because the
+/// figure does: a click at the head of what is on screen is a click at the
+/// body (`ChunkManager::body_figures`).
+#[test]
+fn the_box_a_body_is_aimed_at_holds_every_corner_of_the_figure_drawn_on_it() {
+    let mut chunks = a_body_on_stone();
+    let mut players = RemotePlayers::default();
+    let lying_there = PlayerState { x: 8.5, y: 30.0, z: 8.5, posture: Posture::Fallen, ..state(7, 1.0) };
+    for (who, dead) in [("a body nobody saw fall", None), ("somebody lying dead over it", Some(lying_there))] {
+        if let Some(dead) = dead {
+            for tick in 1..=30 {
+                players.apply_snapshot(tick, &[dead], None);
+                players.tick(1.0 / 60.0);
+            }
+        }
+        chunks.set_body_figures(body_figures(&players, &chunks));
+        let figures: Vec<_> = chunks.body_figures().collect();
+        assert_eq!(figures.len(), 1, "{who}: one body, {} boxes", figures.len());
+        let (cell, (min, max)) = figures[0];
+        assert_eq!(cell, (8, 30, 8));
+        let corner = Vec3::new(8.0, 30.0, 8.0);
+        for p in drawn(&players, &chunks) {
+            let p = p - corner;
+            assert!(
+                (0..3).all(|axis| p[axis] >= min[axis] - 1e-3 && p[axis] <= max[axis] + 1e-3),
+                "{who}: a corner of the figure at {p} is outside the box it is aimed at by, {min:?}..{max:?}"
+            );
+        }
+        let reach = (max[0] - min[0]).max(max[2] - min[2]);
+        assert!(reach > 1.2, "{who}: the figure is {reach} long, which no player lying down is");
+    }
+}
+
 /// **The local player's hand hears about the mouthful the server let
 /// them take**, once, and not about one made before the session began.
 #[test]

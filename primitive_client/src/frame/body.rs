@@ -101,10 +101,8 @@ pub fn step(
         // not stop for a menu on an authoritative server
         // -- but the player stops steering.
         // A dead player steers no more than a paused one
-        // does. Gravity still applies to both -- the
-        // server is authoritative about where bodies
-        // are, and a corpse hovering where it died would
-        // rubber-band the moment it respawned.
+        // does -- and is not stepped at all, below: the
+        // body stays on the corpse it left.
         // ...and a sleeping player steers least of
         // all. The server has stopped reading their
         // transforms entirely (see
@@ -469,7 +467,26 @@ pub fn step(
         // ...and a rider's is carried by the horse: it was put
         // on the saddle above, and a collider stepped under it
         // would drop it through the horse's back.
-        while left > 0.0 && !on_horse && !matches!(resting, logic::posture::Resting::Lying { .. }) {
+        //
+        // ...and **a dead player's is not simulated either**. It was:
+        // "gravity still applies", so a body nobody steered was still
+        // a body the river carried, the water floated, a blow's last
+        // push slid along the grass -- while the corpse the death left
+        // (`corpse_cell` on the server) lay where it fell. The figure
+        // everybody watched drifted off its own box, out of its column,
+        // and was a second body beside the one that could be opened
+        // ("он имеет физику и коллизии сломаны"). The server holds the
+        // dead where they died (`UpdateTransform` is dropped for them)
+        // and the respawn puts them wherever it puts them, so nothing
+        // waits on this body moving.
+        if death.is_open() {
+            player.velocity = Vec3::ZERO;
+        }
+        while left > 0.0
+            && !on_horse
+            && !death.is_open()
+            && !matches!(resting, logic::posture::Resting::Lying { .. })
+        {
             let step = left.min(PHYSICS_STEP);
             player.update(
                 chunks,

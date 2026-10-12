@@ -3334,6 +3334,9 @@ fn run(
                     // ...and how the dead lie, while they are there to be
                     // seen: see `RemotePlayers::keep_the_dead`.
                     remote_players.keep_the_dead(&chunks);
+                    // ...and where their figures are drawn, which is what
+                    // a click at one aims at (`ChunkManager::body_figures`).
+                    chunks.set_body_figures(net::remote_players::body_figures(&remote_players, &chunks));
                     // ...and then, if the environment asked for them, a
                     // rank of posed ones in front of the camera. After
                     // `tick` rather than before it: that is what drops
@@ -5623,6 +5626,21 @@ fn aimed_block_for(
     camera: &Camera,
     include_liquid: bool,
 ) -> Option<((i32, i32, i32), BlockId)> {
+    // **A body is aimed at by its figure**, before the cells the ray walks
+    // (`body_in_the_way`): the figure is twice the length of its cell and
+    // lies out of it, and a click at what was on screen has to be a click
+    // at the body. Anything solid nearer than the figure still wins -- a
+    // body behind a wall is behind the wall -- and water does not: a body
+    // on the bed of a pool is opened from its bank, where a click at the
+    // water in front of it used to be a drink.
+    if let Some((distance, cell)) = body_in_the_way(chunks, camera.position, camera.forward(), INTERACT_RANGE) {
+        let nearer = physics::raycast_block_for(chunks, camera.position, camera.forward(), distance, false);
+        if nearer.is_none_or(|(at, _)| at == cell) {
+            if let Some(block) = chunks.block_at(cell.0, cell.1, cell.2) {
+                return Some((cell, block));
+            }
+        }
+    }
     let (hit, _) = physics::raycast_block_for(
         chunks,
         camera.position,
@@ -5632,6 +5650,35 @@ fn aimed_block_for(
     )?;
     let block = chunks.block_at(hit.0, hit.1, hit.2)?;
     Some((hit, block))
+}
+
+/// The nearest dead player's figure on this ray and how far along it, as
+/// the cell of the body it is (`ChunkManager::body_figures`).
+///
+/// "мёртвого игрока нельзя открыть": the box a body is walked into and
+/// aimed at by is its cell's, half a block high and one across, and the
+/// figure drawn on it is a player lying at full length, hip where the feet
+/// were -- the head a block out of the cell to one side and the feet out of
+/// it to the other. A click at the head or the chest went past the box into
+/// the grass beside it and did nothing, and since everybody aims at the
+/// middle of what they see, that was most clicks.
+///
+/// Rejected: **a bigger box for the cell** (`geometry::block_box_for_aim`).
+/// The box is the server's and every client's, and the figure is not: which
+/// way a body lies is remembered by whoever watched it fall (`laid`), and the
+/// player whose body it is draws it otherwise. A box two blocks across in
+/// every direction would also take every click at the grass round a body.
+/// Rejected too: **the figure squeezed into its cell** -- a player is not a
+/// block long, and a body folded to fit is not the body that fell.
+fn body_in_the_way(chunks: &ChunkManager, eye: glam::DVec3, dir: Vec3, reach: f32) -> Option<(f32, (i32, i32, i32))> {
+    chunks
+        .body_figures()
+        .filter_map(|(cell, (min, max))| {
+            let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
+            let from = (eye - corner).as_vec3();
+            primitive_shared::geometry::ray_hits_box(from.into(), dir.into(), min, max, reach).map(|distance| (distance, cell))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// Asks the server to remove a block the player has finished mining.

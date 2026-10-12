@@ -1081,53 +1081,13 @@ pub fn build_actor_mesh_into(
     // keeps that figure for as long as this client remembers it (`laid`).
     // Only a body nobody here saw fall is the old one: on its side, turned by
     // the cell's hash so the cracks of `mining` still land on it.
-    let dead_over = |cell: (i32, i32, i32)| {
-        players.iter().any(|p| {
-            p.posture == Posture::Fallen
-                && chunks.and_then(|chunks| body_under(chunks, p.interpolated_pos)).is_some_and(|body| body.cell == cell)
-        })
-    };
     for body in chunks.into_iter().flat_map(|chunks| chunks.bodies()) {
-        if dead_over(body.cell) {
+        if dead_over(players, chunks, body.cell).is_some() {
             continue;
         }
-        let (x, y, z) = body.cell;
         let first = vertices.len();
-        let laid = players.laid.get(&body.cell);
-        // **On the real top of the ground under it** (`body_rest`), where its
-        // box is aimed at and walked into.
-        let rest = f64::from(y) - f64::from(chunks.map_or(0.0, |chunks| body_rest(chunks, body.cell)));
-        if let Some((feet, pose, rig)) = laid.and_then(|laid| laid.figure) {
-            // At the body's height and not the feet's: they agree on a lip a
-            // player died standing on, and not where the body was put a cell
-            // up or down from the feet (`corpse_cell`), which is where a
-            // figure and its box came apart.
-            let feet = glam::DVec3::new(feet.x, rest, feet.z);
-            let pose = Pose { outfit: Outfit { worn: body.worn, ..pose.outfit }, ..pose };
-            crate::logic::player_model::append_rigged(&pose, &rig, (feet - origin.as_dvec3()).as_vec3(), [1.0, 1.0, 1.0], vertices, indices);
-            let word = lit(feet + glam::DVec3::Y * 0.3);
-            for vertex in &mut vertices[first..] {
-                vertex.light = word | (vertex.light & SKIN_BITS);
-            }
-            continue;
-        }
-        let ground = Vec3::new(x as f32 + 0.5, rest as f32, z as f32 + 0.5);
-        // **In the skin of the player whose body it is**: remembered from
-        // when they lay in it, or the first skin for a body nobody here saw
-        // -- the cell itself carries none, and a skin saved with the corpse
-        // is a change to the world's file, for a body somebody walks past
-        // once. The player's own counts: their line is not among `players`,
-        // and their own body wore the first skin while they lay dead in it.
-        let skin = laid.map_or(0, |laid| laid.skin);
-        crate::logic::player_model::append_lying(
-            ground - origin,
-            crate::logic::animal_model::carcass_yaw(x, y, z),
-            &body.worn,
-            skin,
-            vertices,
-            indices,
-        );
-        let word = lit(glam::DVec3::new(f64::from(x) + 0.5, rest + 0.3, f64::from(z) + 0.5));
+        let at = append_body(players, chunks, &body, origin, vertices, indices);
+        let word = lit(at + glam::DVec3::Y * 0.3);
         for vertex in &mut vertices[first..] {
             vertex.light = word | (vertex.light & SKIN_BITS);
         }
@@ -1135,28 +1095,9 @@ pub fn build_actor_mesh_into(
     for player in players.iter() {
         let first = vertices.len();
         let fallen = player.posture == Posture::Fallen;
+        let feet = append_player(player, chunks, origin, vertices, indices);
         // A body on the ground is lit where it lies, not a metre over it.
-        let word = lit(player.drawn_pos() + glam::DVec3::Y * f64::from(if fallen { 0.3 } else { CHEST }));
-        let mut pose = player.pose();
-        if fallen {
-            // **Dead, and drawn once, as themselves.** The body their death
-            // left lies in their own column (`corpse_cell` on the server) and
-            // is not drawn above (`dead_over`); this figure is it, in the
-            // clothes the body has on.
-            if let Some(body) = chunks.and_then(|chunks| body_under(chunks, player.interpolated_pos)) {
-                pose.outfit.worn = body.worn;
-            }
-        }
-        crate::logic::player_model::append_rigged(
-            &pose,
-            &player.rig,
-            (player.drawn_pos() - origin.as_dvec3()).as_vec3(),
-            // White: the skin is drawn as it should look, and a tint is
-            // a multiplier.
-            [1.0, 1.0, 1.0],
-            vertices,
-            indices,
-        );
+        let word = lit(feet + glam::DVec3::Y * f64::from(if fallen { 0.3 } else { CHEST }));
         // Written after the figure is built rather than threaded through it:
         // the model is a table of boxes that knows nothing of the world, and
         // one light for a whole figure is what an animal gets too. The skin's
@@ -1165,6 +1106,154 @@ pub fn build_actor_mesh_into(
             vertex.light = word | (vertex.light & SKIN_BITS);
         }
     }
+}
+
+/// The dead player lying over the body in `cell`, if somebody is: their
+/// figure is that body, and the cell's own is not drawn.
+fn dead_over<'a>(
+    players: &'a RemotePlayers,
+    chunks: Option<&crate::logic::chunk_manager::ChunkManager>,
+    cell: (i32, i32, i32),
+) -> Option<&'a RemotePlayer> {
+    players.iter().find(|p| {
+        p.posture == Posture::Fallen
+            && chunks.and_then(|chunks| body_under(chunks, p.interpolated_pos)).is_some_and(|body| body.cell == cell)
+    })
+}
+
+/// A body nobody is lying dead over, appended in the skin and clothes of the
+/// player it was; answers the point under its middle.
+fn append_body(
+    players: &RemotePlayers,
+    chunks: Option<&crate::logic::chunk_manager::ChunkManager>,
+    body: &crate::logic::chunk_manager::Body,
+    origin: Vec3,
+    vertices: &mut Vec<ActorVertex>,
+    indices: &mut Vec<u32>,
+) -> glam::DVec3 {
+    let (x, y, z) = body.cell;
+    let laid = players.laid.get(&body.cell);
+    // **On the real top of the ground under it** (`body_rest`), where its
+    // box is aimed at and walked into.
+    let rest = f64::from(y) - f64::from(chunks.map_or(0.0, |chunks| body_rest(chunks, body.cell)));
+    if let Some((feet, pose, rig)) = laid.and_then(|laid| laid.figure) {
+        // At the body's height and not the feet's: they agree on a lip a
+        // player died standing on, and not where the body was put a cell
+        // up or down from the feet (`corpse_cell`), which is where a
+        // figure and its box came apart.
+        let feet = glam::DVec3::new(feet.x, rest, feet.z);
+        let pose = Pose { outfit: Outfit { worn: body.worn, ..pose.outfit }, ..pose };
+        crate::logic::player_model::append_rigged(&pose, &rig, (feet - origin.as_dvec3()).as_vec3(), [1.0, 1.0, 1.0], vertices, indices);
+        return feet;
+    }
+    let ground = Vec3::new(x as f32 + 0.5, rest as f32, z as f32 + 0.5);
+    // **In the skin of the player whose body it is**: remembered from
+    // when they lay in it, or the first skin for a body nobody here saw
+    // -- the cell itself carries none, and a skin saved with the corpse
+    // is a change to the world's file, for a body somebody walks past
+    // once. The player's own counts: their line is not among `players`,
+    // and their own body wore the first skin while they lay dead in it.
+    let skin = laid.map_or(0, |laid| laid.skin);
+    crate::logic::player_model::append_lying(
+        ground - origin,
+        crate::logic::animal_model::carcass_yaw(x, y, z),
+        &body.worn,
+        skin,
+        vertices,
+        indices,
+    );
+    ground.as_dvec3()
+}
+
+/// Somebody, appended where they are drawn; answers their feet as drawn.
+fn append_player(
+    player: &RemotePlayer,
+    chunks: Option<&crate::logic::chunk_manager::ChunkManager>,
+    origin: Vec3,
+    vertices: &mut Vec<ActorVertex>,
+    indices: &mut Vec<u32>,
+) -> glam::DVec3 {
+    let mut pose = player.pose();
+    let mut feet = player.drawn_pos();
+    if player.posture == Posture::Fallen {
+        // **Dead, and drawn once, as themselves.** The body their death
+        // left lies in their own column (`corpse_cell` on the server) and
+        // is not drawn by itself (`dead_over`); this figure is it, in the
+        // clothes the body has on...
+        if let Some(body) = chunks.and_then(|chunks| body_under(chunks, player.interpolated_pos)) {
+            pose.outfit.worn = body.worn;
+            // ...and **lying on it**, at its rest and not at the feet. The
+            // body goes a cell up or down from the feet to find a floor
+            // (`corpse_cell`): a player who drowned with their feet in the
+            // water over the bed lay floating a block over the body that was
+            // aimed at, and one who died in the air over a step hung over it.
+            // The cell's own figure lies at the rest already (`append_body`);
+            // this is the same answer for the minutes before they get up.
+            feet.y = f64::from(body.cell.1) - f64::from(chunks.map_or(0.0, |chunks| body_rest(chunks, body.cell)));
+        }
+    }
+    crate::logic::player_model::append_rigged(
+        &pose,
+        &player.rig,
+        (feet - origin.as_dvec3()).as_vec3(),
+        // White: the skin is drawn as it should look, and a tint is
+        // a multiplier.
+        [1.0, 1.0, 1.0],
+        vertices,
+        indices,
+    );
+    feet
+}
+
+/// **The box each body's figure is drawn in**, by the body's cell and
+/// measured from that cell's corner: the figures `build_actor_mesh_into`
+/// draws, built by the same functions and measured, so what is aimed at
+/// (`ChunkManager::body_figures`) is what is on screen and cannot drift from
+/// it when the drawing changes.
+///
+/// From the cell and not from the world's origin because these are `f32`:
+/// on a planet drawn one to one a body twenty million blocks out has a world
+/// position that is two blocks between neighbouring floats, and a box that
+/// coarse is not where anybody is lying.
+///
+/// Rejected: a box written down beside the figure -- two blocks long, half
+/// a block wide, turned by the yaw. It would be right for the figure of the
+/// day it was written, and the figure has been redrawn three times (on its
+/// side at a hashed turn, the crawl gone still, the hip where the feet
+/// were), each time moving where its head is; the next would have left the
+/// box behind without a test noticing. Measuring costs a figure's boxes a
+/// body a frame, and there are seldom more than one or two bodies loaded.
+pub fn body_figures(
+    players: &RemotePlayers,
+    chunks: &crate::logic::chunk_manager::ChunkManager,
+) -> crate::logic::chunk_manager::BodyFigures {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let mut figures = HashMap::new();
+    for body in chunks.bodies() {
+        vertices.clear();
+        indices.clear();
+        let corner = Vec3::new(body.cell.0 as f32, body.cell.1 as f32, body.cell.2 as f32);
+        match dead_over(players, Some(chunks), body.cell) {
+            Some(player) => {
+                append_player(player, Some(chunks), corner, &mut vertices, &mut indices);
+            }
+            None => {
+                append_body(players, Some(chunks), &body, corner, &mut vertices, &mut indices);
+            }
+        }
+        if vertices.is_empty() {
+            continue;
+        }
+        let bounds = vertices.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(mut min, mut max), v: &ActorVertex| {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(v.position[axis]);
+                max[axis] = max[axis].max(v.position[axis]);
+            }
+            (min, max)
+        });
+        figures.insert(body.cell, bounds);
+    }
+    figures
 }
 
 /// What everybody nearby is carrying, appended to the meshes the world

@@ -85,6 +85,20 @@ pub struct ChunkManager {
     /// and the message is not, so the clothes can be here a frame before the
     /// chunk they lie in.
     body_worn: HashMap<(i32, i32, i32), [BlockId; primitive_shared::equipment::SLOTS]>,
+    /// **Where each body's figure is drawn**, as a box round its vertices
+    /// measured from the cell's corner, by cell -- what the right click and the swing aim at
+    /// (`aimed_block_for`), set once a frame from the actor mesh's own
+    /// arithmetic (`remote_players::body_figures`).
+    ///
+    /// A body is a figure two blocks long lying across a box one block
+    /// wide: the box is the cell's, and the figure's hip lies where the
+    /// player's feet were. Aimed at by the box alone, a click at the head or
+    /// the chest of what was on screen went past it into the grass, and the
+    /// body "could not be opened" ("мёртвого игрока нельзя открыть"). Kept
+    /// here rather than handed to every aim as a second argument because
+    /// the aim already reads the world from here, and a body's figure is
+    /// as much a part of what is in front of the player as its cell is.
+    body_figures: BodyFigures,
     /// What is in each pit kiln, as the server last said
     /// (`ServerMessage::PitPottery`): `body_worn`'s arrangement, for its
     /// reason -- the message and the chunk arrive in either order. Read by
@@ -140,6 +154,13 @@ pub struct Body {
     pub worn: [BlockId; primitive_shared::equipment::SLOTS],
 }
 
+/// The box a body's figure is drawn in, measured from its cell's corner:
+/// the least and the greatest corner. See `ChunkManager::body_figures`.
+pub type FigureBox = ([f32; 3], [f32; 3]);
+
+/// Every body's [`FigureBox`], by the body's cell.
+pub type BodyFigures = HashMap<(i32, i32, i32), FigureBox>;
+
 /// A column of cells at one (x, z), already resolved to its chunk.
 ///
 /// Borrowed rather than copied: it is a pointer and two indices, and it
@@ -191,6 +212,7 @@ impl ChunkManager {
             retries_sent: 0,
             bodies: std::collections::BTreeSet::new(),
             body_worn: HashMap::new(),
+            body_figures: HashMap::new(),
             pit_pottery: HashMap::new(),
             set_down: HashMap::new(),
             lids: HashMap::new(),
@@ -427,6 +449,17 @@ impl ChunkManager {
     /// be the same person lying down twice.
     pub fn body_in_column(&self, x: i32, z: i32, low: i32, high: i32) -> bool {
         self.bodies.range((x, low, z)..=(x, high, z)).any(|&(bx, _, bz)| bx == x && bz == z)
+    }
+
+    /// Where the figures of the bodies are drawn this frame. See
+    /// `body_figures`.
+    pub fn set_body_figures(&mut self, figures: BodyFigures) {
+        self.body_figures = figures;
+    }
+
+    /// Each body still in the world and the box its figure is drawn in.
+    pub fn body_figures(&self) -> impl Iterator<Item = ((i32, i32, i32), FigureBox)> + '_ {
+        self.body_figures.iter().filter(|(cell, _)| self.bodies.contains(cell)).map(|(&cell, &bounds)| (cell, bounds))
     }
 
     /// What the server says the body at this cell has on. See `body_worn`.

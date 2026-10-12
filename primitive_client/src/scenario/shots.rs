@@ -20,11 +20,34 @@ use crate::engine::texture::TextureManager;
 const SIZE: (u32, u32) = (960, 540);
 
 pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)]) {
-    let Some((device, queue)) = crate::engine::test_gpu() else {
+    let Some(png) = render(scenario, specks) else {
         println!("[scenario] no GPU adapter; no picture of {name}");
         return;
     };
-    static TEXTURES: OnceLock<TextureManager> = OnceLock::new();
+    let path = dir.join(format!("{name}.png"));
+    // The *file's* folder, not the one that was asked for: a name may
+    // carry a path of its own (`caves/wall-before`), and creating only
+    // the top folder left those two scenarios panicking on a write to a
+    // directory that was never made -- but only when shots were turned
+    // on, which is why it went unnoticed.
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(dir));
+    png.save(&path).expect("write png");
+    println!("[scenario] {}", path.display());
+}
+
+/// The camera a picture is taken with: the scenario's eye and look, at the
+/// picture's shape and the settings' field of view -- for a scenario that
+/// draws something of its own over the picture where the picture put it.
+pub(super) fn camera(scenario: &Scenario) -> crate::engine::camera::Camera {
+    let settings = settings();
+    let mut camera = crate::engine::camera::Camera::new(scenario.camera.position, SIZE.0 as f32 / SIZE.1 as f32);
+    camera.yaw = scenario.camera.yaw;
+    camera.pitch = scenario.camera.pitch;
+    camera.fov_y_radians = settings.fov_degrees.to_radians();
+    camera
+}
+
+fn settings() -> crate::settings::ClientSettings {
     // **A reporting player's fov and filtering, when asked**:
     // `PRIMITIVE_SCENARIO_FOV=95 PRIMITIVE_SCENARIO_ANISOTROPY=16`. A
     // picture at the default seventy degrees is a picture from a place no
@@ -37,6 +60,15 @@ pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam
     if let Some(anisotropy) = read("PRIMITIVE_SCENARIO_ANISOTROPY") {
         settings.anisotropy = anisotropy as _;
     }
+    settings
+}
+
+/// What `write` writes, without the file: `None` without a graphics card.
+pub(super) fn render(scenario: &Scenario, specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)]) -> Option<image::RgbaImage> {
+    let (device, queue) = crate::engine::test_gpu()?;
+    static TEXTURES: OnceLock<TextureManager> = OnceLock::new();
+    let read = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok());
+    let settings = settings();
     let textures = TEXTURES.get_or_init(|| {
         let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
         TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load")
@@ -127,10 +159,7 @@ pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam
     // a scenario about lamps has nothing to show at noon.
     let hour = read("PRIMITIVE_SCENARIO_HOUR").filter(|h| h.is_finite()).map_or(0.5, |h| h.rem_euclid(1.0));
     let sky = crate::engine::sky::Sky::new(hour, 900.0);
-    let mut camera = crate::engine::camera::Camera::new(scenario.camera.position, SIZE.0 as f32 / SIZE.1 as f32);
-    camera.yaw = scenario.camera.yaw;
-    camera.pitch = scenario.camera.pitch;
-    camera.fov_y_radians = settings.fov_degrees.to_radians();
+    let camera = camera(scenario);
     let mut png = crate::engine::renderer::offscreen_repro::draw_scene(
         device,
         queue,
@@ -149,13 +178,5 @@ pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam
     for pixel in png.pixels_mut() {
         pixel.0[3] = 255;
     }
-    let path = dir.join(format!("{name}.png"));
-    // The *file's* folder, not the one that was asked for: a name may
-    // carry a path of its own (`caves/wall-before`), and creating only
-    // the top folder left those two scenarios panicking on a write to a
-    // directory that was never made -- but only when shots were turned
-    // on, which is why it went unnoticed.
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(dir));
-    png.save(&path).expect("write png");
-    println!("[scenario] {}", path.display());
+    Some(png)
 }

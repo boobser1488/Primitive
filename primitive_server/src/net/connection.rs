@@ -1945,7 +1945,17 @@ async fn read_loop(
                             && (x - saddle.0).hypot(z - saddle.2) < crate::horses::STALE_SADDLE_REACH
                             && (y - saddle.1).abs() < crate::horses::STALE_SADDLE_HEIGHT
                     });
-                    state.sleeping_in.is_some() || state.rowing.is_some() || from_the_saddle
+                    // ...and nor is the dead, whose body is where they died:
+                    // the corpse is in that column (`corpse_cell`) and the
+                    // figure everybody sees is drawn over it from this
+                    // position. A client that went on stepping a dead body
+                    // -- every client did, "gravity still applies" -- walked
+                    // it off the corpse with the river and the last push of
+                    // the blow, and the friend who came for the things found
+                    // the figure a block or two from the box that opens.
+                    // The respawn puts them somewhere else and resets the
+                    // anti-cheat there, so nothing waits on this position.
+                    state.sleeping_in.is_some() || state.rowing.is_some() || from_the_saddle || state.vitals.is_dead()
                 };
                 if pinned {
                     continue;

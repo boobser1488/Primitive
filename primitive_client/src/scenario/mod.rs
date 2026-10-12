@@ -166,6 +166,10 @@ mod door_tests;
 // `slope_tests`.
 #[cfg(test)]
 mod slope_tests;
+// A dead player's body found where it is seen and opened from every side,
+// by a friend and by its own player. See `corpse_tests`.
+#[cfg(test)]
+mod corpse_tests;
 // Two players and what each sees of the other's body: a dig, a run, a bow.
 // See `player_anim_tests`.
 #[cfg(test)]
@@ -1103,6 +1107,7 @@ impl Scenario {
         self.remote.tick(FRAME);
         // ...and the dead remembered on their bodies, as the game's frame does.
         self.remote.keep_the_dead(&self.chunks);
+        self.chunks.set_body_figures(crate::net::remote_players::body_figures(&self.remote, &self.chunks));
         self.sim.tick_at(now, FRAME);
         // The view's own motion, for what the ground does to it: no stride
         // (a scenario's walk is not what is being looked at), the shaking.
