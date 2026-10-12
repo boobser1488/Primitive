@@ -1297,3 +1297,23 @@ fn the_first_person_arms_stay_under_the_eye_at_every_look() {
         }
     }
 }
+
+/// **A head turned toward a look faces that look**, standing and astride.
+/// The neck was handed the yaw's sign where the figure turns by its
+/// opposite, so every head that glanced aside glanced the other way: a
+/// rider looking at somebody beside the horse showed them the back of
+/// their head, and one drawing a bow off one side faced the other.
+#[test]
+fn a_head_turned_to_a_look_faces_that_look_and_not_the_other_way_round() {
+    use crate::logic::player_pose::{rig, Pose};
+    use primitive_shared::protocol::Posture;
+    for (posture, head_yaw) in [(Posture::Standing, 0.6f32), (Posture::Standing, -0.6), (Posture::Mounted, 1.9), (Posture::Mounted, -1.9)] {
+        let pose = Pose { posture, yaw: 0.3, head_yaw, ..Pose::default() };
+        let figure = Figure::new(&pose, &rig(&pose), Vec3::ZERO);
+        let face = figure.orientation(HEAD) * Vec3::NEG_Z;
+        let faces = face.z.atan2(face.x);
+        let wanted = 0.3 + head_yaw;
+        let off = crate::logic::player_pose::shortest_turn(wanted, faces);
+        assert!(off.abs() < 0.05, "{posture:?}, a head turned {head_yaw:.2} faces {:.2} off the look", off);
+    }
+}

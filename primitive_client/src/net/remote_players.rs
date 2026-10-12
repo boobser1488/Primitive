@@ -457,6 +457,9 @@ pub struct RemotePlayer {
     /// or a saddle moved them (`ride`, `mount`): the step is read between
     /// two samples, so a rider carried by a horse is never eased.
     sampled_y: f64,
+    /// **The horse under them as it was last drawn** (`mount`), handed to
+    /// the body's clocks on the next frame (`Drive::seat`); nothing off one.
+    seat: Option<crate::logic::player_pose::Seat>,
 }
 
 impl RemotePlayer {
@@ -484,6 +487,7 @@ impl RemotePlayer {
             laid_yaw: None,
             step: crate::logic::physics::StepEase::default(),
             sampled_y: target.y,
+            seat: None,
         }
     }
 
@@ -553,6 +557,7 @@ impl RemotePlayer {
             skin: self.skin,
             free_look: self.free_look,
             steer: None,
+            seat: self.seat.filter(|_| self.posture == primitive_shared::protocol::Posture::Mounted),
         };
         self.animator.step(dt, &drive);
         self.rig = self.animator.shown(dt);
@@ -717,21 +722,37 @@ impl RemotePlayers {
     /// feet, facing its way. After `tick`, overruling it for riders: the
     /// server already put the rider on the horse, so only which horse is
     /// left to find -- the nearest with somebody on it, within `MOUNT_REACH`.
-    pub fn mount(&mut self, horses: &[(glam::DVec3, f32)]) {
+    ///
+    /// **The hips on the horse's way, the look the rider's own.** This put
+    /// the horse's yaw over the rider's look, a frame after the body had
+    /// already been turned toward that look -- so the figure sat the horse
+    /// sideways or backwards with its legs through it whenever its rider
+    /// glanced round, and its head never turned at all. The seat goes to
+    /// the body's clocks instead (`Animator::sit`, `Drive::seat`), and the
+    /// look stays where they look.
+    ///
+    /// **...and up and down with the horse's back** (`Saddled::heave`): put
+    /// on the horse's feet alone, a rider stayed level while the back under
+    /// them came up and went down at a trot and a gallop, sinking into the
+    /// saddle by a twelfth of a block twice a stride.
+    pub fn mount(&mut self, horses: &[crate::logic::entities::Saddled]) {
         let lift = glam::DVec3::Y * f64::from(primitive_shared::horse::RIDER_LIFT);
         for player in self.players.values_mut() {
             if player.posture != primitive_shared::protocol::Posture::Mounted {
+                player.seat = None;
                 continue;
             }
             let under = player.target_pos - lift;
             let nearest = horses
                 .iter()
-                .map(|&(feet, yaw)| (feet.distance(under), feet, yaw))
-                .filter(|&(apart, _, _)| apart < MOUNT_REACH)
+                .map(|horse| (horse.feet.distance(under), horse))
+                .filter(|&(apart, _)| apart < MOUNT_REACH)
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, feet, yaw)) = nearest {
-                player.interpolated_pos = feet + lift;
-                player.yaw = yaw;
+            if let Some((_, horse)) = nearest {
+                player.interpolated_pos = horse.feet + lift + glam::DVec3::Y * f64::from(horse.heave);
+                let seat = crate::logic::player_pose::Seat { yaw: horse.yaw, stride: horse.stride };
+                player.seat = Some(seat);
+                player.animator.sit(seat);
             }
         }
     }

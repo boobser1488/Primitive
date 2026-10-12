@@ -1216,8 +1216,7 @@ impl Scenario {
             }
             let yaw_before = horseback.body.yaw;
             horseback.predict(reins, &|x, y, z| self.chunks.block_at(x, y, z), FRAME);
-            self.camera.yaw += (horseback.body.yaw - yaw_before + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-                - std::f32::consts::PI;
+            horseback.carry_look(yaw_before, &mut self.camera.yaw);
             if let Some(message) = horseback.rein_message(self.now()) {
                 self.net.send(message);
             }

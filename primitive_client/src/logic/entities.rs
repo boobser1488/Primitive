@@ -627,6 +627,19 @@ impl Entity {
     }
 }
 
+/// A horse with somebody on it, as it is drawn this frame
+/// (`Entities::ridden_horses`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Saddled {
+    pub feet: DVec3,
+    pub yaw: f32,
+    /// How far its back is lifted by its stride, in blocks.
+    pub heave: f32,
+    /// Where its legs are in their stride, in whole strides: nothing for
+    /// the horse this client rides, drawn steady.
+    pub stride: Option<f32>,
+}
+
 #[derive(Default)]
 pub struct Entities {
     entities: HashMap<EntityId, Entity>,
@@ -1080,14 +1093,15 @@ impl Entities {
         }
     }
 
-    /// Every horse with somebody on it, as it is drawn this frame: its feet
-    /// and its yaw. What `RemotePlayers::mount` sits the riders on.
+    /// Every horse with somebody on it, as it is drawn this frame: its feet,
+    /// its yaw, and its back's heave and stride (`animal_model::saddle_heave`).
+    /// What `RemotePlayers::mount` sits the riders on.
     ///
     /// **Drawn, not latest**, for the raft's reason (`rafts`): a rider put on
     /// the horse's newest snapshot sits a tick ahead of the horse under them,
     /// and at a gallop a tick is half a block of saddle. The one this client
     /// rides is where its prediction is, as the horse itself is drawn.
-    pub fn ridden_horses(&self, now: Instant) -> Vec<(DVec3, f32)> {
+    pub fn ridden_horses(&self, now: Instant) -> Vec<Saddled> {
         self.entities
             .iter()
             .filter_map(|(id, entity)| {
@@ -1098,11 +1112,13 @@ impl Entities {
                     return None;
                 }
                 if let Some((_, feet, yaw)) = self.ridden.filter(|(ridden, _, _)| ridden == id) {
-                    return Some((feet, yaw));
+                    // Held steady under this client's own eye: no heave.
+                    return Some(Saddled { feet, yaw, heave: 0.0, stride: None });
                 }
                 let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
                 let feet = entity.drawn(now) - DVec3::Y * f64::from(species.height() * size * 0.5);
-                Some((feet, entity.facing))
+                let (heave, stride) = crate::logic::animal_model::saddle_heave(&entity.motion(now));
+                Some(Saddled { feet, yaw: entity.facing, heave, stride })
             })
             .collect()
     }

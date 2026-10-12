@@ -14,6 +14,19 @@
 //! of consecutive gallop frames is drawn as well, and the horse's head
 //! measured on the screen from each to the next: how far the horse moves
 //! under an eye that is riding it.
+//!
+//! **...and as the roadside sees it**: `riding_seen_from_the_saddle_and_the_roadside`
+//! ("проблема с лошадью. крутить головой можно на 360, анимации странные").
+//! From the saddle, the look turned off the horse's way by what the mouse
+//! asks and held as the frame holds it (`Horseback::carry_look`), at a stand
+//! and a gallop, with a blow and a drawn bow; from five blocks off the
+//! horse's flank, somebody else riding it -- the horse sent as the server
+//! sends it, the rider's line beside it with a look of their own, and both
+//! put through what the frame puts them through (`RemotePlayers::mount`) --
+//! standing, at each gait, round a bend, pulling up, looking about, striking
+//! and shooting. The water is not here: this rig draws no water pass, so a
+//! ford is a ditch; `scenario::horse_tests` photographs it through the game's
+//! own renderer.
 
 use super::first_person_body_repro::{dressed, me};
 use super::*;
@@ -37,6 +50,27 @@ struct Ride {
     pitch: f32,
     /// Seconds ridden before the picture.
     seconds: f32,
+    /// How far round from the horse's way the rider turns to look, in
+    /// radians, positive toward +z off a horse facing +x -- what the mouse asked for, before anything
+    /// holds it (`Horseback::carry_look`).
+    look: f32,
+    /// What the hands are doing.
+    act: Act,
+}
+
+/// What the rider's hands are doing in a shot.
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Rest,
+    /// A blow with the axe, this far through.
+    Strike(f32),
+    /// A bow at full draw.
+    Draw,
+}
+
+/// A ride with nothing more to it than its reins and its look.
+fn plain(name: &'static str, speed: f32, reins: Reins, pitch: f32, seconds: f32) -> Ride {
+    Ride { name, speed, reins, pitch, seconds, look: 0.0, act: Act::Rest }
 }
 
 /// Everything one frame of the ride leaves for the renderer.
@@ -53,11 +87,13 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
     let layers = textures.face_layers();
     // Down the open lane south of the furniture (`features`), the bend
     // coming round short of the wall.
-    let feet = DVec3::new(-14.5, f64::from(GROUND), -4.5);
+    let feet = LANE;
     let mut horseback = Horseback::new(HORSE, feet, 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
     horseback.body.vx = r.speed;
-    let outfit = dressed(BLOCK_STONE_AXE);
+    let outfit = dressed(if r.act == Act::Draw { primitive_shared::arms::BLOCK_BOW } else { BLOCK_STONE_AXE });
     let mut body = OwnBody::new();
+    // The camera, as the frame carries it: turned with the horse, then held.
+    let mut camera_yaw = r.look;
     let mut entities = Entities::default();
     entities.set_tick_rate(20.0);
     let start = std::time::Instant::now();
@@ -68,7 +104,9 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
     for frame in 0..frames {
         let now = start + std::time::Duration::from_secs_f32(frame as f32 / FPS);
         let dt = 1.0 / FPS;
+        let yaw_before = horseback.body.yaw;
         horseback.predict(r.reins, &|x, y, z| world.chunks.block_at(x, y, z), dt);
+        horseback.carry_look(yaw_before, &mut camera_yaw);
         // The server's horse, every third frame, two ticks behind.
         if frame % 3 == 0 {
             history.push(horseback.body);
@@ -98,7 +136,7 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
         entities.set_ridden(Some((HORSE, horseback.drawn_feet(), horseback.body.yaw)));
         let rider = horseback.rider_feet() - lag;
         let eye = Resting::Astride.eye(rider);
-        let look_yaw = horseback.body.yaw;
+        let look_yaw = camera_yaw;
         let own = me(Posture::Mounted, outfit, rider.as_vec3(), look_yaw, false);
         body.step(
             dt,
@@ -143,7 +181,17 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
         body.build_held_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
         // One pair of arms, as `frame::scene` draws it (`OwnBody::screen_hands`).
         let screen = body.screen_hands();
-        let hand = crate::logic::hand::Hand::new();
+        let mut hand = crate::logic::hand::Hand::new();
+        match r.act {
+            Act::Rest => {}
+            Act::Strike(phase) => hand.freeze(phase),
+            Act::Draw => {
+                hand.nock(Some(primitive_shared::arms::BLOCK_FLINT_ARROW));
+                for _ in 0..30 {
+                    hand.set_arms(Some(1.0), None, 1.0 / FPS);
+                }
+            }
+        }
         hand.set_body_holds(true);
         hand.build_into(
             !body.figure_arms(),
@@ -196,13 +244,13 @@ fn riding_from_the_saddle() {
     let gallop = Horseback::reins_from_keys(1.0, 0.0, true, false, false);
     let gallop_round = Horseback::reins_from_keys(1.0, 1.0, true, false, false);
     let rides = [
-        Ride { name: "standing-level", speed: 0.0, reins: slack, pitch: -0.1, seconds: 1.0 },
-        Ride { name: "standing-down-45", speed: 0.0, reins: slack, pitch: -45f32.to_radians(), seconds: 1.0 },
-        Ride { name: "standing-down-80", speed: 0.0, reins: slack, pitch: -80f32.to_radians(), seconds: 1.0 },
-        Ride { name: "walking-level", speed: horse::WALK, reins: walk, pitch: -0.1, seconds: 1.2 },
-        Ride { name: "galloping-level", speed: horse::GALLOP, reins: gallop, pitch: -0.1, seconds: 1.2 },
-        Ride { name: "galloping-turning", speed: horse::GALLOP, reins: gallop_round, pitch: -0.1, seconds: 1.2 },
-        Ride { name: "galloping-down-60", speed: horse::GALLOP, reins: gallop, pitch: -60f32.to_radians(), seconds: 1.2 },
+        plain("standing-level", 0.0, slack, -0.1, 1.0),
+        plain("standing-down-45", 0.0, slack, -45f32.to_radians(), 1.0),
+        plain("standing-down-80", 0.0, slack, -80f32.to_radians(), 1.0),
+        plain("walking-level", horse::WALK, walk, -0.1, 1.2),
+        plain("galloping-level", horse::GALLOP, gallop, -0.1, 1.2),
+        plain("galloping-turning", horse::GALLOP, gallop_round, -0.1, 1.2),
+        plain("galloping-down-60", horse::GALLOP, gallop, -60f32.to_radians(), 1.2),
     ];
     let mut taken = Vec::new();
     for r in &rides {
@@ -222,7 +270,7 @@ fn riding_from_the_saddle() {
     // Consecutive frames of a gallop and of a gallop round a bend: where the
     // horse's head is on the screen from one to the next.
     for (name, reins) in [("gallop", gallop), ("bend", gallop_round)] {
-        let r = Ride { name, speed: horse::GALLOP, reins, pitch: -0.1, seconds: 1.4 };
+        let r = plain(name, horse::GALLOP, reins, -0.1, 1.4);
         let frames = ride(&rig, &world, &textures, &r, 60);
         let heads: Vec<Vec2> = frames.iter().filter_map(|f| f.head).collect();
         let steps: Vec<f32> = heads.windows(2).map(|w| (w[1] - w[0]).length()).collect();
@@ -243,5 +291,195 @@ fn riding_from_the_saddle() {
         }
         let all: Vec<&image::RgbaImage> = strip.iter().collect();
         sheet(&all).save(format!("{out}/{name}-frames.png")).expect("write strip");
+    }
+}
+
+/// One frame of somebody else's ride, from the roadside.
+struct Watched {
+    geometry: Geometry,
+    eye: Vec3,
+    at: Vec3,
+}
+
+/// **Somebody else on a horse, as this client draws them**: the horse
+/// stepped by `horse::step` and sent as the server sends it, twenty times a
+/// second, the rider's line sent beside it on the saddle with their own look
+/// (`r.look` off the horse's way) -- and both put through what the frame
+/// puts them through (`RemotePlayers::tick`, `Entities::tick_at`,
+/// `RemotePlayers::mount`), seen from `side` blocks off the horse's right.
+fn watched(world: &World, textures: &TextureManager, r: &Ride, keep: usize, side: f32) -> Vec<Watched> {
+    let layers = textures.face_layers();
+    let mut horseback = Horseback::new(HORSE, LANE, 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+    horseback.body.vx = r.speed;
+    let outfit = dressed(if r.act == Act::Draw { primitive_shared::arms::BLOCK_BOW } else { BLOCK_STONE_AXE });
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    let mut players = crate::net::remote_players::RemotePlayers::default();
+    players.set_tick_rate(20.0);
+    let start = std::time::Instant::now();
+    let frames = (r.seconds * FPS) as usize;
+    let mut rider = me(Posture::Mounted, outfit, Vec3::ZERO, 0.0, false);
+    rider.id = 2;
+    if r.act == Act::Draw {
+        rider.arms = primitive_shared::protocol::Arms { guard: false, shield_index: 0, draw: 1.0 }.to_wire();
+    }
+    let strike_at = frames.saturating_sub((0.2 * FPS) as usize);
+    let mut tick = 0u64;
+    let mut out = Vec::new();
+    for frame in 0..frames {
+        let now = start + std::time::Duration::from_secs_f32(frame as f32 / FPS);
+        let dt = 1.0 / FPS;
+        horseback.predict(r.reins, &|x, y, z| world.chunks.block_at(x, y, z), dt);
+        if matches!(r.act, Act::Strike(_)) && frame / 3 == strike_at / 3 && frame % 3 == 0 {
+            rider.gesture.made(primitive_shared::protocol::Action::Strike);
+        }
+        if frame % 3 == 0 {
+            let seen = horseback.body;
+            tick += 1;
+            let state = EntityState {
+                id: HORSE,
+                x: seen.x,
+                y: seen.y + f64::from(Species::Horse.height() * 0.5),
+                z: seen.z,
+                kind: EntityKind::Animal {
+                    species: Species::Horse,
+                    yaw: seen.yaw,
+                    hurt: 0.0,
+                    attitude: primitive_shared::protocol::Attitude::Easy,
+                    growth: u8::MAX,
+                    tack: horse::TACK_SADDLE | horse::TACK_RIDDEN,
+                    glance: 0,
+                },
+            };
+            entities.apply_snapshot_at(tick, std::slice::from_ref(&state), now);
+            let saddle = seen.saddle();
+            rider.x = saddle[0];
+            rider.y = saddle[1];
+            rider.z = saddle[2];
+            rider.yaw = seen.yaw + r.look;
+            rider.pitch = r.pitch;
+            players.apply_snapshot(tick, std::slice::from_ref(&rider), None);
+        }
+        players.tick(dt);
+        entities.tick_at(now, dt);
+        let horses = entities.ridden_horses(now);
+        players.mount(&horses);
+        if frame + keep < frames {
+            continue;
+        }
+        let Some(&crate::logic::entities::Saddled { feet, yaw, .. }) = horses.first() else {
+            continue;
+        };
+        let mut g = Geometry::default();
+        entities.build_meshes_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        crate::net::remote_players::build_actor_mesh_into(&players, None, ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        crate::net::remote_players::build_actor_mesh_into(&players, None, ORIGIN, &world.light, &mut g.figures.0, &mut g.figures.1);
+        crate::net::remote_players::build_held_items_into(&players, ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        let feet = feet.as_vec3();
+        let right = Vec3::new(-yaw.sin(), 0.0, yaw.cos());
+        let at = feet + Vec3::Y * 1.3;
+        out.push(Watched { geometry: g, eye: at + right * side + Vec3::Y * 0.3, at });
+    }
+    out
+}
+
+/// Where every ride starts: the open lane south of the furniture, the horse
+/// facing +x.
+const LANE: DVec3 = DVec3::new(-14.5, GROUND as f64, -4.5);
+
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a ride from the saddle and from the roadside to GPU_REPRO_DIR"]
+fn riding_seen_from_the_saddle_and_the_roadside() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (640, 360), 4);
+    rig.fov.set(90.0);
+    let slack = Reins::SLACK;
+    let walk = Horseback::reins_from_keys(1.0, 0.0, false, true, false);
+    let trot = Horseback::reins_from_keys(1.0, 0.0, false, false, false);
+    let gallop = Horseback::reins_from_keys(1.0, 0.0, true, false, false);
+    let round = Horseback::reins_from_keys(1.0, 1.0, true, false, false);
+    let deg = |d: f32| d.to_radians();
+    let with = |r: Ride, look: f32, act: Act| Ride { look, act, ..r };
+
+    // From the saddle.
+    let saddle = [
+        plain("fp-stand-ahead", 0.0, slack, -0.1, 1.0),
+        with(plain("fp-stand-left-90", 0.0, slack, -0.1, 1.0), deg(90.0), Act::Rest),
+        with(plain("fp-stand-left-150", 0.0, slack, -0.1, 1.0), deg(150.0), Act::Rest),
+        with(plain("fp-stand-back-180", 0.0, slack, -0.1, 1.0), deg(180.0), Act::Rest),
+        with(plain("fp-stand-right-150", 0.0, slack, -0.1, 1.0), deg(-150.0), Act::Rest),
+        plain("fp-stand-down-80", 0.0, slack, deg(-80.0), 1.0),
+        with(plain("fp-gallop-left-150", horse::GALLOP, gallop, -0.1, 1.2), deg(150.0), Act::Rest),
+        with(plain("fp-gallop-strike", horse::GALLOP, gallop, -0.1, 1.2), 0.0, Act::Strike(0.25)),
+        with(plain("fp-gallop-bow", horse::GALLOP, gallop, -0.1, 1.2), 0.0, Act::Draw),
+        with(plain("fp-bow-left-90", 0.0, slack, -0.1, 1.0), deg(90.0), Act::Draw),
+    ];
+    let mut taken = Vec::new();
+    for r in &saddle {
+        let frames = ride(&rig, &world, &textures, r, 1);
+        let f = &frames[0];
+        let models = models(device, &f.geometry);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (f.eye, f.eye + f.look), 0.5);
+        let picture = rig.read();
+        picture.save(format!("{out}/{}.png", r.name)).expect("write png");
+        println!("{}/{}.png", out, r.name);
+        taken.push(picture);
+    }
+    let all: Vec<&image::RgbaImage> = taken.iter().collect();
+    sheet(&all).save(format!("{out}/saddle.png")).expect("write sheet");
+
+    // From the roadside, through a narrower lens so the rider fills it.
+    rig.fov.set(40.0);
+    let roadside = [
+        plain("side-stand", 0.0, slack, 0.0, 1.0),
+        plain("side-walk", horse::WALK, walk, 0.0, 1.2),
+        plain("side-trot", horse::TROT, trot, 0.0, 1.2),
+        plain("side-gallop", horse::GALLOP, gallop, 0.0, 1.2),
+        plain("side-gallop-turning", horse::GALLOP, round, 0.0, 0.8),
+        plain("side-pulling-up", horse::GALLOP, slack, 0.0, 0.5),
+        with(plain("side-look-left-90", 0.0, slack, 0.0, 1.0), deg(90.0), Act::Rest),
+        with(plain("side-look-right-150", 0.0, slack, 0.0, 1.0), deg(-150.0), Act::Rest),
+        with(plain("side-look-back-180", 0.0, slack, 0.0, 1.0), deg(180.0), Act::Rest),
+        with(plain("side-gallop-strike", horse::GALLOP, gallop, 0.0, 1.2), 0.0, Act::Strike(0.0)),
+        with(plain("side-gallop-bow", horse::GALLOP, gallop, 0.0, 1.2), 0.0, Act::Draw),
+        with(plain("side-bow-right-90", 0.0, slack, 0.0, 1.0), deg(-90.0), Act::Draw),
+    ];
+    let mut taken = Vec::new();
+    for r in &roadside {
+        let frames = watched(&world, &textures, r, 1, 4.5);
+        let Some(f) = frames.first() else {
+            println!("{}: no horse drawn", r.name);
+            continue;
+        };
+        let models = models(device, &f.geometry);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (f.eye, f.at), 0.5);
+        let picture = rig.read();
+        picture.save(format!("{out}/{}.png", r.name)).expect("write png");
+        println!("{}/{}.png", out, r.name);
+        taken.push(picture);
+    }
+    let all: Vec<&image::RgbaImage> = taken.iter().collect();
+    sheet(&all).save(format!("{out}/roadside.png")).expect("write sheet");
+
+    // A gallop and a trot from the roadside, a frame in three for a stride:
+    // whether the rider goes up and down with the horse under them.
+    for (name, reins, speed) in [("gallop", gallop, horse::GALLOP), ("trot", trot, horse::TROT)] {
+        let r = plain(name, speed, reins, 0.0, 1.4);
+        let frames = watched(&world, &textures, &r, 24, 3.2);
+        let mut strip = Vec::new();
+        for f in frames.iter().step_by(3) {
+            let models = models(device, &f.geometry);
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (f.eye, f.at), 0.5);
+            strip.push(rig.read());
+        }
+        let all: Vec<&image::RgbaImage> = strip.iter().collect();
+        sheet(&all).save(format!("{out}/side-{name}-stride.png")).expect("write strip");
     }
 }
