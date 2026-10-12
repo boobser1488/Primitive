@@ -984,6 +984,15 @@ fn arm_turn(along: Vec3, aim: Vec3) -> Quat {
 /// the frame (`the_arms_come_into_the_frame_whole_from_off_its_edges`).
 pub(crate) const EYE_ARM_THIN: f32 = 0.82;
 
+/// **How far the eye's arm runs on past its shoulder**, in blocks: the box
+/// is longer at the shoulder end than the figure's arm is, in the top
+/// band's sleeve. That end is behind the eye at rest and through a blow;
+/// carried down to the figure's fist as the look goes down
+/// (`own_body::HANDOFF`) and swung to the mouth on the way, it came round in
+/// front of the eye and showed in the bottom of the frame as a cut box end.
+/// Run on, what shows there is more arm.
+const EYE_ARM_PAST_SHOULDER: f32 = 0.5;
+
 /// **The first-person arms as one box each** (see `first_person_arm_figure`),
 /// `shown` right then left. The box is the upper arm's section from the
 /// shoulder's top to the fist's end, cut lengthways into the bands the
@@ -1007,10 +1016,18 @@ pub(crate) fn append_straight_arms(figure: &Figure, pose: &Pose, shown: [bool; 2
         }
         let top = cut.iter().map(|b| b.2).fold(f32::MIN, f32::max);
         let end = cut.iter().map(|b| b.1).fold(f32::MAX, f32::min);
+        // The shoulder end run on past the shoulder (`EYE_ARM_PAST_SHOULDER`),
+        // in the top band's own sleeve.
+        if let Some(&(part, _, high, cover)) = cut.iter().find(|b| b.2 >= top) {
+            cut.push((part, high, high + EYE_ARM_PAST_SHOULDER / SCALE, cover));
+        }
+        let top = top + EYE_ARM_PAST_SHOULDER / SCALE;
         for (part, low, high, cover) in cut {
             let p = &PARTS[part];
             let limb_top = limb_top(p);
-            let band = ((limb_top - high) / p.limb[1], (limb_top - low) / p.limb[1]);
+            // Past the limb's top -- the run-on -- the top row of the
+            // sleeve, drawn down it.
+            let band = (((limb_top - high) / p.limb[1]).max(0.0), ((limb_top - low) / p.limb[1]).max(0.0));
             let (layer, colour) = match cover {
                 Some(block) => (GARMENT_LAYER, garment_colour(block, [1.0; 3])),
                 None => (skin, [1.0; 3]),
@@ -1653,16 +1670,62 @@ pub(crate) fn append_held_at_the_eye(
                 model = cube_model(block, layers);
             }
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            let scale = EYE_BLOCK / (high - low).max_element().max(1.0 / 16.0);
-            let up = along.normalize_or_zero();
-            let side = (across - up * up.dot(across)).normalize_or_zero();
-            let transform = Mat4::from_translation(fist + up * EYE_BLOCK_LIFT)
-                * Mat4::from_mat3(Mat3::from_cols(side, up, side.cross(up)))
-                * Mat4::from_scale(Vec3::splat(scale))
+            let transform = eye_block_frame(fist, along, across)
+                * Mat4::from_scale(Vec3::splat(1.0 / (high - low).max_element().max(1.0 / 16.0)))
                 * Mat4::from_translation(-(low + high) * 0.5);
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);
         }
     }
+}
+
+/// **A block or a carried model in the eye's fist**: its middle over the
+/// knuckles, upright along `along`, `EYE_BLOCK` across -- the frame its
+/// own extent is laid in.
+fn eye_block_frame(fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
+    let up = along.normalize_or_zero();
+    let side = (across - up * up.dot(across)).normalize_or_zero();
+    Mat4::from_translation(fist + up * EYE_BLOCK_LIFT) * Mat4::from_mat3(Mat3::from_cols(side, up, side.cross(up))) * Mat4::from_scale(Vec3::splat(EYE_BLOCK))
+}
+
+/// ...and in a figure's: out in front of the fist, `HELD_BLOCK` across.
+fn block_frame(figure: &Figure) -> Mat4 {
+    fist_frame(figure, Side::Right) * Mat4::from_translation(Vec3::from(figure_file().block) * SCALE) * Mat4::from_scale(Vec3::splat(HELD_BLOCK))
+}
+
+/// **Where the thing in the eye's right fist is, as one frame**: the
+/// transform its picture is laid by (`eye_held_transform`), or for a block
+/// the frame its extent is laid in (`eye_block_frame`). What the hand-over
+/// from the screen's fist to the figure's carries
+/// (`own_body::OwnBody::handed_over`); `held_anchor_on` is the same for
+/// the figure's.
+pub(crate) fn eye_held_anchor(
+    block: BlockId,
+    fist: Vec3,
+    along: Vec3,
+    across: Vec3,
+    models: Option<&crate::engine::texture::TextureManager>,
+) -> Option<Mat4> {
+    if block == BLOCK_AIR {
+        return None;
+    }
+    Some(match models.and_then(|m| m.item_model(block)).map(|model| (Grip::of(block, true), model)) {
+        Some((grip, model)) if grip != Grip::Block => eye_held_transform(model, grip, fist, along, across),
+        _ => eye_block_frame(fist, along, across),
+    })
+}
+
+/// **Where the thing in a figure's right fist is, as one frame** -- see
+/// `eye_held_anchor`. Nothing for a bow being drawn, which is in the other
+/// hand, nor for a fist with nothing in it.
+pub(crate) fn held_anchor_on(pose: &Pose, figure: &Figure, models: Option<&crate::engine::texture::TextureManager>) -> Option<Mat4> {
+    let block = pose.outfit.holding;
+    if block == BLOCK_AIR || primitive_shared::arms::is_bow(block) {
+        return None;
+    }
+    Some(match models.and_then(|m| m.item_model(block)).map(|model| (Grip::of(block, true), model)) {
+        Some((grip, model)) if grip != Grip::Block => held_sprite_transform_on(figure, pose, grip, model),
+        _ => block_frame(figure),
+    })
 }
 
 /// A unit cube of a block's own six pictures -- the shape `mesh::carried_model`
@@ -1798,10 +1861,8 @@ pub(crate) fn append_held_on(
                 model = cube_model(block, layers);
             }
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            let scale = HELD_BLOCK / (high - low).max_element().max(1.0 / 16.0);
-            let transform = fist_frame(figure, Side::Right)
-                * Mat4::from_translation(Vec3::from(figure_file().block) * SCALE)
-                * Mat4::from_scale(Vec3::splat(scale))
+            let transform = block_frame(figure)
+                * Mat4::from_scale(Vec3::splat(1.0 / (high - low).max_element().max(1.0 / 16.0)))
                 * Mat4::from_translation(-(low + high) * 0.5);
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);
         }

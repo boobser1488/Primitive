@@ -166,7 +166,9 @@ fn on_screen(p: Vec3, fov: f32) -> Vec2 {
 /// arms whatever the slider says, not one stretched to the corners.
 #[test]
 fn the_arms_land_on_the_same_place_on_the_screen_at_every_field_of_view() {
-    let pitch = -20f32.to_radians();
+    // Before the hand-over begins (`HANDOFF`), which takes the widening
+    // back out on the way to the figure's fist.
+    let pitch = -10f32.to_radians();
     let (wide, narrow) = (100f32.to_radians(), 70f32.to_radians());
     let (a, b) = (arms_in_view(pitch, wide), arms_in_view(pitch, narrow));
     assert!(!a.is_empty() && a.len() == b.len());
@@ -363,7 +365,9 @@ fn every_arm_the_eye_sees_is_one_straight_box() {
     // Thinned as the eye's arms are (`player_model::EYE_ARM_THIN`).
     let thin = crate::logic::player_model::EYE_ARM_THIN;
     let (across, deep) = (section[0] * SCALE * thin, section[2] * SCALE * thin);
-    for pitch in [0.0f32, -1.0, -1.5] {
+    // Ahead, and on the way to the figure's fist (`HANDOFF`): past it the
+    // screen's arms are not drawn.
+    for pitch in [0.0f32, -0.3, -0.6] {
         let own = PlayerState { outfit: Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..helmeted() }, ..me(Posture::Standing, helmeted()) };
         let eye = eye_over(Posture::Standing, FEET, 0.0);
         let mut body = OwnBody::new();
@@ -500,7 +504,7 @@ fn in_frame(p: Vec3, fov: f32) -> bool {
 
 /// The arms' quads in view space, built as the frame builds them for an eye
 /// moving `going` and a hand doing `motion`.
-fn arms_moving(going: Going, pitch: f32, fov: f32, motion: crate::logic::hand::BodyMotion, held: Option<primitive_shared::types::BlockId>) -> Vec<[Vec3; 4]> {
+fn arms_moving(going: Going, pitch: f32, fov: f32, motion: crate::logic::hand::BodyMotion, held: Option<primitive_shared::types::BlockId>) -> (Vec<[Vec3; 4]>, Vec3) {
     let (body, eye, look_yaw) = moving(going, pitch, 40);
     let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
     let mut hands = FirstPersonHands::default();
@@ -515,7 +519,10 @@ fn arms_moving(going: Going, pitch: f32, fov: f32, motion: crate::logic::hand::B
         None,
         &mut hands,
     );
-    hands.arms.0.chunks_exact(4).map(|q| std::array::from_fn(|i| into_view(Vec3::from(q[i].position), eye, look_yaw, pitch))).collect()
+    let quads = hands.arms.0.chunks_exact(4).map(|q| std::array::from_fn(|i| into_view(Vec3::from(q[i].position), eye, look_yaw, pitch))).collect();
+    // ...and the middle of what the fist holds, which is at the fist's end.
+    let held: Vec<Vec3> = hands.held.0.iter().map(|v| into_view(Vec3::from(v.position), eye, look_yaw, pitch)).collect();
+    (quads, held.iter().copied().sum::<Vec3>() / held.len().max(1) as f32)
 }
 
 /// **No arm is ever seen opened** -- by the near plane, or at the shoulder
@@ -537,10 +544,12 @@ fn in_every_movement_no_arm_is_opened_in_the_frame() {
     ];
     for degrees in [70.0f32, 120.0] {
         let fov = degrees.to_radians();
-        for pitch in [0.0f32, -0.8, -1.5] {
+        // Ahead and on the way to the figure's fist (`HANDOFF`); past it
+        // the screen's arms are not drawn.
+        for pitch in [0.0f32, -0.35, -0.6] {
             for going in GOINGS {
                 for motion in motions {
-                    let quads = arms_moving(going, pitch, fov, motion, Some(primitive_shared::types::BLOCK_STONE_AXE));
+                    let (quads, held) = arms_moving(going, pitch, fov, motion, Some(primitive_shared::types::BLOCK_STONE_AXE));
                     assert!(!quads.is_empty());
                     for q in &quads {
                         for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
@@ -553,8 +562,11 @@ fn in_every_movement_no_arm_is_opened_in_the_frame() {
                         }
                     }
                     // Each arm's two end caps are the faces whose way occurs
-                    // once; the shoulder's is the lower on the screen, and
-                    // none of it is in the frame.
+                    // once; the shoulder's is the one away from what the
+                    // fist holds, and none of it is in the frame. (It was
+                    // told by being the lower on the screen, which an arm
+                    // carried to the figure's fist under the eye
+                    // (`HANDOFF`) is not.)
                     // The right arm alone: the left is drawn only holding a bow.
                     {
                         let right = true;
@@ -562,11 +574,11 @@ fn in_every_movement_no_arm_is_opened_in_the_frame() {
                         let normal = |q: &[Vec3; 4]| (q[1] - q[0]).cross(q[2] - q[0]).normalize();
                         let caps: Vec<&[Vec3; 4]> = arm.iter().copied().filter(|q| arm.iter().filter(|o| normal(o).dot(normal(q)) > 0.999).count() == 1).collect();
                         assert_eq!(caps.len(), 2, "{going:?} {motion:?}: an arm has {} ends", caps.len());
-                        let height = |q: &[Vec3; 4]| q.iter().map(|p| if p.z < 0.0 { p.y / -p.z } else { f32::MIN }).fold(f32::MAX, f32::min);
-                        let shoulder = if height(caps[0]) < height(caps[1]) { caps[0] } else { caps[1] };
+                        let off = |q: &[Vec3; 4]| (q.iter().copied().sum::<Vec3>() * 0.25).distance(held);
+                        let shoulder = if off(caps[0]) > off(caps[1]) { caps[0] } else { caps[1] };
                         assert!(
                             shoulder.iter().all(|p| !in_frame(*p, fov)),
-                            "{going:?} {motion:?} at {degrees} looking {pitch}: the shoulder end of an arm is in the frame"
+                            "{going:?} {motion:?} at {degrees} looking {pitch}: the shoulder end of an arm is in the frame at {:?}", shoulder.iter().map(|p| (on_screen(*p, fov), p.z)).collect::<Vec<_>>()
                         );
                     }
                 }
@@ -608,7 +620,10 @@ fn the_arms_sway_with_a_stride_sink_in_a_run_and_trail_a_turn() {
             .filter(|p| p.x > 0.0 && p.z < -0.1)
             .map(|p| on_screen(p, fov))
             .collect();
-        right.iter().sum::<Vec2>() / right.len() as f32
+        // The fist's end, the highest of the arm on the screen: the middle
+        // of every corner was moved by the run-on past the shoulder
+        // (`player_model::EYE_ARM_PAST_SHOULDER`), far off the frame.
+        right.iter().copied().max_by(|a, b| a.y.total_cmp(&b.y)).expect("an arm")
     };
     let still = middle(Going::Still, 60);
     let strides: Vec<Vec2> = (40..70).step_by(3).map(|frames| middle(Going::Walking, frames)).collect();
@@ -895,19 +910,18 @@ fn the_body_the_eye_sees_is_everybody_else_s_figure_less_its_head() {
 }
 
 /// **One pair of arms, never two, never none** -- the mod's dynamic hands.
-/// On the feet the screen's arms are drawn to thirty-five degrees down
-/// (`screen_hands`), sinking out of the frame from fifteen; the figure's
-/// past thirty, so for the last five degrees the screen's are already under
-/// the frame's edge (`the_screen_s_arms_sink_out_of_the_frame_before_the_figure_s_come_in`).
-/// With Alt held, the figure's at every look: the screen's are the eye's,
+/// On the feet the screen's arms are drawn to forty degrees down
+/// (`screen_hands`), carried to the figure's fist from fifteen
+/// (`HANDOFF`); the figure's past it -- they came in at thirty while the
+/// screen's were still there to thirty-five. With Alt held, the figure's at every look: the screen's are the eye's,
 /// and would turn with a head turned off the body ("руки двигаются с
 /// камерой").
 #[test]
 fn there_is_one_pair_of_arms_at_every_look() {
-    for degrees in [-30.0f32, 0.0, 10.0, 20.0, 29.0, 31.0, 34.0, 36.0, 45.0, 60.0, 75.0, 89.0] {
+    for degrees in [-30.0f32, 0.0, 10.0, 20.0, 29.0, 31.0, 34.0, 36.0, 39.0, 41.0, 45.0, 60.0, 75.0, 89.0] {
         let (body, seen) = settled(Posture::Standing, Outfit::BARE, 0.0, -degrees.to_radians(), None);
-        assert_eq!(body.screen_hands(), degrees < 35.0, "looking {degrees} down the screen's arms are wrong");
-        let figure = degrees > 30.0;
+        assert_eq!(body.screen_hands(), degrees < 40.0, "looking {degrees} down the screen's arms are wrong");
+        let figure = degrees > 40.0;
         assert_eq!(body.figure_arms(), figure, "looking {degrees} down the figure's arms are wrong");
         let (with, without) = (corners_with_arms(&body, true), corners_with_arms(&body, false));
         assert!(with > without, "the figure has no arms to draw");
@@ -1085,22 +1099,6 @@ fn the_figure_holds_what_is_held_only_while_its_arms_are_drawn() {
     assert!(!settled(Posture::Standing, axe, 0.0, -0.2, None).0.figure_holds());
     assert!(settled(Posture::Standing, axe, 0.0, -1.0, None).0.figure_holds());
     assert!(!settled(Posture::Standing, Outfit::BARE, 0.0, -1.0, None).0.figure_holds());
-}
-
-/// **The screen's arms are under the frame's edge before the figure's come
-/// in** (the mod's `inverseArmHeight`): whole at fifteen degrees down, and
-/// at thirty -- where the figure's arms are first drawn -- nothing of them
-/// left above the bottom of the frame, so the two pairs are never both in
-/// the picture.
-#[test]
-fn the_screen_s_arms_sink_out_of_the_frame_before_the_figure_s_come_in() {
-    let fov = crate::engine::renderer::HAND_FOV_Y;
-    let shown = |degrees: f32| {
-        arms_in_view(-degrees.to_radians(), fov).into_iter().filter(|p| p.z < -0.06).map(|p| on_screen(p, fov)).filter(|s| s.x.abs() <= 1.0 && s.y.abs() <= 1.0).count()
-    };
-    assert!(shown(10.0) > 0, "nothing of the screen's arm is in the frame looking ahead");
-    assert_eq!(shown(15.0), shown(10.0), "the screen's arm has sunk before fifteen degrees");
-    assert_eq!(shown(30.5), 0, "the screen's arm is still in the frame when the figure's come in");
 }
 
 /// **The figure's arms come in from behind** (the mod's `rightArm.xRot +=
@@ -1484,7 +1482,7 @@ fn what_the_eye_s_fist_holds_moves_with_the_arm_as_one_body() {
 
 /// **"Старая рука хороша и правильная, а новая неправильна. Топор в ней
 /// держится не так, как в обычной"**: the figure -- the one everybody else
-/// sees, and the eye past thirty degrees down -- holds an axe, a pick, a
+/// sees, and the eye past forty degrees down -- holds an axe, a pick, a
 /// knife and a spear as the screen's fist does: standing still, the same
 /// turn and the same size (the haft up out of the fist, the head forward,
 /// the edge away; `HAFT_UP`, `HEAD_WAY`, `EYE_ITEM_SCALE`) -- a haft tipped
@@ -1527,4 +1525,80 @@ fn another_player_holds_a_tool_the_way_the_eye_s_own_fist_does() {
         let fist = hand_point(&pose, Vec3::ZERO);
         assert!(gripped.distance(fist) < 0.01, "{name}: the figure's fist is {} from the grip", gripped.distance(fist));
     }
+}
+
+/// **"Проблема с опущенной рукой есть"**: the look brought down from level
+/// to sixty degrees a degree a frame, a block in the fist -- on every frame
+/// it is drawn once, by the screen's fist or the figure's and never both
+/// nor neither, and it never moves further in a frame than the look's own
+/// degree and the hand-over carry it. It was the mod's dynamic hands: the
+/// screen's arm sunk out of the frame from fifteen degrees to thirty-five
+/// and the figure's came in at thirty swung back -- two of the thing for
+/// five degrees, and then a jump of most of a block from the bottom of the
+/// frame into the figure's fist (`HANDOFF`).
+#[test]
+fn as_the_look_comes_down_what_is_held_passes_from_the_screen_s_fist_to_the_figure_s_without_a_jump() {
+    use primitive_shared::types::BLOCK_COBBLESTONE;
+    let own = PlayerState { outfit: Outfit { holding: BLOCK_COBBLESTONE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    let fov = 95f32.to_radians();
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let mut body = OwnBody::new();
+    let mut last: Option<Vec<Vec3>> = None;
+    let mut worst = (0.0f32, 0);
+    for frame in 0..=90usize {
+        let degrees = frame.saturating_sub(30) as f32;
+        let pitch = -degrees.to_radians();
+        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+        let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let mut hands = FirstPersonHands::default();
+        if body.screen_hands() {
+            body.build_hands_holding(
+                Vec3::ZERO,
+                &LightMap::new(),
+                Mat4::look_to_rh(eye, look, Vec3::Y).inverse(),
+                fov,
+                crate::logic::hand::BodyMotion::default(),
+                Some(BLOCK_COBBLESTONE),
+                EyeHold::Block,
+                &layers,
+                None,
+                &mut hands,
+            );
+        }
+        let (mut figure, mut figure_indices, mut items, mut item_indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        body.build_held_into(Vec3::ZERO, &layers, &LightMap::new(), None, &mut figure, &mut figure_indices, &mut items, &mut item_indices);
+        let screen: Vec<Vec3> = hands.held.0.iter().map(|v| Vec3::from(v.position)).collect();
+        let figure: Vec<Vec3> = figure.iter().map(|v| Vec3::from(v.position)).collect();
+        assert!(
+            screen.is_empty() != figure.is_empty(),
+            "at {degrees} degrees down the block is drawn {} times",
+            usize::from(!screen.is_empty()) + usize::from(!figure.is_empty())
+        );
+        let now = if screen.is_empty() { figure } else { screen };
+        if let Some(last) = &last {
+            assert_eq!(last.len(), now.len(), "at {degrees} degrees the block is another shape");
+            let moved = last.iter().zip(&now).map(|(a, b)| a.distance(*b)).fold(0.0f32, f32::max);
+            if moved > worst.0 {
+                worst = (moved, frame.saturating_sub(30));
+            }
+        }
+        last = Some(now);
+    }
+    assert!(worst.0 < 0.08, "at {} degrees down the block jumped {} blocks in a frame", worst.1, worst.0);
+}
+
+/// **The screen's right arm comes from behind the eye**, as it did before
+/// the mod ("рука сейчас идёт снизу под наклоном, это странно"; "старая
+/// рука хороша и правильная"): from where its fist rests, the shoulder it
+/// is stood from is further back than it is down, so the arm is seen along
+/// the look, end on, a fist in the bottom right corner -- not a forearm
+/// standing up out of the bottom edge.
+#[test]
+fn the_screen_s_right_arm_comes_from_behind_the_eye_and_not_up_out_of_the_bottom_edge() {
+    let from = RIGHT_ARM_FROM.normalize();
+    assert!(from.z > -from.y, "the arm comes {:.0} degrees up out of the bottom of the frame", (-from.y).atan2(from.z).to_degrees());
+    let fov = crate::engine::renderer::HAND_FOV_Y;
+    let fist = on_screen(HELD_DOWN, fov);
+    assert!(fist.x > 0.3 && fist.y < -0.7, "the resting fist is at {fist}, not in the bottom right corner");
 }
