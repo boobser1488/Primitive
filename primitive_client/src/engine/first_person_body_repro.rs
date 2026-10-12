@@ -1522,6 +1522,11 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
             None => {}
         }
         body.step_hands(dt, Some(s.held), Some(textures));
+        // ...and what the figure's fist holds built on every frame, drawn or
+        // not, as `frame::scene` builds it: the hand-over is decided by
+        // where it was last measured (`OwnBody::figure_shows_it`).
+        let mut scratch = Geometry::default();
+        body.build_held_into(ORIGIN, &layers, &world.light, Some(textures), &mut scratch.entity.0, &mut scratch.entity.1, &mut scratch.item.0, &mut scratch.item.1);
     }
     if let Some(phase) = s.blow {
         hand.strike(Some(s.held));
@@ -1665,4 +1670,303 @@ fn draw_for_the_mod(
     g.arms = hands.arms;
     g.held = hands.held;
     g.held_items = hands.items;
+}
+
+/// **"Анимация бега с опущенным предметом странная -- предмет дёргается и
+/// пропадает"** and **"опускание предмета слишком резкое"**: an axe at a
+/// sprint 30, 45 and 60 degrees down, sixteen frames running at sixty a
+/// second; the look nodded from level to sixty in three tenths of a
+/// second, twenty frames running; and the looks `where_the_held_thing_goes`
+/// found with nothing held in the frame. The owner's field of ninety-five.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/run MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_run_with_the_thing_lowered -- --ignored --nocapture
+/// ```
+///
+/// `{tag}-{row}-{frame}.png`, and `бег-с-предметом.png` beside them once
+/// `before` and `after` are both there: each before row over its after row.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a sprint and a nod with an axe lowered to GPU_REPRO_DIR"]
+fn the_run_with_the_thing_lowered() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let running = crate::logic::physics::DEFAULT_MOVE_SPEED * crate::logic::physics::SPRINT_MULTIPLIER;
+    let walking = crate::logic::physics::DEFAULT_MOVE_SPEED;
+    let mut rows: Vec<Vec<(String, Mod)>> = Vec::new();
+    for down in [30.0, 45.0, 60.0] {
+        let s = Mod { fov: 95.0, speed: running, ..modded("run", down) };
+        rows.push((60..76).map(|frame| (format!("run{down:.0}-{frame:02}"), Mod { stop: Some(frame), ..s })).collect());
+    }
+    // From half a second in at two hundred degrees a second: level to
+    // sixty in eighteen frames.
+    let s = Mod { fov: 95.0, tilt: Some(200.0), ..modded("nod", 60.0) };
+    rows.push((28..48).map(|frame| (format!("nod-{frame:02}"), Mod { stop: Some(frame), ..s })).collect());
+    // The looks `where_the_held_thing_goes` found with nothing in the frame.
+    use primitive_shared::types::{BLOCK_BREAD, BLOCK_COBBLESTONE, BLOCK_FLINT_KNIFE, BLOCK_TORCH};
+    let empty = |name: &str, held: BlockId, speed: f32, down: f32| (format!("empty-{name}"), Mod { fov: 95.0, held, speed, stop: Some(75), ..modded("empty", down) });
+    rows.push(vec![
+        empty("axe-run-50", BLOCK_STONE_AXE, running, 50.0),
+        empty("knife-walk-45", BLOCK_FLINT_KNIFE, walking, 45.0),
+        empty("pick-walk-37", BLOCK_STONE_PICKAXE, walking, 37.0),
+        empty("torch-run-40", BLOCK_TORCH, running, 40.0),
+        empty("bread-35", BLOCK_BREAD, 0.0, 35.0),
+        empty("bread-run-05", BLOCK_BREAD, running, 5.0),
+        empty("block-walk-35", BLOCK_COBBLESTONE, walking, 35.0),
+        empty("bow-32", primitive_shared::arms::BLOCK_BOW, 0.0, 32.0),
+    ]);
+    let mut names = Vec::new();
+    for row in &rows {
+        let mut line = Vec::new();
+        for (name, s) in row {
+            let picture = shoot_for_the_mod(s, device, &rig, &world, &textures);
+            let path = format!("{out}/{tag}-{name}.png");
+            picture.save(&path).expect("write png");
+            println!("{path}");
+            line.push(name.clone());
+        }
+        names.push(line);
+    }
+    if let Some(sheet) = compose_before_after(&out, &names, Some((300, 140, 660, 400))) {
+        let path = format!("{out}/бег-с-предметом.png");
+        sheet.save(&path).expect("write the sheet");
+        println!("{path}");
+    }
+}
+
+// ---- where the held thing is, counted rather than looked at ----
+
+/// How one source of the held thing is seen in a frame: the share of its
+/// corners inside the frame and the middle of them on the screen (-1..1).
+#[derive(Clone, Copy, Debug, Default)]
+struct HeldSeen {
+    share: f32,
+    middle: glam::Vec2,
+    /// The middle of its corners from the eye, in the world.
+    from_eye: Vec3,
+}
+
+/// One frame of `held_frames`: the look's degrees down, and what the
+/// screen's fist and the figure's draw of the thing held.
+#[derive(Clone, Copy, Debug)]
+struct HeldFrame {
+    down: f32,
+    screen: Option<HeldSeen>,
+    figure: Option<HeldSeen>,
+}
+
+impl HeldFrame {
+    /// How many times the thing is in the frame.
+    fn seen(&self) -> usize {
+        // A corner in the frame, or the middle: a knife at the top of a dig
+        // is near enough the eye to cross the whole frame with every corner
+        // outside it.
+        let inside = |s: HeldSeen| s.share > 0.0 || (s.from_eye.length() > 0.05 && s.middle.x.abs() <= 1.0 && s.middle.y.abs() <= 1.0);
+        [self.screen, self.figure].iter().filter(|s| s.is_some_and(inside)).count()
+    }
+    fn middle(&self) -> Option<glam::Vec2> {
+        self.screen.or(self.figure).map(|s| s.middle)
+    }
+}
+
+/// What `held_frames` does with the feet and the hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gait {
+    Still,
+    Walk,
+    Run,
+    Dig,
+}
+
+/// The corners of a held thing as the frame would draw them: the share in
+/// a sixteen-by-nine frame `fov` high from the eye `to_world` stands for.
+fn held_seen(points: &[Vec3], to_world: glam::Mat4, fov: f32) -> Option<HeldSeen> {
+    if points.is_empty() {
+        return None;
+    }
+    let view = to_world.inverse();
+    let (t, aspect) = ((fov.to_radians() * 0.5).tan(), 16.0 / 9.0);
+    let mut inside = 0;
+    let eye = to_world.transform_point3(Vec3::ZERO);
+    let from_eye = points.iter().copied().sum::<Vec3>() / points.len() as f32 - eye;
+    for &p in points {
+        let v = view.transform_point3(p);
+        let s = glam::Vec2::new(v.x / (-v.z * t * aspect), v.y / (-v.z * t));
+        if v.z < -0.05 && s.x.abs() <= 1.0 && s.y.abs() <= 1.0 {
+            inside += 1;
+        }
+    }
+    // The middle is the middle of the thing, put on the screen: a mean of
+    // the corners' own places on it is thrown anywhere by one corner near
+    // the plane of the eye.
+    let middle = view.transform_point3(eye + from_eye);
+    // Behind the eye it is nowhere on the screen.
+    let middle = if middle.z < -0.05 { glam::Vec2::new(middle.x / (-middle.z * t * aspect), middle.y / (-middle.z * t)) } else { glam::Vec2::splat(9.0) };
+    Some(HeldSeen { share: inside as f32 / points.len() as f32, middle, from_eye })
+}
+
+/// **The thing held, frame by frame, counted**: a body and a hand stepped
+/// as the game steps them, the look `down(frame)` degrees under the level,
+/// and on every frame what the screen's fist and the figure's draw of it.
+#[allow(clippy::too_many_arguments)]
+fn held_frames(textures: &TextureManager, held: BlockId, gait: Gait, fov: f32, alt: Option<f32>, frames: usize, down: impl Fn(usize) -> f32) -> Vec<HeldFrame> {
+    let layers = textures.face_layers();
+    let light = primitive_shared::lighting::LightMap::new();
+    let own = me(Posture::Standing, dressed(held), STAND, 0.0, gait == Gait::Dig);
+    let speed = match gait {
+        Gait::Walk => crate::logic::physics::DEFAULT_MOVE_SPEED,
+        Gait::Run => crate::logic::physics::DEFAULT_MOVE_SPEED * crate::logic::physics::SPRINT_MULTIPLIER,
+        _ => 0.0,
+    };
+    let mut body = OwnBody::new();
+    let mut hand = crate::logic::hand::Hand::new();
+    let dt = 1.0 / FPS;
+    let mut out = Vec::new();
+    for frame in 0..frames {
+        let degrees = down(frame);
+        let pitch = -degrees.to_radians();
+        let feet = STAND + Vec3::X * (frame as f32 * dt * speed);
+        let eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+        let look_yaw = alt.unwrap_or(0.0).to_radians();
+        let free = alt.map(|_| crate::logic::own_body::LookingAbout { yaw: 0.0, pitch, held: true });
+        step_for_the_mod(&mut body, feet, eye, look_yaw, pitch, &own, false, free, fov);
+        hand.update(dt, gait == Gait::Dig, speed, true, Some(held));
+        body.step_hands(dt, Some(held), Some(textures));
+        let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+        let to_world = glam::Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
+        let mut hands = crate::logic::own_body::FirstPersonHands::default();
+        if body.screen_hands() {
+            body.build_hands_into(Vec3::ZERO, &light, to_world, fov.to_radians(), hand.body_motion(Some(held)), Some(held), &layers, Some(textures), &mut hands);
+        }
+        let (mut fv, mut fi, mut iv, mut ii) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        body.build_held_into(Vec3::ZERO, &layers, &light, Some(textures), &mut fv, &mut fi, &mut iv, &mut ii);
+        let screen: Vec<Vec3> = hands.held.0.iter().map(|v| Vec3::from(v.position)).chain(hands.items.0.iter().map(|v| Vec3::from(v.position))).collect();
+        let figure: Vec<Vec3> = fv.iter().map(|v| Vec3::from(v.position)).chain(iv.iter().map(|v| Vec3::from(v.position))).collect();
+        out.push(HeldFrame { down: degrees, screen: held_seen(&screen, to_world, fov), figure: held_seen(&figure, to_world, fov) });
+    }
+    out
+}
+
+/// What `where_the_held_thing_goes` puts in the fist: the six of
+/// `HELD_THINGS`, a block and a mouthful.
+const COUNTED_THINGS: [(&str, BlockId); 8] = [
+    HELD_THINGS[0],
+    HELD_THINGS[1],
+    HELD_THINGS[2],
+    HELD_THINGS[3],
+    HELD_THINGS[4],
+    HELD_THINGS[5],
+    ("block", primitive_shared::types::BLOCK_COBBLESTONE),
+    ("bread", primitive_shared::types::BLOCK_BREAD),
+];
+
+/// **"Можно найти угол, при котором предмет в руках исчезает"**: every
+/// look from level to 89 degrees down, a degree at a time and a third of a
+/// second at each -- a whole stride of a run -- standing, walking, running
+/// and crouched at a dig, with Alt held level and turned, at fields of 70,
+/// 95 and 120, for each thing in `COUNTED_THINGS`: how many times the
+/// thing held is in the frame (0, 1 or 2), by geometry rather than by eye,
+/// and the most it moves on the screen between two frames at one look.
+///
+/// ```text
+/// cargo test -p primitive_client --lib where_the_held_thing_goes -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU for the atlas's models; prints where the held thing is not drawn once"]
+fn where_the_held_thing_goes() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    const AT_EACH: usize = 20;
+    for (thing, held) in COUNTED_THINGS {
+        for gait in [Gait::Still, Gait::Walk, Gait::Run, Gait::Dig] {
+            for (fov, alt) in [(70.0, None), (95.0, None), (120.0, None), (95.0, Some(0.0)), (95.0, Some(60.0))] {
+                let frames = held_frames(&textures, held, gait, fov, alt, 30 + 90 * AT_EACH, |f| (f.saturating_sub(30) / AT_EACH) as f32);
+                let mut wrong: Vec<String> = Vec::new();
+                let mut jump = (0.0f32, 0.0f32);
+                for pair in frames[30..].windows(2) {
+                    let n = pair[1].seen();
+                    if n != 1 {
+                        wrong.push(format!("{}:{n}", pair[1].down));
+                    }
+                    if let (Some(a), Some(b)) = (pair[0].middle(), pair[1].middle()) {
+                        if pair[0].down == pair[1].down && a.distance(b) > jump.0 {
+                            jump = (a.distance(b), pair[1].down);
+                        }
+                    }
+                }
+                wrong.dedup();
+                let alt = alt.map_or(String::new(), |a| format!(" alt{a}"));
+                println!(
+                    "{thing:6} {gait:?} fov{fov}{alt}: worst step {:.3} at {}; not once: {}",
+                    jump.0,
+                    jump.1,
+                    if wrong.is_empty() { "none".to_string() } else { wrong.join(" ") }
+                );
+            }
+        }
+    }
+}
+
+/// **"Анимация бега с опущенным предметом странная -- предмет дёргается и
+/// пропадает"**: a run, 30, 45 and 60 degrees down, and the look nodded
+/// from level to sixty in three tenths of a second -- frame by frame,
+/// where the thing held is on the screen and how many times it is drawn.
+///
+/// ```text
+/// cargo test -p primitive_client --lib the_held_thing_frame_by_frame -- --ignored --nocapture
+/// ```
+///
+/// `HELD_PROBE=<thing>,<still|walk|run|dig>,<field>,<from>,<to>` instead
+/// prints a look swept from one degree down to another a third of a
+/// second at each -- a line `where_the_held_thing_goes` printed, opened up.
+#[test]
+#[ignore = "a tool: needs a GPU for the atlas's models; prints the held thing frame by frame"]
+fn the_held_thing_frame_by_frame() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    if let Ok(probe) = std::env::var("HELD_PROBE") {
+        let parts: Vec<&str> = probe.split(',').collect();
+        let held = COUNTED_THINGS.iter().find(|(name, _)| *name == parts[0]).expect("a thing of COUNTED_THINGS").1;
+        let gait = match parts[1] {
+            "walk" => Gait::Walk,
+            "run" => Gait::Run,
+            "dig" => Gait::Dig,
+            _ => Gait::Still,
+        };
+        let number = |i: usize| parts[i].parse::<f32>().expect("a number");
+        let (fov, from, to) = (number(2), number(3) as usize, number(4) as usize);
+        let frames = held_frames(&textures, held, gait, fov, None, 30 + (to - from + 1) * 20, |f| (from + f.saturating_sub(30) / 20) as f32);
+        for (i, f) in frames.iter().enumerate().skip(30) {
+            let s = |h: Option<HeldSeen>| h.map_or("-".to_string(), |h| format!("{:.2}@({:+.2},{:+.2}) eye+({:+.2},{:+.2},{:+.2})", h.share, h.middle.x, h.middle.y, h.from_eye.x, h.from_eye.y, h.from_eye.z));
+            println!("  {i:4} {:5.1}  n={} screen {} figure {}", f.down, f.seen(), s(f.screen), s(f.figure));
+        }
+        return;
+    }
+    let print = |name: &str, frames: &[HeldFrame]| {
+        println!("{name}");
+        for (i, f) in frames.iter().enumerate() {
+            let s = |h: Option<HeldSeen>| h.map_or("-".to_string(), |h| format!("{:.2}@({:+.2},{:+.2}) eye+({:+.2},{:+.2},{:+.2})", h.share, h.middle.x, h.middle.y, h.from_eye.x, h.from_eye.y, h.from_eye.z));
+            println!("  {i:3} {:5.1}  n={} screen {} figure {}", f.down, f.seen(), s(f.screen), s(f.figure));
+        }
+    };
+    for degrees in [30.0, 45.0, 60.0] {
+        let frames = held_frames(&textures, BLOCK_STONE_AXE, Gait::Run, 95.0, None, 90, |_| degrees);
+        print(&format!("run {degrees}"), &frames[60..]);
+    }
+    let frames = held_frames(&textures, BLOCK_STONE_AXE, Gait::Still, 95.0, None, 60, |f| (f.saturating_sub(10) as f32 * 60.0 / 18.0).min(60.0));
+    print("nod 0-60 in 0.3 s", &frames[5..]);
 }

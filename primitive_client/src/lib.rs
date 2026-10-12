@@ -906,6 +906,9 @@ fn run(
     // When the moving geometry was last rebuilt. See
     // `DYNAMIC_REBUILD_HZ`.
     let mut last_rebuild: Option<Instant> = None;
+    // Whether the player's own figure held something on the frame before:
+    // the frame it lets go is a rebuild too (`OwnBody::figure_holds`).
+    let mut figure_held = false;
     // The interface's vertices, and the inputs they were built from.
     // Both persist across frames: the vertices so an unchanged frame
     // re-uses them (and their allocation), the key so "unchanged" is
@@ -4160,7 +4163,14 @@ fn run(
                         // (`OwnBody::figure_holds`): the figure is drawn on
                         // every frame, and a tool drawn on this clock would
                         // trail the fist holding it.
-                        | own_body.figure_holds();
+                        | own_body.figure_holds()
+                        // ...and the frame it stops, when the screen's fist
+                        // takes the thing back: the figure's copy is in the
+                        // buffers this clock rebuilds, and past a hundred and
+                        // twenty frames a second a frame that was not due
+                        // drew it there beside the screen's -- the thing
+                        // twice, the figure's one a frame stale.
+                        | std::mem::replace(&mut figure_held, own_body.figure_holds());
                     // How long the moving geometry has stood as it is. What a
                     // chest's lid swings by on the frame it is rebuilt: it is
                     // drawn on this clock, so it moves on this clock, and the

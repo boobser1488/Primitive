@@ -1602,3 +1602,144 @@ fn the_screen_s_right_arm_comes_from_behind_the_eye_and_not_up_out_of_the_bottom
     let fist = on_screen(HELD_DOWN, fov);
     assert!(fist.x > 0.3 && fist.y < -0.7, "the resting fist is at {fist}, not in the bottom right corner");
 }
+
+// ---- the thing held, counted on the screen ----
+
+/// One frame of `held_on_screen`: how many of the two fists draw the thing
+/// with a corner in the frame, and the middle of the one drawn, on the
+/// screen (-1..1 each way).
+struct HeldOnScreen {
+    seen: usize,
+    middle: Option<Vec2>,
+}
+
+/// The thing held, frame by frame, as the frame draws it -- the screen's
+/// fist when its arms are drawn (`screen_hands`), the figure's always
+/// (`build_held_into`) -- for a body going `speed` blocks a second along
+/// the look, the look `down(frame)` degrees under the level through a field
+/// `fov_degrees` high.
+fn held_on_screen(held: primitive_shared::types::BlockId, hold: EyeHold, speed: f64, fov_degrees: f32, frames: usize, down: impl Fn(usize) -> f32) -> Vec<HeldOnScreen> {
+    let own = PlayerState { outfit: Outfit { holding: held, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    let fov = fov_degrees.to_radians();
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let mut body = OwnBody::new();
+    let mut out = Vec::new();
+    for frame in 0..frames {
+        let pitch = -down(frame).to_radians();
+        let mut feet = FEET;
+        feet.x += frame as f64 * f64::from(FRAME) * speed;
+        body.step(FRAME, &Moment { feet, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+        body.step_hands_holding(FRAME, Some(held), hold);
+        let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let mut hands = FirstPersonHands::default();
+        if body.screen_hands() {
+            body.build_hands_holding(
+                Vec3::ZERO,
+                &LightMap::new(),
+                Mat4::look_to_rh(eye, look, Vec3::Y).inverse(),
+                fov,
+                crate::logic::hand::BodyMotion::default(),
+                Some(held),
+                hold,
+                &layers,
+                None,
+                &mut hands,
+            );
+        }
+        let (mut figure, mut figure_indices, mut items, mut item_indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        body.build_held_into(Vec3::ZERO, &layers, &LightMap::new(), None, &mut figure, &mut figure_indices, &mut items, &mut item_indices);
+        let mut seen = 0;
+        let mut middle = None;
+        for corners in [hands.held.0.iter().map(|v| Vec3::from(v.position)).collect::<Vec<_>>(), figure.iter().map(|v| Vec3::from(v.position)).collect()] {
+            if corners.is_empty() {
+                continue;
+            }
+            let view: Vec<Vec3> = corners.iter().map(|&p| in_view(p, eye, pitch)).collect();
+            if view.iter().any(|&p| p.z < -NEAR && {
+                let s = on_screen(p, fov);
+                s.x.abs() <= 1.0 && s.y.abs() <= 1.0
+            }) {
+                seen += 1;
+            }
+            let centre = view.iter().copied().sum::<Vec3>() / view.len() as f32;
+            middle = Some(on_screen(centre, fov));
+        }
+        out.push(HeldOnScreen { seen, middle });
+    }
+    out
+}
+
+/// A sprint, in blocks a second.
+fn sprint() -> f64 {
+    f64::from(crate::logic::physics::DEFAULT_MOVE_SPEED * crate::logic::physics::SPRINT_MULTIPLIER)
+}
+
+/// **"Можно найти угол, при котором предмет в руках исчезает"**: at every
+/// look from level to 89 degrees down, standing, walking and sprinting, at
+/// fields of 70, 95 and 120, the thing held is drawn exactly once -- by
+/// the screen's fist or the figure's -- and with some of it in the frame.
+/// A sprint 45 and 60 degrees down left it out of the frame for two
+/// frames in three: the figure's fist swung back behind the eye at the
+/// height of the eye (`CARRY_FORWARD_MOST`).
+#[test]
+fn at_every_look_and_gait_the_thing_held_is_drawn_once_and_in_the_frame() {
+    use primitive_shared::types::BLOCK_STONE_AXE;
+    const AT_EACH: usize = 24;
+    for (gait, speed) in [("standing", 0.0), ("walking", f64::from(crate::logic::physics::DEFAULT_MOVE_SPEED)), ("sprinting", sprint())] {
+        for fov in [70.0, 95.0, 120.0] {
+            let frames = held_on_screen(BLOCK_STONE_AXE, EyeHold::Haft(0.8), speed, fov, 30 + 90 * AT_EACH, |f| (f.saturating_sub(30) / AT_EACH) as f32);
+            let wrong: Vec<String> =
+                frames.iter().enumerate().skip(30).filter(|(_, f)| f.seen != 1).map(|(i, f)| format!("{}:{}", (i - 30) / AT_EACH, f.seen)).collect();
+            assert!(wrong.is_empty(), "{gait} at {fov}: degrees down and times the axe is in the frame: {}", wrong.join(" "));
+        }
+    }
+}
+
+/// **"Предмет дёргается и пропадает"**: sprinting with the look 30, 45 and
+/// 60 degrees down, the thing held moves on the screen no further in a
+/// frame than a twelfth of the frame's height -- the stride's bob, and not
+/// the figure's arm swinging the thing out of the frame and back, which was
+/// a jump of the whole frame and more.
+#[test]
+fn sprinting_with_the_look_down_the_thing_held_does_not_jump_about_the_screen() {
+    use primitive_shared::types::BLOCK_STONE_AXE;
+    for degrees in [30.0, 45.0, 60.0] {
+        let frames = held_on_screen(BLOCK_STONE_AXE, EyeHold::Haft(0.8), sprint(), 95.0, 120, |_| degrees);
+        let mut worst = (0.0f32, 0);
+        for (i, pair) in frames[60..].windows(2).enumerate() {
+            let (Some(a), Some(b)) = (pair[0].middle, pair[1].middle) else {
+                panic!("at {degrees} degrees nothing is held at frame {}", i + 60);
+            };
+            if a.distance(b) > worst.0 {
+                worst = (a.distance(b), i + 61);
+            }
+        }
+        assert!(worst.0 < 1.0 / 6.0, "at {degrees} degrees down the axe moved {:.2} of the frame's half-height in frame {}", worst.0, worst.1);
+    }
+}
+
+/// **"Опускание предмета слишком резкое"**: the look nodded from level to
+/// sixty degrees down in three tenths of a second, as a flick of the mouse
+/// does -- the thing held goes down after it, drawn once on every frame,
+/// and no further in a frame than a twelfth of the frame's height. It was
+/// carried by the mouse's own look from fifteen degrees to forty: the whole
+/// way in seven frames, more than a quarter of the frame in one of them.
+#[test]
+fn a_quick_nod_brings_the_thing_held_down_after_it_and_does_not_throw_it() {
+    use primitive_shared::types::{BLOCK_COBBLESTONE, BLOCK_STONE_AXE};
+    for (name, held, hold) in [("axe", BLOCK_STONE_AXE, EyeHold::Haft(0.8)), ("block", BLOCK_COBBLESTONE, EyeHold::Block)] {
+        for fov in [70.0, 95.0, 120.0] {
+            let frames = held_on_screen(held, hold, 0.0, fov, 90, |f| (f.saturating_sub(10) as f32 * 60.0 / 18.0).min(60.0));
+            let mut worst = (0.0f32, 0);
+            for (i, pair) in frames.windows(2).enumerate() {
+                assert_eq!(pair[1].seen, 1, "{name} at {fov}: at frame {} of the nod the thing is in the frame {} times", i + 1, pair[1].seen);
+                let (Some(a), Some(b)) = (pair[0].middle, pair[1].middle) else { unreachable!() };
+                if a.distance(b) > worst.0 {
+                    worst = (a.distance(b), i + 1);
+                }
+            }
+            assert!(worst.0 < 1.0 / 6.0, "{name} at {fov}: the nod threw the thing {:.2} of the frame's half-height in frame {}", worst.0, worst.1);
+        }
+    }
+}
