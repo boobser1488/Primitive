@@ -29,10 +29,11 @@
 //!   ahead, the eye's own arms are on the screen (`build_hands_into`, the
 //!   mod's "vanilla hands"): they carry the blow, the chop and the draw,
 //!   and the figure's arms are not drawn. From fifteen degrees down they
-//!   sink out of the frame, gone by thirty-five; past thirty, or with Alt
-//!   held, the figure's own are drawn, holding what is held the way another
-//!   player's do, swung in from behind (`screen_hands`, `figure_arms`,
-//!   `build_held_into`). On a seat or a horse the screen's
+//!   and what they hold are carried to the figure's fist, and from forty,
+//!   or with Alt held, the figure's own are drawn, holding the same thing
+//!   in the same place the way another player's do (`HANDOFF`,
+//!   `screen_hands`, `figure_arms`, `build_held_into`). On a seat or a
+//!   horse the screen's
 //!   at every look, for the reason `screen_hands` gives.
 //!
 //! ## What it replaced, and why
@@ -222,38 +223,42 @@ const NARROWEST_FIELD: f32 = 90.0 * PI / 180.0;
 const PRONE_BACK: f32 = 0.7;
 
 /// **How the arms pass from the screen to the figure as the look goes
-/// down**, on the feet, in radians under the level -- the mod's dynamic
-/// hands, number for number (`HeldItemRendererMixin`,
-/// `LivingEntityRendererMixin`, `LogicHandler::lookingDown`):
+/// down**, on the feet, in radians under the level: from fifteen degrees
+/// the screen's arm and what it holds are carried, as one body, from where
+/// the eye holds them to where the figure's fist holds the same thing --
+/// and from forty they are the figure's (`OwnBody::handed_over`).
 ///
-/// * the screen's arms start to sink out of the bottom of the frame at
-///   fifteen degrees and are under it at thirty-five
-///   (`SCREEN_HANDS_SINK`; the mod's `inverseArmHeight`), and are not drawn
-///   past it;
-/// * the figure's arms are drawn past thirty (`FIGURE_ARMS_DOWN`; the mod's
-///   `xRot > 30`), swung back at the shoulder by as much as
-///   `FIGURE_ARMS_BACK` and coming forward to where everybody else sees
-///   them by forty degrees (the mod's `clamp(-xRot / 20 + 2, 0, 0.7)`).
+/// It was the mod's dynamic hands, number for number: the screen's arms
+/// sunk out of the bottom of the frame from fifteen degrees to thirty-five
+/// (`HeldItemRendererMixin`'s `inverseArmHeight`), the figure's drawn past
+/// thirty swung back at the shoulder and coming forward by forty
+/// (`LivingEntityRendererMixin`). On this figure that left three frames in
+/// four of the way with nothing right: at twenty-five an axe head floating
+/// at the bottom of the frame with no arm under it, at twenty-eight and
+/// thirty nothing held at all, at thirty-two another axe head coming up
+/// somewhere else, and to forty-five a head with no fist -- the figure's
+/// fist is at its hip, under the eye, and in the frame only past forty
+/// ("проблема с опущенной рукой есть"). Three ways were weighed:
 ///
-/// So the screen's arm is all but gone when the figure's come in, and the
-/// figure's come in from behind, under the edge of the frame -- one pair of
-/// arms at a glance, and nothing popping. A switch at one angle, as this
-/// first was, put the figure's arms in the middle of the frame in the
-/// frame the screen's vanished.
-const SCREEN_HANDS_SINK: (f32, f32) = (15.0 * PI / 180.0, 35.0 * PI / 180.0);
-const FIGURE_ARMS_DOWN: f32 = 30.0 * PI / 180.0;
+/// * *The mod's numbers moved*: any sink leaves a stretch with the screen's
+///   thing gone and the figure's not yet there, or both at once.
+/// * *A switch at one angle*: an axe in one place on one frame and in
+///   another on the next.
+/// * **One thing, carried** (chosen): the screen's arm and what it holds go
+///   rigidly, eased, from the eye's place to the figure's fist -- the
+///   figure's grip on the figure's tool, or the figure's fist for anything
+///   else -- and are exactly there when the figure's arms take over, so the
+///   thing held never jumps, never doubles and never goes. The arm behind
+///   it goes with the fist, keeping its way into the frame (`carried_over`),
+///   and is the figure's from the hand-over, its fist under the frame's
+///   edge by then.
+const HANDOFF: (f32, f32) = (15.0 * PI / 180.0, 40.0 * PI / 180.0);
 /// How far the figure's arms are swung back at a level look, radians, and
-/// over how many degrees of look down that goes, to nothing at forty.
+/// over how many degrees of look down that goes, to nothing at forty --
+/// which now only an Alt held at a level look shows: past `HANDOFF` they
+/// are already forward.
 const FIGURE_ARMS_BACK: f32 = 0.7;
 const FIGURE_ARMS_BACK_DEGREES: f32 = 20.0;
-
-/// **How far the screen's arms sink at the end of `SCREEN_HANDS_SINK`**, in
-/// blocks down the view model's levelled space: from the hand's
-/// seventy-degree field the frame's bottom edge at the fist's distance is
-/// under half a block below the eye, and an axe's head stands half a block
-/// over that. Three quarters of a block left the head of the axe in the
-/// bottom of the frame at thirty degrees, beside the figure's own coming in.
-const SCREEN_HANDS_DROP: f32 = 1.0;
 
 // **The arms and what they hold are a view model** ("руки странные"): built
 // in a space of the eye's own, levelled -- x to the right, y up, z back, in
@@ -295,7 +300,7 @@ const HELD_AT: Vec3 = Vec3::new(0.30, -0.28, -0.70);
 // at the bottom left corner, a wedge of skin with no arm behind it at
 // every look, which read as something stuck to the frame. It comes in for
 // the bow it holds, and otherwise is not drawn -- the figure's own left arm
-// is there to be seen past thirty degrees down (`OwnBody::screen_hands`).
+// is there to be seen past forty degrees down (`OwnBody::screen_hands`).
 
 /// **Where the right fist is let down to when the hands have nothing to
 /// do** (`hand::BodyMotion::ready` at nought): low on the right, in the
@@ -311,7 +316,12 @@ const HELD_AT: Vec3 = Vec3::new(0.30, -0.28, -0.70);
 /// to a meadow nobody was working. They come up to it for a blow, a
 /// mouthful, a bow or a shield, and go down again after
 /// (`hand::READY_LINGER`).
-const HELD_DOWN: Vec3 = Vec3::new(0.34, -0.38, -0.66);
+///
+/// **Where it was before the mod again** ("рука сейчас идёт снизу под
+/// наклоном, это странно"; "старая рука хороша и правильная"): a little
+/// lower and nearer, the fist in the bottom right corner, with its arm
+/// coming in from behind (`RIGHT_ARM_FROM`).
+const HELD_DOWN: Vec3 = Vec3::new(0.33, -0.43, -0.62);
 
 /// **A run swings the arms**, each against its own side's leg, the right
 /// back as the right foot comes forward: where a whole swing forward takes a
@@ -361,7 +371,16 @@ const BOW_CARRIED_LEAN: f32 = 0.08;
 /// below -- the arm seen end on, nothing of it in the frame but the fist
 /// ("руки сломаны"): from below and only a little behind, the forearm
 /// stands up the frame from its bottom edge to the fist, its length seen.
-const RIGHT_ARM_FROM: Vec3 = Vec3::new(0.35, -0.90, 0.25);
+///
+/// **The right arm comes from behind again, as before the mod** (0.45 out,
+/// 0.6 down, 0.65 back): the mod's rewrite stood it up out of the bottom
+/// edge (0.35, -0.9, 0.25) so the forearm was seen, and the owner saw an
+/// arm "идёт снизу под наклоном, это странно" -- in every state, at rest,
+/// walking, at a blow, a dig, a block, a mouthful -- and called the arm
+/// before it the right one. From behind, the eye sees the end of the arm
+/// and the fist on it, foreshortened along the look, the way a hand held
+/// out in front of a face is seen.
+const RIGHT_ARM_FROM: Vec3 = Vec3::new(0.45, -0.60, 0.65);
 /// The bow arm held out comes in **from the side**, nearly level, the way
 /// an archer's arm is straight out to the bow: from below, as it did, the
 /// forearm stood in front of the stave's lower limb and the bow looked
@@ -1082,9 +1101,9 @@ impl OwnBody {
     }
 
     /// **Whether the eye's own arms are on the screen this frame**
-    /// (`build_hands_into`): on the feet until the look is
-    /// `SCREEN_HANDS_SINK` down, sinking out of the frame on the way
-    /// (`screen_hands_sunk`); on a seat or in the saddle at every look; and
+    /// (`build_hands_into`): on the feet until the look is `HANDOFF` down,
+    /// carried to the figure's fist on the way (`handed_over`); on a seat
+    /// or in the saddle at every look; and
     /// never while looking about with Alt -- the screen's arms are the
     /// eye's, and a head turned off the body would carry them round with it
     /// ("руки двигаются с камерой, а не остаются на месте").
@@ -1105,28 +1124,29 @@ impl OwnBody {
         };
         !self.looking_about
             && match pose.posture {
-                Posture::Standing => self.pitch >= -SCREEN_HANDS_SINK.1,
+                Posture::Standing => self.pitch >= -HANDOFF.1,
                 Posture::Sitting | Posture::Mounted => true,
                 _ => false,
             }
     }
 
-    /// **How far the screen's arms have sunk**, 0..1 (`SCREEN_HANDS_SINK`):
-    /// on the feet only, eased.
-    fn screen_hands_sunk(&self) -> f32 {
-        if self.pose.as_ref().is_none_or(|pose| pose.posture != Posture::Standing) {
+    /// **How far the screen's arm has been carried to the figure's fist**,
+    /// 0..1 (`HANDOFF`): on the feet only, eased, and not with Alt held.
+    fn handed_over(&self) -> f32 {
+        if self.looking_about || self.pose.as_ref().is_none_or(|pose| pose.posture != Posture::Standing) {
             return 0.0;
         }
-        let (from, to) = SCREEN_HANDS_SINK;
+        let (from, to) = HANDOFF;
         let t = ((-self.pitch - from) / (to - from)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
 
     /// **Whether the figure's own arms are drawn**: whenever the screen's
-    /// are not, and on the feet past `FIGURE_ARMS_DOWN` already -- while the
-    /// screen's are the last of the way under the frame.
+    /// are not -- one pair of arms at every look. They took over at thirty
+    /// degrees while the screen's were still sinking to thirty-five: two
+    /// right arms for five degrees.
     pub fn figure_arms(&self) -> bool {
-        !self.screen_hands() || self.pose.as_ref().is_some_and(|pose| pose.posture == Posture::Standing && self.pitch < -FIGURE_ARMS_DOWN)
+        !self.screen_hands()
     }
 
     /// **The rig the figure the eye sees is drawn in**: everybody else's,
@@ -1340,7 +1360,6 @@ impl OwnBody {
         let feet = eye - Vec3::Y * primitive_shared::geometry::EYE_HEIGHT;
         let shoulders = model::first_person_shoulders(&pose, &rig, feet);
         let sides = [Side::Right, Side::Left];
-        let into_eye = self.view_model_to_world(to_world, fov_y, level, eye);
         let arm = |side: usize, rest: Vec3, from: Vec3, wanted: Vec3| {
             let shift = at(view_shoulder(sides[side], rest, from)) - shoulders[side];
             let mut fists = [None, None];
@@ -1349,6 +1368,9 @@ impl OwnBody {
         };
         let (first_arm, first_held, first_item) = (out.arms.0.len(), out.held.0.len(), out.items.0.len());
         let mut arms: [Option<model::Figure>; 2] = [None, None];
+        // What the hand-over carries to the figure's fist (`handed_over`):
+        // the thing in the screen's right fist, in the view model's space.
+        let mut carried: Option<Mat4> = None;
         let bow = held.filter(|&block| primitive_shared::arms::is_bow(block)).zip(models).filter(|(block, m)| m.bow_parts(*block).is_some());
         if let Some((block, textures)) = bow {
             // **The bow, one picture at one size, in the left fist**: carried
@@ -1422,6 +1444,7 @@ impl OwnBody {
                     // it are one body. See above `Keys` for what it was.
                     let turned = arm(0, rest, RIGHT_ARM_FROM, rest)
                         .map_or(glam::Quat::IDENTITY, |resting| right.orientation(model::ARM_RIGHT) * resting.orientation(model::ARM_RIGHT).inverse());
+                    carried = model::eye_held_anchor(block, fist, turned * (level * along), turned * (level * across), models);
                     model::append_held_at_the_eye(
                         block,
                         fist,
@@ -1452,14 +1475,38 @@ impl OwnBody {
         for vertex in &mut out.arms.0[first_arm..] {
             vertex.light = word | (vertex.light & crate::net::remote_players::SKIN_BITS);
         }
-        // Into the eye's frame (`view_model_to_world`), worked out before
-        // the arms were stood.
-        into_view_model(
-            into_eye,
-            &mut out.arms.0[first_arm..],
-            &mut out.held.0[first_held..],
-            &mut out.items.0[first_item..],
-        );
+        // Into the eye's frame (`view_model_to_world`), carried on the way
+        // to the figure's fist as far as the look has come down
+        // (`handed_over`).
+        let handed = self.handed_over();
+        let mut into_eye = self.view_model_to_world(to_world, fov_y, level, eye, handed);
+        let mut into_held = into_eye;
+        if handed > 0.0 {
+            let side = if arms[0].is_some() { 0 } else { 1 };
+            if let (Some(screen_arm), Some(figure)) = (arms[side].as_ref(), self.figure_seen(origin)) {
+                let unwidened = self.view_model_to_world(to_world, fov_y, level, eye, 1.0);
+                let fist = model::fist_of(screen_arm, sides[side]);
+                // The thing itself where both fists hold one; otherwise the
+                // fist, turned as the figure's forearm is.
+                let held_by_figure = self.pose.as_ref().and_then(|pose| model::held_anchor_on(pose, &figure, models));
+                let (screen, held_by_figure) = match (carried.filter(|_| side == 0), held_by_figure) {
+                    (Some(screen), Some(held_by_figure)) => (unwidened * screen, held_by_figure),
+                    _ => {
+                        let fore = if side == 0 { model::FOREARM_RIGHT } else { model::FOREARM_LEFT };
+                        (
+                            unwidened * Mat4::from_rotation_translation(screen_arm.orientation(fore), fist),
+                            Mat4::from_rotation_translation(figure.orientation(fore), model::fist_of(&figure, sides[side])),
+                        )
+                    }
+                };
+                let to_figure = held_by_figure * screen.inverse();
+                let pivot = unwidened.transform_point3(fist);
+                into_held = carried_over(to_figure, pivot, handed, true) * into_eye;
+                into_eye = carried_over(to_figure, pivot, handed, false) * into_eye;
+            }
+        }
+        into_view_model(into_eye, &mut out.arms.0[first_arm..], &mut [], &mut []);
+        into_view_model(into_held, &mut [], &mut out.held.0[first_held..], &mut out.items.0[first_item..]);
     }
 
     /// **The view model's levelled space (`level`, about `eye`) into the
@@ -1471,12 +1518,20 @@ impl OwnBody {
     /// screen axes, which is exactly the view model drawn through a
     /// seventy-degree lens whatever the slider says -- what a vanilla hand
     /// is drawn through -- so the arms are the same picture at every field
-    /// and nothing of them is stretched across the frame. Sunk down it as
-    /// the look goes down past fifteen degrees (`screen_hands_sunk`).
-    fn view_model_to_world(&self, to_world: Mat4, fov_y: f32, level: Mat3, eye: Vec3) -> Mat4 {
-        let widen = widen(fov_y);
-        let sunk = Mat4::from_translation(Vec3::NEG_Y * (SCREEN_HANDS_DROP * self.screen_hands_sunk()));
-        to_world * Mat4::from_scale(Vec3::new(widen, widen, 1.0)) * sunk * self.sway.carried() * Mat4::from_mat3(level.transpose()) * Mat4::from_translation(-eye)
+    /// and nothing of them is stretched across the frame. Taken back out by
+    /// `handed`, the share of the way to the figure's fist (`handed_over`):
+    /// the figure is drawn through the slider's field, and a thing widened
+    /// on one frame and not the next jumps.
+    fn view_model_to_world(&self, to_world: Mat4, fov_y: f32, level: Mat3, eye: Vec3, handed: f32) -> Mat4 {
+        let widen = widen(fov_y) + (1.0 - widen(fov_y)) * handed;
+        to_world * Mat4::from_scale(Vec3::new(widen, widen, 1.0)) * self.sway.carried() * Mat4::from_mat3(level.transpose()) * Mat4::from_translation(-eye)
+    }
+
+    /// **The figure the eye sees, as it is drawn**, in the world less
+    /// `origin`: where its arms take the screen's over (`handed_over`).
+    fn figure_seen(&self, origin: Vec3) -> Option<crate::logic::player_model::Figure> {
+        let (pose, feet) = (self.pose.as_ref()?, self.drawn_feet()?);
+        Some(crate::logic::player_model::Figure::new(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3()))
     }
 
     /// **The body the sun sees**: the whole figure, head and arms and pack,
@@ -1490,6 +1545,35 @@ impl OwnBody {
         };
         crate::logic::player_model::append_rigged(pose, &self.rig, (feet - origin.as_dvec3()).as_vec3(), [1.0; 3], vertices, indices);
     }
+}
+
+/// **`handed` of the way along the move `to_figure`** (`handed_over`): the
+/// fist -- `pivot` -- moved that share of the way, so it goes straight; and
+/// what it holds (`held`) turned about it by that share of the move's turn
+/// and grown by that share of its size -- a block is a tenth bigger in the
+/// figure's fist than in the eye's, a mouthful differs more -- so it is
+/// the figure's thing in the figure's fist when the figure's arms take
+/// over.
+///
+/// **The arm is carried, not turned.** Turned with what it holds, the arm
+/// -- which comes from behind the eye (`RIGHT_ARM_FROM`) -- swung its
+/// shoulder end round in front of the eye and into the bottom of the frame
+/// on the way down, a cut box end; carried with the fist it keeps its way
+/// into the frame, and the fist, going down to the figure's at the hip, is
+/// under the frame's edge for most of the way. What it holds turns against
+/// it only as the look comes down, slowly, there, never with a step or a
+/// blow (`what_the_eye_s_fist_holds_moves_with_the_arm_as_one_body`).
+fn carried_over(to_figure: Mat4, pivot: Vec3, handed: f32, held: bool) -> Mat4 {
+    let (size, turn, _) = to_figure.to_scale_rotation_translation();
+    let there = to_figure.transform_point3(pivot);
+    if !held {
+        return Mat4::from_translation((there - pivot) * handed);
+    }
+    let size = 1.0 + (size.x.cbrt() * size.y.cbrt() * size.z.cbrt() - 1.0) * handed;
+    Mat4::from_translation(pivot.lerp(there, handed))
+        * Mat4::from_quat(glam::Quat::IDENTITY.slerp(turn, handed))
+        * Mat4::from_scale(Vec3::splat(size))
+        * Mat4::from_translation(-pivot)
 }
 
 /// **The view model carried into the eye's frame by `into_eye`**: every

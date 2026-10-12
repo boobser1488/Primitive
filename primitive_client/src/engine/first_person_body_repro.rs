@@ -1065,6 +1065,9 @@ struct Mod {
     strike_at: Option<usize>,
     /// From close beside the right fist, with the screen's arm kept.
     close: bool,
+    /// The look brought down from level to `down` at this many degrees a
+    /// second, from half a second in.
+    tilt: Option<f32>,
 }
 
 const fn modded(name: &'static str, down: f32) -> Mod {
@@ -1087,6 +1090,7 @@ const fn modded(name: &'static str, down: f32) -> Mod {
         turn: None,
         strike_at: None,
         close: false,
+        tilt: None,
     }
 }
 
@@ -1197,7 +1201,7 @@ fn the_body_as_the_mod_draws_it() {
 
 /// **"Старая рука хороша и правильная, а новая неправильна. Топор в ней
 /// держится не так, как в обычной"**: each thing held, in the screen's fist
-/// and in the figure's -- the one the eye sees past thirty degrees down, and
+/// and in the figure's -- the one the eye sees past forty degrees down, and
 /// everybody else sees always.
 ///
 /// ```text
@@ -1242,8 +1246,66 @@ fn the_hold_in_both_hands() {
     }
     let names: Vec<Vec<String>> =
         HELD_THINGS.iter().map(|(thing, _)| ["eye", "figure", "eye-side", "figure-side"].iter().map(|view| format!("hold-{thing}-{view}")).collect()).collect();
-    compose_before_after(&out, &names, None, &format!("{out}/хват.png"));
+    if let Some(sheet) = compose_before_after(&out, &names, None) {
+        let path = format!("{out}/хват.png");
+        sheet.save(&path).expect("write the sheet");
+        println!("{path}");
+    }
 }
+
+/// **"Проблема с опущенной рукой есть"**: the look brought down from level
+/// to sixty degrees at sixty degrees a second, frame after frame -- the
+/// screen's arm let down at rest and carried to the figure's fist, the
+/// figure's taking over (`own_body::HANDOFF`) -- with an axe at the owner's
+/// field of ninety-five, at seventy and at a hundred and twenty, and with
+/// nothing in the fist.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/hold MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_look_coming_down -- --ignored --nocapture
+/// ```
+///
+/// `{tag}-tilt-{thing}-{degrees}.png`, and `опущенная.png` beside them once
+/// `before` and `after` are both there: each before row over its after row.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the arms as the look comes down to GPU_REPRO_DIR"]
+fn the_look_coming_down() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let mut rows = Vec::new();
+    let air = primitive_shared::types::BLOCK_AIR;
+    for (thing, held, fov) in [("axe", BLOCK_STONE_AXE, 95.0), ("empty", air, 95.0), ("axe-fov70", BLOCK_STONE_AXE, 70.0), ("axe-fov120", BLOCK_STONE_AXE, 120.0)] {
+        let mut row = Vec::new();
+        for degrees in TILT_FRAMES {
+            let s = Mod { held, fov, tilt: Some(60.0), stop: Some(30 + degrees), ..modded("tilt", 60.0) };
+            let picture = shoot_for_the_mod(&s, device, &rig, &world, &textures);
+            let name = format!("tilt-{thing}-{degrees:02}");
+            let path = format!("{out}/{tag}-{name}.png");
+            picture.save(&path).expect("write png");
+            println!("{path}");
+            row.push(name);
+        }
+        rows.push(row);
+    }
+    if let Some(sheet) = compose_before_after(&out, &rows, None) {
+        let path = format!("{out}/опущенная.png");
+        sheet.save(&path).expect("write the sheet");
+        println!("{path}");
+    }
+}
+
+/// The degrees down of the look `the_look_coming_down` photographs as it
+/// comes down, one a frame at sixty a second: every frame from level, round
+/// the screen's arm sinking (15 to 35) and the figure's coming in (30).
+const TILT_FRAMES: [usize; 12] = [0, 10, 15, 20, 25, 28, 30, 32, 35, 40, 45, 60];
 
 /// What `the_hold_in_both_hands` and `the_held_thing_in_motion` put in a fist.
 const HELD_THINGS: [(&str, BlockId); 6] = [
@@ -1306,15 +1368,18 @@ fn the_held_thing_in_motion() {
             rows.push(row);
         }
     }
-    compose_before_after(&out, &rows, Some((400, 40, 560, 500)), &format!("{out}/сосиска.png"));
+    if let Some(sheet) = compose_before_after(&out, &rows, Some((400, 40, 560, 500))) {
+        let path = format!("{out}/сосиска.png");
+        sheet.save(&path).expect("write the sheet");
+        println!("{path}");
+    }
 }
 
 /// **A before-and-after sheet** of pictures `{before,after}-{name}.png` in
-/// `dir`: with `rows` side by side when they are short, each before row over
+/// `dir`, or nothing unless both sets are there: with `rows` side by side when they are short, each before row over
 /// its after row when they are long; each picture cut to `crop` (x, y, width,
-/// height) if given and halved. Nothing is written unless both sets are
-/// there. The before half is edged in red, the after in green.
-fn compose_before_after(dir: &str, rows: &[Vec<String>], crop: Option<(u32, u32, u32, u32)>, path: &str) {
+/// height) if given and halved. The before half is edged in red, the after in green.
+fn compose_before_after(dir: &str, rows: &[Vec<String>], crop: Option<(u32, u32, u32, u32)>) -> Option<image::RgbaImage> {
     let load = |tag: &str, name: &str| -> Option<image::RgbaImage> {
         let picture = image::open(format!("{dir}/{tag}-{name}.png")).ok()?.to_rgba8();
         let picture = match crop {
@@ -1330,14 +1395,12 @@ fn compose_before_after(dir: &str, rows: &[Vec<String>], crop: Option<(u32, u32,
         for name in row {
             match (load("before", name), load("after", name)) {
                 (Some(before), Some(after)) => pairs.push((before, after)),
-                _ => return,
+                _ => return None,
             }
         }
         tiles.push(pairs);
     }
-    let Some((w, h)) = tiles.first().and_then(|row| row.first()).map(|(tile, _)| (tile.width(), tile.height())) else {
-        return;
-    };
+    let (w, h) = tiles.first().and_then(|row| row.first()).map(|(tile, _)| (tile.width(), tile.height()))?;
     const GAP: u32 = 6;
     let across = rows.iter().map(Vec::len).max().unwrap_or(0) as u32;
     let stacked = across > 4;
@@ -1371,8 +1434,7 @@ fn compose_before_after(dir: &str, rows: &[Vec<String>], crop: Option<(u32, u32,
             }
         }
     }
-    sheet.save(path).expect("write the sheet");
-    println!("{path}");
+    Some(sheet)
 }
 
 /// One picture of `the_body_as_the_mod_draws_it`: the body stepped through
@@ -1382,7 +1444,7 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
     let air = primitive_shared::types::BLOCK_AIR;
     let layers = textures.face_layers();
     rig.fov.set(s.fov);
-    let pitch = -s.down.to_radians();
+    let mut pitch = -s.down.to_radians();
     let mut outfit = dressed(s.held);
     outfit.worn[Slot::Back.index()] = air;
     let rider = s.posture == Posture::Mounted;
@@ -1409,6 +1471,11 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
     let dt = 1.0 / FPS;
     let (mut eye, mut look_yaw) = (Vec3::ZERO, 0.0);
     for frame in 0..=s.stop.unwrap_or(frames) {
+        if let Some(rate) = s.tilt {
+            // Down from level at `rate` degrees a second from half a
+            // second in, as a mouse brings the look down, to `down`.
+            pitch = -((frame as f32 / FPS - 0.5).max(0.0) * rate).min(s.down).to_radians();
+        }
         let before = (frames - frame) as f32 / FPS;
         let feet = stand - Vec3::X * (before * s.speed);
         look_yaw = if s.posture == Posture::Lying { head_yaw + std::f32::consts::PI } else { 0.0 };
