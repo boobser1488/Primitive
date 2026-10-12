@@ -730,7 +730,8 @@ fn a_rider_is_drawn_on_the_saddle_of_the_horse_as_it_is_drawn_and_nobody_else_is
     players.tick(0.05);
     let under = glam::DVec3::new(10.0, 30.0, 0.0);
     let neighbour = glam::DVec3::new(10.0, 30.0, 1.5);
-    players.mount(&[(neighbour, 2.0), (under, 0.7)]);
+    let saddled = |feet, yaw| crate::logic::entities::Saddled { feet, yaw, heave: 0.0, stride: None };
+    players.mount(&[saddled(neighbour, 2.0), saddled(under, 0.7)]);
 
     let drawn = &players.players[&1];
     assert!(
@@ -738,7 +739,8 @@ fn a_rider_is_drawn_on_the_saddle_of_the_horse_as_it_is_drawn_and_nobody_else_is
         "the rider was drawn at {:?}, not on the saddle of the horse under them",
         drawn.interpolated_pos
     );
-    assert!((drawn.yaw - 0.7).abs() < 1e-6, "the rider faces {:.2} on a horse facing 0.70", drawn.yaw);
+    let hips = drawn.pose().yaw;
+    assert!((hips - 0.7).abs() < 1e-6, "the rider sits facing {hips:.2} on a horse facing 0.70");
     // Somebody standing beside a ridden horse is not put on it.
     let beside = &players.players[&2];
     assert!(beside.interpolated_pos.y < 30.5, "a player on their feet was lifted onto a horse");
@@ -983,5 +985,77 @@ fn what_another_player_s_arm_does_while_they_dig() {
                 jump.to_degrees(),
             );
         }
+    }
+}
+
+/// A rider on another player's screen, looking `look` off the way their
+/// horse faces, a second after they turned to it: the hips, and the turn of
+/// the shoulders and the head on them.
+fn a_rider_looking(look: f32) -> (f32, f32) {
+    use primitive_shared::horse::RIDER_LIFT;
+    let mut players = RemotePlayers::default();
+    players.set_tick_rate(20.0);
+    let horse_yaw = 0.4;
+    let under = glam::DVec3::new(10.0, 30.0, 0.0);
+    let saddled = crate::logic::entities::Saddled { feet: under, yaw: horse_yaw, heave: 0.0, stride: None };
+    let mut rider = PlayerState { posture: primitive_shared::protocol::Posture::Mounted, y: 30.0 + f64::from(RIDER_LIFT), ..state(1, 10.0) };
+    rider.yaw = horse_yaw + look;
+    for tick in 1..=20u64 {
+        players.apply_snapshot(tick, &[rider], None);
+        for _ in 0..3 {
+            players.tick(1.0 / 60.0);
+            players.mount(std::slice::from_ref(&saddled));
+        }
+    }
+    let drawn = &players.players[&1];
+    let pose = drawn.pose();
+    let hips = crate::logic::player_pose::shortest_turn(horse_yaw, pose.yaw);
+    // The neck and the hips turn the figure's way, which is the yaw's the
+    // other way round (`player_pose::rig`).
+    (hips, -(drawn.rig.twist + drawn.rig.head[1]))
+}
+
+/// "Анимации странные": a rider who looked aside was drawn sitting the
+/// horse sideways, a leg out through its neck, and one who looked behind
+/// sat it backwards -- the hips followed the look as a walker's do. Astride
+/// the hips are the horse's, and the shoulders and the neck turn on them as
+/// far as a rider's do (`RIDER_LOOK`), and no further.
+#[test]
+fn a_rider_who_looks_round_sits_the_horse_its_way_and_turns_only_shoulders_and_head() {
+    use crate::logic::player_pose::RIDER_LOOK;
+    for degrees in [60.0f32, 90.0, 150.0, 180.0, -90.0, -150.0] {
+        let look = degrees.to_radians();
+        let (hips, turned) = a_rider_looking(look);
+        assert!(hips.abs() < 1e-3, "looking {degrees} degrees round, the rider's hips turned {:.1} degrees off the horse", hips.to_degrees());
+        let wanted = look.clamp(-RIDER_LOOK, RIDER_LOOK);
+        assert!(
+            (turned - wanted).abs() < 0.05,
+            "looking {degrees} degrees round, the shoulders and the head turned {:.1} degrees, not {:.1}",
+            turned.to_degrees(),
+            wanted.to_degrees()
+        );
+    }
+}
+
+/// "Корпус не качается с лошадью": put on the horse's feet alone, a rider
+/// stayed level while the back under them came up and went down twice a
+/// stride at a trot and a gallop. Their seat goes with the heave
+/// (`Saddled::heave`) and their own rise with the horse's stride.
+#[test]
+fn a_rider_goes_up_and_down_with_the_horse_s_back_and_on_its_stride() {
+    use primitive_shared::horse::RIDER_LIFT;
+    let mut players = RemotePlayers::default();
+    players.set_tick_rate(20.0);
+    let feet = glam::DVec3::new(10.0, 30.0, 0.0);
+    let rider = PlayerState { posture: primitive_shared::protocol::Posture::Mounted, y: 30.0 + f64::from(RIDER_LIFT), ..state(1, 10.0) };
+    players.apply_snapshot(1, &[rider], None);
+    for (heave, stride) in [(0.0f32, 0.1f32), (0.08, 0.25), (0.03, 0.6)] {
+        players.tick(1.0 / 60.0);
+        players.mount(&[crate::logic::entities::Saddled { feet, yaw: 0.0, heave, stride: Some(stride) }]);
+        let drawn = &players.players[&1];
+        let seat = drawn.interpolated_pos.y - feet.y - f64::from(RIDER_LIFT);
+        assert!((seat - f64::from(heave)).abs() < 1e-6, "the horse's back was up {heave:.2} and the rider {seat:.3}");
+        let phase = drawn.pose().phase;
+        assert!((phase - stride).abs() < 1e-6, "the horse was {stride:.2} through its stride and the rider {phase:.2}");
     }
 }

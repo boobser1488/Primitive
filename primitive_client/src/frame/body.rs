@@ -231,9 +231,9 @@ pub fn step(
             // round under a rider whose view stayed put -- the head swinging
             // out of sight, and the next press of forward going where the
             // horse now faced rather than where the rider looked. The look is
-            // still the rider's own on top of it.
-            camera.yaw += (horseback.body.yaw - yaw_before + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-                - std::f32::consts::PI;
+            // still the rider's own on top of it -- **as far round as a
+            // body in a saddle turns, and no further** (`carry_look`).
+            horseback.carry_look(yaw_before, &mut camera.yaw);
             if let Some(message) = horseback.rein_message(now) {
                 net.send(message);
                 debug_stats.network_messages_out_this_second += 1;

@@ -1284,10 +1284,26 @@ fn head(pose: &Pose, rig: &mut Rig) {
     // as `SHOULDERS` -- the look over the shoulder a free look is
     // (`FREE_LOOK`). Without it a head turned a hundred degrees was a head
     // stopped at seventy and looking at something else.
-    let wanted = pose.head_yaw - rig.twist;
-    let over = (wanted.abs() - NECK).clamp(0.0, SHOULDERS);
+    //
+    // In the saddle the hips cannot come round after them, so the shoulders
+    // go further on them (`SADDLE_TWIST`) -- the whole of a rider's look
+    // over the shoulder.
+    let shoulders = if pose.posture == Posture::Mounted { SADDLE_TWIST } else { SHOULDERS };
+    //
+    // **In the figure's own turn, which is the yaw's the other way round**:
+    // the figure is faced by a turn of minus its yaw (`Figure::new`), and
+    // the neck and the hips turn the same way it does, so a look a quarter
+    // to the left of the body is a turn of minus a quarter on the neck. It
+    // was handed the yaw's sign, and every head that glanced aside glanced
+    // the other way -- unseen while the hips came round after it within a
+    // neck's turn, and plain the moment a rider's could not: a rider
+    // looking at somebody beside the horse showed them the back of their
+    // head, and one drawing a bow off one side faced the other.
+    let look = -pose.head_yaw;
+    let wanted = look - rig.twist;
+    let over = (wanted.abs() - NECK).clamp(0.0, shoulders);
     rig.twist += wanted.signum() * over;
-    rig.head[1] = (pose.head_yaw - rig.twist).clamp(-NECK, NECK);
+    rig.head[1] = (look - rig.twist).clamp(-NECK, NECK);
 }
 
 /// How far a head turns on its neck, either way, in radians: a little under
@@ -1304,6 +1320,20 @@ pub const SHOULDERS: f32 = 0.55;
 /// крутил 360"), and a limit that is the body's own reach is one nobody
 /// sees the figure break.
 pub const FREE_LOOK: f32 = NECK + SHOULDERS;
+
+/// **How far a rider's shoulders turn on hips the saddle holds**, in
+/// radians: fifty degrees, the number FirstPersonModel's `calculateBodyRot`
+/// lets a rider's body come round from the horse after the head. Further
+/// than `SHOULDERS` because on foot the hips follow a look and astride they
+/// cannot -- the twist at the waist is all a rider has.
+pub const SADDLE_TWIST: f32 = 0.87;
+
+/// **How far a rider's look goes round from the horse's way**, either side:
+/// the neck and the saddle's twist, a hundred and nineteen degrees -- over
+/// the shoulder and a little behind, never through the back
+/// (`Horseback::carry_look`). The figure's own reach, so a look the camera
+/// is allowed is a look the figure others see can make.
+pub const RIDER_LOOK: f32 = NECK + SADDLE_TWIST;
 
 /// What a blow just taken does to the body: **the whole of it rocks back
 /// from the blow**, and the part struck gives a little more -- a head snapped
@@ -1403,6 +1433,22 @@ pub struct Drive {
     /// doing it sees their own body do.
     pub free_look: bool,
     pub steer: Option<f32>,
+    /// **The horse under a rider**, if they are on one: the way it faces,
+    /// and where its legs are in their stride, in whole strides. The hips
+    /// face the horse's way exactly and the look turns the shoulders and the
+    /// neck on them (`RIDER_LOOK`); the seat goes up and down to the horse's
+    /// stride, not to a clock of the rider's own (`Seat`).
+    pub seat: Option<Seat>,
+}
+
+/// The horse under a rider, as `Drive::seat` hands it to the animator.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Seat {
+    pub yaw: f32,
+    /// Where the horse's legs are in their stride, in whole strides, or
+    /// nothing if the horse's clock is not known (the rider's own horse,
+    /// drawn steady under the eye: `animal_model::Motion::steady`).
+    pub stride: Option<f32>,
 }
 
 impl Default for Drive {
@@ -1425,6 +1471,7 @@ impl Default for Drive {
             skin: 0,
             free_look: false,
             steer: None,
+            seat: None,
         }
     }
 }
@@ -1626,13 +1673,23 @@ impl Animator {
         if left.abs() > reach {
             turned += left - left.signum() * reach;
         }
+        // **Astride, the hips are the horse's**, at once and whatever the
+        // look: the neck and the shoulders take the look on them
+        // (`RIDER_LOOK`). They followed the look as a walker's do, and a
+        // rider who glanced aside was drawn sitting the horse sideways with a
+        // leg through its neck -- looking behind, sitting it backwards.
+        if let Some(seat) = drive.seat {
+            self.turning = false;
+            turned = shortest_turn(*body, seat.yaw);
+        }
         *body += turned;
         let body = *body;
         // The feet step round under a turn on the spot, a stride a turn's
-        // worth, and stop when it does.
+        // worth, and stop when it does -- not a rider's, whose feet are in
+        // the irons.
         let shuffling = self.turning && ground <= STANDING && drive.on_ground;
         self.shuffle += (f32::from(u8::from(shuffling)) - self.shuffle) * ease(SHUFFLE_EASE);
-        if ground <= STANDING && drive.on_ground {
+        if ground <= STANDING && drive.on_ground && drive.seat.is_none() {
             self.phase = (self.phase + turned.abs() * SHUFFLE_STRIDES_PER_RADIAN).rem_euclid(1.0);
         }
 
@@ -1645,6 +1702,14 @@ impl Animator {
         }
         let moving_ground = if drive.on_ground || matches!(drive.posture, Posture::Swimming) { 1.0 } else { 0.0 };
         self.phase = (self.phase + self.speed * dt * cycles_per_block(self.speed) * moving_ground).rem_euclid(1.0);
+        // **A rider goes up and down to the horse's stride**, not to one of
+        // their own (`Seat::stride`): the rise out of the saddle and the sway
+        // at a walk read the phase, and on a clock of the rider's own they
+        // came and went across the horse's bob -- a rider sinking into the
+        // saddle as the back came up and floating off it as it went down.
+        if let Some(stride) = drive.seat.and_then(|seat| seat.stride) {
+            self.phase = stride.rem_euclid(1.0);
+        }
 
         // Off the ground and back on it.
         let airborne = !drive.on_ground && matches!(drive.posture, Posture::Standing);
@@ -1708,6 +1773,17 @@ impl Animator {
             self.flinch = (t < crate::logic::arms::FLINCH_SECONDS).then_some((part, t));
         }
         self.drive = Some(*drive);
+    }
+
+    /// **The horse under a rider, as it is drawn this frame**, after `step`:
+    /// the hips put on its way and the seat on its stride at once, so the
+    /// figure drawn is on the horse drawn and not on last frame's
+    /// (`RemotePlayers::mount`). See `Drive::seat`.
+    pub fn sit(&mut self, seat: Seat) {
+        self.body_yaw = Some(seat.yaw);
+        if let Some(stride) = seat.stride {
+            self.phase = stride.rem_euclid(1.0);
+        }
     }
 
     /// The moment the clocks are at, as a pose.

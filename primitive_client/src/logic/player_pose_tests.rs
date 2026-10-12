@@ -339,7 +339,9 @@ fn a_free_look_turns_the_head_a_hundred_degrees_and_never_the_body() {
     let pose = animator.pose();
     assert!(pose.yaw.abs() < 1e-4, "a free look turned the body to {}", pose.yaw);
     let shown = rig(&pose);
-    assert!((shown.head[1] + shown.twist - 1.7).abs() < 0.02, "the head and shoulders looked {} round, not 1.7", shown.head[1] + shown.twist);
+    // In the figure's own turn, the yaw's the other way round (`rig`).
+    let turned = -(shown.head[1] + shown.twist);
+    assert!((turned - 1.7).abs() < 0.02, "the head and shoulders looked {turned} round, not 1.7");
     // Past the limit the body is dragged, as by a neck: the look is the
     // free look's to hold inside it (`free_look::FreeLook`).
     let too_far = Drive { look_yaw: 2.6, ..look };

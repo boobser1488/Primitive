@@ -217,3 +217,186 @@ fn a_rider_galloping_against_a_server_on_its_own_clock_is_never_thrown() {
     assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
     assert!(log.worst_slip < 1.0, "the rider was thrown {:.2} past the horse's stride in a frame", log.worst_slip);
 }
+
+/// A picture of the horse from five blocks off its right, for the sheet:
+/// the camera put there for the one shot and put back.
+fn side_shot(s: &mut Scenario, name: &str) {
+    let Some(h) = s.horseback.as_ref() else {
+        return;
+    };
+    let (feet, yaw) = (h.feet(), h.body.yaw);
+    let kept = (s.camera.position, s.camera.yaw, s.camera.pitch);
+    let right = glam::DVec3::new(-f64::from(yaw.sin()), 0.0, f64::from(yaw.cos()));
+    s.camera.position = feet + right * 5.0 + glam::DVec3::Y * 1.8;
+    s.camera.yaw = yaw - std::f32::consts::FRAC_PI_2;
+    s.camera.pitch = -0.2;
+    s.shot(name);
+    (s.camera.position, s.camera.yaw, s.camera.pitch) = kept;
+}
+
+/// How far round from the horse the rider is looking, in radians.
+fn look_off_the_horse(s: &Scenario) -> f32 {
+    let horse = s.horseback.as_ref().expect("fell off").body.yaw;
+    crate::logic::player_pose::shortest_turn(horse, s.camera.yaw)
+}
+
+/// "Проблема с лошадью. Крутить головой можно на 360." The mouse turned
+/// the rider's look right round behind them, through their own back. Held
+/// now at what a body in a saddle turns (`player_pose::RIDER_LOOK`): the
+/// look goes to the stop and stays there however far the mouse goes on --
+/// a fast flick past it included -- comes off it the moment the mouse comes
+/// back, and is carried round with the horse; and the keys still ride the
+/// horse its own way, whatever the rider is looking at.
+#[test]
+fn a_rider_looks_round_as_far_as_a_body_in_the_saddle_turns_and_never_through_their_own_back() {
+    use crate::logic::player_pose::RIDER_LOOK;
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    // A glance inside the reach is the rider's own, untouched.
+    s.camera.yaw += 0.5;
+    s.frame();
+    assert!((look_off_the_horse(&s) - 0.5).abs() < 1e-3, "a glance of 0.5 was held at {:.3}", look_off_the_horse(&s));
+    // The mouse on round, a little a frame, a whole turn and more.
+    let mut furthest = 0.0f32;
+    for _ in 0..140 {
+        s.camera.yaw += 0.05;
+        s.frame();
+        furthest = furthest.max(look_off_the_horse(&s).abs());
+    }
+    assert!(furthest <= RIDER_LOOK + 1e-3, "the look went {:.0} degrees round", furthest.to_degrees());
+    assert!((look_off_the_horse(&s) - RIDER_LOOK).abs() < 1e-3, "the look is not at the stop: {:.3}", look_off_the_horse(&s));
+    // A flick past the stop, further than the gap behind, in one frame.
+    s.camera.yaw += 2.6;
+    s.frame();
+    assert!((look_off_the_horse(&s) - RIDER_LOOK).abs() < 1e-3, "a flick took the look through the back to {:.3}", look_off_the_horse(&s));
+    // Back off the stop answers at once.
+    s.camera.yaw -= 0.3;
+    s.frame();
+    assert!((look_off_the_horse(&s) - (RIDER_LOOK - 0.3)).abs() < 1e-3, "coming back off the stop: {:.3}", look_off_the_horse(&s));
+    // ...and the other way, to the other stop.
+    for _ in 0..140 {
+        s.camera.yaw -= 0.05;
+        s.frame();
+        furthest = furthest.max(look_off_the_horse(&s).abs());
+    }
+    assert!((look_off_the_horse(&s) + RIDER_LOOK).abs() < 1e-3, "the other stop: {:.3}", look_off_the_horse(&s));
+    // Looking hard over the shoulder, the keys ride the horse the way it
+    // faces -- and round a bend the look is carried with it, at the stop.
+    let start = s.horseback.as_ref().expect("fell off").feet();
+    s.hold(Action::Forward);
+    s.seconds(2.0);
+    let went = s.horseback.as_ref().expect("fell off").feet() - start;
+    assert!(went.x > 4.0 && went.z.abs() < 0.3, "looking aside, forward rode the horse {:?} rather than along its way", went);
+    s.hold(Action::Right);
+    for _ in 0..(2.0 / FRAME) as usize {
+        s.frame();
+        assert!(look_off_the_horse(&s).abs() <= RIDER_LOOK + 1e-3, "round a bend the look went {:.3}", look_off_the_horse(&s));
+    }
+    let turned = s.horseback.as_ref().expect("fell off").body.yaw;
+    assert!(crate::logic::player_pose::shortest_turn(0.0, turned).abs() > 0.5, "the right key did not turn the horse: {:.2}", turned);
+    s.release_all();
+    assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
+}
+
+/// "Лошадь в воде не работает никак." Into a ford a block deep and through
+/// it at a wade; on into a river three deep, swum with the horse's back at
+/// the surface and the rider's eye above it; stopped in the middle of it,
+/// turned and turned back; and out up the far bank -- without a correction,
+/// and with this client's horse never far from the server's. It used to stop
+/// dead at the edge of any water deeper than its belly, which is nearly all
+/// the water a world has; and a horse that got into deep water could not get
+/// out of it.
+#[test]
+fn a_rider_wades_a_ford_swims_a_river_stops_and_turns_in_it_and_rides_out_up_the_far_bank() {
+    use primitive_shared::horse::{SWIMMING, TROT, WADING};
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    // A ford a block deep, four wide; dry ground; a river three deep, eight wide.
+    s.fill((x0 + 6, GROUND, z - 5), (x0 + 9, GROUND, z + 5), t::BLOCK_WATER);
+    s.fill((x0 + 13, GROUND - 2, z - 5), (x0 + 20, GROUND, z + 5), t::BLOCK_WATER);
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    s.hold(Action::Forward);
+    let mut worst_apart = 0.0f64;
+    let apart = |s: &Scenario, worst: &mut f64| {
+        let (Some(h), Some(server)) = (s.horseback.as_ref(), s.server().animal_position(horse)) else {
+            return;
+        };
+        let feet = h.feet();
+        *worst = worst.max((feet.x - f64::from(server.0)).hypot(feet.z - f64::from(server.2)));
+    };
+    // The ford.
+    // Three blocks into it: the trot it went in at taken off by then.
+    let in_ford = s.until(6.0, |s| s.horseback.as_ref().is_some_and(|h| h.feet().x > f64::from(x0 + 9)));
+    assert!(in_ford, "the horse never got into the ford: {}", super::tests::horse_story(&s));
+    let mut wading = 0.0f32;
+    for _ in 0..5 {
+        s.frame();
+        apart(&s, &mut worst_apart);
+        wading = wading.max(s.horseback.as_ref().expect("fell off").body.speed());
+    }
+    assert!(wading < TROT * WADING + 0.2, "it went through the ford at {:.2}, faster than a wade", wading);
+    s.shot("horse_water/ford");
+    side_shot(&mut s, "horse_water/ford-side");
+    // The river.
+    let in_river = s.until(8.0, |s| s.horseback.as_ref().is_some_and(|h| h.feet().x > f64::from(x0 + 15)));
+    assert!(in_river, "the horse never went into the river: {}", super::tests::horse_story(&s));
+    let surface = f64::from(GROUND) + 0.875;
+    let mut swum = 0.0f32;
+    for _ in 0..30 {
+        s.frame();
+        apart(&s, &mut worst_apart);
+        let h = s.horseback.as_ref().expect("fell off");
+        swum = swum.max(h.body.speed());
+        assert!(h.feet().y > f64::from(GROUND - 2) + 0.5, "the horse is on the river bed at {:.2}", h.feet().y);
+        assert!(s.camera.eye().y > surface + 0.5, "the rider's eye is at {:.2}, the water at {:.2}", s.camera.eye().y, surface);
+    }
+    assert!(swum < SWIMMING + 0.2, "it crossed the river at {:.2}, faster than a swim", swum);
+    let paddling = s.until(1.0, |s| {
+        matches!(
+            s.entities.get(&horse).map(|e| e.kind),
+            Some(primitive_shared::protocol::EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Swimming, .. })
+        )
+    });
+    assert!(paddling, "the horse in the river is not drawn swimming");
+    s.shot("horse_water/swimming");
+    side_shot(&mut s, "horse_water/swimming-side");
+    // Stopped in it, turned and turned back.
+    s.release_all();
+    let stopped = s.until(3.0, |s| s.horseback.as_ref().is_some_and(|h| h.body.speed() < 0.1));
+    assert!(stopped, "the horse would not stop in the water");
+    s.hold(Action::Right);
+    s.seconds(1.0);
+    s.release(Action::Right);
+    let yaw = s.horseback.as_ref().expect("fell off").body.yaw;
+    assert!(crate::logic::player_pose::shortest_turn(0.0, yaw).abs() > 0.4, "the horse did not turn in the water: {:.2}", yaw);
+    s.shot("horse_water/turned");
+    side_shot(&mut s, "horse_water/turned-side");
+    s.hold(Action::Left);
+    s.until(3.0, |s| s.horseback.as_ref().is_some_and(|h| crate::logic::player_pose::shortest_turn(0.0, h.body.yaw).abs() < 0.05));
+    s.release(Action::Left);
+    // Out up the far bank.
+    s.hold(Action::Forward);
+    let mut out = false;
+    for _ in 0..(20.0 / FRAME) as usize {
+        s.frame();
+        apart(&s, &mut worst_apart);
+        if s.horseback.as_ref().is_some_and(|h| h.feet().x > f64::from(x0 + 22) && h.body.on_ground && h.feet().y > f64::from(GROUND + 1) - 0.01) {
+            out = true;
+            break;
+        }
+    }
+    assert!(out, "the horse never got out of the river: {}", super::tests::horse_story(&s));
+    s.release_all();
+    s.seconds(1.0);
+    s.shot("horse_water/out");
+    side_shot(&mut s, "horse_water/out-side");
+    eprintln!("[water] wading {:.2} swimming {:.2} worst apart {:.2} corrections {}", wading, swum, worst_apart, s.corrections.len());
+    assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
+    assert!(worst_apart < 1.5, "this client's horse was {:.2} from the server's", worst_apart);
+    assert_eq!(s.server().player_riding(), Some(horse), "the rider came off");
+}

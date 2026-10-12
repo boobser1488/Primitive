@@ -164,9 +164,54 @@ pub struct Horseback {
     /// the saddle the server is told about and the aim are where the horse
     /// is, as they are for a walker.
     climb: crate::logic::physics::StepEase,
+    /// How far round from the horse the rider's look was held last frame,
+    /// in radians: what `carry_look` measures this frame's mouse from.
+    look: Option<f32>,
 }
 
 impl Horseback {
+    /// **The rider's look, carried round with the horse and held within
+    /// what a body in a saddle can turn** (`player_pose::RIDER_LOOK`): the
+    /// neck, and the shoulders twisting on hips that sit the horse's way.
+    /// Called once a frame after `predict`, with the horse's yaw before it,
+    /// on the camera the mouse has already turned.
+    ///
+    /// "Крутить головой можно на 360." Nothing held the look at all: a
+    /// rider could turn the camera right round behind them, through their
+    /// own back -- a wall of rucksack across the screen -- while everybody
+    /// else saw the whole figure swing round to sit the horse backwards.
+    ///
+    /// **At the stop the look stays at the stop**, the way Minecraft holds a
+    /// boat's: the mouse pushing further does nothing, and coming back off
+    /// it answers at once. Weighed against two others:
+    ///
+    /// * *The horse turned by the look past the stop* -- rejected: the keys
+    ///   steer here (`reins_from_keys`), and a horse that also answered the
+    ///   mouse would answer two riders, wheeling under somebody who only
+    ///   glanced behind.
+    /// * *A soft stop*, the look slowed toward the edge -- rejected: a look
+    ///   that moves less than the mouse in the middle of its range is a
+    ///   mouse that has lost its feel; a hard edge is one surprise, where it
+    ///   belongs.
+    ///
+    /// **Measured from last frame's held look, not afresh**: a flick of the
+    /// mouse past the stop and on round further than the gap behind --
+    /// more than two right angles in a frame on a fast mouse -- read afresh
+    /// was a look already inside the reach *on the other side*, and the
+    /// camera went through the back of the head in one frame.
+    pub fn carry_look(&mut self, yaw_before: f32, camera_yaw: &mut f32) {
+        use crate::logic::player_pose::{shortest_turn, RIDER_LOOK};
+        // **The view turns with the horse**, as it turns with a raft's deck
+        // (`Riding::carry_player`): without it the horse came round under a
+        // rider whose view stayed put.
+        *camera_yaw += shortest_turn(yaw_before, self.body.yaw);
+        let wanted = shortest_turn(self.body.yaw, *camera_yaw);
+        let wanted = self.look.map_or(wanted, |last| last + shortest_turn(last, wanted));
+        let held = wanted.clamp(-RIDER_LOOK, RIDER_LOOK);
+        *camera_yaw += held - wanted;
+        self.look = Some(held);
+    }
+
     /// On a horse whose feet are at `feet`, facing `yaw`.
     pub fn new(horse: EntityId, feet: DVec3, yaw: f32, wind: f32, fettle: Fettle) -> Self {
         Self {
@@ -183,6 +228,7 @@ impl Horseback {
             pace: 1.0,
             target_pace: 1.0,
             climb: crate::logic::physics::StepEase::default(),
+            look: None,
         }
     }
 

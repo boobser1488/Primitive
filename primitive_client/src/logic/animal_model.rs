@@ -1247,6 +1247,37 @@ pub fn reach_of(speed: f32) -> f32 {
     (speed / 4.0).clamp(0.35, 1.0) * eased
 }
 
+/// **How high a four-legged body's back is lifted by its stride**, in
+/// blocks, at `phase` (radians of the legs' clock) in `gait`: twice a stride
+/// at a trot and a gallop, not at all at a walk. Before the water and the
+/// standing take their share of it (`build_parts`).
+fn heave(species: Species, phase: f32, gait: f32) -> f32 {
+    let gait = gait.clamp(0.0, 2.0);
+    let gallop = (gait - 1.0).clamp(0.0, 1.0);
+    let trot = 1.0 - (gait - 1.0).abs().min(1.0);
+    phase.sin().abs() * (TROT_BOB * trot + GALLOP_BOB * gallop) * species.height()
+}
+
+/// **What a rider sits on, as the horse is drawn this frame**: how far its
+/// back is lifted by the stride, in blocks, and where its legs are in the
+/// stride, in whole strides -- the same numbers `build_parts` moves the
+/// body by, so a rider put on it (`RemotePlayers::mount`) goes up and down
+/// with the saddle and not across it. Nothing lifts a back held steady
+/// under its own rider's eye (`Motion::steady`), and no stride is known for
+/// it either: that rider's figure keeps its own clock.
+pub fn saddle_heave(motion: &Motion) -> (f32, Option<f32>) {
+    if motion.steady {
+        return (0.0, None);
+    }
+    let species = Species::Horse;
+    let falling = motion.fallen.clamp(0.0, 1.0);
+    let pace = if falling > 0.0 { 0.0 } else { motion.reach.unwrap_or_else(|| reach_of(motion.speed)).clamp(0.0, 1.0) };
+    let gait = motion.gait.unwrap_or_else(|| gait_of(species, motion.speed));
+    let swim = motion.swim.clamp(0.0, 1.0) * (1.0 - falling * falling);
+    let phase = motion.walked * STRIDE;
+    (heave(species, phase, gait) * (1.0 - swim) * pace, Some(phase / std::f32::consts::TAU))
+}
+
 /// The whole model, appended to a terrain mesh.
 ///
 /// `walked` is how far this animal has gone in total and `speed` is how
@@ -1457,14 +1488,10 @@ pub(crate) fn build_parts(
     let lie = if lies { lie.clamp(0.0, 1.0) * (1.0 - falling) } else { 0.0 };
     let swim = swim.clamp(0.0, 1.0) * (1.0 - falling);
     let gallop = (gait - 1.0).clamp(0.0, 1.0);
-    let trot = 1.0 - (gait - 1.0).abs().min(1.0);
     let moving = swing / SWING;
     let (bob, rock) = if four && !aloft && !steady {
         let dry = (1.0 - swim) * moving;
-        (
-            phase.sin().abs() * (TROT_BOB * trot + GALLOP_BOB * gallop) * species.height() * dry,
-            GALLOP_ROCK * gallop * (phase + std::f32::consts::FRAC_PI_2).sin() * dry,
-        )
+        (heave(species, phase, gait) * dry, GALLOP_ROCK * gallop * (phase + std::f32::consts::FRAC_PI_2).sin() * dry)
     } else {
         (0.0, 0.0)
     };

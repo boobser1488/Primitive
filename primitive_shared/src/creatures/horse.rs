@@ -28,7 +28,8 @@
 //! everything a horse needs: a gallop spends its wind ([`GALLOP_SECONDS`]),
 //! the load in the bags slows it ([`load_factor`]), a hungry horse will not
 //! gallop at all and a horse kept out in the rain loses condition
-//! (`husbandry`), and deep water is a bank it will not go down ([`REFUSES_DEEPER`]).
+//! (`husbandry`), and a river is a slow swim ([`SWIMMING`]) where a ford is a
+//! wade ([`WADING`]).
 //! A horse is the fastest way anywhere that has grass and a ford -- and the
 //! slowest way up a mountain, because a slope takes its pace a step at a time
 //! ([`CLIMB_KEEPS`]).
@@ -197,19 +198,37 @@ pub const STEP_UP: f32 = 1.05;
 /// cost what one block does.
 pub const CLIMB_KEEPS: f32 = 0.65;
 
-/// Water past this, in blocks above its hooves, and it will not go in.
+/// Water deeper than this, bed to surface, and a horse in it swims.
 ///
-/// **A horse refuses deep water**: a ford to its belly is a ford, and a river
-/// to its back is a river it stops at the edge of, whatever the rider asks.
-/// So a river is a detour to a ford, or the raft -- which is the decision the
-/// water is for. A horse already out of its depth (fallen in, stood in a
-/// rising flood) is not stuck: it swims, slowly, and may go wherever takes it
-/// shallower.
-pub const REFUSES_DEEPER: f32 = 1.1;
+/// **A ford is waded and a river is swum.** It used to be a river refused:
+/// water past this was a bank the horse stopped at the edge of whatever the
+/// rider asked, so that a river was a detour to a ford or the raft. "Лошадь
+/// в воде не работает никак" -- and the generator's rivers and lakes are
+/// nearly all deeper than a horse's belly, so in a world as it is made the
+/// refusal was every water there is, and a horse that would not go into any
+/// of it read as a horse that did not work. A river is still a decision,
+/// made by the pace: at [`SWIMMING`] a crossing a raft makes in seconds
+/// takes a horse the best part of a minute, and the ford a little way
+/// along the bank is waded at half a trot ([`WADING`]).
+pub const SWIMS_DEEPER: f32 = 1.1;
+/// How far under the surface a swimming horse's hooves are, in blocks: its
+/// back -- the saddle, [`RIDER_LIFT`] over them -- at the surface, the head
+/// and neck out, the rider in the water to the seat and no further.
+pub const DRAFT: f32 = 0.95;
 /// Its pace wading, as a fraction.
 pub const WADING: f32 = 0.45;
 /// Its pace swimming, in blocks a second.
 pub const SWIMMING: f32 = 1.2;
+/// **How far above its floating hooves a swimming horse gets out**, in
+/// blocks: the draft and half a block, a bank half a block over the water.
+///
+/// A swimming horse is not on the ground, and the step up was only ever
+/// tried from the ground -- so a horse that swam was a horse that stayed in
+/// the water, its hooves under the surface and the bank a block and more
+/// above them, swimming along the foot of it for good. Out of the water a
+/// horse puts its fores on the bank and heaves itself up, which is a step
+/// from where it floats.
+pub const SWIM_CLIMB: f32 = DRAFT + 0.5;
 
 /// Half its footprint, in blocks: `Species::Horse.width()` over two.
 pub const HALF_WIDTH: f32 = 0.4;
@@ -563,6 +582,20 @@ where
     0.0
 }
 
+/// **Whether a horse at this point is swimming**: in the water, over a
+/// column deeper than [`SWIMS_DEEPER`]. By the column, bed to surface, and
+/// not by the water over its hooves, because a swimming horse floats -- its
+/// hooves held [`DRAFT`] under the surface -- and a rule that measured the
+/// water over them would put it back on its feet the moment it floated.
+/// What `step` moves by and what the server draws the animal doing
+/// (`Attitude::Swimming`), so the two agree on which water is swum.
+pub fn swimming<F>(x: f64, y: f64, z: f64, block: &F) -> bool
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    water_over(x, y, z, block) > 0.0 && water_depth(x, y, z, block) > SWIMS_DEEPER
+}
+
 /// Where the ground is under a point a horse might step to, as the height its
 /// feet would stand at, looking from `from_y` down a few blocks. `None` if
 /// there is nothing to stand on that near.
@@ -672,7 +705,7 @@ where
     }
 
     let depth = water_over(body.x, body.y, body.z, block);
-    let swimming = depth > REFUSES_DEEPER;
+    let swimming = swimming(body.x, body.y, body.z, block);
     // ---- the pace asked for, and what it can give ----
     let mut gait = reins.gait;
     let (fx0, fz0) = body.forward();
@@ -705,7 +738,11 @@ where
     let (fx, fz) = body.forward();
     let along = body.vx * fx + body.vz * fz;
     let across = -body.vx * fz + body.vz * fx;
-    let rate = if wanted.abs() < along.abs() || wanted.signum() != along.signum() { BRAKING } else { ACCELERATION };
+    // **The water takes the way off a horse that plunges in**, faster than
+    // its own legs would: at a trot's braking a horse that went in at a
+    // gallop ploughed two blocks into a river at speeds no swimmer has.
+    let braking = if swimming { BRAKING * 2.0 } else { BRAKING };
+    let rate = if wanted.abs() < along.abs() || wanted.signum() != along.signum() { braking } else { ACCELERATION };
     let along = if (wanted - along).abs() <= rate * dt { wanted } else { along + (wanted - along).signum() * rate * dt };
     let across = across * (1.0 - GRIP * dt).max(0.0);
     body.vx = along * fx - across * fz;
@@ -725,8 +762,8 @@ where
     // ---- up and down ----
     if swimming {
         // Held at the surface with its head out, which is where a swimming
-        // horse is: the water's surface less most of its height.
-        let float_at = body.y + f64::from(depth) - f64::from(REFUSES_DEEPER);
+        // horse is: its hooves `DRAFT` under the water's surface.
+        let float_at = body.y + f64::from(depth) - f64::from(DRAFT);
         body.vy = ((float_at - body.y) as f32 * 4.0).clamp(-2.0, 2.0);
         body.on_ground = false;
     } else {
@@ -746,24 +783,17 @@ where
             continue;
         }
         let (nx, nz) = if axis == 0 { (body.x + delta, body.z) } else { (body.x, body.z + delta) };
-        // **The bank of a deep river is a wall.** Only where it is deeper
-        // ahead than here: a horse already out of its depth may go anywhere
-        // that is shallower, which is how it gets out.
-        let ahead = water_depth(nx, body.y, nz, block);
-        if ahead > REFUSES_DEEPER && ahead > water_depth(body.x, body.y, body.z, block) + 0.05 {
-            if axis == 0 { body.vx = 0.0 } else { body.vz = 0.0 }
-            balked = true;
-            continue;
-        }
         if fits(nx, body.y, nz, block) {
             body.x = nx;
             body.z = nz;
             continue;
         }
-        // A step: up it if it is a step, at the price of pace.
-        let climbed = if body.on_ground {
-            ground_at(nx, body.y + f64::from(STEP_UP), nz, block)
-                .filter(|&top| top > body.y && top - body.y <= f64::from(STEP_UP))
+        // A step: up it if it is a step, at the price of pace -- and out of
+        // the water onto the bank, from where it floats (`SWIM_CLIMB`).
+        let reach = if swimming { SWIM_CLIMB } else { STEP_UP };
+        let climbed = if body.on_ground || swimming {
+            ground_at(nx, body.y + f64::from(reach), nz, block)
+                .filter(|&top| top > body.y && top - body.y <= f64::from(reach))
                 .filter(|&top| fits(nx, top, nz, block) && fits(body.x, top, body.z, block))
         } else {
             None

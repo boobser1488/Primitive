@@ -11593,7 +11593,16 @@ fn carry(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) {
     animal.on_ground = body.on_ground;
     animal.mind = Mind::Idle;
     animal.next_thought = 1.0;
-    animal.attitude = primitive_shared::protocol::Attitude::Easy;
+    // **Swimming when it swims** (`horse::swimming`), which is what every
+    // client draws its legs by -- paddling, nose up. Always `Easy`, a ridden
+    // horse out of its depth was drawn trotting along the river bed under
+    // the surface it was floating at.
+    let block = |x, y, z| world.block(x, y, z);
+    animal.attitude = if horse::swimming(body.x, body.y, body.z, &block) {
+        primitive_shared::protocol::Attitude::Swimming
+    } else {
+        primitive_shared::protocol::Attitude::Easy
+    };
     animal.fall_peak_y = None;
 }
 

@@ -139,8 +139,14 @@ fn it_does_not_walk_up_two_blocks_and_jumps_one_without_losing_its_pace() {
     assert!(slowest_after > TROT, "clearing it at a jump cost the gallop: {slowest_after}");
 }
 
+/// "Лошадь в воде не работает никак." A river two deep is swum, slowly,
+/// with the horse's back at the surface, and climbed out of on the far bank
+/// -- it used to be a bank the horse would not go down, and a horse that had
+/// got into deep water could not get out of it, the step up from the water
+/// being tried only from the ground. A ford a block deep is waded, slower
+/// than the trot that went into it.
 #[test]
-fn a_horse_will_not_go_into_deep_water_and_wades_a_ford() {
+fn a_horse_swims_a_river_slowly_climbs_out_the_far_bank_and_wades_a_ford() {
     let mut ground = Ground::flat();
     // A river two deep across x = 8..12, a ford a block deep at x = 20..32.
     for z in -10..=10 {
@@ -152,13 +158,29 @@ fn a_horse_will_not_go_into_deep_water_and_wades_a_ford() {
             ground.0.insert((x, 19, z), BLOCK_WATER);
         }
     }
+    let block = |x, y, z| ground.at(x, y, z);
     let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
-    ride(&ground, &mut body, on(Gait::Trot), 5.0);
-    assert!(body.x < 8.0, "it went into the river to {}", body.x);
+    let (mut fastest_in, mut lowest, mut swam) = (0.0f32, f64::MAX, false);
+    for _ in 0..(12.0 / 0.05) as usize {
+        step(&mut body, on(Gait::Trot), Fettle::FRESH, &block, 0.05);
+        if body.x > 10.0 && body.x < 11.0 {
+            swam |= swimming(body.x, body.y, body.z, &block);
+            fastest_in = fastest_in.max(body.speed());
+            lowest = lowest.min(body.y);
+        }
+        if body.x > 14.0 {
+            break;
+        }
+    }
+    assert!(swam, "the horse never swam the river");
+    assert!(body.x > 14.0 && body.y >= 20.0 - 1e-3, "the horse never got out on the far bank: at {:.2}, {:.2}", body.x, body.y);
+    assert!(fastest_in <= SWIMMING + 0.05, "it swam at {fastest_in:.2}, faster than a swim");
+    // Afloat, the back at the surface: the hooves the draft under it.
+    let surface = 19.0 + f64::from(crate::fluid::surface_height_with_above(BLOCK_WATER, crate::types::BLOCK_AIR));
+    assert!(lowest > surface - f64::from(DRAFT) - 0.3, "the horse sank to {lowest:.2} under a surface at {surface:.2}");
     let mut ford = Mount::standing(15.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
     ride(&ground, &mut ford, on(Gait::Trot), 1.2);
     let dry = ford.speed();
-    let block = |x, y, z| ground.at(x, y, z);
     for _ in 0..100 {
         if ford.x > 25.0 {
             break;
@@ -167,6 +189,7 @@ fn a_horse_will_not_go_into_deep_water_and_wades_a_ford() {
     }
     ride(&ground, &mut ford, on(Gait::Trot), 0.3);
     assert!(ford.x > 25.0 && ford.x < 32.0, "it did not get into the ford: {}", ford.x);
+    assert!(!swimming(ford.x, ford.y, ford.z, &block), "a block of water was swum");
     assert!(ford.speed() < dry * 0.7, "wading cost nothing: {} then {}", dry, ford.speed());
 }
 

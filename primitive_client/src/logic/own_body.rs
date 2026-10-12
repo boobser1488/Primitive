@@ -1083,7 +1083,15 @@ impl OwnBody {
             // `seat_facing`), and the body sits facing it whatever the eye
             // turns to.
             Posture::Sitting => own.yaw,
+            // Astride, the look is the look -- the hips are the horse's
+            // (`Drive::seat`) and the shoulders turn on them after it, as
+            // everybody else is shown them turn.
+            Posture::Mounted => body_yaw,
             _ => facing.unwrap_or(body_yaw),
+        };
+        let seat = match own.posture {
+            Posture::Mounted => facing.map(|yaw| crate::logic::player_pose::Seat { yaw, stride: None }),
+            _ => None,
         };
         let drive = Drive {
             look_yaw,
@@ -1105,6 +1113,7 @@ impl OwnBody {
             skin: own.skin,
             free_look: false,
             steer: None,
+            seat,
         };
         // A new one-off, from its beginning, as another player's is begun --
         // not the one already standing in the first line seen.

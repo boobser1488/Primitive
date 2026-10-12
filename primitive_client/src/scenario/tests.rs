@@ -2237,12 +2237,14 @@ fn looking_down_a_walker_sees_their_feet_and_a_rider_sees_a_leg_each_side_of_the
 }
 
 #[test]
-fn a_horse_stops_at_the_bank_of_deep_water_and_its_rider_gets_down_beside_it() {
+fn a_horse_stops_at_a_wall_and_its_rider_gets_down_beside_it() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     s.stand_at(feet_on(x0, z));
-    // A river three deep across the strip, eight blocks on.
-    s.fill((x0 + 10, GROUND - 2, z - 4), (x0 + 13, GROUND, z + 4), t::BLOCK_WATER);
+    // A wall three high across the strip, eight blocks on. (It was a river
+    // three deep, when a horse refused deep water; it swims it now --
+    // `horse_tests::a_rider_wades_a_ford_swims_a_river_...`.)
+    s.fill((x0 + 10, GROUND + 1, z - 4), (x0 + 13, GROUND + 3, z + 4), t::BLOCK_COBBLESTONE);
     let horse = saddled_horse(&mut s, x0, z, false);
     mount(&mut s, horse);
     s.hold(Action::Forward);
@@ -2250,8 +2252,8 @@ fn a_horse_stops_at_the_bank_of_deep_water_and_its_rider_gets_down_beside_it() {
     s.release_all();
     s.seconds(1.0);
     let feet = s.horseback.as_ref().expect("fell off").feet();
-    assert!(feet.x < (x0 + 10) as f64, "the horse went into the river: {feet:?}");
-    assert!(feet.y >= (GROUND + 1) as f64 - 0.01, "the horse is in the water: {feet:?}");
+    assert!(feet.x < (x0 + 10) as f64, "the horse went through the wall: {feet:?}");
+    assert!(feet.y >= (GROUND + 1) as f64 - 0.01, "the horse is in the ground: {feet:?}");
     // Down, with the rein key, standing.
     s.hold(Action::Rein);
     s.frames(2);
