@@ -781,63 +781,62 @@ fn running_the_right_fist_swings_forward_and_back() {
 }
 
 /// **What is held has weight** ("вес предмета не чувствуется, инерции
-/// нет"): a fist set moving and stopped leaves a heavy thing further
-/// behind than a light one, and the heavy one is still swinging when the
-/// light one has settled; a still fist holds a still tool; and a head that
-/// bit into wood is stopped there, not swung on through the trunk.
+/// нет"), and it is the whole arm's (`heaviness`): round a look swept round
+/// and let go, the arm holding the heaviest thing there is trails further
+/// behind the eye than an empty one, and is still coming round when the
+/// empty one has caught up -- and it does it as one body with what it holds
+/// (`what_the_eye_s_fist_holds_moves_with_the_arm_as_one_body`).
 #[test]
-fn a_heavy_thing_trails_the_fist_further_and_settles_later_than_a_light_one() {
-    let swing = |mass: f32| {
-        let mut weight = HeldWeight::default();
-        let mut peak = 0.0f32;
-        let mut late = 0.0f32;
-        for frame in 0..90 {
-            // A quarter of a block to the right in a tenth of a second, then still.
-            let t = (frame as f32 * FRAME / 0.1).min(1.0);
-            let fist = Vec3::new(0.25 * t * t * (3.0 - 2.0 * t), 0.0, -0.6);
-            weight.step(FRAME, fist, mass, 0.6, false);
-            peak = peak.max(weight.lag.length());
-            if frame == 30 {
-                late = weight.lag.length();
+fn a_heavy_thing_slows_the_whole_arm_round_a_turn() {
+    let trailing = |heavy: f32| {
+        let mut sway = Sway { heavy, ..Sway::default() };
+        let (mut most, mut late) = (0.0f32, 0.0f32);
+        for frame in 0..60 {
+            // Half a radian in a sixth of a second, then still.
+            let yaw = (frame as f32 * FRAME / (1.0 / 6.0)).min(1.0) * 0.5;
+            sway.step(FRAME, Vec2::new(yaw, 0.0), Vec3::ZERO, true);
+            let gap = wrap(sway.eye.x - sway.look.expect("a look").x).abs();
+            most = most.max(gap);
+            if frame == 20 {
+                late = gap;
             }
         }
-        (peak, late, weight.lag.length())
+        (most, late)
     };
-    let (light, heavy) = (swing(0.15), swing(1.1));
-    assert!(heavy.0 > light.0 * 2.0, "a heavy head trails {} and a light one {}", heavy.0, light.0);
-    assert!(heavy.1 > light.1 * 3.0, "a third of a second after the fist stopped, a heavy head is at {} and a light one {}", heavy.1, light.1);
-    assert!(heavy.2 < 0.01 && light.2 < 0.01, "a second and a half later the tool is still off by {} / {}", heavy.2, light.2);
-    let mut still = HeldWeight::default();
-    for _ in 0..30 {
-        still.step(FRAME, Vec3::new(0.3, -0.4, -0.6), 1.0, 0.6, false);
-    }
-    assert!(still.lag.length() < 1e-6, "a still fist swings its tool by {}", still.lag.length());
-    let mut bit = HeldWeight { lag: Vec2::new(0.3, 0.0), spin: Vec2::new(-4.0, 0.0), ..HeldWeight::default() };
-    bit.step(FRAME, Vec3::ZERO, 1.0, 0.6, true);
-    assert!(bit.spin == Vec2::ZERO && bit.lag.length() < 0.1, "a head that bit into wood carries on at {:?}", bit.spin);
+    let (empty, heaviest) = (trailing(0.0), trailing(1.0));
+    assert!(heaviest.0 > empty.0 * 1.25, "the heaviest arm trails a turn by {} and an empty one by {}", heaviest.0, empty.0);
+    assert!(heaviest.1 > empty.1 * 2.0, "after the turn a heavy arm is {} behind and an empty one {}", heaviest.1, empty.1);
+    use primitive_shared::types::{BLOCK_FLINT_KNIFE, BLOCK_IRON_AXE};
+    assert!(heaviness(Some(BLOCK_IRON_AXE), 0.9) > heaviness(Some(BLOCK_FLINT_KNIFE), 0.4) + 0.3, "an iron axe is no heavier than a knife");
 }
 
 /// **A chop is an axe swung at a trunk** ("рубка как в The Forest"): the
 /// wind-up takes the fist up and back to the right with the head back over
 /// the shoulder; the arrival is down and across to the left with the head
 /// forward; off wood it jolts back up, into air it carries on down. And the
-/// fist does the travelling -- a tenth of a block of it no longer throws the
-/// tool through a right angle.
+/// arm does the travelling -- the tool turns with it and not in the fist.
 #[test]
 fn a_chop_winds_up_over_the_shoulder_comes_down_across_and_rebounds_off_wood() {
     use crate::logic::hand::Stroke;
     use primitive_shared::blocks::Work;
     let impact = 0.4;
     let at = |phase: f32, target: Option<Work>| stroke_at(CHOP, 1.0, &Stroke { phase, impact, heft: 0.5, target });
-    let (wind, wind_tilt) = at(WIND_SHARE * impact, Some(Work::Wood));
-    assert!(wind.x > 0.1 && wind.y > 0.2 && wind_tilt.x > 0.8, "the wind-up is at {wind}, tilted {wind_tilt}");
-    let (hit, hit_tilt) = at(impact, Some(Work::Wood));
-    assert!(hit.x < -0.1 && hit.y < 0.0 && hit_tilt.x < -0.5, "the arrival is at {hit}, tilted {hit_tilt}");
+    let wind = at(WIND_SHARE * impact, Some(Work::Wood));
+    assert!(wind.x > 0.1 && wind.y > 0.2 && wind.z > 0.05, "the wind-up is at {wind}");
+    let hit = at(impact, Some(Work::Wood));
+    assert!(hit.x < -0.1 && hit.y < 0.0 && hit.z < -0.1, "the arrival is at {hit}");
     let after = impact + REBOUND_SHARE * (1.0 - impact);
-    let (rebound, _) = at(after, Some(Work::Wood));
-    let (through, _) = at(after, None);
+    let rebound = at(after, Some(Work::Wood));
+    let through = at(after, None);
     assert!(rebound.y > hit.y + 0.02, "off the wood the fist is at {rebound}, from {hit}");
     assert!(through.y < hit.y - 0.02, "into air the fist is at {through}, from {hit}");
+    // The head goes back over the shoulder and comes down forward because
+    // the arm does: from its shoulder the arm leans back at the wind-up and
+    // forward at the arrival, by a good part of a right angle between them.
+    let shoulder = view_shoulder(crate::logic::player_pose::Side::Right, HELD_AT, RIGHT_ARM_FROM);
+    let lean = |fist: Vec3| (fist - shoulder).z.atan2((fist - shoulder).y);
+    let swing = lean(HELD_AT + wind) - lean(HELD_AT + hit);
+    assert!(swing > 0.6, "the arm swings only {swing} radians from the wind-up to the arrival");
     // The arm does the travelling: from the wind-up to the arrival the
     // fist crosses half a block, not the tenth the wrist flick had.
     let travel = (wind - hit).length();
@@ -1379,4 +1378,153 @@ fn looking_down_the_shoulders_are_under_the_frame_and_no_box_fills_it() {
         }
     }
     assert!(wrong.is_empty(), "{} states of {} are wrong:\n{}", wrong.len(), states.len(), wrong.join("\n"));
+}
+
+// ---- what the fists hold ----
+
+/// What the eye's arms are drawn as and what the right fist holds, a frame
+/// at a time, for an eye going `going` and a hand doing `motion(frame)`,
+/// the fist holding `held` the way `hold` says. Through the hand's own
+/// seventy-degree field, so nothing is widened and every distance in the
+/// world is a distance in the view model.
+fn hands_frame_by_frame(
+    going: Going,
+    frames: usize,
+    motion: impl Fn(usize) -> crate::logic::hand::BodyMotion,
+    held: primitive_shared::types::BlockId,
+    hold: EyeHold,
+) -> Vec<(Vec<Vec3>, Vec<Vec3>)> {
+    let own = PlayerState { outfit: Outfit { holding: held, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    let mut body = OwnBody::new();
+    let pitch = -0.2;
+    let mut out = Vec::new();
+    for frame in 0..=frames {
+        let t = frame as f64 * f64::from(FRAME);
+        let mut feet = FEET;
+        let mut look_yaw = 0.0;
+        match going {
+            Going::Running => feet.x += t * f64::from(crate::logic::player_pose::WALKING) * 1.5,
+            // Swept round fast for a third of a second, then let go.
+            Going::Turning => look_yaw = (t.min(0.33) * 6.0) as f32,
+            _ => {}
+        }
+        body.step(FRAME, &Moment { feet, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV });
+        body.step_hands_holding(FRAME, Some(held), hold);
+        let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
+        let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+        let mut hands = FirstPersonHands::default();
+        body.build_hands_holding(
+            Vec3::ZERO,
+            &LightMap::new(),
+            Mat4::look_to_rh(eye, look, Vec3::Y).inverse(),
+            crate::engine::renderer::HAND_FOV_Y,
+            motion(frame),
+            Some(held),
+            hold,
+            &crate::engine::texture::FaceLayers::empty_for_test(),
+            None,
+            &mut hands,
+        );
+        out.push((hands.arms.0.iter().map(|v| Vec3::from(v.position)).collect(), hands.held.0.iter().map(|v| Vec3::from(v.position)).collect()));
+    }
+    out
+}
+
+/// **"Топор в обычной, как и другое, ведёт себя как сосиска"**: what the
+/// eye's fist holds is one body with the arm holding it -- through a look
+/// swept round and let go, a sprint, a chop at a trunk, a block pushed and
+/// a block set down, every corner of the held thing stays as far from every
+/// corner of the arm as it was. The tool used to hang on a spring of its
+/// own about the fist (`HeldWeight`), swinging on after a turn or a stride
+/// had stopped, and to tip through a right angle in a fist whose arm turned
+/// a fraction of that (the blows' tilts, the gestures' turns): the haft bent
+/// at the end of a straight arm like a string of sausages. Weight is the
+/// whole arm's to show, slower round a turn (`Sway::heavy`), never a joint
+/// in the fist that is not drawn.
+#[test]
+fn what_the_eye_s_fist_holds_moves_with_the_arm_as_one_body() {
+    use crate::logic::hand::{BodyMotion, Stroke};
+    use primitive_shared::blocks::Work;
+    use primitive_shared::protocol::Action;
+    use primitive_shared::types::{BLOCK_COBBLESTONE, BLOCK_STONE_AXE};
+    let axe = EyeHold::Haft(0.8);
+    let still = |_| BodyMotion::default();
+    let chop = |frame: usize| BodyMotion {
+        ready: 1.0,
+        stroke: Some(Stroke { phase: (frame as f32 / 40.0).min(1.0), impact: 0.4, heft: 0.6, target: Some(Work::Wood) }),
+        ..BodyMotion::default()
+    };
+    let push = |frame: usize| BodyMotion { ready: 1.0, blow: (frame as f32 * 0.15).sin().max(0.0), ..BodyMotion::default() };
+    let set_down = |frame: usize| BodyMotion { ready: 1.0, act: Some((Action::Place, (frame as f32 / 40.0).min(1.0))), ..BodyMotion::default() };
+    let runs = [
+        ("a turn", hands_frame_by_frame(Going::Turning, 60, still, BLOCK_STONE_AXE, axe)),
+        ("a sprint", hands_frame_by_frame(Going::Running, 60, still, BLOCK_STONE_AXE, axe)),
+        ("a chop", hands_frame_by_frame(Going::Still, 45, chop, BLOCK_STONE_AXE, axe)),
+        ("a push", hands_frame_by_frame(Going::Still, 40, push, BLOCK_COBBLESTONE, EyeHold::Block)),
+        ("a block set down", hands_frame_by_frame(Going::Still, 45, set_down, BLOCK_COBBLESTONE, EyeHold::Block)),
+    ];
+    for (name, frames) in runs {
+        let (arm, held) = &frames[0];
+        assert!(!arm.is_empty() && !held.is_empty(), "{name}: nothing drawn");
+        let mut worst = (0.0f32, 0);
+        for (frame, (arm_now, held_now)) in frames.iter().enumerate() {
+            assert_eq!((arm_now.len(), held_now.len()), (arm.len(), held.len()), "{name}: frame {frame} drew something else");
+            for (a, a_now) in arm.iter().zip(arm_now) {
+                for (h, h_now) in held.iter().zip(held_now) {
+                    let moved = (a.distance(*h) - a_now.distance(*h_now)).abs();
+                    if moved > worst.0 {
+                        worst = (moved, frame);
+                    }
+                }
+            }
+        }
+        assert!(worst.0 < 2e-3, "{name}: at frame {} what the fist holds had moved {} blocks against the arm holding it", worst.1, worst.0);
+    }
+}
+
+/// **"Старая рука хороша и правильная, а новая неправильна. Топор в ней
+/// держится не так, как в обычной"**: the figure -- the one everybody else
+/// sees, and the eye past thirty degrees down -- holds an axe, a pick, a
+/// knife and a spear as the screen's fist does: standing still, the same
+/// turn and the same size (the haft up out of the fist, the head forward,
+/// the edge away; `HAFT_UP`, `HEAD_WAY`, `EYE_ITEM_SCALE`) -- a haft tipped
+/// forward as a whole by `FIGURE_HAFT_TIP`, its fist being at the hip and
+/// not out in front of the eye -- and the fist closed on the model's own
+/// grip. The figure carried a haft level ahead of
+/// the fist with its head standing up off the far end -- the blade to the
+/// sky, a quarter turn from the screen's axe -- and every haft stretched to
+/// one length, a knife as long as an axe; its spear was stretched to nearly
+/// two blocks and raised over the head.
+#[test]
+fn another_player_holds_a_tool_the_way_the_eye_s_own_fist_does() {
+    use crate::logic::player_model::{eye_held_transform, hand_point, held_sprite_transform, Grip};
+    use primitive_shared::types::{BLOCK_FLINT_KNIFE, BLOCK_FLINT_SPEAR, BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE};
+    // A yaw of nought looks along +x: the view model's right is +z.
+    let level = Mat3::from_cols(Vec3::Z, Vec3::Y, Vec3::NEG_X);
+    // Tipped forward: about the body's right, which at a yaw of nought is +z.
+    let tip = Mat3::from_rotation_z(-crate::logic::player_model::FIGURE_HAFT_TIP);
+    for (name, block, along, across, tipped) in [
+        ("stone_axe", BLOCK_STONE_AXE, HAFT_UP, HEAD_WAY, tip),
+        ("stone_pickaxe", BLOCK_STONE_PICKAXE, HAFT_UP, HEAD_WAY, tip),
+        ("flint_knife", BLOCK_FLINT_KNIFE, HAFT_UP, HEAD_WAY, tip),
+        ("flint_spear", BLOCK_FLINT_SPEAR, SPEAR_CARRIED, Vec3::Y, Mat3::IDENTITY),
+    ] {
+        let model = crate::logic::models::item(name).expect("a model built of parts").build(|_| Some(0), |_| true).expect("builds");
+        let grip = Grip::of(block, true);
+        let pose = Pose { posture: Posture::Standing, outfit: Outfit { holding: block, ..Outfit::BARE }, ..Pose::default() };
+        let rig = crate::logic::player_pose::rig(&pose);
+        let figure = held_sprite_transform(&pose, &rig, Vec3::ZERO, Vec3::ZERO, grip, &model);
+        let eye = eye_held_transform(&model, grip, Vec3::ZERO, tipped * (level * along), tipped * (level * across));
+        let (f, e) = (Mat3::from_mat4(figure), Mat3::from_mat4(eye));
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let (by_figure, by_eye) = (f * axis, e * axis);
+            let off = by_figure.angle_between(by_eye);
+            assert!(off < 0.15, "{name}: the figure holds it {:.0} degrees off the screen's fist ({by_figure} against {by_eye})", off.to_degrees());
+            let size = by_figure.length() / by_eye.length();
+            assert!((size - 1.0).abs() < 0.02, "{name}: the figure's is {size} times the size of the screen's");
+        }
+        let gripped = figure.transform_point3(Vec3::from(model.grip.expect("a grip")));
+        let fist = hand_point(&pose, Vec3::ZERO);
+        assert!(gripped.distance(fist) < 0.01, "{name}: the figure's fist is {} from the grip", gripped.distance(fist));
+    }
 }

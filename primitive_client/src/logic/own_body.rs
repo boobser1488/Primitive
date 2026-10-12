@@ -85,6 +85,7 @@ use glam::{DVec3, Mat3, Mat4, Vec2, Vec3};
 use primitive_shared::lighting::LightMap;
 use primitive_shared::protocol::{PlayerState, Posture};
 
+use crate::logic::player_model::{HAFT_UP, HEAD_WAY, SPEAR_CARRIED};
 use crate::logic::player_pose::{Animator, Drive, Pose, Rig};
 use crate::net::remote_players::ActorVertex;
 
@@ -381,17 +382,8 @@ const DRAWING_ARM_NOCKING: Vec3 = Vec3::new(0.17, -0.85, 0.50);
 // frame, a tool leaned wherever the arm happened to -- down it, away from
 // the eye, half of it inside the arm ("предметы тонут").
 
-/// **A haft stands up out of the fist**, a little to the left and a little
-/// away, as the sword in the owner's picture does: its length is seen, not
-/// foreshortened down the line of sight.
-const HAFT_UP: Vec3 = Vec3::new(-0.22, 1.0, -0.30);
-/// ...and its head points forward and a little left, away from the eye, the
-/// eye seeing the flat of the blade: "остриём чуть влево".
-const HEAD_WAY: Vec3 = Vec3::new(-0.45, 0.0, -1.0);
-/// **A spear is carried pointing forward and up**, and driven level along
-/// the look (`SPEAR_DRIVEN`) as the thrust goes out.
-const SPEAR_CARRIED: Vec3 = Vec3::new(-0.22, 0.65, -1.0);
-const SPEAR_DRIVEN: Vec3 = Vec3::new(-0.24, 0.20, -1.0);
+// How a haft and a spear stand in the fist at rest is the figure's hold
+// too (`player_model::HAFT_UP`, `SPEAR_CARRIED`): one hold for both fists.
 /// A thing in the palm stands upright over the knuckles, a little back
 /// towards the eye, its face to it.
 const PALM_UP: Vec3 = Vec3::new(0.0, 1.0, 0.25);
@@ -405,21 +397,29 @@ const PALM_ACROSS: Vec3 = Vec3::new(1.0, 0.0, 0.35);
 /// **A blow is swung by the arm, and the tool goes where the fist takes it**
 /// ("игрок чуть двигает рукой, а топор получает сильный импульс"): the fist
 /// used to go a tenth of a block while the tool tipped over through most of
-/// a right angle in it -- a flick of the wrist throwing an axe. Now each
-/// blow is three places of the fist and three tilts of the tool in it,
-/// from where the fist is at work (`HELD_AT`): the wind-up at the top, the
-/// head's arrival, and either the rebound off what it met or the follow
-/// through into air; the tool's own weight is on top of that
-/// (`HeldWeight`).
+/// a right angle in it -- a flick of the wrist throwing an axe. Each blow is
+/// three places of the fist, from where the fist is at work (`HELD_AT`): the
+/// wind-up at the top, the head's arrival, and either the rebound off what
+/// it met or the follow through into air.
 ///
-/// Offsets in the view model's space; tilts in radians, about its x (the
-/// head back towards the eye, positive) and its z (the head to the left).
+/// **And the tool turns only as the arm does** ("топор ... ведёт себя как
+/// сосиска"). Each place had a tilt of the tool in the fist as well, up to
+/// nearly a right angle, and the arm -- one straight box from a
+/// shoulder off the frame -- turned a third of that to reach the fist: at
+/// the end of a straight arm with no wrist drawn the haft bent one way and
+/// the other through the blow, a kink travelling along a string of
+/// sausages. The arm turning about its shoulder to reach its fist swings the
+/// head through the arc now, the tool fixed in the fist as a hand holds it
+/// (`OwnBody::build_hands_holding`): from the wind-up to the arrival the arm
+/// sweeps through more than a third of a right angle, and the head with it.
+///
+/// Offsets in the view model's space.
 #[derive(Clone, Copy)]
 struct Keys {
-    wind: (Vec3, Vec2),
-    hit: (Vec3, Vec2),
-    through: (Vec3, Vec2),
-    rebound: (Vec3, Vec2),
+    wind: Vec3,
+    hit: Vec3,
+    through: Vec3,
+    rebound: Vec3,
 }
 
 /// **A chop, as an axe is swung at a trunk** ("рубка как в The Forest"):
@@ -428,24 +428,24 @@ struct Keys {
 /// short jump back off the wood (`rebound`, relative to the arrival) or,
 /// into air, on down and across by its own weight.
 const CHOP: Keys = Keys {
-    wind: (Vec3::new(0.16, 0.30, 0.12), Vec2::new(1.1, -0.35)),
-    hit: (Vec3::new(-0.20, -0.12, -0.18), Vec2::new(-0.85, 0.30)),
-    through: (Vec3::new(-0.30, -0.25, -0.15), Vec2::new(-1.3, 0.45)),
-    rebound: (Vec3::new(0.03, 0.05, 0.04), Vec2::new(0.30, -0.08)),
+    wind: Vec3::new(0.16, 0.30, 0.12),
+    hit: Vec3::new(-0.20, -0.12, -0.18),
+    through: Vec3::new(-0.30, -0.25, -0.15),
+    rebound: Vec3::new(0.03, 0.05, 0.04),
 };
 /// **A pick comes down from over the head**, straight, into the face.
 const OVERHEAD: Keys = Keys {
-    wind: (Vec3::new(0.02, 0.32, 0.10), Vec2::new(1.2, 0.0)),
-    hit: (Vec3::new(-0.08, -0.14, -0.20), Vec2::new(-1.0, 0.10)),
-    through: (Vec3::new(-0.08, -0.27, -0.13), Vec2::new(-1.4, 0.10)),
-    rebound: (Vec3::new(0.0, 0.05, 0.04), Vec2::new(0.30, 0.0)),
+    wind: Vec3::new(0.02, 0.32, 0.10),
+    hit: Vec3::new(-0.08, -0.14, -0.20),
+    through: Vec3::new(-0.08, -0.27, -0.13),
+    rebound: Vec3::new(0.0, 0.05, 0.04),
 };
 /// **A spade is driven in low and forward** and levered, not swung over.
 const SCOOP: Keys = Keys {
-    wind: (Vec3::new(0.02, 0.10, 0.10), Vec2::new(0.45, 0.0)),
-    hit: (Vec3::new(-0.06, -0.18, -0.22), Vec2::new(-0.9, 0.05)),
-    through: (Vec3::new(-0.06, -0.24, -0.18), Vec2::new(-1.1, 0.05)),
-    rebound: (Vec3::new(0.0, 0.04, 0.03), Vec2::new(0.20, 0.0)),
+    wind: Vec3::new(0.02, 0.10, 0.10),
+    hit: Vec3::new(-0.06, -0.18, -0.22),
+    through: Vec3::new(-0.06, -0.24, -0.18),
+    rebound: Vec3::new(0.0, 0.04, 0.03),
 };
 /// **How much of a chop anything else makes**: a tool that is not an axe
 /// at a trunk, and anything else with a haft -- a knife, a stick, a club --
@@ -467,16 +467,16 @@ const REACH_SPAN: (f32, f32) = (0.85, 1.2);
 /// comes the other way by the clock's own share.
 const THRUST_FIST: Vec3 = Vec3::new(-0.05, 0.03, -0.30);
 /// **A block is pushed, not swung**: where a blow or setting one down takes
-/// the fist, and how far the block tips forward as it is set.
+/// the fist. It tipped forward in the fist as it was set, too, which an arm
+/// with no wrist drawn showed as the block sliding round the knuckles.
 const PUSH_FIST: Vec3 = Vec3::new(-0.05, 0.02, -0.17);
 const PLACE_FIST: Vec3 = Vec3::new(-0.06, -0.06, -0.18);
-const PLACE_TIP: f32 = 0.35;
 /// **An empty fist or a thing in the palm punches**, straight in.
 const PUNCH_FIST: Vec3 = Vec3::new(-0.08, 0.04, -0.16);
 /// **A mouthful is brought to the mouth**: under the middle of the frame and
-/// near the eye, the food turned to it and bobbing as it is chewed.
+/// near the eye, bobbing as it is chewed -- turned to the mouth by the arm
+/// that brings it, not in the fist.
 const MOUTH: Vec3 = Vec3::new(0.04, -0.17, -0.40);
-const TO_MOUTH_TURN: f32 = 0.8;
 const CHEW: f32 = 0.015;
 
 /// **A drawn bow, laid out on the frame** ("лук натянутый"): where the
@@ -590,9 +590,11 @@ const RUN_SWAY: f32 = 1.5;
 /// **Off the ground the arms come up a little**, for balance.
 const AIR_LIFT: Vec3 = Vec3::new(0.0, 0.035, 0.0);
 /// **The arms lag a look swept round** and come back after it: how quickly
-/// the arms' own look follows the eye's, a second; how much of the gap they
-/// trail by; and the most of a gap that counts, in radians.
+/// the arms' own look follows the eye's, a second -- empty-handed and with
+/// the heaviest thing there is in the fist (`Sway::heavy`); how much of the
+/// gap they trail by; and the most of a gap that counts, in radians.
 const LAG_RATE: f32 = 9.0;
+const LAG_RATE_HEAVY: f32 = 5.0;
 const LAG_SHARE: f32 = 0.3;
 const LAG_MOST: f32 = 0.5;
 /// **The arms have weight**: a spring under them, how stiff and how damped,
@@ -626,6 +628,10 @@ struct Sway {
     lift_speed: f32,
     /// The body's upward speed last frame.
     rise: Option<f32>,
+    /// **How heavy what the right fist holds is**, 0 for nothing to 1 for
+    /// the heaviest swing there is (`heaviness`): the whole arm, tool and
+    /// all, follows a turn slower by it (`LAG_RATE_HEAVY`).
+    heavy: f32,
 }
 
 impl Sway {
@@ -644,7 +650,7 @@ impl Sway {
         let lagged = self.look.unwrap_or(look);
         let gap = Vec2::new(wrap(look.x - lagged.x), look.y - lagged.y);
         let gap = gap.clamp(Vec2::splat(-LAG_MOST), Vec2::splat(LAG_MOST));
-        self.look = Some(look - gap + gap * ease(LAG_RATE));
+        self.look = Some(look - gap + gap * ease(LAG_RATE + (LAG_RATE_HEAVY - LAG_RATE) * self.heavy));
         self.eye = look;
         // The spring, thrown by the change of the body's upward speed: the
         // eye accelerated up, the arms are left behind, and the other way.
@@ -677,102 +683,31 @@ impl Sway {
 }
 
 /// **What is held has weight** ("вес предмета не чувствуется, инерции
-/// нет"): the tool in the fist is not bolted to it. It hangs on a damped
-/// spring about the fist, thrown by the fist's own acceleration -- the head
-/// left behind as the fist sets off, carried on as it stops -- so a light
-/// thing follows the hand closely and quickly and a heavy one trails
-/// further and swings back slower.
+/// нет"), and it is the whole arm's: a heavy thing in the fist makes the arm
+/// follow a turn slower (`Sway::heavy`), the arm and the tool together.
 ///
-/// Three ways were weighed:
+/// It was a spring of the tool's own about the fist (`HeldWeight`), thrown
+/// by the fist's acceleration: the head left behind as the hand set off and
+/// carried on as it stopped -- a quarter of a right angle off the arm at a
+/// sprint's footfall, a turn's start and stop, and the most of all through a
+/// blow, and still swinging after the hand was still. On the end of a
+/// straight arm with no wrist drawn that is not a weight but a joint that is
+/// not there: "топор ... ведёт себя как сосиска". Three ways were weighed:
 ///
-/// * *The tool's tilt itself eased towards the blow's* -- every turn of it
-///   late by the same lag, a knife as an axe, and a blow's arrival smeared
-///   into a wave.
-/// * *A pendulum hung from the fist under gravity* -- an axe held up is not
-///   a pendulum; the wrist holds it up, and only what the arm does to it
-///   moves it.
-/// * **A spring the wrist is, driven by the fist's acceleration** (chosen):
-///   at rest it is nothing, a still hand holds a still tool; the blow's own
-///   places stay where they are put (`Keys`), and the weight is what is
-///   added to them -- a wind-up that leaves the head behind for a moment,
-///   a follow-through into air that carries on. A head that met wood is
-///   stopped by it: the spring is let go there, not swung through the trunk.
+/// * *The spring, softer*: still a tool moving in a fist that does not move.
+/// * *The spring under the whole arm*, about the shoulder: an arm bouncing
+///   on its shoulder at every step -- the same sausage one joint up.
+/// * **The arm slower round a turn** (chosen): no joint at all; a heavy axe
+///   comes round after the look later than a knife does, and the blow's own
+///   length is already the head's (`hand::blow_seconds`).
 ///
-/// In radians about the view model's x and z, as `Keys`' tilts.
-#[derive(Debug, Default, Clone, Copy)]
-struct HeldWeight {
-    lag: Vec2,
-    spin: Vec2,
-    /// The fist, and how fast it was going, last frame, in the eye's frame.
-    fist: Option<Vec3>,
-    speed: Option<Vec3>,
-    /// How far through the blow under way the hand was last frame.
-    stroke: Option<f32>,
-}
-
-/// **The spring by the weight of what is held**, from the lightest thing
-/// (`HELD_MASS.0`) to the heaviest (`.1`): how stiff -- a knife at four
-/// swings a second, an iron axe at two -- how damped, a knife settling at
-/// once and an axe swinging a little before it does, and how far the
-/// fist's acceleration throws it, in radians a second squared per block a
-/// second squared per block of haft.
-const HELD_MASS: (f32, f32) = (0.1, 1.2);
-const HELD_STIFF: (f32, f32) = (620.0, 150.0);
-const HELD_DAMPING: (f32, f32) = (0.7, 0.32);
-const HELD_THROW: (f32, f32) = (0.5, 2.0);
-/// The most the weight turns the tool off where the arm puts it, radians;
-/// and the most of an acceleration that counts, blocks a second squared --
-/// a frame that teleported the view is not a throw.
-const HELD_MOST: f32 = 0.55;
-const HELD_ACCEL_MOST: f32 = 150.0;
-
-impl HeldWeight {
-    /// One frame of the spring, the fist at `fist` in the eye's frame,
-    /// holding a thing `mass` heavy (`HELD_MASS`) on a haft `length` long.
-    /// `bit` is a head that has just met what it was swung at.
-    fn step(&mut self, dt: f32, fist: Vec3, mass: f32, length: f32, bit: bool) {
-        let dt = dt.clamp(0.0, 0.05);
-        if dt <= 0.0 {
-            return;
-        }
-        let speed = self.fist.map_or(Vec3::ZERO, |was| (fist - was) / dt);
-        let accel = self.speed.map_or(Vec3::ZERO, |was| (speed - was) / dt).clamp_length_max(HELD_ACCEL_MOST);
-        self.fist = Some(fist);
-        self.speed = Some(speed);
-        if bit {
-            // The wood stopped the head: whatever it was carrying is spent.
-            self.spin = Vec2::ZERO;
-            self.lag *= 0.3;
-            return;
-        }
-        let t = ((mass - HELD_MASS.0) / (HELD_MASS.1 - HELD_MASS.0)).clamp(0.0, 1.0);
-        let stiff = HELD_STIFF.0 + (HELD_STIFF.1 - HELD_STIFF.0) * t;
-        let damping = 2.0 * (HELD_DAMPING.0 + (HELD_DAMPING.1 - HELD_DAMPING.0) * t) * stiff.sqrt();
-        let throw = (HELD_THROW.0 + (HELD_THROW.1 - HELD_THROW.0) * t) / length.max(0.3);
-        // The head left behind: a fist going forward (-z) tips it back
-        // towards the eye (+x turn), a fist going right tips it left (+z).
-        let pushed = Vec2::new(-accel.z, accel.x) * throw;
-        // Small steps: the stiffest spring is past where one step of a long
-        // frame stays stable.
-        let steps = 4;
-        let h = dt / steps as f32;
-        for _ in 0..steps {
-            self.spin += (pushed - self.lag * stiff - self.spin * damping) * h;
-            self.lag = (self.lag + self.spin * h).clamp(Vec2::splat(-HELD_MOST), Vec2::splat(HELD_MOST));
-        }
-    }
-
-    /// The weight's turn of the tool about the fist.
-    fn turn(&self) -> Mat3 {
-        Mat3::from_rotation_z(self.lag.y) * Mat3::from_rotation_x(self.lag.x)
-    }
-}
-
-/// **How heavy what is held is**, for `HeldWeight`: the head's heft
-/// (`hand::heft`) and how far it is from the fist -- a long haft is a
-/// heavier swing than a short one with the same head.
-fn held_mass(held: Option<primitive_shared::types::BlockId>, length: f32) -> f32 {
-    (crate::logic::hand::heft(held) + 0.4 * (length - 0.5)).clamp(HELD_MASS.0, HELD_MASS.1)
+/// 0 for the lightest thing there is (`hand::heft` and a haft's length) to 1
+/// for the heaviest.
+fn heaviness(held: Option<primitive_shared::types::BlockId>, length: f32) -> f32 {
+    const LIGHTEST: f32 = 0.1;
+    const HEAVIEST: f32 = 1.2;
+    let mass = (crate::logic::hand::heft(held) + 0.4 * (length - 0.5)).clamp(LIGHTEST, HEAVIEST);
+    (mass - LIGHTEST) / (HEAVIEST - LIGHTEST)
 }
 
 /// An angle brought into -pi..pi.
@@ -805,8 +740,6 @@ pub struct OwnBody {
     gesture: Option<u8>,
     /// What the body's movement does to the screen's arms (`Sway`).
     sway: Sway,
-    /// What the right fist holds, swinging on the wrist (`HeldWeight`).
-    weight: HeldWeight,
 }
 
 /// **The eye's own bow's belly and string**, for the view model's levelled
@@ -900,22 +833,21 @@ fn stroke_keys(held: Option<primitive_shared::types::BlockId>, stroke: &crate::l
     }
 }
 
-/// **Where a swung blow has the fist and the tool**, `stroke` of the way
-/// through it: the fist's way off where it works and the tool's tilt in it
-/// (see above `Keys`). Up to the wind-up eased out -- the arm arriving at
+/// **Where a swung blow has the fist**, `stroke` of the way through it: the
+/// fist's way off where it works (see above `Keys`). Up to the wind-up eased out -- the arm arriving at
 /// the top and pausing -- and from there to the head's arrival eased in,
 /// gathering speed all the way to the wood ("замах набирает скорость").
-fn stroke_at(keys: Keys, size: f32, stroke: &crate::logic::hand::Stroke) -> (Vec3, Vec2) {
-    let lerp = |a: (Vec3, Vec2), b: (Vec3, Vec2), t: f32| (a.0.lerp(b.0, t), a.1.lerp(b.1, t));
+fn stroke_at(keys: Keys, size: f32, stroke: &crate::logic::hand::Stroke) -> Vec3 {
+    let lerp = |a: Vec3, b: Vec3, t: f32| a.lerp(b, t);
     let smooth = |t: f32| {
         let t = t.clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let rest = (Vec3::ZERO, Vec2::ZERO);
+    let rest = Vec3::ZERO;
     let impact = stroke.impact.clamp(0.1, 0.9);
     let wound = WIND_SHARE * impact;
     let p = stroke.phase;
-    let (at, tilt) = if p <= 0.0 || p >= 1.0 {
+    let at = if p <= 0.0 || p >= 1.0 {
         rest
     } else if p < wound {
         let u = p / wound;
@@ -927,7 +859,7 @@ fn stroke_at(keys: Keys, size: f32, stroke: &crate::logic::hand::Stroke) -> (Vec
         let q = (p - impact) / (1.0 - impact);
         if stroke.target.is_some() {
             // Off the wood: a jolt back, quick, and home from there.
-            let bounced = (keys.hit.0 + keys.rebound.0, keys.hit.1 + keys.rebound.1);
+            let bounced = keys.hit + keys.rebound;
             if q < REBOUND_SHARE {
                 lerp(keys.hit, bounced, (q / REBOUND_SHARE * std::f32::consts::FRAC_PI_2).sin())
             } else {
@@ -941,53 +873,38 @@ fn stroke_at(keys: Keys, size: f32, stroke: &crate::logic::hand::Stroke) -> (Vec
             lerp(keys.through, rest, smooth((q - THROUGH_SHARE) / (1.0 - THROUGH_SHARE)))
         }
     };
-    (at * size, tilt * size)
+    at * size
 }
 
-/// **Where the right fist goes and how what it holds turns**, by what it
-/// holds and what the hand is doing: the fist's way off `rest` -- where it
-/// is held this frame -- and a turn about the fist, in the view model's
-/// space; and how far a spear is driven level, 0..1. See above `Keys`.
-fn right_hand(
-    hold: EyeHold,
-    motion: &crate::logic::hand::BodyMotion,
-    held: Option<primitive_shared::types::BlockId>,
-    rest: Vec3,
-) -> (Vec3, Mat3, f32) {
+/// **Where the right fist goes**, by what it holds and what the hand is
+/// doing: its way off `rest` -- where it is held this frame -- in the view
+/// model's space. See above `Keys`. What it holds goes with it, turned only
+/// as the arm reaching for it turns (`OwnBody::build_hands_holding`).
+fn right_hand(hold: EyeHold, motion: &crate::logic::hand::BodyMotion, held: Option<primitive_shared::types::BlockId>, rest: Vec3) -> Vec3 {
     use primitive_shared::protocol::Action;
     let s = motion.blow;
-    let (mut offset, mut turn, mut drive) = (Vec3::ZERO, Mat3::IDENTITY, 0.0);
+    let mut offset = Vec3::ZERO;
     match hold {
         EyeHold::Haft(length) => {
             if let Some(stroke) = motion.stroke.as_ref() {
                 let reach = (length / REACH_OF).clamp(REACH_SPAN.0, REACH_SPAN.1);
                 let (keys, size) = stroke_keys(held, stroke);
-                let (at, tilt) = stroke_at(keys, size * reach, stroke);
-                offset += at;
-                turn = Mat3::from_rotation_z(tilt.y) * Mat3::from_rotation_x(tilt.x);
+                offset += stroke_at(keys, size * reach, stroke);
             }
         }
-        EyeHold::Spear => {
-            offset += THRUST_FIST * motion.thrust;
-            drive = (motion.thrust.abs() * 2.5).min(1.0);
-        }
+        EyeHold::Spear => offset += THRUST_FIST * motion.thrust,
         EyeHold::Block => offset += PUSH_FIST * s,
         EyeHold::Palm | EyeHold::Empty => offset += PUNCH_FIST * s,
     }
     match motion.act {
-        Some((Action::Place, t)) => {
-            let k = (PI * t).sin();
-            offset += PLACE_FIST * k;
-            turn = Mat3::from_rotation_x(-PLACE_TIP * k) * turn;
-        }
+        Some((Action::Place, t)) => offset += PLACE_FIST * (PI * t).sin(),
         Some((Action::Eat | Action::Drink, t)) => {
             let k = crate::logic::player_model::held_up(t);
             offset += (MOUTH - rest) * k + Vec3::Y * CHEW * k * (t * 4.0 * std::f32::consts::TAU).sin();
-            turn = Mat3::from_rotation_y(TO_MOUTH_TURN * k) * turn;
         }
         _ => {}
     }
-    (offset, turn, drive)
+    offset
 }
 
 /// **How much wider the view model is drawn than it is**, across and up,
@@ -1259,41 +1176,24 @@ impl OwnBody {
         HELD_DOWN.lerp(HELD_AT, ready) + self.pump(ready)
     }
 
-    /// **The weight of what the right fist holds**, a frame of it: where
-    /// the fist goes this frame, as `build_hands_into` will put it, carried
-    /// by the body's movement, and the spring on the wrist stepped by how
-    /// it got there (`HeldWeight`). Called once a frame after the hand's
-    /// clocks (`Hand::update`) and before the arms are built, with what
-    /// they will be built from.
-    pub fn step_hands(
-        &mut self,
-        dt: f32,
-        motion: crate::logic::hand::BodyMotion,
-        held: Option<primitive_shared::types::BlockId>,
-        models: Option<&crate::engine::texture::TextureManager>,
-    ) {
-        let hold = eye_hold(held, models);
-        let bow = held.is_some_and(primitive_shared::arms::is_bow);
+    /// **The weight of what the right fist holds**, a frame of it: how
+    /// slowly the arm comes round after a turn (`Sway::heavy`), eased so a
+    /// change of slot does not jerk the arm. Called once a frame after the
+    /// hand's clocks (`Hand::update`) and before the arms are built.
+    pub fn step_hands(&mut self, dt: f32, held: Option<primitive_shared::types::BlockId>, models: Option<&crate::engine::texture::TextureManager>) {
+        self.step_hands_holding(dt, held, eye_hold(held, models));
+    }
+
+    /// `step_hands`, the way the fist holds `held` decided.
+    fn step_hands_holding(&mut self, dt: f32, held: Option<primitive_shared::types::BlockId>, hold: EyeHold) {
         let length = match hold {
             EyeHold::Haft(length) => length,
             EyeHold::Spear => 1.0,
             _ => 0.0,
         };
-        if self.pose.is_none() || bow || length <= 0.0 {
-            self.weight = HeldWeight::default();
-            return;
-        }
-        let rest = self.right_rest(motion.ready);
-        let (offset, _, _) = right_hand(hold, &motion, held, rest);
-        let fist = self.sway.carried().transform_point3(rest + offset);
-        // The head arrived this frame at something that stopped it.
-        let phase = motion.stroke.map(|stroke| stroke.phase);
-        let bit = match (self.weight.stroke, motion.stroke) {
-            (Some(was), Some(stroke)) => stroke.target.is_some() && was < stroke.impact && stroke.phase >= stroke.impact,
-            _ => false,
-        };
-        self.weight.stroke = phase;
-        self.weight.step(dt, fist, held_mass(held, length), length, bit);
+        let bow = held.is_some_and(primitive_shared::arms::is_bow);
+        let heavy = if bow || length <= 0.0 { 0.0 } else { heaviness(held, length) };
+        self.sway.heavy += (heavy - self.sway.heavy) * (1.0 - (-dt.max(0.0) * STRIDE_EASE).exp());
     }
 
     /// The body, appended to the actor mesh, measured from `origin` and lit
@@ -1371,6 +1271,25 @@ impl OwnBody {
         fov_y: f32,
         motion: crate::logic::hand::BodyMotion,
         held: Option<primitive_shared::types::BlockId>,
+        layers: &crate::engine::texture::FaceLayers,
+        models: Option<&crate::engine::texture::TextureManager>,
+        out: &mut FirstPersonHands,
+    ) {
+        self.build_hands_holding(origin, light, to_world, fov_y, motion, held, eye_hold(held, models), layers, models, out);
+    }
+
+    /// `build_hands_into`, the way the fist holds `held` decided: what a
+    /// test without the atlas's models puts in the fist to stand for one.
+    #[allow(clippy::too_many_arguments)]
+    fn build_hands_holding(
+        &self,
+        origin: Vec3,
+        light: &LightMap,
+        to_world: Mat4,
+        fov_y: f32,
+        motion: crate::logic::hand::BodyMotion,
+        held: Option<primitive_shared::types::BlockId>,
+        hold: EyeHold,
         layers: &crate::engine::texture::FaceLayers,
         models: Option<&crate::engine::texture::TextureManager>,
         out: &mut FirstPersonHands,
@@ -1474,25 +1393,31 @@ impl OwnBody {
         } else {
             // The rod is the view model's: its line hangs from that tip.
             if held.is_none_or(crate::logic::hand::body_can_hold) {
-                let hold = eye_hold(held, models);
                 let rest = self.right_rest(motion.ready);
-                let (offset, turn, drive) = right_hand(hold, &motion, held, rest);
-                // ...and the weight of it on the wrist (`HeldWeight`).
-                let turn = self.weight.turn() * turn;
+                let offset = right_hand(hold, &motion, held, rest);
                 arms[0] = arm(0, rest, RIGHT_ARM_FROM, rest + offset);
                 if let (Some(block), Some(right)) = (held, arms[0].as_ref()) {
                     let fist = model::fist_of(right, sides[0]);
                     let (along, across) = match hold {
-                        EyeHold::Spear => (SPEAR_CARRIED.normalize().lerp(SPEAR_DRIVEN.normalize(), drive), Vec3::Y),
+                        EyeHold::Spear => (SPEAR_CARRIED, Vec3::Y),
                         EyeHold::Palm => (PALM_UP, PALM_ACROSS),
                         EyeHold::Block | EyeHold::Empty => (Vec3::Y, Vec3::new(1.0, 0.0, -0.75)),
                         EyeHold::Haft(_) => (HAFT_UP, HEAD_WAY),
                     };
+                    // **Turned only as the arm is** ("ведёт себя как
+                    // сосиска"): the way the arm has turned off its rest to
+                    // reach the fist -- a blow, a push, a mouthful -- and
+                    // nothing else. Held where the arm rests, the thing is
+                    // laid as `along` and `across` say; anywhere else it is
+                    // that, turned with the arm, so the fist and what is in
+                    // it are one body. See above `Keys` for what it was.
+                    let turned = arm(0, rest, RIGHT_ARM_FROM, rest)
+                        .map_or(glam::Quat::IDENTITY, |resting| right.orientation(model::ARM_RIGHT) * resting.orientation(model::ARM_RIGHT).inverse());
                     model::append_held_at_the_eye(
                         block,
                         fist,
-                        level * (turn * along),
-                        level * (turn * across),
+                        turned * (level * along),
+                        turned * (level * across),
                         origin,
                         layers,
                         light,

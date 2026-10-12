@@ -1281,10 +1281,71 @@ pub(crate) fn append_held_torch(
 // (the locator `fist right` in `player.bbmodel`): on its centre line, because a haft goes
 // *through* the fist round it.
 
-/// How long a haft is drawn, butt to head, in blocks, and where along it the
-/// fist closes: a forearm and a hand again, gripped near the end.
-const HAFT_GRIP: f32 = 0.18;
-const HAFT_LENGTH: f32 = 0.72;
+/// **How a haft is held, in the holder's own frame at rest** -- x to the
+/// right, y up, z back, as the view model's space is: the haft stands up
+/// out of the fist, a little to the left and a little away, as the sword in
+/// the owner's picture of a first-person arm does; and its head points
+/// forward and a little left, the blade away from the holder, the flat of it
+/// to their eye ("остриём чуть влево").
+///
+/// **One hold for both fists that draw it.** The screen's fist lays these
+/// straight into the view model (`own_body`); the figure's -- everybody
+/// else's view, and the eye's past thirty degrees down -- has them carried
+/// into its fist's own frame (`haft_in_fist`): the same grip, the same size,
+/// the head forward and the flat of the blade to the holder's left, tipped
+/// forward as a whole by `FIGURE_HAFT_TIP` as its arm rests
+/// (`player_pose::haft_carry_wrist`). The figure had a
+/// hold of its own: the haft fifty degrees forward of the forearm, laid
+/// level ahead of a let-down arm, and the head off its far end standing up
+/// -- the blade to the sky -- so that the screen's axe and the one the eye
+/// saw in the figure's fist, looking down, were a quarter turn apart and
+/// the head on opposite sides: "старая рука хороша и правильная, а новая
+/// неправильна. Топор в ней держится не так, как в обычной".
+pub(crate) const HAFT_UP: Vec3 = Vec3::new(-0.22, 1.0, -0.30);
+pub(crate) const HEAD_WAY: Vec3 = Vec3::new(-0.45, 0.0, -1.0);
+/// **A spear is carried pointing forward and up**, and driven level along
+/// the look (`SPEAR_DRIVEN`) as the thrust goes out -- in the holder's own
+/// frame, as `HAFT_UP`; its picture's top edge up.
+pub(crate) const SPEAR_CARRIED: Vec3 = Vec3::new(-0.22, 0.65, -1.0);
+pub(crate) const SPEAR_DRIVEN: Vec3 = Vec3::new(-0.24, 0.20, -1.0);
+
+/// **How much further forward the figure carries a haft than the eye's
+/// fist does**, in radians: the eye's own hold tipped forward about the
+/// fist as a whole, nothing in it changed. Drawn exactly as the view model
+/// holds it, the axe stood upright out of a fist under the figure's own
+/// eye, and looking down at sixty degrees the head was a black wall across
+/// half the frame and in the eye itself. The view model's fist is two
+/// thirds of a block out in front of the eye; the figure's is at its hip.
+/// Tipped this far the head is out ahead of the face at the height of the
+/// chest, forward and up from the fist, the blade leading.
+pub(crate) const FIGURE_HAFT_TIP: f32 = 0.7;
+
+/// The haft's angle in the eye's fist (`HAFT_UP`), from straight down swung
+/// forward, in the body's side plane.
+fn eye_haft_angle() -> f32 {
+    (-HAFT_UP.z).atan2(-HAFT_UP.y)
+}
+
+/// **The figure's haft's angle at rest**, from straight down swung forward:
+/// the eye's tipped by `FIGURE_HAFT_TIP`. What a resting arm carrying a
+/// haft is posed for (`player_pose::upper_body`).
+pub(crate) fn haft_carried() -> f32 {
+    eye_haft_angle() - FIGURE_HAFT_TIP
+}
+
+/// **`HAFT_UP` and `HEAD_WAY` in a fist's own frame** (`fist_frame`): turned
+/// back by the angle the haft's own offset in the fist
+/// (`player_pose::HAFT_OFFSET`) leaves the forearm and the wrist at in the
+/// eye's hold -- so a figure resting at `haft_carried` holds the view
+/// model's haft tipped by `FIGURE_HAFT_TIP` and by nothing else, the haft
+/// stays at the angle `player_pose` measures blows by (`haft_angle`), and a
+/// blow, which turns the forearm and the wrist, turns what is in the fist
+/// with them. In the left fist, mirrored across the body.
+fn haft_in_fist(side: Side) -> (Vec3, Vec3) {
+    let back = Mat3::from_rotation_x(crate::logic::player_pose::HAFT_OFFSET - eye_haft_angle());
+    let mirror = if side == Side::Left { Vec3::new(-1.0, 1.0, 1.0) } else { Vec3::ONE };
+    (back * (HAFT_UP * mirror), back * (HEAD_WAY * mirror))
+}
 
 /// **How a rod is held**: by the very end of its butt, far longer than a
 /// tool, and square to the forearm -- which is carried forward and up, so the
@@ -1294,13 +1355,6 @@ const ROD_RISE: f32 = 0.0;
 const ROD_GRIP: f32 = 0.06;
 const ROD_LENGTH: f32 = 1.6;
 
-/// A spear's length in blocks, where along it from the butt the fist is, and
-/// how it is carried and driven, in radians above level: towards the butt,
-/// because the fist is out at arm's length when the point is.
-const SPEAR_LENGTH: f32 = 1.7;
-const SPEAR_GRIP: f32 = 0.3;
-const SPEAR_CARRY: f32 = 1.0;
-const SPEAR_LEVEL: f32 = 0.08;
 
 /// Something held in the palm: a hand's width across, at the fingers' end of
 /// the fist and in front of the knuckles.
@@ -1397,26 +1451,23 @@ pub fn held_sprite_transform(
     grip: Grip,
     model: &crate::engine::item_model::ItemModel,
 ) -> Mat4 {
-    held_sprite_transform_on(&Figure::new(pose, rig, feet - origin), pose, grip, model, HeldFor::OTHERS)
+    held_sprite_transform_on(&Figure::new(pose, rig, feet - origin), pose, grip, model)
 }
 
-/// **Who a held thing is drawn for**: anybody watching the holder. The
-/// holder's own eye had a second set of these and has its own hold now
-/// (`eye_held_transform`), laid in the eye's terms and not the arm's; what
-/// is left is the one way everybody else sees it, kept a type so a second
-/// viewer is one constant and not a fork of the arithmetic.
+/// **Who a drawn bow is drawn for**: anybody watching the holder. The
+/// holder's own eye has its own bow (`append_bow_at_the_eye`); what is left
+/// is the one way everybody else sees it, kept a type so a second viewer is
+/// one constant and not a fork of the arithmetic. A drawn bow is sized
+/// against a body (`ARCHER_DRAW`), which held out at the eye's own arm's
+/// length is a stave taller than the frame.
 ///
-/// Two things differ, and both because the eye is a third of a block from
-/// the fist rather than a few blocks off. A tool is laid with its face to
-/// the holder's right, so whoever stands beside them sees the picture as it
-/// was drawn -- and from the holder's own eye, behind and to the left of
-/// the fist, that is the tool's edge: a pick seen as a stick. And a drawn
-/// bow is sized against a body (`ARCHER_DRAW`), which held out at the eye's
-/// own arm's length is a stave taller than the frame.
+/// It said which way a tool's face looked, and how far a haft leaned, as
+/// well: a tool was laid with its face to the holder's right for everybody
+/// else and turned to the eye for the eye. Both fists hold a tool one way
+/// now (`HAFT_UP`), the eye's -- seen from beside, the flat of an axe's
+/// blade is to the holder's left, as it is to a woodsman's eye.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HeldFor {
-    /// Which way the picture's face looks, in the fist's own frame.
-    pub face: Vec3,
     /// A drawn bow's size, as a share of the body-sized one.
     pub bow_size: f32,
     /// How far a drawn bow's top leans out of the body's upright, in
@@ -1424,35 +1475,24 @@ pub(crate) struct HeldFor {
     /// bow upright is its own edge, a stick; leaned, its belly and string
     /// open into the bow they are.
     pub bow_cant: f32,
-    /// How much further forward a haft leans out of the fist, in radians.
-    /// The eye's arm reaches forward with its knuckles up
-    /// (`first_person_arm_figure`), so the angle a hanging arm carries a
-    /// haft at -- along the forearm more than across it -- laid the tool
-    /// out flat ahead of the fist. A little back of that it stands up out of
-    /// the fist and a little away, as the sword in the owner's picture of a
-    /// first-person arm does.
-    pub haft_lean: f32,
-    /// A bow is carried in the left fist: the hand that will hold it out.
-    pub bow_left: bool,
 }
 
 impl HeldFor {
-    pub const OTHERS: HeldFor = HeldFor { face: Vec3::X, bow_size: 1.0, bow_cant: 0.0, haft_lean: 0.0, bow_left: false };
+    pub const OTHERS: HeldFor = HeldFor { bow_size: 1.0, bow_cant: 0.0 };
 }
 
 /// `held_sprite_transform` in a figure already posed -- the player's own,
 /// whose arms reach for what the eye sees them hold
 /// (`first_person_arm_figure`).
-pub(crate) fn held_sprite_transform_on(
-    figure: &Figure,
-    pose: &Pose,
-    grip: Grip,
-    model: &crate::engine::item_model::ItemModel,
-    seen: HeldFor,
-) -> Mat4 {
-    let left = seen.bow_left && primitive_shared::arms::is_bow(pose.outfit.holding);
-    // In the left fist the right fist's face, mirrored across the body.
-    let seen = if left { HeldFor { face: Vec3::new(-seen.face.x, seen.face.y, seen.face.z), ..seen } } else { seen };
+///
+/// **A haft and a spear are laid by the eye's own arithmetic**
+/// (`eye_held_transform`): gripped at the model's grip, at the eye's size
+/// (`EYE_ITEM_SCALE`), turned as the eye's fist turns it (`HAFT_UP`) -- in
+/// the fist's frame for a haft, in the body's for a spear. It stretched
+/// every haft to one length (`HAFT_LENGTH`, 0.72 of a block) and a spear to
+/// 1.7: a knife as long as an axe, and a spear in the figure's fist, seen
+/// from its own eye looking down, a pole across half the frame.
+pub(crate) fn held_sprite_transform_on(figure: &Figure, pose: &Pose, grip: Grip, model: &crate::engine::item_model::ItemModel) -> Mat4 {
     let (low, high) = model.drawn_box();
     let (low, high) = (Vec3::new(low[0], low[1], 0.0), Vec3::new(high[0], high[1], 0.0));
     // The drawing's own long axis, butt (bottom left) to head (top right):
@@ -1460,47 +1500,37 @@ pub(crate) fn held_sprite_transform_on(
     let drawn = high - low;
     let length = drawn.length().max(1.0 / 16.0);
     match grip {
-        Grip::Haft | Grip::Rod | Grip::Spear => {
-            let (frame, rise, reach, grip_at) = match grip {
-                // The haft leaves the fist `HAFT_OFFSET` forward of the
-                // forearm -- the angle `player_pose::haft_angle` measures.
-                Grip::Haft => (
-                    fist_frame(figure, if left { Side::Left } else { Side::Right }),
-                    crate::logic::player_pose::HAFT_OFFSET - std::f32::consts::FRAC_PI_2 - seen.haft_lean,
-                    HAFT_LENGTH,
-                    HAFT_GRIP,
-                ),
-                Grip::Rod => (fist_frame(figure, Side::Right), ROD_RISE, ROD_LENGTH, ROD_GRIP),
-                _ => {
-                    // Levelled as the thrust comes up to its point, and
-                    // carried high again as the arm comes home -- in the
-                    // body's frame, not the arm's: an arm that turned a
-                    // spear with it would thrust it at the sky.
-                    let driving = match pose.arm {
-                        Some(Arm::Thrust(t)) => held_up(t),
-                        _ => 0.0,
-                    };
-                    let rise = SPEAR_CARRY + (SPEAR_LEVEL - SPEAR_CARRY) * driving;
-                    let hand = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
-                    (Mat4::from_translation(hand) * Mat4::from_quat(figure.body_turn()), rise, SPEAR_LENGTH, SPEAR_GRIP)
-                }
+        Grip::Haft => {
+            // **A bow is carried in the left fist**, the hand that will
+            // hold it out, as the eye carries it: it used to be in the
+            // right like an axe and change hands the moment it was drawn.
+            let side = if primitive_shared::arms::is_bow(pose.outfit.holding) { Side::Left } else { Side::Right };
+            let (along, across) = haft_in_fist(side);
+            fist_frame(figure, side) * eye_held_transform(model, Grip::Haft, Vec3::ZERO, along, across)
+        }
+        Grip::Spear => {
+            // Levelled as the thrust comes up to its point, and carried
+            // high again as the arm comes home -- in the body's frame, not
+            // the arm's: an arm that turned a spear with it would thrust it
+            // at the sky.
+            let driving = match pose.arm {
+                Some(Arm::Thrust(t)) => held_up(t),
+                _ => 0.0,
             };
-            let along = Vec3::new(0.0, rise.sin(), -rise.cos());
-            // **Where the model says the hand goes**, for a haft or a spear
-            // built of parts (its `grip` locator, `item_parts`); a plate is
-            // gripped a share of the way up its drawing's diagonal. The rod
-            // keeps its share: it is held by the very end of whatever is
-            // drawn, which no locator could say better.
-            let fist = match (grip, model.grip) {
-                (Grip::Haft | Grip::Spear, Some(at)) => Vec3::from(at),
-                _ => low + drawn * grip_at,
-            };
-            // The picture's face to the figure's right, so the side a
-            // right-handed tool is watched from shows it as it was drawn.
-            frame
-                * laid_along(drawn, along, seen.face)
-                * Mat4::from_scale(Vec3::splat(reach / length))
-                * Mat4::from_translation(-fist)
+            let along = SPEAR_CARRIED.normalize().lerp(SPEAR_DRIVEN.normalize(), driving);
+            let hand = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
+            Mat4::from_translation(hand) * Mat4::from_quat(figure.body_turn()) * eye_held_transform(model, Grip::Spear, Vec3::ZERO, along, Vec3::Y)
+        }
+        Grip::Rod => {
+            let along = Vec3::new(0.0, ROD_RISE.sin(), -ROD_RISE.cos());
+            // The rod keeps its share: it is held by the very end of
+            // whatever is drawn, which no locator could say better. Its
+            // face to the figure's right, so the side a right-handed rod is
+            // watched from shows it as it was drawn.
+            fist_frame(figure, Side::Right)
+                * laid_along(drawn, along, Vec3::X)
+                * Mat4::from_scale(Vec3::splat(ROD_LENGTH / length))
+                * Mat4::from_translation(-(low + drawn * ROD_GRIP))
         }
         Grip::Palm | Grip::Block => {
             let [width, height] = model.silhouette();
@@ -1555,7 +1585,7 @@ const EYE_PALM_SCALE: f32 = 0.34;
 /// a corner of the frame at whatever angle its rest and its motion give it,
 /// and a tool laid in the arm's frame leaned wherever the arm did -- down the
 /// arm, away from the eye, edge on. The caller says where the head points, in
-/// the eye's own terms (`own_body::HAFT_UP`).
+/// the eye's own terms (`HAFT_UP`).
 pub(crate) fn eye_held_transform(model: &crate::engine::item_model::ItemModel, grip: Grip, fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
     let along = along.normalize_or_zero();
     let across = (across - along * along.dot(across)).normalize_or_zero();
@@ -1739,7 +1769,7 @@ pub(crate) fn append_held_on(
     let sprite = models.and_then(|m| m.item_model(block));
     match sprite.map(|model| (Grip::of(block, true), model)) {
         Some((grip, model)) if grip != Grip::Block => {
-            let transform = held_sprite_transform_on(figure, pose, grip, model, seen);
+            let transform = held_sprite_transform_on(figure, pose, grip, model);
             // **A torch somebody else is holding is the torch's model**, held
             // through its icon's transform -- the model is laid out on the
             // icon (`mesh::HAND_TORCH_FOOT`) -- and its fire burns on the head

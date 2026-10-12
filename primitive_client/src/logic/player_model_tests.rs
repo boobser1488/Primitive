@@ -456,9 +456,11 @@ fn holding(block: BlockId) -> Pose {
     Pose { outfit, ..Pose::default() }
 }
 
-/// **An axe is held by its haft, with its head forward**, the fist at the
-/// grip to the millimetre; at the top of a blow it is up over the shoulder
-/// and not behind the back, and where it lands it is out in front.
+/// **An axe is held by its haft, standing up out of the fist with its head
+/// forward** as the eye's own fist holds it (`HAFT_UP`), the fist at the
+/// grip to the millimetre and the drawing at the eye's size; at the top of a
+/// blow it is up over the shoulder and not behind the back, and where it
+/// lands it is out in front.
 #[test]
 fn a_tool_is_gripped_near_the_butt_with_its_head_forward() {
     use primitive_shared::types::{BLOCK_STICK, BLOCK_STONE_AXE};
@@ -469,10 +471,12 @@ fn a_tool_is_gripped_near_the_butt_with_its_head_forward() {
         let (butt, head) = ends(&pose, Grip::Haft, &model);
         let hand = hand_point(&pose, Vec3::ZERO);
         let along = (head - butt).normalize();
-        let gripped = butt + (head - butt) * HAFT_GRIP;
+        let gripped = butt + (head - butt) * EYE_HAFT_SHARE;
         assert!((gripped - hand).length() < 1e-3, "{path}: the fist is {} from the grip", (gripped - hand).length());
-        assert!(along.x > 0.4, "{path}: the head points back ({along})");
-        assert!(((head - butt).length() - HAFT_LENGTH).abs() < 1e-3);
+        assert!(along.y > 0.5 && along.x > 0.5, "{path}: the haft does not stand up and forward out of the fist ({along})");
+        let (low, high) = model.drawn_box();
+        let drawn = glam::Vec2::new(high[0] - low[0], high[1] - low[1]).length();
+        assert!(((head - butt).length() - drawn * EYE_ITEM_SCALE).abs() < 1e-3, "{path}: not the eye's size");
         // The haft drawn is the haft `player_pose` measures.
         let measured = crate::logic::player_pose::haft_angle(&rig(&pose));
         let drawn = along.x.atan2(-along.y);
@@ -495,7 +499,7 @@ fn a_spear_is_carried_point_up_and_driven_level() {
     let pose = holding(BLOCK_FLINT_SPEAR);
     let (butt, point) = ends(&pose, Grip::Spear, &model);
     let along = (point - butt).normalize();
-    assert!(along.x > 0.3 && along.y > 0.7, "a carried spear points {along}");
+    assert!(along.x > 0.7 && along.y > 0.4, "a carried spear points {along}");
     assert!(butt.y > 0.0, "the butt is in the ground at {}", butt.y);
     let driven = Pose { arm: Some(Arm::Thrust(crate::logic::hand::LUNGE_HIT)), ..pose };
     let (butt, point) = ends(&driven, Grip::Spear, &model);
