@@ -550,12 +550,14 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // **The self bow's wood and its grip, as its model wears them**
     // (`items/bow.bbmodel`): a yew stave down the left half -- pale sapwood
     // on the back, heartwood in the belly, the post's own grain recoloured
-    // -- and a leather strap wound on the slant with cord whipping at both
-    // ends down the right. The stave wore texel-wide slivers of the post
+    // -- and a leather strap wound on the slant beside it. The stave wore texel-wide slivers of the post
     // before, one flat brown a box, and from the eye a bow is the biggest
     // thing on the screen: six smooth brown boxes and a smooth brown grip
-    // were "лук ощущается как пластик". Drawn by
-    // `tools/draw_bow_stave.py`. Here for the knives' reason above.
+    // were "лук ощущается как пластик". The last three columns are cord and
+    // sinew, dark horn and pale horn and bone: the nocks, the whippings and
+    // the composite bow's belly, back and bridges, so neither bow costs a
+    // layer more. Drawn by `tools/draw_bow_stave.py`, worn by the boxes
+    // `tools/build_bow_models.py` cuts. Here for the knives' reason above.
     "arms/bow_stave.png",
     // **Every lode drawn in its own rock** (`lode::Host`), in
     // `LODES_IN_ROCK` order, and the gossan's green-stained face after them
