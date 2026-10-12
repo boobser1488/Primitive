@@ -606,6 +606,37 @@ pub fn heat_haze() -> Option<f32> {
     *OVERRIDE.get_or_init(|| number::<f32>("PRIMITIVE_OPT_HAZE").map(|strength| strength.clamp(0.0, 1.0)))
 }
 
+/// **The sun's effects, at a step the environment names**
+/// (`engine::sun_fx`): `PRIMITIVE_OPT_SUN=off|glare|flare|rays` overrules
+/// the СОЛНЦЕ row. Each step adds exactly one thing to the one below it --
+/// the glare's quad, the ghosts in the same draw, the shafts' pass -- so a
+/// run at one step and a run at the next differ in exactly that.
+pub fn sun_effects(setting: crate::engine::sun_fx::SunEffects) -> crate::engine::sun_fx::SunEffects {
+    use crate::engine::sun_fx::SunEffects;
+    static OVERRIDE: OnceLock<Option<SunEffects>> = OnceLock::new();
+    let forced = OVERRIDE.get_or_init(|| {
+        std::env::var("PRIMITIVE_OPT_SUN").ok().and_then(|value| match value.trim() {
+            "off" | "0" => Some(SunEffects::Off),
+            "glare" | "1" => Some(SunEffects::Glare),
+            "flare" | "2" => Some(SunEffects::Flare),
+            "rays" | "3" => Some(SunEffects::Rays),
+            _ => None,
+        })
+    });
+    forced.unwrap_or(setting)
+}
+
+/// **A low sun straight ahead, whatever the hour** (`SunFx::forced`):
+/// `PRIMITIVE_OPT_SUN_FORCE=1`. The effects cost nothing while the sun is
+/// out of view, and in the bench world at the hour it was saved it is --
+/// so, like `PRIMITIVE_OPT_HAZE`, this is what makes the passes priceable
+/// at all without walking somewhere at sunset. It changes the picture on
+/// purpose: an instrument, not a setting.
+pub fn sun_force() -> bool {
+    static OVERRIDE: OnceLock<bool> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| number::<u32>("PRIMITIVE_OPT_SUN_FORCE").is_some_and(|on| on != 0))
+}
+
 /// **The section cull**: the solid groups of a column drawn only over the
 /// sections sight can reach from the eye's, and a column none of whose
 /// sections it reaches not drawn at all. See `engine::sections` for why,
@@ -939,6 +970,18 @@ pub fn announce() {
     }
     if let Some(strength) = heat_haze() {
         on.push(format!("haze {strength}"));
+    }
+    // Probed with a value no step equals the override of only when the
+    // environment said something: `Off` comes back `Off` unless it chose.
+    {
+        use crate::engine::sun_fx::SunEffects;
+        let named = sun_effects(SunEffects::Off);
+        if named != SunEffects::Off || sun_effects(SunEffects::Rays) != SunEffects::Rays {
+            on.push(format!("sun {named:?}").to_lowercase());
+        }
+    }
+    if sun_force() {
+        on.push("sun forced".into());
     }
     if crown_insides(i32::MIN) != i32::MIN {
         on.push(format!("crown insides {} chunks", crown_insides(i32::MIN)));

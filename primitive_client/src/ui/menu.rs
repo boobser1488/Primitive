@@ -905,6 +905,10 @@ pub enum Setting {
     /// OFF rather than offering a choice that changes nothing
     /// (`ShadowDistance`'s reason again).
     FireShadows,
+    /// The sun in the eye (`engine::sun_fx::SunEffects`): the glare, the
+    /// ghosts, the shafts. Last on the LIGHT page, as the one row about
+    /// what the sun does to the *picture* rather than to the world.
+    SunEffects,
     DetailDistance,
     /// How far out stones and sticks on the ground keep their thickness.
     /// Under the grass-and-stone distance, which says how far they are
@@ -983,7 +987,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 38] = [
+    pub const ALL: [Setting; 39] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -1012,6 +1016,7 @@ impl Setting {
         Setting::ShadowResolution,
         Setting::PlantShadows,
         Setting::FireShadows,
+        Setting::SunEffects,
         // DETAIL
         Setting::TransparentLeaves,
         Setting::DetailDistance,
@@ -1065,6 +1070,7 @@ impl Setting {
             Setting::ShadowResolution => Msg::ShadowResolution,
             Setting::PlantShadows => Msg::PlantShadows,
             Setting::FireShadows => Msg::FireShadows,
+            Setting::SunEffects => Msg::SunEffects,
             Setting::DetailDistance => Msg::DetailDistance,
             Setting::ReliefDistance => Msg::ReliefDistance,
             Setting::GrassReach => Msg::GrassReach,
@@ -1145,6 +1151,17 @@ impl Setting {
                 None => language.text(Msg::Auto).to_string(),
             },
             Setting::HeatHaze => on_off(settings.heat_haze, language),
+            Setting::SunEffects => {
+                use crate::engine::sun_fx::SunEffects;
+                language
+                    .text(match settings.sun_effects {
+                        SunEffects::Off => Msg::Off,
+                        SunEffects::Glare => Msg::SunGlare,
+                        SunEffects::Flare => Msg::SunFlare,
+                        SunEffects::Rays => Msg::SunRays,
+                    })
+                    .to_string()
+            }
             Setting::WaterReflections => {
                 use crate::engine::water::Reflections;
                 language
@@ -1533,6 +1550,8 @@ impl Setting {
             Setting::FireShadows => settings.fire_shadows = settings.fire_shadows.step(delta),
             // Walked, not wrapped: see `Reflections::step`.
             Setting::WaterReflections => settings.water_reflections = settings.water_reflections.step(delta),
+            // Walked, not wrapped: see `SunEffects::step`.
+            Setting::SunEffects => settings.sun_effects = settings.sun_effects.step(delta),
             Setting::DetailDistance => settings.detail_distance += 0.1 * d,
             // Walked, not wrapped, both: see `Setting::Lighting`.
             Setting::GrassReach => settings.grass_reach = settings.grass_reach.step(delta),
@@ -1674,10 +1693,10 @@ impl SettingsTab {
         let (from, to) = match self {
             SettingsTab::Game => (0, 10),
             SettingsTab::Graphics => (10, 20),
-            SettingsTab::Light => (20, 25),
-            SettingsTab::Detail => (25, 35),
-            SettingsTab::Sound => (35, 37),
-            SettingsTab::Controls => (37, 38),
+            SettingsTab::Light => (20, 26),
+            SettingsTab::Detail => (26, 36),
+            SettingsTab::Sound => (36, 38),
+            SettingsTab::Controls => (38, 39),
         };
         &Setting::ALL[from..to]
     }

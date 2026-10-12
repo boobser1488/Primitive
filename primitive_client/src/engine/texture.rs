@@ -2910,9 +2910,13 @@ impl CloudTexture {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cloud layout"),
             entries: &[
+                // The field and its sampler are read by the vertex stage too:
+                // the sun's glare asks the deck how much cloud is in front of
+                // the sun once a corner (`sky.wgsl`, `vs_sun_fx`) rather than
+                // once a pixel.
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -2922,7 +2926,7 @@ impl CloudTexture {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },

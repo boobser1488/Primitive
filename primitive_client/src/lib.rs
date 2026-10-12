@@ -703,6 +703,7 @@ fn run(
     // The haze's texture and pipeline, made now if the row is on, so the
     // first hot frame is not also a pipeline compile (`set_heat_haze`).
     graphics.set_heat_haze(engine::opt::heat_haze().map_or(settings.heat_haze, |strength| strength > 0.0));
+    graphics.set_sun_effects(engine::opt::sun_effects(settings.sun_effects));
     // **Android is waiting for an answer while this runs.**
     //
     // Starting up takes a second or two -- a GPU device, a texture
@@ -1131,6 +1132,11 @@ fn run(
     // See `ServerMessage::Smoke` and `Fog::fill_with_smoke`.
     let mut smoke: f32 = 0.0;
     let mut smoke_shown: f32 = 0.0;
+    // How much of the sun and of the moon the blocks leave, eased between
+    // frames so a flare dims behind a trunk rather than blinking off. See
+    // `engine::sun_fx::Sight`.
+    let mut sun_sight = engine::sun_fx::Sight::default();
+    let mut moon_sight = engine::sun_fx::Sight::default();
     // How full the player is, 0..1, as the server last reported it.
     // Server-owned exactly the way health is: the client draws the bar
     // and never decides what it says.
@@ -4018,6 +4024,43 @@ fn run(
                             }
                         }
                     }
+                    // **The sun in the eye** (`engine::sun_fx`): the glare, the
+                    // ghosts and the shafts, and how much of the light the
+                    // blocks between the eye and the sun leave. Only this
+                    // caller has the chunks, the sky and the fog together.
+                    let sun_level = engine::opt::sun_effects(settings.sun_effects);
+                    params.sun_fx = if sun_level == engine::sun_fx::SunEffects::Off {
+                        engine::sun_fx::SunFx::default()
+                    } else if engine::opt::sun_force() {
+                        // The instrument: see `opt::sun_force`.
+                        engine::sun_fx::SunFx::forced(camera.forward(), sun_level)
+                    } else {
+                        let eye = camera.position;
+                        // As far as anything is drawn: past the fog's end the
+                        // sky, sun and all, is what is there.
+                        let reach = if params.fog_enabled { params.fog_end.min(params.view_distance) } else { params.view_distance };
+                        let top = primitive_shared::types::CHUNK_SIZE_Y as i32;
+                        let seen = |toward: glam::Vec3| {
+                            engine::sun_fx::seen_through(eye, toward, reach, top, |x, y, z| chunks.block_at(x, y, z))
+                        };
+                        let sun_toward = -sky.sun_direction();
+                        let moon_toward = -sky.moon_direction();
+                        let sun_up = sky.sun_elevation() > -0.03;
+                        let sun_seen = sun_sight.follow(if sun_up { seen(sun_toward) } else { 0.0 }, dt);
+                        let moon_seen = moon_sight.follow(if !sun_up && sky.moonlight() > 0.0 { seen(moon_toward) } else { 0.0 }, dt);
+                        let conditions = engine::sun_fx::Conditions {
+                            sun_toward,
+                            sun_elevation: sky.sun_elevation(),
+                            moon_toward,
+                            moonlight: sky.moonlight(),
+                            overcast: sky.overcast(),
+                            rain: sky.rain_arrived(),
+                            air_clear: if params.fog_enabled { params.fog_end / params.view_distance.max(1.0) } else { 1.0 },
+                            underground: underground_fraction,
+                            underwater,
+                        };
+                        engine::sun_fx::effects(sun_level, &conditions, sun_seen, moon_seen)
+                    };
                     let loading = if world_ready {
                         None
                     } else {
@@ -5059,6 +5102,7 @@ fn frame_params(
         // Nothing hot until the caller that knows the air and the fires
         // says so (`engine::haze`); the menu's backdrop never shimmers.
         heat_haze: crate::engine::haze::Haze::default(),
+        sun_fx: crate::engine::sun_fx::SunFx::default(),
     }
 }
 
@@ -8566,6 +8610,7 @@ fn apply_settings(
     // changes applied in one pass should cost one rebuild rather than two.
     graphics.set_block_shade(settings.block_shade);
     graphics.set_heat_haze(engine::opt::heat_haze().map_or(settings.heat_haze, |strength| strength > 0.0));
+    graphics.set_sun_effects(engine::opt::sun_effects(settings.sun_effects));
     graphics.set_ground_variation(settings.ground_variation);
     graphics.set_water_reflections(settings.water_reflections);
     graphics.set_shadow_resolution(settings.shadow_resolution);
