@@ -2,6 +2,7 @@
 
     python tools/skins.py            # writes assets/textures/players/
     python tools/skins.py --sheet X  # ...and a preview of every net at 8x to X
+    python tools/skins.py --out D    # writes the pictures to D instead
 
 Every skin is the same 64x32 layout, one texel to a sixteenth of a block
 (`player_model::PARTS`, `net`): the head's net at (0, 0), the torso's at
@@ -173,26 +174,77 @@ def person(p, seed):
         for j in (2, 3):
             s.put(x + 3, y + j, p['band'])
 
-    # The face, as seen from in front: the figure's right on the left.
+    # The face, as seen from in front: the figure's right on the left. Seven
+    # texels by seven, so every texel is a feature and none is decoration.
+    # Rows: 0..1 the fringe, 2 the brows, 3 the eyes, 4 the cheekbones and
+    # the nose's shadow, 5 the mouth, 6 the chin.
+    #
+    # **Everything is the skin's own colour, lit or shaded** -- the cheeks a
+    # step lighter, the nose's underside and the mouth darker, the jaw's
+    # edge a little -- so one rule draws all eight people, and a face on
+    # dark skin reads exactly as one on fair skin does. The face that was
+    # here before had the same features flat on a flat ground: eyes, a
+    # mouth, and nothing to say the head in front of them was round, so from
+    # a few paces it was a mask, and the nose -- a texel a shade darker in
+    # the middle of the eye row -- read as a third eye between the two.
     x, y, _, _ = HEAD['front']
-    eye_white = (226, 222, 210)
-    iris = p['eyes']
-    # Brows over the eyes, the eyes, the nose's shadow and the mouth -- the
-    # rows of the eight-wide face less its forehead, and the nose and the
-    # mouth on the middle column the seven-wide one has.
-    for i in (1, 2, 4, 5):
-        s.put(x + i, y + 2, hair_d if p['hair_style'] != 'shaved' else shade(skin, 0.7))
-    s.put(x + 1, y + 3, eye_white)
+    lit = lambda k: tuple(clamp(c * k) for c in skin)
+    warm = lambda c, t: mix(c, (210, 96, 76), t)
+    for j in range(fringe, 7):
+        for i in range(7):
+            # The front's edge columns turn away from the light: a texel of
+            # shade down each side gives the head its roundness.
+            if p['hair_style'] == 'curly' and j == 3 and i in (0, 6):
+                continue  # the curls the fringe's edge broke into, above
+            s.put(x + i, y + j, lit(0.95) if i in (0, 6) else skin)
+    # The brows: a bar over each eye in the hair's own dark, the outer end
+    # a step lighter so the brow tapers rather than ending in a block; the
+    # bridge between them lit, as the brow ridge is.
+    brow = hair_d if p['hair_style'] != 'shaved' else shade(skin, 0.66)
+    brow_end = mix(brow, skin, 0.4)
+    if fringe <= 2:
+        for i, c in ((1, brow_end), (2, brow), (4, brow), (5, brow_end)):
+            s.put(x + i, y + 2, c)
+        s.put(x + 3, y + 2, lit(1.05))
+    # The eyes: the white outside, the iris inside -- a pair looking out of
+    # the face, not at each other -- the iris darkened towards a pupil so it
+    # holds against any skin.
+    #
+    # **The white stands a fixed step above its own skin, not at one
+    # white for everybody.** One near-white on every face was a quiet
+    # texel on fair skin and a lamp on dark skin: the eye read twice its
+    # size and the face stared ("на тёмной коже глаза слишком большие").
+    # A warm light grey a set distance lighter than the cheek gives every
+    # face the same eye; on fair skin that is nearly white, on the darkest
+    # a warm grey.
+    def lum(c):
+        return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+    sclera = (214, 206, 190)
+    white = shade(sclera, min(1.0, (lum(skin) + 62) / lum(sclera)))
+    iris = shade(p['eyes'], 0.8)
+    s.put(x + 1, y + 3, white)
     s.put(x + 2, y + 3, iris)
     s.put(x + 4, y + 3, iris)
-    s.put(x + 5, y + 3, eye_white)
-    s.put(x + 3, y + 3, shade(skin, 0.9))
-    s.put(x + 3, y + 4, shade(skin, 0.82))
-    for i in (2, 3, 4):
-        s.put(x + i, y + 5, p.get('mouth', shade(skin, 0.68)))
-    # Cheeks a shade warmer.
-    s.put(x + 1, y + 4, mix(skin, (200, 110, 90), 0.12))
-    s.put(x + 5, y + 4, mix(skin, (200, 110, 90), 0.12))
+    s.put(x + 5, y + 3, white)
+    # The nose: its bridge between the eyes lit, its underside in shadow,
+    # lighter than the mouth under it so the two do not join. Only the one
+    # texel of shadow: wings shaded either side of it as well
+    # made the middle of the face a smudge three texels wide.
+    s.put(x + 3, y + 3, lit(1.06))
+    s.put(x + 3, y + 4, lit(0.85))
+    # The cheekbones, in the light, a little warm.
+    s.put(x + 1, y + 4, warm(lit(1.05), 0.05))
+    s.put(x + 5, y + 4, warm(lit(1.05), 0.05))
+    # The mouth: one line where the lips part, its corners a shade lighter
+    # than its middle, in the skin's own dark and not a red. A red mouth
+    # with corners much lighter, under a dark nose, was a snout from a
+    # pace off -- the render said so where the net at 8x did not.
+    mouth = p.get('mouth', warm(lit(0.6), 0.06))
+    s.put(x + 2, y + 5, mix(mouth, skin, 0.1))
+    s.put(x + 3, y + 5, mouth)
+    s.put(x + 4, y + 5, mix(mouth, skin, 0.1))
+    # The chin, lit under the lip.
+    s.put(x + 3, y + 6, lit(1.04))
     if p.get('beard'):
         for j in (4, 5, 6):
             for i in range(7):
@@ -207,10 +259,16 @@ def person(p, seed):
                 for i in ((4, 5, 6) if name == 'right' else (0, 1, 2)):
                     s.put(fx + i, fy + j, side_shade(p['beard'], name))
     if p.get('paint'):
-        # Face paint: two bars under the eyes and one down the chin.
-        for i in (1, 2, 4, 5):
-            s.put(x + i, y + 4, p['paint'])
-        s.put(x + 3, y + 6, p['paint'])
+        # Face paint: a bar across the shaved brow and a stripe down each
+        # cheek's edge. It was two bars right under the eyes and one under
+        # the mouth: pale texels touching the whites made the eyes two
+        # texels tall, and the one under the lip was a tooth ("торчат
+        # зубы"). Paint stays off every texel beside an eye or the mouth.
+        for i in (2, 3, 4):
+            s.put(x + i, y + 1, p['paint'])
+        for j in (4, 5):
+            s.put(x + 0, y + j, p['paint'])
+            s.put(x + 6, y + j, p['paint'])
 
     # ---- the torso ----
     top = p['top']
@@ -243,10 +301,14 @@ def person(p, seed):
             s.put(fx + 2, fy + j, top['laces'])
             s.put(fx + 3, fy + j + 1, top['laces'])
     if top.get('beads'):
-        for i, c in zip(range(1, 5), top['beads']):
-            s.put(fx + i, fy + 1, c)
-        s.put(fx + 1, fy + 0, top['beads'][0])
-        s.put(fx + 4, fy + 0, top['beads'][3])
+        # A string of beads hanging in a V on the chest, none on the
+        # torso's top row: a pale bead there sits right under the chin, and
+        # from in front the row of them was a row of teeth.
+        b = top['beads']
+        s.put(fx + 1, fy + 1, b[1])
+        s.put(fx + 4, fy + 1, b[2])
+        s.put(fx + 2, fy + 2, b[0])
+        s.put(fx + 3, fy + 2, b[1])
     if top.get('fur_edge'):
         # A fur collar and a ragged hem.
         for name in SIDES:
@@ -478,7 +540,7 @@ PEOPLE = [
          feet=dict(colour=(126, 90, 56), rows=1)),
     # 2: dark skin, short curly hair, an ochre wrap at the hips, beads.
     dict(skin=(116, 76, 52), hair=(28, 22, 20), hair_style='curly', eyes=(48, 32, 24),
-         top=dict(colour=(168, 92, 44), bare_chest=6, beads=[(220, 200, 150), (170, 60, 40), (220, 200, 150), (170, 60, 40)]),
+         top=dict(colour=(168, 92, 44), bare_chest=6, beads=[(186, 164, 120), (150, 56, 38), (186, 164, 120), (150, 56, 38)]),
          belt_colour=(120, 70, 36), legs=dict(colour=(168, 92, 44), rows=4, hem=True),
          feet=dict(colour=(96, 62, 42), rows=1)),
     # 3: pale skin, red braids, a grey fur vest, dark breeches.
@@ -503,7 +565,7 @@ PEOPLE = [
          belt_colour=(92, 64, 40), legs=dict(colour=(110, 82, 58), rows=8, wraps=(84, 62, 44)),
          feet=dict(colour=(80, 60, 44), rows=2, wraps=True)),
     # 7: dark brown skin, a shaved head, white clay paint, a spotted pelt.
-    dict(skin=(98, 64, 44), hair=(40, 30, 26), hair_style='shaved', paint=(226, 220, 204), eyes=(40, 28, 22),
+    dict(skin=(98, 64, 44), hair=(40, 30, 26), hair_style='shaved', paint=(176, 162, 138), eyes=(40, 28, 22),
          mouth=(70, 40, 34), top=dict(colour=(196, 150, 84), sleeve=0, spots=(90, 62, 38)),
          belt_colour=(80, 56, 36), legs=dict(colour=(196, 150, 84), rows=5, hem=True),
          feet=dict(colour=(80, 54, 38), rows=1), armband=(200, 180, 120)),
@@ -511,14 +573,15 @@ PEOPLE = [
 
 
 def main():
-    os.makedirs(OUT, exist_ok=True)
+    out = sys.argv[sys.argv.index("--out") + 1] if "--out" in sys.argv else OUT
+    os.makedirs(out, exist_ok=True)
     pictures = []
     for n, p in enumerate(PEOPLE):
         im = person(p, 1000 + n)
-        im.save(os.path.join(OUT, f'skin_{n}.png'))
+        im.save(os.path.join(out, f'skin_{n}.png'))
         pictures.append(im)
     g = garments()
-    g.save(os.path.join(OUT, 'garments.png'))
+    g.save(os.path.join(out, 'garments.png'))
     pictures.append(g)
     if '--sheet' in sys.argv:
         out = sys.argv[sys.argv.index('--sheet') + 1]

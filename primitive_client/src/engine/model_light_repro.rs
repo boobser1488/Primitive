@@ -2316,6 +2316,11 @@ mod armour_repro;
 #[path = "item_parts_repro.rs"]
 mod item_parts_repro;
 
+/// Every skin's face, close, front and three quarters. A child of this
+/// file for its rig and its grass.
+#[path = "face_repro.rs"]
+mod face_repro;
+
 /// **What is in the hand, wherever the render origin happens to stand.**
 /// Written for "освещение или что-то другое странно влияет на предметы в
 /// руках", the night after the grade and the air's light went in.

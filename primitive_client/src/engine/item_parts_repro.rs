@@ -62,7 +62,11 @@ fn what_items_built_of_parts_look_like() {
     };
     let out = std::env::var("ITEMS_DIR").or_else(|_| std::env::var("GPU_REPRO_DIR")).unwrap_or_else(|_| ".".to_string());
     std::fs::create_dir_all(&out).expect("output directory");
+    // `ITEMS=bow,composite_bow` photographs those rows alone: a redrawn
+    // model wants its own before and after, not every item in the game.
+    let only = std::env::var("ITEMS").ok();
     let blocks: Vec<(&str, BlockId)> = crate::logic::models::item_rows()
+        .filter(|row| only.as_deref().is_none_or(|only| only.split(',').any(|o| o == *row)))
         .map(|row| {
             let block = primitive_shared::types::ALL_BLOCK_IDS
                 .iter()
