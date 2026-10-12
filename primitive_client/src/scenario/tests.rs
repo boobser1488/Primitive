@@ -5563,6 +5563,108 @@ fn a_flock_of_ducks_goes_up_off_the_pond_when_a_player_comes_down_the_bank() {
 }
 
 #[test]
+fn a_duck_put_up_off_a_deep_pond_goes_up_smoothly_on_the_screen_and_never_under() {
+    // **What the owner saw**: ducks that "twitch and dive at random as they
+    // fly off". Two things, both the server's. The water was a switch, so a
+    // duck on a still pond bounced four tenths of a block twice a second; and
+    // a duck's flight was held over the pond's *bed*, so off a deep pond the
+    // fright took it down to the mud with its wings open. Both are read here
+    // where the player reads them: the position the client draws, frame by
+    // frame, between the snapshots it is sent.
+    use primitive_shared::animals::Species;
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(1.0);
+    // Four deep and twenty across, its surface level with the grass round it:
+    // wide enough that the duck is still over it when it reads the ground
+    // ahead (`flight_floor`'s look-ahead), which is where a flight held over
+    // the bed took it down. In pieces, because one fill that size can outlast
+    // the wait for the server to say it was built.
+    for (dx, dz) in [(12, -9), (22, -9), (12, 1), (22, 1)] {
+        s.fill((x0 + dx, GROUND - 3, z + dz), (x0 + dx + 9, GROUND, z + dz + 9), t::BLOCK_WATER);
+    }
+    // Six and a half blocks out from the near bank -- further than a bird
+    // looks ahead (`AIR_LOOK_AHEAD`, five), so whichever way it is facing
+    // when it goes up, all it can see under it is water -- and the player
+    // stops on the grass at the edge, inside how far it notices somebody.
+    let duck = s
+        .server()
+        .spawn_animal(Species::Duck, (x0 as f32 + 18.5, GROUND as f32 + 0.6, z as f32 + 0.5))
+        .expect("no duck would come");
+    let surface = f64::from(GROUND) + f64::from(primitive_shared::fluid::surface_height(t::BLOCK_WATER));
+    // What the client draws is the body's *middle* (`Entities::drawn_at`; the
+    // feet are half a height under it), so "on the water" is the middle at
+    // the surface and "off it" is the feet over it.
+    let half = f64::from(Species::Duck.height()) * 0.5;
+    let settled = s.until(10.0, |s| s.sim.drawn_at(duck).is_some_and(|at| (at.y - surface).abs() < 0.3));
+    assert!(settled, "the duck never settled on the pond");
+    s.seconds(2.0);
+    let shots = std::env::var("PRIMITIVE_SCENARIO_SHOTS").is_ok();
+    // Pictures, when asked for: the duck sitting, close and at the water's
+    // level, every sixth frame (two snapshots) for a second; then its going,
+    // from the far bank, every fifth of a second once it is off its spot.
+    let bank = DVec3::new(f64::from(x0) + 26.0, surface + 1.0, f64::from(z) + 7.0);
+    // Sitting first: the bounce was there before anybody came.
+    let mut track = Vec::new();
+    for frame in 0..120 {
+        s.frame();
+        let at = s.sim.drawn_at(duck).expect("the duck went from the screen");
+        track.push(at);
+        if shots && frame % 6 == 0 && frame < 60 {
+            let close = DVec3::new(track[0].x + 1.4, surface + 0.35, track[0].z + 1.4);
+            let look = DVec3::new(track[0].x, surface + 0.15, track[0].z);
+            photograph(&mut s, close, look, &format!("animals/duck_sitting_{:02}", frame / 6));
+        }
+    }
+    let (low, high) = track.iter().fold((f64::MAX, f64::MIN), |(l, h), at| (l.min(at.y), h.max(at.y)));
+    // Then the walk down to the water, and every frame of what it does.
+    s.face(0.0);
+    s.hold(Action::Forward);
+    let mut shot = 1;
+    for frame in 0..(7 * 60) {
+        if s.feet().x > f64::from(x0) + 11.6 {
+            s.release(Action::Forward);
+        }
+        s.frame();
+        let Some(at) = s.sim.drawn_at(duck) else { break };
+        track.push(at);
+        if shots && frame % 12 == 0 && shot <= 16 && (at - track[119]).length() > 0.3 {
+            photograph(&mut s, bank, at, &format!("animals/duck_flush_{shot:02}"));
+            shot += 1;
+        }
+    }
+    s.release(Action::Forward);
+    let lowest = track.iter().map(|at| at.y - surface).fold(f64::MAX, f64::min);
+    let highest = track.iter().map(|at| at.y - half - surface).fold(f64::MIN, f64::max);
+    // **The bounce, as the eye takes it: the body turning round in the
+    // vertical.** A rise of more than a hair a frame followed by a fall of
+    // the same, or the other way: the bounce did it every third of a second,
+    // and a flight's own climb and glide (`AIR_CYCLE`, seven seconds) does it
+    // once or twice in the whole walk. Counted rather than measured, because
+    // a snapshot that reaches this harness a frame late stalls the body for
+    // a frame -- a jolt, but not a turn.
+    let rises: Vec<f64> = track.windows(2).map(|w| w[1].y - w[0].y).filter(|dy| dy.abs() > 0.004).collect();
+    let turns = rises.windows(2).filter(|w| w[0].signum() != w[1].signum()).count();
+    let jolt = track.windows(3).map(|w| ((w[2] - w[1]) - (w[1] - w[0])).length()).fold(0.0, f64::max);
+    eprintln!(
+        "duck flush: sitting {:.3} up and down, lowest middle {lowest:+.2} of the surface, highest feet {highest:+.2}, {turns} turns in the vertical, worst jolt {jolt:.3} a frame",
+        high - low
+    );
+    // With the pictures, the numbers that go under them: a tenth of a second
+    // apart, where the middle is and how far it moved in that frame.
+    if shots {
+        for (frame, w) in track.windows(2).enumerate().filter(|(f, _)| f % 6 == 0) {
+            eprintln!("duck frame {frame}: middle {:+.3} over the surface, step {:.4}", w[1].y - surface, (w[1] - w[0]).length());
+        }
+    }
+    assert!(high - low < 0.05, "a duck sitting on a still pond went up and down {:.2} of a block on the screen", high - low);
+    assert!(highest > 2.5, "the duck never got up off the pond ({highest:.2} over it)");
+    assert!(lowest > -0.3, "a duck put up off a deep pond went {:.2} under its surface", -lowest);
+    assert!(turns <= 4, "a duck on and off a pond turned up and down {turns} times in nine seconds on the screen");
+}
+
+#[test]
 fn a_frog_at_the_marsh_goes_quiet_when_a_player_walks_up_at_night() {
     use primitive_shared::animals::Species;
     use primitive_shared::protocol::Attitude;

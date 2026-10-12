@@ -2731,6 +2731,57 @@ fn fs_solid(in: VertexOutput) -> @location(0) vec4<f32> {
 /// the first attempt at 0.25 looked like.
 const HOLE_SHADE: f32 = 0.55;
 
+// **The water's picture is a glint, and a glint is seen only from above,
+// along the surface.**
+//
+// `terrain/water.png` is a blue field crossed by light dashes, and the
+// dashes are what make a lake read as rippled: the sky caught on the
+// slopes of the wavelets. They were painted on the surface whatever the
+// eye was doing, at three quarters of the colour (`WATER_ALPHA`), and that
+// was the "светлые полосы под водой" the owner saw twice over:
+//
+// * **from under the water** the lid is a ceiling a block or less over the
+//   eye and every dash on it ran out to the vanishing point -- a fan of
+//   pale rays over a swimmer's head (`what_a_swimmer_sees`, and the shipped
+//   game under the sea at -82, 64.3, 199 of world `12345`). Nothing glints
+//   from below: the underside of a surface is the water's own colour
+//   wherever it is not a window onto the sky;
+// * **from above a shallow bed**, looking down into it, the dashes lay at
+//   three quarters strength over the sand the window showed, all one way,
+//   and read as stripes painted on the bed -- a picture has nothing that
+//   puts them on the surface instead.
+//
+// So the dashes are weighed as a reflection is: by how flat the eye looks
+// along the surface, the square of `1 - steep`, the way Schlick rises at the
+// grazing end. The far end of a lake keeps every ripple it had; the water
+// at a player's feet, looked down into, is its colour and its bed; and from
+// under the surface it is the picture's mean, its own coarsest mip -- one
+// fetch at a fixed level, no derivative, so it is legal wherever it is
+// called.
+//
+// Rejected: a separate, dash-free picture for the underside. It is one more
+// layer of a full atlas for what the mip chain already holds, and it would
+// still show the dashes from above over the bed.
+fn water_glint(in: VertexOutput, sampled: vec4<f32>) -> vec4<f32> {
+    if (in.translucent == 0u) {
+        return sampled;
+    }
+    let mean = textureSampleLevel(block_textures, block_sampler, in.uv, i32(animated(in.tex_layer)), 16.0);
+    var glint = 0.0;
+    if (globals.extra.z < 0.5 && (in.mottled & UPWARD_BIT) != 0u) {
+        // `shade_cell` is half a block under the face: put back up, as
+        // the alpha does.
+        let rise = abs(in.shade_cell.y + 0.5 - globals.camera_pos.y);
+        let flat = 1.0 - clamp(rise / max(in.view_distance, 0.001), 0.0, 1.0);
+        glint = flat * flat;
+    } else if (globals.extra.z < 0.5) {
+        // A side, seen from the air: a fall or a step in a stream, which
+        // is looked at across rather than into. Its picture as it was.
+        glint = 1.0;
+    }
+    return vec4<f32>(mix(mean.rgb, sampled.rgb, glint), sampled.a);
+}
+
 // Leaves. Same shading, plus the cutout -- and the early-Z cost, which
 // is now paid only by the handful of chunks that contain a tree.
 @fragment
@@ -2753,6 +2804,8 @@ fn fs_cutout(in: VertexOutput) -> @location(0) vec4<f32> {
         sampled = FLAT_ALBEDO;
     } else {
         sampled = sample_cutout(in.uv, in.tex_layer);
+        // The water comes through this pass: see `water_glint`.
+        sampled = water_glint(in, sampled);
     }
     // Before the cut-out throws anything away: see `shade`.
     let cell_px = cell_footprint(in.uv);
@@ -4020,7 +4073,7 @@ fn fs_cutout_shadowed(
     @location(10) shadow_coord: vec3<f32>,
     @location(11) lamp_point: vec3<f32>,
 ) -> @location(0) vec4<f32> {
-    let sampled = sample_cutout(in.uv, in.tex_layer);
+    let sampled = water_glint(in, sample_cutout(in.uv, in.tex_layer));
     // Before the cut-out throws anything away: see `shade`.
     let cell_px = cell_footprint(in.uv);
     if (sampled.a < ALPHA_CUTOFF) {

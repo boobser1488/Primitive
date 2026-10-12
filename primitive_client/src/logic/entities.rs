@@ -1075,6 +1075,15 @@ impl Entities {
         self.ridden = ridden;
     }
 
+    /// Where an entity is drawn at the last frame's moment: the position
+    /// between its last two snapshots the mesh is built at. What a scenario
+    /// reads to say how a body moves *on the screen*, frame by frame, rather
+    /// than how the server stepped it.
+    #[cfg(test)]
+    pub fn drawn_at(&self, id: EntityId) -> Option<DVec3> {
+        Some(self.entities.get(&id)?.drawn(self.now?))
+    }
+
     /// What kind of animal an entity is, if it is one this table has seen.
     /// What a right click asks before it is a leg up or a feed.
     pub fn species_of(&self, id: EntityId) -> Option<primitive_shared::animals::Species> {
