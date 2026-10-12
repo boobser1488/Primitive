@@ -3566,10 +3566,33 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32) -> f32 {
         //   place to within seven hundredths of a block.
         seen = smoothstep(HARD_EDGE.x, HARD_EDGE.y, textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth));
     } else {
-        seen = (textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-o, -o), depth)
-            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(o, -o), depth)
-            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-o, o), depth)
-            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(o, o), depth)) * 0.25;
+        // **A shadow blurs with the distance to what casts it** (High and
+        // up): a trunk's shadow is crisp at its foot and soft under the
+        // crown -- «сделай размытие». How far the caster is comes from
+        // four more compares against a reference lifted `PENUMBRA_PROBE`
+        // blocks toward the sun: a texel still in shade there has its
+        // caster further up than that. Not a blocker search by
+        // `textureLoad`, which is the textbook way: on GLES a depth
+        // texture read through a comparison sampler is a `sampler2DShadow`,
+        // and a texel fetch from one does not compile -- the phone would
+        // lose the shader for a softer edge.
+        var spread = o;
+        if (LIGHTING >= 2u) {
+            let range = DEPTH_BIAS_BLOCKS_SHADER / max(globals.shadow_bias.y, 1e-9);
+            let lifted = depth - PENUMBRA_PROBE / range;
+            let p = spread * 3.0;
+            let far = 1.0 - (textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(p, 0.0), lifted)
+                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-p, 0.0), lifted)
+                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.0, p), lifted)
+                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.0, -p), lifted)) * 0.25;
+            // The map is `2 * (radius + MARGIN)` blocks across.
+            let blocks_across = 2.0 * (globals.shadow_params.z + 8.0);
+            spread = spread + far * PENUMBRA_BLOCKS / blocks_across;
+        }
+        seen = (textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-spread, -spread), depth)
+            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(spread, -spread), depth)
+            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-spread, spread), depth)
+            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(spread, spread), depth)) * 0.25;
         // **At the High lighting step, a second ring**: four more taps on the
         // axes, further out, averaged half and half with the first. Thirty-two
         // texels vote instead of sixteen, over a footprint nearly twice as
@@ -3577,7 +3600,7 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32) -> f32 {
         // a soft line -- for four more lookups on the fragments that reach
         // this far, which is what the step's cost table prices.
         if (LIGHTING >= 2u) {
-            let r = o * 2.2;
+            let r = spread * 2.2;
             let ring = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(r, 0.0), depth)
                 + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r, 0.0), depth)
                 + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.0, r), depth)
@@ -3611,6 +3634,23 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32) -> f32 {
 // Not nought and one: that is the `textureLoad` this replaced, and the
 // razor it drew is the report this const exists for.
 const HARD_EDGE: vec2<f32> = vec2<f32>(0.38, 0.62);
+
+// `shadow::DEPTH_BIAS_BLOCKS`, so the depth bias in the globals gives the
+// map's depth range back in blocks without another uniform.
+const DEPTH_BIAS_BLOCKS_SHADER: f32 = 0.02;
+
+// How far toward the sun a caster has to be, in blocks, before the edge
+// it throws starts to widen: under that it is a step or a wall's foot,
+// whose shadow should stay as crisp as it was.
+const PENUMBRA_PROBE: f32 = 3.0;
+
+// How much wider, in blocks, the taps spread for a caster well above the
+// probe. A third of a block was tried first and washed a crown's shadow
+// out (the shade under it went from 57 to 62 of 255 in
+// `what_a_canopy_casts`); at 0.15 it went to 59 -- the penumbra shows and
+// the shadow stays a shadow. A step's shadow, under the probe, is as crisp
+// as it was.
+const PENUMBRA_BLOCKS: f32 = 0.15;
 
 // What the beam's floor comes down to where the shadows reach.
 //
