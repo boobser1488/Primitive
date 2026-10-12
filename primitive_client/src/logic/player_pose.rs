@@ -364,6 +364,28 @@ impl Default for Pose {
     }
 }
 
+/// **The pose a dead body is drawn in**: the fall's own (`Posture::Fallen`),
+/// turned to `yaw`, with nothing of the living left on it -- no look, no blow,
+/// no bow, no tool half swung. The box the body is walked into was measured
+/// round exactly this (`corpse::FIGURE`), so a head still turned the way the
+/// player last looked would be a head out of the box. `from` is kept: the
+/// fall is still eased out of whatever they were doing.
+pub fn lying_dead(pose: Pose, yaw: f32) -> Pose {
+    Pose {
+        yaw,
+        head_yaw: 0.0,
+        pitch: 0.0,
+        arm: None,
+        flinch: None,
+        draw: 0.0,
+        nocked: false,
+        guard: 0.0,
+        crouch: 0.0,
+        posture: Posture::Fallen,
+        ..pose
+    }
+}
+
 /// Every angle of the body, in radians, and the two distances, in model
 /// units: what one moment of a figure *is*.
 ///
@@ -871,11 +893,19 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
             // резко меняется, хотя до этого игрок ползал". This is the
             // crawl's pose's own neighbour, so the death eases out of it
             // (`DYING_SECONDS`) rather than cutting.
+            //
+            // **The arms lie close enough to the body that it fits its cell
+            // across** (`corpse::FIGURE`, a block wide): the box a body is
+            // walked into is this figure, and with the arms flung out at four
+            // and three tenths the hands were a block and a fifth apart -- in a
+            // tunnel one wide, or along a wall, the fingers went a tenth into
+            // the stone on whichever side, and no way of laying it down along
+            // its cell kept them out.
             rig.incline = FRAC_PI_2;
             rig.drop = LYING_MIDDLE - LYING_LIFT;
-            rig.shoulder[0] = [PI - 0.45, 0.4, 0.0];
+            rig.shoulder[0] = [PI - 0.45, 0.15, 0.0];
             rig.elbow[0] = 0.35;
-            rig.shoulder[1] = [0.2, 0.3, 0.0];
+            rig.shoulder[1] = [0.2, 0.12, 0.0];
             rig.elbow[1] = 0.15;
             rig.hip[0] = [-0.05, 0.1, 0.0];
             rig.hip[1] = [0.35, 0.15, 0.0];

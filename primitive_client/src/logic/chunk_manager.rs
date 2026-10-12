@@ -90,11 +90,11 @@ pub struct ChunkManager {
     /// (`aimed_block_for`), set once a frame from the actor mesh's own
     /// arithmetic (`remote_players::body_figures`).
     ///
-    /// A body is a figure two blocks long lying across a box one block
-    /// wide: the box is the cell's, and the figure's hip lies where the
-    /// player's feet were. Aimed at by the box alone, a click at the head or
-    /// the chest of what was on screen went past it into the grass, and the
-    /// body "could not be opened" ("мёртвого игрока нельзя открыть"). Kept
+    /// A body is a figure two blocks long lying out of its cell at both
+    /// ends (`corpse::lie_box`), and the ray walks cells: a click at the head
+    /// meets the cell the head lies over, which holds air, and went past into
+    /// the grass -- the body "could not be opened" ("мёртвого игрока нельзя
+    /// открыть"). Kept
     /// here rather than handed to every aim as a second argument because
     /// the aim already reads the world from here, and a body's figure is
     /// as much a part of what is in front of the player as its cell is.

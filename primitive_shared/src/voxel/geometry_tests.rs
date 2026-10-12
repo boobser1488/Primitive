@@ -809,7 +809,8 @@ fn what_can_be_stepped_over_is_a_short_and_deliberate_list() {
             // it is drawn as now (`lean_to::boxes`), and its mouth is
             // a cell of thatch and hollow, not a step.
             // ...and a dead player, in both of their states. The
-            // body is half a cell where the bag was and the bones
+            // body is stood on at half a cell, as the bag was, however
+            // high its figure is outlined (`corpse::lie_collider`); the bones
             // two eighths, and a player must be able to step over
             // their own grave: a friend's body walled across a cave
             // mouth would be a door that could not be opened.

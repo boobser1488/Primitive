@@ -598,6 +598,22 @@ impl Mining {
         // quads: what a body is drawn with depends on the cell it lies
         // in, through the yaw hash, and that is an argument the mesher's
         // per-block builders do not take.
+        // A body cracks on the figure that fell, lying the way its block
+        // says (`corpse`), where it is drawn and walked into.
+        if primitive_shared::corpse::lies_along(block) {
+            let lie = primitive_shared::corpse::lie_of(block);
+            let feet = primitive_shared::corpse::lie_feet(lie);
+            let mut quads = Vec::new();
+            crate::logic::player_model::dead_body_quads(
+                glam::Vec3::new(at[0] + feet[0], at[1] + feet[1], at[2] + feet[2]),
+                primitive_shared::corpse::lie_yaw(lie),
+                &mut quads,
+            );
+            for quad in quads {
+                cracks_on_model_face(quad.map(|corner| (corner, [0.0; 2])), layer, vertices, indices);
+            }
+            return;
+        }
         if let Some(stage) = crate::logic::player_model::Dead::of(block) {
             let mut quads = Vec::new();
             crate::logic::player_model::fallen_quads(

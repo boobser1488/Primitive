@@ -2804,6 +2804,20 @@ fn for_each_solid_tagged(
                     });
                     continue;
                 }
+                // ...and a body, which lies along its cell and out of it at the
+                // ends (`corpse`): walked into and stood on at the figure, on
+                // the lip under it (`geometry::for_each_block_box`), from the
+                // cell beside it as much as from its own. Not bark: a body is
+                // stepped onto, like a pack.
+                if primitive_shared::corpse::lies_along(block) {
+                    let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
+                    primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
+                        if reaches_in(bmin, bmax) {
+                            visit(bmin, bmax, false);
+                        }
+                    });
+                    continue;
+                }
                 if ring {
                     continue;
                 }

@@ -681,7 +681,13 @@ pub type PlayerId = u64;
 /// the top reads code 6 as that top mown. A 69 client sent a mown dry turf
 /// refuses it as an invented id, and one sent a mown top of sandy soil reads
 /// a bite from no side -- and both draw the straw blades back over it.
-pub const PROTOCOL_VERSION: u32 = 70;
+///
+/// **71: a body lies along its cell** -- a corpse carries which way it lies in
+/// the three bits furniture spends on its wood (`corpse::LIE_MASK`), and its
+/// box is the figure, out of its cell at the ends. A 70 client refuses such a
+/// body as an invented id, and one that took it would walk through the legs
+/// the server stands it on and be corrected for it.
+pub const PROTOCOL_VERSION: u32 = 71;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

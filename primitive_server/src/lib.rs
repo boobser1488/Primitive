@@ -16017,7 +16017,7 @@ pub(crate) fn leave_corpse_at(
     // was considered and dropped: the map already marks that, and a world
     // where every bad night leaves a body nobody will ever open is a
     // world littered with rubbish that has to be cleared by hand.)
-    let (contents, position, stripped, overflow) = {
+    let (contents, position, stripped, overflow, yaw) = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.inventory.is_empty() && state.equipment.is_empty() {
             return;
@@ -16041,7 +16041,7 @@ pub(crate) fn leave_corpse_at(
         state.inventory_dirty = true;
         state.equipment_dirty |= stripped;
         let (body, overflow) = body_from_pack(&taken, garments);
-        (body, at.unwrap_or(state.position), stripped, overflow)
+        (body, at.unwrap_or(state.position), stripped, overflow, state.yaw)
     };
     send_inventory(handle);
     if stripped {
@@ -16077,7 +16077,16 @@ pub(crate) fn leave_corpse_at(
             &contents,
             primitive_shared::geometry::narrow(position),
             |x, y, z| ctx.world.cached_block(x, y, z),
-            |x, y, z| ctx.world.set_block(x, y, z, BLOCK_CORPSE),
+            // **Laid along its cell, the way the ground round it lets it lie**
+            // (`corpse::laid_down`): the box it is walked into is the figure
+            // drawn on it, and which way that figure lies is written into the
+            // block so every client and this server agree on it.
+            |x, y, z| {
+                let near = |dx: i32, dy: i32, dz: i32| {
+                    ctx.world.cached_block(x + dx, y + dy, z + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+                };
+                ctx.world.set_block(x, y, z, primitive_shared::corpse::laid_down(yaw, near))
+            },
         )
     };
     let Some((at, leftovers)) = stashed else {
@@ -16100,7 +16109,8 @@ pub(crate) fn leave_corpse_at(
         global_x: at.0,
         global_y: at.1,
         global_z: at.2,
-        block_id: BLOCK_CORPSE,
+        // What was written, which way it lies and all.
+        block_id: ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(BLOCK_CORPSE),
     };
     let (chunk_pos, _, _) = ChunkPos::from_global(at.0, at.2);
     for subscriber in ctx.registry.subscribers(chunk_pos) {

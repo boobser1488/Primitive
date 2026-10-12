@@ -40,7 +40,7 @@ fn dying_leaves_your_own_body_holding_everything_you_had_on() {
     // to.
     let at = grave_of(&handle);
     assert_eq!(
-        ctx.world.cached_block(at.0, at.1, at.2),
+        ctx.world.cached_block(at.0, at.1, at.2).map(primitive_shared::types::block_kind),
         Some(BLOCK_CORPSE),
         "there is no body where the player died"
     );

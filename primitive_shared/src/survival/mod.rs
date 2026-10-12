@@ -12,6 +12,7 @@
 //! | `downed`  | the minute between a body giving out and a body being dead |
 //! | `load`    | what carrying a heavy pack costs |
 //! | `haunt`   | where a player actually lives, as opposed to where they have been |
+//! | `corpse`  | how a dead player's body lies, and so where it is walked into |
 
 pub mod body;
 pub mod food;
@@ -22,3 +23,4 @@ pub mod injury;
 pub mod downed;
 pub mod load;
 pub mod haunt;
+pub mod corpse;

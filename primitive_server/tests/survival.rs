@@ -1046,7 +1046,7 @@ async fn dying_with_something_on_you_leaves_it_on_your_body() {
                 ServerMessage::InventoryState { inventory } if inventory.is_empty() => {
                     emptied = true
                 }
-                ServerMessage::BlockUpdate(change) if change.block_id == BLOCK_CORPSE => {
+                ServerMessage::BlockUpdate(change) if primitive_shared::types::block_kind(change.block_id) == BLOCK_CORPSE => {
                     placed = Some((change.global_x, change.global_y, change.global_z))
                 }
                 _ => {}
@@ -1146,7 +1146,7 @@ async fn the_way_back_points_at_the_body_and_is_forgotten_once_it_is_emptied() {
     let mut placed = None;
     let pointed_at = client
         .wait_for(|m| match m {
-            ServerMessage::BlockUpdate(change) if change.block_id == BLOCK_CORPSE => {
+            ServerMessage::BlockUpdate(change) if primitive_shared::types::block_kind(change.block_id) == BLOCK_CORPSE => {
                 placed = Some((change.global_x, change.global_y, change.global_z));
                 None
             }
@@ -1209,7 +1209,7 @@ async fn dying_with_nothing_on_you_leaves_nothing_behind() {
     let littered = tokio::time::timeout(
         Duration::from_millis(1200),
         client.wait_for(|m| match m {
-            ServerMessage::BlockUpdate(change) if change.block_id == BLOCK_CORPSE => Some(()),
+            ServerMessage::BlockUpdate(change) if primitive_shared::types::block_kind(change.block_id) == BLOCK_CORPSE => Some(()),
             _ => None,
         }),
     )

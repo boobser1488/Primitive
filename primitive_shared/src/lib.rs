@@ -76,7 +76,7 @@ pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fa
 pub use fire::{hearth, pit, wildfire};
 pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, seal};
 pub use creatures::{animals, youth, husbandry, horse, bees, vermin, snare, pitfall, fishing};
-pub use survival::{body, food, comfort, shelter, wet, injury, downed, load, haunt};
+pub use survival::{body, food, comfort, shelter, wet, injury, downed, load, haunt, corpse};
 pub use mind::{aptitude, bestiary, pondering};
 pub use items::{inventory, equipment, cache, stall, trail};
 pub use fight::{combat, hit, archery, arms};

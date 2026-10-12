@@ -278,6 +278,26 @@ fn ground_under(world: &crate::logic::world::World, x: f64, y: f64, z: f64, half
             None => {}
         }
     }
+    // **...and a body's legs, out over the next cell.** A body lies along its
+    // cell and out of it (`corpse`), and is stood on where it lies: a player
+    // on its head or its feet has air in the cell under them, and was a hover
+    // cheat for standing on a corpse.
+    if known {
+        let look = |x: i32, y: i32, z: i32| world.cached_block(x, y, z);
+        let drop = |x: i32, y: i32, z: i32, body: primitive_shared::types::BlockId| {
+            primitive_shared::geometry::standing_rest(body, |dx, dy, dz| {
+                world.cached_block(x + dx, y + dy, z + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+            })
+        };
+        for (dx, dz) in [(-half, -half), (half, -half), (-half, half), (half, half)] {
+            let corner = (x + f64::from(dx), z + f64::from(dz));
+            for level in [foot, foot + 1] {
+                if primitive_shared::corpse::body_under(corner, level, look, drop).is_some_and(|top| f64::from(top) > y - 0.15) {
+                    return Some(true);
+                }
+            }
+        }
+    }
     known.then_some(false)
 }
 
