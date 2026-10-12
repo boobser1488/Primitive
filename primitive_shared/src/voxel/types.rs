@@ -7606,6 +7606,12 @@ pub fn collision_height(id: BlockId) -> f32 {
     if !is_collidable(id) {
         return 0.0;
     }
+    // A body is as tall as the figure lying on it (`corpse::lie_box`), which
+    // is what `geometry::block_box` walks into: the row's half a cell was the
+    // box it used to be.
+    if crate::corpse::lies_along(id) {
+        return crate::corpse::lie_collider(crate::corpse::lie_of(id)).1[1];
+    }
     // **A floor dug downward is as tall as what is left of it.** Answered
     // here and not only in `geometry::block_box` because this is the number
     // the server's ground probe and the animals' footing read
@@ -10047,6 +10053,13 @@ pub fn is_known_block(id: BlockId) -> bool {
     // bits these are on furniture.
     if crate::seal::is_sealed_kind(kind) {
         return crate::seal::is_valid(id);
+    }
+    // ...and a body spends all three on how it lies (`corpse::LIE_MASK`),
+    // every one of whose eight values is a way to lie. Without this the
+    // first body the server laid along its cell would be an id the
+    // anti-cheat calls invented, and a world with one in it would not load.
+    if kind == BLOCK_CORPSE && id & crate::corpse::LIE_MASK != 0 {
+        return is_known_block(id & !crate::corpse::LIE_MASK);
     }
     // **A wood only on furniture, and only a wood there is.** Before kinds
     // were ten bits the wood bits were part of the kind and an id with them

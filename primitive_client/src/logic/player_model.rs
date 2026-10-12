@@ -2133,17 +2133,15 @@ const SHIELD_ACROSS: f32 = 0.7;
 
 // ---- a body on the ground ----
 //
-// **What a death leaves is the figure above, lying down**, wearing the
-// player's own skin and whatever of their clothes is still in it, drawn on
-// the actor pipeline with the other figures -- the same sheet, the same
-// `net`, the same garments -- so the body on the ground is the person who
-// was walking about and cannot drift from them. The bones it rots into stay
-// in the chunk mesh (`build_fallen`): a skeleton is ivory, which *is* an
-// atlas tile.
-//
-// The lying-down itself is the carcass's arithmetic, not a second copy of it:
-// `animal_model::resting_pose` measures the posed boxes and puts their
-// underside on the floor, and `posed_quads` places the corners.
+// **What a death leaves is the figure above, fallen** (`player_pose`'s
+// `Fallen`), wearing the player's own skin and whatever of their clothes is
+// still in it, drawn on the actor pipeline with the other figures
+// (`remote_players::append_body`) and lying the way its block says
+// (`corpse`). The bones it rots into stay in the chunk mesh (`build_fallen`):
+// a skeleton is ivory, which *is* an atlas tile. They are laid out after the
+// body as it used to be drawn -- on its side, the carcass's arithmetic
+// (`animal_model::resting_pose`, `posed_quads`) -- which is where they still
+// lie, in their cell.
 
 /// One model unit in sixteenths of a block, which is the unit the
 /// lying-down machinery in `animal_model` measures in. One, now that the
@@ -2187,15 +2185,6 @@ struct Limb {
     swing: f32,
 }
 
-/// ...and, for a body, what it wears: where on the sheet each face reads,
-/// which layer, and the tint over it.
-struct Dressed {
-    limb: Limb,
-    sheet: [[f32; 4]; 6],
-    layer: u32,
-    tint: [f32; 3],
-}
-
 /// A box of the figure, handed over in the sixteenths `animal_model`
 /// measures in, swinging about `pivot` -- the joint of the whole limb, so a
 /// forearm and its upper arm turn as one piece.
@@ -2222,59 +2211,19 @@ fn lying_pivot(part: &Part) -> f32 {
     }
 }
 
-/// The body, as boxes: the living figure's own parts in their bands, wearing
-/// its own skin and its garments, and the pack if it died in one.
-fn dressed(worn: &[BlockId; primitive_shared::equipment::SLOTS], skin: u8) -> Vec<Dressed> {
-    let white = [1.0; 3];
-    let outfit = Outfit { worn: *worn, ..Outfit::BARE };
-    let mut boxes = Vec::new();
+/// The body as it used to be laid down, bare, as boxes: the living figure's
+/// own parts in their bands. What the bones are laid out after
+/// (`the_bones_of_a_body_lie_where_the_body_lay`); the body itself is drawn
+/// as the figure that fell (`dead_body_quads`, `remote_players::append_body`).
+fn body_limbs() -> Vec<Limb> {
+    let mut limbs = Vec::new();
     for (index, part) in PARTS.iter().enumerate() {
-        let top = limb_top(part);
-        for (low, high, cover) in bands(index, &outfit) {
-            let band = ((top - high) / part.limb[1], (top - low) / part.limb[1]);
-            let (layer, tint) = match cover {
-                Some(block) => (GARMENT_LAYER, garment_colour(block, white)),
-                None => (skin_layer(skin), white),
-            };
-            boxes.push(Dressed {
-                limb: limb(part.name, [part.at[0], (low + high) * 0.5, part.at[2]], [part.size[0], high - low, part.size[2]], lying_pivot(part), LIMP[index]),
-                sheet: std::array::from_fn(|face| band_net(part.sheet, part.limb, face, band)),
-                layer,
-                tint,
-            });
+        for (low, high, _) in bands(index, &Outfit::BARE) {
+            limbs.push(limb(part.name, [part.at[0], (low + high) * 0.5, part.at[2]], [part.size[0], high - low, part.size[2]], lying_pivot(part), LIMP[index]));
         }
     }
-    if worn[Slot::Back.index()] != BLOCK_AIR {
-        let size = pack_size();
-        let (min, max) = pack_box(&outfit);
-        boxes.push(Dressed {
-            limb: limb(
-                "rucksack",
-                [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5],
-                size,
-                neck().y,
-                LIMP[TORSO],
-            ),
-            sheet: std::array::from_fn(|face| limb_net(pack_sheet(), size, face)),
-            layer: GARMENT_LAYER,
-            tint: PACK_TINT,
-        });
-    }
-    // The pieces standing off it, swung with the part each rides.
-    for (t, block) in worn_trims(&outfit) {
-        let part = &PARTS[t.part];
-        let centre = [0, 1, 2].map(|a| (t.min[a] + t.max[a]) * 0.5);
-        let size = [0, 1, 2].map(|a| t.max[a] - t.min[a]);
-        boxes.push(Dressed {
-            limb: limb(part.name, centre, size, lying_pivot(part), LIMP[t.part]),
-            sheet: std::array::from_fn(|face| trim_net(&t, face)),
-            layer: GARMENT_LAYER,
-            tint: trim_colour(block, white),
-        });
-    }
-    boxes
+    limbs
 }
-
 /// What is left of the body two days later: a skeleton, in the pose the body
 /// was in, written upright in the living figure's own frame and rolled by the
 /// same quarter turn, wearing the same `LIMP` -- so the bones lie where the
@@ -2327,7 +2276,7 @@ fn lying_pose(limbs: &[&Limb]) -> crate::logic::animal_model::Pose {
 /// down: what the cracks are drawn on and what the tests measure.
 fn fallen(stage: Dead) -> (Vec<Limb>, crate::logic::animal_model::Pose) {
     let limbs = match stage {
-        Dead::Body => dressed(&[BLOCK_AIR; primitive_shared::equipment::SLOTS], 0).into_iter().map(|dressed| dressed.limb).collect(),
+        Dead::Body => body_limbs(),
         Dead::Bones => bones(),
     };
     let pose = lying_pose(&limbs.iter().collect::<Vec<_>>());
@@ -2336,7 +2285,8 @@ fn fallen(stage: Dead) -> (Vec<Limb>, crate::logic::animal_model::Pose) {
 
 /// A dead player's *bones*, lying where they fell, appended to a chunk mesh.
 /// A body emits nothing here: it wears the skin sheet, which the terrain
-/// cannot reach, and is drawn with the other figures (`append_lying`).
+/// cannot reach, and is drawn with the other figures
+/// (`remote_players::append_body`).
 #[allow(clippy::too_many_arguments)]
 pub fn build_fallen(
     stage: Dead,
@@ -2368,46 +2318,23 @@ pub fn build_fallen(
     }
 }
 
-/// A dead player's body lying on the ground, in their own skin and in
-/// `worn`, appended to an actor mesh.
-///
-/// `ground` is the point under the middle of the body, already measured
-/// from the render origin; `yaw` which way the figure's front faces.
-pub fn append_lying(
-    ground: Vec3,
-    yaw: f32,
-    worn: &[BlockId; primitive_shared::equipment::SLOTS],
-    skin: u8,
-    vertices: &mut Vec<ActorVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let boxes = dressed(worn, skin);
-    let limbs: Vec<&Limb> = boxes.iter().map(|dressed| &dressed.limb).collect();
-    let pose = lying_pose(&limbs);
-    let parts: Vec<_> = limbs.iter().map(|limb| limb.part).collect();
-    let mut quads = Vec::with_capacity(parts.len() * 6);
-    crate::logic::animal_model::posed_quads(&parts, pose, ground, yaw, |i| limbs[i].swing, &mut quads);
-    // Six faces a box, in `faces()` order with the corners in each face's
-    // own order -- the order `face_uv` reads.
-    for (index, quad) in quads.iter().enumerate() {
-        let (dressed, face_index) = (&boxes[index / 6], index % 6);
-        let [rx, ry, rw, rh] = dressed.sheet[face_index];
-        let normal = face_normal(quad);
-        let base = vertices.len() as u32;
-        for (slot, corner) in faces()[face_index].corners.iter().enumerate() {
-            let [u, v] = face_uv(face_index, *corner);
-            vertices.push(ActorVertex {
-                position: quad[slot],
-                color: dressed.tint,
-                normal,
-                uv: [(rx + u * rw) / SHEET_WIDTH, (ry + v * rh) / SHEET_HEIGHT],
-                light: crate::net::remote_players::OPEN_AIR | (dressed.layer << SKIN_LAYER_SHIFT),
-            });
-        }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+/// **The quads of a dead player's body as it is drawn**, what the mining
+/// cracks go on: the figure that fell (`player_pose::lying_dead`), feet at
+/// `feet` and turned to `yaw` -- the drawing `remote_players::append_body`
+/// makes and the box the body is walked into holds (`corpse::FIGURE`). The
+/// cracks went on the old figure on its side at a turn hashed from the cell,
+/// which nobody had drawn there since the body became the crawl gone still.
+pub fn dead_body_quads(feet: Vec3, yaw: f32, out: &mut Vec<[[f32; 3]; 4]>) {
+    let pose = crate::logic::player_pose::lying_dead(Pose::default(), yaw);
+    let rig = crate::logic::player_pose::rig(&pose);
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    append_rigged(&pose, &rig, feet, [1.0; 3], &mut vertices, &mut indices);
+    // Four corners a face, in the order the two triangles name them.
+    for face in indices.chunks_exact(6) {
+        let corner = |i: u32| vertices[i as usize].position;
+        out.push([corner(face[0]), corner(face[1]), corner(face[2]), corner(face[5])]);
     }
 }
-
 /// The quads a fallen player is drawn with, and nothing else: what the
 /// mining cracks go on (`animal_model::posed_quads`, whose arithmetic it is).
 pub fn fallen_quads(stage: Dead, ground: Vec3, yaw: f32, out: &mut Vec<[[f32; 3]; 4]>) {

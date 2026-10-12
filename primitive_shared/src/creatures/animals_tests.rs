@@ -702,10 +702,12 @@ fn a_meeting_is_an_event_rather_than_a_backdrop() {
     // always grazing somewhere, so meeting a deer meant nothing and
     // meeting a bear meant only that this patch of scenery bit. Three
     // was then too few the other way (`MAX_ANIMALS_PER_PLAYER`): one
-    // group was everything alive. Under six still, which was the field.
+    // group was everything alive. Eight is the owner's "животных сделай
+    // чаще" -- a herd, what hunts it, and something on the next hill -- and
+    // the bubble is still not a field at it; ten would be.
     const {
         assert!(
-            MAX_ANIMALS_PER_PLAYER < 6,
+            MAX_ANIMALS_PER_PLAYER < 10,
             "that many animals a player is a field, not an encounter"
         )
     };

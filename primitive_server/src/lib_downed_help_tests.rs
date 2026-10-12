@@ -109,7 +109,7 @@ fn a_player_saved_down_by_a_crash_joins_at_spawn_with_nothing_and_their_pack_whe
         at.0.abs() <= 1 && at.2.abs() <= 1,
         "the body was left at {at:?}, not where the save says they lay"
     );
-    assert_eq!(ctx.world.cached_block(at.0, at.1, at.2), Some(BLOCK_CORPSE));
+    assert_eq!(ctx.world.cached_block(at.0, at.1, at.2).map(primitive_shared::types::block_kind), Some(BLOCK_CORPSE));
     assert_eq!(ctx.chests.lock().unwrap().contents(at).count(BLOCK_IRON_INGOT), 3);
 }
 
@@ -124,6 +124,6 @@ fn giving_up_on_the_ground_is_a_death_with_the_pack_in_a_corpse() {
     assert!(state.inventory.is_empty(), "the pack went on into the next life");
     let at = *state.bags.last().expect("no body was left");
     drop(state);
-    assert_eq!(ctx.world.cached_block(at.0, at.1, at.2), Some(BLOCK_CORPSE));
+    assert_eq!(ctx.world.cached_block(at.0, at.1, at.2).map(primitive_shared::types::block_kind), Some(BLOCK_CORPSE));
     assert_eq!(ctx.chests.lock().unwrap().contents(at).count(BLOCK_IRON_INGOT), 3);
 }

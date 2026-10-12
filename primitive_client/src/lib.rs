@@ -5673,13 +5673,14 @@ fn aimed_block_for(
 /// the grass beside it and did nothing, and since everybody aims at the
 /// middle of what they see, that was most clicks.
 ///
-/// Rejected: **a bigger box for the cell** (`geometry::block_box_for_aim`).
-/// The box is the server's and every client's, and the figure is not: which
-/// way a body lies is remembered by whoever watched it fall (`laid`), and the
-/// player whose body it is draws it otherwise. A box two blocks across in
-/// every direction would also take every click at the grass round a body.
-/// Rejected too: **the figure squeezed into its cell** -- a player is not a
-/// block long, and a body folded to fit is not the body that fell.
+/// The box is the figure now (`corpse::lie_box`): which way a body lies is
+/// the block's, written by the server, and its box and its figure are one
+/// answer. **The ray still asks the figure first**, because it walks cells,
+/// and a body's head lies in the cell beside its own -- a ray at the head
+/// meets that cell, which holds air, and goes on to the grass behind; the
+/// body's cell is never asked. Rejected: **the figure squeezed into its
+/// cell** -- a player is not a block long, and a body folded to fit is not
+/// the body that fell.
 fn body_in_the_way(chunks: &ChunkManager, eye: glam::DVec3, dir: Vec3, reach: f32) -> Option<(f32, (i32, i32, i32))> {
     chunks
         .body_figures()

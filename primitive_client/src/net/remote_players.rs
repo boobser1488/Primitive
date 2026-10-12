@@ -608,24 +608,14 @@ pub struct RemotePlayers {
     /// see -- and the skin is the server's to give, so there is nowhere
     /// else to have it from.
     own_state: Option<PlayerState>,
-    /// **Every body this client watched somebody die into**, by its cell: the
-    /// figure as it lay when they went (where, how, in what skin), so the body
-    /// left behind when they get up again is the one that fell and not a
-    /// stranger on its side in the first skin (`player_model::append_lying`).
-    /// Kept by `keep_the_dead`; a body nobody here saw fall is drawn the old
-    /// way, because there is nothing else to draw it from -- the cell carries
-    /// no skin and no turn.
-    laid: HashMap<(i32, i32, i32), Laid>,
-}
-
-/// A dead player's figure, remembered on the cell of their body. See
-/// `RemotePlayers::laid`.
-#[derive(Debug, Clone, Copy)]
-struct Laid {
-    skin: u8,
-    /// Where the figure lay and how, if it was somebody else's -- the
-    /// player's own has no figure here to remember (`logic::own_body`).
-    figure: Option<(glam::DVec3, Pose, Rig)>,
+    /// **The skin of every body this client watched somebody die into**, by
+    /// its cell, so the body left behind when they get up again is the one
+    /// that fell and not a stranger in the first skin. Kept by
+    /// `keep_the_dead`. Only the skin: where the figure lies and which way is
+    /// the cell's own (`corpse::lie_of`), and how is the fall's pose
+    /// (`player_pose::lying_dead`) -- it used to be the whole figure as it lay, at the feet
+    /// and the yaw it went down at, and that figure lay out of its box.
+    laid: HashMap<(i32, i32, i32), u8>,
 }
 
 /// How far above or below a dead player's feet their body may lie
@@ -633,14 +623,34 @@ struct Laid {
 const BODY_BELOW: i32 = 2;
 const BODY_ABOVE: i32 = 3;
 
-/// How far under the floor of its cell a body lies: on the lip or the slab
-/// under it (`geometry::standing_rest`, `types::rests_on_its_ground`) -- the
-/// height its box is aimed at and walked into, so the figure is drawn there
-/// too.
+/// How far under the floor of its cell a body lies: on the highest ground
+/// under the whole of it (`geometry::standing_rest`, `corpse::rest_drop`) --
+/// the height its box is aimed at and walked into, so the figure is drawn
+/// there too.
 pub(crate) fn body_rest(chunks: &crate::logic::chunk_manager::ChunkManager, (x, y, z): (i32, i32, i32)) -> f32 {
-    primitive_shared::geometry::standing_rest(primitive_shared::types::BLOCK_CORPSE, |dx, dy, dz| {
+    let body = chunks.block_at(x, y, z).unwrap_or(primitive_shared::types::BLOCK_CORPSE);
+    primitive_shared::geometry::standing_rest(body, |dx, dy, dz| {
         chunks.block_at(x + dx, y + dy, z + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
     })
+}
+
+/// **Where a dead player's figure lies on the body in `cell`, and which way**:
+/// its feet in the world and its yaw, read off the body's own block
+/// (`corpse::lie_feet`, `corpse::lie_yaw`) and lowered onto the lip it rests
+/// on (`body_rest`). The box the body is walked into, stood on and outlined is
+/// the same block's (`corpse::lie_box`), so the two are one answer.
+pub(crate) fn body_lie(chunks: &crate::logic::chunk_manager::ChunkManager, cell: (i32, i32, i32)) -> (glam::DVec3, f32) {
+    use primitive_shared::corpse;
+    let block = chunks.block_at(cell.0, cell.1, cell.2).unwrap_or(primitive_shared::types::BLOCK_CORPSE);
+    let lie = corpse::lie_of(block);
+    let at = corpse::lie_feet(lie);
+    let rest = body_rest(chunks, cell);
+    let feet = glam::DVec3::new(
+        f64::from(cell.0) + f64::from(at[0]),
+        f64::from(cell.1) + f64::from(at[1] - rest),
+        f64::from(cell.2) + f64::from(at[2]),
+    );
+    (feet, corpse::lie_yaw(lie))
 }
 
 /// The cell of the body lying in the column of `feet`, if there is one.
@@ -667,15 +677,12 @@ impl RemotePlayers {
                 continue;
             }
             if let Some(body) = body_under(chunks, player.interpolated_pos) {
-                let mut pose = player.pose();
-                pose.outfit.worn = body.worn;
-                let figure = Some((player.interpolated_pos, pose, player.rig));
-                self.laid.insert(body.cell, Laid { skin: player.skin, figure });
+                self.laid.insert(body.cell, player.skin);
             }
         }
         if let Some(own) = self.own_state.filter(|own| own.posture == Posture::Fallen) {
             if let Some(body) = body_under(chunks, glam::DVec3::new(own.x, own.y, own.z)) {
-                self.laid.entry(body.cell).or_insert(Laid { skin: own.skin, figure: None }).skin = own.skin;
+                self.laid.insert(body.cell, own.skin);
             }
         }
         if !self.laid.is_empty() {
@@ -1131,38 +1138,27 @@ fn append_body(
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) -> glam::DVec3 {
-    let (x, y, z) = body.cell;
-    let laid = players.laid.get(&body.cell);
-    // **On the real top of the ground under it** (`body_rest`), where its
-    // box is aimed at and walked into.
-    let rest = f64::from(y) - f64::from(chunks.map_or(0.0, |chunks| body_rest(chunks, body.cell)));
-    if let Some((feet, pose, rig)) = laid.and_then(|laid| laid.figure) {
-        // At the body's height and not the feet's: they agree on a lip a
-        // player died standing on, and not where the body was put a cell
-        // up or down from the feet (`corpse_cell`), which is where a
-        // figure and its box came apart.
-        let feet = glam::DVec3::new(feet.x, rest, feet.z);
-        let pose = Pose { outfit: Outfit { worn: body.worn, ..pose.outfit }, ..pose };
-        crate::logic::player_model::append_rigged(&pose, &rig, (feet - origin.as_dvec3()).as_vec3(), [1.0, 1.0, 1.0], vertices, indices);
-        return feet;
-    }
-    let ground = Vec3::new(x as f32 + 0.5, rest as f32, z as f32 + 0.5);
+    // **Lying the way its block says, on the real top of the ground under
+    // it** (`body_lie`), which is where its box is walked into and aimed at.
+    // The figure the player went down as -- the crawl gone still -- for every
+    // body, seen fall or not: it was a stranger on their side at a turn
+    // hashed from the cell when nobody here saw the fall, and the figure the
+    // watcher remembered, at the feet and the yaw it went down at, when they
+    // had; neither was where the box was.
+    let (feet, yaw) = chunks.map_or((glam::DVec3::new(f64::from(body.cell.0) + 0.5, f64::from(body.cell.1), f64::from(body.cell.2) + 0.5), 0.0), |chunks| {
+        body_lie(chunks, body.cell)
+    });
     // **In the skin of the player whose body it is**: remembered from
     // when they lay in it, or the first skin for a body nobody here saw
     // -- the cell itself carries none, and a skin saved with the corpse
     // is a change to the world's file, for a body somebody walks past
     // once. The player's own counts: their line is not among `players`,
     // and their own body wore the first skin while they lay dead in it.
-    let skin = laid.map_or(0, |laid| laid.skin);
-    crate::logic::player_model::append_lying(
-        ground - origin,
-        crate::logic::animal_model::carcass_yaw(x, y, z),
-        &body.worn,
-        skin,
-        vertices,
-        indices,
-    );
-    ground.as_dvec3()
+    let skin = players.laid.get(&body.cell).copied().unwrap_or(0);
+    let pose = crate::logic::player_pose::lying_dead(Pose { skin, outfit: Outfit { worn: body.worn, ..Outfit::BARE }, ..Pose::default() }, yaw);
+    let rig = crate::logic::player_pose::rig(&pose);
+    crate::logic::player_model::append_rigged(&pose, &rig, (feet - origin.as_dvec3()).as_vec3(), [1.0, 1.0, 1.0], vertices, indices);
+    feet
 }
 
 /// Somebody, appended where they are drawn; answers their feet as drawn.
@@ -1175,6 +1171,7 @@ fn append_player(
 ) -> glam::DVec3 {
     let mut pose = player.pose();
     let mut feet = player.drawn_pos();
+    let mut rig = player.rig;
     if player.posture == Posture::Fallen {
         // **Dead, and drawn once, as themselves.** The body their death
         // left lies in their own column (`corpse_cell` on the server) and
@@ -1182,19 +1179,39 @@ fn append_player(
         // clothes the body has on...
         if let Some(body) = chunks.and_then(|chunks| body_under(chunks, player.interpolated_pos)) {
             pose.outfit.worn = body.worn;
-            // ...and **lying on it**, at its rest and not at the feet. The
-            // body goes a cell up or down from the feet to find a floor
-            // (`corpse_cell`): a player who drowned with their feet in the
-            // water over the bed lay floating a block over the body that was
-            // aimed at, and one who died in the air over a step hung over it.
-            // The cell's own figure lies at the rest already (`append_body`);
-            // this is the same answer for the minutes before they get up.
-            feet.y = f64::from(body.cell.1) - f64::from(chunks.map_or(0.0, |chunks| body_rest(chunks, body.cell)));
+            // ...and **lying on it, the way it lies** (`body_lie`): at its
+            // rest and not at the feet, along its cell and not at the yaw
+            // they faced. The body goes a cell up or down from the feet to
+            // find a floor (`corpse_cell`): a player who drowned with their
+            // feet in the water over the bed lay floating a block over the
+            // body that was aimed at. And it lay from the feet at the way they
+            // faced, hip where the feet were, while the box was the cell of
+            // the feet: "коллайдер за спиной". The cell's own figure lies
+            // there already (`append_body`); this is the same answer for the
+            // minutes before they get up.
+            if let Some((lie, yaw)) = chunks.map(|chunks| body_lie(chunks, body.cell)) {
+                // **Eased there while they fall** (`DYING_SECONDS`), with the
+                // pose: the turn is at most an eighth of a circle from the
+                // way they faced and the slide under a block, and a figure
+                // that jumped them at the moment of death would be the cut the
+                // fall was eased to remove.
+                let k = match pose.from {
+                    Some((from, t)) if from != Posture::Fallen && t < 1.0 => {
+                        let t = t.clamp(0.0, 1.0);
+                        f64::from(t * t * (3.0 - 2.0 * t))
+                    }
+                    _ => 1.0,
+                };
+                let turn = (yaw - pose.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                pose = crate::logic::player_pose::lying_dead(pose, pose.yaw + turn * k as f32);
+                feet = feet.lerp(lie, k);
+                rig = crate::logic::player_pose::rig(&pose);
+            }
         }
     }
     crate::logic::player_model::append_rigged(
         &pose,
-        &player.rig,
+        &rig,
         (feet - origin.as_dvec3()).as_vec3(),
         // White: the skin is drawn as it should look, and a tint is
         // a multiplier.

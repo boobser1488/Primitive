@@ -22,10 +22,15 @@ use crate::types::{block_facing, block_kind, collision_depth, collision_height, 
 /// look this much further would let a player stand in the next cell with
 /// their shoulder in the bark.
 ///
-/// Half a cell because it is the most a slice can reach whatever its width:
-/// the course never runs past the shared face of a step, and no piece is
-/// wider than its cell. `palm::tests` holds the generator's palms under it.
-pub const BOX_OVERHANG: f32 = 0.5;
+/// Half a cell was the most a slice can reach whatever its width: the course
+/// never runs past the shared face of a step, and no piece is wider than its
+/// cell. `palm::tests` holds the generator's palms under it.
+///
+/// **A whole cell since a dead body lies along its cell** (`corpse`): a body
+/// lying with its feet against one wall of its cell reaches nine tenths of a
+/// cell past the other, and a gatherer looking half a cell further let a
+/// player walk through its head from the cell beside it.
+pub const BOX_OVERHANG: f32 = 1.0;
 
 /// Every box the block at (bx, by, bz) occupies, in world space, handed to
 /// `visit`; `near(dx, dy, dz)` is the block at an offset from it.
@@ -481,8 +486,12 @@ pub fn set_down_rest(ground: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -
 /// Whether the two columns agree is asked once, where it is put down
 /// (`standing_footing`), and refused there when they do not.
 pub fn standing_rest(block: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> f32 {
-    // ...and a dead player's body, on the lip they died on
-    // (`types::rests_on_its_ground`).
+    // ...and a dead player's body, on the highest ground under the whole of
+    // it (`corpse::rest_drop`): it is longer than its cell.
+    if crate::corpse::lies_along(block) {
+        return crate::corpse::rest_drop(crate::corpse::lie_of(block), crate::corpse::ground_round(near));
+    }
+    // ...and its bones, on the lip they lie on (`types::rests_on_its_ground`).
     if !crate::types::rests_on_its_ground(block) {
         return 0.0;
     }
@@ -704,6 +713,12 @@ pub fn lying_eye(feet: (f32, f32, f32), head_yaw: f32) -> (f32, f32, f32) {
 /// exists to hold down.
 pub const PLAYER_STEP_HEIGHT: f32 = 0.5 + 1e-3;
 
+/// A box given from a cell's corner, moved to the cell.
+fn cell_box(bx: i32, by: i32, bz: i32, (min, max): ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+    let (x, y, z) = (bx as f32, by as f32, bz as f32);
+    ([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]])
+}
+
 /// The box a block occupies inside its cell, as (min, max) in world
 /// space, or `None` if there is nothing solid there.
 ///
@@ -781,6 +796,13 @@ pub fn block_box(block: BlockId, bx: i32, by: i32, bz: i32) -> Option<([f32; 3],
     if let Some((min, max)) = crate::pit::pile_extent(block) {
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
+    }
+    // **A body is the figure lying on it** (`corpse`): along its cell and out
+    // of it at the ends, as wide and as high as a body lying face down. It
+    // was half a cell high and one across, in the column of the feet, and
+    // the figure lay from the feet out of it -- "коллайдер за спиной".
+    if crate::corpse::lies_along(block) {
+        return Some(cell_box(bx, by, bz, crate::corpse::lie_collider(crate::corpse::lie_of(block))));
     }
     let height = collision_height(block);
     if height <= 0.0 {
@@ -901,6 +923,12 @@ pub fn block_box_for_aim(
             ));
         }
         return None;
+    }
+    // **A body is aimed at and outlined where its figure lies** (`corpse`),
+    // which is out of its cell along it: the outline was half a cell round
+    // the legs, and the head and the chest were outside it.
+    if crate::corpse::lies_along(block) {
+        return Some(cell_box(bx, by, bz, crate::corpse::lie_box(crate::corpse::lie_of(block))));
     }
     // **A block half quarried is aimed at where the rock still is.** The
     // outline is drawn round this box and the ray stops at it, so the

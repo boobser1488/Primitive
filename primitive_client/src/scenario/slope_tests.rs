@@ -396,7 +396,9 @@ fn side_view(s: &Scenario, name: &str, cell: (i32, i32, i32), figures: &[(&[[f32
 /// переходами: либо невозможно открыть труп, либо сломать"). On a lone lip
 /// three quarters high and in the middle of a slope of lips, the body is
 /// drawn -- by the player whose body it is and by a friend who watched them
-/// fall -- walked into and aimed at from the lip's real top, and the friend,
+/// fall -- walked into and aimed at from the real top of the ground under it,
+/// which on a lone lip is the turf round the dip (a body is longer than its
+/// cell, corpse::rest_drop), and the friend,
 /// aiming at the figure from two blocks off, opens it and breaks it.
 ///
 /// It went into the cell over the lip as a box from that cell's floor: a
@@ -447,23 +449,34 @@ fn a_body_on_a_lip_or_a_slope_lies_on_it_and_a_friend_opens_it_and_breaks_it() {
         host.stand_at(feet_on(x0 - 12, z - 12));
         host.until_both(&mut friend, 1.0, |_, _| false);
 
+        // **On the highest ground under the whole of it** (`corpse::rest_drop`):
+        // a body is longer than its cell, so on a lone lip it lies across the
+        // dip on the turf round it, and in the middle of a slope on the lip it
+        // died on, along the slope's own step. Never lower than where it died.
+        let near = |dx: i32, dy: i32, dz: i32| host.block((cell.0 + dx, cell.1 + dy, cell.2 + dz)).unwrap_or(t::BLOCK_AIR);
+        let top = cell.1 as f32 - primitive_shared::geometry::standing_rest(host.block(cell).expect("not loaded"), near);
+        let lip_top = g as f32 + f32::from(quarters) / 4.0;
+        assert!(top >= lip_top - 1e-4, "the body on the {case} lies at {top}, under the lip it died on at {lip_top}");
         for (who, p) in [("its own player", &host), ("the friend", &friend)] {
             let seen = body_seen(p, cell);
             assert!(!seen.figure.is_empty(), "{who} draws no body on the {case}");
             let drawn = seen.figure.iter().map(|v| v[1]).fold(f32::MAX, f32::min);
-            assert!((drawn - top).abs() < 0.1, "{who} draws the body on the {case} from {drawn}, the lip's top is {top}");
+            assert!((drawn - top).abs() < 0.1, "{who} draws the body on the {case} from {drawn}, the ground under it is at {top}");
             assert!(
                 (seen.collider.0[1] - top).abs() < 1e-4,
                 "the body on the {case} is walked into from {}, the top is {top}",
                 seen.collider.0[1]
             );
             assert!((seen.aim.0[1] - top).abs() < 1e-4, "the body on the {case} is aimed at from {}, the top is {top}", seen.aim.0[1]);
+            // ...and along it the box is the figure, which lies on the lip and
+            // into none of the slope's higher steps.
+            super::corpse_tests::the_figure_is_its_box(p, cell, &format!("on the {case}"), who);
         }
         // Before and after, side on: the player's own body as it was drawn,
         // on its cell's floor (red), the friend's (orange), and the box.
         let own = body_seen(&host, cell);
         let friends = body_seen(&friend, cell);
-        let rest = cell.1 as f32 - top;
+        let rest = cell.1 as f32 - lip_top;
         let floated: Vec<[f32; 3]> = own.figure.iter().map(|p| [p[0], p[1] + rest, p[2]]).collect();
         let block = host.block(cell).expect("not loaded");
         let old = primitive_shared::geometry::block_box_for_aim(block, cell.0, cell.1, cell.2, false).expect("no box");

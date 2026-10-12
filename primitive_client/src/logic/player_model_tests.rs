@@ -392,12 +392,10 @@ fn a_rucksack_is_one_box_behind_the_torso_and_stays_on_a_body() {
     let apart = |all: &[ActorVertex]| (middle(&all[bare..bare + 24]) - middle(&all[TORSO * 24..TORSO * 24 + 24])).length();
     assert!((apart(&packed) - apart(&moving)).abs() < 1e-4, "the pack swung with a limb");
 
-    let mut worn = [BLOCK_AIR; primitive_shared::equipment::SLOTS];
-    let body = dressed(&worn, 0).len();
-    worn[Slot::Back.index()] = BLOCK_RUCKSACK;
-    let with = dressed(&worn, 0);
-    assert_eq!(with.len(), body + 3, "a body on the ground lost its rucksack or its straps");
-    assert_eq!(with.last().map(|d| d.tint), Some(PACK_TINT));
+    // A body is the figure fallen (`player_pose::lying_dead`), and wears it.
+    let dead = |pose: Pose| drawn(&crate::logic::player_pose::lying_dead(pose, 0.0));
+    let body = dead(Pose::default()).len();
+    assert_eq!(dead(wearing(Slot::Back, BLOCK_RUCKSACK)).len(), body + 24 * 3, "a body on the ground lost its rucksack or its straps");
 }
 
 #[test]
@@ -864,42 +862,55 @@ fn a_body_lies_on_the_ground_as_long_as_the_player_was_tall() {
     }
 }
 
-/// A dead player's body wears their skin and their clothes, and faces out of
-/// every box.
+/// **A dead figure lies inside the box its body is walked into, and fills
+/// it**, whichever of the eight ways it lies and whatever it has on: the box
+/// is the server's (`corpse::FIGURE`, `corpse::lie_box`) and the figure is
+/// this crate's, and a figure redrawn bigger -- a new garment, a new pose for
+/// the fall -- is a red test here and not a head poking out of its body's box.
+/// Filled on every side to a thirty-second by the figure in something, so the
+/// box cannot have grown either: "коллайдер за спиной" was a box with no
+/// figure in half of it.
 #[test]
-fn a_body_on_the_ground_wears_its_skin_and_its_clothes_and_faces_out() {
-    use primitive_shared::types::BLOCK_IRON_HELM;
-    let bare = [BLOCK_AIR; primitive_shared::equipment::SLOTS];
-    let mut helmed = bare;
-    helmed[Slot::Head.index()] = BLOCK_IRON_HELM;
-    for (worn, yaw, skin) in [(bare, 0.0f32, 3u8), (helmed, 2.3, 5)] {
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        append_lying(Vec3::new(4.5, 10.0, -2.5), yaw, &worn, skin, &mut vertices, &mut indices);
-        // A helmet is its band of the head, its shell and its nasal.
-        let bands = if worn == bare { 0 } else { 1 + HELM.len() };
-        assert_eq!(vertices.len(), (PARTS.len() + bands) * 24);
-        for v in &vertices {
-            assert!((0.0..=1.0).contains(&v.uv[0]) && (0.0..=1.0).contains(&v.uv[1]), "a corner reads {:?} off the sheet", v.uv);
-            assert!(layer_of(v) == u32::from(skin) || layer_of(v) == GARMENT_LAYER, "the body wears another skin");
-        }
-        let (low, high) = (vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min), vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max));
-        assert!((10.0..10.03).contains(&low), "the body rests at {low} on a floor at 10");
-        assert!(high < 10.8, "the body stands {} tall", high - 10.0);
-        for faces in vertices.chunks_exact(24) {
-            let middle = faces.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 24.0;
-            for quad in faces.chunks_exact(4) {
-                let centre = quad.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 4.0;
-                let normal = Vec3::from(face_normal(&[quad[0].position, quad[1].position, quad[2].position, quad[3].position]));
-                assert!(normal.dot(centre - middle) > 0.0, "a face of the body is wound inside out");
+fn a_dead_figure_lies_inside_the_box_its_body_is_walked_into() {
+    use primitive_shared::corpse::{lie_box, lie_feet, lie_yaw, Lie};
+    let garments: Vec<BlockId> = (0..1024u16)
+        .filter(|&id| primitive_shared::types::is_known_block(id) && primitive_shared::equipment::slot_of(id).is_some())
+        .collect();
+    assert!(!garments.is_empty());
+    for lie in Lie::ALL {
+        let (min, max) = lie_box(lie);
+        let feet = Vec3::from(lie_feet(lie));
+        let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+        for worn in std::iter::once(None).chain(garments.iter().copied().map(Some)) {
+            let mut outfit = Outfit::BARE;
+            if let Some(garment) = worn {
+                outfit.worn[primitive_shared::equipment::slot_of(garment).expect("a garment").index()] = garment;
+            }
+            let pose = crate::logic::player_pose::lying_dead(Pose { outfit, ..Pose::default() }, lie_yaw(lie));
+            let rig = crate::logic::player_pose::rig(&pose);
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            append_rigged(&pose, &rig, feet, [1.0; 3], &mut vertices, &mut indices);
+            for v in &vertices {
+                let p = Vec3::from(v.position);
+                lo = lo.min(p);
+                hi = hi.max(p);
+                for axis in 0..3 {
+                    // A hem may hang into the ground under it (`corpse::HEM`).
+                    let below = if axis == 1 { primitive_shared::corpse::HEM } else { 0.0 };
+                    assert!(
+                        (min[axis] - below - 1e-3..=max[axis] + 1e-3).contains(&p[axis]),
+                        "lying {lie:?} in {:?}, the figure reaches {p:?}, out of its box {min:?}..{max:?}",
+                        worn.map(primitive_shared::types::block_name)
+                    );
+                }
             }
         }
-        if bands > 0 {
-            let worn: Vec<_> = vertices.iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
-            assert_eq!(worn[0].color, garment_colour(BLOCK_IRON_HELM, [1.0; 3]), "the helmet is not its own colour");
+        for axis in 0..3 {
+            assert!(lo[axis] - min[axis] < 1.0 / 32.0 + 1e-3, "lying {lie:?}, the box stands {} past the figure", lo[axis] - min[axis]);
+            assert!(max[axis] - hi[axis] < 1.0 / 32.0 + 1e-3, "lying {lie:?}, the box stands {} past the figure", max[axis] - hi[axis]);
         }
     }
 }
-
 /// Where along the figure's length one named box of one stage ends up.
 fn along(stage: Dead, name: &str) -> f32 {
     let (limbs, pose) = fallen(stage);
