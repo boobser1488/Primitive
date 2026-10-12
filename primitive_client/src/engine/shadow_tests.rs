@@ -491,7 +491,7 @@ fn a_crown_stops_the_sun_whole_in_the_picture_wherever_it_does_in_the_volume() {
 /// which measures both ends of that trade in pixels, and `HARD_EDGE`
 /// in the shader for what keeps the filtered compare crisp.
 #[test]
-fn the_hard_step_takes_one_lookup_into_the_picture_and_the_soft_step_takes_eight() {
+fn the_hard_step_takes_one_lookup_into_the_picture_and_the_soft_step_takes_twelve() {
     let source = include_str!("shader.wgsl");
     let start = source.find("fn sunlit_share(").expect("shader.wgsl has no `sunlit_share`");
     let end = source[start..].find("\n}").expect("`sunlit_share` never ends") + start;
@@ -529,9 +529,12 @@ fn the_hard_step_takes_one_lookup_into_the_picture_and_the_soft_step_takes_eight
         "the Hard step stopped squeezing the filter's ramp, and a shadow's edge there \
          is as wide as Soft's for a third of the lookups"
     );
+    // Eight for the penumbra, and four more at the High step that find
+    // how far up the caster is, so the edge widens with it
+    // (`PENUMBRA_PROBE`, «сделай размытие»).
     assert_eq!(
         lookups(soft_branch),
-        8,
+        12,
         "the Soft step takes {} lookups; its penumbra is its point and it is the \
          expensive step by construction",
         lookups(soft_branch)
