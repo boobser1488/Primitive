@@ -1226,6 +1226,12 @@ pub enum Msg {
     FireShadowsOne,
     FireShadowsFew,
     FireShadowsAll,
+    /// The sun in the eye and its three steps past OFF. See
+    /// `engine::sun_fx::SunEffects`.
+    SunEffects,
+    SunGlare,
+    SunFlare,
+    SunRays,
     /// The row that sets every graphics row at once, and its six readings.
     /// See `settings::Preset`.
     GraphicsPreset,
@@ -2401,6 +2407,15 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::FireShadowsOne, en: "ONE",   simple: "JUST ONE",    ru: "ОДИН",      pl: "JEDEN" },
     Line { msg: Msg::FireShadowsFew, en: "A FEW", simple: "A FEW",       ru: "НЕСКОЛЬКО", pl: "KILKA" },
     Line { msg: Msg::FireShadowsAll, en: "ALL",   simple: "ALL OF THEM", ru: "ВСЕ",       pl: "WSZYSTKIE" },
+    // ---- the sun in the eye (`engine::sun_fx::SunEffects`) ----
+    //
+    // Each reading names the dearest thing its step adds, because each step
+    // keeps everything below it: БЛИКИ is the glare *and* the ghosts. The
+    // Simple line says what the player sees, not what a lens does.
+    Line { msg: Msg::SunEffects, en: "SUN EFFECTS", simple: "LIGHT FROM THE SUN", ru: "СОЛНЦЕ", pl: "EFEKTY SŁOŃCA" },
+    Line { msg: Msg::SunGlare,   en: "GLARE",       simple: "A GLOW",             ru: "ОРЕОЛ",  pl: "POŚWIATA" },
+    Line { msg: Msg::SunFlare,   en: "FLARE",       simple: "RINGS OF LIGHT",     ru: "БЛИКИ",  pl: "REFLEKSY" },
+    Line { msg: Msg::SunRays,    en: "RAYS",        simple: "BEAMS OF LIGHT",     ru: "ЛУЧИ",   pl: "PROMIENIE" },
     // ---- the graphics preset (`settings::Preset`) ----
     //
     // **The joke is in one language and the row is in four.** POTATO is

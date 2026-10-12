@@ -468,6 +468,106 @@ const EARTHSHINE_COLOUR: vec3<f32> = vec3<f32>(0.62, 0.70, 0.90);
 const MOON_TERMINATOR: f32 = 0.18;
 const MOON_EDGE: f32 = 0.62;
 
+// ---- where a view ray meets the cloud deck ----
+//
+// Out of `fs_sky` so the sun's glare can ask the same question of the
+// direction of the sun (`cloud_cover`, below): a ghost that shone through a
+// cloud the player can see would be the flare read as a sticker. One
+// function, so the two cannot disagree about where a cloud is.
+struct Deck {
+    // How squarely the ray meets the layer. At or under 0.015 it does not,
+    // and nothing below is filled in.
+    toward: f32,
+    travel: f32,
+    smooth_at: vec2<f32>,
+    sample_at: vec2<f32>,
+    density: f32,
+    // How much cloud there is, 0..1, before the layer thins edge-on.
+    amount: f32,
+};
+
+fn deck_at(dir: vec3<f32>, overcast: f32) -> Deck {
+    var deck: Deck;
+    let eye = globals.camera_pos.xyz + globals.render_origin.xyz;
+    let layer_height = 190.0;
+    let below = eye.y < layer_height;
+    // Toward the layer: up if it is over us, down if we have climbed
+    // above it. Rays going the other way never reach it at all.
+    let toward = select(-dir.y, dir.y, below);
+    deck.toward = toward;
+    if (toward > 0.015) {
+        let travel = abs(layer_height - eye.y) / max(toward, 1e-4);
+        let at = (eye.xz + dir.xz * travel) * 0.0022;
+        // **Carried by the wind, not by the clock** (`Sky::blow_the_clouds`):
+        // it was `seconds` times one fixed slant, so a storm deck crawled
+        // toward the same corner as a fair one whatever the rain below it
+        // was slanting in. The CPU integrates the world's wind into this, so
+        // a gale runs the deck across the sky and a calm nearly stops it.
+        // The warp takes three times the drift, so the shapes deform as they
+        // move rather than sliding past as a rigid sheet.
+        let drift = vec2<f32>(globals.glow_dir.y, globals.glow_dir.w);
+
+        // The warp is **one octave**, not a stack of them.
+        //
+        // Its whole job is to bend the outline of a cloud so the edge
+        // curls instead of running smooth, and an octave at a sixteenth
+        // of the amplitude cannot be seen through a threshold at all --
+        // it moves the sample by less than the cut is wide. This is the
+        // sky pass, which runs for every pixel the terrain did not
+        // cover, so it is the one shader in the game where six noise
+        // samples are worth counting: dropping them measured as a third
+        // off the cost of the pass.
+        let warp = cloud_field(at * 2.1 + drift * 3.0 + 11.7).gb;
+        let smooth_at = at + drift + (warp - 0.5) * 0.55;
+
+        // ---- the cloud is drawn on a grid ----
+        //
+        // Everything else in this world is made of cubes a metre across,
+        // and the sky was the one surface with no scale to it at all: a
+        // soft airbrushed smear over a world of hard edges, which is the
+        // one thing that reads as *not belonging to the game* rather
+        // than as weather.
+        //
+        // So the field is sampled on a grid and held constant across
+        // each cell. The cell is a fixed size in the same units the
+        // layer is sampled in, which makes it a fixed size in *metres*
+        // -- roughly a dozen blocks square, the size that reads as a
+        // deliberate pixel from the ground rather than as noise.
+        //
+        // The drift is applied before the snap, not after, so the whole
+        // grid slides across the sky a cell at a time instead of the
+        // clouds sliding through a stationary grid: the pattern moves,
+        // its pixels stay square.
+        let sample_at = (floor(smooth_at / CLOUD_PIXEL) + 0.5) * CLOUD_PIXEL;
+        let density = cloud_field(sample_at).r;
+
+        // `cloudiness` decides where the cut is: at 0 nothing survives
+        // the threshold, at 1 most of it does.
+        //
+        // The cut is nearly hard now. It was a wide fade, which is what
+        // a smooth field wants -- but across a grid the fade only ever
+        // lands *within* one cell, so all it does is make some pixels
+        // half-transparent. Sharp edges are the whole point of drawing
+        // this on a grid.
+        //
+        // Weather is the *other* half of where it lands. A player's
+        // cloud setting says what a fair sky looks like; the front says
+        // how far it has been overrun. So the two are combined rather
+        // than one winning: rain takes a sparse sky to nearly solid, and
+        // a player who turned clouds down still gets weather, because a
+        // downpour out of an empty sky is worse than either setting.
+        let cover = mix(globals.sky_params.y, 0.94, overcast);
+        let floor_edge = 0.60 - cover * 0.40;
+        let amount = smoothstep(floor_edge, floor_edge + 0.03, density);
+        deck.travel = travel;
+        deck.smooth_at = smooth_at;
+        deck.sample_at = sample_at;
+        deck.density = density;
+        deck.amount = amount;
+    }
+    return deck;
+}
+
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // The direction this pixel is looking, in world space: the far
@@ -696,80 +796,18 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     //   by sampling it again a little way toward the sun -- if there is
     //   more cloud between this point and the light, this point is
     //   darker.
-    // In *world* height and world x/z, which is what the origin is added
-    // back for: a cloud belongs to the sky over a place, and a deck that
+    // In *world* height and world x/z (`deck_at`), which is what the origin
+    // is added back for: a cloud belongs to the sky over a place, and a deck that
     // was measured from a moving origin would slide across the world
     // every time the origin caught up with the player.
-    let eye = globals.camera_pos.xyz + globals.render_origin.xyz;
-    let layer_height = 190.0;
-    let below = eye.y < layer_height;
-    // Toward the layer: up if it is over us, down if we have climbed
-    // above it. Rays going the other way never reach it at all.
-    let toward = select(-dir.y, dir.y, below);
+    let deck = deck_at(dir, overcast);
+    let toward = deck.toward;
     if (toward > 0.015) {
-        let travel = abs(layer_height - eye.y) / max(toward, 1e-4);
-        let at = (eye.xz + dir.xz * travel) * 0.0022;
-        // **Carried by the wind, not by the clock** (`Sky::blow_the_clouds`):
-        // it was `seconds` times one fixed slant, so a storm deck crawled
-        // toward the same corner as a fair one whatever the rain below it
-        // was slanting in. The CPU integrates the world's wind into this, so
-        // a gale runs the deck across the sky and a calm nearly stops it.
-        // The warp takes three times the drift, so the shapes deform as they
-        // move rather than sliding past as a rigid sheet.
-        let drift = vec2<f32>(globals.glow_dir.y, globals.glow_dir.w);
-
-        // The warp is **one octave**, not a stack of them.
-        //
-        // Its whole job is to bend the outline of a cloud so the edge
-        // curls instead of running smooth, and an octave at a sixteenth
-        // of the amplitude cannot be seen through a threshold at all --
-        // it moves the sample by less than the cut is wide. This is the
-        // sky pass, which runs for every pixel the terrain did not
-        // cover, so it is the one shader in the game where six noise
-        // samples are worth counting: dropping them measured as a third
-        // off the cost of the pass.
-        let warp = cloud_field(at * 2.1 + drift * 3.0 + 11.7).gb;
-        let smooth_at = at + drift + (warp - 0.5) * 0.55;
-
-        // ---- the cloud is drawn on a grid ----
-        //
-        // Everything else in this world is made of cubes a metre across,
-        // and the sky was the one surface with no scale to it at all: a
-        // soft airbrushed smear over a world of hard edges, which is the
-        // one thing that reads as *not belonging to the game* rather
-        // than as weather.
-        //
-        // So the field is sampled on a grid and held constant across
-        // each cell. The cell is a fixed size in the same units the
-        // layer is sampled in, which makes it a fixed size in *metres*
-        // -- roughly a dozen blocks square, the size that reads as a
-        // deliberate pixel from the ground rather than as noise.
-        //
-        // The drift is applied before the snap, not after, so the whole
-        // grid slides across the sky a cell at a time instead of the
-        // clouds sliding through a stationary grid: the pattern moves,
-        // its pixels stay square.
-        let sample_at = (floor(smooth_at / CLOUD_PIXEL) + 0.5) * CLOUD_PIXEL;
-        let density = cloud_field(sample_at).r;
-
-        // `cloudiness` decides where the cut is: at 0 nothing survives
-        // the threshold, at 1 most of it does.
-        //
-        // The cut is nearly hard now. It was a wide fade, which is what
-        // a smooth field wants -- but across a grid the fade only ever
-        // lands *within* one cell, so all it does is make some pixels
-        // half-transparent. Sharp edges are the whole point of drawing
-        // this on a grid.
-        //
-        // Weather is the *other* half of where it lands. A player's
-        // cloud setting says what a fair sky looks like; the front says
-        // how far it has been overrun. So the two are combined rather
-        // than one winning: rain takes a sparse sky to nearly solid, and
-        // a player who turned clouds down still gets weather, because a
-        // downpour out of an empty sky is worse than either setting.
-        let cover = mix(globals.sky_params.y, 0.94, overcast);
-        let floor_edge = 0.60 - cover * 0.40;
-        let amount = smoothstep(floor_edge, floor_edge + 0.03, density);
+        let travel = deck.travel;
+        let smooth_at = deck.smooth_at;
+        let sample_at = deck.sample_at;
+        let density = deck.density;
+        let amount = deck.amount;
 
         // Self-shadowing: the same field again, a step toward the sun.
         // More cloud that way means this part is in the shade of it.
@@ -889,4 +927,172 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // The same grade the terrain ends on, so the horizon still meets the
     // fog exactly. See `grade`.
     return vec4<f32>(grade(colour), 1.0);
+}
+
+// ---- the sun in the eye: glare and flare ----
+//
+// Not the sky: drawn after the world and over all of it, as light in the
+// eye rather than in the air (`engine::sun_fx`). In this file for the one
+// function only the sky has -- `deck_at` -- so the ghosts go out behind
+// exactly the cloud the player sees in front of the sun. `fs_sky` reads
+// none of this, so a pipeline built for the sky alone never binds group 2.
+
+// The block `engine::sun_fx::SunUniform` writes. `sun_rays.wgsl` declares
+// the same, and `the_two_shaders_read_the_same_sun_block` compares them.
+struct SunFx {
+    // xy: the light on the screen in clip space; z: width over height;
+    // w: the frame's height in pixels
+    screen: vec4<f32>,
+    // rgb: the glare's colour times its strength; w: the ghosts' strength
+    glare: vec4<f32>,
+    // xyz: toward the light; w: its disc's radius in radians
+    toward: vec4<f32>,
+    // x: the glare's reach in screen heights; yzw: the shafts' colour
+    // times their strength
+    shape: vec4<f32>,
+};
+
+@group(2) @binding(0)
+var<uniform> sun_fx: SunFx;
+
+// `engine::sun_fx::GHOSTS`.
+const SUN_GHOSTS: u32 = 6u;
+
+// Each ghost: where it sits on the line from the sun through the middle of
+// the screen (0 the sun, 1 the middle, 2 as far again past it), how big it
+// is in screen heights, and how bright. Small and bright near the sun, one
+// large pale one far across -- the order a real lens throws them in, and
+// the thing that makes a row of circles read as a flare rather than as
+// decoration.
+var<private> GHOST_PLACE: array<f32, 6> = array<f32, 6>(0.38, 0.66, 1.10, 1.34, 1.62, 2.05);
+var<private> GHOST_SIZE: array<f32, 6> = array<f32, 6>(0.026, 0.055, 0.034, 0.095, 0.045, 0.150);
+// **In linear light, added**: 0.05 over a lake in the shade of evening is
+// already a ghost the eye finds. The first numbers were three times these,
+// and the largest ghost came out a pale hexagon a seventh of the frame wide
+// standing on the water -- a sticker, which is the one thing a flare must
+// not read as.
+var<private> GHOST_GAIN: array<f32, 6> = array<f32, 6>(0.055, 0.032, 0.045, 0.020, 0.036, 0.016);
+// The colours a coated lens throws: amber, a green-teal and a pale violet --
+// never a saturated colour the scene does not already have.
+var<private> GHOST_TINT: array<vec3<f32>, 3> = array<vec3<f32>, 3>(
+    vec3<f32>(1.00, 0.72, 0.40),
+    vec3<f32>(0.50, 0.90, 0.78),
+    vec3<f32>(0.78, 0.62, 1.00),
+);
+var<private> SUN_QUAD: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(1.0, -1.0),
+    vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, 1.0),
+);
+
+// How many screen pixels one square of a ghost is. The clouds, the stars
+// and the moon are all drawn on a grid of squares; a smooth vector circle
+// sliding over them would be the one thing in the frame not drawn in the
+// game's own hand. **A size in pixels, not a count across**: seven squares
+// across every ghost made the large one a crude blob of seven-pixel-wide
+// steps and the small one a smooth disc.
+const GHOST_PIXEL: f32 = 4.0;
+
+struct SunFxOut {
+    @builtin(position) clip_position: vec4<f32>,
+    // -1..1 across the quad.
+    @location(0) local: vec2<f32>,
+    @location(1) colour: vec3<f32>,
+    // 0 the glare, 1 a hexagonal ghost, 2 a round one.
+    @location(2) @interpolate(flat) kind: u32,
+    // How many squares from the middle of a ghost to its rim.
+    @location(3) @interpolate(flat) cells: f32,
+};
+
+// How much cloud stands in direction `dir`, 0..1: the deck's own amount,
+// thinned edge-on as `fs_sky` thins it.
+fn cloud_cover(dir: vec3<f32>) -> f32 {
+    let deck = deck_at(dir, clamp(globals.sky_params.w, 0.0, 1.0));
+    return deck.amount * smoothstep(0.015, 0.30, deck.toward) * 0.96;
+}
+
+// One quad an instance: the glare at the sun, then the ghosts along the
+// line through the middle of the screen.
+//
+// **The cloud is asked here, per corner, and not per pixel**: five points
+// over the disc, the same answer at every corner of every quad. Per pixel
+// it would be ten fetches on every fragment of a glare a third of the
+// screen wide; per corner it is a few hundred a frame.
+@vertex
+fn vs_sun_fx(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> SunFxOut {
+    var out: SunFxOut;
+    let toward = normalize(sun_fx.toward.xyz);
+    let side = normalize(cross(toward, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-5, 0.0, 0.0));
+    let up = cross(side, toward);
+    let rim = sun_fx.toward.w * 0.8;
+    let covered = (cloud_cover(toward)
+        + cloud_cover(toward + side * rim)
+        + cloud_cover(toward - side * rim)
+        + cloud_cover(toward + up * rim)
+        + cloud_cover(toward - up * rim)) * 0.2;
+    let sun = sun_fx.screen.xy;
+    let aspect = sun_fx.screen.z;
+    let corner = SUN_QUAD[index % 6u];
+    var centre = sun;
+    // A screen height is two units of clip space.
+    var size = sun_fx.shape.x * 2.0;
+    // The glare keeps a quarter of itself behind cloud, as the sky's own
+    // glow does (`glow_through`): a sun behind a thin deck is still a
+    // bright patch, only not a disc.
+    var colour = sun_fx.glare.rgb * (1.0 - covered * 0.75);
+    var kind = 0u;
+    if (instance > 0u) {
+        let ghost = min(instance - 1u, SUN_GHOSTS - 1u);
+        centre = sun * (1.0 - GHOST_PLACE[ghost]);
+        size = GHOST_SIZE[ghost] * 2.0;
+        // ...and the ghosts none: they are pictures of the disc itself.
+        let clear = 1.0 - covered;
+        colour = GHOST_TINT[ghost % 3u] * (GHOST_GAIN[ghost] * sun_fx.glare.w * clear * clear);
+        kind = 1u + (ghost & 1u);
+    }
+    out.cells = max(size * 0.5 * sun_fx.screen.w / GHOST_PIXEL, 3.0);
+    out.clip_position = vec4<f32>(centre + corner * vec2<f32>(size / aspect, size), 0.0, 1.0);
+    out.local = corner;
+    out.colour = colour;
+    out.kind = kind;
+    return out;
+}
+
+@fragment
+fn fs_sun_fx(in: SunFxOut) -> @location(0) vec4<f32> {
+    if (in.kind == 0u) {
+        // A tight core over the disc and a wide skirt, the two lobes the
+        // sky's own halo has (`glow_over`), taken to nothing at the rim of
+        // the quad so no edge of it is ever seen.
+        let r2 = dot(in.local, in.local);
+        let r = sqrt(r2);
+        //
+        // **Mostly core**: it is added in linear light, where a tenth is
+        // already a strong veil over a dark ridge. The first shape was
+        // four tenths skirt, and a sunset came out a white blot a third
+        // of the frame wide; now the skirt is an eighth and falls as a
+        // cube, so the bloom eats a few pixels into the leaves against the
+        // disc and is a faint warmth a quarter of the screen out.
+        let core = 0.8 / (1.0 + 400.0 * r2);
+        let skirt = max(1.0 - r, 0.0);
+        let shape = (core + skirt * skirt * skirt * 0.12) * max(1.0 - r2, 0.0);
+        return vec4<f32>(in.colour * shape, 0.0);
+    }
+    // On the ghost's own grid of squares, so it slides over the frame as a
+    // picture and does not crawl.
+    let cell = (floor(in.local * in.cells) + 0.5) / in.cells;
+    let a = abs(cell);
+    var d = length(cell);
+    if (in.kind == 1u) {
+        // Six sides, flat at the top and bottom: the aperture of a lens
+        // with six blades.
+        d = max(a.y, a.x * 0.8660254 + a.y * 0.5);
+    }
+    // A faint body and a brighter rim: a ghost is a reflection of the
+    // aperture's edge more than of its middle.
+    let body = select(0.0, 0.45 + 0.55 * smoothstep(0.5, 0.9, d), d <= 1.0);
+    return vec4<f32>(in.colour * body, 0.0);
 }

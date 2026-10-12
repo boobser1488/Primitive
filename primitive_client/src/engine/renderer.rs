@@ -312,6 +312,10 @@ pub struct FrameParams {
     /// (`engine::haze`). Nothing in every tool that never heard of heat,
     /// which is the frame drawn in the one pass it always was.
     pub heat_haze: crate::engine::haze::Haze,
+    /// The sun in the eye (`engine::sun_fx`): which way the light is and
+    /// how much glare, flare and shafts it makes. Nothing in every tool that
+    /// never heard of it, which draws nothing over the frame.
+    pub sun_fx: crate::engine::sun_fx::SunFx,
 }
 
 impl Default for FrameParams {
@@ -350,6 +354,7 @@ impl Default for FrameParams {
             curvature: 0.0,
             stars: [[0.0; 4]; 4],
             heat_haze: crate::engine::haze::Haze::default(),
+            sun_fx: crate::engine::sun_fx::SunFx::default(),
         }
     }
 }
@@ -1633,6 +1638,12 @@ pub struct GraphicsState {
     /// The heat haze's texture and pipeline, while the setting is on. See
     /// `set_heat_haze`.
     heat_haze: Option<crate::engine::haze::HazeTarget>,
+    /// The sun's glare, ghosts and shafts, while the СОЛНЦЕ row is on. See
+    /// `set_sun_effects`.
+    sun_fx: Option<crate::engine::sun_fx::SunFxGpu>,
+    /// The sky's cloud layout, kept for the glare's pipeline, which reads the
+    /// deck in front of the sun (`sky.wgsl`, `vs_sun_fx`).
+    cloud_layout: wgpu::BindGroupLayout,
 
     /// The overlay's geometry, rebuilt every frame into a buffer that
     /// persists. Two quads most frames; a `Vec` returned by value was a
@@ -2922,6 +2933,8 @@ impl GraphicsState {
             sky_blit_sampler,
             sky_target: None,
             heat_haze: None,
+            sun_fx: None,
+            cloud_layout,
             overlay_scratch: Vec::with_capacity(MAX_OVERLAY_VERTICES),
             overlay_key: None,
             arena,
@@ -3238,6 +3251,30 @@ impl GraphicsState {
             (false, true) => self.heat_haze = None,
             _ => {}
         }
+    }
+
+    /// Puts the СОЛНЦЕ row at `level` (`engine::sun_fx`). Off drops every
+    /// texture and pipeline it had; any other step makes them now, so the
+    /// first sunset is not also a pipeline compile. Made again when the step
+    /// changes, since the shafts' pipelines exist only on their own step.
+    pub fn set_sun_effects(&mut self, level: crate::engine::sun_fx::SunEffects) {
+        use crate::engine::sun_fx::{SunEffects, SunFxGpu};
+        if level == SunEffects::Off {
+            self.sun_fx = None;
+            return;
+        }
+        if self.sun_fx.as_ref().is_some_and(|fx| fx.level == level && fx.samples == self.sample_count) {
+            return;
+        }
+        self.sun_fx = Some(SunFxGpu::new(
+            &self.device,
+            self.config.format,
+            self.sample_count,
+            depth_format(),
+            &self.globals_bind_group_layout,
+            &self.cloud_layout,
+            level,
+        ));
     }
 
     pub fn set_block_shade(&mut self, on: bool) {
@@ -4453,6 +4490,36 @@ impl GraphicsState {
             haze.write(&self.queue, &block);
         }
 
+        // **The sun in the eye** (`engine::sun_fx`): nothing at all unless the
+        // row is on and the light is in front of the eye with something of it
+        // left. The glare and the ghosts are one draw over the finished world;
+        // the shafts need the world in a texture, as the haze does, and break
+        // the pass after the particles -- so a frame with the sun out of view
+        // is the frame it always was.
+        if self.sun_fx.as_ref().is_some_and(|fx| fx.samples != self.sample_count) {
+            // Made for another sample count (the MSAA row moved): made again.
+            let level = self.sun_fx.take().map(|fx| fx.level).unwrap_or(crate::engine::sun_fx::SunEffects::Off);
+            self.set_sun_effects(level);
+        }
+        let sun_frame = self
+            .sun_fx
+            .as_ref()
+            .filter(|_| !params.speck_hunt)
+            .and_then(|_| params.sun_fx.frame(view_proj, self.aspect(), frame_size.1 as f32));
+        let sun_sprites = sun_frame.is_some_and(|frame| frame.sprites);
+        let sun_ghosts = sun_frame.is_some_and(|frame| frame.ghosts);
+        let mut shafts = false;
+        if let (Some(fx), Some(frame)) = (self.sun_fx.as_mut(), sun_frame) {
+            fx.write(&self.queue, &frame.block);
+            shafts = frame.rays && fx.rays_target(&self.device, frame_size).is_some();
+        }
+        // On a hazy frame the world is the haze's texture, and the shafts are
+        // made from that: one bind group, only on such a frame.
+        let hazy_world = match (&self.sun_fx, &self.heat_haze) {
+            (Some(fx), Some(haze)) if shafts && hazy => Some(fx.frame_group(&self.device, &haze.view)),
+            _ => None,
+        };
+
         let output = frame.0;
         let surface_view = output
             .texture
@@ -4587,8 +4654,10 @@ impl GraphicsState {
             // nothing downstream knows the difference.
             // On a hazy frame the world goes to the haze's texture and
             // only the second pass (after the particles) reaches `view`.
-            let world_view = match &self.heat_haze {
-                Some(haze) if hazy => &haze.view,
+            let world_view = match (&self.heat_haze, self.sun_fx.as_ref().and_then(|fx| fx.rays())) {
+                (Some(haze), _) if hazy => &haze.view,
+                // ...and on a frame with shafts in it, the shafts' texture.
+                (_, Some(target)) if shafts => &target.view,
                 _ => view,
             };
             let color_attachment = match &self.msaa_view {
@@ -5390,6 +5459,12 @@ impl GraphicsState {
             // only to occlude itself.
             if let Some(haze) = self.heat_haze.as_ref().filter(|_| hazy) {
                 drop(pass);
+                // The shafts, from the world before it is bent: a pass of
+                // their own, before the one that puts the world back.
+                if let (Some(fx), Some(world)) = (self.sun_fx.as_ref(), hazy_world.as_ref()) {
+                    fx.draw_shafts(&mut encoder, Some(world));
+                    draw_calls += 1;
+                }
                 let glass = match &self.msaa_view {
                     Some(samples) => wgpu::RenderPassColorAttachment {
                         view: samples,
@@ -5415,6 +5490,10 @@ impl GraphicsState {
                 });
                 haze.draw(&mut pass);
                 draw_calls += 1;
+                if let (Some(fx), Some(world)) = (self.sun_fx.as_ref(), hazy_world.as_ref()) {
+                    fx.add_shafts(&mut pass, world);
+                    draw_calls += 1;
+                }
             }
 
             // --- the player's own hand ---
@@ -5448,6 +5527,51 @@ impl GraphicsState {
                     pass.draw_indexed(particles_behind_water..particles.index_count, 0, 0..1);
                     draw_calls += 1;
                 }
+            }
+
+            // --- the sun in the eye, between the world and the glass ---
+            //
+            // **The shafts break the pass here, after the particles**, not
+            // where the haze does: the glass pass starts with a cleared depth
+            // buffer, and a particle drawn into it would show through every
+            // wall. Everything above is the world and goes into the shafts'
+            // texture; the pass after it puts the world back with the shafts
+            // added, and the glare goes over that.
+            if let Some(fx) = self.sun_fx.as_ref().filter(|_| shafts && !hazy) {
+                drop(pass);
+                fx.draw_shafts(&mut encoder, None);
+                draw_calls += 1;
+                let glass = match &self.msaa_view {
+                    Some(samples) => wgpu::RenderPassColorAttachment {
+                        view: samples,
+                        resolve_target: Some(view),
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard },
+                    },
+                    None => wgpu::RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    },
+                };
+                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sun rays and glass pass"),
+                    color_attachments: &[Some(glass)],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                fx.compose(&mut pass);
+                draw_calls += 1;
+            }
+            // The glare and the ghosts: in the eye, so over the world and
+            // its shafts, and under the hand and the interface.
+            if let Some(fx) = self.sun_fx.as_ref().filter(|_| sun_sprites) {
+                fx.draw_sprites(&mut pass, &self.globals_bind_group, &self.cloud_bind_group, sun_ghosts);
+                draw_calls += 1;
             }
 
             // The player's own arms, in the hand's slice: the world's
@@ -6351,6 +6475,12 @@ mod atlas_split_repro;
 #[cfg(test)]
 #[path = "view_distance_repro.rs"]
 mod view_distance_repro;
+
+/// Where to stand to photograph the sun's glare, ghosts and shafts. A child
+/// for the reason `haze_repro` is: it borrows `view_distance_repro`'s world.
+#[cfg(test)]
+#[path = "sun_fx_repro.rs"]
+mod sun_fx_repro;
 
 /// Which band of the world the solid pass's triangles are actually in,
 /// after the fog cull and the frustum. A child for the reason `lod_repro`

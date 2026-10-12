@@ -562,6 +562,16 @@ pub struct ClientSettings {
     /// dearer half of the term and a phone holds sixty frames on LOW.
     #[serde(default = "default_water_reflections")]
     pub water_reflections: crate::engine::water::Reflections,
+    /// The sun in the eye (`engine::sun_fx`): the row СОЛНЦЕ -- off, the
+    /// glare, the glare and the ghosts, or all of it with the shafts.
+    ///
+    /// **The glare on a desktop and nothing on a phone**, the owner's line:
+    /// the ghosts and the shafts are HIGH's and ULTRA's, never MEDIUM's or
+    /// LOW's, and a phone's default is LOW. A file written before the row
+    /// existed is read as the step of the preset it otherwise matches (see
+    /// `parse`), so a player on ULTRA does not wake up on СВОЙ.
+    #[serde(default = "default_sun_effects")]
+    pub sun_effects: crate::engine::sun_fx::SunEffects,
     /// How much a coarse chunk is allowed to give up.
     ///
     /// The other half of the setting above, and the one that decides
@@ -1738,6 +1748,16 @@ fn default_heat_haze() -> bool {
     !cfg!(target_os = "android")
 }
 
+/// The glare on a desktop, nothing on a phone: see
+/// `ClientSettings::sun_effects`.
+fn default_sun_effects() -> crate::engine::sun_fx::SunEffects {
+    if cfg!(target_os = "android") {
+        crate::engine::sun_fx::SunEffects::Off
+    } else {
+        crate::engine::sun_fx::SunEffects::Glare
+    }
+}
+
 /// The furthest the RENDER DISTANCE row goes, in chunks.
 ///
 /// **One owner, because two readers have to agree on it.** The row clamps
@@ -1846,6 +1866,7 @@ impl Default for ClientSettings {
             ground_variation: default_ground_variation(),
             heat_haze: default_heat_haze(),
             water_reflections: default_water_reflections(),
+            sun_effects: default_sun_effects(),
             lod_quality: crate::engine::lod::Quality::default(),
             cloudiness: 0.45,
             language: crate::ui::lang::Language::English,
@@ -2075,6 +2096,7 @@ pub struct Graphics {
     pub ground_variation: bool,
     pub heat_haze: bool,
     pub water_reflections: crate::engine::water::Reflections,
+    pub sun_effects: crate::engine::sun_fx::SunEffects,
     pub sky_scale: u32,
     pub ambient_occlusion: f32,
     pub detail_distance: f32,
@@ -2198,6 +2220,9 @@ impl Preset {
                 ground_variation: true,
                 heat_haze: true,
                 water_reflections: crate::engine::water::Reflections::Full,
+                // The glare and nothing dearer: the owner's line is that the
+                // ghosts and the shafts start at HIGH.
+                sun_effects: crate::engine::sun_fx::SunEffects::Glare,
                 sky_scale: 3,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.7,
@@ -2231,6 +2256,8 @@ impl Preset {
                 ground_variation: false,
                 heat_haze: false,
                 water_reflections: crate::engine::water::Reflections::Sky,
+                // The phone's: nothing over the frame it has not measured.
+                sun_effects: crate::engine::sun_fx::SunEffects::Off,
                 sky_scale: 3,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.7,
@@ -2276,6 +2303,7 @@ impl Preset {
                 ground_variation: false,
                 heat_haze: false,
                 water_reflections: crate::engine::water::Reflections::Off,
+                sun_effects: crate::engine::sun_fx::SunEffects::Off,
                 sky_scale: 4,
                 ambient_occlusion: 0.0,
                 detail_distance: 0.2,
@@ -2307,6 +2335,7 @@ impl Preset {
                 ground_variation: true,
                 heat_haze: true,
                 water_reflections: crate::engine::water::Reflections::Full,
+                sun_effects: crate::engine::sun_fx::SunEffects::Rays,
                 sky_scale: 2,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.85,
@@ -2349,6 +2378,7 @@ impl Preset {
                 ground_variation: true,
                 heat_haze: true,
                 water_reflections: crate::engine::water::Reflections::Full,
+                sun_effects: crate::engine::sun_fx::SunEffects::Rays,
                 sky_scale: 1,
                 ambient_occlusion: 0.6,
                 detail_distance: 1.0,
@@ -2403,6 +2433,32 @@ impl Preset {
 }
 
 impl ClientSettings {
+    /// What the СОЛНЦЕ row should read in a file written before it existed:
+    /// the step of whichever preset the rest of the file matches with it.
+    /// See `parse`.
+    ///
+    /// **A set of the player's own goes by the light row**, on a desktop:
+    /// the Balanced and High light are HIGH's and ULTRA's, and a player who
+    /// chose either by hand -- every row near the top, eight samples where
+    /// ULTRA has four -- is the player the shafts were made for, and would
+    /// otherwise be the one player who never sees them. A phone keeps its
+    /// default whatever its light says: nothing over a phone's frame that
+    /// nobody there asked for.
+    pub fn sun_effects_before_the_row(&self) -> crate::engine::sun_fx::SunEffects {
+        let mut probe = self.clone();
+        for preset in Preset::CHOOSABLE {
+            probe.sun_effects = preset.graphics().sun_effects;
+            if Preset::of(&probe) == preset {
+                return probe.sun_effects;
+            }
+        }
+        if cfg!(target_os = "android") || self.lighting == crate::engine::lighting::Quality::Simple {
+            default_sun_effects()
+        } else {
+            crate::engine::sun_fx::SunEffects::Rays
+        }
+    }
+
     /// The graphics rows as they stand. See [`Graphics`].
     pub fn graphics(&self) -> Graphics {
         Graphics {
@@ -2420,6 +2476,7 @@ impl ClientSettings {
             ground_variation: self.ground_variation,
             heat_haze: self.heat_haze,
             water_reflections: self.water_reflections,
+            sun_effects: self.sun_effects,
             sky_scale: self.sky_scale,
             ambient_occlusion: self.ambient_occlusion,
             detail_distance: self.detail_distance,
@@ -2458,6 +2515,7 @@ impl ClientSettings {
             ground_variation,
             heat_haze,
             water_reflections,
+            sun_effects,
             sky_scale,
             ambient_occlusion,
             detail_distance,
@@ -2484,6 +2542,7 @@ impl ClientSettings {
         self.ground_variation = ground_variation;
         self.heat_haze = heat_haze;
         self.water_reflections = water_reflections;
+        self.sun_effects = sun_effects;
         self.sky_scale = sky_scale;
         self.ambient_occlusion = ambient_occlusion;
         self.detail_distance = detail_distance;
@@ -2834,8 +2893,17 @@ impl ClientSettings {
 
     fn parse(text: &str, path: &str) -> Self {
         match toml::from_str::<Self>(text) {
-            Ok(settings) => {
+            Ok(mut settings) => {
                 println!("loaded {path}");
+                // **A file from before the СОЛНЦЕ row** is read as the step
+                // of the preset it matches, not as the machine's default:
+                // the default is MEDIUM's glare, and a file that was ULTRA
+                // field for field would come back as ULTRA with the glare
+                // only -- СВОЙ, on a screen the player never touched.
+                let has_row = toml::from_str::<toml::Table>(text).is_ok_and(|table| table.contains_key("sun_effects"));
+                if !has_row {
+                    settings.sun_effects = settings.sun_effects_before_the_row();
+                }
                 settings
             }
             Err(e) => {
