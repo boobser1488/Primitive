@@ -3693,7 +3693,14 @@ pub const NOMINAL_SPRINT_SPEED: f32 = 6.45;
 /// what makes a meeting a decision, and it is still under the six that made
 /// the meadow a backdrop. `group_size` is left where it is, so the extra is
 /// a second encounter and not a bigger flock.
-pub const MAX_ANIMALS_PER_PLAYER: usize = 5;
+///
+/// **Eight now.** The owner again, 2026-10-12: «животных сделай чаще». Five
+/// was a group and one other thing; eight is a group, the thing hunting it
+/// and something grazing on the next rise, so a walk of a minute crosses
+/// two or three meetings rather than one. `SPAWN_INTERVAL` came down with
+/// it, because a bigger allowance that refills at the old pace only shows
+/// in a place nobody has hunted.
+pub const MAX_ANIMALS_PER_PLAYER: usize = 8;
 
 /// How many of a kind arrive together, at the least and at the most.
 ///

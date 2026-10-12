@@ -1312,7 +1312,11 @@ const OSTRICH_NESTS: f32 = 0.7;
 /// animals were allowed at once, not because the empty ones refilled
 /// slowly, and a hunted valley staying hunted is the half of rarity that
 /// was right.
-const SPAWN_INTERVAL: f32 = 12.0;
+///
+/// Eight since the allowance went to eight (`MAX_ANIMALS_PER_PLAYER`),
+/// on the owner's «животных сделай чаще»: at twelve the larger allowance
+/// took a quarter of an hour to fill around a player who kept moving.
+const SPAWN_INTERVAL: f32 = 8.0;
 
 // ---- cover, memory, the pack and the charge ----
 //

@@ -254,6 +254,10 @@ fn a_stallion_goes_after_a_mare_that_has_strayed_and_a_mare_in_his_place_does_no
     let closest = |is_stallion: bool| {
         let world = meadow(60);
         let mut animals = Animals::seeded(17);
+        // Twelve seconds outlast `SPAWN_INTERVAL` (eight): a spawn drawn
+        // halfway through moves the random stream the two runs share, and
+        // the comparison is of the stallion, not of what the spawner drew.
+        animals.hold_spawning();
         let lead = animals.spawn(Species::Horse, (0.5, 21.0, 0.5)).expect("a horse");
         let _mare = animals.spawn(Species::Horse, (2.5, 21.0, 0.5)).expect("a horse");
         let stray = animals.spawn(Species::Horse, (16.5, 21.0, 16.5)).expect("a horse");
