@@ -266,7 +266,12 @@ const WILD_ZEBRA_IDLE: &[&str] = &["wild/zebra_idle_1.ogg", "wild/zebra_idle_2.o
 const WILD_HORSE_ALARM: &[&str] = &["wild/horse_alarm_1.ogg", "wild/horse_alarm_2.ogg", "wild/horse_alarm_3.ogg"];
 const WILD_HORSE_DEATH: &[&str] = &["wild/horse_death_1.ogg", "wild/horse_death_2.ogg"];
 const WILD_HORSE_HURT: &[&str] = &["wild/horse_hurt_1.ogg", "wild/horse_hurt_2.ogg", "wild/horse_hurt_3.ogg"];
-const WILD_HORSE_IDLE: &[&str] = &["wild/horse_idle_1.ogg", "wild/horse_idle_2.ogg", "wild/horse_idle_3.ogg", "wild/horse_idle_4.ogg"];
+// **Three blows, not four.** The first was cut from the head of its take, and
+// what was there was the recordist's voice reading the slate, not a horse: a
+// man saying "sixty" beside every kept horse, at a different pitch each time
+// (`SOURCES.md`, Freesound 437111). A blow is noise; that cut was voiced at
+// 120 to 210 Hz.
+const WILD_HORSE_IDLE: &[&str] = &["wild/horse_idle_2.ogg", "wild/horse_idle_3.ogg", "wild/horse_idle_4.ogg"];
 const WORLD_CRICKETS: &[&str] = &["world/crickets_1.ogg", "world/crickets_2.ogg", "world/crickets_3.ogg", "world/crickets_4.ogg"];
 const HOOF_WALK: &[&str] = &["step/hoof_walk_1.ogg", "step/hoof_walk_2.ogg", "step/hoof_walk_3.ogg", "step/hoof_walk_4.ogg"];
 const HOOF_TROT: &[&str] = &["step/hoof_trot_1.ogg", "step/hoof_trot_2.ogg", "step/hoof_trot_3.ogg", "step/hoof_trot_4.ogg"];

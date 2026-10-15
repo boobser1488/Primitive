@@ -1971,11 +1971,10 @@ a horror film's stab and which the player called bad.
 - Page: https://freesound.org/people/craigsmith/sounds/437111/
 - Download: https://cdn.freesound.org/previews/437/437111_2524442-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
 - Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
-- What it is: four snorts of one horse, close; cut into the calm horse's blows (high-passed at 120 Hz, 16 kHz)
+- What it is: four snorts of one horse, close; cut into the calm horse's blows (high-passed at 120 Hz, 16 kHz). The cut at 0.45-1.25 s (`horse_idle_1`) was taken out: it is the recordist's voice on the slate, which the player heard as a man saying "sixty" beside the horses
 
 | file | cut from |
 |---|---|
-| `wild/horse_idle_1.ogg` | 0.45-1.25 s |
 | `wild/horse_idle_2.ogg` | 2.00-2.50 s |
 | `wild/horse_idle_3.ogg` | 4.30-4.85 s |
 | `wild/horse_idle_4.ogg` | 6.12-6.75 s |

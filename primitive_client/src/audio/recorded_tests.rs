@@ -234,12 +234,18 @@ fn the_crickets_the_hooves_and_the_horse_each_have_room_not_to_repeat() {
         Sfx::Hoofs(Gait::Walk, Footing::Hard),
         Sfx::Hoofs(Gait::Trot, Footing::Hard),
         Sfx::Hoofs(Gait::Gallop, Footing::Hard),
-        Sfx::Animal(Species::Horse, Cry::Idle),
     ];
     for sfx in four {
         let row = RECORDINGS.iter().find(|r| r.sfx == sfx).unwrap_or_else(|| panic!("{sfx:?} has no row"));
         assert!(row.files.len() >= 4, "{} has {} recordings", sfx.file_name(), row.files.len());
     }
+    // **The horse's blow is three for now**: the fourth was the recordist's
+    // voice on the slate, not a horse (`WILD_HORSE_IDLE`), and three that are
+    // a horse beat four of which one is a man. It is heard far less often
+    // than the hooves, so three does not come round audibly; a fourth is a
+    // new CC0 recording to find, not a reason to keep the voice.
+    let blows = RECORDINGS.iter().find(|r| r.sfx == Sfx::Animal(Species::Horse, Cry::Idle)).unwrap();
+    assert!(blows.files.len() >= 3, "the horse's blow has {} recordings", blows.files.len());
     // ...and a whinny, a wound and a death are rarer, and have more than one.
     for cry in [Cry::Alarm, Cry::Hurt, Cry::Death] {
         let row = RECORDINGS.iter().find(|r| r.sfx == Sfx::Animal(Species::Horse, cry)).unwrap();

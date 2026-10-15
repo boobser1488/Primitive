@@ -1403,7 +1403,6 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("wild/horse_hurt_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_hurt_1.ogg"))),
     ("wild/horse_hurt_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_hurt_2.ogg"))),
     ("wild/horse_hurt_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_hurt_3.ogg"))),
-    ("wild/horse_idle_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_idle_1.ogg"))),
     ("wild/horse_idle_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_idle_2.ogg"))),
     ("wild/horse_idle_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_idle_3.ogg"))),
     ("wild/horse_idle_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_idle_4.ogg"))),
