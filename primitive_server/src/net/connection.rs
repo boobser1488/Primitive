@@ -2019,6 +2019,10 @@ async fn read_loop(
                     state.anticheat.set_rooted(
                         primitive_shared::load::burden(carried) == primitive_shared::load::Burden::Immovable,
                     );
+                    // ...and facing the way this transform says, which is
+                    // what a move backwards is measured from
+                    // (`anticheat::BACKING_SPEED`).
+                    state.anticheat.set_facing(yaw);
                     let verdict = state
                         .anticheat
                         .check_transform(x, y, z, on_ground, sequence, &ctx.world);

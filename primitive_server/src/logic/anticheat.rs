@@ -83,6 +83,34 @@ pub const FASTEST_CRAWL: f32 = 0.35;
 /// nobody is walking -- and those are a block, not a stroll.
 pub const ROOTED_SHARE: f32 = 0.1;
 
+/// The pace a walker going *away from where they face* is held to, in blocks
+/// a second: the walk (`physics::DEFAULT_MOVE_SPEED`, 4.3) and a fifth again
+/// for a lag spike, and well under the sprint (6.45).
+///
+/// **The sprint is forwards, and the server says so too**
+/// (`physics::SPRINT_ARC_COS` on the client). The client already turns a
+/// sprint held while backing off into a walk; a modified client need not,
+/// and the walker's budget ([`AntiCheatSettings::max_horizontal_speed`], 12)
+/// has room for a run in any direction -- backing away from a boar at a full
+/// run, eyes on it, was the very thing the rule exists to take away. So a
+/// move more than sixty degrees off the facing the same transform carries is
+/// billed a second time, against this.
+///
+/// **A budget, not a per-sample angle test**, for the reasons a per-sample
+/// test was rejected on the client side of this rule: a mouse flick turns
+/// the facing between two samples while the body still carries the run
+/// it was in, and a jump turned round in the air lands moving backwards at
+/// a sprint. The second and a half this bucket holds absorbs both; a run
+/// kept up backwards spends a block and a quarter of it a second, and is
+/// corrected within about six. Water carrying the body (`water_carries`)
+/// and a knock the server dealt (`credit_shove`) are not billed.
+pub const BACKING_SPEED: f32 = 5.2;
+
+/// How far off the facing a move still counts as ahead, as a cosine: sixty
+/// degrees either side, the client's `physics::SPRINT_ARC_COS` (a test there
+/// holds the two together).
+pub const BACKING_ARC_COS: f32 = 0.5;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     /// Request is plausible; apply it.
@@ -177,6 +205,11 @@ pub struct AntiCheat {
     /// See [`AntiCheat::set_rooted`].
     rooted_budget: TokenBucket,
     rooted: bool,
+    /// The way the body faces, the yaw of the transform being judged
+    /// (`set_facing`); `None` until a client has said.
+    facing: Option<f32>,
+    /// See [`BACKING_SPEED`].
+    backing_budget: TokenBucket,
     /// Height gained since the last time the player was on the ground or
     /// descended.
     ascent_run: f32,
@@ -337,6 +370,8 @@ impl AntiCheat {
             crawling: false,
             rooted_budget: TokenBucket::new(cfg.max_horizontal_speed * ROOTED_SHARE, 1.5, now),
             rooted: false,
+            facing: None,
+            backing_budget: TokenBucket::new(BACKING_SPEED, 1.5, now),
             msg_bucket: TokenBucket::new(cfg.max_messages_per_sec, 2.0, now),
             edit_bucket: TokenBucket::new(cfg.max_block_edits_per_sec, 2.0, now),
             chunk_bucket: TokenBucket::new(cfg.max_chunk_requests_per_sec, 3.0, now),
@@ -543,6 +578,22 @@ impl AntiCheat {
         budget.refill(now);
         if !budget.take((horizontal - carried).max(0.0), now) {
             return self.flag(W_SPEED, format!("sustained speed above {limit:.1} b/s"));
+        }
+        // --- the sprint is forwards (`BACKING_SPEED`) ---
+        //
+        // A walker's only: a rider's horse turns under them, and a crawl and
+        // a rooted body are held far under a walk already.
+        if !self.mounted && !self.crawling && !self.rooted {
+            self.backing_budget.refill(now);
+            if let Some(yaw) = self.facing {
+                let ahead = dx * yaw.cos() + dz * yaw.sin();
+                if horizontal > 1e-3 && ahead <= BACKING_ARC_COS * horizontal {
+                    let drift = water_carries(world, x, y, z) * dt;
+                    if !self.backing_budget.take((horizontal - drift).max(0.0), now) {
+                        return self.flag(W_SPEED, format!("backing off above {BACKING_SPEED:.1} b/s"));
+                    }
+                }
+            }
         }
         // Where the ground and the water are looked for: the hooves, for a
         // rider (`set_mounted`). **A name of its own and not `y` shadowed**:
@@ -885,6 +936,15 @@ impl AntiCheat {
         self.move_budget.refill(now);
     }
 
+    /// The yaw the walker's next transform faces (`BACKING_SPEED`), in the
+    /// radians the look is sent in: ahead is `(cos, sin)` on x and z. A
+    /// client's non-finite yaw leaves the last one standing.
+    pub fn set_facing(&mut self, yaw: f32) {
+        if yaw.is_finite() {
+            self.facing = Some(yaw);
+        }
+    }
+
     pub fn is_mounted(&self) -> bool {
         self.mounted
     }
@@ -938,6 +998,7 @@ impl AntiCheat {
         self.crawl_budget.credit(distance);
         self.rooted_budget.credit(distance);
         self.mount_budget.credit(distance);
+        self.backing_budget.credit(distance);
     }
 
     pub fn reset_to(&mut self, pos: (f64, f64, f64)) {

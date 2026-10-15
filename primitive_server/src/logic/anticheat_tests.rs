@@ -680,3 +680,40 @@ fn disabling_the_anticheat_allows_everything() {
     assert!(ac.check_transform(99999.0, 30.0, 0.0, false, 1, &world).is_allowed());
     assert!(ac.check_block_edit(9999, 30, 0, BLOCK_COBBLESTONE).is_allowed());
 }
+
+/// **A run is forwards, and a stride that is one is billed only going
+/// backwards.** The same stride -- inside a walker's whole budget, past the
+/// one for backing off -- is let through facing the way it goes and
+/// corrected facing away from it; and a walk backwards, sampled the way a
+/// client sends it for two seconds, is never corrected.
+#[test]
+fn a_stride_backwards_is_billed_against_the_pace_for_backing_off_and_a_walk_backwards_is_not() {
+    let world = a_floor();
+    let stride = f64::from(BACKING_SPEED * 1.5) + 1.0;
+    assert!(stride < f64::from(cfg().max_horizontal_speed * 1.5), "the stride would be past the walker's budget anyway");
+
+    let mut ahead = AntiCheat::new(cfg(), 8, (1.5, 20.0, 8.5));
+    ahead.set_facing(0.0);
+    std::thread::sleep(Duration::from_millis(20));
+    let verdict = ahead.check_transform(1.5 + stride, 20.0, 8.5, true, 1, &world);
+    assert!(verdict.is_allowed(), "a stride facing the way it went was corrected: {verdict:?}");
+
+    let mut backing = AntiCheat::new(cfg(), 8, (1.5 + stride, 20.0, 8.5));
+    backing.set_facing(0.0);
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        !backing.check_transform(1.5, 20.0, 8.5, true, 1, &world).is_allowed(),
+        "a stride backwards past the pace for backing off was let through"
+    );
+
+    // The walk, backwards, for two seconds by the clock.
+    let mut walker = AntiCheat::new(cfg(), 8, (40.5, 20.0, 8.5));
+    walker.set_facing(0.0);
+    let start = Instant::now();
+    for i in 1..=40 {
+        std::thread::sleep(Duration::from_millis(50));
+        let x = 40.5 - 4.3 * start.elapsed().as_secs_f64();
+        let verdict = walker.check_transform(x, 20.0, 8.5, true, i, &world);
+        assert!(verdict.is_allowed(), "a walk backwards was corrected: {verdict:?}");
+    }
+}

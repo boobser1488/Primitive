@@ -684,3 +684,27 @@ fn a_part_height_block_is_stood_on_at_its_own_height() {
         assert!(player.grounded, "...and did not think they had landed");
     }
 }
+
+/// **The sprint is forwards on both sides of the wire, and at one angle.**
+/// The client turns a sprint held while backing off into a walk
+/// (`SPRINT_ARC_COS`); the server bills a move that far off the facing
+/// against `BACKING_SPEED`. Two cosines written twice are the limits this
+/// module exists to hold together, and an honest client backing away with
+/// the sprint key held -- measured by running the real collider -- has to
+/// be under the server's pace for it, or every player who backs off from a
+/// boar is rubber-banded.
+#[test]
+fn backing_off_with_the_sprint_held_fits_inside_the_servers_pace_for_backing_off() {
+    use primitive_server::logic::anticheat::{BACKING_ARC_COS, BACKING_SPEED};
+    assert_eq!(SPRINT_ARC_COS, BACKING_ARC_COS, "the client and the server disagree on what is ahead");
+    let chunks = super::tests::floor_world();
+    // The sprint key held, gated the way the frame gates it (`frame::body`).
+    let (wish, ahead) = (Vec3::NEG_X, Vec3::X);
+    let sprinting = sprints_toward(wish, ahead);
+    let mut backer = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
+    for _ in 0..600 {
+        backer.update(&chunks, &[], wish, ahead, false, false, sprinting, 1.0 / 60.0);
+    }
+    let pace = backer.horizontal_speed();
+    assert!(pace < BACKING_SPEED, "backing off with the sprint held is {pace} b/s, past the server's {BACKING_SPEED}");
+}

@@ -494,14 +494,13 @@ pub const SPRINT_MULTIPLIER: f32 = 1.5;
 /// neither the walk nor the run, and the boar's 6.1 is measured against
 /// the run. A gate is a rule a player learns in one try.
 ///
-/// Rejected too, for now: **the server holding the sprint to the front.**
-/// Its speed limit is a budget at a sprint whatever the direction
-/// (`anticheat::check_transform`), so an honest client is never corrected
-/// for this rule -- it only ever goes slower than before. Checking the
-/// direction there would mean judging every transform against a facing
-/// that a mouse flick changes between two samples, and against momentum a
-/// knock, an ice floe or a deck carries the wrong way; the cost of that is
-/// honest players corrected, for a cheat worth a third of a walk.
+/// **The server holds it too** (`anticheat::BACKING_SPEED`): a move more
+/// than this far off the facing is billed against a walk and a fifth, as a
+/// budget a second and a half deep -- a mouse flick or a jump turned round
+/// in the air carries a run backwards for a moment, and a per-sample angle
+/// test would correct exactly those honest players. It was left out at
+/// first for that reason; the owner asked for it, and the budget is the
+/// form of it that does not rubber-band anybody.
 pub const SPRINT_ARC_COS: f32 = 0.5;
 
 /// Whether a wish to move along `wish` may be a sprint, with `ahead` the way
