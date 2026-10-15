@@ -86,8 +86,9 @@ interface looks right and stops responding where it is drawn.
   `bind_entries`, and its WGSL through `specialise`, or it works on a desktop
   and draws the wrong picture on a phone. `atlas_split_repro` draws a scene
   split at 256 beside the same scene whole; they must match to the byte.
-  Eight arrays plus the terrain's three other textures is eleven of the
-  sixteen texture units GLES promises a fragment stage.
+  Eight arrays plus the terrain's four other textures (the near shadow map
+  made it four) is twelve of the sixteen texture units GLES promises a
+  fragment stage.
 - **Asset paths in an APK must be ASCII**, because `AAssetManager_open` takes
   a C string. The packaging script skips anything else, loudly.
 - **Chunk coordinates are i32 and the render origin moves in whole blocks**,
