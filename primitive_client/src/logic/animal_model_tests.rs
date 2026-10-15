@@ -2822,3 +2822,38 @@ fn a_galloping_horse_under_its_own_rider_holds_its_back_still_through_the_stride
     assert!(ridden < 1e-4, "the body under its own rider moved {ridden} through a stride");
     assert!(led > 0.02, "the gallop no longer moves anybody else's horse ({led}): the test measures nothing");
 }
+
+/// **Tack shrinks with the horse it is on.** A tame foal wears a halter
+/// (`horse::TACK_HALTER`), and a horse is saddled as soon as it is no longer
+/// young while it is still drawn a little small; the straps were drawn at a
+/// grown horse's size and place, and hung in the air round a foal's head and
+/// over a half-grown back. The tack's middle sits at the same share of the
+/// body's height at every age.
+#[test]
+fn the_tack_on_a_horse_not_yet_full_grown_sits_on_it_and_not_in_the_air_round_it() {
+    let layers = FaceLayers::empty_for_test();
+    // Where the tack's middle is, as a share of the body's height from its feet.
+    let seat = |youth: f32, tack: u8| {
+        let draw = |tack: u8| {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            let motion = Motion { tack, youth, ..Motion::default() };
+            build(Species::Horse, Vec3::ZERO, 0.0, motion, &layers, (15, 0), &mut v, &mut i);
+            v
+        };
+        let bare = draw(0);
+        let worn = draw(tack);
+        let span = |v: &[crate::engine::mesh::Vertex]| {
+            v.iter().fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x.position[1]), hi.max(x.position[1])))
+        };
+        let (low, high) = span(&bare);
+        let (tack_low, tack_high) = span(&worn[bare.len()..]);
+        ((tack_low + tack_high) * 0.5 - low) / (high - low)
+    };
+    for (tack, name) in [(primitive_shared::horse::TACK_HALTER, "halter"), (primitive_shared::horse::TACK_SADDLE, "saddle")] {
+        let grown = seat(0.0, tack);
+        for youth in [0.25, 0.6] {
+            let young = seat(youth, tack);
+            assert!((young - grown).abs() < 0.05, "a {name} at youth {youth} sits at {young:.3} of the body, a grown horse's at {grown:.3}");
+        }
+    }
+}

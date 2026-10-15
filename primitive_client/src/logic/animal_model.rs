@@ -1767,7 +1767,8 @@ pub(crate) fn build_parts(
     }
 
     if tack & (TACK_SADDLE | TACK_BAGS | TACK_HALTER) != 0 {
-        append_tack(model, tack, centre, yaw, nod, pose, layers, light, vertices, indices);
+        let grown_to = (youth > 0.0).then(|| primitive_shared::youth::size(1.0 - youth));
+        append_tack(model, tack, grown_to, centre, yaw, nod, pose, layers, light, vertices, indices);
     }
 
     // **What a fox has in its jaws** (`horse::TACK_CARRYING`): a bundle of
@@ -1976,6 +1977,7 @@ impl TackBox {
 fn append_tack(
     model: &[Part],
     tack: u8,
+    grown_to: Option<f32>,
     centre: Vec3,
     yaw: f32,
     nod: f32,
@@ -1993,15 +1995,25 @@ fn append_tack(
     let head_joint = head.pivot.unwrap_or([head.at[1] + head.size[1] * 0.5, head.at[2]]);
     let (sky, block_light) = light;
     for strap in crate::logic::models::tack().iter().filter(|strap| strap.worn(tack)) {
-        let size = std::array::from_fn(|a| strap.to[a] - strap.from[a]);
         let part = Part {
             name: strap.name,
             at: std::array::from_fn(|a| (strap.from[a] + strap.to[a]) * 0.5),
-            size,
+            size: std::array::from_fn(|a| strap.to[a] - strap.from[a]),
             gait: if strap.on_head { Gait::Head } else { Gait::Still },
-            pivot: strap.on_head.then_some(head_joint),
             ..PART
         };
+        // **Shrunk with the horse it is on**, by the same arithmetic the body
+        // was (`young`). The straps were drawn at a grown horse's size and
+        // place whatever the horse's age: a tame foal's halter
+        // (`horse::TACK_HALTER`) hung in the air a grown head's height over
+        // the foal, and stayed there wherever it went. The pivot is set
+        // after, from the head that is already shrunk.
+        let mut part = match grown_to {
+            Some(grown) => young(std::slice::from_ref(&part), Species::Horse, grown)[0],
+            None => part,
+        };
+        part.pivot = strap.on_head.then_some(head_joint);
+        let size = part.size;
         let swing = if strap.on_head { nod } else { 0.0 };
         let layer = strap.of.layer(layers);
         push_posed_box(
