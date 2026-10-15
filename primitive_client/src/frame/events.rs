@@ -378,70 +378,21 @@ pub fn touch_to_event(
             }
         }
         let mut return_event = None;
-        // **The bar first, and only where it is drawn.**
-        //
-        // A phone has no number row and no wheel, so the
-        // hotbar was the one part of the HUD a thumb could
-        // see and not use: the only way to change what you
-        // were holding was to open the pack and drag. It is
-        // checked before the thumb controls because it sits
-        // over them in the drawing -- and what is drawn on
-        // top has to be what is pressed, or the interface
-        // is lying about which thing the finger is on.
-        //
-        // **Four gestures, not a tap.** The bar answers for
-        // the number row, the wheel, `E` and `Q` -- seven
-        // controls a phone has nowhere to put, all of which
-        // point at the ten squares already on screen. What
-        // tells them apart is what the finger does; see
-        // `hotbar::Gestures`.
-        {
-            let point = widgets::cursor_to_ui(
-                (x as f64, y as f64),
-                (graphics.size.width, graphics.size.height),
-                1.0,
-            );
-            // Back through the growth the HUD was drawn
-            // with. See `widgets::unscale_about`: the bar
-            // is authored at one size and grown about the
-            // bottom of the screen, so a finger lands in
-            // the grown picture and has to be asked about
-            // in the authored one.
-            let authored = widgets::unscale_about(
-                point,
-                widgets::anchor::BOTTOM(graphics.aspect()),
-                crate::ui::hud::belt_growth(graphics.aspect(), graphics.ui_scale(), true),
-            );
-            // The same count the bar is drawn with, from
-            // the same constant, so the hit-test cannot be
-            // asking about a bar of a different width.
-            let slot = hotbar::slot_at(
-                authored.0,
-                authored.1,
-                crate::logic::inventory::HOTBAR_SLOTS,
-            );
-            // Whether this finger is the bar's, asked
-            // *before* the gesture is fed in: a lift is the
-            // event that ends the bar's ownership, and
-            // asking afterwards would let the lift fall
-            // through to the controls underneath.
-            let claimed = slot.is_some() || bar_gestures.owns(id);
-            let touched = bar_gestures.handle(
-                phase,
-                id,
-                slot,
-                authored,
-                Instant::now(),
-            );
-            if let Some(event) =
-                hotbar_gesture_event(touched, input, keybinds)
-            {
-                return_event = Some(event);
-            } else if claimed {
-                // The bar has the finger and made nothing of
-                // it yet; nothing else may also have it.
-                return None;
-            }
+        // The bar first, because it is drawn over the thumb
+        // controls -- see `offer_to_the_bar` for why, and for
+        // which fingers are the bar's.
+        if let Some(touched) = offer_to_the_bar(
+            bar_gestures,
+            id,
+            phase,
+            (x, y),
+            (graphics.size.width, graphics.size.height),
+            graphics.ui_scale(),
+            Instant::now(),
+        ) {
+            // `None` from the bar is "it has the finger and made
+            // nothing of it yet": nothing else may also have it.
+            return_event = Some(hotbar_gesture_event(touched, input, keybinds)?);
         }
         if let Some(event) = return_event {
             event
@@ -520,6 +471,85 @@ pub fn touch_to_event(
         }
     };
     Some(event)
+}
+
+/// **The bar first, and only where it is drawn**: offers one touch to the
+/// hotbar, and answers what the bar made of it if the finger is the bar's,
+/// or `None` if it belongs to the controls underneath.
+///
+/// A phone has no number row and no wheel, so the hotbar was the one part
+/// of the HUD a thumb could see and not use. It is asked before the thumb
+/// controls because it sits over them in the drawing -- and what is drawn
+/// on top has to be what is pressed, or the interface is lying about which
+/// thing the finger is on. **Four gestures, not a tap**: the bar answers
+/// for the number row, the wheel, `E` and `Q`; see `hotbar::Gestures`.
+///
+/// A function of its own so the routing can be played by a test exactly as
+/// the frame plays it -- the bug it carried was in the seam between the bar
+/// and the controls, which neither of their own tests could see.
+pub fn offer_to_the_bar(
+    bar: &mut hotbar::Gestures,
+    id: platform::TouchId,
+    phase: platform::TouchPhase,
+    at: (f32, f32),
+    size: (u32, u32),
+    ui_scale: f32,
+    now: Instant,
+) -> Option<hotbar::Touched> {
+    let point = widgets::cursor_to_ui((at.0 as f64, at.1 as f64), size, 1.0);
+    let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+    // Back through the growth the HUD was drawn with. See
+    // `widgets::unscale_about`: the bar is authored at one size and grown
+    // about the bottom of the screen, so a finger lands in the grown
+    // picture and has to be asked about in the authored one.
+    let authored = widgets::unscale_about(
+        point,
+        widgets::anchor::BOTTOM(aspect),
+        crate::ui::hud::belt_growth(aspect, ui_scale, true),
+    );
+    // The same count the bar is drawn with, from the same constant, so the
+    // hit-test cannot be asking about a bar of a different width.
+    let slot = hotbar::slot_at(authored.0, authored.1, crate::logic::inventory::HOTBAR_SLOTS);
+    // Asked *before* the gesture is fed in: a lift is the event that ends
+    // the bar's ownership, and asking afterwards would let the lift fall
+    // through to the controls underneath.
+    let claimed = bar.claims(phase, id, slot);
+    let touched = bar.handle(phase, id, slot, authored, now);
+    claimed.then_some(touched)
+}
+
+/// Who holds the fingers, restated once a frame from who owns the glass.
+///
+/// A finger is routed by what is on screen *at the moment of each event*,
+/// so a finger that goes down under one owner and comes up under the other
+/// is never heard leaving by the one that took it. Each owner is therefore
+/// emptied for as long as the other has the glass -- said as a fact, not
+/// as a repair: while a screen is up no button in the world is held, and
+/// while the world is up no finger is on a screen.
+///
+/// **The second half is new, and its absence was a tap that did nothing.**
+/// Only the world's side used to be emptied (the thumb that opens the pack
+/// has its lift delivered to the pack, and the controls kept the button
+/// held for ever). The pointer was not: a finger resting on the pack while
+/// another one's tap shut it came up in the world, and the pointer kept it.
+/// The next screen's first tap then landed beside a finger that was not
+/// there -- and, if the stale one had wandered, the pointer took every
+/// newcomer for a palm and refused all of them.
+pub fn settle_the_glass(
+    world_owns: bool,
+    touch: &mut platform::touch::Touch,
+    pointer: &mut platform::touch::Pointer,
+    bar: &mut hotbar::Gestures,
+) {
+    if world_owns {
+        pointer.release();
+    } else {
+        touch.release_all();
+        // The bar's finger goes with the rest. A hold that matured while
+        // the player was in their inventory would feed them out of a slot
+        // they are no longer looking at.
+        bar.release_all();
+    }
 }
 
 /// **The use button's state, for what reads it as a level** -- the rod
@@ -1992,3 +2022,7 @@ pub fn on_mouse_button(
 
     None
 }
+
+#[cfg(test)]
+#[path = "events_tests.rs"]
+mod tests;

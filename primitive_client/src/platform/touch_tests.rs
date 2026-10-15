@@ -1662,3 +1662,128 @@ fn a_stone_in_the_hand_puts_throw_on_the_act_button_and_a_thumb_on_it_is_throwin
     touch.handle(1, TouchPhase::Ended, button.centre.0, button.centre.1, moment(100));
     assert!(!touch.is_throwing(), "the throw outlived the thumb");
 }
+
+// ---- the stick's corner of the glass ----
+
+/// The top of the stick's side turns the camera rather than walking.
+///
+/// **The zone used to be the whole half opposite the camera**, top to
+/// bottom, so a thumb reaching up the left edge to look round walked
+/// instead. The zone is the low corner now (`Layout::is_stick_zone`), and
+/// above it is the camera's.
+#[test]
+fn the_top_of_the_stick_side_turns_the_camera_rather_than_walking() {
+    let mut touch = controls();
+    let (w, h) = (2400.0, 1080.0);
+    let (x, y) = (w * 0.25, h * 0.15);
+    assert_eq!(touch.layout.button_at(x, y), None, "the fixture landed on a button");
+    touch.handle(1, TouchPhase::Started, x, y, moment(0));
+    touch.handle(1, TouchPhase::Moved, x + 200.0, y, moment(20));
+    assert_eq!(touch.stick(), (0.0, 0.0), "a thumb at the top of the left walked");
+    assert!(touch.take_look_delta().0 > 100.0, "...and did not turn the camera");
+}
+
+/// Anywhere low on the stick's side walks, from where the thumb landed --
+/// the ring in the corner is not where walking has to start.
+#[test]
+fn a_thumb_anywhere_low_on_the_stick_side_walks_from_where_it_landed() {
+    let (w, h) = (2400.0, 1080.0);
+    for (x, y) in [(w * 0.45, h * 0.9), (w * 0.3, h * 0.5), (w * 0.05, h * 0.98)] {
+        let mut touch = controls();
+        assert_eq!(touch.layout.button_at(x, y), None, "the fixture at {x},{y} landed on a button");
+        touch.handle(1, TouchPhase::Started, x, y, moment(0));
+        assert_eq!(
+            touch.stick_thumb(),
+            Some(StickThumb { origin: (x, y), at: (x, y) }),
+            "a thumb at {x},{y} did not start the stick under itself",
+        );
+        let push = touch.layout.stick.radius();
+        touch.handle(1, TouchPhase::Moved, x, y - push, moment(20));
+        assert!(touch.stick().1 > 0.5, "a push up from {x},{y} did not walk forward");
+    }
+}
+
+/// A stick the player carried to the right takes its corner with it, so a
+/// left-handed arrangement walks under the right thumb and looks with the
+/// left.
+#[test]
+fn a_stick_moved_to_the_other_side_takes_its_corner_with_it() {
+    let mut arrangement = crate::settings::TouchLayout::default();
+    arrangement.stick.corner = crate::settings::Corner::BottomRight;
+    let mut touch = Touch::default();
+    touch.resize(Size::new(2400, 1080), arrangement, 1.5);
+    let right = (2400.0 * 0.6, 1080.0 * 0.85);
+    let left = (2400.0 * 0.2, 1080.0 * 0.85);
+    assert_eq!(touch.layout.button_at(right.0, right.1), None);
+    assert_eq!(touch.layout.button_at(left.0, left.1), None);
+    touch.handle(1, TouchPhase::Started, right.0, right.1, moment(0));
+    assert!(touch.stick_thumb().is_some(), "the low right did not walk with the stick on the right");
+    touch.handle(2, TouchPhase::Started, left.0, left.1, moment(0));
+    touch.handle(2, TouchPhase::Moved, left.0 + 200.0, left.1, moment(20));
+    assert!(touch.take_look_delta().0 > 100.0, "the low left did not turn the camera");
+}
+
+/// The walking thumb landing does not shut the wheel the other thumb is
+/// reaching for.
+///
+/// **It used to**, as "a touch outside the menu": a player opened `...`,
+/// adjusted their stride, and the CHAT their other thumb was on its way to
+/// vanished -- so the tap landed in the look area and put a block down. A
+/// button that had been pressed, and then taken away.
+#[test]
+fn a_walking_thumb_landing_does_not_shut_the_wheel_the_other_thumb_is_reaching_for() {
+    let mut touch = controls();
+    let hub = hub_slot();
+    let (hx, hy) = touch.layout.buttons[hub].centre;
+    touch.handle(1, TouchPhase::Started, hx, hy, moment(0));
+    touch.handle(1, TouchPhase::Ended, hx, hy, moment(80));
+    assert!(touch.wheel_open);
+
+    touch.handle(2, TouchPhase::Started, 2400.0 * 0.3, 1080.0 * 0.8, moment(150));
+    assert!(touch.wheel_open, "the walking thumb shut the wheel");
+    assert!(touch.stick_thumb().is_some(), "...or did not walk");
+
+    let member = member_slots()[1];
+    let (mx, my) = touch.layout.buttons[member].centre;
+    assert_eq!(
+        touch.handle(3, TouchPhase::Started, mx, my, moment(300)),
+        Hit::Pressed(member),
+        "the button the other thumb reached for was not there",
+    );
+    touch.handle(3, TouchPhase::Ended, mx, my, moment(380));
+    assert!(!touch.take_place(), "the reach put a block down");
+}
+
+/// A finger landing under a number the camera still holds is a new finger.
+///
+/// The phone numbers fingers lowest-free-first, so a number still held
+/// means the old finger's lift went elsewhere. Kept, it made the look area
+/// "busy" for good -- one finger at a time is its rule -- and the next tap,
+/// the one that opens a workbench, came to nothing.
+#[test]
+fn a_finger_landing_under_a_number_the_camera_still_holds_is_a_new_finger() {
+    let mut touch = controls();
+    let (x, y) = empty_look_spot(&touch);
+    touch.handle(1, TouchPhase::Started, x, y, moment(0));
+    touch.handle(1, TouchPhase::Moved, x + 300.0, y, moment(30));
+    // Its lift never arrives. The next finger is given the same number.
+    touch.handle(1, TouchPhase::Started, x, y, moment(500));
+    touch.handle(1, TouchPhase::Ended, x, y, moment(580));
+    assert!(touch.take_place(), "the tap on the workbench did nothing");
+}
+
+/// ...and the same on a screen: a number the pointer still holds belongs to
+/// a finger whose lift went to the world.
+#[test]
+fn a_finger_landing_under_a_number_the_pointer_still_holds_is_a_new_finger() {
+    let mut pointer = Pointer::default();
+    pointer.handle(phone(), 0, TouchPhase::Started, 600.0, 900.0, moment(0));
+    pointer.handle(phone(), 0, TouchPhase::Moved, 600.0, 500.0, moment(60));
+    // The screen shut under it; it came up in the world.
+    pointer.handle(phone(), 0, TouchPhase::Started, 1300.0, 600.0, moment(900));
+    assert_eq!(
+        pointer.handle(phone(), 0, TouchPhase::Ended, 1300.0, 600.0, moment(980)),
+        Gesture::Tapped(Chord::Plain),
+        "the first tap on the next screen did nothing",
+    );
+}

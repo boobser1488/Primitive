@@ -454,7 +454,7 @@ pub fn build(
             );
             hud::touch_controls(&mut painter, touch.layout(), |control| {
                 touch.is_held(control)
-            }, settings.language);
+            }, touch.stick_thumb(), settings.language);
             *ui_vertices = painter.into_vertices();
         }
 

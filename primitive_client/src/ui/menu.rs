@@ -5392,7 +5392,7 @@ impl Menu {
         // Drawn by the call the HUD makes, from the layout the game
         // hit-tests. See `placed_controls`.
         let touch = self.placed_controls(ctx.settings.ui_scale);
-        crate::ui::hud::touch_controls(p, &touch, |_| false, ctx.settings.language);
+        crate::ui::hud::touch_controls(p, &touch, |_| false, None, ctx.settings.language);
 
         self.title(p, layout, say(ctx, Msg::ArrangeControls));
         // One line, at the top where the controls are not. The bottom
