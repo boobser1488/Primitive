@@ -67,6 +67,25 @@ fn knapping_on_the_server_shatters_some_of_the_flint_and_says_so() {
 }
 
 #[test]
+fn a_branch_a_stone_and_a_log_hurt_an_animal_more_than_a_fist_and_less_than_a_spear() {
+    // The owner's complaint was that a log or a branch did next to nothing:
+    // each was the fist's 1.5. Now each is its own shape and weight
+    // (`combat::Heft`), and the spear is still the thing to hunt with.
+    use primitive_shared::types::{BLOCK_BERRIES, BLOCK_LOG, BLOCK_STICK, BLOCK_STONE_PICKAXE};
+    let fist = hunting_damage(None);
+    let spear = hunting_damage(Some(BLOCK_FLINT_SPEAR));
+    for thing in [BLOCK_STICK, BLOCK_PEBBLE, BLOCK_LOG] {
+        let blow = hunting_damage(Some(thing));
+        assert!(blow > fist * 1.3, "{} hits a deer for {blow}", primitive_shared::types::block_name(thing));
+        assert!(blow < spear / 3.0, "{} hunts like a spear", primitive_shared::types::block_name(thing));
+    }
+    assert!(hunting_damage(Some(BLOCK_LOG)) > hunting_damage(Some(BLOCK_STICK)));
+    // ...and what was a fist is still one, and a tool is where it was.
+    assert_eq!(hunting_damage(Some(BLOCK_BERRIES)), fist);
+    assert_eq!(hunting_damage(Some(BLOCK_STONE_PICKAXE)), fist * 1.5);
+}
+
+#[test]
 fn a_spear_hurts_more_than_any_knife() {
     // The spear is a weapon and the knives are tools that will do
     // for a hunt: it stands above the whole ladder of them, the iron

@@ -10828,7 +10828,11 @@ fn hunting_damage(held: Option<primitive_shared::types::BlockId>) -> f32 {
         return MELEE_DAMAGE * primitive_shared::tools::SPEAR_THRUST * head;
     }
     let def = definition(held);
-    let Some(tier) = def.tool else { return MELEE_DAMAGE };
+    // **No tier: a stick, a stone, a log -- or a handful of berries.** It was
+    // a fist for all of them, so a branch picked up against a wolf was a
+    // punch; now it is the thing's own shape and weight, the same figure a
+    // person takes from it (`combat::Heft`).
+    let Some(tier) = def.tool else { return primitive_shared::combat::improvised_damage(held) };
     if def.work == Work::Plant {
         // An edge, and a good one is a better one -- and a blunt one a
         // worse one. The metal's factor is the hunt's own table rather than

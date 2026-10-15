@@ -1,0 +1,83 @@
+use super::*;
+use crate::archery::{Flight, Landed};
+use crate::types as t;
+
+#[test]
+fn a_stone_a_stick_a_bone_and_a_knife_can_be_thrown() {
+    for thing in [t::BLOCK_PEBBLE, t::BLOCK_FLINT, t::BLOCK_STICK, t::BLOCK_BONE, t::BLOCK_FLINT_KNIFE, t::BLOCK_IRON_KNIFE] {
+        let throw = throwable(thing).unwrap_or_else(|| panic!("{} cannot be thrown", t::block_name(thing)));
+        assert!(throw.speed > 8.0 && throw.speed < 25.0, "{} leaves the hand at {}", t::block_name(thing), throw.speed);
+        assert!(throw.spin > 0.0, "{} does not turn over", t::block_name(thing));
+    }
+}
+
+#[test]
+fn a_log_a_block_and_a_full_jug_are_carried_not_thrown() {
+    for heavy in [t::BLOCK_LOG, t::BLOCK_STONE, t::BLOCK_COBBLESTONE, t::BLOCK_PLANKS, t::BLOCK_JUG_WATER, t::BLOCK_IRON_CUIRASS] {
+        assert!(throwable(heavy).is_none(), "{} can be thrown", t::block_name(heavy));
+    }
+    // ...nor an arrow (the bow's), nor a flame.
+    assert!(throwable(crate::arms::BLOCK_FLINT_ARROW).is_none());
+    assert!(throwable(t::BLOCK_TORCH_LIT).is_none());
+    // Nothing the table can name is thrown at more than the arm's speed or
+    // heavier than the hand takes.
+    for def in crate::blocks::BLOCKS {
+        if let Some(throw) = throwable(def.id) {
+            assert!(throw.weight <= MOST_THROWN_KG, "{} weighs {}", def.name, throw.weight);
+            assert!(throw.speed <= ARM_SPEED && throw.speed.is_finite(), "{}", def.name);
+        }
+    }
+}
+
+#[test]
+fn a_light_thing_flies_further_and_a_heavy_one_lands_harder() {
+    let pebble = throwable(t::BLOCK_PEBBLE).unwrap();
+    let stick = throwable(t::BLOCK_STICK).unwrap();
+    assert!(pebble.speed > stick.speed);
+    // Thrown at the same angle over flat ground, by the arrow's own flight.
+    let range = |throw: Throw| {
+        let (s, c) = std::f32::consts::FRAC_PI_4.sin_cos();
+        let mut flight = Flight::loose((0.0, 10.0, 0.0), (c, s, 0.0), throw.speed).unwrap();
+        let floor = |_: i32, y: i32, _: i32| Some(if y < 10 { t::BLOCK_STONE } else { t::BLOCK_AIR });
+        match flight.fly(10.0, (0.0, 0.0), floor, |_, _| None::<((), f32)>) {
+            Some(Landed::Block { at, .. }) => at.0,
+            other => panic!("a throw came down as {other:?}"),
+        }
+    };
+    let (far, near) = (range(pebble), range(stick));
+    assert!(far > 18.0, "a pebble carried {far} blocks");
+    assert!(near > 6.0 && near < far * 0.6, "a stick carried {near} against a pebble's {far}");
+    // ...and the heavier blow on arrival.
+    let pebble_hits = thrown_damage(t::BLOCK_PEBBLE, pebble.speed);
+    let stick_hits = thrown_damage(t::BLOCK_STICK, stick.speed);
+    assert!(stick_hits > pebble_hits, "a stick lands {stick_hits} and a pebble {pebble_hits}");
+    assert!(pebble_hits > 1.0, "a pebble lands {pebble_hits}");
+}
+
+#[test]
+fn nothing_thrown_hits_harder_than_it_would_have_held() {
+    for def in crate::blocks::BLOCKS {
+        if let Some(throw) = throwable(def.id) {
+            let thrown = thrown_damage(def.id, throw.speed);
+            let held = crate::combat::person_damage(Some(def.id));
+            assert!(thrown <= held + 1e-6, "{} thrown hits {thrown}, held {held}", def.name);
+        }
+    }
+    assert_eq!(thrown_damage(t::BLOCK_PEBBLE, f32::NAN), 0.0);
+    assert_eq!(thrown_damage(t::BLOCK_PEBBLE, -3.0), 0.0);
+    // A berry flies, and lands for nothing; a knife lands as a knife.
+    let berries = throwable(t::BLOCK_BERRIES).expect("berries are a handful");
+    assert_eq!(thrown_damage(t::BLOCK_BERRIES, berries.speed), 0.0);
+    let knife = throwable(t::BLOCK_FLINT_KNIFE).unwrap();
+    assert!(thrown_damage(t::BLOCK_FLINT_KNIFE, knife.speed) > 1.5);
+}
+
+#[test]
+fn a_thrown_thing_comes_to_rest_on_the_near_side_of_what_it_hit() {
+    // Into a wall at x = 5, going east: it rests west of the face.
+    let at = comes_to_rest((5.12, 10.5, 0.5), (12.0, -1.0, 0.0));
+    assert!(at.0 < 5.0, "it rests at {} -- inside the wall", at.0);
+    assert!(at.0 > 4.4);
+    // Still: nowhere to come back from.
+    assert_eq!(comes_to_rest((1.0, 2.0, 3.0), (0.0, 0.0, 0.0)), (1.0, 2.0, 3.0));
+}

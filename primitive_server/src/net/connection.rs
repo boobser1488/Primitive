@@ -2508,6 +2508,14 @@ async fn read_loop(
                     crate::logic::fight::draw(&handle, false);
                 }
             }
+            // A throw: everything but the aim is the server's own
+            // (`fight::throw`), and an aim that is not a direction is no
+            // throw at all.
+            ClientMessage::Throw { aim } => {
+                if let Some(aim) = finite(aim) {
+                    crate::logic::fight::throw(&ctx, &handle, aim);
+                }
+            }
 
             // Only the figure other people see; nothing in the world moves
             // on it. See `ClientMessage::Digging`.
@@ -2822,6 +2830,9 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::FreeLook { .. }
         | ClientMessage::Draw { .. }
         | ClientMessage::Loose { .. }
+        // ...nor throws anything: the arm that would throw is the arm the
+        // body is dragging itself along with.
+        | ClientMessage::Throw { .. }
         | ClientMessage::Digging { .. }
         | ClientMessage::OpenStation { .. }
         | ClientMessage::StationBegin { .. }

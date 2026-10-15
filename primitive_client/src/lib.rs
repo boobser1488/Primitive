@@ -3803,6 +3803,9 @@ fn run(
                     touch.set_holding(platform::touch::Holding {
                         shield: logic::arms::shield_in_belt(&inventory).is_some(),
                         bow: inventory.block_in(input.hotbar_slot).is_some_and(primitive_shared::arms::is_bow),
+                        throw: inventory
+                            .block_in(input.hotbar_slot)
+                            .is_some_and(|held| primitive_shared::throwing::throwable(held).is_some()),
                     });
                     // This player's arrows are drawn from their own flight
                     // while they fly, and every other arrow in the air hisses
@@ -5534,7 +5537,7 @@ fn close_chest(
 fn touch_arms(touch: &platform::touch::Touch, _settings: &settings::ClientSettings) -> frame::arms::Thumbs {
     let layout = touch.layout();
     let held = |emits: settings::Emits| touch.held_slots().any(|slot| layout.buttons.get(slot).is_some_and(|b| b.emits == emits));
-    frame::arms::Thumbs { guard: held(settings::Emits::Guard), draw: touch.is_drawing() }
+    frame::arms::Thumbs { guard: held(settings::Emits::Guard), draw: touch.is_drawing(), throw: touch.is_throwing() }
 }
 
 /// Who a blow is aimed at.

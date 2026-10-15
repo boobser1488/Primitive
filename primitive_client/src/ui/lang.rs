@@ -1292,6 +1292,11 @@ pub enum Msg {
     Guard,
     /// The controls screen's name for the free-look key.
     FreeLook,
+    /// The controls screen's name for the throw key.
+    Throw,
+    /// The act button on the glass as the throw: something throwable in the
+    /// hand and nothing else at hand. See `platform::touch::ActOnGlass::Throw`.
+    ThumbThrow,
     /// The shield's button on the glass.
     ThumbGuard,
     /// The bow's button on the glass.
@@ -2473,6 +2478,8 @@ pub const STRINGS: &[Line] = &[
     // The arms. See `arms` and `frame::arms`.
     Line { msg: Msg::Guard,        en: "RAISE SHIELD", simple: "HOLD UP THE SHIELD", ru: "ПОДНЯТЬ ЩИТ", pl: "PODNIEŚ TARCZĘ" },
     Line { msg: Msg::FreeLook,     en: "LOOK AROUND", simple: "TURN ONLY YOUR HEAD", ru: "ОГЛЯДЕТЬСЯ", pl: "ROZEJRZYJ SIĘ" },
+    Line { msg: Msg::Throw,        en: "THROW",        simple: "THROW WHAT YOU HOLD", ru: "МЕТНУТЬ", pl: "RZUĆ" },
+    Line { msg: Msg::ThumbThrow,   en: "THROW",        simple: "THROW",      ru: "БРОСОК", pl: "RZUT" },
     Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },

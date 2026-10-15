@@ -157,9 +157,11 @@ pub const COOLDOWN_SLACK_SECS: f32 = 0.08;
 /// * **An axe is slower than a fist** and hits like the tool it is. It
 ///   is not a weapon and this is where that is written down.
 ///
-/// Everything else -- a pick, a torch, a handful of berries -- swings at
-/// the bare-handed rate, because it is a bare-handed swing with
-/// something in the way.
+/// Everything else with a tier -- a pick, a shovel -- swings at the
+/// bare-handed rate, because it is a bare-handed swing with something in
+/// the way. What has no tier and no place above swings at its own weight
+/// ([`improvised_swing`]): a handful of berries is a fist, and a log is a
+/// heave.
 pub fn swing_seconds(held: Option<BlockId>) -> f32 {
     use crate::types::{block_kind, is_weapon};
     let Some(held) = held else {
@@ -180,7 +182,7 @@ pub fn swing_seconds(held: Option<BlockId>) -> f32 {
         | crate::types::BLOCK_COPPER_AXE
         | crate::types::BLOCK_BRONZE_AXE
         | crate::types::BLOCK_IRON_AXE => AXE_COOLDOWN_SECS,
-        _ => MELEE_COOLDOWN_SECS,
+        _ => improvised_swing(Some(held)),
     }
 }
 
@@ -324,7 +326,8 @@ pub fn swing_seconds_hurt(held: Option<BlockId>, arm_hurt: f32) -> f32 {
 ///
 /// | in hand | a blow | swing | per second |
 /// |---|---|---|---|
-/// | fist, anything | 1.5 | 0.6 s | 2.5 |
+/// | fist, a tool, anything soft | 1.5 | 0.6 s | 2.5 |
+/// | a stick, a stone, a log | see [`Heft`] | | |
 /// | knife | 1.9 | 0.4 s | 4.8 |
 /// | axe | 2.6 | 0.85 s | 3.1 |
 /// | spear | 3.0 | 1.0 s | 3.0 |
@@ -353,7 +356,181 @@ pub fn person_damage(held: Option<BlockId>) -> f32 {
         | crate::types::BLOCK_COPPER_AXE
         | crate::types::BLOCK_BRONZE_AXE
         | crate::types::BLOCK_IRON_AXE => 2.6,
-        _ => MELEE_DAMAGE,
+        _ => improvised_damage(id),
+    }
+}
+
+/// What a thing that is not a weapon is to a swing: the shape of it in the
+/// hand, which is what decides how it is swung.
+///
+/// **Everything that was not a weapon or a tool hit as a fist**, a log and a
+/// pebble and a handful of berries alike: "удар бревном, веткой и прочими
+/// предметами почти ничего не делает". A player who picked up a branch to
+/// meet a wolf with had picked up nothing, and the first evening -- before
+/// there is a knife -- had no fight in it but a punch. So a hard thing in the
+/// hand now hits by its **shape and its weight**: the shape says how it is
+/// swung, and the weight how much is behind it.
+///
+/// | shape | what | a blow | a swing |
+/// |---|---|---|---|
+/// | `Bare` | a fist, or anything soft in it: food, cloth, fibre, a plant | 1.5 | 0.6 s |
+/// | `Stone` | a hard lump that fits the hand: a pebble, flint, an ingot, a smith's hammer | 2.1 to 2.6 | 0.6 to 0.75 s |
+/// | `Stick` | a length of wood or bone: a stick, a bone, a torch, an oar | 2.1 to 2.4 | 0.7 to 0.85 s |
+/// | `Heavy` | a whole block of wood or stone, in both arms: a log, a stone | 3.0 to 3.4 | 1.35 to 1.6 s |
+///
+/// The same figure on a person and on an animal, as a fist's 1.5 is the same
+/// on both (the server's `hunting_damage`).
+///
+/// **The weapons stay above them**, and a test holds it
+/// (`no_improvised_thing_hits_like_the_weapon_made_for_it`): a stick is a
+/// light club and the club is still the heavier blow, a log hits harder than
+/// an axe and swings at little over half its rate, a pebble in a fist is
+/// worse than the knife knapped from its kind. What they are for is the
+/// evening before the weapon, and the fight nobody planned.
+///
+/// Rejected: **the weight alone** (`types::block_weight`). The table is what
+/// a thing costs to *carry*, in the game's own scale, and it says a bundle of
+/// sticks is heavier than a log -- which is true of a pack and nonsense of a
+/// swing. The shape decides the class; the weight only moves a thing within
+/// it, so an iron ingot is a heavier stone than a pebble and an oar a heavier
+/// stick than a bone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heft {
+    /// A fist, or a fist round something soft.
+    Bare,
+    /// A hard lump that fits in the hand: a stone in a fist.
+    Stone,
+    /// A length of wood or bone, swung by one end: a light club.
+    Stick,
+    /// A whole block, heaved in both arms: slow, and it lands.
+    Heavy,
+}
+
+/// The shape of what is in the hand, for a swing (see [`Heft`]).
+///
+/// Weapons, tools with a tier, and the bow, the shield and the arrows are
+/// `Bare` here: they have their own numbers (`swing_seconds`,
+/// `person_damage`, the server's `hunting_damage`), and this is only asked
+/// about what has none.
+pub fn heft(held: Option<BlockId>) -> Heft {
+    use crate::blocks::{definition, Matter, Shape, Work};
+    use crate::types as t;
+    let Some(id) = held else { return Heft::Bare };
+    if t::is_weapon(id) || crate::arms::ALL.contains(&t::block_kind(id)) {
+        return Heft::Bare;
+    }
+    let def = definition(id);
+    if def.tool.is_some() || def.matter != Matter::Solid {
+        return Heft::Bare;
+    }
+    // **A length and a lump, by name.** Nothing in a row says "long" or
+    // "hard": a bone and a lump of beeswax are the same `Shape::Item` of
+    // about the same weight, and only one of them is swung by its end; a
+    // pebble and a berry are both a thing in a fist, and only one of them
+    // is a blow.
+    match t::block_kind(id) {
+        t::BLOCK_STICK
+        | t::BLOCK_WORKED_STICK
+        | t::BLOCK_BONE
+        | t::BLOCK_CANE
+        | t::BLOCK_TORCH
+        | t::BLOCK_TORCH_LIT
+        | t::BLOCK_TORCH_SPENT
+        | t::BLOCK_OAR
+        | t::BLOCK_FISHING_ROD => return Heft::Stick,
+        t::BLOCK_PEBBLE
+        | t::BLOCK_FLINT
+        | t::BLOCK_FLINT_FLAKE
+        | t::BLOCK_RUSTY_STONE
+        | t::BLOCK_LODESTONE
+        | t::BLOCK_MALACHITE
+        | t::BLOCK_NATIVE_COPPER
+        | t::BLOCK_STREAM_TIN
+        | t::BLOCK_WHETSTONE
+        | t::BLOCK_COAL
+        | t::BLOCK_COPPER_INGOT
+        | t::BLOCK_TIN_INGOT
+        | t::BLOCK_BRONZE_INGOT
+        | t::BLOCK_IRON_INGOT
+        | t::BLOCK_STEEL_INGOT
+        | t::BLOCK_IRON_BLOOM
+        | t::BLOCK_BRICK
+        | t::BLOCK_COCONUT
+        | t::BLOCK_TURTLE_SHELL
+        | t::BLOCK_FLINT_KNIFE_HEAD
+        | t::BLOCK_STONE_AXE_HEAD
+        | t::BLOCK_STONE_PICK_HEAD
+        | t::BLOCK_COPPER_AXE_HEAD
+        | t::BLOCK_COPPER_PICK_HEAD
+        | t::BLOCK_COPPER_SHOVEL_HEAD
+        | t::BLOCK_COPPER_HOE_HEAD
+        | t::BLOCK_STONE_HAMMER
+        | t::BLOCK_BRONZE_HAMMER
+        | t::BLOCK_IRON_HAMMER
+        | t::BLOCK_FLINT_CHISEL
+        | t::BLOCK_BRONZE_CHISEL => return Heft::Stone,
+        _ => {}
+    }
+    // **A whole block of something that holds together**: a log, a plank, a
+    // stone, a cobble -- a full cell of it, in both arms. Soil and sand are a
+    // heavy armful too, and they are not a blow -- they come apart on what
+    // they meet, which is what `falls` already says of them -- and a block
+    // of leaves is a bush. Rejected: **`work` as the test** (wood or stone).
+    // It says which tool opens a block, and planks and cobbles are opened by
+    // any hand, so it called a cobble a handful of berries.
+    let whole = def.shape == Shape::Cube && def.thickness == t::LAYERS_PER_BLOCK;
+    let holds_together = !def.falls && def.work != Work::Plant && def.weight >= HEAVY_FROM_KG;
+    if whole && holds_together {
+        return Heft::Heavy;
+    }
+    Heft::Bare
+}
+
+/// The weight a [`Heft`] is measured from, in the pack's kilograms: what an
+/// improvised thing's blow grows with the square root of.
+const HEFT_FROM_KG: f32 = 0.3;
+
+/// A whole block lighter than this, in the pack's kilograms, is not a heave:
+/// a bale of straw or a block of snow is an armful and not a blow.
+const HEAVY_FROM_KG: f32 = 0.5;
+
+/// The most a stone in the fist hits for: an axe's blow (2.6), and no more,
+/// because the axe is the stone on a haft that was made to be better.
+pub const IMPROVISED_STONE_MOST: f32 = 2.6;
+/// ...a stick: a third under the club's 3.6, the light club against the
+/// heavy one.
+pub const IMPROVISED_STICK_MOST: f32 = 2.4;
+/// ...and a whole log or stone: past the spear's 3.0 and under the club's
+/// 3.6, which is still the heaviest blow a hand can keep up.
+pub const IMPROVISED_HEAVY_MOST: f32 = 3.4;
+
+/// What a blow with an improvised thing takes off a body, by [`Heft`] and
+/// weight. The table is on [`Heft`].
+pub fn improvised_damage(id: BlockId) -> f32 {
+    let grows = (crate::types::block_weight(id).max(0.0) / HEFT_FROM_KG).sqrt();
+    match heft(Some(id)) {
+        Heft::Bare => MELEE_DAMAGE,
+        Heft::Stone => (MELEE_DAMAGE * (1.0 + 0.6 * grows)).min(IMPROVISED_STONE_MOST),
+        Heft::Stick => (MELEE_DAMAGE * (1.25 + 0.15 * grows)).min(IMPROVISED_STICK_MOST),
+        Heft::Heavy => (MELEE_DAMAGE * (1.8 + 0.15 * grows)).min(IMPROVISED_HEAVY_MOST),
+    }
+}
+
+/// How long a swing with an improvised thing takes, in seconds: the fist's
+/// for anything `Bare`, and slower the heavier it is.
+///
+/// **A log is slow, and that is its price**: a heave every second and a
+/// half -- slower than the club, the slowest weapon -- so the blow that lands
+/// harder than an axe's lands at little over half the axe's rate, and a
+/// player who swings a log at a wolf is making a bet on one blow.
+pub fn improvised_swing(held: Option<BlockId>) -> f32 {
+    let Some(id) = held else { return MELEE_COOLDOWN_SECS };
+    let weight = crate::types::block_weight(id).max(0.0);
+    match heft(held) {
+        Heft::Bare => MELEE_COOLDOWN_SECS,
+        Heft::Stone => (MELEE_COOLDOWN_SECS + 0.1 * weight).min(0.75),
+        Heft::Stick => (0.7 + 0.1 * weight).min(0.85),
+        Heft::Heavy => (1.3 + 0.1 * weight).min(1.6),
     }
 }
 
@@ -571,5 +748,83 @@ mod tests {
         assert!(block_within_reach(eye, edge), "the last block the client offers is refused");
         assert!(!block_within_reach(eye, (0.0, 41.62, 6.0)), "six blocks is not a hand");
         assert!(!block_within_reach(eye, (f64::NAN, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_stick_a_stone_and_a_log_each_hit_harder_than_a_fist() {
+        // The owner's complaint, as numbers: a log, a branch and a stone
+        // were each a punch.
+        use crate::types::{BLOCK_BONE, BLOCK_LOG, BLOCK_PEBBLE, BLOCK_STICK, BLOCK_STONE};
+        for (thing, shape) in [
+            (BLOCK_STICK, Heft::Stick),
+            (BLOCK_BONE, Heft::Stick),
+            (BLOCK_PEBBLE, Heft::Stone),
+            (BLOCK_LOG, Heft::Heavy),
+            (BLOCK_STONE, Heft::Heavy),
+            (crate::types::BLOCK_PLANKS, Heft::Heavy),
+            (crate::types::BLOCK_COBBLESTONE, Heft::Heavy),
+        ] {
+            assert_eq!(heft(Some(thing)), shape, "{thing} is held as the wrong shape");
+            let blow = person_damage(Some(thing));
+            assert!(blow > MELEE_DAMAGE * 1.3, "{thing} hits for {blow}, a fist is {MELEE_DAMAGE}");
+        }
+        // ...and the shapes in their order: the heave above the stick.
+        assert!(person_damage(Some(BLOCK_LOG)) > person_damage(Some(BLOCK_STICK)));
+    }
+
+    #[test]
+    fn a_log_hits_hard_and_swings_slower_than_any_weapon() {
+        use crate::types::{BLOCK_LOG, BLOCK_PEBBLE, BLOCK_STICK};
+        let log = swing_seconds(Some(crate::types::BLOCK_LOG));
+        assert!(log > CLUB_COOLDOWN_SECS, "a log heaves in {log} s, the club in {CLUB_COOLDOWN_SECS}");
+        // Hard, and slow enough that it is not simply the better blow: a
+        // fist lands more in a second.
+        let per_second = person_damage(Some(BLOCK_LOG)) / log;
+        assert!(per_second < MELEE_DAMAGE / MELEE_COOLDOWN_SECS, "a log lands {per_second} a second");
+        // The light things swing near a fist's rate.
+        assert!(swing_seconds(Some(BLOCK_PEBBLE)) <= 0.75);
+        assert!(swing_seconds(Some(BLOCK_STICK)) < log);
+    }
+
+    #[test]
+    fn soft_things_and_tools_still_hit_where_they_did() {
+        use crate::types::{
+            BLOCK_BERRIES, BLOCK_FIBER, BLOCK_FLINT_KNIFE, BLOCK_FLINT_SPEAR, BLOCK_LEAVES, BLOCK_SAND,
+            BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE,
+        };
+        for soft in [BLOCK_BERRIES, BLOCK_FIBER, BLOCK_LEAVES, BLOCK_SAND] {
+            assert_eq!(person_damage(Some(soft)), MELEE_DAMAGE, "{soft} is a blow");
+            assert_eq!(swing_seconds(Some(soft)), MELEE_COOLDOWN_SECS);
+        }
+        // The weapons and the tools, at the numbers they had.
+        assert_eq!(person_damage(Some(BLOCK_FLINT_KNIFE)), 1.9);
+        assert_eq!(person_damage(Some(BLOCK_STONE_AXE)), 2.6);
+        assert_eq!(person_damage(Some(BLOCK_FLINT_SPEAR)), 3.0);
+        assert_eq!(person_damage(Some(crate::arms::BLOCK_CLUB)), 3.6);
+        assert_eq!(person_damage(Some(BLOCK_STONE_PICKAXE)), MELEE_DAMAGE);
+        assert_eq!(swing_seconds(Some(BLOCK_FLINT_KNIFE)), KNIFE_COOLDOWN_SECS);
+        assert_eq!(swing_seconds(Some(BLOCK_STONE_PICKAXE)), MELEE_COOLDOWN_SECS);
+        assert_eq!(swing_seconds(Some(crate::arms::BLOCK_CLUB)), CLUB_COOLDOWN_SECS);
+    }
+
+    #[test]
+    fn no_improvised_thing_hits_like_the_weapon_made_for_it() {
+        // Every row in the table: whatever it is, held as a blow it is under
+        // the club, and nothing improvised swings faster than a fist.
+        for def in crate::blocks::BLOCKS {
+            let id = def.id;
+            let shape = heft(Some(id));
+            let blow = improvised_damage(id);
+            let swing = improvised_swing(Some(id));
+            assert!(blow.is_finite() && blow >= MELEE_DAMAGE, "{} hits for {blow}", def.name);
+            assert!(blow < person_damage(Some(crate::arms::BLOCK_CLUB)), "{} out-hits the club", def.name);
+            assert!(swing >= MELEE_COOLDOWN_SECS, "{} swings faster than a fist", def.name);
+            match shape {
+                Heft::Stone => assert!(blow <= 2.6, "{} out-hits the axe", def.name),
+                Heft::Stick => assert!(blow <= IMPROVISED_STICK_MOST, "{}", def.name),
+                Heft::Heavy => assert!(swing > CLUB_COOLDOWN_SECS, "{} heaves quicker than a club", def.name),
+                Heft::Bare => assert_eq!(blow, MELEE_DAMAGE, "{}", def.name),
+            }
+        }
     }
 }

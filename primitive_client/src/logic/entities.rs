@@ -808,6 +808,19 @@ pub struct SeenArrow {
     pub stuck: bool,
     /// This player's own, flown here ahead of the server.
     pub own: bool,
+    /// **How far a thrown thing has turned over**, in radians, about the
+    /// level line across its flight: a stone or a stick spins end over end,
+    /// by how far along its way it is (`turned_over`). Nought on an arrow,
+    /// which flies point first and is drawn along its velocity.
+    pub turned: f32,
+}
+
+impl SeenArrow {
+    /// Whether this is a thrown thing rather than an arrow: drawn turning
+    /// over, not laid along its flight.
+    pub fn is_thrown(&self) -> bool {
+        !primitive_shared::arms::is_arrow(self.block)
+    }
 }
 
 impl Entities {
@@ -864,8 +877,23 @@ impl Entities {
         self.own_arrows.clear();
         for predicted in &arms.flights {
             let v = predicted.flight.velocity;
-            self.own_arrows.push((predicted.shot, predicted.drawn_at(), Vec3::new(v.0, v.1, v.2), predicted.block, predicted.landed.is_some()));
+            self.own_arrows.push((
+                predicted.shot,
+                predicted.drawn_at(),
+                Vec3::new(v.0, v.1, v.2),
+                predicted.block,
+                predicted.landed.is_some(),
+            ));
         }
+    }
+
+    /// Whether the server's copy of `shot` was paired and is gone: a thrown
+    /// thing's copy is not stuck anywhere when it lands -- it leaves the air
+    /// and the stack it became is on the ground in the same snapshot -- so
+    /// the shot that has come down gives way to *that*, and the one thrown
+    /// stone is never two on the grass.
+    fn copy_gone(&self, shot: u32) -> bool {
+        self.copies.get(&shot).is_some_and(|id| !self.entities.contains_key(id))
     }
 
     /// Whether the server's copy of `shot` is in something: the shot gives
@@ -886,13 +914,25 @@ impl Entities {
     /// One list, read by `build_meshes_as` and by the scenarios that count
     /// what a player sees: a count taken anywhere else is a count of an
     /// arrow nobody draws.
+    ///
+    /// **A thrown thing is in this list too** (`SeenArrow::is_thrown`): it
+    /// flies the arrow's flight and is paired with its copy the same way, and
+    /// it is drawn turning over rather than point first.
     pub fn arrows_seen(&self) -> Vec<SeenArrow> {
         let now = self.now.unwrap_or_else(Instant::now);
         let mut seen: Vec<SeenArrow> = self
             .own_arrows
             .iter()
             .filter(|own| !self.copy_landed(own.0))
-            .map(|&(_, at, velocity, block, stuck)| SeenArrow { at, velocity, block, stuck, own: true })
+            .filter(|own| primitive_shared::arms::is_arrow(own.3) || !(own.4 && self.copy_gone(own.0)))
+            .map(|&(_, at, velocity, block, stuck)| SeenArrow {
+                at,
+                velocity,
+                block,
+                stuck,
+                own: true,
+                turned: turned_over(block, at, velocity),
+            })
             .collect();
         for (id, entity) in &self.entities {
             if let EntityKind::Arrow { block, velocity, stuck, .. } = entity.kind {
@@ -900,7 +940,9 @@ impl Entities {
                 if !stuck && self.copies.values().any(|copy| copy == id) {
                     continue;
                 }
-                seen.push(SeenArrow { at: entity.drawn(now), velocity: Vec3::from_array(velocity), block, stuck, own: false });
+                let at = entity.drawn(now);
+                let velocity = Vec3::from_array(velocity);
+                seen.push(SeenArrow { at, velocity, block, stuck, own: false, turned: turned_over(block, at, velocity) });
             }
         }
         seen
@@ -911,7 +953,12 @@ impl Entities {
     pub fn arrows_passing(&mut self, ear: DVec3) -> Vec<DVec3> {
         let mut passing = Vec::new();
         for (id, entity) in &self.entities {
-            if let EntityKind::Arrow { stuck: false, .. } = entity.kind {
+            // A thrown stone does not hiss past like a shaft with feathers
+            // on it; the arm's rush was its sound.
+            if let EntityKind::Arrow { stuck: false, block, .. } = entity.kind {
+                if !primitive_shared::arms::is_arrow(block) {
+                    continue;
+                }
                 let at = entity.current;
                 if at.distance_squared(ear) < 8.0 * 8.0 && self.whistled.insert(*id) {
                     passing.push(at);
@@ -1917,8 +1964,18 @@ impl Entities {
         // dropped barrels does not allocate per barrel per frame.
         let mut model: (Vec<Vertex>, Vec<u32>) = (Vec::new(), Vec::new());
 
-        // Every arrow, from the one list a test can count (`arrows_seen`).
+        // Every arrow, from the one list a test can count (`arrows_seen`) --
+        // and every thrown thing, turning over as it goes.
         for seen in self.arrows_seen() {
+            if seen.is_thrown() {
+                match models.and_then(|m| m.item_model(seen.block)) {
+                    Some(model) => append_thrown(model, &seen, origin, layers, light, item_vertices, item_indices),
+                    // A thing with no picture of its own to cut a silhouette
+                    // from is drawn as the small cube a drop of it is.
+                    None => append_cube(vertices, indices, seen.at, origin, seen.block, ITEM_SCALE, layers, light),
+                }
+                continue;
+            }
             if let Some(arrow) = models.and_then(|m| m.item_model(seen.block)) {
                 append_arrow(arrow, seen.at, seen.velocity, origin, layers, light, seen.block, item_vertices, item_indices);
             }
@@ -2769,6 +2826,62 @@ fn append_arrow(
         * glam::Mat4::from_translation(Vec3::new(-tip, 0.0, 0.0))
         * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
     let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
+}
+
+/// How far a thrown `block` at `at`, going `velocity`, has turned over, in
+/// radians: **by how far along its way it is**, at
+/// `throwing::TURNS_PER_BLOCK`, the way a tumbleweed is turned by how far it
+/// has rolled (`tumbleweed_model::turned`). Nought for an arrow.
+///
+/// **Read off the place, not off a clock**, so every client turns the same
+/// stone the same way at the same spot -- the thrower's own shot and the
+/// server's copy of it agree where the one gives way to the other -- and a
+/// picture built from one snapshot (`scenario::shots`) turns it as the game
+/// does. Measured across the ground along the way it is going: a thing
+/// dropping straight down does not turn, and nothing thrown does that.
+fn turned_over(block: BlockId, at: DVec3, velocity: Vec3) -> f32 {
+    if primitive_shared::arms::is_arrow(block) || primitive_shared::throwing::throwable(block).is_none() {
+        return 0.0;
+    }
+    let flat = glam::DVec2::new(f64::from(velocity.x), f64::from(velocity.z));
+    let Some(heading) = flat.try_normalize() else { return 0.0 };
+    // In `f64` and folded into one turn before it is narrowed: a stone a
+    // million blocks out is a million radians along, and `f32` has no
+    // fraction of a turn left at that size.
+    let along = at.x * heading.x + at.z * heading.y;
+    (along * f64::from(primitive_shared::throwing::TURNS_PER_BLOCK)).rem_euclid(std::f64::consts::TAU) as f32
+}
+
+/// A thrown thing in the air, or at rest where it came down: its picture at
+/// the size a drop of it is drawn (`dropped_scale`), standing across its
+/// flight and **turned over about the level line across it** by `turned` --
+/// end over end, the way a stick thrown overarm goes.
+///
+/// Rejected: **the drop's own spin about the vertical** (`ITEM_SPIN`). A
+/// thing turning like a coin on a table while it flies looks hung on a
+/// string; one going end over end looks thrown.
+fn append_thrown(
+    model: &crate::engine::item_model::ItemModel,
+    seen: &SeenArrow,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let flat = Vec3::new(seen.velocity.x, 0.0, seen.velocity.z);
+    let forward = flat.try_normalize().unwrap_or(Vec3::X);
+    // The picture's plane is upright along the flight, so it is seen side
+    // on by the thrower behind it as well as by anyone beside it.
+    let yaw = forward.z.atan2(forward.x);
+    let scale = dropped_scale(model) * dropped_boost(seen.block);
+    let (sky, block_light) = sampled_light(seen.at, light);
+    let transform = glam::Mat4::from_translation((seen.at - origin.as_dvec3()).as_vec3())
+        * glam::Mat4::from_rotation_y(-yaw)
+        * glam::Mat4::from_rotation_z(-seen.turned)
+        * glam::Mat4::from_scale(Vec3::splat(scale));
+    let layer = layers.layer_for_item(seen.block).unwrap_or_else(|| layers.layer_for_face(seen.block, 0));
     model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
 }
 

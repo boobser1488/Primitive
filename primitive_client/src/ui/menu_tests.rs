@@ -2032,7 +2032,10 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // Both at once, LOOK AROUND and the two chat keys: twenty-two rows.
     // One row fewer in its places: TOGGLE FOG went with the fog's
     // setting, and every row under it moved up one.
-    ("controls", 1746, 8934562777694108104, 6724659784130669747),
+    // ...and THROW (`keybinds::Action::Throw`, F), one more row below the
+    // fold: the window draws as many rows as before, and the thumb
+    // shortens, which is the shape alone.
+    ("controls", 1746, 8450157986696027299, 6724659784130669747),
     // Shape only: BACK is the middle third of the panel (`columns`).
     ("credits", 660, 9276851471066569224, 8839627669466572295),
     // Shape only, as the credits.

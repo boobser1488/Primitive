@@ -66,6 +66,8 @@ pub struct Fighter {
     /// Until when the last swing is still recovering: the shield cannot come
     /// up while the arm is still coming back.
     swinging_until: Option<Instant>,
+    /// When the last throw left the hand (`throws`).
+    last_throw: Option<Instant>,
 }
 
 /// Why a blow was refused, for the tests that say so.
@@ -75,6 +77,9 @@ pub enum Refused {
     Dazed,
     /// Struck while winding up: the blow is lost.
     Interrupted,
+    /// Sooner after the last than an arm can do it again, or with the bow
+    /// drawn in the hand that would throw.
+    NotReady,
 }
 
 impl Fighter {
@@ -180,6 +185,33 @@ impl Fighter {
             Some(hurt) if hurt >= began && hurt <= now => Err(Refused::Interrupted),
             _ => Ok(()),
         }
+    }
+
+    /// Whether a throw may leave the hand now. **The server's own clock**, as
+    /// the swing's is: a throw sooner than `throwing::THROW_SECONDS` after
+    /// the last (less the swing's slack for jitter) is refused, and so is one
+    /// from a ringing head or with the string drawn -- the throwing arm is
+    /// the bow arm. A throw that goes lowers the shield and commits the arm
+    /// for half its time, as a blow does (`lands`).
+    pub fn throws(&mut self, now: Instant) -> Result<(), Refused> {
+        self.may_throw(now)?;
+        self.last_throw = Some(now);
+        self.guard_since = None;
+        self.swinging_until = Some(now + Duration::from_secs_f32(primitive_shared::throwing::THROW_SECONDS * 0.5));
+        Ok(())
+    }
+
+    /// [`Fighter::throws`] asked and nothing changed: whether a throw would go.
+    pub fn may_throw(&self, now: Instant) -> Result<(), Refused> {
+        if self.is_dazed(now) {
+            return Err(Refused::Dazed);
+        }
+        let wait = primitive_shared::throwing::THROW_SECONDS - combat::COOLDOWN_SLACK_SECS;
+        let rested = self.last_throw.is_none_or(|last| now.saturating_duration_since(last).as_secs_f32() >= wait);
+        if !rested || self.draw.is_some() {
+            return Err(Refused::NotReady);
+        }
+        Ok(())
     }
 
     /// The string drawn on `bow`. Refused while dazed or with a shield up
@@ -314,6 +346,58 @@ pub(crate) fn loose(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
     }
 }
 
+/// Throws one of what is in the hand along `aim`: off the server's own copy
+/// of the selected slot, from its own copy of the eye, at the speed
+/// `throwing::throwable` gives that thing -- the aim is the only number the
+/// client sends.
+///
+/// **Refused in silence**, as a blow is (`melee_attack`): nothing to throw,
+/// a thing too heavy to throw, too soon after the last, a ringing head, a
+/// body asleep or dead. Nothing leaves the pack for a refused throw, and a
+/// mod that will not let a thing be dropped will not let it be thrown
+/// (`item_dropped`): a throw is a drop at a distance.
+///
+/// What flies is the `Arrows` flight (`arrows::Arrows::throw`), and what it
+/// lands as is the dropped stack it was, wear and all.
+pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim: [f32; 3]) {
+    let (slot, block) = {
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.vitals.is_dead() || state.sleeping_in.is_some() || state.fight.may_throw(Instant::now()).is_err() {
+            return;
+        }
+        let slot = state.selected_slot;
+        let Some(block) = state.inventory.block_in(slot) else { return };
+        (slot, block)
+    };
+    if primitive_shared::throwing::throwable(block).is_none() || !crate::item_dropped(ctx, handle.id, block, 1) {
+        return;
+    }
+    let now = Instant::now();
+    let thrown = {
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        // Read again under the lock that takes it: the slot may have changed
+        // while the mods were asked.
+        if state.inventory.block_in(slot) != Some(block) || state.fight.throws(now).is_err() {
+            return;
+        }
+        let wear = state.inventory.slots().get(slot).copied().flatten().map_or(0, |stack| stack.damage);
+        if state.inventory.take_from(slot, 1) == 0 {
+            return;
+        }
+        state.inventory_dirty = true;
+        // Seen by everybody near: the arm goes over as a blow's does.
+        state.gesture.made(primitive_shared::protocol::Action::Strike);
+        let (x, y, z) = state.position;
+        ((x, y + f64::from(primitive_shared::geometry::EYE_HEIGHT), z), wear)
+    };
+    let (eye, wear) = thrown;
+    let Some(throw) = primitive_shared::throwing::throwable(block) else { return };
+    if let Some(flight) = primitive_shared::archery::Flight::loose(eye, (aim[0], aim[1], aim[2]), throw.speed) {
+        ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).throw(handle.id, block, wear, flight);
+    }
+    crate::send_inventory(handle);
+}
+
 /// One tick of the arrows, from the tick loop: fly them, and settle what they
 /// met -- a person through the one door every blow comes in by
 /// (`strike_player_aimed`), an animal through `Animals::strike_on`, the world
@@ -358,6 +442,9 @@ pub(crate) fn tick_arrows(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
             }
             Event::Animal { arrow, block, animal, at, velocity, .. } => {
                 arrow_in_animal(ctx, arrow, block, animal, at, velocity);
+            }
+            Event::Thrown { block, wear, thrower, struck, at, velocity } => {
+                thrown_lands(ctx, block, wear, thrower, struck, at, velocity);
             }
         }
     }
@@ -473,6 +560,82 @@ fn arrow_in_person(
             Instant::now(),
         );
     }
+}
+
+/// A thrown thing comes down: on a person, through the door every blow comes
+/// in by (`strike_player_aimed`, the shield and all); on an animal, through
+/// `Animals::strike_on`; on the world, with a sound -- and then it is a
+/// dropped stack where it came to rest, as worn as it left the hand.
+///
+/// **What it is worth is its weight and its speed** (`throwing::thrown_damage`)
+/// -- the speed it *arrived* at, so a stone at the end of a long lob lands
+/// softer than one thrown flat across a few blocks -- and the same on a
+/// person and an animal, as a punch is.
+#[allow(clippy::too_many_arguments)]
+fn thrown_lands(
+    ctx: &Arc<Context>,
+    block: BlockId,
+    wear: u32,
+    thrower: primitive_shared::protocol::PlayerId,
+    struck: crate::logic::arrows::Struck,
+    at: (f64, f64, f64),
+    velocity: (f32, f32, f32),
+) {
+    use crate::logic::arrows::{Struck, INTO_FLESH, INTO_SHIELD};
+    let damage = primitive_shared::throwing::thrown_damage(block, speed_of(velocity));
+    let lies = match struck {
+        Struck::World { into } => {
+            broadcast_near(ctx, at, ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into });
+            at
+        }
+        Struck::Player(victim) => {
+            let Some(handle) = ctx.registry.get(victim) else { return };
+            let (feet, yaw) = {
+                let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                (state.position, state.yaw)
+            };
+            let part = primitive_shared::hit::person_part_at(at, feet, yaw);
+            let cause = match ctx.registry.get(thrower) {
+                Some(by) => format!("was struck down by {}", by.username),
+                None => "was hit by something thrown".to_string(),
+            };
+            let landing = crate::strike_player_aimed(
+                ctx,
+                &handle,
+                damage,
+                &cause,
+                crate::blow_of(Some(block)),
+                Aimed { part: Some(part), held: Some(block), ..Aimed::from(behind(at, velocity)) },
+            );
+            crate::report_vitals(ctx, &handle, landing.outcome);
+            let into = if landing.blocked { INTO_SHIELD } else { INTO_FLESH };
+            broadcast_near(ctx, at, ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into });
+            // Off the body and at its feet, where a struck thing falls.
+            (feet.0, feet.1 + 0.3, feet.2)
+        }
+        Struck::Animal(animal) => {
+            let struck = {
+                let mut animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(pose) = animals.pose(animal) else { return };
+                let part = primitive_shared::hit::animal_part_at(pose.species, at, pose.centre, pose.yaw, pose.half);
+                let struck = animals.strike_on(
+                    animal,
+                    primitive_shared::geometry::narrow(behind(at, velocity)),
+                    2.5,
+                    damage,
+                    0.0,
+                    part,
+                );
+                (struck, part)
+            };
+            if !matches!(struck.0, crate::logic::animals::Struck::Missed) {
+                broadcast_near(ctx, at, ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into: INTO_FLESH });
+                broadcast_near(ctx, at, ServerMessage::Flinch { player: None, entity: Some(animal), part: struck.1.index() as u8, blocked: false });
+            }
+            at
+        }
+    };
+    ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn_worn(block, 1, wear, lies, (0.0, 0.0, 0.0), None, Instant::now());
 }
 
 /// An arrow into an animal: where it went in, the blow, the paste, and the

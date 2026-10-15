@@ -1477,6 +1477,9 @@ pub struct Touch {
 pub struct Holding {
     pub shield: bool,
     pub bow: bool,
+    /// Something in the hand a hand can throw (`throwing::throwable`): the
+    /// act button is THROW when nothing else wants it (`act_for`).
+    pub throw: bool,
 }
 
 /// What the one act button is (`settings::Emits::Act`, which says why there
@@ -1512,6 +1515,21 @@ pub enum ActOnGlass {
     /// what opens them on a keyboard (`interact::right_click_on_an_animal`)
     /// -- one thumb, because a phone's two would be the stick and this.
     Bags,
+    /// **Something in the hand that flies, and nothing else at hand: the
+    /// throw.** A tap throws one along the look, which is the throw key (F,
+    /// `keybinds::Action::Throw`) under a thumb; the press is the throw, as
+    /// the key's is (`frame::arms::Thumbs::throw`).
+    ///
+    /// **Last, and not a button of its own.** A stone, a stick or a knife is
+    /// in the hand most of the time, so a THROW button would stand on the
+    /// glass most of the time -- one more circle of the world behind glass
+    /// beside JUMP, PACK and SHIELD, on a screen whose right-hand edge is
+    /// already spoken for (`settings::Emits::Act` says how full it is). The
+    /// act button is the one place there that is empty exactly when nothing
+    /// else is at hand, and every role before this one is a thing the player
+    /// went to on purpose -- a bow drawn, a horse ridden, a plant aimed at --
+    /// where a stone in the hand is often only what was picked up last.
+    Throw,
 }
 
 /// Which of the horse's two roles the act button has, if either: the game's
@@ -1533,8 +1551,9 @@ pub enum HorseAtHand {
 /// in the hand would be a dig with no hand free for it.
 ///
 /// **The horse before the plant**: a rider cannot dig, and a horse in the
-/// crosshair is nearer the hand than the fern under its hooves.
-pub fn act_for(bow: bool, horse: HorseAtHand, uproot_here: bool) -> ActOnGlass {
+/// crosshair is nearer the hand than the fern under its hooves. **The throw
+/// after all of them** (`ActOnGlass::Throw` says why).
+pub fn act_for(bow: bool, horse: HorseAtHand, uproot_here: bool, throw: bool) -> ActOnGlass {
     if bow {
         ActOnGlass::Bow
     } else if horse == HorseAtHand::Riding {
@@ -1543,6 +1562,8 @@ pub fn act_for(bow: bool, horse: HorseAtHand, uproot_here: bool) -> ActOnGlass {
         ActOnGlass::Bags
     } else if uproot_here {
         ActOnGlass::Uproot
+    } else if throw {
+        ActOnGlass::Throw
     } else {
         ActOnGlass::Off
     }
@@ -1629,7 +1650,7 @@ impl Touch {
     pub fn act_now(&self) -> ActOnGlass {
         match self.act_hold {
             Some((_, role)) => role,
-            None => act_for(self.holding.bow, self.horse_here, self.uproot_here),
+            None => act_for(self.holding.bow, self.horse_here, self.uproot_here, self.holding.throw),
         }
     }
 
@@ -1652,6 +1673,12 @@ impl Touch {
     /// of the bow.
     pub fn is_drawing(&self) -> bool {
         self.act_now() == ActOnGlass::Bow && self.act_held()
+    }
+
+    /// Whether a thumb is on the act button as the throw: a level, whose
+    /// press is the throw (`frame::arms::Thumbs::throw`).
+    pub fn is_throwing(&self) -> bool {
+        self.act_now() == ActOnGlass::Throw && self.act_held()
     }
 
     /// Whether a thumb is on the act button, whatever it is.

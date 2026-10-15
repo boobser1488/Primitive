@@ -476,6 +476,43 @@ pub const DEFAULT_MOVE_SPEED: f32 = 4.3;
 /// `max_horizontal_speed` would get sprinting players rubber-banded.
 pub const SPRINT_MULTIPLIER: f32 = 1.5;
 
+/// How far off straight ahead a sprint may still go, as the cosine of the
+/// angle between the way the keys walk and the way the body faces: sixty
+/// degrees either side.
+///
+/// **A run is forwards.** The sprint key used to multiply whatever the keys
+/// asked for, so a player backing away from a boar did it at a full run --
+/// faster than the boar, eyes on it the whole way, which made "run or fight"
+/// a choice with no cost on the running side. Backwards and straight to the
+/// side are a walk now, whatever is held; forward and the diagonals ahead
+/// (forty-five degrees, well inside the sixty) still run, because a runner
+/// leans into a bend without turning round to take it.
+///
+/// Rejected: **a multiplier that fades with the angle** (a full sprint
+/// ahead, half of one at the side). It is smoother and it is a number the
+/// player cannot read: a sidestep at five and a third blocks a second is
+/// neither the walk nor the run, and the boar's 6.1 is measured against
+/// the run. A gate is a rule a player learns in one try.
+///
+/// Rejected too, for now: **the server holding the sprint to the front.**
+/// Its speed limit is a budget at a sprint whatever the direction
+/// (`anticheat::check_transform`), so an honest client is never corrected
+/// for this rule -- it only ever goes slower than before. Checking the
+/// direction there would mean judging every transform against a facing
+/// that a mouse flick changes between two samples, and against momentum a
+/// knock, an ice floe or a deck carries the wrong way; the cost of that is
+/// honest players corrected, for a cheat worth a third of a walk.
+pub const SPRINT_ARC_COS: f32 = 0.5;
+
+/// Whether a wish to move along `wish` may be a sprint, with `ahead` the way
+/// the body faces -- both read flat. Nothing asked is no sprint.
+pub fn sprints_toward(wish: Vec3, ahead: Vec3) -> bool {
+    let wish = Vec3::new(wish.x, 0.0, wish.z);
+    let ahead = Vec3::new(ahead.x, 0.0, ahead.z).normalize_or_zero();
+    let length = wish.length();
+    length > 1e-4 && wish.dot(ahead) / length > SPRINT_ARC_COS
+}
+
 // --- ground movement ---
 //
 // Velocity used to be assigned straight from the input direction, which

@@ -454,3 +454,154 @@ fn one_shot_is_one_arrow_in_the_pack_on_the_server_and_on_both_screens() {
     no_corrections(&archer);
     no_corrections(&watcher);
 }
+
+// ---------------------------------------------------------------- throwing
+
+/// The throw key, pressed for one frame and let go, as a finger taps it.
+fn throw_key(s: &mut Scenario) {
+    s.hold(Action::Throw);
+    s.frame();
+    s.release(Action::Throw);
+}
+
+/// The thrown things a client draws this frame: (flying, all), and how far
+/// over each in the air is turned.
+fn thrown_drawn(s: &Scenario) -> (usize, usize, Vec<f32>) {
+    let seen: Vec<_> = s.sim.arrows_seen().into_iter().filter(|a| a.is_thrown()).collect();
+    let flying: Vec<f32> = seen.iter().filter(|a| !a.stuck).map(|a| a.turned).collect();
+    (flying.len(), seen.len(), flying)
+}
+
+/// **A throw, played by two people**: a stick thrown along the look leaves
+/// the pack, flies the arrow's arc on the server, is one stick on the
+/// thrower's screen and one on a watcher's -- turning over end on end as it
+/// goes -- comes down on the grass as a stick lying there, and is the
+/// thrower's again when they walk up to it. The watcher's frames of the
+/// flight are `throw/flight_NN` under `PRIMITIVE_SCENARIO_SHOTS`.
+#[test]
+fn a_thrown_stick_flies_an_arc_turning_over_and_lies_where_it_fell_until_it_is_picked_up() {
+    let mut thrower = Scenario::new();
+    let mut watcher = thrower.join("watcher");
+    let (x0, z) = FIELD;
+    thrower.stand_at(feet_on(x0, z));
+    // Off to the side of the throw, looking across its path.
+    watcher.stand_at(feet_on(x0 + 5, z + 7));
+    watcher.face(-std::f32::consts::FRAC_PI_2);
+    watcher.camera.pitch = 0.12;
+    thrower.give(t::BLOCK_STICK, 2);
+    thrower.select(t::BLOCK_STICK);
+    thrower.face(0.0);
+    thrower.camera.pitch = 0.35;
+    thrower.until_both(&mut watcher, 0.3, |_, _| false);
+
+    throw_key(&mut thrower);
+    let mut path = Vec::new();
+    let (mut most_thrower, mut most_watcher, mut watcher_turns) = (0, 0, Vec::new());
+    let mut shots = 0;
+    for frame in 0..(3.0 / FRAME) as usize {
+        thrower.until_both(&mut watcher, FRAME, |_, _| false);
+        let flying: Vec<_> = thrower.server().arrows().into_iter().filter(|(_, _, stuck)| !stuck).collect();
+        if let Some((at, _, _)) = flying.first() {
+            path.push(*at);
+        }
+        let (_, drawn, _) = thrown_drawn(&thrower);
+        let (in_air, seen, turns) = thrown_drawn(&watcher);
+        most_thrower = most_thrower.max(drawn);
+        most_watcher = most_watcher.max(seen);
+        if let Some(&turn) = turns.first() {
+            watcher_turns.push(turn);
+        }
+        if in_air > 0 && frame % 3 == 0 {
+            shots += 1;
+            watcher.shot(&format!("throw/flight_{shots:02}"));
+        }
+        if path.len() > 3 && flying.is_empty() && !thrower.server().items_of(t::BLOCK_STICK).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(thrower.inventory.count(t::BLOCK_STICK), 1, "the throw did not take one stick from the pack");
+    assert!(path.len() > 10, "the stick was in the server's air for {} frames", path.len());
+    let top = path.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+    assert!(top > path[0].1 + 0.2, "a stick thrown upward never rose");
+    let start = path[0];
+    let end = *path.last().unwrap();
+    let carried = ((end.0 - start.0).powi(2) + (end.2 - start.2).powi(2)).sqrt();
+    assert!(carried > 4.0 && carried < 14.0, "a thrown stick carried {carried} blocks");
+    assert!(end.0 > start.0 + 3.0 && (end.2 - start.2).abs() < 1.0, "the stick flew from {start:?} to {end:?}, not where the thrower looked");
+    // One stick on each screen, turning over as it went.
+    assert_eq!(most_thrower, 1, "the thrower saw {most_thrower} sticks from one throw");
+    assert_eq!(most_watcher, 1, "the watcher saw {most_watcher} sticks from one throw");
+    assert!(watcher_turns.len() > 8, "the watcher saw the stick in the air for {} frames", watcher_turns.len());
+    let turned = watcher_turns.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.01).count();
+    assert!(turned > watcher_turns.len() / 2, "the stick did not turn over in the air: {watcher_turns:?}");
+
+    // Down on the grass, as a stick lying there: on the server and on the
+    // watcher's screen, and on the near side of nothing it went into.
+    let lying = thrower.server().items_of(t::BLOCK_STICK);
+    assert_eq!(lying.len(), 1, "the stick is not on the ground: {lying:?}");
+    let seen_lying = watcher.until_both(&mut thrower, 1.0, |w, _| {
+        w.entities.values().any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if t::block_kind(block) == t::BLOCK_STICK))
+    });
+    assert!(seen_lying, "the watcher never saw the stick lying on the grass");
+    watcher.until_both(&mut thrower, 0.6, |_, _| false);
+    watcher.shot("throw/landed");
+    let rest = thrower.server().items_of(t::BLOCK_STICK)[0];
+    assert!(rest.1 > f64::from(GROUND) + 0.5 && rest.1 < f64::from(GROUND) + 2.0, "the stick came to rest at {rest:?}");
+
+    // Walked up to, it is the thrower's again.
+    thrower.stand_at((rest.0, f64::from(GROUND + 1), rest.2));
+    let back = thrower.until_both(&mut watcher, 3.0, |s, _| s.inventory.count(t::BLOCK_STICK) == 2);
+    assert!(back, "the thrown stick was never picked up again");
+    no_corrections(&thrower);
+    no_corrections(&watcher);
+}
+
+/// A pebble thrown at a person is a blow they feel; a log is not thrown at
+/// all; and the act button on the glass throws as the key does.
+#[test]
+fn a_pebble_thrown_at_a_person_hurts_them_a_log_stays_in_the_hand_and_the_glass_throws_too() {
+    let mut thrower = Scenario::new();
+    let mut target = thrower.join("target");
+    let (x0, z) = FIELD;
+    thrower.stand_at(feet_on(x0, z));
+    target.stand_at(feet_on(x0 + 6, z));
+    target.face(std::f32::consts::PI);
+    thrower.give(t::BLOCK_PEBBLE, 4);
+    thrower.give(t::BLOCK_LOG, 1);
+    thrower.select(t::BLOCK_PEBBLE);
+    thrower.until_both(&mut target, 0.3, |_, _| false);
+    let full = target.health;
+    // At the chest, a little high for the drop.
+    let chest = DVec3::new(target.feet().x, target.feet().y + 1.5, target.feet().z);
+    thrower.look_at(chest);
+    throw_key(&mut thrower);
+    let hit = thrower.until_both(&mut target, 2.0, |_, t| !blows_taken(t).is_empty());
+    assert!(hit, "a pebble thrown at a person six blocks off reached nobody");
+    assert!(thrower.until_both(&mut target, 1.0, |_, t| t.health < full), "a pebble in the chest cost nothing");
+    assert!(thrower.until_both(&mut target, 1.0, |s, _| s.inventory.count(t::BLOCK_PEBBLE) == 3));
+
+    // The act button on the glass, as the throw: a tap is one pebble.
+    thrower.seconds(1.0);
+    thrower.look_at(chest);
+    thrower.thumbs.throw = true;
+    thrower.until_both(&mut target, 0.3, |_, _| false);
+    thrower.thumbs.throw = false;
+    let thrown = thrower.until_both(&mut target, 1.0, |s, _| s.inventory.count(t::BLOCK_PEBBLE) == 2);
+    assert!(thrown, "the throw on the glass threw nothing: {} pebbles", thrower.inventory.count(t::BLOCK_PEBBLE));
+    thrower.until_both(&mut target, 1.0, |_, _| false);
+    assert_eq!(thrower.inventory.count(t::BLOCK_PEBBLE), 2, "a thumb held on the glass threw more than once");
+
+    // A log is carried, not thrown: the key does nothing with one in hand.
+    thrower.select(t::BLOCK_LOG);
+    thrower.seconds(1.0);
+    throw_key(&mut thrower);
+    thrower.until_both(&mut target, 1.0, |_, _| false);
+    assert_eq!(thrower.inventory.count(t::BLOCK_LOG), 1, "a log left the hand");
+    assert!(
+        thrower.server().arrows().iter().all(|(_, _, stuck)| *stuck),
+        "something flew with a log in the hand: {:?}",
+        thrower.server().arrows()
+    );
+    no_corrections(&thrower);
+    no_corrections(&target);
+}

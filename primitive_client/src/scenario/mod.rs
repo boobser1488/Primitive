@@ -1257,16 +1257,18 @@ impl Scenario {
         self.player.snowshoes = self.equipment.snowshoes();
         self.player.buoyancy = primitive_shared::load::buoyancy(carried);
         self.player.treading = frozen;
-        let sprinting = !frozen
-            && self.input.action_down(&self.settings.keybinds, Action::Sprint)
-            && primitive_shared::load::can_sprint(carried)
-            && self.body.injuries.may_sprint()
-            && self.body.downed.is_none();
         let wish = if frozen {
             Vec3::ZERO
         } else {
             crate::wish_direction(&self.input, self.camera.yaw, &self.settings.keybinds)
         };
+        // ...and only forwards, as `frame::body` has it.
+        let sprinting = !frozen
+            && self.input.action_down(&self.settings.keybinds, Action::Sprint)
+            && crate::logic::physics::sprints_toward(wish, self.camera.forward_horizontal())
+            && primitive_shared::load::can_sprint(carried)
+            && self.body.injuries.may_sprint()
+            && self.body.downed.is_none();
         let jump_pressed = !frozen
             && primitive_shared::load::can_jump(carried)
             && self.body.downed.is_none()

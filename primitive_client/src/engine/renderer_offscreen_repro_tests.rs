@@ -10747,6 +10747,21 @@ thread_local! {
     pub(crate) static OFFSCREEN_ORIGIN: std::cell::Cell<Option<Vec3>> = const { std::cell::Cell::new(None) };
 }
 
+thread_local! {
+    /// Things drawn in the item format -- a drop on the grass, an arrow, a
+    /// stone in the air -- for the next `draw_scene` on this thread, about
+    /// the frame's render origin (the block under the eye, or
+    /// `OFFSCREEN_ORIGIN`). Taken by the draw, so they are drawn once.
+    ///
+    /// **A scenario's picture drew none of them**: the chunks and the
+    /// animals go down the terrain's pipeline, and everything cut from a
+    /// sprite has its own vertex and entry point (`vs_item`), which this tool
+    /// never built. So a picture of a thrown stone was a picture of the
+    /// field without it. Empty -- every other caller -- builds nothing.
+    pub(crate) static OFFSCREEN_ITEMS: std::cell::RefCell<(Vec<crate::engine::item_model::ItemVertex>, Vec<u32>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
 /// The same frame, with the four things a *tool* has to be able to
 /// change: how big it is, what hour it is, how far the fog is held
 /// back, and -- the one that matters -- **which terrain shader is
@@ -11197,6 +11212,53 @@ pub(crate) fn draw_scene_in_water(
         })
         .collect();
 
+    // The item-format things asked for (`OFFSCREEN_ITEMS`), through the
+    // frame's own item pipeline: `vs_item`, `fs_cutout` for the transparent
+    // corners, no culling for a plate one texel thick -- as `draw_terrain_lit`
+    // builds it, and as `GraphicsState::new` does.
+    let (item_vertices, item_indices) = OFFSCREEN_ITEMS.with(|items| std::mem::take(&mut *items.borrow_mut()));
+    let items = (!item_indices.is_empty()).then(|| {
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("scene item pipeline"),
+            layout: Some(&chunk_layout),
+            vertex: wgpu::VertexState {
+                module: &chunk_shader,
+                entry_point: "vs_item",
+                buffers: &[crate::engine::item_model::ItemVertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &chunk_shader,
+                entry_point: "fs_cutout",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format(),
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample,
+            multiview: None,
+        });
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene item vertices"),
+            contents: bytemuck::cast_slice(&item_vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene item indices"),
+            contents: bytemuck::cast_slice(&item_indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        (pipeline, vertices, indices, item_indices.len() as u32)
+    });
+
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("menu backdrop target"),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -11307,6 +11369,18 @@ pub(crate) fn draw_scene_in_water(
                 pass.set_bind_group(1, &cloud_bind, &[]);
                 pass.draw(0..3, 0..1);
                 continue;
+            }
+            // The items, over the opaque world and the sky and under the
+            // water, as the frame orders them.
+            if stage == 2 {
+                if let Some((pipeline, vertices, indices, count)) = &items {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &globals_bind, &[]);
+                    pass.set_bind_group(1, &texture_bind, &[]);
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, 0..1);
+                }
             }
             let pipelines: Vec<&wgpu::RenderPipeline> = match stage {
                 0 => vec![&solid_pipeline],

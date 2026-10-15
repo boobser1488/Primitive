@@ -7410,3 +7410,81 @@ fn the_snow_round_a_campfire_melts_and_the_snow_beyond_its_ring_stays() {
     }
     assert!(s.block(fire).is_some_and(t::is_burning), "the fire went out in the rain under its slab");
 }
+
+// ---------------------------------------------------------------- running
+
+/// How fast the feet cross the ground, in blocks a second, over `seconds`
+/// of holding `keys` -- from a standstill, with half a second to get going
+/// left out of the measure.
+fn pace(s: &mut Scenario, keys: &[Action], sprint: bool, seconds: f32) -> f64 {
+    s.release_all();
+    s.seconds(0.6);
+    for &key in keys {
+        s.hold(key);
+    }
+    if sprint {
+        s.hold(Action::Sprint);
+    }
+    s.seconds(0.5);
+    let from = s.feet();
+    s.seconds(seconds);
+    let to = s.feet();
+    s.release_all();
+    ((to.x - from.x).powi(2) + (to.z - from.z).powi(2)).sqrt() / f64::from(seconds)
+}
+
+/// **A run is forwards**: the sprint key runs a player ahead and on the
+/// diagonals ahead, and backing away or stepping aside with it held is a
+/// walk -- on this screen and on the server's, which corrects nobody for it.
+/// A second player watching sees the same pace the runner felt.
+#[test]
+fn the_sprint_runs_ahead_and_on_the_diagonals_and_is_a_walk_backwards_and_to_the_side() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0 + 20, z));
+    s.face(0.0);
+    s.frames(5);
+    let walk = f64::from(crate::settings::ClientSettings::default().move_speed);
+    let run = walk * f64::from(crate::logic::physics::SPRINT_MULTIPLIER);
+    let ahead = pace(&mut s, &[Action::Forward], true, 1.5);
+    let back = pace(&mut s, &[Action::Back], true, 1.5);
+    let aside = pace(&mut s, &[Action::Left], true, 1.5);
+    let diagonal = pace(&mut s, &[Action::Forward, Action::Right], true, 1.5);
+    let walked_back = pace(&mut s, &[Action::Back], false, 1.5);
+    println!("walk {walk}, run {run}: ahead {ahead:.2}, back {back:.2}, aside {aside:.2}, diagonal {diagonal:.2}, walked back {walked_back:.2}");
+    assert!(ahead > run * 0.9, "a sprint ahead went {ahead:.2} blocks a second against a run of {run:.2}");
+    assert!(diagonal > run * 0.9, "a sprint on the diagonal ahead went {diagonal:.2}");
+    assert!(back < walk * 1.05, "the sprint key ran a player backwards at {back:.2}, a walk is {walk:.2}");
+    assert!(aside < walk * 1.05, "the sprint key ran a player sideways at {aside:.2}");
+    assert!((back - walked_back).abs() < walk * 0.05, "backwards with the sprint key {back:.2}, without it {walked_back:.2}");
+    no_corrections(&s);
+}
+
+/// The same, with the server watching from another client: the runner going
+/// backwards with the sprint key held is seen at a walk, and the server
+/// corrects neither of them.
+#[test]
+fn a_player_backing_away_with_the_sprint_key_held_is_seen_walking_by_another() {
+    let mut runner = Scenario::new();
+    let mut watcher = runner.join("watcher");
+    let (x0, z) = FIELD;
+    runner.stand_at(feet_on(x0 + 20, z));
+    watcher.stand_at(feet_on(x0 + 10, z + 5));
+    runner.face(0.0);
+    runner.until_both(&mut watcher, 0.5, |_, _| false);
+    // The one other player on the field, where the last snapshot put them.
+    let seen = |w: &Scenario| w.remote.iter().next().map(|other| other.target_pos);
+    runner.hold(Action::Back);
+    runner.hold(Action::Sprint);
+    runner.until_both(&mut watcher, 0.6, |_, _| false);
+    let from = seen(&watcher).expect("the watcher cannot see the runner");
+    runner.until_both(&mut watcher, 1.5, |_, _| false);
+    let to = seen(&watcher).expect("the runner went out of sight");
+    runner.release_all();
+    let pace = ((to.x - from.x).powi(2) + (to.z - from.z).powi(2)).sqrt() / 1.5;
+    let walk = f64::from(crate::settings::ClientSettings::default().move_speed);
+    assert!(pace < walk * 1.1, "the watcher saw the runner back away at {pace:.2} blocks a second, a walk is {walk:.2}");
+    assert!(pace > walk * 0.7, "the watcher saw the runner back away at {pace:.2}, which is not a walk either");
+    no_corrections(&runner);
+    no_corrections(&watcher);
+}
