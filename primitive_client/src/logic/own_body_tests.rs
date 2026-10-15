@@ -508,13 +508,17 @@ fn arms_moving(going: Going, pitch: f32, fov: f32, motion: crate::logic::hand::B
     let (body, eye, look_yaw) = moving(going, pitch, 40);
     let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
     let mut hands = FirstPersonHands::default();
-    body.build_hands_into(
+    // An axe is held as a haft, as the atlas's model would have it held:
+    // its blows are the chop's, not a block's push.
+    let hold = if held == Some(primitive_shared::types::BLOCK_STONE_AXE) { EyeHold::Haft(0.8) } else { eye_hold(held, None) };
+    body.build_hands_holding(
         Vec3::ZERO,
         &LightMap::new(),
         Mat4::look_to_rh(eye, look, Vec3::Y).inverse(),
         fov,
         motion,
         held,
+        hold,
         &crate::engine::texture::FaceLayers::empty_for_test(),
         None,
         &mut hands,
@@ -537,8 +541,12 @@ fn in_every_movement_no_arm_is_opened_in_the_frame() {
     let near = 0.05;
     let motions = [
         BodyMotion::default(),
-        BodyMotion { blow: 0.5, ..BodyMotion::default() },
-        BodyMotion { blow: 1.15, ..BodyMotion::default() },
+        // A chop's wind-up, its arrival, its rebound off wood and its
+        // follow-through into air (`Swing::keys`).
+        BodyMotion { ready: 1.0, stroke: Some(crate::logic::hand::Stroke { phase: 0.22, impact: 0.4, heft: 0.6, target: Some(primitive_shared::blocks::Work::Wood) }), ..BodyMotion::default() },
+        BodyMotion { ready: 1.0, stroke: Some(crate::logic::hand::Stroke { phase: 0.4, impact: 0.4, heft: 0.6, target: Some(primitive_shared::blocks::Work::Wood) }), ..BodyMotion::default() },
+        BodyMotion { ready: 1.0, stroke: Some(crate::logic::hand::Stroke { phase: 0.49, impact: 0.4, heft: 0.6, target: Some(primitive_shared::blocks::Work::Wood) }), ..BodyMotion::default() },
+        BodyMotion { ready: 1.0, stroke: Some(crate::logic::hand::Stroke { phase: 0.58, impact: 0.4, heft: 0.6, target: None }), ..BodyMotion::default() },
         BodyMotion { act: Some((Action::Eat, 0.5)), ..BodyMotion::default() },
         BodyMotion { act: Some((Action::Place, 0.5)), ..BodyMotion::default() },
     ];
@@ -570,7 +578,9 @@ fn in_every_movement_no_arm_is_opened_in_the_frame() {
                     // The right arm alone: the left is drawn only holding a bow.
                     {
                         let right = true;
-                        let arm: Vec<&[Vec3; 4]> = quads.iter().filter(|q| (q.iter().map(|p| p.x).sum::<f32>() > 0.0) == right).collect();
+                        // Every quad: a blow's follow-through takes the right
+                        // fist across the middle of the frame.
+                        let arm: Vec<&[Vec3; 4]> = quads.iter().filter(|_| right).collect();
                         let normal = |q: &[Vec3; 4]| (q[1] - q[0]).cross(q[2] - q[0]).normalize();
                         let caps: Vec<&[Vec3; 4]> = arm.iter().copied().filter(|q| arm.iter().filter(|o| normal(o).dot(normal(q)) > 0.999).count() == 1).collect();
                         assert_eq!(caps.len(), 2, "{going:?} {motion:?}: an arm has {} ends", caps.len());
@@ -835,7 +845,8 @@ fn a_chop_winds_up_over_the_shoulder_comes_down_across_and_rebounds_off_wood() {
     use crate::logic::hand::Stroke;
     use primitive_shared::blocks::Work;
     let impact = 0.4;
-    let at = |phase: f32, target: Option<Work>| stroke_at(CHOP, 1.0, &Stroke { phase, impact, heft: 0.5, target });
+    let reach = |phase: f32, target: Option<Work>| stroke_at(CHOP, 1.0, &Stroke { phase, impact, heft: 0.5, target });
+    let at = |phase: f32, target: Option<Work>| reach(phase, target).fist;
     let wind = at(WIND_SHARE * impact, Some(Work::Wood));
     assert!(wind.x > 0.1 && wind.y > 0.2 && wind.z > 0.05, "the wind-up is at {wind}");
     let hit = at(impact, Some(Work::Wood));
@@ -849,8 +860,14 @@ fn a_chop_winds_up_over_the_shoulder_comes_down_across_and_rebounds_off_wood() {
     // the arm does: from its shoulder the arm leans back at the wind-up and
     // forward at the arrival, by a good part of a right angle between them.
     let shoulder = view_shoulder(crate::logic::player_pose::Side::Right, HELD_AT, RIGHT_ARM_FROM);
-    let lean = |fist: Vec3| (fist - shoulder).z.atan2((fist - shoulder).y);
-    let swing = lean(HELD_AT + wind) - lean(HELD_AT + hit);
+    let lean = |r: crate::logic::keyframes::Reach| {
+        let arm = HELD_AT + r.fist - (shoulder + r.shoulder);
+        arm.z.atan2(arm.y)
+    };
+    let swing = lean(reach(WIND_SHARE * impact, Some(Work::Wood))) - lean(reach(impact, Some(Work::Wood)));
+    // ...and the forearm rolls the edge over onto the wood: the head leans
+    // back to the right at the wind-up and across to the left at the hit.
+    assert!(reach(WIND_SHARE * impact, Some(Work::Wood)).roll < -0.1 && reach(impact, Some(Work::Wood)).roll > 0.1, "the forearm does not roll the edge onto the wood");
     assert!(swing > 0.6, "the arm swings only {swing} radians from the wind-up to the arrival");
     // The arm does the travelling: from the wind-up to the arrival the
     // fist crosses half a block, not the tenth the wrist flick had.
@@ -1381,33 +1398,36 @@ fn looking_down_the_shoulders_are_under_the_frame_and_no_box_fills_it() {
 // ---- what the fists hold ----
 
 /// What the eye's arms are drawn as and what the right fist holds, a frame
-/// at a time, for an eye going `going` and a hand doing `motion(frame)`,
-/// the fist holding `held` the way `hold` says. Through the hand's own
-/// seventy-degree field, so nothing is widened and every distance in the
-/// world is a distance in the view model.
+/// at a time, for an eye going `going` and looking `pitch`, a hand doing
+/// `motion(frame)`, the slot holding `held(frame)` the way `hold` says --
+/// built as `build_hands_into` builds it, the old thing while it is lowered
+/// (`Equip`). Through the hand's own seventy-degree field, so nothing is
+/// widened and every distance in the world is a distance in the view model.
 fn hands_frame_by_frame(
     going: Going,
     frames: usize,
+    pitch: f32,
     motion: impl Fn(usize) -> crate::logic::hand::BodyMotion,
-    held: primitive_shared::types::BlockId,
+    held: impl Fn(usize) -> primitive_shared::types::BlockId,
     hold: EyeHold,
 ) -> Vec<(Vec<Vec3>, Vec<Vec3>)> {
-    let own = PlayerState { outfit: Outfit { holding: held, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
     let mut body = OwnBody::new();
-    let pitch = -0.2;
     let mut out = Vec::new();
     for frame in 0..=frames {
+        let in_slot = held(frame);
+        let own = PlayerState { outfit: Outfit { holding: in_slot, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
         let t = frame as f64 * f64::from(FRAME);
         let mut feet = FEET;
         let mut look_yaw = 0.0;
         match going {
+            Going::Walking => feet.x += t * f64::from(crate::logic::player_pose::WALKING),
             Going::Running => feet.x += t * f64::from(crate::logic::player_pose::WALKING) * 1.5,
             // Swept round fast for a third of a second, then let go.
             Going::Turning => look_yaw = (t.min(0.33) * 6.0) as f32,
             _ => {}
         }
         body.step(FRAME, &Moment { feet, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV });
-        body.step_hands_holding(FRAME, Some(held), hold);
+        body.step_hands_holding(FRAME, Some(in_slot), hold);
         let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
         let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
         let mut hands = FirstPersonHands::default();
@@ -1417,7 +1437,7 @@ fn hands_frame_by_frame(
             Mat4::look_to_rh(eye, look, Vec3::Y).inverse(),
             crate::engine::renderer::HAND_FOV_Y,
             motion(frame),
-            Some(held),
+            body.equip.shows(Some(in_slot)),
             hold,
             &crate::engine::texture::FaceLayers::empty_for_test(),
             None,
@@ -1428,40 +1448,64 @@ fn hands_frame_by_frame(
     out
 }
 
-/// **"Топор в обычной, как и другое, ведёт себя как сосиска"**: what the
-/// eye's fist holds is one body with the arm holding it -- through a look
-/// swept round and let go, a sprint, a chop at a trunk, a block pushed and
-/// a block set down, every corner of the held thing stays as far from every
-/// corner of the arm as it was. The tool used to hang on a spring of its
-/// own about the fist (`HeldWeight`), swinging on after a turn or a stride
-/// had stopped, and to tip through a right angle in a fist whose arm turned
-/// a fraction of that (the blows' tilts, the gestures' turns): the haft bent
-/// at the end of a straight arm like a string of sausages. Weight is the
-/// whole arm's to show, slower round a turn (`Sway::heavy`), never a joint
-/// in the fist that is not drawn.
+/// **"Топор в обычной, как и другое, ведёт себя как сосиска"** and
+/// **"предметы в руках просто болтаются внутри руки"**: what the eye's fist
+/// holds is one body with the arm holding it -- through a look swept round
+/// and let go, a walk, a sprint, a chop at a trunk, a pick at stone, a
+/// knife's cut, a block pushed and a block set down, a mouthful and a change
+/// of slot -- every corner of the held thing stays as far from every corner
+/// of the arm as it was. And the same with the look twenty-five degrees
+/// down, where the screen's fist is part of the way to the figure's
+/// (`handed_over`): there the thing was turned towards the figure's hold by
+/// a share of *where the arm happened to be* (`carried_over`), so through
+/// every blow at a look that low it swam in the fist.
+///
+/// The tool used to hang on a spring of its own about the fist
+/// (`HeldWeight`), swinging on after a turn or a stride had stopped, and to
+/// tip through a right angle in a fist whose arm turned a fraction of that:
+/// the haft bent at the end of a straight arm like a string of sausages.
+/// Weight is the whole arm's to show (`Sway::heavy`), and a turn of the
+/// tool is the whole arm's turn (`keyframes::Reach`), never a joint in the
+/// fist that is not drawn.
 #[test]
 fn what_the_eye_s_fist_holds_moves_with_the_arm_as_one_body() {
     use crate::logic::hand::{BodyMotion, Stroke};
     use primitive_shared::blocks::Work;
     use primitive_shared::protocol::Action;
-    use primitive_shared::types::{BLOCK_COBBLESTONE, BLOCK_STONE_AXE};
+    use primitive_shared::types::{BLOCK_COBBLESTONE, BLOCK_DIRT, BLOCK_FLINT_KNIFE, BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE};
     let axe = EyeHold::Haft(0.8);
     let still = |_| BodyMotion::default();
-    let chop = |frame: usize| BodyMotion {
-        ready: 1.0,
-        stroke: Some(Stroke { phase: (frame as f32 / 40.0).min(1.0), impact: 0.4, heft: 0.6, target: Some(Work::Wood) }),
-        ..BodyMotion::default()
+    let blow = |target: Option<Work>| {
+        move |frame: usize| BodyMotion {
+            ready: 1.0,
+            stroke: Some(Stroke { phase: (frame as f32 / 40.0).min(1.0), impact: 0.4, heft: 0.6, target }),
+            ..BodyMotion::default()
+        }
     };
-    let push = |frame: usize| BodyMotion { ready: 1.0, blow: (frame as f32 * 0.15).sin().max(0.0), ..BodyMotion::default() };
-    let set_down = |frame: usize| BodyMotion { ready: 1.0, act: Some((Action::Place, (frame as f32 / 40.0).min(1.0))), ..BodyMotion::default() };
+    let act = |action: Action| move |frame: usize| BodyMotion { ready: 1.0, act: Some((action, (frame as f32 / 40.0).min(1.0))), ..BodyMotion::default() };
+    let level = -0.2;
+    let down = -25f32.to_radians();
+    let one = |block| move |_| block;
     let runs = [
-        ("a turn", hands_frame_by_frame(Going::Turning, 60, still, BLOCK_STONE_AXE, axe)),
-        ("a sprint", hands_frame_by_frame(Going::Running, 60, still, BLOCK_STONE_AXE, axe)),
-        ("a chop", hands_frame_by_frame(Going::Still, 45, chop, BLOCK_STONE_AXE, axe)),
-        ("a push", hands_frame_by_frame(Going::Still, 40, push, BLOCK_COBBLESTONE, EyeHold::Block)),
-        ("a block set down", hands_frame_by_frame(Going::Still, 45, set_down, BLOCK_COBBLESTONE, EyeHold::Block)),
+        ("a turn", hands_frame_by_frame(Going::Turning, 60, level, still, one(BLOCK_STONE_AXE), axe)),
+        ("a walk", hands_frame_by_frame(Going::Walking, 60, level, still, one(BLOCK_STONE_AXE), axe)),
+        ("a sprint", hands_frame_by_frame(Going::Running, 60, level, still, one(BLOCK_STONE_AXE), axe)),
+        ("a chop", hands_frame_by_frame(Going::Still, 45, level, blow(Some(Work::Wood)), one(BLOCK_STONE_AXE), axe)),
+        ("a pick at stone", hands_frame_by_frame(Going::Still, 45, level, blow(Some(Work::Stone)), one(BLOCK_STONE_PICKAXE), axe)),
+        ("a knife's cut", hands_frame_by_frame(Going::Still, 45, level, blow(None), one(BLOCK_FLINT_KNIFE), EyeHold::Haft(0.4))),
+        ("a push", hands_frame_by_frame(Going::Still, 45, level, blow(Some(Work::Stone)), one(BLOCK_COBBLESTONE), EyeHold::Block)),
+        ("a block set down", hands_frame_by_frame(Going::Still, 45, level, act(Action::Place), one(BLOCK_COBBLESTONE), EyeHold::Block)),
+        ("a mouthful", hands_frame_by_frame(Going::Still, 45, level, act(Action::Eat), one(BLOCK_COBBLESTONE), EyeHold::Block)),
+        ("a change of slot", hands_frame_by_frame(Going::Still, 40, level, still, |frame| if frame < 10 { BLOCK_COBBLESTONE } else { BLOCK_DIRT }, EyeHold::Block)),
+        // The figure the hand-over carries the thing towards settles into
+        // its stance over the first half second; the blow is struck after.
+        ("standing looking down", hands_frame_by_frame(Going::Still, 75, down, still, one(BLOCK_STONE_AXE), axe)),
+        ("a chop looking down", hands_frame_by_frame(Going::Still, 75, down, |frame| blow(Some(Work::Wood))(frame.saturating_sub(30)), one(BLOCK_STONE_AXE), axe)),
+        ("a pick looking down", hands_frame_by_frame(Going::Still, 75, down, |frame| blow(Some(Work::Stone))(frame.saturating_sub(30)), one(BLOCK_STONE_PICKAXE), axe)),
     ];
+    let mut standing_down = 0.0f32;
     for (name, frames) in runs {
+        let frames = if name.ends_with("looking down") { &frames[30..] } else { &frames[..] };
         let (arm, held) = &frames[0];
         assert!(!arm.is_empty() && !held.is_empty(), "{name}: nothing drawn");
         let mut worst = (0.0f32, 0);
@@ -1476,7 +1520,175 @@ fn what_the_eye_s_fist_holds_moves_with_the_arm_as_one_body() {
                 }
             }
         }
-        assert!(worst.0 < 2e-3, "{name}: at frame {} what the fist holds had moved {} blocks against the arm holding it", worst.1, worst.0);
+        // Looking down, the thing is turned a share of the way to the
+        // figure's hold, and the figure is still settling into its stance:
+        // that, standing still, is the most a blow may add to. (Turned by
+        // the arm as it was, a chop there moved the axe a tenth of a block
+        // in the fist, and a pick three quarters of that.)
+        let allowed = if name.ends_with("looking down") { 2e-3 + standing_down } else { 2e-3 };
+        if name == "standing looking down" {
+            standing_down = worst.0;
+            assert!(worst.0 < 5e-3, "standing still looking down, what the fist holds moved {} blocks against the arm", worst.0);
+            continue;
+        }
+        assert!(worst.0 < allowed, "{name}: at frame {} what the fist holds had moved {} blocks against the arm holding it", worst.1, worst.0);
+    }
+}
+
+/// The corners of the box the screen's right arm is drawn as, and whether a
+/// point is inside it, for an arm resting where `build_hands_holding` rests
+/// it at work, looking along +x.
+fn resting_right_arm() -> (crate::logic::player_model::Figure, Pose, Mat3, Vec3) {
+    use crate::logic::player_model::{first_person_arm_figure, first_person_shoulders};
+    use crate::logic::player_pose::Side;
+    let pose = Pose { posture: Posture::Standing, ..Pose::default() };
+    let rig = Rig::default();
+    let eye = Vec3::new(0.0, primitive_shared::geometry::EYE_HEIGHT, 0.0);
+    // Looking along +x: the view model's right is the world's +z.
+    let level = Mat3::from_cols(Vec3::Z, Vec3::Y, Vec3::NEG_X);
+    let shoulder = eye + level * view_shoulder(Side::Right, HELD_AT, RIGHT_ARM_FROM);
+    let shift = shoulder - first_person_shoulders(&pose, &rig, Vec3::ZERO)[0];
+    let figure = first_person_arm_figure(&pose, &rig, shift, [Some(eye + level * HELD_AT), None]);
+    (figure, pose, level, eye)
+}
+
+/// Whether `p` is inside the forearm of the arm's box -- all of it but the
+/// hand at its end (`HAND_LENGTH`), which a haft goes through.
+fn inside_the_forearm(arm: (Mat4, Vec3, Vec3), p: Vec3) -> bool {
+    let (to_unit, low, high) = arm;
+    let low = low + Vec3::Y * (HAND_LENGTH / crate::logic::player_model::SCALE);
+    let q = to_unit.transform_point3(p);
+    q.cmpgt(low).all() && q.cmplt(high).all()
+}
+
+/// **"Предметы в руках просто болтаются внутри руки"**: no corner of a tool
+/// in the eye's fist is inside the forearm its arm is drawn as -- an axe, a
+/// pick, a knife, a spade, a spear, a stick -- and the haft still goes
+/// through the hand at the box's end, not off it.
+///
+/// Gripped where the fist is -- on the arm's centre line, a hand's breadth
+/// short of the box's end -- with the arm coming in from behind the eye
+/// (`RIGHT_ARM_FROM`), everything of a haft under its grip ran back down
+/// inside the forearm, a third of a right angle off the arm's own line, a
+/// quarter of a block deep: six corners of every tool, half a spear. It is
+/// slid up its own length until it is out (`seat_out_of_the_arm`); without
+/// the slide this is red for every one of them.
+#[test]
+fn nothing_the_eye_s_fist_holds_is_inside_its_arm() {
+    use crate::logic::player_model::{eye_arm_box, eye_held_transform, fist_of, Grip, SPEAR_CARRIED};
+    use crate::logic::player_pose::Side;
+    let (figure, pose, level, _) = resting_right_arm();
+    let arm = eye_arm_box(&figure, &pose, Side::Right);
+    let fist = fist_of(&figure, Side::Right);
+    let (to_unit, low, high) = arm;
+    for (name, grip) in [
+        ("stone_axe", Grip::Haft),
+        ("stone_pickaxe", Grip::Haft),
+        ("flint_knife", Grip::Haft),
+        ("copper_shovel", Grip::Haft),
+        ("flint_spear", Grip::Spear),
+        ("stick", Grip::Haft),
+    ] {
+        let Some(model) = crate::logic::models::item(name).and_then(|item| item.build(|_| Some(0), |_| true).ok()) else {
+            panic!("{name}: no model to hold");
+        };
+        let (along, across) = if grip == Grip::Spear { (SPEAR_CARRIED, Vec3::Y) } else { (HAFT_UP, HEAD_WAY) };
+        let (along, across) = (level * along, level * across);
+        let transform = eye_held_transform(&model, grip, fist, along, across);
+        let corners: Vec<Vec3> = model.quads.iter().flat_map(|q| q.corners.map(|c| transform.transform_point3(Vec3::from(c)))).collect();
+        let slide = along.normalize() * seat_out_of_the_arm(corners.iter().copied(), along, arm);
+        let sunk: Vec<Vec3> = corners.iter().map(|p| *p + slide).filter(|p| inside_the_forearm(arm, *p)).collect();
+        assert!(sunk.is_empty(), "{name}: {} of its {} corners are inside the arm, the first at {}", sunk.len(), corners.len(), sunk[0]);
+        // ...and it is still held: slid along the line through the grip,
+        // which is on the arm's own line, it touches the end of the box --
+        // it comes out of the fist, it does not float off it.
+        let gap = corners
+            .iter()
+            .map(|p| {
+                let q = to_unit.transform_point3(*p + slide);
+                (low - q).max(q - high).max(Vec3::ZERO).length() * crate::logic::player_model::SCALE
+            })
+            .fold(f32::MAX, f32::min);
+        assert!(gap < 1e-4, "{name}: {gap} blocks off the hand -- not held any more");
+        // A spear is gripped behind its middle and its length runs along
+        // the arm, so it goes further; still not by the end of its butt.
+        let most = if grip == Grip::Spear { 0.3 } else { 0.15 };
+        assert!(slide.length() < most, "{name}: slid {} up its haft -- held by the end of the butt", slide.length());
+    }
+}
+
+/// **A change of slot lowers the old thing and raises the new one**
+/// (vanilla's `equippedProgress`), the whole arm with it: the fist goes down
+/// out of the frame with the old thing in it, the new one is in it only from
+/// the bottom, and it comes back up to where it is held -- one way down and
+/// one way up, without a jump. It used to change in the fist between two
+/// frames, an axe becoming a loaf in place.
+#[test]
+fn a_change_of_slot_lowers_the_old_thing_and_raises_the_new() {
+    use primitive_shared::types::{BLOCK_COBBLESTONE, BLOCK_STONE_AXE};
+    let mut body = OwnBody::new();
+    let (mut lows, mut shown) = (Vec::new(), Vec::new());
+    for frame in 0..60 {
+        let held = if frame < 10 { BLOCK_STONE_AXE } else { BLOCK_COBBLESTONE };
+        body.step_hands_holding(FRAME, Some(held), EyeHold::Block);
+        lows.push(body.equip.reach().fist.y);
+        shown.push(body.equip.shows(Some(held)));
+    }
+    assert!(lows[..10].iter().all(|y| y.abs() < 1e-6), "the arm moved before the slot changed");
+    let bottom = lows.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap_or(0);
+    assert!(lows[bottom] < -0.35, "the arm only goes {} down for a change of slot", lows[bottom]);
+    assert!(lows[10..=bottom].windows(2).all(|w| w[1] <= w[0] + 1e-6), "the arm does not go straight down: {:?}", &lows[10..=bottom]);
+    assert!(lows[bottom..].windows(2).all(|w| w[1] >= w[0] - 1e-6), "the arm does not come straight up: {:?}", &lows[bottom..]);
+    assert!(lows.windows(2).all(|w| (w[1] - w[0]).abs() < 0.12), "the arm jumps: {lows:?}");
+    assert!(lows[59].abs() < 1e-6, "the new thing is not held up by a second");
+    assert!(shown[10..bottom].iter().all(|s| *s == Some(BLOCK_STONE_AXE)), "the new thing is in the fist before the old one is down");
+    assert!(shown[bottom..].iter().all(|s| *s == Some(BLOCK_COBBLESTONE)), "the old thing comes back up");
+    // At the bottom the fist is out of the frame.
+    let fov = crate::engine::renderer::HAND_FOV_Y;
+    assert!(on_screen(HELD_DOWN + body_reach_at(lows[bottom]), fov).y < -1.0, "at the bottom of a change of slot the fist is still in the frame");
+}
+
+fn body_reach_at(y: f32) -> Vec3 {
+    EQUIP_DROP.fist * (y / EQUIP_DROP.fist.y)
+}
+
+/// **Every blow moves the arm one way between two keys**: from rest up to
+/// the wind-up, down to the hit, off it to the rebound or through, and
+/// home -- the fist always on its way from the key before to the next, never
+/// past it and back, for an axe, a pick, a spade, a knife, a push and a
+/// punch, into wood, stone and air. A hitch in the middle of a blow is the
+/// thing that reads as "анимации сломаны".
+#[test]
+fn every_blow_moves_the_arm_one_way_between_its_keys() {
+    use crate::logic::hand::Stroke;
+    use primitive_shared::blocks::Work;
+    for (name, swing) in [("chop", CHOP), ("overhead", OVERHEAD), ("scoop", SCOOP), ("slash", SLASH), ("push", PUSH), ("punch", PUNCH)] {
+        for target in [Some(Work::Wood), Some(Work::Stone), None] {
+            let stroke = Stroke { phase: 0.0, impact: 0.4, heft: 0.5, target };
+            let keys = swing.keys(&stroke);
+            for pair in keys.windows(2) {
+                let (from, to) = (pair[0], pair[1]);
+                let way = to.reach.fist - from.reach.fist;
+                let mut last = -1e-3;
+                for i in 0..=40 {
+                    let phase = from.at + (to.at - from.at) * i as f32 / 40.0;
+                    let at = stroke_at(swing, 1.0, &Stroke { phase, ..stroke });
+                    if phase <= 0.0 || phase >= 1.0 {
+                        continue;
+                    }
+                    let along = (at.fist - from.reach.fist).dot(way) / way.length_squared().max(1e-9);
+                    assert!(along >= last - 1e-4 && along <= 1.0 + 1e-4, "{name} into {target:?}: at {phase} the fist is {along} of the way from {} to {}", from.at, to.at);
+                    last = along;
+                }
+            }
+            // The head arrives at the hit fastest: the last stretch before
+            // the arrival covers more than the first stretch after the
+            // wind-up.
+            let at = |phase: f32| stroke_at(swing, 1.0, &Stroke { phase, ..stroke }).fist;
+            let (wound, hit) = (keys[1].at, keys[2].at);
+            let step = (hit - wound) * 0.1;
+            assert!(at(hit - step).distance(at(hit - 1e-4)) > 2.0 * at(wound).distance(at(wound + step)), "{name}: the blow does not gather speed to the hit");
+        }
     }
 }
 

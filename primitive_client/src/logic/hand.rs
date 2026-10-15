@@ -864,10 +864,6 @@ const BOW_SCALE: f32 = 0.6;
 /// fist (`own_body::OwnBody::build_hands_into`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BodyMotion {
-    /// How far through its arc a swung blow is, 0 at rest and 1 at the
-    /// head's arrival (a little past for a heavy head, which is swung
-    /// further -- `HEFT_ARC`). Nought for a thrust.
-    pub blow: f32,
     /// How far a thrust has driven the point: negative while it is drawn
     /// back, 1 at full reach, nought at rest and for anything swung.
     pub thrust: f32,
@@ -1917,7 +1913,6 @@ impl Hand {
                 kick: self.bow_kick(),
             });
         BodyMotion {
-            blow: if weapon { 0.0 } else { self.swing() * self.arc() },
             thrust: if weapon { self.lunge() } else { 0.0 },
             act: self.act.map(|(action, elapsed)| (action, (elapsed / act_seconds(action).max(1e-3)).clamp(0.0, 1.0))),
             bow,

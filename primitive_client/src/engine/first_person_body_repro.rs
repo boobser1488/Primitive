@@ -1375,6 +1375,190 @@ fn the_held_thing_in_motion() {
     }
 }
 
+/// One row of `the_animations_frame_by_frame`: what is held, what is done
+/// with it and when, and which frames are photographed.
+#[derive(Clone, Copy)]
+struct Animation {
+    name: &'static str,
+    held: BlockId,
+    /// Blocks a second the feet go at.
+    speed: f32,
+    /// A blow struck at this frame at what (`Hand::aim`).
+    strike: Option<(usize, Option<primitive_shared::blocks::Work>)>,
+    /// A one-off begun at this frame.
+    act: Option<(usize, primitive_shared::protocol::Action)>,
+    /// The bow drawn from the first frame over two thirds of a second, let
+    /// go at the second.
+    draw: Option<(usize, usize)>,
+    /// The slot changed to this at this frame.
+    swap: Option<(usize, BlockId)>,
+    /// The look swept round at this many radians a second from frame 30 to
+    /// frame 45, as a mouse does, and let go.
+    turn: Option<f32>,
+    /// The first frame photographed, and how many frames apart.
+    from: usize,
+    every: usize,
+    /// From beside the fist (`Mod::close`) rather than from the eye.
+    close: bool,
+    /// How far down the eye looks, degrees.
+    down: f32,
+}
+
+const fn animation(name: &'static str, held: BlockId) -> Animation {
+    Animation { name, held, speed: 0.0, strike: None, act: None, draw: None, swap: None, turn: None, from: 30, every: 3, close: false, down: 10.0 }
+}
+
+/// **"Анимации предметов сломаны и выглядят странно"** and **"предметы в
+/// руках просто болтаются внутри руки"**: every animation of the screen's
+/// fist, twelve frames of each in a row, from the eye ten degrees down at
+/// the owner's field of ninety-five -- an axe chopping a trunk, a pick at
+/// stone, a knife, a spear's thrust, a block set down, a mouthful, a bow
+/// drawn and let go, the slot changed from an axe to a knife, a walk, a run
+/// and a look swept round; an axe and a pick struck twenty-five degrees
+/// down; and the grip close up from beside the fist. `ANIMS=axe,swap` takes
+/// only those rows.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-first-person/anim MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_animations_frame_by_frame -- --ignored --nocapture
+/// ```
+///
+/// One run of the game's own clocks a row (`Hand`, `OwnBody`), photographed
+/// as it goes: `{tag}-anim-{name}-{i}.png`, and `анимации.png` beside them
+/// once `before` and `after` are both there -- each before row over its
+/// after row.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs every animation of the held thing to GPU_REPRO_DIR"]
+fn the_animations_frame_by_frame() {
+    use primitive_shared::blocks::Work as Meets;
+    use primitive_shared::protocol::Action;
+    use primitive_shared::types::{BLOCK_COOKED_MEAT, BLOCK_FLINT_KNIFE, BLOCK_FLINT_SPEAR};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let layers = textures.face_layers();
+    let walking = crate::logic::physics::DEFAULT_MOVE_SPEED;
+    let running = walking * crate::logic::physics::SPRINT_MULTIPLIER;
+    let bow = primitive_shared::arms::BLOCK_BOW;
+    // Twelve frames across a blow, from the frame it is struck.
+    let across = |held: BlockId| ((crate::logic::hand::blow_seconds(Some(held)) * FPS / 10.0).round() as usize).max(1);
+    let act_every = |seconds: f32| ((seconds * FPS / 10.0).round() as usize).max(1);
+    let animations = [
+        Animation { strike: Some((30, Some(Meets::Wood))), every: across(BLOCK_STONE_AXE), ..animation("axe", BLOCK_STONE_AXE) },
+        Animation { strike: Some((30, Some(Meets::Stone))), every: across(BLOCK_STONE_PICKAXE), ..animation("pick", BLOCK_STONE_PICKAXE) },
+        Animation { strike: Some((30, None)), every: across(BLOCK_FLINT_KNIFE), ..animation("knife", BLOCK_FLINT_KNIFE) },
+        Animation { strike: Some((30, None)), every: across(BLOCK_FLINT_SPEAR), ..animation("spear", BLOCK_FLINT_SPEAR) },
+        Animation { act: Some((30, Action::Place)), every: act_every(crate::logic::player_model::PLACE_SECONDS), ..animation("place", BLOCK_COBBLESTONE) },
+        Animation { act: Some((30, Action::Eat)), every: act_every(crate::logic::player_model::EAT_SECONDS), ..animation("eat", BLOCK_COOKED_MEAT) },
+        Animation { draw: Some((30, 84)), every: 6, ..animation("bow", bow) },
+        Animation { swap: Some((33, BLOCK_FLINT_KNIFE)), ..animation("swap", BLOCK_STONE_AXE) },
+        Animation { speed: walking, every: 4, ..animation("walk", BLOCK_STONE_AXE) },
+        Animation { speed: running, every: 3, ..animation("run", BLOCK_STONE_AXE) },
+        Animation { turn: Some(4.0), ..animation("turn", BLOCK_STONE_AXE) },
+        // Twenty-five degrees down, part of the way to the figure's fist
+        // (`OwnBody::handed_over`), where a blow at the feet is struck.
+        Animation { strike: Some((40, Some(Meets::Wood))), from: 40, every: across(BLOCK_STONE_AXE), down: 25.0, ..animation("axe-down", BLOCK_STONE_AXE) },
+        Animation { strike: Some((40, Some(Meets::Stone))), from: 40, every: across(BLOCK_STONE_PICKAXE), down: 25.0, ..animation("pick-down", BLOCK_STONE_PICKAXE) },
+        Animation { close: true, ..animation("grip-axe", BLOCK_STONE_AXE) },
+        Animation { close: true, ..animation("grip-pick", BLOCK_STONE_PICKAXE) },
+        Animation { close: true, ..animation("grip-knife", BLOCK_FLINT_KNIFE) },
+        Animation { close: true, ..animation("grip-spear", BLOCK_FLINT_SPEAR) },
+        Animation { close: true, strike: Some((30, Some(Meets::Wood))), from: 30 + 4 * across(BLOCK_STONE_AXE), ..animation("grip-axe-chop", BLOCK_STONE_AXE) },
+    ];
+    let only = std::env::var("ANIMS").ok();
+    let fov = 95.0;
+    rig.fov.set(fov);
+    let dt = 1.0 / FPS;
+    let mut rows = Vec::new();
+    let mut grips = Vec::new();
+    for a in animations.iter().filter(|a| only.as_ref().is_none_or(|only| only.split(',').any(|name| name == a.name))) {
+        let pitch = -a.down.to_radians();
+        let shots: Vec<usize> = if a.close { vec![a.from] } else { (0..12).map(|i| a.from + i * a.every).collect() };
+        let last = *shots.last().expect("a frame");
+        let mut body = OwnBody::new();
+        let mut hand = crate::logic::hand::Hand::new();
+        hand.nock(Some(primitive_shared::arms::BLOCK_FLINT_ARROW));
+        let mut row = Vec::new();
+        for frame in 0..=last {
+            let held = match a.swap {
+                Some((at, to)) if frame >= at => to,
+                _ => a.held,
+            };
+            let own = me(Posture::Standing, dressed(held), STAND, 0.0, false);
+            let t = frame as f32 / FPS;
+            let feet = STAND + Vec3::X * (t * a.speed);
+            let look_yaw = a.turn.map_or(0.0, |rate| rate * (t.clamp(0.5, 0.75) - 0.5));
+            let eye = step_for_the_mod(&mut body, feet, Resting::Standing.eye(feet.as_dvec3()).as_vec3(), look_yaw, pitch, &own, false, None, fov);
+            if let Some((at, target)) = a.strike {
+                if frame == at {
+                    hand.aim(target);
+                    hand.strike(Some(held));
+                }
+            }
+            hand.update(dt, false, a.speed, true, Some(held));
+            if let Some((at, action)) = a.act {
+                if frame == at {
+                    hand.gesture(action);
+                }
+            }
+            if let Some((from, loose)) = a.draw {
+                if frame == loose {
+                    hand.loose();
+                }
+                let draw = (frame >= from && frame < loose).then(|| ((frame - from) as f32 / 40.0).min(1.0));
+                hand.set_arms(draw, None, dt);
+            }
+            body.step_hands(dt, Some(held), Some(&textures));
+            let mut scratch = Geometry::default();
+            body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut scratch.entity.0, &mut scratch.entity.1, &mut scratch.item.0, &mut scratch.item.1);
+            if !shots.contains(&frame) {
+                continue;
+            }
+            let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+            let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+            let mut g = Geometry::default();
+            draw_for_the_mod(&body, &hand, &world, &textures, eye, to_world, fov, held, &mut g);
+            let camera = if a.close {
+                // Beside the fist, from its right and a little behind: the
+                // haft into the fist and out of it, against the arm.
+                let right = Vec3::new(-look_yaw.sin(), 0.0, look_yaw.cos());
+                let fist = to_world.transform_point3(Vec3::new(0.28, -0.32, -0.62)) + ORIGIN;
+                (fist + right * 0.75 + Vec3::Y * 0.12 - look * 0.15, fist)
+            } else {
+                (eye, eye + look)
+            };
+            let models = models(device, &g);
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, camera, 0.5);
+            let picture = rig.read();
+            let name = format!("anim-{}-{:02}", a.name, row.len());
+            let path = format!("{out}/{tag}-{name}.png");
+            picture.save(&path).expect("write png");
+            println!("{path}");
+            row.push(name);
+        }
+        if a.close {
+            grips.extend(row);
+        } else {
+            rows.push(row);
+        }
+    }
+    if !grips.is_empty() {
+        rows.push(grips);
+    }
+    if let Some(sheet) = compose_before_after(&out, &rows, Some((300, 40, 660, 500))) {
+        let path = format!("{out}/анимации.png");
+        sheet.save(&path).expect("write the sheet");
+        println!("{path}");
+    }
+}
+
 /// **A before-and-after sheet** of pictures `{before,after}-{name}.png` in
 /// `dir`, or nothing unless both sets are there: with `rows` side by side when they are short, each before row over
 /// its after row when they are long; each picture cut to `crop` (x, y, width,

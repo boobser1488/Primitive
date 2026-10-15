@@ -927,7 +927,18 @@ pub(crate) fn neck_front(pose: &Pose, rig: &Rig, feet: Vec3) -> Vec3 {
 ///
 /// `append_straight_arms` draws the arms of a figure posed by this, and
 /// nothing else of it.
+#[cfg(test)]
 pub(crate) fn first_person_arm_figure(pose: &Pose, rig: &Rig, feet: Vec3, fists: [Option<Vec3>; 2]) -> Figure {
+    first_person_arm_figure_rolled(pose, rig, feet, fists, [0.0; 2])
+}
+
+/// `first_person_arm_figure`, each reaching arm then **rolled about its own
+/// length** by `rolls` (radians, right then left) from knuckles-up: the
+/// forearm turning over, which is how an arm with no wrist drawn turns an
+/// axe's edge onto the wood (`keyframes::Reach::roll`). A roll is a turn of
+/// the whole box about its own line, so what is in the fist turns with it
+/// and the arm stays where it was.
+pub(crate) fn first_person_arm_figure_rolled(pose: &Pose, rig: &Rig, feet: Vec3, fists: [Option<Vec3>; 2], rolls: [f32; 2]) -> Figure {
     let mut figure = Figure::new(pose, rig, feet);
     let torso = figure.bones[TORSO];
     let to_model = (figure.root * torso).inverse();
@@ -947,7 +958,8 @@ pub(crate) fn first_person_arm_figure(pose: &Pose, rig: &Rig, feet: Vec3, fists:
             // across the frame at forty-five degrees.
             Some(fist) => {
                 let along = (fist_local(side) - pivot).normalize();
-                arm_turn(along, (to_model.transform_point3(fist) - pivot).try_normalize().unwrap_or(along))
+                let aim = (to_model.transform_point3(fist) - pivot).try_normalize().unwrap_or(along);
+                Quat::from_axis_angle(aim, -rolls[side.index()]) * arm_turn(along, aim)
             }
             None => Quat::from_rotation_x(ARM_HANG),
         };
@@ -1049,6 +1061,21 @@ pub(crate) fn append_straight_arms(figure: &Figure, pose: &Pose, shown: [bool; 2
             );
         }
     }
+}
+
+/// **The box `append_straight_arms` draws for one arm**, as the transform
+/// from the caller's space into the arm's own model units and the box's two
+/// corners there: what a held thing is kept out of
+/// (`own_body::seat_out_of_the_arm`).
+pub(crate) fn eye_arm_box(figure: &Figure, pose: &Pose, side: Side) -> (Mat4, Vec3, Vec3) {
+    let (upper, fore) = if side == Side::Right { (ARM_RIGHT, FOREARM_RIGHT) } else { (ARM_LEFT, FOREARM_LEFT) };
+    let section = &PARTS[upper];
+    let half = |axis: usize| section.size[axis] * 0.5 * EYE_ARM_THIN;
+    let cut: Vec<(f32, f32)> = [upper, fore].iter().flat_map(|&part| bands(part, &pose.outfit).into_iter().map(|(low, high, _)| (low, high))).collect();
+    let top = cut.iter().map(|b| b.1).fold(f32::MIN, f32::max) + EYE_ARM_PAST_SHOULDER / SCALE;
+    let end = cut.iter().map(|b| b.0).fold(f32::MAX, f32::min);
+    let to_unit = (figure.root * figure.bones[upper]).inverse();
+    (to_unit, Vec3::new(section.at[0] - half(0), end, section.at[2] - half(2)), Vec3::new(section.at[0] + half(0), top, section.at[2] + half(2)))
 }
 
 /// Where the first-person arms' figure's shoulders are, right then left,
