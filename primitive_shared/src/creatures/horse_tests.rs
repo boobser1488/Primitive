@@ -36,7 +36,8 @@ fn on(gait: Gait) -> Reins {
 fn a_galloping_horse_outruns_a_sprinting_player_and_a_bear_and_a_walk_does_not() {
     let ground = Ground::flat();
     let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
-    ride(&ground, &mut body, on(Gait::Gallop), 3.0);
+    // Four seconds: a gallop is built a gait at a time (`gait_acceleration`).
+    ride(&ground, &mut body, on(Gait::Gallop), 4.0);
     assert!(body.speed() > crate::animals::NOMINAL_SPRINT_SPEED * 1.5, "a gallop is {}", body.speed());
     assert!(body.speed() > crate::animals::Species::Bear.run_speed());
     let mut walking = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
@@ -212,8 +213,8 @@ fn a_standing_horse_turns_slower_than_a_walking_one_and_a_galloping_one_slower_s
     assert!(turn_rate(GALLOP) < turn_rate(WALK) * 0.6);
     assert!(turn_rate(TROT) < turn_rate(WALK) && turn_rate(TROT) > turn_rate(GALLOP));
     assert_eq!(turn_rate(f32::NAN), TURN_STANDING);
-    // ...and a standing horse asked to turn half way round takes the
-    // best part of three seconds about it, not one.
+    // ...and a standing horse asked to turn half way round takes three
+    // seconds about it, not one.
     let ground = Ground::flat();
     let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
     ride(&ground, &mut body, Reins { turn: 1.0, ..Reins::SLACK }, 1.0);
@@ -232,9 +233,10 @@ fn a_turn_comes_on_and_goes_off_over_a_moment_rather_than_at_once() {
     let before = body.yaw;
     step(&mut body, Reins { turn: 1.0, ..on(Gait::Walk) }, Fettle::FRESH, &block, 0.05);
     let first = (body.yaw - before).abs();
-    assert!(first < TURN_WALKING * 0.05 * 0.5, "the first frame of a turn was {first} of a whole {}", TURN_WALKING * 0.05);
+    let walking = turn_rate(WALK);
+    assert!(first < walking * 0.05 * 0.5, "the first frame of a turn was {first} of a whole {}", walking * 0.05);
     ride(&ground, &mut body, Reins { turn: 1.0, ..on(Gait::Walk) }, 1.0);
-    assert!((body.turning - TURN_WALKING).abs() < 0.05, "held, the turn never came on: {}", body.turning);
+    assert!((body.turning - walking).abs() < 0.05, "held, the turn never came on: {}", body.turning);
     // Let go: it straightens over a few frames, a little past where the
     // rein was dropped, and then goes straight.
     let dropped = body.yaw;
@@ -357,4 +359,105 @@ fn a_rise_laid_in_quarters_costs_its_pace_by_the_quarter_and_not_by_the_step() {
     assert_eq!(kept.len(), 4, "four lips are not four climbs: {kept:?}");
     let quarter = CLIMB_KEEPS.powf(0.25);
     assert!(kept.iter().all(|&k| k > quarter - 0.02), "a quarter's lip cost more than a quarter of a step: {kept:?}");
+}
+
+/// **"Её управление слишком казуальное."** A horse goes up a gait at a time
+/// (`gait_acceleration`): asked for a gallop from a stand it is walking
+/// within the first second, trotting by the second, and at full stretch
+/// only after three and a half -- and never at a gallop the moment the key
+/// goes down.
+#[test]
+fn a_horse_asked_for_a_gallop_goes_up_through_its_gaits_and_is_never_there_at_once() {
+    let ground = Ground::flat();
+    let block = |x, y, z| ground.at(x, y, z);
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    let at = |seconds: f32, body: &mut Mount| {
+        let mut speed = Vec::new();
+        for _ in 0..(seconds / 0.05).round() as usize {
+            step(body, on(Gait::Gallop), Fettle::FRESH, &block, 0.05);
+            speed.push(body.speed());
+        }
+        speed
+    };
+    let first = at(0.05, &mut body)[0];
+    assert!(first > 0.0, "the horse did not answer the first frame of the push");
+    let half = *at(0.7, &mut body).last().unwrap();
+    assert!((WALK - 0.3..=WALK + 0.5).contains(&half), "three quarters of a second in it goes at {half}, not a walk");
+    let second = *at(1.0, &mut body).last().unwrap();
+    assert!((TROT - 0.4..=TROT + 1.5).contains(&second), "a second later it goes at {second}, not a trot");
+    let full = at(4.0, &mut body);
+    let reached = full.iter().position(|&v| v > GALLOP - 0.1).map(|i| 1.75 + (i + 1) as f32 * 0.05);
+    let reached = reached.expect("it never got to a full gallop");
+    assert!((3.4..=4.4).contains(&reached), "full stretch at {reached} s, where three and three quarters was meant");
+}
+
+/// Let go, a galloping horse drops through its gaits over about fifteen
+/// blocks; pulled up with the back key it stops in half the ground -- and
+/// is not then backing off the far side of nought: back backs it only from
+/// a stand, slowly.
+#[test]
+fn let_go_a_gallop_runs_out_over_fifteen_blocks_pulled_up_over_half_and_only_a_stand_is_backed() {
+    let ground = Ground::flat();
+    let block = |x, y, z| ground.at(x, y, z);
+    let stopping = |reins: Reins| {
+        let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+        ride(&ground, &mut body, on(Gait::Gallop), 5.0);
+        assert!(body.speed() > GALLOP - 0.2, "never at a gallop: {}", body.speed());
+        let from = body.x;
+        let mut frames = 0;
+        while body.vx > 0.0 && frames < 200 {
+            step(&mut body, reins, Fettle::FRESH, &block, 0.05);
+            frames += 1;
+        }
+        (body.x - from, frames as f32 * 0.05, body)
+    };
+    let (coasted, coast_seconds, _) = stopping(Reins::SLACK);
+    let back = Reins { forward: -1.0, ..Reins::SLACK };
+    let (pulled, pull_seconds, mut stood) = stopping(back);
+    assert!((12.0..=18.0).contains(&coasted), "let go, a gallop ran out over {coasted:.1} blocks in {coast_seconds:.2} s");
+    assert!((5.0..=9.0).contains(&pulled), "pulled up, a gallop ran out over {pulled:.1} blocks in {pull_seconds:.2} s");
+    assert!(pulled < coasted * 0.6);
+    // Stood, the same key backs it -- at a creep that comes on over a
+    // moment.
+    let x = stood.x;
+    step(&mut stood, back, Fettle::FRESH, &block, 0.05);
+    assert!(stood.vx < 0.0 && stood.vx > -0.2, "backing came on at {} in a frame", stood.vx);
+    for _ in 0..40 {
+        step(&mut stood, back, Fettle::FRESH, &block, 0.05);
+    }
+    assert!((stood.vx + BACKING).abs() < 0.05, "backing at {}", stood.vx);
+    assert!(stood.x < x - 1.0, "two seconds of backing went {:.2}", x - stood.x);
+}
+
+/// **The faster, the wider** (`turn_radius`): held hard round, a galloping
+/// horse draws a circle no tighter than twelve blocks across its middle's
+/// path, a trotting one four, and a walking one turns inside two.
+#[test]
+fn a_galloping_horse_held_hard_round_draws_a_circle_twelve_blocks_out_and_a_walking_one_turns_inside_two() {
+    let ground = Ground::flat();
+    let block = |x, y, z| ground.at(x, y, z);
+    let circle = |gait: Gait| {
+        let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+        ride(&ground, &mut body, on(gait), 6.0);
+        // Back to the middle of the loaded ground, at speed.
+        body.x = 0.5;
+        body.z = -30.0;
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        let mut turned = 0.0;
+        while turned < std::f32::consts::TAU * 1.5 {
+            let yaw = body.yaw;
+            step(&mut body, Reins { turn: 1.0, ..on(gait) }, Fettle::FRESH, &block, 0.05);
+            turned += (body.yaw - yaw).rem_euclid(std::f32::consts::TAU);
+            if turned > std::f32::consts::PI {
+                lo = [lo[0].min(body.x), lo[1].min(body.z)];
+                hi = [hi[0].max(body.x), hi[1].max(body.z)];
+            }
+        }
+        (((hi[0] - lo[0]) + (hi[1] - lo[1])) * 0.25) as f32
+    };
+    let (walk, trot, gallop) = (circle(Gait::Walk), circle(Gait::Trot), circle(Gait::Gallop));
+    println!("held hard round: a walk {walk:.2}, a trot {trot:.2}, a gallop {gallop:.2} blocks from the middle");
+    assert!(walk < 2.0, "a walking horse turns on a circle {walk:.2} out");
+    assert!((RADIUS_TROT - 0.5..=RADIUS_TROT + 1.0).contains(&trot), "a trotting horse turns on a circle {trot:.2} out");
+    assert!(gallop > RADIUS_GALLOP - 0.5, "a galloping horse turned on a circle {gallop:.2} out");
 }

@@ -1127,8 +1127,9 @@ impl Species {
             // ears, a block and nine tenths off the ground; along is the muzzle
             // held out in front, which is further from the middle than the
             // tail is because the middle is where the saddle is, behind the
-            // withers (`model_notes`, the horse).
-            Species::Horse => (0.3125, 1.075, 1.6875),
+            // withers (`model_notes`, the horse). Longer by two sixteenths
+            // since the head was rebuilt hung lower on a longer neck.
+            Species::Horse => (0.3125, 1.075, 1.8125),
             // Measured off `animals/monkey.bbmodel`: across is the elbows,
             // up is the crown of the head, and **along is the tail**, which
             // is half again the body and reaches further behind the middle

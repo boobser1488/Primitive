@@ -177,128 +177,142 @@
 //!
 //! ## animals/horse.bbmodel
 //!
-//! The horse: a bay, the animal a person rides.
+//! The horse: a dark bay with a blaze, the animal a person rides.
+//!
+//! **Rebuilt in October 2026** ("модель лошади переделай, её седло и прочее
+//! выглядит странно"), from `tools/horse_model.py`'s numbers -- which is
+//! where to change it from, since it writes this file, the stallion and the
+//! tack together and keeps the three agreeing. What was wrong with the old
+//! one was its outline: a barrel on four posts, a short neck, a head that
+//! was one box with a lump on it. What a horse is at thirty blocks is the
+//! neck rising out of the withers, the head hung off it nose-down, and legs
+//! that bend at a knee in front and a hock behind.
 //!
 //! **Proportions from equine conformation**: the body as long as the horse
-//! is high at the withers, the depth of the barrel equal to the leg from the
-//! elbow to the ground (thirteen and ten sixteenths here, so as much daylight
-//! under it as body over it), a cannon short against the forearm, and the
-//! head carried with the poll a little over the withers. The saddle sits on
-//! the barrel's top (`animal_model::saddle_top`), which is why the barrel
-//! runs further behind the centre than in front of it.
+//! is high at the withers, the depth of the barrel a little under the leg
+//! from the elbow to the ground, a cannon short against the forearm, the
+//! poll level with the withers' top and the muzzle below the elbow's
+//! height. The saddle sits on the barrel's top (`animal_model::saddle_top`)
+//! and the barrel's top is where it always was, so a rider sits where they
+//! sat.
 //!
 //! **Its head group nods about the root of the neck**, not each box about
 //! its own top: the neck, its arch, the head and the muzzle turning each about
 //! their own tops would come apart the moment the head went down to graze.
-//! The whole head is carried four texels lower than it was first drawn, so
-//! the ears stay inside the three tenths of a block the collider allows over
-//! the shoulder (`a_model_is_the_size_of_the_animal_the_server_is_simulating`).
+//! The whole head is carried a texel lower than it was first drawn, so the
+//! ears' tips are the top of the hit box (`Species::half_extents`).
 //!
 //! - **body**: Eight across: a rider's shins hang either side of it
 //!   (`a_rider_s_feet_hang_either_side_of_a_horse_and_not_through_it`), so
 //!   the shoulders and the hips stand a texel out of it in front of and
 //!   behind where the legs hang.
 //!
-//! - **neck**: The base of the neck, deep, running into the chest.
+//! - **chest**: The breast between the forelegs, under the neck's root and
+//!   meeting it face to face: run up beside the neck it shared the neck's
+//!   sides, two pictures in one plane.
+//!
+//! - **belly**: Starts behind the forelegs' tops, whose sides it would
+//!   otherwise lie in.
+//!
+//! - **neck**: The root of the neck, deep, out of the chest and the withers.
 //!
 //! - **neck middle**: The arch, stepped up and forward, narrower than the
-//!   base; the throat under the upper neck gives it its depth.
+//!   root; the throat under the upper neck gives it its depth.
 //!
 //! - **mane**: The crest along the top of the neck in three boxes, and two
-//!   falls of hair down its right side -- a mane lies to one side.
+//!   falls of hair down its right side close under the crest -- a mane lies
+//!   to one side, and hung half way down the neck it read as a black patch.
 //!
-//! - **head**: The poll and the cheek, the eye in its side; the face in
-//!   front of it lower, the muzzle lower again, the lip under that: a head
-//!   carried nose-down in a staircase of boxes, none of them turned.
+//! - **head**: The poll and the forehead, the eye in its side; the round of
+//!   the cheek under it (`jaw`); the long face in front, lower; the muzzle
+//!   lower again and the lip under that: a head carried nose-down in a
+//!   staircase of boxes, none of them turned.
 //!
-//! - **forelock**: The hair over the forehead, between the ears.
+//! - **forelock**: The hair over the forehead between the ears, a texel in
+//!   front of the browband that lies on the forehead under it.
 //!
-//! - **fore knee left**: The black points of a bay begin at the knee: knee,
-//!   cannon and the hoof under it, which is a box a texel deeper than the
-//!   cannon -- the hoof's toe.
+//! - **ear left**: Two texels tall, the inside of the ear on its front:
+//!   three stood over the hit box.
 //!
-//! - **hock left**: A texel behind the cannon, the point of it.
+//! - **fore knee left**: The knee; under it the black points of a bay --
+//!   cannon, fetlock a texel deeper behind, and the hoof a texel deeper in
+//!   front, its toe.
+//!
+//! - **hind leg left**: The gaskin, a texel short of the barrel's back so its
+//!   back is not in the barrel's; the hock under it stands a texel behind
+//!   the cannon, the point of it.
 //!
 //! - **tail**: The dock, and strands of three lengths falling from it.
 //!
 //! ## animals/horse_stallion.bbmodel
 //!
 //! The wild herd's stallion: the mare, box for box, heavier where a stallion
-//! is heavier -- a crest of neck a texel wider each side and a mane half again
-//! as thick and standing higher. At forty blocks what a player picks out is
-//! the outline, so the difference is a shape and not a darker picture.
+//! is heavier -- the root of the neck and the chest a texel wider each side,
+//! the crest a texel higher and the forelock longer. At forty blocks what a
+//! player picks out is the outline, so the difference is a shape and not a
+//! darker picture. Written with the mare by the same script, and
+//! `a_stallion_is_the_mare_with_a_heavier_neck_and_mane` holds the rest of
+//! it to hers.
 //!
-//! It was the mare's model grown in code until October 2026 and was written
-//! out from that arithmetic, so it is drawn exactly as it was. A twin file is
-//! what that was rejected for -- the mare's legs moved and the stallion's
-//! not -- and `a_stallion_is_the_mare_with_a_heavier_neck_and_mane` is what
-//! stands in for the arithmetic now.
+//! - **neck**: A texel wider each side: as wide as the barrel, and stopping
+//!   where the barrel begins, so its sides meet the flanks' at an edge and
+//!   not in a plane.
 //!
-//! - **neck**: A texel wider each side, which puts it a texel outside the
-//!   head's sides rather than in their plane, and as wide as the barrel; so
-//!   it stops a texel short of where the barrel begins, or its sides would
-//!   lie in the flanks' planes.
+//! - **neck middle**: The mare's width, a texel higher: grown out sideways
+//!   it buried the mane's fall and met the reins in their plane.
 //!
-//! - **mane**: Two texels wider and a texel taller, grown upward only: its
-//!   foot stays in the crest.
-//!
-//! - **mane fall**: The falls hang a texel further out, the same size.
-//!   Grown like the crest they stood inside the heavier neck with its planes,
-//!   and a wild stallion's neck flickered where the mane hangs.
-//!
-//! - **chest**: Inside the stallion's neck whole: a texel shorter, so its
-//!   back is not in the shortened neck's.
+//! - **mane fall**: The fall at the root of the neck hangs a texel further
+//!   out, on the wider neck.
 //!
 //! ## animals/horse_tack.bbmodel
 //!
 //! Everything a horse wears, in its own frame: the saddle on the barrel's top
 //! with its centre over the middle of the horse, because the middle is where
-//! the server puts the rider (`horse::RIDER_LIFT`). Laid in code on the
-//! horse's own boxes until October 2026 and written out from that, so a
-//! horse reshaped in Blockbench no longer carries its saddle along by itself
-//! (`the_tack_lies_on_the_horse_it_was_laid_on`).
+//! the server puts the rider (`horse::RIDER_LIFT`). Written with the horse
+//! by `tools/horse_model.py`, and `the_tack_lies_on_the_horse_it_was_laid_on`
+//! says when a horse reshaped in Blockbench has left its saddle behind.
 //!
 //! **Every strap a whole number of texels, a texel proud of what it lies
-//! on.** It was laid in fifths and quarters of a sixteenth, which kept faces
-//! out of each other's planes and drew a sliver of a texel along every edge.
-//! On the grid a strap either stands a texel off what it covers or meets it
-//! face to face, the two faces pointing opposite ways.
+//! on**, or meeting it face to face, the two faces pointing opposite ways.
 //!
 //! - **pad**: The pale fleece under the saddle, showing at the edges: without
 //!   it a leather saddle on a bay horse is brown on brown. It stops at the
 //!   croup's front, which stands a texel over the back -- laid against the
-//!   body alone its top lay in the croup's, two pictures on one plane, the
-//!   flicker a rider saw on the saddle's back edge.
+//!   body alone its top lay in the croup's, two pictures on one plane.
 //!
-//! - **seat**: With a pommel before it and a higher cantle behind: the three
-//!   boxes that make a saddle rather than a blanket.
+//! - **seat**: Dipped between a low pommel in front and the cantle behind,
+//!   which rises in two steps (`cantle rise`): the curve of a saddle in
+//!   boxes, where the old one stood a post at each end.
 //!
-//! - **girth**: Round the barrel behind the forelegs, and under the belly's
-//!   box, not in its underside.
+//! - **flap**: The saddle's skirt down each side, over the girth's buckle,
+//!   the stirrup leather hung outside it.
 //!
-//! - **stirrup**: Two pairs. In `saddle unridden` the irons hang against the
-//!   horse's side: an empty saddle with its irons down is a horse waiting for
-//!   somebody. In `saddle ridden` each is under a boot, where the rider's own
-//!   model says the sole is (`player_model::rider_foot`), to the nearest
-//!   texel.
+//! - **girth**: A strap a texel wide under the belly and up each side to its
+//!   buckle under the flap. It was a slab ten texels by ten round the barrel.
+//!
+//! - **stirrup**: Two pairs, each an iron frame -- a tread and two bars --
+//!   on its leather. In `saddle unridden` the irons hang against the
+//!   horse's side: an empty saddle with its irons down is a horse waiting
+//!   for somebody. In `saddle ridden` each is under a boot, where the
+//!   rider's own model says the sole is (`player_model::rider_foot`), to the
+//!   nearest texel -- and its leather goes down to it, where the old one
+//!   hung beside the empty iron's place with the rider's foot two texels
+//!   away.
 //!
 //! - **bag**: Behind the saddle, over the loins, where a pack animal carries
 //!   its load and a rider's legs are not; hung against the hip and not
-//!   through it -- inside the hip it shared its front, top and underside with
-//!   the hip's, and the hip and the leather fought over all three.
+//!   through it.
 //!
 //! - **bag strap**: Over the croup, a texel proud of it rather than inside it.
 //!
-//! - **noseband**: A band round the nose, a strap up each cheek and one over
-//!   the poll behind the ears: what reads as "somebody's horse" across a
-//!   field, the halter's whole job. None of them in a plane of the head's own
-//!   boxes, which they were: each is a texel either side of a joint of the
-//!   head, so the faces it shares a place with point the other way.
+//! - **noseband**: A band round the nose, a cheekpiece up each side and the
+//!   headpiece over the poll behind the ears, the browband across the
+//!   forehead: what reads as "somebody's horse" across a field, the halter's
+//!   whole job.
 //!
-//! - **rein**: From the bit rings back along the neck to where a rider's
-//!   hands are. Two texels over the cheek strap and stopped at the chest: a
-//!   rein at the cheek strap's height was the cheek strap for two texels of
-//!   its length, and ran a texel into the barrel and along the mane's fall.
+//! - **rein**: From the bit rings at the corners of the mouth back along the
+//!   neck and up to the rider's hands over the withers, a stair of short
+//!   straps a texel outside the head and the neck.
 //!
 //! ## skeletons/deer.bbmodel
 //!
