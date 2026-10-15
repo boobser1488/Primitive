@@ -299,6 +299,12 @@ impl World {
         Self::from_generator(gen, spawn_column, max_cached_chunks)
     }
 
+    /// Grows this world's grass as thick as `density` (`WorldGen::grow_meadow`).
+    /// Before any chunk is generated: the cache would hold the old grass.
+    pub fn grow_meadow(&mut self, density: primitive_shared::meadow::Density) {
+        self.gen.set_meadow(density);
+    }
+
     fn from_generator(gen: WorldGen, spawn_column: (i32, i32), max_cached_chunks: usize) -> Self {
         let mut shards = Vec::with_capacity(SHARD_COUNT);
         for _ in 0..SHARD_COUNT {

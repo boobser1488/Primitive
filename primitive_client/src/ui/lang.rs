@@ -2448,7 +2448,7 @@ pub const STRINGS: &[Line] = &[
     // `meadow::Density::clumps`'s business.
     Line { msg: Msg::GrassDensity, en: "GRASS DENSITY", simple: "HOW THICK THE GRASS IS", ru: "ГУСТОТА ТРАВЫ", pl: "GĘSTOŚĆ TRAWY" },
     Line { msg: Msg::GrassReach, en: "GRASS DISTANCE", simple: "HOW FAR GRASS SHOWS", ru: "ДАЛЬНОСТЬ ТРАВЫ", pl: "ZASIĘG TRAWY" },
-    Line { msg: Msg::GrassDensityHelp, en: "how thick the meadow grows; fixed with the world, how far it is drawn is in graphics", simple: "how much grass grows here; you cannot change it later", ru: "какой густоты луга в этом мире; задаётся раз, дальность травы -- в графике", pl: "jak gęsto rośnie łąka; ustalane raz, zasięg trawy jest w grafice" },
+    Line { msg: Msg::GrassDensityHelp, en: "how much grass the world grows, tufts too; fixed with the world, how far it is drawn is in graphics", simple: "how much grass grows here, tufts too; you cannot change it later", ru: "сколько травы растёт в мире, пучки тоже; задаётся раз, дальность травы -- в графике", pl: "ile trawy rośnie w świecie, kępy też; ustalane raz, zasięg trawy jest w grafice" },
     Line { msg: Msg::GrassSparse,  en: "SPARSE", simple: "THIN",      ru: "РЕДКАЯ",  pl: "RZADKA" },
     Line { msg: Msg::GrassThick,   en: "THICK",  simple: "THICK",     ru: "ГУСТАЯ",  pl: "GĘSTA" },
     Line { msg: Msg::GrassLush,    en: "LUSH",   simple: "VERY THICK", ru: "ПЫШНАЯ", pl: "BUJNA" },

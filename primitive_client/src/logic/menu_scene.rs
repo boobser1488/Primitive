@@ -20,13 +20,13 @@
 //! * **A real patch of a real world**, which is what this is. The
 //!   client already has the generator (`primitive_shared::worldgen`),
 //!   the lighting and the mesher; a menu scene is those three run over
-//!   twenty-five chunks on one background thread. What appears behind
+//!   the disc of chunks the player's render distance streams. What appears behind
 //!   the menu is somewhere a player could actually stand, because it
 //!   was made the same way the world they are about to enter is.
 //!
 //! The cost of the third answer is the only real argument against it,
-//! and it is bounded on purpose: one thread, one patch, one time. See
-//! `PATCH_RADIUS` and `MenuScene::poll`. With `menu_background` off,
+//! and it is bounded on purpose: the world's own reach and detail bands,
+//! one patch, one time. See `Reach` and `MenuScene::poll`. With `menu_background` off,
 //! none of this runs at all -- which is the setting's whole job.
 //!
 //! ## The camera stands still
@@ -74,24 +74,77 @@ use crate::engine::mesh::{build_mesh, MeshBuffers, Neighbourhood};
 use crate::engine::texture::FaceLayers;
 use crate::logic::chunk_manager::ChunkManager;
 
-/// How far the patch reaches from the camera's own chunk, in chunks.
+/// How far the patch reaches, and how its far chunks are drawn: **the
+/// player's own render distance and detail lines**, read off the settings.
 ///
-/// Two, so twenty-five chunks -- an eighty-block square with the eye in
-/// the middle, which is forty blocks of view in the direction the sweep
-/// covers. That is where the two costs cross: one chunk less and the
-/// fog has to start close enough to eat the middle distance, one more
-/// and the patch grows by eleven chunks (a ring is `8r+... `, not a
-/// constant) for terrain the sweep barely turns far enough to see.
-pub const PATCH_RADIUS: i32 = 2;
+/// ## It was two chunks, whatever the settings said
+///
+/// "рендеры на заднем фоне не принимают параметр прорисовки дальше 2-3
+/// примерно". The patch was a constant, `PATCH_RADIUS = 2` -- an
+/// eighty-block square with the fog closing at its edge -- chosen when the
+/// backdrop was one thread meshing at full detail, where a ring more was
+/// eleven chunks of work for terrain the sweep barely turned to. So a player
+/// on twenty-four chunks stood in the menu looking at a fog bank forty
+/// blocks off, turned the RENDER DISTANCE row, and nothing behind the menu
+/// moved: the one place the game shows itself before it is played ignored
+/// the setting that most decides what it looks like.
+///
+/// Three ways to make it listen, and the two not taken:
+///
+/// * **The radius from the settings, the rest as it was** -- one thread,
+///   full detail. Twenty-four chunks is some eighteen hundred chunks; one
+///   thread generating them is the better part of a minute in a release
+///   build, and full detail at that range is the triangle count the coarse
+///   bands (`engine::lod`) exist to avoid in the game.
+/// * **A painted horizon past a small patch.** Cheap, and a lie in exactly
+///   the way the module note turns down: what stands past the fog would be
+///   nowhere a player could go.
+/// * **The streamed world's own rules (chosen).** The disc the world streams
+///   (`ChunkManager::inside`), generated on every core but one, nearest
+///   first; each chunk meshed the moment its neighbours are in, at the
+///   detail the game would mesh it at that distance. The scene grows outward
+///   from the eye as the world does on a join, and costs what that costs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reach {
+    /// The render distance, in chunks.
+    pub radius: i32,
+    /// `ClientSettings::lod_distance_chunks`: where the coarse bands start.
+    pub lod_chunks: i32,
+    pub quality: crate::engine::lod::Quality,
+    /// `ClientSettings::relief_chunks`.
+    pub relief_chunks: i32,
+    /// `ClientSettings::transparent_leaves_chunks`.
+    pub leaf_chunks: i32,
+}
 
-/// How far the scene is drawn before the fog closes it off, in blocks.
-///
-/// Just inside the patch's own edge. The fog is the horizon here: it
-/// has to finish *before* the terrain does, or the last chunk ends in
-/// mid-air against the sky and the backdrop reads as a diorama on a
-/// table. Same rule as the streamed world's -- see `Fog::clamp_to`.
-pub fn view_radius_blocks() -> f32 {
-    (PATCH_RADIUS * CHUNK_SIZE_X as i32) as f32
+impl Reach {
+    pub fn of(settings: &crate::settings::ClientSettings) -> Self {
+        Self {
+            radius: settings.render_distance_chunks.max(1),
+            lod_chunks: settings.lod_distance_chunks,
+            quality: settings.lod_quality,
+            relief_chunks: settings.relief_chunks,
+            leaf_chunks: settings.transparent_leaves_chunks,
+        }
+    }
+
+    /// How many chunks the patch draws: the streamed disc. For the tools
+    /// that wait for the whole of it.
+    #[cfg(test)]
+    pub fn chunks(self) -> usize {
+        patch(ChunkPos::new(0, 0), self.radius).len()
+    }
+
+    /// How far the scene is drawn before the fog closes it off, in blocks.
+    ///
+    /// Where the streamed world's fog closes for the same radius
+    /// (`ChunkManager::reach_blocks`), which is just inside the disc's own
+    /// edge. The fog is the horizon here: it has to finish *before* the
+    /// terrain does, or the last chunk ends in mid-air against the sky and
+    /// the backdrop reads as a diorama on a table. See `Fog::clamp_to`.
+    pub fn view_radius_blocks(self) -> f32 {
+        ChunkManager::reach_blocks(self.radius)
+    }
 }
 
 /// Where the eye sits above the ground it was placed on.
@@ -201,6 +254,12 @@ pub struct MenuScene {
     /// Set when the worker's channel closes, so a dead thread is not
     /// polled for ever.
     finished: bool,
+    /// What it was built to, so the menu can tell a changed setting from
+    /// an unchanged one and the fog can close where the patch ends.
+    reach: Reach,
+    /// What it was found with (`look_for`), so a scene rebuilt for a new
+    /// reach is the same place.
+    roll: u32,
 }
 
 impl MenuScene {
@@ -210,7 +269,7 @@ impl MenuScene {
     /// world and the order the candidate columns are tried in. The
     /// search itself is pure -- see `look_for` -- so a failure can be
     /// reproduced from the number alone.
-    pub fn spawn(wanted: Option<Place>, roll: u32, layers: FaceLayers) -> Self {
+    pub fn spawn(wanted: Option<Place>, roll: u32, layers: FaceLayers, reach: Reach) -> Self {
         let spot = look_for(wanted, roll);
         let (tx, rx) = channel();
         let centre = spot.centre_chunk();
@@ -225,7 +284,7 @@ impl MenuScene {
         // menu waiting for a backdrop.
         let spawned = std::thread::Builder::new()
             .name("primitive-menu-scene".to_string())
-            .spawn(move || build_patch(seed, centre, &layers, &tx));
+            .spawn(move || build_patch(seed, centre, reach, &layers, &tx));
         if let Err(error) = &spawned {
             // Not fatal, and not silent: the menu simply has a sky
             // behind it, which is what it had before this existed.
@@ -237,11 +296,21 @@ impl MenuScene {
             built: rx,
             age: 0.0,
             finished: spawned.is_err(),
+            reach,
+            roll,
         }
     }
 
     pub fn spot(&self) -> Spot {
         self.spot
+    }
+
+    pub fn reach(&self) -> Reach {
+        self.reach
+    }
+
+    pub fn roll(&self) -> u32 {
+        self.roll
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -293,16 +362,21 @@ impl MenuScene {
     }
 }
 
-/// Every chunk of the patch, nearest the middle first.
+/// Every chunk of the patch, nearest the middle first: the disc the streamed
+/// world keeps at this radius (`ChunkManager::inside`), so the backdrop ends
+/// where the world would and the fog laid for that radius covers its edge.
 ///
 /// The order is the whole point: the first mesh to arrive is the one
 /// under the camera, so the scene grows outward from what is being
 /// looked at rather than appearing a corner at a time.
-fn patch(centre: ChunkPos) -> Vec<ChunkPos> {
+fn patch(centre: ChunkPos, radius: i32) -> Vec<ChunkPos> {
+    let disc = ChunkManager::new(radius);
     let mut out = Vec::new();
-    for dz in -PATCH_RADIUS..=PATCH_RADIUS {
-        for dx in -PATCH_RADIUS..=PATCH_RADIUS {
-            out.push(ChunkPos::new(centre.x + dx, centre.z + dz));
+    for dz in -radius..=radius {
+        for dx in -radius..=radius {
+            if disc.inside(dx, dz) {
+                out.push(ChunkPos::new(centre.x + dx, centre.z + dz));
+            }
         }
     }
     out.sort_by_key(|pos| {
@@ -312,55 +386,120 @@ fn patch(centre: ChunkPos) -> Vec<ChunkPos> {
     out
 }
 
-/// The worker: generate, light, mesh, hand back.
-///
-/// Generation and lighting are done for the *whole* patch before any of
-/// it is meshed, and that ordering is not an accident. A chunk meshed
-/// before its neighbours exist is meshed against air: the faces along
-/// the seam are emitted, and the scene grows a grid of walls down every
-/// chunk boundary. The streamed world avoids the same thing with
-/// `neighbourhood_settled`; here the whole neighbourhood is known in
-/// advance, so it is simply built first.
-fn build_patch(seed: u32, centre: ChunkPos, layers: &FaceLayers, out: &std::sync::mpsc::Sender<Built>) {
-    let world = WorldGen::with_preset(seed, Preset::Normal);
-    let order = patch(centre);
-
-    // One chunk wider than the patch on every side. The extra ring is
-    // never drawn; it is what the *edge* chunks are meshed against, so
-    // the outermost faces of the scene are culled against real
-    // neighbours instead of against nothing.
-    let mut chunks = ChunkManager::new(PATCH_RADIUS + 2);
-    let padded = padded_patch(centre);
-    for pos in &padded {
-        chunks.insert(world.generate_chunk(*pos));
-    }
-
-    let mut light = LightMap::new();
-    for pos in &padded {
-        light.load_chunk(&chunks, *pos);
-    }
-
-    let mut cache = Neighbourhood::default();
+/// The patch and the ring its edge chunks are meshed against, nearest the
+/// middle first: the order the generator is asked in.
+fn padded_patch(order: &[ChunkPos], centre: ChunkPos) -> Vec<ChunkPos> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
     for pos in order {
-        let mut buffers = MeshBuffers::default();
-        cache.fill(pos, &chunks, &light);
-        build_mesh(pos, &cache, layers, &world, &mut buffers);
-        if out.send(Built { pos, buffers }).is_err() {
-            return; // the menu closed; nobody is waiting for the rest
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let near = ChunkPos::new(pos.x + dx, pos.z + dz);
+                if seen.insert(near) {
+                    out.push(near);
+                }
+            }
         }
     }
+    out.sort_by_key(|pos| {
+        let (dx, dz) = (pos.x - centre.x, pos.z - centre.z);
+        dx * dx + dz * dz
+    });
+    out
 }
 
-/// The patch plus the ring the edge chunks are meshed against.
-fn padded_patch(centre: ChunkPos) -> Vec<ChunkPos> {
-    let reach = PATCH_RADIUS + 1;
-    let mut out = Vec::new();
-    for dz in -reach..=reach {
-        for dx in -reach..=reach {
-            out.push(ChunkPos::new(centre.x + dx, centre.z + dz));
+/// The build: generate on every core but one, light and mesh here, hand back.
+///
+/// **No chunk is meshed before its eight neighbours exist**, and that is
+/// not an accident. A chunk meshed against air emits every face along the
+/// seam, and the scene grows a grid of walls down every chunk boundary. The
+/// streamed world avoids the same thing with `neighbourhood_settled`; this
+/// waits for the same nine. It used to generate and light the whole patch
+/// before meshing any of it, which at two chunks was a fifth of a second and
+/// at twenty-four would be a black menu for most of a minute.
+///
+/// Each chunk is meshed at the detail the game would mesh it at that
+/// distance from the eye (`engine::lod`), so a backdrop at twenty-four
+/// chunks costs the card what the world at twenty-four does and not the
+/// full-detail ring the coarse bands exist to spare it.
+fn build_patch(seed: u32, centre: ChunkPos, reach: Reach, layers: &FaceLayers, out: &std::sync::mpsc::Sender<Built>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let started = std::time::Instant::now();
+    let world = Arc::new(WorldGen::with_preset(seed, Preset::Normal));
+    let order = patch(centre, reach.radius);
+    let padded = Arc::new(padded_patch(&order, centre));
+    let wanted: std::collections::HashSet<ChunkPos> = order.iter().copied().collect();
+
+    // **Every core but one**, the share the mesher takes in the game
+    // (`ClientSettings::worker_threads`): the menu is drawing on the one
+    // left, and a backdrop that stalled the menu over it would be a
+    // backdrop nobody asked for.
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).max(1);
+    let next = Arc::new(AtomicUsize::new(0));
+    let (made_tx, made) = channel();
+    for n in 0..workers {
+        let (world, padded, next, made_tx) = (Arc::clone(&world), Arc::clone(&padded), Arc::clone(&next), made_tx.clone());
+        let spawned = std::thread::Builder::new().name(format!("primitive-menu-scene-{n}")).spawn(move || loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&pos) = padded.get(index) else {
+                return;
+            };
+            // Nobody listening: the menu closed or the patch was rebuilt.
+            if made_tx.send(world.generate_chunk(pos)).is_err() {
+                return;
+            }
+        });
+        if let Err(error) = spawned {
+            eprintln!("menu scene: no generator thread ({error})");
         }
     }
-    out
+    drop(made_tx);
+
+    let mut chunks = ChunkManager::new(reach.radius + 2);
+    let mut light = LightMap::new();
+    let mut meshed = std::collections::HashSet::new();
+    let mut cache = Neighbourhood::default();
+    let settled = |chunks: &ChunkManager, pos: ChunkPos| {
+        (-1..=1).all(|dz| (-1..=1).all(|dx| chunks.is_loaded(ChunkPos::new(pos.x + dx, pos.z + dz))))
+    };
+    while let Ok(chunk) = made.recv() {
+        let pos = chunk.pos;
+        chunks.insert(chunk);
+        light.load_chunk(&chunks, pos);
+        // This chunk and the eight round it are the only ones it can have
+        // completed a neighbourhood for.
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let near = ChunkPos::new(pos.x + dx, pos.z + dz);
+                if !wanted.contains(&near) || meshed.contains(&near) || !settled(&chunks, near) {
+                    continue;
+                }
+                meshed.insert(near);
+                let distance = ((near.x - centre.x) as f32).hypot((near.z - centre.z) as f32);
+                cache.fill(near, &chunks, &light);
+                let level = crate::engine::lod::level_at(distance, crate::engine::lod::band_start(reach.lod_chunks, cache.ceiling()), 0);
+                cache.lay_stones(crate::engine::lod::stones_at(distance, reach.relief_chunks, crate::engine::lod::StoneDetail::Full));
+                let see_through = crate::engine::lod::leaves_see_through_at(distance, reach.leaf_chunks, true);
+                cache.draw_leaves_solid(!see_through);
+                cache.hollow_crowns(see_through && !crate::engine::lod::crowns_keep_insides_at(distance, true));
+                crate::engine::lod::coarsen(&mut cache, level, reach.quality);
+                let mut buffers = MeshBuffers::default();
+                build_mesh(near, &cache, layers, &world, &mut buffers);
+                if out.send(Built { pos: near, buffers }).is_err() {
+                    return; // the menu closed; nobody is waiting for the rest
+                }
+            }
+        }
+    }
+    // Printed because "the backdrop takes long at twenty-four chunks" is a
+    // report this line answers without anybody timing anything.
+    println!(
+        "menu backdrop: {} chunks at {} chunks' reach in {:.1} s on {workers} thread(s)",
+        meshed.len(),
+        reach.radius,
+        started.elapsed().as_secs_f32()
+    );
 }
 
 /// One column, as the search reads it.

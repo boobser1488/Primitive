@@ -2800,17 +2800,16 @@ fn run(
                             &sky,
                             render_distance,
                             // With a scene behind the menu the fog *is*
-                            // the horizon: the patch is eighty blocks
-                            // across and ends in mid-air, so the fade
-                            // has to finish inside it or the backdrop
-                            // reads as a diorama on a table. With no
-                            // scene there is nothing streamed for the
-                            // fog to run past.
-                            if scene_behind.is_some() {
-                                menu_scene::view_radius_blocks()
-                            } else {
-                                f32::INFINITY
-                            },
+                            // the horizon: the patch is the disc the
+                            // render distance streams and ends in mid-air,
+                            // so the fade has to finish inside it, where
+                            // the world's own would, or the backdrop reads
+                            // as a diorama on a table. With no scene there
+                            // is nothing streamed for the fog to run past.
+                            menu_scene
+                                .as_ref()
+                                .filter(|_| scene_behind.is_some())
+                                .map_or(f32::INFINITY, |scene| scene.reach().view_radius_blocks()),
                             // ...and it is on whenever there is a
                             // scene, for the same reason: the
                             // alternative to haze here is seeing the
@@ -8562,6 +8561,13 @@ fn world_owns_the_glass(
 /// but a clock that only moves once a second is a clock that hands the
 /// same number to a game restarted quickly twice.
 fn menu_scene_roll() -> u32 {
+    // **`PRIMITIVE_MENU_ROLL=<n>` stands the menu on the same place every
+    // launch**, for the rule CLAUDE.md states: a backdrop photographed
+    // before a change and after it has to be the same backdrop, or the
+    // pair says nothing -- and the roll is the whole of what picks it.
+    if let Some(roll) = std::env::var("PRIMITIVE_MENU_ROLL").ok().and_then(|r| r.trim().parse().ok()) {
+        return roll;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.subsec_nanos() ^ since.as_secs() as u32)

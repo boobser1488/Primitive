@@ -227,6 +227,50 @@ fn only_the_face_a_pick_opened_wears_the_chip_marks() {
     assert!(alone(BLOCK_STONE).vertices.iter().all(|v| v.uv & CHIPPED_BIT == 0), "a whole block wears chip marks");
 }
 
+/// **A spade's cut wears no pick's marks.** "в тестовом мире я взял блок
+/// земли, и почему-то на нём появились трещины": the chip marks
+/// (`CHIPPED_BIT`) are a pick's in rock, and only the top of open ground was
+/// spared them -- the side of a block of earth dug into, or its floor dug
+/// from beneath, wore grooves and pits. Every soft material a spade takes,
+/// from every side, and stone beside them so the marks are known to still
+/// be drawn where they belong.
+#[test]
+fn a_cut_into_earth_sand_gravel_clay_or_peat_wears_no_chip_marks() {
+    use primitive_shared::dig;
+    use primitive_shared::types::{BLOCK_CLAY, BLOCK_DIRT, BLOCK_GRAVEL, BLOCK_PEAT, BLOCK_SAND};
+    const AT: (i32, i32, i32) = (8, 4, 8);
+    use super::transparency_tests::{cache_of, mesh_of};
+    let alone = |block: BlockId| mesh_of(&cache_of(|x, y, z| if (x, y, z) == AT { block } else { BLOCK_AIR }));
+    for side in [dig::Side::PosX, dig::Side::NegX, dig::Side::PosY, dig::Side::NegY, dig::Side::PosZ, dig::Side::NegZ] {
+        for soft in [BLOCK_DIRT, BLOCK_SAND, BLOCK_GRAVEL, BLOCK_CLAY, BLOCK_PEAT] {
+            let Some(bitten) = dig::next_bite(soft, side) else {
+                continue;
+            };
+            assert!(
+                alone(bitten).vertices.iter().all(|v| v.uv & CHIPPED_BIT == 0),
+                "{} dug from {side:?} wears the pick's chip marks",
+                primitive_shared::types::block_name(soft)
+            );
+        }
+        let rock = dig::next_bite(BLOCK_STONE, side).unwrap();
+        assert!(alone(rock).vertices.iter().any(|v| v.uv & CHIPPED_BIT != 0), "stone dug from {side:?} lost its chip marks");
+    }
+}
+
+/// **The pick's marks are as deep in any light.** They were one more factor
+/// under the clamp the light is held to, so in a light bright enough to reach
+/// it a groove came out as bright as the rock round it, and a torch's breath
+/// took them in and out ("трещины мерцают и зависят от света"). Read off the
+/// shader's text: the marks multiply the light after it is clamped.
+#[test]
+fn the_chip_marks_are_laid_on_after_the_light_is_clamped() {
+    let source = include_str!("shader.wgsl");
+    let clamp = source.find("light = clamp(light * ao_factor * variation").expect("the light's clamp");
+    let marks = source.find("light = light * chip_shade(in.uv)").expect("the chip marks on the light");
+    assert!(marks > clamp, "the chip marks are multiplied in before the clamp that eats them");
+    assert!(!source.contains("variation = variation * chip_shade"), "the chip marks are still a factor of the variation under the clamp");
+}
+
 #[test]
 fn a_turf_lip_is_drawn_as_turf_at_its_own_height_and_never_as_a_cut() {
     // The generator's lip on a slope (`dig::is_turf_lip`): the meadow,

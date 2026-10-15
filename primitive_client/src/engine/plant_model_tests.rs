@@ -249,11 +249,55 @@ fn a_bine_runs_through_its_cell_floor_and_ends_in_a_tip() {
     let cell = [5, 60, 9];
     let running = vine(cell, BLOCK_HOP, Hanging { continues_below: true, cells_above: 1 });
     let below = vine([5, 59, 9], BLOCK_HOP, Hanging { continues_below: false, cells_above: 2 });
-    for (a, b) in running.strips.iter().zip(&below.strips) {
+    // A strand is one strip in a cell it runs through, and two in its last
+    // cell: the bine over the tip.
+    assert_eq!(below.strips.len(), running.strips.len() * 2);
+    for (a, ends) in running.strips.iter().zip(below.strips.chunks(2)) {
+        let (upper, tip) = (&ends[0], &ends[1]);
         // The foot of each strand in the upper cell is the top of the
-        // same strand in the lower one.
-        assert_eq!([a.corners[0][0], a.corners[0][2]], [b.corners[3][0], b.corners[3][2]]);
-        assert!(!a.tip && b.tip);
+        // same strand in the lower one...
+        assert_eq!([a.corners[0][0], a.corners[0][2]], [upper.corners[3][0], upper.corners[3][2]]);
+        assert_eq!(upper.corners[3][1], 1.0);
+        // ...and the tip hangs from the bine's foot down to the cell floor.
+        assert_eq!(upper.corners[0][1], tip.corners[3][1], "a gap between the bine and its tip");
+        assert_eq!(tip.corners[0][1], 0.0);
+        assert!(!a.tip && !upper.tip && tip.tip);
+    }
+}
+
+/// **A texel of a bine is as tall as it is wide.** "лианы на деревьях
+/// растянуты (а точнее их текстура)": each strand is a quarter of a block
+/// across and a whole block tall, and it wore its square picture once, corner
+/// to corner -- sixteen texels across a quarter block and sixteen down a
+/// whole one, every texel four times as tall as wide. Measured on every strip
+/// of every cell, from the strip's own corners and coordinates, so a strand
+/// that came out stretched any other way would fail here too.
+#[test]
+fn every_texel_of_a_bine_is_as_tall_as_it_is_wide() {
+    for (cell, continues_below) in [([5, 60, 9], true), ([5, 59, 9], false), ([-3, 70, 12], true), ([40, 64, -7], false)] {
+        let drawn = vine(cell, BLOCK_HOP, Hanging { continues_below, cells_above: 1 });
+        for strip in &drawn.strips {
+            let [c0, c1, _, c3] = strip.corners;
+            let across = (c1[0] - c0[0]).hypot(c1[2] - c0[2]);
+            let down = c3[1] - c0[1];
+            // Pictures per block, each way.
+            let u = (strip.uv[1][0] - strip.uv[0][0]).abs() / across;
+            let v = (strip.uv[0][1] - strip.uv[3][1]).abs() / down;
+            // `held` clamps a strand at the edge of its cell, which narrows
+            // it; only a strand at its full width is measured across.
+            if (across - 2.0 * crate::engine::plant_model::STRAND_HALF).abs() < 1e-4 {
+                assert!(
+                    (u / v - 1.0).abs() < 0.05,
+                    "a strand at {cell:?} wears {u:.2} pictures a block across and {v:.2} down: its texels are {:.2} times as tall as wide",
+                    u / v
+                );
+            }
+            assert!(
+                (v - crate::engine::plant_model::STRAND_REPEATS).abs() < 1e-4,
+                "a strand at {cell:?} runs {v:.2} pictures a block down, not {}",
+                crate::engine::plant_model::STRAND_REPEATS
+            );
+        }
     }
 }
 

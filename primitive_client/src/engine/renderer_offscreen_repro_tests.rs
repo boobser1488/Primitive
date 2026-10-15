@@ -6782,13 +6782,18 @@ fn the_menu_backdrop_through_the_real_shader() {
 
     for place in Place::ALL {
         // The scene the game would build, built the way the game
-        // builds it -- one thread, nearest chunk first. A tool may
-        // wait for it; the menu may not.
-        let mut scene = MenuScene::spawn(Some(place), roll, textures.face_layers());
-        let wanted = ((menu_scene::PATCH_RADIUS * 2 + 1)
-            * (menu_scene::PATCH_RADIUS * 2 + 1)) as usize;
+        // builds it -- every core but one, nearest chunk first. A tool
+        // may wait for it; the menu may not.
+        // At the settings' render distance, or `MENU_SCENE_RADIUS` chunks:
+        // the patch is built to the player's reach (`menu_scene::Reach`).
+        let mut reach = menu_scene::Reach::of(&settings);
+        if let Some(radius) = std::env::var("MENU_SCENE_RADIUS").ok().and_then(|r| r.parse().ok()) {
+            reach.radius = radius;
+        }
+        let mut scene = MenuScene::spawn(Some(place), roll, textures.face_layers(), reach);
+        let wanted = reach.chunks();
         let mut meshes: Vec<(ChunkPos, crate::engine::mesh::MeshBuffers)> = Vec::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
         while meshes.len() < wanted && std::time::Instant::now() < deadline {
             match scene.poll() {
                 Some(built) => meshes.push((built.pos, built.buffers)),
@@ -6801,7 +6806,7 @@ fn the_menu_backdrop_through_the_real_shader() {
         camera.yaw = scene.yaw();
         camera.pitch = scene.pitch();
         camera.fov_y_radians = settings.fov_degrees.to_radians();
-        let png = draw_menu_backdrop(device, queue, &textures, &settings, &camera, &meshes);
+        let png = draw_menu_backdrop(device, queue, &textures, &settings, &camera, &meshes, reach.view_radius_blocks());
 
         let name = format!("{out}/menu_backdrop_{}.png", place.name());
         png.save(&name).expect("write png");
@@ -10703,6 +10708,7 @@ fn draw_menu_backdrop(
     settings: &crate::settings::ClientSettings,
     camera: &Camera,
     meshes: &[(ChunkPos, crate::engine::mesh::MeshBuffers)],
+    view_radius: f32,
 ) -> image::RgbaImage {
     // The same clock the menu sets, so the light and the sky are
     // the ones a player sees.
@@ -10717,7 +10723,7 @@ fn draw_menu_backdrop(
         meshes,
         (1280, 720),
         include_str!("shader.wgsl"),
-        Some(crate::logic::menu_scene::view_radius_blocks()),
+        Some(view_radius),
         None,
         false,
         1,

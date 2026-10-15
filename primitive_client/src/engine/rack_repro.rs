@@ -10,6 +10,9 @@
 //!     -p primitive_client --lib what_a_whole_rack_looks_like -- --ignored --nocapture
 //! ```
 //!
+//! `RACK_AS_VOXELS=1` draws the fish and the meat as "Всё воксельное" did,
+//! boxes of whole texels, which is the "before" of putting them back.
+//!
 //! `RACK_GOODS` hangs other goods: one rack per `near:far` pair of rows of
 //! `rack::HANGING` (1 hide, 2 leather, 3/4 meat raw/dried, 5/6 fish, 7/8
 //! salted meat, 9/10 salted fish, 11/12 peat, 13/14 kelp), the facings
@@ -55,6 +58,9 @@ fn what_a_whole_rack_looks_like() {
     let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
     std::fs::create_dir_all(&out).expect("output directory");
     let tag = std::env::var("RACK_TAG").unwrap_or_else(|_| "now".to_string());
+    // `RACK_AS_VOXELS=1`: the fish and meat of "Всё воксельное", the
+    // "before" of the rack the owner asked to have back.
+    crate::engine::mesh::RACK_GOODS_AS_VOXELS.with(|on| on.set(std::env::var("RACK_AS_VOXELS").is_ok_and(|v| v.trim() == "1")));
     // The reporting player's lens and filtering.
     let settings = crate::settings::ClientSettings { anisotropy: 16, fov_degrees: 95.0, ..Default::default() };
     let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));

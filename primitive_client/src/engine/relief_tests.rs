@@ -443,6 +443,27 @@ fn a_hung_goods_swatch_holds_no_transparent_texel_of_its_picture() {
 }
 
 #[test]
+fn a_diagonal_picture_hangs_by_its_lower_left_end_along_its_own_slant() {
+    // A fish is drawn corner to corner, tail at the lower left, as a
+    // knife is drawn grip there. Hung by the other end it hangs head up;
+    // hung plumb along the picture's edge instead of its own slant it
+    // sticks out sideways from its cord.
+    let mut stroke = [[false; GRID]; GRID];
+    for k in 1..15 {
+        stroke[15 - k][k] = true;
+        stroke[15 - k][k - 1] = true;
+    }
+    let hung = Hung::from_mask(&stroke);
+    assert!(hung.tail[0] < 3.0 && hung.tail[1] > 13.0, "held at {:?}, not the lower left", hung.tail);
+    let slant = std::f32::consts::FRAC_1_SQRT_2;
+    assert!(
+        (hung.down[0] - slant).abs() < 0.05 && (hung.down[1] + slant).abs() < 0.05,
+        "hangs along {:?}, not the stroke's own slant toward the upper right",
+        hung.down
+    );
+}
+
+#[test]
 fn every_good_a_rack_hangs_has_a_picture_with_a_swatch() {
     // The shipped pictures, as the mesher gets them: a good whose
     // picture yielded nothing would hang nothing, and one whose swatch
@@ -453,6 +474,15 @@ fn every_good_a_rack_hangs_has_a_picture_with_a_swatch() {
         let hung = layers.hung(item).unwrap_or_else(|| panic!("{}: a rack hangs it and has no picture for it", name(item)));
         let [u0, v0, u1, v1] = hung.swatch;
         assert!(u1 > u0 && v1 > v0, "{}: no piece of its picture without a hole", name(item));
+    }
+    // ...and every fish a silhouette to hang by (`mesh::push_hung_silhouette`):
+    // one whose picture gave no outline would leave a cord tied to nothing.
+    {
+        use primitive_shared::types as t;
+        for item in [t::BLOCK_RAW_FISH, t::BLOCK_DRIED_FISH, t::BLOCK_SALTED_FISH, t::BLOCK_DRIED_SALTED_FISH] {
+            let hung = layers.hung(item).expect("checked above");
+            assert!(!hung.relief.drawn.is_empty(), "{}: no silhouette to hang", name(item));
+        }
     }
     // And the ones dressed in their swatch (`mesh::Dress`): a frond is
     // a stroke a texel wide and never wears one.

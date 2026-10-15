@@ -1832,6 +1832,10 @@ pub struct WorldGen {
     /// as the sine and cosine `drained_field` lays its wave across: see
     /// `WorldGen::drain_courses`.
     drain: [(f64, (f64, f64)); 3],
+    /// How thick this world's grass grows, chosen on the new-world form
+    /// (`meadow::Density`). `Thick` is what every generator before it grew,
+    /// and is the default. See `WorldGen::grow_meadow`.
+    meadow: crate::meadow::Density,
 }
 
 /// What lives on top of a column, and what the soil under it is made of.
@@ -3635,6 +3639,7 @@ impl WorldGen {
             mineral_noise: Field::new(seed.wrapping_add(41)),
             strata_noise: Field::new(seed.wrapping_add(43)),
             drain: [(0.0, (0.0, 1.0)); 3],
+            meadow: crate::meadow::Density::Thick,
         };
         laid.drain = laid.drain_courses();
         // **The landforms change the ground, not where a world is cut from.**
@@ -7035,7 +7040,9 @@ impl WorldGen {
         // predictable compare per chunk, against half a dozen fractal
         // noise fields per column.
         if self.preset == Preset::Test {
-            return crate::showcase::generate_chunk(pos);
+            let mut chunk = crate::showcase::generate_chunk(pos);
+            self.grow_meadow(&mut chunk, (pos.x * CHUNK_SIZE_X as i32, pos.z * CHUNK_SIZE_Z as i32));
+            return chunk;
         }
         // The crowns an older scale drew, for as long as this chunk takes:
         // see `branches::TORN_CROWNS`.
@@ -7063,8 +7070,96 @@ impl WorldGen {
             on_planet.x = on_planet.x.rem_euclid(lap.circumference() / CHUNK_SIZE_X as i32);
         }
         let mut chunk = self.generate_on_planet(on_planet);
+        // On the planet's own columns, so the two copies of a chunk a lap
+        // apart grow the same grass.
+        self.grow_meadow(&mut chunk, (on_planet.x * CHUNK_SIZE_X as i32, on_planet.z * CHUNK_SIZE_Z as i32));
         chunk.pos = pos;
         chunk
+    }
+
+    /// The same generator, growing its grass as thick as `density` says.
+    pub fn with_meadow(mut self, density: crate::meadow::Density) -> Self {
+        self.set_meadow(density);
+        self
+    }
+
+    /// `with_meadow`, in place: for a server that has its generator already.
+    pub fn set_meadow(&mut self, density: crate::meadow::Density) {
+        self.meadow = density;
+    }
+
+    /// How thick this generator grows its grass.
+    pub fn meadow(&self) -> crate::meadow::Density {
+        self.meadow
+    }
+
+    /// **The world's grass, as thick as the world was made with**
+    /// (`meadow::Density`): the tufts and the grasses of open country thinned
+    /// out of a sparse world and gone from one with none, and a lush one given
+    /// a tuft more on open turf.
+    ///
+    /// "густота травы убирает траву из рендера но не из мира". The density was
+    /// only ever the client's: how many blades the mesher laid between the
+    /// tufts. The tufts are blocks -- a player pulls them for fibre, an animal
+    /// grazes them, a ray stops on them -- and a world made with no grass had
+    /// every one of them, standing in a lawn with the blades taken off it. Two
+    /// ways to make the step say one thing:
+    ///
+    /// * **Purely a picture**, and everything the eye no longer sees made
+    ///   unfelt -- which is nothing, since the blades never were felt; the
+    ///   tufts would have to be hidden too and left clickable, rustling and
+    ///   holding a body back while drawn as bare turf. Rejected: a world that
+    ///   is not what it looks like is the one bug a picture setting must
+    ///   never make, and it is a *world's* setting -- chosen once, sent to
+    ///   every guest in `Welcome` -- not a frame-rate dial; that dial is the
+    ///   reach (`engine::meadow::Reach`).
+    /// * **The world grows what the step says (chosen).** A chunk is
+    ///   generated, and then its grass columns are kept or cleared by a roll
+    ///   of their own -- after the generator, so every other roll the column
+    ///   made is the one it always made and `Thick`, the default, is byte for
+    ///   byte the world it was.
+    ///
+    /// What that costs is fibre: a world with no grass has its fibre in the
+    /// sedge, the hop and the nettle, which is a decision the form now makes
+    /// and says so (`GrassDensityHelp`).
+    fn grow_meadow(&self, chunk: &mut Chunk, origin: (i32, i32)) {
+        use crate::meadow::Density;
+        // Of a hundred grass columns, how many keep their grass; and of a
+        // hundred columns of open turf, how many a lush world gives one more.
+        let (keep, extra) = match self.meadow {
+            Density::Thick => return,
+            Density::Off => (0, 0),
+            Density::Sparse => (45, 0),
+            Density::Lush => (100, 22),
+        };
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                let (gx, gz) = (origin.0 + x as i32, origin.1 + z as i32);
+                // Its own salt, so the roll is no other rule's roll.
+                let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x6EAD_0115)) % 100;
+                if roll >= keep {
+                    // Both cells of a two-cell grass go together: the roll is
+                    // the column's.
+                    for y in 0..CHUNK_SIZE_Y {
+                        let index = Chunk::index(x, y, z);
+                        if is_meadow_grass(chunk.blocks[index]) {
+                            chunk.blocks[index] = BLOCK_AIR;
+                        }
+                    }
+                }
+                if roll < extra {
+                    // On the top of the column, and only where the top is
+                    // turf with nothing over it: open sky, which is where the
+                    // generator's own tufts grow (never under a crown).
+                    let Some(top) = (0..CHUNK_SIZE_Y).rev().find(|&y| chunk.blocks[Chunk::index(x, y, z)] != BLOCK_AIR) else {
+                        continue;
+                    };
+                    if top + 1 < CHUNK_SIZE_Y && crate::types::can_grow_on(BLOCK_TALL_GRASS, chunk.blocks[Chunk::index(x, top, z)]) {
+                        chunk.blocks[Chunk::index(x, top + 1, z)] = BLOCK_TALL_GRASS;
+                    }
+                }
+            }
+        }
     }
 
     fn generate_on_planet(&self, pos: ChunkPos) -> Chunk {
@@ -12159,6 +12254,31 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 
 /// Small integer hash -- deterministic across runs and platforms (unlike
 /// `DefaultHasher`, whose output is explicitly not guaranteed stable).
+/// The grasses a world's density thins (`WorldGen::grow_meadow`): the
+/// meadow's tufts and its high grass, the dry country's straw and every
+/// country's own grass. Not the sedge, the reeds or the hop, which are a
+/// wetland's and a wood's and not the meadow the step names.
+pub fn is_meadow_grass(block: BlockId) -> bool {
+    use crate::types::{
+        BLOCK_BLUEGRASS, BLOCK_DRY_GRASS, BLOCK_ELEPHANT_GRASS, BLOCK_FEATHER_GRASS, BLOCK_FESCUE, BLOCK_HIGH_GRASS, BLOCK_MARRAM,
+        BLOCK_SPINIFEX, BLOCK_TIMOTHY, BLOCK_TUSSOCK_GRASS,
+    };
+    matches!(
+        crate::types::block_kind(block),
+        BLOCK_TALL_GRASS
+            | BLOCK_HIGH_GRASS
+            | BLOCK_DRY_GRASS
+            | BLOCK_FEATHER_GRASS
+            | BLOCK_BLUEGRASS
+            | BLOCK_TIMOTHY
+            | BLOCK_TUSSOCK_GRASS
+            | BLOCK_FESCUE
+            | BLOCK_MARRAM
+            | BLOCK_ELEPHANT_GRASS
+            | BLOCK_SPINIFEX
+    )
+}
+
 fn hash2(x: i32, z: i32, seed: u32) -> u32 {
     let mut h = seed ^ 0x9E37_79B9;
     h = h.wrapping_mul(0x85EB_CA6B) ^ (x as u32).wrapping_mul(0xC2B2_AE35);

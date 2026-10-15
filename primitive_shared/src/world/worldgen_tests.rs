@@ -5363,3 +5363,49 @@ fn no_trunk_stands_over_a_small_cave() {
     assert!(feet > 20, "only {feet} trunk feet were found to check");
     assert!(bad.is_empty(), "{} of {feet} trunks stand over air:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// **A world made with no grass grows none, and the step is a world's and
+/// not a picture.** "густота травы убирает траву из рендера но не из мира":
+/// the density was only the client's count of blades, and a world made with
+/// none still had every tuft in it -- pulled for fibre, grazed, stopping the
+/// ray -- standing in a lawn with the blades taken off. Now the generator
+/// grows what the step says (`WorldGen::grow_meadow`): none, fewer, the
+/// grass every world before it grew, or more; and nothing but the grass
+/// differs, so `Thick` is byte for byte the old world.
+#[test]
+fn a_worlds_grass_density_is_how_much_grass_its_generator_grows() {
+    use crate::meadow::Density;
+    let thick = WorldGen::new(1234);
+    let places: Vec<ChunkPos> = chunks_in(&thick, Biome::Plains, 3)
+        .into_iter()
+        .chain(chunks_in(&thick, Biome::Savanna, 2))
+        .chain(chunks_in(&thick, Biome::Steppe, 2))
+        .map(|c| c.pos)
+        .collect();
+    assert!(places.len() >= 3, "no grassland to count in");
+    let grass = |c: &Chunk| c.blocks.iter().filter(|&&b| is_meadow_grass(b)).count();
+    let grown = |density: Density| -> (usize, Vec<Chunk>) {
+        let gen = WorldGen::new(1234).with_meadow(density);
+        let chunks: Vec<Chunk> = places.iter().map(|&p| gen.generate_chunk(p)).collect();
+        (chunks.iter().map(grass).sum(), chunks)
+    };
+    let (none, bare) = grown(Density::Off);
+    let (sparse, _) = grown(Density::Sparse);
+    let (as_before, before) = grown(Density::Thick);
+    let (lush, _) = grown(Density::Lush);
+    let old: usize = places.iter().map(|&p| grass(&thick.generate_chunk(p))).sum();
+    assert_eq!(as_before, old, "a thick world is not the world every generator before grew");
+    assert!(as_before > 100, "{as_before} grass cells in the grassland");
+    assert_eq!(none, 0, "a world made with no grass grew {none} cells of it");
+    assert!(sparse * 10 > as_before * 3 && sparse * 10 < as_before * 6, "sparse grew {sparse} against {as_before}");
+    assert!(lush * 10 > as_before * 11, "lush grew {lush} against {as_before}");
+    // Nothing else moved: every cell that is not grass in one is the same
+    // cell in the other.
+    for (a, b) in bare.iter().zip(&before) {
+        for (i, (&x, &y)) in a.blocks.iter().zip(&b.blocks).enumerate() {
+            if !is_meadow_grass(y) {
+                assert_eq!(x, y, "cell {i} of {:?} is not grass and changed with the grass", a.pos);
+            }
+        }
+    }
+}
