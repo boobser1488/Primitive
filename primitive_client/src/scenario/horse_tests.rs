@@ -48,8 +48,10 @@ struct Ride {
     /// The furthest the client's horse was from the server's.
     worst_apart: f64,
     /// Where the horse's head and neck were on a 1920x1080 screen, a frame
-    /// at a time.
+    /// at a time; NaN where the drawn meshes changed under the measure.
     heads: Vec<glam::Vec2>,
+    /// Which of the drawn vertices are the head and neck, and of how many.
+    picked: Option<(usize, Vec<usize>)>,
 }
 
 impl Ride {
@@ -57,8 +59,9 @@ impl Ride {
     /// mean square of its second difference: what reads as a shake rather
     /// than as a turn.
     fn shake(&self) -> (f32, f32) {
-        let most = self.heads.windows(2).map(|w| (w[1] - w[0]).length()).fold(0.0, f32::max);
-        let jerks: Vec<f32> = self.heads.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).length()).collect();
+        let whole = |w: &&[glam::Vec2]| w.iter().all(|h| h.is_finite());
+        let most = self.heads.windows(2).filter(whole).map(|w| (w[1] - w[0]).length()).fold(0.0, f32::max);
+        let jerks: Vec<f32> = self.heads.windows(3).filter(whole).map(|w| (w[2] - 2.0 * w[1] + w[0]).length()).collect();
         let rms = (jerks.iter().map(|j| j * j).sum::<f32>() / jerks.len().max(1) as f32).sqrt();
         (most, rms)
     }
@@ -68,7 +71,12 @@ impl Ride {
 /// as it is: the middle of whatever of the drawn horse is more than half a
 /// block ahead of the saddle and over the rider's feet -- the neck and the
 /// head, and not the legs, whose swing is the gait and not a shake.
-pub(super) fn head_on_screen(s: &Scenario) -> Option<glam::Vec2> {
+///
+/// **The same vertices every frame** (`picked`), chosen on the first: chosen
+/// afresh each frame, a neck whose underside sits at the saddle's height
+/// went in and out of the choice as the head nodded, and the middle of what
+/// was chosen jumped thirty pixels with nothing on the screen moving.
+pub(super) fn head_on_screen(s: &Scenario, picked: &mut Option<(usize, Vec<usize>)>) -> Option<glam::Vec2> {
     let horseback = s.horseback.as_ref()?;
     let origin = s.camera.position.floor().as_vec3();
     let layers = crate::engine::texture::FaceLayers::empty_for_test();
@@ -78,13 +86,24 @@ pub(super) fn head_on_screen(s: &Scenario) -> Option<glam::Vec2> {
     let ahead = glam::Vec3::new(fx, 0.0, fz);
     // The saddle as it is drawn: with the climb not yet shown taken off.
     let saddle = horseback.rider_feet().as_vec3() - glam::Vec3::Y * horseback.view_lag() - origin;
-    let near: Vec<glam::Vec3> = vertices
-        .iter()
-        .map(|v| glam::Vec3::from(v.position))
-        .filter(|p| (*p - saddle).dot(ahead) > 0.5 && p.y > saddle.y && (*p - saddle).length() < 3.0)
-        .collect();
+    let fresh = picked.as_ref().is_none_or(|(count, _)| *count != vertices.len());
+    if fresh {
+        let chosen = (0..vertices.len())
+            .filter(|&i| {
+                let p = glam::Vec3::from(vertices[i].position);
+                (p - saddle).dot(ahead) > 0.5 && p.y > saddle.y && (p - saddle).length() < 3.0
+            })
+            .collect();
+        *picked = Some((vertices.len(), chosen));
+    }
+    let near: Vec<glam::Vec3> =
+        picked.as_ref().map_or(&[][..], |(_, chosen)| &chosen[..]).iter().map(|&i| glam::Vec3::from(vertices[i].position)).collect();
     if near.is_empty() {
         return None;
+    }
+    if fresh {
+        // A new choice is a new measure: no step to the last one.
+        return Some(glam::Vec2::NAN);
     }
     let middle = near.iter().copied().sum::<glam::Vec3>() / near.len() as f32;
     // Up and down in pixels of a screen 1080 high, and across in the same
@@ -114,7 +133,7 @@ fn ride(s: &mut Scenario, seconds: f32, log: &mut Ride, horse: primitive_shared:
             let feet = horseback.feet();
             log.worst_apart = log.worst_apart.max((feet.x - f64::from(server.0)).hypot(feet.z - f64::from(server.2)));
         }
-        if let Some(head) = head_on_screen(s) {
+        if let Some(head) = head_on_screen(s, &mut log.picked) {
             log.heads.push(head);
         }
         log.frames += 1;
@@ -399,4 +418,63 @@ fn a_rider_wades_a_ford_swims_a_river_stops_and_turns_in_it_and_rides_out_up_the
     assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
     assert!(worst_apart < 1.5, "this client's horse was {:.2} from the server's", worst_apart);
     assert_eq!(s.server().player_riding(), Some(horse), "the rider came off");
+}
+
+/// **"Её управление слишком казуальное"**, ridden against the real server
+/// with the anticheat on: asked for a gallop from a stand the horse goes up
+/// through a walk and a trot and is at full stretch only after three and a
+/// half seconds (`horse::gait_acceleration`); held hard round at a gallop it
+/// draws a circle no tighter than its twelve blocks (`horse::turn_radius`);
+/// and let go, it runs on over a dozen blocks and more before it stands
+/// (`horse::EASE_DOWN`) -- with the prediction and the server's horse never
+/// once disagreeing enough for a correction.
+#[test]
+fn a_ridden_horse_builds_its_gallop_turns_wide_at_it_and_runs_on_when_let_go_and_the_server_agrees() {
+    use primitive_shared::horse::{GALLOP, RADIUS_GALLOP, TROT};
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    let speed = |s: &Scenario| s.horseback.as_ref().expect("fell off").body.speed();
+    s.hold(Action::Forward);
+    s.hold(Action::Sprint);
+    let (mut seconds, mut after_one) = (0.0f32, None);
+    while speed(&s) < GALLOP - 0.2 && seconds < 8.0 {
+        s.frame();
+        seconds += FRAME;
+        if after_one.is_none() && seconds >= 1.0 {
+            after_one = Some(speed(&s));
+        }
+    }
+    let after_one = after_one.expect("not a second ridden");
+    println!("[controls] a second in: {after_one:.2} b/s; full gallop after {seconds:.2} s");
+    assert!(after_one < TROT, "a second after the spur the horse was at {after_one:.2}, past a trot");
+    assert!((3.0..=5.0).contains(&seconds), "full gallop after {seconds:.2} s");
+
+    // Hard round, at the gallop: the ground covered over the turn made.
+    s.hold(Action::Right);
+    s.seconds(0.5);
+    let (mut covered, mut turned) = (0.0f64, 0.0f32);
+    let mut last = s.horseback.as_ref().expect("fell off").body;
+    for _ in 0..(3.0 / FRAME) as usize {
+        s.frame();
+        let now = s.horseback.as_ref().expect("fell off").body;
+        covered += (now.x - last.x).hypot(now.z - last.z);
+        turned += crate::logic::player_pose::shortest_turn(last.yaw, now.yaw);
+        last = now;
+    }
+    let radius = covered as f32 / turned.abs().max(1e-3);
+    println!("[controls] held hard round at a gallop: a circle {radius:.2} blocks out");
+    assert!(radius > RADIUS_GALLOP - 1.0, "a galloping horse turned on a circle {radius:.2} out");
+
+    // Let go of everything: it runs on, down through its gaits.
+    s.release_all();
+    let from = s.horseback.as_ref().expect("fell off").feet();
+    let stood = s.until(6.0, |s| s.horseback.as_ref().is_some_and(|h| h.body.speed() < 0.05));
+    assert!(stood, "the horse never came to a stand");
+    let ran_on = (s.horseback.as_ref().expect("fell off").feet() - from).length();
+    println!("[controls] let go at a gallop, it ran on {ran_on:.1} blocks; corrections {}", s.corrections.len());
+    assert!((11.0..=19.0).contains(&ran_on), "let go at a gallop, it stood after {ran_on:.1} blocks");
+    assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
 }

@@ -88,7 +88,8 @@ fn forward_and_a_turn_key_together_are_the_whole_of_each_and_a_half_pushed_stick
     let (forward, turn) = Horseback::axes(half, half, 1.0);
     let reins = Horseback::reins_from_keys(forward, turn, true, false, false);
     let mut top: f32 = 0.0;
-    for _ in 0..240 {
+    // Six seconds: a gallop is built a gait at a time (`horse::ACCEL_GALLOP`).
+    for _ in 0..360 {
         ride.predict(reins, &flat, 1.0 / 60.0);
         top = top.max(ride.body.speed());
     }
@@ -286,4 +287,70 @@ fn a_horse_up_a_lip_is_drawn_easing_up_while_its_feet_are_on_it() {
     }
     assert!(climbed.is_some(), "the horse never went up the lip");
     assert!(ride.view_lag().abs() < 1e-3, "the climb is still {} behind a second on", ride.view_lag());
+}
+
+/// **"Лошадь дёргается под игроком при поворотах и просто езде, но при
+/// поворотах сильнее."** The horse under the eye is drawn in the moving
+/// geometry, which is rebuilt on a clock (`DYNAMIC_REBUILD_HZ`) unless the
+/// eye is carried by it (`view_is_carried`); the eye and the rider's own
+/// figure move every frame. Ridden at a gallop straight and round a bend, at
+/// the frame rates a desktop runs at, the horse's head is measured where the
+/// rebuilt mesh draws it against where the horse is that frame, as the eye
+/// sees it: an angle off the eye, in pixels of a screen 1080 high at a
+/// seventy-degree lens.
+///
+/// Before, on the clock alone, the head slipped back and forth by a frame's
+/// travel every other frame -- and in a bend by the frame's turn as well.
+#[test]
+fn a_ridden_horse_drawn_on_the_frame_clock_never_slips_under_the_eye() {
+    use std::time::{Duration, Instant};
+    let pixels = |angle: f32| angle / 70f32.to_radians() * 1080.0;
+    // The head, in the horse's own frame: ahead of its middle and over its
+    // feet, as `animal_model` draws it.
+    let head = |body: &Mount| {
+        let (fx, fz) = body.forward();
+        DVec3::new(body.x + f64::from(fx) * 1.5, body.y + 1.6, body.z + f64::from(fz) * 1.5)
+    };
+    let eye = |body: &Mount| DVec3::new(body.x, body.y + f64::from(horse::RIDER_LIFT) + 1.3, body.z);
+    let mut report = Vec::new();
+    for (name, turn) in [("straight", 0.0), ("bend", 1.0)] {
+        for hz in [144.0f32, 240.0] {
+            for on_horse in [false, true] {
+                let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+                ride.body.vx = horse::GALLOP;
+                let reins = Horseback::reins_from_keys(1.0, turn, true, false, false);
+                let start = Instant::now();
+                let mut built: Option<(Instant, Mount)> = None;
+                let (mut worst, mut worst_cm) = (0.0f32, 0.0f32);
+                for frame in 0..(hz as usize * 2) {
+                    let now = start + Duration::from_secs_f32(frame as f32 / hz);
+                    ride.predict(reins, &flat, 1.0 / hz);
+                    let body = ride.body;
+                    let carried = crate::view_is_carried(false, on_horse);
+                    if crate::dynamic_rebuild_due(false, carried, built.map(|(at, _)| at), now) {
+                        built = Some((now, body));
+                    }
+                    let (_, drawn) = built.expect("built on the first frame");
+                    if frame < hz as usize {
+                        continue;
+                    }
+                    let at = eye(&body);
+                    let (truth, mesh) = ((head(&body) - at).normalize(), (head(&drawn) - at).normalize());
+                    worst = worst.max(pixels(truth.angle_between(mesh) as f32));
+                    worst_cm = worst_cm.max(((head(&drawn) - head(&body)).length() * 100.0) as f32);
+                }
+                report.push(format!(
+                    "{name} at {hz} Hz, {}: the head drawn up to {worst:.1} px ({worst_cm:.1} cm) off the horse under the eye",
+                    if on_horse { "rebuilt every frame" } else { "on the clock, as before" }
+                ));
+                if on_horse {
+                    assert!(worst < 0.05, "{name} at {hz} Hz: the ridden horse slipped {worst:.2} px under the eye");
+                } else {
+                    // What the test measures is there to be measured.
+                    assert!(worst > 1.0, "{name} at {hz} Hz: the clock alone slipped only {worst:.2} px");
+                }
+            }
+        }
+    }
+    println!("{}", report.join("\n"));
 }

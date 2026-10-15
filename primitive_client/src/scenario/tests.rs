@@ -2166,18 +2166,19 @@ fn a_rider_gallops_a_saddled_horse_past_any_sprint_and_the_anticheat_never_corre
     s.hold(Action::Forward);
     s.hold(Action::Sprint);
     let mut top = 0.0f32;
-    for _ in 0..(5.0 / FRAME) as usize {
+    for _ in 0..(6.0 / FRAME) as usize {
         s.frame();
         top = top.max(s.horseback.as_ref().expect("fell off").body.speed());
     }
     s.release_all();
     let covered = (s.feet() - start).length();
-    // A sprinting player covers 6.45 a second. Five seconds of a gallop from
-    // a standstill -- two of them getting up to it -- is past what the same
-    // five seconds on foot could be, and the pace at the end is half as fast
-    // again as the sprint.
+    // A sprinting player covers 6.45 a second. Six seconds of a gallop from
+    // a standstill -- nearly four of them getting up to it, a gait at a time
+    // (`horse::gait_acceleration`) -- is past what the same six seconds on
+    // foot could be, and the pace at the end is half as fast again as the
+    // sprint.
     let sprint = f64::from(primitive_shared::animals::NOMINAL_SPRINT_SPEED);
-    assert!(covered > sprint * 5.0 * 1.2, "five seconds of gallop covered {covered:.1} blocks");
+    assert!(covered > sprint * 6.0 * 1.1, "six seconds of gallop covered {covered:.1} blocks");
     assert!(f64::from(top) > sprint * 1.5, "a gallop under a rider was {top:.1} blocks a second: {}", horse_story(&s));
     // The server's horse is where the client rode it, give or take a round trip.
     s.seconds(1.5);

@@ -4190,7 +4190,10 @@ fn run(
                     // `ChunkManager::note_meshed_lids`.
                     let rebuild_due = dynamic_rebuild_due(
                         origin_moved,
-                        riding.is_aboard(),
+                        // ...or a horse: the eye is on its saddle
+                        // (`Horseback::rider_feet`), so a horse drawn on
+                        // the clock is a horse a frame behind the eye.
+                        view_is_carried(riding.is_aboard(), entities.horseback.is_some()),
                         last_rebuild,
                         now,
                     ) | chunks.take_lid_handover()
@@ -5221,6 +5224,13 @@ fn render_origin_for(at: glam::DVec3, current: Vec3) -> Vec3 {
     at.floor().as_vec3()
 }
 
+/// Whether the eye is carried by something drawn in the moving geometry --
+/// a raft's deck under the feet or a horse's saddle under the seat -- which
+/// is every frame a rebuild (`dynamic_rebuild_due`'s `carried`).
+fn view_is_carried(aboard_raft: bool, on_horse: bool) -> bool {
+    aboard_raft || on_horse
+}
+
 /// Whether the moving geometry -- entities, rafts, other players, particles --
 /// is built again this frame. See [`DYNAMIC_REBUILD_HZ`].
 ///
@@ -5233,7 +5243,20 @@ fn render_origin_for(at: glam::DVec3, current: Vec3) -> Vec3 {
 /// slides a frame's travel back and forth under the view on every frame past
 /// a hundred and twenty a second -- measured over a socket as a deck drawn up
 /// to 1.5 cm from the one the feet stood on. The rebuild is paid only while
-/// standing on a raft.
+/// standing on a raft -- **or sitting a horse**, for the same reason and with
+/// a worse picture: "лошадь дёргается под игроком при поворотах и просто
+/// езде, но при поворотах сильнее". The eye is on the predicted saddle and
+/// the rider's own figure is rebuilt every frame (`figures_rebuild_due`),
+/// while the horse under both was drawn on this clock, so past a hundred and
+/// twenty frames a second every other frame showed the horse where it had
+/// been a frame before: a gallop's 7 cm of travel at 144 Hz, back and forth
+/// under the eye, and in a bend the horse's head swung across the view by
+/// the frame's turn as well. Measured in
+/// `a_ridden_horse_drawn_on_the_frame_clock_never_slips_under_the_eye`.
+/// Rejected: **the ridden horse moved into the figures' buffer**, which is
+/// rebuilt every frame anyway -- the cheaper frame, but a second way of
+/// drawing one animal, with its own light and its own tack, for the one the
+/// eye is on.
 fn dynamic_rebuild_due(origin_moved: bool, carried: bool, last: Option<Instant>, now: Instant) -> bool {
     origin_moved
         || carried

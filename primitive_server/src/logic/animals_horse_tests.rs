@@ -107,7 +107,9 @@ fn a_saddled_horse_gallops_faster_than_a_sprint_and_stands_when_the_reins_go_qui
     assert!(matches!(animals.mount(horse, RIDER, beside(&animals, horse)), Mounting::Riding { broke: false, .. }));
     let fastest = ride(&mut animals, &world, horse, gallop(), 4.0);
     assert!(fastest > primitive_shared::animals::NOMINAL_SPRINT_SPEED * 1.5, "a gallop under a rider was {fastest}");
-    ride(&mut animals, &world, horse, None, 3.0);
+    // Five seconds: let go, a gallop runs out over nearly three of them
+    // (`horse::EASE_DOWN`), after the reins the server last heard go stale.
+    ride(&mut animals, &world, horse, None, 5.0);
     let (_, body, _) = animals.ridden_by(RIDER).expect("fell off");
     assert!(body.speed() < 0.1, "a horse nobody was asking went on at {}", body.speed());
 }

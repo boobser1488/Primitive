@@ -56,6 +56,12 @@ struct Ride {
     look: f32,
     /// What the hands are doing.
     act: Act,
+    /// Frames a second.
+    hz: f32,
+    /// **The horse drawn on the moving geometry's clock**
+    /// (`dynamic_rebuild_due`), as a horse under the eye was before
+    /// `view_is_carried` -- rather than on every frame.
+    on_clock: bool,
 }
 
 /// What the rider's hands are doing in a shot.
@@ -70,7 +76,7 @@ enum Act {
 
 /// A ride with nothing more to it than its reins and its look.
 fn plain(name: &'static str, speed: f32, reins: Reins, pitch: f32, seconds: f32) -> Ride {
-    Ride { name, speed, reins, pitch, seconds, look: 0.0, act: Act::Rest }
+    Ride { name, speed, reins, pitch, seconds, look: 0.0, act: Act::Rest, hz: FPS, on_clock: false }
 }
 
 /// Everything one frame of the ride leaves for the renderer.
@@ -97,18 +103,23 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
     let mut entities = Entities::default();
     entities.set_tick_rate(20.0);
     let start = std::time::Instant::now();
-    let frames = (r.seconds * FPS) as usize;
+    let frames = (r.seconds * r.hz) as usize;
     let mut history: Vec<horse::Mount> = Vec::new();
     let mut tick = 0u64;
     let mut out = Vec::new();
+    // The frames a server's tick is, and the mesh the moving geometry last
+    // drew the horse into, with when.
+    let per_tick = (r.hz / 20.0).round().max(1.0) as usize;
+    let mut built: Option<std::time::Instant> = None;
+    let mut drawn: Option<(Vec<crate::engine::mesh::Vertex>, Vec<u32>)> = None;
     for frame in 0..frames {
-        let now = start + std::time::Duration::from_secs_f32(frame as f32 / FPS);
-        let dt = 1.0 / FPS;
+        let now = start + std::time::Duration::from_secs_f32(frame as f32 / r.hz);
+        let dt = 1.0 / r.hz;
         let yaw_before = horseback.body.yaw;
         horseback.predict(r.reins, &|x, y, z| world.chunks.block_at(x, y, z), dt);
         horseback.carry_look(yaw_before, &mut camera_yaw);
-        // The server's horse, every third frame, two ticks behind.
-        if frame % 3 == 0 {
+        // The server's horse, every tick, two ticks behind.
+        if frame % per_tick == 0 {
             history.push(horseback.body);
             let seen = history[history.len().saturating_sub(3)];
             tick += 1;
@@ -123,7 +134,7 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
                     hurt: 0.0,
                     attitude: primitive_shared::protocol::Attitude::Easy,
                     growth: u8::MAX,
-                    tack: horse::TACK_SADDLE | horse::TACK_RIDDEN,
+                    tack: horse::TACK_SADDLE | horse::TACK_RIDDEN | horse::TACK_HALTER,
                     glance: 0,
                 },
             };
@@ -151,13 +162,24 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
                 fov_y: rig.fov.get().to_radians(),
             },
         );
+        let due = !r.on_clock || crate::dynamic_rebuild_due(false, crate::view_is_carried(false, false), built, now);
+        if due {
+            built = Some(now);
+        }
+        if frame + keep + 2 < frames {
+            continue;
+        }
+        let mut g = Geometry::default();
+        if due || drawn.is_none() {
+            entities.build_meshes_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+            drawn = Some(g.entity.clone());
+        }
         if frame + keep < frames {
             continue;
         }
+        g.entity = drawn.clone().expect("drawn on a frame before");
         let eye = eye.as_vec3();
         let look = Vec3::new(look_yaw.cos() * r.pitch.cos(), r.pitch.sin(), look_yaw.sin() * r.pitch.cos());
-        let mut g = Geometry::default();
-        entities.build_meshes_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
         // The head and neck: whatever of the horse is ahead of the saddle by
         // more than half a block and over the rider's feet -- not the legs,
         // whose swing is the gait.
@@ -347,7 +369,7 @@ fn watched(world: &World, textures: &TextureManager, r: &Ride, keep: usize, side
                     hurt: 0.0,
                     attitude: primitive_shared::protocol::Attitude::Easy,
                     growth: u8::MAX,
-                    tack: horse::TACK_SADDLE | horse::TACK_RIDDEN,
+                    tack: horse::TACK_SADDLE | horse::TACK_RIDDEN | horse::TACK_HALTER,
                     glance: 0,
                 },
             };
@@ -481,5 +503,120 @@ fn riding_seen_from_the_saddle_and_the_roadside() {
         }
         let all: Vec<&image::RgbaImage> = strip.iter().collect();
         sheet(&all).save(format!("{out}/side-{name}-stride.png")).expect("write strip");
+    }
+}
+
+/// **The horse's before-and-after sheet** ("модель лошади переделай, её
+/// седло и прочее выглядит странно"; "лошадь дёргается под игроком при
+/// поворотах"): the horse standing bare and saddled from the side, the
+/// front, behind and a quarter in front; somebody sitting it, from the
+/// roadside, standing and at a trot; and six frames in a row from the
+/// saddle round a bend at a gallop, at 144 frames a second -- the horse
+/// drawn on the moving geometry's clock (`HORSE_TAG=before`) or on every
+/// frame (anything else), with the head's place on the screen measured.
+///
+/// ```text
+/// HORSE_ASSETS=<a copy of assets/ as it was> HORSE_TAG=before GPU_REPRO_DIR=<abs dir> \
+///     cargo test -p primitive_client --lib the_horse_for_the_sheet -- --ignored --nocapture
+/// ```
+///
+/// The models and the pictures are read from `HORSE_ASSETS` (the
+/// workspace's own by default), as the game reads them (`models::load`), so
+/// one binary photographs the old horse and the new.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the horse and a bend from its saddle to GPU_REPRO_DIR"]
+fn the_horse_for_the_sheet() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let tag = std::env::var("HORSE_TAG").unwrap_or_else(|_| "after".to_string());
+    let dir = std::env::var("HORSE_ASSETS").map(std::path::PathBuf::from).unwrap_or_else(|_| assets().to_path_buf());
+    crate::logic::models::load(&dir);
+    let textures = TextureManager::load(device, queue, &dir, 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let layers = textures.face_layers();
+    let rig = Rig::new(device, queue, &textures, &dir, (480, 360), 4);
+
+    // The horse standing in the lane, facing +x, wearing `tack`.
+    rig.fov.set(40.0);
+    use primitive_shared::horse::{TACK_HALTER, TACK_SADDLE};
+    let at = LANE.as_vec3() + Vec3::Y * 0.9;
+    for (worn, tack) in [("bare", TACK_HALTER), ("saddled", TACK_SADDLE | TACK_HALTER)] {
+        let mut entities = Entities::default();
+        entities.set_tick_rate(20.0);
+        let start = std::time::Instant::now();
+        let state = EntityState {
+            id: HORSE,
+            x: LANE.x,
+            y: LANE.y + f64::from(Species::Horse.height() * 0.5),
+            z: LANE.z,
+            kind: EntityKind::Animal {
+                species: Species::Horse,
+                yaw: 0.0,
+                hurt: 0.0,
+                attitude: primitive_shared::protocol::Attitude::Easy,
+                growth: u8::MAX,
+                tack,
+                glance: 0,
+            },
+        };
+        entities.apply_snapshot_at(1, std::slice::from_ref(&state), start);
+        entities.tick_at(start, 0.0);
+        let mut g = Geometry::default();
+        entities.build_meshes_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        let models = models(device, &g);
+        for (view, from) in [
+            ("side", Vec3::new(0.0, 0.12, 1.0)),
+            ("front", Vec3::new(1.0, 0.15, 0.0)),
+            ("back", Vec3::new(-1.0, 0.25, 0.08)),
+            ("quarter", Vec3::new(0.75, 0.4, 0.6)),
+        ] {
+            let eye = at + from.normalize() * 4.6;
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, at), 0.4);
+            let path = format!("{out}/{tag}-{worn}-{view}.png");
+            rig.read().save(&path).expect("write png");
+            println!("{path}");
+        }
+    }
+
+    // Somebody on it, from the roadside.
+    let slack = Reins::SLACK;
+    let trot = Horseback::reins_from_keys(1.0, 0.0, false, false, false);
+    for (name, r) in [("rider-stand", plain("stand", 0.0, slack, 0.0, 1.0)), ("rider-trot", plain("trot", horse::TROT, trot, 0.0, 1.2))] {
+        let frames = watched(&world, &textures, &r, 1, 5.5);
+        let Some(f) = frames.first() else {
+            continue;
+        };
+        let models = models(device, &f.geometry);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (f.eye, f.at + Vec3::new(0.5, 0.0, 0.0)), 0.4);
+        let path = format!("{out}/{tag}-{name}.png");
+        rig.read().save(&path).expect("write png");
+        println!("{path}");
+    }
+
+    // From the saddle round a bend at a gallop, 144 frames a second.
+    rig.fov.set(80.0);
+    let round = Horseback::reins_from_keys(1.0, 1.0, true, false, false);
+    let r = Ride { hz: 144.0, on_clock: tag == "before", ..plain("bend", horse::GALLOP, round, -0.15, 1.5) };
+    let frames = ride(&rig, &world, &textures, &r, 24);
+    let heads: Vec<Vec2> = frames.iter().filter_map(|f| f.head).collect();
+    let steps: Vec<f32> = heads.windows(2).map(|w| (w[1] - w[0]).length()).collect();
+    let jerks: Vec<f32> = heads.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).length()).collect();
+    let most = steps.iter().copied().fold(0.0f32, f32::max);
+    let worst = jerks.iter().copied().fold(0.0f32, f32::max);
+    let rms = (jerks.iter().map(|j| j * j).sum::<f32>() / jerks.len().max(1) as f32).sqrt();
+    let line = format!("{tag}: the head from frame to frame (480x360, 144 Hz, a gallop round a bend): most {most:.2} px, jerk worst {worst:.2} px, rms {rms:.2} px");
+    println!("{line}");
+    let xs: Vec<String> = heads.iter().map(|h| format!("{:.2} {:.2}", h.x, h.y)).collect();
+    std::fs::write(format!("{out}/{tag}-bend-heads.txt"), format!("{line}\n{}", xs.join("\n"))).expect("write heads");
+    for (i, f) in frames.iter().rev().take(6).rev().enumerate() {
+        let models = models(device, &f.geometry);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (f.eye, f.eye + f.look), 0.4);
+        let path = format!("{out}/{tag}-bend-{i}.png");
+        rig.read().save(&path).expect("write png");
+        println!("{path}");
     }
 }

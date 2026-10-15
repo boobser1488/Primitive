@@ -114,32 +114,123 @@ pub const JUMP_COST: f32 = 1.0;
 /// that has to be walked.
 pub const GALLOP_RESUME: f32 = 3.0;
 
-/// How fast it gets up to the pace asked for, in blocks a second a second.
-pub const ACCELERATION: f32 = 5.0;
-/// ...and down from it, which is quicker: a horse stops sooner than it starts.
-pub const BRAKING: f32 = 9.0;
-/// How fast it turns standing, in radians a second: about seventy degrees.
+// ---- how it answers the reins ----
+//
+// **"Её управление слишком казуальное."** The horse got up to any pace at
+// five blocks a second a second and pulled up from a gallop at nine, from
+// whatever the key said that frame; it spun on the spot at seventy degrees a
+// second and turned at a trot about as tight as at a walk. Every answer was
+// right and every one came at once, which is a vehicle. What a horse is
+// instead is a body with its own momentum that the rider *asks*, and three
+// things say so here, each a decision rather than a delay:
+//
+// * **It goes up a gait at a time** ([`gait_acceleration`]): into a walk at
+//   once, into a trot over a second, and the gallop is built over two more
+//   -- so a rider who wants to be at full stretch at the ford starts asking
+//   before it, and one fleeing a bear has a moment to have seen it coming.
+// * **It comes down by being asked** ([`EASE_DOWN`], [`REIN_IN`]): reins let
+//   go, it drops through its gaits over a dozen blocks; pulled up with the
+//   back key, in half that. Only standing does the back key back it, at a
+//   creep ([`BACKING`]). The gate is a choice of where to start slowing.
+// * **The faster, the wider** ([`turn_radius`]): a walk turns inside a
+//   block and a half, a trot inside four, a gallop needs twelve -- so a
+//   galloping horse cannot be swung round in a lane, and the rider who has
+//   to turn short comes down to a walk first, which is what a rider does.
+//   On the spot it turns slowly, a leg at a time ([`TURN_STANDING`]).
+//
+// Weighed against two others:
+//
+// * *Gaits stepped by key presses* -- a tap of forward up a gait and a tap
+//   of back down one, the horse holding its pace with no key down --
+//   rejected: the walk, trot and gallop each already have a key a rider
+//   holds (`Horseback::reins_from_keys`) and a phone's stick has them in
+//   its push and its rim, and a horse that kept galloping when the hand let
+//   go of everything would be the one thing here that does not stop when
+//   nobody asks it anything.
+// * *Speed shed in a hard turn* (a gallop held at full lock slowing itself)
+//   -- rejected for now: with the radius it is a second way of saying the
+//   same thing, and the one a rider cannot see coming; the radius is seen
+//   in the line the horse draws.
+//
+// What is kept is that the answer *starts* at once: the first frame of a
+// push is a horse leaning into it, never a horse ignoring it -- the rider is
+// never waiting on the horse to begin, only on the horse to arrive.
+
+/// How fast it gets up to a walk, in blocks a second a second: under a
+/// second from a stand, because a horse that would not step off at once
+/// would be a key that did not work.
+pub const ACCEL_WALK: f32 = 4.0;
+/// ...from a walk up to a trot: a second.
+pub const ACCEL_TROT: f32 = 3.0;
+/// ...and from a trot into a full gallop: two seconds, the gallop built
+/// stride by stride. Nought to eleven is three and three quarter seconds,
+/// a little over twenty blocks of ground.
+pub const ACCEL_GALLOP: f32 = 2.5;
+/// How fast it comes down by itself, reins let go or a lower gait asked
+/// for: a gallop to a stand in under three seconds, about fifteen blocks.
+pub const EASE_DOWN: f32 = 4.0;
+/// ...and pulled up with the back key: half the ground.
+pub const REIN_IN: f32 = 8.0;
+/// Its pace backing, in blocks a second: a step at a time.
+pub const BACKING: f32 = 1.2;
+/// How fast backing comes on and goes off.
+pub const BACKING_EASE: f32 = 1.5;
+/// Under this, blocks a second, the back key backs it rather than pulls it
+/// up: **only from a stand**, because a horse is not put into reverse.
+pub const BACKS_UNDER: f32 = 0.3;
+
+/// How fast it is getting up to pace at `speed` blocks a second: see
+/// [`ACCEL_WALK`] and the note above it.
+pub fn gait_acceleration(speed: f32) -> f32 {
+    let speed = if speed.is_finite() { speed.abs() } else { 0.0 };
+    if speed < WALK - 0.05 {
+        ACCEL_WALK
+    } else if speed < TROT - 0.05 {
+        ACCEL_TROT
+    } else {
+        ACCEL_GALLOP
+    }
+}
+
+/// How fast it turns standing, in radians a second: under sixty degrees.
 ///
 /// **A standing horse turns about its forehand, a leg at a time**, and it
 /// used to turn at the walking rate from a standstill -- a horse spun on the
 /// spot at a hundred and forty degrees a second, which is a turret and not an
 /// animal. Under the walk's rate, so the turn a horse makes best is the one it
 /// makes moving, which is where a rider steers it.
-pub const TURN_STANDING: f32 = 1.2;
-/// How fast it turns at a walk, in radians a second.
-pub const TURN_WALKING: f32 = 2.4;
-/// ...and at a full gallop. **A horse turns wide**, and at eleven blocks a
-/// second it has to: a rider who could spin a galloping horse on the spot
-/// would be steering a cursor.
-pub const TURN_GALLOPING: f32 = 1.1;
+pub const TURN_STANDING: f32 = 1.0;
+/// The tightest circle it walks, in blocks across from its middle.
+pub const RADIUS_WALK: f32 = 1.5;
+/// ...trots,
+pub const RADIUS_TROT: f32 = 4.0;
+/// ...and gallops. **A horse turns wide**, and at eleven blocks a second it
+/// has to: a rider who could spin a galloping horse on the spot would be
+/// steering a cursor.
+pub const RADIUS_GALLOP: f32 = 12.0;
+
+/// The tightest circle a horse going `speed` blocks a second can turn on,
+/// in blocks: [`RADIUS_WALK`] at a walk and under, out to [`RADIUS_TROT`]
+/// at a trot and [`RADIUS_GALLOP`] at a gallop, in a straight line between.
+pub fn turn_radius(speed: f32) -> f32 {
+    let speed = if speed.is_finite() { speed.abs() } else { 0.0 };
+    if speed <= WALK {
+        RADIUS_WALK
+    } else if speed <= TROT {
+        RADIUS_WALK + (RADIUS_TROT - RADIUS_WALK) * (speed - WALK) / (TROT - WALK)
+    } else {
+        let past = ((speed - TROT) / (GALLOP - TROT)).min(1.0);
+        RADIUS_TROT + (RADIUS_GALLOP - RADIUS_TROT) * past
+    }
+}
 /// How fast a turn comes on, in radians a second a second.
 ///
 /// **A turn is a weight shifted, not a wheel turned.** The yaw used to answer
 /// the rein on the frame it was asked: the turn key down, and the horse was
 /// turning at its whole rate that instant; let go, and it was straight that
 /// instant -- which is a car's steering, the owner's word for it. Eight brings
-/// a walking horse to its full turn in a third of a second and a galloping one
-/// in an eighth, short enough that a rider is never waiting on it and long
+/// a walking horse to its full turn in a quarter of a second and a galloping
+/// one in an eighth, short enough that a rider is never waiting on it and long
 /// enough that a tap of the key is a lean rather than a jolt.
 pub const TURN_EASE: f32 = 8.0;
 /// ...and how fast it goes off: quicker, because a horse straightens sooner
@@ -149,8 +240,9 @@ pub const TURN_EASE: f32 = 8.0;
 pub const TURN_SETTLE: f32 = 14.0;
 
 /// The most a horse going `speed` blocks a second turns, in radians a
-/// second: [`TURN_STANDING`] at a stand, up to [`TURN_WALKING`] at a walk,
-/// and down from there to [`TURN_GALLOPING`] at a gallop.
+/// second: [`TURN_STANDING`] at a stand, up to a walk's circle
+/// ([`RADIUS_WALK`]) at a walk, and past it whatever keeps it on its circle
+/// ([`turn_radius`]) -- the speed over the radius.
 ///
 /// **Speed decides it, both ways.** A horse that is barely moving has no
 /// stride to turn on, and one at full stretch has too much ground going under
@@ -159,10 +251,10 @@ pub const TURN_SETTLE: f32 = 14.0;
 pub fn turn_rate(speed: f32) -> f32 {
     let speed = if speed.is_finite() { speed.abs() } else { 0.0 };
     if speed <= WALK {
-        TURN_STANDING + (TURN_WALKING - TURN_STANDING) * (speed / WALK)
+        let walking = WALK / RADIUS_WALK;
+        TURN_STANDING + (walking - TURN_STANDING) * (speed / WALK)
     } else {
-        let past = ((speed - WALK) / (GALLOP - WALK)).clamp(0.0, 1.0);
-        TURN_WALKING + (TURN_GALLOPING - TURN_WALKING) * past
+        speed / turn_radius(speed)
     }
 }
 /// How much of any sideways slide is gone each second: the hooves grip.
@@ -724,7 +816,20 @@ where
     if swimming {
         pace = pace.min(SWIMMING);
     }
-    let wanted = if reins.forward >= 0.0 { pace * reins.forward } else { WALK * 0.5 * reins.forward };
+    // **Back is a pull on the reins first and a step back only from a
+    // stand** (`BACKS_UNDER`): it used to be a reverse gear, a horse at a
+    // trot asked back slowing at its braking and backing off the far side
+    // of nought without a pause.
+    let along_now = body.vx * fx0 + body.vz * fz0;
+    let backing = reins.forward < -0.05;
+    let pulled_up = backing && along_now > BACKS_UNDER;
+    let wanted = if pulled_up {
+        0.0
+    } else if backing {
+        BACKING * reins.forward
+    } else {
+        pace * reins.forward.max(0.0)
+    };
 
     // ---- the turn: slow standing, handiest at a walk, wide at speed, and
     // eased on and off rather than switched (`TURN_EASE`) ----
@@ -741,8 +846,28 @@ where
     // **The water takes the way off a horse that plunges in**, faster than
     // its own legs would: at a trot's braking a horse that went in at a
     // gallop ploughed two blocks into a river at speeds no swimmer has.
-    let braking = if swimming { BRAKING * 2.0 } else { BRAKING };
-    let rate = if wanted.abs() < along.abs() || wanted.signum() != along.signum() { braking } else { ACCELERATION };
+    // **...and wading, the water takes it off quicker than its legs would**:
+    // at a trot let go of in a ford, a horse ploughed three blocks in at
+    // a pace no wading horse has.
+    let water = if swimming {
+        4.0
+    } else if depth > 0.2 {
+        2.0
+    } else {
+        1.0
+    };
+    let rate = if pulled_up {
+        REIN_IN * water
+    } else if backing {
+        BACKING_EASE
+    } else if along < 0.0 {
+        // Let go while backing: it stands, as quickly as it steps off.
+        ACCEL_WALK
+    } else if wanted > along {
+        gait_acceleration(along)
+    } else {
+        EASE_DOWN * water
+    };
     let along = if (wanted - along).abs() <= rate * dt { wanted } else { along + (wanted - along).signum() * rate * dt };
     let across = across * (1.0 - GRIP * dt).max(0.0);
     body.vx = along * fx - across * fz;
@@ -754,9 +879,15 @@ where
         body.wind = (body.wind - dt).max(0.0);
     } else if along.abs() <= WALK + 0.1 {
         body.wind = (body.wind + STAMINA_BACK_WALKING * dt).min(fettle.most_wind);
-    } else {
+    } else if along <= TROT + 0.5 {
         body.wind = (body.wind + STAMINA_BACK_TROTTING * dt).min(fettle.most_wind);
     }
+    // **...and none back while it is still coming down from a gallop.** A
+    // blown horse given a trot's breath on the way down was a horse with a
+    // hair of wind and a gallop's pace, which is "already galloping" -- so it
+    // galloped again on the next frame and was blown again on the one after,
+    // and with the gallop built and let down slowly (`ACCEL_GALLOP`,
+    // `EASE_DOWN`) that lurch took six seconds to come down to a trot.
     body.wind = body.wind.min(fettle.most_wind);
 
     // ---- up and down ----
