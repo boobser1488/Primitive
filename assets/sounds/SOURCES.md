@@ -709,6 +709,12 @@ they came from is not lost.
 |---|---|
 | `wild/bear_threat_2.ogg` | 0.00-2.60 s |
 | `wild/bear_threat_3.ogg` | 2.90-5.50 s |
+
+Both roars are cut out of the middle of one long one, and ended at half and
+four fifths of their loudness -- the player heard the bear's roar break off.
+Their last 0.45 s are faded out (an equal-power quarter cosine to the power
+1.5), as are the last 0.25 s of `bear_hurt_2` and 0.2 s of `bear_idle_3`,
+which ended the same way.
 | `wild/bear_hurt_1.ogg` | 5.60-6.80 s |
 | `wild/bear_death_1.ogg` | 6.30-8.86 s |
 
