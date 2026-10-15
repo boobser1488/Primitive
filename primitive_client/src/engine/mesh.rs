@@ -2096,6 +2096,10 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // ...and a cache's bundle or pot, a model narrower than its cell
         // (`cache_block`): the walls of its hole show round it.
         || primitive_shared::cache::is_holder(id)
+        // ...and a campfire, a ring of stones with gaps between them
+        // (`campfire_block`): a wall beside it shows between the stones,
+        // and the slab it used to be hid the foot of that wall.
+        || primitive_shared::campfire::has_ring(id)
         || matches!(
             t::block_kind(id),
             t::BLOCK_NEST
@@ -3530,13 +3534,16 @@ pub fn build_mesh(
                 // Emitted before the cube rather than instead of it --
                 // both happen, and the flame goes in the sprite pass
                 // where the alpha is cut out.
-                if matches!(
-                    primitive_shared::types::block_kind(id),
-                    primitive_shared::types::BLOCK_CAMPFIRE_LIT | primitive_shared::types::BLOCK_FIREPIT_LIT
-                ) {
+                //
+                // **As big as the fire is** (`campfire::Flame`): the server
+                // writes how much is left in it onto the block, and a fire
+                // just struck or on its last stick is a small flame, one
+                // stacked with logs a tall one.
+                if let Some(flame) = primitive_shared::campfire::flame_of(id) {
                     flame_block(
                         [gx, y, gz],
                         [x as f32, y as f32, z as f32],
+                        flame,
                         textures,
                         cache.light_near(cell, y, 0, 0, 0),
                         vertices,
@@ -3558,11 +3565,16 @@ pub fn build_mesh(
                 // cross is drawn through it. Stood on the cell over it like
                 // a log's, a grass fire was a sheet of flame floating a
                 // block over the meadow.
-                if primitive_shared::wildfire::is_blazing(id) {
+                //
+                // **...each at its own size** (`wildfire::blaze_flame`): a
+                // tuft or a twig burns small, a crown as a campfire does,
+                // timber tall.
+                if let Some(flame) = primitive_shared::wildfire::blaze_flame(id) {
                     if primitive_shared::wildfire::flames_in_its_cell(id) {
                         flame_block(
                             [gx, y, gz],
                             [x as f32, y as f32 - FLAME_FOOT, z as f32],
+                            flame,
                             textures,
                             cache.light_near(cell, y, 0, 0, 0),
                             vertices,
@@ -3572,6 +3584,7 @@ pub fn build_mesh(
                         flame_block(
                             [gx, y, gz],
                             [x as f32, y as f32 + 1.0 - FLAME_FOOT, z as f32],
+                            flame,
                             textures,
                             cache.light_near(cell, y, 0, 1, 0),
                             vertices,
@@ -3581,6 +3594,21 @@ pub fn build_mesh(
                 }
 
                 if !plain {
+                    // **A campfire is a ring of stones with a fire in it**, of
+                    // the rock it was built of and holding what its state
+                    // says. See `campfire_block`; the flame was stood on it
+                    // above.
+                    if primitive_shared::campfire::has_ring(id) {
+                        campfire_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
                     // **A standing torch is a pole**, drawn as one and instead of
                     // the cube, with its flame on the top cell. See
                     // `standing_torch_block`.
@@ -3909,6 +3937,7 @@ pub fn build_mesh(
                             flame_block(
                                 [gx, y, gz],
                                 [x as f32, y as f32 + PIT_FLAME_RISE, z as f32],
+                                primitive_shared::campfire::Flame::Steady,
                                 textures,
                                 cache.light_near(cell, y, 0, 0, 0),
                                 vertices,
@@ -6486,6 +6515,25 @@ const FLAME_FOOT: f32 = 0.22;
 const FLAME_TOP: f32 = 0.98;
 const FLAME_INSET: f32 = 0.22;
 
+/// How tall a flame of each size stands (its top, in the cell), how far in
+/// from the cell's walls it is, and whether it wears the small fire's
+/// picture. See `flame_block`.
+///
+/// The small one is a third of the steady one's height over the stones and
+/// half its width: what a handful of kindling makes, and short enough that
+/// the ring round it shows. The tall one reaches half a block over the
+/// cell: a fire somebody has piled logs on, which from across a camp has to
+/// read as the biggest fire there.
+pub(crate) fn flame_shape(flame: primitive_shared::campfire::Flame) -> (f32, f32, bool) {
+    use primitive_shared::campfire::Flame;
+    match flame {
+        Flame::Steady => (FLAME_TOP, FLAME_INSET, false),
+        Flame::Roaring => (1.48, 0.12, false),
+        Flame::Kindling => (0.58, 0.32, true),
+        Flame::Smouldering => (0.48, 0.34, true),
+    }
+}
+
 /// Two crossing quads of fire standing on a lit hearth.
 ///
 /// The two wear **different pictures** -- see `FaceLayers::flame` -- and
@@ -6500,9 +6548,20 @@ const FLAME_INSET: f32 = 0.22;
 /// the same one that makes a torch texture bright: this *is* the light
 /// source. Sampling the cell would light the flame by its own glow one
 /// tick late, which flickers as the light engine catches up.
+///
+/// **Three sizes, and two pictures** (`campfire::Flame`). The steady fire is
+/// the flame this always drew. A fire stacked high stands half again as tall
+/// and wider -- out of its cell, as a bonfire does. A small one -- just
+/// struck, on its last stick, the undergrowth alight, green wood sulking --
+/// is low and narrow and wears **the torch's flame** (`FaceLayers::
+/// torch_flame`), which was drawn for a small fire and flickers as one: the
+/// hearth's own picture shrunk is a big fire seen from far off, not a little
+/// one seen close. Both runs are in the animated block (`texture::
+/// ANIMATED_LAYERS`), so either moves.
 fn flame_block(
     cell: [i32; 3],
     at: [f32; 3],
+    flame: primitive_shared::campfire::Flame,
     layers: &crate::engine::texture::FaceLayers,
     light: u8,
     vertices: &mut Vec<Vertex>,
@@ -6517,11 +6576,12 @@ fn flame_block(
     let noise = cell_hash(cell[0], cell[1], cell[2]);
     let signed = |shift: u32| (((noise >> shift) & 0xFF) as f32 / 255.0) * 2.0 - 1.0;
     let lean = signed(0) * 0.05;
-    let height = FLAME_TOP * (1.0 + signed(16) * 0.10);
+    let (top, inset, small) = flame_shape(flame);
+    let height = FLAME_FOOT + (top - FLAME_FOOT) * (1.0 + signed(16) * 0.10);
 
-    let (lo, hi) = (FLAME_INSET, 1.0 - FLAME_INSET);
+    let (lo, hi) = (inset, 1.0 - inset);
     for (plane, (a, b)) in [((lo, lo), (hi, hi)), ((lo, hi), (hi, lo))].into_iter().enumerate() {
-        let layer = layers.flame(plane as u32);
+        let layer = if small { layers.torch_flame(plane as u32) } else { layers.flame(plane as u32) };
         let base = vertices.len() as u32;
         let corners = [
             (a.0, FLAME_FOOT, a.1),
@@ -6544,6 +6604,146 @@ fn flame_block(
             ));
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+// ---- the campfire ----
+
+/// The stones of a campfire's ring, in sixteenths: eight, round the edge of
+/// the cell, of two heights so the ring is a ring of stones and not a wall.
+/// Each sits on the bed (y 1), so no face of a stone is in a plane with a
+/// face of the bed beside it -- the bed's side runs y 0..1 at the cell's
+/// edge and a stone's would have run along it.
+///
+/// **The same after a quarter turn**, and everything in [`campfire_block`]
+/// with it: a campfire has no front (`faces: false`), so nothing records
+/// which way it was put down, and a drawing that a turn would change is a
+/// fire that looks different depending on where its builder stood
+/// (`a_block_turns_when_it_is_placed_exactly_when_turning_it_would_show`).
+/// The four side stones are the taller, the four corner ones the lower.
+const RING: [([f32; 3], [f32; 3]); 8] = [
+    ([6.0, 1.0, 0.0], [10.0, 5.0, 3.0]),
+    ([13.0, 1.0, 6.0], [16.0, 5.0, 10.0]),
+    ([6.0, 1.0, 13.0], [10.0, 5.0, 16.0]),
+    ([0.0, 1.0, 6.0], [3.0, 5.0, 10.0]),
+    ([1.0, 1.0, 1.0], [5.0, 4.0, 5.0]),
+    ([11.0, 1.0, 1.0], [15.0, 4.0, 5.0]),
+    ([11.0, 1.0, 11.0], [15.0, 4.0, 15.0]),
+    ([1.0, 1.0, 11.0], [5.0, 4.0, 15.0]),
+];
+
+/// A laid fire's sticks, in sixteenths: four laid round the middle like the
+/// arms of a pinwheel, each along the next one's end -- which a quarter turn
+/// carries each onto the next, so the lay looks the same from every side
+/// (see [`RING`]). Crossed in two layers, the way a fire is really laid,
+/// they were not: a turn put the other layer on top.
+///
+/// **Inside the corner stones, 5..11**, not under them: a stick reaching
+/// in under a stone shared the floor of the ring with it, two faces in one
+/// plane (`no_two_faces_of_a_block_model_a_raft_or_an_animal_fight_over_one_plane`).
+const PINWHEEL: [([f32; 3], [f32; 3]); 4] = [
+    ([5.0, 1.0, 5.0], [9.0, 3.0, 7.0]),
+    ([9.0, 1.0, 5.0], [11.0, 3.0, 9.0]),
+    ([7.0, 1.0, 9.0], [11.0, 3.0, 11.0]),
+    ([5.0, 1.0, 7.0], [7.0, 3.0, 11.0]),
+];
+
+/// **A campfire: a bed, a ring of stones, and what is lying in the ring.**
+///
+/// It was a slab a quarter of a block tall with one picture on its top, and
+/// the picture was the same for every fire: the same grey stones whatever
+/// they were knapped from, and the laid sticks on a ring that had burnt to
+/// ash ("Модель костра: камни вокруг. Текстура камней по материалу ...
+/// Содержимое показывает состояние"). What is here instead, in boxes on the
+/// texel grid:
+///
+/// * **the bed**, the whole cell a sixteenth deep: bare earth under a fire
+///   laid, glowing embers (the lit hearth's own picture, its middle) under
+///   one alight, ash under one burnt out.
+/// * **the ring**, eight stones ([`RING`]) in the cobble of the rock the
+///   fire was built of (`campfire::campfire_rock`).
+/// * **what is in it**, by the state: four sticks laid round a stub
+///   ([`PINWHEEL`]), laid; the same wood glowing, alight, and stacked
+///   higher on a roaring fire; a small glowing heap, kindling; the lay in
+///   its bark, green wood that has not caught; a black lump on the ash,
+///   burnt out.
+///
+/// The flame is not here: it is stood on the cell by the caller
+/// (`flame_block`), which is also how the hand draws one carried. It covers
+/// nothing of its neighbours (`drawn_as_model`): the ground under it and a
+/// wall beside it show between the stones.
+///
+/// The collider is still the slab's quarter block (`geometry::block_box`)
+/// and every box here is inside it but the side stones, a sixteenth over --
+/// nothing a foot notices.
+fn campfire_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::campfire::{campfire_rock, flame_of, is_burnt, Flame};
+    use primitive_shared::types::{
+        BLOCK_ASH, BLOCK_BURNING_LOG, BLOCK_CAMPFIRE_LIT, BLOCK_CHARRED_LOG, BLOCK_DIRT, BLOCK_LOG,
+    };
+    let (sky, fire) = (light & 0x0F, (light >> 4) & 0x0F);
+    let mut part = |from: [f32; 3], to: [f32; 3], layers: [u32; 6]| {
+        push_box_faces(at, from, to, 0, layers, true, sky, fire, 0, vertices, indices);
+    };
+    let all = |id: BlockId, face: usize| [textures.layer_for_face(id, face); 6];
+    let flame = flame_of(block);
+    let burnt = is_burnt(block);
+
+    // The bed.
+    let bed = if flame.is_some() {
+        BLOCK_CAMPFIRE_LIT
+    } else if burnt {
+        BLOCK_ASH
+    } else {
+        BLOCK_DIRT
+    };
+    part([0.0, 0.0, 0.0], [16.0, 1.0, 16.0], all(bed, 0));
+
+    // The ring, in its rock's cobble.
+    let rock = primitive_shared::ground::ROCKS[campfire_rock(block).min(primitive_shared::ground::ROCKS.len() - 1)];
+    let stone: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(rock.cobble, face));
+    for (from, to) in RING {
+        part(from, to, stone);
+    }
+
+    // What is in it: the lay's four sticks round a stub standing in the
+    // middle (`PINWHEEL`), and every other shape square about the middle,
+    // for `RING`'s reason.
+    let laid = |part: &mut dyn FnMut([f32; 3], [f32; 3], [u32; 6]), wood: [u32; 6], stub: f32| {
+        for (from, to) in PINWHEEL {
+            part(from, to, wood);
+        }
+        part([7.0, 1.0, 7.0], [9.0, stub, 9.0], wood);
+    };
+    let bark = all(BLOCK_LOG, 2);
+    let glowing = all(BLOCK_BURNING_LOG, 2);
+    match flame {
+        // Burnt out: a black lump of what the fire did not finish, low on
+        // the ash.
+        None if burnt => part([6.0, 1.0, 6.0], [10.0, 2.0, 10.0], all(BLOCK_CHARRED_LOG, 2)),
+        // Laid, or burning green wood that has not caught: the lay as it was
+        // built, in its bark.
+        None | Some(Flame::Smouldering) => laid(&mut part, bark, 5.0),
+        Some(Flame::Steady) => laid(&mut part, glowing, 5.0),
+        // Stacked: the stub taller and four more ends standing round it.
+        Some(Flame::Roaring) => {
+            laid(&mut part, glowing, 7.0);
+            for (x, z) in [(5.0, 5.0), (10.0, 5.0), (10.0, 10.0), (5.0, 10.0)] {
+                part([x, 3.0, z], [x + 1.0, 6.0, z + 1.0], glowing);
+            }
+        }
+        // A handful of kindling: a small heap in the middle of the bed.
+        Some(Flame::Kindling) => {
+            part([6.0, 1.0, 6.0], [10.0, 2.0, 10.0], glowing);
+            part([7.0, 2.0, 7.0], [9.0, 3.0, 9.0], glowing);
+        }
     }
 }
 
@@ -9685,9 +9885,15 @@ pub(crate) fn carried_model(
     } else if primitive_shared::wildfire::is_standing_torch(block) {
         standing_torch_model(block, textures, OPEN_SKY, vertices, indices);
     } else if t::is_campfire(block) {
-        hearth_box(block, textures, vertices, indices);
-        if matches!(kind, t::BLOCK_CAMPFIRE_LIT | t::BLOCK_FIREPIT_LIT) {
-            flame_block([0, 0, 0], [0.0; 3], textures, OPEN_SKY, vertices, indices);
+        // A ring carried is the ring set down (`campfire_block`); a fire pit
+        // has no ring and is still its box.
+        if primitive_shared::campfire::has_ring(block) {
+            campfire_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+        } else {
+            hearth_box(block, textures, vertices, indices);
+        }
+        if let Some(flame) = primitive_shared::campfire::flame_of(block) {
+            flame_block([0, 0, 0], [0.0; 3], flame, textures, OPEN_SKY, vertices, indices);
         }
     } else {
         return false;

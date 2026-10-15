@@ -1221,6 +1221,32 @@ fn in_wood_of(output: BlockId, before: &[u32], after: &Inventory) -> BlockId {
     crate::types::in_wood(output, wood)
 }
 
+/// Cobble of each rock in the pack, in `ground::ROCKS` order.
+fn cobble_by_rock(inventory: &Inventory) -> Vec<u32> {
+    crate::ground::ROCKS.iter().map(|rock| inventory.count(rock.cobble)).collect()
+}
+
+/// **A ring of stones is of the rock its cobble was** (`campfire::in_rock`):
+/// the rock the craft took the most cobble of, the common stone first on a
+/// tie -- `in_wood_of`'s rule for boards, for the same reason. A granite
+/// ring is speckled and a chalk one white, and a player who built one by a
+/// chalk cliff sees it is.
+fn in_rock_of(output: BlockId, before: &[u32], after: &Inventory) -> BlockId {
+    if !crate::campfire::has_ring(output) {
+        return output;
+    }
+    let taken = cobble_by_rock(after);
+    let rock = before
+        .iter()
+        .zip(&taken)
+        .map(|(was, is)| was.saturating_sub(*is))
+        .enumerate()
+        .max_by_key(|&(index, used)| (used, std::cmp::Reverse(index)))
+        .filter(|&(_, used)| used > 0)
+        .map_or(0, |(index, _)| index);
+    crate::campfire::in_rock(output, rock)
+}
+
 /// **A row run up to the moment of making, and the piece taken back off the
 /// bench**: what the sawhorse spends when a run begins (`minigame::Job::recipe`).
 ///
@@ -1337,6 +1363,7 @@ pub fn craft_made(
     // How many boards of each wood the pack held, so the furniture made can be
     // of the wood that went into it (`in_wood_of`).
     let planks_before = planks_by_wood(inventory);
+    let cobble_before = cobble_by_rock(inventory);
     // The chisel or the hammer this row is *held with*: found before anything
     // moves, because its slot is what it is handed back through. See
     // `used_tool`.
@@ -1373,7 +1400,7 @@ pub fn craft_made(
                 inventory.add_worn(back.block, back.count, back.damage);
             }
             None => {
-                let made = in_wood_of(recipe.output.0, &planks_before, inventory);
+                let made = in_rock_of(in_wood_of(recipe.output.0, &planks_before, inventory), &cobble_before, inventory);
                 // `add_worn` and not `add`, because the quality rides in
                 // the same word the wear does (`quality`): a fresh piece
                 // has no wear, so the word *is* the quality.

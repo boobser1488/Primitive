@@ -369,6 +369,12 @@ impl Material {
         if name.contains("log")
             || name.contains("planks")
             || name.contains("stick")
+            // ...and a tree's pieces alight or charred (`burning_twig`,
+            // `charred_bough`), whose work is any hand's and not the axe's,
+            // so they did not reach the `Work::Wood` below: a burnt tree
+            // broken by hand rang like rock.
+            || name.ends_with("_twig")
+            || name.ends_with("_bough")
             || matches!(name, "chest" | "drying_rack" | "hide_frame" | "hoe")
             || name.starts_with("campfire")
             || name.starts_with("bloomery")

@@ -13269,6 +13269,41 @@ pub const BLOCKS: &[BlockDef] = &[
     BlockDef { id: BLOCK_PINE_BOUGH, name: "pine_bough", drop: Some(BLOCK_PINE_LOG), ..BOUGH_ROW },
     BlockDef { id: BLOCK_WILLOW_TWIG, name: "willow_twig", ..TWIG_ROW },
     BlockDef { id: BLOCK_WILLOW_BOUGH, name: "willow_bough", drop: Some(BLOCK_WILLOW_LOG), ..BOUGH_ROW },
+    // **A tree's pieces alight and burnt out** (`types::BLOCK_BURNING_TWIG`):
+    // a twig's and a bough's shape, the burning log's light -- ten for a
+    // twig, a tuft's, and twelve for a bough, a trunk's -- and what is left
+    // of them breaks by hand. Nothing comes back from a piece alight, as
+    // nothing does from a log; a charred bough gives ash, as a charred log
+    // does, and a charred twig is a stick of charcoal too thin to keep.
+    BlockDef {
+        id: BLOCK_BURNING_TWIG,
+        name: "burning_twig",
+        emission: 10,
+        hardness: Some(0.2),
+        work: Work::Any,
+        drop: None,
+        ..TWIG_ROW
+    },
+    BlockDef {
+        id: BLOCK_BURNING_BOUGH,
+        name: "burning_bough",
+        emission: 12,
+        hardness: Some(2.0),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: None,
+        ..BOUGH_ROW
+    },
+    BlockDef { id: BLOCK_CHARRED_TWIG, name: "charred_twig", hardness: Some(0.2), work: Work::Any, drop: None, ..TWIG_ROW },
+    BlockDef {
+        id: BLOCK_CHARRED_BOUGH,
+        name: "charred_bough",
+        hardness: Some(1.5),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: Some(BLOCK_ASH),
+        ..BOUGH_ROW
+    },
     BlockDef { id: BLOCK_MOSS, name: "moss", drop: Some(BLOCK_MOSS), weight: 0.03, ..MOSS_ROW },
     // ---- steps and roofs (`types::BLOCK_TILE_ROOF`) ----
     //

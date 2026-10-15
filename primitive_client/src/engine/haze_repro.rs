@@ -242,9 +242,9 @@ fn the_haze_over_a_desert_and_over_a_fire() {
     // Looking along +x at the fire, a little down.
     let camera = camera_at(eye, 0.0, -12.0);
     let evening = Sky::new(0.3, 900.0);
-    let air = DVec3::new(f64::from(fire.0) + 0.5, f64::from(fire.1) + 0.7, f64::from(fire.2) + 0.5);
+    let air = crate::engine::haze::plume_sight(fire);
     let mut haze = Haze::default();
-    haze.add_plume(air, plume_strength((air - eye).length() as f32));
+    haze.add_plume(crate::engine::haze::plume_base(fire), plume_strength((air - eye).length() as f32));
     let before = shoot(&meshes, &evening, &camera);
     let after = bend(device, queue, &before, &haze, &camera);
     let (count, mask) = moved(&before, &after);
@@ -261,4 +261,76 @@ fn the_haze_over_a_desert_and_over_a_fire() {
     // frame as it was, to the byte.
     let still = bend(device, queue, &before, &Haze::default(), &camera);
     assert_eq!(moved(&before, &still).0, 0, "an empty haze moved pixels");
+}
+
+/// **The shimmer over a campfire, from where the player who reported it
+/// stood**: close, looking down at the stones, at a field of view of
+/// ninety -- and from the side, a few blocks off, for the column it is
+/// meant to be. "Before" is the frame as drawn, "after" the same frame
+/// through the game's own haze pass with the block the game would hand it,
+/// "moved" every pixel that changed.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Documents/primitive-fire/haze \
+///     cargo test -p primitive_client --lib the_haze_over_a_campfire_from_the_players_seat -- --ignored --nocapture
+/// ```
+///
+/// Written for the report "марево от костра слишком сильное ... сдвигает
+/// части модели костра".
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the haze over a campfire from above and from the side"]
+fn the_haze_over_a_campfire_from_the_players_seat() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let mut settings = players_settings();
+    settings.msaa = 1;
+    settings.fov_degrees = 90.0;
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let meadow = super::fire_repro::Meadow::default();
+    let fire = (8, 3, 8);
+    meadow.put(fire, primitive_shared::types::BLOCK_CAMPFIRE_LIT);
+    // A post of logs two blocks behind the fire, so the column has
+    // something with edges to bend.
+    for y in 3..7 {
+        meadow.put((8, y, 5), primitive_shared::types::BLOCK_LOG);
+    }
+    let meshes = meadow.meshes(&textures);
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let evening = Sky::new(0.3, 900.0);
+    // The game's own sum (`lib.rs`): faded with distance, scaled by the
+    // size of the fire the block says.
+    let air = crate::engine::haze::plume_sight(fire);
+    let heat = primitive_shared::campfire::flame_of(meadow.get(fire.0, fire.1, fire.2)).map_or(1.0, |flame| flame.heat());
+    // Standing at a fire the eye is a block and a half over its stones;
+    // these are where it stands while somebody tends one.
+    let seats: [(&str, DVec3, f32, f32); 4] = [
+        ("above", DVec3::new(8.5, 5.3, 9.9), -90.0, -62.0),
+        ("tending", DVec3::new(8.5, 5.2, 10.8), -90.0, -42.0),
+        ("beside", DVec3::new(8.5, 5.0, 11.8), -90.0, -28.0),
+        ("side", DVec3::new(8.5, 4.6, 12.5), -90.0, -12.0),
+    ];
+    for (seat, eye, yaw, pitch) in seats {
+        let mut camera = Camera::new(eye, SIZE.0 as f32 / SIZE.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        let before = super::offscreen_repro::draw_scene(
+            device, queue, &textures, &settings, &camera, &evening, &meshes, SIZE, &shader, None, None, false, 1,
+        );
+        let mut haze = Haze::default();
+        haze.add_plume(crate::engine::haze::plume_base(fire), plume_strength((air - eye).length() as f32) * heat);
+        let after = bend(device, queue, &before, &haze, &camera);
+        let (count, mask) = moved(&before, &after);
+        // How far the picture of the fire's own block moved: the pixels
+        // inside its outline on the screen that changed.
+        println!("{seat}: {:.2}% of the frame moved", count as f32 * 100.0 / (SIZE.0 * SIZE.1) as f32);
+        before.save(format!("{out}/campfire_{seat}_before.png")).expect("write png");
+        after.save(format!("{out}/campfire_{seat}_after.png")).expect("write png");
+        mask.save(format!("{out}/campfire_{seat}_moved.png")).expect("write png");
+    }
 }

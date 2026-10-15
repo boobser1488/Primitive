@@ -13547,14 +13547,32 @@ pub(crate) fn fell_tree(
         stump.2 as f32 + 0.5,
     );
     // ...and the twigs of a tree of branches, which are sticks already.
-    let sticks = felling::sticks_from(plan.leaves.saturating_sub(pad_clumps)) + felling::sticks_from_twigs(plan.twigs);
-    if plan.spare > 0 || sticks > 0 {
+    //
+    // **Unless the tree was on fire** (`wildfire::burnt`, a twig burnt
+    // through under it): what a fire brings down is char and embers, not
+    // timber and kindling a hand could carry off. Its spare logs are ash if
+    // they had burnt out and nothing if they were still alight, and its
+    // twigs were the fire's.
+    let burnt_wood = primitive_shared::types::block_kind(plan.wood);
+    let fire_took = matches!(
+        burnt_wood,
+        primitive_shared::types::BLOCK_BURNING_LOG | primitive_shared::types::BLOCK_CHARRED_LOG
+    );
+    let twigs = if fire_took { 0 } else { plan.twigs };
+    let sticks = felling::sticks_from(plan.leaves.saturating_sub(pad_clumps)) + felling::sticks_from_twigs(twigs);
+    let spare = if burnt_wood == primitive_shared::types::BLOCK_BURNING_LOG { 0 } else { plan.spare };
+    let timber = if fire_took {
+        primitive_shared::types::BLOCK_ASH
+    } else {
+        // Off a standing tree, so green (`wood`, "seasoning").
+        primitive_shared::wood::green(plan.wood)
+    };
+    if spare > 0 || sticks > 0 {
         let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
-        if plan.spare > 0 {
+        if spare > 0 {
             items.spawn(
-                // Off a standing tree, so green (`wood`, "seasoning").
-                primitive_shared::wood::green(plan.wood),
-                plan.spare,
+                timber,
+                spare,
                 primitive_shared::geometry::wide(at),
                 (0.0, 0.0, 0.0),
                 None,
@@ -13909,19 +13927,35 @@ const WILDFIRE_NEWS_REACH: f32 = 24.0;
 /// takes both. Two locks held at once anywhere else in this file are held
 /// in that order or not at all.
 pub(crate) fn step_wildfire(ctx: &Arc<Context>, players: &[(PlayerId, (f32, f32, f32))], dt: f32) {
-    let (hearths, smouldering) = {
+    let (hearths, smouldering, flames) = {
         let fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
-        (fires.burning_cells(), fires.smouldering_cells())
+        let smouldering = fires.smouldering_cells();
+        // **How big each open fire's flame is** (`campfire::flame_for`),
+        // from the two numbers only this map has: what is left to burn and
+        // how hot it is.
+        let hearths = fires.burning_cells();
+        let flames: Vec<primitive_shared::campfire::Flame> = hearths
+            .iter()
+            .map(|&at| {
+                primitive_shared::campfire::flame_for(
+                    fires.fuel_left(at).unwrap_or(0.0),
+                    fires.degrees(at),
+                    smouldering.contains(&at),
+                )
+            })
+            .collect();
+        (hearths, smouldering, flames)
     };
     // **The fuel, passed through to the smoke** (`wildfire::SMOULDER_SMOKE`),
-    // and onto the open hearths' blocks for the plume every client draws
-    // (`wildfire::SMOULDERING`): written only where the bit disagrees with the
-    // fire, so a fire burning one fuel all evening is two edits, not one a tick.
-    for &at in &hearths {
+    // and onto the open hearths' blocks for the plume and the flame every
+    // client draws (`campfire::Flame`): written only where the block
+    // disagrees with the fire, so a fire burning one fuel all evening is a
+    // handful of edits -- caught, stacked, running low -- not one a tick.
+    for (&at, &flame) in hearths.iter().zip(&flames) {
         let Some(block) = ctx.world.cached_block(at.0, at.1, at.2) else {
             continue;
         };
-        let wanted = primitive_shared::wildfire::with_smoulder(block, smouldering.contains(&at));
+        let wanted = primitive_shared::campfire::with_flame(block, flame);
         if wanted != block && ctx.world.set_block(at.0, at.1, at.2, wanted) {
             ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
             broadcast_block(ctx, at, wanted);
@@ -13947,6 +13981,25 @@ pub(crate) fn step_wildfire(ctx: &Arc<Context>, players: &[(PlayerId, (f32, f32,
     }
     if !stepped.changes.is_empty() {
         broadcast_changes(ctx, stepped.changes);
+    }
+    // **What a burnt twig held comes down** -- the limbs past it, by the
+    // felling's own rule that a piece of a tree with nothing under it falls
+    // (`felling::fell`), and then the leaves the fall left with no wood
+    // (`wildfire::drop_unsupported_leaves`). After the wildfire's lock is
+    // let go, for the reason at the top: the felling tells the mechanics.
+    // A burning limb that falls lands alight (`felling` lays the wood it
+    // was), and the wildfire adopts it where it lies.
+    for &at in &stepped.burnt_through {
+        if fell_tree(ctx, at, None) > 0 {
+            let fallen = crate::logic::wildfire::drop_unsupported_leaves(&*ctx.world, at);
+            for change in &fallen {
+                ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
+                notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+            }
+            if !fallen.is_empty() {
+                broadcast_changes(ctx, fallen);
+            }
+        }
     }
     if stepped.news.is_empty() {
         return;

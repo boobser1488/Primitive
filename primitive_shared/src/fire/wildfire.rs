@@ -134,7 +134,8 @@
 
 use crate::types::{
     block_axis, block_kind, blocks_the_sky, is_leafy, oriented, BlockId, BLOCK_AIR, BLOCK_BIRCH_PLANKS, BLOCK_BRICKS,
-    BLOCK_BURNING_GRASS, BLOCK_BURNING_LEAVES, BLOCK_BURNING_LOG, BLOCK_BURNING_PLANKS, BLOCK_CAMPFIRE_LIT, BLOCK_CHARRED_LOG,
+    BLOCK_BURNING_BOUGH, BLOCK_BURNING_GRASS, BLOCK_BURNING_LEAVES, BLOCK_BURNING_LOG, BLOCK_BURNING_PLANKS,
+    BLOCK_BURNING_TWIG, BLOCK_CAMPFIRE_LIT, BLOCK_CHARRED_BOUGH, BLOCK_CHARRED_LOG, BLOCK_CHARRED_TWIG,
     BLOCK_CHARRED_PLANKS, BLOCK_COBBLESTONE, BLOCK_FIREPIT_LIT, BLOCK_PLANKS, BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_LIT,
     BLOCK_STANDING_TORCH_OUT, BLOCK_WOOL, VARIANT_MASK, VARIANT_SHIFT,
 };
@@ -255,6 +256,20 @@ pub const MAX_WARM_CELLS: usize = 4096;
 pub enum Fuel {
     /// A trunk of any wood.
     Log,
+    /// **A grown tree's trunk and limbs**: a bough of any bark
+    /// (`types::is_bough`), eight sixteenths across and more. A log's
+    /// numbers, burning in its own shape into a charred bough of the same
+    /// width (`types::BLOCK_BURNING_TWIG` for why the shape is kept).
+    ///
+    /// Its own name rather than `Log`'s, because "is this a standing trunk"
+    /// is asked of `Fuel::Log` by the resin tap and the bark mark, which are
+    /// gestures on a cube of log and have never been asked of a limb.
+    Bough,
+    /// **A tree's twigs**: the thin ends of every limb, under eight
+    /// sixteenths. They catch from a crown alight as the leaves round them
+    /// do, burn a few breaths, and are gone -- which is what takes the
+    /// leaves' hold away (`unsupported_leaves`).
+    Twig,
     /// Boards of any wood, pegged or not.
     Boards,
     /// A canopy's leaves.
@@ -292,7 +307,12 @@ impl Fuel {
     pub fn catch_heat(self) -> f32 {
         match self {
             // Two and a half minutes of a campfire against a log wall.
-            Fuel::Log => 150.0,
+            Fuel::Log | Fuel::Bough => 150.0,
+            // **A leaf's and a half**: dead dry wood a finger thick, which
+            // is what a fire is laid with. Under a burning crown -- eight a
+            // second -- it takes in two seconds of summer, so the twigs go
+            // up with the leaves they carry and not a minute after them.
+            Fuel::Twig => 15.0,
             // A minute against boards.
             Fuel::Boards => 60.0,
             // Ten seconds of a campfire under a canopy. A tree over a
@@ -327,7 +347,8 @@ impl Fuel {
     /// How long it burns, or `None` for what flashes away at once.
     pub fn burn_seconds(self) -> f32 {
         match self {
-            Fuel::Log => LOG_BURN_SECONDS,
+            Fuel::Log | Fuel::Bough => LOG_BURN_SECONDS,
+            Fuel::Twig => TWIG_BURN_SECONDS,
             Fuel::Boards | Fuel::Punk => BOARDS_BURN_SECONDS,
             Fuel::Leaves => CROWN_BURN_SECONDS,
             Fuel::Tinder | Fuel::Grass | Fuel::Turf => UNDERGROWTH_BURN_SECONDS,
@@ -343,6 +364,11 @@ impl Fuel {
         matches!(self, Fuel::Log | Fuel::Boards | Fuel::Punk)
     }
 }
+
+/// How long a twig burns before it is gone, in seconds: a stick's burn in
+/// a hearth is twenty-five, and a twig in open air with a crown burning
+/// round it is a little less.
+pub const TWIG_BURN_SECONDS: f32 = 20.0;
 
 /// What this block is as fuel, or `None` if fire does nothing to it.
 ///
@@ -363,8 +389,21 @@ pub fn fuel(block: BlockId) -> Option<Fuel> {
             | BLOCK_BURNING_GRASS
             | BLOCK_CHARRED_LOG
             | BLOCK_CHARRED_PLANKS
+            | BLOCK_BURNING_TWIG
+            | BLOCK_BURNING_BOUGH
+            | BLOCK_CHARRED_TWIG
+            | BLOCK_CHARRED_BOUGH
     ) {
         return None;
+    }
+    // **A grown tree's own wood**, by the bark it is in: a piece is fuel when
+    // the log of its bark is (`types::piece_log`), so a cactus's pieces burn
+    // exactly when a cactus log does and a drowned snag -- whose bark is the
+    // oak's, standing in a pool -- never, by `stands_in_water` below.
+    if crate::types::is_twig(block) || crate::types::is_bough(block) {
+        let burns = !crate::types::stands_in_water(block)
+            && crate::types::piece_log(block).and_then(fuel) == Some(Fuel::Log);
+        return burns.then_some(if crate::types::is_twig(block) { Fuel::Twig } else { Fuel::Bough });
     }
     let def = definition(block);
     if def.work == Work::Wood
@@ -462,7 +501,11 @@ pub fn fuel_at(
 /// air there would be a grey block floating in a tree.
 pub fn burnt(block: BlockId, on_ground: bool) -> Option<BlockId> {
     match block_kind(block) {
-        BLOCK_BURNING_LEAVES => Some(BLOCK_AIR),
+        // **A twig burns through**, where a bough chars: a finger of wood is
+        // not there any more when its fire is done. That is what lets a
+        // burnt crown come down -- the leaves it held lose their hold
+        // (`unsupported_leaves`), and whatever it held up falls.
+        BLOCK_BURNING_LEAVES | BLOCK_BURNING_TWIG => Some(BLOCK_AIR),
         BLOCK_BURNING_GRASS => Some(if on_ground { crate::types::BLOCK_ASH } else { BLOCK_AIR }),
         _ => charred(block),
     }
@@ -526,6 +569,9 @@ pub const DAMP: f32 = 4.0;
 pub fn alight(block: BlockId) -> Option<BlockId> {
     Some(match fuel(block)? {
         Fuel::Log => oriented(BLOCK_BURNING_LOG, block_axis(block)),
+        // The same piece, in the burning bark: its width and its joins are
+        // the tree's, alight.
+        Fuel::Bough | Fuel::Twig => crate::types::in_bark_of(block, BLOCK_BURNING_LOG),
         Fuel::Boards | Fuel::Punk => BLOCK_BURNING_PLANKS,
         Fuel::Leaves => BLOCK_BURNING_LEAVES,
         Fuel::Tinder | Fuel::Grass | Fuel::Turf => BLOCK_BURNING_GRASS,
@@ -538,15 +584,20 @@ pub fn alight(block: BlockId) -> Option<BlockId> {
 pub fn is_blazing(block: BlockId) -> bool {
     matches!(
         block_kind(block),
-        BLOCK_BURNING_LOG | BLOCK_BURNING_PLANKS | BLOCK_BURNING_LEAVES | BLOCK_BURNING_GRASS
+        BLOCK_BURNING_LOG
+            | BLOCK_BURNING_PLANKS
+            | BLOCK_BURNING_LEAVES
+            | BLOCK_BURNING_GRASS
+            | BLOCK_BURNING_TWIG
+            | BLOCK_BURNING_BOUGH
     )
 }
 
 /// How much heat a block that is alight gives what it licks, a second:
-/// [`FLARE_HEAT`] for a crown or a tuft, [`BLAZE_HEAT`] for timber.
+/// [`FLARE_HEAT`] for a crown, a tuft or a twig, [`BLAZE_HEAT`] for timber.
 #[inline]
 pub fn blaze_heat(block: BlockId) -> f32 {
-    if matches!(block_kind(block), BLOCK_BURNING_LEAVES | BLOCK_BURNING_GRASS) {
+    if matches!(block_kind(block), BLOCK_BURNING_LEAVES | BLOCK_BURNING_GRASS | BLOCK_BURNING_TWIG) {
         FLARE_HEAT
     } else {
         BLAZE_HEAT
@@ -569,6 +620,8 @@ pub fn charred(block: BlockId) -> Option<BlockId> {
     Some(match block_kind(block) {
         BLOCK_BURNING_LOG => oriented(BLOCK_CHARRED_LOG, block_axis(block)),
         BLOCK_BURNING_PLANKS => BLOCK_CHARRED_PLANKS,
+        // A piece chars in its own shape: the burnt tree is the tree, black.
+        BLOCK_BURNING_TWIG | BLOCK_BURNING_BOUGH => crate::types::in_bark_of(block, BLOCK_CHARRED_LOG),
         _ => return None,
     })
 }
@@ -579,7 +632,8 @@ pub fn charred(block: BlockId) -> Option<BlockId> {
 /// started now.
 pub fn burn_seconds_of(block: BlockId) -> Option<f32> {
     match block_kind(block) {
-        BLOCK_BURNING_LOG => Some(LOG_BURN_SECONDS),
+        BLOCK_BURNING_LOG | BLOCK_BURNING_BOUGH => Some(LOG_BURN_SECONDS),
+        BLOCK_BURNING_TWIG => Some(TWIG_BURN_SECONDS),
         BLOCK_BURNING_PLANKS => Some(BOARDS_BURN_SECONDS),
         BLOCK_BURNING_LEAVES => Some(CROWN_BURN_SECONDS),
         BLOCK_BURNING_GRASS => Some(UNDERGROWTH_BURN_SECONDS),
@@ -669,6 +723,110 @@ pub fn risen_to(
 /// How far a flame's heat rises into something over it, in blocks: the
 /// height under an oak's crown, and a little more.
 pub const HEAT_RISE: i32 = 6;
+
+/// **Leaves with nothing left to hang from**, near `around`: every leaf in
+/// the cube `reach` blocks round it whose whole clump -- the leaves touching
+/// it, and the leaves touching those -- touches no wood and no ground.
+///
+/// What a burnt crown leaves. A flame licks the four sides and the top of
+/// its cell (`licked`), so a leaf that met the fire only at a corner never
+/// catches, and once the twigs it grew on have burnt through (`burnt`) it is
+/// a green block in the air over a black tree -- the report this was
+/// written for, "листва остаётся висеть в воздухе". The server takes these
+/// away when something near them burns away (`logic::wildfire`).
+///
+/// **A clump, not a distance.** Minecraft's leaves decay at so many steps
+/// from a log, which is a number that has to fit every tree there is; here
+/// a leaf hangs on as long as anything solid is somewhere in its clump, so a
+/// crown resting on a roof or a hedge on the ground stays, and only what is
+/// truly floating goes. **Touching is the twenty-six neighbours**, corners
+/// too: a crown is laid out in diagonals, and taking a leaf that sits on
+/// another by an edge for a floating one would thin every unburnt crown
+/// near a fire. Burning leaves join a clump and hold nothing.
+///
+/// **Cautious at the edge of what it can know**: a clump bigger than
+/// [`LEAF_CLUMP_MOST`] or one that reaches an unloaded cell is taken as
+/// held. Leaving a few leaves up is a picture; taking a crown down that was
+/// standing on a trunk in the next chunk is a bug.
+pub fn unsupported_leaves(
+    look: impl Fn(i32, i32, i32) -> Option<BlockId>,
+    around: (i32, i32, i32),
+    reach: i32,
+) -> Vec<(i32, i32, i32)> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let is_leaf = |block: BlockId| is_leafy(block) || block_kind(block) == BLOCK_BURNING_LEAVES;
+    let holds = |block: BlockId| {
+        crate::types::is_branch(block)
+            || (!is_leaf(block) && !crate::types::is_liquid(block) && crate::types::is_collidable(block))
+    };
+    // Every leaf already settled, and whether its clump is held. A walk
+    // that stops early -- it found what holds it -- settles only the part
+    // it walked, which is held all the same: those leaves touch it.
+    let mut settled: HashMap<(i32, i32, i32), bool> = HashMap::new();
+    let mut fallen = Vec::new();
+    for dy in -reach..=reach {
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let seed = (around.0 + dx, around.1 + dy, around.2 + dz);
+                if settled.contains_key(&seed) || !look(seed.0, seed.1, seed.2).is_some_and(is_leaf) {
+                    continue;
+                }
+                // One clump, breadth first.
+                let mut clump = vec![seed];
+                let mut walked: HashSet<(i32, i32, i32)> = HashSet::from([seed]);
+                let mut queue = VecDeque::from([seed]);
+                let mut held = false;
+                'walk: while let Some((x, y, z)) = queue.pop_front() {
+                    for ny in -1..=1 {
+                        for nz in -1..=1 {
+                            for nx in -1..=1 {
+                                if (nx, ny, nz) == (0, 0, 0) {
+                                    continue;
+                                }
+                                let at = (x + nx, y + ny, z + nz);
+                                let Some(block) = look(at.0, at.1, at.2) else {
+                                    held = true;
+                                    break 'walk;
+                                };
+                                if holds(block) || settled.get(&at) == Some(&true) {
+                                    held = true;
+                                    break 'walk;
+                                }
+                                if is_leaf(block) && walked.insert(at) {
+                                    clump.push(at);
+                                    queue.push_back(at);
+                                }
+                            }
+                        }
+                    }
+                    if clump.len() > LEAF_CLUMP_MOST {
+                        held = true;
+                        break;
+                    }
+                }
+                for &cell in &clump {
+                    settled.insert(cell, held);
+                }
+                if !held {
+                    fallen.extend(clump.into_iter().filter(|&(x, y, z)| look(x, y, z).is_some_and(is_leafy)));
+                }
+            }
+        }
+    }
+    fallen.sort_unstable();
+    fallen
+}
+
+/// The biggest clump of leaves [`unsupported_leaves`] follows before it
+/// takes the clump as held: two oaks' crowns. A wood's canopy is one clump
+/// from end to end, and walking all of it after every twig that burns would
+/// be the cost of a wood on fire paid again for each tree in it.
+pub const LEAF_CLUMP_MOST: usize = 512;
+
+/// How far round a cell that burnt away [`unsupported_leaves`] looks for
+/// leaves it may have been holding: a twig's own crown, and the leaves on
+/// the twig beyond it.
+pub const LEAF_HOLD_REACH: i32 = 3;
 
 /// How much of a flame's heat a cell gets for where it is: over it, or
 /// downwind of it, or upwind.
@@ -856,26 +1014,49 @@ pub const SMOULDER_SMOKE: f32 = 2.0;
 /// keep their facing in the same field (`types::burnt_out`), and their smoke
 /// goes up a chimney rather than into anybody's face. Every rule that asks
 /// about a hearth asks its kind, so the bit changes nothing but the plume.
+///
+/// **One of four flames now** (`campfire::Flame`): the smoulder is the
+/// state field's value one, which is the bit it always was, so a save with a
+/// smoky fire in it reads back as one. Asked by the field and not by the
+/// bit, because the roaring fire's value, three, has this bit in it too.
 pub const SMOULDERING: BlockId = 1 << crate::types::VARIANT_SHIFT;
 
 /// Is this an open fire burning green or wet fuel? See [`SMOULDERING`].
 #[inline]
 pub fn smoulders(block: BlockId) -> bool {
-    licks_as_a_hearth(block) && block & SMOULDERING != 0
+    crate::campfire::flame_of(block) == Some(crate::campfire::Flame::Smouldering)
 }
 
-/// `block` with the smouldering bit set or cleared, and anything that is not
-/// a lit open hearth handed back as it is.
+/// `block` smouldering, or no longer smouldering, and anything that is not
+/// a lit open hearth handed back as it is. A fire that stops smouldering is
+/// a steady one until the server says otherwise (`campfire::flame_for`).
+/// The rock of the ring is kept either way.
 #[inline]
 pub fn with_smoulder(block: BlockId, on: bool) -> BlockId {
-    if !licks_as_a_hearth(block) {
-        return block;
-    }
+    use crate::campfire::{with_flame, Flame};
     if on {
-        block_kind(block) | SMOULDERING
+        with_flame(block, Flame::Smouldering)
+    } else if smoulders(block) {
+        with_flame(block, Flame::Steady)
     } else {
-        block_kind(block)
+        block
     }
+}
+
+/// **How big the flame over a block alight is** (`campfire::Flame`): the
+/// undergrowth and a tree's twigs burn small, a crown burns as a campfire
+/// does, and timber -- a trunk, a limb, a wall of boards -- burns tall.
+/// `None` for anything not alight. What the client stands on each burning
+/// block (`mesh::flame_block`), and what the haze over it is scaled by.
+#[inline]
+pub fn blaze_flame(block: BlockId) -> Option<crate::campfire::Flame> {
+    use crate::campfire::Flame;
+    Some(match block_kind(block) {
+        BLOCK_BURNING_GRASS | BLOCK_BURNING_TWIG => Flame::Kindling,
+        BLOCK_BURNING_LEAVES => Flame::Steady,
+        BLOCK_BURNING_LOG | BLOCK_BURNING_BOUGH | BLOCK_BURNING_PLANKS => Flame::Roaring,
+        _ => return None,
+    })
 }
 
 /// What a fire's air is.
