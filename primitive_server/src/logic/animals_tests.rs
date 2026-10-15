@@ -3658,7 +3658,7 @@ fn birds_crossing_a_wood_fly_over_the_canopy_and_never_end_up_inside_it() {
     // pacing the clearing so they keep being flushed across it. Nothing
     // may ever be inside a block, and the crossings have to happen
     // *over* the canopy rather than round it.
-    let world = wood(60);
+    let world = wood(90);
     for row in -6i32..=6 {
         for column in -6i32..=6 {
             if row == 0 && column == 0 {
@@ -3687,8 +3687,15 @@ fn birds_crossing_a_wood_fly_over_the_canopy_and_never_end_up_inside_it() {
         // ground near them.
         let walk = ((tick as f32 * 0.05 / 6.0).rem_euclid(2.0) - 1.0).abs() * 40.0 - 20.0;
         animals.step(&world, &player((walk, 21.0, 0.0)), 0.05, NOON);
+        // **A bird flushed clean out of the wood is not a failure of this.**
+        // A grouse flies at fourteen blocks a second (`Species::flight_speed`),
+        // and one put up by the walker at the edge can be past where an
+        // animal is forgotten before its fright ends. It must not have
+        // *died*: that would be a bird killed by the canopy it hit.
+        let died = animals.take_fallen();
+        assert!(died.is_empty(), "tick {tick}: a bird died crossing the wood: {died:?}");
         for &id in &birds {
-            let bird = animals.find(id).expect("a bird was lost");
+            let Some(bird) = animals.find(id) else { continue };
             assert!(
                 fits(&world, primitive_shared::geometry::wide(bird.at()), Species::Fowl),
                 "tick {tick}: a bird is inside a block at {:?}",
@@ -5465,13 +5472,19 @@ fn a_bird_in_flight_never_jerks_pivots_or_falls() {
                     if up && was_up {
                         airborne_ticks += 1;
                         let dv = (now.v.0 - before.v.0).hypot(now.v.2 - before.v.2) / DT;
-                        assert!(dv <= 20.0, "tick {tick}: a {} changed its speed across at {dv:.1} blocks/s2", bird.species.name());
+                        // A wing's pull and a bank's, at most: a flush pulls
+                        // as hard as the take-off run (`TAKE_OFF_ACCEL`).
+                        let most = TAKE_OFF_ACCEL.max(WING_ACCEL) + AIR_TURN_ACCEL + 0.5;
+                        assert!(dv <= most, "tick {tick}: a {} changed its speed across at {dv:.1} blocks/s2", bird.species.name());
                         let turn = swing(before.yaw, now.yaw).abs() / DT;
                         assert!(turn <= AIR_TURN_MOST + 0.05, "tick {tick}: a {} turned at {turn:.2} rad/s in the air", bird.species.name());
                         assert!(now.v.1.abs() <= FLIGHT_SPEED + 1e-3, "tick {tick}: vertical speed {:.2}", now.v.1);
+                        // Down never at more than a wing lets it (falling is
+                        // gravity's twenty-two); up as hard as a flush bursts
+                        // (`FLUSH_ACCEL`).
                         let dvy = (now.v.1 - before.v.1) / DT;
                         assert!(
-                            dvy.abs() <= LIFT_ACCEL + 0.5,
+                            -dvy <= LIFT_ACCEL + 0.5 && dvy <= FLUSH_ACCEL + 0.5,
                             "tick {tick}: a {} changed its climb at {dvy:.1} blocks/s2 -- gravity is {GRAVITY}",
                             bird.species.name()
                         );

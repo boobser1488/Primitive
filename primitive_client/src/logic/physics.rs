@@ -2809,7 +2809,10 @@ fn for_each_solid_tagged(
                 // the lip under it (`geometry::for_each_block_box`), from the
                 // cell beside it as much as from its own. Not bark: a body is
                 // stepped onto, like a pack.
-                if primitive_shared::corpse::lies_along(block) {
+                // ...and a carcass, which lies along its cell the same way
+                // (`carcass`): a deer's head out over the next cell is stood
+                // on and walked into where it is drawn.
+                if primitive_shared::corpse::lies_along(block) || primitive_shared::types::is_carcass(block) {
                     let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
                     primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
                         if reaches_in(bmin, bmax) {

@@ -201,6 +201,10 @@ mod keeping_tests;
 // struck and killed, snakes on a step. See `snake_tests`.
 #[cfg(test)]
 mod snake_tests;
+// A grouse put up and chased, and the carcasses animals leave: walked into,
+// stood on and clicked where they are drawn. See `bird_tests`.
+#[cfg(test)]
+mod bird_tests;
 // Real trees out of a generated world, felled and photographed a frame of
 // the fall at a time. See `felling_tests`.
 #[cfg(test)]
@@ -1870,6 +1874,16 @@ impl Scenario {
     /// module note.
     pub fn shot(&self, name: &str) {
         self.shot_with(name, &[]);
+    }
+
+    /// `shot`, with the animals as this client is drawing them this frame --
+    /// mid-stride and mid-wingbeat -- rather than fresh from the last snapshot
+    /// (`shots::render_as`). For a picture of something moving.
+    pub fn shot_live(&self, name: &str) {
+        let Ok(dir) = std::env::var("PRIMITIVE_SCENARIO_SHOTS") else {
+            return;
+        };
+        shots::write_as(self, std::path::Path::new(&dir), name, &[], true);
     }
 
     /// `shot`, with small things drawn into the picture that the offscreen

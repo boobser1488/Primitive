@@ -804,6 +804,14 @@ pub fn block_box(block: BlockId, bx: i32, by: i32, bz: i32) -> Option<([f32; 3],
     if crate::corpse::lies_along(block) {
         return Some(cell_box(bx, by, bz, crate::corpse::lie_collider(crate::corpse::lie_of(block))));
     }
+    // ...and so is a carcass (`carcass`): the animal on its side, along its
+    // cell, as long and as wide as it is drawn. It was the row's slab, three
+    // eighths high and the cell across, under a deer twice that long lying at
+    // any angle -- walked through at the head, stopped against air at the
+    // belly.
+    if let Some(collider) = crate::carcass::lie_collider(block) {
+        return Some(cell_box(bx, by, bz, collider));
+    }
     let height = collision_height(block);
     if height <= 0.0 {
         return None;
@@ -1076,10 +1084,14 @@ pub fn block_box_for_aim(
     // could not be hit and the settling outline drew a plate under it.
     // The client's model has the exact figure; this is the shared
     // approximation both sides agree on.
-    if let Some(species) = crate::animals::Species::of_carcass(block) {
-        let (x, y, z) = (bx as f32, by as f32, bz as f32);
-        let height = if species == crate::animals::Species::Hare { 0.35 } else { 0.6 };
-        return Some(([x, y, z], [x + 1.0, y + height, z + 1.0]));
+    //
+    // **The figure itself now** (`carcass::lie_box`): the client draws the
+    // model along the way the block lies, and this is that model's box, out of
+    // the cell at its ends. It was the whole cell and six tenths high whatever
+    // the animal -- a hare's carcass outlined as a crate, a deer's head
+    // outside its own outline.
+    if let Some(figure) = crate::carcass::lie_box(block) {
+        return Some(cell_box(bx, by, bz, figure));
     }
     // **A thing set down is aimed at round what is drawn**, not across its
     // cell: its row's eighth is the whole cell wide, and a click at the grass

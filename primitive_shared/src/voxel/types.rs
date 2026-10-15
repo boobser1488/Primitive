@@ -7612,6 +7612,11 @@ pub fn collision_height(id: BlockId) -> f32 {
     if crate::corpse::lies_along(id) {
         return crate::corpse::lie_collider(crate::corpse::lie_of(id)).1[1];
     }
+    // ...and a carcass as tall as what is stood on of it (`carcass`): a
+    // hare's is a hand high, not the row's three eighths.
+    if let Some((_, top)) = crate::carcass::lie_collider(id) {
+        return top[1];
+    }
     // **A floor dug downward is as tall as what is left of it.** Answered
     // here and not only in `geometry::block_box` because this is the number
     // the server's ground probe and the animals' footing read
@@ -10060,6 +10065,13 @@ pub fn is_known_block(id: BlockId) -> bool {
     // anti-cheat calls invented, and a world with one in it would not load.
     if kind == BLOCK_CORPSE && id & crate::corpse::LIE_MASK != 0 {
         return is_known_block(id & !crate::corpse::LIE_MASK);
+    }
+    // ...and so do a carcass and the skeleton it rots into
+    // (`carcass::LIE_MASK`), for the same reason: the server lays every
+    // carcass along its cell now, and every one of the eight values is a
+    // quarter and whether it was laid so.
+    if (is_carcass(kind) || is_bones(kind)) && id & crate::carcass::LIE_MASK != 0 {
+        return is_known_block(id & !crate::carcass::LIE_MASK);
     }
     // **A wood only on furniture, and only a wood there is.** Before kinds
     // were ten bits the wood bits were part of the kind and an id with them

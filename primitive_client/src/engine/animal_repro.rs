@@ -246,3 +246,104 @@ fn how_far_an_animal_leans_into_a_turn() {
     }
     println!("lean pictures in {dir}");
 }
+
+/// **A bird through a real flight, frame by frame**, side on: the flight the
+/// server flew, read from a trace its tests write (`PRIMITIVE_FLIGHT_TRACE`,
+/// `animals_flight_tests`), drawn by the model at sixty frames a second with
+/// the wing's phase turned the way the game turns it (`Entity::beat`).
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/frames ANIMAL_TAG=after BIRD_TRACE=C:/abs/flush-fowl-6.csv \
+///     BIRD_FROM=1.0 BIRD_FRAMES=12 cargo test -p primitive_client --lib how_a_bird_flies -- --ignored
+/// ```
+///
+/// Written for "крылья машут неправильно": a wing is a thing that moves, and
+/// the only honest picture of one is several frames of it. The camera follows
+/// the bird at a fixed offset, so what changes from frame to frame is the
+/// bird's own pose -- the beat, the glide, the pitch and the legs -- and not
+/// where it is.
+#[test]
+#[ignore = "a tool: needs a GPU; draws a bird through a flight read from BIRD_TRACE"]
+fn how_a_bird_flies_frame_by_frame() {
+    let Some(((device, queue), dir, tag, textures)) = setup() else {
+        return;
+    };
+    let Ok(trace) = std::env::var("BIRD_TRACE") else {
+        println!("set BIRD_TRACE to a flight trace");
+        return;
+    };
+    let species = match std::env::var("ANIMAL_ONLY").as_deref() {
+        Ok("duck") => Species::Duck,
+        Ok("gull") => Species::Gull,
+        _ => Species::Fowl,
+    };
+    let read = |name: &str, or: f32| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(or);
+    let (from, frames, step) = (read("BIRD_FROM", 1.0), read("BIRD_FRAMES", 12.0) as usize, read("BIRD_STEP", 1.0 / 30.0));
+    // t, height, across, rise, up, reach, wings
+    let rows: Vec<[f32; 7]> = std::fs::read_to_string(&trace)
+        .expect("the trace")
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut cells = line.split(',').map(|c| c.trim().parse::<f32>().unwrap_or(0.0));
+            let mut row = [0.0; 7];
+            for slot in row.iter_mut() {
+                *slot = cells.next()?;
+            }
+            Some(row)
+        })
+        .collect();
+    let at = |t: f32| -> [f32; 7] {
+        let i = rows.iter().position(|r| r[0] >= t).unwrap_or(rows.len() - 1).max(1);
+        let (a, b) = (rows[i - 1], rows[i]);
+        let k = ((t - a[0]) / (b[0] - a[0]).max(1e-4)).clamp(0.0, 1.0);
+        let mut out = [0.0; 7];
+        for (slot, (x, y)) in out.iter_mut().zip(a.iter().zip(b.iter())) {
+            *slot = x + (y - x) * k;
+        }
+        out
+    };
+    // The phase, turned from the start of the trace the way the client turns
+    // it, a hundred and twenty steps a second.
+    let mut beat = 0.0f32;
+    let mut walked = 0.0f32;
+    let mut t = rows.first().map_or(0.0, |r| r[0]);
+    let ground = turf(&textures);
+    let mut strip = image::RgbaImage::new(1, 1);
+    for frame in 0..frames {
+        let when = from + frame as f32 * step;
+        while t < when {
+            let row = at(t);
+            beat = (beat + flight_beat_rate(species, row[2], row[3]) / 120.0).rem_euclid(crate::logic::animal_model::BEAT_WRAP);
+            walked += row[2] / 120.0;
+            t += 1.0 / 120.0;
+        }
+        let row = at(when);
+        let motion = Motion { speed: row[2], rise: row[3], beat, walked, wings: Some(row[6]), ..Default::default() };
+        let centre = Vec3::new(8.5, 2.0 + 1.6, 8.5);
+        let (mut vertices, mut indices) = ground.clone();
+        let (mut v, mut idx) = (Vec::new(), Vec::new());
+        build(species, centre, 0.0, motion, &textures.face_layers(), (15, 0), &mut v, &mut idx);
+        let base = vertices.len() as u32;
+        vertices.extend(v);
+        indices.extend(idx.iter().map(|i| i + base));
+        // A quarter in front and a little above, where a wing's stroke is
+        // its whole length up and down rather than a line seen edge on.
+        let reach = species.length().max(species.height()) * 2.6;
+        let eye = centre + Vec3::new(0.75 * reach, 0.35 * reach, -0.6 * reach);
+        let picture = draw_terrain_as(device, queue, &textures, &vertices, &indices, &[], &[], eye, centre, SKY, "fs_cutout", 1);
+        let _ = picture.save(format!("{dir}/{tag}_{}_flight_{frame:02}.png", species.name()));
+        if frame == 0 {
+            strip = image::RgbaImage::new(picture.width() * frames as u32, picture.height());
+        }
+        image::imageops::replace(&mut strip, &picture, i64::from(picture.width() * frame as u32), 0);
+        println!("frame {frame}: t {when:.3} speed {:.2} rise {:.2} wings {:.2} beat {beat:.3}", row[2], row[3], row[6]);
+    }
+    let _ = strip.save(format!("{dir}/{tag}_{}_flight_strip.png", species.name()));
+}
+
+/// The wing's phase rate the client turns a bird's beat at. Its own function
+/// so the tool above reads the game's and not a copy.
+fn flight_beat_rate(species: Species, speed: f32, rise: f32) -> f32 {
+    crate::logic::animal_model::beat_rate(species, speed, rise)
+}

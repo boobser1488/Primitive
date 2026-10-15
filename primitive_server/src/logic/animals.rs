@@ -266,12 +266,22 @@ const TERMINAL_VELOCITY: f32 = -30.0;
 
 /// How high above the ground a flying animal holds itself, in blocks.
 ///
-/// Three and a half: over a fence, over a hedge, under the canopy of an
-/// ordinary tree. High enough that a bird in the air is plainly *in the
-/// air* and low enough that it stays a thing in the world rather than a
-/// dot in the sky -- and low enough to be speared, which is the whole
-/// reason a player cares.
-const FLIGHT_HEIGHT: f32 = 3.5;
+/// **Ten: over the trees, where a flushed grouse goes.** It was three and a
+/// half -- "over a fence, under the canopy, low enough to be speared, which is
+/// the whole reason a player cares" -- and that reason was the fault: a bird
+/// at three and a half blocks is a bird a player's fist reaches from the
+/// ground (an eye at one and a half, an arm of three), and with the bird no
+/// faster than a sprint the hunt was to run under it and punch ("летают
+/// слишком низко, их можно поймать рукой"). A grouse put up goes steeply to
+/// the height of the wood round it and then away; a duck higher still. Ten is
+/// out of every reach this world has, a spear's included
+/// (`combat::SPEAR_REACH`), and still near enough to be plainly a bird and not
+/// a speck. What a hunter does about a bird now is what one does: comes on it
+/// unseen, or takes it in the moment it opens its wings
+/// (`WINGS_OPEN_SECONDS`), or waits by its nest for it to come down. A hop
+/// between two perches never climbs this high -- the glide path holds a
+/// short flight low (`GLIDE_SLOPE`).
+const FLIGHT_HEIGHT: f32 = 10.0;
 
 /// How hard a flier is pulled toward that height, per block of error.
 const FLIGHT_CLIMB: f32 = 3.0;
@@ -369,14 +379,20 @@ const LANDING_GIVE_UP_SECONDS: f32 = 20.0;
 // through a banked turn (`AIR_TURN_ACCEL`, `AIR_ROLL`), a flap
 // (`WING_ACCEL`), a climb that needs speed (`CLIMB_PER_SPEED`), a vertical
 // speed that changes at `LIFT_ACCEL`, and an airspeed that does not fall
-// under `MIN_AIRSPEED` until the flare. `a_bird_in_flight_never_jerks_pivots_or_falls`
+// under its stall (`min_airspeed`) until the flare. `a_bird_in_flight_never_jerks_pivots_or_falls`
 // samples a flight and holds all of it.
 
 /// The sideways pull a banked wing can make, in blocks a second squared: a
 /// turn's rate is this over the airspeed, so a slow bird turns tight and a
-/// fast one sweeps. Nine is a grouse at its run turning at about a radian
-/// and three quarters a second.
-const AIR_TURN_ACCEL: f32 = 9.0;
+/// fast one sweeps.
+///
+/// **Twenty-two, a little over two g**, which is what a pigeon or a grouse
+/// pulls in a hard turn. It was nine, tuned when a grouse flew at five; at
+/// the speed a bird really flies (`Species::flight_speed`) nine is a circle
+/// forty blocks across, and a flushed bird that could not turn inside a
+/// meadow was a bird flying off the edge of the world before it found its
+/// way home.
+const AIR_TURN_ACCEL: f32 = 22.0;
 
 /// The fastest a bird in the air turns at all, in radians a second, however
 /// slow it is going: about a hundred and forty degrees.
@@ -393,15 +409,40 @@ const AIR_TURN_GAIN: f32 = 2.5;
 const AIR_ROLL: f32 = 6.0;
 
 /// How fast a flapping bird gains or loses airspeed, in blocks a second
-/// squared.
-const WING_ACCEL: f32 = 6.0;
+/// squared: from a cruise to flat out in a little under half a second. It was
+/// six, for a bird whose flat out was five.
+const WING_ACCEL: f32 = 10.0;
 
-/// The slowest a bird flies while it is above the flare, in blocks a second.
-const MIN_AIRSPEED: f32 = 2.0;
+/// **The slowest a bird flies while it is above the flare**, as a share of
+/// its flight (`Species::flight_speed`): its stall, near enough.
+///
+/// "Птицы тормозят в воздухе." It was two blocks a second for every bird --
+/// under the line the client draws a flight at (`animal_model::AIRBORNE_SPEED`)
+/// -- so a bird coming in, or one whose fright had passed, slowed to a walk
+/// in mid-air and hung there with its wings held still. A wing holds a bird
+/// up by going: a grouse cannot fly at a walk any more than it can stand on
+/// air. Four tenths is a grouse at five and a half and a gull, which can
+/// hang on a wind, at a little under five. Through the flare it is let go
+/// (`FLARE_HEIGHT`), which is where a bird does stop -- feet first.
+const MIN_AIRSPEED_SHARE: f32 = 0.4;
+
+/// The slowest `species` flies above the flare. See `MIN_AIRSPEED_SHARE`.
+fn min_airspeed(species: Species) -> f32 {
+    species.flight_speed() * MIN_AIRSPEED_SHARE
+}
 
 /// The hardest a bird on its feet accelerates into a take-off, in blocks a
 /// second squared.
-const TAKE_OFF_ACCEL: f32 = 10.0;
+///
+/// **Thirty, three g: a grouse explodes off the ground.** It was ten, which
+/// with a third of a second of wings opening first (`WINGS_OPEN_SECONDS`) let
+/// a player sprinting in at it close two blocks before the bird had made one
+/// -- and a bird flushed from five blocks off was in a fist's reach at the top
+/// of its first second. Twenty still left it at a player's face for half a
+/// second after its feet left the turf (`a_bird_in_the_air_cannot_be_run_down_and_struck`).
+/// A real flush is the loudest, fastest thing in a wood: past a running man's
+/// pace in a quarter of a second.
+const TAKE_OFF_ACCEL: f32 = 30.0;
 
 /// **How long a bird stands with its wings opening before it goes**, in
 /// seconds.
@@ -422,6 +463,18 @@ const TAKE_OFF_ACCEL: f32 = 10.0;
 /// the ground is caught in the moment it spreads to go.
 const WINGS_OPEN_SECONDS: f32 = 0.3;
 
+/// How fast a bird on the ground with its wings opening turns, in radians a
+/// second: about round in the time the wings take (`WINGS_OPEN_SECONDS`).
+const WINDING_TURN: f32 = 11.0;
+
+/// **A bird off the ground and going somewhere has its wings out**, in blocks
+/// a second: sinking faster than this, or going across faster than that. See
+/// `Animal::wings_open`. Over a duck's bob on its pond, which is the one
+/// time a bird's feet leave what holds it up without it flying; under the
+/// slowest a bird lets itself down (`LANDING_SINK`).
+const WINGS_UNDER_SINK: f32 = 0.6;
+const WINGS_UNDER_SPEED: f32 = 2.0;
+
 /// How fast a bird's climb or sink can change, in blocks a second squared --
 /// and a gull's plunge, which is a fold of the wings and far harder.
 const LIFT_ACCEL: f32 = 9.0;
@@ -432,6 +485,27 @@ const DIVE_ACCEL: f32 = 40.0;
 /// six once it is going.
 const CLIMB_BASE: f32 = 2.0;
 const CLIMB_PER_SPEED: f32 = 0.8;
+
+/// **A flush is a burst straight up**, and these are its climb with no speed
+/// across and how hard it gets to it, in blocks a second and blocks a second
+/// squared -- in place of `CLIMB_BASE` and `LIFT_ACCEL` while a frightened
+/// bird is still low (`FLUSH_HEIGHT`).
+///
+/// A grouse put up from under somebody's feet goes up nearly vertically for
+/// the first two metres, on wings that are a blur, and only then leans into
+/// its flight. The calm climb's two blocks a second from a standstill, met at
+/// `LIFT_ACCEL`, held it at the height of a player's face for most of a second
+/// after it left the ground -- the second in which it was punched out of the
+/// air. Measured off `probe_a_chased_bird` before: a bird put up a block and a
+/// third from the eye was still inside a fist's reach eight tenths of a second
+/// after its feet left the turf. The take-off itself, wings opening on the
+/// ground (`WINGS_OPEN_SECONDS`), is still the moment a hand can have it.
+const FLUSH_CLIMB: f32 = 6.0;
+const FLUSH_ACCEL: f32 = 32.0;
+
+/// How high over what is under it a flush is a burst, in blocks: the height
+/// of a man and a half, over which the bird climbs as any bird does.
+const FLUSH_HEIGHT: f32 = 3.0;
 
 /// How fast a bird climbs when nothing is after it, in blocks a second.
 /// Under `FLIGHT_SPEED`, which a fright keeps: a flushed grouse bursts up
@@ -539,12 +613,17 @@ const WEAVE_FADES_AT: f32 = 8.0;
 
 /// How high a gull holds itself over the sea or the sand, in blocks.
 ///
-/// **Nine: out of every reach this world has**, and that is the hunt. A
+/// **Fourteen: out of every reach this world has**, and that is the hunt. A
 /// spear reaches four and a half (`combat::SPEAR_REACH`), so a gull in the air is
 /// scenery and a gull on the sand is dinner, and what a player does about it
 /// is watch where the flock comes down. Higher and a flock is specks against
 /// the sky nobody can count; lower and it is a grouse over water.
-const SOAR_HEIGHT: f32 = 9.0;
+///
+/// It was nine, which was right while a grouse flew at three and a half; with
+/// the grouse put up over the trees (`FLIGHT_HEIGHT`) a gull circling under
+/// the height a grouse crosses a meadow at read as the lower of the two, and a
+/// real gull works the air above the cliffs, not at the height of a roof.
+const SOAR_HEIGHT: f32 = 14.0;
 
 /// The radius of the circle a soaring gull flies, in blocks.
 ///
@@ -794,6 +873,33 @@ const BUMP_CLIMB: f32 = CALM_CLIMB;
 /// player at thirty blocks whether the bird they can see has been
 /// startled by something they cannot.
 const CRUISE_FRACTION: f32 = 0.7;
+
+/// How fast `species` goes flat out when it means to: on its wings if it has
+/// them (`Species::flight_speed`), on its legs if not. A bird does not run
+/// from anything; it flies, and on the ground it runs only the few steps of a
+/// take-off, which `TAKE_OFF_ACCEL` paces.
+fn flat_out(species: Species) -> f32 {
+    if species.flies() {
+        species.flight_speed()
+    } else {
+        species.run_speed()
+    }
+}
+
+/// **How steeply a bird with no reason to be up comes down**, as blocks of
+/// height per block it flies across: a glide, about three to one, which is
+/// what a grouse's bowed wings give it.
+///
+/// "Птицы падают." A fright that ended in mid-air handed the bird back to
+/// `graze`, which knows nothing about air: the bird was set to wander, its
+/// wings were drawn folded because only the three flying thoughts opened them
+/// (`Animal::wings_open`), and it came down at whatever its speed allowed --
+/// across at one in one (`STEEPEST_GLIDE`), a block and a half a second
+/// slower every second as the minimum airspeed let go of it. Measured off
+/// `probe_a_chased_bird`: two and a half blocks of folded bird in a second
+/// and a quarter, a stone with feathers on. Now it glides down at this,
+/// wings out, at its stall or faster, and touches down through the flare.
+const LET_DOWN_SLOPE: f32 = 0.35;
 
 /// How high an animal will climb without jumping, in blocks.
 ///
@@ -2821,9 +2927,19 @@ impl Animal {
     /// its pond, or one dropped a tenth of a block onto it, is off the ground
     /// and not afloat for a tick at a time, and wings drawn open whenever the
     /// feet were up flicked open and shut on the water all afternoon.
+    ///
+    /// **...and every moment it is coming down through the air under its own
+    /// wings**, whatever it is thinking. A fright that ends in mid-air leaves
+    /// the bird to `graze`, and a bird whose nest flight has arrived lets the
+    /// spring take it the last two blocks; both were drawn with their wings
+    /// shut, falling ("птицы падают"). What tells a bird letting itself down
+    /// from a duck bobbing a tenth of a block off its pond is that it is
+    /// *going* somewhere: across or down at more than a duck's bob.
     fn wings_open(&self) -> bool {
-        let flying = matches!(self.mind, Mind::Flee | Mind::Homing | Mind::Soar) && !self.on_ground && !self.afloat && !self.wet;
-        self.species.flies() && (flying || self.spreading > 0.0)
+        let up = !self.on_ground && !self.afloat && !self.wet;
+        let flying = matches!(self.mind, Mind::Flee | Mind::Homing | Mind::Soar) && up;
+        let gliding = up && (self.velocity.1 < -WINGS_UNDER_SINK || self.velocity.0.hypot(self.velocity.2) > WINGS_UNDER_SPEED);
+        self.species.flies() && (flying || gliding || self.spreading > 0.0)
     }
 
     /// Where a swing at this animal has to land -- centre and radius.
@@ -3165,6 +3281,10 @@ pub struct Death {
     /// then eating it strictly better than either, and the regrowth that is
     /// the whole reason to keep her (`husbandry`) worth nothing.
     pub shorn: bool,
+    /// Which way it faced as it went down, in radians: the carcass lies along
+    /// the quarter nearest it (`carcass::choose`), so the body the client
+    /// rolls over is already lying where the block will draw it.
+    pub yaw: f32,
 }
 
 impl Animals {
@@ -3483,7 +3603,7 @@ impl Animals {
     fn drop_carried(&mut self, dropped: Option<woods::Carried>, at: (f32, f32, f32), position: (f64, f64, f64)) {
         match dropped {
             Some(woods::Carried::Kill(prey)) => {
-                self.fallen.push(Death { species: prey, at, growth: youth::GROWN, shorn: false });
+                self.fallen.push(Death { species: prey, at, growth: youth::GROWN, shorn: false, yaw: 0.0 });
             }
             Some(woods::Carried::Meat(block)) => self.spilled.push((position, vec![(block, 1, 0)])),
             None => {}
@@ -3497,7 +3617,7 @@ impl Animals {
         self.drop_carried(dropped, at, position);
         let mut body = self.animals.remove(index);
         self.killed += 1;
-        let death = Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn() };
+        let death = Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn(), yaw: body.yaw };
         // **A horse's saddle and load go down with it**, where it fell, for
         // the tick loop to throw on the ground: see `horse::Gear::left_behind`
         // for why all of it. The rider is put off by the tick loop, which
@@ -3539,7 +3659,7 @@ impl Animals {
         self.falling = going;
         for body in down {
             self.deaths.push(body.id);
-            self.fallen.push(Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn() });
+            self.fallen.push(Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn(), yaw: body.yaw });
         }
     }
 
@@ -7584,7 +7704,15 @@ fn landing_spot(
     let wary = animal.species.awareness();
     for _ in 0..LANDING_LOOKS {
         let bearing = rng.range(0.0, std::f32::consts::TAU);
-        let reach = rng.range(2.0, GULL_RANGE);
+        // **Within half its range of where the others are**, not anywhere in
+        // it. A flock comes down together, a few lengths apart; spots drawn
+        // across the whole forty blocks of its shore put a resting flock
+        // down as a gull every twenty blocks, and once the gulls flew at a
+        // gull's speed (`Species::flight_speed`) and came straight in rather
+        // than circling half a minute over the spot, a flock spent long
+        // enough sitting that it measured as a coastline
+        // (`a_flock_of_gulls_keeps_a_loose_formation`).
+        let reach = rng.range(2.0, GULL_RANGE * 0.5);
         let (x, z) = (home.0 + bearing.cos() * reach, home.1 + bearing.sin() * reach);
         let Some(y) = sea_or_ground_under(world, x, animal.at().1 + 4.0, z) else {
             continue;
@@ -10022,8 +10150,8 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         // one moving state `think` does not count as running, so a bird
         // that has flown home still has its wind for the fright that
         // finds it there.
-        Mind::Homing | Mind::Soar => animal.species.run_speed() * CRUISE_FRACTION,
-        Mind::Flee | Mind::Charge | Mind::Chase => animal.species.run_speed(),
+        Mind::Homing | Mind::Soar => flat_out(animal.species) * CRUISE_FRACTION,
+        Mind::Flee | Mind::Charge | Mind::Chase => flat_out(animal.species),
     };
     // Slowing on the final approach -- see `APPROACH_SLOWEST`. Four arrival
     // radii out it is still the cruise; over the spot, the slowest.
@@ -10049,7 +10177,15 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
     // tiredness -- they would read it as an animal stuck on something.
     // See `Species::stamina_seconds` for what the numbers buy and
     // `BLOWN_SPEED` for why it is three fifths and not a stop.
-    if animal.stamina <= 0.0 {
+    //
+    // **...and a bird in the air is not running.** Its wind is its legs'
+    // (`Species::stamina_seconds`, three seconds for a grouse) and it was
+    // charged for the whole of a flight: three seconds after a flush the bird
+    // was "blown" and slowed to three fifths in mid-air -- the braking a
+    // player saw, and the reason a sprinting player caught up with it. A
+    // wing's work is paid for in the climb and the glide (`SPEED_PER_SINK`),
+    // not in a meter that runs out.
+    if animal.stamina <= 0.0 && !(animal.species.flies() && !animal.on_ground) {
         wanted *= BLOWN_SPEED;
     }
 
@@ -10202,7 +10338,7 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
     };
     if airborne_bird {
         let speed = animal.velocity.0.hypot(animal.velocity.2);
-        let rate_cap = (AIR_TURN_ACCEL / speed.max(MIN_AIRSPEED)).min(AIR_TURN_MOST);
+        let rate_cap = (AIR_TURN_ACCEL / speed.max(min_airspeed(animal.species))).min(AIR_TURN_MOST);
         let delta = (aim - animal.yaw).rem_euclid(std::f32::consts::TAU);
         let delta = if delta > std::f32::consts::PI { delta - std::f32::consts::TAU } else { delta };
         let desired = (delta * AIR_TURN_GAIN).clamp(-rate_cap, rate_cap);
@@ -10211,6 +10347,12 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         animal.yaw = (animal.yaw + animal.turn_rate * dt).rem_euclid(std::f32::consts::TAU);
     } else {
         animal.turn_rate = 0.0;
+        // **A bird opening its wings to go turns to where it is going**,
+        // on the spot: a flush leaves away from the fright, not wherever the
+        // bird was facing while it pecked. Without it a grouse facing the
+        // player who flushed it went up toward them and spent its first
+        // second in the air banking round -- inside their reach.
+        let most = if winding { most.max(WINDING_TURN) } else { most };
         animal.yaw = turn_towards(animal.yaw, animal.wants_yaw, most * dt);
         // **A body cannot be turned and driven at once.**
         //
@@ -10492,10 +10634,12 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         // `LANDING_SINK` -- one limit for both ways was the gull that fell
         // nine blocks onto the sand. See the section above `GLIDE_SLOPE`.
         let height = animal.at().1 - landing_on;
+        // **A flush**: frightened, low, and going up. See `FLUSH_CLIMB`.
+        let bursting = animal.mind == Mind::Flee && aloft && !diving && height < FLUSH_HEIGHT && animal.velocity.1 >= 0.0;
         // **The wings, along the nose.** In the air a bird goes where it
         // points and changes speed by flapping, at `WING_ACCEL`: no sideways
         // slide, no stop in mid-air. Above the flare it never drops under
-        // `MIN_AIRSPEED` -- a bird that has lost its reason to be up glides
+        // its stall (`min_airspeed`) -- a bird that has lost its reason to be up glides
         // down on a line rather than being lowered on a string -- and
         // through the flare it bleeds off toward whatever its mind wants,
         // which on a landing is nothing.
@@ -10508,15 +10652,28 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
             // Not through the flare, where what the wings are doing is
             // stopping.
             let traded = -animal.velocity.1 * SPEED_PER_SINK;
-            let target = if height > FLARE_HEIGHT { (wanted_speed + traded).max(MIN_AIRSPEED) } else { wanted_speed };
-            let speed = (speed + (target - speed).clamp(-WING_ACCEL * dt, WING_ACCEL * dt)).max(0.0);
+            // ...and a bird that has arrived -- out of its flight within
+            // `ARRIVAL_HEIGHT` of what it came down on -- is landing: it is let
+            // slow as it settles, as it is through the flare, or a gull put
+            // down on a cliff top three blocks wide sailed off the far edge of
+            // it at its stall.
+            let landing = !aloft && height <= ARRIVAL_HEIGHT;
+            let target = if height > FLARE_HEIGHT && !landing {
+                (wanted_speed + traded).max(min_airspeed(animal.species))
+            } else {
+                wanted_speed
+            };
+            // A flush gains its speed as hard as the take-off run would have
+            // (`TAKE_OFF_ACCEL`): the burst is across as well as up.
+            let gain = if bursting { TAKE_OFF_ACCEL } else { WING_ACCEL };
+            let speed = (speed + (target - speed).clamp(-WING_ACCEL * dt, gain * dt)).max(0.0);
             let (sin, cos) = animal.yaw.sin_cos();
             // Toward that, by no more than a wing and a bank can pull in a
             // tick: a bird that left the ground running one way and pointing
             // another swings onto its heading rather than snapping onto it.
             let (dx, dz) = (cos * speed - animal.velocity.0, sin * speed - animal.velocity.2);
             let length = dx.hypot(dz);
-            let most = (WING_ACCEL + AIR_TURN_ACCEL) * dt;
+            let most = (gain + AIR_TURN_ACCEL) * dt;
             let scale = if length > most { most / length } else { 1.0 };
             animal.velocity.0 += dx * scale;
             animal.velocity.2 += dz * scale;
@@ -10533,9 +10690,15 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
             // have to pay for, which is what tops a ridge with room. See
             // `SLOPE_CLIMB`. Held under `FLIGHT_SPEED`, which is the fastest
             // anything in this world goes up.
-            let rise = (rise.min(CLIMB_BASE + across * CLIMB_PER_SPEED) + slope * SLOPE_CLIMB).min(FLIGHT_SPEED);
+            let base = if bursting { FLUSH_CLIMB } else { CLIMB_BASE };
+            let rise = (rise.min(base + across * CLIMB_PER_SPEED) + slope * SLOPE_CLIMB).min(FLIGHT_SPEED);
             let sink = if height < FLARE_HEIGHT {
                 LANDING_SINK
+            } else if !aloft && height > ARRIVAL_HEIGHT {
+                // Letting itself down with nowhere to be: a glide, not a
+                // dive. See `LET_DOWN_SLOPE`. Not once it has arrived over
+                // what it lands on, which is a touch-down (below).
+                (across * LET_DOWN_SLOPE).clamp(LANDING_SINK, FLIGHT_SPEED)
             } else {
                 // Never steeper than it flies across, and never faster than it
                 // could still slow to a touch-down by the flare: a stopping
@@ -10551,7 +10714,13 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         // spring used to *be* the vertical speed, so a bird went from
         // climbing at seven to sinking at seven between one tick and the
         // next. A plunge is allowed its own, much harder, pull.
-        let pull = if diving { DIVE_ACCEL } else { LIFT_ACCEL } * dt;
+        let pull = if diving {
+            DIVE_ACCEL
+        } else if bursting {
+            FLUSH_ACCEL
+        } else {
+            LIFT_ACCEL
+        } * dt;
         animal.velocity.1 += (target - animal.velocity.1).clamp(-pull, pull);
         // ...except that nothing may keep sinking faster than the flare allows
         // once it is in it: a limit it is already past is a limit it obeys now.
@@ -12269,3 +12438,9 @@ mod husbandry_tests;
 #[cfg(test)]
 #[path = "animals_horse_tests.rs"]
 mod horse_tests;
+
+/// A bird in the air, as a player chasing it or watching it sees it. See the
+/// module note for why the flight tests in `tests` were not enough.
+#[cfg(test)]
+#[path = "animals_flight_tests.rs"]
+mod flight_tests;

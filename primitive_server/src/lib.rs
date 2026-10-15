@@ -1198,6 +1198,13 @@ impl Server {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).face_for_test(id, yaw);
     }
 
+    /// Kills an animal where it stands, the way a mod's `entity_kill` does: it
+    /// goes down and the tick loop lays its carcass where it comes to rest. For
+    /// a scenario about what a death leaves rather than about the hunt.
+    pub fn kill_animal(&self, id: primitive_shared::protocol::EntityId) {
+        let _ = self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hurt(id, f32::MAX);
+    }
+
     /// What a horse wears and carries, as the server has it.
     pub fn horse_gear(&self, id: primitive_shared::protocol::EntityId) -> Option<primitive_shared::horse::Gear> {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).gear(id)
@@ -10615,7 +10622,7 @@ pub(crate) fn carcass_cell(
 /// version of this lived in `attack_animal` alone and a mod that killed
 /// a deer got a heap while a player got a carcass.
 pub(crate) fn lay_carcass(ctx: &Arc<Context>, death: animals::Death) {
-    let animals::Death { species, at, growth, shorn } = death;
+    let animals::Death { species, at, growth, shorn, yaw } = death;
     // The owner's rules hear the death here because every death comes
     // here -- the spear's, the fall's, the fire's -- and nowhere else
     // knows them all. First, because what follows has three ways out.
@@ -10650,6 +10657,13 @@ pub(crate) fn lay_carcass(ctx: &Arc<Context>, death: animals::Death) {
         // is the sheep's first cut (`Species::butchering`) and it is already
         // off. See `animals::Death::shorn`.
         let carcass = primitive_shared::animals::carcass_at_stage(species, usize::from(shorn));
+        // **Along its cell, the way it faced as it fell** unless that is into
+        // a wall (`carcass::laid_down`): the box it is walked into is the
+        // figure drawn on it, and the figure has to know which way it lies.
+        let near = |dx: i32, dy: i32, dz: i32| {
+            ctx.world.cached_block(cell.0 + dx, cell.1 + dy, cell.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+        };
+        let carcass = primitive_shared::carcass::laid_down(carcass, yaw, near);
         if ctx.world.set_block(cell.0, cell.1, cell.2, carcass) {
             ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
             notify_mechanics(ctx, cell.0, cell.1, cell.2);

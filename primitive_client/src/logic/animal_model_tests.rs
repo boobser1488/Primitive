@@ -1320,23 +1320,22 @@ fn a_climb_beats_faster_than_a_glide() {
     // **The wings answer to the work.** Going up is the only part of a
     // flight a wing plainly strains at, and coming down is the part it
     // does nothing at all for -- see `CLIMB_BEATS` and `GLIDING`.
-    let (climbing, level, gliding) = (beat_rate(5.0, 3.0), beat_rate(5.0, 0.0), beat_rate(5.0, -3.0));
-    println!("beats a second: climbing {climbing:.2}, level {level:.2}, gliding {gliding:.2}");
-    assert!(climbing > gliding * 1.5, "a climb beats at {climbing:.2} and a glide at {gliding:.2}");
-    assert!(climbing > level * 1.5, "a climb beats at {climbing:.2} and level flight at {level:.2}");
+    let (climbing, level) = (beat_rate(Species::Gull, 5.0, 3.0), beat_rate(Species::Gull, 5.0, 0.0));
+    println!("beats a second: climbing {climbing:.2}, level {level:.2}");
+    assert!(climbing > level * 1.15, "a climb beats at {climbing:.2} and level flight at {level:.2}");
     // A gliding bird's wings are held out and do not move through a
     // whole cycle of the phase...
     let glide = flight_path(5.0, -3.0);
-    let held = wingbeat(0.0, 5.0, glide);
+    let held = wingbeat(Species::Gull, 0.0, 5.0, glide);
     for step in 0..48 {
-        let at = wingbeat(step as f32 * 0.25, 5.0, glide);
+        let at = wingbeat(Species::Gull, step as f32 * 0.25, 5.0, glide);
         assert!((at - held).abs() < 1e-6, "a gliding wing moved to {at:.3} from {held:.3}");
     }
     // ...and a climbing one's sweeps the whole beat.
     let climb = flight_path(5.0, 3.0);
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for step in 0..48 {
-        let at = wingbeat(step as f32 * 0.25, 5.0, climb);
+        let at = wingbeat(Species::Gull, step as f32 * 0.25, 5.0, climb);
         low = low.min(at);
         high = high.max(at);
     }
@@ -1351,7 +1350,7 @@ fn the_wingbeat_phase_wraps_without_moving_the_wing() {
         let path = flight_path(speed, rise);
         for step in 0..97 {
             let at = step as f32 * 0.1;
-            let (before, after) = (wingbeat(at, speed, path), wingbeat(at + BEAT_WRAP, speed, path));
+            let (before, after) = (wingbeat(Species::Gull, at, speed, path), wingbeat(Species::Gull, at + BEAT_WRAP, speed, path));
             assert!(
                 (before - after).abs() < 1e-3,
                 "the wing jumps at the wrap: {before:.4} at {at:.1} beats, {after:.4} a lap later"
@@ -1413,6 +1412,130 @@ fn a_landing_birds_feet_reach_the_branch() {
             cruise.0,
             standing.0
         );
+    }
+}
+
+/// **A wing beats at the bird's own rate, not at the rate of the ground going
+/// by.** "Крылья машут неправильно": the beat was counted per block flown, so
+/// a grouse at three blocks a second beat twice a second -- a heron's wing on
+/// a partridge -- and slowed its wings as it slowed to land, the moment a real
+/// one works hardest. See `wingbeats_a_second`.
+#[test]
+fn a_grouse_whirrs_a_gull_rows_and_neither_beats_slower_for_going_slowly() {
+    for species in [Species::Fowl, Species::Duck, Species::Gull] {
+        let (slow, fast) = (beat_rate(species, 2.0, 0.0), beat_rate(species, species.flight_speed(), 0.0));
+        assert!((slow - fast).abs() < 1e-4, "a {} beats at {slow:.2} slow and {fast:.2} fast", species.name());
+        // ...and never so fast that sixty frames a second cannot show it:
+        // under a beat in every four frames.
+        let climbing = beat_rate(species, 3.0, 6.0);
+        assert!(climbing < 15.0, "a climbing {} beats {climbing:.1} times a second", species.name());
+    }
+    let (grouse, gull) = (beat_rate(Species::Fowl, 8.0, 0.0), beat_rate(Species::Gull, 8.0, 0.0));
+    assert!(grouse > gull * 2.0, "a grouse beats {grouse:.1} a second and a gull {gull:.1}");
+}
+
+/// The middle of the box called `name`, as `drawn` has it, for a bird drawn in
+/// the air (its spread wings and not its folded ones).
+fn middle_of(species: Species, drawn: &[crate::engine::mesh::Vertex], name: &str) -> Vec3 {
+    let index = parts(species).iter().filter(|p| p.gait.shown(true)).position(|p| p.name == name).expect("the part");
+    drawn[index * 24..index * 24 + 24].iter().map(|v| Vec3::from_array(v.position)).sum::<Vec3>() / 24.0
+}
+
+/// **A bird the server has in the air is drawn flying, however slowly it is
+/// going**, and slow in the air is working hard: braking over its perch or
+/// rising off the turf, wings beating. It used to be drawn by the speed across
+/// alone, so a bird slowed to land or lifting off was a bird standing on air
+/// with its wings held still -- "зависают".
+#[test]
+fn a_slow_bird_in_the_air_beats_its_wings_and_does_not_hang() {
+    let wingtip = |beat: f32| {
+        let drawn = posed(Species::Fowl, Motion { speed: 1.5, rise: -1.2, beat, walked: 1.0, wings: Some(1.0), ..Default::default() });
+        middle_of(Species::Fowl, &drawn, "wingtip right").y
+    };
+    let tips: Vec<f32> = (0..16).map(|i| wingtip(i as f32 / 16.0)).collect();
+    let (low, high) = tips.iter().fold((f32::MAX, f32::MIN), |(l, h), &y| (l.min(y), h.max(y)));
+    assert!(high - low > 0.2, "a grouse braking in the air moved its wingtips {:.3} blocks", high - low);
+    // ...and one standing with its wings going out is still standing.
+    let standing = posed(Species::Fowl, Motion { speed: 0.0, rise: 0.0, beat: 0.25, wings: Some(1.0), ..Default::default() });
+    let resting = posed(Species::Fowl, Motion { speed: 0.0, rise: 0.0, beat: 0.75, wings: Some(1.0), ..Default::default() });
+    let shift = standing.iter().zip(&resting).map(|(a, b)| (a.position[1] - b.position[1]).abs()).fold(0.0, f32::max);
+    assert!(shift < 1e-4, "a grouse on its feet beat its wings ({shift:.3})");
+}
+
+/// **The body rides the beat** (`WING_HEAVE`): a wing coming down lifts the
+/// bird, so the body is higher at the bottom of the stroke than at the top.
+/// A body that hung dead level under two beating plates was the beat and the
+/// flight out of time with each other.
+#[test]
+fn a_birds_body_rises_as_its_wings_come_down() {
+    let body = |beat: f32| {
+        let drawn = posed(Species::Fowl, Motion { speed: 9.0, rise: 2.5, beat, walked: 1.0, wings: Some(1.0), ..Default::default() });
+        middle_of(Species::Fowl, &drawn, "body").y
+    };
+    // The wing is highest a quarter into the beat and lowest three quarters.
+    let (wings_up, wings_down) = (body(0.25), body(0.75));
+    assert!(wings_down > wings_up + 0.02, "the body is at {wings_down:.3} with the wings down and {wings_up:.3} with them up");
+    // ...and on a glide, with the wings still, it does not bob at all.
+    let glide = |beat: f32| {
+        let drawn = posed(Species::Fowl, Motion { speed: 9.0, rise: -3.0, beat, walked: 1.0, wings: Some(1.0), ..Default::default() });
+        middle_of(Species::Fowl, &drawn, "body").y
+    };
+    assert!((glide(0.25) - glide(0.75)).abs() < 1e-4, "a gliding grouse bobbed");
+}
+
+/// **"Туши висят над землёй", answered for every carcass at every cut**: the
+/// lowest point drawn is a hair (`LIFT`) above the ground it lies on, and the
+/// middle of what is drawn is on the point it is placed by. A grouse lay on
+/// the spread wings it is not drawn with, a hand up; a shorn ewe on her
+/// missing fleece; a python on the coils it only has round its prey.
+#[test]
+fn every_carcass_lies_on_its_ground_at_every_cut() {
+    for &species in Species::ALL.iter().filter(|s| s.carcass().is_some()) {
+        for stage in 0..species.butchering().len() {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            build_fallen(species, Vec3::ZERO, 0.0, stage, &FaceLayers::empty_for_test(), (15, 0), &mut v, &mut i);
+            let (x, y, z) = (range_of(&v, 0), range_of(&v, 1), range_of(&v, 2));
+            assert!((y.0 - LIFT).abs() < 1e-3, "a {} carcass at cut {stage} lies {:.3} over its ground", species.name(), y.0);
+            assert!((x.0 + x.1).abs() < 1e-3 && (z.0 + z.1).abs() < 1e-3, "a {} carcass at cut {stage} lies off its middle", species.name());
+        }
+    }
+}
+
+/// **Every carcass lies inside the box it is walked into and aimed at**
+/// (`carcass::lie_box`), lying each of the four ways, and fills it: the box is
+/// no bigger than the drawing on any side by more than a sixteenth, and no
+/// smaller anywhere. The shared crate keeps the figure as a table because the
+/// models are this crate's files; this is what keeps the two the same animal.
+#[test]
+fn every_carcass_lies_inside_the_box_it_is_walked_into() {
+    use primitive_shared::carcass;
+    const SLACK: f32 = 0.02;
+    for &species in Species::ALL.iter().filter(|s| s.carcass().is_some()) {
+        for stage in 0..species.butchering().len() {
+            for quarter in 0..4u8 {
+                let block = carcass::with_quarter(primitive_shared::animals::carcass_at_stage(species, stage), quarter);
+                let (min, max) = carcass::lie_box(block).expect("a box");
+                let (mut v, mut i) = (Vec::new(), Vec::new());
+                let yaw = crate::logic::animal_model::lying_yaw(block, 0, 0, 0);
+                build_fallen(species, Vec3::new(0.5, 0.0, 0.5), yaw, stage, &FaceLayers::empty_for_test(), (15, 0), &mut v, &mut i);
+                for axis in 0..3 {
+                    let (lo, hi) = range_of(&v, axis);
+                    let said = format!(
+                        "a {} at cut {stage} lying {quarter} is drawn {lo:.3}..{hi:.3} on {axis} in a box {:.3}..{:.3}",
+                        species.name(),
+                        min[axis],
+                        max[axis]
+                    );
+                    // The one figure longer than a collider looks: see
+                    // `carcass::figure` on the python.
+                    let clipped = axis != 1 && max[axis] - min[axis] >= 1.0 + 2.0 * primitive_shared::geometry::BOX_OVERHANG - 1e-4;
+                    if !clipped {
+                        assert!(lo >= min[axis] - SLACK && hi <= max[axis] + SLACK, "out of its box: {said}");
+                    }
+                    assert!(lo <= min[axis] + 0.0625 + SLACK && hi >= max[axis] - 0.0625 - SLACK, "the box is bigger than the figure: {said}");
+                }
+            }
+        }
     }
 }
 
@@ -2553,9 +2676,12 @@ fn a_gliding_gull_holds_its_wings_still_and_a_frightened_one_beats_them() {
     let gliding: Vec<f32> = (0..12).map(|i| top(5.0, -1.5, i as f32 * 0.9)).collect();
     let (low, high) = gliding.iter().fold((f32::MAX, f32::MIN), |(l, h), &y| (l.min(y), h.max(y)));
     assert!(high - low < 1e-3, "a gliding gull's wingtips moved {:.3} blocks", high - low);
-    let beating: Vec<f32> = (0..20).map(|i| top(7.2, 0.0, i as f32 * 0.1)).collect();
+    let beating: Vec<f32> = (0..20).map(|i| top(Species::Gull.flight_speed() * 0.95, 0.0, i as f32 * 0.1)).collect();
     let (low, high) = beating.iter().fold((f32::MAX, f32::MIN), |(l, h), &y| (l.min(y), h.max(y)));
-    assert!(high - low > 0.3, "a frightened gull's wingtips moved only {:.3} blocks", high - low);
+    // Measured at the top of the drawing, which the body's own rise on the
+    // downstroke (`WING_HEAVE`) takes a little off: a fifth of a block is
+    // still a wing plainly beating.
+    assert!(high - low > 0.2, "a frightened gull's wingtips moved only {:.3} blocks", high - low);
 }
 
 #[test]

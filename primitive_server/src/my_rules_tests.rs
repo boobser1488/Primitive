@@ -178,7 +178,7 @@ fn with_the_rain_rule_a_player_out_in_the_night_rain_is_chilled_and_one_under_a_
 fn with_the_wool_rule_a_dead_sheep_leaves_one_more_wool_and_a_dead_deer_does_not() {
     let f = fixture();
     let at = (4.5, f.ground as f32 + 1.0, 4.5);
-    let death = |species| crate::animals::Death { species, at, growth: 0.0, shorn: false };
+    let death = |species| crate::animals::Death { species, at, growth: 0.0, shorn: false, yaw: 0.0 };
     use primitive_shared::animals::Species;
     // A lamb, so its drops are a heap on the floor rather than a
     // carcass block, and the wool can be counted where it lies.

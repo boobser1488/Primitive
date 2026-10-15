@@ -11,6 +11,7 @@
 //! | `snare`     | a noose on the ground for a hare |
 //! | `pitfall`   | a pit trap dug on a game trail |
 //! | `fishing`   | the fish trap and the rod |
+//! | `carcass`   | how a carcass lies, and the box it is walked into |
 
 pub mod animals;
 pub mod youth;
@@ -21,3 +22,4 @@ pub mod vermin;
 pub mod snare;
 pub mod pitfall;
 pub mod fishing;
+pub mod carcass;

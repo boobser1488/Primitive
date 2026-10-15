@@ -79,6 +79,12 @@ pub struct ChunkManager {
     /// true by every edit that lands here, so it is never a second opinion
     /// about what is in the world.
     bodies: std::collections::BTreeSet<(i32, i32, i32)>,
+    /// **Where every carcass is**, kept as `bodies` is and for the aim's half of
+    /// its reason: a carcass lies along its cell and out of it at the ends
+    /// (`carcass::lie_box`), and the ray walks cells, so a click at a deer's
+    /// head meets the cell the head lies over -- air -- and goes on into the
+    /// grass. `carcass_figures` hands the aim the box of each.
+    carcasses: std::collections::BTreeSet<(i32, i32, i32)>,
     /// What each body is wearing, as the server last said
     /// (`ServerMessage::BodyWorn`). **Its own map, not part of `bodies`**,
     /// because the two arrive in either order: chunk integration is budgeted
@@ -211,6 +217,7 @@ impl ChunkManager {
             requests_sent: 0,
             retries_sent: 0,
             bodies: std::collections::BTreeSet::new(),
+            carcasses: std::collections::BTreeSet::new(),
             body_worn: HashMap::new(),
             body_figures: HashMap::new(),
             pit_pottery: HashMap::new(),
@@ -457,6 +464,15 @@ impl ChunkManager {
         self.body_figures = figures;
     }
 
+    /// Each carcass in the world and the box it lies in, from its cell's
+    /// corner (`carcass::lie_box`). See `carcasses`.
+    pub fn carcass_figures(&self) -> impl Iterator<Item = ((i32, i32, i32), FigureBox)> + '_ {
+        self.carcasses.iter().filter_map(|&cell| {
+            let block = self.block_at(cell.0, cell.1, cell.2)?;
+            primitive_shared::carcass::lie_box(block).map(|figure| (cell, figure))
+        })
+    }
+
     /// Each body still in the world and the box its figure is drawn in.
     pub fn body_figures(&self) -> impl Iterator<Item = ((i32, i32, i32), FigureBox)> + '_ {
         self.body_figures.iter().filter(|(cell, _)| self.bodies.contains(cell)).map(|(&cell, &bounds)| (cell, bounds))
@@ -474,6 +490,7 @@ impl ChunkManager {
             !(x >= x0 && x < x0 + CHUNK_SIZE_X as i32 && z >= z0 && z < z0 + CHUNK_SIZE_Z as i32)
         };
         self.bodies.retain(inside);
+        self.carcasses.retain(inside);
         if worn {
             self.body_worn.retain(|cell, _| inside(cell));
             // ...and what was in its pits, on the same terms.
@@ -837,6 +854,9 @@ impl ChunkManager {
         let mut found = Vec::new();
         chunk.cells_where(is_body, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
         self.bodies.extend(found);
+        let mut found = Vec::new();
+        chunk.cells_where(primitive_shared::types::is_carcass, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
+        self.carcasses.extend(found);
         let shared = std::sync::Arc::new(chunk);
         self.loaded.insert(pos, std::sync::Arc::clone(&shared));
         shared
@@ -943,6 +963,11 @@ impl ChunkManager {
         // Copies only if a lighting worker is still holding this chunk,
         // which is a window of a few milliseconds after it arrives.
         std::sync::Arc::make_mut(shared).set(lx, gy as usize, lz, block_id);
+        if primitive_shared::types::is_carcass(block_id) {
+            self.carcasses.insert((gx, gy, gz));
+        } else {
+            self.carcasses.remove(&(gx, gy, gz));
+        }
         if is_body(block_id) {
             self.bodies.insert((gx, gy, gz));
         } else if self.bodies.remove(&(gx, gy, gz)) {

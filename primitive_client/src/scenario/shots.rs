@@ -20,7 +20,14 @@ use crate::engine::texture::TextureManager;
 const SIZE: (u32, u32) = (960, 540);
 
 pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)]) {
-    let Some(png) = render(scenario, specks) else {
+    write_as(scenario, dir, name, specks, false);
+}
+
+/// `write`, the animals drawn either fresh from the last snapshot (`live`
+/// false, see `render`) or as the client's own entity list has them this
+/// frame -- mid-stride, mid-beat, eased.
+pub(super) fn write_as(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)], live: bool) {
+    let Some(png) = render_as(scenario, specks, live) else {
         println!("[scenario] no GPU adapter; no picture of {name}");
         return;
     };
@@ -65,6 +72,21 @@ fn settings() -> crate::settings::ClientSettings {
 
 /// What `write` writes, without the file: `None` without a graphics card.
 pub(super) fn render(scenario: &Scenario, specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)]) -> Option<image::RgbaImage> {
+    render_as(scenario, specks, false)
+}
+
+/// `render`, with the animals drawn `live` or fresh: see `write_as`.
+///
+/// **Live for a thing in motion.** Fresh from a snapshot an animal has no
+/// speed, no climb and no wingbeat -- the client measures those between
+/// snapshots -- so a grouse photographed in the air that way hung there with
+/// its legs down and its wings held flat, which is a picture of the shot and
+/// not of the game.
+pub(super) fn render_as(
+    scenario: &Scenario,
+    specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)],
+    live: bool,
+) -> Option<image::RgbaImage> {
     let (device, queue) = crate::engine::test_gpu()?;
     static TEXTURES: OnceLock<TextureManager> = OnceLock::new();
     let read = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok());
@@ -120,9 +142,14 @@ pub(super) fn render(scenario: &Scenario, specks: &[(glam::DVec3, f32, primitive
             // water -- and not somewhere between two.
             if pos == centre {
                 let states = scenario.in_view.clone();
-                let mut drawn = crate::logic::entities::Entities::default();
-                drawn.apply_snapshot(1, &states);
-                drawn.tick(0.0);
+                let mut fresh = crate::logic::entities::Entities::default();
+                let drawn = if live {
+                    &scenario.sim
+                } else {
+                    fresh.apply_snapshot(1, &states);
+                    fresh.tick(0.0);
+                    &fresh
+                };
                 let (mut vertices, mut indices) = (Vec::new(), Vec::new());
                 drawn.build_meshes_into(
                     glam::Vec3::new(ox as f32, 0.0, oz as f32),

@@ -564,12 +564,12 @@ fn box_pictures(s: &mut Scenario, cell: (i32, i32, i32), died: (f64, f64, f64), 
 }
 
 /// A box, least corner and greatest.
-type Aabb = ([f32; 3], [f32; 3]);
+pub(super) type Aabb = ([f32; 3], [f32; 3]);
 
 /// Paints `vertices` (measured from `origin`) over a shot `s`'s camera took,
 /// far faces first and shaded by a sun over the shoulder, and outlines each
 /// box in its colour.
-fn paint(s: &Scenario, origin: glam::Vec3, picture: &mut image::RgbaImage, vertices: &[crate::net::remote_players::ActorVertex], indices: &[u32], boxes: &[(Aabb, [u8; 3])]) {
+pub(super) fn paint(s: &Scenario, origin: glam::Vec3, picture: &mut image::RgbaImage, vertices: &[crate::net::remote_players::ActorVertex], indices: &[u32], boxes: &[(Aabb, [u8; 3])]) {
     let camera = super::shots::camera(s);
     let view = camera.view_proj_about(origin);
     let (w, h) = (picture.width() as f32, picture.height() as f32);
@@ -645,7 +645,7 @@ fn fill(picture: &mut image::RgbaImage, [a, b, c]: [(f32, f32); 3], colour: [u8;
     }
 }
 
-fn line(picture: &mut image::RgbaImage, a: (f32, f32), b: (f32, f32), colour: [u8; 3]) {
+pub(super) fn line(picture: &mut image::RgbaImage, a: (f32, f32), b: (f32, f32), colour: [u8; 3]) {
     let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().max(1.0) as u32;
     for i in 0..=steps {
         let k = i as f32 / steps as f32;

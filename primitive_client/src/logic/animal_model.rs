@@ -420,15 +420,39 @@ pub fn parts(species: Species) -> &'static [Part] {
 /// (`soundscape::in_the_air`).
 pub const AIRBORNE_SPEED: f32 = 2.6;
 
-/// Wingbeats per block of *air flown through*: about three a second at a
-/// gull's cruise. Tied to distance, like the legs' `STRIDE`, so a bird that
-/// is going nowhere is not beating its wings on the spot -- and to the whole
-/// path rather than to the ground covered, so a bird going up steeply is
-/// beating for the height as well as for the way.
-pub(crate) const WINGBEATS_PER_BLOCK: f32 = 0.6;
+/// **How many times a second a bird's wings beat**: a fact about the bird, not
+/// about the ground it crosses.
+///
+/// "Крылья машут неправильно." The beat used to be counted per block of air
+/// flown through -- six tenths of a beat a block, like the legs' `STRIDE` --
+/// which made a wing's rate a function of the speed and every bird the same
+/// bird: a grouse going three blocks a second beat twice a second, as slowly
+/// as a heron, and one slowed to land beat slower still, just as it should
+/// have been working hardest. A real wing beats at very nearly one rate for
+/// its size whatever the bird is doing -- small and heavy fast, long and light
+/// slow -- and what changes is whether it beats at all (`wingbeat`): hard off
+/// the ground and when it brakes, in bouts on a cruise, not at all on a glide.
+///
+/// * a **grouse** whirrs, past fifteen a second in life: eight here, which is
+///   a beat in every seven or eight frames at sixty -- a wing that is plainly
+///   a blur and not a strobe;
+/// * a **duck** beats steadily and quick, six;
+/// * a **gull** rows, three.
+///
+/// Rejected: **the old distance rate with a bigger number**, which keeps the
+/// fault -- a slow bird beating slowly -- and makes a fast one alias.
+pub fn wingbeats_a_second(species: Species) -> f32 {
+    match species {
+        Species::Fowl => 8.0,
+        Species::Duck => 6.0,
+        Species::Gull => 3.0,
+        _ => 4.0,
+    }
+}
 
 /// ...and how much harder it works to climb: at a full climb the beat is
-/// this much faster again.
+/// this much faster again -- a third, not the doubling it was, which on a
+/// grouse is past what sixty frames a second can show.
 ///
 /// **A climb is the one thing a wing plainly strains at**, and it is half of
 /// what "птицы летают как деревяшки" was: a bird rising off the sand beat at
@@ -441,7 +465,7 @@ pub(crate) const WINGBEATS_PER_BLOCK: f32 = 0.6;
 /// instant the bird stops climbing -- the wing snaps to a new part of the
 /// beat, which is the single worst artefact a cycle can have. A phase that
 /// is integrated can change rate and stay continuous.
-const CLIMB_BEATS: f32 = 1.4;
+const CLIMB_BEATS: f32 = 0.35;
 
 /// How far a beating wing goes either side of the glide, in radians.
 const FLAP: f32 = 0.75;
@@ -475,9 +499,28 @@ const GLIDE_BOUT: f32 = 9.6;
 /// `the_wingbeat_phase_wraps_without_moving_the_wing`.
 pub(crate) const BEAT_WRAP: f32 = 48.0;
 
-/// Faster than this a bird beats the whole way: it has been frightened, and
-/// a frightened bird is not gliding.
-const HARD_FLIGHT: f32 = 6.5;
+/// Faster than this share of its flight (`Species::flight_speed`) a bird beats
+/// the whole way: it has been frightened, and a frightened bird is not
+/// gliding. A share and not a speed, because the speeds are the birds' own --
+/// six and a half blocks a second, which this was, is a grouse dawdling.
+const HARD_FLIGHT: f32 = 0.85;
+
+/// ...and slower than this share it beats the whole way too: it is braking,
+/// in the flare over its perch or hanging on a wind, and a wing holds a slow
+/// bird up only by working. Under the stall it glides down at
+/// (`logic::animals::MIN_AIRSPEED_SHARE`, four tenths), so a bird letting
+/// itself down is not mistaken for one stopping.
+const SLOW_FLIGHT: f32 = 0.35;
+
+/// **How far the body is lifted by a downstroke**, in its own heights per
+/// radian of stroke below the glide.
+///
+/// A wing pushes the bird up as it comes down, and a body that hung dead level
+/// under two beating plates was a plank with flaps on it -- the beat and the
+/// flight not in time with each other. A tenth: a grouse rises and falls a
+/// few hundredths of a block with every beat, which is what makes the beat
+/// read as the thing holding it up.
+const WING_HEAVE: f32 = 0.1;
 
 /// The flight path angle, as a fraction of the way it is going, at which a
 /// bird is plainly climbing -- beating the whole time, whatever the bout
@@ -488,10 +531,11 @@ const HARD_FLIGHT: f32 = 6.5;
 const CLIMBING: f32 = 0.18;
 const GLIDING: f32 = -0.12;
 
-/// How far a spread wing is raised, `beat` cycles into a flight whose path
-/// climbs at `climb` (rise over speed: positive is up).
-fn wingbeat(beat: f32, speed: f32, climb: f32) -> f32 {
-    let strength = if speed > HARD_FLIGHT || climb > CLIMBING {
+/// How far a spread wing of `species` is raised, `beat` cycles into a flight
+/// at `speed` whose path climbs at `climb` (rise over speed: positive is up).
+fn wingbeat(species: Species, beat: f32, speed: f32, climb: f32) -> f32 {
+    let flat_out = species.flight_speed();
+    let strength = if speed > flat_out * HARD_FLIGHT || speed < flat_out * SLOW_FLIGHT || climb > CLIMBING {
         1.0
     } else if climb < GLIDING {
         // Held out, and still: see `GLIDING`.
@@ -508,15 +552,15 @@ fn wingbeat(beat: f32, speed: f32, climb: f32) -> f32 {
 }
 
 /// How fast a bird's wing phase turns, in beats a second, at `speed` blocks
-/// a second across and `rise` up.
+/// a second across and `rise` up: its own rate (`wingbeats_a_second`), and a
+/// little quicker for a climb.
 ///
 /// **Here rather than in the client's entity bookkeeping** because it is a
 /// fact about a wing, and the same arithmetic has to answer for a bird drawn
 /// from a snapshot and for one posed by a test.
-pub fn beat_rate(speed: f32, rise: f32) -> f32 {
-    let along = speed.hypot(rise);
+pub fn beat_rate(species: Species, speed: f32, rise: f32) -> f32 {
     let climb = flight_path(speed, rise);
-    along * WINGBEATS_PER_BLOCK * (1.0 + CLIMB_BEATS * climb.max(0.0))
+    wingbeats_a_second(species) * (1.0 + CLIMB_BEATS * climb.max(0.0))
 }
 
 /// How steeply a bird is going, as rise over the way it is making: nought is
@@ -1431,12 +1475,21 @@ pub(crate) fn build_parts(
         }
     };
     let wings_out = spread > 0.0;
-    let aloft = fast && wings_out;
+    // **In the air is the wings being out and the bird going**, across or up
+    // or down. It was the speed across alone, so a bird the server had
+    // flying but slow -- braking over its perch, letting itself down, rising
+    // off the turf -- was drawn as a bird standing in the air with its legs
+    // down and its wings held still ("зависают"). The wings are the server's
+    // word now (`Attitude::Flying`), and a bird on its feet with them going
+    // out is going nowhere, which keeps it on its feet.
+    let aloft = wings_out && (fast || (wings.is_some() && species.flies() && rise.abs() > 0.4));
     // How steeply it is going, and therefore how hard it is working: see
     // `flight_path`. Nought for everything that walks, so nothing below has
     // to ask twice whether this is a bird.
     let climb = if aloft { flight_path(speed, rise) } else { 0.0 };
-    let flap = if aloft { wingbeat(beat, speed, climb) } else { 0.0 };
+    let flap = if aloft { wingbeat(species, beat, speed, climb) } else { 0.0 };
+    // **The body rides the beat** (`WING_HEAVE`): up as the wings come down.
+    let lifted = if aloft { (GLIDE - flap) * WING_HEAVE * species.height() } else { 0.0 };
     // **The flare**, 0..1: slowed *and* sinking, which is a landing and not a
     // dive. See `FLARE_SPEED`.
     let flare = if aloft {
@@ -1542,7 +1595,7 @@ pub(crate) fn build_parts(
         // every local point -- see its own note. Down by the lying, up by
         // the bob and the hop, on the same terms -- and down into a shell or
         // the sand (`sunk`).
-        shift: Vec3::new(-STAGGER_SHOVE * flash * side + feet, drop + sunk - bob - hop * species.height() * 0.8, 0.0),
+        shift: Vec3::new(-STAGGER_SHOVE * flash * side + feet, drop + sunk - bob - lifted - hop * species.height() * 0.8, 0.0),
         scale,
         glance: (glance + fidget_turn).clamp(-1.3, 1.3),
         neck: neck_of(model),
@@ -1553,7 +1606,7 @@ pub(crate) fn build_parts(
     // to be placed from the same centre -- which is what makes the last frame
     // of the fall the carcass the mesher will draw in its place.
     let pose = if falling > 0.0 {
-        let rest = fallen_pose(species);
+        let rest = fallen_pose(species, 0);
         let lying = rest.shift + Vec3::Y * (species.height() * 0.5);
         Pose {
             roll: standing.roll + (rest.roll - standing.roll) * falling,
@@ -2064,7 +2117,7 @@ pub fn build_fallen(
         (Species::Sheep, 1) => Dressing::Hide,
         _ => Dressing::Flesh,
     };
-    let pose = fallen_pose(species);
+    let pose = fallen_pose(species, stage);
     for part in fallen_parts(species, stage) {
         append_part_posed(part, species, ground, yaw, 0.0, pose, dressing, layers, light, vertices, indices);
     }
@@ -2213,12 +2266,36 @@ pub fn carcass_yaw(wx: i32, wy: i32, wz: i32) -> f32 {
     (hash >> 8) as f32 / (1u32 << 24) as f32 * std::f32::consts::TAU
 }
 
-/// The pose of a fallen animal: rolled a quarter turn about its own
-/// length, and shifted so that the rolled model's lowest point sits a
-/// hair above the ground and the middle of its footprint on the point
+/// **The yaw a carcass or a skeleton in `id` is drawn at**, in the cell at
+/// world `(wx, wy, wz)`: along the quarter its block lies on (`carcass`), the
+/// box it is walked into being that figure's. A skeleton from before carcasses
+/// lay along their cells keeps the hashed yaw it was always drawn at
+/// (`carcass::LAID`); a carcass from before reads as quarter nought, which is
+/// still the figure its box is.
+pub fn lying_yaw(id: primitive_shared::types::BlockId, wx: i32, wy: i32, wz: i32) -> f32 {
+    use primitive_shared::carcass;
+    if primitive_shared::types::is_bones(id) && !carcass::is_laid(id) {
+        return carcass_yaw(wx, wy, wz);
+    }
+    carcass::lie_yaw(carcass::quarter_of(id))
+}
+
+/// The pose of a fallen animal with `stage` cuts made: rolled a quarter turn
+/// about its own length, and shifted so that the rolled model's lowest point
+/// sits a hair above the ground and the middle of its footprint on the point
 /// it is placed by.
-fn fallen_pose(species: Species) -> Pose {
-    resting_pose(parts(species), std::f32::consts::FRAC_PI_2, |_| 0.0)
+///
+/// **Measured off the parts that are drawn** (`fallen_parts`), not off every
+/// part in the file. It was every part, and two of the parts are never drawn
+/// on a carcass: a bird's spread wings -- it lies with them folded -- and a
+/// sheep's fleece once the first cut has taken it. The spread wings, rolled,
+/// stand out below the body, so the lowest point the carcass was placed by
+/// was a wingtip that was not there and a dead grouse lay a hand above the
+/// grass; a shorn ewe lay on the wool she no longer had. "Туши висят над
+/// землёй." `every_carcass_lies_on_its_ground_at_every_cut` holds it.
+fn fallen_pose(species: Species, stage: usize) -> Pose {
+    let drawn: Vec<Part> = fallen_parts(species, stage).copied().collect();
+    resting_pose(&drawn, std::f32::consts::FRAC_PI_2, |_| 0.0)
 }
 
 /// A hair above the ground, so the underside of whatever lies there
@@ -2276,7 +2353,7 @@ pub(crate) fn resting_pose(model: &[Part], roll: f32, swing_of: impl Fn(usize) -
 /// yaw and put at `ground` -- and a test holds the two together, because
 /// cracks a texel off the flank are cracks floating in the air.
 pub fn fallen_quads(species: Species, stage: usize, ground: Vec3, yaw: f32, out: &mut Vec<[[f32; 3]; 4]>) {
-    let pose = fallen_pose(species);
+    let pose = fallen_pose(species, stage);
     // The parts `build_fallen` draws, and no others: its folded wings and
     // not the spread ones, and no fleece once it has been cut.
     let drawn: Vec<Part> = fallen_parts(species, stage).copied().collect();

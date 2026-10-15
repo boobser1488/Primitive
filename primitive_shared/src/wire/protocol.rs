@@ -687,7 +687,12 @@ pub type PlayerId = u64;
 /// box is the figure, out of its cell at the ends. A 70 client refuses such a
 /// body as an invented id, and one that took it would walk through the legs
 /// the server stands it on and be corrected for it.
-pub const PROTOCOL_VERSION: u32 = 71;
+///
+/// **72: a carcass lies along its cell too** (`carcass::LIE_MASK`), and the
+/// skeleton it rots into keeps the lie. A 71 client refuses such a carcass as
+/// an invented id, and one that took it would draw the deer across the cell
+/// at a hashed yaw and walk through the head the server stands it on.
+pub const PROTOCOL_VERSION: u32 = 72;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

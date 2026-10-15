@@ -289,6 +289,17 @@ fn ground_under(world: &crate::logic::world::World, x: f64, y: f64, z: f64, half
                 world.cached_block(x + dx, y + dy, z + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
             })
         };
+        // ...and a carcass, out over the next cell the same way (`carcass`)
+        // -- asked of the whole footprint and not its corners, because a
+        // carcass is narrower than a player: a beaver lying along a row is a
+        // strip half a block wide that a player stands astride with all four
+        // corners over the grass either side of it.
+        let foot_box = ((x - f64::from(half), z - f64::from(half)), (x + f64::from(half), z + f64::from(half)));
+        for level in [foot, foot + 1] {
+            if primitive_shared::carcass::carcass_under(foot_box, level, look).is_some_and(|top| f64::from(top) > y - 0.15) {
+                return Some(true);
+            }
+        }
         for (dx, dz) in [(-half, -half), (half, -half), (-half, half), (half, half)] {
             let corner = (x + f64::from(dx), z + f64::from(dz));
             for level in [foot, foot + 1] {

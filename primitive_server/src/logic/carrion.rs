@@ -315,7 +315,10 @@ impl Carrion {
             // into the bones already in the player's pack.
             let bones = species
                 .filter(|_| uncut.iter().any(|&(left, _)| left == primitive_shared::types::BLOCK_BONE))
-                .map(primitive_shared::types::bones_of);
+                .map(primitive_shared::types::bones_of)
+                // ...lying the way the carcass lay (`carcass::lying_as`), so a
+                // carcass that rots does not turn over as it goes.
+                .map(|bones| primitive_shared::carcass::lying_as(bones, block));
             spoiled.push(Spoiled {
                 at,
                 leaves,
