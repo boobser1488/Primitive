@@ -2023,7 +2023,7 @@ impl Entities {
                     // fault `item_bob` was written to prevent, wearing a
                     // different hat.
                     let bob = item_bob(phase) * (1.0 - rest);
-                    let scale = dropped_scale(model);
+                    let scale = dropped_scale(model) * dropped_boost(block);
                     // **Standing on the box, not centred in it.** The
                     // server's position is the middle of the collision
                     // cube, and its bottom face is the surface the item
@@ -2401,7 +2401,7 @@ pub fn build_set_down_into(
                 // On the floor by its back, not by its plane: see
                 // `lying_lift`.
                 // A pot stands on its foot instead (`ItemModel::stands`).
-                let scale = dropped_scale(model);
+                let scale = dropped_scale(model) * dropped_boost(item);
                 let (lift, tip) = if model.stands { (-model.foot() * scale, 0.0) } else { (model.back() * scale, 1.0) };
                 let at = (floor - origin.as_dvec3()).as_vec3() + Vec3::Y * lift;
                 model.append_tipped(
@@ -2455,6 +2455,18 @@ pub fn build_set_down_into(
 fn dropped_scale(model: &crate::engine::item_model::ItemModel) -> f32 {
     let [width, height] = model.silhouette();
     ITEM_DRAWN / width.max(height).max(1.0 / 16.0)
+}
+
+/// How much bigger than the common size a few things are drawn on the
+/// ground. Every silhouette is fitted to `ITEM_DRAWN`, which is right for a
+/// knife and a loaf and made a bow -- a thing as long as an arm -- the size
+/// of a knife at the player's feet («размер лука увеличь немного в виде
+/// предмета»). The box the server moves is unchanged; this is the picture.
+fn dropped_boost(item: primitive_shared::types::BlockId) -> f32 {
+    match item {
+        primitive_shared::arms::BLOCK_BOW | primitive_shared::arms::BLOCK_COMPOSITE_BOW => 1.35,
+        _ => 1.0,
+    }
 }
 
 /// How far the middle of a dropped sprite's *frame* sits above the
