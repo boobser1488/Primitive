@@ -3,10 +3,12 @@
 //!
 //! | module     | what it settles |
 //! |------------|-----------------|
+//! | `campfire` | what an open fire looks like: its ring's rock, its state, its flame |
 //! | `hearth`   | what is inside a fire: its slots, and what it cooks |
 //! | `pit`      | fires in the ground: pit kiln, charcoal pit, firepit |
 //! | `wildfire` | fire that spreads, smoke in a room, soot, the standing torch |
 
+pub mod campfire;
 pub mod hearth;
 pub mod pit;
 pub mod wildfire;

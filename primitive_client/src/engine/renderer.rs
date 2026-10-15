@@ -5438,6 +5438,25 @@ impl GraphicsState {
 
             mark(&mut pass, 4); // blended water
 
+            // Particles, before the hand and after everything solid:
+            // they are blended, so they have to come after what they
+            // are blended over.
+            if let Some(particles) = particle_mesh.filter(|_| !params.speck_hunt) {
+                if particles.index_count > particles_behind_water {
+                    pass.set_pipeline(&self.particle_pipeline);
+                    pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                    pass.set_bind_group(1, &self.ui_texture_bind_group, &[]);
+                    pass.set_vertex_buffer(0, particles.vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        particles.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    // ...and the rest after it. See above.
+                    pass.draw_indexed(particles_behind_water..particles.index_count, 0, 0..1);
+                    draw_calls += 1;
+                }
+            }
+
             // --- the heat haze, between the world and the glass ---
             //
             // **The pass is broken here and nowhere else.** Everything
@@ -5457,6 +5476,16 @@ impl GraphicsState {
             // depth is cleared: the hand is drawn into a narrowed depth
             // range in front of everything (`HAND_DEPTH_SLICE`) and needs
             // only to occlude itself.
+            //
+            // **After the particles, not before them.** The glass pass
+            // starts with a cleared depth buffer, and the particles used
+            // to be drawn into it: every puff of smoke and every spark
+            // behind a wall or under a roof was drawn on top of the wall
+            // ("оно рисует частицы, которых не видно"). The sun's shafts
+            // below learned this first and break after the particles for
+            // the same reason; the haze breaks at the same place now, and
+            // a puff of smoke in the column over a fire shimmers with it,
+            // which is what smoke in hot air does.
             if let Some(haze) = self.heat_haze.as_ref().filter(|_| hazy) {
                 drop(pass);
                 // The shafts, from the world before it is bent: a pass of
@@ -5510,29 +5539,10 @@ impl GraphicsState {
             // depth and would not notice, but a viewport left narrowed is
             // the kind of state that the *next* thing drawn here will
             // notice, at a distance, months from now.
-            // Particles, before the hand and after everything solid:
-            // they are blended, so they have to come after what they
-            // are blended over.
-            if let Some(particles) = particle_mesh.filter(|_| !params.speck_hunt) {
-                if particles.index_count > particles_behind_water {
-                    pass.set_pipeline(&self.particle_pipeline);
-                    pass.set_bind_group(0, &self.globals_bind_group, &[]);
-                    pass.set_bind_group(1, &self.ui_texture_bind_group, &[]);
-                    pass.set_vertex_buffer(0, particles.vertex_buffer.slice(..));
-                    pass.set_index_buffer(
-                        particles.index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    // ...and the rest after it. See above.
-                    pass.draw_indexed(particles_behind_water..particles.index_count, 0, 0..1);
-                    draw_calls += 1;
-                }
-            }
-
             // --- the sun in the eye, between the world and the glass ---
             //
-            // **The shafts break the pass here, after the particles**, not
-            // where the haze does: the glass pass starts with a cleared depth
+            // **The shafts break the pass here, after the particles**, where
+            // the haze does too: the glass pass starts with a cleared depth
             // buffer, and a particle drawn into it would show through every
             // wall. Everything above is the world and goes into the shafts'
             // texture; the pass after it puts the world back with the shafts

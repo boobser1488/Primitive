@@ -450,3 +450,125 @@ fn what_is_alight_survives_a_restart() {
     assert_eq!(back.burn_seconds_left((4, 10, 4)), Some(left));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **A grown tree a grass fire reaches burns, chars in its own shape, and
+/// leaves no leaf in the air.** The report: "после пожара листва остаётся
+/// висеть в воздухе, стволы не горят и не падают". A tree the generator
+/// grows is twigs and boughs, and neither was fuel -- a wood on fire burnt
+/// its crowns and its floor, the trunks stood green, and every leaf the
+/// flames had only met at a corner hung on over a bare black meadow. An
+/// oak and a birch here, as the generator grows them, over dry grass lit at
+/// one side, for twelve minutes of high summer.
+#[test]
+fn a_grown_tree_in_a_grass_fire_chars_where_it_stood_and_leaves_no_leaf_in_the_air() {
+    use primitive_shared::types::{branch_width, is_bough, is_leafy, is_twig, BLOCK_BIRCH_LEAVES, BLOCK_CHARRED_BOUGH, BLOCK_DRY_GRASS};
+    use primitive_shared::worldgen::tree_stage_cells;
+    let world = TestWorld::default();
+    for x in -16..=16 {
+        for z in -16..=16 {
+            world.put(x, 9, z, BLOCK_STONE);
+            world.put(x, 10, z, BLOCK_DRY_GRASS);
+        }
+    }
+    let mut wood = Vec::new();
+    for (root, variant, leaves) in [((-4, 0), 7, BLOCK_LEAVES), ((5, 2), 12, BLOCK_BIRCH_LEAVES)] {
+        for ((dx, dy, dz), id) in tree_stage_cells(3, variant, leaves, |_, _| 0).unwrap() {
+            let at = (root.0 + dx, 9 + dy, root.1 + dz);
+            world.put(at.0, at.1, at.2, id);
+            if is_twig(id) || is_bough(id) {
+                wood.push((at, id));
+            }
+        }
+    }
+    let mut wildfire = Wildfire::new();
+    wildfire.set_calendar(primitive_shared::season::MIDSUMMER_WORLD_TIME);
+    world.put(-8, 10, 0, primitive_shared::wildfire::alight(BLOCK_DRY_GRASS).unwrap());
+    wildfire.on_block_changed(-8, 10, 0);
+    run(&mut wildfire, &world, &[], &[(0.0, 10.0, 0.0)], 720.0);
+
+    let mut charred = 0;
+    for &(at, was) in &wood {
+        let now = world.get(at.0, at.1, at.2);
+        assert!(
+            now == BLOCK_AIR || block_kind(now) == BLOCK_CHARRED_BOUGH,
+            "a {} at {at:?} came through twelve minutes of fire as {}",
+            primitive_shared::types::block_name(was),
+            primitive_shared::types::block_name(now),
+        );
+        if now != BLOCK_AIR {
+            assert_eq!(branch_width(now), branch_width(was), "a bough at {at:?} charred to another width");
+            charred += 1;
+        } else {
+            assert!(is_twig(was), "a bough at {at:?} burnt away instead of charring");
+        }
+    }
+    assert!(charred > 0, "nothing of either trunk is left standing");
+    let look = |x, y, z| primitive_server_look(&world, x, y, z);
+    let hanging = primitive_shared::wildfire::unsupported_leaves(look, (0, 16, 0), 12);
+    assert!(hanging.is_empty(), "leaves left in the air: {hanging:?}");
+    let left = (-16..=16)
+        .flat_map(|x| (11..30).flat_map(move |y| (-16..=16).map(move |z| (x, y, z))))
+        .filter(|&(x, y, z)| is_leafy(world.get(x, y, z)))
+        .count();
+    println!("{charred} charred boughs stand; {left} leaves are left, every one on wood");
+}
+
+/// **A twig that burns through is handed to the server to fell from**, and
+/// what it held comes down by the felling's own rule: a limb standing on a
+/// twig in the middle of a young tree's stem is on nothing once the twig is
+/// gone ("стволы ... не падают"). The wildfire cannot fell -- the felling
+/// is the server's -- so the step says where (`Stepped::burnt_through`).
+#[test]
+fn a_twig_that_burns_through_is_handed_out_and_what_stood_on_it_falls() {
+    use primitive_shared::types::{branch, is_branch};
+    let world = camp();
+    world.put(4, 10, 4, branch(6));
+    let alight = primitive_shared::wildfire::alight(branch(4)).unwrap();
+    world.put(4, 11, 4, alight);
+    for y in 12..=14 {
+        world.put(4, y, 4, branch(4));
+    }
+    let mut wildfire = Wildfire::new();
+    wildfire.on_block_changed(4, 11, 4);
+    let mut through = Vec::new();
+    for _ in 0..((primitive_shared::wildfire::TWIG_BURN_SECONDS + 2.0) * 20.0) as usize {
+        through.extend(wildfire.step(&world, &[], &PLAYER, 0.05, 64).burnt_through);
+        if !through.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(through, vec![(4, 11, 4)], "the burnt-through twig was not handed out");
+    let plan = crate::logic::felling::fell((4, 11, 4), |x, y, z| Some(world.get(x, y, z)), None);
+    assert!(
+        (12..=14).all(|y| plan.cleared.contains(&(4, y, 4)) || !is_branch(world.get(4, y, 4))),
+        "the stem over the burnt twig stands on nothing: {plan:?}"
+    );
+}
+
+fn primitive_server_look(world: &TestWorld, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId> {
+    Some(world.get(x, y, z))
+}
+
+/// **A leaf on a burnt twig falls; a leaf on the trunk stays.** The
+/// spread's own call (`drop_unsupported_leaves`) on the cell a twig burnt
+/// out of, with a clump the fire never licked on each side of it.
+#[test]
+fn the_leaves_a_burnt_twig_held_come_down_and_the_leaves_on_the_trunk_do_not() {
+    use primitive_shared::types::branch;
+    let world = camp();
+    for y in 10..=14 {
+        world.put(0, y, 4, branch(12));
+    }
+    // A twig out of the trunk's top, with a clump of leaves at its end --
+    // and a clump on the trunk itself, touching it at a corner.
+    world.put(1, 14, 4, branch(4));
+    world.put(2, 14, 4, BLOCK_LEAVES);
+    world.put(3, 15, 4, BLOCK_LEAVES);
+    world.put(-1, 15, 5, BLOCK_LEAVES);
+    // The twig burns through.
+    world.put(1, 14, 4, BLOCK_AIR);
+    let fell = drop_unsupported_leaves(&world, (1, 14, 4));
+    let fell: Vec<_> = fell.iter().map(|c| (c.global_x, c.global_y, c.global_z)).collect();
+    assert_eq!(fell, vec![(2, 14, 4), (3, 15, 4)], "the wrong leaves came down");
+    assert_eq!(world.get(-1, 15, 5), BLOCK_LEAVES, "a leaf on the trunk came down with the twig's");
+}

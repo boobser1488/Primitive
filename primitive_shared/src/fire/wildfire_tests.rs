@@ -15,7 +15,8 @@ fn only_a_lit_open_hearth_carries_the_smoulder_and_it_stays_what_it_was() {
     assert!(smoulders(green) && !smoulders(BLOCK_CAMPFIRE_LIT));
     assert_eq!(block_kind(green), BLOCK_CAMPFIRE_LIT);
     assert!(licks_as_a_hearth(green) && is_burning(green) && crate::hearth::is_lit(green));
-    assert_eq!(crate::types::burnt_out(green), Some(BLOCK_CAMPFIRE), "a smouldering fire went out as something else");
+    // ...and goes out a burnt campfire (`campfire::BURNT`), the ring it was.
+    assert_eq!(crate::types::burnt_out(green), Some(BLOCK_CAMPFIRE | crate::campfire::BURNT), "a smouldering fire went out as something else");
     assert_eq!(with_smoulder(green, false), BLOCK_CAMPFIRE_LIT);
     for other in [BLOCK_CAMPFIRE, BLOCK_KILN_LIT, BLOCK_STONE] {
         assert_eq!(with_smoulder(other, true), other, "{other} took the smoulder bit");
@@ -392,4 +393,72 @@ fn wet_wood_and_green_wood_resist_what_dry_wood_takes() {
     assert_eq!(damp_factor(green), DAMP, "green timber caught like seasoned");
     assert_eq!(damp_factor(BLOCK_LOG), 1.0);
     const { assert!(DAMP > 1.0) };
+}
+
+/// **Every piece a grown tree is built of burns, in its own shape**: a
+/// twig of every bark and width, a bough of every bark and width. Alight it
+/// is the same width in the burning bark, and burnt out a bough is the same
+/// width in the charred one while a twig is gone. A trunk was a cube of log
+/// to `fuel`, and the generator has grown no tree of those since branches,
+/// so a burning wood left every trunk standing green ("стволы не горят").
+/// A drowned snag in its pool is never fuel.
+#[test]
+fn every_twig_and_bough_of_every_bark_burns_in_its_own_shape_and_a_drowned_one_does_not() {
+    use crate::types::{
+        birch_branch, branch, branch_width, drowned, in_bark_of, is_bough, is_known_block, is_twig, OWN_BARK,
+        BLOCK_CHARRED_BOUGH,
+    };
+    let mut pieces: Vec<BlockId> = Vec::new();
+    for width in (2..=16u8).step_by(2) {
+        pieces.push(branch(width));
+        if width <= crate::types::BIRCH_WIDEST {
+            pieces.push(birch_branch(width));
+        }
+        for &(log, _, _) in OWN_BARK.iter().take(4) {
+            pieces.push(in_bark_of(branch(width), log));
+        }
+    }
+    for piece in pieces {
+        let name = crate::types::block_name(piece);
+        let kind = fuel(piece).unwrap_or_else(|| panic!("a {name} {:?} wide does not burn", branch_width(piece)));
+        assert_eq!(kind, if is_twig(piece) { Fuel::Twig } else { Fuel::Bough });
+        let burning = alight(piece).unwrap();
+        assert!(is_blazing(burning), "a {name} alight is not burning");
+        assert!(is_known_block(burning), "a {name} alight is an invented id");
+        assert_eq!(branch_width(burning), branch_width(piece), "a {name} swelled or shrank as it caught");
+        assert!(fuel(burning).is_none(), "a {name} alight caught again");
+        let left = burnt(burning, false).unwrap();
+        if is_twig(piece) {
+            assert_eq!(left, BLOCK_AIR, "a {name} burnt out left {}", crate::types::block_name(left));
+        } else {
+            assert!(is_bough(left) && block_kind(left) == BLOCK_CHARRED_BOUGH, "a {name} burnt out left {}", crate::types::block_name(left));
+            assert_eq!(branch_width(left), branch_width(piece), "a {name} charred to another width");
+            assert!(is_known_block(left));
+            assert!(fuel(left).is_none(), "char caught again");
+        }
+    }
+    assert_eq!(fuel(drowned(branch(12))), None, "a drowned snag burns");
+}
+
+/// **A clump of leaves touching no wood and no ground is floating**; one
+/// touching a twig, even at a corner, is held, and so is one resting on a
+/// roof. See `unsupported_leaves`.
+#[test]
+fn leaves_that_touch_nothing_solid_are_floating_and_leaves_on_a_twig_or_a_roof_are_not() {
+    use crate::types::{branch, BLOCK_LEAVES};
+    let mut solid: HashMap<(i32, i32, i32), BlockId> = HashMap::new();
+    // A twig with a leaf on it at a corner.
+    solid.insert((0, 10, 0), branch(4));
+    solid.insert((1, 11, 1), BLOCK_LEAVES);
+    // A clump of two in the air.
+    solid.insert((6, 12, 0), BLOCK_LEAVES);
+    solid.insert((6, 13, 1), BLOCK_LEAVES);
+    // A leaf on a roof.
+    solid.insert((-5, 10, 0), BLOCK_STONE);
+    solid.insert((-5, 11, 0), BLOCK_LEAVES);
+    let look = |x, y, z| Some(solid.get(&(x, y, z)).copied().unwrap_or(BLOCK_AIR));
+    assert_eq!(unsupported_leaves(look, (0, 11, 0), 8), vec![(6, 12, 0), (6, 13, 1)]);
+    // ...and nothing is taken that the world could not show.
+    let unknown = |x, y, z| if x > 5 { None } else { look(x, y, z) };
+    assert!(unsupported_leaves(unknown, (6, 12, 0), 2).is_empty(), "leaves at the edge of the loaded world fell");
 }

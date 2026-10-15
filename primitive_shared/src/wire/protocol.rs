@@ -687,7 +687,14 @@ pub type PlayerId = u64;
 /// box is the figure, out of its cell at the ends. A 70 client refuses such a
 /// body as an invented id, and one that took it would walk through the legs
 /// the server stands it on and be corrected for it.
-pub const PROTOCOL_VERSION: u32 = 71;
+///
+/// **72: a tree burns, and a fire shows what it is** -- block rows 1001 to
+/// 1004 (`types::BLOCK_BURNING_TWIG` and the rest: a tree's own pieces
+/// alight and charred), and a campfire carrying the rock of its ring and the
+/// state of its fire in its spare bits (`campfire`). A 71 client sent a
+/// burning wood draws its trunks as rows it has never heard of, and refuses
+/// every granite ring and every burnt-out one as an invented id.
+pub const PROTOCOL_VERSION: u32 = 72;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

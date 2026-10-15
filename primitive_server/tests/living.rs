@@ -347,7 +347,8 @@ async fn a_fire_is_struck_alight_and_the_nodule_it_was_struck_with_is_spent() {
         })
         .await
         .expect("the fire never lit");
-    assert_eq!(lit, BLOCK_CAMPFIRE_LIT);
+    // By kind: a fire just struck is a small one (`campfire::Flame::Kindling`).
+    assert_eq!(primitive_shared::types::block_kind(lit), BLOCK_CAMPFIRE_LIT);
 
     // **The nodule is spent on the fire it lit** -- "after striking fire
     // the flint should break". It used to be kept, on the argument that a

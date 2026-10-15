@@ -16,9 +16,14 @@ struct Haze {
     ground: vec4<f32>,
     // x: aspect, y: plume count, z: plume shift, w: spare
     screen: vec4<f32>,
-    // xy: base uv, z: half width (heights), w: height (heights)
+    // The camera inverted, about the render origin: a pixel's ray.
+    inverse_view_proj: mat4x4<f32>,
+    // xyz: the eye, from the render origin
+    eye: vec4<f32>,
+    // x: the column's foot, y: its top, z: its radius (`haze::COLUMN_*`)
+    column: vec4<f32>,
+    // xyz: the middle of the floor of a fire's cell, w: its strength
     plumes: array<vec4<f32>, 8>,
-    plume_strength: array<vec4<f32>, 2>,
 };
 
 @group(1) @binding(0)
@@ -52,6 +57,45 @@ fn ripple(p: vec2<f32>, t: f32) -> vec2<f32> {
     return vec2<f32>(b, a);
 }
 
+// `haze::plume_weight`, line for line: how much the ray from `eye` along
+// `dir` is bent by the column over the fire whose cell's floor is centred
+// on `base`. Nought for a ray that meets the fire's cell or its flame --
+// that pixel is the fire, or something in front of it. The column's three
+// numbers come in the block (`haze::COLUMN_FOOT` and the rest), not as
+// constants here, so the two copies cannot disagree.
+fn plume_weight(eye: vec3<f32>, dir_in: vec3<f32>, base: vec3<f32>) -> f32 {
+    let foot = haze.column.x;
+    let top = haze.column.y;
+    let radius = haze.column.z;
+    let lo = base - vec3<f32>(0.5, 0.0, 0.5);
+    let hi = base + vec3<f32>(0.5, foot, 0.5);
+    let dir = select(dir_in, vec3<f32>(1e-6), abs(dir_in) < vec3<f32>(1e-6));
+    let inv = vec3<f32>(1.0) / dir;
+    let t0 = (lo - eye) * inv;
+    let t1 = (hi - eye) * inv;
+    let lows = min(t0, t1);
+    let highs = max(t0, t1);
+    let near = max(max(lows.x, lows.y), lows.z);
+    let far = min(min(highs.x, highs.y), highs.z);
+    if (near <= far && far > 0.0) {
+        return 0.0;
+    }
+    let o = eye - base;
+    let a = dir.x * dir.x + dir.z * dir.z;
+    if (a < 1e-6) {
+        return 0.0;
+    }
+    let t = -(o.x * dir.x + o.z * dir.z) / a;
+    if (t <= 0.0) {
+        return 0.0;
+    }
+    let dx = o.x + dir.x * t;
+    let dz = o.z + dir.z * t;
+    let across = max(1.0 - (dx * dx + dz * dz) / (radius * radius), 0.0);
+    let up = (o.y + dir.y * t - foot) / (top - foot);
+    return across * smoothstep(0.0, 0.35, up) * (1.0 - smoothstep(0.6, 1.0, up));
+}
+
 @fragment
 fn fs_haze(in: HazeOut) -> @location(0) vec4<f32> {
     let uv = in.uv;
@@ -62,15 +106,17 @@ fn fs_haze(in: HazeOut) -> @location(0) vec4<f32> {
     let below = uv.y - haze.ground.y;
     let spread = select(0.0015, 0.015, below > 0.0);
     var shift = haze.ground.x * exp(-(below * below) / spread) * haze.ground.w;
-    // Each fire's column: widest and strongest a little over the flame,
-    // thinning to nothing at its top.
+    // Each fire's column, followed in the world: this pixel's ray, and how
+    // near it passes the air over each fire.
     let count = u32(haze.screen.y);
-    for (var i = 0u; i < count; i = i + 1u) {
-        let plume = haze.plumes[i];
-        let across = (uv.x - plume.x) * aspect / plume.z;
-        let up = (plume.y - uv.y) / plume.w;
-        let body = max(0.0, 1.0 - across * across) * smoothstep(-0.05, 0.15, up) * (1.0 - smoothstep(0.55, 1.0, up));
-        shift = shift + body * haze.plume_strength[i / 4u][i % 4u] * haze.screen.z;
+    if (count > 0u) {
+        let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        let far = haze.inverse_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+        let dir = normalize(far.xyz / far.w - haze.eye.xyz);
+        for (var i = 0u; i < count; i = i + 1u) {
+            let plume = haze.plumes[i];
+            shift = shift + plume_weight(haze.eye.xyz, dir, plume.xyz) * plume.w * haze.screen.z;
+        }
     }
     let bend = ripple(vec2<f32>(uv.x * aspect, uv.y), haze.ground.z) * shift;
     // Mostly up and down, as rising air is seen: the horizontal half is

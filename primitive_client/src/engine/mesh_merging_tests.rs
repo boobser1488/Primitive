@@ -797,7 +797,7 @@ fn coarsening_a_chunk_puts_no_t_junction_on_its_seams() {
 #[test]
 fn a_part_height_block_puts_no_corner_inside_another_faces_edge() {
     use primitive_shared::types::{
-        BLOCK_AIR, BLOCK_BACKPACK, BLOCK_BED, BLOCK_CAMPFIRE, BLOCK_PLANKS, BLOCK_STOOL,
+        BLOCK_AIR, BLOCK_BACKPACK, BLOCK_BED, BLOCK_FIREPIT, BLOCK_PLANKS, BLOCK_STOOL,
         BLOCK_STRAW_BED, BLOCK_TABLE,
     };
     // A stone floor, a plank wall two blocks high along z = 8, and a
@@ -805,7 +805,7 @@ fn a_part_height_block_puts_no_corner_inside_another_faces_edge() {
     // the furniture a room has in it (models, and the neighbours a
     // fire is really built beside), plus one table on its own.
     let row = [
-        BLOCK_TABLE, BLOCK_PLANKS, BLOCK_BED, BLOCK_STOOL, BLOCK_STOOL, BLOCK_CAMPFIRE,
+        BLOCK_TABLE, BLOCK_PLANKS, BLOCK_BED, BLOCK_STOOL, BLOCK_STOOL, BLOCK_FIREPIT,
         BLOCK_PLANKS, BLOCK_BACKPACK, BLOCK_STRAW_BED, BLOCK_TABLE,
     ];
     let cache = super::plant_tests::cache_of(|x, y, z| {
@@ -826,14 +826,17 @@ fn a_part_height_block_puts_no_corner_inside_another_faces_edge() {
     let mesh = super::plant_tests::mesh_of(&cache);
     // The hearth and the pack are in the mesh at all -- their tops are
     // the one face at y 1.25 and the one at 1.5 -- or the count below
-    // would pass on a room with nothing part-height left in it.
+    // would pass on a room with nothing part-height left in it. **The
+    // hearth is a fire pit**, the quarter-height cube a campfire was
+    // until it became a ring of stones (`campfire_block`): a model is not
+    // the part-height block this asks about.
     let tops_at = |height: f32| {
         polygon_vertices(&mesh, [0.0; 3])
             .iter()
             .filter(|(face, _, verts)| *face == 0 && verts.iter().all(|v| v[1] == height))
             .count()
     };
-    assert_eq!(tops_at(1.25), 1, "the fixture's campfire was not drawn");
+    assert_eq!(tops_at(1.25), 1, "the fixture's fire pit was not drawn");
     assert_eq!(tops_at(1.5), 1, "the fixture's pack was not drawn");
     let on_grid = |c: f32| (c * 8.0).fract() == 0.0;
     let polygons: Vec<_> = polygon_vertices(&mesh, [0.0; 3])

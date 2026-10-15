@@ -2099,6 +2099,27 @@ pub const BLOCK_BURNING_LEAVES: BlockId = 980;
 /// thatch, burning where it stood for `wildfire::UNDERGROWTH_BURN_SECONDS`
 /// and leaving ash on the ground. See `BLOCK_BURNING_LEAVES` for why a row.
 pub const BLOCK_BURNING_GRASS: BlockId = 981;
+/// **A tree's own wood alight, and what the fire leaves of it**: the twigs
+/// and boughs a grown tree is built of (`branch`), in two barks of their own
+/// in `OWN_BARK` -- the burning log's and the charred log's -- so a piece
+/// keeps its width, its joins and its collider through the fire, and is
+/// drawn in the burning or the charred bark by the same code that draws a
+/// fir's in its own.
+///
+/// **They were not fuel at all**, and that was the report: "после пожара
+/// листва остаётся висеть в воздухе, стволы не горят и не падают".
+/// `wildfire::fuel` knew a trunk as a full cube of log, which every tree
+/// the generator grew before branches was and no tree it grows now is: a
+/// wood on fire burnt its crowns and its floor and left every trunk and
+/// limb standing green, with the leaves no flame had licked hanging off
+/// them. Rejected: burning a piece into `BLOCK_BURNING_LOG`, whose cube is
+/// the whole cell -- a limb six sixteenths across would swell into a block
+/// of fire, and a tree would char into a column of cubes. Numbered past the
+/// last row (`BLOCK_SET_DOWN`) for `BLOCK_BURNING_LEAVES`'s reason.
+pub const BLOCK_BURNING_TWIG: BlockId = 1001;
+pub const BLOCK_BURNING_BOUGH: BlockId = 1002;
+pub const BLOCK_CHARRED_TWIG: BlockId = 1003;
+pub const BLOCK_CHARRED_BOUGH: BlockId = 1004;
 /// **A standing torch**: a pole as tall as a person with a wad of resin
 /// bound to the top, driven into flat ground. This is the lower cell and
 /// the item; the upper cell is `BLOCK_STANDING_TORCH_LIT` or `_OUT`
@@ -3530,12 +3551,18 @@ fn kind_is(id: BlockId, kind: BlockId) -> bool {
 /// ...and the prickly pear's (`opuntia`, "the tree"): its trunk and limbs are
 /// pieces like an oak's, so it grows, is walked into and falls by the same
 /// rules, and lands as cactus wood.
-pub const OWN_BARK: [(BlockId, BlockId, BlockId); 5] = [
+///
+/// ...and **the fire's two**: a piece alight is in the burning log's bark and
+/// a piece burnt out in the charred log's (`BLOCK_BURNING_TWIG`), which is
+/// how a tree burns and chars and still stands as the tree it was.
+pub const OWN_BARK: [(BlockId, BlockId, BlockId); 7] = [
     (BLOCK_FIR_LOG, BLOCK_FIR_TWIG, BLOCK_FIR_BOUGH),
     (BLOCK_SAXAUL_LOG, BLOCK_SAXAUL_TWIG, BLOCK_SAXAUL_BOUGH),
     (BLOCK_PINE_LOG, BLOCK_PINE_TWIG, BLOCK_PINE_BOUGH),
     (BLOCK_WILLOW_LOG, BLOCK_WILLOW_TWIG, BLOCK_WILLOW_BOUGH),
     (BLOCK_CACTUS_LOG, BLOCK_CACTUS_TWIG, BLOCK_CACTUS_BOUGH),
+    (BLOCK_BURNING_LOG, BLOCK_BURNING_TWIG, BLOCK_BURNING_BOUGH),
+    (BLOCK_CHARRED_LOG, BLOCK_CHARRED_TWIG, BLOCK_CHARRED_BOUGH),
 ];
 
 /// Is this a twig -- under eight sixteenths, a stick by hand -- of any bark,
@@ -5513,6 +5540,10 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_CHARRED_PLANKS, "charred_planks"),
     (BLOCK_BURNING_LEAVES, "burning_leaves"),
     (BLOCK_BURNING_GRASS, "burning_grass"),
+    (BLOCK_BURNING_TWIG, "burning_twig"),
+    (BLOCK_BURNING_BOUGH, "burning_bough"),
+    (BLOCK_CHARRED_TWIG, "charred_twig"),
+    (BLOCK_CHARRED_BOUGH, "charred_bough"),
     (BLOCK_STANDING_TORCH, "standing_torch"),
     (BLOCK_STANDING_TORCH_LIT, "standing_torch_lit"),
     (BLOCK_STANDING_TORCH_OUT, "standing_torch_out"),
@@ -8637,6 +8668,13 @@ pub fn burnt_out(id: BlockId) -> Option<BlockId> {
     // written; these two did not. A campfire has no front, and `faced`
     // hands back the plain kind for anything that has not, so this costs
     // it nothing.
+    //
+    // **A campfire goes out burnt, in its own rock** (`campfire::BURNT`):
+    // ash in the ring where the laid sticks were, so a fire that has gone
+    // out does not look like one waiting to be lit.
+    if block_kind(id) == BLOCK_CAMPFIRE_LIT {
+        return Some(crate::campfire::in_rock(BLOCK_CAMPFIRE, crate::campfire::campfire_rock(id)) | crate::campfire::BURNT);
+    }
     Some(faced(cold, block_facing(id)))
 }
 
@@ -9151,6 +9189,14 @@ pub fn lights_into(id: BlockId) -> Option<BlockId> {
     };
     // The facing survives the spark. See `burnt_out` for what happened
     // when it did not.
+    //
+    // ...and so does a ring's rock, and a struck fire is a small one until
+    // it has come up to heat (`campfire::Flame::Kindling`) -- the server
+    // says otherwise once it has.
+    if block_kind(id) == BLOCK_CAMPFIRE {
+        let lit = crate::campfire::in_rock(BLOCK_CAMPFIRE_LIT, crate::campfire::campfire_rock(id));
+        return Some(crate::campfire::with_flame(lit, crate::campfire::Flame::Kindling));
+    }
     Some(faced(alight, block_facing(id)))
 }
 
@@ -10054,6 +10100,12 @@ pub fn is_known_block(id: BlockId) -> bool {
     if crate::seal::is_sealed_kind(kind) {
         return crate::seal::is_valid(id);
     }
+    // **A campfire spends the wood's bits and the variant on its ring's
+    // rock and the state of its fire** (`campfire`). Asked before the wood,
+    // whose bits these are on furniture.
+    if crate::campfire::has_ring(kind) {
+        return crate::campfire::is_valid(id);
+    }
     // ...and a body spends all three on how it lies (`corpse::LIE_MASK`),
     // every one of whose eight values is a way to lie. Without this the
     // first body the server laid along its cell would be an id the
@@ -10632,6 +10684,11 @@ pub fn block_drop(id: BlockId) -> Option<BlockId> {
     if crate::wood::is_wood_leaves(id) {
         let wood = crate::wood::WOODS.iter().position(|w| w.leaves == block_kind(id)).unwrap_or(0);
         return crate::blocks::definition(id).drop.map(|drop| in_wood(drop, wood));
+    }
+    // **A ring of stones comes back in its own rock** (`campfire`), cold and
+    // laid whatever state its fire was in.
+    if crate::campfire::has_ring(id) {
+        return crate::blocks::definition(id).drop.map(|drop| crate::campfire::as_carried(crate::campfire::in_rock(drop, crate::campfire::campfire_rock(id))));
     }
     // **Furniture gives itself back in its own wood**, where the row says
     // the oak piece (`furniture_wood`).

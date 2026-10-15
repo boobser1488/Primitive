@@ -79,6 +79,31 @@ pub struct Stepped {
     pub changes: Vec<BlockChange>,
     /// News for whoever is near each place.
     pub news: Vec<(Cell, &'static str)>,
+    /// **Pieces of a tree that burnt through** and are air now
+    /// (`wildfire::burnt`): what held up whatever stands on them. The
+    /// server fells from each (`fell_tree`), so a limb whose twig burnt
+    /// from under it comes down rather than standing on nothing -- the
+    /// felling is the server's and needs its world, which this file never
+    /// holds, so the cells are handed out and not acted on here.
+    pub burnt_through: Vec<Cell>,
+}
+
+/// **Takes down the leaves round `around` that nothing holds any more**
+/// (`wildfire::unsupported_leaves`), and says what it changed.
+///
+/// Asked after anything near a crown burns away -- a leaf, a twig -- by the
+/// spread here, and again by the server after a burnt tree has been felled,
+/// whose fall takes the wood the leaves were holding on by.
+pub fn drop_unsupported_leaves(world: &dyn BlockWorld, around: Cell) -> Vec<BlockChange> {
+    let look = |x, y, z| world.block(x, y, z);
+    let fallen = primitive_shared::wildfire::unsupported_leaves(look, around, primitive_shared::wildfire::LEAF_HOLD_REACH);
+    fallen
+        .into_iter()
+        .map(|at| {
+            world.set(at.0, at.1, at.2, primitive_shared::types::BLOCK_AIR);
+            change(at, primitive_shared::types::BLOCK_AIR)
+        })
+        .collect()
 }
 
 /// Everything alight that is not a hearth, and the smoke of the hearths.
@@ -601,6 +626,18 @@ impl Wildfire {
             if let Some(left) = burnt(block, on_ground) {
                 world.set(cell.0, cell.1, cell.2, left);
                 out.changes.push(change(cell, left));
+                // **What burnt away may have been holding something**: a
+                // twig its leaves and whatever grows on past it, a leaf the
+                // leaves it joined to a limb. The leaves are looked at
+                // here; the wood is the server's to fell.
+                if primitive_shared::types::is_air(left) {
+                    if primitive_shared::types::is_branch(block) {
+                        out.burnt_through.push(cell);
+                    }
+                    if primitive_shared::types::is_branch(block) || block_kind(block) == primitive_shared::types::BLOCK_BURNING_LEAVES {
+                        out.changes.extend(drop_unsupported_leaves(world, cell));
+                    }
+                }
             }
             // **...and the turf under burnt grass is scorched**, the bolt's
             // own rule (`lightning::scorched`): a burnt meadow is bare earth

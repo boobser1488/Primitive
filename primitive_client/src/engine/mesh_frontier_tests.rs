@@ -102,11 +102,16 @@ fn a_campfire_with_a_block_laid_over_it_is_not_drawn_black() {
     let mut light = LightMap::new();
     light.load_chunk(&chunks, pos);
     let out = mesh_it(&chunks, &light, pos);
+    // Every top of the hearth's model -- its stones' and its wood's, which
+    // stand between a sixteenth and a third of a block over its floor
+    // (`campfire_block`) -- and not the flame's, which is lit as the light
+    // it is.
     let mut tops = 0;
     for quad in out.vertices.chunks_exact(4) {
-        let flat_at = |y: f32| quad.iter().all(|v| (v.position[1] - y).abs() < 1e-3);
+        let flat = quad.iter().all(|v| (v.position[1] - quad[0].position[1]).abs() < 1e-3);
+        let in_the_hearth = (9.05..=9.35).contains(&quad[0].position[1]);
         let over_the_fire = quad.iter().all(|v| (7.9..=9.1).contains(&v.position[0]) && (7.9..=9.1).contains(&v.position[2]));
-        if !(flat_at(9.25) && over_the_fire && (quad[0].light() >> 10) & 7 == 0) {
+        if !(flat && in_the_hearth && over_the_fire && (quad[0].light() >> 10) & 7 == 0) {
             continue;
         }
         tops += 1;
@@ -116,7 +121,7 @@ fn a_campfire_with_a_block_laid_over_it_is_not_drawn_black() {
             assert!(sky > 0, "the top of a campfire under planks gets no daylight from the open sides");
         }
     }
-    assert_eq!(tops, 1, "the fixture drew {tops} campfire tops");
+    assert!(tops >= 8, "the fixture drew {tops} campfire tops: a bed, eight stones and a lay have more");
 }
 
 #[test]
@@ -388,11 +393,15 @@ fn a_part_height_side_wears_a_strip_and_a_full_block_does_not() {
         let hi = quad.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
         if lo >= 9.0 - 1e-4 && hi <= 9.3 {
             fire_side_quads += 1;
-            // Cut to exactly its height: the tallest coordinate on the
-            // side is the side's height in pictures, a quarter, and not
-            // the whole picture squeezed in -- nor the power of two a
-            // crop code would have snapped a height to.
-            let tallest = quad.iter().map(|v| v.uv()[1]).fold(0.0, f32::max);
+            // Cut to exactly its height: the span of the side's picture,
+            // top to bottom, is the side's height in pictures and not the
+            // whole picture squeezed in -- nor the power of two a crop
+            // code would have snapped a height to. The span and not the
+            // top: a stone of the ring (`campfire_block`) wears the strip
+            // of its picture that lies where it stands, which starts
+            // wherever the stone does.
+            let tallest = quad.iter().map(|v| v.uv()[1]).fold(f32::MIN, f32::max);
+            let lowest = quad.iter().map(|v| v.uv()[1]).fold(f32::MAX, f32::min);
             for v in quad {
                 assert_ne!(
                     v.uv & FINE_UV_BIT,
@@ -401,9 +410,10 @@ fn a_part_height_side_wears_a_strip_and_a_full_block_does_not() {
                 );
             }
             assert!(
-                (tallest - (hi - lo)).abs() < 2.0 / FINE_UNITS,
-                "a side {} tall wears {tallest} of its picture",
-                hi - lo
+                (tallest - lowest - (hi - lo)).abs() < 2.0 / FINE_UNITS,
+                "a side {} tall wears {} of its picture",
+                hi - lo,
+                tallest - lowest
             );
         } else if hi <= 9.0 + 1e-4 {
             stone_side_quads += 1;

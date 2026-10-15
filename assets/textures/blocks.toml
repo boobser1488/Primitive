@@ -1167,6 +1167,13 @@ burning_leaves = "fire/burning_leaves.png"
 burning_grass = "fire/burning_grass.png"
 charred_log = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/charred_log_side.png" }
 charred_planks = "fire/charred_planks.png"
+# A tree's own pieces alight and burnt out (`types::BLOCK_BURNING_TWIG`): the
+# burning and the charred log's pictures, the files a log already uses, so no
+# layer is added.
+burning_twig = "fire/burning_log_side.png"
+burning_bough = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/burning_log_side.png" }
+charred_twig = "fire/charred_log_side.png"
+charred_bough = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/charred_log_side.png" }
 # The standing torch is a model (`mesh::standing_torch_block`): its pole
 # wears the oak's bark and costs nothing, and its head is the hand torch's
 # (`mesh::torch_head`) -- the same embers and the same char, the same files

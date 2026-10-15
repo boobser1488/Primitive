@@ -47,8 +47,9 @@ fn a_fire_burns_down_and_goes_out() {
 
     let changes = fires.step(&world, 2.0, 16);
     assert_eq!(changes.len(), 1, "it never went out");
-    assert_eq!(changes[0].block_id, BLOCK_CAMPFIRE);
-    assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_CAMPFIRE);
+    // ...as a ring burnt out (`campfire::BURNT`), ash where the wood was.
+    assert_eq!(changes[0].block_id, BLOCK_CAMPFIRE | primitive_shared::campfire::BURNT);
+    assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_CAMPFIRE | primitive_shared::campfire::BURNT);
     assert!(fires.is_empty());
 }
 

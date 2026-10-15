@@ -43,7 +43,8 @@ fn striking_a_campfire_spends_one_nodule_and_a_refused_strike_spends_none() {
     hold(&handle, Some(Stack::new(BLOCK_FLINT, 3)));
 
     use_block(&ctx, &handle, FIRE);
-    assert_eq!(ctx.world.cached_block(FIRE.0, FIRE.1, FIRE.2), Some(BLOCK_CAMPFIRE_LIT), "the fire did not catch");
+    // By kind: a fire just struck is a small one (`campfire::Flame::Kindling`).
+    assert_eq!(ctx.world.cached_block(FIRE.0, FIRE.1, FIRE.2).map(primitive_shared::types::block_kind), Some(BLOCK_CAMPFIRE_LIT), "the fire did not catch");
     assert_eq!(handle.state.lock().unwrap().inventory.count(BLOCK_FLINT), 2, "the strike that lit it kept the flint");
 
     // The same strike at the fire now burning lights nothing, and so

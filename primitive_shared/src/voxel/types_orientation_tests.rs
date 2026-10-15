@@ -236,11 +236,13 @@ fn a_fire_is_still_facing_the_way_it_was_built_after_it_burns() {
             assert_eq!(burnt_out(alight), Some(cold));
         }
     }
-    // A campfire has no front, so both directions give the plain
-    // kind and nothing has to be preserved.
+    // A campfire has no front: what it keeps through both directions is
+    // its ring's rock, and what changes is its state -- a small fire when
+    // struck, and ash in the ring when it goes out (`campfire`).
     let lit = lights_into(BLOCK_CAMPFIRE).expect("a campfire can be lit");
-    assert_eq!(lit, BLOCK_CAMPFIRE_LIT);
-    assert_eq!(burnt_out(lit), Some(BLOCK_CAMPFIRE));
+    assert_eq!(block_kind(lit), BLOCK_CAMPFIRE_LIT);
+    assert_eq!(crate::campfire::flame_of(lit), Some(crate::campfire::Flame::Kindling));
+    assert_eq!(burnt_out(lit), Some(BLOCK_CAMPFIRE | crate::campfire::BURNT));
     // Nothing that was never a fire acquires one.
     assert_eq!(lights_into(BLOCK_STONE), None);
     assert_eq!(burnt_out(BLOCK_STONE), None);

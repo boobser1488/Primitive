@@ -4013,14 +4013,24 @@ fn run(
                         );
                         let eye = camera.position;
                         for (x, y, z) in particles.hearth_cells() {
-                            let air = glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.7, f64::from(z) + 0.5);
-                            let strength = engine::haze::plume_strength((air - eye).length() as f32);
+                            // **As hot as the fire is big** (`campfire::Flame::heat`):
+                            // a handful of kindling shimmers a third as much as
+                            // a fire stacked with logs. Whatever the particles
+                            // keep that says no flame -- a pit, a log pile --
+                            // is a steady fire's.
+                            let block = chunks.block_at(x, y, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
+                            let flame = primitive_shared::campfire::flame_of(block)
+                                .or_else(|| primitive_shared::wildfire::blaze_flame(block))
+                                .unwrap_or(primitive_shared::campfire::Flame::Steady);
+                            let base = engine::haze::plume_base((x, y, z));
+                            let sight = engine::haze::plume_sight((x, y, z));
+                            let strength = engine::haze::plume_strength((sight - eye).length() as f32) * flame.heat();
                             if strength > 0.01
-                                && engine::haze::in_sight(eye, air, |x, y, z| {
+                                && engine::haze::in_sight(eye, sight, |x, y, z| {
                                     chunks.block_at(x, y, z).is_some_and(primitive_shared::types::is_opaque)
                                 })
                             {
-                                params.heat_haze.add_plume(air, strength);
+                                params.heat_haze.add_plume(base, strength);
                             }
                         }
                     }
