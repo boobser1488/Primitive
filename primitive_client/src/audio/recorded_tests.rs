@@ -345,3 +345,28 @@ fn a_resource_pack_file_still_beats_a_recording() {
     assert_eq!(bank.variants(Sfx::Click), 1, "the pack's one click lost to the recordings");
     assert_eq!(bank.recorded(), RECORDINGS.len() - 1);
 }
+
+/// **An animal's voice ends; it does not break off.** Cuts taken out of the
+/// middle of a longer cry ended at full voice -- the bear's roar stopped dead
+/// at four fifths of its loudness, a sheep's bleat and a zebra's bark the same
+/// -- and the player heard them as broken. The last fortieth of a second of
+/// every voice is held under a third of its loudest. Fish and their splashes
+/// are not voices: water hitting water does end at once.
+#[test]
+fn every_animal_voice_fades_out_rather_than_breaking_off() {
+    for row in RECORDINGS {
+        for file in row.files {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            if !file.starts_with("wild/") || name.starts_with("fish_") || name.starts_with("cod_") {
+                continue;
+            }
+            let on_disk = std::fs::read(assets().join(DIR).join(file)).unwrap();
+            let clip = decode(&on_disk, 1.0, 44_100).unwrap();
+            let window = (clip.sample_rate as usize / 25).max(1);
+            let rms = |s: &[i16]| (s.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / s.len().max(1) as f64).sqrt();
+            let loudest = clip.samples.chunks(window / 2).map(rms).fold(0.0, f64::max);
+            let tail = rms(&clip.samples[clip.samples.len().saturating_sub(window)..]);
+            assert!(tail <= loudest * 0.35, "{file} ends at {:.0}% of its loudest: it breaks off", tail / loudest * 100.0);
+        }
+    }
+}
