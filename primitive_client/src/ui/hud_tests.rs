@@ -1673,3 +1673,53 @@ fn the_first_minutes_line_clears_the_gauges_the_notice_and_the_belt() {
     }
 }
 
+/// The stick is drawn under the walking thumb, and at rest in its corner.
+///
+/// **It used to be drawn in its corner always**, while the stick itself
+/// centred on wherever the thumb came down -- so the picture showed a
+/// control that was not there, and a player read the corner as the only
+/// place walking could start. Asked of the drawn quads: a face the size of
+/// the ring, centred on the point the thumb landed, and a knob inside it.
+#[test]
+fn the_stick_is_drawn_under_the_walking_thumb_and_at_rest_in_its_corner() {
+    use crate::platform::touch::{Layout, StickThumb};
+    use crate::platform::Size;
+    let size = (2712u32, 1220u32);
+    let layout = Layout::for_size(Size::new(size.0, size.1), crate::settings::TouchLayout::default(), 1.5, false);
+    let to_ui = |p: (f32, f32)| crate::ui::widgets::cursor_to_ui((p.0 as f64, p.1 as f64), size, 1.0);
+    // Every flat quad's middle and width, in interface units.
+    let quads = |thumb: Option<StickThumb>| -> Vec<((f32, f32), f32)> {
+        let mut p = painter();
+        touch_controls(&mut p, &layout, |_| false, thumb, crate::ui::lang::Language::English);
+        p.vertices
+            .chunks(6)
+            .map(|q| {
+                let xs = q.iter().map(|v| v.position[0]);
+                let ys = q.iter().map(|v| v.position[1]);
+                let (x0, x1) = xs.fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
+                let (y0, y1) = ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+                (((x0 + x1) / 2.0, (y0 + y1) / 2.0), x1 - x0)
+            })
+            .collect()
+    };
+    let ring_width = layout.stick.half.0 * 2.0 * 2.0 / size.1 as f32;
+    let has = |quads: &[((f32, f32), f32)], at: (f32, f32), width: f32| {
+        quads.iter().any(|(c, w)| (c.0 - at.0).abs() < 1e-3 && (c.1 - at.1).abs() < 1e-3 && (w - width).abs() < 1e-3)
+    };
+
+    let resting = quads(None);
+    assert!(has(&resting, to_ui(layout.stick.centre), ring_width), "no ring in the corner with no thumb on it");
+
+    let origin = (900.0, 800.0);
+    let thumb = StickThumb { origin, at: (origin.0 + 2000.0, origin.1) };
+    let walking = quads(Some(thumb));
+    assert!(has(&walking, to_ui(origin), ring_width), "the ring is not under the thumb that is walking");
+    assert!(!has(&walking, to_ui(layout.stick.centre), ring_width), "the ring stayed in the corner as well");
+    // The knob is held to the rim however far the thumb went.
+    let rim = (origin.0 + layout.stick.radius(), origin.1);
+    assert!(
+        walking.iter().any(|(c, w)| (c.0 - to_ui(rim).0).abs() < 1e-3 && *w < ring_width),
+        "the knob is not on the rim in the direction of the push",
+    );
+}
+

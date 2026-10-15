@@ -578,6 +578,31 @@ impl Gestures {
         self.finger.is_some_and(|f| f.id == id)
     }
 
+    /// Whether a touch is the bar's to answer: the finger it is following,
+    /// or a new one landing on a slot. `slot_here` is the slot under the
+    /// touch, if any.
+    ///
+    /// **By where the finger began, never by where it is.** This used to be
+    /// "over a slot, or owned", asked of every event -- so a finger that
+    /// began on the stick, the camera or a button and merely *passed* over
+    /// the bar had its moves swallowed, and if it lifted there its lift
+    /// was swallowed too. The controls never heard it go: the player
+    /// walked on with no thumb on the glass, a held button stayed held,
+    /// and a camera finger stayed in the look area for good -- where, one
+    /// finger at a time being its rule, it refused every later tap, the
+    /// one that opens a workbench or a chest included. A slot under a
+    /// moving finger is not a reason to take it; a slot under a *landing*
+    /// one is (and a second finger landing while the bar is busy is still
+    /// taken, as the palm it is, so it presses nothing underneath).
+    pub fn claims(
+        &self,
+        phase: crate::platform::TouchPhase,
+        id: crate::platform::TouchId,
+        slot_here: Option<usize>,
+    ) -> bool {
+        self.owns(id) || (phase == crate::platform::TouchPhase::Started && slot_here.is_some())
+    }
+
     /// Every finger forgotten, for when the bar stops being touchable.
     pub fn release_all(&mut self) {
         self.finger = None;

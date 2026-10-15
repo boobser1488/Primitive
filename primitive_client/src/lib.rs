@@ -3153,7 +3153,10 @@ fn run(
                         // buttons *are* all up, so this is the truth
                         // being restated every frame rather than a lift
                         // being guessed at.
-                        if !world_owns_the_glass(
+                        //
+                        // ...and the other way round, for the menu
+                        // pointer: see `frame::events::settle_the_glass`.
+                        let world_owns = world_owns_the_glass(
                             // In a world by construction: this whole
                             // branch is inside the one that unwrapped
                             // the connection.
@@ -3163,15 +3166,13 @@ fn run(
                             chest_screen.is_open() || station_screen.is_open(),
                             death.is_open(),
                             chat.is_typing(),
-                        ) || journal.is_open()
-                        {
-                            touch.release_all();
-                            // The bar's finger goes with the rest. A
-                            // hold that matured while the player was in
-                            // their inventory would feed them out of a
-                            // slot they are no longer looking at.
-                            bar_gestures.release_all();
-                        }
+                        ) && !journal.is_open();
+                        frame::events::settle_the_glass(
+                            world_owns,
+                            &mut touch,
+                            &mut pointer,
+                            &mut bar_gestures,
+                        );
                         let (dx, dy) = touch.take_look_delta();
                         input.accumulate_mouse(dx, dy);
 

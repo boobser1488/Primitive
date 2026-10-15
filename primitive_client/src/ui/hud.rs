@@ -1686,6 +1686,11 @@ const CONTROL_FACE: [f32; 4] = [0.30, 0.30, 0.32, 0.36];
 /// because a held control is one a finger is already covering.
 const CONTROL_FACE_DOWN: [f32; 4] = [0.60, 0.59, 0.55, 0.58];
 
+/// The walking thumb's knob, as a fraction of the stick's half-extent:
+/// big enough to show past the pad of the thumb on it, small enough to
+/// travel visibly inside the ring.
+const STICK_KNOB: f32 = 0.42;
+
 /// The controls a thumb uses, drawn over the world.
 ///
 /// Only on a platform that has no keyboard -- see `platform::Window`'s
@@ -1701,14 +1706,20 @@ const CONTROL_FACE_DOWN: [f32; 4] = [0.60, 0.59, 0.55, 0.58];
 /// interface -- and the one that is *held* brightens, which is the only
 /// feedback there is when a finger is covering the thing it pressed.
 ///
-/// ## Why the stick ring is where the layout says and not where the
-/// thumb is
+/// ## Why the stick is drawn under the thumb, and at rest in its corner
 ///
-/// The stick centres itself on wherever the thumb landed, so drawing it
-/// under the thumb would mean drawing a ring that jumps around the
-/// screen. The painted ring is a *reminder of where to put a thumb*,
-/// not a picture of the stick's state, and a reminder that stays still
-/// is the only kind worth having.
+/// **It used to be drawn in its corner always**, on the argument that a
+/// ring jumping round the screen is no reminder of anything. The stick
+/// itself never stayed there: it centres on wherever the thumb lands
+/// (`platform::touch`), so the painted ring was a picture of a control
+/// that did not exist -- a player aimed at it, took it for the whole of
+/// where walking could start, and read the control zone as "tied to the
+/// joystick", which is what they reported.
+///
+/// So the stick is drawn where it is. With no thumb on it, the ring rests
+/// where the arrangement puts it, as the sign that the corner walks; with
+/// a thumb on it, the ring is under the spot the thumb came down on and a
+/// knob follows the thumb to the rim, so a push is seen as well as felt.
 // ---------------------------------------------------------------------------
 // The line
 // ---------------------------------------------------------------------------
@@ -1783,6 +1794,7 @@ pub fn touch_controls(
     painter: &mut Painter,
     layout: &crate::platform::touch::Layout,
     held: impl Fn(crate::platform::touch::Slot) -> bool,
+    thumb: Option<crate::platform::touch::StickThumb>,
     language: crate::ui::lang::Language,
 ) {
 
@@ -1827,16 +1839,43 @@ pub fn touch_controls(
     }
 
     if layout.stick.shown {
-        let ring = box_of(&layout.stick, to_ui, to_len);
+        // Under the thumb while one walks, in its corner while none does.
+        let placed = match thumb {
+            Some(thumb) => crate::platform::touch::Placed {
+                centre: thumb.origin,
+                ..layout.stick
+            },
+            None => layout.stick,
+        };
+        let ring = box_of(&placed, to_ui, to_len);
+        let stroke = to_len(layout.stick.radius()) * 0.05;
         // The recess a thumb is meant to land in: a faint flat face. See
         // `CONTROL_FACE`.
-        painter.quad(ring, CONTROL_FACE);
+        painter.quad(ring, if thumb.is_some() { CONTROL_FACE_DOWN } else { CONTROL_FACE });
         painter.hairline_frame(
             ring,
-            to_len(layout.stick.radius()) * 0.05,
+            stroke,
             EDGE_DARK,
-            EDGE_IDLE,
+            if thumb.is_some() { EDGE_PRESSED } else { EDGE_IDLE },
         );
+        if let Some(thumb) = thumb {
+            // The knob, held to the rim the way the push is: a thumb
+            // dragged past it is a full push, not a longer one (see
+            // `Touch::stick`), and a knob that followed it off the ring
+            // would say otherwise.
+            let rim = layout.stick.radius();
+            let (dx, dy) = (thumb.at.0 - thumb.origin.0, thumb.at.1 - thumb.origin.1);
+            let reach = dx.hypot(dy);
+            let keep = if reach > rim { rim / reach } else { 1.0 };
+            let knob = crate::platform::touch::Placed {
+                centre: (thumb.origin.0 + dx * keep, thumb.origin.1 + dy * keep),
+                half: (rim * STICK_KNOB, rim * STICK_KNOB),
+                ..layout.stick
+            };
+            let knob = box_of(&knob, to_ui, to_len);
+            painter.quad(knob, CONTROL_FACE_DOWN);
+            painter.hairline_frame(knob, stroke, EDGE_DARK, EDGE_PRESSED);
+        }
     }
 
     for (slot, placed) in layout.buttons.into_iter().enumerate() {

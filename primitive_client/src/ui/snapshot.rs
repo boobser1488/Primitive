@@ -485,7 +485,7 @@ fn ui_snapshot() {
         // Half of them drawn as held, so a picture shows both faces a
         // button has -- the pale pressed one is where the label had to
         // change colour. See `a_thumb_button_can_be_read_against_the_world_behind_it`.
-        crate::ui::hud::touch_controls(&mut painter, &controls, |slot| slot % 2 == 1, Language::English);
+        crate::ui::hud::touch_controls(&mut painter, &controls, |slot| slot % 2 == 1, None, Language::English);
         let mut vertices = painter.into_vertices();
 
         // ...and the hotbar beneath them, **grown the way the game
@@ -1644,7 +1644,7 @@ fn thumb_controls_snapshot() {
     for (held, tag) in [(None, "idle"), (modifier, "shift_held")] {
         let mut painter =
             crate::ui::widgets::Painter::onto(font, Vec::new());
-        crate::ui::hud::touch_controls(&mut painter, &layout, |slot| Some(slot) == held, Language::English);
+        crate::ui::hud::touch_controls(&mut painter, &layout, |slot| Some(slot) == held, None, Language::English);
         write(
             &format!("{out}/thumb_controls_{tag}.png"),
             &painter.into_vertices(),
@@ -1652,6 +1652,126 @@ fn thumb_controls_snapshot() {
         );
     }
     println!("wrote the thumb controls to {out}");
+}
+
+/// Paints what a thumb landing on each point of the glass turns into:
+/// the bar, a button, the stick or the camera.
+///
+/// **Asked of the game, not drawn from the rule.** Every cell is a fresh
+/// [`crate::platform::touch::Touch`] handed a real landing and a real push,
+/// and coloured by what came out -- so the picture is of the hit-testing
+/// as it stands, whatever the rule in the code says it is. The bar is
+/// asked first, through the growth it is drawn with, because that is the
+/// order the frame asks in (`frame::events::touch_to_event`).
+///
+/// Green is the stick, blue the camera, orange a button, yellow the bar.
+/// `UI_SNAPSHOT_TAG` names the file, so a before and an after can sit in
+/// one folder.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2712x1220 UI_SNAPSHOT_SCALE=1.5 UI_SNAPSHOT_TAG=after ///   UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib ///   touch_zones_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes a PNG of where each kind of touch lands"]
+fn touch_zones_snapshot() {
+    wear_the_skin();
+    use crate::platform::touch::{Hit, Touch};
+    use crate::platform::{Size, TouchPhase};
+    use crate::settings::TouchLayout;
+    use crate::ui::widgets::{Painter, Rect};
+
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("UI_SNAPSHOT_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let size = Size::new(width(), height());
+    let (w, h) = (width() as f32, height() as f32);
+    let aspect = w / h;
+    let scale = ui_scale();
+    let now = std::time::Instant::now();
+    let to_ui = |x: f32, y: f32| {
+        crate::ui::widgets::cursor_to_ui((x as f64, y as f64), (width(), height()), 1.0)
+    };
+
+    const STICK: [f32; 4] = [0.20, 0.85, 0.30, 0.45];
+    const LOOK: [f32; 4] = [0.20, 0.45, 0.95, 0.40];
+    const BUTTON: [f32; 4] = [0.98, 0.55, 0.10, 0.55];
+    const BAR: [f32; 4] = [0.98, 0.90, 0.15, 0.55];
+    const NOTHING: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+
+    // The belt underneath and the zones over it, translucent, so the
+    // slots show through the colour that says the bar has them.
+    let mut belt = belt_stand_in(font, 0);
+    crate::ui::widgets::scale_about(
+        &mut belt,
+        crate::ui::widgets::anchor::BOTTOM(aspect),
+        crate::ui::hud::belt_growth(aspect, scale, true),
+    );
+    let mut painter = Painter::onto(font, belt);
+    let step = (h / 120.0).max(4.0);
+    let mut y = 0.0;
+    while y < h {
+        let mut x = 0.0;
+        while x < w {
+            let (cx, cy) = (x + step / 2.0, y + step / 2.0);
+            let authored = crate::ui::widgets::unscale_about(
+                to_ui(cx, cy),
+                crate::ui::widgets::anchor::BOTTOM(aspect),
+                crate::ui::hud::belt_growth(aspect, scale, true),
+            );
+            let colour = if crate::ui::hotbar::slot_at(
+                authored.0,
+                authored.1,
+                crate::logic::inventory::HOTBAR_SLOTS,
+            )
+            .is_some()
+            {
+                BAR
+            } else {
+                let mut touch = Touch::default();
+                touch.resize(size, TouchLayout::default(), scale);
+                if let Hit::Pressed(_) = touch.handle(1, TouchPhase::Started, cx, cy, now) {
+                    BUTTON
+                } else {
+                    // A push the length of the ring, sideways: the stick
+                    // answers it and the camera turns by it, so the two
+                    // are told apart by which of them heard it.
+                    let push = touch.layout().stick.radius();
+                    touch.handle(1, TouchPhase::Moved, cx + push, cy, now);
+                    if touch.stick() != (0.0, 0.0) {
+                        STICK
+                    } else if touch.take_look_delta() != (0.0, 0.0) {
+                        LOOK
+                    } else {
+                        NOTHING
+                    }
+                }
+            };
+            if colour[3] > 0.0 {
+                let (x0, y1) = to_ui(x, y);
+                let (x1, y0) = to_ui(x + step, y + step);
+                painter.quad(Rect::new(x0, y0, x1, y1), colour);
+            }
+            x += step;
+        }
+        y += step;
+    }
+    let zones = painter.into_vertices();
+    // The controls as the game lays them out with nothing in the hands --
+    // SHIELD and the act button are off the glass then -- idle, and once
+    // more with a thumb walking from the middle of the zone.
+    let mut glass = Touch::default();
+    glass.resize(size, TouchLayout::default(), scale);
+    let mut thumbs = Painter::onto(font, zones.clone());
+    crate::ui::hud::touch_controls(&mut thumbs, glass.layout(), |_| false, None, Language::English);
+    write(&format!("{out}/touch_zones_{tag}.png"), &thumbs.into_vertices(), font);
+    let landed = (w * 0.30, h * 0.62);
+    glass.handle(1, TouchPhase::Started, landed.0, landed.1, now);
+    glass.handle(1, TouchPhase::Moved, landed.0 + h * 0.08, landed.1 - h * 0.10, now);
+    let mut walking = Painter::onto(font, zones);
+    crate::ui::hud::touch_controls(&mut walking, glass.layout(), |_| false, glass.stick_thumb(), Language::English);
+    write(&format!("{out}/touch_zones_{tag}_walking.png"), &walking.into_vertices(), font);
+    println!("wrote the touch zones to {out}");
 }
 
 use crate::ui::preview::skin_picture;
@@ -2531,7 +2651,7 @@ fn ui_audit_snapshot() {
                 let mut glass = crate::platform::touch::Touch::default();
                 glass.resize(crate::platform::Size::new(width(), height()), crate::settings::TouchLayout::default(), ui_scale());
                 glass.set_holding(crate::platform::touch::Holding::default());
-                crate::ui::hud::touch_controls(&mut thumbs, glass.layout(), |_| false, language);
+                crate::ui::hud::touch_controls(&mut thumbs, glass.layout(), |_| false, None, language);
                 v.extend(thumbs.into_vertices());
             }
             write(&format!("{out}/hud_{lang}.png"), &v, font);

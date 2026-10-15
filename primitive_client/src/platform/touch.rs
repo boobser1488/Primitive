@@ -894,27 +894,89 @@ impl Layout {
             })
     }
 
-    /// Whether a thumb landing here is turning the camera rather than
-    /// walking.
+    /// Whether a thumb landing here is walking: the low corner of the
+    /// glass on the stick's side.
     ///
-    /// **The half of the screen opposite the stick.** It used to be the
-    /// right half, full stop, which was the same thing back when the
-    /// stick was always bottom-left. Now that the player places it, a
-    /// fixed rule would put the look area on top of the stick for
-    /// anyone left-handed enough to move it -- and a thumb on the stick
-    /// would turn the camera instead of walking.
+    /// ## A piece of the screen, not a piece of the stick
     ///
-    /// Which half the stick is in is decided by its middle, so a stick
-    /// dragged exactly to the centre line falls on the right and looking
-    /// goes left. Either answer is arbitrary there; having one is not.
-    fn is_look_area(&self, x: f32, _y: f32) -> bool {
-        let middle = self.size.non_zero().width as f32 / 2.0;
-        if self.stick.centre.0 < middle {
-            x >= middle
+    /// **It used to be "the half opposite the look area"**, and the look
+    /// area was "the half opposite the stick" -- the whole left half, top
+    /// to bottom, with the ring painted in its corner. Two things went
+    /// wrong with that, and the player reported both as one: "the zone is
+    /// tied to the joystick". The ring sat still in the corner while the
+    /// stick actually centred itself wherever the thumb came down, so the
+    /// picture said "put your thumb *here*" about a control that did not
+    /// care -- and the top of the left side, where no walking thumb ever
+    /// goes, walked, while a thumb reaching up there to turn and look
+    /// found it could not.
+    ///
+    /// Now the zone is a fixed piece of the glass: the lower
+    /// [`STICK_ZONE_TALL`] of it, across [`STICK_ZONE_WIDE`] from the
+    /// stick's own edge. Anywhere in it the stick is born under the
+    /// thumb (and drawn there, `hud::touch_controls`); everything else
+    /// that is not a button or the bar turns the camera.
+    ///
+    /// **Which side is still the stick's**, decided by the middle of its
+    /// placement, so a player who dragged the ring to the right in the
+    /// editor gets the zone on the right with it -- the one thing the
+    /// placement is still allowed to decide, because a fixed left would
+    /// put the walking thumb of a left-handed arrangement on the camera.
+    /// A stick dragged exactly to the centre line falls on the right;
+    /// either answer is arbitrary there, and having one is not.
+    ///
+    /// Rejected: **the zone as a circle round the ring**, which is what
+    /// "tied to the joystick" literally was and what a fixed stick would
+    /// need. It makes a thumb that lands a centimetre outside the circle
+    /// turn the camera instead of walking -- the miss the floating stick
+    /// exists to forgive.
+    fn is_stick_zone(&self, x: f32, y: f32) -> bool {
+        let size = self.size.non_zero();
+        let (w, h) = (size.width as f32, size.height as f32);
+        if y < h * (1.0 - STICK_ZONE_TALL) {
+            return false;
+        }
+        if self.stick.centre.0 < w / 2.0 {
+            x < w * STICK_ZONE_WIDE
         } else {
-            x < middle
+            x >= w * (1.0 - STICK_ZONE_WIDE)
         }
     }
+
+    /// Whether a thumb landing here turns the camera: everything the
+    /// stick's zone is not (buttons and the bar are asked before either).
+    fn is_look_area(&self, x: f32, y: f32) -> bool {
+        !self.is_stick_zone(x, y)
+    }
+}
+
+/// How far up the glass the stick's zone reaches, as a fraction of its
+/// height from the bottom edge.
+///
+/// Two thirds, near enough, and the reason is the hand: a phone held
+/// sideways in two hands has the left thumb pivoting from the bottom
+/// corner, and on the 2712x1220 phone this was cut for the screen is
+/// 69 mm tall, so the lower 45 mm is everywhere a walking thumb lands
+/// without letting go of the phone. Above that the thumb has had to
+/// reach, and a thumb that reaches is aiming at something -- which is
+/// the camera's business.
+const STICK_ZONE_TALL: f32 = 0.65;
+
+/// ...and how far across from its own edge: half the glass. The other
+/// half is the aiming thumb's, and the two must not overlap -- one
+/// finger, one owner (see `Touch::down`).
+const STICK_ZONE_WIDE: f32 = 0.5;
+
+/// Where the walking thumb is, for drawing the stick under it.
+///
+/// Handed to `hud::touch_controls` beside the layout rather than kept in
+/// it: the layout is worked out afresh from the screen and the
+/// arrangement, and a finger is neither.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StickThumb {
+    /// Where it came down: the middle the push is measured from.
+    pub origin: (f32, f32),
+    /// Where it is now.
+    pub at: (f32, f32),
 }
 
 /// The smallest touch target every platform's own guidance agrees on,
@@ -1267,6 +1329,21 @@ impl Pointer {
         };
         match phase {
             TouchPhase::Started => {
+                // **A finger cannot land twice.** A number the pointer
+                // still holds belongs to a finger whose lift went to the
+                // world instead -- the screen shut under it -- and the
+                // phone gives the next finger the lowest number free,
+                // which is that one. Kept, the stale finger was the
+                // "first" of every later tap: refused as the same finger
+                // landing again, and the first tap on the next screen
+                // came to nothing. (`frame::events::settle_the_glass`
+                // drops it at the frame as well; this is the guard for
+                // the frame that has not come yet.)
+                if self.first.is_some_and(|f| f.id == id) {
+                    self.first = self.second.take();
+                } else if self.second.is_some_and(|f| f.id == id) {
+                    self.second = None;
+                }
                 if self.first.is_none() {
                     self.first = Some(OnGlass::new(id, (x, y), now));
                 } else if self.second.is_none()
@@ -1819,6 +1896,20 @@ impl Touch {
     }
 
     fn down(&mut self, id: TouchId, x: f32, y: f32, now: std::time::Instant) -> Hit {
+        // **A finger cannot land twice.** The phone numbers fingers by
+        // the lowest number free, so a finger arriving under a number
+        // the stick or the camera still holds means the old one's lift
+        // went somewhere else -- to the bar, to a screen -- and it has
+        // been gone for a while. Kept, it made the look area "busy" for
+        // good: one finger at a time is its rule, so every later tap in
+        // it was refused, and the tap that opens a workbench did
+        // nothing.
+        if self.stick.is_some_and(|f| f.id == id) {
+            self.stick = None;
+        }
+        if self.look.is_some_and(|f| f.id == id) {
+            self.look = None;
+        }
         // Buttons first: they sit inside the look area, and a thumb on
         // the mine button must mine rather than turn the camera.
         if let Some(slot) = self.layout.button_at(x, y) {
@@ -1848,44 +1939,67 @@ impl Touch {
             }
             return Hit::Pressed(slot);
         }
-        // **A touch anywhere else puts the wheel away and does nothing
-        // else.** Dismissing is what a finger outside an open menu
-        // means on every phone there is, and letting the same touch
-        // also walk, look or place would make the dismissal cost the
-        // player a block in a wall they did not mean to build.
-        if self.wheel_open {
-            self.set_wheel(false);
-            return Hit::Nothing;
-        }
-        if self.layout.is_look_area(x, y) {
-            if self.look.is_none() {
-                self.look = Some(Finger {
+        // The stick's corner, wherever in it the thumb landed -- and
+        // **before the wheel is dismissed**, not after.
+        //
+        // A thumb landing here is walking, which is the one thing a
+        // player does while reaching for the wheel's other side, and it
+        // is half the glass away from the wheel. It used to count as "a
+        // touch outside the menu" and shut it: a player walking up to a
+        // friend opened `...`, adjusted their stride, and the CHAT their
+        // other thumb was already on its way to vanished -- so the tap
+        // landed in the look area and put a block down instead. The
+        // button "did not always work", and it had in fact worked and
+        // been taken away.
+        if self.layout.is_stick_zone(x, y) {
+            // One at a time: a second finger in the corner is a stray
+            // palm, not a second player.
+            if self.stick.is_none() {
+                self.stick = Some(Finger {
                     id,
                     origin: (x, y),
                     at: (x, y),
-                    down_at: Some(now),
+                    // The stick is not a hand: it never places or mines,
+                    // so it has no clock and never becomes a drag.
+                    down_at: None,
                     dragged: false,
                     mining: false,
                 });
             }
             return Hit::Nothing;
         }
-        // Everything else on the left is the stick, centred wherever the
-        // thumb landed. One at a time: a second finger on the left is a
-        // stray palm, not a second player.
-        if self.stick.is_none() {
-            self.stick = Some(Finger {
+        // **A touch anywhere else puts the wheel away and does nothing
+        // else.** Dismissing is what a finger outside an open menu
+        // means on every phone there is, and letting the same touch
+        // also look or place would make the dismissal cost the player a
+        // block in a wall they did not mean to build.
+        if self.wheel_open {
+            self.set_wheel(false);
+            return Hit::Nothing;
+        }
+        // Everything that is neither a button nor the stick's corner is
+        // the look area.
+        debug_assert!(self.layout.is_look_area(x, y));
+        if self.look.is_none() {
+            self.look = Some(Finger {
                 id,
                 origin: (x, y),
                 at: (x, y),
-                // The stick is not a hand: it never places or mines, so
-                // it has no clock and never becomes a drag.
-                down_at: None,
+                down_at: Some(now),
                 dragged: false,
                 mining: false,
             });
         }
         Hit::Nothing
+    }
+
+    /// Where the walking thumb is, if one is on the stick: what the stick
+    /// is drawn under (`hud::touch_controls`).
+    pub fn stick_thumb(&self) -> Option<StickThumb> {
+        self.stick.map(|finger| StickThumb {
+            origin: finger.origin,
+            at: finger.at,
+        })
     }
 
     fn moved(&mut self, id: TouchId, x: f32, y: f32) -> Hit {
