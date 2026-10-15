@@ -349,7 +349,7 @@ fn a_resource_pack_file_still_beats_a_recording() {
 /// **An animal's voice ends; it does not break off.** Cuts taken out of the
 /// middle of a longer cry ended at full voice -- the bear's roar stopped dead
 /// at four fifths of its loudness, a sheep's bleat and a zebra's bark the same
-/// -- and the player heard them as broken. The last fortieth of a second of
+/// -- and the player heard them as broken. The last twenty-fifth of a second of
 /// every voice is held under a third of its loudest. Fish and their splashes
 /// are not voices: water hitting water does end at once.
 #[test]
