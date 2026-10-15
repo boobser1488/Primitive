@@ -1448,6 +1448,39 @@ impl Species {
         }
     }
 
+    /// **How fast a bird flies**, flat out, in blocks a second -- a block
+    /// being a metre. A cruise is `CRUISE_FRACTION` of it (the server's
+    /// `logic::animals`). For everything that does not fly it is its run.
+    ///
+    /// **It used to be the run**, and that was the whole of "птицы летают
+    /// слишком медленно": a grouse took to the air at the five blocks a second
+    /// it runs on its feet, cruised home at three and a half, and was slower
+    /// in the air than a sprinting player -- who ran under it and punched it
+    /// out of the sky. Legs and wings are two engines. These are the birds
+    /// they stand for, a little under the books so a flight still reads at
+    /// sixty frames a second:
+    ///
+    /// * a **grouse** bursts off the ground at fifteen to twenty metres a
+    ///   second and glides most of the way down -- fourteen, cruising at ten;
+    /// * a **mallard** is one of the fastest things over a marsh, near twenty
+    ///   -- seventeen, cruising at twelve;
+    /// * a **gull** works the air rather than racing it, ten or twelve --
+    ///   twelve, circling at eight and a half.
+    ///
+    /// Every one of them is past a sprint (`NOMINAL_SPRINT_SPEED`) even at a
+    /// cruise, and past a horse's gallop (`horse::GALLOP`) flat out: once a
+    /// frightened bird is up, it is gone, and the
+    /// hunt is the stalk and the moment it opens its wings
+    /// (`a_bird_in_the_air_cannot_be_run_down_and_struck`).
+    pub fn flight_speed(self) -> f32 {
+        match self {
+            Species::Fowl => 14.0,
+            Species::Duck => 17.0,
+            Species::Gull => 12.0,
+            _ => self.run_speed(),
+        }
+    }
+
     /// How many seconds it can hold `run_speed` before it is blown.
     ///
     /// **A chase should end because something ran out of wind, not
@@ -4223,10 +4256,13 @@ pub fn butcher(block: BlockId, held: Option<BlockId>) -> Option<Butchered> {
         return Some(Butchered::NeedsATool);
     }
 
+    // ...lying the way it lay (`carcass::lying_as`): `carcass_at_stage` knows
+    // nothing of the lie, and a carcass that turned a quarter at every cut
+    // would be a deer jumping under the knife.
     let next = if stage + 1 >= cuts.len() {
         BLOCK_AIR
     } else {
-        carcass_at_stage(species, stage + 1)
+        crate::carcass::lying_as(carcass_at_stage(species, stage + 1), block)
     };
     // **A blunt knife is a knife that tears.** At the last step of its edge
     // (`tools::BLUNTEST`) it saws at a hide instead of parting it from the

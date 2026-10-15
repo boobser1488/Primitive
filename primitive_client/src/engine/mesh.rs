@@ -3940,10 +3940,14 @@ pub fn build_mesh(
                     // is hashed from the world cell so that two kills in one
                     // meadow do not lie parallel, and so the same carcass
                     // faces the same way after every remesh.
+                    //
+                    // **Along the way its block says it lies** (`carcass`), not
+                    // at the hash any more: the box it is walked into is the
+                    // figure lying along its cell, and the figure has to be
+                    // drawn there. See `animal_model::lying_yaw`.
                     if let Some(species) = primitive_shared::animals::Species::of_carcass(id) {
                         let packed = model_light(cache, cell, y, cover_table);
-                        let yaw =
-                            crate::logic::animal_model::carcass_yaw(origin_x + x, y, origin_z + z);
+                        let yaw = crate::logic::animal_model::lying_yaw(id, origin_x + x, y, origin_z + z);
                         crate::logic::animal_model::build_fallen(
                             species,
                             glam::Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5),
@@ -4190,13 +4194,14 @@ pub fn build_mesh(
                     // ...and a skeleton is what is left of a carcass nobody
                     // came back for: not the animal's model in bone but its
                     // bones, built from that model's proportions (see
-                    // `animal_model::skeleton_parts`). Same yaw hash, so the
-                    // skull lies at the end the head did rather than the
-                    // whole thing turning as it rots.
+                    // `animal_model::skeleton_parts`). The carcass's own yaw
+                    // (`lying_yaw`: the lie it kept through the rot, or the
+                    // old hash for a skeleton from before), so the skull lies
+                    // at the end the head did rather than the whole thing
+                    // turning as it rots.
                     if let Some(species) = primitive_shared::types::species_in_bones(id) {
                         let packed = model_light(cache, cell, y, cover_table);
-                        let yaw =
-                            crate::logic::animal_model::carcass_yaw(origin_x + x, y, origin_z + z);
+                        let yaw = crate::logic::animal_model::lying_yaw(id, origin_x + x, y, origin_z + z);
                         crate::logic::animal_model::build_bones(
                             species,
                             glam::Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5),

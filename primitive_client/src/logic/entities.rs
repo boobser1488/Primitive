@@ -1811,8 +1811,13 @@ impl Entities {
             // Wrapped into whole beats so it stays a small number for the
             // life of the entity -- the same precision argument the
             // server's `turn_towards` makes about an accumulated yaw.
-            if matches!(entity.kind, EntityKind::Animal { species, .. } if species.flies()) {
+            let flier = match &entity.kind {
+                EntityKind::Animal { species, .. } if species.flies() => Some(*species),
+                _ => None,
+            };
+            if let Some(species) = flier {
                 let rate = crate::logic::animal_model::beat_rate(
+                    species,
                     entity.gait(now).1,
                     entity.rising(),
                 );
@@ -2164,9 +2169,9 @@ impl Entities {
                         _ => entity.motion(now),
                     };
                     // **A body going down turns toward the carcass it is about
-                    // to be.** The carcass is drawn in the middle of its cell at
-                    // a yaw hashed from the cell (`animal_model::carcass_yaw`),
-                    // and the body lies wherever and however it fell -- so
+                    // to be.** The carcass is drawn in the middle of its cell,
+                    // along the quarter its block lies on (`carcass`), and the
+                    // body lies wherever and however it fell -- so
                     // without this the last frame of the fall and the first of
                     // the carcass were two animals, a hand's breadth and a
                     // quarter turn apart. Eased in with the roll, so it is part
@@ -2175,8 +2180,11 @@ impl Entities {
                         let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
                         let feet = centre.y - f64::from(species.height() * size * 0.5);
                         let cell = (centre.x.floor(), (feet + 0.01).floor(), centre.z.floor());
-                        let lie = crate::logic::animal_model::carcass_yaw(cell.0 as i32, cell.1 as i32, cell.2 as i32);
+                        // ...along the quarter nearest the way it faced, which
+                        // is where the server lays it unless a wall is in the
+                        // way (`carcass::choose`): at most an eighth of a turn.
                         let yaw = entity.facing;
+                        let lie = primitive_shared::carcass::lie_yaw(primitive_shared::carcass::nearest_quarter(yaw));
                         let turn = (lie - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                         let f = f64::from(motion.fallen);
                         (

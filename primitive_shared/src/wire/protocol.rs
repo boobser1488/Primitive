@@ -688,11 +688,14 @@ pub type PlayerId = u64;
 /// body as an invented id, and one that took it would walk through the legs
 /// the server stands it on and be corrected for it.
 ///
-/// **72: a throw** -- `ClientMessage::Throw` appended, and an
-/// `EntityKind::Arrow` that is not an arrow: a thrown stone, stick or knife
-/// in the air (`throwing`). A 71 server reads the message as one it does not
-/// know and drops the connection, and a 71 client would draw a thrown stone
-/// as an arrow with a stone for a head.
+/// **72: a throw, and a carcass lying along its cell.**
+/// `ClientMessage::Throw` appended, and an `EntityKind::Arrow` that is not an
+/// arrow: a thrown stone, stick or knife in the air (`throwing`). A 71 server
+/// reads the message as one it does not know and drops the connection, and a
+/// 71 client would draw a thrown stone as an arrow with a stone for a head.
+/// And a carcass carries its lie (`carcass::LIE_MASK`), which the skeleton it
+/// rots into keeps: a 71 client refuses such a carcass as an invented id. One
+/// number for both because neither was released apart from the other.
 pub const PROTOCOL_VERSION: u32 = 72;
 
 /// How many skins a player figure can wear. The pictures are the client's

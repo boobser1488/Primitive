@@ -582,7 +582,7 @@ impl Mining {
                 species,
                 primitive_shared::animals::butchering_stage(block),
                 glam::Vec3::new(at[0] + 0.5, at[1], at[2] + 0.5),
-                crate::logic::animal_model::carcass_yaw(cell.0, cell.1, cell.2),
+                crate::logic::animal_model::lying_yaw(block, cell.0, cell.1, cell.2),
                 &mut quads,
             );
             for quad in quads {
@@ -793,7 +793,7 @@ fn model_faces(block: BlockId, cell: (i32, i32, i32), at: [f32; 3], lid: Option<
         crate::logic::animal_model::build_bones(
             species,
             glam::Vec3::new(at[0] + 0.5, at[1], at[2] + 0.5),
-            crate::logic::animal_model::carcass_yaw(cell.0, cell.1, cell.2),
+            crate::logic::animal_model::lying_yaw(block, cell.0, cell.1, cell.2),
             layers,
             (15, 0),
             &mut vertices,

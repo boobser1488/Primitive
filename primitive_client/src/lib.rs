@@ -5753,8 +5753,11 @@ fn aimed_block_for(
 /// cell** -- a player is not a block long, and a body folded to fit is not
 /// the body that fell.
 fn body_in_the_way(chunks: &ChunkManager, eye: glam::DVec3, dir: Vec3, reach: f32) -> Option<(f32, (i32, i32, i32))> {
+    // ...and every carcass, which lies out of its cell along its length the
+    // same way (`ChunkManager::carcass_figures`).
     chunks
         .body_figures()
+        .chain(chunks.carcass_figures())
         .filter_map(|(cell, (min, max))| {
             let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
             let from = (eye - corner).as_vec3();
