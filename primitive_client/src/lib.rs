@@ -3314,7 +3314,8 @@ fn run(
                     // the number that was asked to move.
                     if let Some(look) = &forced_look {
                         let (yaw, pitch) = look.angles(shots_taken);
-                        camera.yaw = yaw;
+                        let turned = look.turned(world_ready_since.map_or(0.0, |since| since.elapsed().as_secs_f32()));
+                        camera.yaw = yaw + turned.to_radians();
                         camera.pitch = pitch;
                         camera.shake = Vec3::ZERO;
                         camera.shake_angles = Vec3::ZERO;

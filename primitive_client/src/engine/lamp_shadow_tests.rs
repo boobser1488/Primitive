@@ -343,7 +343,7 @@ fn the_shader_walks_the_grid_this_file_fills() {
     assert!(f32::from(STOPS_SUN) / 255.0 > 0.25 && f32::from(STOPS_SUN) / 255.0 < 0.75);
     assert!(f32::from(ASKS_THE_MAP) / 255.0 > 0.1 && f32::from(ASKS_THE_MAP) / 255.0 < 0.25);
     assert!(source.contains("const MAP_STOPS: f32 = 0.1;"), "shader.wgsl no longer cuts at `MAP_STOPS`");
-    assert_eq!(std::mem::size_of::<LampUniform>(), 4 * 4 * (MAX_LAMPS + 2));
+    assert_eq!(std::mem::size_of::<LampUniform>(), 4 * 4 * (MAX_LAMPS + 4));
     // The column's two bytes, read out of one `Rg8` texel: the roof in
     // red and the floor in green, and the walk starting at the floor.
     // See `Volume::lows`.

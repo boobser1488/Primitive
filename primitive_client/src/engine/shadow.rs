@@ -952,6 +952,157 @@ impl ShadowCache {
     }
 }
 
+/// The most texels a side the near picture has. Four thousand on a desktop
+/// -- 64 MB, against the 256 the player's own 8192 main picture already
+/// takes -- and the main picture's own size on a phone.
+pub const NEAR_RESOLUTION: u32 = if cfg!(target_os = "android") { 1024 } else { 4096 };
+
+/// About how far the near picture reaches from its centre, in blocks: the
+/// distance a player looks at a shadow's edge from. A whole number of near
+/// texels to a main one is worth more than this exact figure, so the real
+/// half-width is whatever that ratio makes of it (25 at the player's 8192
+/// over 192, 26 at the desktop's 2048 over 96).
+const NEAR_HALF: f64 = 24.0;
+
+/// How far the eye may walk from the near picture's centre, in blocks,
+/// before it is taken again round where the eye now is.
+const NEAR_RECENTRE: f64 = 4.0;
+
+/// The near picture's side for a main picture of `resolution`.
+pub fn near_resolution(resolution: u32) -> u32 {
+    resolution.min(NEAR_RESOLUTION)
+}
+
+/// **A second, smaller picture of the same shadows, round the player**:
+/// "резкие тени от модели игрока или животного превращаются в лесенку, а не
+/// чёткие векторные линии", and "в углах и стыках блоков есть просветы".
+///
+/// Both were the size of a texel. The main picture spreads its texels over
+/// the whole radius -- 8192 over 400 blocks is a twentieth of a block, 2048
+/// over 208 a tenth -- and two blocks from the eye a twentieth of a block is
+/// thirteen pixels. A diagonal edge in such a picture is a staircase of
+/// thirteen-pixel steps, and no filter takes it out: the edge was drawn into
+/// the picture a whole texel at a time, and a filter can only blur the
+/// steps or keep them (worked out on a half-plane rasterised a texel at a
+/// time and read back the way `filtered_share` reads it: at twelve degrees
+/// off an axis the edge wobbles by 0.89 of a texel through one lookup, 0.68
+/// through four half a texel apart and still 0.28 through sixteen -- grey
+/// for a texel and a half either side, and still stepped). And a wider
+/// filter reaches further, which is the other report: where a wall stands
+/// on the ground, the texels under the
+/// wall's own footprint hold nothing -- the beam goes in through its sunlit
+/// top, which is not drawn (`SOLID_CASTER_CULL`), and out through its
+/// bottom, which the mesher never made -- so lookups that reach a texel and
+/// a half past the foot of a wall count light there, and the foot of every
+/// wall has a seam of sun along it (`where_soft_shadows_leak`).
+///
+/// So the few dozen blocks the player looks at shadows in are drawn again,
+/// from the same sun, into a picture four times as dense, and read instead
+/// of the main one there; past it the main picture answers as before, over
+/// a band where the two are blended. The same oblique projection, the same
+/// depth -- the near picture is the main one scaled about a point, which
+/// is what lets the receivers find their place in it from the coordinate
+/// they already have (`near_place` in `shader.wgsl`) rather than from
+/// another interpolant on every fragment of the frame.
+///
+/// Its texels are a whole fraction of the main one's, and its centre moves
+/// in whole near texels in the main picture's own axes, so a still edge
+/// stays on its texel between pictures as it does in the main one
+/// (`a_still_block_stays_on_its_texel_while_the_camera_walks`).
+///
+/// Weighed:
+///
+/// * **A wider filter** -- Poisson taps turned by a noise per pixel. It
+///   turns the staircase into grain, which on a game with no temporal
+///   accumulation stays grain, and it widens the seam at a wall's foot.
+/// * **A bigger main picture** -- the player already runs 8192, and its
+///   texel is still thirteen pixels at two blocks. Four times the side is
+///   sixteen times the memory and the fill for the whole radius.
+/// * **A picture of the moving things alone** -- crisp figures, but the
+///   blocks' own edges and the seams at their feet stay what they were.
+#[derive(Debug, Default)]
+pub struct NearCache {
+    drawn: Option<NearDrawn>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct NearDrawn {
+    /// The centre, in the main picture's clip x and y.
+    centre: [f64; 2],
+    /// How many near texels a main texel is.
+    ratio: u32,
+}
+
+/// What [`NearCache::plan`] decided for this frame.
+#[derive(Debug, Clone, Copy)]
+pub struct NearPlan {
+    /// The near picture's camera, as a [`LightView`] so the pass that draws
+    /// it is the pass that draws the main one.
+    pub view: LightView,
+    /// Whether it has to be drawn this frame.
+    pub redraw: bool,
+    /// `Lamps::near` and `Lamps::near_soft` in `shader.wgsl`: the scale and
+    /// the offset from the main picture's clip x and y to the near one's,
+    /// and one; then the lookups' spread in the near picture's uv and how
+    /// many blocks it is across.
+    pub uniform: [[f32; 4]; 2],
+}
+
+impl NearCache {
+    /// Where the near picture is this frame, and whether to draw it: always
+    /// when the main one was (`main_redrawn`) -- the near picture is placed
+    /// in the main one's axes and has to follow them, and the main one is
+    /// retaken for every reason the near one would be -- and when the eye
+    /// has walked [`NEAR_RECENTRE`] from its centre. `None` when the main
+    /// picture is already as dense as a near one would be.
+    pub fn plan(&mut self, main: &LightView, main_redrawn: bool, eye_relative: Vec3, resolution: u32) -> Option<NearPlan> {
+        let near_resolution = near_resolution(resolution);
+        let main_half = f64::from(main.radius + MARGIN);
+        let ratio = (main_half * f64::from(near_resolution) / (f64::from(resolution.max(1)) * NEAR_HALF)).round();
+        if ratio < 2.0 {
+            self.drawn = None;
+            return None;
+        }
+        let ratio = ratio as u32;
+        // Main clip units a near picture's texel is, and where the eye is in them.
+        let step = 2.0 / (f64::from(resolution) * f64::from(ratio));
+        let eye = main.project(eye_relative).as_dvec3();
+        let redraw = main_redrawn
+            || self.drawn.is_none_or(|drawn| {
+                drawn.ratio != ratio || (eye.x - drawn.centre[0]).abs().max((eye.y - drawn.centre[1]).abs()) * main_half > NEAR_RECENTRE
+            });
+        if redraw {
+            let whole = |at: f64| (at / step).round() * step;
+            self.drawn = Some(NearDrawn { centre: [whole(eye.x), whole(eye.y)], ratio });
+        }
+        let drawn = self.drawn.expect("planned just above if there was none");
+        let scale = f64::from(resolution) * f64::from(ratio) / f64::from(near_resolution);
+        let half = main_half / scale;
+        let offset = [-drawn.centre[0] * scale, -drawn.centre[1] * scale];
+        let narrow = DMat4::from_cols(
+            glam::DVec4::new(scale, 0.0, 0.0, 0.0),
+            glam::DVec4::new(0.0, scale, 0.0, 0.0),
+            glam::DVec4::new(0.0, 0.0, 1.0, 0.0),
+            glam::DVec4::new(offset[0], offset[1], 0.0, 1.0),
+        );
+        let view = LightView {
+            view_proj: (narrow * main.view_proj.as_dmat4()).as_mat4(),
+            texel: (2.0 * half / f64::from(near_resolution)) as f32,
+            radius: (half - f64::from(MARGIN)).max(1.0) as f32,
+            ..*main
+        };
+        let uniform = [
+            [scale as f32, offset[0] as f32, offset[1] as f32, 1.0],
+            [main.softness_texels / near_resolution as f32, (2.0 * half) as f32, 0.0, 0.0],
+        ];
+        Some(NearPlan { view, redraw, uniform })
+    }
+
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Everything the shadow pass owns on the GPU. Built when the setting
 /// goes on and dropped when it goes off, so a player who never turns it
 /// on never pays for the sixteen megabytes of depth texture either.
@@ -960,6 +1111,15 @@ pub struct ShadowMap {
     _texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub resolution: u32,
+    /// The near picture ([`NearCache`]): the same world, from the same sun,
+    /// over the few dozen blocks round the player at several times the
+    /// density. Its own offsets and sub-draws, because both pictures can be
+    /// taken in one frame and a buffer written twice before a submit holds
+    /// only the second writing.
+    _near_texture: wgpu::Texture,
+    pub near_view: wgpu::TextureView,
+    pub near_offsets: wgpu::Buffer,
+    pub near_indirect: wgpu::Buffer,
     /// Group 2 of the shadowed terrain pipelines: the depth picture and
     /// the comparison sampler it is read through.
     pub bind_group: wgpu::BindGroup,
@@ -1049,6 +1209,18 @@ impl ShadowMap {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let near_resolution = near_resolution(resolution);
+        let near_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("near shadow map"),
+            size: wgpu::Extent3d { width: near_resolution, height: near_resolution, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let near_view = near_texture.create_view(&wgpu::TextureViewDescriptor::default());
         // **Linear, with a comparison**: the hardware compares the four
         // texels around the point and blends the four answers, which is
         // a 2x2 filtered lookup for the price of one call. Clamped, so a
@@ -1153,6 +1325,17 @@ impl ShadowMap {
                     },
                     count: None,
                 },
+                // The near picture, read through the same comparison sampler.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1178,6 +1361,10 @@ impl ShadowMap {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(&heights_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&near_view),
                 },
             ],
         });
@@ -1405,10 +1592,27 @@ impl ShadowMap {
             mapped_at_creation: false,
         });
 
+        let near_offsets = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("near shadow caster offsets"),
+            size: offsets_bytes,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let near_indirect = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("near shadow caster sub-draws"),
+            size: indirect_bytes,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Self {
             _texture: texture,
             view,
             resolution,
+            _near_texture: near_texture,
+            near_view,
+            near_offsets,
+            near_indirect,
             bind_group,
             solid_caster,
             cutout_caster,
@@ -1461,18 +1665,19 @@ impl ShadowMap {
         );
     }
 
-    /// Opens the depth-only pass into the map, cleared to "nothing in
-    /// the way".
+    /// Opens the depth-only pass into the map -- the near one when `near`
+    /// -- cleared to "nothing in the way".
     pub fn begin_pass<'a>(
         &'a self,
         encoder: &'a mut wgpu::CommandEncoder,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
+        near: bool,
     ) -> wgpu::RenderPass<'a> {
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shadow pass"),
+            label: Some(if near { "near shadow pass" } else { "shadow pass" }),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.view,
+                view: if near { &self.near_view } else { &self.view },
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,

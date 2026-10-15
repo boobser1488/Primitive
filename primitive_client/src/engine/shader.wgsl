@@ -216,6 +216,10 @@ var<uniform> lamps: Lamps;
 // above without looking at a cell of it. See `sun_ray`.
 @group(2) @binding(4)
 var lamp_heights: texture_2d<f32>;
+// The sun's near picture: the same shadows round the player, several times
+// as dense (`shadow::NearCache`), read through `shadow_sampler`.
+@group(2) @binding(5)
+var near_map: texture_depth_2d;
 
 // `lamp_shadow::LampUniform`, byte for byte.
 struct Lamps {
@@ -228,6 +232,12 @@ struct Lamps {
     // xyz: the middle of a fire's cell relative to the render origin,
     // w: the level it gives out
     lamps: array<vec4<f32>, 16>,
+    // The near picture (`shadow::NearPlan::uniform`): x the scale and yz the
+    // offset from the main picture's clip x and y to its own, w one when
+    // there is one; then the lookups' spread in its uv, and how many blocks
+    // it spans.
+    near: vec4<f32>,
+    near_soft: vec4<f32>,
 };
 
 // Everything but the position rides in one word. See `mesh::Vertex` for
@@ -3495,8 +3505,42 @@ fn vs_main_shadowed(in: VertexInput) -> ShadowedVertexOutput {
     return out;
 }
 
-// How much of the sun reaches this point, 0..1, with the fade toward
-// the map's edge and the day's strength already applied.
+// Where `coord` (the main picture's clip coordinates) lands in the near
+// picture, as a texture coordinate, and how much the near picture is to be
+// believed there: one over most of it, falling to nought over the band before
+// its rim, nought where there is no near picture at all. The near picture is
+// the main one scaled about a point (`NearCache::plan`), so this is a multiply
+// and an add and no interpolant.
+fn near_place(coord: vec3<f32>) -> vec3<f32> {
+    if (lamps.near.w < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let at = coord.xy * lamps.near.x + lamps.near.yz;
+    let rim = max(abs(at.x), abs(at.y));
+    return vec3<f32>(at * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5), 1.0 - smoothstep(NEAR_BLEND.x, NEAR_BLEND.y, rim));
+}
+
+// Where in the near picture, as a share of its half-width, the main one
+// starts to take over and where it has: the last fifth or so, which at the
+// usual 25 blocks is the last four. The near picture is retaken when the eye
+// walks `NEAR_RECENTRE` (four blocks) from its centre, so the eye's own
+// surroundings are always well inside the first number.
+const NEAR_BLEND: vec2<f32> = vec2<f32>(0.78, 0.94);
+
+// One filtered compare in the near picture or the main one. A branch rather
+// than a texture handed in as an argument: a GLES shader cannot take a
+// sampler as a parameter, and both pictures are read through one sampler.
+fn sample_compare(near: bool, uv: vec2<f32>, depth: f32) -> f32 {
+    if (near) {
+        return textureSampleCompareLevel(near_map, shadow_sampler, uv, depth);
+    }
+    return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth);
+}
+
+// How much of the sun one picture lets through at `uv`, 0..1: Hard's one
+// squeezed compare or Soft's filter. `o` is the lookups' spacing in the
+// picture's uv, and `blocks_across` how many blocks the picture spans, which
+// turns the penumbra's width in blocks into its uv.
 //
 // Four hardware-filtered lookups a little apart, so sixteen texels vote:
 // one alone gives a hard edge with a staircase a texel high, which up
@@ -3504,13 +3548,7 @@ fn vs_main_shadowed(in: VertexInput) -> ShadowedVertexOutput {
 // `textureSampleCompareLevel` rather than `textureSampleCompare`: it
 // takes no derivatives, so it may sit behind the branches in
 // `shadowed_lambert` that skip it for most of the screen.
-fn sunlit_share(coord: vec3<f32>, view_distance: f32) -> f32 {
-    let uv = coord.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-    let depth = coord.z - globals.shadow_bias.y;
-    if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0)) || depth >= 1.0) {
-        return 1.0;
-    }
-    let o = globals.shadow_params.w;
+fn filtered_share(near: bool, uv: vec2<f32>, depth: f32, o: f32, blocks_across: f32) -> f32 {
     var seen: f32;
     if (globals.shadow_bias.w > 0.5) {
         // **Hard shadows take one filtered compare** (`shadow::Mode::Hard`):
@@ -3564,7 +3602,15 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32) -> f32 {
         //   it, and the measurement says the edge is already where it
         //   belongs: Hard and Soft put this wall's shadow in the same
         //   place to within seven hundredths of a block.
-        seen = smoothstep(HARD_EDGE.x, HARD_EDGE.y, textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth));
+        //
+        // **In the near picture the ramp is left whole.** Its texel is a
+        // quarter of a main one or finer (`shadow::NearCache`), so the
+        // filtered compare's own ramp there is already the width HARD_EDGE
+        // squeezes the main picture's to -- and squeezed again it was a
+        // quarter of that, a razor once more, with the near picture's own
+        // texels along it as teeth four pixels apart at arm's length.
+        let raw = sample_compare(near, uv, depth);
+        seen = select(smoothstep(HARD_EDGE.x, HARD_EDGE.y, raw), raw, near);
     } else {
         // **A shadow blurs with the distance to what casts it** (High and
         // up): a trunk's shadow is crisp at its foot and soft under the
@@ -3581,18 +3627,16 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32) -> f32 {
             let range = DEPTH_BIAS_BLOCKS_SHADER / max(globals.shadow_bias.y, 1e-9);
             let lifted = depth - PENUMBRA_PROBE / range;
             let p = spread * 3.0;
-            let far = 1.0 - (textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(p, 0.0), lifted)
-                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-p, 0.0), lifted)
-                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.0, p), lifted)
-                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.0, -p), lifted)) * 0.25;
-            // The map is `2 * (radius + MARGIN)` blocks across.
-            let blocks_across = 2.0 * (globals.shadow_params.z + 8.0);
+            let far = 1.0 - (sample_compare(near, uv + vec2<f32>(p, 0.0), lifted)
+                + sample_compare(near, uv + vec2<f32>(-p, 0.0), lifted)
+                + sample_compare(near, uv + vec2<f32>(0.0, p), lifted)
+                + sample_compare(near, uv + vec2<f32>(0.0, -p), lifted)) * 0.25;
             spread = spread + far * PENUMBRA_BLOCKS / blocks_across;
         }
-        seen = (textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-spread, -spread), depth)
-            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(spread, -spread), depth)
-            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-spread, spread), depth)
-            + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(spread, spread), depth)) * 0.25;
+        seen = (sample_compare(near, uv + vec2<f32>(-spread, -spread), depth)
+            + sample_compare(near, uv + vec2<f32>(spread, -spread), depth)
+            + sample_compare(near, uv + vec2<f32>(-spread, spread), depth)
+            + sample_compare(near, uv + vec2<f32>(spread, spread), depth)) * 0.25;
         // **At the High lighting step, a second ring**: four more taps on the
         // axes, further out, averaged half and half with the first. Thirty-two
         // texels vote instead of sixteen, over a footprint nearly twice as
@@ -3601,12 +3645,49 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32) -> f32 {
         // this far, which is what the step's cost table prices.
         if (LIGHTING >= 2u) {
             let r = spread * 2.2;
-            let ring = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(r, 0.0), depth)
-                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r, 0.0), depth)
-                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.0, r), depth)
-                + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.0, -r), depth);
+            let ring = sample_compare(near, uv + vec2<f32>(r, 0.0), depth)
+                + sample_compare(near, uv + vec2<f32>(-r, 0.0), depth)
+                + sample_compare(near, uv + vec2<f32>(0.0, r), depth)
+                + sample_compare(near, uv + vec2<f32>(0.0, -r), depth);
             seen = seen * 0.5 + ring * 0.125;
         }
+    }
+    return seen;
+}
+
+// How much of the sun reaches this point, 0..1, with the fade toward
+// the map's edge and the day's strength already applied.
+//
+// **Read from the near picture where there is one** (`shadow::NearCache`):
+// the same shadows, round the player, four times as dense -- which is the
+// whole of what took the staircase off the edge of a figure's shadow and
+// the seam of sun off the foot of every wall. Past it the main picture, and
+// over a band between them both, blended, so the change of density is not a
+// line on the ground.
+//
+// `open_sky` is the Hard step's walk having seen open sky
+// (`sun_visibility`): the blocks cast nothing here, and only what the walk
+// cannot see -- an animal, a player, a dropped thing -- can, so only the
+// near picture, which has them, is asked; outside it the answer is the
+// walk's, lit.
+fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
+    let uv = coord.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let depth = coord.z - globals.shadow_bias.y;
+    if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0)) || depth >= 1.0) {
+        return 1.0;
+    }
+    let near = near_place(coord);
+    var seen = 1.0;
+    if (near.z > 0.0) {
+        seen = filtered_share(true, near.xy, depth, lamps.near_soft.x, lamps.near_soft.y);
+    }
+    if (near.z < 1.0) {
+        var far = 1.0;
+        if (!open_sky) {
+            // The map is `2 * (radius + MARGIN)` blocks across.
+            far = filtered_share(false, uv, depth, globals.shadow_params.w, 2.0 * (globals.shadow_params.z + 8.0));
+        }
+        seen = mix(far, seen, near.z);
     }
     // **Faded toward the picture's rim as well as toward the radius.** The
     // picture is laid out over the ground at the player's height
@@ -3717,7 +3798,7 @@ fn shadowed_lambert(lambert: f32, sky_level: f32, coord: vec3<f32>, view_distanc
     if (voxels && globals.shadow_bias.w > 0.5) {
         share = sun_visibility(at, coord, view_distance);
     } else {
-        share = sunlit_share(coord, view_distance);
+        share = sunlit_share(coord, view_distance, false);
     }
     return least + (1.0 - least) * beam * share;
 }
@@ -3931,10 +4012,15 @@ fn sun_visibility(at: vec3<f32>, coord: vec3<f32>, view_distance: f32) -> f32 {
             return 1.0 - globals.shadow_params.x;
         }
         if (ray == 1u) {
-            return 1.0;
+            // Open sky to the blocks -- and to nothing else: the walk has
+            // never heard of an animal or a player, and answering lit here
+            // left every one of them without a shadow at the Hard step
+            // within the volume's thirty-two blocks (`what_shadow_edges_look_like`,
+            // the figure at 15:30). The near picture has them.
+            return sunlit_share(coord, view_distance, true);
         }
     }
-    return sunlit_share(coord, view_distance);
+    return sunlit_share(coord, view_distance, false);
 }
 
 // 1 if the line from `start` to `goal`, both counted from the volume's

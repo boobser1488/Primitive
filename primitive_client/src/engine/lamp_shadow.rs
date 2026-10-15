@@ -413,6 +413,11 @@ pub struct LampUniform {
     /// xyz: the middle of the fire's cell, relative to the render origin;
     /// w: its level.
     pub lamps: [[f32; 4]; MAX_LAMPS],
+    /// The sun's near picture (`shadow::NearPlan::uniform`), all nought when
+    /// there is none. Here rather than in the globals because only the
+    /// shadowed entry points read it, and last so a shader from before it
+    /// (`SHADOW_MAP_WGSL`) still finds the fires where they were.
+    pub near: [[f32; 4]; 2],
 }
 
 /// The volume's corner for an eye at `eye`: the eye in its middle cell.
