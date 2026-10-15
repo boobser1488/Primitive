@@ -6731,6 +6731,12 @@ mod plants_repro;
 #[path = "fern_repro.rs"]
 mod fern_repro;
 
+/// Hop hanging under a bough and earth dug into, before and after. A child
+/// for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "bine_repro.rs"]
+mod bine_repro;
+
 /// Stones, sticks and flint lying on the ground, flat and with a thickness
 /// (`engine::relief`). A child for the reason `lod_repro` is.
 #[cfg(test)]

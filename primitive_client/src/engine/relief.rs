@@ -388,23 +388,37 @@ fn mask_of(image: &RgbaImage) -> [[bool; GRID]; GRID] {
 /// a resource pack that redraws dried meat changes the colour of the strips
 /// with it.
 ///
-/// **It used to carry the picture's silhouette as well** -- a [`Relief`]
-/// stood on end, and the end it was held by -- for a fish or a frond hung
-/// as its own outline. That outline was a sliver of a texel wherever the
-/// rack's lattice met it, and every good hangs as whole-texel boxes now
-/// (`mesh::hang_goods`, `logic::voxel_grid`); the silhouette was read for
-/// nothing, and is gone rather than kept for a drawing nobody does.
+/// **A fish is its own silhouette**: a [`Relief`] stood on end and mirrored
+/// into a solid -- the shape a pebble on the ground is, and near enough what
+/// a held fish already is (`item_model`). It hangs by the end the picture
+/// draws it held by: see `tail` and `down`.
+///
+/// **The silhouette was taken away once and is back** (`mesh::hang_goods`):
+/// "Всё воксельное" hung a fish as three boxes of whole texels, and the owner
+/// asked for the fish he had had ("верни то что было"). What the boxes gave
+/// up was the fish's own outline, and that outline is the whole of how a fish
+/// on a rack reads as a fish.
 ///
 /// Compared, before choosing: boxes wearing a colour written in Rust
 /// (rejected -- the atlas already holds the colour, and a number in code
-/// drifts from the art the first time the art changes).
+/// drifts from the art the first time the art changes), and every good as
+/// an extruded icon (rejected for meat and peat -- a steak-shaped icon
+/// hung up by a corner is a steak on a hook, not strips drying, and a sod
+/// is a brick however its icon is drawn).
 #[derive(Debug, Clone, Default)]
 pub struct Hung {
+    /// The silhouette, lying down as a pebble would: see `Relief`.
+    pub relief: Relief,
     /// `[u0, v0, u1, v1]` in pictures: the largest hole-free rectangle,
     /// pulled half a texel in from every side so the filter never reaches
     /// the transparent texel beyond it. All zero for a picture with no
     /// opaque texel at all.
     pub swatch: [f32; 4],
+    /// Where the thing is held, in texels of the picture (x across, y
+    /// down): the end of its long axis nearer the picture's lower left.
+    pub tail: [f32; 2],
+    /// From `tail` toward the other end, unit length, in the same axes.
+    pub down: [f32; 2],
 }
 
 impl Hung {
@@ -413,11 +427,48 @@ impl Hung {
     }
 
     pub fn from_mask(solid: &[[bool; GRID]; GRID]) -> Self {
+        let texels: Vec<[f32; 2]> = (0..GRID)
+            .flat_map(|row| (0..GRID).map(move |column| (row, column)))
+            .filter(|&(row, column)| solid[row][column])
+            .map(|(row, column)| [column as f32 + 0.5, row as f32 + 0.5])
+            .collect();
+        if texels.is_empty() {
+            return Self { down: [0.0, 1.0], ..Self::default() };
+        }
+        // The long axis: the principal direction of the opaque texels. A
+        // diagonal icon -- every fish and frond in the pack -- is drawn at
+        // whatever slant fitted the square, and hung at that slant it would
+        // stick out sideways from its own cord.
+        let n = texels.len() as f32;
+        let mean = texels.iter().fold([0.0, 0.0], |m, t| [m[0] + t[0] / n, m[1] + t[1] / n]);
+        let (mut xx, mut xy, mut yy) = (0.0f32, 0.0f32, 0.0f32);
+        for t in &texels {
+            let (dx, dy) = (t[0] - mean[0], t[1] - mean[1]);
+            xx += dx * dx;
+            xy += dx * dy;
+            yy += dy * dy;
+        }
+        let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
+        let mut down = [angle.cos(), angle.sin()];
+        // **Held by the lower-left end**: where a diagonal icon puts the
+        // handle of a thing -- a knife's grip, a fish's tail, a frond's
+        // stem. So `down` points toward the upper right, away from the
+        // corner at (0, 16).
+        if down[0] - down[1] < 0.0 {
+            down = [-down[0], -down[1]];
+        }
+        let reach = texels
+            .iter()
+            .map(|t| (t[0] - mean[0]) * down[0] + (t[1] - mean[1]) * down[1])
+            .fold(0.0f32, f32::min)
+            // To the outer edge of the last texel, not its middle.
+            - 0.5;
+        let tail = [mean[0] + down[0] * reach, mean[1] + down[1] * reach];
         let swatch = largest_rectangle(solid).map_or([0.0; 4], |[x0, y0, x1, y1]| {
             let g = GRID as f32;
             [(x0 as f32 + 0.5) / g, (y0 as f32 + 0.5) / g, (x1 as f32 - 0.5) / g, (y1 as f32 - 0.5) / g]
         });
-        Self { swatch }
+        Self { relief: Relief::from_mask(solid), swatch, tail, down }
     }
 }
 

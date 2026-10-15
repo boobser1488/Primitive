@@ -355,21 +355,75 @@ pub const BENDS: [f32; PIECES] = [0.0, 8.0, 40.0];
 /// the aim box stays where it was.
 pub const FROND_SPREAD: f32 = 0.85;
 
+#[cfg(test)]
+thread_local! {
+    /// **A bine as it was drawn before its picture repeated** -- once, corner
+    /// to corner, down the whole cell -- for the "before" of `bine_repro`.
+    pub(crate) static BINE_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Half the width of one strand of a bine, in blocks.
+pub const STRAND_HALF: f32 = 0.13;
+
+/// **How many times a strand's picture repeats down one cell**: as many as
+/// its width goes into the cell's height, to the whole picture, so a texel
+/// is as tall as it is wide.
+///
+/// "лианы на деревьях растянуты (а точнее их текстура)". A strand is a
+/// quarter of a block wide and a whole block tall, and it wore its sixteen
+/// by sixteen picture corner to corner: sixteen texels across a quarter of
+/// a block and sixteen down a whole one, every texel four times as tall as
+/// it was wide -- the leaves drawn round, standing as tall narrow
+/// lozenges. Three ways out, and the two not taken:
+///
+/// * **A wider strand** -- a whole block, as a cross is. The picture would
+///   sit right, and a bine would be a curtain: three of them a cell is a
+///   bush hanging off a bough, and the length is the one thing the owner
+///   said to leave alone, so the shape stays as it is.
+/// * **A narrower piece of the picture** -- the four texels round the stem,
+///   the whole height. A texel to a sixteenth, as a model face is; and the
+///   leaves, which are what says hop and not string, are cut off at both
+///   sides of every strand.
+/// * **The whole picture, repeated down the strand (chosen).** Every leaf
+///   stays round and stays whole, a quarter of the size it was drawn at,
+///   and the stem runs on from one repeat into the next because the picture
+///   was drawn to: it leaves the bottom row where it enters the top. A plain
+///   coordinate, whole pictures, so the strand still sways (`sway`) -- a
+///   place in the picture (`FINE_UV_BIT`) has no room for the wind.
+///
+/// Four, not the 3.85 the width says: a whole number of pictures is what a
+/// plain coordinate can carry, and the four per cent it leaves is less than
+/// the strand's own width moves by where `held` clamps it to its cell.
+pub const STRAND_REPEATS: f32 = 4.0;
+
+/// How much of the last cell of a bine is the tip's own picture, from its
+/// foot: one repeat's height, so the tip is drawn at the density the rest of
+/// the strand is, once, at its end -- rather than four tips one over another.
+const TIP_HEIGHT: f32 = 1.0 / STRAND_REPEATS;
+
 /// **A bine**: three strands hanging the height of the cell, each on its own
 /// line through the cell and turned its own way, carried on into the cell
-/// below; where nothing hangs below, the strand wears the tip.
+/// below; where nothing hangs below, the strand ends in the tip.
+///
+/// Each strand wears its picture [`STRAND_REPEATS`] times down the cell, so
+/// a texel is square; in the last cell the bottom repeat is the tip's picture
+/// and the rest the bine's, two strips one over the other, the upper first.
 pub fn vine(cell: [i32; 3], block: BlockId, hanging: Hanging) -> Shape {
+    #[cfg(test)]
+    let as_before = BINE_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let as_before = false;
     let spot = spot(cell, block);
     let (lo, hi) = spot.bounds();
     // From the column, as the spot is: the strands of one bine are the same
     // strands in every cell of it.
     let word = cell_hash(cell[0], 0x0B1E, cell[2]);
-    let mut strips = Vec::with_capacity(3);
+    let mut strips = Vec::with_capacity(6);
     for s in 0..3u32 {
         let bits = cell_hash(s as i32, word as i32, 0x41E);
         let angle = unit(bits, 0) * std::f32::consts::PI;
         let (sin, cos) = angle.sin_cos();
-        let half = 0.13;
+        let half = STRAND_HALF;
         let reach = spot.reach();
         let c = [
             spot.middle[0] + (unit(bits, 8) - 0.5) * reach,
@@ -378,13 +432,30 @@ pub fn vine(cell: [i32; 3], block: BlockId, hanging: Hanging) -> Shape {
         let held = |x: f32, z: f32| [x.clamp(lo[0], hi[0]), z.clamp(lo[2], hi[2])];
         let a = held(c[0] - cos * half, c[1] - sin * half);
         let b = held(c[0] + cos * half, c[1] + sin * half);
-        strips.push(Strip {
-            corners: [[a[0], 0.0, a[1]], [b[0], 0.0, b[1]], [b[0], 1.0, b[1]], [a[0], 1.0, a[1]]],
-            uv: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
-            whole: true,
-            along: None,
-            tip: !hanging.continues_below,
-        });
+        // One strip from `foot` to `head`, its picture repeated as many
+        // times as that is repeats long -- whole ones, which both pieces
+        // below are.
+        let piece = |foot: f32, head: f32, tip: bool| {
+            let repeats = ((head - foot) * STRAND_REPEATS).round();
+            Strip {
+                corners: [[a[0], foot, a[1]], [b[0], foot, b[1]], [b[0], head, b[1]], [a[0], head, a[1]]],
+                uv: [[0.0, repeats], [1.0, repeats], [1.0, 0.0], [0.0, 0.0]],
+                whole: true,
+                along: None,
+                tip,
+            }
+        };
+        if as_before {
+            // The picture once, corner to corner, the tip a whole cell.
+            let mut whole = piece(0.0, 1.0, !hanging.continues_below);
+            whole.uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+            strips.push(whole);
+        } else if hanging.continues_below {
+            strips.push(piece(0.0, 1.0, false));
+        } else {
+            strips.push(piece(TIP_HEIGHT, 1.0, false));
+            strips.push(piece(0.0, TIP_HEIGHT, true));
+        }
     }
     Shape { strips, cubes: Vec::new() }
 }

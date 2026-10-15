@@ -5199,6 +5199,16 @@ pub fn build_mesh(
                             // ...nor on a layer of fallen snow
                             // (`dig::is_snow_layer`), which nobody cut.
                             && !primitive_shared::dig::is_snow_layer(id)
+                            // **...nor on anything a spade takes**: earth,
+                            // sand, gravel, clay, peat (`cache::soft_fill`).
+                            // The marks are a pick's in rock, which is what
+                            // `CHIPPED_BIT` says and what this skipped only
+                            // for the top of open ground -- so the side of
+                            // a block of earth dug into wore grooves and
+                            // pits: "на блоке земли появились трещины", in
+                            // the test world, by the torch hut. Loose ground
+                            // shows the spade's cut as its own picture.
+                            && (soft_chips_as_before() || !primitive_shared::cache::soft_fill(id))
                             && !open_ground;
                         // **The side of shallow water is cut, not squeezed.**
                         // Water was left out of `side_crop`, so a side two
@@ -8060,6 +8070,196 @@ fn push_dressed(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// **Earth dug into wearing the pick's chip marks**, as it did before the
+    /// marks were kept to rock: the "before" of `bine_repro`'s cut faces.
+    pub(crate) static SOFT_CHIPS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `SOFT_CHIPS_AS_BEFORE` is set; never, outside the tests.
+fn soft_chips_as_before() -> bool {
+    #[cfg(test)]
+    let before = SOFT_CHIPS_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let before = false;
+    before
+}
+
+#[cfg(test)]
+thread_local! {
+    /// **The fish and meat of "Всё воксельное", for the "before" of
+    /// `rack_repro`** (`RACK_AS_VOXELS=1`): a fin, a body and a head of whole
+    /// texels, and three strips a texel thick -- the rack the owner asked to
+    /// have undone, kept in the tests so the two can be photographed from one
+    /// binary.
+    pub(crate) static RACK_GOODS_AS_VOXELS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The voxel fish and meat `RACK_GOODS_AS_VOXELS` draws, as they were.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn hang_goods_as_voxels(
+    at: [f32; 3],
+    item: BlockId,
+    x0: f32,
+    ridge: f32,
+    quarters: u32,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::types as t;
+    let top = ridge + 2.0;
+    let meat = matches!(t::block_kind(item), t::BLOCK_RAW_MEAT | t::BLOCK_DRIED_MEAT | t::BLOCK_SALTED_MEAT | t::BLOCK_DRIED_SALTED_MEAT);
+    if meat {
+        let material = (t::block_kind(item) == t::BLOCK_RAW_MEAT).then_some((t::BLOCK_RAW_MEAT, true));
+        let dress = Dress::of(item, material, textures);
+        for (dx, low) in [(1.0, 19.0), (4.0, 20.0), (7.0, 18.0)] {
+            let (from, to, front, back) = (x0 + dx, x0 + dx + 2.0, low, low + 1.0);
+            push_dressed(at, [from, front, 6.0], [to, top, 7.0], quarters, dress, light, vertices, indices);
+            push_dressed(at, [from, back, 9.0], [to, top, 10.0], quarters, dress, light, vertices, indices);
+            push_dressed(at, [from, top, 6.0], [to, top + 1.0, 10.0], quarters, dress, light, vertices, indices);
+        }
+        return;
+    }
+    let cord = Dress::of(t::BLOCK_CORD, None, textures);
+    let dress = Dress::of(item, None, textures);
+    for (dx, cord_length) in [(1.0, 2.0), (4.0, 4.0), (7.0, 3.0)] {
+        let x = x0 + dx;
+        let tail = ridge - cord_length;
+        push_dressed(at, [x + 1.0, tail, 8.0], [x + 2.0, ridge - 1.0, 9.0], quarters, cord, light, vertices, indices);
+        push_dressed(at, [x + 1.0, ridge - 1.0, 6.0], [x + 2.0, top + 1.0, 10.0], quarters, cord, light, vertices, indices);
+        push_dressed(at, [x, tail - 2.0, 8.0], [x + 3.0, tail, 9.0], quarters, dress, light, vertices, indices);
+        push_dressed(at, [x, tail - 7.0, 7.0], [x + 3.0, tail - 2.0, 9.0], quarters, dress, light, vertices, indices);
+        push_dressed(at, [x + 1.0, tail - 9.0, 7.0], [x + 2.0, tail - 7.0, 9.0], quarters, dress, light, vertices, indices);
+    }
+}
+
+/// Whether `hang_goods` hangs this good as it was drawn before the texel
+/// grid -- a fish's silhouette or strips of meat -- rather than as boxes on
+/// the grid: everything but the hide, the leather, the sods, the hay and the
+/// fronds, which is the meat's arm of its match and the fish's fallback.
+/// For `logic::voxel_grid`, which leaves these out on the owner's word.
+#[cfg(test)]
+pub(crate) fn hangs_as_written(item: BlockId) -> bool {
+    use primitive_shared::types as t;
+    !matches!(
+        t::block_kind(item),
+        t::BLOCK_HIDE | t::BLOCK_LEATHER | t::BLOCK_PEAT | t::BLOCK_DRIED_PEAT | t::BLOCK_HAY | t::BLOCK_KELP_FROND | t::BLOCK_DRIED_KELP
+    )
+}
+
+/// One box of a hung fish's cord or a strip of meat, **off the grid and with
+/// its swatch squeezed**, exactly as the rack drew it before "Всё воксельное"
+/// (`push_box_as_written`): a face's own range is pressed into the swatch,
+/// so a strip a sixteenth and a half wide wears the whole hole-free piece of
+/// the dried meat's picture rather than a texel and a half of it.
+///
+/// **Why not `push_dressed`**: that one puts every box on the grid and cuts
+/// the swatch a texel to a sixteenth, which is right for a hide over a ridge
+/// and turned these strips into three planks a texel thick -- the change the
+/// owner asked to have undone ("не знаю кто и зачем переписал модель рыбы и
+/// мяса на сушилке, верни то что было").
+#[allow(clippy::too_many_arguments)]
+fn push_dressed_as_written(
+    at: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    quarters: u32,
+    dress: Dress,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let (layer, cropped, swatch) = match dress {
+        Dress::Material(layer, cropped) => (layer, cropped, None),
+        Dress::Swatch(layer, swatch) => (layer, true, Some(swatch)),
+    };
+    let first = vertices.len();
+    push_box_as_written(at, from, to, quarters, None, [layer; 6], cropped, sky, block_light, 0, 0, vertices, indices);
+    let Some([u0, v0, u1, v1]) = swatch else {
+        return;
+    };
+    for quad in vertices[first..].chunks_exact_mut(4) {
+        let uvs = [0, 1, 2, 3].map(|k| quad[k].uv());
+        let low = [0, 1].map(|a| uvs.iter().map(|uv| uv[a]).fold(f32::MAX, f32::min));
+        let high = [0, 1].map(|a| uvs.iter().map(|uv| uv[a]).fold(f32::MIN, f32::max));
+        for (vertex, uv) in quad.iter_mut().zip(uvs) {
+            let along = |a: usize| if high[a] > low[a] { (uv[a] - low[a]) / (high[a] - low[a]) } else { 0.5 };
+            *vertex = vertex.with_fine_uv([u0 + (u1 - u0) * along(0), v0 + (v1 - v0) * along(1)]);
+        }
+    }
+}
+
+/// A picture's silhouette hung by its tail (`relief::Hung`): stood on end
+/// in the plane of the ridge, turned so its long axis hangs plumb, and
+/// mirrored through that plane into a solid -- a pebble's relief has no
+/// underside, since it lies on one.
+///
+/// `hang` is where the tail is, in the model's sixteenths; `scale` is
+/// sixteenths a texel.
+///
+/// **The face index is read off the winding of what is emitted**, not
+/// turned by a table: a silhouette hung plumb is turned by whatever angle
+/// its picture was drawn at, which no quarter-turn table holds, and the
+/// shader makes the light's direction out of that index. Snapped to the
+/// nearest of six, which is all a light word says (`item_model::nearest_face`).
+#[allow(clippy::too_many_arguments)]
+fn push_hung_silhouette(
+    at: [f32; 3],
+    hung: &crate::engine::relief::Hung,
+    layer: u32,
+    hang: [f32; 3],
+    scale: f32,
+    quarters: u32,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let [dx, dy] = hung.down;
+    // In the picture x runs right and y down; `down` goes to -Y, and the
+    // axis across it to X by (dy, -dx), which is the choice that keeps the
+    // picture's winding: the map from (x, height, y) to (X, Y, Z) has
+    // determinant dx^2 + dy^2 = 1 for the front half and -1 for the mirror.
+    let place = |[x, h, y]: [f32; 3], side: f32| -> [f32; 3] {
+        let (px, py) = (x - hung.tail[0], y - hung.tail[1]);
+        let model = [
+            hang[0] + scale * (px * dy - py * dx),
+            hang[1] - scale * (px * dx + py * dy),
+            hang[2] + side * scale * h,
+        ];
+        let (cx, cz) = (model[0] / 16.0 - 0.5, model[2] / 16.0 - 0.5);
+        let (rx, rz) = match quarters % 4 {
+            1 => (cz, -cx),
+            2 => (-cx, -cz),
+            3 => (-cz, cx),
+            _ => (cx, cz),
+        };
+        [at[0] + rx + 0.5, at[1] + model[1] / 16.0, at[2] + rz + 0.5]
+    };
+    for side in [1.0f32, -1.0] {
+        for facet in &hung.relief.drawn {
+            let mut corners = [0, 1, 2, 3].map(|k| (place(facet.corners[k], side), facet.uv[k]));
+            if side < 0.0 {
+                // A mirror turns every quad inside out; run it the other way.
+                corners.reverse();
+            }
+            let p = |k: usize| glam::Vec3::from_array(corners[k].0);
+            let face = crate::engine::item_model::nearest_face((p(1) - p(0)).cross(p(2) - p(1)));
+            let packed = pack_light(sky, block_light, 3, face);
+            let base = vertices.len() as u32;
+            for (corner, uv) in corners {
+                vertices.push(Vertex::new(corner, [0.0, 0.0], layer, packed).with_fine_uv(uv));
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+}
+
 /// What hangs under one column of a whole rack's ridge, in the rack model's
 /// sixteenths before `quarters` turns it: the goods of row `goods` of
 /// `rack::HANGING`, along `x0 .. x0 + 10`, under a ridge whose underside is
@@ -8073,19 +8273,21 @@ fn push_dressed(
 ///
 /// * **a hide or leather** is thrown over the ridge, one side longer than
 ///   the other -- still the stretched hide the lone frame shows;
-/// * **meat** is strips draped over the ridge, three to a column, of three
-///   lengths, since a haunch is cut into strips to be dried;
+/// * **meat** is thin strips draped over the ridge, four to a column, of
+///   four lengths, since a haunch is cut into strips to be dried;
 /// * **fish** hang by the tail from a cord looped round the ridge, three to a
-///   column, and **fronds** two, each built of boxes;
+///   column, each its own silhouette (`relief::Hung`), and **fronds** two,
+///   built of boxes;
 /// * **peat** is two sods hung on cords.
 ///
-/// **All of it on the texel grid** (`logic::voxel_grid`). The fish and the
-/// fronds were their own silhouettes, cut out of their pictures and hung
-/// plumb at half a sixteenth a texel: a picture drawn corner to corner turned
-/// half a right angle, every texel of it a quarter of a pixel. A fish of
-/// boxes -- a fin, a body, a head -- wearing the picture's own colours reads
-/// as a fish from across the camp and is made of the voxels everything else
-/// is.
+/// **The fish and the meat are off the texel grid, on purpose and by the
+/// owner's word.** "Всё воксельное" put every good here on the grid
+/// (`logic::voxel_grid`): the fish became a fin, a body and a head of whole
+/// texels, the meat three strips a texel thick. Neither read as what it was,
+/// and the owner asked for the old ones back ("верни то что было"). They are
+/// drawn as they were, by `push_dressed_as_written` and
+/// `push_hung_silhouette`, and the grid test leaves these two rows out and
+/// says why. The hide, the leather, the sods and the fronds stay on the grid.
 ///
 /// Raw on one column and cured on the other still reads from across the
 /// camp (`rack::columns_showing`): strips of red beside strips of brown.
@@ -8105,9 +8307,15 @@ fn hang_goods(
     let Some(Some(item)) = primitive_shared::rack::HANGING.get(goods as usize).copied() else {
         return;
     };
+    #[cfg(test)]
+    if hangs_as_written(item) && RACK_GOODS_AS_VOXELS.with(std::cell::Cell::get) {
+        hang_goods_as_voxels(at, item, x0, ridge, quarters, textures, light, vertices, indices);
+        return;
+    }
     // The ridge is a pole two sixteenths square across z 7..9
     // (`misc/drying_rack_2x2.bbmodel`), its underside at `ridge`.
     const RIDGE_THICK: f32 = 2.0;
+    const RIDGE_Z: (f32, f32) = (7.0, 9.0);
     let top = ridge + RIDGE_THICK;
     // Thrown over the ridge: a sheet down each side, a texel off the ridge's
     // faces, and a fold over its top that runs out over both sheets. The
@@ -8142,11 +8350,42 @@ fn hang_goods(
             // is cut open to -- and the cured kinds only their icons.
             let material = (t::block_kind(item) == t::BLOCK_RAW_MEAT).then_some((t::BLOCK_RAW_MEAT, true));
             let dress = Dress::of(item, material, textures);
-            // Three lengths, so the strips read as cut by hand and not as a
-            // comb, two texels wide with a texel of air between.
-            const STRIPS: [(f32, f32); 3] = [(1.0, 19.0), (4.0, 20.0), (7.0, 18.0)];
+            // **Four thin strips, as the rack hung them before "Всё
+            // воксельное"**, and as the owner asked to have them back: half
+            // a sixteenth thick and a sixteenth and a half wide, off the grid
+            // (`push_dressed_as_written`). Rounded onto the grid they were
+            // three planks a texel thick, which read as boards on a pole.
+            //
+            // Four lengths, so the strips read as cut by hand and not as a
+            // comb; the back halves a little shorter, as a strip thrown over
+            // a pole falls.
+            const STRIPS: [(f32, f32); 4] = [(0.8, 18.6), (3.2, 20.2), (5.6, 17.9), (8.0, 19.4)];
+            const THICK: f32 = 0.5;
+            // A tenth of a sixteenth clear of the ridge's faces, which are
+            // at z 7 and 9 since the frame went on the grid (it was a pole a
+            // sixteenth and a half thick, 7.25..8.75, when these were drawn):
+            // so the clearance is the one they had, from the pole as it is.
+            let (near, far) = (RIDGE_Z.0 - 0.1 - THICK, RIDGE_Z.1 + 0.1 + THICK);
             for (dx, low) in STRIPS {
-                drape(x0 + dx, x0 + dx + 2.0, low, low + 1.0, dress, vertices, indices);
+                let (from, to) = (x0 + dx, x0 + dx + 1.6);
+                let back = low + 1.6;
+                // A sheet down each side and a fold over the top, the fold
+                // bigger than the sheets every way by more than the depth
+                // buffer needs to keep two faces apart
+                // (`model_overlap::CLEARANCE`): a hair less and the fold and
+                // the sheet under it boil where they meet.
+                push_dressed_as_written(at, [from, low, near], [to, top + 0.3, near + THICK], quarters, dress, light, vertices, indices);
+                push_dressed_as_written(at, [from, back, far - THICK], [to, top + 0.3, far], quarters, dress, light, vertices, indices);
+                push_dressed_as_written(
+                    at,
+                    [from - 0.2, top, near - 0.2],
+                    [to + 0.2, top + THICK, far + 0.2],
+                    quarters,
+                    dress,
+                    light,
+                    vertices,
+                    indices,
+                );
             }
         }
         // **Hay hangs as the sods do**: two hanks, each on its cord.
@@ -8171,22 +8410,47 @@ fn hang_goods(
                 push_dressed(at, [x - 1.0, tail - length, 8.0], [x + 2.0, tail, 9.0], quarters, dress, light, vertices, indices);
             }
         }
-        // Fish, and whatever a later row adds: hung by the tail, three to a
-        // column at three heights. A fin, a body and a head, each a texel
-        // narrower than the one above it is wide, so no two of them share a
-        // side.
+        // Fish, and whatever a later row adds: **the thing's own silhouette,
+        // hung by its tail** (`push_hung_silhouette`), as the rack drew it
+        // before "Всё воксельное" and as the owner asked to have it back.
+        // For three weeks a fish here was a fin, a body and a head of whole
+        // texels: three bricks stacked on a cord, which nobody took for a
+        // fish.
+        //
+        // Three to a column, the middle one lower and hung a little behind
+        // the other two: a fish is up to three and a half sixteenths across
+        // once its slant is taken out, wider than the three and a third
+        // between cords, and two fish overlapping in one plane are two faces
+        // the depth buffer cannot tell apart (`model_overlap`).
         _ => {
-            let dress = Dress::of(item, None, textures);
-            for (dx, cord_length) in [(1.0, 2.0), (4.0, 4.0), (7.0, 3.0)] {
+            let Some(hung) = textures.hung(item) else {
+                return;
+            };
+            let layer = hung_picture(item, textures);
+            let cord = Dress::of(t::BLOCK_CORD, None, textures);
+            // Half a sixteenth a texel: a fish drawn corner to corner of its
+            // picture hangs a little over half a block long.
+            const SCALE: f32 = 0.5;
+            for (dx, cord_length, z) in [(1.7, 0.9, 8.0), (5.0, 2.0, 8.4), (8.3, 1.3, 8.0)] {
                 let x = x0 + dx;
                 let tail = ridge - cord_length;
-                tie(x + 1.0, tail, vertices, indices);
-                // The tail fin, three wide and a texel thick.
-                push_dressed(at, [x, tail - 2.0, 8.0], [x + 3.0, tail, 9.0], quarters, dress, light, vertices, indices);
-                // The body, three wide and two thick.
-                push_dressed(at, [x, tail - 7.0, 7.0], [x + 3.0, tail - 2.0, 9.0], quarters, dress, light, vertices, indices);
-                // The head, a texel narrower all round below it.
-                push_dressed(at, [x + 1.0, tail - 9.0, 7.0], [x + 2.0, tail - 7.0, 9.0], quarters, dress, light, vertices, indices);
+                // The cord from the ridge down to the tail, down the middle
+                // of the fish so its faces are inside it rather than a hair
+                // off its own; and a loop of it round the ridge, a quarter of
+                // a sixteenth clear of the pole on every side.
+                let low = tail - 0.4;
+                push_dressed_as_written(at, [x - 0.2, low, z - 0.2], [x + 0.2, ridge, z + 0.2], quarters, cord, light, vertices, indices);
+                push_dressed_as_written(
+                    at,
+                    [x - 0.4, ridge - 0.25, RIDGE_Z.0 - 0.25],
+                    [x + 0.4, top + 0.25, RIDGE_Z.1 + 0.25],
+                    quarters,
+                    cord,
+                    light,
+                    vertices,
+                    indices,
+                );
+                push_hung_silhouette(at, hung, layer, [x, tail, z], SCALE, quarters, light, vertices, indices);
             }
         }
     }
@@ -10425,6 +10689,38 @@ fn push_box_moved(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
 ) {
+    // **On the texel grid, whatever the arithmetic asked for.** See
+    // `on_the_grid`: every box of every block's model goes through here, so
+    // this is the one place a barrel stave at 3.48 or a table's leg half a
+    // texel in from its corner becomes a box of whole sixteenths.
+    let (from, to) = on_the_grid(from, to);
+    push_box_as_written(at, from, to, quarters, swing, layers, cropped, sky, block_light, tint, open, vertices, indices);
+}
+
+/// `push_box_moved` without the grid: the box exactly where it was written.
+///
+/// **For the one model the owner asked to have back as it was** -- the fish
+/// and the strips of meat on a drying rack (`hang_goods`), which hung off the
+/// grid before "Всё воксельное" and read as fish and meat because they did:
+/// a strip half a sixteenth thick is a strip, and the same strip rounded to a
+/// whole texel is a plank. Everything else goes through `push_box_moved`, and
+/// `logic::voxel_grid` holds it there.
+#[allow(clippy::too_many_arguments)]
+fn push_box_as_written(
+    at: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    quarters: u32,
+    swing: Option<Swing>,
+    layers: [u32; 6],
+    cropped: bool,
+    sky: u8,
+    block_light: u8,
+    tint: u32,
+    open: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
     // About the centre of the cell, in the same direction `Facing`
     // counts: anticlockwise from north.
     let turn = |x: f32, z: f32| -> (f32, f32) {
@@ -10437,12 +10733,6 @@ fn push_box_moved(
         };
         (rx + 0.5, rz + 0.5)
     };
-
-    // **On the texel grid, whatever the arithmetic asked for.** See
-    // `on_the_grid`: every box of every block's model goes through here, so
-    // this is the one place a barrel stave at 3.48 or a table's leg half a
-    // texel in from its corner becomes a box of whole sixteenths.
-    let (from, to) = on_the_grid(from, to);
 
     // **Grown by a hair, and that hair is the whole of a bug report.**
     // Two boxes of a model that touch exactly share a plane -- a nest's

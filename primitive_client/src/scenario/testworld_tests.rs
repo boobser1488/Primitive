@@ -216,3 +216,28 @@ fn photographs_of_the_test_world() {
     picture(&mut s, (-8.5, 50.0), DVec3::new(-8.0, g + 14.0, 72.0), DVec3::new(-10.0, g - 2.0, 56.0), &format!("{prefix}07_menagerie"));
     picture(&mut s, (40.5, 50.0), DVec3::new(30.0, g + 16.0, 76.0), DVec3::new(46.0, g, 54.0), &format!("{prefix}08_stations_and_fishing"));
 }
+
+/// **A world made with no grass has none in it, for the player as for the
+/// server.** "густота травы убирает траву из рендера но не из мира": the
+/// density only told the client how many blades to draw, and a world made
+/// with none kept every tuft -- a thing to pull, to graze and to stop the
+/// ray on, standing in a lawn with its blades taken off. Played on the test
+/// world's pen, whose four tufts are where a herbivore grazes: made thick
+/// they are there, made with none they are not, and the client is told the
+/// same cells the server holds.
+#[test]
+fn a_world_made_with_no_grass_has_no_tufts_for_anybody() {
+    let pen_tufts = [(38, GROUND + 1, 24), (42, GROUND + 1, 24), (40, GROUND + 1, 22), (40, GROUND + 1, 26)];
+    for (density, grows) in [(primitive_shared::meadow::Density::Thick, true), (primitive_shared::meadow::Density::Off, false)] {
+        let mut s = Scenario::with(primitive_server::settings::ServerSettings { grass_density: density, ..scenario_settings() });
+        s.stand_at((40.5, f64::from(GROUND + 1), 30.5));
+        let arrived = s.until(10.0, |s| pen_tufts.iter().all(|&c| s.block(c).is_some()));
+        assert!(arrived, "the pen never arrived");
+        for cell in pen_tufts {
+            let client = s.block(cell).map(|b| t::block_kind(b) == t::BLOCK_TALL_GRASS);
+            let server = s.server().block_at(cell.0, cell.1, cell.2).map(|b| t::block_kind(b) == t::BLOCK_TALL_GRASS);
+            assert_eq!(client, Some(grows), "{density:?}: the tuft at {cell:?} is {:?} to the client", s.block(cell).map(t::block_name));
+            assert_eq!(server, client, "{density:?}: the server and the client disagree about the tuft at {cell:?}");
+        }
+    }
+}

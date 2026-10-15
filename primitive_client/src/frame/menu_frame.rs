@@ -78,9 +78,22 @@ pub fn backdrop(
     // would ever see, in the frame the real one
     // started streaming.
     if settings.menu_background && !in_a_session {
-        if menu_scene.is_some()
-            && *menu_scene_asked_for != settings.menu_background_place()
-        {
+        // ...and rebuilt when the render distance or a detail line under it
+        // moves: the patch is built to them (`menu_scene::Reach`), and a
+        // RENDER DISTANCE row that changed nothing behind the menu was the
+        // complaint that made it so.
+        // **The same place, when only the reach moved**: the roll it was
+        // found with is kept, so stepping the row from six to twenty-four
+        // widens the view the player was looking at instead of carrying them
+        // off to another country at every step.
+        let mut roll = None;
+        if menu_scene.as_ref().is_some_and(|scene| {
+            *menu_scene_asked_for != settings.menu_background_place()
+                || scene.reach() != menu_scene::Reach::of(settings)
+        }) {
+            if *menu_scene_asked_for == settings.menu_background_place() {
+                roll = menu_scene.as_ref().map(menu_scene::MenuScene::roll);
+            }
             *menu_scene = None;
             graphics.clear_chunk_meshes();
         }
@@ -96,8 +109,9 @@ pub fn backdrop(
                 *sky = Sky::new(menu_scene::TIME_OF_DAY, 900.0);
                 let fresh = menu_scene::MenuScene::spawn(
                     *menu_scene_asked_for,
-                    menu_scene_roll(),
+                    roll.unwrap_or_else(menu_scene_roll),
                     graphics.textures.face_layers(),
+                    menu_scene::Reach::of(settings),
                 );
                 // Printed because a backdrop that
                 // came out wrong is otherwise a

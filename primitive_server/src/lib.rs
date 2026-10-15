@@ -1921,7 +1921,7 @@ fn build_context_keyed(
     // The planet's cut and the spawn, read from beside the save or found
     // once and kept there: see `world::laid_planet`. Not for a test
     // context, whose default `world_dir` is a folder in the source tree.
-    let world = Arc::new(World::opened(
+    let mut world = World::opened(
         settings.world_seed,
         settings.world_preset,
         settings.world_zone,
@@ -1930,7 +1930,12 @@ fn build_context_keyed(
         settings.world_landing,
         settings.max_cached_chunks,
         world_dir.as_deref().filter(|_| keep_key),
-    ));
+    );
+    // **The world's grass grows as thick as the world was made with**, in
+    // the blocks and not only in the blades a client draws: see
+    // `WorldGen::grow_meadow`. Before the first chunk is generated.
+    world.grow_meadow(settings.grass_density);
+    let world = Arc::new(world);
     // **No drought in the test world**, held at nought the way `/drought 0`
     // holds it: a field plot that yellowed and a farm that died in the
     // fifth summer of somebody's test world would be the seed's weather

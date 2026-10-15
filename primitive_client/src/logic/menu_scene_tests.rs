@@ -34,12 +34,13 @@ fn what_the_backdrop_costs() {
         let picked = picking.elapsed();
 
         let building = std::time::Instant::now();
-        let mut scene = MenuScene::spawn(
-            Some(place),
-            7,
-            crate::engine::texture::FaceLayers::empty_for_test(),
-        );
-        let wanted = ((PATCH_RADIUS * 2 + 1) * (PATCH_RADIUS * 2 + 1)) as usize;
+        // At the stock settings' reach, or `MENU_SCENE_RADIUS` chunks.
+        let mut reach = Reach::of(&crate::settings::ClientSettings::default());
+        if let Some(radius) = std::env::var("MENU_SCENE_RADIUS").ok().and_then(|r| r.parse().ok()) {
+            reach.radius = radius;
+        }
+        let mut scene = MenuScene::spawn(Some(place), 7, crate::engine::texture::FaceLayers::empty_for_test(), reach);
+        let wanted = reach.chunks();
         let (mut chunks, mut vertices, mut indices, mut first) = (0, 0, 0, None);
         while chunks < wanted {
             match scene.poll() {
@@ -223,6 +224,8 @@ fn the_view_drifts_and_always_comes_back() {
         built: channel().1,
         age: 0.0,
         finished: true,
+        reach: Reach::of(&crate::settings::ClientSettings::default()),
+        roll: 0,
     };
     let mut lowest = f32::MAX;
     let mut highest = f32::MIN;
@@ -258,6 +261,8 @@ fn a_long_stall_does_not_jump_the_view() {
         built: channel().1,
         age: 0.0,
         finished: true,
+        reach: Reach::of(&crate::settings::ClientSettings::default()),
+        roll: 0,
     };
     scene.tick(30.0);
     assert!(scene.age <= 0.25, "a stalled frame moved the view {} seconds", scene.age);
@@ -265,9 +270,8 @@ fn a_long_stall_does_not_jump_the_view() {
 
 #[test]
 fn the_patch_is_built_from_the_middle_outwards() {
-    let order = patch(ChunkPos::new(10, -4));
+    let order = patch(ChunkPos::new(10, -4), 6);
     assert_eq!(order.first().copied(), Some(ChunkPos::new(10, -4)));
-    assert_eq!(order.len(), ((PATCH_RADIUS * 2 + 1) * (PATCH_RADIUS * 2 + 1)) as usize);
     let distance = |pos: &ChunkPos| {
         let (dx, dz) = (pos.x - 10, pos.z + 4);
         dx * dx + dz * dz
@@ -287,4 +291,32 @@ fn a_place_survives_the_round_trip_through_a_settings_file() {
     }
     assert_eq!(Place::parse("random"), None);
     assert_eq!(Place::parse("stone"), None, "an old wallpaper block is not a place");
+}
+
+/// **The backdrop is the disc the render distance streams, at every
+/// distance the row offers.** "рендеры на заднем фоне не принимают параметр
+/// прорисовки дальше 2-3 примерно": the patch behind the menu was a constant
+/// two chunks (`PATCH_RADIUS`), so a player on twenty-four looked at a fog
+/// bank forty blocks off and the RENDER DISTANCE row moved nothing behind
+/// the menu. Held to the streamed world's own disc (`ChunkManager::update`),
+/// chunk for chunk, and to the settings it is read from -- and its fog to
+/// the same reach the world's is clamped to.
+#[test]
+fn the_backdrop_reaches_exactly_as_far_as_the_world_would_stream() {
+    let centre = ChunkPos::new(-31, 12);
+    for radius in [1, 2, 3, 6, 12, 24] {
+        let settings = crate::settings::ClientSettings { render_distance_chunks: radius, ..Default::default() };
+        let reach = Reach::of(&settings);
+        assert_eq!(reach.radius, radius, "the backdrop is not built to the render distance");
+        let mut streamed = ChunkManager::new(radius);
+        let (wanted, _) = streamed.update(centre, std::time::Instant::now());
+        let mut wanted: Vec<ChunkPos> = wanted;
+        let mut drawn = patch(centre, reach.radius);
+        assert_eq!(drawn.len(), reach.chunks());
+        let key = |p: &ChunkPos| (p.x, p.z);
+        wanted.sort_by_key(key);
+        drawn.sort_by_key(key);
+        assert_eq!(drawn, wanted, "at {radius} chunks the backdrop is not the disc the world streams");
+        assert_eq!(reach.view_radius_blocks(), ChunkManager::reach_blocks(radius), "the backdrop's fog closes elsewhere than the world's");
+    }
 }

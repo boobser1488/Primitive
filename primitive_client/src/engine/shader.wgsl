@@ -3124,13 +3124,21 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32,
             }
         }
     }
+    light = clamp(light * ao_factor * variation, vec3<f32>(0.0), vec3<f32>(1.4));
     // ...and the marks of the pick on a face somebody is digging into. Off
     // the fine coordinate, which on a cut face is the place in the stone's
     // own picture: the marks sit on its texels. See `chip_shade`.
+    //
+    // **After the clamp, not inside it.** They were one more factor of
+    // `variation`, and a factor under a clamp is a factor the clamp eats: in
+    // a light bright enough to reach 1.4 a groove came out as bright as the
+    // stone round it, and a little dimmer it came back -- so under a torch,
+    // whose light breathes, the marks came and went with every flicker
+    // ("трещины на блоке мерцают и зависят от света"). A mark cut into a
+    // face is the same depth whatever is shining on it.
     if ((in.mottled & CHIPPED_BIT) != 0u) {
-        variation = variation * chip_shade(in.uv);
+        light = light * chip_shade(in.uv);
     }
-    light = clamp(light * ao_factor * variation, vec3<f32>(0.0), vec3<f32>(1.4));
     // Everything above -- the beam, the fill, the floor, the occlusion and
     // the block-to-block shade -- thrown away in one line, so the driver
     // can drop the lot as dead. See `SKIP_LIGHT`.

@@ -179,7 +179,24 @@ fn report(found: Vec<String>) {
 #[test]
 fn every_face_of_every_model_is_on_the_texel_grid_and_one_texel_to_a_sixteenth() {
     let mut found = Vec::new();
+    // **The fish and the meat on a rack are left out, and that is the
+    // owner's call, not a tolerance.** They were put on the grid with
+    // everything else -- a fish as three bricks of whole texels, the meat as
+    // three planks -- and the owner asked for them back as they were: a
+    // fish's own outline hung plumb at half a sixteenth a texel, and strips
+    // half a sixteenth thick (`mesh::hang_goods`). Both are off the grid by
+    // what they are. The rack's frame is still held to it, bare and with
+    // every other good on it.
+    let off_the_grid_by_choice: Vec<String> = primitive_shared::rack::HANGING
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.is_some_and(crate::engine::mesh::hangs_as_written))
+        .map(|(row, _)| format!("a whole rack hung with row {row}"))
+        .collect();
     for (name, vertices) in super::model_overlap::every_terrain_model() {
+        if off_the_grid_by_choice.contains(&name) {
+            continue;
+        }
         // An animal and a raft go anywhere, so their grid is their own; a
         // block's model stands in a cell, and its grid is the cell's.
         let animal = primitive_shared::animals::Species::ALL.iter().any(|s| name.starts_with(&format!("{} ", s.name())));
