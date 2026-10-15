@@ -147,3 +147,65 @@ fn a_sand_viper_lies_buried_by_day_and_comes_up_by_night() {
     let EntityKind::Animal { attitude, .. } = animals.find(id).expect("viper").state().kind else { unreachable!() };
     assert_ne!(attitude, Attitude::Hiding, "a sand viper stayed under the sand at midnight");
 }
+
+/// **The coils close only on what the python can touch.** A person a floor
+/// above it, or the other side of a wall a stride away, is within its reach
+/// on the flat and is never seized; the same person in the open beside it is.
+#[test]
+fn a_python_never_seizes_a_person_behind_a_wall_or_on_the_floor_above_it() {
+    // A wall of stone between them, two high, at x = 1.
+    let walled = meadow(24);
+    for y in 21..23 {
+        for z in -2..=2 {
+            walled.put(1, y, z, BLOCK_STONE);
+        }
+    }
+    let mut animals = Animals::seeded(5);
+    let id = animals.spawn(Species::Python, (0.5, 21.0, 0.5)).expect("python");
+    for _ in 0..80 {
+        animals.step(&walled, &[(1, (2.1, 21.0, 0.5))], 0.05, NOON);
+    }
+    assert!(animals.find(id).expect("python").grip.is_none(), "a python seized a person through a wall");
+
+    // A floor of stone over it, and the person standing on it.
+    let floored = meadow(24);
+    for z in -3..=3 {
+        for x in -3..=3 {
+            floored.put(x, 23, z, BLOCK_STONE);
+        }
+    }
+    let mut animals = Animals::seeded(5);
+    let id = animals.spawn(Species::Python, (0.5, 21.0, 0.5)).expect("python");
+    for _ in 0..80 {
+        animals.step(&floored, &[(1, (1.3, 24.0, 0.5))], 0.05, NOON);
+    }
+    assert!(animals.find(id).expect("python").grip.is_none(), "a python seized a person on the floor above it");
+
+    // ...and in the open, beside it, it does.
+    let (animals, id, _) = meet(Species::Python, 1.0, NOON, 3.0);
+    assert!(animals.find(id).expect("python").grip.is_some(), "a python in the open seized nobody");
+}
+
+/// **Pulling away gets a person out, slowly.** Every pull past the hold that
+/// the server puts back counts, at most four a second: a person who only
+/// pulls is free within about four seconds and not in one.
+#[test]
+fn a_person_who_keeps_pulling_against_a_python_gets_free_in_a_few_seconds() {
+    let world = meadow(24);
+    let mut animals = Animals::seeded(5);
+    let id = animals.spawn(Species::Python, (0.5, 21.0, 0.5)).expect("python");
+    let player = (1, (1.5, 21.0, 0.5));
+    for _ in 0..40 {
+        animals.step(&world, &[player], 0.05, NOON);
+    }
+    assert!(animals.find(id).expect("python").grip.is_some(), "the python took hold of nobody");
+    let mut seconds = 0.0;
+    while animals.find(id).expect("python").grip.is_some() && seconds < 20.0 {
+        animals.step(&world, &[player], 0.05, NOON);
+        // Pulled back every tick: as hard as anybody can pull.
+        animals.struggle(1);
+        seconds += 0.05;
+    }
+    assert!(animals.find(id).expect("python").grip.is_none(), "twenty seconds of pulling did not get anybody out");
+    assert!((2.5..=6.0).contains(&seconds), "pulling got a person out in {seconds:.2} s");
+}

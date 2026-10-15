@@ -18344,8 +18344,8 @@ fn kicked(ctx: &Arc<Context>, victim: &Arc<players::PlayerHandle>, from: (f32, f
 
 /// **Who a python has hold of is held.** Each tick the pythons say who and
 /// where (`Animals::take_holds`), and anybody further than `GRIP_HOLD` from
-/// where they were seized is put back: they can turn and swing, which is how
-/// they get free, and they cannot walk off.
+/// where they were seized is put back: they can turn and swing, which is the
+/// quick way free, and every pull against it counts toward the slow one.
 fn hold_the_held(ctx: &Arc<Context>, holds: Vec<(PlayerId, (f64, f64, f64))>) {
     for (who, at) in holds {
         let Some(handle) = ctx.registry.get(who) else {
@@ -18366,6 +18366,8 @@ fn hold_the_held(ctx: &Arc<Context>, holds: Vec<(PlayerId, (f64, f64, f64))>) {
             continue;
         }
         if far {
+            // ...and the pull counts toward getting free (`snakes::STRUGGLE`).
+            ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).struggle(who);
             teleport(&handle, at.0, at.1, at.2, "held by a python");
         }
     }

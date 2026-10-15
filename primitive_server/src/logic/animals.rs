@@ -3339,6 +3339,16 @@ impl Animals {
         std::mem::take(&mut self.holds)
     }
 
+    /// `who` pulled against a python's hold and was put back: it counts
+    /// toward the python letting go (`snakes::STRUGGLE`).
+    pub fn struggle(&mut self, who: PlayerId) {
+        for animal in &mut self.animals {
+            if animal.grip.is_some_and(|grip| grip.who == who) {
+                snakes::struggled(animal);
+            }
+        }
+    }
+
     /// Every python holding `who` lets go of them: they died in its coils,
     /// or were put somewhere else (`hold_the_held`). Without this a python
     /// held the dead, and the respawned player was pulled back into it.

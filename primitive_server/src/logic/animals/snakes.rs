@@ -92,6 +92,30 @@ pub(super) const GRIP_BREAK: f32 = 12.0;
 /// pulls them back, in blocks: a struggle, not a walk.
 pub(crate) const GRIP_HOLD: f32 = 0.6;
 
+/// **A struggle counts too.** Each time the held person pulls past
+/// `GRIP_HOLD` and is put back, at most once every `STRUGGLE_EVERY`, this much
+/// goes toward `GRIP_BREAK`: four seconds of pulling away gets anybody out.
+///
+/// The player could not run and was "teleported back", over and over, with
+/// nothing to say that pulling was doing anything -- the only way out was to
+/// turn round and hit a snake they often could not see in their own coils.
+/// Hitting is still the quick way (a knife is a second); pulling is the way
+/// that needs nothing in the hand, and it costs the squeezes it takes.
+///
+/// Rejected: **no hold at all**, the python a biter like the others. The hold
+/// is what makes the python a different decision from the adder -- look where
+/// you step in the jungle -- and a hold that a walk ignores is no hold.
+pub(super) const STRUGGLE: f32 = 0.75;
+pub(super) const STRUGGLE_EVERY: f32 = 0.25;
+
+/// **The coils only close on what the python can touch**: a body within this
+/// height of it and with nothing solid between them (`within_coils`). It felt
+/// people by hearing through rock and measured its reach on the flat, so a
+/// python under a floor, or behind a wall, or on the ledge below, seized a
+/// player who never saw it -- and the pull then held them to a snake they
+/// could not reach to hit.
+const COILS_REACH_UP: f32 = 1.2;
+
 /// How long a python that has let go waits before it takes hold again, in
 /// seconds: long enough to get clear of it.
 const GRIP_REST: f32 = 30.0;
@@ -119,6 +143,8 @@ pub(super) struct Grip {
     pub at: (f64, f64, f64),
     pub squeeze_in: f32,
     pub taken: f32,
+    /// Seconds since a struggle last counted (`STRUGGLE_EVERY`).
+    pub pulled_ago: f32,
 }
 
 /// **A snake's whole thought.** `true` for every snake: nothing in the shared
@@ -251,7 +277,7 @@ pub(super) fn think_first(
     if let Some((f, d)) = felt {
         if d <= reach {
             if species == Species::Python {
-                if animal.grip_rest <= 0.0 {
+                if animal.grip_rest <= 0.0 && within_coils(world, animal, f) {
                     seize(animal, f);
                     return true;
                 }
@@ -341,7 +367,7 @@ fn strike(animal: &mut Animal, f: &Figure) {
 /// worked from then on by `hold`, a tick at a time.
 fn seize(animal: &mut Animal, f: &Figure) {
     let at = primitive_shared::geometry::wide(f.at);
-    animal.grip = Some(Grip { who: f.who, at, squeeze_in: SQUEEZE_EVERY, taken: 0.0 });
+    animal.grip = Some(Grip { who: f.who, at, squeeze_in: SQUEEZE_EVERY, taken: 0.0, pulled_ago: STRUGGLE_EVERY });
     animal.position = at;
     animal.velocity = (0.0, 0.0, 0.0);
     animal.target = Some(f.who);
@@ -349,6 +375,12 @@ fn seize(animal: &mut Animal, f: &Figure) {
     animal.attitude = Attitude::Gripping;
     animal.angry_for = animal.species.grudge_seconds();
     animal.next_thought = 0.25;
+}
+
+/// Whether a python could close its coils on `f`: near enough in height, and
+/// the middle of the body in the open from its head (`COILS_REACH_UP`).
+fn within_coils(world: &dyn BlockWorld, animal: &Animal, f: &Figure) -> bool {
+    (f.at.1 - animal.at().1).abs() <= COILS_REACH_UP && sees(world, animal, (f.at.0, f.at.1 + 0.9, f.at.2))
 }
 
 /// Who a python holds and the point it holds them to.
@@ -376,6 +408,7 @@ pub(super) fn hold(
     animal.velocity = (0.0, 0.0, 0.0);
     animal.attitude = Attitude::Gripping;
     grip.squeeze_in -= dt;
+    grip.pulled_ago += dt;
     let blow = if grip.squeeze_in <= 0.0 {
         grip.squeeze_in += SQUEEZE_EVERY;
         Some(Blow {
@@ -397,6 +430,22 @@ pub(super) fn hold(
 pub(super) fn struck(animal: &mut Animal, taken: f32) {
     if let Some(mut grip) = animal.grip {
         grip.taken += taken;
+        if grip.taken >= GRIP_BREAK {
+            release(animal);
+        } else {
+            animal.grip = Some(grip);
+        }
+    }
+}
+
+/// The one held pulled past the hold and was put back (`STRUGGLE`).
+pub(super) fn struggled(animal: &mut Animal) {
+    if let Some(mut grip) = animal.grip {
+        if grip.pulled_ago < STRUGGLE_EVERY {
+            return;
+        }
+        grip.pulled_ago = 0.0;
+        grip.taken += STRUGGLE;
         if grip.taken >= GRIP_BREAK {
             release(animal);
         } else {
