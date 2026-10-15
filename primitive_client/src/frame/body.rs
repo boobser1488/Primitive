@@ -387,6 +387,12 @@ pub fn step(
         // `Injuries::may_sprint` for why the one goes and
         // not the other.
         let sprinting = wants_sprint
+            // ...only forwards, and on the diagonals ahead
+            // (`physics::sprints_toward`): backing off or
+            // stepping aside is a walk, whatever is held. Here
+            // rather than in the physics so the run that is
+            // billed below is the run that happened.
+            && logic::physics::sprints_toward(wish_dir, ahead)
             && stamina.can_sprint()
             // ...and a load light enough to run under (`load::can_sprint`).
             && primitive_shared::load::can_sprint(carried)

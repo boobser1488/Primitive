@@ -286,3 +286,125 @@ fn an_arrow_in_a_deers_leg_lames_it_and_one_in_its_flank_bleeds_it() {
     let wounds = ctx.animals.lock().unwrap().wounds(second).expect("one flint arrow killed a deer outright");
     assert!(wounds.is_bleeding(), "an arrow in the flank did not bleed");
 }
+
+/// Throws what `thrower` holds along `aim` and flies it until it is down.
+fn throw_and_fly(ctx: &Arc<Context>, thrower: &Arc<players::PlayerHandle>, aim: [f32; 3]) {
+    throw(ctx, thrower, aim);
+    let handles = ctx.registry.handles();
+    for _ in 0..80 {
+        tick_arrows(ctx, &handles, 0.05);
+        if ctx.arrows.lock().unwrap().iter().all(|a| !a.is_flying()) {
+            break;
+        }
+    }
+}
+
+/// A thrower at the west end of the field with `count` of `block` in hand,
+/// and a person six blocks east, facing them.
+fn a_throw(block: BlockId, count: u32) -> (Arc<Context>, Arc<players::PlayerHandle>, Arc<players::PlayerHandle>) {
+    let ctx = a_field();
+    let (thrower, thrower_rx) = someone(&ctx, 1, 2.5, 8.5, 0.0);
+    std::mem::forget(thrower_rx);
+    let (target, target_rx) = someone(&ctx, 2, 8.5, 8.5, std::f32::consts::PI);
+    std::mem::forget(target_rx);
+    {
+        let mut state = thrower.state.lock().unwrap();
+        state.selected_slot = 0;
+        state.inventory.put_in_slot(0, Stack::new(block, count));
+    }
+    (ctx, thrower, target)
+}
+
+fn lying(ctx: &Arc<Context>, block: BlockId) -> Vec<(f64, f64, f64)> {
+    ctx.items.lock().unwrap().iter().filter(|item| item.block == block).map(|item| item.position).collect()
+}
+
+#[test]
+fn a_thrown_stone_hurts_the_person_it_hits_and_lies_at_their_feet() {
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let (ctx, thrower, target) = a_throw(BLOCK_PEBBLE, 3);
+    let full = health(&target);
+    // A little above the chest: a pebble drops over six blocks.
+    throw_and_fly(&ctx, &thrower, look_at(&thrower, &target, 1.4, 0.0));
+    assert!(health(&target) < full, "a pebble thrown at a person standing still missed");
+    assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 2, "the throw did not cost a pebble");
+    let down = lying(&ctx, BLOCK_PEBBLE);
+    assert_eq!(down.len(), 1, "the pebble is not on the ground: {down:?}");
+    let feet = target.state.lock().unwrap().position;
+    assert!(
+        (down[0].0 - feet.0).abs() < 1.0 && (down[0].2 - feet.2).abs() < 1.0,
+        "it lies at {:?}, the target at {feet:?}",
+        down[0]
+    );
+}
+
+#[test]
+fn a_thrown_knife_lands_as_worn_as_it_left_and_comes_off_the_wall_it_hit() {
+    use primitive_shared::types::BLOCK_FLINT_KNIFE;
+    let (ctx, thrower, target) = a_throw(BLOCK_FLINT_KNIFE, 1);
+    ctx.registry.remove(target.id);
+    {
+        let mut state = thrower.state.lock().unwrap();
+        let mut knife = Stack::new(BLOCK_FLINT_KNIFE, 1);
+        knife.damage = 7;
+        state.inventory.take_from(0, 1);
+        assert!(state.inventory.put_in_slot(0, knife).is_none());
+    }
+    // A wall at x = 7 across the throw.
+    for y in FLOOR + 1..FLOOR + 6 {
+        for z in 4..13 {
+            assert!(ctx.world.set_block(7, y, z, BLOCK_STONE));
+        }
+    }
+    throw_and_fly(&ctx, &thrower, [1.0, 0.05, 0.0]);
+    assert!(thrower.state.lock().unwrap().inventory.block_in(0).is_none(), "the knife is still in the hand");
+    let items = ctx.items.lock().unwrap();
+    let knife = items.iter().find(|item| item.block == BLOCK_FLINT_KNIFE).expect("the knife never came down");
+    assert_eq!(knife.damage, 7, "a thrown knife came back mended");
+    assert!(knife.position.0 < 7.0, "the knife lies at {:?}, inside the wall", knife.position);
+}
+
+#[test]
+fn a_log_is_not_thrown_and_a_second_throw_too_soon_is_refused() {
+    use primitive_shared::types::{BLOCK_LOG, BLOCK_PEBBLE};
+    let (ctx, thrower, _target) = a_throw(BLOCK_LOG, 1);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    assert!(ctx.arrows.lock().unwrap().is_empty(), "a log flew");
+    assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 1, "a refused throw took the log");
+
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 5);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "two throws in one instant both flew");
+    assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 4, "the refused throw cost a pebble");
+    // ...and nothing from a ringing head, whatever the clock says.
+    {
+        let mut state = thrower.state.lock().unwrap();
+        state.fight = Fighter::default();
+        state.fight.daze(Instant::now(), 2.0);
+    }
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "a dazed hand threw");
+}
+
+#[test]
+fn a_thrown_stick_hurts_a_deer() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::types::BLOCK_STICK;
+    let (ctx, thrower, target) = a_throw(BLOCK_STICK, 1);
+    ctx.registry.remove(target.id);
+    let deer = ctx.animals.lock().unwrap().spawn(Species::Deer, (6.5, FLOOR as f32 + 1.0, 8.5)).expect("a deer");
+    ctx.animals.lock().unwrap().turn_for_test(deer, -std::f32::consts::FRAC_PI_2);
+    let before = ctx.animals.lock().unwrap().health(deer).expect("the deer");
+    let centre = ctx.animals.lock().unwrap().pose(deer).expect("the deer").centre;
+    let eye = {
+        let s = thrower.state.lock().unwrap();
+        (s.position.0, s.position.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), s.position.2)
+    };
+    // Aimed a little high, for the drop over four blocks.
+    let aim = [(centre.0 - eye.0) as f32, (centre.1 + 0.3 - eye.1) as f32, (centre.2 - eye.2) as f32];
+    throw_and_fly(&ctx, &thrower, aim);
+    let after = ctx.animals.lock().unwrap().health(deer).expect("one stick killed a deer");
+    assert!(after < before, "a stick thrown into a deer's flank did nothing: {before} -> {after}");
+    assert_eq!(lying(&ctx, BLOCK_STICK).len(), 1, "the stick is not on the ground");
+}

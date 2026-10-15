@@ -687,7 +687,13 @@ pub type PlayerId = u64;
 /// box is the figure, out of its cell at the ends. A 70 client refuses such a
 /// body as an invented id, and one that took it would walk through the legs
 /// the server stands it on and be corrected for it.
-pub const PROTOCOL_VERSION: u32 = 71;
+///
+/// **72: a throw** -- `ClientMessage::Throw` appended, and an
+/// `EntityKind::Arrow` that is not an arrow: a thrown stone, stick or knife
+/// in the air (`throwing`). A 71 server reads the message as one it does not
+/// know and drops the connection, and a 71 client would draw a thrown stone
+/// as an arrow with a stone for a head.
+pub const PROTOCOL_VERSION: u32 = 72;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -2666,6 +2672,17 @@ pub enum ClientMessage {
     FreeLook {
         on: bool,
     },
+    /// "Throw one of what is in my hand, along `aim`." Appended on
+    /// seventy-two.
+    ///
+    /// **The aim is all the client says**: what is thrown is the server's
+    /// own copy of the selected slot, how fast it leaves is
+    /// `throwing::throwable` of that, and it leaves from the server's own
+    /// copy of the eye -- so a client cannot throw what it does not hold,
+    /// throw it harder than an arm, or throw it from somewhere it is not.
+    Throw {
+        aim: [f32; 3],
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3710,6 +3727,7 @@ impl ClientMessage {
             | ClientMessage::Guard { .. }
             | ClientMessage::Draw { .. }
             | ClientMessage::Loose { .. }
+            | ClientMessage::Throw { .. }
             // Slots in the pack, not places in the world.
             | ClientMessage::SealJug { .. }
             | ClientMessage::BreakSeal { .. }

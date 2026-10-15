@@ -20,6 +20,26 @@
 //! walk out and get back *most* of the time -- which is what makes a shot a
 //! cost and not a free throw.
 //!
+//! ## A thrown thing is flown here too
+//!
+//! A stone, a stick or a knife thrown by hand (`throwing`, `fight::throw`)
+//! is an `Arrow` whose `block` is not an arrow. It flies the same flight
+//! against the same bodies, and it ends differently: **it never sticks**.
+//! Into a block it comes back off the face (`throwing::comes_to_rest`) and
+//! is a dropped stack there; into a body it lands its blow and falls at the
+//! body's feet. Either way it is what it was, wear and all, and it is picked
+//! up the way anything dropped is -- which is the whole of "and it can be
+//! picked up again".
+//!
+//! Rejected: **a second collection beside this one, and a second entity
+//! kind** (`EntityKind::Thrown`). Everything a thrown thing needs is already
+//! here -- the fixed-step flight, the bodies it can meet, the shooter's own
+//! body left out for its first moments, the cap, the snapshot -- and on the
+//! client the shot this player made is paired with the server's copy of it
+//! by exactly the code that pairs an arrow (`Entities::set_own_arrows`). A
+//! second kind would be all of that twice, for a thing whose only
+//! difference is where it ends up.
+//!
 //! ## Why stuck arrows are not dropped items
 //!
 //! A dropped item is a spinning cube of its picture lying on the ground,
@@ -83,6 +103,10 @@ pub struct Arrow {
     /// Which arrow, paste and all.
     pub block: BlockId,
     pub shooter: PlayerId,
+    /// The wear on it, for a thrown tool: carried through the air and onto
+    /// the ground with it, so a thrown knife is not a mended one. Nought on
+    /// every arrow.
+    pub wear: u32,
     place: Where,
     /// Seconds since it stopped moving.
     still_for: f32,
@@ -140,6 +164,20 @@ pub enum Event {
     Landed { at: (f64, f64, f64), into: u8 },
     /// Something that was holding an arrow let it go, and it is lying here now.
     Fell { block: BlockId, at: (f64, f64, f64) },
+    /// A thrown thing (not an arrow) met a person, an animal or the world:
+    /// `struck` says which, and it is out of the air already. The tick loop
+    /// lands the blow and lays it down where it came to rest.
+    Thrown { block: BlockId, wear: u32, thrower: PlayerId, struck: Struck, at: (f64, f64, f64), velocity: (f32, f32, f32) },
+}
+
+/// What a thrown thing met.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Struck {
+    Player(PlayerId),
+    Animal(EntityId),
+    /// A block, with `into` as `ServerMessage::ArrowStruck` counts it (for
+    /// the sound): what it comes to rest against.
+    World { into: u8 },
 }
 
 /// `ServerMessage::ArrowStruck::into`.
@@ -199,7 +237,17 @@ impl Arrows {
                 self.arrows.swap_remove(oldest);
             }
         }
-        self.arrows.push(Arrow { id, block, shooter, place: Where::Flying(flight), still_for: 0.0 });
+        self.arrows.push(Arrow { id, block, shooter, wear: 0, place: Where::Flying(flight), still_for: 0.0 });
+        id
+    }
+
+    /// Puts a thrown thing in the air (`fight::throw`): `block` is what it is
+    /// and `wear` what it had on it. Answers its id.
+    pub fn throw(&mut self, thrower: PlayerId, block: BlockId, wear: u32, flight: Flight) -> EntityId {
+        let id = self.loose(thrower, block, flight);
+        if let Some(thrown) = self.arrows.iter_mut().find(|a| a.id == id) {
+            thrown.wear = wear;
+        }
         id
     }
 
@@ -247,6 +295,37 @@ impl Arrows {
                             }
                         },
                     );
+                    // **A thrown thing ends where it meets anything**: it never
+                    // sticks and never breaks (see the module note).
+                    if !arms::is_arrow(arrow.block) {
+                        let thrown = |struck, at| Event::Thrown {
+                            block: arrow.block,
+                            wear: arrow.wear,
+                            thrower: shooter,
+                            struck,
+                            at,
+                            velocity: flight.velocity,
+                        };
+                        match landed {
+                            None => self.arrows[index].place = Where::Flying(flight),
+                            Some(Landed::Lost) => gone.push(index),
+                            Some(Landed::Body { what: Target::Player(victim), at }) => {
+                                events.push(thrown(Struck::Player(victim), at));
+                                gone.push(index);
+                            }
+                            Some(Landed::Body { what: Target::Animal(animal), at }) => {
+                                events.push(thrown(Struck::Animal(animal), at));
+                                gone.push(index);
+                            }
+                            Some(Landed::Block { cell, at }) => {
+                                let block = world.block(cell.0, cell.1, cell.2).unwrap_or(primitive_shared::types::BLOCK_AIR);
+                                let rest = primitive_shared::throwing::comes_to_rest(at, flight.velocity);
+                                events.push(thrown(Struck::World { into: heard(into_what(block)) }, rest));
+                                gone.push(index);
+                            }
+                        }
+                        continue;
+                    }
                     match landed {
                         None => self.arrows[index].place = Where::Flying(flight),
                         Some(Landed::Lost) => gone.push(index),
@@ -413,7 +492,7 @@ impl Arrows {
     pub fn stick(&mut self, shooter: PlayerId, block: BlockId, at: (f64, f64, f64), cell: (i32, i32, i32)) -> EntityId {
         self.next += 1;
         let id = entity_id(EntitySource::Arrow, self.next);
-        self.arrows.push(Arrow { id, block, shooter, place: Where::Stuck { at, heading: (1.0, 0.0, 0.0), cell }, still_for: TAKE_AFTER });
+        self.arrows.push(Arrow { id, block, shooter, wear: 0, place: Where::Stuck { at, heading: (1.0, 0.0, 0.0), cell }, still_for: TAKE_AFTER });
         id
     }
 

@@ -90,6 +90,11 @@ pub(super) fn render(scenario: &Scenario, specks: &[(glam::DVec3, f32, primitive
     }
     let generator = primitive_shared::worldgen::WorldGen::new(scenario.welcome.world_seed);
     let mut cache = Box::<crate::engine::mesh::Neighbourhood>::default();
+    // The item-format half of what the entity list draws -- drops, arrows,
+    // a stone in the air -- about the frame's render origin, the block under
+    // the eye (`OFFSCREEN_ITEMS`).
+    let mut items: (Vec<crate::engine::item_model::ItemVertex>, Vec<u32>) = (Vec::new(), Vec::new());
+    let eye_block = scenario.camera.position.floor();
     let meshes: Vec<_> = around
         .into_iter()
         .map(|pos| {
@@ -131,10 +136,16 @@ pub(super) fn render(scenario: &Scenario, specks: &[(glam::DVec3, f32, primitive
                     Some(textures),
                     &mut vertices,
                     &mut indices,
-                    &mut Vec::new(),
-                    &mut Vec::new(),
+                    &mut items.0,
+                    &mut items.1,
                 );
                 crate::engine::mesh::add_geometry(&mut buffers, &vertices, &indices);
+                // Built about this chunk's corner; drawn about the eye's block.
+                let shift = glam::DVec3::new(ox, 0.0, oz) - eye_block;
+                for vertex in &mut items.0 {
+                    let p = glam::DVec3::from_array(vertex.position.map(f64::from)) + shift;
+                    vertex.position = p.as_vec3().to_array();
+                }
             }
             // **...and the trees in the air** (`tree_fall`), at the scenario's
             // moment, into the chunk the camera stands in for the animals'
@@ -160,6 +171,7 @@ pub(super) fn render(scenario: &Scenario, specks: &[(glam::DVec3, f32, primitive
     let hour = read("PRIMITIVE_SCENARIO_HOUR").filter(|h| h.is_finite()).map_or(0.5, |h| h.rem_euclid(1.0));
     let sky = crate::engine::sky::Sky::new(hour, 900.0);
     let camera = camera(scenario);
+    crate::engine::renderer::offscreen_repro::OFFSCREEN_ITEMS.with(|cell| *cell.borrow_mut() = items);
     let mut png = crate::engine::renderer::offscreen_repro::draw_scene(
         device,
         queue,

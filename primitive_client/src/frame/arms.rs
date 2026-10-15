@@ -27,6 +27,8 @@ use crate::ui::{input, keybinds};
 pub struct Thumbs {
     pub guard: bool,
     pub draw: bool,
+    /// The act button held as the throw (`touch::ActOnGlass::Throw`).
+    pub throw: bool,
 }
 
 /// One frame of the shield and the bow.
@@ -63,6 +65,9 @@ pub fn step(
         bow,
         arrow: arms_mod::arrow_to_loose(inventory),
         swinging: strikes.swinging(now),
+        throwable: held.filter(|&b| primitive_shared::throwing::throwable(b).is_some()),
+        throw_pressed: can_act && input.action_pressed(&settings.keybinds, keybinds::Action::Throw),
+        throw_held: can_act && thumbs.throw,
     };
     // **A blow that got through loses the wind-up under way** -- the
     // client's half of the server's rule (`fight::Fighter::lands`), so the
@@ -108,6 +113,16 @@ pub fn step(
                 hand.loose();
             }
         }
+        // **A throw flies here at once**, from the hand, as the arrow does
+        // from the bow -- and the arm goes over as a blow's does. What it is
+        // worth and where it lands are the server's (`fight::throw`).
+        if order == Order::Throw {
+            if let Some(thing) = wants.throwable {
+                arms.thrown(camera.position, look, thing, hand::loosed_from());
+                heard(audio, Heard::Throw, None);
+                hand.strike(Some(thing));
+            }
+        }
         net.send(order.message(look));
         debug_stats.network_messages_out_this_second += 1;
     }
@@ -142,6 +157,8 @@ pub enum Heard {
     String,
     /// An arrow going past.
     Whistle,
+    /// A throw: the arm's own rush of air, a little lower than a swing's.
+    Throw,
     /// A blow taken on a shield.
     OnShield,
     /// An arrow into wood, earth or flesh, and one that broke.
@@ -176,6 +193,7 @@ pub fn heard(audio: &Audio, sound: Heard, at: Option<glam::DVec3>) {
     let parts: &[(Sfx, f32, f32)] = match sound {
         Heard::String => &[(Sfx::Swing, 0.9, 0.62), (Sfx::Material(Impact::Place, Material::Cloth), 0.6, 1.9)],
         Heard::Whistle => &[(Sfx::Swing, 0.35, 1.8)],
+        Heard::Throw => &[(Sfx::Swing, 0.8, 0.85)],
         Heard::OnShield => &[(Sfx::Material(Impact::Break, Material::Wood), 1.0, 0.72), (Sfx::Hit, 0.45, 0.8)],
         Heard::IntoWood => &[(Sfx::Material(Impact::Place, Material::Wood), 0.9, 1.3)],
         Heard::IntoGround => &[(Sfx::Material(Impact::Dig, Material::Dirt), 0.8, 1.25)],

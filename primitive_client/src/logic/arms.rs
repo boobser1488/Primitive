@@ -107,6 +107,14 @@ pub struct Wants {
     pub arrow: Option<BlockId>,
     /// A swing is under way: the shield waits for it (`fight::Fighter::raise`).
     pub swinging: bool,
+    /// What is in the hand, if it is a thing a hand can throw
+    /// (`throwing::throwable`).
+    pub throwable: Option<BlockId>,
+    /// The throw key went down this frame: an edge.
+    pub throw_pressed: bool,
+    /// A thumb is on the act button as the throw: a level, whose edge is the
+    /// throw (`platform::touch::ActOnGlass::Throw`).
+    pub throw_held: bool,
 }
 
 /// What this side told the server this frame.
@@ -116,15 +124,18 @@ pub enum Order {
     Draw(bool),
     /// Let go, along the look.
     Loose,
+    /// Throw one of what is in the hand, along the look.
+    Throw,
 }
 
 impl Order {
-    /// The message, with the look for a loose.
+    /// The message, with the look for a loose or a throw.
     pub fn message(self, look: Vec3) -> ClientMessage {
         match self {
             Order::Guard(up) => ClientMessage::Guard { up },
             Order::Draw(drawing) => ClientMessage::Draw { drawing },
             Order::Loose => ClientMessage::Loose { aim: [look.x, look.y, look.z] },
+            Order::Throw => ClientMessage::Throw { aim: [look.x, look.y, look.z] },
         }
     }
 }
@@ -163,6 +174,12 @@ pub struct Arms {
     fresh_block: bool,
     /// The draw button is down on a bow with no arrow, and has been said so.
     empty_press: bool,
+    /// When the last throw left the hand, for the wait between throws
+    /// (`throwing::THROW_SECONDS`) and the shield that waits for the arm.
+    last_throw: Option<Instant>,
+    /// The thumb on the act button as the throw last frame, for the edge a
+    /// throw goes on (`Wants::throw_held`).
+    throw_was_held: bool,
 }
 
 impl Arms {
@@ -209,7 +226,28 @@ impl Arms {
             && self.guard_down_until.is_none_or(|until| now >= until)
             && self.drawing.is_none()
             && !wants.swinging
+            && !self.throwing(now)
             && wants.shield.is_some()
+    }
+
+    /// Whether the arm is still going over from a throw: half the wait
+    /// between throws, the time the server holds the shield down for after
+    /// one (`fight::Fighter::throws`).
+    fn throwing(&self, now: Instant) -> bool {
+        self.last_throw
+            .is_some_and(|at| now.saturating_duration_since(at).as_secs_f32() < primitive_shared::throwing::THROW_SECONDS * 0.5)
+    }
+
+    /// Whether a throw may leave the hand now, by this side's clock: the
+    /// server's rule (`fight::Fighter::may_throw`) asked first, so nothing
+    /// is sent -- and nothing flies on this screen -- that the server would
+    /// refuse.
+    pub fn may_throw(&self, now: Instant) -> bool {
+        !self.is_dazed(now)
+            && self.drawing.is_none()
+            && self
+                .last_throw
+                .is_none_or(|at| now.saturating_duration_since(at).as_secs_f32() >= primitive_shared::throwing::THROW_SECONDS)
     }
 
     /// Reads what the server said about this player's own arms. Answers
@@ -331,6 +369,22 @@ impl Arms {
             _ => {}
         }
 
+        // ---- the throw ----
+        // On the press: the key's edge, or the thumb's, read here as a level
+        // for the bow's reason (`fishing::Hold`). Nothing in the hand that
+        // flies, a ringing head, a drawn bow or a throw too soon after the
+        // last, and the press goes nowhere.
+        let thumb = wants.throw_held && !self.throw_was_held;
+        self.throw_was_held = wants.throw_held;
+        if (wants.throw_pressed || thumb) && wants.throwable.is_some() && self.may_throw(now) {
+            self.last_throw = Some(now);
+            if self.guarding {
+                self.guarding = false;
+                orders.push(Order::Guard(false));
+            }
+            orders.push(Order::Throw);
+        }
+
         // ---- the shield ----
         let raise = wants.guard && self.may_raise(now, &wants) && !stamina.is_exhausted();
         if raise {
@@ -364,10 +418,32 @@ impl Arms {
         }
     }
 
+    /// Puts a thing this player just threw in the air, ahead of the server:
+    /// the arrow's flight at the throw's speed (`throwing::throwable`), drawn
+    /// from the hand -- `from_hand` is where the hand is, in view space, less
+    /// where the flight starts -- and paired with the server's copy as a shot
+    /// is (`entities::Entities::set_own_arrows`).
+    pub fn thrown(&mut self, eye: glam::DVec3, look: Vec3, thing: BlockId, from_hand: Vec3) {
+        let Some(throw) = primitive_shared::throwing::throwable(thing) else { return };
+        if let Some(flight) = Flight::loose((eye.x, eye.y, eye.z), (look.x, look.y, look.z), throw.speed) {
+            let forward = look.normalize_or_zero();
+            let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+            let up = right.cross(forward);
+            let v = from_hand;
+            let from = (right * v.x + up * v.y - forward * v.z).as_dvec3();
+            self.shots += 1;
+            self.flights.push(Predicted { flight, block: thing, landed: None, from, shot: self.shots });
+        }
+    }
+
     /// Flies this player's own arrows one frame against the world as this
     /// side has it. Bodies are the server's to hit: an arrow of ours that
     /// reached somebody is drawn going on until the server's says where it
     /// went, which is a frame or two.
+    ///
+    /// **A thrown thing comes back off what it met** (`throwing::comes_to_rest`),
+    /// where the server will lay it down, rather than standing in the wall
+    /// point first.
     pub fn fly(&mut self, dt: f32, wind: (f32, f32), block_at: impl Fn(i32, i32, i32) -> Option<BlockId> + Copy) {
         for predicted in &mut self.flights {
             if let Some(age) = predicted.landed.as_mut() {
@@ -377,7 +453,11 @@ impl Arms {
             let landed = predicted.flight.fly(dt, wind, block_at, |_, _| None::<((), f32)>);
             match landed {
                 Some(Landed::Block { at, .. }) => {
-                    predicted.flight.at = at;
+                    predicted.flight.at = if arms::is_arrow(predicted.block) {
+                        at
+                    } else {
+                        primitive_shared::throwing::comes_to_rest(at, predicted.flight.velocity)
+                    };
                     predicted.landed = Some(0.0);
                 }
                 Some(Landed::Lost) => predicted.landed = Some(LANDED_SHOWN),

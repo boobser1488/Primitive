@@ -727,10 +727,10 @@ fn the_shield_and_bow_buttons_are_on_the_glass_only_with_a_shield_and_a_bow() {
     touch.set_holding(Holding::default());
     assert!(!touch.layout().buttons[guard].shown, "SHIELD on the glass with no shield");
     assert!(!touch.layout().buttons[draw].shown, "BOW on the glass with no bow");
-    touch.set_holding(Holding { shield: true, bow: false });
+    touch.set_holding(Holding { shield: true, bow: false, throw: false });
     assert!(touch.layout().buttons[guard].shown, "a shield in the belt and no SHIELD");
     assert!(!touch.layout().buttons[draw].shown);
-    touch.set_holding(Holding { shield: false, bow: true });
+    touch.set_holding(Holding { shield: false, bow: true, throw: false });
     assert!(!touch.layout().buttons[guard].shown);
     assert!(touch.layout().buttons[draw].shown, "a bow in the hand and no BOW");
     // ...and a resize -- which is every frame -- keeps the rule.
@@ -771,7 +771,7 @@ fn no_thumb_button_opens_the_map_and_the_rest_are_pressed_where_drawn() {
 fn the_shield_and_the_bow_are_pressed_where_they_are_drawn() {
     use crate::settings::Emits;
     let mut touch = controls();
-    touch.set_holding(Holding { shield: true, bow: true });
+    touch.set_holding(Holding { shield: true, bow: true, throw: false });
     for emits in [Emits::Guard, Emits::Act] {
         let slot = slot_of(emits);
         let button = touch.layout().buttons[slot];
@@ -790,7 +790,7 @@ fn a_thumb_holding_the_bow_aims_as_it_holds_and_does_not_let_go_off_the_edge() {
     use crate::settings::Emits;
     let slot = slot_of(Emits::Act);
     let mut touch = controls();
-    touch.set_holding(Holding { shield: false, bow: true });
+    touch.set_holding(Holding { shield: false, bow: true, throw: false });
     let at = touch.layout().buttons[slot].centre;
     assert_eq!(touch.handle(3, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
     let _ = touch.take_look_delta();
@@ -1545,7 +1545,7 @@ fn the_act_button_is_the_bow_with_a_bow_the_dig_at_a_plant_and_off_the_glass_wit
         (false, false, ActOnGlass::Off),
     ] {
         let mut touch = controls();
-        touch.set_holding(Holding { shield: false, bow });
+        touch.set_holding(Holding { shield: false, bow, throw: false });
         touch.set_uproot_here(plant);
         let said = format!("bow {bow}, plant {plant}");
         assert_eq!(touch.act_now(), role, "{said}");
@@ -1580,7 +1580,11 @@ fn the_act_button_is_the_rein_in_the_saddle_and_the_bags_at_a_laden_horse_and_th
         (false, HorseAtHand::None, true, ActOnGlass::Uproot),
         (false, HorseAtHand::None, false, ActOnGlass::Off),
     ] {
-        assert_eq!(act_for(bow, horse, plant), role, "bow {bow}, horse {horse:?}, plant {plant}");
+        assert_eq!(act_for(bow, horse, plant, false), role, "bow {bow}, horse {horse:?}, plant {plant}");
+        // ...and a stone in the hand changes none of them.
+        if role != ActOnGlass::Off {
+            assert_eq!(act_for(bow, horse, plant, true), role, "a stone in the hand took the {role:?}");
+        }
     }
     // On the glass and held as the rein for as long as the thumb is on it.
     let mut touch = Touch::default();
@@ -1602,7 +1606,7 @@ fn the_act_button_keeps_the_role_it_was_pressed_in_until_the_thumb_lifts() {
     let slot = slot_of(Emits::Act);
     // Drawn, then swung across a fern: still the bow, still aiming.
     let mut touch = controls();
-    touch.set_holding(Holding { shield: false, bow: true });
+    touch.set_holding(Holding { shield: false, bow: true, throw: false });
     let at = touch.layout().buttons[slot].centre;
     assert_eq!(touch.handle(1, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
     touch.set_uproot_here(true);
@@ -1627,7 +1631,7 @@ fn the_act_button_keeps_the_role_it_was_pressed_in_until_the_thumb_lifts() {
     touch.set_uproot_here(true);
     let at = touch.layout().buttons[slot].centre;
     assert_eq!(touch.handle(2, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
-    touch.set_holding(Holding { shield: false, bow: true });
+    touch.set_holding(Holding { shield: false, bow: true, throw: false });
     assert_eq!(touch.act_now(), ActOnGlass::Uproot);
     assert!(!touch.is_drawing(), "a held dig became a draw");
     assert!(touch.is_uprooting());
@@ -1635,4 +1639,26 @@ fn the_act_button_keeps_the_role_it_was_pressed_in_until_the_thumb_lifts() {
     assert_eq!(touch.handle(2, TouchPhase::Moved, lx, ly, moment(100)), Hit::Released(slot), "a dig slid off was not let go");
     assert_eq!(touch.act_now(), ActOnGlass::Bow, "the role did not follow the hands once the thumb was off");
     assert_eq!(touch.layout().act(), ActOnGlass::Bow);
+}
+
+#[test]
+fn a_stone_in_the_hand_puts_throw_on_the_act_button_and_a_thumb_on_it_is_throwing() {
+    let mut touch = Touch::default();
+    touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.0);
+    let slot = touch.layout().buttons.iter().position(|b| b.emits == crate::settings::Emits::Act).expect("an act button");
+    touch.set_holding(Holding { shield: false, bow: false, throw: false });
+    assert!(!touch.layout().buttons[slot].shown, "the act button stood on the glass with nothing in the hand");
+    touch.set_holding(Holding { shield: false, bow: false, throw: true });
+    let button = touch.layout().buttons[slot];
+    assert!(button.shown, "no THROW on the glass with a stone in the hand");
+    assert_eq!(touch.act_now(), ActOnGlass::Throw);
+    assert_eq!(
+        button.emits.label_as(touch.act_now(), crate::ui::lang::Language::Russian),
+        crate::ui::lang::Language::Russian.text(crate::ui::lang::Msg::ThumbThrow)
+    );
+    assert_eq!(touch.handle(1, TouchPhase::Started, button.centre.0, button.centre.1, moment(0)), Hit::Pressed(slot));
+    assert!(touch.is_throwing(), "a thumb on THROW is not throwing");
+    assert!(!touch.is_drawing());
+    touch.handle(1, TouchPhase::Ended, button.centre.0, button.centre.1, moment(100));
+    assert!(!touch.is_throwing(), "the throw outlived the thumb");
 }
