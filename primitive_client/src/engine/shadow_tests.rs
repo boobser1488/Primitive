@@ -492,12 +492,27 @@ fn a_crown_stops_the_sun_whole_in_the_picture_wherever_it_does_in_the_volume() {
 /// in the shader for what keeps the filtered compare crisp.
 #[test]
 fn the_hard_step_takes_one_lookup_into_the_picture_and_the_soft_step_takes_twelve() {
+    // **Counted in one picture.** `filtered_share` is the filter, asked of
+    // the near picture or the main one (`sunlit_share` picks), and
+    // `sample_compare` is one lookup in whichever it is -- so a fragment
+    // inside the near picture pays these counts and not twice them; only the
+    // band where the two are blended pays both.
     let source = include_str!("shader.wgsl");
-    let start = source.find("fn sunlit_share(").expect("shader.wgsl has no `sunlit_share`");
-    let end = source[start..].find("\n}").expect("`sunlit_share` never ends") + start;
-    let body = &source[start..end];
-    let hard = body.find("if (globals.shadow_bias.w > 0.5) {").expect("`sunlit_share` no longer splits on the step");
-    let soft = body.find("} else {").expect("`sunlit_share` no longer has a soft branch");
+    let function = |name: &str| {
+        let start = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("shader.wgsl has no `{name}`"));
+        let end = source[start..].find("\n}").unwrap_or_else(|| panic!("`{name}` never ends")) + start;
+        &source[start..end]
+    };
+    let compare = function("sample_compare");
+    assert_eq!(
+        compare.matches("textureSampleCompareLevel(").count(),
+        2,
+        "`sample_compare` is one lookup into one of the two pictures"
+    );
+    assert!(compare.contains("if (near) {"), "`sample_compare` no longer picks one picture or the other");
+    let body = function("filtered_share");
+    let hard = body.find("if (globals.shadow_bias.w > 0.5) {").expect("`filtered_share` no longer splits on the step");
+    let soft = body.find("} else {").expect("`filtered_share` no longer has a soft branch");
     assert!(hard < soft, "the two branches swapped places");
     // **The code, not the prose.** Both branches carry a comment
     // naming what they used to do, and a test that reads those as
@@ -511,7 +526,7 @@ fn the_hard_step_takes_one_lookup_into_the_picture_and_the_soft_step_takes_twelv
     };
     let (hard_branch, soft_branch) = (code(&body[hard..soft]), code(&body[soft..]));
     let (hard_branch, soft_branch) = (hard_branch.as_str(), soft_branch.as_str());
-    let lookups = |text: &str| text.matches("textureSampleCompareLevel(").count();
+    let lookups = |text: &str| text.matches("sample_compare(").count();
     assert_eq!(
         lookups(hard_branch),
         1,
@@ -726,4 +741,73 @@ fn a_chunk_behind_the_camera_can_still_cast_in_front_of_it() {
     // not asked to draw at all.
     let far = (Vec3::new(8.0, 60.0, 600.0), Vec3::new(24.0, 90.0, 616.0));
     assert!(!light.might_shade(far.0, far.1));
+}
+
+/// **The receivers find their place in the near picture from the main
+/// picture's coordinate** -- a multiply and an add in `near_place`, with the
+/// numbers `NearPlan::uniform` hands over -- so the near camera the casters
+/// are drawn through has to be exactly that: the main one scaled about a
+/// point, with the same depth. If the two disagreed, every shadow inside the
+/// near picture would be drawn somewhere other than where it is looked up,
+/// by however far apart they were.
+#[test]
+fn the_near_picture_is_the_main_one_scaled_about_a_point() {
+    let origin = Vec3::new(39_261_248.0, 0.0, -1_698_336.0);
+    for (resolution, radius) in [(RESOLUTION, RADIUS), (8192, 192.0), (1024, 64.0)] {
+        for hour in [0.3, 0.45, 0.62, 0.71] {
+            let eye = Vec3::new(39_261_252.0, 71.5, -1_698_330.0);
+            let main = LightView::new(sun_at(hour), eye, origin, radius, resolution, 1.0);
+            let near = NearCache::default().plan(&main, true, eye - origin, resolution).expect("a near picture at this density");
+            let [scale, ox, oy, on] = near.uniform[0];
+            assert_eq!(on, 1.0);
+            for point in [Vec3::new(3.0, 70.0, 9.0), Vec3::new(-11.5, 64.25, 2.0), Vec3::new(0.0, 90.0, -17.0)] {
+                let (a, b) = (main.project(point), near.view.project(point));
+                let scaled = a.truncate() * scale + glam::Vec2::new(ox, oy);
+                assert!((scaled - b.truncate()).abs().max_element() < 1e-4, "{resolution} at {hour}: {scaled} against {b}");
+                assert!((a.z - b.z).abs() < 1e-6, "the near picture's depth is not the main one's");
+            }
+            // ...and the eye well inside it, where the near picture is read
+            // whole (`NEAR_BLEND` in the shader).
+            let at = near.view.project(eye - origin).truncate();
+            assert!(at.abs().max_element() < 0.3, "the eye sits at {at} of the near picture");
+        }
+    }
+}
+
+/// **The near picture is what takes the staircase off a shadow's edge**, and
+/// it does so only by being denser: at the desktop's 2048 over 96 and at the
+/// player's 8192 over 192, a near texel is a quarter of a main one or less,
+/// and a whole fraction of it, so a still edge keeps its texel in both.
+#[test]
+fn a_near_texel_is_a_whole_quarter_of_a_main_one_or_finer() {
+    for (resolution, radius) in [(2048, 96.0f32), (8192, 192.0), (4096, 128.0)] {
+        let main = LightView::new(sun_at(0.62), Vec3::new(5.0, 70.0, 5.0), Vec3::ZERO, radius, resolution, 1.0);
+        let near = NearCache::default().plan(&main, true, Vec3::new(5.0, 70.0, 5.0), resolution).expect("a near picture");
+        let ratio = main.texel / near.view.texel;
+        assert!(ratio >= 3.99, "{resolution} over {radius}: a near texel is only 1/{ratio:.2} of a main one");
+        assert!((ratio - ratio.round()).abs() < 1e-3, "{resolution} over {radius}: 1/{ratio} is not a whole fraction");
+    }
+}
+
+/// The near picture moves in whole near texels in the main picture's axes,
+/// so a still block keeps its place inside its near texel while the eye
+/// walks and the near picture is retaken round it.
+#[test]
+fn a_still_block_stays_on_its_near_texel_while_the_camera_walks() {
+    let sun = sun_at(0.58);
+    let origin = Vec3::new(1_000_064.0, 0.0, -2_000_000.0);
+    let block = Vec3::new(1_000_070.5, 71.0, -1_999_990.5);
+    let (mut cache, mut near_cache) = (ShadowCache::default(), NearCache::default());
+    let (mut first, mut pictures) = (None, 0);
+    for step in 0..60 {
+        let eye = Vec3::new(1_000_060.0 + step as f32 * 0.137, 72.6, -1_999_995.0 + step as f32 * 0.21);
+        let plan = cache.plan(sun, eye.as_dvec3(), origin, RADIUS, RESOLUTION, 1.0, false, f64::from(step) / 60.0);
+        let near = near_cache.plan(&plan.view, plan.redraw, eye - origin, RESOLUTION).expect("a near picture");
+        pictures += usize::from(near.redraw);
+        let at = (near.view.project(block - origin).truncate() * 0.5 + 0.5) * near_resolution(RESOLUTION) as f32;
+        let first = *first.get_or_insert(at);
+        let drift = phase_apart(at, first);
+        assert!(drift < 0.03, "step {step}: the block moved {drift} of a near texel inside its texel");
+    }
+    assert!(pictures > 1, "the walk never retook the near picture, so it only tested one");
 }

@@ -1356,15 +1356,23 @@ impl ModelReceivers {
         lighting: crate::engine::lighting::Quality,
         atlas: crate::engine::texture::AtlasSplit,
     ) -> Self {
+        // The offscreen tools' `SHADOW_MAP_WGSL` reaches the models as well as
+        // the terrain (`ShadowMap::new`), so a before-and-after of a shadow's
+        // edge on a figure is one binary; the game compiles its own text.
+        #[cfg(test)]
+        let text: std::borrow::Cow<'static, str> = match std::env::var("SHADOW_MAP_WGSL") {
+            Ok(path) => std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}")).into(),
+            Err(_) => include_str!("shader.wgsl").into(),
+        };
+        #[cfg(not(test))]
+        let text: std::borrow::Cow<'static, str> = include_str!("shader.wgsl").into();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk shader, for the shadowed models"),
             // Three rewrites of one file, each handing the source straight
             // back when it has nothing to change: the lighting step, the
             // atlas split, and the terrain's mip bias. At the defaults all
             // three borrow and this is the file's own text.
-            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::specialise(
-                atlas.specialise(lighting.specialise(include_str!("shader.wgsl"))),
-            )),
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::specialise(atlas.specialise(lighting.specialise(&text)))),
         });
         let shadow_layout = map.solid.get_bind_group_layout(2);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1578,6 +1586,12 @@ pub struct GraphicsState {
     /// What that map holds and when it has to be taken again. See
     /// `shadow::ShadowCache`; forgotten whenever the map is made again.
     shadow_cache: crate::engine::shadow::ShadowCache,
+    /// Where the near picture is and when it has to be taken again
+    /// (`shadow::NearCache`), and the globals its casters are drawn
+    /// through: the frame's own with the near camera in `shadow_view_proj`.
+    near_cache: crate::engine::shadow::NearCache,
+    near_globals_buffer: wgpu::Buffer,
+    near_globals_bind_group: wgpu::BindGroup,
     /// Which shadows the player asked for. Off, Hard and Soft share one map
     /// and differ by a uniform, so only turning them on or off rebuilds
     /// anything. See `shadow::Mode`.
@@ -2554,6 +2568,18 @@ impl GraphicsState {
             }],
         });
 
+        let near_globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("near shadow globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let near_globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("near shadow globals bind group"),
+            layout: &globals_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: near_globals_buffer.as_entire_binding() }],
+        });
+
         let textures = TextureManager::load(&device, &queue, assets_dir, anisotropy)?;
 
         // The atlas's arrays and the sampler. Two entries wherever one
@@ -2907,6 +2933,9 @@ impl GraphicsState {
             shadows: None,
             model_receivers: None,
             shadow_cache: Default::default(),
+            near_cache: Default::default(),
+            near_globals_buffer,
+            near_globals_bind_group,
             shadow_mode: Default::default(),
             plant_shadows: Default::default(),
             shadow_radius: crate::engine::shadow::RADIUS,
@@ -3127,6 +3156,7 @@ impl GraphicsState {
         }
         self.plant_shadows = plants;
         self.shadow_cache.forget();
+        self.near_cache.forget();
         self.lamp_volume_stale = true;
     }
 
@@ -3168,6 +3198,7 @@ impl GraphicsState {
         // the last one would have the receivers read a cleared texture --
         // no shadows at all -- until the sun next stepped.
         self.shadow_cache.forget();
+        self.near_cache.forget();
         // ...and a new volume of the fires' cells is an empty one, which
         // would let every fire see through every wall until the player
         // walked a dozen blocks.
@@ -3463,8 +3494,43 @@ impl ShadowPass<'_> {
         figures: Option<&DynamicMesh>,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) -> u32 {
+        self.draw_into(encoder, light, None, eye, origin, entities, figures, timestamps)
+    }
+
+    /// The same world into the near picture (`shadow::NearCache`), through
+    /// `near_globals` -- the frame's globals with the near picture's camera
+    /// in `shadow_view_proj`, which is all the casters read of them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_near(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        near: &crate::engine::shadow::LightView,
+        near_globals: &wgpu::BindGroup,
+        eye: Vec3,
+        origin: Vec3,
+        entities: Option<&DynamicMesh>,
+        figures: Option<&DynamicMesh>,
+    ) -> u32 {
+        self.draw_into(encoder, near, Some(near_globals), eye, origin, entities, figures, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_into(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        light: &crate::engine::shadow::LightView,
+        near_globals: Option<&wgpu::BindGroup>,
+        eye: Vec3,
+        origin: Vec3,
+        entities: Option<&DynamicMesh>,
+        figures: Option<&DynamicMesh>,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> u32 {
         use primitive_shared::types::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
         let map = self.map;
+        let near = near_globals.is_some();
+        let globals = near_globals.unwrap_or(self.globals);
+        let (offsets_buffer, indirect_buffer) = if near { (&map.near_offsets, &map.near_indirect) } else { (&map.offsets, &map.indirect) };
 
         // Nothing below the lowest receiver can shade one: the sun is up.
         // **A margin lower than this eye can see**, because the picture is
@@ -3491,7 +3557,7 @@ impl ShadowPass<'_> {
         }
         let offsets: Vec<[f32; 4]> = casters.iter().map(|(offset, _)| *offset).collect();
         if !offsets.is_empty() {
-            self.queue.write_buffer(&map.offsets, 0, bytemuck::cast_slice(&offsets));
+            self.queue.write_buffer(offsets_buffer, 0, bytemuck::cast_slice(&offsets));
         }
 
         // The solid ranges, by direction group, as the main pass builds
@@ -3521,20 +3587,20 @@ impl ShadowPass<'_> {
                 }
             }
             if !sub_draws.is_empty() {
-                self.queue.write_buffer(&map.indirect, 0, bytemuck::cast_slice(&sub_draws));
+                self.queue.write_buffer(indirect_buffer, 0, bytemuck::cast_slice(&sub_draws));
             }
         }
 
         let mut draws = 0u32;
-        let mut pass = map.begin_pass(encoder, timestamps);
+        let mut pass = map.begin_pass(encoder, timestamps, near);
         pass.set_pipeline(&map.solid_caster);
-        pass.set_bind_group(0, self.globals, &[]);
+        pass.set_bind_group(0, globals, &[]);
         pass.set_vertex_buffer(0, self.arena.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, map.offsets.slice(..));
+        pass.set_vertex_buffer(1, offsets_buffer.slice(..));
         pass.set_index_buffer(self.arena.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         if self.multi_draw {
             if !sub_draws.is_empty() {
-                pass.multi_draw_indexed_indirect(&map.indirect, 0, sub_draws.len() as u32);
+                pass.multi_draw_indexed_indirect(indirect_buffer, 0, sub_draws.len() as u32);
                 draws += 1;
             }
         } else {
@@ -3557,7 +3623,7 @@ impl ShadowPass<'_> {
             }
             if !bound_leaves {
                 pass.set_pipeline(if cut_out_leaves { &map.cutout_caster } else { &map.whole_leaf_caster });
-                pass.set_bind_group(0, self.globals, &[]);
+                pass.set_bind_group(0, globals, &[]);
                 pass.set_bind_group(1, self.textures, &[]);
                 bound_leaves = true;
             }
@@ -3575,7 +3641,7 @@ impl ShadowPass<'_> {
                 }
                 if !bound_plants {
                     pass.set_pipeline(&map.plant_caster);
-                    pass.set_bind_group(0, self.globals, &[]);
+                    pass.set_bind_group(0, globals, &[]);
                     pass.set_bind_group(1, self.textures, &[]);
                     bound_plants = true;
                     bound_leaves = true;
@@ -3590,7 +3656,7 @@ impl ShadowPass<'_> {
         // no step turns an animal into a box.
         if let Some(mesh) = entities.filter(|mesh| !mesh.is_empty()) {
             pass.set_pipeline(&map.entity_caster);
-            pass.set_bind_group(0, self.globals, &[]);
+            pass.set_bind_group(0, globals, &[]);
             if !bound_leaves {
                 pass.set_bind_group(1, self.textures, &[]);
             }
@@ -3608,7 +3674,7 @@ impl ShadowPass<'_> {
         // figure without its head.
         if let Some(mesh) = figures.filter(|mesh| !mesh.is_empty()) {
             pass.set_pipeline(&map.actor_caster);
-            pass.set_bind_group(0, self.globals, &[]);
+            pass.set_bind_group(0, globals, &[]);
             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
@@ -4119,6 +4185,7 @@ impl GraphicsState {
         self.walked_from = None;
         self.arena.release_all();
         self.shadow_cache.forget();
+        self.near_cache.forget();
         self.lamp_volume = None;
     }
 
@@ -4333,6 +4400,13 @@ impl GraphicsState {
         };
         let light = shadow_plan.map(|plan| plan.view);
         let shadow_drawn = shadow_plan.is_some_and(|plan| plan.redraw);
+        // The near picture round the eye, at several times the density
+        // (`shadow::NearCache`): retaken with the main one, and when the eye
+        // has walked off its centre.
+        let near_plan = match (&light, &self.shadows) {
+            (Some(light), Some(map)) => self.near_cache.plan(light, shadow_drawn, camera_rel, map.resolution),
+            _ => None,
+        };
         let (shadow_view_proj, shadow_params, mut shadow_bias) = match (&light, &self.shadows) {
             (Some(light), Some(map)) => light.globals(map.resolution),
             _ => ([[0.0; 4]; 4], [0.0; 4], [0.0; 4]),
@@ -4346,10 +4420,13 @@ impl GraphicsState {
         // from where that fire used to be.
         let lamps_lit = match &self.shadows {
             Some(map) if !params.speck_hunt => {
-                let uniform: crate::engine::lamp_shadow::LampUniform = match &self.lamp_volume {
+                let mut uniform: crate::engine::lamp_shadow::LampUniform = match &self.lamp_volume {
                     Some(volume) => volume.uniform(camera.position.as_vec3(), origin, self.fire_shadows),
                     None => bytemuck::Zeroable::zeroed(),
                 };
+                if let Some(near) = &near_plan {
+                    uniform.near = near.uniform;
+                }
                 self.queue.write_buffer(&map.lamp_buffer, 0, bytemuck::bytes_of(&uniform));
                 uniform.volume[3] > 0.0
             }
@@ -4460,6 +4537,16 @@ impl GraphicsState {
         };
         self.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        // The near picture's casters read the same globals through its own
+        // camera: a copy, written only on a frame that takes the picture.
+        let near_drawn = match (&near_plan, self.shadows.is_some()) {
+            (Some(near), true) if near.redraw => {
+                let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), ..globals };
+                self.queue.write_buffer(&self.near_globals_buffer, 0, bytemuck::bytes_of(&near_globals));
+                Some(near.view)
+            }
+            _ => None,
+        };
 
         // **The heat haze: only when something is hot, and only then a
         // second pass.** With nothing hot in view -- every night, every
@@ -4606,6 +4693,30 @@ impl GraphicsState {
                 entity_mesh,
                 figure_shadow_mesh,
                 shadow_timestamps,
+            );
+        }
+        if let (Some(near), Some(map)) = (&near_drawn, &self.shadows) {
+            let pass = ShadowPass {
+                queue: &self.queue,
+                map,
+                globals: &self.globals_bind_group,
+                textures: &self.texture_bind_group,
+                arena: &self.arena,
+                zero_offset: &self.zero_offset,
+                multi_draw: self.multi_draw,
+                chunks: &self.chunk_meshes,
+                mode: self.shadow_mode,
+                cast_leaves: true,
+                plants: self.plant_shadows,
+            };
+            draw_calls += pass.draw_near(
+                &mut encoder,
+                near,
+                &self.near_globals_bind_group,
+                camera.position.as_vec3(),
+                origin,
+                entity_mesh,
+                figure_shadow_mesh,
             );
         }
 

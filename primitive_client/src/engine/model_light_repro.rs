@@ -439,6 +439,13 @@ struct Rig<'a> {
     flame_layer: f32,
     globals_buffer: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
+    /// The globals the near picture's casters are drawn through, as the
+    /// game's `near_globals_buffer`.
+    near_globals_buffer: wgpu::Buffer,
+    near_globals_bind: wgpu::BindGroup,
+    /// Whether the near picture (`shadow::NearCache`) is drawn and read:
+    /// on, as in the game, unless `SHADOW_NEAR=0`.
+    near: std::cell::Cell<bool>,
     texture_bind: wgpu::BindGroup,
     ui_texture_bind: wgpu::BindGroup,
     skin_bind: wgpu::BindGroup,
@@ -471,6 +478,27 @@ struct Rig<'a> {
     /// The vertical field of view, in degrees: `FOV_DEGREES` unless a
     /// picture is of what a player sees at the game's own default.
     fov: std::cell::Cell<f32>,
+    /// The Hard step (`shadow::Mode::Hard`): the terrain walks the voxel
+    /// volume toward the sun and the map answers only where the walk cannot
+    /// -- past the volume, or through a cell a model stands in. Soft when
+    /// unset, which is what every picture in this file was taken at.
+    hard: std::cell::Cell<bool>,
+    /// What the plants cast (`ClientSettings::plant_shadows`).
+    plants: std::cell::Cell<crate::engine::shadow::PlantShadows>,
+}
+
+/// The map's side in texels: `SHADOW_RES` or the platform's default --
+/// the player's own settings file says 8192
+/// (`ClientSettings::shadow_resolution`), and a staircase on a shadow's edge
+/// is a matter of texels, so a picture of it has to be taken at his.
+fn map_resolution() -> u32 {
+    std::env::var("SHADOW_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::engine::shadow::RESOLUTION)
+}
+
+/// How far the shadows reach, in blocks: `SHADOW_RADIUS` or the default
+/// (`ClientSettings::shadow_distance`, which the player has at 192).
+fn map_radius() -> f32 {
+    std::env::var("SHADOW_RADIUS").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::engine::shadow::RADIUS)
 }
 
 impl<'a> Rig<'a> {
@@ -506,6 +534,17 @@ impl<'a> Rig<'a> {
             label: Some("model light globals bind"),
             layout: &globals_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals_buffer.as_entire_binding() }],
+        });
+        let near_globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("model light near globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let near_globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("model light near globals bind"),
+            layout: &globals_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: near_globals_buffer.as_entire_binding() }],
         });
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("model light texture layout"),
@@ -581,7 +620,7 @@ impl<'a> Rig<'a> {
                     FORMAT,
                     depth_format(),
                     samples,
-                    crate::engine::shadow::RESOLUTION,
+                    map_resolution(),
                     (MAX_CHUNK_DRAWS * std::mem::size_of::<[f32; 4]>()) as u64,
                     (MAX_CHUNK_DRAWS * Ranges::MAX * std::mem::size_of::<IndirectDraw>()) as u64,
                     quality,
@@ -635,8 +674,13 @@ impl<'a> Rig<'a> {
             shadow_ms: std::cell::Cell::new(0.0),
             clock: std::cell::Cell::new(40.0),
             fov: std::cell::Cell::new(FOV_DEGREES),
+            hard: std::cell::Cell::new(false),
+            plants: std::cell::Cell::new(crate::engine::shadow::PlantShadows::default()),
             globals_buffer,
             globals_bind,
+            near_globals_buffer,
+            near_globals_bind,
+            near: std::cell::Cell::new(std::env::var("SHADOW_NEAR").map_or(true, |v| v.trim() != "0")),
             texture_bind,
             ui_texture_bind,
             skin_bind,
@@ -701,11 +745,45 @@ impl<'a> Rig<'a> {
         let light = shadows
             .then(|| crate::engine::shadow::strength(sun, 0.0))
             .filter(|strength| *strength > 0.0)
-            .map(|strength| LightView::new(sun, eye, self.origin.get(), crate::engine::shadow::RADIUS, step.map.resolution, strength));
+            .map(|strength| LightView::new(sun, eye, self.origin.get(), map_radius(), step.map.resolution, strength));
         if let Some(light) = &light {
             (globals.shadow_view_proj, globals.shadow_params, globals.shadow_bias) = light.globals(step.map.resolution);
+            globals.shadow_bias[3] = if self.hard.get() { 1.0 } else { 0.0 };
         }
         self.queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        // The Hard step's voxel walk, as `GraphicsState::set_lamp_volume`
+        // hands it over: the volume round this eye from the scene's own
+        // blocks. A zeroed uniform tells the shader there is no grid, which is
+        // what every Soft picture here was drawn with.
+        let near = light
+            .as_ref()
+            .filter(|_| self.near.get())
+            .and_then(|light| crate::engine::shadow::NearCache::default().plan(light, true, eye - self.origin.get(), step.map.resolution));
+        if let Some(near) = &near {
+            let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), ..globals };
+            self.queue.write_buffer(&self.near_globals_buffer, 0, bytemuck::bytes_of(&near_globals));
+        }
+        let mut lamps: crate::engine::lamp_shadow::LampUniform = if light.is_some() && self.hard.get() {
+            use crate::engine::lamp_shadow::{corner_for, FireShadows, Volume};
+            let volume = Volume::gather_for(corner_for(eye.as_dvec3()), self.plants.get(), |gx, gz, y0, column| {
+                match world.chunks.column(gx, gz) {
+                    Some(cells) => {
+                        for (dy, slot) in column.iter_mut().enumerate() {
+                            *slot = cells.block(y0 + dy as i32);
+                        }
+                    }
+                    None => column.fill(BLOCK_AIR),
+                }
+            });
+            step.map.write_lamp_cells(self.queue, &volume.cells, &volume.heights, &volume.lows);
+            volume.uniform(eye, self.origin.get(), FireShadows::All)
+        } else {
+            bytemuck::Zeroable::zeroed()
+        };
+        if let Some(near) = &near {
+            lamps.near = near.uniform;
+        }
+        self.queue.write_buffer(&step.map.lamp_buffer, 0, bytemuck::bytes_of(&lamps));
 
         let mut order: Vec<(f32, [f32; 3], &GpuMesh)> = world
             .meshes
@@ -738,9 +816,9 @@ impl<'a> Rig<'a> {
                         .features()
                         .contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
                     chunks: &world.meshes,
-                    mode: crate::engine::shadow::Mode::Soft,
+                    mode: if self.hard.get() { crate::engine::shadow::Mode::Hard } else { crate::engine::shadow::Mode::Soft },
                     cast_leaves: true,
-                    plants: Default::default(),
+                    plants: self.plants.get(),
                 }
                 .draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), figures, None);
             }
@@ -750,7 +828,7 @@ impl<'a> Rig<'a> {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(light) = &light {
-            ShadowPass {
+            let pass = ShadowPass {
                 queue: self.queue,
                 map: &step.map,
                 globals: &self.globals_bind,
@@ -762,11 +840,14 @@ impl<'a> Rig<'a> {
                     .features()
                     .contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
                 chunks: &world.meshes,
-                mode: crate::engine::shadow::Mode::Soft,
+                mode: if self.hard.get() { crate::engine::shadow::Mode::Hard } else { crate::engine::shadow::Mode::Soft },
                 cast_leaves: true,
-                plants: Default::default(),
+                plants: self.plants.get(),
+            };
+            pass.draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), figures, None);
+            if let Some(near) = &near {
+                pass.draw_near(&mut encoder, &near.view, &self.near_globals_bind, eye, self.origin.get(), Some(&models.entity), figures);
             }
-            .draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), figures, None);
         }
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color {
@@ -2775,3 +2856,6 @@ fn what_an_arrow_looks_like_in_the_shade() {
     sheet(&refs).save(format!("{out}/arrows_sheet_{tag}.png")).expect("write png");
     println!("pictures in {out}");
 }
+
+#[path = "shadow_edges_repro.rs"]
+mod shadow_edges;

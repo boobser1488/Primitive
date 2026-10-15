@@ -143,6 +143,8 @@ pub fn forced_eye() -> Option<glam::DVec3> {
 /// ```text
 /// PRIMITIVE_LOOK="135 -8"        # yaw and pitch in degrees
 /// PRIMITIVE_LOOK_SWEEP="16x0.2"  # sixteen shots, a fifth of a degree apart
+/// PRIMITIVE_LOOK_SPIN=240        # or turning at 240 degrees a second
+/// PRIMITIVE_LOOK_SHAKE="40,3"    # or shaking 40 degrees either way, 3 times a second
 /// ```
 ///
 /// Yaw is measured the way `Camera::forward` builds it: 0 looks along
@@ -163,6 +165,21 @@ pub struct Look {
     pub sweep_step: f32,
     /// How many shots the sweep is. One when no sweep was asked for.
     pub frames: u32,
+    /// Degrees of yaw a second, on the wall clock: `PRIMITIVE_LOOK_SPIN`.
+    ///
+    /// **A sweep is not a head being turned.** It moves the angle once a
+    /// shot, and a shot is a readback and a PNG -- a third of a second a
+    /// frame -- so a sweep at fifteen degrees a frame is a camera that turns
+    /// fifteen degrees and then stands still. Anything in the frame that
+    /// eases over time sees a still camera. "Если быстро мотать головой,
+    /// то солнце чернеет" was about exactly such a thing, and was invisible
+    /// in every sweep; this turns the view at a real rate, a frame at a
+    /// time, and `PRIMITIVE_SHOT` catches it mid-turn.
+    pub spin: f32,
+    /// Degrees either way and turns a second of a head shaken from side to
+    /// side: `PRIMITIVE_LOOK_SHAKE`. A spin never turns back, and what a
+    /// player does with a mouse is turn back.
+    pub shake: (f32, f32),
 }
 
 impl Look {
@@ -182,7 +199,22 @@ impl Look {
             pitch_degrees,
             sweep_step,
             frames,
+            spin: std::env::var("PRIMITIVE_LOOK_SPIN").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0),
+            shake: std::env::var("PRIMITIVE_LOOK_SHAKE")
+                .ok()
+                .and_then(|v| {
+                    let (amplitude, rate) = v.split_once(',')?;
+                    Some((amplitude.trim().parse::<f32>().ok()?, rate.trim().parse::<f32>().ok()?))
+                })
+                .filter(|(amplitude, rate)| amplitude.is_finite() && rate.is_finite())
+                .unwrap_or((0.0, 0.0)),
         })
+    }
+
+    /// Degrees of yaw the spin and the shake have added `seconds` into the
+    /// world.
+    pub fn turned(&self, seconds: f32) -> f32 {
+        self.spin * seconds + self.shake.0 * (std::f32::consts::TAU * self.shake.1 * seconds).sin()
     }
 
     /// Where the camera looks for shot `index`, in radians.
