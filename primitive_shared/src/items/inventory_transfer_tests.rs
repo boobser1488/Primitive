@@ -158,3 +158,69 @@ fn moving_from_an_empty_slot_or_off_the_end_does_nothing() {
     assert_eq!(total(&pack, &chest), before);
     assert_eq!(pack.count_in(0), 20, "a refused move still moved something");
 }
+
+// ---- quality is a fact about the object, and a drag must not change it ----
+//
+// `quality.rs` promises that "two pieces of different quality do not
+// stack, because `add_worn` merges only stacks whose `damage` matches" --
+// and `add_worn` keeps that promise. The drag gestures do not: they merge
+// on the block alone and keep the *target's* word, so the source's quality
+// is overwritten by the target's. One fine loaf is enough to turn a whole
+// stack of plain ones fine (more food a bite, `quality::nutrition_scale`,
+// and slower to rot, `quality::keeping_chance`) -- a quality bench worked
+// by dragging.
+
+fn loaves(count: u32, quality: crate::quality::Quality) -> Stack {
+    Stack::new(crate::types::BLOCK_BREAD, count).with_quality(quality)
+}
+
+/// How many of the loaves carried are marked finest.
+fn finest_loaves(inventory: &Inventory) -> u32 {
+    inventory
+        .slots()
+        .iter()
+        .flatten()
+        .filter(|s| s.quality() == crate::quality::Quality::FINEST)
+        .map(|s| s.count)
+        .sum()
+}
+
+#[test]
+fn dragging_plain_loaves_onto_a_fine_one_does_not_make_them_all_fine() {
+    use crate::quality::Quality;
+    assert!(crate::quality::takes_quality(crate::types::BLOCK_BREAD), "the fixture needs a food that is judged");
+    let mut pack = Inventory::new();
+    pack.put_in_slot(0, loaves(1, Quality::FINEST));
+    pack.put_in_slot(1, loaves(19, Quality::PLAIN));
+    assert_eq!(finest_loaves(&pack), 1);
+
+    pack.move_or_merge(1, 0);
+
+    assert_eq!(finest_loaves(&pack), 1, "a drag made {} fine loaves out of one", finest_loaves(&pack));
+}
+
+#[test]
+fn putting_plain_loaves_on_a_fine_one_in_a_chest_does_not_make_them_all_fine() {
+    use crate::quality::Quality;
+    let mut pack = Inventory::new();
+    pack.put_in_slot(0, loaves(19, Quality::PLAIN));
+    let mut chest = Inventory::chest();
+    chest.put_in_slot(0, loaves(1, Quality::FINEST));
+
+    move_between(&mut pack, 0, &mut chest, 0);
+
+    let fine = finest_loaves(&pack) + finest_loaves(&chest);
+    assert_eq!(fine, 1, "a move into a chest made {fine} fine loaves out of one");
+}
+
+#[test]
+fn splitting_plain_loaves_onto_a_fine_one_does_not_make_them_fine() {
+    use crate::quality::Quality;
+    let mut pack = Inventory::new();
+    pack.put_in_slot(0, loaves(1, Quality::FINEST));
+    pack.put_in_slot(1, loaves(19, Quality::PLAIN));
+
+    pack.split_some_into(1, 0, 10);
+
+    assert_eq!(finest_loaves(&pack), 1, "a split made {} fine loaves out of one", finest_loaves(&pack));
+}

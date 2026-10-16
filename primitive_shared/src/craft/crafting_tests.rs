@@ -3223,3 +3223,59 @@ fn every_recipe_keeps_the_index_it_had_before_the_table_was_split() {
         assert_eq!(RECIPES[index].name, *name, "recipe {index} is not the one it was");
     }
 }
+
+/// **"Ready" has to mean the thing made will fit.** `feasibility` checks
+/// the room for `recipe.output` as a *plain* stack of the row's own id
+/// (`has_room_for` matches on the block alone, and the dry run lands it with
+/// `add`), while `craft_made` lands a *judged* one -- `with_quality`, which
+/// `add_worn` refuses to merge with a plain stack -- in the wood or rock of
+/// what went in (`in_wood_of`, `in_rock_of`). So a full pack whose only room
+/// is a part-stack of the same thing made on another day passes the check,
+/// spends the inputs, and `add_worn`'s remainder is dropped on the floor of
+/// `craft_made` (its answer is never read): the meal, the arrows or the
+/// bricks are simply gone.
+#[test]
+fn a_craft_the_pack_is_ready_for_never_loses_what_it_makes() {
+    use crate::inventory::Stack;
+    let fillers = [BLOCK_STONE, BLOCK_DIRT, BLOCK_SAND, BLOCK_GRAVEL, BLOCK_CLAY];
+    let mut lost = Vec::new();
+    for recipe in RECIPES {
+        if recipe.station.is_hearth() || crate::types::stack_limit(recipe.output.0) < 2 {
+            continue;
+        }
+        let output_kind = block_kind(recipe.output.0);
+        let touches = |block: BlockId| {
+            let kind = block_kind(block);
+            kind == output_kind
+                || recipe.inputs.iter().any(|&(b, _)| block_kind(b) == kind)
+                || recipe.returns.iter().any(|&(b, _)| block_kind(b) == kind)
+        };
+        if recipe.inputs.iter().any(|&(b, _)| block_kind(b) == output_kind) {
+            continue;
+        }
+        let Some(&filler) = fillers.iter().find(|&&f| !touches(f)) else { continue };
+
+        // Every input with one to spare, so no input's slot frees up; one
+        // of the thing made, made another day (plain); and every other
+        // square full of something else.
+        let mut pack = Inventory::new();
+        for &(block, amount) in recipe.inputs {
+            pack.add(block, amount + 1);
+        }
+        let Some(free) = pack.slots().iter().position(|s| s.is_none()) else { continue };
+        pack.put_in_slot(free, Stack::new(recipe.output.0, 1));
+        while let Some(empty) = pack.slots().iter().position(|s| s.is_none()) {
+            pack.put_in_slot(empty, Stack::new(filler, crate::types::stack_limit(filler)));
+        }
+        if !feasibility(&pack, recipe, ANYWHERE).is_ready() {
+            continue;
+        }
+        let before = pack.count(recipe.output.0);
+        let crafted = craft_made(&mut pack, recipe, ANYWHERE, Attempt::Succeeds, crate::quality::Quality::FINEST);
+        let after = pack.count(recipe.output.0);
+        if crafted == Crafted::Made && after != before + recipe.output.1 {
+            lost.push(format!("{} ({} made, {} landed)", recipe.name, recipe.output.1, after.saturating_sub(before)));
+        }
+    }
+    assert!(lost.is_empty(), "the pack was ready, the inputs were spent, and the output vanished: {lost:?}");
+}

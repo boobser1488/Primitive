@@ -212,3 +212,89 @@ fn a_world_with_no_directory_says_so_rather_than_pretending() {
         "{said:?}"
     );
 }
+
+/// A second server on the same directory: what a restart reads back.
+fn reopened(dir: &std::path::Path) -> Arc<Context> {
+    let settings = ServerSettings {
+        bind_addr: "127.0.0.1:0".to_string(),
+        world_dir: dir.display().to_string(),
+        plugin_dir: String::new(),
+        ..Default::default()
+    };
+    build_context(settings, RunOptions::embedded()).expect("context")
+}
+
+#[test]
+fn the_pots_in_a_pit_kiln_survive_a_save_and_a_restart() {
+    // **`save_everything` writes every store beside the world but one.**
+    // The autosave writes `pits.bin` (`autosave_loop`), and `/save` and
+    // `shutdown` -- which both go through `save_everything` -- never call
+    // `save_pits`. So a kiln loaded with pots, followed by quitting a
+    // singleplayer world inside the autosave's two minutes, comes back as
+    // the kiln's *block* (the world is saved) with nothing in it: the pots
+    // are gone, and the pit fires empty.
+    use primitive_shared::types::BLOCK_JUG_RAW;
+    let dir = TempDir::new("pit_kiln");
+    let at = (3, 41, 3);
+    {
+        let ctx = loaded_context(&dir.0);
+        ctx.pits.lock().unwrap().stock_kiln(at, &[BLOCK_JUG_RAW, BLOCK_JUG_RAW]);
+        assert_eq!(ctx.pits.lock().unwrap().pottery(at).len(), 2, "the fixture has to hold the pots");
+        run_command(&ctx, "/save", commands::Permission::Operator, None);
+    }
+
+    let again = reopened(&dir.0);
+    let pots = again.pits.lock().unwrap().pottery(at).to_vec();
+    assert_eq!(pots, vec![BLOCK_JUG_RAW, BLOCK_JUG_RAW], "the kiln came back from /save with {pots:?} in it");
+}
+
+#[test]
+fn water_poured_just_before_a_save_still_runs_after_the_restart() {
+    // **The flow's queue is the only record of which water is moving, and
+    // it is not saved.** `water::Water` learns a cell needs looking at from
+    // `on_block_changed` and from nothing else; nothing wakes it for the
+    // water a world comes back with. So a cell of water on a flat floor
+    // that had not finished spreading when the server stopped -- a jug
+    // poured, a dam broken, a quit in the middle of a flood -- comes back
+    // as a standing block of water with air beside it, and stays one until
+    // somebody edits a cell next to it.
+    let dir = TempDir::new("water_restart");
+    let top = primitive_shared::types::CHUNK_SIZE_Y as i32 - 8;
+    let at = (4, top, 4);
+    let pour = |ctx: &Arc<Context>| {
+        let pos = ChunkPos::from_global(0, 0).0;
+        if ctx.world.cached(pos).is_none() {
+            ctx.world.insert(ctx.world.generate(pos));
+        }
+    };
+    let settle = |ctx: &Arc<Context>| {
+        for _ in 0..60 {
+            ctx.mechanics.lock().unwrap().step(&*ctx.world, 0.2);
+        }
+        primitive_shared::fluid::depth(ctx.world.cached_block(at.0, at.1, at.2).unwrap())
+    };
+    let ctx = loaded_context(&dir.0);
+    pour(&ctx);
+    for x in 0..9 {
+        for z in 0..9 {
+            ctx.world.set_block(x, top - 1, z, BLOCK_STONE);
+            ctx.world.set_block(x, top, z, primitive_shared::types::BLOCK_AIR);
+        }
+    }
+    ctx.world.set_block(at.0, at.1, at.2, BLOCK_WATER);
+    notify_mechanics(&ctx, at.0, at.1, at.2);
+    let full = primitive_shared::fluid::depth(BLOCK_WATER);
+    run_command(&ctx, "/save", commands::Permission::Operator, None);
+    // The premise: left running, this server spreads it.
+    assert!(settle(&ctx) < full, "the fixture's water does not spread even without a restart");
+
+    let again = reopened(&dir.0);
+    pour(&again);
+    assert_eq!(
+        primitive_shared::fluid::depth(again.world.cached_block(at.0, at.1, at.2).unwrap()),
+        full,
+        "the save did not hold the water as it was poured"
+    );
+    let after = settle(&again);
+    assert!(after < full, "after the restart the poured water stood a full {after} eighths high beside dry floor");
+}
