@@ -94,6 +94,51 @@ fn a_longer_hold_throws_faster_up_to_the_whole_throw_and_never_past_it() {
     assert!(charge(0.2) >= DROPS_BELOW);
 }
 
+/// The angle between two directions, in degrees.
+fn degrees_between(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
+    let dot = a.0 * b.0 + a.1 * b.1 + a.2 * b.2;
+    let la = (a.0 * a.0 + a.1 * a.1 + a.2 * a.2).sqrt();
+    let lb = (b.0 * b.0 + b.1 * b.1 + b.2 * b.2).sqrt();
+    (dot / (la * lb)).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+#[test]
+fn a_whole_throw_strays_three_degrees_at_most_a_weak_one_none_and_every_way_round() {
+    for aim in [(1.0, 0.0, 0.0), (0.3, 0.4, -0.8), (0.0, 1.0, 0.0), (0.0, -2.0, 0.0), (5.0, 1.0, 2.0)] {
+        let mut widest: f32 = 0.0;
+        let mut ways = [false; 4];
+        for i in 0..400 {
+            let out = (i % 20) as f32 / 19.0;
+            let round = (i / 20) as f32 / 20.0;
+            let thrown = scattered(aim, 1.0, out, round);
+            let off = degrees_between(aim, thrown);
+            assert!(off <= SCATTER_DEGREES + 1e-3, "a whole throw along {aim:?} strayed {off} degrees");
+            // The same length: the speed is the flight's, not the stray's.
+            let length = |v: (f32, f32, f32)| (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt();
+            assert!((length(thrown) - length(aim)).abs() < 1e-3, "a stray changed the throw's length");
+            widest = widest.max(off);
+            // Which quarter round the line it went.
+            if out > 0.5 {
+                ways[((round * 4.0) as usize).min(3)] = true;
+            }
+        }
+        assert!(widest > SCATTER_DEGREES * 0.95, "a whole throw along {aim:?} never strayed past {widest}");
+        assert!(ways.iter().all(|&w| w), "a whole throw along {aim:?} strayed only some ways: {ways:?}");
+        // Half a throw, half the stray; a weak one, none.
+        for i in 0..50 {
+            let half = degrees_between(aim, scattered(aim, 0.5, 1.0, i as f32 / 50.0));
+            assert!((half - SCATTER_DEGREES * 0.5).abs() < 0.05, "half a throw strayed {half}");
+            assert!(degrees_between(aim, scattered(aim, 0.0, 1.0, i as f32 / 50.0)) < 0.05);
+        }
+    }
+    // A power or a roll that is not a number strays nothing; an aim of no
+    // length stays one.
+    assert!(degrees_between((1.0, 0.0, 0.0), scattered((1.0, 0.0, 0.0), f32::NAN, 1.0, 0.3)) < 0.05);
+    assert!(degrees_between((1.0, 0.0, 0.0), scattered((1.0, 0.0, 0.0), 1.0, f32::NAN, f32::NAN)) < 0.05);
+    assert!(degrees_between((1.0, 0.0, 0.0), scattered((1.0, 0.0, 0.0), 50.0, 1.0, 0.0)) <= SCATTER_DEGREES + 1e-3);
+    assert_eq!(scattered((0.0, 0.0, 0.0), 1.0, 1.0, 0.5), (0.0, 0.0, 0.0));
+}
+
 #[test]
 fn a_thrown_thing_comes_to_rest_on_the_near_side_of_what_it_hit() {
     // Into a wall at x = 5, going east: it rests west of the face.

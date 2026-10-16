@@ -68,6 +68,11 @@ pub struct Fighter {
     swinging_until: Option<Instant>,
     /// When the last throw left the hand (`throws`).
     last_throw: Option<Instant>,
+    /// The dice a throw's stray is rolled on (`throwing::scattered`): the
+    /// server's own, seeded from the clock the first time this arm throws,
+    /// so the client never picks the angle and two players never share a
+    /// stream. See `aim_dice`.
+    dice: Option<crate::logic::rng::Rng>,
 }
 
 /// Why a blow was refused, for the tests that say so.
@@ -199,6 +204,19 @@ impl Fighter {
         self.guard_since = None;
         self.swinging_until = Some(now + Duration::from_secs_f32(primitive_shared::throwing::THROW_SECONDS * 0.5));
         Ok(())
+    }
+
+    /// Two rolls for a throw's stray (`throwing::scattered`): how far out,
+    /// and which way round.
+    pub fn aim_dice(&mut self) -> (f32, f32) {
+        let dice = self.dice.get_or_insert_with(crate::logic::rng::Rng::from_clock);
+        (dice.next_f32(), dice.next_f32())
+    }
+
+    /// The stray's dice set to a stream a test can repeat.
+    #[cfg(test)]
+    pub fn seed_aim(&mut self, seed: u64) {
+        self.dice = Some(crate::logic::rng::Rng::seeded(seed));
     }
 
     /// [`Fighter::throws`] asked and nothing changed: whether a throw would go.
@@ -416,7 +434,16 @@ pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
         let (x, y, z) = state.position;
         let eye = (x, y + f64::from(primitive_shared::geometry::EYE_HEIGHT), z);
         let speed = primitive_shared::throwing::speed_at(throw.speed, power);
-        let Some(flight) = primitive_shared::archery::Flight::loose(eye, (aim[0], aim[1], aim[2]), speed) else {
+        // **The stray is the server's roll** (`throwing::scattered`), up to
+        // `SCATTER_DEGREES` at a whole throw and nothing at a weak one. The
+        // client draws its own copy of the throw along the aim it sent
+        // (`logic::arms::Arms::thrown`), and the thing lands where this one
+        // goes: a block off at the far end of a pebble's reach, which is
+        // what a stray is. Rolled before the arm is spent, as the flight is
+        // built before: a refused throw rolls nothing worth keeping.
+        let (out, round) = state.fight.aim_dice();
+        let aim = primitive_shared::throwing::scattered((aim[0], aim[1], aim[2]), power, out, round);
+        let Some(flight) = primitive_shared::archery::Flight::loose(eye, aim, speed) else {
             return;
         };
         if state.fight.throws(now).is_err() {

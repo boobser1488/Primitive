@@ -154,3 +154,72 @@ fn a_longer_hold_of_the_drop_key_throws_further_and_a_tap_is_still_the_drop() {
     no_corrections(&thrower);
     no_corrections(&watcher);
 }
+
+/// **"Разброс до 3° на полном броске."** Twenty whole throws from one spot
+/// along one look: on the server, every one leaves the hand within
+/// `throwing::SCATTER_DEGREES` of the look across the ground, and they do
+/// not all go one way -- the stones come down along a fan, not on one spot.
+/// The angle is the server's dice: this client sent the same aim twenty
+/// times. The watcher's frames of the first three are `throw_fan/NN_MM`.
+#[test]
+fn twenty_whole_throws_stray_no_more_than_three_degrees_and_not_all_to_one_spot() {
+    let mut thrower = Scenario::new();
+    let mut watcher = thrower.join("watcher");
+    let (x0, z) = FIELD;
+    thrower.stand_at(feet_on(x0, z));
+    // Behind the thrower's shoulder, looking down the throw.
+    watcher.stand_at(feet_on(x0 - 4, z + 2));
+    thrower.give(t::BLOCK_PEBBLE, 20);
+    thrower.select(t::BLOCK_PEBBLE);
+    thrower.face(0.0);
+    thrower.camera.pitch = 0.15;
+    watcher.look_at(DVec3::new(f64::from(x0) + 8.0, f64::from(GROUND) + 2.0, f64::from(z) + 0.5));
+    thrower.until_both(&mut watcher, 0.5, |_, _| false);
+    let look = thrower.camera.yaw;
+
+    let mut strays = Vec::new();
+    let mut landed = Vec::new();
+    for throw in 0..20 {
+        thrower.hold(Action::Drop);
+        thrower.until_both(&mut watcher, primitive_shared::throwing::FULL_CHARGE_SECONDS + 0.05, |_, _| false);
+        thrower.release(Action::Drop);
+        // The server's copy, the first frame it is in the air: which way it
+        // left across the ground. Gravity has had at most a tick at it, and
+        // gravity does not turn a throw sideways.
+        let mut heading = None;
+        let mut last = None;
+        for frame in 0..(3.0 / FRAME) as usize {
+            thrower.until_both(&mut watcher, FRAME, |_, _| false);
+            let flying: Vec<_> = thrower.server().arrows().into_iter().filter(|(_, _, stuck)| !stuck).collect();
+            if let Some((at, velocity, _)) = flying.first() {
+                heading.get_or_insert(velocity[2].atan2(velocity[0]));
+                last = Some(*at);
+            } else if heading.is_some() {
+                break;
+            }
+            if throw < 3 && frame % 3 == 0 && frame < 60 {
+                watcher.shot(&format!("throw_fan/{:02}_{:02}", throw + 1, frame / 3));
+            }
+        }
+        let heading = heading.unwrap_or_else(|| panic!("throw {throw} never left the hand"));
+        let off = (heading - look).to_degrees();
+        strays.push(off);
+        landed.push(last.expect("a throw in the air was never where it was"));
+        // The rest between throws, and a little.
+        thrower.until_both(&mut watcher, 0.3, |_, _| false);
+    }
+    let widest = strays.iter().map(|o| o.abs()).fold(0.0f32, f32::max);
+    let (low, high) = strays.iter().fold((f32::MAX, f32::MIN), |(l, h), &o| (l.min(o), h.max(o)));
+    let sideways: Vec<f64> = landed.iter().map(|at| at.2 - (f64::from(z) + 0.5)).collect();
+    let (near, far) = sideways.iter().fold((f64::MAX, f64::MIN), |(l, h), &o| (l.min(o), h.max(o)));
+    println!("strays across the ground, degrees: {strays:.2?}");
+    println!("where they came down, across the throw: {near:.2}..{far:.2} blocks");
+    // A whole throw is three degrees at most, and a breath of slack for the
+    // wind's one tick at it before it was seen.
+    assert!(widest <= primitive_shared::throwing::SCATTER_DEGREES + 0.3, "a whole throw strayed {widest} degrees across the ground");
+    assert!(high - low > 0.5, "twenty whole throws all left along one line: {low}..{high} degrees");
+    assert!(far - near > 0.2, "twenty whole throws came down on one line: {near:.2}..{far:.2} across");
+    assert_eq!(thrower.inventory.count(t::BLOCK_PEBBLE), 0, "twenty throws and pebbles left in the pack");
+    no_corrections(&thrower);
+    no_corrections(&watcher);
+}

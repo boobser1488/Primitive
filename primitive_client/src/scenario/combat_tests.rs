@@ -567,19 +567,22 @@ fn a_pebble_thrown_at_a_person_hurts_them_a_log_is_only_let_fall_and_the_glass_t
     let mut target = thrower.join("target");
     let (x0, z) = FIELD;
     thrower.stand_at(feet_on(x0, z));
-    target.stand_at(feet_on(x0 + 6, z));
+    target.stand_at(feet_on(x0 + 4, z));
     target.face(std::f32::consts::PI);
     thrower.give(t::BLOCK_PEBBLE, 4);
     thrower.give(t::BLOCK_LOG, 1);
     thrower.select(t::BLOCK_PEBBLE);
     thrower.until_both(&mut target, 0.3, |_, _| false);
     let full = target.health;
-    // At the chest, a little high for the drop.
+    // At the chest, a little high for the drop. Four blocks and not six:
+    // a whole throw strays up to three degrees (`throwing::SCATTER_DEGREES`),
+    // a fifth of a block at four and a third at six -- off the side of a
+    // body, once in a while, and a scenario that hits on a coin is no test.
     let chest = DVec3::new(target.feet().x, target.feet().y + 1.5, target.feet().z);
     thrower.look_at(chest);
     whole_throw(&mut thrower, &mut target);
     let hit = thrower.until_both(&mut target, 2.0, |_, t| !blows_taken(t).is_empty());
-    assert!(hit, "a pebble thrown at a person six blocks off reached nobody");
+    assert!(hit, "a pebble thrown at a person four blocks off reached nobody");
     assert!(thrower.until_both(&mut target, 1.0, |_, t| t.health < full), "a pebble in the chest cost nothing");
     assert!(thrower.until_both(&mut target, 1.0, |s, _| s.inventory.count(t::BLOCK_PEBBLE) == 3));
 

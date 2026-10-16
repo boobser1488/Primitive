@@ -311,6 +311,10 @@ fn a_throw(block: BlockId, count: u32) -> (Arc<Context>, Arc<players::PlayerHand
         let mut state = thrower.state.lock().unwrap();
         state.selected_slot = 0;
         state.inventory.put_in_slot(0, Stack::new(block, count));
+        // The stray on a stream the test repeats: a pebble aimed at a chest
+        // six blocks off and rolled to the edge of the cone the wrong way
+        // misses by a hair, and a test that hits on a coin is no test.
+        state.fight.seed_aim(7);
     }
     (ctx, thrower, target)
 }
@@ -472,4 +476,64 @@ fn a_whole_throw_claimed_over_and_over_is_held_to_the_rest_between_throws() {
     }
     assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "eight whole throws in an instant: more than one flew");
     assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 8);
+}
+
+/// The direction the one thing in the server's air left the hand along, on
+/// the throw's own instant (nothing has flown yet: no gravity in it).
+fn flying_along(ctx: &Arc<Context>) -> Option<[f32; 3]> {
+    let arrows = ctx.arrows.lock().unwrap();
+    let state = arrows.iter().find(|a| a.is_flying()).map(|a| a.state())?;
+    match state.kind {
+        primitive_shared::protocol::EntityKind::Arrow { velocity, .. } => Some(velocity),
+        _ => None,
+    }
+}
+
+/// **The stray is the server's, and it is three degrees at most.** A
+/// hundred whole throws along one aim, each by a fresh arm on the clock's
+/// dice: none leaves more than `throwing::SCATTER_DEGREES` off the aim, they
+/// do not all leave along one line, and they go every way round it. A weak
+/// throw keeps its line to a fifth of that. The client sent only the aim:
+/// the angle is nothing it could pick.
+#[test]
+fn a_whole_throw_strays_up_to_three_degrees_by_the_servers_dice_and_a_weak_one_hardly() {
+    use primitive_shared::throwing::{self, SCATTER_DEGREES};
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let aim = [0.8f32, 0.3, -0.4];
+    let length = (aim[0] * aim[0] + aim[1] * aim[1] + aim[2] * aim[2]).sqrt();
+    let degrees = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        ((v[0] * aim[0] + v[1] * aim[1] + v[2] * aim[2]) / (l * length)).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let mut strays = Vec::new();
+    let mut sides = std::collections::HashSet::new();
+    for _ in 0..100 {
+        let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 1);
+        // The clock's dice, as a real arm has them -- not the test's seed.
+        thrower.state.lock().unwrap().fight = Fighter::default();
+        throw(&ctx, &thrower, aim, 1.0);
+        let along = flying_along(&ctx).expect("a whole throw threw nothing");
+        let off = degrees(along);
+        assert!(off <= SCATTER_DEGREES + 0.01, "a whole throw strayed {off} degrees");
+        strays.push(off);
+        // Which side of the aim: left or right of it across the ground, and
+        // over or under it.
+        let l = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+        let across = along[0] * aim[2] - along[2] * aim[0];
+        let over = along[1] / l - aim[1] / length;
+        sides.insert((across > 0.0, over > 0.0));
+    }
+    let widest = strays.iter().copied().fold(0.0f32, f32::max);
+    let narrowest = strays.iter().copied().fold(f32::MAX, f32::min);
+    assert!(widest > SCATTER_DEGREES * 0.6, "a hundred whole throws never strayed past {widest} degrees");
+    assert!(widest - narrowest > 0.5, "a hundred whole throws all strayed the same: {narrowest}..{widest}");
+    assert_eq!(sides.len(), 4, "a hundred whole throws strayed only some ways round: {sides:?}");
+    // A fifth of a throw, a fifth of the stray.
+    for _ in 0..30 {
+        let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 1);
+        thrower.state.lock().unwrap().fight = Fighter::default();
+        throw(&ctx, &thrower, aim, 0.2);
+        let off = degrees(flying_along(&ctx).expect("a fifth of a throw threw nothing"));
+        assert!(off <= throwing::scatter_radians(0.2).to_degrees() + 0.01, "a fifth of a throw strayed {off} degrees");
+    }
 }
