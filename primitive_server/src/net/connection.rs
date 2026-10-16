@@ -397,6 +397,12 @@ async fn run_connection(
         .await;
         return Ok(());
     }
+    // Not inside somebody already standing there. Every first visit is
+    // put on the one spawn column, and the second player of a server used
+    // to wake with their eyes in the first one's head. Decided *after*
+    // the registry has this player, under `make_room_for`'s lock, so two
+    // handshakes finishing together cannot both read an empty spawn.
+    let start = crate::make_room_for(&ctx, &handle, start);
 
     handle.send(ServerMessage::Welcome {
         your_id: id,

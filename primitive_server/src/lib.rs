@@ -16756,6 +16756,118 @@ pub(crate) fn melee_attack(
     report_vitals(ctx, &victim, landing.outcome);
 }
 
+/// How close across the ground the server will put somebody down beside
+/// somebody already standing there.
+///
+/// Wider than two bodies (`PLAYER_HALF_WIDTH` twice, 0.6), because the
+/// trouble was never only the collider: two new players of one server
+/// were both put down on the spawn column, one inside the other, and the
+/// second one's eyes were inside the first one's head -- the whole screen
+/// was the back of a black cube (`04_mp_player_head_in_face_full.png` of
+/// the night check). A neighbour a whole block off is a person you can
+/// see; one 0.7 off is still most of the view. Under a block, so that the
+/// next column over always counts as clear.
+const PERSONAL_SPACE: f64 = 0.9;
+
+/// How far round the wanted place a free column is looked for. The same
+/// reach as `World::OUT_OF_THE_TREES`: a step aside, never another spawn.
+const ROOM_BESIDE: i32 = 4;
+
+/// How far up or down from the wanted place a column beside it may stand
+/// and still count as "beside": a block and a half is a step a player
+/// takes without thinking; more is the top of a trunk or the bottom of a
+/// gully, which is a different place rather than the one next door.
+const STEP_BESIDE: f64 = 1.5;
+
+/// One placement at a time.
+///
+/// Two players can be in their handshakes at once -- every connection is
+/// its own task -- and each reading the registry before the other is in
+/// it is exactly the race that puts them in one spot again, just less
+/// often. Choosing and *being seen to have chosen* (written into the
+/// player's state) happen under this lock, so the second one to get it
+/// sees where the first was put.
+static PLACING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `wanted`, or the nearest column beside it where nobody else in the
+/// world is already standing.
+///
+/// **Two newcomers used to share one body.** Every first visit and every
+/// respawn is put at `World::spawn_point`, which is one column, and
+/// nothing looked at who was already on it: the second player of a
+/// server woke with their eyes in the first one's head and could see
+/// nothing but the inside of it until one of them walked off.
+///
+/// The ring is walked nearest first, a block at a time, and a column
+/// counts only if a player stands on it within `STEP_BESIDE` of the
+/// wanted height (`World::standing_height` -- the same question the spawn
+/// itself is answered by), so the step aside is never up a trunk or down a
+/// cliff. Nobody there is the common case and costs one look at each
+/// player; a crowd with no room in four blocks keeps the wanted place,
+/// which is no worse than it was.
+///
+/// Rejected: **spreading arrivals at random round the spawn**. It solves
+/// the overlap only usually, and two friends who join together land in
+/// arbitrarily different places every time. Rejected too: **pushing
+/// overlapping players apart in the tick loop**, which is what a physics
+/// engine would do -- the first frames of the world would still be the
+/// inside of a head, and the client, which is the one that moves its own
+/// body, would be corrected sideways the moment it arrived.
+pub(crate) fn beside_other_players(
+    ctx: &Arc<Context>,
+    wanted: (f64, f64, f64),
+    me: primitive_shared::protocol::PlayerId,
+) -> (f64, f64, f64) {
+    let others: Vec<(f64, f64, f64)> = ctx
+        .registry
+        .handles()
+        .into_iter()
+        .filter(|other| other.id != me)
+        .map(|other| other.state.lock().unwrap_or_else(|e| e.into_inner()).position)
+        .collect();
+    let taken = |at: (f64, f64, f64)| {
+        others.iter().any(|&(x, y, z)| {
+            let (dx, dz) = (x - at.0, z - at.2);
+            dx * dx + dz * dz < PERSONAL_SPACE * PERSONAL_SPACE
+                && (y - at.1).abs() < f64::from(primitive_shared::geometry::PLAYER_HEIGHT)
+        })
+    };
+    if !taken(wanted) {
+        return wanted;
+    }
+    let (gx, gz) = (wanted.0.floor() as i32, wanted.2.floor() as i32);
+    for r in 1..=ROOM_BESIDE {
+        for i in -r..=r {
+            for (x, z) in [(gx + i, gz - r), (gx + i, gz + r), (gx - r, gz + i), (gx + r, gz + i)] {
+                let y = f64::from(ctx.world.standing_height(x, z));
+                let at = (ctx.world.wrap().wrap(f64::from(x) + 0.5), y, f64::from(z) + 0.5);
+                if (y - wanted.1).abs() <= STEP_BESIDE && !taken(at) {
+                    return at;
+                }
+            }
+        }
+    }
+    wanted
+}
+
+/// Moves a player who is already in the registry off anybody they were
+/// put down inside, and says where they ended up. See
+/// `beside_other_players`; this is its locked half.
+pub(crate) fn make_room_for(
+    ctx: &Arc<Context>,
+    handle: &Arc<players::PlayerHandle>,
+    wanted: (f64, f64, f64),
+) -> (f64, f64, f64) {
+    let _one_at_a_time = PLACING.lock().unwrap_or_else(|e| e.into_inner());
+    let placed = beside_other_players(ctx, wanted, handle.id);
+    let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.position = placed;
+    // The anti-cheat measures the first move from here, not from the
+    // spot the player was never really at.
+    state.anticheat.reset_to(placed);
+    placed
+}
+
 /// Puts a dead player back in the world at full health.
 pub(crate) fn respawn_player(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
     let spawn = ctx.world.spawn_point();
@@ -16791,11 +16903,12 @@ pub(crate) fn respawn_player(ctx: &Arc<Context>, handle: &Arc<players::PlayerHan
     if let Some(at) = was_at_chest {
         tell_chest_lid(ctx, at);
     }
-    handle.send(ServerMessage::Respawned {
-        x: f64::from(spawn.0),
-        y: f64::from(spawn.1),
-        z: f64::from(spawn.2),
-    });
+    // ...and not inside whoever is standing on the spawn: two people who
+    // died to one wolf get up side by side, not one in the other's head.
+    // After the lock above is let go of, because finding room looks at
+    // everybody's state.
+    let (x, y, z) = make_room_for(ctx, handle, primitive_shared::geometry::wide(spawn));
+    handle.send(ServerMessage::Respawned { x, y, z });
     send_health(handle);
 }
 
