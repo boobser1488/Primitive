@@ -3450,6 +3450,18 @@ fn every_setting_is_on_exactly_one_page() {
     }
 }
 
+/// Each page begins where its heading in `Setting::ALL` says: the cut was
+/// once a row late and LIGHTING sat at the foot of GRAPHICS.
+#[test]
+fn each_page_begins_with_its_own_first_setting() {
+    assert_eq!(SettingsTab::Game.rows().first(), Some(&Setting::Language));
+    assert_eq!(SettingsTab::Graphics.rows().first(), Some(&Setting::Preset));
+    assert_eq!(SettingsTab::Light.rows().first(), Some(&Setting::Lighting));
+    assert_eq!(SettingsTab::Detail.rows().first(), Some(&Setting::TransparentLeaves));
+    assert_eq!(SettingsTab::Sound.rows().first(), Some(&Setting::MasterVolume));
+    assert_eq!(SettingsTab::Controls.rows().first(), Some(&Setting::Sensitivity));
+}
+
 #[test]
 fn every_page_fits_a_desktop_without_scrolling() {
     // What the pages were cut for. A desktop window shows ten rows
@@ -4698,4 +4710,15 @@ fn the_caret_blinks() {
     let first = menu.caret_visible();
     menu.tick(0.7);
     assert_ne!(first, menu.caret_visible(), "the caret never blinked");
+}
+
+#[test]
+fn every_seed_the_box_accepts_makes_its_own_world() {
+    use super::seed_from_text;
+    assert_eq!(seed_from_text("1337"), Some(1337));
+    assert_eq!(seed_from_text("4294967295"), Some(u32::MAX));
+    let past = seed_from_text("9000000000").expect("ten digits past the top are not a seed");
+    assert_eq!(seed_from_text("9000000000"), Some(past), "the same digits made a different world");
+    assert_ne!(seed_from_text("9000000001"), Some(past), "two numbers past the top made one world");
+    assert_eq!(seed_from_text(""), None);
 }

@@ -1689,7 +1689,7 @@ fn run(
                         let seed = if menu.seed_input.is_empty() {
                             ui::menu::random_seed()
                         } else {
-                            menu.seed_input.text().parse::<u32>().unwrap_or(settings.singleplayer_seed)
+                            ui::menu::seed_from_text(menu.seed_input.text()).unwrap_or(settings.singleplayer_seed)
                         };
                         match worlds.create_at(&name, seed, menu.world_preset, menu.world_zone, menu.world_scale, menu.world_planet) {
                             Ok(index) => {

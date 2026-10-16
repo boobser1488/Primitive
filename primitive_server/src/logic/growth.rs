@@ -782,6 +782,16 @@ pub struct Growth {
     /// watered an hour before the restart would have come back as dry as one
     /// nobody had touched.
     parched_carry: HashMap<Cell, f32>,
+    /// Crop, sapling or bush -> the seconds of its stage it still had to
+    /// grow, read back from the save and waiting for the sample to find it
+    /// again (`Ripening::left`, `load_ripening`).
+    ///
+    /// **Saved, because a stage is longer than a sitting.** The stage is
+    /// in the block and its clock was only in memory, so every restart
+    /// began the stage again: a sapling's forty minutes (`TREE_STAGE_SECONDS`)
+    /// never ran out for a player who played in half-hours, and a field
+    /// sown before a quit was a field sown again after it.
+    left_carry: HashMap<Cell, f32>,
     rng: Rng,
 }
 
@@ -801,6 +811,7 @@ impl Growth {
             resting: HashMap::new(),
             mown: HashMap::new(),
             parched_carry: HashMap::new(),
+            left_carry: HashMap::new(),
             rng: Rng::from_clock(),
         }
     }
@@ -862,6 +873,55 @@ impl Growth {
             }
         }
         Ok(self.parched_carry.len())
+    }
+
+    /// Writes how much of its stage every growing thing has left, a line
+    /// each, to `ripening.txt`, beside the thirst and on the same terms
+    /// (`save_parched`). See `left_carry` for why.
+    pub fn save_ripening(&self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let mut rows: Vec<(Cell, f32)> = self
+            .ripening
+            .iter()
+            .filter(|(_, r)| r.left.is_finite())
+            .map(|(&c, r)| (c, r.left.max(0.0)))
+            .chain(self.left_carry.iter().map(|(&c, &l)| (c, l)))
+            .collect();
+        rows.sort_by_key(|(c, _)| *c);
+        let path = dir.join("ripening.txt");
+        if rows.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => return Ok(0),
+            }
+        }
+        std::fs::create_dir_all(dir)?;
+        let text: String = rows.iter().map(|((x, y, z), l)| format!("{x} {y} {z} {l}
+")).collect();
+        let tmp = path.with_extension("txt.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(rows.len())
+    }
+
+    /// Reads them back, to be handed to each thing as the sample finds it.
+    /// A missing file is nothing part-grown.
+    pub fn load_ripening(&mut self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let text = match std::fs::read_to_string(dir.join("ripening.txt")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if let [x, y, z, l] = parts.as_slice() {
+                if let (Ok(x), Ok(y), Ok(z), Ok(l)) = (x.parse(), y.parse(), z.parse(), l.parse::<f32>()) {
+                    if l.is_finite() && l >= 0.0 {
+                        self.left_carry.insert((x, y, z), l);
+                    }
+                }
+            }
+        }
+        Ok(self.left_carry.len())
     }
 
     /// How many things are waiting to grow. Reported in `/stats`.
@@ -1285,7 +1345,13 @@ impl Growth {
         self.ripening.insert(
             at,
             Ripening {
-                left: seconds * jitter * soil_factor,
+                // What was left of this stage before a restart, if the save
+                // says -- never more than a fresh stage, so a cell whose
+                // plant was changed since cannot be made to grow slower.
+                left: {
+                    let fresh = seconds * jitter * soil_factor;
+                    self.left_carry.remove(&at).map_or(fresh, |left| left.min(fresh))
+                },
                 // A crop is looked at before it grows at all: its first
                 // look is due now, in this same step, so a seed sown
                 // into a frost withers the tick it is noticed instead of

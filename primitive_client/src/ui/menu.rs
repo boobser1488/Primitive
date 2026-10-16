@@ -1692,8 +1692,10 @@ impl SettingsTab {
     pub fn rows(self) -> &'static [Setting] {
         let (from, to) = match self {
             SettingsTab::Game => (0, 10),
-            SettingsTab::Graphics => (10, 20),
-            SettingsTab::Light => (20, 26),
+            // Nine: LIGHTING is the first row of LIGHT, not the last of
+            // GRAPHICS -- the cut was one row late and showed it there.
+            SettingsTab::Graphics => (10, 19),
+            SettingsTab::Light => (19, 26),
             SettingsTab::Detail => (26, 36),
             SettingsTab::Sound => (36, 38),
             SettingsTab::Controls => (38, 39),
@@ -2173,6 +2175,20 @@ const MAX_NAME: usize = 32;
 const MAX_ADDRESS: usize = 64;
 /// A `u32` is ten digits at most; anything longer cannot be a seed.
 const MAX_SEED_DIGITS: usize = 10;
+
+/// The seed a seed box's digits stand for, or `None` for a box with
+/// nothing a seed can be read from.
+///
+/// **Every ten digits the box accepts are a seed.** A `u32` stops at
+/// 4294967295, and the box takes ten digits, so `9000000000` used to fail
+/// `parse::<u32>` and the world was made from the settings' default seed
+/// instead -- a different world from the one typed, without a word. A
+/// number past the top is folded into the range, so each one is still its
+/// own world and the same one every time it is typed.
+pub fn seed_from_text(text: &str) -> Option<u32> {
+    let value = text.trim().parse::<u64>().ok()?;
+    Some(u32::try_from(value).unwrap_or((value ^ (value >> 32)) as u32))
+}
 
 /// A seed nobody chose: what a blank seed box makes a world from, and what
 /// the roll button writes into it.

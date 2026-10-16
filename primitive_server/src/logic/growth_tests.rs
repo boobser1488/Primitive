@@ -601,6 +601,25 @@ fn a_fields_thirst_in_a_drought_outlives_a_restart() {
 }
 
 #[test]
+fn a_stage_part_grown_before_a_restart_is_not_grown_again_after_it() {
+    // Most of a stage, a save, a restart, and the rest of it: the crop is
+    // a stage on. The stage's clock used to be in memory only, so every
+    // restart began it again -- and a sapling's forty minutes never ran
+    // out for a player who played in half-hours.
+    let world = field(BLOCK_SEEDS, true);
+    let mut growth = Growth::seeded(13);
+    grow_for(&mut growth, &world, &EvenSoil, CROP_STAGE_SECONDS * 0.7);
+    assert_eq!(here(&world), BLOCK_SEEDS, "the premise: the stage is not over before the save");
+    let dir = std::env::temp_dir().join(format!("primitive-ripening-{}", std::process::id()));
+    assert!(growth.save_ripening(&dir).expect("saved") >= 1);
+    let mut restarted = Growth::seeded(14);
+    restarted.load_ripening(&dir).expect("loaded");
+    grow_for(&mut restarted, &world, &EvenSoil, CROP_STAGE_SECONDS * 0.6);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(here(&world), BLOCK_WHEAT, "a restart began the stage again");
+}
+
+#[test]
 fn a_drought_field_is_saved_by_water_brought_in_time() {
     // Watered within the afternoon, the parched clock starts again: the
     // jug carried out is the field kept.

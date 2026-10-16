@@ -2042,6 +2042,9 @@ fn build_context_keyed(
             Ok(_) => {}
             Err(e) => eprintln!("[world] could not load the fields' thirst: {e}"),
         }
+        if let Err(e) = growth.load_ripening(dir) {
+            eprintln!("[world] could not load what is growing: {e}");
+        }
     }
 
     // ...and the ground: how soaked the hills are, what is warning, which
@@ -5109,6 +5112,11 @@ fn save_wildfire(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
 /// a thirsty crop -- or nothing at all.
 fn save_parched(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
     let growth = ctx.growth.lock().unwrap_or_else(|e| e.into_inner());
+    // ...and how far through its stage everything growing is, on the same
+    // two calls for the same reason (`Growth::left_carry`).
+    if let Err(e) = growth.save_ripening(dir) {
+        eprintln!("[world] save of what is growing failed: {e}");
+    }
     match growth.save_parched(dir) {
         Ok(n) => Some(n),
         Err(e) => {
