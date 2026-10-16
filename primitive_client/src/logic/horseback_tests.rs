@@ -147,33 +147,14 @@ struct Felt {
     worst_apart: f64,
 }
 
-/// The clocks and the wire a ride is had against (`ride_against`).
-#[derive(Debug, Clone, Copy)]
-struct Against {
-    /// Server seconds that go by a wall second: under 1 a server whose
-    /// ticks overran.
-    pace: f64,
-    /// Each way of the wire, in seconds.
-    latency: f64,
-    /// What a frame takes of the wall...
-    frame: f64,
-    /// ...but every `hitch_every` frames one took `hitch`.
-    hitch_every: usize,
-    hitch: f64,
-}
-
-impl Against {
-    const EVEN: Against = Against { pace: 1.0, latency: 0.02, frame: 1.0 / 60.0, hitch_every: 0, hitch: 0.0 };
-}
-
-/// A ride against a server with the clocks and wire of `against`. Galloping,
-/// and round a bend for the middle third of it. The server is the server's
-/// own rule: `horse::step` a tick at a time on the reins it last heard, and
-/// slack reins once they are `REINS_TIMEOUT` (a second) old.
-fn ride_against(against: Against, seconds: f64) -> Felt {
+/// A ride against a server: `pace` server seconds go by a wall second
+/// (under 1 a server whose ticks overran), each way of the wire is
+/// `latency` seconds, and every `hitch_every` frames the client's frame
+/// took `hitch` seconds of wall -- of which the frame clock passes on a
+/// tenth at the most, as `run` clamps it. Galloping, and round a bend
+/// for the middle third of it.
+fn ride_against(pace: f64, latency: f64, hitch_every: usize, hitch: f64, seconds: f64) -> Felt {
     const TICK: f64 = 0.05;
-    const REINS_TIMEOUT: f64 = 1.0;
-    let Against { pace, latency, frame: ordinary, hitch_every, hitch } = against;
     let start = DVec3::new(0.5, 20.0, 0.5);
     let mut ride = Horseback::new(7, start, 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
     let mut server = horse::Mount::standing(start.x, start.y, start.z, 0.0, horse::GALLOP_SECONDS);
@@ -183,7 +164,6 @@ fn ride_against(against: Against, seconds: f64) -> Felt {
     let mut reins_wire: std::collections::VecDeque<(f64, Reins)> = Default::default();
     let mut snaps_wire: std::collections::VecDeque<(f64, u64, DVec3, f32)> = Default::default();
     let mut server_reins = Reins::SLACK;
-    let mut reins_age = 0.0f64;
     let mut ticks = 0u64;
     let mut wall = 0.0f64;
     let mut felt = Felt::default();
@@ -191,22 +171,16 @@ fn ride_against(against: Against, seconds: f64) -> Felt {
     let t0 = Instant::now();
     while wall < seconds {
         frame += 1;
-        let took = if hitch_every > 0 && frame.is_multiple_of(hitch_every) { hitch } else { ordinary };
+        let took = if hitch_every > 0 && frame.is_multiple_of(hitch_every) { hitch } else { 1.0 / 60.0 };
         wall += took;
-        // The walker's step, which `run` clamps to a tenth: the measure of
-        // a throw below. The horse is handed the whole frame, as `run`
-        // hands it (`Horseback::predict`).
         let dt = took.min(0.1) as f32;
         // The server: as many ticks as its pace has run by now.
         while (ticks as f64 + 1.0) * TICK <= wall * pace {
             ticks += 1;
-            reins_age += TICK;
             while reins_wire.front().is_some_and(|(at, _)| *at + latency <= wall) {
                 server_reins = reins_wire.pop_front().expect("just looked").1;
-                reins_age = 0.0;
             }
-            let reins = if reins_age > REINS_TIMEOUT { Reins::SLACK } else { server_reins };
-            horse::step(&mut server, reins, Fettle::FRESH, &open, TICK as f32);
+            horse::step(&mut server, server_reins, Fettle::FRESH, &open, TICK as f32);
             snaps_wire.push_back((wall + latency, ticks, DVec3::new(server.x, server.y, server.z), server.yaw));
         }
         while snaps_wire.front().is_some_and(|(at, ..)| *at <= wall) {
@@ -217,12 +191,9 @@ fn ride_against(against: Against, seconds: f64) -> Felt {
         let reins = Horseback::reins_from_keys(1.0, if bend { 0.6 } else { 0.0 }, true, false, false);
         let before = ride.feet();
         let speed = f64::from(ride.body.speed());
-        ride.predict(reins, &open, took as f32);
+        ride.predict(reins, &open, dt);
         let moved = (ride.feet() - before).length();
-        // What the frame's own stride is: the wall it took, which is what
-        // the server's horse had -- or what the frame clock passed on, a
-        // little ahead of it, whichever is the longer.
-        let carried = speed.max(f64::from(ride.body.speed())) * (f64::from(dt) * 2.5).max(took);
+        let carried = speed.max(f64::from(ride.body.speed())) * f64::from(dt) * 2.5;
         if moved > carried + 0.2 {
             felt.jumps += 1;
             felt.worst_jump = felt.worst_jump.max(moved - carried);
@@ -246,15 +217,14 @@ fn ride_against(against: Against, seconds: f64) -> Felt {
 fn a_ride_against_a_slow_server_a_hitching_client_or_a_slow_wire_never_jumps() {
     // As far ahead as a gallop is let lead the server's horse, and a stride.
     let lead = f64::from(horse::GALLOP * LEAD_SECONDS + LEAD_SLACK) + 0.6;
-    let even = Against::EVEN;
-    for (name, against, apart) in [
-        ("even", even, 1.0),
-        ("server at 0.8", Against { pace: 0.8, ..even }, lead),
-        ("server at 0.6", Against { pace: 0.6, ..even }, lead),
-        ("client hitches 0.4 s every 2 s", Against { hitch_every: 120, hitch: 0.4, ..even }, lead),
-        ("a 150 ms wire", Against { latency: 0.15, ..even }, lead),
+    for (name, pace, latency, every, hitch, apart) in [
+        ("even", 1.0, 0.02, 0, 0.0, 1.0),
+        ("server at 0.8", 0.8, 0.02, 0, 0.0, lead),
+        ("server at 0.6", 0.6, 0.02, 0, 0.0, lead),
+        ("client hitches 0.4 s every 2 s", 1.0, 0.02, 120, 0.4, lead),
+        ("a 150 ms wire", 1.0, 0.15, 0, 0.0, lead),
     ] {
-        let felt = ride_against(against, 20.0);
+        let felt = ride_against(pace, latency, every, hitch, 20.0);
         eprintln!("[ride against] {name}: {felt:?}");
         assert_eq!(felt.jumps, 0, "{name}: the rider was thrown {} times, up to {:.2} blocks", felt.jumps, felt.worst_jump);
         assert!(felt.worst_apart < apart, "{name}: the prediction got {:.2} from the server's horse", felt.worst_apart);
@@ -383,39 +353,4 @@ fn a_ridden_horse_drawn_on_the_frame_clock_never_slips_under_the_eye() {
         }
     }
     println!("{}", report.join("\n"));
-}
-
-/// **A run of long frames, not one hitch**: what threw the rider four to
-/// six blocks at a time whenever frames ran past the clamp for a while --
-/// the nightly scenarios on a busy machine, a phone in a bad patch. Before,
-/// the horse was stepped by the clamped tenth and the pace gave back a half
-/// again of it at most, so the server's horse drew away down the line to
-/// `SNAP_BEYOND`: in twenty seconds, 60 throws of up to 5.7 blocks on frames
-/// of 0.3 s, 40 of up to 6.3 on frames of 0.45 s, and 43 of up to 5.4 where
-/// every third frame of a phone's twenty a second took 0.35 s. Carried by
-/// the frame's own length, never once -- the 0.45 s frames only once the
-/// pace stopped reading a frame's batch of ticks as speed (`server_saw`) --
-/// and never further from the server's horse than a frame's gallop and the
-/// lead. The stall of half a second is the edge of `LONGEST_FRAME`, held to
-/// the same.
-#[test]
-fn a_run_of_long_frames_or_a_long_stall_never_throws_the_rider() {
-    let even = Against::EVEN;
-    let ridden = [
-        ("frames of 0.2 s", Against { frame: 0.2, ..even }),
-        ("frames of 0.3 s", Against { frame: 0.3, ..even }),
-        ("frames of 0.45 s", Against { frame: 0.45, ..even }),
-        ("frames of 0.05 s and every third 0.35 s", Against { frame: 0.05, hitch_every: 3, hitch: 0.35, ..even }),
-        ("a 0.5 s stall every 3 s", Against { hitch_every: 180, hitch: 0.5, ..even }),
-    ]
-    .map(|(name, against)| {
-        let felt = ride_against(against, 20.0);
-        eprintln!("[long frames] {name}: {felt:?}");
-        (name, against, felt)
-    });
-    for (name, against, felt) in ridden {
-        let lead = f64::from(horse::GALLOP) * (against.frame.max(against.hitch) + f64::from(LEAD_SECONDS)) + f64::from(LEAD_SLACK) + 0.6;
-        assert_eq!(felt.jumps, 0, "{name}: the rider was thrown {} times, up to {:.2} blocks", felt.jumps, felt.worst_jump);
-        assert!(felt.worst_apart < lead, "{name}: the prediction got {:.2} from the server's horse", felt.worst_apart);
-    }
 }

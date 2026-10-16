@@ -43,11 +43,6 @@ use primitive_shared::protocol::ClientMessage;
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     dt: f32,
-    // **The frame's own length, unclamped**: what the horse is carried by
-    // (`Horseback::predict`). `dt` is clamped to a tenth for the walker's
-    // sake, and a ridden horse stepped by it fell behind the server's,
-    // which never stopped for the clamp, until the rider was thrown onto it.
-    took: f32,
     now: Instant,
     world_ready: bool,
     paused: bool,
@@ -228,7 +223,7 @@ pub fn step(
                 horseback.ask_down(now);
             }
             let yaw_before = horseback.body.yaw;
-            horseback.predict(reins, &|x, y, z| chunks.block_at(x, y, z), took);
+            horseback.predict(reins, &|x, y, z| chunks.block_at(x, y, z), dt);
             // **The view turns with the horse**, as it turns with a raft's
             // deck (`Riding::carry_player`). It did not, and the horse came
             // round under a rider whose view stayed put -- the head swinging

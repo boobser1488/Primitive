@@ -61,46 +61,6 @@
 //! the wire's sake (above); and **easing the whole along-track error at
 //! speed**, which is the rubber band the module note is about -- a gallop
 //! held a round trip back.
-//!
-//! ## Why the horse is not on the walker's clock
-//!
-//! The pace made good what the clamp took from a frame -- but at a half
-//! again at the most (`PACE_RANGE`), and the easing took up the rest at
-//! `EASE_ALONG` of the *clamped* step: a twentieth of the error a frame,
-//! however much longer than a sixtieth the frame had really been. One
-//! hitch it could absorb; a *run* of long frames lost ground to the
-//! server's horse faster than both together could give it back, the
-//! server's horse drew away down the line to `SNAP_BEYOND`, and the rider
-//! was thrown onto it -- four blocks and more, again and again. The
-//! nightly scenarios on a machine full of other builds threw the rider
-//! 4.37 to 4.86 blocks four nights in four; frames four sixtieths long, made
-//! the same on every run (`a_rider_whose_frames_run_four_times_long_...`),
-//! threw it 5.1; and `run`, whose clamp is a tenth, does the same to a
-//! phone in a run of frames past a quarter of a second
-//! (`a_run_of_long_frames_or_a_long_stall_never_throws_the_rider`).
-//!
-//! **The horse is carried by the frame's own length** (`predict`'s `took`),
-//! a server tick at a time when it is long (`STEP_MOST`), up to
-//! `LONGEST_FRAME`. The clamp was never the horse's to need: it is there so
-//! that a walker, whom this client moves and the server only checks, is not
-//! put through the floor or billed for speed by one long frame. The horse
-//! is the server's, which moved it by the wall the whole time; carried the
-//! same way, it is where that horse is, and the eye moves exactly as far
-//! as a long frame moved everything else in the world. The rider's
-//! transforms then cover what the server's horse covered in the same wall
-//! time, which is what the anticheat's rider budget (`MOUNTED_SPEED`)
-//! already allowed -- it is not loosened by a hair, and nothing on the
-//! server changed. The pace stays, for what it was first for: a server
-//! slower than the wall, and the time a frame past `LONGEST_FRAME` loses.
-//!
-//! Rejected: **a ceiling on the pace raised to what the frames say**
-//! (`took / dt`). It mends a steady run of long frames and keeps the clock
-//! that lost the time: the pace is an average over two seconds, so frames
-//! that come long and short by turns -- a phone's -- were ridden at the
-//! average, short of the wall on the long ones and held to a half again on
-//! the short. And **a stronger easing** -- the error put right faster --
-//! moves the horse onto the server's without its turn: in a bend the
-//! prediction would be dragged along a curve it had not yet steered.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -147,19 +107,6 @@ pub const PACE_GAP: f32 = 0.5;
 /// How fast the pace is eased onto what was measured, per second: slow
 /// enough that a gallop does not surge on one late packet.
 pub const PACE_EASE: f32 = 1.5;
-/// **The longest frame the horse is carried through**, in seconds. Past it
-/// the frame is not a frame but a stop -- a window dragged, a machine gone
-/// to sleep -- the server's horse has gone slack under reins nobody resent
-/// (its `REINS_TIMEOUT`, a second), and galloping this one on for all of it
-/// would be guessing; it is carried this far, and the snapshots after put
-/// it right. The same half second as `PACE_GAP`, which is the same
-/// judgement read off the server's ticks rather than this client's frames.
-pub const LONGEST_FRAME: f32 = PACE_GAP;
-/// The most of a horse's time one `horse::step` is handed while a long
-/// frame is carried through: the server's own tick, so a horse carried a
-/// third of a second in one frame meets a bank a twentieth at a time, as
-/// the server's horse met it, and not in one stride through it.
-pub const STEP_MOST: f32 = 0.05;
 /// How often "get down" is said again while the rider is still up, once the
 /// horse has stopped: see `Horseback::down_message`.
 pub const DOWN_RESEND: Duration = Duration::from_millis(1000);
@@ -393,26 +340,10 @@ impl Horseback {
     /// for the pace (`pace`).
     pub fn server_saw(&mut self, tick: u64, tick_seconds: f32, states: &[EntityState]) {
         if self.heard.back().is_none_or(|&(last, _)| tick > last) {
-            // **Every tick heard in one frame is one reading**: the newest of
-            // them, at the frame's clock. A frame a third of a second long
-            // hears six or seven ticks at once, all stamped with the same
-            // clock; kept apart, the window began at the *oldest* of a
-            // batch and ended at the newest of another, counted the spread
-            // of a whole batch as time the server ran while this clock did
-            // not -- and rode frames of 0.45 s at a pace of 1.2, a fifth
-            // faster than the server's horse, until a bend took the two
-            // `SNAP_BEYOND` apart and the rider was thrown onto it every
-            // frame after. At sixty frames a second a batch was one tick and
-            // nothing showed.
-            match self.heard.back_mut() {
-                Some(newest) if newest.1 == self.clock => newest.0 = tick,
-                _ => {
-                    if self.heard.back().is_some_and(|&(last, _)| (tick - last) as f32 * tick_seconds > PACE_GAP) {
-                        self.heard.clear();
-                    }
-                    self.heard.push_back((tick, self.clock));
-                }
+            if self.heard.back().is_some_and(|&(last, _)| (tick - last) as f32 * tick_seconds > PACE_GAP) {
+                self.heard.clear();
             }
+            self.heard.push_back((tick, self.clock));
             while self.heard.len() > 2 && self.heard.front().is_some_and(|&(_, at)| self.clock - at > PACE_WINDOW) {
                 self.heard.pop_front();
             }
@@ -475,15 +406,10 @@ impl Horseback {
     /// One frame of the horse, ahead of the server: `horse::step` with the
     /// rider's reins, then the server's horse eased in. See the module note
     /// for which way each error is eased.
-    ///
-    /// **`took` is the frame's own length, as the wall had it** -- not the
-    /// step the walker is handed, which `run` clamps to a tenth of a second.
-    /// See "Why the horse is not on the walker's clock" in the module note.
-    pub fn predict<F>(&mut self, reins: Reins, block: &F, took: f32)
+    pub fn predict<F>(&mut self, reins: Reins, block: &F, dt: f32)
     where
         F: Fn(i32, i32, i32) -> Option<BlockId>,
     {
-        let dt = if took.is_finite() { took.clamp(0.0, LONGEST_FRAME) } else { 0.0 };
         // A rider getting down has let the reins go: the horse is brought to
         // a stand, and the server's with it, since these are what it is sent.
         let reins = if self.down.is_some() { Reins::SLACK } else { reins };
@@ -491,25 +417,19 @@ impl Horseback {
         // **At the server's pace** (the module note): the client's clock is
         // what the ticks are measured against, the horse is stepped by what
         // that many server seconds would do.
-        if dt > 0.0 {
+        if dt.is_finite() && dt > 0.0 {
             self.clock += f64::from(dt);
             self.pace += (self.target_pace - self.pace) * (PACE_EASE * dt).min(1.0);
         }
         let (was, grounded) = (self.body.y, self.body.on_ground);
-        // A long frame a server tick at a time (`STEP_MOST`); an ordinary
-        // one, shorter than a tick, in one step as it always was.
-        let span = dt * self.pace;
-        let steps = (span / STEP_MOST).ceil().max(1.0) as u32;
-        for _ in 0..steps {
-            horse::step(&mut self.body, reins, self.fettle, block, span / steps as f32);
-        }
+        horse::step(&mut self.body, reins, self.fettle, block, dt * self.pace);
         // A lip climbed this frame: up in one go, from the ground to the
         // ground. A jump leaves the ground and a fall is gravity's own ease.
         let rose = (self.body.y - was) as f32;
         if grounded && self.body.on_ground && rose > 0.01 {
             self.climb.feet_moved(rose);
         }
-        if dt > 0.0 {
+        if dt.is_finite() && dt > 0.0 {
             self.climb.settle(dt);
         }
         let Some((server, server_yaw)) = self.server else {
