@@ -347,6 +347,15 @@ pub struct Scenario {
     /// that is: it holds the floor under a frame's length. See the
     /// module note.
     last_frame: Instant,
+    /// **How long the last frame was, as `run` measures one** -- what the
+    /// horse is carried by (`Horseback::predict`), where everything else
+    /// steps by `FRAME`, which is the harness's own clamp. On the frame's
+    /// clock that is the world's frame (`WorldClock::frame`); against a
+    /// server on its own wall clock, the wall the frame took.
+    took: f32,
+    /// The server keeps its own wall clock: see
+    /// [`Scenario::with_a_server_on_its_own_clock`].
+    by_wall: bool,
     /// The one clock every client on this server shares. See
     /// [`WorldClock`].
     clock: std::sync::Arc<WorldClock>,
@@ -403,6 +412,14 @@ pub struct Scenario {
 /// client that has been idle picks the world up where the other left it.
 struct WorldClock {
     inner: std::sync::Mutex<WorldClockState>,
+    /// **How many of `FRAME` one of the world's frames is** -- 1 but in
+    /// `Scenario::with_long_frames`. The world ages by that many a frame
+    /// and the wall under a frame is at least that long, while the client
+    /// steps its body by `FRAME` alone: the deterministic shape of a frame
+    /// `run` clamped short of what it really took.
+    stretch: u32,
+    /// The server keeps its own wall clock and is never asked for ticks.
+    by_wall: bool,
 }
 
 #[derive(Default)]
@@ -422,8 +439,13 @@ struct Stepped {
 }
 
 impl WorldClock {
-    fn new() -> Self {
-        Self { inner: std::sync::Mutex::new(WorldClockState::default()) }
+    fn new(stretch: u32, by_wall: bool) -> Self {
+        Self { inner: std::sync::Mutex::new(WorldClockState::default()), stretch: stretch.max(1), by_wall }
+    }
+
+    /// One of the world's frames, in seconds.
+    fn frame(&self) -> f32 {
+        FRAME * self.stretch as f32
     }
 
     /// One frame on, for a client that was at `mine`.
@@ -431,7 +453,7 @@ impl WorldClock {
         let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let frames = (mine + 1).max(state.frames);
         state.frames = frames;
-        let ticks = (frames as f64 * f64::from(tick_hz) * f64::from(FRAME)) as u64;
+        let ticks = (frames as f64 * f64::from(tick_hz) * f64::from(self.frame())) as u64;
         let ask = ticks.saturating_sub(state.asked);
         state.asked = ticks.max(state.asked);
         Stepped { frames, ask: ask as u32, ticks }
@@ -473,7 +495,21 @@ impl Scenario {
     }
 
     pub fn with(settings: primitive_server::settings::ServerSettings) -> Self {
-        Self::started(settings, true)
+        Self::started(settings, WorldClock::new(1, false))
+    }
+
+    /// The same, but **every frame lasts `stretch` of `FRAME`** -- on the
+    /// wall and in the world's ticks -- while the client still steps its
+    /// body by `FRAME`: a machine drawing at a fraction of the pace it
+    /// aims for, made the same on every run.
+    ///
+    /// It is what `run` does with a frame longer than its clamp (a tenth of
+    /// a second), and what a loaded machine did to the scenarios on the
+    /// wall's clock -- where it could not be repeated, since the load is
+    /// whoever else is building. `seconds` and `until` still count the
+    /// client's frames, so a second of them is `stretch` seconds of world.
+    pub fn with_long_frames(settings: primitive_server::settings::ServerSettings, stretch: u32) -> Self {
+        Self::started(settings, WorldClock::new(stretch, false))
     }
 
     /// The same, but **the server keeps its own 20 Hz wall clock** rather
@@ -487,10 +523,11 @@ impl Scenario {
     /// world stood still. Everything else wants the frame's clock; see
     /// the module note.
     pub fn with_a_server_on_its_own_clock(settings: primitive_server::settings::ServerSettings) -> Self {
-        Self::started(settings, false)
+        Self::started(settings, WorldClock::new(1, true))
     }
 
-    fn started(settings: primitive_server::settings::ServerSettings, by_hand: bool) -> Self {
+    fn started(settings: primitive_server::settings::ServerSettings, clock: WorldClock) -> Self {
+        let by_hand = !clock.by_wall;
         let tick_hz = settings.tick_rate_hz;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -522,7 +559,7 @@ impl Scenario {
             connection,
             "scenario",
             tick_hz,
-            std::sync::Arc::new(WorldClock::new()),
+            std::sync::Arc::new(clock),
         )
     }
 
@@ -654,8 +691,10 @@ impl Scenario {
             // client's "now" is still a real-looking instant rather than
             // one an hour in its own future.
             epoch: now
-                .checked_sub(Duration::from_secs_f64(clock.frames() as f64 * f64::from(FRAME)))
+                .checked_sub(Duration::from_secs_f64(clock.frames() as f64 * f64::from(clock.frame())))
                 .unwrap_or(now),
+            took: clock.frame(),
+            by_wall: clock.by_wall,
             clock,
             last_frame: now,
             tick_hz,
@@ -1013,7 +1052,7 @@ impl Scenario {
     /// without a single signature changing. Monotonic and always behind
     /// the wall, because a frame is never shorter than `FRAME` of it.
     fn now(&self) -> Instant {
-        self.epoch + Duration::from_secs_f64(self.frames as f64 * f64::from(FRAME))
+        self.epoch + Duration::from_secs_f64(self.frames as f64 * f64::from(self.clock.frame()))
     }
 
     /// **The world ages by the frame, not by the wall.**
@@ -1060,12 +1099,17 @@ impl Scenario {
         // note says what it is for: the anticheat bills a player by
         // `Instant::now()`, so a harness that ran faster than the wall
         // would be corrected for speed.
-        let due = self.last_frame + Duration::from_secs_f32(FRAME);
+        let due = self.last_frame + Duration::from_secs_f32(self.clock.frame());
         let wall = Instant::now();
         if due > wall {
             std::thread::sleep(due - wall);
         }
-        self.last_frame = Instant::now();
+        let (was, wall) = (self.last_frame, Instant::now());
+        self.last_frame = wall;
+        // The frame's own length, as `run` measures it, for the horse: on
+        // the frame's clock what the world ages by, and against a server on
+        // the wall's, the wall -- which is the only clock that server has.
+        self.took = if self.by_wall { (wall - was).as_secs_f32() } else { self.clock.frame() };
         // One frame on, and the world with it: `pace_the_world` is what
         // moves `frames`, because the world's clock is shared and this
         // client's is only its own view of it.
@@ -1212,14 +1256,6 @@ impl Scenario {
                 !frozen && self.input.action_down(&self.settings.keybinds, Action::Rein),
                 !frozen && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump)),
             );
-            // **By `FRAME`, like the body, and it used to be by the wall.**
-            // It had to be: the server's horse moved on the server's own
-            // clock, so a horse predicted at a sixtieth of a second while a
-            // debug frame took a twentieth was a horse at a third of the
-            // speed of the real one, snapped back to it every second. Now
-            // the server's horse moves one tick per three frames, which is
-            // exactly this -- and on a loaded machine too, which the wall
-            // never managed.
             // Getting down, a latch, and the view carried round with the
             // horse, as `frame::body` has them.
             if !frozen && forward.abs() > 0.05 {
@@ -1228,9 +1264,27 @@ impl Scenario {
                 horseback.ask_down(self.now());
             }
             let yaw_before = horseback.body.yaw;
-            horseback.predict(reins, &|x, y, z| self.chunks.block_at(x, y, z), FRAME);
+            // **By the frame's own length (`took`), as `run` carries it**
+            // (`Horseback::predict`). It was by the wall once, which on the
+            // frame's clock was wrong: the server's horse moved one tick per
+            // three frames, and a horse predicted by a debug frame's
+            // twentieth went three times as fast as the real one. Then it was
+            // by `FRAME`, which is wrong on any other clock: against a server
+            // on the wall, a busy machine's frames ran three and four times
+            // long and the horse was carried a quarter of the way. `took` is
+            // the world's frame on the frame's clock, and the wall on the
+            // wall's -- the length the server's horse had.
+            horseback.predict(reins, &|x, y, z| self.chunks.block_at(x, y, z), self.took);
             horseback.carry_look(yaw_before, &mut self.camera.yaw);
-            if let Some(message) = horseback.rein_message(self.now()) {
+            // **The reins by the wall**, as the transform below, and for its
+            // reason: the server lets them lapse after a second of *its*
+            // time (`REINS_TIMEOUT`), and `run` resends them by the wall.
+            // Timed by the frame counter, a quarter second of resend was
+            // fifteen frames, and against a server on its own clock a busy
+            // machine's fifteen frames were past that second: the server's
+            // horse went slack under a rider still holding the gallop.
+            // Sending oftener than that is never wrong.
+            if let Some(message) = horseback.rein_message(self.last_frame) {
                 self.net.send(message);
             }
             if let Some(message) = horseback.down_message(self.now()) {

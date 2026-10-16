@@ -78,7 +78,7 @@ impl Door {
         Self {
             runtime,
             server: Some(Arc::new(server)),
-            clock: Arc::new(WorldClock::new()),
+            clock: Arc::new(WorldClock::new(1, false)),
             tick_hz,
             plugins,
         }
