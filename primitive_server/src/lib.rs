@@ -16842,13 +16842,28 @@ fn teleport(handle: &Arc<players::PlayerHandle>, x: impl Into<f64>, y: impl Into
 
 /// Reads operator commands from the server's own stdin.
 async fn console_loop(ctx: Arc<Context>) {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    // **Read on a thread of its own, not with `tokio::io::stdin`.** Tokio's
+    // stdin is a blocking read on the runtime's blocking pool, a read in
+    // flight cannot be cancelled, and the runtime waits for its blocking
+    // pool when it shuts down: `stop` printed "bye" and the process stayed
+    // up until somebody pressed Enter -- five times in six on a test night.
+    // A detached thread is not waited for; the process ends under it.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<std::io::Result<String>>();
+    std::thread::Builder::new()
+        .name("console".into())
+        .spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::stdin().lock().lines() {
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        })
+        .ok();
     println!("[server] console ready -- type 'help' for commands");
     loop {
         let line = tokio::select! {
-            line = lines.next_line() => line,
+            line = rx.recv() => line.transpose(),
             _ = ctx.shutdown_requested() => break,
         };
         match line {
