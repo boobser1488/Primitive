@@ -349,3 +349,49 @@ fn water_keeps_its_levels() {
         assert_eq!(block_layers(with_layers(BLOCK_WATER, level)), level);
     }
 }
+
+#[test]
+fn a_haystack_is_as_tall_as_the_hay_left_in_it_to_the_eye_the_feet_and_the_ray() {
+    // The one number every reader of a stack's height takes: the short cube
+    // the mesher draws (`block_height`), what a body stands on
+    // (`collision_height`, `geometry::block_box`) and the box the crosshair
+    // stops at. A full stack is still the whole cell.
+    for left in 1..=HAYSTACK_HOLDS {
+        let stack = haystack_holding(left);
+        let height = f32::from(left) / f32::from(HAYSTACK_HOLDS);
+        assert_eq!(hay_in_stack(stack), Some(left));
+        assert_eq!(block_height(stack), height, "{left} hay");
+        assert_eq!(collision_height(stack), height, "{left} hay");
+        let (lo, hi) = crate::geometry::block_box(stack, 3, 10, -4).expect("a stack is walked into");
+        assert_eq!((lo, hi), ([3.0, 10.0, -4.0], [4.0, 10.0 + height, -3.0]), "{left} hay");
+        let (_, aimed) = crate::geometry::block_target_box(stack, 3, 10, -4).expect("a stack is aimed at");
+        assert_eq!(aimed[1], 10.0 + height, "the outline of {left} hay is not where it is drawn");
+        let mut boxes = Vec::new();
+        crate::geometry::for_each_block_box(stack, 3, 10, -4, |_, _, _| BLOCK_AIR, |lo, hi| boxes.push((lo, hi)));
+        assert_eq!(boxes, [(lo, hi)], "the world-aware collider disagrees with the lone box at {left} hay");
+        assert_eq!(is_partial(stack), left < HAYSTACK_HOLDS);
+    }
+}
+
+#[test]
+fn an_eaten_haystack_is_not_a_drift_to_be_thickened_merged_or_held_up() {
+    // A stack short of its top by what a flock ate is not room for more
+    // hay: `adds_to_its_layers` keeps it out of the layer economy.
+    let half = haystack_holding(HAYSTACK_HOLDS / 2);
+    let full = haystack_holding(HAYSTACK_HOLDS);
+    assert!(is_partial(half));
+    assert!(!is_loose_layer(half), "an eaten stack was read as a drift");
+    assert_eq!(layer_placement(half, full), None, "a whole stack sent into a half one was a free thicken");
+    assert_eq!(merge_layers(half, half), None, "two eaten stacks merged into hay neither held");
+    assert_eq!(merge_layers(half, full), None);
+    assert!(!needs_support(half), "a stack bitten to half began to want a floor a whole one did not");
+    // ...and it is not a floor things are set on, as a drift is not: a
+    // torch on it would stand on its cell's top, over the eaten eighths.
+    assert!(!has_full_top(half));
+    assert!(has_full_top(full));
+    // ...but snow lies on it, lowered onto the hay that is left.
+    assert_eq!(coating_rests_at(half), Some(0.5));
+    assert_eq!(rest_drop(BLOCK_SNOW_COVER, half), 0.5);
+    // What a stack gives back broken is still the hay in it.
+    assert_eq!(block_drop_count(half), HAYSTACK_HOLDS / 2);
+}

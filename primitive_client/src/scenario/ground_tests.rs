@@ -145,11 +145,20 @@ fn two_players_watch_the_same_slope_crack_shed_and_slide() {
     let mid = DVec3::new(f64::from(edge.0) + 0.5, f64::from(edge.1) - 2.0, f64::from(edge.2) + 0.5);
     let view = mid + DVec3::new(9.0, 6.0, 9.0);
     photograph(&mut host, view, mid, "ground/slope_before");
+    // ...and as a player standing on the crown sees the ground the tear
+    // will open in: an eye's height over the turf, four blocks back from
+    // it. The view above looks along the grass at a sixth of a right angle,
+    // and no mark in the ground shows through a meadow knee high at that.
+    let torn = (edge.0 - 2, edge.1, edge.2);
+    let tear_middle = DVec3::new(f64::from(torn.0) + 0.5, f64::from(torn.1) + 1.0, f64::from(torn.2) + 0.5);
+    let on_crown = DVec3::new(f64::from(torn.0) - 3.5, f64::from(torn.1) + 1.0 + 1.62, f64::from(torn.2) - 2.0);
+    photograph(&mut host, on_crown, tear_middle, "ground/slope_before_from_the_crown");
+    let grown_before = host.blades_over(torn);
+    assert!(grown_before > 0, "the crown had no meadow on it to tear");
 
     // The warning: the sod tears along the back of the crown, both see it,
     // and both are told of the pebbles.
     assert!(host.server().warn_slide(edge, (1, 0)), "the mound's face was not a slope to warn of");
-    let torn = (edge.0 - 2, edge.1, edge.2);
     assert!(
         host.until_both(&mut friend, 5.0, |h, f| {
             h.block(torn) == Some(t::BLOCK_CRACKED_TURF)
@@ -163,6 +172,14 @@ fn two_players_watch_the_same_slope_crack_shed_and_slide() {
     );
     assert!(!heard(&host, Kind::Landslide, Stage::Event), "the slope went before it warned");
     photograph(&mut host, view, mid, "ground/slope_torn");
+    photograph(&mut host, on_crown, tear_middle, "ground/slope_torn_from_the_crown");
+    crate::engine::meadow::TEARS_AS_BEFORE.with(|b| b.set(true));
+    photograph(&mut host, view, mid, "ground/slope_torn_as_before");
+    photograph(&mut host, on_crown, tear_middle, "ground/slope_torn_from_the_crown_as_before");
+    crate::engine::meadow::TEARS_AS_BEFORE.with(|b| b.set(false));
+    // The tear is seen because the meadow is not over it (`meadow::Turf::torn`):
+    // the night check's "before" and "torn" differed only in the blades.
+    assert_eq!(host.blades_over(torn), 0, "the meadow still grows over the tear ({grown_before} blade corners before it)");
 
     // ...and the slide: the crown gone and the earth at the foot, the same
     // cells for both.

@@ -4414,7 +4414,9 @@ pub const BLOCK_HAY: BlockId = 672;
 /// **A haystack**: eight hay built into a stack in the pen. A kept sheep or
 /// horse within `husbandry::MANGER_REACH` eats from it by itself when it
 /// is getting hungry, a bite at a time, and the stack goes down by what it
-/// eats -- **the variant counts the bites taken** ([`hay_in_stack`]).
+/// eats -- **the variant counts the bites taken** ([`hay_in_stack`]) -- and
+/// an eighth lower a bite, to the eye, to the feet and to the ray
+/// (`block_layers`).
 ///
 /// What it is for is the trip. A flock fed by hand is a visit every day
 /// or two all winter, and a player on a week's walk to the tin country
@@ -7486,6 +7488,31 @@ pub fn is_knife(id: BlockId) -> bool {
 /// it was.
 #[inline]
 pub fn block_layers(id: BlockId) -> u8 {
+    // **A haystack is as tall as the hay left in it** (`hay_in_stack`), an
+    // eighth a bite. It was its row's whole cube whatever a flock had eaten,
+    // and the scenario that keeps a ewe through a winter week photographed
+    // a full stack beside a ewe that had eaten five eighths of it -- the one
+    // thing a player coming home looks at to see how long the stack has
+    // left. Answered here, and not with a box of its own, because this is
+    // the one number the mesher's short cube, the collider
+    // (`collision_height`), the ray's box (`geometry::block_box_for_aim`),
+    // the light and the cover of the faces beside it all read already: the
+    // campfire's half cell comes from the same place.
+    //
+    // Rejected: **a box of its own, as the pile of logs has**
+    // (`pit::pile_extent`). The logs are several boxes, so they need one;
+    // a stack is one box at a height, and a second answer to "how tall" is
+    // two numbers that have to be kept agreeing in five places. And
+    // rejected, **counting the variant as layers** (`has_depth`): the
+    // variant counts the bites taken, and a stack saved since it was built
+    // would come back with its hay turned upside down.
+    //
+    // What a part stack must *not* be is a drift -- see
+    // `adds_to_its_layers`, which keeps it out of the layer economy.
+    if let Some(left) = hay_in_stack(id) {
+        let eighths = (u16::from(left) * u16::from(LAYERS_PER_BLOCK)).div_ceil(u16::from(HAYSTACK_HOLDS));
+        return (eighths as u8).clamp(1, LAYERS_PER_BLOCK);
+    }
     if !has_depth(id) {
         // Not in the id, then, but in the table: a campfire and a
         // backpack fill half their cell and everything else fills all of
@@ -7547,7 +7574,26 @@ pub fn is_partial(id: BlockId) -> bool {
 /// on a ledge.
 #[inline]
 pub fn is_loose_layer(id: BlockId) -> bool {
-    is_loose(id) && is_partial(id)
+    adds_to_its_layers(id) && is_partial(id)
+}
+
+/// Is what this cell is short of its top **room for more of the same** --
+/// the layer economy's material (`layer_placement`, `merge_layers`)?
+///
+/// Loose material, **except a haystack**. A stack eaten down is short of
+/// its top by what a flock ate (`block_layers`), and it is loose so that it
+/// comes down when undermined; read as a drift, the rules written for a
+/// spadeful of sand would take it over the moment it was first bitten. A
+/// full stack sent into the cell of a half one would be a free "thicken",
+/// eight hay written into the pen for the price of nothing; a falling stack
+/// landing on an eaten one would merge into a whole one (`with_layers`
+/// cannot write a stack's count, and writes the full cube); and a stack
+/// bitten to half would need a whole floor under it (`can_grow_on`), as a
+/// drift does, where the stack it was a bite ago stood on anything. Hay
+/// goes back into a stack the way it went in: whole stacks, built of eight.
+#[inline]
+pub fn adds_to_its_layers(id: BlockId) -> bool {
+    is_loose(id) && block_kind(id) != BLOCK_HAYSTACK
 }
 
 /// How much of the cell this block occupies, measured up from its
@@ -7781,6 +7827,14 @@ pub fn has_full_top(id: BlockId) -> bool {
 pub fn coating_rests_at(ground: BlockId) -> Option<f32> {
     if has_full_top(ground) {
         return Some(1.0);
+    }
+    // **An eaten stack is a level top at the hay left in it**
+    // (`block_layers`). The snow of a winter lies on a stack in the pen, and
+    // the first bite out of it -- refused as a floor (`has_full_top`), as a
+    // drift's part top is -- would leave the cover nothing to lie on
+    // (`can_grow_on`), or a sheet drawn an eighth over the hay.
+    if hay_in_stack(ground).is_some() {
+        return Some(block_height(ground));
     }
     match crate::dig::bite(ground) {
         Some((crate::dig::Side::PosY, _)) => Some(crate::dig::left(ground)),
@@ -8048,7 +8102,7 @@ pub fn stand_drop(standing: BlockId, ground: BlockId, under: BlockId) -> f32 {
 /// `None` means the two are not the same material and nothing merges.
 #[inline]
 pub fn merge_layers(existing: BlockId, added: BlockId) -> Option<(BlockId, u8)> {
-    if !is_loose(existing) || block_kind(existing) != block_kind(added) {
+    if !adds_to_its_layers(existing) || block_kind(existing) != block_kind(added) {
         return None;
     }
     let total = block_layers(existing) as u16 + block_layers(added) as u16;
@@ -8330,8 +8384,9 @@ pub fn layer_placement(existing: BlockId, wanted: BlockId) -> Option<Placement> 
         return Some(Placement::Fresh);
     }
     // Adding to what is there: only more of the same material, and only
-    // if there is room for it.
-    if block_kind(existing) != block_kind(wanted) {
+    // if there is room for it -- and never to an eaten stack, whose room
+    // is hay a flock took (`adds_to_its_layers`).
+    if block_kind(existing) != block_kind(wanted) || !adds_to_its_layers(existing) {
         return None;
     }
     if block_layers(wanted) > block_layers(existing) {

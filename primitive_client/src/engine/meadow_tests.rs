@@ -4,7 +4,7 @@ fn lawn(ground: BlockId, sky: u8, density: Density) -> (Vec<Vertex>, Vec<u32>) {
     let (mut vertices, mut sprites) = (Vec::new(), Vec::new());
     for x in 0..16 {
         for z in 0..16 {
-            let turf = Turf { cell: [x, 40, z], top: [x as f32, 41.0, z as f32], ground, light: sky, tint: 7, shaded: false, reach: 0xFF };
+            let turf = Turf { cell: [x, 40, z], top: [x as f32, 41.0, z as f32], ground, light: sky, tint: 7, shaded: false, reach: 0xFF, torn: 0 };
             grow(&turf, density, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
         }
     }
@@ -83,6 +83,7 @@ fn mown_turf_grows_no_blades_and_turf_beside_a_bush_grows_fewer() {
                     tint: 7,
                     shaded: shade,
                     reach: 0xFF,
+                    torn: 0,
                 };
                 grow(&turf, Density::Thick, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
                 *count += sprites.len();
@@ -114,6 +115,7 @@ fn a_blade_leans_over_a_seam_only_into_the_same_lawn() {
                     tint: 7,
                     shaded: false,
                     reach,
+                    torn: 0,
                 };
                 grow(&turf, Density::Lush, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
                 for v in &vertices {
@@ -158,6 +160,7 @@ fn the_seams_of_a_lawn_are_as_grown_over_as_the_middle_of_its_blocks() {
                     tint: 7,
                     shaded: false,
                     reach,
+                    torn: 0,
                 };
                 grow(&turf, Density::Thick, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
                 // The two feet of each quad: its first two vertices.
@@ -234,4 +237,64 @@ fn the_blades_are_meshed_everywhere_they_can_still_be_seen() {
         }
     }
     assert!(!meshes_blades_at(0.0, Reach::Off, true));
+}
+
+/// The warning a slope gives before it slides, as the meadow draws it: no
+/// blades on the torn turf, and none on the half of each cell beside it
+/// that faces the tear (`Turf::torn`) -- a parting two blocks wide in a
+/// meadow knee high, where a bare cell alone was hidden behind the clumps
+/// either side of it from anywhere but straight over it.
+#[test]
+fn torn_turf_grows_no_blades_and_the_turf_beside_it_stands_back_from_the_tear() {
+    assert_eq!(clumps(Density::Lush, types::BLOCK_CRACKED_TURF, 15), 0, "blades grew over a tear in the sod");
+    assert!(!may_grow_on(types::BLOCK_CRACKED_TURF), "torn turf counted as lawn for the clumps beside it");
+    let grown = |reach: u8, torn: u8, x: i32, z: i32| {
+        let (mut vertices, mut sprites) = (Vec::new(), Vec::new());
+        let turf = Turf {
+            cell: [x, 40, z],
+            top: [x as f32, 41.0, z as f32],
+            ground: types::BLOCK_GRASS,
+            light: 15,
+            tint: 7,
+            shaded: false,
+            reach,
+            torn,
+        };
+        grow(&turf, Density::Lush, Blades { green: 5, dry: 6 }, &mut vertices, &mut sprites);
+        vertices
+    };
+    // Each side in turn, the rest of the lawn open as it is on a crown --
+    // but for the tear's own cell, which is no lawn to lean into.
+    for (bit, &(dx, dz)) in REACH.iter().take(4).enumerate() {
+        let (mut left, mut open) = (0, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                open += grown(0xFF, 0, x, z).len();
+                let vertices = grown(!(1 << bit), 1 << bit, x, z);
+                left += vertices.len();
+                for v in &vertices {
+                    // How far into the cell, from the side the tear is on.
+                    let (fx, fz) = (v.position[0] - x as f32, v.position[2] - z as f32);
+                    let toward = match (dx, dz) {
+                        (-1, 0) => fx,
+                        (1, 0) => 1.0 - fx,
+                        (0, -1) => fz,
+                        _ => 1.0 - fz,
+                    };
+                    assert!(toward >= 0.5 - 1e-4, "a blade of ({x}, {z}) stands {toward} from a tear at {:?}", (dx, dz));
+                }
+            }
+        }
+        // Standing back, not bare: the far half of the cell is meadow --
+        // wilted, its roots torn, which is what is seen from the slope's foot.
+        assert!(left * 4 > open, "turf beside a tear at {:?} kept {left} blade corners of {open}", (dx, dz));
+        let wilted = grown(!(1 << bit), 1 << bit, 3, 3);
+        assert!(wilted.iter().all(|v| v.tex_layer() == 6), "the grass on a lip of the tear at {:?} is still green", (dx, dz));
+    }
+    // A tear on both sides of a cell leaves it no half to grow in.
+    for x in 0..16 {
+        for z in 0..16 {
+            assert!(grown(0b1111_1100, 0b0011, x, z).is_empty(), "a cell between two tears grew blades");
+        }
+    }
 }

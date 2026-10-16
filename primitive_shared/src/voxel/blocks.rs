@@ -10825,6 +10825,8 @@ pub const BLOCKS: &[BlockDef] = &[
         id: BLOCK_HAYSTACK,
         name: "haystack",
         shape: Shape::Cube,
+        // A whole stack's. An eaten one is as tall as its hay, which is the
+        // variant's to say (`types::block_layers`), not the row's.
         thickness: LAYERS_PER_BLOCK,
         matter: Matter::Loose,
         opacity: 15,

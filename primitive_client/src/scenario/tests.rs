@@ -4411,6 +4411,74 @@ fn hay_built_into_a_stack_by_the_pen_keeps_a_ewe_through_a_winter_week_and_the_e
         "one ewe ate a stack of eight in a week: {:?}",
         s.block(stack).map(t::block_kind)
     );
+    // ...and lower by what she ate, to the eye: the stack is drawn as tall
+    // as its hay (`types::block_layers`). It was the whole cube in the
+    // night check's picture of this scenario, five bites in.
+    let left = s.block(stack).and_then(t::hay_in_stack).expect("the stack is gone");
+    let (_, top) = s.drawn_bounds(stack, stack).expect("nothing is drawn of the stack");
+    let height = f32::from(left) / f32::from(t::HAYSTACK_HOLDS);
+    assert!(
+        (top[1] - (stack.1 as f32 + height)).abs() < 0.02,
+        "a stack with {left} hay of {} left is drawn {} high",
+        t::HAYSTACK_HOLDS,
+        top[1] - stack.1 as f32
+    );
+    no_corrections(&s);
+}
+
+/// **A stack eaten to half is half a block high, wherever it is asked.**
+/// Drawn, walked onto, stood on and aimed at, as a player meets one in the
+/// pen after a flock has had four days of it: the night check's picture of
+/// the winter scenario showed a whole cube five bites in, because the stack
+/// was its row's cube whatever was eaten (`types::block_layers`). Walked at,
+/// the half stack is a step up -- `PLAYER_STEP_HEIGHT` is half a block --
+/// and the player stands on the hay that is left, not on the air over it
+/// where the whole cube used to hold them, with the server agreeing all the
+/// way: one collider on both sides (`geometry::for_each_block_box`), and the
+/// anticheat's ground under the feet.
+#[test]
+fn a_haystack_eaten_to_half_is_walked_onto_and_stood_on_half_a_block_up_without_a_correction() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let stack = (x0 + 3, g + 1, z);
+    s.stand_at(feet_on(x0, z));
+    s.build(&[(stack, t::haystack_holding(t::HAYSTACK_HOLDS))]);
+    let middle = DVec3::new(f64::from(stack.0) + 0.5, f64::from(stack.1) + 0.4, f64::from(stack.2) + 0.5);
+    let view = middle + DVec3::new(-3.2, 1.9, 2.6);
+    photograph(&mut s, view, middle, "haystack_whole");
+    // Four days of one ewe, written as the server's own bites would leave it.
+    let half = t::HAYSTACK_HOLDS / 2;
+    s.build(&[(stack, t::haystack_holding(half))]);
+    photograph(&mut s, view, middle, "haystack_eaten_to_half");
+    let (_, top) = s.drawn_bounds(stack, stack).expect("nothing is drawn of the stack");
+    let half_up = g as f32 + 1.5;
+    assert!((top[1] - half_up).abs() < 0.02, "a half stack is drawn up to {}, not {half_up}", top[1]);
+
+    // The ray: aimed at the hay, it is the stack; aimed over it, through
+    // where the whole stack's top used to be, it is the ground beyond.
+    s.look_at(DVec3::new(f64::from(stack.0) + 0.5, f64::from(half_up) - 0.2, f64::from(stack.2) + 0.5));
+    assert_eq!(s.aimed().map(|(cell, _)| cell), Some(stack), "the hay that is left is not aimed at");
+    s.look_at(DVec3::new(f64::from(stack.0) + 0.5, f64::from(half_up) + 0.25, f64::from(stack.2) + 0.5));
+    let over = s.aimed();
+    assert!(over.is_none_or(|(cell, _)| cell != stack), "the crosshair stopped at the eaten half of the stack: {over:?}");
+
+    // Walked at, it is a step up, and the feet come to rest on the hay.
+    s.face(0.0);
+    s.hold(Action::Forward);
+    let on = s.until(4.0, |s| {
+        let feet = s.feet();
+        feet.x.floor() as i32 == stack.0 && (feet.y - f64::from(half_up)).abs() < 1e-3 && s.player.grounded
+    });
+    s.release_all();
+    assert!(on, "the player never stood on the half stack: feet at {:?}", s.feet());
+    s.seconds(1.0);
+    let feet = s.feet();
+    assert!(
+        (feet.y - f64::from(half_up)).abs() < 1e-3 && s.player.grounded,
+        "standing on a half stack, the feet are at {} and not on the hay at {half_up}",
+        feet.y
+    );
     no_corrections(&s);
 }
 

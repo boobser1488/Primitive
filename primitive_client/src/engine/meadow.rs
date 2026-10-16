@@ -190,6 +190,14 @@ fn grows(ground: BlockId) -> Option<(bool, f32)> {
         return None;
     }
     match as_common(ground) {
+        // **Torn turf grows none** (`types::BLOCK_CRACKED_TURF`): the sod
+        // has parted along the crown of a slope about to go, and what is
+        // over a tear is the tear. Said here by name, where it used to be
+        // said only by falling through to the arm at the bottom, because it
+        // is the warning's half of the picture -- see `Turf::torn` for the
+        // other half, without which this bare cell was hidden behind the
+        // knee-high meadow of the cells either side of it.
+        types::BLOCK_CRACKED_TURF => None,
         types::BLOCK_GRASS => Some((true, 1.0)),
         types::BLOCK_DRY_TURF => Some((false, 0.8)),
         types::BLOCK_SANDY_SOIL => Some((false, 0.2)),
@@ -202,6 +210,10 @@ thread_local! {
     /// Set by a tool to grow blades on a block bitten from its side, as the
     /// mesher did -- the "before" of `break_repro`, in the same binary.
     pub(crate) static BITES_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a scenario to let the turf beside a tear grow up to its edge,
+    /// as it did before `Turf::torn` -- the "before" of the slope's
+    /// photographs, in the same binary.
+    pub(crate) static TEARS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether this block grows blades at all -- the mesher's one question of
@@ -244,6 +256,31 @@ pub(crate) struct Turf {
     /// take the half of a clump that leans over the seam. One bit each, in
     /// [`REACH`] order. See [`grow`] for what nought here used to cost.
     pub reach: u8,
+    /// Which of the four sides of it are torn turf (`types::BLOCK_CRACKED_TURF`),
+    /// in the first four bits of [`REACH`] order: **the sod pulled apart**.
+    ///
+    /// A tear across the crown of a slope is the warning a landslide gives,
+    /// and it is meant to be seen from the crown. Bare of blades itself
+    /// (`grows`), it was still the one cell of open ground in a meadow knee
+    /// high, and the clumps of the turf either side of it -- a third to
+    /// three quarters of a block tall, standing up to its edge -- hid it
+    /// from any eye not straight over it: the night check's "before" and
+    /// "torn" pictures of `two_players_watch_the_same_slope_crack_shed_and_slide`
+    /// differed only in where the blades stood. Turf beside a tear grows
+    /// nothing in the half of its cell toward it, which is what a tear in
+    /// sod is -- the two lips drawn apart, roots in the air, the grass on
+    /// them gone with the ground under it -- and the parting is two blocks
+    /// wide, which reads from where a player stands on the crown. What
+    /// stands on the far half of a lip has wilted (`grow`), which is what
+    /// reads from the foot of the slope, where no gap in grass does.
+    ///
+    /// Rejected: **the crack drawn over the blades**, a dark band laid on
+    /// top of the meadow where the turf is torn. Seen, but seen as a mark on
+    /// the picture rather than a thing in the ground, and a band at blade
+    /// height is a band hanging in the air once the clumps sink into the
+    /// fade line. Rejected too: **the whole of every cell beside a tear
+    /// bare**: a three-block bald strip reads as a path, not a crack.
+    pub torn: u8,
 }
 
 /// The eight cells round a turf, as `(dx, dz)`, in the order of the bits of
@@ -312,7 +349,22 @@ pub(crate) fn grow(turf: &Turf, density: Density, pictures: Blades, vertices: &m
     // everywhere and a second in four cells of five.
     let roll = ((hash >> 24) & 0xFF) as f32 / 256.0;
     let count = ((wanted.floor() as u32) + u32::from(roll < wanted.fract())).min(MOST);
-    let (layer, tint) = if green { (pictures.green, turf.tint) } else { (pictures.dry, 0) };
+    #[cfg(test)]
+    let tears_as_before = TEARS_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let tears_as_before = false;
+    let torn = |bit: usize| !tears_as_before && turf.torn & (1 << bit) != 0;
+    // **On a lip of the tear the grass has wilted** (`Turf::torn`): its
+    // roots were in the sod that parted, and the straw picture is what is
+    // left standing. A gap in a meadow is read from the crown and from
+    // nowhere further: from the slope's foot, looking along the grass, the
+    // night check's general view of the slope showed no difference with
+    // the lips standing back, because the crack's own picture is a pixel
+    // high across a cell at that angle and the blades in front close any
+    // gap over it. The colour of a band of blades is seen past the blades
+    // in front of it, and it runs right across the crown where the tear is.
+    let wilted = (0..4).any(torn);
+    let (layer, tint) = if green && !wilted { (pictures.green, turf.tint) } else { (pictures.dry, 0) };
     let packed = pack_light(sky, (turf.light >> 4) & 0x0F, 3, 0);
     for clump in 0..count {
         let h = cell_hash(turf.cell[0].wrapping_add(clump as i32 * 7919), turf.cell[1], turf.cell[2] ^ 0x51ED);
@@ -338,12 +390,21 @@ pub(crate) fn grow(turf: &Turf, density: Density, pictures: Blades, vertices: &m
         // fault `cross_planes` insets its tufts against, and a blade over a
         // drop stands in the air.
         let open = |bit: usize| turf.reach & (1 << bit) != 0;
-        let span = |low: bool, high: bool, roll: f32| {
-            let from = if low { 0.0 } else { half };
-            let to = if high { 1.0 } else { 1.0 - half };
-            from + (to - from) * roll
+        // ...and away from a tear by the half of the cell next to it
+        // (`Turf::torn`): the blades reach no nearer the tear than the
+        // middle of their own cell. A cell with a tear on both sides of an
+        // axis has no half left and grows nothing.
+        let span = |low: bool, high: bool, torn_low: bool, torn_high: bool, roll: f32| {
+            let from = if torn_low { 0.5 + half } else if low { 0.0 } else { half };
+            let to = if torn_high { 0.5 - half } else if high { 1.0 } else { 1.0 - half };
+            (from <= to).then_some(from + (to - from) * roll)
         };
-        let mut middle = [span(open(0), open(1), unit(16)), span(open(2), open(3), unit(24))];
+        let (Some(along_x), Some(along_z)) =
+            (span(open(0), open(1), torn(0), torn(1), unit(16)), span(open(2), open(3), torn(2), torn(3), unit(24)))
+        else {
+            continue;
+        };
+        let mut middle = [along_x, along_z];
         // ...and at a corner the diagonal cell has a say as well: a clump in
         // the corner of a lawn whose diagonal is a wall reaches into it
         // between two open sides. Pulled back along z, which is enough --
@@ -351,7 +412,17 @@ pub(crate) fn grow(turf: &Turf, density: Density, pictures: Blades, vertices: &m
         let lean = |c: f32| if c < half { 0 } else if c > 1.0 - half { 1 } else { 2 };
         let (sx, sz) = (lean(middle[0]), lean(middle[1]));
         if sx < 2 && sz < 2 && !open(4 + sx + 2 * sz) {
-            middle[1] = middle[1].clamp(half, 1.0 - half);
+            // ...along x where z is held off a tear: kept in along z, a
+            // clump held to the far half of its cell would be put back in
+            // the near one. Held off a tear along both, it has nowhere to go.
+            let kept_in = |c: f32| c.clamp(half, 1.0 - half);
+            if !(torn(2) || torn(3)) {
+                middle[1] = kept_in(middle[1]);
+            } else if !(torn(0) || torn(1)) {
+                middle[0] = kept_in(middle[0]);
+            } else {
+                continue;
+            }
         }
         let turn = unit(4) * std::f32::consts::FRAC_PI_2;
         let (sin, cos) = turn.sin_cos();

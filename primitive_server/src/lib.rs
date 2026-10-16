@@ -10214,6 +10214,21 @@ fn apply_animal_edit(ctx: &Arc<Context>, edit: logic::animals::Edit) {
 
 fn bite_the_haystack(ctx: &Arc<Context>, at: (i32, i32, i32)) {
     use primitive_shared::types::{hay_in_stack, haystack_holding};
+    if ctx.world.cached_block(at.0, at.1, at.2).and_then(hay_in_stack).is_none() {
+        return;
+    }
+    // **A column of stacks is eaten from its top.** A stack is as tall as
+    // the hay left in it (`types::block_layers`), and a stack on a stack --
+    // two high is how the showcase builds them -- does not come down into
+    // the eighths a bite leaves under it, because a stack is not a drift
+    // (`types::adds_to_its_layers`). A bite out of the lower one would hang
+    // the upper over a gap that grew a day at a time. The animal reached
+    // for the stack it stands at; the bite comes off the top of that
+    // stack's column, and the bottom stack is the last to go.
+    let mut at = at;
+    while ctx.world.cached_block(at.0, at.1 + 1, at.2).and_then(hay_in_stack).is_some() {
+        at.1 += 1;
+    }
     let Some(left) = ctx.world.cached_block(at.0, at.1, at.2).and_then(hay_in_stack) else {
         return;
     };
@@ -19716,6 +19731,36 @@ mod support_tests {
     #[test]
     fn nothing_falls_out_of_an_empty_column() {
         assert_eq!(unsupported_run(BLOCK_AIR, &[]), 0);
+    }
+}
+
+#[cfg(test)]
+mod haystack_bite_tests {
+    use super::*;
+    use primitive_shared::types::{hay_in_stack, haystack_holding, CHUNK_SIZE_Y, HAYSTACK_HOLDS};
+
+    #[test]
+    fn a_column_of_haystacks_is_eaten_from_its_top_so_no_stack_hangs_over_an_eaten_one() {
+        let ctx = test_context(ServerSettings::default(), RunOptions::embedded());
+        ctx.world.insert(ctx.world.generate(ChunkPos::new(0, 0)));
+        // High in the air, over whatever the generator put here: nothing in
+        // this test ticks, so nothing falls.
+        let (x, y, z) = (4, CHUNK_SIZE_Y as i32 - 6, 4);
+        let hay = |dy: i32| ctx.world.cached_block(x, y + dy, z).and_then(hay_in_stack);
+        assert!(ctx.world.set_block(x, y, z, haystack_holding(HAYSTACK_HOLDS)));
+        assert!(ctx.world.set_block(x, y + 1, z, haystack_holding(HAYSTACK_HOLDS)));
+        // The flock reaches for the bottom stack, the one it stands at...
+        bite_the_haystack(&ctx, (x, y, z));
+        bite_the_haystack(&ctx, (x, y, z));
+        // ...and the bites come off the top of the column.
+        assert_eq!((hay(0), hay(1)), (Some(HAYSTACK_HOLDS), Some(HAYSTACK_HOLDS - 2)));
+        for _ in 2..HAYSTACK_HOLDS {
+            bite_the_haystack(&ctx, (x, y, z));
+        }
+        assert_eq!(hay(1), None, "the top stack outlived its hay");
+        // With the top stack eaten away, the bottom one is next.
+        bite_the_haystack(&ctx, (x, y, z));
+        assert_eq!(hay(0), Some(HAYSTACK_HOLDS - 1));
     }
 }
 

@@ -3301,12 +3301,18 @@ pub fn build_mesh(
                         // where this one's is. The drop is asked with the
                         // air under it, which is all a turf's own top reads.
                         let mut reach = 0u8;
+                        // ...and which sides are a tear in the sod, which the
+                        // blades stand back from (`meadow::Turf::torn`).
+                        let mut torn = 0u8;
                         #[cfg(test)]
                         let reach_seams = !SEAMS_AS_BEFORE.with(std::cell::Cell::get);
                         #[cfg(not(test))]
                         let reach_seams = true;
                         for (bit, &(dx, dz)) in crate::engine::meadow::REACH.iter().enumerate() {
                             let beside = cache.block_near(cell, y, dx, 0, dz);
+                            if bit < 4 && primitive_shared::types::block_kind(beside) == primitive_shared::types::BLOCK_CRACKED_TURF {
+                                torn |= 1 << bit;
+                            }
                             if reach_seams
                                 && crate::engine::meadow::may_grow_on(beside)
                                 && cache.block_near(cell, y, dx, 1, dz) == BLOCK_AIR
@@ -3328,6 +3334,7 @@ pub fn build_mesh(
                                 tint: pack_tint(cooled_by_altitude(temperature, y + 1, world.lapse_stretch()), humidity),
                                 shaded,
                                 reach,
+                                torn,
                             },
                             cache.meadow,
                             blade_pictures,
