@@ -163,7 +163,20 @@ fn a_new_player_walks_into_the_test_worlds_paddock_saddles_the_bare_horse_and_ri
     }
     assert!(covered >= 10.0, "rode only {covered:.1} blocks");
     assert!(s.horseback.is_some(), "fell off the horse on the way");
-    s.seconds(1.5);
+    // **Come to a stand, and then the second a stopped horse is promised**
+    // (`horseback`'s module note: "where the server says ... within a
+    // second"). It was a flat second and a half, which is exactly how long
+    // a trot takes to come down to nothing (`horse::EASE_DOWN`): the
+    // assertion fell on the frame the horse stopped, and the along-track
+    // error -- eased only once the horse is slow -- had had a third of a
+    // second. A ride where the server's horse had walked up the course
+    // beside the gate and this one had not (a step's worth of pace lost,
+    // `horse::CLIMB_KEEPS`, and the wider line of a turn heard a round trip
+    // late) stopped two blocks behind it and was still 0.7 to 1.4 apart on
+    // that frame; a second later it is a few hundredths.
+    let stood = s.until(3.0, |s| s.horseback.as_ref().is_some_and(|h| h.body.speed() < 0.05));
+    assert!(stood, "the horse never came to a stand");
+    s.seconds(1.0);
     let server = s.server().animal_position(horse).expect("the horse is gone");
     let client = s.horseback.as_ref().expect("fell off").feet();
     let apart = (client.x - f64::from(server.0)).hypot(client.z - f64::from(server.2));

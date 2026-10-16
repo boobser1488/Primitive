@@ -688,6 +688,27 @@ where
     water_over(x, y, z, block) > 0.0 && water_depth(x, y, z, block) > SWIMS_DEEPER
 }
 
+/// **The height a horse at `from` stands at once it has stepped up onto
+/// what is at `to`**, if what is there is a step it walks up: higher than
+/// its feet by no more than `reach`, with room for the horse both on top of
+/// it and over where it stands. `None` for a wall, a bank too high, or level
+/// ground.
+///
+/// `step`'s own rule for a step, and the client's easing's
+/// (`Horseback::predict`): the prediction pulled toward a server's horse that
+/// had walked up a step has to come up it the way a horse does, and not be
+/// lifted beside it into the air.
+pub fn step_up_to<F>(from: (f64, f64, f64), to: (f64, f64), reach: f32, block: &F) -> Option<f64>
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    let (x, y, z) = from;
+    let (nx, nz) = to;
+    ground_at(nx, y + f64::from(reach), nz, block)
+        .filter(|&top| top > y && top - y <= f64::from(reach))
+        .filter(|&top| fits(nx, top, nz, block) && fits(x, top, z, block))
+}
+
 /// Where the ground is under a point a horse might step to, as the height its
 /// feet would stand at, looking from `from_y` down a few blocks. `None` if
 /// there is nothing to stand on that near.
@@ -923,9 +944,7 @@ where
         // the water onto the bank, from where it floats (`SWIM_CLIMB`).
         let reach = if swimming { SWIM_CLIMB } else { STEP_UP };
         let climbed = if body.on_ground || swimming {
-            ground_at(nx, body.y + f64::from(reach), nz, block)
-                .filter(|&top| top > body.y && top - body.y <= f64::from(reach))
-                .filter(|&top| fits(nx, top, nz, block) && fits(body.x, top, body.z, block))
+            step_up_to((body.x, body.y, body.z), (nx, nz), reach, block)
         } else {
             None
         };
