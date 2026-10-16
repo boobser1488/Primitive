@@ -1043,6 +1043,27 @@ impl Server {
         send_downed(&handle);
     }
 
+    /// What is left in the stamina tank of the player called `name`, as the
+    /// server holds it (`fight::Fighter::breath_left`).
+    pub fn breath_named(&self, name: &str) -> Option<f32> {
+        let handle = self.named(name)?;
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        let recovery = state.vitals.recovery();
+        Some(state.fight.breath_left(Instant::now(), recovery))
+    }
+
+    /// Empties the stamina tank of the player called `name`, on the server
+    /// and -- by the message every blow's cost goes by -- on their screen:
+    /// a player who has just run themselves out, without the twenty seconds
+    /// of running.
+    pub fn exhaust_named(&self, name: &str) {
+        let Some(handle) = self.named(name) else {
+            return;
+        };
+        handle.state.lock().unwrap_or_else(|e| e.into_inner()).fight.empty_breath(Instant::now());
+        handle.send(ServerMessage::Exerted { spent: primitive_shared::breath::MAX_STAMINA });
+    }
+
     /// Where the player called `name` stands, as the server has them.
     pub fn position_named(&self, name: &str) -> Option<(f64, f64, f64)> {
         let handle = self.named(name)?;
@@ -10708,6 +10729,11 @@ pub(crate) fn attack_animal(
         }
         // Seen by everybody near, hit or miss: the arm moved either way.
         state.gesture.made(primitive_shared::protocol::Action::Strike);
+        // The blow's breath, as at a person (`melee_attack`).
+        let cost = primitive_shared::breath::effort(held);
+        let recovery = state.vitals.recovery();
+        let tired = state.fight.exert(now, recovery, cost);
+        handle.send(ServerMessage::Exerted { spent: cost });
         (
             (
                 state.position.0,
@@ -10716,7 +10742,7 @@ pub(crate) fn attack_animal(
             ),
             // ...less what a broken arm cannot put behind it. See
             // `injury::BROKEN_ARM_STRENGTH`.
-            hunting_damage(held) * state.vitals.strength_factor(),
+            hunting_damage(held) * state.vitals.strength_factor() * tired,
             // **Fly agaric on the point, if there is any.** The paste
             // lives in the weapon's own id (`types::is_poisoned`), so
             // this is a question about what is in the hand and nothing
@@ -16894,7 +16920,13 @@ pub(crate) fn melee_attack(
         }
         // Seen by everybody near, hit or miss: the arm moved either way.
         state.gesture.made(primitive_shared::protocol::Action::Strike);
-        (state.position, held, state.vitals.strength_factor())
+        // **The blow's breath** (`breath::effort`), spent whether it lands
+        // or not, and half the blow without breath for it (`Fighter::exert`).
+        let cost = primitive_shared::breath::effort(held);
+        let recovery = state.vitals.recovery();
+        let tired = state.fight.exert(now, recovery, cost);
+        handle.send(ServerMessage::Exerted { spent: cost });
+        (state.position, held, state.vitals.strength_factor() * tired)
     };
 
     // The victim's half. Note the lock is taken *after* the attacker's

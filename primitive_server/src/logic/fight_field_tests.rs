@@ -537,3 +537,112 @@ fn a_whole_throw_strays_up_to_three_degrees_by_the_servers_dice_and_a_weak_one_h
         assert!(off <= throwing::scatter_radians(0.2).to_degrees() + 0.01, "a fifth of a throw strayed {off} degrees");
     }
 }
+
+/// Every breath this player's client was told it spent (`Exerted`).
+fn exerted(rx: &mut Rx) -> Vec<f32> {
+    let mut out = Vec::new();
+    while let Ok(message) = rx.try_recv() {
+        if let players::Outgoing::Message(ServerMessage::Exerted { spent }) = message {
+            out.push(spent);
+        }
+    }
+    out
+}
+
+fn breath(handle: &Arc<players::PlayerHandle>) -> f32 {
+    let mut state = handle.state.lock().unwrap();
+    let recovery = state.vitals.recovery();
+    state.fight.breath_left(Instant::now(), recovery)
+}
+
+/// **A throw costs its weight's breath, on the server, and the client is
+/// told**: a whole throw of a pebble its `breath::effort`, half a throw
+/// half that, a tap at the feet nothing. And with no breath for it the
+/// pebble leaves the hand at half the speed -- but it leaves.
+#[test]
+fn a_throw_spends_breath_on_the_server_and_a_breathless_one_goes_at_half_the_speed() {
+    use primitive_shared::breath::{effort, MAX_STAMINA};
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let ctx = a_field();
+    let (thrower, mut rx) = someone(&ctx, 1, 2.5, 8.5, 0.0);
+    hold(&thrower, BLOCK_PEBBLE);
+    thrower.state.lock().unwrap().inventory.add(BLOCK_PEBBLE, 5);
+    let cost = effort(Some(BLOCK_PEBBLE));
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 1.0);
+    let whole = flying_speed(&ctx).expect("a whole throw threw nothing");
+    assert!((MAX_STAMINA - breath(&thrower) - cost).abs() < 0.05, "a whole throw left {} of {MAX_STAMINA}", breath(&thrower));
+    assert_eq!(exerted(&mut rx), vec![cost], "the client was not told what the throw cost");
+    // A tap: the drop, and nothing spent or said.
+    let before = breath(&thrower);
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 0.05);
+    assert!(breath(&thrower) >= before - 1e-3, "a tap at the feet cost breath");
+    assert!(exerted(&mut rx).is_empty(), "a tap at the feet was billed");
+
+    // Out of breath: a whole throw goes, at half the speed.
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+    thrower.state.lock().unwrap().fight.empty_breath(Instant::now());
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 1.0);
+    let tired = flying_speed(&ctx).expect("a breathless throw was refused");
+    assert!((tired - whole * 0.5).abs() < 0.05, "a breathless throw went at {tired}, a whole one at {whole}");
+    assert!(breath(&thrower) < cost, "a breathless throw put breath back: {}", breath(&thrower));
+}
+
+/// **The client's word can only lower the server's copy.** A report of a
+/// full tank after a throw does not put the throw's breath back; a report
+/// of an empty one empties it, and the next blow is a tired one; and the
+/// copy refills on its own no faster than a resting body breathes.
+#[test]
+fn a_client_saying_its_tank_is_full_gets_no_breath_back_and_one_saying_empty_is_tired() {
+    use primitive_shared::breath::{effort, MAX_STAMINA, RECOVERY};
+    let mut fighter = Fighter::default();
+    let now = Instant::now();
+    let cost = effort(None);
+    assert_eq!(fighter.exert(now, 1.0, cost), 1.0);
+    fighter.breath_said(now, 1.0, MAX_STAMINA);
+    assert!(fighter.breath_left(now, 1.0) <= MAX_STAMINA - cost + 1e-3, "a word of a full tank undid a blow");
+    fighter.breath_said(now, 1.0, 1e9);
+    assert!(fighter.breath_left(now, 1.0) <= MAX_STAMINA - cost + 1e-3);
+    fighter.breath_said(now, 1.0, f32::NAN);
+    assert!(fighter.breath_left(now, 1.0) <= MAX_STAMINA - cost + 1e-3);
+    // Empty, said: the next blow is half.
+    fighter.breath_said(now, 1.0, 0.0);
+    assert_eq!(fighter.breath_left(now, 1.0), 0.0);
+    assert_eq!(fighter.exert(now, 1.0, cost), 0.5, "a blow from an empty tank was a whole one");
+    // Two seconds on, unsaid: at most two seconds of a resting body's breath.
+    let later = now + Duration::from_secs(3);
+    assert!(fighter.breath_left(later, 1.0) <= RECOVERY * 3.0 + 1e-3);
+}
+
+/// **A blow at a person costs its breath, and a blow with none is half a
+/// blow** -- through `melee_attack`, at the same part of the same person.
+/// A fist, a stone in the fist and a log heaved, each against a fresh duel.
+#[test]
+fn a_blow_costs_breath_and_a_blow_with_none_for_it_lands_at_half() {
+    use primitive_shared::breath::{effort, MAX_STAMINA};
+    use primitive_shared::types::{BLOCK_LOG, BLOCK_PEBBLE};
+    for held in [None, Some(BLOCK_PEBBLE), Some(BLOCK_LOG)] {
+        let blow = |tired: bool| {
+            let ctx = a_field();
+            let (striker, mut rx) = someone(&ctx, 1, 3.5, 8.5, 0.0);
+            let (target, target_rx) = someone(&ctx, 2, 5.0, 8.5, std::f32::consts::PI);
+            std::mem::forget(target_rx);
+            if let Some(held) = held {
+                hold(&striker, held);
+            }
+            if tired {
+                striker.state.lock().unwrap().fight.empty_breath(Instant::now());
+            }
+            let full = health(&target);
+            let aim = look_at(&striker, &target, 1.1, 0.0);
+            crate::melee_attack(&ctx, &striker, 2, Some(aim));
+            (full - health(&target), MAX_STAMINA - breath(&striker), exerted(&mut rx))
+        };
+        let (fresh, spent, said) = blow(false);
+        let (weary, _, _) = blow(true);
+        let cost = effort(held);
+        assert!(fresh > 0.0, "a blow with {held:?} cost the one struck nothing");
+        assert!((spent - cost).abs() < 0.05, "a blow with {held:?} spent {spent}, it costs {cost}");
+        assert_eq!(said, vec![cost], "the striker's client was not told what the blow with {held:?} cost");
+        assert!((weary - fresh * 0.5).abs() < 0.02, "a breathless blow with {held:?} took {weary}, a fresh one {fresh}");
+    }
+}

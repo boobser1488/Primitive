@@ -702,10 +702,13 @@ pub type PlayerId = u64;
 /// every granite ring and every burnt-out one as an invented id.
 /// One number for all three, because none was released apart from the others.
 ///
-/// **73: a throw is a hold** -- `ClientMessage::Throw` carries `power`, how
-/// long the drop key was held (`throwing::charge`). A 72 server reads the
-/// power as the next message's bytes, and a 72 client sends a throw a 73
-/// server cannot read.
+/// **73: a throw is a hold, and a blow costs breath** -- `ClientMessage::Throw`
+/// carries `power`, how long the drop key was held (`throwing::charge`), and
+/// `ClientMessage::Breath` and `ServerMessage::Exerted` are appended: the
+/// client's tank reported to the server, and what a blow or a throw took out
+/// of it told back (`breath`). A 72 server reads the power as the next
+/// message's bytes, and a 72 client handed `Exerted` reads a variant it has
+/// never heard of. One number for both, because neither was released apart.
 pub const PROTOCOL_VERSION: u32 = 73;
 
 /// How many skins a player figure can wear. The pictures are the client's
@@ -2706,6 +2709,22 @@ pub enum ClientMessage {
         aim: [f32; 3],
         power: f32,
     },
+    /// "This much is left in my stamina tank", in its units
+    /// (`breath::MAX_STAMINA` is full). Appended on seventy-three.
+    ///
+    /// **A report that can only lower what the server already thinks.** The
+    /// tank is spent mostly on the client -- running, jumping, digging, a
+    /// shield held up -- and the server cannot see those, so it is told;
+    /// but the server keeps its own copy, spent by every blow and throw and
+    /// refilled no faster than a resting body breathes
+    /// (`fight::Fighter::breath_said` there), and takes the smaller of the
+    /// two. A client that claims a full tank throws exactly as hard as the
+    /// server's own copy lets it, and one that never reports is judged by
+    /// that copy alone. Sent a few times a second while the tank is not
+    /// full (`logic::arms::Arms::report_breath`).
+    Breath {
+        left: f32,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3654,6 +3673,15 @@ pub enum ServerMessage {
     /// tree is cleared; the logs arrive as block changes `fall::FALL_SECONDS`
     /// later, and the picture in between ends on exactly them. Appended, 66.
     TreeFall(Box<crate::fall::TreeFall>),
+    /// **A blow or a throw of this player's cost this much breath**, in the
+    /// stamina tank's units (`breath::effort`): the client takes it out of
+    /// the tank it draws (`logic::arms::Arms::told`). The server decides the
+    /// cost, and whether the blow was a tired one, out of its own copy of the
+    /// tank (`fight::Fighter::exert`); the client only shows it. Appended on
+    /// seventy-three.
+    Exerted {
+        spent: f32,
+    },
 }
 
 impl ClientMessage {
@@ -3751,6 +3779,7 @@ impl ClientMessage {
             | ClientMessage::Draw { .. }
             | ClientMessage::Loose { .. }
             | ClientMessage::Throw { .. }
+            | ClientMessage::Breath { .. }
             // Slots in the pack, not places in the world.
             | ClientMessage::SealJug { .. }
             | ClientMessage::BreakSeal { .. }
@@ -3890,6 +3919,7 @@ impl ServerMessage {
             | ServerMessage::Said { .. }
             | ServerMessage::Struck { .. }
             | ServerMessage::Flinch { .. }
+            | ServerMessage::Exerted { .. }
             // The door and the server's windows: no place in the world.
             | ServerMessage::Handshake(_)
             | ServerMessage::OpenForm { .. }

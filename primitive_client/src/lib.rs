@@ -6951,7 +6951,10 @@ fn drain_network(
             }
 
             // Read by the arms above, and never reaching here.
-            ServerMessage::Struck { .. } | ServerMessage::Flinch { .. } | ServerMessage::ArrowStruck { .. } => {}
+            ServerMessage::Struck { .. }
+            | ServerMessage::Flinch { .. }
+            | ServerMessage::ArrowStruck { .. }
+            | ServerMessage::Exerted { .. } => {}
 
             // A rack refused something because it is the other rack's work.
             // Said here, in the player's language, where every refusal

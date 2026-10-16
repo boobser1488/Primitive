@@ -198,7 +198,20 @@ pub struct Arms {
     /// A throw being charged: seconds the key has been held, and what is
     /// in the hand being wound back. See `step`.
     charging: Option<(f32, BlockId)>,
+    /// Breath the server says this player's blows and throws have cost and
+    /// the tank has not yet been billed for (`ServerMessage::Exerted`). See
+    /// `take_exerted`.
+    exerted: f32,
+    /// What the tank was last reported to the server as, and when
+    /// (`report_breath`).
+    breath_said: Option<(f32, Instant)>,
 }
+
+/// How often the tank is reported to the server while it is not full
+/// (`ClientMessage::Breath`), in seconds. Four times a second: the server
+/// holds a blow to the last word it heard, so the word is never more than a
+/// quarter of a second of breathing behind the tank.
+pub const BREATH_REPORT_SECONDS: f32 = 0.25;
 
 impl Arms {
     pub fn is_dazed(&self, now: Instant) -> bool {
@@ -278,6 +291,42 @@ impl Arms {
         (power >= primitive_shared::throwing::DROPS_BELOW).then_some(power)
     }
 
+    /// Whether a throw is being wound back at all, a tap's worth or more:
+    /// the breath is held while it is (`stamina::Stamina::hold_breath`).
+    pub fn is_charging(&self) -> bool {
+        self.charging.is_some()
+    }
+
+    /// The breath the server has said this player's blows and throws cost
+    /// since the frame last asked: the tank is billed it, and the tank shows
+    /// it. **The server's figure, not one worked out here**: the cost and
+    /// whether a blow was a tired one are the server's (`fight::Fighter::exert`
+    /// there), so the bar draws what was spent and not what this side
+    /// expected to spend.
+    pub fn take_exerted(&mut self) -> f32 {
+        std::mem::take(&mut self.exerted)
+    }
+
+    /// The tank, reported to the server (`ClientMessage::Breath`) if a
+    /// report is due: every [`BREATH_REPORT_SECONDS`] while it is not full,
+    /// and once more when it fills, then nothing until it is spent again.
+    /// The server can only take a report as lowering its own copy, so
+    /// sending one is never a way to more breath.
+    pub fn report_breath(&mut self, now: Instant, left: f32) -> Option<ClientMessage> {
+        let full = primitive_shared::breath::MAX_STAMINA;
+        let due = match self.breath_said {
+            None => left < full,
+            Some((said, at)) => {
+                now.saturating_duration_since(at).as_secs_f32() >= BREATH_REPORT_SECONDS && (left < full || said < full)
+            }
+        };
+        if !due || !left.is_finite() {
+            return None;
+        }
+        self.breath_said = Some((left, now));
+        Some(ClientMessage::Breath { left })
+    }
+
     /// A throw being charged is let down without a throw: the hands were
     /// taken off it (`frame::arms::step`).
     pub fn let_down_throw(&mut self) {
@@ -322,6 +371,15 @@ impl Arms {
             ServerMessage::Flinch { .. } => true,
             ServerMessage::ArrowStruck { x, y, z, into } => {
                 self.impacts.push((Vec3::new(x, y, z), into));
+                true
+            }
+            // What a blow or a throw of this player's cost, sanitised like
+            // everything off a socket: a NaN or a negative is nothing spent,
+            // and nothing costs more than a tank.
+            ServerMessage::Exerted { spent } => {
+                if spent.is_finite() && spent > 0.0 {
+                    self.exerted = (self.exerted + spent).min(primitive_shared::breath::MAX_STAMINA);
+                }
                 true
             }
             _ => false,
@@ -498,9 +556,15 @@ impl Arms {
     /// from the hand -- `from_hand` is where the hand is, in view space, less
     /// where the flight starts -- and paired with the server's copy as a shot
     /// is (`entities::Entities::set_own_arrows`).
-    pub fn thrown(&mut self, eye: glam::DVec3, look: Vec3, thing: BlockId, power: f32, from_hand: Vec3) {
+    ///
+    /// `breath` is what is left in the tank as the throw goes: a throw with
+    /// less than it costs leaves at half the speed (`breath::strength`), and
+    /// the server, which decides, says so by the same rule -- so the stone
+    /// drawn here is the one that lands.
+    pub fn thrown(&mut self, eye: glam::DVec3, look: Vec3, thing: BlockId, power: f32, breath: f32, from_hand: Vec3) {
         let Some(throw) = primitive_shared::throwing::throwable(thing) else { return };
-        let speed = primitive_shared::throwing::speed_at(throw.speed, power);
+        let tired = primitive_shared::breath::strength(breath, primitive_shared::breath::throw_effort(thing, power));
+        let speed = primitive_shared::throwing::speed_at(throw.speed, power) * tired;
         if let Some(flight) = Flight::loose((eye.x, eye.y, eye.z), (look.x, look.y, look.z), speed) {
             let forward = look.normalize_or_zero();
             let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);

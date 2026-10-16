@@ -223,3 +223,162 @@ fn twenty_whole_throws_stray_no_more_than_three_degrees_and_not_all_to_one_spot(
     no_corrections(&thrower);
     no_corrections(&watcher);
 }
+
+// ---------------------------------------------------------------- breath
+
+/// The primary button held for two frames at `at`: a blow, as a mouse
+/// clicks it.
+fn strike_at(s: &mut Scenario, other: &mut Scenario, at: DVec3) {
+    s.look_at(at);
+    s.input.mouse_grabbed = true;
+    s.input.breaking = true;
+    s.until_both(other, 2.0 * FRAME, |_, _| false);
+    s.input.breaking = false;
+}
+
+/// An empty square of the bar chosen: a bare fist.
+fn empty_handed(s: &mut Scenario) {
+    let slot = (0..crate::logic::inventory::HOTBAR_SLOTS)
+        .find(|&slot| s.inventory.block_in(slot).is_none())
+        .expect("no empty square on the bar");
+    s.input.hotbar_slot = slot;
+    s.send(ClientMessage::SelectSlot { slot: slot as u8 });
+    s.frames(3);
+}
+
+/// What the server holds is left in `s`'s tank, and what `s`'s own bar
+/// shows, both in the tank's units.
+fn breath(s: &Scenario) -> (f32, f32) {
+    (s.server().breath_named(&s.name).expect("the player is not on the server"), s.stamina.current())
+}
+
+/// **"Бросок и удар тратят выносливость по весу предмета."** A whole throw
+/// of a pebble and a punch at a friend each take their `breath::effort` out
+/// of the tank the server keeps -- and the bar on the player's own screen
+/// drops by what the server said, not by a guess of its own. A tap at the
+/// feet takes nothing. The anticheat corrects nobody for any of it.
+#[test]
+fn a_throw_and_a_blow_take_their_breath_on_the_server_and_the_bar_shows_it() {
+    use primitive_shared::breath::{effort, MAX_STAMINA};
+    let mut thrower = Scenario::new();
+    let mut friend = thrower.join("friend");
+    let (x0, z) = FIELD;
+    thrower.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0 + 2, z));
+    friend.face(std::f32::consts::PI);
+    thrower.give(t::BLOCK_PEBBLE, 3);
+    thrower.select(t::BLOCK_PEBBLE);
+    thrower.face(-std::f32::consts::FRAC_PI_2);
+    thrower.camera.pitch = 0.0;
+    thrower.until_both(&mut friend, 1.0, |_, _| false);
+    let (server_full, bar_full) = breath(&thrower);
+    assert!(server_full > MAX_STAMINA - 0.01 && bar_full > MAX_STAMINA - 0.01, "the tank was not full to begin: {server_full} {bar_full}");
+
+    // A tap at the feet: no breath, here or there.
+    thrower.hold(Action::Drop);
+    thrower.until_both(&mut friend, FRAME, |_, _| false);
+    thrower.release(Action::Drop);
+    thrower.until_both(&mut friend, 0.5, |_, _| false);
+    let (server_tap, bar_tap) = breath(&thrower);
+    assert!(server_tap > MAX_STAMINA - 0.01 && bar_tap > MAX_STAMINA - 0.01, "a tap at the feet cost breath: {server_tap} {bar_tap}");
+
+    // A whole throw, away from the friend.
+    thrower.hold(Action::Drop);
+    thrower.until_both(&mut friend, primitive_shared::throwing::FULL_CHARGE_SECONDS + 0.05, |_, _| false);
+    thrower.release(Action::Drop);
+    let billed = thrower.until_both(&mut friend, 1.0, |s, _| s.stamina.current() < MAX_STAMINA - 0.1);
+    let (server_thrown, bar_thrown) = breath(&thrower);
+    let cost = effort(Some(t::BLOCK_PEBBLE));
+    println!("a whole throw of a pebble: server {server_thrown:.2}, bar {bar_thrown:.2}, of {MAX_STAMINA}; it costs {cost:.2}");
+    assert!(billed, "the bar never showed the throw's breath");
+    // Breath comes back while the throw is in the air: what is left is the
+    // throw's cost below full, less a second of a resting body's at most.
+    assert!(server_thrown < MAX_STAMINA - cost * 0.3, "the server's tank barely moved for a whole throw: {server_thrown}");
+    assert!((server_thrown - bar_thrown).abs() < 0.6, "the server holds {server_thrown} and the bar shows {bar_thrown}");
+
+    // A punch at the friend's chest, once the tank has filled again.
+    empty_handed(&mut thrower);
+    let filled = thrower.until_both(&mut friend, 6.0, |s, _| s.stamina.current() >= MAX_STAMINA - 1e-3);
+    assert!(filled, "the tank never filled again");
+    thrower.until_both(&mut friend, 0.6, |_, _| false);
+    let chest = friend.feet() + DVec3::new(0.0, 1.1, 0.0);
+    let before = thrower.server().health_named("friend").unwrap();
+    strike_at(&mut thrower, &mut friend, chest);
+    let landed = thrower.until_both(&mut friend, 1.0, |s, _| s.server().health_named("friend").unwrap() < before);
+    assert!(landed, "a punch at a friend's chest a step away landed nowhere");
+    thrower.until_both(&mut friend, 0.1, |_, _| false);
+    let (server_struck, bar_struck) = breath(&thrower);
+    let punch = effort(None);
+    println!("a punch: server {server_struck:.2}, bar {bar_struck:.2}; it costs {punch:.2}");
+    assert!(server_struck < MAX_STAMINA - punch * 0.5, "the server's tank did not move for a punch: {server_struck}");
+    assert!(bar_struck < MAX_STAMINA - punch * 0.5, "the bar did not show the punch: {bar_struck}");
+    assert!((server_struck - bar_struck).abs() < 0.3, "the server holds {server_struck} and the bar shows {bar_struck}");
+    no_corrections(&thrower);
+    no_corrections(&friend);
+}
+
+/// **"При нулевой выносливости бросок и удар вдвое слабее."** The same
+/// whole throw from the same eye, with a full tank and then with none: the
+/// breathless one comes down about half as far. The same punch at the same
+/// chest, fresh and then breathless: the breathless one takes half. Neither
+/// is refused. The watcher's frames of the two throws are
+/// `throw_tired/{fresh,tired}_NN`.
+#[test]
+fn out_of_breath_a_throw_carries_half_as_far_and_a_blow_lands_half_as_hard() {
+    let mut thrower = Scenario::new();
+    let mut friend = thrower.join("friend");
+    let (x0, z) = FIELD;
+    thrower.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0 + 5, z + 9));
+    thrower.give(t::BLOCK_PEBBLE, 4);
+    thrower.select(t::BLOCK_PEBBLE);
+    thrower.camera.pitch = 0.0;
+    thrower.until_both(&mut friend, 0.5, |_, _| false);
+
+    // East with a full tank; west with none.
+    thrower.face(0.0);
+    friend.look_at(DVec3::new(f64::from(x0) + 4.5, f64::from(GROUND) + 1.8, f64::from(z) + 0.5));
+    thrower.until_both(&mut friend, 0.8, |_, _| false);
+    let fresh = hold_and_let_go(&mut thrower, &mut friend, t::BLOCK_PEBBLE, 1.05, "fresh");
+    thrower.face(std::f32::consts::PI);
+    friend.look_at(DVec3::new(f64::from(x0) - 3.5, f64::from(GROUND) + 1.8, f64::from(z) + 0.5));
+    thrower.until_both(&mut friend, 0.8, |_, _| false);
+    thrower.server().exhaust_named(&thrower.name);
+    thrower.until_both(&mut friend, 0.1, |_, _| false);
+    assert!(thrower.stamina.current() < 0.2, "the bar did not empty: {}", thrower.stamina.current());
+    let tired = hold_and_let_go(&mut thrower, &mut friend, t::BLOCK_PEBBLE, 1.05, "tired");
+    println!("a whole throw: {:.2} blocks fresh, {:.2} out of breath", fresh.far, tired.far);
+    assert!(fresh.flew && tired.flew, "a throw was let fall rather than thrown");
+    let ratio = tired.far / fresh.far;
+    assert!((0.38..0.65).contains(&ratio), "out of breath a throw carried {:.2} of a fresh one's {:.2}", tired.far, fresh.far);
+
+    // The punch: fresh, then breathless, at the same chest.
+    empty_handed(&mut thrower);
+    friend.stand_at(feet_on(x0 + 2, z));
+    friend.face(std::f32::consts::PI);
+    thrower.face(0.0);
+    let filled = thrower.until_both(&mut friend, 25.0, |s, _| s.stamina.current() >= primitive_shared::breath::MAX_STAMINA - 1e-3);
+    assert!(filled, "the tank never filled again");
+    thrower.until_both(&mut friend, 0.6, |_, _| false);
+    let punch = |thrower: &mut Scenario, friend: &mut Scenario| {
+        let chest = friend.feet() + DVec3::new(0.0, 1.1, 0.0);
+        let before = thrower.server().health_named("friend").unwrap();
+        strike_at(thrower, friend, chest);
+        let landed = thrower.until_both(friend, 1.0, |s, _| s.server().health_named("friend").unwrap() < before);
+        assert!(landed, "a punch at a chest a step away landed nowhere");
+        thrower.until_both(friend, 0.1, |_, _| false);
+        before - thrower.server().health_named("friend").unwrap()
+    };
+    let hard = punch(&mut thrower, &mut friend);
+    // Back where it stood (the blow threw it back), and the swing's rest.
+    friend.stand_at(feet_on(x0 + 2, z));
+    friend.face(std::f32::consts::PI);
+    thrower.until_both(&mut friend, 1.0, |_, _| false);
+    thrower.server().exhaust_named(&thrower.name);
+    thrower.until_both(&mut friend, 2.0 * FRAME, |_, _| false);
+    let weak = punch(&mut thrower, &mut friend);
+    println!("a punch: {hard:.3} fresh, {weak:.3} out of breath");
+    assert!((weak / hard - 0.5).abs() < 0.08, "out of breath a punch took {weak:.3}, fresh {hard:.3}");
+    no_corrections(&thrower);
+    no_corrections(&friend);
+}

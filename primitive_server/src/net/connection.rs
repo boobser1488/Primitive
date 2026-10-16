@@ -2560,6 +2560,13 @@ async fn read_loop(
                     crate::logic::fight::throw(&ctx, &handle, aim, power);
                 }
             }
+            // The client's word on its stamina tank, which can only lower the
+            // server's own copy (`fight::Fighter::breath_said`).
+            ClientMessage::Breath { left } => {
+                let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                let recovery = state.vitals.recovery();
+                state.fight.breath_said(std::time::Instant::now(), recovery, left);
+            }
 
             // Only the figure other people see; nothing in the world moves
             // on it. See `ClientMessage::Digging`.
@@ -2803,6 +2810,9 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::Chat(_)
         | ClientMessage::RequestExtensions
         | ClientMessage::Pong { .. }
+        // ...and the breath, which a body on the ground is still getting
+        // back, and which can only ever cost the one who says it.
+        | ClientMessage::Breath { .. }
         | ClientMessage::Disconnect
         | ClientMessage::Handshake(_)
         | ClientMessage::Login { .. }

@@ -133,11 +133,13 @@ impl Equipment {
 /// so `> 0.8` is bad on every one of them, and a rule never has to remember
 /// which way round a bar runs. Temperature is the one in degrees: 37 is well.
 ///
-/// **Stamina is not here, because the server does not keep it.** It is
-/// spent and refilled on the client, frame by frame, from what the server
-/// says the body is worth (`ServerMessage::Body`'s recovery); a server
-/// number for it would be a second copy a frame behind. Read it in
-/// `my_client.rs`: `view.stamina()`.
+/// **Stamina is not here, because the server does not keep the tank.** It
+/// is spent and refilled on the client, frame by frame, from what the
+/// server says the body is worth (`ServerMessage::Body`'s recovery); a
+/// server number for it would be a second copy a frame behind. Read it in
+/// `my_client.rs`: `view.stamina()`. (The server keeps only a ceiling on
+/// it, for the breath a blow and a throw cost -- `fight::Fighter::exert` --
+/// which is the fight's and not a rule's to set.)
 pub struct Body {
     pub(super) handle: Arc<PlayerHandle>,
 }

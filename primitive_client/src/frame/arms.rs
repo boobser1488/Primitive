@@ -94,6 +94,10 @@ pub fn step(
     } else if !wants.draw {
         arms.take_empty_press(false);
     }
+    // **What the server says a blow or a throw cost**, out of the tank the
+    // bar draws (`ServerMessage::Exerted`), before anything this frame reads
+    // the tank.
+    stamina.spend(arms.take_exerted());
     let power = arms.draw_power();
     let sway_before = arms.sway();
     let jolt_before = arms.jolt_offset();
@@ -128,7 +132,7 @@ pub fn step(
         // worth and where it lands are the server's (`fight::throw`).
         if let Order::Throw(power) = order {
             if let Some(thing) = wants.throwable {
-                arms.thrown(camera.position, look, thing, power, hand::loosed_from());
+                arms.thrown(camera.position, look, thing, power, stamina.current(), hand::loosed_from());
                 heard(audio, Heard::Throw, None);
                 hand.strike(Some(thing));
             }
@@ -148,6 +152,16 @@ pub fn step(
         if let Some(shield) = wants.shield.and_then(primitive_shared::arms::shield) {
             stamina.spend(shield.block_cost);
         }
+    }
+    // A throw wound back holds the breath, as a full draw does.
+    if arms.is_charging() {
+        stamina.hold_breath();
+    }
+    // ...and the tank, told to the server: it holds every blow to the
+    // smaller of this and its own copy (`fight::Fighter::breath_said`).
+    if let Some(report) = arms.report_breath(now, stamina.current()) {
+        net.send(report);
+        debug_stats.network_messages_out_this_second += 1;
     }
     hand.nock(wants.arrow);
     hand.set_arms(arms.draw_power(), wants.shield.filter(|_| arms.is_guarding()), dt);

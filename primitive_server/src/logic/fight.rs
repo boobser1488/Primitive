@@ -21,6 +21,18 @@
 //! server's own limits (a draw held no longer than `arms::LONGEST_HOLD`, a
 //! shield knocked aside by what knocks it) are what a client that ignored
 //! its tank would still meet.
+//!
+//! ## ...except the breath a blow and a throw cost
+//!
+//! **That decides how hard somebody else is hit**, so it is here
+//! (`Fighter::exert`, the rule in `primitive_shared::breath`): every blow at
+//! a body and every throw takes its weight's share out of a copy of the tank
+//! the server keeps, and a blow with less breath left than it costs lands at
+//! half. The copy is the server's own -- refilled no faster than a resting
+//! body breathes at this player's comfort -- and the client's word on its
+//! tank (`ClientMessage::Breath`, for the running and the jumping the server
+//! never sees) can only lower it. The client is told what was spent
+//! (`ServerMessage::Exerted`) and draws that.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,6 +85,28 @@ pub struct Fighter {
     /// so the client never picks the angle and two players never share a
     /// stream. See `aim_dice`.
     dice: Option<crate::logic::rng::Rng>,
+    /// The server's copy of the stamina tank. See the module note and
+    /// [`Fighter::exert`].
+    breath: Breath,
+}
+
+/// How long the client's word on its tank stands (`ClientMessage::Breath`):
+/// a client sends it a few times a second while the tank is not full, so a
+/// word this old is from a tank that has since filled, or from a client
+/// that has stopped saying -- and the server's own copy is the one left.
+const SAID_LAPSES: Duration = Duration::from_secs(2);
+
+/// The server's copy of a player's stamina tank, in its units
+/// (`breath::MAX_STAMINA`). See [`Fighter::exert`].
+#[derive(Debug, Default, Clone)]
+struct Breath {
+    /// How far below full the server's own copy was at `at`. Below and not
+    /// left, so the default is a full tank -- a player who has just come in
+    /// has their breath.
+    spent: f32,
+    at: Option<Instant>,
+    /// The client's last word on its tank, and when it came.
+    said: Option<(f32, Instant)>,
 }
 
 /// Why a blow was refused, for the tests that say so.
@@ -217,6 +251,86 @@ impl Fighter {
     #[cfg(test)]
     pub fn seed_aim(&mut self, seed: u64) {
         self.dice = Some(crate::logic::rng::Rng::seeded(seed));
+    }
+
+    /// The server's copy of the tank brought up to `now`: refilled at
+    /// `breath::RECOVERY` times `recovery` (the comfort's multiplier,
+    /// `Vitals::recovery`) since it was last looked at -- the fastest a
+    /// body standing still unladen gets its breath back, so the copy is
+    /// never behind an honest client and a cheating one gains nothing.
+    fn settle_breath(&mut self, now: Instant, recovery: f32) {
+        let recovery = if recovery.is_finite() { recovery.max(0.0) } else { 1.0 };
+        if let Some(at) = self.breath.at {
+            let seconds = now.saturating_duration_since(at).as_secs_f32();
+            self.breath.spent = (self.breath.spent - primitive_shared::breath::RECOVERY * recovery * seconds).max(0.0);
+        }
+        self.breath.at = Some(now);
+    }
+
+    /// What is left in the tank now, as the server holds it: its own copy,
+    /// or the client's last word on it if that is lower and recent.
+    pub fn breath_left(&mut self, now: Instant, recovery: f32) -> f32 {
+        use primitive_shared::breath::MAX_STAMINA;
+        self.settle_breath(now, recovery);
+        let own = MAX_STAMINA - self.breath.spent;
+        match self.breath.said {
+            Some((said, at)) if now.saturating_duration_since(at) <= SAID_LAPSES => own.min(said),
+            _ => own,
+        }
+    }
+
+    /// The client's word on its tank (`ClientMessage::Breath`). **It can
+    /// only lower the server's copy**, never raise it: a client that claims
+    /// a full tank is judged by the copy, which knows every blow and throw
+    /// it paid for. Not a number is no word at all.
+    pub fn breath_said(&mut self, now: Instant, recovery: f32, left: f32) {
+        use primitive_shared::breath::MAX_STAMINA;
+        if !left.is_finite() {
+            return;
+        }
+        self.settle_breath(now, recovery);
+        let left = left.clamp(0.0, MAX_STAMINA);
+        self.breath.said = Some((left, now));
+        self.breath.spent = self.breath.spent.max(MAX_STAMINA - left);
+    }
+
+    /// What is left of a blow costing `cost` from the tank as it is now,
+    /// without spending it: all of it, or half (`breath::strength`).
+    pub fn breath_strength(&mut self, now: Instant, recovery: f32, cost: f32) -> f32 {
+        let left = self.breath_left(now, recovery);
+        primitive_shared::breath::strength(left, cost)
+    }
+
+    /// Spends `cost` out of the tank, down to nothing and no further. The
+    /// client's last word is spent with it, so a word sent before it heard
+    /// of the spend cannot put the breath back.
+    pub fn spend_breath(&mut self, now: Instant, recovery: f32, cost: f32) {
+        use primitive_shared::breath::MAX_STAMINA;
+        if !cost.is_finite() || cost <= 0.0 {
+            return;
+        }
+        let left = (self.breath_left(now, recovery) - cost).max(0.0);
+        self.breath.spent = MAX_STAMINA - left;
+        if let Some((said, _)) = self.breath.said.as_mut() {
+            *said = said.min(left);
+        }
+    }
+
+    /// **A blow at a body: what is left of it, and its breath spent.** All
+    /// of it with breath enough for it, half without (`breath::strength`),
+    /// and never refused -- see `primitive_shared::breath` for why tired is
+    /// weaker and not helpless. The caller tells the client what was spent
+    /// (`ServerMessage::Exerted`).
+    pub fn exert(&mut self, now: Instant, recovery: f32, cost: f32) -> f32 {
+        let strength = self.breath_strength(now, recovery, cost);
+        self.spend_breath(now, recovery, cost);
+        strength
+    }
+
+    /// The tank emptied, for the scenarios: what a player who has just run
+    /// themselves out has.
+    pub fn empty_breath(&mut self, now: Instant) {
+        self.breath = Breath { spent: primitive_shared::breath::MAX_STAMINA, at: Some(now), said: None };
     }
 
     /// [`Fighter::throws`] asked and nothing changed: whether a throw would go.
@@ -395,6 +509,11 @@ pub(crate) fn loose(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
 ///
 /// What flies is the `Arrows` flight (`arrows::Arrows::throw`), and what it
 /// lands as is the dropped stack it was, wear and all.
+///
+/// **It costs breath** (`breath::throw_effort`: the thing's blow times how
+/// hard it was thrown), and thrown with less breath left than that it
+/// leaves the hand at half the speed (`Fighter::exert`). The drop under
+/// `DROPS_BELOW` costs nothing: it is not a throw.
 pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim: [f32; 3], power: f32) {
     let power = if power.is_finite() { power.clamp(0.0, 1.0) } else { return };
     if power < primitive_shared::throwing::DROPS_BELOW {
@@ -433,7 +552,10 @@ pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
         // does not spend the arm's rest either.
         let (x, y, z) = state.position;
         let eye = (x, y + f64::from(primitive_shared::geometry::EYE_HEIGHT), z);
-        let speed = primitive_shared::throwing::speed_at(throw.speed, power);
+        let recovery = state.vitals.recovery();
+        let cost = primitive_shared::breath::throw_effort(block, power);
+        let tired = state.fight.breath_strength(now, recovery, cost);
+        let speed = primitive_shared::throwing::speed_at(throw.speed, power) * tired;
         // **The stray is the server's roll** (`throwing::scattered`), up to
         // `SCATTER_DEGREES` at a whole throw and nothing at a weak one. The
         // client draws its own copy of the throw along the aim it sent
@@ -454,13 +576,15 @@ pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
             return;
         }
         state.inventory_dirty = true;
+        state.fight.spend_breath(now, recovery, cost);
         // Seen by everybody near: the arm goes over as a blow's does.
         state.gesture.made(primitive_shared::protocol::Action::Strike);
-        (flight, wear)
+        (flight, wear, cost)
     };
-    let (flight, wear) = thrown;
+    let (flight, wear, cost) = thrown;
     ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).throw(handle.id, block, wear, flight);
     crate::send_inventory(handle);
+    handle.send(ServerMessage::Exerted { spent: cost });
 }
 
 /// One tick of the arrows, from the tick loop: fly them, and settle what they

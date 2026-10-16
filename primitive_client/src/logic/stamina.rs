@@ -43,7 +43,11 @@
 /// would have left a player walking most of the time. A bigger tank with
 /// more drawing on it is a budget; a small one with more drawing on it
 /// is a leash.
-pub const MAX_STAMINA: f32 = 22.0;
+///
+/// **The shared figure** (`breath::MAX_STAMINA`): the server keeps a copy of
+/// this tank for the breath a blow and a throw cost (`fight::Fighter::exert`
+/// there), and a tank of two sizes would be two tanks.
+pub const MAX_STAMINA: f32 = primitive_shared::breath::MAX_STAMINA;
 
 /// What one jump costs, in the same seconds-of-sprint units.
 ///
@@ -108,7 +112,10 @@ const CARRY_DRAIN: f32 = 0.25;
 /// the sprint nor the jump was a cost anyone had to plan around. At 1.3
 /// a full tank is the better part of twenty seconds, which is long
 /// enough to be a reason to walk.
-const RECOVERY: f32 = 1.3;
+///
+/// The shared figure (`breath::RECOVERY`), for `MAX_STAMINA`'s reason: the
+/// server's copy of the tank refills at this, and never faster.
+const RECOVERY: f32 = primitive_shared::breath::RECOVERY;
 /// How much of the recovery a full load takes away.
 ///
 /// Tuned against `CARRY_DRAIN` rather than picked: what matters is that
@@ -211,8 +218,8 @@ impl Stamina {
     }
 
     /// Seconds of sprint left. The HUD draws `fraction`; this is the
-    /// absolute figure the tests reason about.
-    #[allow(dead_code)]
+    /// absolute figure the tests reason about, the server is told
+    /// (`ClientMessage::Breath`) and a throw is judged tired by.
     pub fn current(&self) -> f32 {
         self.current
     }
@@ -329,7 +336,19 @@ impl Stamina {
         self.winded
     }
 
-    /// Bills a lump of effort all at once -- a blow taken on a shield.
+    /// The breath held for a frame without anything spent: a throw wound
+    /// back (`logic::arms::Arms::throw_charge`). Nothing comes back while
+    /// it is held, as nothing does under a shield or a full draw (`strain`)
+    /// -- an arm cocked to throw is an arm held up, and a body that could
+    /// get its breath back while winding up the throw that spends it would
+    /// never throw tired.
+    pub fn hold_breath(&mut self) {
+        self.straining = true;
+    }
+
+    /// Bills a lump of effort all at once -- a blow taken on a shield, and
+    /// what the server says a blow or a throw cost
+    /// (`ServerMessage::Exerted`).
     pub fn spend(&mut self, amount: f32) {
         if amount.is_nan() || amount <= 0.0 {
             return;
