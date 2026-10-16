@@ -129,3 +129,27 @@ fn a_placement_refused_for_want_of_the_block_sends_the_pack_as_it_really_is() {
     );
     assert_eq!(s.server().block_at(x0 + 1, GROUND + 1, z), Some(t::BLOCK_AIR), "earth went down out of nothing");
 }
+
+/// A swing at a cell that is already air -- broken by somebody else a moment
+/// before, or gone before this client heard -- costs the pick nothing. It
+/// used to cost a stroke of wear, the same as a swing that broke something.
+#[test]
+fn breaking_a_cell_that_is_already_air_does_not_wear_the_pick() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.give(t::BLOCK_STONE_PICKAXE, 1);
+    s.select(t::BLOCK_STONE_PICKAXE);
+    s.frames(5);
+    let worn = |s: &Scenario| {
+        let pack = s.server().player_inventory().expect("nobody is connected");
+        pack.slots().iter().flatten().find(|stack| t::block_kind(stack.block) == t::BLOCK_STONE_PICKAXE).map(|stack| stack.damage)
+    };
+    let before = worn(&s);
+    assert!(before.is_some(), "no pick in the pack");
+    let air = (x0 + 1, GROUND + 2, z);
+    assert_eq!(s.server().block_at(air.0, air.1, air.2), Some(t::BLOCK_AIR), "the cell is not air");
+    s.send(ClientMessage::SetBlock { global_x: air.0, global_y: air.1, global_z: air.2, block_id: t::BLOCK_AIR });
+    s.frames(10);
+    assert_eq!(worn(&s), before, "a swing at air wore the pick");
+}

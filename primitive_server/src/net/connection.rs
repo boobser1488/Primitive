@@ -1470,7 +1470,19 @@ async fn read_loop(
                         // `Event::ToolBroke` has to be able to say what
                         // it was.
                         let was_holding = state.inventory.block_in(slot).unwrap_or(0);
-                        let wear = state.inventory.wear_tool(slot);
+                        // **Nothing there, nothing worn.** A cell another
+                        // player broke a moment before, or one this client
+                        // had not heard was gone yet, is a swing at air --
+                        // and it used to cost the pick a stroke all the same.
+                        let struck = ctx
+                            .world
+                            .cached_block(global_x, global_y, global_z)
+                            .is_some_and(|b| b != BLOCK_AIR);
+                        let wear = if struck {
+                            state.inventory.wear_tool(slot)
+                        } else {
+                            primitive_shared::inventory::Wear::None
+                        };
                         state.inventory_dirty |=
                             !matches!(wear, primitive_shared::inventory::Wear::None);
                         (wear, was_holding, slot)
