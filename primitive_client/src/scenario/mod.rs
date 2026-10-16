@@ -222,6 +222,11 @@ mod horse_tests;
 // queue refused, sent again once there is room. See `earth_tests`.
 #[cfg(test)]
 mod earth_tests;
+// The throw as a hold of the drop key: a tap at the feet, further the longer
+// it is held, where the stones land and what the server makes of the claim.
+// See `throw_tests`.
+#[cfg(test)]
+mod throw_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -1337,6 +1342,12 @@ impl Scenario {
             && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump));
         let jump_held = !frozen && self.input.action_down(&self.settings.keybinds, Action::Jump);
         self.player.update(&self.chunks, &[], wish, self.camera.forward(), jump_pressed, jump_held, sprinting, FRAME);
+        // **The breath, refilled and spent by the run, as `frame::body` has
+        // it.** A harness whose tank only ever went down could not play a
+        // blow struck once the breath had come back -- and the server holds
+        // every blow to what this tank says (`ClientMessage::Breath`).
+        let really_running = sprinting && self.player.grounded && !self.player.swimming && self.player.horizontal_speed() > 0.5;
+        self.stamina.update(FRAME, primitive_shared::load::load_fraction(carried), really_running);
         self.camera.position = self.placed_eye();
         if let Some(down) = self.body.downed.as_mut() {
             self.camera.position = self.player.position
@@ -1669,7 +1680,7 @@ impl Scenario {
                     }
                     self.arms.told(&message, self.now());
                 }
-                ServerMessage::Struck { .. } | ServerMessage::ArrowStruck { .. } => {
+                ServerMessage::Struck { .. } | ServerMessage::ArrowStruck { .. } | ServerMessage::Exerted { .. } => {
                     self.arms.told(&message, self.now());
                 }
                 // The ground, through the game's own arm (`logic::ground`):

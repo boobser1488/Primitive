@@ -4,6 +4,7 @@
 //! | module    | what it settles |
 //! |-----------|-----------------|
 //! | `body`    | warmth and water: the two meters the world drives |
+//! | `breath`  | what a blow and a throw take out of the stamina tank, and what an empty one leaves of them |
 //! | `food`    | hunger: what it costs to be alive, and what fills it back up |
 //! | `comfort` | how well a body is doing where it is, and what that is worth |
 //! | `shelter` | what a room does to the warmth in it |
@@ -15,6 +16,7 @@
 //! | `corpse`  | how a dead player's body lies, and so where it is walked into |
 
 pub mod body;
+pub mod breath;
 pub mod food;
 pub mod comfort;
 pub mod shelter;

@@ -1222,10 +1222,23 @@ pub fn on_key(
                         hand,
                     );
                 }
+                // **In the world the drop key is held, not
+                // pressed**: a stone in the hand is charged
+                // for as long as it is down and thrown when it
+                // comes up, and a tap is the drop it always
+                // was. The arms read it as a level, as they
+                // read the bow (`logic::arms::Arms::step`), so
+                // here it is only a key going down.
+                (_, Some(keybinds::Action::Drop))
+                    if !inventory_screen.open
+                        && !chest_screen.is_open()
+                        && !station_screen.is_open() =>
+                {
+                    input.set_key(code, true);
+                }
                 (_, Some(keybinds::Action::Drop)) => {
                     // The hovered slot while a screen
-                    // is open, the selected one
-                    // otherwise. Sprint modifier for the
+                    // is open. Sprint modifier for the
                     // whole stack.
                     let slot = if inventory_screen.open {
                         inventory_screen.hovered_slot()
@@ -1251,29 +1264,9 @@ pub fn on_key(
                                 keybinds::Action::Sprint,
                             ),
                         });
-                        audio.play(audio::Sfx::Drop);
-                        // ...and what it was. `Sfx::Drop`
-                        // is the throw -- a hand opening,
-                        // the same every time -- and
-                        // what the player is actually
-                        // listening for is the thing
-                        // hitting the ground. An ingot
-                        // and a handful of berries left
-                        // the hand identically before
-                        // this, which made throwing
-                        // something away feel like
-                        // pressing a key rather than
-                        // like putting it down.
-                        if let Some(thrown) = inventory.block_in(slot) {
-                            audio.play_flat(
-                                audio::Sfx::Material(
-                                    audio::bank::Impact::Place,
-                                    audio::bank::Material::of(thrown),
-                                ),
-                                0.5,
-                                1.0,
-                            );
-                        }
+                        // ...and what it was, landing: see
+                        // `frame::arms::dropped`.
+                        crate::frame::arms::dropped(audio, inventory.block_in(slot));
                         debug_stats.network_messages_out_this_second += 1;
                     }
                 }

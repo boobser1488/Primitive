@@ -289,7 +289,7 @@ fn an_arrow_in_a_deers_leg_lames_it_and_one_in_its_flank_bleeds_it() {
 
 /// Throws what `thrower` holds along `aim` and flies it until it is down.
 fn throw_and_fly(ctx: &Arc<Context>, thrower: &Arc<players::PlayerHandle>, aim: [f32; 3]) {
-    throw(ctx, thrower, aim);
+    throw(ctx, thrower, aim, 1.0);
     let handles = ctx.registry.handles();
     for _ in 0..80 {
         tick_arrows(ctx, &handles, 0.05);
@@ -311,6 +311,10 @@ fn a_throw(block: BlockId, count: u32) -> (Arc<Context>, Arc<players::PlayerHand
         let mut state = thrower.state.lock().unwrap();
         state.selected_slot = 0;
         state.inventory.put_in_slot(0, Stack::new(block, count));
+        // The stray on a stream the test repeats: a pebble aimed at a chest
+        // six blocks off and rolled to the edge of the cone the wrong way
+        // misses by a hair, and a test that hits on a coin is no test.
+        state.fight.seed_aim(7);
     }
     (ctx, thrower, target)
 }
@@ -368,13 +372,13 @@ fn a_thrown_knife_lands_as_worn_as_it_left_and_comes_off_the_wall_it_hit() {
 fn a_log_is_not_thrown_and_a_second_throw_too_soon_is_refused() {
     use primitive_shared::types::{BLOCK_LOG, BLOCK_PEBBLE};
     let (ctx, thrower, _target) = a_throw(BLOCK_LOG, 1);
-    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0], 1.0);
     assert!(ctx.arrows.lock().unwrap().is_empty(), "a log flew");
     assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 1, "a refused throw took the log");
 
     let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 5);
-    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
-    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0], 1.0);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0], 1.0);
     assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "two throws in one instant both flew");
     assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 4, "the refused throw cost a pebble");
     // ...and nothing from a ringing head, whatever the clock says.
@@ -383,7 +387,7 @@ fn a_log_is_not_thrown_and_a_second_throw_too_soon_is_refused() {
         state.fight = Fighter::default();
         state.fight.daze(Instant::now(), 2.0);
     }
-    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0], 1.0);
     assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "a dazed hand threw");
 }
 
@@ -407,4 +411,238 @@ fn a_thrown_stick_hurts_a_deer() {
     let after = ctx.animals.lock().unwrap().health(deer).expect("one stick killed a deer");
     assert!(after < before, "a stick thrown into a deer's flank did nothing: {before} -> {after}");
     assert_eq!(lying(&ctx, BLOCK_STICK).len(), 1, "the stick is not on the ground");
+}
+
+/// How fast the one thing in the server's air is going.
+fn flying_speed(ctx: &Arc<Context>) -> Option<f32> {
+    let arrows = ctx.arrows.lock().unwrap();
+    let flying: Vec<_> = arrows.iter().filter(|a| a.is_flying()).map(|a| a.state()).collect();
+    assert!(flying.len() <= 1, "more than one thing in the air: {flying:?}");
+    flying.first().map(|state| match state.kind {
+        primitive_shared::protocol::EntityKind::Arrow { velocity: [x, y, z], .. } => (x * x + y * y + z * z).sqrt(),
+        _ => unreachable!(),
+    })
+}
+
+/// **The hold is the client's word, and the word buys nothing past a whole
+/// throw.** The server never saw the key, so it cannot know how long it was
+/// held: a client claiming fifty times a whole throw throws a pebble exactly
+/// as hard as one claiming a whole one -- which is exactly as hard as the F
+/// key always threw -- and a power that is not a number is no throw at all.
+/// Under `throwing::DROPS_BELOW` it is the old drop key: the pebble at the
+/// feet, nothing in the air.
+#[test]
+fn a_client_claiming_more_than_a_whole_throw_throws_no_harder_than_one() {
+    use primitive_shared::throwing;
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let whole = throwing::throwable(BLOCK_PEBBLE).unwrap().speed;
+    for claim in [1.0, 50.0, f32::MAX] {
+        let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+        throw(&ctx, &thrower, [1.0, 0.0, 0.0], claim);
+        let speed = flying_speed(&ctx).unwrap_or_else(|| panic!("a claim of {claim} threw nothing"));
+        assert!(speed <= whole + 1e-3, "a claim of {claim} threw at {speed}, a whole throw is {whole}");
+        assert!(speed > whole * 0.95, "a claim of {claim} threw at {speed}, a whole throw is {whole}");
+    }
+    // Not a number, and not a hold a hand can make: no throw, no drop, and
+    // nothing out of the pack for it.
+    for claim in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+        throw(&ctx, &thrower, [1.0, 0.0, 0.0], claim);
+        assert!(ctx.arrows.lock().unwrap().is_empty(), "a power of {claim} threw");
+        assert!(lying(&ctx, BLOCK_PEBBLE).is_empty(), "a power of {claim} dropped");
+        assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 3);
+    }
+    // Half a throw is slower, and a tap is the drop at the feet.
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 0.5);
+    let half = flying_speed(&ctx).expect("half a throw threw nothing");
+    assert!((half - throwing::speed_at(whole, 0.5)).abs() < 1e-3, "half a throw went at {half}");
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 0.05);
+    assert!(ctx.arrows.lock().unwrap().is_empty(), "a tap threw");
+    assert_eq!(lying(&ctx, BLOCK_PEBBLE).len(), 1, "a tap did not let the pebble fall");
+    assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 2);
+}
+
+/// **A whole throw claimed every time is the old throw's rate and no
+/// faster**: the rest between throws is the server's clock
+/// (`Fighter::throws`), whatever power is claimed.
+#[test]
+fn a_whole_throw_claimed_over_and_over_is_held_to_the_rest_between_throws() {
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 9);
+    for _ in 0..8 {
+        throw(&ctx, &thrower, [1.0, 0.0, 0.0], 1.0);
+    }
+    assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "eight whole throws in an instant: more than one flew");
+    assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 8);
+}
+
+/// The direction the one thing in the server's air left the hand along, on
+/// the throw's own instant (nothing has flown yet: no gravity in it).
+fn flying_along(ctx: &Arc<Context>) -> Option<[f32; 3]> {
+    let arrows = ctx.arrows.lock().unwrap();
+    let state = arrows.iter().find(|a| a.is_flying()).map(|a| a.state())?;
+    match state.kind {
+        primitive_shared::protocol::EntityKind::Arrow { velocity, .. } => Some(velocity),
+        _ => None,
+    }
+}
+
+/// **The stray is the server's, and it is three degrees at most.** A
+/// hundred whole throws along one aim, each by a fresh arm on the clock's
+/// dice: none leaves more than `throwing::SCATTER_DEGREES` off the aim, they
+/// do not all leave along one line, and they go every way round it. A weak
+/// throw keeps its line to a fifth of that. The client sent only the aim:
+/// the angle is nothing it could pick.
+#[test]
+fn a_whole_throw_strays_up_to_three_degrees_by_the_servers_dice_and_a_weak_one_hardly() {
+    use primitive_shared::throwing::{self, SCATTER_DEGREES};
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let aim = [0.8f32, 0.3, -0.4];
+    let length = (aim[0] * aim[0] + aim[1] * aim[1] + aim[2] * aim[2]).sqrt();
+    let degrees = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        ((v[0] * aim[0] + v[1] * aim[1] + v[2] * aim[2]) / (l * length)).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let mut strays = Vec::new();
+    let mut sides = std::collections::HashSet::new();
+    for _ in 0..100 {
+        let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 1);
+        // The clock's dice, as a real arm has them -- not the test's seed.
+        thrower.state.lock().unwrap().fight = Fighter::default();
+        throw(&ctx, &thrower, aim, 1.0);
+        let along = flying_along(&ctx).expect("a whole throw threw nothing");
+        let off = degrees(along);
+        assert!(off <= SCATTER_DEGREES + 0.01, "a whole throw strayed {off} degrees");
+        strays.push(off);
+        // Which side of the aim: left or right of it across the ground, and
+        // over or under it.
+        let l = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+        let across = along[0] * aim[2] - along[2] * aim[0];
+        let over = along[1] / l - aim[1] / length;
+        sides.insert((across > 0.0, over > 0.0));
+    }
+    let widest = strays.iter().copied().fold(0.0f32, f32::max);
+    let narrowest = strays.iter().copied().fold(f32::MAX, f32::min);
+    assert!(widest > SCATTER_DEGREES * 0.6, "a hundred whole throws never strayed past {widest} degrees");
+    assert!(widest - narrowest > 0.5, "a hundred whole throws all strayed the same: {narrowest}..{widest}");
+    assert_eq!(sides.len(), 4, "a hundred whole throws strayed only some ways round: {sides:?}");
+    // A fifth of a throw, a fifth of the stray.
+    for _ in 0..30 {
+        let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 1);
+        thrower.state.lock().unwrap().fight = Fighter::default();
+        throw(&ctx, &thrower, aim, 0.2);
+        let off = degrees(flying_along(&ctx).expect("a fifth of a throw threw nothing"));
+        assert!(off <= throwing::scatter_radians(0.2).to_degrees() + 0.01, "a fifth of a throw strayed {off} degrees");
+    }
+}
+
+/// Every breath this player's client was told it spent (`Exerted`).
+fn exerted(rx: &mut Rx) -> Vec<f32> {
+    let mut out = Vec::new();
+    while let Ok(message) = rx.try_recv() {
+        if let players::Outgoing::Message(ServerMessage::Exerted { spent }) = message {
+            out.push(spent);
+        }
+    }
+    out
+}
+
+fn breath(handle: &Arc<players::PlayerHandle>) -> f32 {
+    let mut state = handle.state.lock().unwrap();
+    let recovery = state.vitals.recovery();
+    state.fight.breath_left(Instant::now(), recovery)
+}
+
+/// **A throw costs its weight's breath, on the server, and the client is
+/// told**: a whole throw of a pebble its `breath::effort`, half a throw
+/// half that, a tap at the feet nothing. And with no breath for it the
+/// pebble leaves the hand at half the speed -- but it leaves.
+#[test]
+fn a_throw_spends_breath_on_the_server_and_a_breathless_one_goes_at_half_the_speed() {
+    use primitive_shared::breath::{effort, MAX_STAMINA};
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let ctx = a_field();
+    let (thrower, mut rx) = someone(&ctx, 1, 2.5, 8.5, 0.0);
+    hold(&thrower, BLOCK_PEBBLE);
+    thrower.state.lock().unwrap().inventory.add(BLOCK_PEBBLE, 5);
+    let cost = effort(Some(BLOCK_PEBBLE));
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 1.0);
+    let whole = flying_speed(&ctx).expect("a whole throw threw nothing");
+    assert!((MAX_STAMINA - breath(&thrower) - cost).abs() < 0.05, "a whole throw left {} of {MAX_STAMINA}", breath(&thrower));
+    assert_eq!(exerted(&mut rx), vec![cost], "the client was not told what the throw cost");
+    // A tap: the drop, and nothing spent or said.
+    let before = breath(&thrower);
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 0.05);
+    assert!(breath(&thrower) >= before - 1e-3, "a tap at the feet cost breath");
+    assert!(exerted(&mut rx).is_empty(), "a tap at the feet was billed");
+
+    // Out of breath: a whole throw goes, at half the speed.
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+    thrower.state.lock().unwrap().fight.empty_breath(Instant::now());
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 1.0);
+    let tired = flying_speed(&ctx).expect("a breathless throw was refused");
+    assert!((tired - whole * 0.5).abs() < 0.05, "a breathless throw went at {tired}, a whole one at {whole}");
+    assert!(breath(&thrower) < cost, "a breathless throw put breath back: {}", breath(&thrower));
+}
+
+/// **The client's word can only lower the server's copy.** A report of a
+/// full tank after a throw does not put the throw's breath back; a report
+/// of an empty one empties it, and the next blow is a tired one; and the
+/// copy refills on its own no faster than a resting body breathes.
+#[test]
+fn a_client_saying_its_tank_is_full_gets_no_breath_back_and_one_saying_empty_is_tired() {
+    use primitive_shared::breath::{effort, MAX_STAMINA, RECOVERY};
+    let mut fighter = Fighter::default();
+    let now = Instant::now();
+    let cost = effort(None);
+    assert_eq!(fighter.exert(now, 1.0, cost), 1.0);
+    fighter.breath_said(now, 1.0, MAX_STAMINA);
+    assert!(fighter.breath_left(now, 1.0) <= MAX_STAMINA - cost + 1e-3, "a word of a full tank undid a blow");
+    fighter.breath_said(now, 1.0, 1e9);
+    assert!(fighter.breath_left(now, 1.0) <= MAX_STAMINA - cost + 1e-3);
+    fighter.breath_said(now, 1.0, f32::NAN);
+    assert!(fighter.breath_left(now, 1.0) <= MAX_STAMINA - cost + 1e-3);
+    // Empty, said: the next blow is half.
+    fighter.breath_said(now, 1.0, 0.0);
+    assert_eq!(fighter.breath_left(now, 1.0), 0.0);
+    assert_eq!(fighter.exert(now, 1.0, cost), 0.5, "a blow from an empty tank was a whole one");
+    // Two seconds on, unsaid: at most two seconds of a resting body's breath.
+    let later = now + Duration::from_secs(3);
+    assert!(fighter.breath_left(later, 1.0) <= RECOVERY * 3.0 + 1e-3);
+}
+
+/// **A blow at a person costs its breath, and a blow with none is half a
+/// blow** -- through `melee_attack`, at the same part of the same person.
+/// A fist, a stone in the fist and a log heaved, each against a fresh duel.
+#[test]
+fn a_blow_costs_breath_and_a_blow_with_none_for_it_lands_at_half() {
+    use primitive_shared::breath::{effort, MAX_STAMINA};
+    use primitive_shared::types::{BLOCK_LOG, BLOCK_PEBBLE};
+    for held in [None, Some(BLOCK_PEBBLE), Some(BLOCK_LOG)] {
+        let blow = |tired: bool| {
+            let ctx = a_field();
+            let (striker, mut rx) = someone(&ctx, 1, 3.5, 8.5, 0.0);
+            let (target, target_rx) = someone(&ctx, 2, 5.0, 8.5, std::f32::consts::PI);
+            std::mem::forget(target_rx);
+            if let Some(held) = held {
+                hold(&striker, held);
+            }
+            if tired {
+                striker.state.lock().unwrap().fight.empty_breath(Instant::now());
+            }
+            let full = health(&target);
+            let aim = look_at(&striker, &target, 1.1, 0.0);
+            crate::melee_attack(&ctx, &striker, 2, Some(aim));
+            (full - health(&target), MAX_STAMINA - breath(&striker), exerted(&mut rx))
+        };
+        let (fresh, spent, said) = blow(false);
+        let (weary, _, _) = blow(true);
+        let cost = effort(held);
+        assert!(fresh > 0.0, "a blow with {held:?} cost the one struck nothing");
+        assert!((spent - cost).abs() < 0.05, "a blow with {held:?} spent {spent}, it costs {cost}");
+        assert_eq!(said, vec![cost], "the striker's client was not told what the blow with {held:?} cost");
+        assert!((weary - fresh * 0.5).abs() < 0.02, "a breathless blow with {held:?} took {weary}, a fresh one {fresh}");
+    }
 }

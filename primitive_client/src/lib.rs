@@ -4302,7 +4302,7 @@ fn run(
                         &stamina,
                         &sleep,
                         &rod_hold,
-                        arms.draw_power(),
+                        arms.draw_power().or(arms.throw_charge()),
                         fishing_float,
                         &touch,
                         &journal,
@@ -6951,7 +6951,10 @@ fn drain_network(
             }
 
             // Read by the arms above, and never reaching here.
-            ServerMessage::Struck { .. } | ServerMessage::Flinch { .. } | ServerMessage::ArrowStruck { .. } => {}
+            ServerMessage::Struck { .. }
+            | ServerMessage::Flinch { .. }
+            | ServerMessage::ArrowStruck { .. }
+            | ServerMessage::Exerted { .. } => {}
 
             // A rack refused something because it is the other rack's work.
             // Said here, in the player's language, where every refusal
@@ -9570,6 +9573,10 @@ fn hotbar_gesture_event(
             // wrong thing. The selection is theirs afterwards, which is
             // also what a keyboard player gets.
             input.hotbar_slot = slot;
+            // ...and the key let up again at the frame's end: the drop key
+            // held is a throw being charged (`logic::arms`), and a flick is
+            // a tap -- the drop, never a throw.
+            input.let_up = keybinds.key(keybinds::Action::Drop);
             as_key(keybinds::Action::Drop)
         }
     }

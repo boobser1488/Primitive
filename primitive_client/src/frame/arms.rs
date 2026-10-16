@@ -27,7 +27,8 @@ use crate::ui::{input, keybinds};
 pub struct Thumbs {
     pub guard: bool,
     pub draw: bool,
-    /// The act button held as the throw (`touch::ActOnGlass::Throw`).
+    /// The act button held as the throw (`touch::ActOnGlass::Throw`): the
+    /// drop key's hold under a thumb, charged as long as it is held.
     pub throw: bool,
 }
 
@@ -66,9 +67,18 @@ pub fn step(
         arrow: arms_mod::arrow_to_loose(inventory),
         swinging: strikes.swinging(now),
         throwable: held.filter(|&b| primitive_shared::throwing::throwable(b).is_some()),
-        throw_pressed: can_act && input.action_pressed(&settings.keybinds, keybinds::Action::Throw),
+        holding: held.is_some(),
+        slot: input.hotbar_slot,
+        drop_held: can_act && input.action_down(&settings.keybinds, keybinds::Action::Drop),
+        whole_stack: input.action_down(&settings.keybinds, keybinds::Action::Sprint),
         throw_held: can_act && thumbs.throw,
     };
+    // **A hold the hands were taken from is no throw**: a pause, the pack
+    // opened, a body gone down. Without this the release that `can_act`
+    // going false looks like would throw what was being wound back.
+    if !can_act {
+        arms.let_down_throw();
+    }
     // **A blow that got through loses the wind-up under way** -- the
     // client's half of the server's rule (`fight::Fighter::lands`), so the
     // arm is seen to falter and no message is sent for a blow the server
@@ -84,6 +94,10 @@ pub fn step(
     } else if !wants.draw {
         arms.take_empty_press(false);
     }
+    // **What the server says a blow or a throw cost**, out of the tank the
+    // bar draws (`ServerMessage::Exerted`), before anything this frame reads
+    // the tank.
+    stamina.spend(arms.take_exerted());
     let power = arms.draw_power();
     let sway_before = arms.sway();
     let jolt_before = arms.jolt_offset();
@@ -116,12 +130,17 @@ pub fn step(
         // **A throw flies here at once**, from the hand, as the arrow does
         // from the bow -- and the arm goes over as a blow's does. What it is
         // worth and where it lands are the server's (`fight::throw`).
-        if order == Order::Throw {
+        if let Order::Throw(power) = order {
             if let Some(thing) = wants.throwable {
-                arms.thrown(camera.position, look, thing, hand::loosed_from());
+                arms.thrown(camera.position, look, thing, power, stamina.current(), hand::loosed_from());
                 heard(audio, Heard::Throw, None);
                 hand.strike(Some(thing));
             }
+        }
+        // ...and a tap of the key is what it always was: the thing let fall,
+        // heard leaving the hand and landing.
+        if let Order::Drop { slot, .. } = order {
+            dropped(audio, inventory.block_in(slot));
         }
         net.send(order.message(look));
         debug_stats.network_messages_out_this_second += 1;
@@ -133,6 +152,16 @@ pub fn step(
         if let Some(shield) = wants.shield.and_then(primitive_shared::arms::shield) {
             stamina.spend(shield.block_cost);
         }
+    }
+    // A throw wound back holds the breath, as a full draw does.
+    if arms.is_charging() {
+        stamina.hold_breath();
+    }
+    // ...and the tank, told to the server: it holds every blow to the
+    // smaller of this and its own copy (`fight::Fighter::breath_said`).
+    if let Some(report) = arms.report_breath(now, stamina.current()) {
+        net.send(report);
+        debug_stats.network_messages_out_this_second += 1;
     }
     hand.nock(wants.arrow);
     hand.set_arms(arms.draw_power(), wants.shield.filter(|_| arms.is_guarding()), dt);
@@ -147,6 +176,23 @@ pub fn step(
             _ => Heard::IntoGround,
         };
         heard(audio, sound, Some(at.as_dvec3()));
+    }
+}
+
+/// The sound of something let fall out of the pack: the hand opening, and
+/// what it was landing.
+///
+/// `Sfx::Drop` is the hand -- the same every time -- and what the player is
+/// actually listening for is the thing hitting the ground. An ingot and a
+/// handful of berries left the hand identically before the second half,
+/// which made throwing something away feel like pressing a key rather than
+/// like putting it down. One function for the drop key in the world
+/// (`Order::Drop`) and over a square of an open screen
+/// (`frame::events`), so the two cannot come to sound different.
+pub fn dropped(audio: &Audio, thing: Option<primitive_shared::types::BlockId>) {
+    audio.play(audio::Sfx::Drop);
+    if let Some(thing) = thing {
+        audio.play_flat(audio::Sfx::Material(audio::bank::Impact::Place, audio::bank::Material::of(thing)), 0.5, 1.0);
     }
 }
 

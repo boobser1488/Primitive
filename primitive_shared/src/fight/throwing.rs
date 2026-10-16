@@ -22,6 +22,16 @@
 //! **it falls**, and lies where it fell as the thing it was, to be picked
 //! up the way anything dropped is.
 //!
+//! ## How hard: a hold of the drop key
+//!
+//! There is one key for a thing leaving the hand, and how long it is held
+//! is how hard it goes ([`charge`], [`speed_at`]): a tap is the drop at the
+//! feet it always was, a second is the whole throw. There used to be two
+//! keys -- Q let a thing fall, F threw it as hard as an arm goes -- and so
+//! a stone tossed to the next tree was not a throw the game had. The hold
+//! is the one number the client says that the server cannot check, and the
+//! server holds it to a whole throw (`fight::throw` there).
+//!
 //! ## What is not thrown
 //!
 //! Anything that is a whole block -- a log, a stone, a chest -- and
@@ -72,6 +82,130 @@ pub const BOUNCES_BACK: f64 = 0.4;
 /// drawn -- by how far along it is, on every client alike (the client's
 /// `entities::turned_over`).
 pub const TURNS_PER_BLOCK: f32 = 0.6;
+
+/// Seconds the drop key is held for a whole throw (`charge`).
+///
+/// **A second, the owner's figure**: long enough that the three throws a
+/// player reaches for -- a stone at the feet, one to the next tree, one as
+/// far as it goes -- are three different holds a hand can tell apart, and
+/// short enough that the far one is still a throw and not an aim held
+/// while a wolf closes.
+pub const FULL_CHARGE_SECONDS: f32 = 1.0;
+
+/// Under this much of a whole throw, a throw is no throw: what is in the
+/// hand is let fall at the feet as the drop key always let it
+/// (`ClientMessage::DropSlot`) -- no flight, no blow, no breath spent.
+///
+/// **This is how a tap stays a drop.** The key that throws is the key that
+/// drops (Q; there used to be a second one, F, for the throw alone), and a
+/// tap is never shorter than a frame: without a floor, every drop would
+/// have been a little throw from the eye, with a blow in it and a cost
+/// for it. A seventh of a second is longer than any tap and shorter than
+/// any hold a player means.
+pub const DROPS_BELOW: f32 = 0.15;
+
+/// How fast the weakest throw leaves the hand, in blocks a second: the
+/// drop's own push, two and a fifth along the look and a little under one
+/// and a half up (`Items::spawn` on the server), so the throw just past
+/// [`DROPS_BELOW`] goes about as far as the drop just under it, and the
+/// hold reads as one dial from the feet to [`Throw::speed`] with no step in
+/// it.
+pub const LEAST_SPEED: f32 = 2.6;
+
+/// How much of a whole throw a hold of the drop key is: in proportion to
+/// the seconds held, and a whole throw at [`FULL_CHARGE_SECONDS`]. Not a
+/// number is nothing.
+pub fn charge(held_seconds: f32) -> f32 {
+    if !held_seconds.is_finite() {
+        return 0.0;
+    }
+    (held_seconds / FULL_CHARGE_SECONDS).clamp(0.0, 1.0)
+}
+
+/// How fast a throw at `power` of a whole one (0..1) leaves the hand, for
+/// a thing whose whole throw is `full`: from [`LEAST_SPEED`] at nothing to
+/// `full` at a whole throw, in a straight line.
+///
+/// **In speed and not in reach**, because speed is the one number the
+/// arrow's flight takes, and the hand the one thing that decides it. The
+/// reach follows the speed by the flight's own arithmetic -- about as its
+/// square for a lob, and in proportion for a throw from the eye straight
+/// out -- which is the hold getting dearer at its far end, as an arm does.
+///
+/// A power past 1 is a whole throw and never more (the server's half of
+/// the rule: a client cannot send a stronger arm than it has), and one
+/// that is not a number is the weakest.
+pub fn speed_at(full: f32, power: f32) -> f32 {
+    let power = if power.is_finite() { power.clamp(0.0, 1.0) } else { 0.0 };
+    let full = full.max(LEAST_SPEED);
+    LEAST_SPEED + (full - LEAST_SPEED) * power
+}
+
+/// The most a whole throw strays from where it was aimed, in degrees; a
+/// throw at `power` of a whole one strays at most `power` of it
+/// ([`scattered`]).
+///
+/// **Three degrees, the owner's figure**: half a block at ten blocks, a
+/// block and a half at the far end of a pebble's reach -- enough that a
+/// stone across a clearing is a hope and not a sure thing, and that a hare
+/// at five blocks is still a hare hit. The bow does not stray (`archery`):
+/// the string is let go the same way every time, and a throwing arm at full
+/// stretch is not.
+///
+/// **Nothing for a weak throw**, and in proportion between: a stone tossed
+/// to a friend's feet goes where it was tossed, and it is the arm thrown as
+/// hard as it goes that loses its line. Rejected, a scatter the same at
+/// every strength -- the short throw is the careful one, and a careful
+/// throw that missed by as much as a hard one would make the hold a
+/// distance and nothing else.
+pub const SCATTER_DEGREES: f32 = 3.0;
+
+/// The most a throw at `power` of a whole one strays, in radians: nothing at
+/// nothing, [`SCATTER_DEGREES`] at a whole throw, in a straight line.
+pub fn scatter_radians(power: f32) -> f32 {
+    let power = if power.is_finite() { power.clamp(0.0, 1.0) } else { 0.0 };
+    SCATTER_DEGREES.to_radians() * power
+}
+
+/// `aim` turned off its line as a throw at `power` turns it: `out` (0..1)
+/// is how far out to the edge of [`scatter_radians`], `round` (0..1) which
+/// way round the line. Two numbers and not a generator, so that this stays
+/// a rule both sides can be asked about and the dice stay the server's own
+/// (`fight::throw` rolls them; the client never picks the angle).
+///
+/// **Even over the disc the cone cuts**, by the square root of `out`: a
+/// stray a little off the line is as likely as a stray at the edge, per
+/// area, which is what a hand shaking about a point looks like from behind.
+/// An aim of no length comes back as it went, and `Flight::loose` refuses
+/// it as it always did.
+pub fn scattered(aim: (f32, f32, f32), power: f32, out: f32, round: f32) -> (f32, f32, f32) {
+    let length = (aim.0 * aim.0 + aim.1 * aim.1 + aim.2 * aim.2).sqrt();
+    if !length.is_finite() || length < 1e-6 {
+        return aim;
+    }
+    let d = (aim.0 / length, aim.1 / length, aim.2 / length);
+    let out = if out.is_finite() { out.clamp(0.0, 1.0) } else { 0.0 };
+    let round = if round.is_finite() { round.clamp(0.0, 1.0) } else { 0.0 };
+    let off = scatter_radians(power) * out.sqrt();
+    let turn = round * std::f32::consts::TAU;
+    // Two directions square to the aim and to each other: across it, by
+    // the world's up (or by x, for a throw straight up or down), and over it.
+    let cross = |a: (f32, f32, f32), b: (f32, f32, f32)| (a.1 * b.2 - a.2 * b.1, a.2 * b.0 - a.0 * b.2, a.0 * b.1 - a.1 * b.0);
+    let unit = |v: (f32, f32, f32)| {
+        let l = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt();
+        (v.0 / l, v.1 / l, v.2 / l)
+    };
+    let across = if d.1.abs() > 0.99 { unit(cross(d, (1.0, 0.0, 0.0))) } else { unit(cross(d, (0.0, 1.0, 0.0))) };
+    let over = cross(across, d);
+    let (s, c) = off.sin_cos();
+    let (ts, tc) = turn.sin_cos();
+    let side = (across.0 * tc + over.0 * ts, across.1 * tc + over.1 * ts, across.2 * tc + over.2 * ts);
+    (
+        (d.0 * c + side.0 * s) * length,
+        (d.1 * c + side.1 * s) * length,
+        (d.2 * c + side.2 * s) * length,
+    )
+}
 
 /// What a throw of one thing is.
 #[derive(Debug, Clone, Copy, PartialEq)]

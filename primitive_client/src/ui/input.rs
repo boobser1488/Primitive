@@ -55,6 +55,12 @@ pub struct InputState {
     ///
     /// See `wish_direction`, which prefers this when it is there.
     pub stick: Option<(f32, f32)>,
+    /// A key put down by a gesture that has no release coming -- a flick
+    /// of a square off the bar, which is the drop key (`hotbar_gesture_event`)
+    /// -- and let up again at the frame's end. **The drop key is read as a
+    /// level now** (`logic::arms::Arms::step`: held, it charges a throw),
+    /// and a press nobody ever let go of was a throw charged for ever.
+    pub let_up: Option<KeyCode>,
 }
 
 impl InputState {
@@ -188,6 +194,9 @@ impl InputState {
         self.mouse_dy = 0.0;
         self.pressed_this_frame.clear();
         self.use_tapped = false;
+        if let Some(key) = self.let_up.take() {
+            self.pressed.remove(&key);
+        }
     }
 }
 
