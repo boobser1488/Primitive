@@ -3866,3 +3866,74 @@ fn layout_sheet_snapshot() {
         println!("wrote {path}");
     }
 }
+
+/// **The first minute's line and the pack's tabs on a small window and a
+/// big one**, as the game draws them now and as it drew them before it was
+/// told the window (`widgets::Screen`): a painter with no screen is exactly
+/// the old drawing, so both halves of each sheet come out of one binary.
+///
+/// Each picture is the window cropped round the line and blown up four
+/// times, nearest-neighbour, so a pixel of the window is a square on the
+/// sheet and nothing is judged through a viewer's own smoothing.
+///
+/// ```text
+/// UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///     small_window_text_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of text on a small window and a big one"]
+fn small_window_text_snapshot() {
+    use crate::ui::preview::Canvas;
+    use crate::ui::widgets::{Painter, Screen};
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| "ui_snapshots".to_string());
+    std::fs::create_dir_all(&out).expect("create the snapshot directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let shoot = |name: &str, (w, h): (u32, u32), told: bool, draw: &dyn Fn(&mut Painter)| {
+        let mut painter = Painter::onto(font, Vec::new());
+        if told {
+            painter = painter.on_screen(Screen::new(w, h));
+        }
+        draw(&mut painter);
+        let vertices = painter.into_vertices();
+        let mut canvas = Canvas::flat(w, h, [96, 104, 88]);
+        canvas.paint(&vertices, font);
+        // The box the drawing occupies, a few pixels wider.
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for v in &vertices {
+            let (x, y) = canvas.to_pixel((v.position[0], v.position[1]));
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let pad = 6.0;
+        let (cx0, cy0) = ((x0 - pad).max(0.0) as u32, (y0 - pad).max(0.0) as u32);
+        let (cx1, cy1) = ((x1 + pad).min(w as f32) as u32, (y1 + pad).min(h as f32) as u32);
+        const ZOOM: u32 = 4;
+        let mut image = image::RgbaImage::new((cx1 - cx0) * ZOOM, (cy1 - cy0) * ZOOM);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            let p = canvas.pixels[((cy0 + y / ZOOM) * w + cx0 + x / ZOOM) as usize];
+            *pixel = image::Rgba([to_srgb(p[0]), to_srgb(p[1]), to_srgb(p[2]), 255]);
+        }
+        let path = format!("{out}/{name}.png");
+        image.save(&path).expect("write png");
+        println!("wrote {path}");
+    };
+    for (w, h) in [(640, 360), (1920, 1080)] {
+        for (language, code) in [(Language::English, "en"), (Language::Russian, "ru")] {
+            let line = language.text(crate::ui::lang::Msg::StepStone);
+            for (told, when) in [(false, "before"), (true, "after")] {
+                shoot(
+                    &format!("first_minute_{w}x{h}_{code}_{when}"),
+                    (w, h),
+                    told,
+                    &|p| crate::ui::hud::first_minute_line(p, line),
+                );
+            }
+        }
+        // The pack's tabs are panel text, which is not floored: what changed
+        // for them is the `Ю` itself, so there is one picture a size.
+        shoot(&format!("tabs_{w}x{h}_ru"), (w, h), true, &|p| {
+            let scale = crate::ui::widgets::size::body();
+            p.text("ПОЖИТКИ  РЮКЗАК  ЮГ юла", -0.6, 0.0, scale, crate::ui::widgets::ink::text());
+            p.text("ПОЖИТКИ  РЮКЗАК  ЮГ юла", -0.6, -0.1, scale * 1.6, crate::ui::widgets::ink::text());
+        });
+    }
+}

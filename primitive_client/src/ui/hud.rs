@@ -1591,13 +1591,21 @@ pub fn sky_hint(painter: &mut Painter, text: &str, alpha: f32) {
         return;
     }
     let dim = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * alpha.min(1.0)];
-    let ink = widgets::ink_width(text, SKY_HINT_SCALE);
-    let cap = widgets::cell_height(SKY_HINT_SCALE);
-    painter.quad(
-        Rect::new(-ink / 2.0 - 0.014, SKY_HINT_TOP - cap - 0.004, ink / 2.0 + 0.014, SKY_HINT_TOP + 0.012),
-        dim(SAIL_DIAL_BG),
-    );
-    painter.text_centred(text, 0.0, SKY_HINT_TOP, SKY_HINT_SCALE, dim(widgets::ink::text()));
+    // Never under a pixel a font pixel, for the first minute's reason (see
+    // `first_minute_line`); hanging down from where it starts, which is
+    // the dials' row it is placed against.
+    let scale = painter.legible(SKY_HINT_SCALE);
+    line_on_a_plate(painter, text, SKY_HINT_TOP, scale, dim(SAIL_DIAL_BG), dim(widgets::ink::text()));
+}
+
+/// One line of words centred on a plate of its own, `top` being the line's
+/// cap line as `Painter::text` takes it: what the sky's hint and the first
+/// minute's line both are.
+fn line_on_a_plate(painter: &mut Painter, text: &str, top: f32, scale: f32, plate: [f32; 4], ink: [f32; 4]) {
+    let width = widgets::ink_width(text, scale);
+    let cell = widgets::cell_height(scale);
+    painter.quad(Rect::new(-width / 2.0 - 0.014, top - cell - 0.004, width / 2.0 + 0.014, top + 0.012), plate);
+    painter.text_centred(text, 0.0, top, scale, ink);
 }
 
 /// The caption size, fixed here rather than read from the style sheet:
@@ -1629,14 +1637,18 @@ const FIRST_MINUTE_CLEARANCE: f32 = 0.022;
 /// the belt's own ink on the belt's own plate, because that is where the
 /// answer to the line is -- the stone it mentions lands in the slot
 /// underneath it.
+///
+/// **Never under a screen pixel a font pixel** (`Painter::legible`). On a
+/// 640 by 360 window this line was a font pixel to 0.45 of a screen one,
+/// and it read `thsrs ars stonss lying on ths grcund`; it is the one line a
+/// new player is meant to read, and the row it stands in has the whole
+/// width of the view to grow into. Grown **upward**, its foot where it was:
+/// the clearance over the notice and the gauges below is what
+/// `FIRST_MINUTE_TOP` was derived to keep.
 pub fn first_minute_line(painter: &mut Painter, text: &str) {
-    let ink = widgets::ink_width(text, FIRST_MINUTE_SCALE);
-    let cell = widgets::cell_height(FIRST_MINUTE_SCALE);
-    painter.quad(
-        Rect::new(-ink / 2.0 - 0.014, FIRST_MINUTE_TOP - cell - 0.004, ink / 2.0 + 0.014, FIRST_MINUTE_TOP + 0.012),
-        SAIL_DIAL_BG,
-    );
-    painter.text_centred(text, 0.0, FIRST_MINUTE_TOP, FIRST_MINUTE_SCALE, widgets::ink::text());
+    let scale = painter.legible(FIRST_MINUTE_SCALE);
+    let top = FIRST_MINUTE_TOP - widgets::cell_height(FIRST_MINUTE_SCALE) + widgets::cell_height(scale);
+    line_on_a_plate(painter, text, top, scale, SAIL_DIAL_BG, widgets::ink::text());
 }
 
 /// The top of the first two minutes' line, which is what `Painter::text`

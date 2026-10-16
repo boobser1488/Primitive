@@ -2017,6 +2017,101 @@ pub struct Painter {
     /// raises the ceiling and nothing else: at 1.0 the arithmetic is
     /// what it always was. See `Layout::content`.
     content: f32,
+    /// The window's pixels, when the caller knows them. See [`Screen`];
+    /// `None` draws exactly what was drawn before it existed.
+    screen: Option<Screen>,
+}
+
+/// The window this interface lands on, in its own pixels.
+///
+/// **Text that fits on a small window was text nobody could read on it.**
+/// The interface is laid out in a space one unit to half the window's
+/// height, so its letters are a fixed share of the window -- and a font
+/// pixel (`PIXEL`) is 0.0031 of a unit. On a 640 by 360 window that is 0.56
+/// of a screen pixel at the body size and 0.45 at the first minute's line:
+/// a nine-column typewriter letter in four pixels. The four reads a pixel
+/// in `hotbar.wgsl` keep a stroke from vanishing, but nothing can keep the
+/// bar of an `e` apart from its bowl in four pixels -- "there are stones"
+/// came out `thsrs ars stonss` and "ground" `grcund` (the night check,
+/// `05_hint_text_640x360_zoom.png`).
+///
+/// So text that has room to grow is never drawn under one screen pixel a
+/// font pixel ([`legible`](Self::legible)), and text drawn at exactly whole
+/// screen pixels is laid on the pixel grid (`Painter::text`): at 1:1 the
+/// face is the picture it was drawn as, and half a pixel off the grid every
+/// one-pixel stroke is two grey ones.
+///
+/// Rejected: **a whole number of screen pixels a font pixel at every size.**
+/// It is the crispest, and it moves every line in the game up or down by as
+/// much as a quarter on a big window, where the four reads already draw the
+/// face evenly -- every label fitted to its button would be refitted for a
+/// gain nobody asked for. Rejected too: **flooring all text, everywhere.**
+/// A panel's rows are authored in units, not pixels, and a label grown past
+/// its row on a small window is a label written over the next one; the
+/// floor is for text that stands alone over the world with nothing beside
+/// it to run into, and a caller asks for it by name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screen {
+    /// The window's height in pixels: the interface's two units of height.
+    pub height: f32,
+    /// Width over height: x runs `-aspect..aspect`.
+    pub aspect: f32,
+    /// How much what is painted is multiplied by afterwards (`scale_about`,
+    /// the HUD's growth with INTERFACE SIZE). A font pixel is judged by the
+    /// size it reaches the screen at, not the size it was painted.
+    pub growth: f32,
+}
+
+impl Screen {
+    pub fn new(width: u32, height: u32) -> Self {
+        let height = height.max(1) as f32;
+        Self { height, aspect: width.max(1) as f32 / height, growth: 1.0 }
+    }
+
+    /// The same window, for a painting that will be grown by `growth`
+    /// about some anchor once it is done.
+    pub fn grown_by(self, growth: f32) -> Self {
+        Self { growth: if growth.is_finite() && growth > 0.0 { growth } else { 1.0 }, ..self }
+    }
+
+    /// One screen pixel, in the painting's units: what will be one pixel
+    /// once the painting has been grown.
+    pub fn pixel(&self) -> f32 {
+        2.0 / (self.height * self.growth)
+    }
+
+    /// Whether the painting reaches the screen at the size it is painted,
+    /// so a place on its pixel grid is a place on the window's.
+    pub fn ungrown(&self) -> bool {
+        (self.growth - 1.0).abs() < 1e-4
+    }
+
+    /// How many screen pixels a font pixel is at `scale`.
+    pub fn font_pixel(&self, scale: f32) -> f32 {
+        PIXEL * scale / self.pixel()
+    }
+
+    /// `scale`, or -- where a font pixel would be under one screen pixel --
+    /// the scale at which it is exactly one.
+    pub fn legible(&self, scale: f32) -> f32 {
+        if self.font_pixel(scale) >= 1.0 {
+            scale
+        } else {
+            self.pixel() / PIXEL
+        }
+    }
+
+    /// `x` moved onto the nearest boundary between two columns of pixels.
+    pub fn snap_x(&self, x: f32) -> f32 {
+        let px = self.pixel();
+        ((x + self.aspect) / px).round() * px - self.aspect
+    }
+
+    /// `y` moved onto the nearest boundary between two rows of pixels.
+    pub fn snap_y(&self, y: f32) -> f32 {
+        let px = self.pixel();
+        1.0 - ((1.0 - y) / px).round() * px
+    }
 }
 
 /// One line of text a painter drew, with the box it occupies.
@@ -2213,6 +2308,7 @@ impl Painter {
             theme,
             skin: skin(),
             content: 1.0,
+            screen: None,
         }
     }
 
@@ -2236,6 +2332,7 @@ impl Painter {
             theme,
             skin: skin(),
             content: 1.0,
+            screen: None,
         }
     }
 
@@ -2252,6 +2349,7 @@ impl Painter {
             theme: theme.styled(),
             skin: skin(),
             content: 1.0,
+            screen: None,
         }
     }
 
@@ -2262,6 +2360,19 @@ impl Painter {
             self.content = content;
         }
         self
+    }
+
+    /// The same, told what window it is drawing for. See [`Screen`].
+    pub fn on_screen(mut self, screen: Screen) -> Self {
+        self.screen = Some(screen);
+        self
+    }
+
+    /// `scale`, raised where this painter's window would draw it under a
+    /// pixel a font pixel ([`Screen::legible`]). For text with room to grow
+    /// only; unchanged on a painter that was not told its window.
+    pub fn legible(&self, scale: f32) -> f32 {
+        self.screen.map_or(scale, |screen| screen.legible(scale))
     }
 
     /// What this painter is drawing with, for a screen that needs a
@@ -2830,6 +2941,24 @@ impl Painter {
                 }
             });
         }
+        // **On the pixel grid, when the letters are a whole number of
+        // pixels**: then every font pixel is a whole screen pixel, and only
+        // where the line starts decides whether each one lands on a pixel or
+        // across two. Centred text starts wherever half its width puts it --
+        // `there are stones lying on the ground` at 1:1 began half a pixel
+        // into one, and every stem came out two grey columns. At any other
+        // size the four reads in `hotbar.wgsl` are already what keeps the
+        // strokes even, and nothing is moved. See `Screen`.
+        let (left, top) = match self.screen {
+            Some(screen)
+                if screen.ungrown()
+                    && screen.font_pixel(scale) > 0.999
+                    && (screen.font_pixel(scale) - screen.font_pixel(scale).round()).abs() < 1e-3 =>
+            {
+                (screen.snap_x(left), screen.snap_y(top))
+            }
+            _ => (left, top),
+        };
         let px = PIXEL * scale;
         let advance = (GLYPH_WIDTH + GLYPH_SPACING) as f32 * px;
         // The quad is the glyph's whole column of the cell: from the two

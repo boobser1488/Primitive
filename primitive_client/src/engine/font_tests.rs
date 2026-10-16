@@ -189,6 +189,26 @@ fn an_m_is_not_an_r_beside_an_n() {
     assert_eq!((stems('m'), stems('n'), stems('r')), (3, 2, 1));
 }
 
+/// **`РЮКЗАК` read `PIOKЗAK`.** The `Ю`'s stem and its `O` had one column of
+/// air between them, the bar was the only ink in it and the stem's slab feet
+/// ran into the `O`'s corners, so the letter was an `I` set against an `O`.
+/// Above and below the bar, both the capital and the small one keep two clear
+/// columns between the stem and the bowl -- and the bar crosses both.
+#[test]
+fn the_yu_is_a_stem_a_bar_and_an_o_and_not_an_i_beside_an_o() {
+    for (c, rows, bar) in [('Ю', ABOVE + 1..BASELINE, ABOVE + 5), ('ю', X_TOP + 1..BASELINE, X_TOP + 3)] {
+        for row in rows {
+            let ink: Vec<usize> = (0..GLYPH_WIDTH).filter(|&x| at(c, row, x)).collect();
+            if row == bar {
+                assert!(at(c, row, 2) && at(c, row, 3), "{c:?}: the bar does not cross the gap at row {row}");
+            } else {
+                assert!(!at(c, row, 2) && !at(c, row, 3), "{c:?}: the stem and the O touch at row {row}: {ink:?}");
+                assert!(at(c, row, 1) && at(c, row, 4), "{c:?}: no stem or no O at row {row}: {ink:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn every_capital_reaches_the_cap_line_and_stands_on_the_baseline() {
     // `Ц`, `Щ` and `Д` used to be a row shorter than every other

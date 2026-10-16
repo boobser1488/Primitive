@@ -1673,6 +1673,60 @@ fn the_first_minutes_line_clears_the_gauges_the_notice_and_the_belt() {
     }
 }
 
+/// The glyphs of a painting, as (left, width) in screen pixels.
+fn glyph_columns(vertices: &[crate::ui::hotbar::HotbarVertex], screen: crate::ui::widgets::Screen) -> Vec<(f32, f32)> {
+    vertices
+        .chunks_exact(6)
+        .filter(|quad| quad[0].tex_layer != crate::ui::hotbar::UNTEXTURED && quad[0].uv != quad[2].uv)
+        .map(|quad| {
+            let xs = quad.iter().map(|v| (v.position[0] + screen.aspect) / screen.pixel());
+            let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            (lo, hi - lo)
+        })
+        .collect()
+}
+
+/// **On a 640 by 360 window the first minute's line read `thsrs ars stonss
+/// lying on ths grcund`**: a font pixel was 0.45 of a screen pixel, a whole
+/// letter four pixels wide. Told the window, every glyph is a whole ten
+/// pixels -- a font pixel to a pixel -- starting on a pixel's edge, and the
+/// line still clears the gauges and the notice and fits the window.
+#[test]
+fn the_first_minutes_line_on_a_small_window_is_a_whole_pixel_a_font_pixel_on_the_grid() {
+    let screen = crate::ui::widgets::Screen::new(640, 360);
+    for language in crate::ui::lang::Language::ALL.iter().copied() {
+        let mut p = painter().on_screen(screen);
+        first_minute_line(&mut p, language.text(crate::ui::lang::Msg::StepStone));
+        let glyphs = glyph_columns(&p.vertices, screen);
+        assert!(!glyphs.is_empty(), "{language:?}: nothing was written");
+        for (left, width) in glyphs {
+            assert!((width - 10.0).abs() < 1e-2, "{language:?}: a glyph {width} pixels wide, not ten");
+            assert!((left - left.round()).abs() < 1e-2, "{language:?}: a glyph starting {left}, between two pixels");
+        }
+        let (low, high) = vertical_extent(&p.vertices);
+        assert!(low > STACK_TOP, "{language:?}: the grown line came down onto the gauges");
+        assert!(low > NOTICE_Y + NOTICE_HALF_HEIGHT, "{language:?}: the grown line came down onto the notice");
+        assert!(high < 0.0, "{language:?}: the grown line reaches the crosshair");
+        let widest = p.vertices.iter().fold(0.0f32, |so_far, v| so_far.max(v.position[0].abs()));
+        assert!(widest < screen.aspect, "{language:?}: the grown line runs off a 640 by 360 window");
+    }
+}
+
+/// ...and a window big enough to draw the face already is drawn exactly as
+/// it was: telling the painter the window changes nothing there.
+#[test]
+fn the_first_minutes_line_on_a_big_window_is_drawn_exactly_as_before() {
+    for language in crate::ui::lang::Language::ALL.iter().copied() {
+        let text = language.text(crate::ui::lang::Msg::StepStone);
+        let mut before = painter();
+        first_minute_line(&mut before, text);
+        let mut after = painter().on_screen(crate::ui::widgets::Screen::new(1920, 1080));
+        first_minute_line(&mut after, text);
+        let at = |p: &Painter| p.vertices.iter().map(|v| (v.position, v.uv)).collect::<Vec<_>>();
+        assert_eq!(at(&before), at(&after), "{language:?}: a 1080-line window moved the line");
+    }
+}
+
 /// The stick is drawn under the walking thumb, and at rest in its corner.
 ///
 /// **It used to be drawn in its corner always**, while the stick itself
