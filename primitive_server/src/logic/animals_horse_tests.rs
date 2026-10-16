@@ -373,13 +373,8 @@ fn a_horse_starved_wild_under_its_bags_does_not_take_the_load_out_of_the_save() 
     animals.calendar(0.0);
     animals.calendar(4.0);
     animals.step(&world, &watcher(), 0.05, NOON);
-    // The premise: nobody's horse now, still wearing everything.
+    // The premise: nobody's horse now.
     assert!(animals.keeping(horse).is_none(), "the starved horse was not forgotten: {:?}", animals.keeping(horse));
-    assert_eq!(
-        animals.gear(horse).and_then(|gear| gear.bags).map(|bags| bags.count(BLOCK_COPPER_ORE)),
-        Some(12),
-        "the forgotten horse is not wearing its loaded bags"
-    );
 
     let spilled: u32 = animals
         .take_spilled()

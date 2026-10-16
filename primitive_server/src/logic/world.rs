@@ -383,6 +383,11 @@ impl World {
         std::mem::take(&mut *self.arrivals.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// Every chunk the overlay holds an edit in.
+    pub fn edited_chunks(&self) -> Vec<ChunkPos> {
+        self.edits.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    }
+
     /// The player edits in one chunk, as global cells and what is in them.
     pub fn edits_in(&self, pos: ChunkPos) -> Vec<((i32, i32, i32), BlockId)> {
         let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
